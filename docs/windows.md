@@ -15,6 +15,11 @@ DLL beyond the system's own (the MinGW runtime is linked in statically).
 `spinel.exe` runs from PowerShell or cmd.exe as well as from MSYS2, with
 `gcc` on `PATH`. WSL remains a way to run the Linux build.
 
+`spin` runs its build steps as POSIX shell command lines, so on Windows it
+needs a POSIX `sh`: it takes the first `sh.exe` on `PATH` (MSYS2's
+`usr/bin`, or Git for Windows' `bin`) when `SPINEL_SHELL` does not name one,
+and says so when there is none.
+
 ## How the port is built
 
 The runtime is written against POSIX, and it stays that way: everything

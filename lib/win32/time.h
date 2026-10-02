@@ -15,7 +15,24 @@ extern "C" {
 #endif
 size_t sp_w32_strftime(char *buf, size_t cap, const char *fmt, const struct tm *tm);
 #define strftime(b, c, f, t) sp_w32_strftime((b), (c), (f), (t))
-#define timegm(t) _mkgmtime(t)
+/* The UCRT's conversions stop at 1970 and 3000 (and gmtime answers NULL
+   for a negative time_t); Ruby's Time has no such edge. These take any
+   year, the UCRT's own zone rules inside its range and the zone's standard
+   offset outside it. */
+struct tm *sp_w32_gmtime_r(const time_t *t, struct tm *out);
+struct tm *sp_w32_localtime_r(const time_t *t, struct tm *out);
+struct tm *sp_w32_gmtime(const time_t *t);
+struct tm *sp_w32_localtime(const time_t *t);
+time_t sp_w32_mktime(struct tm *tm);
+time_t sp_w32_timegm(struct tm *tm);
+#undef gmtime_r
+#undef localtime_r
+#define gmtime_r(t, o)    sp_w32_gmtime_r((t), (o))
+#define localtime_r(t, o) sp_w32_localtime_r((t), (o))
+#define gmtime(t)         sp_w32_gmtime(t)
+#define localtime(t)      sp_w32_localtime(t)
+#define mktime(t)         sp_w32_mktime(t)
+#define timegm(t)         sp_w32_timegm(t)
 #ifdef __cplusplus
 }
 #endif

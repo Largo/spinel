@@ -3,6 +3,13 @@
 #ifndef SP_WIN32_ERRNO_H
 #define SP_WIN32_ERRNO_H
 #include_next <errno.h>
+/* POSIX lets these pairs share a number, and Linux and macOS do: code that
+   tests one of a pair for a would-block or an unsupported operation sees
+   the other too. The UCRT numbers each separately. */
+#undef EWOULDBLOCK
+#define EWOULDBLOCK EAGAIN
+#undef EOPNOTSUPP
+#define EOPNOTSUPP ENOTSUP
 #ifndef ESTALE
 #define ESTALE   151
 #endif

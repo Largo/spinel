@@ -39,6 +39,7 @@
 #undef isatty
 #undef fcntl
 #undef open
+#undef fclose
 
 /* the shim's numbers, as its headers spell them (sys/socket.h, poll.h,
    fcntl.h, sys/ioctl.h) */
@@ -264,11 +265,24 @@ int sp_w32_listen(int fd, int backlog) {
   return listen(s, backlog) == 0 ? 0 : sp_w32_sockfail();
 }
 
+/* An address buffer too small for the address: POSIX truncates it and
+   says how long it was; winsock fails the call (WSAEFAULT) -- an accept
+   into a sockaddr_in drops an IPv6 connection. The calls below take a full
+   sockaddr_storage and hand back the POSIX answer. */
+static void sp_w32_addr_out(const struct sockaddr_storage *ss, int got, struct sockaddr *a, int *len) {
+  if (!a || !len) return;
+  int n = *len < got ? *len : got;
+  if (n > 0) memcpy(a, ss, (size_t)n);
+  *len = got;
+}
+
 int sp_w32_accept4(int fd, struct sockaddr *a, int *len, int flags) {
   SOCKET s = sp_w32_need(fd);
   if (s == INVALID_SOCKET) return -1;
-  SOCKET c = accept(s, a, len);
+  struct sockaddr_storage ss; int sl = sizeof ss;
+  SOCKET c = accept(s, (struct sockaddr *)&ss, &sl);
   if (c == INVALID_SOCKET) return sp_w32_sockfail();
+  sp_w32_addr_out(&ss, sl, a, len);
   /* winsock hands the listener's non-blocking mode to the new socket; POSIX
      starts it blocking */
   int nb = (flags & SP_SOCK_NONBLOCK) != 0;
@@ -349,9 +363,12 @@ long long sp_w32_recvfrom(int fd, void *buf, size_t n, int flags, struct sockadd
   SOCKET s = sp_w32_need(fd);
   if (s == INVALID_SOCKET) return -1;
   int dw = sp_w32_dontwait_begin(fd, s, &flags);
-  int r = recvfrom(s, (char *)buf, n > 0x7fffffff ? 0x7fffffff : (int)n, flags, from, fromlen);
+  struct sockaddr_storage ss; int sl = sizeof ss;
+  int r = recvfrom(s, (char *)buf, n > 0x7fffffff ? 0x7fffffff : (int)n, flags,
+                   from ? (struct sockaddr *)&ss : NULL, from ? &sl : NULL);
   int e = WSAGetLastError();
   sp_w32_dontwait_end(s, dw);
+  if (r != SOCKET_ERROR || e == WSAEMSGSIZE) sp_w32_addr_out(&ss, sl, from, fromlen);
   if (r == SOCKET_ERROR) {
     /* a datagram longer than the buffer: POSIX truncates it quietly */
     if (e == WSAEMSGSIZE) return (long long)n;
@@ -461,13 +478,19 @@ int sp_w32_setsockopt(int fd, int level, int name, const void *val, int len) {
 int sp_w32_getsockname(int fd, struct sockaddr *a, int *len) {
   SOCKET s = sp_w32_need(fd);
   if (s == INVALID_SOCKET) return -1;
-  return getsockname(s, a, len) == 0 ? 0 : sp_w32_sockfail();
+  struct sockaddr_storage ss; int sl = sizeof ss;
+  if (getsockname(s, (struct sockaddr *)&ss, &sl) != 0) return sp_w32_sockfail();
+  sp_w32_addr_out(&ss, sl, a, len);
+  return 0;
 }
 
 int sp_w32_getpeername(int fd, struct sockaddr *a, int *len) {
   SOCKET s = sp_w32_need(fd);
   if (s == INVALID_SOCKET) return -1;
-  return getpeername(s, a, len) == 0 ? 0 : sp_w32_sockfail();
+  struct sockaddr_storage ss; int sl = sizeof ss;
+  if (getpeername(s, (struct sockaddr *)&ss, &sl) != 0) return sp_w32_sockfail();
+  sp_w32_addr_out(&ss, sl, a, len);
+  return 0;
 }
 
 /* socketpair: two connected TCP sockets on the loopback (AF_UNIX pairs need
@@ -582,6 +605,25 @@ long long sp_w32_writev(int fd, const struct sp_iovec *iov, int n) {
     if ((size_t)r < iov[i].iov_len) break;
   }
   return tot;
+}
+
+/* fclose on a socket's stream: the CRT closes the fd's duplicate handle,
+   which leaves the SOCKET itself open -- no FIN reaches the peer, and a read
+   there waits forever. The stream is closed first (it flushes what it
+   holds), then the SOCKET. */
+int sp_w32_fclose(FILE *f) {
+  if (!f) { errno = EINVAL; return EOF; }
+  int fd = _fileno(f);
+  SOCKET s = INVALID_SOCKET;
+  if (fd >= 0) {
+    AcquireSRWLockExclusive(&sp_w32_fds_lock);
+    sp_w32_fdent *e = sp_w32_ent(fd, 0);
+    if (e && e->s != INVALID_SOCKET) { s = e->s; e->s = INVALID_SOCKET; e->h = INVALID_HANDLE_VALUE; e->nonblock = 0; e->cloexec = 0; }
+    ReleaseSRWLockExclusive(&sp_w32_fds_lock);
+  }
+  int r = fclose(f);
+  if (s != INVALID_SOCKET) closesocket(s);
+  return r;
 }
 
 int sp_w32_close(int fd) {

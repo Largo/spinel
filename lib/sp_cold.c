@@ -424,6 +424,15 @@ static int sp_glob_exists(const char *path) {
    walk split the pattern at its LAST slash and opendir'd the part before it, so
    a wildcard middle component opened a directory literally named with it,
    and found nothing. */
+/* The separator between a directory the walk is in and a name under it:
+   none at a root that already ends in one ("/", or "C:/" on Windows), where
+   another would spell "//tmp" -- a different name to a POSIX system that
+   reads a leading "//" its own way, and to the Windows shim's /tmp. */
+static const char *sp_glob_sep(const char *fsdir) {
+  size_t n = strlen(fsdir);
+  return (n == 0 || fsdir[n - 1] == '/') ? "" : "/";
+}
+
 static void sp_glob_walk(const char *fsdir, const char *outprefix,
                          char **comps, int ncomp, int ci, sp_StrArray *a) {
   if (ci >= ncomp) return;
@@ -448,7 +457,7 @@ static void sp_glob_walk(const char *fsdir, const char *outprefix,
       const char *name = e->d_name;
       if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
       if (name[0] == '.' && !sp_glob_dotmatch) continue;
-      snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, fsdir[0] ? "/" : "", name);
+      snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, sp_glob_sep(fsdir), name);
       snprintf(outpath, sizeof outpath, "%s%s", outprefix, name);
       /* A trailing ** answers every entry beneath it, directories included --
          `Dir.glob("a/**")` is ["a/b", "a/top.rs"] in CRuby. */
@@ -470,7 +479,7 @@ static void sp_glob_walk(const char *fsdir, const char *outprefix,
 
   if (!sp_glob_has_meta(comp)) {
     /* A literal component needs no readdir: ask the filesystem directly. */
-    snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, fsdir[0] ? "/" : "", comp);
+    snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, sp_glob_sep(fsdir), comp);
     snprintf(outpath, sizeof outpath, "%s%s", outprefix, comp);
     if (last) { if (sp_glob_exists(fspath)) sp_glob_push(a, outpath); return; }
     if (sp_glob_is_dir(fspath)) {
@@ -491,7 +500,7 @@ static void sp_glob_walk(const char *fsdir, const char *outprefix,
     if (name[0] == '.' && name[1] == '.' && name[2] == 0) continue;
     if (name[0] == '.' && name[1] == 0 && !sp_glob_dotmatch) continue;
     if (!sp_glob_comp_match(comp, name)) continue;
-    snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, fsdir[0] ? "/" : "", name);
+    snprintf(fspath, sizeof fspath, "%s%s%s", fsdir, sp_glob_sep(fsdir), name);
     snprintf(outpath, sizeof outpath, "%s%s", outprefix, name);
     if (last) { sp_glob_push(a, outpath); continue; }
     if (sp_glob_is_dir(fspath)) {

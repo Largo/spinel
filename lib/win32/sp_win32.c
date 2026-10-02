@@ -452,13 +452,17 @@ int sp_w32_link(const char *target, const char *path) {
 
 int sp_w32_symlink(const char *target, const char *path) {
   wchar_t tb[SP_W32_WBUF], pb[SP_W32_WBUF];
-  /* the link's text is stored as given, slashes turned the Windows way */
+  /* the link's text is stored as given, slashes turned the Windows way --
+     except a /tmp target, which names the temporary directory here and has
+     to say so to resolve (readlink then answers the directory's own path) */
   char *t = strdup(target ? target : "");
   if (!t) { errno = ENOMEM; return -1; }
-  for (char *c = t; *c; c++) if (*c == '/') *c = '\\';
+  if (!(strncmp(t, "/tmp", 4) == 0 && (t[4] == 0 || t[4] == '/')))
+    for (char *c = t; *c; c++) if (*c == '/') *c = '\\';
   wchar_t *wt = sp_w32_wpath(t, tb, SP_W32_WBUF);
   free(t);
   if (!wt) return -1;
+  for (wchar_t *c = wt; *c; c++) if (*c == L'/') *c = L'\\';
   wchar_t *wp = sp_w32_wpath(path, pb, SP_W32_WBUF);
   if (!wp) { sp_w32_wfree(wt, tb); return -1; }
   /* a relative target is relative to the link's directory */
@@ -763,6 +767,9 @@ int sp_w32_faccessat(int dirfd, const char *path, int mode, int flags) {
 int flock(int fd, int op) {
   HANDLE h = (HANDLE)_get_osfhandle(fd);
   if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return -1; }
+  /* exactly one of shared, exclusive and unlock, as Linux checks */
+  int kind = op & (LOCK_SH | LOCK_EX | LOCK_UN);
+  if (kind != LOCK_SH && kind != LOCK_EX && kind != LOCK_UN) { errno = EINVAL; return -1; }
   OVERLAPPED ov; memset(&ov, 0, sizeof ov);
   ov.Offset = 0xFFFFFFFE; ov.OffsetHigh = 0x7FFFFFFF;
   if (op & LOCK_UN) {
@@ -1821,7 +1828,14 @@ static int sp_w32_crt_signal(int sig) {
 }
 static int sp_w32_fault_sig(int sig) { return sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE; }
 
-static void sp_w32_deliver(int sig) {
+/* A signal is blocked while its own handler runs (unless SA_NODEFER), and
+   one that arrives meanwhile is pending and runs when the handler returns,
+   as POSIX has it. A handler that leaves by a jump leaves it blocked until
+   sigprocmask unblocks it -- the runtime does, before it raises. */
+static volatile LONG sp_w32_sig_blocked[SP_W32_NSIG];
+static volatile LONG sp_w32_sig_pending[SP_W32_NSIG];
+
+static void sp_w32_call_handler(int sig) {
   struct sigaction *a = &sp_w32_sigs[sig];
   if (a->sa_flags & SA_SIGINFO) {
     siginfo_t si; memset(&si, 0, sizeof si);
@@ -1829,6 +1843,23 @@ static void sp_w32_deliver(int sig) {
     if (a->sa_sigaction) a->sa_sigaction(sig, &si, NULL);
   } else if (a->sa_handler && a->sa_handler != SIG_DFL && a->sa_handler != SIG_IGN) {
     a->sa_handler(sig);
+  }
+}
+
+static void sp_w32_deliver(int sig) {
+  if (sp_w32_sigs[sig].sa_flags & SA_NODEFER) { sp_w32_call_handler(sig); return; }
+  if (InterlockedCompareExchange(&sp_w32_sig_blocked[sig], 1, 0) != 0) {
+    InterlockedExchange(&sp_w32_sig_pending[sig], 1);
+    return;
+  }
+  for (;;) {
+    InterlockedExchange(&sp_w32_sig_pending[sig], 0);
+    sp_w32_call_handler(sig);
+    if (InterlockedExchange(&sp_w32_sig_pending[sig], 0)) continue;
+    InterlockedExchange(&sp_w32_sig_blocked[sig], 0);
+    /* one that came between the check and the unblock */
+    if (sp_w32_sig_pending[sig] && InterlockedCompareExchange(&sp_w32_sig_blocked[sig], 1, 0) == 0) continue;
+    return;
   }
 }
 
@@ -1879,9 +1910,31 @@ int sigismember(const sigset_t *s, int sig) {
   if (!s || sig <= 0 || sig >= SP_W32_NSIG) { errno = EINVAL; return -1; }
   return (*s >> sig) & 1;
 }
-/* a mask that holds nothing back: there is no asynchronous delivery to
-   block, the CRT's few signals arrive on threads of their own */
-int sigprocmask(int how, const sigset_t *s, sigset_t *old) { (void)how; (void)s; if (old) *old = 0; return 0; }
+/* the mask is the blocked set above, process-wide (signals here are
+   delivered synchronously or on a CRT thread of their own, not to a chosen
+   thread); unblocking runs what was pending */
+int sigprocmask(int how, const sigset_t *s, sigset_t *old) {
+  if (old) {
+    sigset_t o = 0;
+    for (int i = 1; i < SP_W32_NSIG; i++) if (sp_w32_sig_blocked[i]) o |= (sigset_t)1 << i;
+    *old = o;
+  }
+  if (!s) return 0;
+  for (int i = 1; i < SP_W32_NSIG; i++) {
+    int in = (int)((*s >> i) & 1);
+    int want;
+    if (how == SIG_BLOCK) { if (!in) continue; want = 1; }
+    else if (how == SIG_UNBLOCK) { if (!in) continue; want = 0; }
+    else if (how == SIG_SETMASK) want = in;
+    else { errno = EINVAL; return -1; }
+    if (want) InterlockedExchange(&sp_w32_sig_blocked[i], 1);
+    else {
+      InterlockedExchange(&sp_w32_sig_blocked[i], 0);
+      if (InterlockedExchange(&sp_w32_sig_pending[i], 0)) sp_w32_deliver(i);
+    }
+  }
+  return 0;
+}
 int sp_w32_pthread_sigmask(int how, const sigset_t *s, sigset_t *old) { return sigprocmask(how, s, old); }
 int sigpending(sigset_t *s) { if (s) *s = 0; return 0; }
 int sigsuspend(const sigset_t *s) { (void)s; Sleep(INFINITE); errno = EINTR; return -1; }
@@ -2555,6 +2608,99 @@ int sp_w32_pthread_attr_getstack(const pthread_attr_t *a, void **addr, size_t *s
 /* ===================================================================== */
 #ifdef _WIN32
 #undef strftime
+#undef gmtime_r
+#undef localtime_r
+#undef gmtime
+#undef localtime
+#undef mktime
+#undef timegm
+
+/* days since 1970-01-01 of a proleptic Gregorian date, and back (Howard
+   Hinnant's algorithms), for any year a 64-bit time_t can name */
+static long long sp_w32_days_from_civil(long long y, unsigned m, unsigned d) {
+  y -= m <= 2;
+  long long era = (y >= 0 ? y : y - 399) / 400;
+  unsigned yoe = (unsigned)(y - era * 400);
+  unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + (long long)doe - 719468;
+}
+static void sp_w32_civil_from_days(long long z, long long *y, unsigned *m, unsigned *d) {
+  z += 719468;
+  long long era = (z >= 0 ? z : z - 146096) / 146097;
+  unsigned doe = (unsigned)(z - era * 146097);
+  unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  long long yy = (long long)yoe + era * 400;
+  unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  unsigned mp = (5 * doy + 2) / 153;
+  *d = doy - (153 * mp + 2) / 5 + 1;
+  *m = mp < 10 ? mp + 3 : mp - 9;
+  *y = yy + (*m <= 2);
+}
+
+struct tm *sp_w32_gmtime_r(const time_t *t, struct tm *o) {
+  if (!t || !o) { errno = EINVAL; return NULL; }
+  long long s = (long long)*t;
+  long long days = s / 86400, rem = s % 86400;
+  if (rem < 0) { rem += 86400; days--; }
+  long long y; unsigned m, d;
+  sp_w32_civil_from_days(days, &y, &m, &d);
+  if (y - 1900 > 0x7fffffffLL || y - 1900 < -0x7fffffffLL) { errno = EOVERFLOW; return NULL; }
+  memset(o, 0, sizeof *o);
+  o->tm_year = (int)(y - 1900);
+  o->tm_mon = (int)m - 1;
+  o->tm_mday = (int)d;
+  o->tm_hour = (int)(rem / 3600);
+  o->tm_min = (int)(rem / 60 % 60);
+  o->tm_sec = (int)(rem % 60);
+  o->tm_wday = (int)(((days % 7) + 11) % 7);   /* 1970-01-01 was a Thursday */
+  o->tm_yday = (int)(days - sp_w32_days_from_civil(y, 1, 1));
+  o->tm_isdst = 0;
+  return o;
+}
+
+/* the UCRT's own range for its local-time conversions */
+#define SP_W32_UCRT_TMAX 32535215999LL   /* 3000-12-31 23:59:59 UTC */
+
+struct tm *sp_w32_localtime_r(const time_t *t, struct tm *o) {
+  if (!t || !o) { errno = EINVAL; return NULL; }
+  if (*t >= 0 && *t <= SP_W32_UCRT_TMAX && _localtime64_s(o, (const __time64_t *)t) == 0) return o;
+  long tz = 0; _get_timezone(&tz);
+  time_t sh = *t - tz;
+  return sp_w32_gmtime_r(&sh, o);
+}
+
+static __thread struct tm sp_w32_tm_buf;
+struct tm *sp_w32_gmtime(const time_t *t) { return sp_w32_gmtime_r(t, &sp_w32_tm_buf); }
+struct tm *sp_w32_localtime(const time_t *t) { return sp_w32_localtime_r(t, &sp_w32_tm_buf); }
+
+/* timegm(3): the fields read as UTC, normalized as mktime normalizes them */
+time_t sp_w32_timegm(struct tm *tm) {
+  long long mon = tm->tm_mon, year = (long long)tm->tm_year + 1900;
+  year += mon / 12; mon %= 12;
+  if (mon < 0) { mon += 12; year--; }
+  long long days = sp_w32_days_from_civil(year, (unsigned)mon + 1, 1) + (long long)tm->tm_mday - 1;
+  long long s = days * 86400 + (long long)tm->tm_hour * 3600 + (long long)tm->tm_min * 60 + tm->tm_sec;
+  time_t r = (time_t)s;
+  sp_w32_gmtime_r(&r, tm);
+  return r;
+}
+
+time_t sp_w32_mktime(struct tm *tm) {
+  struct tm c = *tm;
+  long long y = (long long)tm->tm_year + 1900;
+  if (y >= 1970 && y <= 3000) {
+    time_t r = _mktime64(&c);
+    if (r != (time_t)-1) { *tm = c; return r; }
+  }
+  /* outside the UCRT's range: the zone's standard offset */
+  long tz = 0; _get_timezone(&tz);
+  c = *tm;
+  time_t u = sp_w32_timegm(&c);
+  time_t r = u + tz;
+  sp_w32_localtime_r(&r, tm);
+  return r;
+}
 
 /* the zone's abbreviation: TZ's own when it names one, else the initials
    of the Windows zone name ("Coordinated Universal Time" is UTC) */

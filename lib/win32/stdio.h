@@ -21,6 +21,7 @@ int sp_w32_pclose(FILE *f);
 FILE *sp_w32_fopen(const char *path, const char *mode);
 FILE *sp_w32_freopen(const char *path, const char *mode, FILE *f);
 FILE *sp_w32_fdopen(int fd, const char *mode);
+int sp_w32_fclose(FILE *f);
 int sp_w32_remove(const char *path);
 int sp_w32_rename(const char *from, const char *to);
 /* POSIX's stream locks are the UCRT's under other names */
@@ -40,6 +41,8 @@ int sp_w32_rename(const char *from, const char *to);
 #define fopen(p, m)     sp_w32_fopen((p), (m))
 #define freopen(p, m, f) sp_w32_freopen((p), (m), (f))
 #define fdopen(fd, m)   sp_w32_fdopen((fd), (m))
+/* a socket's stream: the SOCKET goes when the stream does (see sp_win32_net.c) */
+#define fclose(f)       sp_w32_fclose(f)
 #define remove(p)       sp_w32_remove(p)
 #define rename(a, b)    sp_w32_rename((a), (b))
 #ifdef __cplusplus
