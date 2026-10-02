@@ -29,3 +29,4 @@ ensure
   File.delete(File.join(d, "sys.txt")) if File.exist?(File.join(d, "sys.txt"))
   Dir.rmdir(d)
 end
+# spinel: posix -- Linux's numeric O_* flags

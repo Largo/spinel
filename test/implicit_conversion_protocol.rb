@@ -442,3 +442,4 @@ p File.read(file)
 File.delete(file)
 Dir.rmdir(dir)
 p Dir.exist?(dl)
+# spinel: posix -- File.expand_path against "/tmp" gains the drive on Windows, as in CRuby there

@@ -39,3 +39,4 @@ begin
 ensure
   Dir.rmdir(d) if Dir.exist?(d)
 end
+# spinel: posix -- expects Dir.tmpdir to start with "/"

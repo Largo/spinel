@@ -65,3 +65,4 @@ Net.sp_net_close(afd)
 Net.sp_net_close(cfd)
 Net.sp_net_close(lfd)
 File.unlink(path)
+# spinel: posix -- winsock accepts a whole non-blocking send while its buffer has room, so one drain does not free it
