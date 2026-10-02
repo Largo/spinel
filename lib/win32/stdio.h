@@ -1,5 +1,4 @@
-/* Windows: the UCRT's <stdio.h> plus getline/getdelim, open_memstream,
-   fmemopen and dprintf; popen/pclose speak POSIX (a wait status from
+/* Windows: the UCRT's <stdio.h> plus getline/getdelim and dprintf; popen/pclose speak POSIX (a wait status from
    pclose, /dev/null in the command, binary streams); fopen and freopen
    take /dev/null and UTF-8 paths. */
 #ifndef SP_WIN32_STDIO_H
@@ -12,8 +11,6 @@ extern "C" {
 #endif
 long long getdelim(char **line, size_t *cap, int delim, FILE *f);
 long long getline(char **line, size_t *cap, FILE *f);
-FILE *open_memstream(char **buf, size_t *size);
-FILE *fmemopen(void *buf, size_t size, const char *mode);
 int dprintf(int fd, const char *fmt, ...);
 int vdprintf(int fd, const char *fmt, va_list ap);
 FILE *sp_w32_popen(const char *cmd, const char *mode);

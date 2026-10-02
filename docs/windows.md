@@ -61,12 +61,19 @@ What `lib/` itself carries for Windows is small and named:
   Windows. Setting `SPINEL_SHELL` to a POSIX `sh` runs them under that
   instead; the test harness does, under MSYS2. A program named by its POSIX
   path (`/bin/echo`, `/usr/bin/env`) is looked up on `PATH` by its name.
-- **Signals**: `Process.kill` on a child ends it (`TerminateProcess`), and
-  `$?` reads the signal it was sent; on this process it runs the handler
-  `trap` installed. `INT`/`BREAK` reach a child started in its own process
-  group as a console Ctrl-Break. A fault in the program -- an overflowed
-  stack included -- is delivered to its handler as SIGSEGV, so a deep
-  recursion is a `SystemStackError` here too.
+- **Signals** are delivered as POSIX delivers them: a process-directed one
+  (the console's Ctrl-C, Ctrl-Break or close, which are `INT`, `BREAK` and
+  `HUP`; a `Process.kill` from another thread) interrupts the main thread
+  and runs its handler there -- through a special user APC on Windows 11
+  and Server 2022, and by suspending the thread and redirecting it where
+  those are missing -- and a `sleep` it interrupts returns early with
+  `EINTR` underneath, as on POSIX. A signal is blocked while its own
+  handler runs. `Process.kill` on a child ends it (`TerminateProcess`), and
+  `$?` reads the signal it was sent; `INT`/`BREAK` reach a child started in
+  its own process group as a console Ctrl-Break. A fault in the program --
+  an overflowed stack included -- is delivered to its handler as SIGSEGV,
+  on the alternate signal stack, so a deep recursion is a
+  `SystemStackError` here too.
 - **No `fork`**: `Process.fork` and a prefork server answer `Errno::ENOSYS`.
   `exec` runs the program and exits with its status when it ends (Windows
   cannot replace a process image), as the MSVC runtime's `_exec` does.

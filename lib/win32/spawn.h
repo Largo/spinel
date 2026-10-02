@@ -5,7 +5,8 @@
    of its own (CREATE_NEW_PROCESS_GROUP). argv is quoted for the child's
    command line the way the MSVC runtime splits it, and a program spelled
    /bin/sh -c CMD runs CMD under %ComSpec%, the system's shell. The pid is
-   the child's process id; waitpid and kill find its handle by it. */
+   the child's process id; waitpid and kill find its handle by it. An envp
+   that is `environ` (or NULL) gives the child this process's environment. */
 #ifndef SP_WIN32_SPAWN_H
 #define SP_WIN32_SPAWN_H
 #include <sys/types.h>

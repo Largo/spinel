@@ -91,6 +91,7 @@ int sp_w32_is_socket_handle(HANDLE h);
 #undef open
 #undef mkdir
 #undef chmod
+#undef nanosleep
 #undef execv
 #undef execvp
 #undef execve
@@ -211,13 +212,27 @@ const char *sp_w32_path(const char *path, char *buf, size_t n) {
 /* startup                                                               */
 /* ===================================================================== */
 
-static UINT sp_w32_saved_cp = 0;
-static void sp_w32_restore_cp(void) { if (sp_w32_saved_cp) SetConsoleOutputCP(sp_w32_saved_cp); }
+/* the thread a process-directed signal is delivered to (see sp_w32_async),
+   and Windows 11's QueueUserAPC2, which delivers it */
+static HANDLE sp_w32_main_thread;
+static DWORD sp_w32_main_tid;
+typedef BOOL (WINAPI *sp_w32_qapc2_fn)(PAPCFUNC, HANDLE, ULONG_PTR, int);
+static sp_w32_qapc2_fn sp_w32_qapc2;
+
+static UINT sp_w32_saved_cp = 0, sp_w32_saved_icp = 0;
+static void sp_w32_restore_cp(void) {
+  if (sp_w32_saved_cp) SetConsoleOutputCP(sp_w32_saved_cp);
+  if (sp_w32_saved_icp) SetConsoleCP(sp_w32_saved_icp);
+}
 
 /* Every stream binary, as on POSIX: a Ruby program's bytes are its bytes.
-   The console prints UTF-8 while the program runs (restored at exit, the
-   console outlives it). Errors in a child must not pop a dialog box. */
+   The console reads and prints UTF-8 while the program runs (restored at
+   exit, the console outlives it). Errors in a child must not pop a dialog box. */
 __attribute__((constructor)) static void sp_w32_boot(void) {
+  DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &sp_w32_main_thread,
+                  0, FALSE, DUPLICATE_SAME_ACCESS);
+  sp_w32_main_tid = GetCurrentThreadId();
+  sp_w32_qapc2 = (sp_w32_qapc2_fn)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "QueueUserAPC2");
   _fmode = _O_BINARY;
   _setmode(0, _O_BINARY);
   _setmode(1, _O_BINARY);
@@ -253,6 +268,8 @@ __attribute__((constructor)) static void sp_w32_boot(void) {
   }
   UINT cp = GetConsoleOutputCP();
   if (cp && cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) { sp_w32_saved_cp = cp; atexit(sp_w32_restore_cp); }
+  UINT icp = GetConsoleCP();
+  if (icp && icp != CP_UTF8 && SetConsoleCP(CP_UTF8)) { sp_w32_saved_icp = icp; if (!sp_w32_saved_cp) atexit(sp_w32_restore_cp); }
 }
 
 /* ===================================================================== */
@@ -989,6 +1006,8 @@ int unsetenv(const char *name) {
   return _putenv_s(name, "") == 0 ? 0 : (errno = EINVAL, -1);
 }
 
+char ***sp_w32_environ(void) { return __p__environ(); }
+
 int getentropy(void *buf, size_t n) {
   if (n > 256) { errno = EIO; return -1; }
   return BCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : (errno = EIO, -1);
@@ -1543,6 +1562,10 @@ static wchar_t *sp_w32_w(const char *s) {
 static int sp_w32_spawn(pid_t *pidp, const char *file, int search, const posix_spawn_file_actions_t *fa,
                         const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
   if (!file || !argv) return EINVAL;
+  /* this process's own environment is inherited as it is: the CRT's narrow
+     copy is in the ANSI code page, and rebuilding the block from it would
+     lose what that cannot spell */
+  if (envp == (char *const *)environ) envp = NULL;
   /* the child's standard handles: the parent's, then the file actions */
   HANDLE std[3] = {
     (HANDLE)_get_osfhandle(0), (HANDLE)_get_osfhandle(1), (HANDLE)_get_osfhandle(2)
@@ -1824,8 +1847,12 @@ static void sp_w32_veh_ensure(void);   /* the vectored handler, installed once (
    unwind that can walk back to mainCRTStartup, and one from a coroutine
    stack cannot. */
 static int sp_w32_crt_signal(int sig) {
-  return sig == SIGINT || sig == SIGTERM || sig == SIGBREAK || sig == SIGABRT;
+  return sig == SIGTERM || sig == SIGABRT;
 }
+/* the console's events, which arrive on a thread the system starts for
+   them and are delivered to the main thread (sp_w32_async below) */
+static int sp_w32_console_sig(int sig) { return sig == SIGINT || sig == SIGBREAK || sig == SIGHUP; }
+static void sp_w32_console_arm(void);
 static int sp_w32_fault_sig(int sig) { return sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE; }
 
 /* A signal is blocked while its own handler runs (unless SA_NODEFER), and
@@ -1876,6 +1903,7 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
   if (!act) return 0;
   sp_w32_sigs[sig] = *act;
   if (sp_w32_fault_sig(sig)) sp_w32_veh_ensure();
+  if (sp_w32_console_sig(sig)) sp_w32_console_arm();
   if (sp_w32_crt_signal(sig)) {
     void (*h)(int) = act->sa_handler;
     if (!(act->sa_flags & SA_SIGINFO) && (h == SIG_DFL || h == SIG_IGN)) signal(sig, h);
@@ -1937,7 +1965,107 @@ int sigprocmask(int how, const sigset_t *s, sigset_t *old) {
 }
 int sp_w32_pthread_sigmask(int how, const sigset_t *s, sigset_t *old) { return sigprocmask(how, s, old); }
 int sigpending(sigset_t *s) { if (s) *s = 0; return 0; }
-int sigsuspend(const sigset_t *s) { (void)s; Sleep(INFINITE); errno = EINTR; return -1; }
+int sigsuspend(const sigset_t *s) { (void)s; while (SleepEx(INFINITE, TRUE) != WAIT_IO_COMPLETION) {} errno = EINTR; return -1; }
+
+/* ---- asynchronous delivery ----
+   A POSIX signal from outside -- the console's Ctrl-C, another thread's
+   kill -- interrupts the main thread wherever it is and runs the handler
+   there. Windows' special user APCs (Windows 11 and Server 2022) are that:
+   queued to the main thread, they run on it at once, from user code or an
+   alertable wait. Where they are missing the thread is suspended and its
+   context pointed at the delivery, which then restores it. Waits the shim
+   makes are alertable (nanosleep, pause), so a delivery cuts them short
+   with EINTR as a signal does. */
+static __thread volatile LONG sp_w32_apc_ran;
+
+static void CALLBACK sp_w32_apc(ULONG_PTR sig) {
+  sp_w32_apc_ran = 1;
+  sp_w32_deliver((int)sig);
+}
+
+typedef struct { CONTEXT ctx; int sig; } sp_w32_hijack;
+static void sp_w32_hijack_entry(sp_w32_hijack *h) {
+  CONTEXT c = h->ctx;
+  int sig = h->sig;
+  free(h);
+  sp_w32_apc_ran = 1;
+  sp_w32_deliver(sig);
+  RtlRestoreContext(&c, NULL);
+}
+
+static void sp_w32_async(int sig) {
+  if (!sp_w32_main_thread) { sp_w32_deliver(sig); return; }
+  if (GetCurrentThreadId() == sp_w32_main_tid) { sp_w32_deliver(sig); return; }
+  if (sp_w32_qapc2 && sp_w32_qapc2(sp_w32_apc, sp_w32_main_thread, (ULONG_PTR)sig, 1 /* SPECIAL_USER_APC */)) return;
+  sp_w32_hijack *h = (sp_w32_hijack *)malloc(sizeof *h);
+  if (!h) return;
+  if (SuspendThread(sp_w32_main_thread) == (DWORD)-1) { free(h); return; }
+  h->ctx.ContextFlags = CONTEXT_FULL;
+  if (!GetThreadContext(sp_w32_main_thread, &h->ctx)) { ResumeThread(sp_w32_main_thread); free(h); return; }
+  h->sig = sig;
+  CONTEXT c = h->ctx;
+  /* below the interrupted frame (and any red zone), 16-aligned, with the
+     return slot and home space a call would leave */
+  DWORD64 sp = (c.Rsp - 256) & ~(DWORD64)15;
+  sp -= 40;
+  *(DWORD64 *)sp = 0;
+  c.Rsp = sp;
+  c.Rip = (DWORD64)(uintptr_t)sp_w32_hijack_entry;
+  c.Rcx = (DWORD64)(uintptr_t)h;
+  SetThreadContext(sp_w32_main_thread, &c);
+  ResumeThread(sp_w32_main_thread);
+}
+
+static BOOL WINAPI sp_w32_ctrl(DWORD type) {
+  int sig = type == CTRL_C_EVENT ? SIGINT : type == CTRL_BREAK_EVENT ? SIGBREAK :
+            type == CTRL_CLOSE_EVENT ? SIGHUP : 0;
+  if (!sig) return FALSE;
+  struct sigaction *a = &sp_w32_sigs[sig];
+  if (!(a->sa_flags & SA_SIGINFO) && a->sa_handler == SIG_IGN) return TRUE;
+  if (!((a->sa_flags & SA_SIGINFO) ? a->sa_sigaction != NULL : (a->sa_handler && a->sa_handler != SIG_DFL)))
+    return FALSE;   /* the default: the process ends */
+  sp_w32_async(sig);
+  return TRUE;
+}
+
+static void sp_w32_console_arm(void) {
+  static volatile LONG armed = 0;
+  if (InterlockedExchange(&armed, 1)) return;
+  SetConsoleCtrlHandler(sp_w32_ctrl, TRUE);
+}
+
+/* nanosleep, interruptible: an alertable wait on a high-resolution timer
+   (finer than Sleep's 15.6 ms tick), cut short by a delivery with EINTR
+   and the time left */
+int sp_w32_nanosleep(const struct timespec *req, struct timespec *rem) {
+  if (!req || req->tv_nsec < 0 || req->tv_nsec >= 1000000000L || req->tv_sec < 0) { errno = EINVAL; return -1; }
+  static __thread HANDLE timer;
+  if (!timer) {
+    timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+  }
+  LONGLONG due100 = (LONGLONG)req->tv_sec * 10000000LL + req->tv_nsec / 100;
+  if (due100 <= 0) { SwitchToThread(); return 0; }
+  LARGE_INTEGER t0, f; QueryPerformanceCounter(&t0); QueryPerformanceFrequency(&f);
+  LARGE_INTEGER due; due.QuadPart = -due100;
+  sp_w32_apc_ran = 0;
+  DWORD w;
+  if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) w = WaitForSingleObjectEx(timer, INFINITE, TRUE);
+  else w = SleepEx((DWORD)((due100 + 9999) / 10000), TRUE) == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : WAIT_OBJECT_0;
+  if (w == WAIT_IO_COMPLETION || sp_w32_apc_ran) {
+    if (rem) {
+      LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
+      LONGLONG el100 = (LONGLONG)((t1.QuadPart - t0.QuadPart) * 10000000.0 / (double)f.QuadPart);
+      LONGLONG left = due100 > el100 ? due100 - el100 : 0;
+      rem->tv_sec = (time_t)(left / 10000000LL);
+      rem->tv_nsec = (long)((left % 10000000LL) * 100);
+    }
+    errno = EINTR;
+    return -1;
+  }
+  if (rem) { rem->tv_sec = 0; rem->tv_nsec = 0; }
+  return 0;
+}
 
 int kill(pid_t pid, int sig) {
   if (sig < 0 || sig >= SP_W32_NSIG) { errno = EINVAL; return -1; }
@@ -1947,8 +2075,9 @@ int kill(pid_t pid, int sig) {
     struct sigaction *a = &sp_w32_sigs[sig];
     if (a->sa_handler == SIG_IGN && !(a->sa_flags & SA_SIGINFO)) return 0;
     if ((a->sa_flags & SA_SIGINFO) ? a->sa_sigaction != NULL : (a->sa_handler && a->sa_handler != SIG_DFL)) {
-      if (sp_w32_crt_signal(sig)) return raise(sig);
-      sp_w32_deliver(sig);
+      if (sp_w32_crt_signal(sig) && GetCurrentThreadId() == sp_w32_main_tid) return raise(sig);
+      /* to the main thread, as a process-directed signal reaches it */
+      sp_w32_async(sig);
       return 0;
     }
     /* the default action: these few are ignored, the rest end the process */
@@ -2114,7 +2243,7 @@ static LONG sp_w32_fault_signal(PEXCEPTION_POINTERS ep) {
 }
 
 unsigned int alarm(unsigned int seconds) { (void)seconds; return 0; }
-int pause(void) { Sleep(INFINITE); errno = EINTR; return -1; }
+int pause(void) { while (SleepEx(INFINITE, TRUE) != WAIT_IO_COMPLETION) {} errno = EINTR; return -1; }
 
 /* ===================================================================== */
 /* mmap                                                                  */

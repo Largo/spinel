@@ -132,15 +132,8 @@ SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *
 #define PATH_MAX 4096
 #endif
 
-#if defined(_WIN32) || defined(SP_USE_POSIX_SPAWN)
-/* The environment a spawned child gets: this process's (NULL is "inherit"
-   to the Windows shim's posix_spawn; POSIX wants the array itself). */
-#if defined(_WIN32)
-static char *const *sp_process_environ(void) { return NULL; }
-#else
-extern char **environ;
-static char *const *sp_process_environ(void) { return environ; }
-#endif
+#if (defined(_WIN32) || defined(SP_USE_POSIX_SPAWN)) && !defined(_WIN32)
+extern char **environ;   /* the CRT declares it on Windows */
 #endif
 
 /* A filename redirection, opened here rather than by the generated program:
@@ -346,7 +339,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
     }
     fflush(NULL);
     pid_t pid = 0;
-    int rc = posix_spawnp(&pid, prog, &fa, &at, argv, sp_process_environ());
+    int rc = posix_spawnp(&pid, prog, &fa, &at, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
     close_owned(owned);

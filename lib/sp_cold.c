@@ -1251,12 +1251,10 @@ const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
     posix_spawn_file_actions_addclose(&fa, fds[0]);
     if (fds[1] != 1) { posix_spawn_file_actions_adddup2(&fa, fds[1], 1); posix_spawn_file_actions_addclose(&fa, fds[1]); }
     char *av[] = { (char *)"sh", (char *)"-c", (char *)cmd, NULL };
-#if defined(_WIN32)
-    int rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, av, NULL);
-#else
-    extern char **environ;
-    int rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, av, environ);
+#if !defined(_WIN32)
+    extern char **environ;   /* the CRT declares it on Windows */
 #endif
+    int rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, av, environ);
     posix_spawn_file_actions_destroy(&fa);
     if (rc != 0) { close(fds[0]); close(fds[1]); sp_last_status = 127 << 8; return sp_str_empty; }
   }

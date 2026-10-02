@@ -33,6 +33,10 @@ time_t sp_w32_timegm(struct tm *tm);
 #define localtime(t)      sp_w32_localtime(t)
 #define mktime(t)         sp_w32_mktime(t)
 #define timegm(t)         sp_w32_timegm(t)
+/* nanosleep that a signal cuts short with EINTR, as POSIX's is */
+int sp_w32_nanosleep(const struct timespec *req, struct timespec *rem);
+#undef nanosleep
+#define nanosleep(r, m)   sp_w32_nanosleep((r), (m))
 #ifdef __cplusplus
 }
 #endif

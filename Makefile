@@ -428,9 +428,9 @@ rbs-missing:
 else
 rbs_extract: $(RBS_EXTRACT_BIN)
 
-$(RBS_EXTRACT_BIN): tools/spinel_rbs_extract.c $(RBS_LIB)
+$(RBS_EXTRACT_BIN): tools/spinel_rbs_extract.c $(RBS_LIB) $(W32_OBJ)
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) -I$(RBS_INC) tools/spinel_rbs_extract.c $(RBS_LIB) -o $@
+	$(CC) $(CFLAGS) -I$(RBS_INC) tools/spinel_rbs_extract.c $(RBS_LIB) $(W32_OBJ) $(W32_LIBS) -o $@
 endif
 
 # ---- Runtime library (regexp + bigint + …) ----

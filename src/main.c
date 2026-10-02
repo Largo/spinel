@@ -145,7 +145,9 @@ static const char *win_slashes(const char *p) {
 static const char *temp_dir(void) {
   const char *t = getenv("TMPDIR");
 #if defined(_WIN32)
-  /* the C compiler is handed these paths, and it knows no /tmp */
+  /* the C compiler is handed these paths, and it knows no /tmp: a POSIX
+     spelling of $TMPDIR (an MSYS2 shell's) gives way to %TEMP% */
+  if (t && t[0] == '/') t = NULL;
   if (!t) t = getenv("TEMP");
   if (!t) t = getenv("TMP");
   if (!t) t = ".";

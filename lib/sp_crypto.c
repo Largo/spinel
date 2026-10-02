@@ -808,7 +808,8 @@ int sp_crypto_entropy(uint8_t *out, int nbytes) {
     arc4random_buf(out, nbytes);
     return 1;
 #elif defined(__wasi__) || defined(_WIN32)
-    /* the host's entropy through WASI's random_get; there is no device */
+    /* the host's entropy, through WASI's random_get or (Windows, lib/win32)
+       BCryptGenRandom; there is no device */
     return getentropy(out, (size_t)nbytes) == 0;
 #else
     /* getrandom(2) first: kernel-sourced, works where /dev/urandom is not

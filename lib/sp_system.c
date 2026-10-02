@@ -14,7 +14,7 @@
 #if defined(_WIN32) || defined(SP_USE_POSIX_SPAWN)
 #include <spawn.h>
 #if !defined(_WIN32)
-extern char **environ;
+extern char **environ;   /* the CRT declares it on Windows */
 #endif
 #endif
 
@@ -40,17 +40,12 @@ int sp_system_args(int argc, const char *const *argv) {
      cannot be started leaves $? at the 127 its failed exec exits with */
   pid_t pid = 0;
   {
-#if defined(_WIN32)
-    char *const *envp = NULL;
-#else
-    char *const *envp = environ;
-#endif
     int rc;
     if (argc == 1) {
       char *av[] = { (char *)"sh", (char *)"-c", (char *)argv[0], NULL };
-      rc = posix_spawn(&pid, "/bin/sh", NULL, NULL, av, envp);
+      rc = posix_spawn(&pid, "/bin/sh", NULL, NULL, av, environ);
     }
-    else rc = posix_spawnp(&pid, argv[0], NULL, NULL, (char *const *)argv, envp);
+    else rc = posix_spawnp(&pid, argv[0], NULL, NULL, (char *const *)argv, environ);
     if (rc != 0) { sp_last_status = 127 << 8; return FALSE; }
   }
 #else
