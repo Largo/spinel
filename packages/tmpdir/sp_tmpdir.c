@@ -168,10 +168,24 @@ static int tmpdir_usable(const char *p) {
    becomes "<cwd>/~/tmp", which is not a directory that exists, so the
    usability check on the expanded path rejects it and the answer is the
    /tmp fallback. */
+/* On Windows a path's root is "/" or a drive's "C:/", which ".." stops at
+   (the floor) and the walk starts after; elsewhere the floor and the start
+   are the 0 they always were. */
+#if defined(_WIN32)
+#define TMPDIR_FLOOR floor
+#define TMPDIR_I0 i0
+#else
+#define TMPDIR_FLOOR 0
+#define TMPDIR_I0 0
+#endif
 static const char *tmpdir_expand(const char *p) {
   char raw[PATH_MAX];
   size_t n = 0;
+#if defined(_WIN32)
+  if (!sp_file_path_root_len(p)) {
+#else
   if (p[0] != '/') {
+#endif
     if (!getcwd(raw, sizeof(raw)))
       sp_raise_cls("ArgumentError", "cannot expand a relative TMPDIR: getcwd failed");
     n = strlen(raw);
@@ -189,7 +203,11 @@ static const char *tmpdir_expand(const char *p) {
      than climbing above it -- "/.." is "/", as it is on the filesystem. */
   char out[PATH_MAX];
   size_t len = 0;
-  for (size_t i = 0; i < n; ) {
+#if defined(_WIN32)
+  size_t floor = 0, i0 = 0;
+  if (sp_file_path_root_len(raw) == 3) { out[0] = raw[0]; out[1] = ':'; len = floor = 2; i0 = 2; }
+#endif
+  for (size_t i = TMPDIR_I0; i < n; ) {
     while (i < n && raw[i] == '/') i++;
     size_t b = i;
     while (i < n && raw[i] != '/') i++;
@@ -197,15 +215,15 @@ static const char *tmpdir_expand(const char *p) {
     if (clen == 0) continue;
     if (clen == 1 && raw[b] == '.') continue;
     if (clen == 2 && raw[b] == '.' && raw[b + 1] == '.') {
-      while (len > 0 && out[len - 1] != '/') len--;
-      if (len > 0) len--;   /* drop the separator too */
+      while (len > TMPDIR_FLOOR && out[len - 1] != '/') len--;
+      if (len > TMPDIR_FLOOR) len--;   /* drop the separator too */
       continue;
     }
     out[len++] = '/';
     memcpy(out + len, raw + b, clen);
     len += clen;
   }
-  if (len == 0) out[len++] = '/';   /* every component cancelled: the root */
+  if (len == TMPDIR_FLOOR) out[len++] = '/';   /* every component cancelled: the root */
 
   char *r = sp_str_alloc_raw(len + 1);
   memcpy(r, out, len);
