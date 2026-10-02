@@ -31,3 +31,4 @@ File.chmod(0644, "#{dir}/e")
 FileUtils.copy_file(src, "#{dir}/e")
 p File.stat("#{dir}/e").mode.to_s(8)
 FileUtils.rm_rf(dir)
+# spinel: posix -- permission bits

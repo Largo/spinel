@@ -143,3 +143,4 @@ Dir.mktmpdir do |dir|
 
   File.delete(input, output, errout, notdir)
 end
+# spinel: posix -- lists /dev/fd

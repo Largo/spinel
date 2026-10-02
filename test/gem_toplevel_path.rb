@@ -4,3 +4,4 @@
 p ::Gem.win_platform?
 p RbConfig::CONFIG["ruby_version"].end_with?(".0")
 p RbConfig::CONFIG["ruby_version"].split(".")[0, 2] == RUBY_VERSION.split(".")[0, 2]
+# spinel: posix -- Gem.win_platform? is true on Windows, as in CRuby there

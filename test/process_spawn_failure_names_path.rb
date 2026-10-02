@@ -37,3 +37,4 @@ p $?.to_i >> 8
 # A spawn that succeeds after a failure is unaffected
 pid = Process.spawn("true")
 p Process.waitpid2(pid)[0] == pid
+# spinel: posix -- spawns /etc/passwd for EACCES

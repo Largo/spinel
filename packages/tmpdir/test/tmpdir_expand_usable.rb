@@ -32,3 +32,4 @@ ensure
   File.chmod(0o700, File.join(base, "ro")) rescue nil
   FileUtils.rm_rf(base)
 end
+# spinel: posix -- permission bits (a 0500 directory)

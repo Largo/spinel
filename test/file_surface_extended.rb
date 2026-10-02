@@ -59,3 +59,4 @@ p File.dirname("/a", 5)
 File.delete("/tmp/sp_f2_#{Process.pid}", "/tmp/sp_f0_#{Process.pid}")
 Dir.rmdir("/tmp/sp_f2dir_#{Process.pid}")
 puts "done"
+# spinel: posix -- File.absolute_path of "/a/b" is "C:/a/b" on Windows, as in CRuby there

@@ -32,3 +32,4 @@ p File.stat(path).mtime.nsec
 
 File.unlink(link)
 File.unlink(path)
+# spinel: posix -- NTFS keeps file times in 100 ns units

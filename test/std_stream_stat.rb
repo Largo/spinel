@@ -16,3 +16,4 @@ Dir.chdir("/tmp") do
   p [st.file?, st.size]
   File.delete(name)
 end
+# spinel: posix -- a file name starting with "<", which Windows does not allow

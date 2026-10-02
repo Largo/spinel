@@ -47,3 +47,4 @@ p Poison.sp_probe_clean_true
 p Poison.sp_probe_not(true)
 p Poison.sp_probe_not(false)
 p Poison.sp_probe_poison_false ? "truthy" : "falsy"
+# spinel: posix -- its asm is ELF's (.type, .size); PE/COFF assembles neither

@@ -125,3 +125,4 @@ ensure
   FileUtils.rm_rf(root) if defined?(FileUtils)
 end
 p Dir.exist?(root)
+# spinel: posix -- permission bits
