@@ -1,3 +1,4 @@
+# spinel: posix -- File.absolute_path of "/a/b" is "C:/a/b" on Windows, as in CRuby there
 File.write("/tmp/sp_f2_#{Process.pid}", "hello world")
 p File.ftype("/tmp/sp_f2_#{Process.pid}")
 Dir.mkdir("/tmp/sp_f2dir_#{Process.pid}") unless Dir.exist?("/tmp/sp_f2dir_#{Process.pid}")
