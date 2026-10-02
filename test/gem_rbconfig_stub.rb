@@ -3,3 +3,4 @@
 p Gem.win_platform?
 p RbConfig::CONFIG["host_os"].is_a?(String)
 p RbConfig::CONFIG["host_os"] =~ /darwin|linux/ ? true : false
+# spinel: posix -- expects RbConfig host_os to be darwin or linux

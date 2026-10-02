@@ -72,3 +72,4 @@ puts Other.strlen("hello!")
 puts LibC.getpid > 0
 puts LibM.cos(0.0).to_i
 puts Tiny.tiny_count(nil)
+# spinel: posix -- binds libc's fopen directly, which knows no /tmp

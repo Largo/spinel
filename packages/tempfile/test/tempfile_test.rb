@@ -93,3 +93,4 @@ end
 # caller asking for 0644 still gets a file nobody else can open.
 Tempfile.create("mode") { |f| p (File.stat(f.path).mode & 0o777).to_s(8) }
 Tempfile.create("mode", nil, perm: 0644) { |f| p (File.stat(f.path).mode & 0o777).to_s(8) }
+# spinel: posix -- permission bits (mode 0600)

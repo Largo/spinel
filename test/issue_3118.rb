@@ -6,3 +6,4 @@ p File.exist?(p001)
 File.delete(p001)
 p File.exist?(p001)
 p File.exist?("/tmp")
+# spinel: posix -- File.mkfifo; Windows has no FIFOs

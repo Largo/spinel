@@ -77,3 +77,4 @@ ensure
   Dir.rmdir(outer)
 end
 p Dir.exist?(outer)
+# spinel: posix -- permission bits (world-writable, sticky)

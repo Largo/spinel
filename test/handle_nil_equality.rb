@@ -31,3 +31,4 @@ r.close
 w.close
 f.close
 d.close
+# spinel: posix -- opens /etc/hosts

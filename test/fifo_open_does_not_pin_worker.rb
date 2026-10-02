@@ -46,3 +46,4 @@ puts "missing #{begin; File.open(File.join(dir, "absent")); "no raise"; rescue =
 [lonely, plain].each { |p| File.delete(p) rescue nil }
 Dir.rmdir(dir) rescue nil
 puts "end"
+# spinel: posix -- opens a FIFO (File.mkfifo)

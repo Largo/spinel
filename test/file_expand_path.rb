@@ -8,3 +8,4 @@ puts File.expand_path("a/../b/./c", "/root")
 puts File.expand_path("", "/tmp")
 puts File.expand_path("/")
 puts File.expand_path("p/q/../../r", "/base")
+# spinel: posix -- File.expand_path of "/a/b" is "C:/a/b" on Windows, as in CRuby there

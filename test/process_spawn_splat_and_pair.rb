@@ -27,3 +27,4 @@ begin
 rescue ArgumentError => e
   p e
 end
+# spinel: posix -- chdir: "/" is the drive's root on Windows, which MSYS's pwd prints as /c
