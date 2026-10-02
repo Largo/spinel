@@ -23,10 +23,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(_WIN64) && defined(__x86_64__)
+  /* Windows x64 is another ABI, and the switch also moves the TEB's stack
+     bounds: lib/win32/sp_win32_ctx.c */
+  #define SP_FIBER_ASM 0
+  #define SP_FIBER_WIN64 1
+#elif defined(__x86_64__) || defined(__aarch64__)
   #define SP_FIBER_ASM 1
 #else
   #define SP_FIBER_ASM 0
+#endif
+#ifndef SP_FIBER_WIN64
+  #define SP_FIBER_WIN64 0
 #endif
 
 #if SP_FIBER_ASM
@@ -56,6 +64,15 @@ static inline void sp_ctx_make(sp_fiber_ctx *ctx, void *base, size_t size,
   s[11] = (void *)entry;                 /* x30 (lr) */
   ctx->sp = s;
 #endif
+}
+
+#elif SP_FIBER_WIN64
+
+typedef struct sp_fiber_ctx { void *sp; } sp_fiber_ctx;
+void sp_w32_ctx_make(sp_fiber_ctx *ctx, void *base, size_t size, void (*entry)(void));
+static inline void sp_ctx_make(sp_fiber_ctx *ctx, void *base, size_t size,
+                               void (*entry)(void)) {
+  sp_w32_ctx_make(ctx, base, size, entry);
 }
 
 #else  /* portable fallback: POSIX ucontext */

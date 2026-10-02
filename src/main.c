@@ -47,7 +47,15 @@ extern const char *g_ext_feature;
 extern char *g_ext_header_text;
 extern char *g_ext_shim_text;
 #define PATH_SEP '/'
+/* Native Windows: the POSIX calls below reach the lib/win32 shim, which the
+   compiler is built against as the runtime is; what is left here is what
+   the program's own build needs said differently -- gcc, not cc; the temp
+   directory; the .exe; the shim's headers and import libraries. */
+#if defined(_WIN32)
+#define EXE_SUFFIX ".exe"
+#else
 #define EXE_SUFFIX ""
+#endif
 
 /* Defined in spinel_parse.c (compiled with -DSPINEL_PARSE_AS_LIB). */
 char *sp_parse_file_to_text(const char *source_file, const char *argv0);
@@ -121,8 +129,30 @@ static int proc_id(void) {
   return (int)getpid();
 }
 
+#if defined(_WIN32)
+/* A Windows path as the program's C will carry it: slashes, which Windows
+   takes as separators too and which CRuby there reports. A backslash in a
+   file name the C names -- #line, __FILE__ -- is an escape sequence. */
+static const char *win_slashes(const char *p) {
+  if (!p || !strchr(p, '\\')) return p;
+  char *d = strdup(p);
+  if (!d) return p;
+  for (char *c = d; *c; c++) if (*c == '\\') *c = '/';
+  return d;
+}
+#endif
+
 static const char *temp_dir(void) {
   const char *t = getenv("TMPDIR");
+#if defined(_WIN32)
+  /* the C compiler is handed these paths, and it knows no /tmp */
+  if (!t) t = getenv("TEMP");
+  if (!t) t = getenv("TMP");
+  if (!t) t = ".";
+  static const char *slashed = NULL;
+  if (!slashed) slashed = win_slashes(t);
+  t = slashed;
+#endif
   if (!t) t = "/tmp";
   return t;
 }
@@ -406,7 +436,11 @@ int main(int argc, char **argv) {
      (and without the allocator flag spin appends after them). */
   const char **link_extra = malloc(sizeof(const char *) * (size_t)(argc > 0 ? argc : 1));
   int n_link_extra = 0;
+#if defined(_WIN32)
+  const char *cc_cmd = "gcc";
+#else
   const char *cc_cmd = "cc";
+#endif
   const char *opt_level = "2";
   /* --target=wasm32-wasi: the program is a WebAssembly module for a WASI
      host (wasmtime, Node's WASI, a browser shim), built by the wasi-sdk's
@@ -609,6 +643,10 @@ int main(int argc, char **argv) {
   free(eval_src.p);
 
   if (!source) { usage(); return 1; }
+#if defined(_WIN32)
+  source = win_slashes(source);
+  if (output) output = win_slashes(output);
+#endif
   /* -O0 / -O1 (and --debug) build the TU unoptimised: the generated program
      asks for larger fiber stacks (#4496). -Os / -Og and anything else keep
      the -O2 assumption. */
@@ -1032,6 +1070,14 @@ int main(int argc, char **argv) {
     static const char *const wcfl[] = { "-mllvm", "-wasm-enable-sjlj", "-mllvm", "-wasm-use-legacy-eh=false", "-Wl,-z,stack-size=8388608" };
     for (size_t wi = 0; wi < sizeof wcfl / sizeof wcfl[0]; wi++) { s_add(&cmd, wcfl[wi]); s_add(&cmd, " "); bi_put(&bi, "cflag", wcfl[wi]); }
   }
+#if defined(_WIN32)
+  /* what common.mk gives the runtime archive on Windows (W32_FLAGS) */
+  if (!target_wasi) {
+    snprintf(tmp, sizeof tmp, "-I\"%s%cwin32\" -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN ", lib_dir, PATH_SEP); s_add(&cmd, tmp);
+    { char wi[4096]; snprintf(wi, sizeof wi, "%s%cwin32", lib_dir, PATH_SEP); bi_put(&bi, "include", wi); }
+    bi_put(&bi, "define", "-D_FILE_OFFSET_BITS=64"); bi_put(&bi, "define", "-DWIN32_LEAN_AND_MEAN");
+  }
+#endif
   /* Compile the generated TU with the same threading define as the mt runtime
      archive it links, so the per-worker SP_TLS globals (sp_gc_roots, ...) it
      references through the runtime headers get the matching thread-local
@@ -1161,6 +1207,15 @@ int main(int argc, char **argv) {
       bi_put(&bi, "lib", link_extra[li]);
     }
   if (uses_threads) { s_add(&cmd, "-lpthread "); bi_put(&bi, "lib", "-lpthread"); }
+#if defined(_WIN32)
+  /* the shim's import libraries; MinGW's own runtime linked in, so the
+     program needs no DLL beside it; an 8 MB main stack as on Linux */
+  if (!target_wasi) {
+    s_add(&cmd, "-static -lws2_32 -lbcrypt -Wl,--stack,8388608 ");
+    bi_put(&bi, "lib", "-lws2_32"); bi_put(&bi, "lib", "-lbcrypt");
+    bi_put(&bi, "lib", "-static"); bi_put(&bi, "lib", "-Wl,--stack,8388608");
+  }
+#endif
   s_add(&cmd, ov_define); s_add(&cmd, " ");
   bi_put(&bi, "define", ov_define);
   if (want_g) s_add(&cmd, "-g ");

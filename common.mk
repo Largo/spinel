@@ -8,6 +8,19 @@
 -include $(dir $(lastword $(MAKEFILE_LIST)))local.mk
 
 CC       ?= cc
+# Native Windows (MSYS2's MinGW-w64 gcc, UCRT): there is no `cc`, and every
+# compile sees lib/win32 -- the POSIX headers MinGW leaves out or gets wrong,
+# ahead of its own (see lib/win32/sp_win32.h). 64-bit file offsets so
+# st_size and lseek are; the programs and the compiler link the winsock and
+# CNG import libraries the shim calls.
+ifeq ($(OS),Windows_NT)
+  ifeq ($(origin CC),default)
+    CC = gcc
+  endif
+  W32_FLAGS = -Ilib/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN
+  W32_LIBS  = -lws2_32 -lbcrypt
+  W32_HDRS  = $(wildcard lib/win32/*.h lib/win32/*/*.h)
+endif
 # Auto-wrap CC with sccache or ccache when present. Skip when CC is
 # already wrapped -- the substring guard catches both "ccache" and
 # "sccache" since "ccache" is a substring of "sccache", so CI's
@@ -48,13 +61,13 @@ endif
 # runtime objects, the packages, bench) -- src/main.c says the same on the
 # generated program's own command line.
 FP_FLAGS = -ffp-contract=off
-CFLAGS   = $(OPT) -Wno-all -Wno-unknown-warning-option -Wno-alloc-size-larger-than -Wno-format-truncation $(FP_FLAGS)
+CFLAGS   = $(OPT) -Wno-all -Wno-unknown-warning-option -Wno-alloc-size-larger-than -Wno-format-truncation $(FP_FLAGS) $(W32_FLAGS)
 
 # The product build -- bin/spinel, libspinel_rt.a, and the generated
 # programs -- uses CFLAGS and never used LTO, so there is no LTO toggle.
 
 # Per-function sections let the linker strip unused bigint/regexp code.
-SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS)
+SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(W32_FLAGS)
 # The target's word width, asked of the C compiler: 32 or 64. A 32-bit
 # target (`make CC='cc -m32'` on a 64-bit host, or a 32-bit host) gets a
 # 32-bit sp_int (lib/sp_types.h) and two things a Ruby needs there: 64-bit
@@ -74,6 +87,13 @@ ifeq ($(shell uname -s),Darwin)
   GC_FLAGS = -Wl,-dead_strip
 else
   GC_FLAGS = -Wl,--gc-sections
+endif
+# Windows: the shim's import libraries on every link, everything else
+# static (a program needs no MinGW DLL beside it), and an 8 MB main-thread
+# stack as Linux gives one (Windows' default is 1 MB). The compiler itself
+# recurses deeper and gets 64 MB (SPINEL_LDFLAGS in the Makefile).
+ifeq ($(OS),Windows_NT)
+  LDFLAGS += -static $(W32_LIBS) -Wl,--stack,8388608
 endif
 
 # Wrapper around the system `timeout` that always returns GNU coreutils'

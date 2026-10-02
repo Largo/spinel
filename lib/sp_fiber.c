@@ -129,7 +129,7 @@ __asm__(
   "  ret\n"
 );
 #endif
-#else  /* ucontext fallback */
+#elif !SP_FIBER_WIN64  /* ucontext fallback; Windows x64's is in lib/win32 */
 void sp_ctx_swap(sp_fiber_ctx *from, sp_fiber_ctx *to) { swapcontext(&from->uc, &to->uc); }
 #endif
 

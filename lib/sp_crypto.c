@@ -807,7 +807,7 @@ int sp_crypto_entropy(uint8_t *out, int nbytes) {
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
     arc4random_buf(out, nbytes);
     return 1;
-#elif defined(__wasi__)
+#elif defined(__wasi__) || defined(_WIN32)
     /* the host's entropy through WASI's random_get; there is no device */
     return getentropy(out, (size_t)nbytes) == 0;
 #else

@@ -267,7 +267,7 @@ build/rbs/%.o: $(RBS_DIR)/src/%.c
 # `spinel` is the single binary: it emits C and then drives cc to link it.
 # (SPINEL itself is defined above, just before the `all` target.)
 
-SPINEL_HDRS = src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h
+SPINEL_HDRS = src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h $(W32_HDRS)
 build/csrc/analyze_desugar.o build/csrc-work/analyze_desugar.o build/csrc/codegen_call.o build/csrc-work/codegen_call.o: $(wildcard src/*_method_names.inc)
 SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/compiler.o \
                build/csrc/ffi_spec.o \
@@ -340,7 +340,7 @@ build/csrc/codegen_util.o: build/csrc/sp_rt_names.h
 
 FORCE:
 
-build/csrc/sp_parse_lib.o: src/spinel_parse.c src/sp_macro.c $(PRISM_LIB) | build/csrc
+build/csrc/sp_parse_lib.o: src/spinel_parse.c src/sp_macro.c $(PRISM_LIB) $(W32_HDRS) | build/csrc
 	$(CC) $(CFLAGS) -I$(PRISM_INC) -c src/spinel_parse.c -o $@
 
 # The compiler links the regexp engine so it can compile a literal at build
@@ -362,9 +362,31 @@ build/csrc/re_lit_check.o: src/re_lit_check.c $(RE_HDRS) | build/csrc
 RE_SRC = lib/regexp/re_compile.c lib/regexp/re_exec.c lib/regexp/re_utf8.c lib/regexp/unicase.c lib/regexp/re_spinel.c
 RE_OBJ = $(patsubst lib/regexp/%.c,build/regexp/%.o,$(RE_SRC))
 
-$(SPINEL): $(SPINEL_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB)
+# Windows: the POSIX shim (lib/win32) is part of the runtime archive and of
+# the compiler, which calls the same POSIX names; the compiler's deep
+# recursion wants a bigger stack than a program's.
+ifeq ($(OS),Windows_NT)
+W32_SRC = lib/win32/sp_win32.c lib/win32/sp_win32_net.c lib/win32/sp_win32_ctx.c
+W32_OBJ = $(patsubst lib/win32/%.c,build/win32/%.o,$(W32_SRC))
+W32_MT_OBJ = $(patsubst lib/win32/%.c,build/mt/win32/%.o,$(W32_SRC))
+SPINEL_LDFLAGS = -Wl,--stack,67108864
+# The shim runs a shell command line (/bin/sh -c CMD) under cmd.exe, as
+# CRuby on Windows does; the corpus is written for a POSIX sh, and the
+# harness runs under MSYS2's, so its programs get that one (SPINEL_SHELL).
+export SPINEL_SHELL := $(shell cygpath -m /usr/bin/sh 2>/dev/null)
+# every object that includes a runtime header sees lib/win32 too
+$(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS): $(W32_HDRS)
+build/win32/%.o: lib/win32/%.c $(W32_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) $(SEC_FLAGS) $< -o $@
+build/mt/win32/%.o: lib/win32/%.c $(W32_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) $(SEC_FLAGS) $(MT_DEF) $< -o $@
+endif
+
+$(SPINEL): $(SPINEL_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(W32_OBJ)
 	@mkdir -p bin
-	$(CC) $(CFLAGS) $(SPINEL_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) -lm $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(SPINEL_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(W32_OBJ) -lm $(LDFLAGS) $(SPINEL_LDFLAGS) -o $@
 	@# Dev convenience: a repo-root `./spinel` pointing at the built binary
 	@# (the installed command is `spinel` too). Best-effort; gitignored.
 	@ln -sf $@ spinel 2>/dev/null || cp $@ spinel 2>/dev/null || true
@@ -391,7 +413,7 @@ $(SPINEL_WORK): $(SPINEL_WORK_OBJ) build/csrc/sp_parse_lib.o build/csrc/re_lit_c
 # and BSDs use 399, which would be misclassified. Built once from C.
 $(SPINEL_TIMEOUT): scripts/spinel-timeout.c
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) $< -o $@
+	$(CC) $(CFLAGS) $< $(if $(filter Windows_NT,$(OS)),-municode) -o $@
 
 # ---- RBS extractor ----
 # Reads sig/**/*.rbs, emits the seed-file format spinel_analyze consumes
@@ -424,7 +446,7 @@ build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
 	@mkdir -p build/regexp
 	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
 
-RT_HDRS = $(wildcard lib/*.h lib/regexp/*.h lib/regexp/*.inc lib/regexp/shim/*.h lib/regexp/shim/mruby/*.h)
+RT_HDRS = $(wildcard lib/*.h lib/regexp/*.h lib/regexp/*.inc lib/regexp/shim/*.h lib/regexp/shim/mruby/*.h) $(W32_HDRS)
 
 # One rule for every lib/*.c object. The per-object header lists here used to be
 # written by hand and had drifted: build/sp_array.o never named lib/sp_str.h,
@@ -526,7 +548,7 @@ SP_RT_LIB = lib/libspinel_rt.a
 
 RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_string sp_inspect sp_array sp_str sp_str_crypt sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_process sp_process_status
 
-$(SP_RT_LIB): $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(RT_MEMBERS)))
+$(SP_RT_LIB): $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(RT_MEMBERS))) $(W32_OBJ)
 	ar rcs $@ $^
 
 # ---- Threaded runtime variant (-DSP_THREADS) ----
@@ -552,7 +574,7 @@ build/mt/%.o: lib/%.c $(RT_HDRS)
 
 RE_MT_OBJ = $(patsubst lib/regexp/%.c,build/mt/regexp/%.o,$(RE_SRC))
 
-$(SP_RT_MT_LIB): $(RE_MT_OBJ) $(addprefix build/mt/,$(addsuffix .o,$(RT_MEMBERS)))
+$(SP_RT_MT_LIB): $(RE_MT_OBJ) $(addprefix build/mt/,$(addsuffix .o,$(RT_MEMBERS))) $(W32_MT_OBJ)
 	ar rcs $@ $^
 
 # ---- ThreadSanitizer build of the threaded runtime (Phase 1 validation) ----
@@ -738,6 +760,12 @@ endif
 ifeq ($(SPINEL_INT_BITS),32)
 TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' test/*.rb),$(TESTS))
 endif
+# Native Windows has no /proc, no permission bits, no POSIX user database and
+# no /bin: a test that asserts what only a POSIX system answers says so with a
+# `# spinel: posix -- <why>` line, and is not run there.
+ifeq ($(OS),Windows_NT)
+TESTS := $(filter-out $(shell grep -l '^\# spinel: posix' test/*.rb),$(TESTS))
+endif
 # TEST_SHARD=k/n runs the k-th of n slices of the corpus (1-based), the
 # slice taken by position in the sorted list so every test lands in exactly
 # one: CI runs the slices as parallel jobs, since the corpus is what the
@@ -785,6 +813,9 @@ PKG_TESTS := $(filter-out packages/ffi/test/%.rb packages/fiddle/test/%.rb,$(PKG
 endif
 ifeq ($(SPINEL_INT_BITS),32)   # the same first-line marker as test/*.rb
 PKG_TESTS := $(filter-out $(shell grep -l '^\# spinel: int64' packages/*/test/*.rb),$(PKG_TESTS))
+endif
+ifeq ($(OS),Windows_NT)
+PKG_TESTS := $(filter-out $(shell grep -l '^\# spinel: posix' packages/*/test/*.rb),$(PKG_TESTS))
 endif
 ifneq ($(TEST_SHARD),)
 PKG_TESTS := $(call shard_pick,$(PKG_TESTS))
@@ -839,7 +870,7 @@ PCH_ROOT := build/pch/$(CC_KIND)$(call sp_pathify,$(OPT))$(if $(SP_OV_DEFINE),pr
 PCH_FLAGS = $(CFLAGS) $(SP_OV_DEFINE) -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS)
 PCH_PLAIN  := $(PCH_ROOT)/plain/spinel_rt.h.gch
 PCH_NOPOLY := $(PCH_ROOT)/nopoly/spinel_rt.h.gch
-SP_LIB_HDRS := $(wildcard lib/*.h)
+SP_LIB_HDRS := $(wildcard lib/*.h) $(W32_HDRS)
 
 $(PCH_PLAIN): $(SP_LIB_HDRS)
 	@mkdir -p $(@D)
@@ -2977,6 +3008,10 @@ install: all bin/spin
 	install -d $(SPNLDIR)/lib/wasi/sys
 	for h in lib/wasi/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/; done
 	for h in lib/wasi/sys/*.h; do install -m 644 $$h $(SPNLDIR)/lib/wasi/sys/; done
+	@# The Windows shim headers likewise (lib/win32): a program compiled by an
+	@# installed Windows toolchain includes them; elsewhere they are inert.
+	for d in . sys netinet arpa; do install -d $(SPNLDIR)/lib/win32/$$d; \
+	  for h in lib/win32/$$d/*.h; do install -m 644 $$h $(SPNLDIR)/lib/win32/$$d/; done; done
 	@if [ -f $(SP_RT_WASI_LIB) ]; then \
 	  install -d $(SPNLDIR)/lib/wasm32-wasi; \
 	  install -m 644 $(SP_RT_WASI_LIB) $(SPNLDIR)/lib/wasm32-wasi/; \
