@@ -2433,6 +2433,25 @@ end
 
 # --- main --------------------------------------------------------------------
 
+# Native Windows: spin's build steps are POSIX shell command lines, and a
+# shell command there runs under cmd.exe unless SPINEL_SHELL names a POSIX sh
+# (docs/windows.md). Name the one on PATH -- MSYS2's or Git for Windows' --
+# rather than fail on the first `mkdir -p`.
+if RUBY_PLATFORM.include?("mingw") && ENV["SPINEL_SHELL"].to_s == ""
+  found = ""
+  ENV["PATH"].to_s.split(";").each do |dir|
+    next if dir == "" || found != ""
+    cand = File.join(dir.tr("\\", "/"), "sh.exe")
+    found = cand if File.file?(cand)
+  end
+  if found == ""
+    $stderr.puts "spin: on Windows spin runs its build steps under a POSIX sh, and none is on PATH:"
+    $stderr.puts "spin: put MSYS2's usr/bin (or Git for Windows' bin) on PATH, or set SPINEL_SHELL to its sh.exe"
+    exit(1)
+  end
+  ENV["SPINEL_SHELL"] = found
+end
+
 # --verbose belongs to spin and only to spin: strip it from the part of
 # ARGV before the `--` separator, leaving any --verbose after `--` in
 # `rest` so it reaches the program (e.g. `spin run app -- --verbose`
