@@ -91,6 +91,7 @@ int sp_w32_is_socket_handle(HANDLE h);
 #undef open
 #undef mkdir
 #undef chmod
+#undef strerror
 #undef nanosleep
 #undef execv
 #undef execvp
@@ -101,6 +102,106 @@ int sp_w32_is_socket_handle(HANDLE h);
 /* ===================================================================== */
 /* errno from a Win32 error                                              */
 /* ===================================================================== */
+
+/* glibc's strerror texts */
+char *sp_w32_strerror(int e) {
+  switch (e) {
+    case 0: return (char *)"Success";
+    case EPERM: return (char *)"Operation not permitted";
+    case ENOENT: return (char *)"No such file or directory";
+    case ESRCH: return (char *)"No such process";
+    case EINTR: return (char *)"Interrupted system call";
+    case EIO: return (char *)"Input/output error";
+    case ENXIO: return (char *)"No such device or address";
+    case E2BIG: return (char *)"Argument list too long";
+    case ENOEXEC: return (char *)"Exec format error";
+    case EBADF: return (char *)"Bad file descriptor";
+    case ECHILD: return (char *)"No child processes";
+    case EAGAIN: return (char *)"Resource temporarily unavailable";
+    case ENOMEM: return (char *)"Cannot allocate memory";
+    case EACCES: return (char *)"Permission denied";
+    case EFAULT: return (char *)"Bad address";
+    case EBUSY: return (char *)"Device or resource busy";
+    case EEXIST: return (char *)"File exists";
+    case EXDEV: return (char *)"Invalid cross-device link";
+    case ENODEV: return (char *)"No such device";
+    case ENOTDIR: return (char *)"Not a directory";
+    case EISDIR: return (char *)"Is a directory";
+    case EINVAL: return (char *)"Invalid argument";
+    case ENFILE: return (char *)"Too many open files in system";
+    case EMFILE: return (char *)"Too many open files";
+    case ENOTTY: return (char *)"Inappropriate ioctl for device";
+    case EFBIG: return (char *)"File too large";
+    case ENOSPC: return (char *)"No space left on device";
+    case ESPIPE: return (char *)"Illegal seek";
+    case EROFS: return (char *)"Read-only file system";
+    case EMLINK: return (char *)"Too many links";
+    case EPIPE: return (char *)"Broken pipe";
+    case EDOM: return (char *)"Numerical argument out of domain";
+    case ERANGE: return (char *)"Numerical result out of range";
+    case EDEADLK: return (char *)"Resource deadlock avoided";
+    case ENAMETOOLONG: return (char *)"File name too long";
+    case ENOLCK: return (char *)"No locks available";
+    case ENOSYS: return (char *)"Function not implemented";
+    case ENOTEMPTY: return (char *)"Directory not empty";
+    case EILSEQ: return (char *)"Invalid or incomplete multibyte or wide character";
+    case EADDRINUSE: return (char *)"Address already in use";
+    case EADDRNOTAVAIL: return (char *)"Cannot assign requested address";
+    case EAFNOSUPPORT: return (char *)"Address family not supported by protocol";
+    case EALREADY: return (char *)"Operation already in progress";
+    case ECANCELED: return (char *)"Operation canceled";
+    case ECONNABORTED: return (char *)"Software caused connection abort";
+    case ECONNREFUSED: return (char *)"Connection refused";
+    case ECONNRESET: return (char *)"Connection reset by peer";
+    case EDESTADDRREQ: return (char *)"Destination address required";
+    case EHOSTUNREACH: return (char *)"No route to host";
+    case EINPROGRESS: return (char *)"Operation now in progress";
+    case EISCONN: return (char *)"Transport endpoint is already connected";
+    case ELOOP: return (char *)"Too many levels of symbolic links";
+    case EMSGSIZE: return (char *)"Message too long";
+    case ENETDOWN: return (char *)"Network is down";
+    case ENETRESET: return (char *)"Network dropped connection on reset";
+    case ENETUNREACH: return (char *)"Network is unreachable";
+    case ENOBUFS: return (char *)"No buffer space available";
+    case ENOPROTOOPT: return (char *)"Protocol not available";
+    case ENOTCONN: return (char *)"Transport endpoint is not connected";
+    case ENOTSOCK: return (char *)"Socket operation on non-socket";
+    case ENOTSUP: return (char *)"Operation not supported";
+    case EOVERFLOW: return (char *)"Value too large for defined data type";
+    case EPROTONOSUPPORT: return (char *)"Protocol not supported";
+    case EPROTOTYPE: return (char *)"Protocol wrong type for socket";
+    case ETIMEDOUT: return (char *)"Connection timed out";
+    case ETXTBSY: return (char *)"Text file busy";
+    case EOWNERDEAD: return (char *)"Owner died";
+    case ENOTRECOVERABLE: return (char *)"State not recoverable";
+    case EBADMSG: return (char *)"Bad message";
+    case EIDRM: return (char *)"Identifier removed";
+    case ENODATA: return (char *)"No data available";
+    case ENOLINK: return (char *)"Link has been severed";
+    case ENOMSG: return (char *)"No message of desired type";
+    case ENOSR: return (char *)"Out of streams resources";
+    case ENOSTR: return (char *)"Device not a stream";
+    case ETIME: return (char *)"Timer expired";
+    case EPROTO: return (char *)"Protocol error";
+    case ESTALE: return (char *)"Stale file handle";
+    case EDQUOT: return (char *)"Disk quota exceeded";
+    case ENOTBLK: return (char *)"Block device required";
+    case EUSERS: return (char *)"Too many users";
+    case ESHUTDOWN: return (char *)"Cannot send after transport endpoint shutdown";
+    case ETOOMANYREFS: return (char *)"Too many references: cannot splice";
+    case EHOSTDOWN: return (char *)"Host is down";
+    case EPFNOSUPPORT: return (char *)"Protocol family not supported";
+    case ESOCKTNOSUPPORT: return (char *)"Socket type not supported";
+    case EREMOTE: return (char *)"Object is remote";
+    case EMULTIHOP: return (char *)"Multihop attempted";
+    case ENOMEDIUM: return (char *)"No medium found";
+    default: {
+      static __thread char buf[32];
+      snprintf(buf, sizeof buf, "Unknown error %d", e);
+      return buf;
+    }
+  }
+}
 
 int sp_w32_errno_of(DWORD e) {
   switch (e) {
@@ -145,6 +246,47 @@ int sp_w32_errno_of(DWORD e) {
 }
 static int sp_w32_fail(void) { errno = sp_w32_errno_of(GetLastError()); return -1; }
 
+/* The errno POSIX would give a path Windows only says "not found" or
+   "invalid" for: ENAMETOOLONG for a component past NAME_MAX, ENOTDIR when
+   a component before the last is a file -- or when the path is one and a
+   directory was wanted (chdir, opendir). */
+static int sp_w32_path_errno(const wchar_t *w, int e, int want_dir) {
+  if (!w || (e != ENOENT && e != EINVAL && e != ENOTDIR)) return e;
+  /* a symlink that resolves to itself (or round a cycle) */
+  {
+    HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    else if (GetLastError() == ERROR_CANT_RESOLVE_FILENAME) return ELOOP;
+  }
+  if (e == ENOTDIR) return e;
+  size_t comp = 0;
+  for (const wchar_t *c = w; ; c++) {
+    if (*c == 0 || *c == L'\\' || *c == L'/') { if (comp > 255) return ENAMETOOLONG; comp = 0; if (!*c) break; }
+    else comp++;
+  }
+  size_t n = wcslen(w);
+  wchar_t *buf = (wchar_t *)malloc(sizeof(wchar_t) * (n + 1));
+  if (!buf) return e;
+  wcscpy(buf, w);
+  int r = e;
+  for (size_t i = 1; i < n; i++) {
+    if (buf[i] != L'\\' && buf[i] != L'/') continue;
+    if (i == 2 && buf[1] == L':') continue;   /* a drive's root */
+    wchar_t sv = buf[i]; buf[i] = 0;
+    DWORD a = GetFileAttributesW(buf);
+    buf[i] = sv;
+    if (a == INVALID_FILE_ATTRIBUTES) break;
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) { r = ENOTDIR; break; }
+  }
+  if (r == e && want_dir) {
+    DWORD a = GetFileAttributesW(w);
+    if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) r = ENOTDIR;
+  }
+  free(buf);
+  return r;
+}
+
 /* ===================================================================== */
 /* UTF-8 <-> UTF-16 and the POSIX spellings of paths                      */
 /* ===================================================================== */
@@ -154,7 +296,35 @@ static int sp_w32_fail(void) { errno = sp_w32_errno_of(GetLastError()); return -
 /* A path as Windows wants it: UTF-16, /dev/null as NUL. A caller passes a
    buffer; one too small for the path gets a malloc'd one (freed by
    sp_w32_wfree). NULL with errno set when the text is not UTF-8. */
+/* A path past MAX_PATH reaches the file only in its \\?\ form: absolute,
+   backslashed, no "." or "..". POSIX has no such edge (a tree a hundred
+   levels deep is ordinary there), so a long one is rewritten that way. */
+static wchar_t *sp_w32_long(wchar_t *w, wchar_t *buf) {
+  if (wcslen(w) < 240 || !wcsncmp(w, L"\\\\?\\", 4)) return w;
+  DWORD n = GetFullPathNameW(w, 0, NULL, NULL);
+  if (n == 0) return w;
+  wchar_t *full = (wchar_t *)malloc(sizeof(wchar_t) * (n + 8));
+  if (!full) return w;
+  int unc = 0;
+  wcscpy(full, L"\\\\?\\");
+  DWORD k = GetFullPathNameW(w, n, full + 4, NULL);
+  if (k == 0 || k >= n) { free(full); return w; }
+  if (!wcsncmp(full + 4, L"\\\\", 2)) unc = 1;
+  if (unc) {   /* \\server\share -> \\?\UNC\server\share */
+    memmove(full + 8, full + 6, sizeof(wchar_t) * (wcslen(full + 6) + 1));
+    memcpy(full + 4, L"UNC\\", sizeof(wchar_t) * 4);
+  }
+  if (w != buf) free(w);
+  return full;
+}
+
+static wchar_t *sp_w32_wpath_short(const char *p, wchar_t *buf, size_t cap);
 static wchar_t *sp_w32_wpath(const char *p, wchar_t *buf, size_t cap) {
+  wchar_t *w = sp_w32_wpath_short(p, buf, cap);
+  return w ? sp_w32_long(w, buf) : NULL;
+}
+
+static wchar_t *sp_w32_wpath_short(const char *p, wchar_t *buf, size_t cap) {
   if (!p) { errno = EFAULT; return NULL; }
   if (strcmp(p, "/dev/null") == 0) p = "NUL";
   /* /tmp is the system's temporary directory, as MSYS2 and Cygwin have it:
@@ -315,8 +485,8 @@ int sp_w32_open(const char *path, int flags, ...) {
   HANDLE h = CreateFileW(w, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                          &sa, disp, fl, NULL);
   DWORD err = GetLastError();
+  if (h == INVALID_HANDLE_VALUE) { errno = sp_w32_path_errno(w, sp_w32_errno_of(err), 0); sp_w32_wfree(w, wb); return -1; }
   sp_w32_wfree(w, wb);
-  if (h == INVALID_HANDLE_VALUE) { errno = sp_w32_errno_of(err); return -1; }
   /* TRUNCATE_EXISTING needs write access, which O_RDONLY|O_TRUNC lacks --
      POSIX leaves that combination undefined; the file is left as it is */
   int cf = _O_BINARY | (flags & O_APPEND ? _O_APPEND : 0) |
@@ -331,6 +501,7 @@ int sp_w32_mkdir(const char *path, int mode) {
   wchar_t wb[SP_W32_WBUF], *w = sp_w32_wpath(path, wb, SP_W32_WBUF);
   if (!w) return -1;
   int r = _wmkdir(w);
+  if (r != 0) errno = sp_w32_path_errno(w, errno, 0);
   sp_w32_wfree(w, wb);
   return r;
 }
@@ -338,7 +509,12 @@ int sp_w32_mkdir(const char *path, int mode) {
 int sp_w32_chdir(const char *path) {
   wchar_t wb[SP_W32_WBUF], *w = sp_w32_wpath(path, wb, SP_W32_WBUF);
   if (!w) return -1;
-  int r = _wchdir(w);
+  int r = 0;
+  if (!SetCurrentDirectoryW(w)) {
+    DWORD e = GetLastError();
+    errno = sp_w32_path_errno(w, e == ERROR_DIRECTORY ? ENOTDIR : sp_w32_errno_of(e), 1);
+    r = -1;
+  }
   sp_w32_wfree(w, wb);
   return r;
 }
@@ -361,8 +537,8 @@ int sp_w32_access(const char *path, int mode) {
   wchar_t wb[SP_W32_WBUF], *w = sp_w32_wpath(path, wb, SP_W32_WBUF);
   if (!w) return -1;
   DWORD a = GetFileAttributesW(w);
+  if (a == INVALID_FILE_ATTRIBUTES) { errno = sp_w32_path_errno(w, sp_w32_errno_of(GetLastError()), 0); sp_w32_wfree(w, wb); return -1; }
   sp_w32_wfree(w, wb);
-  if (a == INVALID_FILE_ATTRIBUTES) return sp_w32_fail();
   if ((mode & W_OK) && (a & FILE_ATTRIBUTE_READONLY) && !(a & FILE_ATTRIBUTE_DIRECTORY)) { errno = EACCES; return -1; }
   if ((mode & X_OK) && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
     /* executable means a program Windows would run */
@@ -392,7 +568,7 @@ int sp_w32_unlink(const char *path) {
     if (e == ERROR_ACCESS_DENIED && a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY) &&
         SetFileAttributesW(w, a & ~FILE_ATTRIBUTE_READONLY)) {
       if (!DeleteFileW(w)) { e = GetLastError(); SetFileAttributesW(w, a); errno = sp_w32_errno_of(e); r = -1; }
-    } else { errno = sp_w32_errno_of(e); r = -1; }
+    } else { errno = sp_w32_path_errno(w, sp_w32_errno_of(e), 0); r = -1; }
   }
   sp_w32_wfree(w, wb);
   return r;
@@ -404,7 +580,7 @@ int sp_w32_rmdir(const char *path) {
   int r = 0;
   if (!RemoveDirectoryW(w)) {
     DWORD e = GetLastError();
-    errno = e == ERROR_DIRECTORY ? ENOTDIR : e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : sp_w32_errno_of(e);
+    errno = e == ERROR_DIRECTORY ? ENOTDIR : e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : sp_w32_path_errno(w, sp_w32_errno_of(e), 1);
     r = -1;
   }
   sp_w32_wfree(w, wb);
@@ -680,7 +856,7 @@ static int sp_w32_stat_path(const char *path, struct sp_w32_stat *st, int nofoll
     /* a file no one may open (pagefile.sys): the directory listing knows it */
     WIN32_FIND_DATAW fd;
     HANDLE fh = (e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED) ? FindFirstFileW(w, &fd) : INVALID_HANDLE_VALUE;
-    if (fh == INVALID_HANDLE_VALUE) { sp_w32_wfree(w, wb); errno = sp_w32_errno_of(e); return -1; }
+    if (fh == INVALID_HANDLE_VALUE) { errno = sp_w32_path_errno(w, sp_w32_errno_of(e), 0); sp_w32_wfree(w, wb); return -1; }
     FindClose(fh);
     memset(st, 0, sizeof *st);
     st->st_mode = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? S_IFDIR | 0755 :
@@ -890,6 +1066,31 @@ FILE *sp_w32_freopen(const char *path, const char *mode, FILE *f) {
   return f;
 }
 
+#undef fflush
+/* the descriptor back at the stream's position, its read-ahead dropped:
+   an absolute seek (the UCRT takes a seek by 0 from SEEK_CUR as nothing to
+   do), and the buffer emptied by hand if that left it */
+static void sp_w32_resync(FILE *f) {
+  long long pos = _ftelli64(f);
+  if (pos < 0) return;
+  if (_fseeki64(f, pos, SEEK_SET) == 0 && __freadahead(f) == 0) return;
+  __fpurge(f);
+  _lseeki64(_fileno(f), pos, SEEK_SET);
+}
+
+int sp_w32_fflush(FILE *f) {
+  if (f && __freadahead(f) > 0) { sp_w32_resync(f); return 0; }
+  return fflush(f);
+}
+
+#undef setvbuf
+int sp_w32_setvbuf(FILE *f, char *buf, int mode, size_t size) {
+  /* a read buffer's bytes go back to the descriptor, a write buffer is
+     written (the UCRT's fflush on a read stream would DROP what it holds) */
+  if (f) { if (__freadahead(f) > 0) sp_w32_resync(f); else fflush(f); }
+  return setvbuf(f, buf, mode, size);
+}
+
 FILE *sp_w32_fdopen(int fd, const char *mode) {
   char cm[8]; sp_w32_crt_mode(mode ? mode : "r", cm);
   return _fdopen(fd, cm);
@@ -1019,6 +1220,7 @@ int getentropy(void *buf, size_t n) {
 
 struct sp_w32_dir {
   HANDLE h;
+  int dfd;           /* dirfd's descriptor, or the one fdopendir took; -1 */
   wchar_t *pattern;
   WIN32_FIND_DATAW fd;
   int first, done;
@@ -1036,6 +1238,7 @@ static DIR *sp_w32_dir_open(const wchar_t *dirw) {
   DIR *d = (DIR *)calloc(1, sizeof *d);
   if (!d) { free(pat); errno = ENOMEM; return NULL; }
   d->pattern = pat;
+  d->dfd = -1;
   d->h = FindFirstFileExW(pat, FindExInfoBasic, &d->fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
   if (d->h == INVALID_HANDLE_VALUE) {
     DWORD e = GetLastError();
@@ -1051,7 +1254,7 @@ DIR *sp_w32_opendir(const char *path) {
   wchar_t wb[SP_W32_WBUF], *w = sp_w32_wpath(path, wb, SP_W32_WBUF);
   if (!w) return NULL;
   DWORD a = GetFileAttributesW(w);
-  if (a == INVALID_FILE_ATTRIBUTES) { sp_w32_fail(); sp_w32_wfree(w, wb); return NULL; }
+  if (a == INVALID_FILE_ATTRIBUTES) { errno = sp_w32_path_errno(w, sp_w32_errno_of(GetLastError()), 1); sp_w32_wfree(w, wb); return NULL; }
   if (!(a & FILE_ATTRIBUTE_DIRECTORY)) { sp_w32_wfree(w, wb); errno = ENOTDIR; return NULL; }
   DIR *d = sp_w32_dir_open(w);
   sp_w32_wfree(w, wb);
@@ -1082,6 +1285,7 @@ struct dirent *sp_w32_readdir(DIR *d) {
 int sp_w32_closedir(DIR *d) {
   if (!d) { errno = EBADF; return -1; }
   if (d->h != INVALID_HANDLE_VALUE) FindClose(d->h);
+  if (d->dfd >= 0) _close(d->dfd);
   free(d->pattern);
   free(d);
   return 0;
@@ -1100,8 +1304,38 @@ void sp_w32_seekdir(DIR *d, long pos) {
   sp_w32_rewinddir(d);
   while (d->pos < pos && sp_w32_readdir(d)) {}
 }
-int sp_w32_dirfd(DIR *d) { (void)d; errno = ENOTSUP; return -1; }
-DIR *sp_w32_fdopendir(int fd) { (void)fd; errno = ENOTSUP; return NULL; }
+/* a directory listing has no descriptor; dirfd opens the directory itself
+   for one, which closedir closes */
+int sp_w32_dirfd(DIR *d) {
+  if (!d) { errno = EINVAL; return -1; }
+  if (d->dfd >= 0) return d->dfd;
+  size_t n = wcslen(d->pattern);
+  wchar_t *dir = _wcsdup(d->pattern);
+  if (!dir) { errno = ENOMEM; return -1; }
+  if (n >= 2) dir[n - 2] = 0;   /* drop "\\*" */
+  HANDLE h = CreateFileW(dir, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  free(dir);
+  if (h == INVALID_HANDLE_VALUE) return sp_w32_fail();
+  int fd = _open_osfhandle((intptr_t)h, _O_RDONLY);
+  if (fd < 0) { CloseHandle(h); errno = EMFILE; return -1; }
+  d->dfd = fd;
+  return fd;
+}
+/* a listing of the directory an fd names; the DIR owns the fd from here */
+DIR *sp_w32_fdopendir(int fd) {
+  HANDLE h = (HANDLE)_get_osfhandle(fd);
+  if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return NULL; }
+  BY_HANDLE_FILE_INFORMATION bi;
+  if (!GetFileInformationByHandle(h, &bi)) { errno = EBADF; return NULL; }
+  if (!(bi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) { errno = ENOTDIR; return NULL; }
+  wchar_t p[MAX_PATH * 4];
+  DWORD k = GetFinalPathNameByHandleW(h, p, (DWORD)(sizeof p / sizeof p[0]), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (k == 0 || k >= sizeof p / sizeof p[0]) { errno = EBADF; return NULL; }
+  DIR *d = sp_w32_dir_open(p);
+  if (d) d->dfd = fd;
+  return d;
+}
 
 /* ===================================================================== */
 /* users                                                                 */
@@ -1410,6 +1644,7 @@ pid_t getpgrp(void) { return (pid_t)GetCurrentProcessId(); }
 pid_t getpgid(pid_t pid) { return pid == 0 ? (pid_t)GetCurrentProcessId() : pid; }
 int setpgid(pid_t pid, pid_t pgid) { (void)pid; (void)pgid; return 0; }
 pid_t setsid(void) { return (pid_t)GetCurrentProcessId(); }
+pid_t getsid(pid_t pid) { return pid == 0 ? (pid_t)GetCurrentProcessId() : pid; }
 
 pid_t sp_w32_fork(void) { errno = ENOSYS; return -1; }
 int fchdir(int fd) { (void)fd; errno = ENOSYS; return -1; }

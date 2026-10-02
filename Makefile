@@ -366,7 +366,7 @@ RE_OBJ = $(patsubst lib/regexp/%.c,build/regexp/%.o,$(RE_SRC))
 # the compiler, which calls the same POSIX names; the compiler's deep
 # recursion wants a bigger stack than a program's.
 ifeq ($(OS),Windows_NT)
-W32_SRC = lib/win32/sp_win32.c lib/win32/sp_win32_net.c lib/win32/sp_win32_ctx.c
+W32_SRC = lib/win32/sp_win32.c lib/win32/sp_win32_net.c lib/win32/sp_win32_ctx.c lib/win32/sp_win32_crypt.c
 W32_OBJ = $(patsubst lib/win32/%.c,build/win32/%.o,$(W32_SRC))
 W32_MT_OBJ = $(patsubst lib/win32/%.c,build/mt/win32/%.o,$(W32_SRC))
 SPINEL_LDFLAGS = -Wl,--stack,67108864
@@ -374,6 +374,9 @@ SPINEL_LDFLAGS = -Wl,--stack,67108864
 # CRuby on Windows does; the corpus is written for a POSIX sh, and the
 # harness runs under MSYS2's, so its programs get that one (SPINEL_SHELL).
 export SPINEL_SHELL := $(shell cygpath -m /usr/bin/sh 2>/dev/null)
+# libc's own link names are the C runtime there, which every link has (the
+# driver drops them the same way, src/main.c)
+XLIBS_FILTER = | tr ' ' '\n' | grep -v -x -e -lc -e -ldl -e -lrt -e -lutil | tr '\n' ' '
 # every object that includes a runtime header sees lib/win32 too
 $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS): $(W32_HDRS)
 build/win32/%.o: lib/win32/%.c $(W32_HDRS)
@@ -2189,7 +2192,7 @@ $(SPINEL) "$<" $(SP_OV_FLAG) -c --no-line-map -o "$$cfile" 2>/dev/null && \
 { pchuse="$(PCH_USE_PLAIN)"; pchf="$(PCH_PLAIN)"; \
   if head -2 "$$cfile" | grep -q SP_TU_NO_POLY_RENDER; then pchuse="$(PCH_USE_NOPOLY)"; pchf="$(PCH_NOPOLY)"; fi; \
   [ -f "$$pchf" ] || pchuse=""; \
-  xlibs=$$(sed -n 's|^/\* SPINEL_LINK: \(.*\) \*/$$|\1|p' "$$cfile" | tr '\n' ' '); \
+  xlibs=$$(sed -n 's|^/\* SPINEL_LINK: \(.*\) \*/$$|\1|p' "$$cfile" | tr '\n' ' ' $(XLIBS_FILTER)); \
   bigopt=""; \
   if [ "$$(wc -l < "$$cfile")" -ge 2000 ]; then bigopt="-O0"; pchuse=""; fi; \
   mtdef=""; rtlib="$(SP_RT_LIB)"; natobjs="$(BUNDLED_NATIVE_OBJS)"; mtld=""; \

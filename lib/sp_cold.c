@@ -926,6 +926,11 @@ sp_Time sp_file_birthtime(const char *path) {SP_GC_ROOT_STR(path);  /* (#2985) *
     return (sp_Time){(int64_t)stx.stx_btime.tv_sec, (int32_t)stx.stx_btime.tv_nsec, 0};
   sp_raise_cls("NotImplementedError", "birthtime() function is unimplemented on this filesystem");
   return (sp_Time){0, 0, 0};
+#elif defined(_WIN32)
+  /* the creation time Windows keeps (lib/win32's struct stat) */
+  struct stat st;
+  if (stat(path, &st) == -1) sp_file_raise_errno("rb_file_s_birthtime", path);
+  return (sp_Time){(int64_t)st.st_birthtim.tv_sec, (int32_t)st.st_birthtim.tv_nsec, 0};
 #else
   sp_raise_cls("NotImplementedError", "birthtime() function is unimplemented");
   return (sp_Time){0, 0, 0};

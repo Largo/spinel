@@ -19,6 +19,16 @@ FILE *sp_w32_fopen(const char *path, const char *mode);
 FILE *sp_w32_freopen(const char *path, const char *mode, FILE *f);
 FILE *sp_w32_fdopen(int fd, const char *mode);
 int sp_w32_fclose(FILE *f);
+/* setvbuf on a stream already read from: glibc keeps the bytes it has
+   buffered, the UCRT drops them; the shim puts the descriptor back at the
+   stream's position first, so nothing is lost */
+int sp_w32_setvbuf(FILE *f, char *buf, int mode, size_t size);
+/* fflush on a read stream: POSIX puts the descriptor at the stream's
+   position and drops the buffer; the UCRT drops it and leaves the
+   descriptor past it, losing what was read ahead */
+int sp_w32_fflush(FILE *f);
+#define fflush(f) sp_w32_fflush(f)
+#define setvbuf(f, b, m, s) sp_w32_setvbuf((f), (b), (m), (s))
 int sp_w32_remove(const char *path);
 int sp_w32_rename(const char *from, const char *to);
 /* POSIX's stream locks are the UCRT's under other names */

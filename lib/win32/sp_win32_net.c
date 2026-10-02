@@ -40,6 +40,7 @@
 #undef fcntl
 #undef open
 #undef fclose
+#undef fflush
 
 /* the shim's numbers, as its headers spell them (sys/socket.h, poll.h,
    fcntl.h, sys/ioctl.h) */
@@ -479,7 +480,17 @@ int sp_w32_getsockname(int fd, struct sockaddr *a, int *len) {
   SOCKET s = sp_w32_need(fd);
   if (s == INVALID_SOCKET) return -1;
   struct sockaddr_storage ss; int sl = sizeof ss;
-  if (getsockname(s, (struct sockaddr *)&ss, &sl) != 0) return sp_w32_sockfail();
+  if (getsockname(s, (struct sockaddr *)&ss, &sl) != 0) {
+    /* an unbound socket: POSIX answers its family and a zero address,
+       winsock refuses (WSAEINVAL); the family is the socket's own */
+    WSAPROTOCOL_INFOW pi; int pl = sizeof pi;
+    if (WSAGetLastError() != WSAEINVAL ||
+        getsockopt(s, SOL_SOCKET, SO_PROTOCOL_INFOW, (char *)&pi, &pl) != 0) return sp_w32_sockfail();
+    memset(&ss, 0, sizeof ss);
+    ss.ss_family = (ADDRESS_FAMILY)pi.iAddressFamily;
+    sl = pi.iAddressFamily == AF_INET6 ? (int)sizeof(struct sockaddr_in6) :
+         pi.iAddressFamily == AF_INET ? (int)sizeof(struct sockaddr_in) : (int)sizeof(ADDRESS_FAMILY);
+  }
   sp_w32_addr_out(&ss, sl, a, len);
   return 0;
 }
@@ -546,18 +557,53 @@ fail:
 /* fd I/O                                                                */
 /* ===================================================================== */
 
+/* The room in a pipe's buffer, from its write end: a write end cannot be
+   peeked, and POLLOUT has to mean a write will not block -- a writer that
+   blocks in WriteFile holds its OS worker, and the reader that would drain
+   the pipe may be a green thread on that worker. -1 when the pipe says
+   nothing (an older Windows, a handle without the right). */
+typedef struct {
+  ULONG NamedPipeType, NamedPipeConfiguration, MaximumInstances, CurrentInstances,
+        InboundQuota, ReadDataAvailable, OutboundQuota, WriteQuotaAvailable,
+        NamedPipeState, NamedPipeEnd;
+} sp_w32_pipe_info;
+typedef struct { union { LONG Status; PVOID Pointer; } u; ULONG_PTR Information; } sp_w32_iosb;
+typedef LONG (NTAPI *sp_w32_nqif_fn)(HANDLE, sp_w32_iosb *, PVOID, ULONG, int);
+static long sp_w32_pipe_room(HANDLE h, int *closing) {
+  static sp_w32_nqif_fn nqif;
+  static int looked;
+  if (!looked) { nqif = (sp_w32_nqif_fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"); looked = 1; }
+  if (!nqif) return -1;
+  sp_w32_iosb io; sp_w32_pipe_info pi;
+  memset(&pi, 0, sizeof pi);
+  if (nqif(h, &io, &pi, sizeof pi, 24 /* FilePipeLocalInformation */) < 0) return -1;
+  *closing = pi.NamedPipeState == 4;   /* FILE_PIPE_CLOSING_STATE: the other end is gone */
+  return (long)pi.WriteQuotaAvailable;
+}
+
 long long sp_w32_read(int fd, void *buf, size_t n) {
   SOCKET s = sp_w32_sock(fd);
   if (s != INVALID_SOCKET) return sp_w32_recv(fd, buf, n, 0);
   unsigned int k = n > 0x7fffffff ? 0x7fffffff : (unsigned int)n;
+  /* O_NONBLOCK on a pipe: what is waiting, EAGAIN when nothing is, 0 at
+     the end -- from PeekNamedPipe, so the read never waits (a pipe's
+     PIPE_NOWAIT mode cannot be set from its read end) */
   if (sp_w32_nonblocking(fd)) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (GetFileType(h) == FILE_TYPE_PIPE) {
+      DWORD avail = 0;
+      if (!PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) {
+        DWORD e = GetLastError();
+        if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED) return 0;
+        errno = sp_w32_errno_of(e);
+        return -1;
+      }
+      if (avail == 0) { errno = EAGAIN; return -1; }
+      if (k > avail) k = avail;
       DWORD got = 0;
       if (ReadFile(h, buf, k, &got, NULL)) return got;
       DWORD e = GetLastError();
       if (e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF) return 0;
-      if (e == ERROR_NO_DATA) { errno = EAGAIN; return -1; }
       errno = sp_w32_errno_of(e);
       return -1;
     }
@@ -569,16 +615,22 @@ long long sp_w32_write(int fd, const void *buf, size_t n) {
   SOCKET s = sp_w32_sock(fd);
   if (s != INVALID_SOCKET) return sp_w32_send(fd, buf, n, 0);
   unsigned int k = n > 0x7fffffff ? 0x7fffffff : (unsigned int)n;
+  /* O_NONBLOCK on a pipe: as much as the buffer has room for, EAGAIN when
+     it has none -- the room read from the pipe, so the write never waits */
   if (sp_w32_nonblocking(fd)) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (GetFileType(h) == FILE_TYPE_PIPE) {
+      int closing = 0;
+      long room = sp_w32_pipe_room(h, &closing);
+      if (closing) { errno = EPIPE; return -1; }
+      if (room == 0) { errno = EAGAIN; return -1; }
+      if (room > 0 && (long)k > room) k = (unsigned int)room;
       DWORD put = 0;
       if (!WriteFile(h, buf, k, &put, NULL)) {
         DWORD e = GetLastError();
         errno = e == ERROR_NO_DATA ? EPIPE : sp_w32_errno_of(e);
         return -1;
       }
-      if (put == 0 && k > 0) { errno = EAGAIN; return -1; }
       return put;
     }
   }
@@ -731,11 +783,7 @@ int fcntl(int fd, int cmd, ...) {
       if (s != INVALID_SOCKET) {
         u_long v = (u_long)nb;
         if (ioctlsocket(s, FIONBIO, &v) != 0) return sp_w32_sockfail();
-      } else if (GetFileType(h) == FILE_TYPE_PIPE) {
-        DWORD mode = nb ? PIPE_NOWAIT : PIPE_WAIT;
-        /* a write end may lack the right to change it; reads still honour the flag */
-        SetNamedPipeHandleState(h, &mode, NULL, NULL);
-      }
+      }   /* a pipe's is the shim's own (sp_w32_read, sp_w32_write) */
       AcquireSRWLockExclusive(&sp_w32_fds_lock);
       sp_w32_fdent *e = sp_w32_ent(fd, 1);
       if (e) e->nonblock = nb;
@@ -851,13 +899,18 @@ static short sp_w32_poll_one(int fd, short ev) {
     }
     case FILE_TYPE_PIPE: {
       DWORD avail = 0;
+      if (ev & SP_POLLOUT) {
+        /* writable: PIPE_BUF bytes of room, as POSIX has it */
+        int closing = 0;
+        long room = sp_w32_pipe_room(h, &closing);
+        if (closing) re |= POLLERR;
+        else if (room < 0 || room >= 4096) re |= SP_POLLOUT;
+      }
       if (PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) {
         if ((ev & SP_POLLIN) && avail > 0) re |= ev & SP_POLLIN;
-        if (ev & SP_POLLOUT) re |= SP_POLLOUT;
       } else {
         DWORD e = GetLastError();
         if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED) re |= (ev & SP_POLLOUT) ? POLLERR | POLLHUP : POLLHUP;
-        else if (ev & SP_POLLOUT) re |= SP_POLLOUT;   /* a write end: no right to peek, writable */
       }
       break;
     }

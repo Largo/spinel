@@ -1235,6 +1235,10 @@ int main(int argc, char **argv) {
     char *ltoks = strdup(ffi_links.p);
     for (char *t = strtok(ltoks, " "); t; t = strtok(NULL, " ")) {
       int covered = 0;
+#if defined(_WIN32)
+      /* libc's own names: the C runtime, which every link has already */
+      if (!strcmp(t, "-lc") || !strcmp(t, "-ldl") || !strcmp(t, "-lrt") || !strcmp(t, "-lutil")) continue;
+#endif
       if (strncmp(t, "-l", 2) == 0) {
         char want_a[512], want_so[512];
         snprintf(want_a, sizeof want_a, "lib%s.a", t + 2);
