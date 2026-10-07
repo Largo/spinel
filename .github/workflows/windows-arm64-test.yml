@@ -90,9 +90,22 @@ jobs:
       - name: A crashing corpus test (temporary)
         continue-on-error: true
         run: |
-          bin/spinel test/builtins_inject.rb -o /tmp/bi
-          SP_W32_DEBUG=1 /tmp/bi.exe > /tmp/bi.out; echo "rc=$?"
-          diff <(sed 's/\r$//' test/builtins_inject.rb.expected) <(sed 's/\r$//' /tmp/bi.out) | head -20
+          set +e +o pipefail
+          make -s lib/libspinel_rt.a >/dev/null
+          NAT="packages/json/sp_json.o packages/stringio/sp_stringio.o packages/strscan/sp_strscan.o packages/base64/sp_base64.o packages/tmpdir/sp_tmpdir.o packages/zlib/sp_zlib.o"
+          for t in builtins_inject stack_overflow_rescued nil_narrowing; do
+            bin/spinel test/$t.rb -c --no-line-map -o /tmp/$t.c
+            echo "=== $t ($(wc -l < /tmp/$t.c) lines of C)"
+            for o in -O0 -O1 -O2; do
+              clang $o -Wno-all -ffp-contract=off -Ilib/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -static -ffunction-sections -fdata-sections -Ilib /tmp/$t.c $NAT lib/libspinel_rt.a -static -lws2_32 -lbcrypt -lpthread -Llib/win32 -Wl,--stack,8388608 -lm -Wl,--gc-sections -o /tmp/$t$o.exe
+              SP_W32_DEBUG=1 /tmp/$t$o.exe > /tmp/$t$o.out 2>/tmp/$t$o.err; rc=$?
+              echo "$o rc=$rc out=$(wc -l < /tmp/$t$o.out)/$(wc -l < test/$t.rb.expected 2>/dev/null) lines"
+              grep -v 'code=c0000005.*info1=.*FC0 \|veh code=c0000005' /tmp/$t$o.err | head -6
+              grep 'w32dbg' /tmp/$t$o.err | grep -v 'code=c0000005' | head -4
+              grep -c 'code=c0000005' /tmp/$t$o.err | sed 's/^/  AVs: /'
+              tail -c 300 /tmp/$t$o.err | grep w32dbg | tail -2
+            done
+          done
 
       - name: Corpus build error diagnostics (temporary)
         continue-on-error: true
