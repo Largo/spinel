@@ -87,6 +87,17 @@ jobs:
           cmd //c "C:\\a\\_temp\\msys64\\tmp\\stack.exe & echo errorlevel=%errorlevel%" || true
           SPINEL_MAIN_STACK=4m SP_W32_DEBUG=1 /tmp/stack.exe; echo "4m rc=$?"
 
+      - name: Corpus build error diagnostics (temporary)
+        continue-on-error: true
+        run: |
+          make -s $(ls lib/libspinel_rt.a lib/libspinel_rt_mt.a) >/dev/null
+          for t in alias_attr_reader_source builtins_inject; do
+            echo "=== $t"
+            make -n build/test-results/$t.ok | sed 's#2>/dev/null##g' > /tmp/cmd-$t.sh
+            sh -x /tmp/cmd-$t.sh 2>&1 | grep -vE '^\+ (\[|test|:|if|LC_ALL|cmp|rm|echo|printf)' | tail -40
+            cat build/test-results/$t.ok 2>/dev/null
+          done
+
       - name: Smoke test
         continue-on-error: true
         run: |
@@ -113,4 +124,5 @@ jobs:
           /tmp/smoke.exe
 
       - name: Run the test corpus
+        if: ${{ !contains(github.event.head_commit.message, '[diag]') }}
         run: make -j$(nproc) test-corpus TEST_SHARD=${{ matrix.shard }}/3 OPT=-O1

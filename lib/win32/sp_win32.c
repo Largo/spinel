@@ -2547,6 +2547,9 @@ static LONG sp_w32_fault_signal(PEXCEPTION_POINTERS ep) {
   f->overflow = overflow;
   f->ctx = *ep->ContextRecord;
   struct sigaction *a = &sp_w32_sigs[sig];
+  { char m[160]; _snprintf(m, sizeof m, "decide sig=%d flags=%x alt.sp=%p alt.size=%zu alt.flags=%x overflow=%d",
+      sig, (unsigned)a->sa_flags, sp_w32_altstack.ss_sp, (size_t)sp_w32_altstack.ss_size, (unsigned)sp_w32_altstack.ss_flags, overflow);
+    sp_w32_dbg_say(m, ep); }
   if ((a->sa_flags & SA_ONSTACK) && sp_w32_altstack.ss_sp && !(sp_w32_altstack.ss_flags & SS_DISABLE)) {
     /* resume on the alternate stack, in the trampoline: entry as after a
        call -- on x64 rsp % 16 == 8, its home space above the return slot;
