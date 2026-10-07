@@ -2461,6 +2461,7 @@ typedef struct {
   siginfo_t si;
   CONTEXT ctx;
   int overflow;
+  void *tib_base, *tib_limit;   /* ARM64: the TEB bounds to put back in the trampoline */
 } sp_w32_fault;
 static __thread sp_w32_fault sp_w32_cur_fault;
 
@@ -2507,6 +2508,9 @@ static void sp_w32_fault_run(sp_w32_fault *f) {
 static void sp_w32_dbg_say(const char *what, PEXCEPTION_POINTERS ep);
 static void sp_w32_fault_tramp(void) {
   sp_w32_fault *f = &sp_w32_cur_fault;
+#if defined(__aarch64__)
+  { NT_TIB *tib = (NT_TIB *)NtCurrentTeb(); tib->StackBase = f->tib_base; tib->StackLimit = f->tib_limit; }
+#endif
   sp_w32_dbg_say("tramp", NULL);
   if (f->overflow) sp_w32_rearm_guard((char *)SP_W32_CTX_SP(f->ctx));
   sp_w32_fault_run(f);
@@ -2558,6 +2562,10 @@ static LONG sp_w32_fault_signal(PEXCEPTION_POINTERS ep) {
 #if defined(__aarch64__)
     ep->ContextRecord->Sp = (DWORD64)top;
     ep->ContextRecord->Lr = 0;
+    /* DEBUG hypothesis: ARM64 checks the resumed sp against the TEB's stack
+       bounds, so point them at the alternate stack until the trampoline runs */
+    { NT_TIB *tib = (NT_TIB *)NtCurrentTeb(); f->tib_base = tib->StackBase; f->tib_limit = tib->StackLimit;
+      tib->StackBase = (void *)top; tib->StackLimit = sp_w32_altstack.ss_sp; }
 #else
     ep->ContextRecord->Rsp = (DWORD64)(top - 40);
     *(void **)(top - 40) = NULL;
@@ -2631,8 +2639,9 @@ static void sp_w32_dbg_say(const char *what, PEXCEPTION_POINTERS ep) {
   NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
   void *dealloc = *(void **)((char *)NtCurrentTeb() + 0x1478);
   int n = _snprintf(b, sizeof b - 1,
-    "[w32dbg] %s code=%08lx pc=%p info0=%p info1=%p np=%lu sp=%p tib.base=%p tib.limit=%p dealloc=%p\n",
+    "[w32dbg] %s code=%08lx eflags=%lx pc=%p info0=%p info1=%p np=%lu sp=%p tib.base=%p tib.limit=%p dealloc=%p\n",
     what, ep ? (unsigned long)ep->ExceptionRecord->ExceptionCode : 0ul,
+    ep ? (unsigned long)ep->ExceptionRecord->ExceptionFlags : 0ul,
     ep ? ep->ExceptionRecord->ExceptionAddress : NULL,
     ep && ep->ExceptionRecord->NumberParameters > 0 ? (void *)ep->ExceptionRecord->ExceptionInformation[0] : NULL,
     ep && ep->ExceptionRecord->NumberParameters > 1 ? (void *)ep->ExceptionRecord->ExceptionInformation[1] : NULL,

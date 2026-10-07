@@ -87,6 +87,13 @@ jobs:
           cmd //c "C:\\a\\_temp\\msys64\\tmp\\stack.exe & echo errorlevel=%errorlevel%" || true
           SPINEL_MAIN_STACK=4m SP_W32_DEBUG=1 /tmp/stack.exe; echo "4m rc=$?"
 
+      - name: A crashing corpus test (temporary)
+        continue-on-error: true
+        run: |
+          bin/spinel test/builtins_inject.rb -o /tmp/bi
+          SP_W32_DEBUG=1 /tmp/bi.exe > /tmp/bi.out; echo "rc=$?"
+          diff <(sed 's/\r$//' test/builtins_inject.rb.expected) <(sed 's/\r$//' /tmp/bi.out) | head -20
+
       - name: Corpus build error diagnostics (temporary)
         continue-on-error: true
         run: |

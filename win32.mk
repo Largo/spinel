@@ -33,9 +33,13 @@ endif
 PLATFORM_HDRS  = $(wildcard lib/win32/*.h lib/win32/*/*.h)
 # the winsock and CNG import libraries the shim calls
 PLATFORM_LIBS  = -lws2_32 -lbcrypt
-# gcc links winpthread (clock_gettime, the threads) on its own; clang does not
+# gcc links winpthread (clock_gettime, the threads) on its own; clang does not.
+# And clang predefines __STATIC__ under -static, which the link line carries:
+# a precompiled header built without it is refused where a test is compiled
+# and linked in one step, so every compile gets it.
 ifneq ($(findstring clang,$(CC)),)
   PLATFORM_LIBS += -lpthread
+  PLATFORM_FLAGS += -static
 endif
 
 PLATFORM_SRC    = lib/win32/sp_win32.c lib/win32/sp_win32_net.c lib/win32/sp_win32_ctx.c lib/win32/sp_win32_crypt.c lib/win32/sp_win32_driver.c
