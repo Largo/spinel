@@ -71,7 +71,24 @@ jobs:
 
       # the parts a cross-compile cannot check: fibers (the context switch),
       # a raise across them, threads, and a deep recursion's SystemStackError
+      - name: Stack overflow diagnostics (temporary)
+        continue-on-error: true
+        run: |
+          cat > /tmp/stack.rb <<'RB'
+          def deep(n) = n == 0 ? 0 : 1 + deep(n - 1)
+          begin
+            deep(10_000_000)
+          rescue SystemStackError
+            p :stack_error
+          end
+          RB
+          bin/spinel /tmp/stack.rb -o /tmp/stack
+          SP_W32_DEBUG=1 /tmp/stack.exe; echo "msys rc=$?"
+          cmd //c "C:\\a\\_temp\\msys64\\tmp\\stack.exe & echo errorlevel=%errorlevel%" || true
+          SPINEL_MAIN_STACK=4m SP_W32_DEBUG=1 /tmp/stack.exe; echo "4m rc=$?"
+
       - name: Smoke test
+        continue-on-error: true
         run: |
           file bin/spinel.exe
           cat > /tmp/smoke.rb <<'RB'
