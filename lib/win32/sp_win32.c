@@ -2461,7 +2461,7 @@ typedef struct {
   siginfo_t si;
   CONTEXT ctx;
   int overflow;
-  void *tib_base, *tib_limit;   /* ARM64: the TEB bounds to put back in the trampoline */
+  void *tib_base, *tib_limit;   /* ARM64: the thread's TEB bounds, for the trampoline to put back */
 } sp_w32_fault;
 static __thread sp_w32_fault sp_w32_cur_fault;
 
@@ -2562,8 +2562,10 @@ static LONG sp_w32_fault_signal(PEXCEPTION_POINTERS ep) {
 #if defined(__aarch64__)
     ep->ContextRecord->Sp = (DWORD64)top;
     ep->ContextRecord->Lr = 0;
-    /* DEBUG hypothesis: ARM64 checks the resumed sp against the TEB's stack
-       bounds, so point them at the alternate stack until the trampoline runs */
+    /* ARM64 Windows refuses to resume a thread whose sp is outside the
+       TEB's stack bounds (x64 does not check): the process dies of the
+       overflow it was handling. So the bounds name the alternate stack
+       until the trampoline runs, which puts the thread's own back */
     { NT_TIB *tib = (NT_TIB *)NtCurrentTeb(); f->tib_base = tib->StackBase; f->tib_limit = tib->StackLimit;
       tib->StackBase = (void *)top; tib->StackLimit = sp_w32_altstack.ss_sp; }
 #else
