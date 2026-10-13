@@ -20,6 +20,9 @@ typedef struct sp_StringIO_s {
   int64_t len, cap, pos, lineno;
   int closed;
   int borrowed;
+  /* the String it was opened on is BINARY: what it reads is too, also once
+     a write has made the buffer its own (sio_own) */
+  int binary;
   /* --share-strings: the String the StringIO is opened on, as its shared
      handle (sp_StringIO_new_h): the handle holds the bytes, and buf, len
      and cap mirror it, read again on each entry since a change to the
