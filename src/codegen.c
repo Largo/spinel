@@ -2963,6 +2963,10 @@ int cmethod_takes_self_cls(Compiler *c, int si) {
       if (ty && sp_streq(ty, "CallNode") && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
         if (nm && sp_streq(nm, "name")) ans = 1;
+        /* a bare `new` builds the receiving class: an extended module's
+           copy keeps it bare (a class's own method reads `self.new`), and a
+           subclass's `super` into the copy built the base class */
+        if (nm && sp_streq(nm, "new")) ans = 1;
       }
     }
   }
