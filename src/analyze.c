@@ -19567,6 +19567,13 @@ static int strbuf_demand_value_leaves(Compiler *c, int node, int depth) {
         return d > 0 ? d : 0;
       }
       if (infer_type(c, node) != TY_STRING) return 0;
+      /* a String element read as an arm of a conditional value (`x = c ?
+         s : a.last`): the String the container holds, as above. Boxed
+         fresh, it was a copy, and an append through x was lost. */
+      if (depth > 0) {
+        int d = strbuf_demand_elem_arg(c, node);
+        if (d >= 0) { sbd_gen++; return d > 0 ? d : 0; }
+      }
       c->strbuf_box[node] = 1;
       sbd_gen++;
       return 1;
