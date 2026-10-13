@@ -24799,6 +24799,15 @@ static void poly_store_app_build(Compiler *c, NodeKind rk, PolyStoreApp *t) {
              nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "block") < 0 && comp_ntype(c, r) == TY_POLY) {
       int pl = poly_attr_place(c, r, rn, 0);
       if (pl >= 0) poly_store_app_add(t, rn, pl);
+      /* on a boxed receiver (`last = tree.children.last; last.value << s`),
+         the reader of every class that has one of the name */
+      int rr = nt_ref(nt, r, "receiver");
+      if (pl < 0 && rr >= 0 && comp_ntype(c, rr) == TY_POLY)
+        for (int k = 0; k < c->nclasses; k++) {
+          int dc = -1, mi = -1;
+          if (comp_resolve_member(c, k, rn, 0, &dc, &mi) == SP_MEMBER_ATTR && dc >= 0)
+            poly_store_app_add(t, rn, dc * 2);
+        }
     }
   }
 }
