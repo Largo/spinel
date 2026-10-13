@@ -49,6 +49,11 @@ static void sio_grow(sp_StringIO *sio, int64_t need) {SP_GC_ROOT(sio);
   sio_own(sio); int64_t req = sio->pos + need; if (req <= sio->cap) return; int64_t nc = sio->cap ? sio->cap : 64; while (nc < req) nc *= 2; char *nb = (char *)realloc(sio->buf, nc + 1); if (!nb) sp_oom_die(); sio->buf = nb; sio->cap = nc; }
 static int64_t sio_write(sp_StringIO *sio, const char *d, int64_t dl) { sio_sync(sio); sio_grow(sio, dl); if (sio->pos > sio->len) memset(sio->buf + sio->len, 0, sio->pos - sio->len); memcpy(sio->buf + sio->pos, d, dl); sio->pos += dl; if (sio->pos > sio->len) sio->len = sio->pos; sio->buf[sio->len] = '\0'; sio_publish(sio); return dl; }
 
+/* Is the stream BINARY: the shared handle's own mark, or the String it was
+   opened on? A String it reads answers that encoding, as CRuby's does. */
+static int sio_binary(sp_StringIO *s) { return s->str ? (int)s->str->binary : s->binary; }
+static char *sio_enc(sp_StringIO *s, char *r) { if (r && sio_binary(s)) sp_str_mark_binary(r); return r; }
+
 /* the bytes of a shared handle (s->str) are the handle's: it keeps them
    alive and frees them */
 void sp_StringIO_free(void *p) { sp_StringIO *s = (sp_StringIO *)p; if (!s->borrowed && !s->str) free(s->buf); s->buf = NULL; }
@@ -56,7 +61,7 @@ static void sp_StringIO_scan_gc(void *p) { sp_StringIO *s = (sp_StringIO *)p; if
 sp_StringIO *sp_StringIO_new(sp_int cls_id) { sp_StringIO *s = (sp_StringIO *)sp_gc_alloc(sizeof(sp_StringIO), sp_StringIO_free, sp_StringIO_scan_gc); memset(s, 0, sizeof *s); s->cls_id = cls_id; s->buf = (char *)calloc(1, 64); if (!s->buf) sp_oom_die(); s->cap = 63; return s; }
 /* Adopt the incoming GC string without copying so #string keeps identity
    with the constructor argument; the first mutation copies (sio_own). */
-sp_StringIO *sp_StringIO_new_s(sp_int cls_id, const char *init) {SP_GC_ROOT_STR(init); if (!init) sp_raise_cls("TypeError", "no implicit conversion of nil into String"); sp_StringIO *s = (sp_StringIO *)sp_gc_alloc(sizeof(sp_StringIO), sp_StringIO_free, sp_StringIO_scan_gc); memset(s, 0, sizeof *s); s->cls_id = cls_id; int64_t l = (int64_t)sp_str_byte_len(init); s->buf = (char *)init; s->len = l; s->cap = l; s->borrowed = 1; return s; }
+sp_StringIO *sp_StringIO_new_s(sp_int cls_id, const char *init) {SP_GC_ROOT_STR(init); if (!init) sp_raise_cls("TypeError", "no implicit conversion of nil into String"); sp_StringIO *s = (sp_StringIO *)sp_gc_alloc(sizeof(sp_StringIO), sp_StringIO_free, sp_StringIO_scan_gc); memset(s, 0, sizeof *s); s->cls_id = cls_id; int64_t l = (int64_t)sp_str_byte_len(init); s->buf = (char *)init; s->len = l; s->cap = l; s->borrowed = 1; s->binary = sp_str_is_binary(init); return s; }
 /* StringIO.new(str, mode): the mode's first char selects the initial
    content/position. "w"/"w+" truncate to empty; "a"/"a+" keep the content and
    seek to the end; "r"/"r+" and anything else keep the content at position 0.
@@ -65,7 +70,7 @@ sp_StringIO *sp_StringIO_new_sm(sp_int cls_id, const char *init, const char *mod
   if (!init) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   if (!mode || !mode[0]) return sp_StringIO_new_s(cls_id, init);
   char m0 = mode[0];
-  if (m0 == 'w') return sp_StringIO_new(cls_id);
+  if (m0 == 'w') { sp_StringIO *w = sp_StringIO_new(cls_id); w->binary = sp_str_is_binary(init); return w; }
   sp_StringIO *s = sp_StringIO_new_s(cls_id, init);
   if (m0 == 'a') s->pos = s->len;
   return s;
@@ -82,7 +87,7 @@ const char *sp_StringIO_string(sp_StringIO *s) {SP_GC_ROOT(s);
   if (s->str) return sp_str_from_bytes(s->str->data, (size_t)s->str->len);
   if (!s->buf) return sp_str_empty;
   if (s->borrowed) return s->buf;
-  return sp_str_from_bytes(s->buf, (size_t)s->len);
+  return sio_enc(s, (char *)sp_str_from_bytes(s->buf, (size_t)s->len));
 }
 sp_int sp_StringIO_pos(sp_StringIO *s) { return s->pos; }
 sp_int sp_StringIO_size(sp_StringIO *s) { sio_sync(s); return s->len; }
@@ -93,14 +98,15 @@ void sp_StringIO_puts(sp_StringIO *s, const char *str) { int64_t l = (int64_t)sp
 void sp_StringIO_puts_empty(sp_StringIO *s) { sio_write(s, "\n", 1); }
 void sp_StringIO_print(sp_StringIO *s, const char *str) { sio_write(s, str, (int64_t)sp_str_byte_len(str)); }
 sp_int sp_StringIO_putc(sp_StringIO *s, sp_int ch) { char c = (char)(ch & 0xFF); sio_write(s, &c, 1); return ch; }
-const char *sp_StringIO_read(sp_StringIO *s) {SP_GC_ROOT(s); sio_sync(s); if (s->pos >= s->len) return sp_str_empty; size_t rem = s->len - s->pos; char *r = sp_str_alloc(rem); memcpy(r, s->buf + s->pos, rem); r[rem] = 0; s->pos = s->len; return r; }
+const char *sp_StringIO_read(sp_StringIO *s) {SP_GC_ROOT(s); sio_sync(s); if (s->pos >= s->len) return sio_binary(s) ? sio_enc(s, sp_str_alloc(0)) : sp_str_empty; size_t rem = s->len - s->pos; char *r = sp_str_alloc(rem); memcpy(r, s->buf + s->pos, rem); r[rem] = 0; s->pos = s->len; return sio_enc(s, r); }
 /* read(n): nil at the end for a positive n, "" for read(0), and an
-   ArgumentError for a negative n (CRuby) */
+   ArgumentError for a negative n (CRuby); what it reads is BINARY, whatever
+   the stream's encoding, as CRuby's is */
 const char *sp_StringIO_read_n(sp_StringIO *s, sp_int n) {SP_GC_ROOT(s);
   if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
   sio_sync(s);
-  if (s->pos >= s->len) return n > 0 ? NULL : sp_str_empty; int64_t rem = s->len - s->pos; if (n > rem) n = rem; char *r = sp_str_alloc_raw(n+1); memcpy(r, s->buf + s->pos, n); r[n] = '\0'; sp_str_set_len(r, (size_t)n); s->pos += n; return r; }
-const char *sp_StringIO_gets(sp_StringIO *s) {SP_GC_ROOT(s); sio_sync(s); if (s->pos >= s->len) return NULL; const char *st = s->buf + s->pos; const char *nl = memchr(st, '\n', s->len - s->pos); int64_t ll = nl ? (nl - st) + 1 : s->len - s->pos; char *r = sp_str_alloc_raw(ll+1); memcpy(r, st, ll); r[ll] = '\0'; sp_str_set_len(r, (size_t)ll); s->pos += ll; s->lineno++; return r; }
+  if (s->pos >= s->len) return n > 0 ? NULL : sp_str_empty; int64_t rem = s->len - s->pos; if (n > rem) n = rem; char *r = sp_str_alloc_raw(n+1); memcpy(r, s->buf + s->pos, n); r[n] = '\0'; sp_str_set_len(r, (size_t)n); sp_str_mark_binary(r); s->pos += n; return r; }
+const char *sp_StringIO_gets(sp_StringIO *s) {SP_GC_ROOT(s); sio_sync(s); if (s->pos >= s->len) return NULL; const char *st = s->buf + s->pos; const char *nl = memchr(st, '\n', s->len - s->pos); int64_t ll = nl ? (nl - st) + 1 : s->len - s->pos; char *r = sp_str_alloc_raw(ll+1); memcpy(r, st, ll); r[ll] = '\0'; sp_str_set_len(r, (size_t)ll); s->pos += ll; s->lineno++; return sio_enc(s, r); }
 /* The byte length of the character at p, n bytes available: a whole UTF-8
    sequence, or one byte where the sequence is malformed or cut short (CRuby
    hands those out a byte at a time). A binary buffer is bytes only. */
@@ -119,11 +125,10 @@ static int64_t sio_char_len(const char *p, int64_t n, int binary) {
   return cl;
 }
 const char *sp_StringIO_getc(sp_StringIO *s) {SP_GC_ROOT(s); sio_sync(s); if (s->pos >= s->len) return NULL;
-  /* a binary String is read a byte at a time: the shared handle's own
-     mark, or a borrowed String's header */
-  int binary = s->str ? (int)s->str->binary : s->borrowed && sp_str_is_binary(s->buf);
+  /* a binary String is read a byte at a time */
+  int binary = sio_binary(s);
   int64_t cl = sio_char_len(s->buf + s->pos, s->len - s->pos, binary);
-  char *gc = sp_str_alloc_raw(cl + 1); memcpy(gc, s->buf + s->pos, cl); gc[cl] = '\0'; sp_str_set_len(gc, (size_t)cl); s->pos += cl; return gc; }
+  char *gc = sp_str_alloc_raw(cl + 1); memcpy(gc, s->buf + s->pos, cl); gc[cl] = '\0'; sp_str_set_len(gc, (size_t)cl); s->pos += cl; return sio_enc(s, gc); }
 sp_RbVal sp_StringIO_getbyte(sp_StringIO *s) { sio_sync(s); if (s->pos >= s->len) return sp_box_nil(); return sp_box_int((int64_t)(unsigned char)s->buf[s->pos++]); }
 /* readbyte and readchar: getbyte and getc that raise EOFError at the end */
 sp_int sp_StringIO_readbyte(sp_StringIO *s) { sio_sync(s); if (s->pos >= s->len) sp_raise_cls("EOFError", "end of file reached"); return (int64_t)(unsigned char)s->buf[s->pos++]; }
@@ -208,7 +213,7 @@ static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp
   sp_str_set_len(r, (size_t)ll);
   s->pos = e - s->buf;
   s->lineno++;
-  return r;
+  return sio_enc(s, r);
 }
 
 /* gets(sep): a String separator, with no limit and no chomp. */
@@ -493,6 +498,7 @@ sp_StringIO *sp_StringIO_new_hn(sp_int cls_id) {
 sp_String *sp_StringIO_string_h(sp_StringIO *s) {SP_GC_ROOT(s);
   if (!s->str) {
     sp_String *h = sp_String_new_len(s->buf ? s->buf : "", s->buf ? s->len : 0);
+    if (s->binary) h->binary = 1;
     if (!s->borrowed) free(s->buf);
     s->borrowed = 0;
     s->str = h;
