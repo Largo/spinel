@@ -24973,6 +24973,27 @@ static int lift_poly_alias_reads(Compiler *c, const HandleArgTab *hat) {
         if (!poly_store_appended(&app_tab, in, wp)) continue;
         if (lift_poly_read(c, hat, &lifted, v)) round = changed = 1;
       }
+      /* `@s, @n = x, 0`: each target of a multiple assignment from an Array
+         literal is another name for its element, as `@s = x` is */
+      static const NodeKind tkinds[3] = { NK_InstanceVariableTargetNode, NK_ClassVariableTargetNode,
+                                          NK_GlobalVariableTargetNode };
+      NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+        int mv = an_unparen(nt, nt_ref(nt, mw, "value"));
+        int ln = 0, en = 0;
+        const int *lefts = nt_arr(nt, mw, "lefts", &ln);
+        const int *els = mv >= 0 && nt_kind(nt, mv) == NK_ArrayNode ? nt_arr(nt, mv, "elements", &en) : NULL;
+        if (!els || nt_ref(nt, mw, "rest") >= 0) continue;
+        for (int i = 0; i < ln && i < en; i++) {
+          int v = els[i];
+          const char *in = nt_kind(nt, lefts[i]) == tkinds[sk] ? nt_str(nt, lefts[i], "name") : NULL;
+          if (!in || nt_kind(nt, v) != NK_LocalVariableReadNode || c->poly_strbuf_lift[v]) continue;
+          int wp = poly_store_place(c, lefts[i], skinds[sk][0], in);
+          if (wp < 0) continue;
+          if (!built) { poly_store_app_build(c, skinds[sk][1], &app_tab); built = 1; }
+          if (!poly_store_appended(&app_tab, in, wp)) continue;
+          if (lift_poly_read(c, hat, &lifted, v)) round = changed = 1;
+        }
+      }
       free(app_tab.nm); free(app_tab.place);
     }
     /* `self.box = x` through an attr_writer, where the program appends to
