@@ -4374,6 +4374,11 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
       /* so is a BOXED pattern, a Regexp or a String only at run time, as the
          poly-receiver rule already has it (sp_scan_boxed_poly) */
       if (infer_type(c, argv[0]) == TY_POLY) { *out = TY_POLY_ARRAY; return 1; }
+      /* a pattern whose type is not settled yet (a constant bound to an
+         interpolated literal, early in the fixpoint) is no String: answered
+         as one, the rows were taken for whole matches, and a block over
+         them destructured each capture row as a single value for good */
+      if (infer_type(c, argv[0]) == TY_UNKNOWN) { *out = TY_UNKNOWN; return 1; }
       { *out = TY_STR_ARRAY; return 1; }
     }
     /* blockless gsub(pattern) and gsub!(pattern): an Enumerator of matches,
