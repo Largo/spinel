@@ -15854,6 +15854,80 @@ int desugar_method_added_hook(Compiler *c) {
   return changed;
 }
 
+/* `(h[k] = v).lstrip!`: the value of an element assignment is v itself,
+   the String now in the container, and a mutation of it changes the
+   element. The value was a copy, so the mutation was lost silently.
+   Rewritten `(h[k] = v; h[k].lstrip!)`, whose element read the
+   container-read mutation rule already shares, for an Array or Hash held
+   in a local or an ivar and keys that are pure (kramdown's html converter:
+   `(attr['class'] = ...).lstrip!`). The parentheses around the one
+   expression are gone by the time this runs. */
+int desugar_index_write_value_mutation(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  /* --share-strings carries the value's handle as it is */
+  if (c->share_strings) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *mn = nt_str(nt, id, "name");
+    int pr = nt_ref(nt, id, "receiver");
+    if (!mn || pr < 0 || !sp_str_mutator(mn, SP_MUT_CONTAINER)) continue;
+    int w = pr;
+    if (nt_kind(nt, pr) == NK_ParenthesesNode) {
+      int pb = nt_ref(nt, pr, "body"), bn = 0;
+      const int *bb = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &bn) : NULL;
+      if (bn != 1) continue;
+      w = bb[0];
+    }
+    const char *wn = nt_kind(nt, w) == NK_CallNode ? nt_str(nt, w, "name") : NULL;
+    if (!wn || !sp_streq(wn, "[]=") || nt_ref(nt, w, "block") >= 0) continue;
+    int wr = nt_ref(nt, w, "receiver"), wa = nt_ref(nt, w, "arguments"), an = 0;
+    const int *av = wa >= 0 ? nt_arr(nt, wa, "arguments", &an) : NULL;
+    if (wr < 0 || an < 2 || (nt_kind(nt, wr) != NK_LocalVariableReadNode && nt_kind(nt, wr) != NK_InstanceVariableReadNode))
+      continue;
+    int pure = 1;
+    for (int k = 0; k < an - 1 && pure; k++) pure = ix_pure(nt, av[k]);
+    if (!pure) continue;
+    TyKind rt = infer_type(c, wr);
+    if (!ty_is_array(rt) && !ty_is_hash(rt)) continue;
+    int base = nt->count;
+    int keys[8];
+    if (an - 1 > 8) continue;
+    int rd = nt_clone_subtree(nt, wr);
+    for (int k = 0; k < an - 1; k++) keys[k] = nt_clone_subtree(nt, av[k]);
+    int ka = nt_new_node(nt, "ArgumentsNode"), er = nt_new_node(nt, "CallNode");
+    int mc = nt_new_node(nt, "CallNode"), st = nt_new_node(nt, "StatementsNode");
+    if (rd < 0 || ka < 0 || er < 0 || mc < 0 || st < 0) continue;
+    nt_node_set_arr(nt, ka, "arguments", keys, an - 1);
+    nt_node_set_str(nt, er, "name", "[]");
+    nt_node_set_ref(nt, er, "receiver", rd);
+    nt_node_set_ref(nt, er, "arguments", ka);
+    nt_node_set_ref(nt, er, "block", -1);
+    nt_node_set_str(nt, mc, "name", mn);
+    nt_node_set_ref(nt, mc, "receiver", er);
+    nt_node_set_ref(nt, mc, "arguments", nt_ref(nt, id, "arguments"));
+    nt_node_set_ref(nt, mc, "block", nt_ref(nt, id, "block"));
+    int body[2] = { w, mc };
+    nt_node_set_arr(nt, st, "body", body, 2);
+    long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+    for (int j = base; j < nt->count; j++) {
+      if (ln) nt_node_set_int(nt, j, "node_line", ln);
+      if (fl) nt_node_set_int(nt, j, "node_file", fl);
+    }
+    nt_node_reset(nt, id, "ParenthesesNode");
+    if (ln) nt_node_set_int(nt, id, "node_line", ln);
+    if (fl) nt_node_set_int(nt, id, "node_file", fl);
+    nt_node_set_ref(nt, id, "body", st);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[id];
+      if (c->node_cbody) c->node_cbody[j] = c->node_cbody[id];
+    }
+    changed = 1;
+  }
+  return changed;
+}
+
 int desugar_index_assign_user_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
