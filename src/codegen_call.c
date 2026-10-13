@@ -20507,6 +20507,11 @@ int emit_poly_isa_test(Compiler *c, const char *cn, const char *v, int exact, Bu
         }
       if (first) buf_puts(b, "0");
       buf_puts(b, "))");
+      /* a program exception boxed as the builtin Exception it is stored as
+         (a rescued `=> e` handed on) carries its class by name */
+      if (class_is_exc_subclass(c, cid))
+        buf_printf(b, " || (%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_EXCEPTION && sp_poly_is_a_named(%s, \"%s\", %d))",
+                   v, v, v, cn, exact ? 1 : 0);
       if (ext) {
         buf_printf(b, " || (%s.tag == SP_TAG_CLASS && (", v);
         int any = 0;
