@@ -4850,6 +4850,9 @@ static sp_int sp_poly_to_i_meth(sp_RbVal v) {
      fit it: say so rather than hand back its low word (#4665). Promoting
      the slot is the wider question of #2024. */
   if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  /* a String reads as String#to_i does, `_` separators and all: the slot
+     conversion's strtoll stopped at the first `_` ("1_000" was 1) */
+  if (v.tag == SP_TAG_STR) return (sp_int)sp_str_to_i_cruby(v.v.s ? v.v.s : sp_str_empty);
   return sp_poly_to_i(v);
 }
 
