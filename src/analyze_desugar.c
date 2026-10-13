@@ -13134,12 +13134,22 @@ int desugar_included_hooks(Compiler *c) {
         if (clone < 0) continue;
         incl_subst(nt, clone, param, cls);
         int hn = 0; const int *hs = nt_kind(nt, clone) == NK_StatementsNode ? nt_arr(nt, clone, "body", &hn) : NULL;
-        if (!hs) { incl_emit_stmt(nt, clone, &out, &no, &cap); spliced = 1; continue; }
+        if (!hs) {
+          int from = no;
+          incl_emit_stmt(nt, clone, &out, &no, &cap);
+          for (int q = from; q < no; q++) nt_node_set_int(nt, out[q], "incl_at", s);
+          spliced = 1; continue;
+        }
         int *hcp = hn > 0 ? malloc(sizeof(int) * (size_t)hn) : NULL;
         if (hn > 0 && !hcp) continue;
         if (hn > 0) memcpy(hcp, hs, sizeof(int) * (size_t)hn);
+        int from = no;
         for (int q = 0; q < hn; q++) incl_emit_stmt(nt, hcp[q], &out, &no, &cap);
         free(hcp);
+        /* the spliced statements are new nodes, numbered after the whole
+           program: they stand in program order where the `include` does
+           (the inherited-hook index asks when an `extend` ran) */
+        for (int q = from; q < no; q++) nt_node_set_int(nt, out[q], "incl_at", s);
         spliced = 1;
       }
     }
@@ -13318,7 +13328,8 @@ static int inh_extended_entry_at(const InhIndex *ix, const NodeTable *nt, int bo
       int e = mn ? anh_find(&ix->mod, mn) : -1;
       if (e >= 0 && ix->m[e].hook_def >= 0) {
         if (at) {
-          int xp = inh_pos(ix, bv[k]), dp = inh_pos(ix, ix->m[e].hook_def);
+          int xp = inh_pos(ix, (int)nt_int(nt, bv[k], "incl_at", bv[k]));
+          int dp = inh_pos(ix, ix->m[e].hook_def);
           *at = xp > dp ? xp : dp;
         }
         return e;
