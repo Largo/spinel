@@ -19601,9 +19601,18 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
   EmitUnitState *saved = emit_state_snapshot();
   volatile int ok = 0;
   int ndiag0 = g_ndiags;
+  int depth0 = inline_splice_depth();
   if (setjmp(g_unsup_recover) == 0) {
     if (tail) emit_stmt_tail(c, st, b, indent); else emit_stmt(c, st, b, indent);
     ok = 1;
+  }
+  else if (depth0 > 0 && g_ndiags > ndiag0 && g_inline_nest_diag == g_ndiags - 1) {
+    /* A splice nest that cannot end is refused at the statement it began
+       at, outside every splice. Raised in place inside the nest, each level
+       went on to splice the next one again, and the compiler never ended. */
+    emit_state_release(saved, 1);
+    memcpy(g_unsup_recover, outer, sizeof outer);
+    longjmp(g_unsup_recover, 1);
   }
   else {
     g_stmt_deferrals++;
