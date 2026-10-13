@@ -237,7 +237,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
     if (qm) {
       int ans = respond_to_static_answer(c, id, recv, rt, qm, argc, argv);
-      if (ans >= 0 && g_rto_nil_obj) {
+      if (ans >= 0 && rto_recv_may_be_nil(c, recv, rt)) {
         int nil_too = nil_answers_name(qm) || sp_streq(qm, "rationalize");
         if (ans && !nil_too) { buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") != NULL)"); return 1; }
         if (!ans && nil_too) { buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") == NULL)"); return 1; }

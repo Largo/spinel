@@ -27985,6 +27985,17 @@ int respond_to_static_answer(Compiler *c, int id, int recv, TyKind rt, const cha
   }
   return resolved ? yes : -1;
 }
+/* After respond_to_static_answer: may the receiver be nil, which answers
+   only its own surface? A heap object slot can (g_rto_nil_obj), and so can
+   a Proc, a String or another kind that holds nil as NULL where the value
+   can be nil: `@block.respond_to?(:call)` on a block ivar never given one
+   was folded true. */
+int rto_recv_may_be_nil(Compiler *c, int recv, TyKind rt) {
+  if (g_rto_nil_obj) return 1;
+  if (recv < 0 || ty_is_object(rt) || rt == TY_POLY || rt == TY_CLASS || !ty_null_is_nil(rt)) return 0;
+  Repr r = repr_of(c, recv);
+  return r.may_nil && !r.nil_tested;
+}
 /* the predicate form for the branch folds: a `respond_to?` call with a
    literal name whose answer is known */
 int static_respond_to_cond(Compiler *c, int pred) {
@@ -28008,7 +28019,7 @@ int static_respond_to_cond(Compiler *c, int pred) {
   int ans = respond_to_static_answer(c, pred, recv, rt, qm, ac, av);
   /* a heap object slot may hold nil, which answers only its own surface:
      the branch is not folded where the answer turns on that */
-  if (ans >= 0 && g_rto_nil_obj) {
+  if (ans >= 0 && rto_recv_may_be_nil(c, recv, rt)) {
     int nil_too = nil_answers_name(qm) || sp_streq(qm, "rationalize");
     if ((ans && !nil_too) || (!ans && nil_too)) return -1;
   }
