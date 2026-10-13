@@ -23262,9 +23262,9 @@ static void an_call_targets_of(Compiler *c, int u, ACallTargets *t) {
     an_call_targets_nonunique(c, u, un, t);
   if (!sp_streq(un, "new")) return;
   int rc = nt_ref(nt, u, "receiver");
-  if (rc < 0 || nt_kind(nt, rc) != NK_ConstantReadNode) return;
-  const char *cn = nt_str(nt, rc, "name");
-  int cid = cn ? comp_class_index(c, cn) : -1;
+  if (rc < 0 || (nt_kind(nt, rc) != NK_ConstantReadNode && nt_kind(nt, rc) != NK_ConstantPathNode)) return;
+  /* `K.new` or `Outer::K.new`: the class the constant names */
+  int cid = class_recv_static_ci(c, rc);
   if (cid < 0) return;
   /* asked of THIS class, not the whole program: a dynamic `new` elsewhere only
      matters where its shape could construct this one */
@@ -23824,6 +23824,8 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid) {
       if (!un || !sp_streq(un, "new")) continue;
       int rc = nt_ref(nt, u, "receiver");
       if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode) continue;  /* pinned */
+      /* so is `Outer::K.new`, a path that names one class */
+      if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantPathNode && class_recv_static_ci(c, rc) >= 0) continue;
       int selfowner = -1;
       if (rc < 0 && selfseen && selfany) {
         Scope *csc = comp_scope_of(c, u);
