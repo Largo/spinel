@@ -84,6 +84,9 @@ static int pure_forwarding_target(Compiler *c, int mi, int depth) {
 #define SP_INLINE_DEPTH_MAX 64
 static int g_inline_depth = 0;
 int inline_splice_depth(void) { return g_inline_depth; }
+void inline_splice_depth_set(int d) { g_inline_depth = d; }
+/* the diagnostic index of the last "inlining cannot terminate" refusal, or -1 */
+int g_inline_nest_diag = -1;
 
 /* --- inline parameter aliasing ------------------------------------------
    An inlined (yielding) method's String parameter that the body APPENDS to
@@ -1288,8 +1291,10 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
 
   int tag = ++g_tmp;
-  if (g_inline_depth >= SP_INLINE_DEPTH_MAX)
+  if (g_inline_depth >= SP_INLINE_DEPTH_MAX) {
+    g_inline_nest_diag = g_ndiags;
     unsupported_feature(c, id, "a method that uses its block (yield or block.call) and calls itself recursively (inlining cannot terminate; no standalone function to fall back to)");
+  }
   /* --plan-check: the call is spliced from mi (observed at the call's own
      depth, before the body's) */
   if (g_plan_check) ucall_observe(c, id, mi, recv_class >= 0 ? recv_class : cm_class, 0);
