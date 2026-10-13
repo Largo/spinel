@@ -6449,14 +6449,61 @@ static int fwd_arity_pick(Compiler *c, NodeTable *nt, int ex, int id, int pair, 
   return pick;
 }
 
-/* Is method `ms` called somewhere without a block of its own -- no block,
-   or a `&expr` that may be nil? Its own block forwarded to a builtin is then
-   absent at that site, where the builtin answers its blockless form. A call
-   counts when it may reach ms: receiverless, or on a receiver of ms's class
-   (or a subclass), or one not typed yet. */
-static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
+/* `u` runs only when its method was given no block: it sits in the else
+   arm of `if block_given?` or under `unless block_given?`, as Enumerable's
+   blockless `each` (an Enumerator) does. */
+static int fwd_runs_only_blockless(const NodeTable *nt, const int *par, int u) {
+  for (int ch = u, p = par[u]; p >= 0; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) return 0;
+    if (k != NK_IfNode && k != NK_UnlessNode) continue;
+    int pred = nt_ref(nt, p, "predicate");
+    const char *pn = pred >= 0 && nt_kind(nt, pred) == NK_CallNode ? nt_str(nt, pred, "name") : NULL;
+    if (!pn || !sp_streq(pn, "block_given?") || nt_ref(nt, pred, "receiver") >= 0) continue;
+    int blockless_arm = nt_ref(nt, p, k == NK_IfNode ? "subsequent" : "statements");
+    if (ch == blockless_arm) return 1;
+  }
+  return 0;
+}
+
+/* One question of fwd_method_called_blockless: the parent map, made when
+   first needed, and the methods already asked about (a method whose block
+   reaches itself again through others adds no blockless caller). */
+typedef struct { const int *par; unsigned char *seen; } FwdBlq;
+static int fwd_called_blockless_q(Compiler *c, Scope *ms, FwdBlq *q);
+
+/* A blockless-looking call `u` in method `us` gives a block exactly when
+   `us` was given one: `x.m(&blk)` / `x.m(&)` hand on `us`'s own block, and
+   a call in a `block_given?`-false arm runs only without it. Such a call is
+   a blockless caller only if `us` itself is called without a block. A
+   `&:sym` always gives one. Anything else counts as blockless. */
+static int fwd_call_gives_no_block(Compiler *c, FwdBlq *q, int u) {
+  const NodeTable *nt = c->nt;
+  int ub = nt_ref(nt, u, "block");
+  Scope *us = comp_scope_of(c, u);
+  int inherits = 0;
+  if (ub >= 0 && nt_kind(nt, ub) == NK_BlockArgumentNode) {
+    int ex = nt_ref(nt, ub, "expression");
+    if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode) return 0;
+    inherits = us && us->def_node >= 0 && us->blk_param &&
+               (ex < 0 ? !us->blk_param[0]
+                       : nt_kind(nt, ex) == NK_LocalVariableReadNode && nt_str(nt, ex, "name") &&
+                         sp_streq(nt_str(nt, ex, "name"), us->blk_param));
+  }
+  else if (ub < 0 && us && us->def_node >= 0) {
+    if (!q->par) q->par = an_parent_map(nt);
+    inherits = q->par && fwd_runs_only_blockless(nt, q->par, u);
+  }
+  if (!inherits) return 1;
+  return fwd_called_blockless_q(c, us, q);
+}
+
+static int fwd_called_blockless_q(Compiler *c, Scope *ms, FwdBlq *q) {
   const NodeTable *nt = c->nt;
   if (!ms || !ms->name) return 0;
+  int mi = (int)(ms - c->scopes);
+  if (mi < 0 || mi >= c->nscopes || q->seen[mi]) return 0;
+  q->seen[mi] = 1;
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
     const char *un = nt_str(nt, u, "name");
     if (!un || !sp_streq(un, ms->name)) continue;
@@ -6468,14 +6515,33 @@ static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
        was refused (#8721) */
     if (nt_int(nt, u, "rt_probe", 0)) continue;
     int ur = nt_ref(nt, u, "receiver");
-    if (ur < 0 || ms->is_cmethod) return 1;
-    TyKind ut = infer_type(c, ur);
-    if (ut == TY_UNKNOWN || ut == TY_POLY) return 1;
-    if (ty_is_object(ut) && ms->class_id >= 0 &&
-        (ty_object_class(ut) == ms->class_id || is_descendant(c, ty_object_class(ut), ms->class_id)))
-      return 1;
+    int may_reach = ur < 0 || ms->is_cmethod;
+    if (!may_reach) {
+      TyKind ut = infer_type(c, ur);
+      may_reach = ut == TY_UNKNOWN || ut == TY_POLY ||
+                  (ty_is_object(ut) && ms->class_id >= 0 &&
+                   (ty_object_class(ut) == ms->class_id || is_descendant(c, ty_object_class(ut), ms->class_id)));
+    }
+    if (may_reach && fwd_call_gives_no_block(c, q, u)) return 1;
   }
   return 0;
+}
+
+/* Is method `ms` called somewhere without a block of its own -- no block,
+   or a `&expr` that may be nil? Its own block forwarded to a builtin is then
+   absent at that site, where the builtin answers its blockless form. A call
+   counts when it may reach ms: receiverless, or on a receiver of ms's class
+   (or a subclass), or one not typed yet. A call that hands on its
+   caller's block, or runs only without one, counts only when that caller is
+   itself called without a block (#8676's Tempfile#each beside a poly
+   `x.each(&blk)`, Enumerable#find, or a method_missing forward). */
+static int fwd_method_called_blockless(Compiler *c, Scope *ms) {
+  FwdBlq q = { NULL, calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1) };
+  if (!q.seen) return 1;
+  int r = fwd_called_blockless_q(c, ms, &q);
+  free((void *)q.par);
+  free(q.seen);
+  return r;
 }
 
 /* `recv.m(args) { |x| yield x }` -- a builtin given the enclosing method's
