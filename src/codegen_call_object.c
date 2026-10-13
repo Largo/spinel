@@ -1114,6 +1114,36 @@ static int emit_freeze_recv_handle(Compiler *c, int recv, Buf *b) {
   return 1;
 }
 
+/* `_t<td> = ` a new object holding a struct copy of `_t<to>`, whose static
+   class is `cid`: a subclass's instance can be behind it (`def shrink =
+   dup.shrink!` in the base class), and a copy of the base struct alone
+   dropped its subclass's ivars and was read past its end, so the copy is
+   of the class the object carries. A singleton's dup is of the class Ruby
+   sees, as below. */
+static void emit_obj_copy_alloc(Compiler *c, int cid, int is_dup, int td, int to, Buf *b) {
+  const char *cn = c->classes[cid].c_name;
+  int arms = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *kci = &c->classes[k];
+    if (k == cid || !kci->instantiated || !is_descendant(c, k, cid) || kci->is_native_class ||
+        class_is_exc_subclass(c, k) || comp_ty_value_obj(c, ty_object(k))) continue;
+    if (!arms++) buf_printf(b, "switch (_t%d->cls_id) { ", to);
+    int sc = class_needs_scan(kci);
+    buf_printf(b, "case %d: { sp_%s *_n = SP_POOL_NEW(%s, %s%s%s); *_n = *(sp_%s *)_t%d; ",
+               k, kci->c_name, kci->c_name, sc ? "sp_" : "", sc ? kci->c_name : "NULL", sc ? "__gc_scan" : "",
+               kci->c_name, to);
+    if (is_dup && kci->is_singleton_of) buf_printf(b, "_n->cls_id = %d; ", singleton_visible_ci(c, k));
+    buf_printf(b, "_t%d = (sp_%s *)_n; break; } ", td, cn);
+  }
+  if (arms) buf_puts(b, "default: ");
+  ClassInfo *dci = &c->classes[cid];
+  int sc = class_needs_scan(dci);
+  buf_printf(b, "_t%d = SP_POOL_NEW(%s, %s%s%s); *_t%d = *_t%d; ", td, cn,
+             sc ? "sp_" : "", sc ? cn : "NULL", sc ? "__gc_scan" : "", td, to);
+  if (arms) buf_puts(b, "} ");
+}
+
+
 /* freeze / frozen?, dup / clone, the identity methods that answer the receiver, and then / yield_self */
 int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc) {
   if (recv >= 0 && (comp_ntype(c, recv) == TY_RANGE || comp_ntype(c, recv) == TY_FLOAT_RANGE ||
@@ -1404,15 +1434,14 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(b, "sp_%s *_t%d = NULL; SP_GC_ROOT(_t%d); ", cn, td, td);
           if (freeze_mode == 0)
             buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
-          buf_printf(b, "if (SP_LIKELY(_t%d != NULL)) { _t%d = SP_POOL_NEW(%s, %s%s%s); *_t%d = *_t%d; ", to,
-                     td, cn, class_needs_scan(dci) ? "sp_" : "", class_needs_scan(dci) ? cn : "NULL",
-                     class_needs_scan(dci) ? "__gc_scan" : "", td, to);
+          buf_printf(b, "if (SP_LIKELY(_t%d != NULL)) { ", to);
+          emit_obj_copy_alloc(c, cid, sp_streq(name, "dup"), td, to, b);
         }
-        else
-          buf_printf(b, "sp_%s *_t%d = SP_POOL_NEW(%s, %s%s%s); *_t%d = *_t%d; SP_GC_ROOT(_t%d); ",
-                     cn, td, cn,
-                     class_needs_scan(dci) ? "sp_" : "", class_needs_scan(dci) ? cn : "NULL",
-                     class_needs_scan(dci) ? "__gc_scan" : "", td, to, td);
+        else {
+          buf_printf(b, "sp_%s *_t%d; ", cn, td);
+          emit_obj_copy_alloc(c, cid, sp_streq(name, "dup"), td, to, b);
+          buf_printf(b, "SP_GC_ROOT(_t%d); ", td);
+        }
         /* The struct copy carries the ORIGINAL's cls_id, which for a singleton
            receiver is the synthesized subclass: the copy then answered that
            class's methods at run time (#4043). #dup drops them, so the copy
