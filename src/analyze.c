@@ -18524,6 +18524,37 @@ static int strbuf_demand_elem_read_stores(Compiler *c, int er, int cont, const c
 
 /* The values stored into container ivar (cid, ivn): what is written to it,
    and what is pushed or []='d into it. */
+/* The calls that store into a container a reader call hands out (`o.value
+   << s`, `o.value[i] = s`: an argument-less, blockless call as the receiver
+   of a store call), and the attribute writer calls (`o.value = [s]`), found
+   once per node table rather than once per ivar walked */
+static const int *sb_reader_store_calls(Compiler *c, int *n) {
+  static const NodeTable *rnt = NULL; static int rcount = -1, nr = 0, cap = 0; static int *rv = NULL;
+  const NodeTable *nt = c->nt;
+  if (rnt != nt || rcount != nt->count) {
+    rnt = nt; rcount = nt->count; nr = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, w) {
+      const char *wn = nt_str(nt, w, "name");
+      int r = nt_ref(nt, w, "receiver");
+      size_t wl = wn ? strlen(wn) : 0;
+      /* an attribute writer call (`o.value = v`) */
+      int writer = wl >= 2 && wn[wl - 1] == '=' && (isalnum((unsigned char)wn[wl - 2]) || wn[wl - 2] == '_') &&
+                   r >= 0 && nt_ref(nt, w, "block") < 0;
+      if (!writer && (!wn || r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "arguments") >= 0 ||
+          nt_ref(nt, r, "block") >= 0)) continue;
+      if (!writer && !is_push_unshift(wn) && !is_index_assign(wn) && !is_store_alias(wn) && !is_fill_name(wn) &&
+          array_unseen_add_kind(wn) == 0) continue;
+      if (nr == cap) {
+        cap = cap ? cap * 2 : 64;
+        rv = realloc(rv, sizeof(int) * (size_t)cap);
+        if (!rv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      }
+      rv[nr++] = w;
+    }
+  }
+  *n = nr;
+  return rv;
+}
 static int strbuf_ivar_source_walk_body(Compiler *c, int cid, const char *ivn, int depth, int mode);
 static int strbuf_ivar_source_walk(Compiler *c, int cid, const char *ivn, int depth, int mode) {
   int iv = comp_ivar_index(&c->classes[cid], ivn), res;
@@ -18561,6 +18592,37 @@ static int strbuf_ivar_source_walk_body(Compiler *c, int cid, const char *ivn, i
     if (r < 0 || nt_kind(nt, r) != NK_InstanceVariableReadNode) continue;
     const char *rn = nt_str(nt, r, "name");
     if (!rn || !sp_streq(rn, ivn) || comp_ivar_owner(c, r) != cid) continue;
+    int nst = array_call_store_values(c, w, &stores);
+    for (int e = 0; e < nst; e++) changed |= strbuf_store_leaf(c, stores.v[e], depth, mode);
+  }
+  /* and the stores through a reader of it (`it.value << s` with `attr_reader
+     :value`): the reader hands out the ivar's container itself, so what is
+     pushed there is the ivar's as well, and a mutation through one of its
+     elements (`it.value.last << x`) appended to a copy. A writer of it
+     (`it.value = [s]`) stores its argument as the ivar's `=` does. */
+  int nrc = 0;
+  const int *rcalls = sb_reader_store_calls(c, &nrc);
+  for (int i = 0; i < nrc; i++) {
+    int w = rcalls[i], defc = -1;
+    const char *wn = nt_str(nt, w, "name");
+    size_t wl = wn ? strlen(wn) : 0;
+    if (wl >= 2 && wn[wl - 1] == '=' && (isalnum((unsigned char)wn[wl - 2]) || wn[wl - 2] == '_')) {
+      char base[128];
+      int wa = nt_ref(nt, w, "arguments"), wc = 0;
+      const int *wv = wa >= 0 ? nt_arr(nt, wa, "arguments", &wc) : NULL;
+      int wr = nt_ref(nt, w, "receiver");
+      TyKind wt = wr >= 0 ? comp_ntype(c, wr) : TY_UNKNOWN;
+      if (wc != 1 || wl - 1 >= sizeof base || ivn[0] != '@' || !ty_is_object(wt)) continue;
+      memcpy(base, wn, wl - 1); base[wl - 1] = 0;
+      int dc = -1, mi = -1;
+      if (!sp_streq(ivn + 1, base) ||
+          comp_resolve_member(c, ty_object_class(wt), base, 1, &dc, &mi) != SP_MEMBER_ATTR || dc != cid) continue;
+      changed |= strbuf_container_source_walk(c, wv[0], depth + 1, mode);
+      continue;
+    }
+    char ivb[300];
+    const char *riv = an_reader_ivar_of(c, nt_ref(nt, w, "receiver"), &defc, ivb, sizeof ivb);
+    if (!riv || defc != cid || !sp_streq(riv, ivn)) continue;
     int nst = array_call_store_values(c, w, &stores);
     for (int e = 0; e < nst; e++) changed |= strbuf_store_leaf(c, stores.v[e], depth, mode);
   }
@@ -22071,8 +22133,14 @@ static int promote_shared_stored_strings_pass(Compiler *c) {
     /* an element of a method result, an ivar, a reader: `mk[1] << x` */
     if (nt_kind(nt, cont) != NK_LocalVariableReadNode) {
       TyKind ct = infer_type(c, cont);
-      /* or an element of another container (`r[0][0] << "!"`), boxed */
-      if (ty_is_array(ct) || ty_is_hash(ct) || container_elem_read_p(nt, cont))
+      /* or an element of another container (`r[0][0] << "!"`), boxed; or of
+         a boxed ivar, read directly or through its reader, that holds an
+         Array among other values (`item.value.last << x`) */
+      char rivb[300]; int rdefc = -1;
+      int boxed_ivar = ct == TY_POLY &&
+                       (nt_kind(nt, cont) == NK_InstanceVariableReadNode ||
+                        an_reader_ivar_of(c, cont, &rdefc, rivb, sizeof rivb) != NULL);
+      if (ty_is_array(ct) || ty_is_hash(ct) || container_elem_read_p(nt, cont) || boxed_ivar)
         changed |= strbuf_container_source_walk(c, cont, 0, SB_DEMAND);
       continue;
     }
