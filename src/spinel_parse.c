@@ -3538,6 +3538,13 @@ static bool sp_defer_scan(const pm_node_t *node, void *data) {
   switch (PM_NODE_TYPE(node)) {
     case PM_RETURN_NODE: case PM_YIELD_NODE: case PM_FORWARDING_SUPER_NODE: case PM_SUPER_NODE:
     case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
+    /* a constant write, which a method body may not hold ("dynamic constant
+       assignment"): `(E = Class.new(Error)).name` */
+    case PM_CONSTANT_WRITE_NODE: case PM_CONSTANT_OR_WRITE_NODE: case PM_CONSTANT_AND_WRITE_NODE:
+    case PM_CONSTANT_OPERATOR_WRITE_NODE: case PM_CONSTANT_TARGET_NODE:
+    case PM_CONSTANT_PATH_WRITE_NODE: case PM_CONSTANT_PATH_OR_WRITE_NODE:
+    case PM_CONSTANT_PATH_AND_WRITE_NODE: case PM_CONSTANT_PATH_OPERATOR_WRITE_NODE:
+    case PM_CONSTANT_PATH_TARGET_NODE:
       s->bad = 1; return false;
     case PM_SELF_NODE: case PM_INSTANCE_VARIABLE_READ_NODE: case PM_INSTANCE_VARIABLE_WRITE_NODE:
     case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE: case PM_INSTANCE_VARIABLE_OR_WRITE_NODE:
