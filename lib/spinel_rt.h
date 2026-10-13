@@ -2258,6 +2258,29 @@ static sp_bool sp_poly_responds_builtin(sp_RbVal v, const char *m) {
   const char *cn;
   if (!m) return 0;
   if (sp_str_in_list(m, uni)) return 1;
+  /* a class or module value answers Module's public surface, and a class
+     Class's too: `[A, 1].first.respond_to?(:superclass)` was false */
+  if (v.tag == SP_TAG_CLASS) {
+    static const char *const modm[] = {
+      "<", "<=", ">", ">=", "alias_method", "ancestors", "attr", "attr_accessor",
+      "attr_reader", "attr_writer", "autoload", "autoload?", "class_eval", "class_exec",
+      "class_variable_defined?", "class_variable_get", "class_variable_set",
+      "class_variables", "const_defined?", "const_get", "const_missing", "const_set",
+      "const_source_location", "constants", "define_method", "deprecate_constant",
+      "include", "include?", "included_modules", "instance_method", "instance_methods",
+      "method_defined?", "module_eval", "module_exec", "name", "prepend",
+      "private_class_method", "private_constant", "private_instance_methods",
+      "private_method_defined?", "protected_instance_methods", "protected_method_defined?",
+      "public_class_method", "public_constant", "public_instance_method",
+      "public_instance_methods", "public_method_defined?", "refinements",
+      "remove_class_variable", "remove_method", "set_temporary_name", "singleton_class?",
+      "undef_method", "undefined_instance_methods", NULL };
+    static const char *const clsm[] = {
+      "allocate", "attached_object", "new", "subclasses", "superclass", NULL };
+    if (sp_str_in_list(m, modm)) return 1;
+    if (sp_str_in_list(m, clsm)) return !(sp_class_is_module_fn && sp_class_is_module_fn(sp_unbox_class(v)));
+    return 0;
+  }
   cn = sp_poly_class_name(v);
   if (!cn) return 0;
   /* an Array subclass instance boxed as its Array answers Array's names
