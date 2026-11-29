@@ -25704,6 +25704,7 @@ static int class_gen_valeq(Compiler *c, int k) {
      honor it (#2884). */
   return mi >= 0 && c->scopes[mi].reachable && c->scopes[mi].ret == TY_BOOL;
 }
+char *csgen_program(Compiler *c);   /* csgen.c: the C# back end */
 char *codegen_program(const NodeTable *nt) {
   char *isa_ext = NULL;  /* sp_poly_is_a's class-value arms, and where they go */
   size_t isa_ext_at = 0;
@@ -25763,6 +25764,14 @@ char *codegen_program(const NodeTable *nt) {
     char *json = build_symbol_map_json(c);
     write_text_file(sym_out, json);
     free(json);
+    comp_free(c);
+    return strdup("");
+  }
+  if (g_opt_emit_cs) {
+    char *cs = csgen_program(c);
+    if (!cs) exit(2);
+    write_text_file(g_opt_emit_cs, cs);
+    free(cs);
     comp_free(c);
     return strdup("");
   }

@@ -507,6 +507,7 @@ static void usage(void) {
     "              for constant-branch pruning before require resolution and inference\n"
     "  --strict-require  Refuse an unresolvable require instead of warning\n"
     "  --emit-rbs  Dump inferred type signatures as RBS (-> app.rbs), no binary\n"
+    "  --emit-cs   Emit the program as C# for .NET (-> app.cs), no binary\n"
     "  --emit-types Dump per-position inferred types + diagnostics as JSON\n"
     "  -w          Also write the parser's warnings that ruby -w adds (an\n"
     "              unused local, a statement not reached, ...); the ones\n"
@@ -1103,7 +1104,7 @@ int main(int argc, char **argv) {
   int c_only = 0, stdout_mode = 0, run_mode = 0, dump_ast = 0;
   int print_build = 0;   /* --print-build: emit the build ingredients, run nothing */
   int cc_jobs = 0;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
-  int emit_rbs = 0, emit_types = 0, emit_symbol_map = 0;
+  int emit_rbs = 0, emit_types = 0, emit_symbol_map = 0, emit_cs = 0;
   int debug = 0, line_map = 1, want_g = 0, profile = 0, warn_widen = 0, check_stores = 0;
   /* Accumulated -e source and the program ARGV after the -E boundary. */
   Str eval_src = {0};
@@ -1218,6 +1219,7 @@ int main(int argc, char **argv) {
     else if (sp_streq(a, "--print-build")) { print_build = 1; i++; }
     else if (sp_streq(a, "-E"))            { run_mode = 1; i++; }
     else if (sp_streq(a, "--emit-rbs"))    { emit_rbs = 1; i++; }
+    else if (sp_streq(a, "--emit-cs"))     { emit_cs = 1; i++; }
     else if (sp_streq(a, "--emit-types"))  { emit_types = 1; i++; }
     else if (sp_streq(a, "--plan-check"))  { g_plan_check = 1; i++; }
     else if (sp_streq(a, "--method-table-check")) { g_method_table_check = 1; i++; }
@@ -1303,7 +1305,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "spinel: -E (run) cannot be combined with -o/-c/-S\n");
     return 2;
   }
-  if (incremental_begin(stdout_mode, print_build, emit_rbs, emit_types, emit_symbol_map)) return 1;
+  if (incremental_begin(stdout_mode, print_build, emit_rbs || emit_cs, emit_types, emit_symbol_map)) return 1;
 
   const char *ov_define = NULL;
   if (sp_streq(int_overflow, "raise"))   ov_define = "-DSP_INT_OVERFLOW_MODE_RAISE";
@@ -1424,7 +1426,12 @@ int main(int argc, char **argv) {
   /* Analyze-only emit modes write their artifact from inside codegen_program
      and produce an empty translation unit; the output path goes with them. */
   char emit_out[4096];
-  if (emit_rbs) {
+  if (emit_cs) {
+    snprintf(emit_out, sizeof emit_out, "%s", output ? output : basename);
+    if (!output) { strncat(emit_out, ".cs", sizeof emit_out - strlen(emit_out) - 1); }
+    g_opt_emit_cs = strdup(emit_out);
+  }
+  else if (emit_rbs) {
     snprintf(emit_out, sizeof emit_out, "%s", output ? output : basename);
     if (!output) { strncat(emit_out, ".rbs", sizeof emit_out - strlen(emit_out) - 1); }
     g_opt_emit_rbs = strdup(emit_out);
@@ -1475,7 +1482,7 @@ int main(int argc, char **argv) {
     if (!sdk || !*sdk) sdk = "/opt/wasi-sdk";
     snprintf(wasi_cc, sizeof wasi_cc, "%s/bin/clang", sdk);
     if (file_exists(wasi_cc)) cc_cmd = wasi_cc;
-    else if (!(c_only && !print_build) && !stdout_mode && !dump_ast && !emit_rbs && !emit_types && !emit_symbol_map) {
+    else if (!(c_only && !print_build) && !stdout_mode && !dump_ast && !emit_cs && !emit_rbs && !emit_types && !emit_symbol_map) {
       fprintf(stderr, "spinel: --target=wasm32-wasi needs the wasi-sdk: %s is not there (set WASI_SDK to where it is)\n", wasi_cc);
       return 1;
     }
@@ -1516,7 +1523,7 @@ int main(int argc, char **argv) {
 
   /* Emit modes already wrote their file; codegen returned empty C, unless
      --emit-types was asked for the C on stdout as well. */
-  if (emit_rbs || emit_types || emit_symbol_map) {
+  if (emit_cs || emit_rbs || emit_types || emit_symbol_map) {
     fprintf(stderr, "Wrote %s\n", emit_out);
     if (emit_types && stdout_mode) fputs(csrc, stdout);
     free(csrc);

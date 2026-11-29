@@ -1,0 +1,52 @@
+#!/bin/sh
+# spinel-cs: compile a Ruby program to a .NET executable through Spinel's C# back end.
+#   tools/spinel-cs app.rb [-o OUT] [--aot] [--run [args...]]
+# Emits app.cs (spinel --emit-cs), builds it with the .NET SDK against
+# lib/dotnet/SpinelRt.cs, and leaves OUT (default ./app): a framework-dependent
+# launcher, or with --aot a NativeAOT single native binary.
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+DOTNET=${DOTNET:-$(command -v dotnet || echo "$HOME/.dotnet/dotnet")}
+src=; out=; aot=0; run=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    --aot) aot=1; shift ;;
+    --run) run=1; shift; break ;;
+    *) src=$1; shift ;;
+  esac
+done
+[ -n "$src" ] || { echo "usage: spinel-cs app.rb [-o OUT] [--aot] [--run args...]" >&2; exit 2; }
+name=$(basename "$src" .rb)
+[ -n "$out" ] || out=./$name
+proj=${SPINEL_CS_BUILD:-${TMPDIR:-/tmp}/spinel-cs}/$name
+mkdir -p "$proj"
+"$here/bin/spinel" --emit-cs "$src" -o "$proj/Program.cs" 2>/dev/null >/dev/null || "$here/bin/spinel" --emit-cs "$src" -o "$proj/Program.cs"
+cp "$here/lib/dotnet/SpinelRt.cs" "$proj/SpinelRt.cs"
+tfm=$("$DOTNET" --list-sdks | tail -1 | sed -E 's/^([0-9]+)\..*/net\1.0/')
+cat > "$proj/app.csproj" <<XML
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$tfm</TargetFramework>
+    <AssemblyName>$name</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TieredPGO>true</TieredPGO>
+    <NoWarn>CS0162;CS0164;CS0168;CS0219;CS8321;CS0649;CS0414</NoWarn>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>
+XML
+if [ $aot = 1 ]; then
+  "$DOTNET" publish "$proj/app.csproj" -c Release -p:PublishAot=true -o "$proj/aot" --nologo -v q -clp:ErrorsOnly | grep -E "error|rror\(s\)" | grep -v " 0 Error" ; test -f "$proj/bin/$name.dll"
+  cp "$proj/aot/$name" "$out"
+else
+  "$DOTNET" build "$proj/app.csproj" -c Release -o "$proj/bin" --nologo -v q > "$proj/build.log" 2>&1 ||
+    { grep -E 'error' "$proj/build.log" | sort -u >&2; exit 1; }
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$DOTNET" "$proj/bin/$name.dll" > "$out"
+  chmod +x "$out"
+fi
+if [ $run = 1 ]; then exec "$out" "$@"; fi
