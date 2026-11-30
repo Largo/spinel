@@ -131,9 +131,9 @@ public sealed class RStr : IComparable<RStr>, IEquatable<RStr> {
   public RStr Delete(RStr set) { var cs = set.ToString(); var sb = new StringBuilder(); foreach (var ch in ToString()) if (cs.IndexOf(ch) < 0) sb.Append(ch); return new RStr(sb); }
   public RStr Squeeze() { var sb = new StringBuilder(); foreach (var ch in ToString()) if (sb.Length == 0 || sb[^1] != ch) sb.Append(ch); return new RStr(sb); }
   public RStr Times(long n) { var sb = new StringBuilder(); for (long i = 0; i < n; i++) sb.Append(B); return new RStr(sb); }
-  public object At(long i) { int n = B.Length; if (i < 0) i += n; if (i < 0 || i >= n) return null; return new RStr(B[(int)i].ToString()); }
-  public object Slice(long st, long len) { int n = B.Length; if (st < 0) st += n; if (st < 0 || st > n || len < 0) return null; len = Math.Min(len, n - st); return new RStr(B.ToString((int)st, (int)len)); }
-  public object Slice(RRange r) { int n = B.Length; long st = r.Lo < 0 ? r.Lo + n : r.Lo; long en = r.Hi < 0 ? r.Hi + n : r.Hi; if (!r.Excl) en++; if (st < 0 || st > n) return null; en = Math.Min(en, n); return new RStr(B.ToString((int)st, (int)Math.Max(0, en - st))); }
+  public RStr At(long i) { int n = B.Length; if (i < 0) i += n; if (i < 0 || i >= n) return null; return new RStr(B[(int)i].ToString()); }
+  public RStr Slice(long st, long len) { int n = B.Length; if (st < 0) st += n; if (st < 0 || st > n || len < 0) return null; len = Math.Min(len, n - st); return new RStr(B.ToString((int)st, (int)len)); }
+  public RStr Slice(RRange r) { int n = B.Length; long st = r.Lo < 0 ? r.Lo + n : r.Lo; long en = r.Hi < 0 ? r.Hi + n : r.Hi; if (!r.Excl) en++; if (st < 0 || st > n) return null; en = Math.Min(en, n); return new RStr(B.ToString((int)st, (int)Math.Max(0, en - st))); }
   public RStr Gsub(object pat, RStr rep) => new RStr(ToString().Replace(Rt.ToS(pat).ToString(), rep.ToString()));
   public RStr Sub(object pat, RStr rep) { var s = ToString(); var p = Rt.ToS(pat).ToString(); int i = s.IndexOf(p, StringComparison.Ordinal); return i < 0 ? Dup() : new RStr(s.Substring(0, i) + rep + s.Substring(i + p.Length)); }
   public RStr Tr(object from, RStr to) { var f = Rt.ToS(from).ToString(); var t = to.ToString(); var sb = new StringBuilder(); foreach (var ch in ToString()) { int i = f.IndexOf(ch); sb.Append(i < 0 ? ch : t[Math.Min(i, t.Length - 1)]); } return new RStr(sb); }
@@ -155,14 +155,19 @@ public struct RRange {
   public IEnumerable<long> Each() { long e = Excl ? Hi : Hi + 1; for (long i = Lo; i < e; i++) yield return i; }
   public List<long> ToA() { var l = new List<long>(); foreach (var i in Each()) l.Add(i); return l; }
   public long Size() => Math.Max(0, (Excl ? Hi : Hi + 1) - Lo);
+  public bool Includes(long v) => v >= Lo && (Excl ? v < Hi : v <= Hi);
+  public bool Includes(object v) => v is long l && Includes(l);
   public long Sum() { long n = Size(); if (n == 0) return 0; long last = Lo + n - 1; return checked((Lo + last) * n / 2); }
   public override string ToString() => $"{Lo}{(Excl ? "..." : "..")}{Hi}";
 }
 
 // A Ruby Hash: insertion-ordered.
-public interface IRHash { IEnumerable<(object, object)> Pairs(); }
+public interface IRHash { IEnumerable<(object, object)> Pairs(); object GetObj(object k); object SetObj(object k, object v); long Size(); }
 public sealed class RHash<K, V> : IEnumerable<KeyValuePair<K, V>>, IRHash {
   public IEnumerable<(object, object)> Pairs() { foreach (var kv in this) yield return (kv.Key, kv.Value); }
+  public object GetObj(object k) => k is K kk ? Get(kk) : Default;
+  public object SetObj(object k, object v) => Set((K)k, (V)v);
+  public long Size() => count;
   readonly Dictionary<K, int> index = new();
   readonly List<K> keys = new();
   readonly List<V> vals = new();
@@ -256,6 +261,11 @@ public static class Rt {
     };
   }
   public static void Flush() => Out.Flush();
+  public static object NotImplemented(string what) => throw new RubyError($"{what} is not supported by the C# back end yet", "NotImplementedError");
+  static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+  public static double Clock() => clock.Elapsed.TotalSeconds;
+  public static void Putc(long c) => Out.Write((char)(c & 0xff) < 128 ? (char)(c & 0xff) : (char)(0xDC00 + (c & 0xff)));
+  public static void Putc(RStr s) { if (s.B.Length > 0) Out.Write(s.B[0]); }
   public static object ArgvAt(long i) => i < ARGV.Count && i >= -ARGV.Count ? ARGV[(int)(i < 0 ? i + ARGV.Count : i)] : null;
 
   // ---- output ----
@@ -396,6 +406,8 @@ public static class Rt {
   public static bool Eq(long a, long b) => a == b;
 
   // ---- arrays ----
+  // a boxed Array read back as a typed one: the same list when the element types agree, else a converted copy
+  public static List<T> AsList<T>(object o) => o is null ? null : o is List<T> same ? same : CastList<T>((IList)o);
   public static List<T> CastList<T>(IList l) { if (l is List<T> same) return same; var r = new List<T>(l.Count); foreach (var e in l) r.Add((T)e); return r; }
   public static List<T> NewArray<T>(long n, T v) { if (n < 0) throw new RubyError("negative array size", "ArgumentError"); var l = new List<T>((int)n); for (long i = 0; i < n; i++) l.Add(v); return l; }
   public static T At<T>(List<T> l, long i) { if (i < 0) i += l.Count; return i >= 0 && i < l.Count ? l[(int)i] : default; }
@@ -532,6 +544,11 @@ public static class Rt {
       if ((name == "length" || name == "size") && a.Length == 0) return (long)l.Count;
       if (name == "[]" && a.Length == 1 && a[0] is long i) { if (i < 0) i += l.Count; return i >= 0 && i < l.Count ? l[(int)i] : null; }
       if ((name == "<<" || name == "push") && a.Length == 1) { l.Add(a[0]); return l; }
+    }
+    if (r is IRHash h) {
+      if (name == "[]" && a.Length == 1) return h.GetObj(a[0]);
+      if (name == "[]=" && a.Length == 2) return h.SetObj(a[0], a[1]);
+      if ((name == "size" || name == "length" || name == "count") && a.Length == 0) return h.Size();
     }
     if (r is RObject o) return o.Send(name, a);
     throw new RubyError($"undefined method '{name}' for {(r == null ? "nil" : "an instance of " + ClassOf(r))}", "NoMethodError");

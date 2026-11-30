@@ -228,7 +228,9 @@ static const char *cs_default(TyKind t) {
 /* convert an expression of type `from` to type `to` (boxing / unboxing) */
 static char *conv(CG *g, char *e, TyKind from, TyKind to) {
   if (from == to) return e;
-  int fobj = ty_void(from) || from == TY_POLY;
+  char *fct = cs_ty(g, from);
+  int fobj = ty_void(from) || from == TY_POLY || sp_streq(fct, "object");
+  free(fct);
   int tobj = to == TY_POLY || ty_void(to);
   if (tobj) {
     if (from == TY_STRBUF || from == TY_STRING) return e;
@@ -243,6 +245,7 @@ static char *conv(CG *g, char *e, TyKind from, TyKind to) {
     if (to == TY_INT) r = fmt("Rt.ToLong(%s)", e);
     else if (to == TY_FLOAT) r = fmt("Rt.ToDouble(%s)", e);
     else if (to == TY_BOOL) r = fmt("Rt.Truthy(%s)", e);
+    else if (ty_array(to)) { char *et = cs_ty(g, elem_ty(g, to)); r = fmt("Rt.AsList<%s>(%s)", et, e); free(et); }
     else r = fmt("((%s)(%s))", ct, e);
     free(ct); free(e); return r;
   }
@@ -257,6 +260,8 @@ static Scope *scope_by_def(CG *g, int def) {
 static LocalVar *lvar(CG *g, const char *name) { return g->scope ? scope_local(g->scope, name) : NULL; }
 
 /* forward */
+static char *type_test(CG *g, const char *v, int cls_node);
+static char *cond(CG *g, int id);
 static char *expr(CG *g, int id);
 static char *expr_as(CG *g, int id, TyKind want);
 static void stmt(CG *g, int id);
@@ -324,6 +329,13 @@ static int block_params(CG *g, int blk, const char **out, int cap) {
 static void bind_param(CG *g, const char *name, const char *val, TyKind from) {
   LocalVar *lv = lvar(g, name);
   char *ln = local_name(name);
+  if (!lv) {
+    /* a parameter the scope does not list (a numbered one): local to the block */
+    char *ct = cs_ty(g, from);
+    line(g, "%s %s = %s;", ct, ln, val);
+    free(ct); free(ln);
+    return;
+  }
   TyKind lt = lv ? lv->type : from;
   char *v = conv(g, strdup(val), from, lt);
   line(g, "%s = %s;", ln, v);
@@ -389,30 +401,58 @@ static void open_each(CG *g, const char *recv, TyKind rt, int blk, int with_inde
 
 /* ---- calls ---- */
 
+/* Is parameter `name` of callee a keyword one? Its default node (or -2 when required) through *dflt. */
+static int param_keyword(CG *g, Scope *callee, const char *name, int *dflt) {
+  int def = callee->def_node;
+  int pn = def >= 0 ? nt_ref(g->nt, def, "parameters") : -1;
+  if (pn < 0) return 0;
+  int nk = 0; const int *kws = nt_arr(g->nt, pn, "keywords", &nk);
+  for (int i = 0; i < nk; i++) {
+    const char *kn = nt_str(g->nt, kws[i], "name");
+    if (kn && sp_streq(kn, name)) {
+      *dflt = is(g, kws[i], "OptionalKeywordParameterNode") ? nt_ref(g->nt, kws[i], "value") : -2;
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static char *args_list(CG *g, const int *argv, int argc, Scope *callee) {
   SB b = {0};
   sb_put(&b, "");
-  for (int i = 0; i < argc; i++) {
-    TyKind want = TY_POLY;
-    if (callee && i < callee->nparams) {
-      LocalVar *lv = scope_local(callee, callee->pnames[i]);
-      if (lv) want = lv->type;
-    }
-    char *a = callee ? expr_as(g, argv[i], want) : expr(g, argv[i]);
-    if (i) sb_put(&b, ", ");
-    sb_put(&b, a);
+  /* a trailing keyword hash is matched to the keyword parameters by name */
+  int kwh = -1;
+  if (argc > 0 && is(g, argv[argc - 1], "KeywordHashNode")) { kwh = argv[argc - 1]; argc--; }
+  int pos = 0, first = 1;
+  for (int p = 0; callee && p < callee->nparams; p++) {
+    const char *pname = callee->pnames[p];
+    LocalVar *lv = scope_local(callee, pname);
+    TyKind want = lv ? lv->type : TY_POLY;
+    int dflt = -1;
+    char *a = NULL;
+    if (param_keyword(g, callee, pname, &dflt)) {
+      int ne = 0; const int *els = kwh >= 0 ? nt_arr(g->nt, kwh, "elements", &ne) : NULL;
+      for (int i = 0; i < ne; i++) {
+        int key = nt_ref(g->nt, els[i], "key");
+        const char *kn = is(g, key, "SymbolNode") ? nt_str(g->nt, key, "value") : NULL;
+        if (kn && sp_streq(kn, pname)) a = expr_as(g, nt_ref(g->nt, els[i], "value"), want);
+      }
+      if (!a && dflt >= 0) a = expr_as(g, dflt, want);
+      if (!a) { refuse(g, kwh >= 0 ? kwh : callee->def_node, fmt("missing keyword: %s", pname)); a = strdup(cs_default(want)); }
+    } else if (pos < argc) {
+      a = expr_as(g, argv[pos++], want);
+    } else if (callee->pdefault && callee->pdefault[p] >= 0) {
+      a = expr_as(g, callee->pdefault[p], want);
+    } else if (callee->rest_idx == p) {
+      char *ct = cs_ty(g, want); a = fmt("new %s()", ct); free(ct);
+    } else continue;
+    sb_printf(&b, "%s%s", first ? "" : ", ", a);
+    first = 0;
     free(a);
   }
-  /* defaults the call leaves out */
-  if (callee) for (int i = argc; i < callee->nparams; i++) {
-    if (callee->pdefault && callee->pdefault[i] >= 0) {
-      LocalVar *lv = scope_local(callee, callee->pnames[i]);
-      Scope *sv = g->scope; int scls = g->cls;
-      char *a = expr_as(g, callee->pdefault[i], lv ? lv->type : TY_POLY);
-      g->scope = sv; g->cls = scls;
-      if (i) sb_put(&b, ", ");
-      sb_put(&b, a); free(a);
-    }
+  if (!callee) for (int i = 0; i < argc; i++) {
+    char *a = expr(g, argv[i]);
+    sb_printf(&b, "%s%s", i ? ", " : "", a); free(a);
   }
   return b.p ? b.p : strdup("");
 }
@@ -462,7 +502,12 @@ static char *call_user(CG *g, int id, const char *recv, int mi, const int *argv,
     g->out = so; g->ind = si;
     for (int i = 0; i < si + 1; i++) sb_put(&lam, "  ");
     sb_put(&lam, "}");
-    char *al2 = fmt("%s%s(RProc)(%s)", al, *al ? ", " : "", lam.p);
+    SB fty = {0};
+    sb_put(&fty, "Func<");
+    for (int i = 0; i < np; i++) sb_put(&fty, "object, ");
+    sb_put(&fty, "object>");
+    char *al2 = fmt("%s%snew RProc((%s)(%s))", al, *al ? ", " : "", fty.p, lam.p);
+    free(fty.p);
     free(al); free(lam.p); al = al2;
   } else if (blk >= 0 && is(g, blk, "BlockArgumentNode")) {
     char *e = expr(g, nt_ref(g->nt, blk, "expression"));
@@ -888,6 +933,8 @@ static char *kernel_call(CG *g, int id, const char *name, const int *argv, int a
     return strdup("null");
   }
   if (sp_streq(name, "require") || sp_streq(name, "require_relative")) return strdup("null");
+  if ((sp_streq(name, "enum_for") || sp_streq(name, "to_enum"))) return strdup("Rt.NotImplemented(\"Enumerator\")");
+  if (sp_streq(name, "putc") && argc == 1) { char *a = expr(g, argv[0]); line(g, "Rt.Putc(%s);", a); return a; }
   if (sp_streq(name, "block_given?")) return strdup("(blk != null)");
   if (sp_streq(name, "loop") && nt_ref(g->nt, id, "block") >= 0) {
     line(g, "while (true) {");
@@ -898,6 +945,82 @@ static char *kernel_call(CG *g, int id, const char *name, const int *argv, int a
     return strdup("null");
   }
   return NULL;
+}
+
+/* `v is T` for a class constant (is_a? / when): NULL when not a class */
+static char *type_test(CG *g, const char *v, int cls_node) {
+  const char *cn = is(g, cls_node, "ConstantReadNode") ? nt_str(g->nt, cls_node, "name") : NULL;
+  if (!cn) return NULL;
+  static const char *bt[][2] = {
+    {"Integer","long"},{"Float","double"},{"String","RStr"},{"Symbol","RSym"},{"Array","System.Collections.IList"},
+    {"Hash","IRHash"},{"Range","RRange"},{"Proc","RProc"},{"TrueClass","bool"},{"FalseClass","bool"},{NULL,NULL} };
+  if (sp_streq(cn, "Numeric")) return fmt("(%s is long || %s is double)", v, v);
+  if (sp_streq(cn, "NilClass")) return fmt("(%s == null)", v);
+  if (sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "Kernel")) return fmt("(%s != null || true)", v);
+  if (sp_streq(cn, "TrueClass")) return fmt("(%s is bool b%d && b%d)", v, ++g->tmp, g->tmp);
+  if (sp_streq(cn, "FalseClass")) return fmt("(%s is bool b%d && !b%d)", v, ++g->tmp, g->tmp);
+  for (int i = 0; bt[i][0]; i++) if (sp_streq(bt[i][0], cn)) return fmt("(%s is %s)", v, bt[i][1]);
+  int ci = class_of_const(g, cls_node);
+  if (ci >= 0 && !g->c->classes[ci].is_builtin_const) { char *n = class_name(g, ci); char *o = fmt("(%s is %s)", v, n); free(n); return o; }
+  return NULL;
+}
+
+/* `pattern === v` for a when clause */
+static char *case_test(CG *g, const char *v, TyKind vt, int pat) {
+  char *t = type_test(g, v, pat);
+  if (t) return t;
+  TyKind pt = T(g, pat);
+  if (is(g, pat, "RangeNode") && (vt == TY_INT || vt == TY_POLY)) {
+    char *r = expr(g, pat); char *o = fmt("%s.Includes(%s)", r, v); free(r); return o;
+  }
+  if (vt == TY_INT && pt == TY_INT) { char *p = expr(g, pat); char *o = fmt("(%s == %s)", v, p); free(p); return o; }
+  char *p = expr_as(g, pat, TY_POLY);
+  char *o = fmt("Rt.Eq(%s, (object)%s)", p, v);
+  free(p); return o;
+}
+
+/* case/when: as statements, the value (if wanted) into dst */
+static void case_stmt(CG *g, int id, const char *dst, TyKind dt, int is_ret) {
+  const NodeTable *nt = g->nt;
+  int pred = nt_ref(nt, id, "predicate");
+  TyKind vt = pred >= 0 ? T(g, pred) : TY_BOOL;
+  char *v = NULL;
+  if (pred >= 0) {
+    char *e = expr(g, pred);
+    char *ct = cs_ty(g, vt);
+    v = fmt("cv%d", ++g->tmp);
+    line(g, "%s %s = %s;", ct, v, e);
+    free(ct); free(e);
+  }
+  int n = 0; const int *conds = nt_arr(nt, id, "conditions", &n);
+  for (int i = 0; i < n; i++) {
+    int w = conds[i];
+    int m = 0; const int *pats = nt_arr(nt, w, "conditions", &m);
+    SB test = {0};
+    for (int j = 0; j < m; j++) {
+      char *t = v ? case_test(g, v, vt, pats[j]) : cond(g, pats[j]);
+      sb_printf(&test, "%s%s", j ? " || " : "", t);
+      free(t);
+    }
+    line(g, "%sif (%s) {", i ? "} else " : "", test.p ? test.p : "false");
+    free(test.p);
+    g->ind++;
+    if (dst || is_ret) stmts_value(g, nt_ref(nt, w, "statements"), dst, dt, is_ret);
+    else stmts(g, nt_ref(nt, w, "statements"));
+    g->ind--;
+  }
+  int el = nt_ref(nt, id, "else_clause");
+  line(g, "}%s", n ? " else {" : "");
+  if (!n) line(g, "{");
+  g->ind++;
+  if (el >= 0) {
+    if (dst || is_ret) stmts_value(g, nt_ref(nt, el, "statements"), dst, dt, is_ret);
+    else stmts(g, nt_ref(nt, el, "statements"));
+  } else if (is_ret && !g->ret_void) line(g, "return %s;", cs_default(dt));
+  else if (dst && !ty_void(dt)) line(g, "%s = %s;", dst, cs_default(dt));
+  g->ind--;
+  line(g, "}");
+  free(v);
 }
 
 static char *call(CG *g, int id) {
@@ -963,6 +1086,11 @@ static char *call(CG *g, int id) {
         free(a); return o;
       }
     }
+    if (cn && sp_streq(cn, "Enumerator") && sp_streq(name, "new")) {
+      /* an external Enumerator (a builtin called without a block): not in this back end yet; raises if reached */
+      return strdup("Rt.NotImplemented(\"Enumerator\")");
+    }
+    if (cn && sp_streq(cn, "Process") && sp_streq(name, "clock_gettime")) return strdup("Rt.Clock()");
     if (cn && sp_streq(cn, "Array") && sp_streq(name, "new")) {
       TyKind rt = T(g, id);
       if (!ty_array(rt)) rt = TY_POLY_ARRAY;
@@ -1087,6 +1215,12 @@ typed:;
   }
   if (rt == TY_SYMBOL && argc == 0 && (sp_streq(name, "to_s") || sp_streq(name, "name"))) {
     char *r = expr(g, recv); char *o = fmt("%s.ToRStr()", r); free(r); return o;
+  }
+  if (argc == 1 && (sp_streq(name, "is_a?") || sp_streq(name, "kind_of?") || sp_streq(name, "instance_of?"))) {
+    char *r = expr_as(g, recv, TY_POLY);
+    char *t = type_test(g, r, argv[0]);
+    free(r);
+    if (t) return t;
   }
   /* generic: equality, nil?, to_s, ! on anything */
   if (argc == 0 && sp_streq(name, "nil?")) { char *r = expr_as(g, recv, TY_POLY); char *o = fmt("(%s == null)", r); free(r); return o; }
@@ -1237,7 +1371,20 @@ static char *expr(CG *g, int id) {
     for (int i = 0; i + 1 < n; i++) stmt(g, body[i]);
     return n ? expr(g, body[n - 1]) : strdup("null");
   }
-  if (sp_streq(k, "LocalVariableReadNode")) return local_name(nt_str(nt, id, "name"));
+  if (sp_streq(k, "LocalVariableReadNode")) {
+    /* a read the analysis narrowed (`v` inside `if v.is_a?(String)`) is cast from the slot's type */
+    const char *name = nt_str(nt, id, "name");
+    LocalVar *lv = lvar(g, name);
+    char *ln = local_name(name);
+    TyKind nt_t = T(g, id);
+    if (lv && lv->type != nt_t && !ty_void(nt_t)) {
+      char *dct = cs_ty(g, lv->type);
+      int decl_obj = sp_streq(dct, "object");
+      free(dct);
+      if (decl_obj) return conv(g, ln, TY_POLY, nt_t);
+    }
+    return ln;
+  }
   if (sp_streq(k, "LocalVariableWriteNode") || sp_streq(k, "LocalVariableOperatorWriteNode") ||
       sp_streq(k, "LocalVariableOrWriteNode") || sp_streq(k, "LocalVariableAndWriteNode")) {
     const char *name = nt_str(nt, id, "name");
@@ -1273,8 +1420,19 @@ static char *expr(CG *g, int id) {
     return ln;
   }
   if (sp_streq(k, "InstanceVariableReadNode")) {
-    char *iv = ivar_name(nt_str(nt, id, "name"));
-    char *r = g->cmeth && g->cls >= 0 ? fmt("%s.s_%s", class_name(g, g->cls), iv) : fmt("this.%s", iv); free(iv); return r;
+    const char *name = nt_str(nt, id, "name");
+    char *iv = ivar_name(name);
+    char *r = g->cmeth && g->cls >= 0 ? fmt("%s.s_%s", class_name(g, g->cls), iv) : fmt("this.%s", iv); free(iv);
+    if (g->cls >= 0) {
+      int ix = comp_ivar_index(&g->c->classes[g->cls], name);
+      TyKind dt = ix >= 0 ? g->c->classes[g->cls].ivar_types[ix] : TY_POLY;
+      TyKind nt_t = T(g, id);
+      char *dct = cs_ty(g, dt);
+      int decl_obj = sp_streq(dct, "object");
+      free(dct);
+      if (decl_obj && dt != nt_t && !ty_void(nt_t)) return conv(g, r, TY_POLY, nt_t);
+    }
+    return r;
   }
   if (sp_streq(k, "InstanceVariableWriteNode") || sp_streq(k, "InstanceVariableOperatorWriteNode") ||
       sp_streq(k, "InstanceVariableOrWriteNode")) {
@@ -1430,6 +1588,13 @@ static char *expr(CG *g, int id) {
     if (!ty_void(t) && t != TY_POLY) { char *r = conv(g, b.p, TY_POLY, t); return r; }
     return b.p;
   }
+  if (sp_streq(k, "CaseNode")) {
+    TyKind t = T(g, id);
+    if (ty_void(t)) t = TY_POLY;
+    char *tv = new_tmp(g, t);
+    case_stmt(g, id, tv, t, 0);
+    return tv;
+  }
   if (sp_streq(k, "DefinedNode")) { refuse(g, id, "defined?"); return strdup("null"); }
   refuse(g, id, fmt("expression %s", k));
   return strdup("null");
@@ -1494,6 +1659,7 @@ static void stmts_value(CG *g, int id, const char *dst, TyKind dt, int is_ret) {
     }
     return;
   }
+  if (sp_streq(k, "CaseNode") && (is_ret || dst)) { case_stmt(g, last, dst, dt, is_ret); return; }
   if ((sp_streq(k, "IfNode") || sp_streq(k, "UnlessNode")) && (is_ret || dst)) {
     /* push the value into each arm instead of a temp */
     int unless = k[0] == 'U';
@@ -1584,6 +1750,7 @@ static void stmt(CG *g, int id) {
     line(g, "}");
     return;
   }
+  if (sp_streq(k, "CaseNode")) { case_stmt(g, id, NULL, TY_NIL, 0); return; }
   if (sp_streq(k, "ReturnNode")) {
     int a = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = a >= 0 ? nt_arr(nt, a, "arguments", &argc) : NULL;
@@ -1705,6 +1872,8 @@ static void stmt(CG *g, int id) {
   }
   char *e = expr(g, id);
   if (expr_has_effect(e)) line(g, "%s;", e);
+  else if (strchr(e, '(') && strncmp(e, "new RStr(", 9) && strncmp(e, "RSym.Of(", 8) && strncmp(e, "typeof(", 7)) line(g, "_ = %s;", e);
+  else if (getenv("SPINEL_CS_DEBUG")) fprintf(stderr, "dropped statement %d %s: %s\n", id, k, e);
   free(e);
 }
 
@@ -1870,6 +2039,53 @@ char *csgen_program(Compiler *c) {
       if (!g.scope_names[i] || c->scopes[i].class_id != ci) continue;
       emit_method(&g, i, 1);
     }
+    /* the dynamic entry: a call on a receiver the analysis left untyped (Rt.Send) */
+    line(&g, "public override object Send(string name, object[] a) {");
+    g.ind++;
+    line(&g, "switch (name) {");
+    g.ind++;
+    for (int i = 0; i < c->nscopes; i++) {
+      Scope *s = &c->scopes[i];
+      if (!g.scope_names[i] || s->class_id != ci || s->is_cmethod || sp_streq(s->name, "initialize")) continue;
+      if (s->blk_param || s->yields) continue;
+      int dup = 0;
+      for (int j = 0; j < i; j++) if (g.scope_names[j] && c->scopes[j].class_id == ci && !c->scopes[j].is_cmethod && sp_streq(c->scopes[j].name, s->name)) dup = 1;
+      if (dup) continue;
+      SB call = {0};
+      sb_printf(&call, "this.%s(", g.scope_names[i]);
+      for (int p = 0; p < s->nparams; p++) {
+        LocalVar *lv = scope_local(s, s->pnames[p]);
+        char *ai = fmt("(a.Length > %d ? a[%d] : null)", p, p);
+        char *cv = conv(&g, ai, TY_POLY, lv ? lv->type : TY_POLY);
+        sb_printf(&call, "%s%s", p ? ", " : "", cv);
+        free(cv);
+      }
+      sb_put(&call, ")");
+      if (ty_void(s->ret) || sp_streq(s->name, "initialize")) line(&g, "case \"%s\": %s; return null;", s->name, call.p);
+      else line(&g, "case \"%s\": return (object)%s;", s->name, call.p);
+      free(call.p);
+    }
+    for (int i = 0; i < k->nivars; i++) {
+      const char *rn = k->ivars[i] + 1;
+      int has_m = 0;
+      for (int j = 0; j < c->nscopes; j++) if (g.scope_names[j] && c->scopes[j].class_id == ci && sp_streq(c->scopes[j].name, rn)) has_m = 1;
+      int reader = k->is_struct, writer = k->is_struct;
+      for (int r = 0; r < k->nreaders; r++) if (sp_streq(k->readers[r], rn)) reader = 1;
+      for (int r = 0; r < k->nwriters; r++) if (sp_streq(k->writers[r], rn)) writer = 1;
+      char *iv = ivar_name(k->ivars[i]);
+      if (reader && !has_m) line(&g, "case \"%s\": return (object)this.%s;", rn, iv);
+      if (writer) {
+        char *cv = conv(&g, strdup("a[0]"), TY_POLY, k->ivar_types[i]);
+        line(&g, "case \"%s=\": this.%s = %s; return a[0];", rn, iv, cv);
+        free(cv);
+      }
+      free(iv);
+    }
+    g.ind--;
+    line(&g, "}");
+    line(&g, "return base.Send(name, a);");
+    g.ind--;
+    line(&g, "}");
     line(&g, "public override string ClassName => \"%s\";", k->name);
     g.ind--;
     line(&g, "}");
