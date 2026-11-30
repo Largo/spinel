@@ -41,10 +41,11 @@ cat > "$proj/app.csproj" <<XML
 </Project>
 XML
 if [ $aot = 1 ]; then
-  "$DOTNET" publish "$proj/app.csproj" -c Release -p:PublishAot=true -o "$proj/aot" --nologo -v q -clp:ErrorsOnly | grep -E "error|rror\(s\)" | grep -v " 0 Error" ; test -f "$proj/bin/$name.dll"
+  "$DOTNET" publish "$proj/app.csproj" -c Release -p:PublishAot=true -o "$proj/aot" --nologo > "$proj/build.log" 2>&1 ||
+    { grep -E 'error' "$proj/build.log" | sort -u >&2; exit 1; }
   cp "$proj/aot/$name" "$out"
 else
-  "$DOTNET" build "$proj/app.csproj" -c Release -o "$proj/bin" --nologo -v q > "$proj/build.log" 2>&1 ||
+  "$DOTNET" build "$proj/app.csproj" -c Release -o "$proj/bin" --nologo > "$proj/build.log" 2>&1 ||
     { grep -E 'error' "$proj/build.log" | sort -u >&2; exit 1; }
   printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$DOTNET" "$proj/bin/$name.dll" > "$out"
   chmod +x "$out"

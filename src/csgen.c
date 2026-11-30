@@ -840,8 +840,10 @@ static char *array_call(CG *g, int id, int recv, TyKind rt, const char *name, co
     o = fmt("Rt.Slice(%s, %s, %s)", r, a, v);
     free(a); free(v);
   }
-  (void)id;
   free(r);
+  if (o && et == TY_POLY && argc <= 1 && (sp_streq(name, "[]") || sp_streq(name, "first") || sp_streq(name, "last") ||
+                                         sp_streq(name, "pop") || sp_streq(name, "shift")))
+    o = conv(g, o, TY_POLY, T(g, id));
   return o;
 }
 
@@ -866,8 +868,10 @@ static char *hash_call(CG *g, int id, int recv, TyKind rt, const char *name, con
     else if (sp_streq(name, "fetch")) { char *v = expr_as(g, argv[1], vt); o = fmt("%s.Fetch(%s, %s)", r, k, v); free(v); }
     free(k);
   }
-  (void)id;
   free(r);
+  /* an untyped value read back where the analysis knows its type */
+  if (o && argc >= 1 && (sp_streq(name, "[]") || sp_streq(name, "fetch") || sp_streq(name, "delete")))
+    o = conv(g, o, vt, T(g, id));
   return o;
 }
 
@@ -972,7 +976,7 @@ static char *kernel_call(CG *g, int id, const char *name, const int *argv, int a
   if (sp_streq(name, "srand")) { char *a = argc ? expr(g, argv[0]) : strdup("0"); char *o = fmt("Rt.Srand(%s)", a); free(a); return o; }
   if (sp_streq(name, "raise")) {
     char *a = argc ? expr(g, argv[argc - 1]) : strdup("\"unhandled exception\"");
-    line(g, "throw new RubyError(Rt.ToS(%s));", a); free(a);
+    line(g, "throw new RubyError(Rt.ToS(%s).ToString());", a); free(a);
     return strdup("null");
   }
   if (sp_streq(name, "require") || sp_streq(name, "require_relative")) return strdup("null");
