@@ -26,6 +26,11 @@ public abstract class RObject {
   }
 }
 
+public sealed class RNonLocalReturn : Exception {
+  public readonly object Frame, Value;
+  public RNonLocalReturn(object f, object v) { Frame = f; Value = v; }
+}
+
 public sealed class Main : RObject { public override string ClassName => "Object"; public override string ToString() => "main"; }
 
 // A Ruby String: mutable, compared by content.
@@ -92,6 +97,12 @@ public sealed class RStr : IComparable<RStr>, IEquatable<RStr> {
   public List<long> Bytes() { var l = new List<long>(); foreach (var b in Encoding.UTF8.GetBytes(ToString())) l.Add(b); return l; }
   public long Ord() => B.Length > 0 ? B[0] : throw new RubyError("empty string", "ArgumentError");
   public long HashCode() => GetHashCode();
+  // bytes: a char below 256 (or a raw byte escaped as U+DC80..U+DCFF) is one byte
+  static long ByteOf(char c) => c >= 0xDC80 && c <= 0xDCFF ? c - 0xDC00 : c;
+  public long? Getbyte(long i) { if (i < 0) i += B.Length; return i < 0 || i >= B.Length ? null : ByteOf(B[(int)i]); }
+  public long Setbyte(long i, long v) { if (i < 0) i += B.Length; v &= 0xff; B[(int)i] = (char)(v < 128 ? v : 0xDC00 + v); return v; }
+  public long ByteSum() { long s = 0; for (int i = 0; i < B.Length; i++) s += ByteOf(B[i]); return s & 0xffff; }
+  public long? Index(RStr o, long start) { var s = ToString(); if (start < 0) start += s.Length; if (start < 0 || start > s.Length) return null; int i = s.IndexOf(o.ToString(), (int)start, StringComparison.Ordinal); return i < 0 ? null : i; }
   public RStr Inspect() {
     var s = new StringBuilder("\"");
     foreach (var ch in ToString()) {
@@ -122,7 +133,7 @@ public sealed class RStr : IComparable<RStr>, IEquatable<RStr> {
   public bool Include(RStr o) => ToString().Contains(o.ToString(), StringComparison.Ordinal);
   public bool StartWith(RStr o) => ToString().StartsWith(o.ToString(), StringComparison.Ordinal);
   public bool EndWith(RStr o) => ToString().EndsWith(o.ToString(), StringComparison.Ordinal);
-  public object Index(RStr o) { int i = ToString().IndexOf(o.ToString(), StringComparison.Ordinal); return i < 0 ? null : (object)(long)i; }
+  public long? Index(RStr o) { int i = ToString().IndexOf(o.ToString(), StringComparison.Ordinal); return i < 0 ? null : i; }
   public RStr Center(long w, RStr pad = null) { var s = ToString(); int n = (int)w - s.Length; if (n <= 0) return Dup(); int l = n / 2; var p = pad?.ToString() ?? " "; return new RStr(Rep(p, l) + s + Rep(p, n - l)); }
   public RStr Ljust(long w, RStr pad = null) { var s = ToString(); int n = (int)w - s.Length; return n <= 0 ? Dup() : new RStr(s + Rep(pad?.ToString() ?? " ", n)); }
   public RStr Rjust(long w, RStr pad = null) { var s = ToString(); int n = (int)w - s.Length; return n <= 0 ? Dup() : new RStr(Rep(pad?.ToString() ?? " ", n) + s); }
@@ -224,6 +235,7 @@ public sealed class RProc {
 
 public static class Rt {
   public static readonly Main Main = new Main();
+  public static readonly object Stdout = new object(), Stderr = new object();
   public static List<RStr> ARGV = new();
   static readonly OutWriter Out = new OutWriter(Console.OpenStandardOutput());
   // stdout as bytes: UTF-8, except that a byte Integer#chr made (128..255, held
@@ -281,13 +293,15 @@ public static class Rt {
   public static void Print(object o) => Out.Write(ToS(o).B);
   public static void Print(RStr s) => Out.Write(s.B);
   public static void Print(long v) => Out.Write(v);
+  public static void ErrPuts(object o) { Out.Flush(); var s = ToS(o).ToString(); Console.Error.Write(s.EndsWith("\n") ? s : s + "\n"); }
+  public static void ErrPrint(object o) { Out.Flush(); Console.Error.Write(ToS(o).ToString()); }
   public static void P(object o) { Out.Write(Inspect(o).B); Out.Write('\n'); }
 
   // ---- conversion ----
   public static bool Truthy(object o) => o is bool b ? b : o != null;
   public static bool Truthy(bool b) => b;
   public static long ToLong(object o) => o switch {
-    long l => l, int i => i, double d => F2I(d), null => throw new RubyError("no implicit conversion from nil to integer", "TypeError"),
+    long l => l, int i => i, double d => F2I(d), System.Numerics.BigInteger b => checked((long)b), null => throw new RubyError("no implicit conversion from nil to integer", "TypeError"),
     _ => throw new RubyError($"no implicit conversion of {ClassOf(o)} into Integer", "TypeError") };
   public static double ToDouble(object o) => o switch { double d => d, long l => l, int i => i, _ => throw new RubyError($"can't convert {ClassOf(o)} into Float", "TypeError") };
   public static long F2I(double d) {
@@ -313,6 +327,8 @@ public static class Rt {
     bool b => new RStr(b ? "true" : "false"), RSym y => new RStr(y.Name), IList => Inspect(o), RRange r => new RStr(r.ToString()),
     System.Numerics.BigInteger bi => new RStr(bi.ToString()), _ => new RStr(o.ToString()) };
   public static RStr ToS(long l) => new RStr(l.ToString(CultureInfo.InvariantCulture));
+  public static RStr ToS(long? l) => l is long v ? ToS(v) : new RStr("");
+  public static long RoundTo(double d, double digits) => RoundTo(d, (long)digits);
   public static RStr ToS(double d) => new RStr(FloatToS(d));
 
   public static RStr Inspect(object o) {
@@ -393,6 +409,34 @@ public static class Rt {
   public static RStr Chr(long c) => c < 0 || c > 255 ? throw new RubyError($"{c} out of char range", "RangeError") : new RStr(((char)(c < 128 ? c : 0xDC00 + c)).ToString());
   public static long RoundTo(double d, long digits) => F2I(Math.Round(d, (int)digits, MidpointRounding.AwayFromZero));
 
+  // ---- Integer beyond 64 bits ----
+  public static System.Numerics.BigInteger ToBig(object o) => o switch {
+    System.Numerics.BigInteger b => b, long l => l, int i => i, double d => new System.Numerics.BigInteger(d),
+    _ => throw new RubyError($"can't convert {ClassOf(o)} into Integer", "TypeError") };
+  public static long BigToLong(System.Numerics.BigInteger b) => (long)b;
+  public static object BigNorm(System.Numerics.BigInteger b) => b >= long.MinValue && b <= long.MaxValue ? (object)(long)b : b;
+  public static object BigOp(string op, System.Numerics.BigInteger a, double b) => Send((double)a, op, b);
+  public static object BigOp(string op, System.Numerics.BigInteger a, System.Numerics.BigInteger b) {
+    switch (op) {
+      case "+": return BigNorm(a + b); case "-": return BigNorm(a - b); case "*": return BigNorm(a * b);
+      case "/": { if (b.IsZero) throw new RubyError("divided by 0", "ZeroDivisionError"); var q = System.Numerics.BigInteger.DivRem(a, b, out var r); if (!r.IsZero && (r.Sign < 0) != (b.Sign < 0)) q -= 1; return BigNorm(q); }
+      case "%": { if (b.IsZero) throw new RubyError("divided by 0", "ZeroDivisionError"); var r = System.Numerics.BigInteger.Remainder(a, b); if (!r.IsZero && (r.Sign < 0) != (b.Sign < 0)) r += b; return BigNorm(r); }
+      case "**": return BigNorm(System.Numerics.BigInteger.Pow(a, (int)b));
+      case "<": return a < b; case ">": return a > b; case "<=": return a <= b; case ">=": return a >= b;
+      case "==": return a == b; case "!=": return a != b; case "<=>": return (long)a.CompareTo(b);
+      case "&": return BigNorm(a & b); case "|": return BigNorm(a | b); case "^": return BigNorm(a ^ b);
+      case "<<": return BigNorm(a << (int)b); case ">>": return BigNorm(a >> (int)b);
+    }
+    throw new RubyError($"undefined method '{op}' for an instance of Integer", "NoMethodError");
+  }
+
+  // a nilable Integer/Float used as a plain one: nil raises, as CRuby's NoMethodError on nil
+  public static long V(long x) => x;
+  public static long V(long? x) => x ?? throw new RubyError("undefined method for nil (expected Integer)", "NoMethodError");
+  public static double V(double x) => x;
+  public static double V(double? x) => x ?? throw new RubyError("undefined method for nil (expected Float)", "NoMethodError");
+  public static double V(long? x, bool _f) => (double)V(x);
+
   // ---- equality ----
   public static bool Eq(object a, object b) {
     if (a is long la) { if (b is long lb) return la == lb; if (b is double db) return la == db; return false; }
@@ -423,13 +467,15 @@ public static class Rt {
   public static T First<T>(List<T> l) => l.Count > 0 ? l[0] : default;
   public static T Last<T>(List<T> l) => l.Count > 0 ? l[^1] : default;
   public static List<T> FirstN<T>(List<T> l, long n) => l.GetRange(0, (int)Math.Min(n, l.Count));
-  public static object Index<T>(List<T> l, T v) { for (int i = 0; i < l.Count; i++) if (Eq(l[i], v)) return (long)i; return null; }
+  public static long? Index<T>(List<T> l, T v) { for (int i = 0; i < l.Count; i++) if (Eq(l[i], v)) return i; return null; }
   public static T DeleteAt<T>(List<T> l, long i) { if (i < 0) i += l.Count; if (i < 0 || i >= l.Count) return default; var v = l[(int)i]; l.RemoveAt((int)i); return v; }
   public static List<T> Fill<T>(List<T> l, T v) { for (int i = 0; i < l.Count; i++) l[i] = v; return l; }
   public static List<T> Clear<T>(List<T> l) { l.Clear(); return l; }
   public static List<T> Concat<T>(List<T> a, List<T> b) { var r = new List<T>(a.Count + b.Count); r.AddRange(a); r.AddRange(b); return r; }
   public static List<T> ConcatBang<T>(List<T> a, List<T> b) { a.AddRange(b); return a; }
   public static List<T> Repeat<T>(List<T> a, long n) { var r = new List<T>(); for (long i = 0; i < n; i++) r.AddRange(a); return r; }
+  public static List<T> ReverseBang<T>(List<T> l) { l.Reverse(); return l; }
+  public static List<T> SortBang<T>(List<T> l) { StableSort(l, Comparer<T>.Default.Compare); return l; }
   public static List<T> Reverse<T>(List<T> l) { var r = new List<T>(l); r.Reverse(); return r; }
   public static List<T> Uniq<T>(List<T> l) { var seen = new HashSet<T>(); var r = new List<T>(); foreach (var e in l) if (seen.Add(e)) r.Add(e); return r; }
   public static List<T> Compact<T>(List<T> l) { var r = new List<T>(); foreach (var e in l) if (e != null) r.Add(e); return r; }

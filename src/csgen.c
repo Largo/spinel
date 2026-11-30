@@ -25,6 +25,10 @@
 #include "compiler.h"
 #include "analyze.h"
 #include "call_plan.h"
+/* the oint (nilable Integer/Float) facts, from codegen_util.c */
+int slot_is_oint(const LocalVar *lv);
+int civ_is_oint(Compiler *c, int cid, int iv);
+int node_has_oint_form(Compiler *c, int node);
 
 /* ---- a string builder ---- */
 typedef struct { char *p; size_t n, cap; } SB;
@@ -74,6 +78,9 @@ typedef struct {
   unsigned char *file_done; /* per file: its top level already emitted */
   int nfiles;
   SB *decls;        /* Top's static fields (globals, constants) */
+  int nlr_used;     /* the method being emitted has a block that `return`s */
+  int ret_nullable; /* the method's Integer/Float return can be nil */
+  int nb;           /* an expression just emitted may be a C# long?/double? (a nilable Integer) */
   char **declared; int ndeclared;
 } CG;
 
@@ -174,6 +181,20 @@ static char *cs_ty(CG *g, TyKind t) {
     default: return strdup("object");
   }
 }
+static int ty_void(TyKind t);
+/* a local's / parameter's C# type: a nilable Integer or Float slot is long? / double? */
+static char *slot_ty(CG *g, LocalVar *lv) {
+  if (!lv) return strdup("object");
+  char *t = cs_ty(g, lv->type);
+  if ((lv->type == TY_INT || lv->type == TY_FLOAT) && slot_is_oint(lv)) { char *r = fmt("%s?", t); free(t); return r; }
+  return t;
+}
+static int ivar_nullable(CG *g, int ci, int ix) {
+  if (ci < 0 || ix < 0) return 0;
+  TyKind t = g->c->classes[ci].ivar_types[ix];
+  return (t == TY_INT || t == TY_FLOAT) && civ_is_oint(g->c, ci, ix);
+}
+static int slot_nullable(LocalVar *lv) { return lv && (lv->type == TY_INT || lv->type == TY_FLOAT) && slot_is_oint(lv); }
 static int ty_void(TyKind t) { return t == TY_VOID || t == TY_UNKNOWN || t == TY_NIL; }
 static TyKind T(CG *g, int id) { return id >= 0 ? infer_type(g->c, id) : TY_NIL; }
 static TyKind elem_ty(CG *g, TyKind t) {
@@ -221,6 +242,7 @@ static const char *cs_default(TyKind t) {
     case TY_FLOAT: return "0.0";
     case TY_BOOL: return "false";
     case TY_RANGE: return "default";
+    case TY_BIGINT: return "default";
     default: return "null";
   }
 }
@@ -238,6 +260,9 @@ static char *conv(CG *g, char *e, TyKind from, TyKind to) {
   }
   if (ty_str(from) && ty_str(to)) return e;
   if (from == TY_INT && to == TY_FLOAT) { char *r = fmt("(double)(%s)", e); free(e); return r; }
+  if (from == TY_INT && to == TY_BIGINT) { char *r = fmt("((System.Numerics.BigInteger)(%s))", e); free(e); return r; }
+  if (from == TY_BIGINT && to == TY_INT) { char *r = fmt("Rt.BigToLong(%s)", e); free(e); return r; }
+  if (fobj && to == TY_BIGINT) { char *r = fmt("Rt.ToBig(%s)", e); free(e); return r; }
   if (fobj || ty_is_object(to)) {
     if (from == TY_NIL) { char *r = fmt("default(%s)", cs_ty(g, to)); free(e); return r; }
     char *ct = cs_ty(g, to);
@@ -260,6 +285,7 @@ static Scope *scope_by_def(CG *g, int def) {
 static LocalVar *lvar(CG *g, const char *name) { return g->scope ? scope_local(g->scope, name) : NULL; }
 
 /* forward */
+static char *expr_slot(CG *g, int v, TyKind t, int nullable);
 static char *type_test(CG *g, const char *v, int cls_node);
 static char *cond(CG *g, int id);
 static char *expr(CG *g, int id);
@@ -440,7 +466,7 @@ static char *args_list(CG *g, const int *argv, int argc, Scope *callee) {
       if (!a && dflt >= 0) a = expr_as(g, dflt, want);
       if (!a) { refuse(g, kwh >= 0 ? kwh : callee->def_node, fmt("missing keyword: %s", pname)); a = strdup(cs_default(want)); }
     } else if (pos < argc) {
-      a = expr_as(g, argv[pos++], want);
+      a = expr_slot(g, argv[pos++], want, slot_nullable(lv));
     } else if (callee->pdefault && callee->pdefault[p] >= 0) {
       a = expr_as(g, callee->pdefault[p], want);
     } else if (callee->rest_idx == p) {
@@ -518,6 +544,7 @@ static char *call_user(CG *g, int id, const char *recv, int mi, const int *argv,
     free(al); al = al2;
   }
   char *r;
+  if ((s->ret == TY_INT || s->ret == TY_FLOAT) && (s->ret_nullable_int || s->ret_rbs_nilable)) g->nb = 1;
   if (recv) r = fmt("%s.%s(%s)", recv, g->scope_names[mi], al);
   else if (s->class_id >= 0 && s->is_cmethod) { char *cn = class_name(g, s->class_id); r = fmt("%s.%s(%s)", cn, g->scope_names[mi], al); free(cn); }
   else if (s->class_id >= 0) r = fmt("this.%s(%s)", g->scope_names[mi], al);
@@ -575,6 +602,13 @@ static char *numeric_call(CG *g, int id, int recv, TyKind rt, const char *name, 
   }
   int flt = rt == TY_FLOAT || at == TY_FLOAT;
   TyKind w = flt ? TY_FLOAT : TY_INT;
+  if ((sp_streq(name, "==") || sp_streq(name, "!=")) && rt == at) {
+    /* nil == 1 is false, not an error: C#'s lifted == on long? says the same */
+    char *l = expr(g, recv), *r = expr(g, arg);
+    char *o = fmt("(%s %s %s)", l, name, r);
+    free(l); free(r);
+    return o;
+  }
   char *l = expr_as(g, recv, w), *r = expr_as(g, arg, w);
   char *o = NULL;
   const char *op = binop_cs(name);
@@ -637,6 +671,7 @@ static char *iter_call(CG *g, int id, int recv, TyKind rt, const char *name, con
   int arr = ty_array(rt) || rt == TY_RANGE;
   if (!arr && !ty_hash(rt)) return NULL;
   char *r = expr(g, recv);
+  if (T(g, recv) == TY_POLY) { char *x = fmt("Rt.AsList<object>(%s)", r); free(r); r = x; }
   if (rt == TY_RANGE) { char *x = fmt("%s.Each()", r); free(r); r = x; }
   char *rv = fmt("r%d", ++g->tmp);
   {
@@ -754,6 +789,8 @@ static char *array_call(CG *g, int id, int recv, TyKind rt, const char *name, co
     else if (sp_streq(name, "max")) o = fmt("Rt.Max(%s)", r);
     else if (sp_streq(name, "sort")) o = fmt("Rt.Sort(%s)", r);
     else if (sp_streq(name, "reverse")) o = fmt("Rt.Reverse(%s)", r);
+    else if (sp_streq(name, "reverse!")) o = fmt("Rt.ReverseBang(%s)", r);
+    else if (sp_streq(name, "sort!")) o = fmt("Rt.SortBang(%s)", r);
     else if (sp_streq(name, "dup") || sp_streq(name, "clone")) o = fmt("new %s(%s)", cs_ty(g, rt), r);
     else if (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) o = fmt("%s", r);
     else if (sp_streq(name, "uniq")) o = fmt("Rt.Uniq(%s)", r);
@@ -775,7 +812,7 @@ static char *array_call(CG *g, int id, int recv, TyKind rt, const char *name, co
     } else if (sp_streq(name, "include?")) {
       a = expr_as(g, argv[0], et); o = fmt("%s.Contains(%s)", r, a);
     } else if (sp_streq(name, "index")) {
-      a = expr_as(g, argv[0], et); o = fmt("Rt.Index(%s, %s)", r, a);
+      a = expr_as(g, argv[0], et); o = fmt("Rt.Index(%s, %s)", r, a); g->nb = 1;
     } else if (sp_streq(name, "join")) {
       a = expr_as(g, argv[0], TY_STRING); o = fmt("Rt.Join(%s, %s)", r, a);
     } else if (sp_streq(name, "first")) {
@@ -844,7 +881,8 @@ static char *string_call(CG *g, int id, int recv, TyKind rt, const char *name, c
       {"reverse","Reverse"},{"strip","Strip"},{"lstrip","Lstrip"},{"rstrip","Rstrip"},{"chomp","Chomp"},{"chop","Chop"},
       {"chars","Chars"},{"bytes","Bytes"},{"empty?","IsEmpty"},{"inspect","Inspect"},{"dup","Dup"},{"+@","Dup"},
       {"split","Split"},{"lines","Lines"},{"ord","Ord"},{"hash","HashCode"},{"freeze","Self"},{"succ","Succ"},
-      {"upcase!","UpcaseBang"},{"downcase!","DowncaseBang"},{"strip!","StripBang"},{"chomp!","ChompBang"},{NULL,NULL} };
+      {"upcase!","UpcaseBang"},{"downcase!","DowncaseBang"},{"strip!","StripBang"},{"chomp!","ChompBang"},
+      {"b","Dup"},{"sum","ByteSum"},{"each_byte","Bytes"},{NULL,NULL} };
     for (int i = 0; m0[i][0]; i++) if (sp_streq(m0[i][0], name)) { o = fmt("%s.%s()", r, m0[i][1]); break; }
   } else if (argc == 1) {
     TyKind at = T(g, argv[0]);
@@ -866,6 +904,7 @@ static char *string_call(CG *g, int id, int recv, TyKind rt, const char *name, c
       else if (at == TY_RANGE) { a = expr(g, argv[0]); o = fmt("%s.Slice(%s)", r, a); }
     }
     else if (sp_streq(name, "%")) { a = expr_as(g, argv[0], TY_POLY); o = fmt("Rt.Format(%s, %s)", r, a); }
+    else if (sp_streq(name, "getbyte")) { a = expr_as(g, argv[0], TY_INT); o = fmt("%s.Getbyte(%s)", r, a); g->nb = 1; }
     else {
       static const char *m1[][2] = {
         {"include?","Include"},{"start_with?","StartWith"},{"end_with?","EndWith"},{"index","Index"},
@@ -873,13 +912,17 @@ static char *string_call(CG *g, int id, int recv, TyKind rt, const char *name, c
         {"delete","Delete"},{"squeeze","Squeeze"},{"each_char","EachChar"},{NULL,NULL} };
       for (int i = 0; m1[i][0]; i++) if (sp_streq(m1[i][0], name)) {
         a = at == TY_INT ? expr_as(g, argv[0], TY_INT) : expr_as(g, argv[0], TY_STRING);
-        o = fmt("%s.%s(%s)", r, m1[i][1], a); break;
+        o = fmt("%s.%s(%s)", r, m1[i][1], a);
+        if (sp_streq(name, "index")) g->nb = 1;
+        break;
       }
     }
     free(a);
   } else if (argc == 2) {
     char *a = NULL, *b = NULL;
-    if (sp_streq(name, "[]")) { a = expr_as(g, argv[0], TY_INT); b = expr_as(g, argv[1], TY_INT); o = fmt("%s.Slice(%s, %s)", r, a, b); }
+    if (sp_streq(name, "[]") || sp_streq(name, "byteslice")) { a = expr_as(g, argv[0], TY_INT); b = expr_as(g, argv[1], TY_INT); o = fmt("%s.Slice(%s, %s)", r, a, b); }
+    else if (sp_streq(name, "setbyte")) { a = expr_as(g, argv[0], TY_INT); b = expr_as(g, argv[1], TY_INT); o = fmt("%s.Setbyte(%s, %s)", r, a, b); }
+    else if (sp_streq(name, "index")) { a = expr_as(g, argv[0], TY_STRING); b = expr_as(g, argv[1], TY_INT); o = fmt("%s.Index(%s, %s)", r, a, b); g->nb = 1; }
     else if (sp_streq(name, "gsub") || sp_streq(name, "sub") || sp_streq(name, "tr")) {
       a = expr(g, argv[0]); b = expr_as(g, argv[1], TY_STRING);
       o = fmt("%s.%s(%s, %s)", r, name[0] == 'g' ? "Gsub" : name[0] == 's' ? "Sub" : "Tr", a, b);
@@ -1052,7 +1095,10 @@ static char *call(CG *g, int id) {
     if (g->cls >= 0 && !g->cmeth) {
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", name);
       size_t nl = strlen(name);
-      if (argc == 0 && comp_ivar_index(&g->c->classes[g->cls], ivn) >= 0) { char *iv = ivar_name(ivn); char *o = fmt("this.%s", iv); free(iv); return o; }
+      if (argc == 0 && comp_ivar_index(&g->c->classes[g->cls], ivn) >= 0) {
+        if (ivar_nullable(g, g->cls, comp_ivar_index(&g->c->classes[g->cls], ivn))) g->nb = 1;
+        char *iv = ivar_name(ivn); char *o = fmt("this.%s", iv); free(iv); return o;
+      }
       if (argc == 1 && nl > 1 && name[nl - 1] == '=') {
         snprintf(ivn, sizeof ivn, "@%.*s", (int)(nl - 1), name);
         if (comp_ivar_index(&g->c->classes[g->cls], ivn) >= 0) {
@@ -1060,6 +1106,7 @@ static char *call(CG *g, int id) {
           char *iv = ivar_name(ivn);
           char *v = expr_as(g, argv[0], g->c->classes[g->cls].ivar_types[ix]);
           line(g, "this.%s = %s;", iv, v);
+          if (ivar_nullable(g, g->cls, ix)) g->nb = 1;
           char *o = fmt("this.%s", iv);
           free(iv); free(v); return o;
         }
@@ -1159,8 +1206,25 @@ static char *call(CG *g, int id) {
     }
   }
 
+  if ((is(g, recv, "GlobalVariableReadNode") || is(g, recv, "ConstantReadNode")) && argc <= 1) {
+    const char *gn = nt_str(nt, recv, "name");
+    int err = gn && (sp_streq(gn, "$stderr") || sp_streq(gn, "STDERR"));
+    int out = gn && (sp_streq(gn, "$stdout") || sp_streq(gn, "STDOUT"));
+    if ((err || out) && (sp_streq(name, "puts") || sp_streq(name, "print") || sp_streq(name, "write"))) {
+      char *a = argc ? expr(g, argv[0]) : strdup("");
+      line(g, "Rt.%s%s(%s);", err ? "Err" : "", name[0] == 'p' && name[1] == 'u' ? "Puts" : "Print", a);
+      free(a); return strdup("null");
+    }
+    if ((err || out) && (sp_streq(name, "flush") || sp_streq(name, "sync="))) return strdup("null");
+  }
+
 typed:;
   TyKind rt = T(g, recv);
+  if (rt == TY_POLY && has_blk && (sp_streq(name, "each") || sp_streq(name, "map") || sp_streq(name, "each_with_index") ||
+                                    sp_streq(name, "select") || sp_streq(name, "sum") || sp_streq(name, "count"))) {
+    char *o = iter_call(g, id, recv, TY_POLY_ARRAY, name, argv, argc, blk);
+    if (o) return o;
+  }
   if (ty_is_object(rt)) {
     int ci = ty_object_class(rt);
     int mi = user_target(g, id, ci, name, 0);
@@ -1174,7 +1238,7 @@ typed:;
     if (argc == 0) {
       snprintf(ivn, sizeof ivn, "@%s", name);
       int ix = comp_ivar_index(&g->c->classes[ci], ivn);
-      if (ix >= 0) { char *r = expr(g, recv); char *iv = ivar_name(ivn); char *o = fmt("%s.%s", r, iv); free(r); free(iv); return o; }
+      if (ix >= 0) { char *r = expr(g, recv); char *iv = ivar_name(ivn); char *o = fmt("%s.%s", r, iv); free(r); free(iv); if (ivar_nullable(g, ci, ix)) g->nb = 1; return o; }
     } else if (argc == 1 && nl > 1 && name[nl - 1] == '=') {
       snprintf(ivn, sizeof ivn, "@%.*s", (int)(nl - 1), name);
       int ix = comp_ivar_index(&g->c->classes[ci], ivn);
@@ -1182,6 +1246,7 @@ typed:;
         char *r = expr(g, recv); char *iv = ivar_name(ivn);
         char *v = expr_as(g, argv[0], g->c->classes[ci].ivar_types[ix]);
         line(g, "%s.%s = %s;", r, iv, v);
+        if (ivar_nullable(g, ci, ix)) g->nb = 1;
         char *o = fmt("%s.%s", r, iv);
         free(r); free(iv); free(v); return o;
       }
@@ -1192,6 +1257,31 @@ typed:;
       free(l); free(r); return o;
     }
     if (sp_streq(name, "nil?")) { char *l = expr(g, recv); char *o = fmt("(%s == null)", l); free(l); return o; }
+  }
+  if (rt == TY_BIGINT || ((rt == TY_INT) && T(g, id) == TY_BIGINT)) {
+    char *o = NULL;
+    char *r = expr_as(g, recv, TY_BIGINT);
+    if (argc == 1) {
+      char *a = expr_as(g, argv[0], T(g, argv[0]) == TY_FLOAT ? TY_FLOAT : TY_BIGINT);
+      o = fmt("Rt.BigOp(\"%s\", %s, %s)", name, r, a);
+      free(a);
+    } else if (argc == 0 && (sp_streq(name, "to_s") || sp_streq(name, "inspect"))) o = fmt("new RStr(%s.ToString())", r);
+    else if (argc == 0 && sp_streq(name, "-@")) o = fmt("(-%s)", r);
+    else if (argc == 0 && sp_streq(name, "to_i")) o = strdup(r);
+    else if (argc == 0 && sp_streq(name, "to_f")) o = fmt("((double)%s)", r);
+    free(r);
+    if (o) {
+      TyKind res = T(g, id);
+      if (strncmp(o, "Rt.BigOp", 8) == 0) {
+        char *x = NULL;
+        if (res == TY_INT) x = fmt("Rt.ToLong(%s)", o);
+        else if (res == TY_BOOL) x = fmt("Rt.Truthy(%s)", o);
+        else if (res == TY_FLOAT) x = fmt("Rt.ToDouble(%s)", o);
+        else if (res == TY_BIGINT) x = fmt("Rt.ToBig(%s)", o);
+        if (x) { free(o); o = x; }
+      }
+      return o;
+    }
   }
   if (rt == TY_INT || rt == TY_FLOAT) {
     if (has_blk && rt == TY_INT) { char *o = int_iter(g, id, recv, name, argv, argc, blk); if (o) return o; }
@@ -1251,13 +1341,29 @@ typed:;
 /* ---- expressions ---- */
 
 static char *array_lit(CG *g, int id, TyKind t);
+/* the value of node v for a slot of type t, nullable when the slot is */
+static char *expr_slot(CG *g, int v, TyKind t, int nullable) {
+  if (!nullable) return expr_as(g, v, t);
+  TyKind vt = T(g, v);
+  if (vt == TY_NIL) return strdup("null");
+  if (vt == t) return expr(g, v);
+  if (vt == TY_POLY) { char *e = expr(g, v); char *ct = cs_ty(g, t); char *r = fmt("((%s?)(%s))", ct, e); free(ct); free(e); return r; }
+  return expr_as(g, v, t);
+}
 static char *hash_lit(CG *g, int id, TyKind t);
 static char *expr_as(CG *g, int id, TyKind want) {
   TyKind t = T(g, id);
   /* a literal takes the type its slot wants: `[]` widened to an object array */
   if (is(g, id, "ArrayNode") && ty_array(want) && want != t) return array_lit(g, id, want);
   if (is(g, id, "HashNode") && ty_hash(want) && want != t) return hash_lit(g, id, want);
+  int snb = g->nb; g->nb = 0;
   char *e = expr(g, id);
+  int nb = g->nb || ((t == TY_INT || t == TY_FLOAT) && node_has_oint_form(g->c, id));
+  g->nb = snb || nb;
+  if (nb && (want == TY_INT || want == TY_FLOAT) && t != TY_POLY) {
+    char *x = fmt("Rt.V(%s)", e); free(e); e = x;
+    g->nb = snb;
+  }
   if (ty_array(t) && ty_array(want) && t != want) { char *ct = cs_ty(g, elem_ty(g, want)); char *r = fmt("Rt.CastList<%s>(%s)", ct, e); free(ct); free(e); return r; }
   return conv(g, e, t, want);
 }
@@ -1266,7 +1372,10 @@ static char *cond(CG *g, int id) {
   TyKind t = T(g, id);
   char *e = expr(g, id);
   if (t == TY_BOOL) return e;
-  if (t == TY_INT || t == TY_FLOAT) { free(e); return strdup("true"); }
+  if (t == TY_INT || t == TY_FLOAT) {
+    if (node_has_oint_form(g->c, id) || g->nb) { char *r = fmt("((%s) != null)", e); free(e); return r; }
+    free(e); return strdup("true");
+  }
   if (t == TY_NIL) { free(e); return strdup("false"); }
   char *r = fmt("Rt.Truthy(%s)", e); free(e); return r;
 }
@@ -1325,7 +1434,7 @@ static char *expr(CG *g, int id) {
   if (sp_streq(k, "StringNode")) {
     const char *s = nt_str(nt, id, "unescaped");
     size_t n = s ? nt_str_len(nt, id, "unescaped") : 0;
-    if (!s) { s = nt_str(nt, id, "content"); n = s ? strlen(s) : 0; }
+    if (!s) { s = nt_str(nt, id, "content"); n = s ? nt_str_len(nt, id, "content") : 0; }
     char *lit = cs_string_lit(s ? s : "", n);
     char *r = fmt("new RStr(%s)", lit); free(lit); return r;
   }
@@ -1377,6 +1486,7 @@ static char *expr(CG *g, int id) {
     LocalVar *lv = lvar(g, name);
     char *ln = local_name(name);
     TyKind nt_t = T(g, id);
+    if (slot_nullable(lv)) g->nb = 1;
     if (lv && lv->type != nt_t && !ty_void(nt_t)) {
       char *dct = cs_ty(g, lv->type);
       int decl_obj = sp_streq(dct, "object");
@@ -1393,7 +1503,7 @@ static char *expr(CG *g, int id) {
     char *ln = local_name(name);
     int val = nt_ref(nt, id, "value");
     if (sp_streq(k, "LocalVariableWriteNode")) {
-      char *v = expr_as(g, val, lt);
+      char *v = expr_slot(g, val, lt, slot_nullable(lv));
       line(g, "%s = %s;", ln, v); free(v);
     } else if (k[13] == 'O' && k[14] == 'p') {
       const char *op = nt_str(nt, id, "binary_operator");
@@ -1406,6 +1516,11 @@ static char *expr(CG *g, int id) {
         line(g, "%s %s= %s;", ln, opn, v); free(v);
       } else if (lt == TY_INT && sp_streq(opn, "/")) { char *v = expr_as(g, val, TY_INT); line(g, "%s = Rt.IDiv(%s, %s);", ln, ln, v); free(v); }
       else if (lt == TY_INT && sp_streq(opn, "%")) { char *v = expr_as(g, val, TY_INT); line(g, "%s = Rt.IMod(%s, %s);", ln, ln, v); free(v); }
+      else if (lt == TY_INT && (sp_streq(opn, "<<") || sp_streq(opn, ">>") || sp_streq(opn, "**"))) {
+        char *v = expr_as(g, val, TY_INT);
+        line(g, "%s = Rt.%s(%s, %s);", ln, opn[0] == '<' ? "Shl" : opn[0] == '>' ? "Shr" : "IPow", ln, v); free(v);
+      }
+      else if (lt == TY_BIGINT) { char *v = expr_as(g, val, T(g, val) == TY_FLOAT ? TY_FLOAT : TY_BIGINT); line(g, "%s = Rt.ToBig(Rt.BigOp(\"%s\", %s, %s));", ln, opn, ln, v); free(v); }
       else if (ty_str(lt) && sp_streq(opn, "+")) { char *v = expr_as(g, val, TY_STRING); line(g, "%s = RStr.Concat(%s, %s);", ln, ln, v); free(v); }
       else if (ty_str(lt) && sp_streq(opn, "<<")) { char *v = expr_as(g, val, TY_STRING); line(g, "%s.Append(%s);", ln, v); free(v); }
       else if (ty_array(lt) && sp_streq(opn, "+")) { char *v = expr(g, val); line(g, "%s = Rt.Concat(%s, %s);", ln, ln, v); free(v); }
@@ -1417,6 +1532,7 @@ static char *expr(CG *g, int id) {
       line(g, "if (%sRt.Truthy(%s)) %s = %s;", orw ? "!" : "", ln, ln, v);
       free(v);
     }
+    if (slot_nullable(lv)) g->nb = 1;
     return ln;
   }
   if (sp_streq(k, "InstanceVariableReadNode")) {
@@ -1427,6 +1543,7 @@ static char *expr(CG *g, int id) {
       int ix = comp_ivar_index(&g->c->classes[g->cls], name);
       TyKind dt = ix >= 0 ? g->c->classes[g->cls].ivar_types[ix] : TY_POLY;
       TyKind nt_t = T(g, id);
+      if (ivar_nullable(g, g->cls, ix)) g->nb = 1;
       char *dct = cs_ty(g, dt);
       int decl_obj = sp_streq(dct, "object");
       free(dct);
@@ -1445,7 +1562,7 @@ static char *expr(CG *g, int id) {
     char *iv = g->cmeth ? fmt("%s.s_%s", class_name(g, g->cls), iv0) : strdup(iv0);
     free(iv0);
     int val = nt_ref(nt, id, "value");
-    char *v = expr_as(g, val, it);
+    char *v = k[16] == 'W' ? expr_slot(g, val, it, !g->cmeth && ivar_nullable(g, g->cls, ix)) : expr_as(g, val, it);
     const char *th = g->cmeth ? "" : "this.";
     if (k[16] == 'W') line(g, "%s%s = %s;", th, iv, v);
     else if (k[16] == 'O' && k[17] == 'p') {
@@ -1458,6 +1575,7 @@ static char *expr(CG *g, int id) {
       else refuse(g, id, "ivar op-write");
     } else line(g, "if (!Rt.Truthy(%s%s)) %s%s = %s;", th, iv, th, iv, v);
     free(v);
+    if (!g->cmeth && ivar_nullable(g, g->cls, ix)) g->nb = 1;
     char *r = fmt("%s%s", th, iv); free(iv); return r;
   }
   if (sp_streq(k, "GlobalVariableReadNode")) {
@@ -1588,6 +1706,43 @@ static char *expr(CG *g, int id) {
     if (!ty_void(t) && t != TY_POLY) { char *r = conv(g, b.p, TY_POLY, t); return r; }
     return b.p;
   }
+  if (sp_streq(k, "IndexOperatorWriteNode")) {
+    int r = nt_ref(nt, id, "receiver");
+    TyKind rt = T(g, r);
+    int ac = 0; const int *av = call_args(g, id, &ac);
+    const char *op = nt_str(nt, id, "binary_operator");
+    char opn[8]; snprintf(opn, sizeof opn, "%s", op ? op : "+");
+    size_t ol = strlen(opn); if (ol && opn[ol - 1] == '=') opn[ol - 1] = 0;
+    if (ac != 1 || !(ty_array(rt) || ty_hash(rt))) { refuse(g, id, "an index op-write on this receiver"); return strdup("null"); }
+    TyKind kt = ty_hash(rt) ? hash_key_ty(rt) : TY_INT, vt = ty_hash(rt) ? hash_val_ty(rt) : elem_ty(g, rt);
+    char *re = expr(g, r), *ke = expr_as(g, av[0], kt);
+    char *rv = fmt("x%d", ++g->tmp), *kv = fmt("k%d", g->tmp);
+    char *rct = cs_ty(g, rt), *kct = cs_ty(g, kt);
+    line(g, "%s %s = %s; %s %s = %s;", rct, rv, re, kct, kv, ke);
+    char *cur = ty_hash(rt) ? fmt("%s.Get(%s)", rv, kv) : fmt("Rt.At(%s, %s)", rv, kv);
+    char *v = expr_as(g, nt_ref(nt, id, "value"), vt);
+    char *nv;
+    if ((vt == TY_INT || vt == TY_FLOAT) && binop_cs(opn)) nv = fmt("(%s %s %s)", cur, opn, v);
+    else if (ty_str(vt) && sp_streq(opn, "+")) nv = fmt("RStr.Concat(%s, %s)", cur, v);
+    else if (ty_str(vt) && sp_streq(opn, "<<")) nv = fmt("%s.Append(%s)", cur, v);
+    else if (vt == TY_POLY) nv = fmt("Rt.Send(%s, \"%s\", %s)", cur, opn, v);
+    else { refuse(g, id, fmt("index `%s=`", opn)); nv = strdup(cur); }
+    char *o = ty_hash(rt) ? fmt("%s.Set(%s, %s)", rv, kv, nv) : fmt("Rt.ASet(%s, %s, %s)", rv, kv, nv);
+    free(re); free(ke); free(rv); free(kv); free(rct); free(kct); free(cur); free(v); free(nv);
+    return o;
+  }
+  if (sp_streq(k, "ConstantPathNode")) {
+    int par = nt_ref(nt, id, "parent");
+    const char *n = nt_str(nt, id, "name");
+    const char *pn = is(g, par, "ConstantReadNode") ? nt_str(nt, par, "name") : NULL;
+    if (pn && sp_streq(pn, "Math") && n && sp_streq(n, "PI")) return strdup("Math.PI");
+    if (pn && sp_streq(pn, "Math") && n && sp_streq(n, "E")) return strdup("Math.E");
+    if (pn && sp_streq(pn, "Float") && n && sp_streq(n, "INFINITY")) return strdup("double.PositiveInfinity");
+    if (pn && sp_streq(pn, "Float") && n && sp_streq(n, "NAN")) return strdup("double.NaN");
+    int ci = class_of_const(g, id);
+    if (ci >= 0) { char *cn = class_name(g, ci); char *r = fmt("typeof(%s)", cn); free(cn); return r; }
+    char *in = ident(n ? n : "_"); char *r = fmt("Top.K_%s", in); free(in); return r;
+  }
   if (sp_streq(k, "CaseNode")) {
     TyKind t = T(g, id);
     if (ty_void(t)) t = TY_POLY;
@@ -1680,7 +1835,7 @@ static void stmts_value(CG *g, int id, const char *dst, TyKind dt, int is_ret) {
   }
   if (is_ret) {
     if (g->ret_void) { stmt(g, last); line(g, "return;"); }
-    else { char *e = expr_as(g, last, dt); line(g, "return %s;", e); free(e); }
+    else { char *e = expr_slot(g, last, dt, g->ret_nullable); line(g, "return %s;", e); free(e); }
   } else if (dst && !ty_void(dt)) {
     char *e = expr_as(g, last, dt); line(g, "%s = %s;", dst, e); free(e);
   } else stmt(g, last);
@@ -1755,8 +1910,11 @@ static void stmt(CG *g, int id) {
     int a = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = a >= 0 ? nt_arr(nt, a, "arguments", &argc) : NULL;
     if (g->lam) {
-      /* inside a block lambda a `return` is a non-local return: not supported */
-      refuse(g, id, "return inside a block");
+      /* a `return` in a block returns from the method the block was written in:
+         thrown out of the lambda, caught by that method's frame */
+      char *e = argc ? expr_as(g, argv[0], TY_POLY) : strdup("null");
+      line(g, "throw new RNonLocalReturn(nlr_frame, %s);", e); free(e);
+      g->nlr_used = 1;
       return;
     }
     if (g->ret_void) {
@@ -1764,7 +1922,7 @@ static void stmt(CG *g, int id) {
       line(g, "return;");
     } else {
       TyKind rt = g->scope ? g->scope->ret : TY_POLY;
-      char *e = argc ? expr_as(g, argv[0], rt) : strdup(cs_default(rt));
+      char *e = argc ? expr_slot(g, argv[0], rt, g->ret_nullable) : strdup(g->ret_nullable ? "null" : cs_default(rt));
       line(g, "return %s;", e); free(e);
     }
     return;
@@ -1832,7 +1990,7 @@ static void stmt(CG *g, int id) {
       for (int i = 0; i < n; i++) {
         TyKind t = T(g, vals[i]);
         char *e = expr(g, vals[i]);
-        char *ct = cs_ty(g, t);
+        char *ct = strdup("var");
         tmps[i] = fmt("m%d", ++g->tmp);
         line(g, "%s %s = %s;", ct, tmps[i], e);
         free(e); free(ct);
@@ -1887,9 +2045,9 @@ static void declare_locals(CG *g, Scope *s, int skip_params) {
     for (int p = 0; p < s->nparams; p++) if (sp_streq(s->pnames[p], lv->name)) is_param = 1;
     if (skip_params && is_param) continue;
     if (s->blk_param && sp_streq(s->blk_param, lv->name)) continue;
-    char *ct = cs_ty(g, lv->type);
+    char *ct = slot_ty(g, lv);
     char *ln = local_name(lv->name);
-    line(g, "%s %s = %s;", ct, ln, cs_default(lv->type));
+    line(g, "%s %s = %s;", ct, ln, slot_nullable(lv) || lv->maybe_unset ? (slot_nullable(lv) ? "null" : cs_default(lv->type)) : cs_default(lv->type));
     free(ct); free(ln);
   }
 }
@@ -1905,13 +2063,15 @@ static void emit_method(CG *g, int si, int in_class) {
   SB params = {0};
   for (int p = 0; p < s->nparams; p++) {
     LocalVar *lv = scope_local(s, s->pnames[p]);
-    char *ct = cs_ty(g, lv ? lv->type : TY_POLY);
+    char *ct = slot_ty(g, lv);
     char *ln = local_name(s->pnames[p]);
     sb_printf(&params, "%s%s %s", p ? ", " : "", ct, ln);
     free(ct); free(ln);
   }
   if (s->blk_param || s->yields) sb_printf(&params, "%sRProc blk", s->nparams ? ", " : "");
   char *rct = g->ret_void ? strdup("void") : cs_ty(g, rt);
+  g->ret_nullable = !g->ret_void && (rt == TY_INT || rt == TY_FLOAT) && (s->ret_nullable_int || s->ret_rbs_nilable);
+  if (g->ret_nullable) { char *x = fmt("%s?", rct); free(rct); rct = x; }
   const char *stat = (!in_class || s->is_cmethod) ? "static " : "";
   line(g, "public %s%s %s(%s) {", stat, rct, g->scope_names[si], params.p ? params.p : "");
   g->ind++;
@@ -1919,8 +2079,29 @@ static void emit_method(CG *g, int si, int in_class) {
   declare_locals(g, s, 1);
   int def = s->def_node;
   int body = def >= 0 ? nt_ref(g->nt, def, "body") : -1;
+  /* the body into a buffer of its own: a non-local return found in it wraps it */
+  SB bodybuf = {0}; SB *so = g->out;
+  g->out = &bodybuf; g->nlr_used = 0;
+  g->ind++;
   if (body >= 0 && is(g, body, "BeginNode")) { refuse(g, body, "begin/rescue in a method body"); body = nt_ref(g->nt, body, "statements"); }
   stmts_value(g, body, NULL, rt, 1);
+  g->ind--;
+  g->out = so;
+  if (g->nlr_used) {
+    char *rc = g->ret_void ? strdup("") : conv(g, strdup("nlr.Value"), TY_POLY, rt);
+    line(g, "object nlr_frame = new object();");
+    line(g, "try {");
+    if (bodybuf.p) sb_put(g->out, bodybuf.p);
+    line(g, "} catch (RNonLocalReturn nlr) when (nlr.Frame == nlr_frame) {");
+    if (g->ret_void) line(g, "  return;"); else line(g, "  return %s;", rc);
+    line(g, "}");
+    free(rc);
+  } else if (bodybuf.p) {
+    /* undo the extra indent */
+    char *p = bodybuf.p;
+    while (*p) { char *nl = strchr(p, '\n'); size_t n = nl ? (size_t)(nl - p + 1) : strlen(p); if (n >= 2 && p[0] == ' ' && p[1] == ' ') sb_putn(g->out, p + 2, n - 2); else sb_putn(g->out, p, n); p += n; }
+  }
+  free(bodybuf.p);
   g->ind--;
   line(g, "}");
   free(rct); free(params.p);
@@ -2004,7 +2185,8 @@ char *csgen_program(Compiler *c) {
       char *iv = ivar_name(k->ivars[i]);
       int side = k->ivar_side ? k->ivar_side[i] : IVS_INST;
       if (side & IVS_CLASS) line(&g, "public static %s s_%s = %s;", ct, iv, cs_default(k->ivar_types[i]));
-      if (!side || (side & IVS_INST)) line(&g, "public %s %s = %s;", ct, iv, cs_default(k->ivar_types[i]));
+      int onull = (k->ivar_types[i] == TY_INT || k->ivar_types[i] == TY_FLOAT) && civ_is_oint(c, ci, i);
+      if (!side || (side & IVS_INST)) line(&g, "public %s%s %s = %s;", ct, onull ? "?" : "", iv, onull ? "null" : cs_default(k->ivar_types[i]));
       free(ct); free(iv);
     }
     if (k->is_struct) {
