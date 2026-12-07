@@ -33,12 +33,33 @@ public sealed class RNonLocalReturn : Exception {
 
 public sealed class Main : RObject { public override string ClassName => "Object"; public override string ToString() => "main"; }
 
+// The storage of an RStr: one flat char array (StringBuilder's chunk list
+// makes indexing O(chunks), which a byte loop over a long String pays per read).
+public sealed class CharBuf {
+  public char[] A; public int Length;
+  public CharBuf(int cap = 16) { A = new char[Math.Max(cap, 4)]; }
+  public CharBuf(string s) { A = new char[Math.Max(s.Length, 4)]; s.CopyTo(0, A, 0, s.Length); Length = s.Length; }
+  public CharBuf(StringBuilder sb) : this(sb.ToString()) { }
+  void Grow(int need) { if (need > A.Length) Array.Resize(ref A, Math.Max(need, A.Length * 2)); }
+  public char this[int i] { get => (uint)i < (uint)Length ? A[i] : throw new IndexOutOfRangeException(); set { if ((uint)i >= (uint)Length) throw new IndexOutOfRangeException(); A[i] = value; } }
+  public char this[Index i] => this[i.GetOffset(Length)];
+  public CharBuf Append(char c) { Grow(Length + 1); A[Length++] = c; return this; }
+  public CharBuf Append(string s) { Grow(Length + s.Length); s.CopyTo(0, A, Length, s.Length); Length += s.Length; return this; }
+  public CharBuf Append(CharBuf b) { Grow(Length + b.Length); Array.Copy(b.A, 0, A, Length, b.Length); Length += b.Length; return this; }
+  public CharBuf Append(StringBuilder b) => Append(b.ToString());
+  public ReadOnlySpan<char> Span => new ReadOnlySpan<char>(A, 0, Length);
+  public bool Equals(CharBuf o) => Span.SequenceEqual(o.Span);
+  public override string ToString() => new string(A, 0, Length);
+  public string ToString(int start, int len) => new string(A, start, len);
+}
+
 // A Ruby String: mutable, compared by content.
 public sealed class RStr : IComparable<RStr>, IEquatable<RStr> {
-  public StringBuilder B;
+  public CharBuf B;
   public static RStr Empty => new RStr("");
-  public RStr(string s) { B = new StringBuilder(s); }
-  public RStr(StringBuilder b) { B = b; }
+  public RStr(string s) { B = new CharBuf(s); }
+  public RStr(StringBuilder b) { B = new CharBuf(b); }
+  public RStr(CharBuf b) { B = b; }
   public override string ToString() => B.ToString();
   public static implicit operator RStr(string s) => new RStr(s);
   public bool Equals(RStr o) {
@@ -49,13 +70,14 @@ public sealed class RStr : IComparable<RStr>, IEquatable<RStr> {
   public override bool Equals(object o) => o is RStr r && Equals(r);
   public override int GetHashCode() {
     int h = unchecked((int)2166136261);
-    foreach (var chunk in B.GetChunks()) foreach (var ch in chunk.Span) h = unchecked((h ^ ch) * 16777619);
+    var a = B.A; int n = B.Length;
+    for (int i = 0; i < n; i++) h = unchecked((h ^ a[i]) * 16777619);
     return h;
   }
-  public int CompareTo(RStr o) => string.CompareOrdinal(ToString(), o.ToString());
-  public static RStr Concat(RStr a, RStr b) { var s = new StringBuilder(a.B.Length + b.B.Length); s.Append(a.B); s.Append(b.B); return new RStr(s); }
+  public int CompareTo(RStr o) => B.Span.SequenceCompareTo(o.B.Span);
+  public static RStr Concat(RStr a, RStr b) { var s = new CharBuf(a.B.Length + b.B.Length); s.Append(a.B); s.Append(b.B); return new RStr(s); }
   public static RStr Build(params object[] parts) {
-    var s = new StringBuilder();
+    var s = new CharBuf();
     foreach (var p in parts) { if (p is RStr r) s.Append(r.B); else s.Append(Rt.ToS(p).B); }
     return new RStr(s);
   }
@@ -64,7 +86,7 @@ public sealed class RStr : IComparable<RStr>, IEquatable<RStr> {
   public long Length() => B.Length;
   public long Bytesize() => Encoding.UTF8.GetByteCount(ToString());
   public RStr Self() => this;
-  public RStr Dup() => new RStr(new StringBuilder().Append(B));
+  public RStr Dup() => new RStr(new CharBuf(B.Length).Append(B));
   public bool IsEmpty() => B.Length == 0;
   public long ToI() {
     var s = ToString().TrimStart(); int i = 0; bool neg = false;
@@ -141,7 +163,7 @@ public sealed class RStr : IComparable<RStr>, IEquatable<RStr> {
   public long Count(RStr set) { var cs = set.ToString(); long n = 0; foreach (var ch in ToString()) if (cs.IndexOf(ch) >= 0) n++; return n; }
   public RStr Delete(RStr set) { var cs = set.ToString(); var sb = new StringBuilder(); foreach (var ch in ToString()) if (cs.IndexOf(ch) < 0) sb.Append(ch); return new RStr(sb); }
   public RStr Squeeze() { var sb = new StringBuilder(); foreach (var ch in ToString()) if (sb.Length == 0 || sb[^1] != ch) sb.Append(ch); return new RStr(sb); }
-  public RStr Times(long n) { var sb = new StringBuilder(); for (long i = 0; i < n; i++) sb.Append(B); return new RStr(sb); }
+  public RStr Times(long n) { var sb = new CharBuf((int)Math.Min(int.MaxValue / 2, B.Length * Math.Max(n, 0))); for (long i = 0; i < n; i++) sb.Append(B); return new RStr(sb); }
   public RStr At(long i) { int n = B.Length; if (i < 0) i += n; if (i < 0 || i >= n) return null; return new RStr(B[(int)i].ToString()); }
   public RStr Slice(long st, long len) { int n = B.Length; if (st < 0) st += n; if (st < 0 || st > n || len < 0) return null; len = Math.Min(len, n - st); return new RStr(B.ToString((int)st, (int)len)); }
   public RStr Slice(RRange r) { int n = B.Length; long st = r.Lo < 0 ? r.Lo + n : r.Lo; long en = r.Hi < 0 ? r.Hi + n : r.Hi; if (!r.Excl) en++; if (st < 0 || st > n) return null; en = Math.Min(en, n); return new RStr(B.ToString((int)st, (int)Math.Max(0, en - st))); }
@@ -257,6 +279,7 @@ public static class Rt {
       }
     }
     public void Write(StringBuilder sb) { foreach (var chunk in sb.GetChunks()) Write(new string(chunk.Span)); }
+    public void Write(CharBuf b) { var a = b.A; for (int i = 0; i < b.Length; i++) { char ch = a[i]; if (ch < 0x80) { if (n == buf.Length) Flush(); buf[n++] = (byte)ch; } else Write(ch); } }
     public void Write(long v) => Write(v.ToString(CultureInfo.InvariantCulture));
     public void Flush() { s.Write(buf, 0, n); n = 0; s.Flush(); }
   }
