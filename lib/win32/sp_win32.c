@@ -954,6 +954,18 @@ int fchmod(int fd, mode_t mode) {
   return SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof bi) ? 0 : sp_w32_fail();
 }
 
+/* fchmodat(AT_FDCWD, path, mode, flags): a link has no mode of its own, so
+   AT_SYMLINK_NOFOLLOW on one is refused, as Linux refuses it */
+int sp_w32_fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
+  (void)dirfd;
+  if (flags & AT_SYMLINK_NOFOLLOW) {
+    struct sp_w32_stat st;
+    if (sp_w32_lstat(path, &st) != 0) return -1;
+    if (S_ISLNK(st.st_mode)) { errno = ENOTSUP; return -1; }
+  }
+  return sp_w32_chmod(path, mode);
+}
+
 int mkfifo(const char *path, mode_t mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
 
 /* utimensat(AT_FDCWD, path, times, flags): the access and write times */

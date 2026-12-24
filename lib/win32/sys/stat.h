@@ -87,6 +87,8 @@ int sp_w32_lstat(const char *path, struct sp_w32_stat *st);
 int sp_w32_fstat(int fd, struct sp_w32_stat *st);
 int sp_w32_chmod(const char *path, int mode);
 int fchmod(int fd, mode_t mode);
+int sp_w32_fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+#define fchmodat(d, p, m, f) sp_w32_fchmodat((d), (p), (m), (f))
 int mkfifo(const char *path, mode_t mode);
 #define UTIME_NOW  ((1l << 30) - 1l)
 #define UTIME_OMIT ((1l << 30) - 2l)
