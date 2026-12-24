@@ -846,7 +846,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (argc == 0 && (sel || rej || tv || tk)) {
     sp_PolyPolyHash *o = sp_PolyPolyHash_new();
     SP_GC_ROOT(o);
-    for (sp_int i = 0; i < SP_HLEN(h); i++) {
+    FX_HASH_WALK(mark, h);
+    const sp_int len0 = h->len;
+    for (sp_int i; (i = fx_hash_walk_next(h, mark, len0)) >= 0;) {
       sp_RbVal k = h->keys[h->order[i]];
       v = h->vals[h->order[i]];
       y = tv ? fx_y1(blk, v) : tk ? fx_y1(blk, k) : fx_y2(blk, k, v);
@@ -859,7 +861,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (argc == 0 && (FX_IS("each_key") || FX_IS("each_value"))) {
-    for (sp_int i = 0; i < SP_HLEN(h); i++) {
+    FX_HASH_WALK(mark, h);
+    const sp_int len0 = h->len;
+    for (sp_int i; (i = fx_hash_walk_next(h, mark, len0)) >= 0;) {
       fx_y1(blk, name[5] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     }
