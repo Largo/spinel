@@ -685,12 +685,11 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (argc >= 3) emit_int_expr(c, argv[2], b); else buf_puts(b, "0");
         buf_puts(b, ")"); return 1;
       case FOP_DIRNAME2: {
-        /* File.dirname(path, level): apply dirname `level` times (#2787) */
-        int td = ++g_tmp, ti2 = ++g_tmp;
+        /* File.dirname(path, level) (#2787) */
+        int td = ++g_tmp;
         buf_printf(b, "({ const char *_t%d = ", td); emit_path_expr(c, argv[0], b);
-        buf_printf(b, "; sp_int _tl%d = ", td); emit_int_expr(c, argv[1], b);
-        buf_printf(b, "; for (sp_int _t%d = 0; _t%d < _tl%d; _t%d++) _t%d = sp_file_dirname(_t%d); _t%d; })",
-                   ti2, ti2, td, ti2, td, td, td);
+        buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _tl%d = ", td, td); emit_int_expr(c, argv[1], b);
+        buf_printf(b, "; sp_file_dirname_level(_t%d, _tl%d); })", td, td);
         return 1;
       }
       case FOP_TRUNCATE:

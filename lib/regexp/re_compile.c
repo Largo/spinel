@@ -1647,7 +1647,7 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
    anywhere else they are refused, as every other property is. */
 
 /* Room for the longest name looked up, once normalized. */
-#define RE_PROP_NAME_MAX 24
+#define RE_PROP_NAME_MAX 25
 
 enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT };
 
@@ -1715,11 +1715,24 @@ prop_gc_mask(const char *code, size_t n)
 }
 #endif
 
+#ifdef RE_UNICODE_CTYPE
+/* Default_Ignorable_Code_Point (DerivedCoreProperties.txt): what a renderer
+   without support for it shows as nothing. All of it is above ASCII. */
+static const uint32_t prop_ignorable[][2] = {
+  {0x00AD, 0x00AD}, {0x034F, 0x034F}, {0x061C, 0x061C}, {0x115F, 0x1160},
+  {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E},
+  {0x2060, 0x206F}, {0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF},
+  {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFF8}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A},
+  {0xE0000, 0xE0FFF}
+};
+#endif
+
 /* What the property `name` is: CRuby reads one without regard to case or to
    '_', '-' and ' ', and so does this. For a category the members are `*want`
    as a mask of the categories it holds, a letter standing for every category
    it begins and a long name for the ones prop_gc_long_names lists; for an
-   emoji property they are its bit, for Regional_Indicator RE_PROP_RANGE, and
+   emoji property they are its bit, for Regional_Indicator (0)
+   and Default_Ignorable_Code_Point (1) RE_PROP_RANGE, and
    for a script its number in re_script.h, by its long name or a 4-character
    short one. */
 static int
@@ -1758,6 +1771,11 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     return RE_PROP_EMOJI;
   }
   if (strcmp(norm, "ri") == 0 || strcmp(norm, "regionalindicator") == 0) {
+    *want = 0;
+    return RE_PROP_RANGE;
+  }
+  if (strcmp(norm, "di") == 0 || strcmp(norm, "defaultignorablecodepoint") == 0) {
+    *want = 1;
     return RE_PROP_RANGE;
   }
   idx = prop_find_name(re_script_names, norm);
@@ -1905,7 +1923,14 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
                             RE_PROP_GC_BITS, want, RE_PROP_GC);
     }
     else if (kind == RE_PROP_RANGE) {
-      class_add_range(c, set, 0x1F1E6, 0x1F1FF);
+      if (want == 0) {
+        class_add_range(c, set, 0x1F1E6, 0x1F1FF);
+      }
+      else {
+        for (size_t i = 0; i < sizeof(prop_ignorable) / sizeof(prop_ignorable[0]); i++) {
+          class_add_range(c, set, prop_ignorable[i][0], prop_ignorable[i][1]);
+        }
+      }
     }
     else if (kind == RE_PROP_SCRIPT) {
       class_add_packed_runs(c, set, re_script_runs, RE_SCRIPT_RUN_SIZE,

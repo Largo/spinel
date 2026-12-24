@@ -355,6 +355,12 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     else *out = sp_box_bool(n == 0);
     return 1;
   }
+  if (FX_IS("dirname") && argc == 2) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_str_new(sp_file_dirname_level(path, sp_poly_arg_int_chk(argv[1])));
+    return 1;
+  }
   static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
                                      "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
                                      "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?",

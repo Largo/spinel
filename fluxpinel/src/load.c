@@ -1499,7 +1499,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
                                          "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
-  if (fx_autoload_provided(name)) return sp_box_bool(0);
+  if (fx_feature_in_path(name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1628,10 +1628,10 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
   return kept[i].real = fx_real_path(dir);
 }
 
-/* Whether the file that an autoload names has run, or runs now: its source is loaded.
+/* Whether the file of the feature path has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
-static int fx_autoload_provided(const char *path) {
+static int fx_feature_in_path(const char *path) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
     size_t n = strlen(path);
@@ -1655,6 +1655,30 @@ static int fx_autoload_provided(const char *path) {
     if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
   }
   return 0;
+}
+
+/* Whether the file that an autoload names has run, or runs now. A name that no
+   directory of $LOAD_PATH has is a library that comes with Fluxpinel or with
+   spinel (fx_require_lib_run), so a require of openssl that runs now provides
+   the file of `autoload :OpenSSL, "openssl"`. */
+static int fx_autoload_provided(const char *path) {
+  if (fx_feature_in_path(path)) return 1;
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return 0;
+  size_t n = strlen(path), first = strcspn(path, "/");
+  if (n > 3 && !strcmp(path + n - 3, ".rb")) n -= 3;
+  if (first > n) first = n;
+  char *found = fx_load_path_find(path);
+  if (found) {
+    free(found);
+    return 0;
+  }
+  char *real = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)n, path));
+  if (!real) real = fx_real_path(sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)first, path, (int)n, path));
+  if (!real) return 0;
+  sp_StrArray *feats = sp_get_loaded_features();
+  const int provided = (feats && fx_feature_listed(feats, real)) || fx_feature_running(real);
+  free(real);
+  return provided;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
@@ -1721,6 +1745,10 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   if (name[0] != '_' && name[0] != 'r' && name[0] != 'l') return 0;
   if (!FX_IS("__dir__") && !FX_IS("require_relative") && !FX_IS("require") && !FX_IS("load")) return 0;
   if (!on_kernel && fx_find_method(fx_lookup_class(self), sp_sym_intern(name))) return 0;
+  /* a method of the name on the module or class self, one that `extend self` gives too */
+  if (!on_kernel && self.tag == SP_TAG_CLASS && fx_class_value(self) &&
+      fx_find_smethod(fx_class_value(self), sp_sym_intern(name)))
+    return 0;
   /* the file runs under a frame of the call, as in a backtrace of CRuby
      ("in 'Kernel#load'" above "in '<top (required)>'") */
   int bt __attribute__((cleanup(fx_bt_builtin_exit))) = FX_IS("__dir__") ? -1 : fx_bt_builtin_enter("Kernel", name, 0);
