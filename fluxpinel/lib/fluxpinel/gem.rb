@@ -47,6 +47,52 @@ module Gem
   end
   private_class_method :__fx_gem_lib_dirs
 
+  def self.user_home = @user_home ||= Dir.home
+
+  # The CPU, the system and the version of a platform, as the name of a gem
+  # or RbConfig gives it ("x86_64-linux-gnu", "arm64-darwin-23", "ruby").
+  class Platform
+    RUBY = "ruby"
+    CURRENT = "current"
+
+    attr_accessor :cpu, :os, :version
+
+    def self.local = @local ||= new(RbConfig::CONFIG["arch"])
+
+    # The String "ruby", or nil, names the platform of every machine.
+    def self.new(arch)
+      case arch
+      when CURRENT then local
+      when RUBY, nil, "" then RUBY
+      else super
+      end
+    end
+
+    def initialize(arch)
+      if arch.is_a?(Platform)
+        @cpu, @os, @version = arch.to_a
+        return
+      end
+      @cpu, os, version = arch.to_s.split("-", 3)
+      @cpu = "x86" if @cpu.match?(/\Ai\d86\z/)
+      @os = os.to_s[/\A[a-z]+/] || "unknown"
+      @version = version || os.to_s[/\d+\z/]
+      @version = nil if @os == "linux" && @version == "gnu"
+    end
+
+    def to_a = [@cpu, @os, @version]
+    def to_s = to_a.compact.join("-")
+    def ==(other) = self.class === other && to_a == other.to_a
+    alias eql? ==
+    def hash = to_a.hash
+
+    def ===(other)
+      return false unless other.is_a?(Platform)
+      [@cpu, "universal"].include?(other.cpu) && @os == other.os &&
+        (@version.nil? || other.version.nil? || @version == other.version)
+    end
+  end
+
   def self.rubygems_version = @rubygems_version ||= Version.new(VERSION)
 
   # The file and the line depth frames out of the caller.

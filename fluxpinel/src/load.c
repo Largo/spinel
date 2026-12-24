@@ -1589,7 +1589,8 @@ static sp_RbVal fx_require_lib(const char *name) {
 static sp_RbVal fx_require_lib_run(const char *name) {
   static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
-                                         "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
+                                         "io/wait", "rbconfig", "rubygems", "rubygems/version", "rubygems/requirement",
+                                         "rubygems/platform", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
   if (fx_feature_in_path(name)) return sp_box_bool(0);
   char *feature = NULL;
@@ -1654,7 +1655,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
        CRuby requires rbconfig, so a later require of either answers false.
        RbConfig.ruby is this binary after the load, as after the autoload
        (fx_autoload_ran, which fx_const_load calls). */
-    if (!fx_gems && (!strcmp(name, "rbconfig") || !strcmp(name, "rubygems"))) {
+    if (!fx_gems && (!strcmp(name, "rbconfig") || !strncmp(name, "rubygems", 8))) {
       char *real = fx_real_path(FX_BUILTINS_DIR "/rbconfig.rb");
       if (!real) sp_raise_load_error(name);
       int ran = fx_load_once(real, NULL);
@@ -1824,6 +1825,24 @@ static void fx_autoload_ran(const char *path) {
   fx_run_source(s);
 }
 
+/* The path that load reads: the file of that name in $LOAD_PATH, with no
+   extension added, else the path as given */
+static const char *fx_load_file_path(const char *path) {
+  if (path[0] == '/' || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  SP_GC_ROOT_STR(path);
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    if (!dir) continue;
+    const char *cand = sp_sprintf("%s/%s", dir, path);
+    SP_GC_ROOT_STR(cand);
+    struct stat st;
+    if (fx_path_embedded(cand) ? fx_embed_find(cand) >= 0 : !stat(cand, &st) && S_ISREG(st.st_mode))
+      return sp_file_expand_path(cand, NULL);
+  }
+  return path;
+}
+
 /* require_relative, require of a path, and __dir__: the calls that answer
    from the file of the call node n, unless the program defines a method of
    the name for self. on_kernel is set for `Kernel.load(path)` and its kin,
@@ -1842,10 +1861,11 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* the file runs under a frame of the call, as in a backtrace of CRuby
      ("in 'Kernel#load'" above "in '<top (required)>'") */
   int bt __attribute__((cleanup(fx_bt_builtin_exit))) = FX_IS("__dir__") ? -1 : fx_bt_builtin_enter("Kernel", name, 0);
-  /* load(path): the file runs at each call, from the path as given, which
-     is relative to the current directory. */
+  /* load(path): the file runs at each call. A path that is not absolute and
+     does not start at . or .. is the one of a directory of $LOAD_PATH first,
+     then relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_file_path(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1864,7 +1884,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_file_path(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
