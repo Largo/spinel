@@ -777,7 +777,7 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD void sp_raise_frozen_hash(void){sp_raise
 static SP_O0_INLINE void *sp_gc_alloc_pool(size_t sz, void(*scn)(void*), void(*recycle)(sp_gc_hdr*)) {
   void *p = sp_gc_alloc(sz, NULL, scn);
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr));
-  h->recycle = recycle;
+  h->recycle = recycle; h->pooled = 1;
   sp_slab_set_fin(h);
   return p;
 }
@@ -829,10 +829,10 @@ static inline sp_gc_hdr *sp_pool_try_pop(sp_gc_hdr **head) {
   sp_gc_hdr *old = SP_ATOMIC_LOAD(head, __ATOMIC_ACQUIRE);
   while (old) {
     /* A stale `old` may already belong to another worker, which is
-       concurrently rewriting old->next (its relink push). The atomic load
+       concurrently rewriting old's link (its relink push). The atomic load
        keeps that defined; the CAS below then fails and retries with a
        fresh head, discarding the stale next. */
-    sp_gc_hdr *nxt = SP_ATOMIC_LOAD(&old->next, __ATOMIC_RELAXED);
+    sp_gc_hdr *nxt = SP_ATOMIC_LOAD(&SP_GC_NEXT(old), __ATOMIC_RELAXED);
     if (SP_ATOMIC_CAS(head, &old, nxt, 1,
                                     __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) break;
   }
@@ -846,13 +846,14 @@ static inline sp_gc_hdr *sp_pool_try_pop(sp_gc_hdr **head) {
    and free the storage. The count rises and falls by one per over-cap sweeper
    in between, which nothing reads for anything but the same cap. */
 #define SP_POOL_RECYCLE_BODY(P, h) \
+    if (sp_slab_owns(h)) { sp_slab_free(h); return; }   /* no link word, and with the slab on nothing pops */ \
     long _c = SP_ATOMIC_ADD_FETCH(&P##_pool_count, 1, __ATOMIC_RELAXED); \
     if (_c > P##_pool_max) { \
       SP_ATOMIC_FETCH_SUB(&P##_pool_count, 1, __ATOMIC_RELAXED); \
       sp_slab_free(h); SP_ATOMIC_FETCH_ADD(&P##_pool_freed, 1, __ATOMIC_RELAXED); return; \
     } \
     { sp_gc_hdr *_old; \
-      do { _old = SP_ATOMIC_LOAD(&P##_pool_head, __ATOMIC_ACQUIRE); (h)->next = _old; \
+      do { _old = SP_ATOMIC_LOAD(&P##_pool_head, __ATOMIC_ACQUIRE); SP_GC_NEXT(h) = _old; \
       } while (!SP_ATOMIC_CAS(&P##_pool_head, &_old, (h), \
                                             0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)); } \
     { SP_ATOMIC_FETCH_ADD(&P##_pool_pushes, 1, __ATOMIC_RELAXED); \
@@ -862,16 +863,17 @@ static inline sp_gc_hdr *sp_pool_try_pop(sp_gc_hdr **head) {
 #else
 static inline sp_gc_hdr *sp_pool_try_pop(sp_gc_hdr **head) {
   sp_gc_hdr *old = *head;
-  if (old) *head = old->next;
+  if (old) *head = SP_GC_NEXT(old);
   return old;
 }
 #define SP_POOL_CTR_INC(c) ((c)++)
 #define SP_POOL_CTR_DEC(c) ((c)--)
 #define SP_POOL_RECYCLE_BODY(P, h) \
+    if (sp_slab_owns(h)) { sp_slab_free(h); return; }   /* no link word, and with the slab on nothing pops */ \
     if (P##_pool_count >= P##_pool_max) { \
       sp_slab_free(h); P##_pool_freed++; return; \
     } \
-    (h)->next = P##_pool_head; \
+    SP_GC_NEXT(h) = P##_pool_head; \
     P##_pool_head = (h); \
     P##_pool_count++; \
     P##_pool_pushes++; \
@@ -914,7 +916,7 @@ static inline sp_gc_hdr *sp_pool_try_pop(sp_gc_hdr **head) {
     SP_POOL_CTR_DEC(sp_##CLS##_pool_count); \
     SP_POOL_CTR_INC(sp_##CLS##_pool_pops); \
     sp_gc_pool_relink(_h); \
-    _h->recycle = sp_##CLS##_pool_recycle; \
+    _h->recycle = sp_##CLS##_pool_recycle; _h->pooled = 1; \
     _p = (sp_##CLS *)((char *)_h + sizeof(sp_gc_hdr)); \
     memset(_p, 0, sizeof(sp_##CLS));   /* a recycled slot is not zeroed; a fresh one is, by the allocator */ \
     if (sp_alloc_report_on) sp_alloc_report_count((void *)(SCAN), sizeof(sp_##CLS)); \
@@ -941,7 +943,7 @@ static SP_O0_INLINE SP_UNUSED void *sp_pool_new_at(const sp_pool_ref *q) {
     SP_POOL_CTR_DEC(*q->count);
     SP_POOL_CTR_INC(*q->pops);
     sp_gc_pool_relink(h);
-    h->recycle = q->recycle;
+    h->recycle = q->recycle; h->pooled = 1;
     p = (char *)h + sizeof(sp_gc_hdr);
     memset(p, 0, q->size);   /* a recycled slot is not zeroed; a fresh one is, by the allocator */
     if (sp_alloc_report_on) sp_alloc_report_count((void *)(q->scan), q->size);
