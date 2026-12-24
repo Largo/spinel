@@ -11002,24 +11002,45 @@ static int bam_class_new(Compiler *c, int id, int recv, const char *sym) {
   return 1;
 }
 
-/* Pin the body call (and its block lane's, bcall) of a boxed receiver's Method wrapper, made at site for sym, to the
-   def each class of the program meets at the capture where that def is a version of the name (a later def or a
-   prepend gives the class another): the Method keeps the body it was taken from, as one of a single class's does */
-static void bam_pin_class_arms(Compiler *c, int site, const char *sym, int call, int bcall) {
-  int na = 0;
+/* The defs a boxed receiver's Method wrapper, made at site for sym, is pinned to: the one each class of the program
+   meets at the capture where that def is a version of the name (a later def or a prepend gives the class another).
+   *n of them, to free. */
+static int *bam_class_arm_pins(Compiler *c, int site, const char *sym, int *n) {
+  int na = 0, np = 0;
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
+  int *pins = sp_xmalloc(sizeof *pins * (size_t)(na > 0 ? na : 1));
   for (int i = 0; i < na; i++) {
     int mi = arms[i].mi, ci = mi >= 0 ? c->scopes[mi].class_id : -1;
     if (arms[i].kind != CP_CARM_METHOD || ci < 0 || comp_class_is_module(c, &c->classes[ci]) ||
         c->scopes[mi].is_cmethod || call_target(c, -1, arms[i].cls, sym, 0, NULL) == mi) continue;
     int dup = 0;
     for (int j = 0; j < i && !dup; j++) dup = arms[j].kind == CP_CARM_METHOD && arms[j].mi == mi;
-    if (dup) continue;
-    cplan_ver_pin(c, call, mi);
-    nt_node_set_int((NodeTable *)c->nt, call, "bam_cls_pins", 1);   /* (its pins are per class: ct_pin_for_cls) */
-    if (bcall >= 0) { cplan_ver_pin(c, bcall, mi); nt_node_set_int((NodeTable *)c->nt, bcall, "bam_cls_pins", 1); }
+    if (!dup) pins[np++] = mi;
   }
   free(arms);
+  *n = np;
+  return pins;
+}
+/* Pin the wrapper's body call (and its block lane's, bcall) to them: the Method keeps the body it was taken from, as
+   one of a single class's does */
+static void bam_pin_class_arms(Compiler *c, const int *pins, int n, int call, int bcall) {
+  for (int i = 0; i < n; i++) {
+    cplan_ver_pin(c, call, pins[i]);
+    nt_node_set_int((NodeTable *)c->nt, call, "bam_cls_pins", 1);   /* (its pins are per class: ct_pin_for_cls) */
+    if (bcall >= 0) { cplan_ver_pin(c, bcall, pins[i]); nt_node_set_int((NodeTable *)c->nt, bcall, "bam_cls_pins", 1); }
+  }
+}
+/* What a boxed receiver's wrapper asks of the program about its sym, asked for every capture of a pass before the
+   first wrapper is made. A wrapper adds a scope and nodes, none of them a def, an alias or a binder of a name the
+   program spells, so the answers stand; an ask after it would index the program's calls and methods again, once a
+   wrapper, and a capture of a name only the run knows (`method(name)`) makes one wrapper for each name there is. */
+typedef struct { char *sym; int may_lack, obj_may_lack, never_made, npins; int *pins; } BamAsk;
+static void bam_ask(Compiler *c, int site, const char *sym, BamAsk *a) {
+  a->sym = sp_xstrdup(sym);
+  a->may_lack = bam_poly_may_lack(c, sym);
+  a->obj_may_lack = !a->may_lack && bam_obj_may_lack(c, sym);
+  a->never_made = an_name_never_made(c, sym);
+  a->pins = bam_class_arm_pins(c, site, sym, &a->npins);
 }
 
 /* The receiver of a bound Method wrapper's body: `__bam_r`, or a boxed one's `__bam_r[0]` */
@@ -11572,6 +11593,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* (converged and still untyped, `[][0].method(:hash)` or a parameter no call types: codegen reads the receiver
        as the boxed value, and without a wrapper the capture raised NameError for a method its value has) */
     if (r >= 0 && rt_of[q] == TY_UNKNOWN && c->an.bam_open_recv_boxed) rt_of[q] = TY_POLY;
+  }
+  BamAsk *ask_of = sp_xcalloc((size_t)nmcalls, sizeof *ask_of);
+  for (int q = 0; q < nmcalls; q++) {
+    int id = mcalls[q];
+    if (rt_of[q] != TY_POLY || !sp_streq(nt_str(nt, id, "name"), "method") || nt_int(nt, id, "bam_typed_arm", 0) ||
+        nt_int(nt, id, "user_method_call", 0)) continue;
+    const char *ks = method_sym_arg(c, id);
+    if (ks && ks[0] && ks[0] != '_') bam_ask(c, id, ks, &ask_of[q]);
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
@@ -12330,13 +12359,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (main_sg) nt_node_set_int(nt, def, "bam_main_sg", 1);   /* (bam_main_singleton) */
     /* a super_method's: CRuby renders it with its owner alone (bam_super) */
     if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
+    int asked = ask_of[q].sym && sp_streq(ask_of[q].sym, sym);
     /* a boxed value's class may lack sym: the bind asks it (codegen) */
-    if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
+    if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && (asked ? ask_of[q].may_lack : bam_poly_may_lack(c, sym))) nt_node_set_int(nt, def, "bam_may_lack", 1);
     /* ...and an object of a class of the program's may (bam_obj_may_lack) */
-    else if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
+    else if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && (asked ? ask_of[q].obj_may_lack : bam_obj_may_lack(c, sym))) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
     /* ...and where no object has it (an_name_never_made), a plain Object
        lacks it too: the bind's test takes it in (sp_poly_lacks_never_made) */
-    if (poly_self && rt == TY_POLY && an_name_never_made(c, sym)) nt_node_set_int(nt, def, "bam_never_made", 1);
+    if (poly_self && rt == TY_POLY && (asked ? ask_of[q].never_made : an_name_never_made(c, sym))) nt_node_set_int(nt, def, "bam_never_made", 1);
     /* the builtin's own name, for Method#name, #arity and #inspect: the body
        call is renamed ([] for slice) or rewritten (a splat dispatched on its
        length) */
@@ -12407,7 +12437,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
     }
     /* ...and so does a boxed receiver of a class of the program: each class's arm runs the def its capture meets
        (cplan_capture_class_arms), not the version a later def or prepend gives the name */
-    if (poly_self && brt == -1 && !accessor) bam_pin_class_arms(c, id, sym, call, bcall);
+    if (poly_self && brt == -1 && !accessor) {
+      if (!asked) { free(ask_of[q].pins); ask_of[q].pins = bam_class_arm_pins(c, id, sym, &ask_of[q].npins); }
+      bam_pin_class_arms(c, ask_of[q].pins, ask_of[q].npins, call, bcall);
+    }
     comp_grow_node_arrays(c);
     walk_scope(c, body, ws_idx, -1);
     /* the block lane's min(n) { } or max(n) { }: the comparator's sort the enum-chain row lowers it to, as for a
@@ -12465,6 +12498,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
   elab_hold(c, 0);
   free(kst_of);
   free(rt_of);
+  for (int q = 0; q < nmcalls; q++) { free(ask_of[q].sym); free(ask_of[q].pins); }
+  free(ask_of);
   free(reader_of);
   free(mcalls);
   bam_tab_free();
