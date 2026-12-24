@@ -1467,49 +1467,62 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       *out = argc == 0 ? L.console : fx_send(L.console, fx_name_arg(argv[0]), argc - 1, argv + 1);
       return 1;
     }
-    /* IO.open(fd[, mode], **opts), IO.new and IO.for_fd: an IO on the
-       descriptor. The standard descriptors stay open when it closes, and so
-       does any descriptor under autoclose: false, which the runtime's maker
-       wraps in a dup(2) of its own (sp_io_for_fd), so neither a close nor
-       the collector touches the caller's. The keywords of the encoding set
-       it (fx_io_encoding_kw). */
-    if ((FX_IS("open") || FX_IS("new") || FX_IS("for_fd")) && argc >= 1 && argc <= 3 && argv[0].tag == SP_TAG_INT) {
-      int n = argc, autoclose = 1;
-      sp_RbVal kw = sp_box_nil();
-      SP_GC_ROOT_RBVAL(kw);
-      if (fx_is_kwargs(argv[n - 1])) {
-        sp_bool found;
-        kw = argv[n - 1];
-        sp_RbVal ac = sp_poly_hash_get_pair_val(argv[n - 1], sp_box_sym(sp_sym_intern("autoclose")), &found);
-        /* only false clears the flag: autoclose: nil keeps it, as in CRuby */
-        if (found && ac.tag == SP_TAG_BOOL && !ac.v.b) autoclose = 0;
-        n--;
-      }
-      if (n > 2) return 0;
-      int fd = (int)argv[0].v.i;
-      /* a descriptor that is not open is CRuby's Errno::EBADF, before the
-         stream is made (the runtime's fdopen would say IOError) */
-      if (fd < 0 || fcntl(fd, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
-      sp_io_check_fd(fd);
-      /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
-         write-only descriptor would fail to open */
-      const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
-      sp_File *f;
-      if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
-      else {
-        f = sp_io_fdopen_ex(fd, mode, fd > 2);
-        if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
-      }
-      if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
-      /* a terminal sees each write at once, as CRuby's IO flushes a write to
-         a tty and as the runtime keeps stdout: stdio would hold the bytes of
-         a line until its newline (Reline's rendering of IRB has none) */
-      if (isatty(fd)) setvbuf(f->fp, NULL, _IONBF, 0);
-      *out = blk && FX_IS("open") ? fx_file_with(f, blk) : sp_box_obj(f, SP_BUILTIN_IO);
-      return 1;
-    }
   }
   if (strcmp(k->name, "File") && strcmp(k->name, "IO")) return 0;
+  /* IO.open(fd[, mode], **opts), IO.new and IO.for_fd, of File too: an IO
+     on the descriptor. The standard descriptors stay open when it closes,
+     and so does any descriptor under autoclose: false, which the runtime's
+     maker wraps in a dup(2) of its own (sp_io_for_fd), so neither a close
+     nor the collector touches the caller's. The keywords of the encoding
+     set it (fx_io_encoding_kw). */
+  if ((FX_IS("open") || FX_IS("new") || FX_IS("for_fd")) && argc >= 1 && argc <= 3 && argv[0].tag == SP_TAG_INT) {
+    int n = argc, autoclose = 1;
+    sp_RbVal kw = sp_box_nil();
+    SP_GC_ROOT_RBVAL(kw);
+    if (fx_is_kwargs(argv[n - 1])) {
+      sp_bool found;
+      kw = argv[n - 1];
+      sp_RbVal ac = sp_poly_hash_get_pair_val(argv[n - 1], sp_box_sym(sp_sym_intern("autoclose")), &found);
+      /* only false clears the flag: autoclose: nil keeps it, as in CRuby */
+      if (found && ac.tag == SP_TAG_BOOL && !ac.v.b) autoclose = 0;
+      n--;
+    }
+    if (n > 2) return 0;
+    int fd = (int)argv[0].v.i;
+    /* a descriptor that is not open is CRuby's Errno::EBADF, before the
+       stream is made (the runtime's fdopen would say IOError) */
+    if (fd < 0 || fcntl(fd, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+    sp_io_check_fd(fd);
+    /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
+       write-only descriptor would fail to open */
+    const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
+    sp_File *f;
+    if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
+    else {
+      f = sp_io_fdopen_ex(fd, mode, fd > 2);
+      if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
+    }
+    if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+    /* File.new(fd, path: name): the name that path answers, as the
+       runtime's sp_File_for_fd_path keeps it */
+    if (k->name[0] == 'F' && kw.tag != SP_TAG_NIL) {
+      SP_GC_ROOT(f);
+      sp_bool found = 0;
+      sp_RbVal pv = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("path")), &found);
+      if (found && pv.tag != SP_TAG_NIL) {
+        const char *path = sp_str_keep(sp_poly_arg_str_chk(pv));
+        sp_gc_wb(f);
+        f->path = path;
+        f->is_file = 1;
+      }
+    }
+    /* a terminal sees each write at once, as CRuby's IO flushes a write to
+       a tty and as the runtime keeps stdout: stdio would hold the bytes of
+       a line until its newline (Reline's rendering of IRB has none) */
+    if (isatty(fd)) setvbuf(f->fp, NULL, _IONBF, 0);
+    *out = blk && FX_IS("open") ? fx_file_with(f, blk) : sp_box_obj(f, SP_BUILTIN_IO);
+    return 1;
+  }
   if (FX_IS("pipe") && argc == 0) {
     *out = blk ? fx_io_pipe_with(blk) : sp_box_poly_array(sp_io_pipe());
     return 1;
