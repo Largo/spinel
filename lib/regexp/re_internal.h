@@ -476,8 +476,11 @@ typedef struct mrb_regexp_pattern {
 #define RE_OVER_STEP_LIMIT (-2)
 #define RE_NOMEM (-3)
 
-/* Maximum captures */
-#define RE_MAX_CAPTURES 32
+/* Maximum captures, group 0 among them; the match registers and the frames
+   that save them hold as many (SP_RE_MAX_GROUPS, lib/sp_re.h). A set of
+   groups is a mask with one bit for each. */
+#define RE_MAX_CAPTURES 64
+typedef uint64_t re_group_set;
 
 /* Thread struct for Pike VM (also used for cache sizing). `sp` is the
    input position the thread is waiting for; the outer loop only dispatches

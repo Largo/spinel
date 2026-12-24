@@ -99,11 +99,16 @@ int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, const int 
 
 /* `caps` holds ncap*2 positions and lives in the SAME block as the struct, so
    a MatchData costs what its match needs rather than what the widest one
-   would: it was a fixed caps[64], which is 256 bytes whether the pattern has
+   would: it was a fixed array of the widest, whether the pattern has
    thirty groups or none, and every MatchData paid it. A 1-group match is 40
    bytes now against 280. Nothing takes sizeof() of this outside sp_md_alloc(),
    which is what a flexible array member costs. */
 typedef struct { const char *source; int ncap; const mrb_regexp_pattern *pat; int caps[]; } sp_MatchData;
+
+/* The groups a match can have, group 0 among them, and the positions that
+   hold them: the engine's RE_MAX_CAPTURES (lib/regexp/re_internal.h). */
+#define SP_RE_MAX_GROUPS 64
+#define SP_RE_CAPS_LEN (SP_RE_MAX_GROUPS * 2)
 
 /* ---- match-register state (read by the generated TU and marked by its GC root
    hook). Per-thread in Ruby, so SP_TLS in the threaded build: each worker keeps
@@ -114,9 +119,9 @@ typedef struct { const char *source; int ncap; const mrb_regexp_pattern *pat; in
 extern SP_TLS const char *sp_re_captures[10];
 /* the strings of groups 10 and up, each built when it is first read
    (sp_re_capture): most patterns have none */
-extern SP_TLS const char *sp_re_captures_hi[22];
+extern SP_TLS const char *sp_re_captures_hi[SP_RE_MAX_GROUPS - 10];
 const char *sp_re_capture(sp_int n);   /* group n >= 1 of the last match, or NULL */
-extern SP_TLS int sp_re_caps[64];
+extern SP_TLS int sp_re_caps[SP_RE_CAPS_LEN];
 extern SP_TLS const char *sp_re_last_str;
 extern SP_TLS const mrb_regexp_pattern *sp_re_last_pat;
 extern SP_TLS const char *sp_re_match_str;
@@ -208,7 +213,7 @@ typedef struct {
   const mrb_regexp_pattern *pat;
   uint64_t gen;
   int lit, ncap;
-  int caps[64];
+  int caps[SP_RE_CAPS_LEN];
 } sp_re_kept_match;
 void sp_re_keep_match(sp_re_kept_match *k);
 void sp_re_put_back_match(const sp_re_kept_match *k);
@@ -262,7 +267,7 @@ sp_MatchData *sp_re_last_matchdata(void);   /* $~ from the TLS match registers *
    path -- including an early `return` -- puts the caller's registers back. */
 typedef struct sp_re_frame {
   const char *captures[10];
-  int caps[64];
+  int caps[SP_RE_CAPS_LEN];
   const char *last_str, *match_str, *match_pre, *match_post;
   int last_ncap;
   const mrb_regexp_pattern *last_pat;
