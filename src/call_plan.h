@@ -916,6 +916,8 @@ int cplan_kernel_row(Compiler *c, int id, const char *name);
    reflection that answers an Array (ancestors, included_modules,
    subclasses: poly_class_reflect_arm) */
 int cplan_poly_reflect_array_arm(Compiler *c, int id);
+/* 1 when name is a reflection a boxed class value may answer (codegen_poly_plan.c) */
+int poly_is_cls_reflect_name(const char *name);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
    instance_methods, ...) in place of the builtin? Not when that method, and
@@ -1003,6 +1005,7 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
 int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v);
+int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
