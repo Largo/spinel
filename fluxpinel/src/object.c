@@ -252,8 +252,12 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   if (!m && singleton && !strcmp(n, "const_added")) fx_const_added_hook(k, &hidden);
   /* a module has no Object among its ancestors, so only its own ancestors answer for a name */
   /* a name that the module or an ancestor already undefines is missing too, as CRuby finds the undef entry */
-  /* (every class has the hooks of Class, such as inherited, as singleton methods too) */
-  const int hook = singleton && !m && fx_class_hook_name(k, n) && !fx_undef_in(k, name, 1);
+  /* (every class has the methods of Class as singleton methods too: its hooks, such as inherited, and new) */
+  int hook = singleton && !m && !fx_undef_in(k, name, 1);
+  if (hook && !fx_class_hook_name(k, n)) {
+    sp_RbVal args[2] = { sp_box_sym(name), sp_box_bool(1) };
+    hook = strcmp(n, "const_added") && sp_poly_truthy(fx_send(fx_class_box(k), "respond_to?", 2, args));
+  }
   const int missing = hook ? 0 : k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
                     : !m && (fx_undef_in(k, name, singleton) ||
                              ((singleton ? strcmp(n, "const_added") != 0 || hidden : fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));

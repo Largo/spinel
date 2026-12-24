@@ -1974,6 +1974,9 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     fx_timesub_init(recv, argc, argv, blk);
     return recv;
   }
+  /* obj.send(:initialize), of a class that has none of its own */
+  if (!check && fx_is_fx_object(recv) && !strcmp(name, "initialize"))
+    return fx_builtin_initialize(recv, argc, argv, blk);
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize_copy")) {
     if (argc != 1) fx_arity_error(argc, 1, 1, 0);
     fx_timesub_copy_init(recv, argv[0]);

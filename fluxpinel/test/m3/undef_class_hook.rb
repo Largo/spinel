@@ -17,3 +17,26 @@ module Mod
     puts e.class
   end
 end
+# and the other methods of Class, such as new
+class Closed
+  class << self
+    undef_method :new
+    def make = allocate
+  end
+end
+p Closed.make.class, Closed.respond_to?(:new)
+begin
+  Closed.new
+rescue NoMethodError => e
+  puts e.message
+end
+begin
+  Closed.singleton_class.undef_method(:new)
+rescue NameError => e
+  puts e.class
+end
+begin
+  Closed.singleton_class.undef_method(:no_such)
+rescue NameError => e
+  puts e.class
+end
