@@ -1128,6 +1128,8 @@ static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *require
   sp_raise_cls("LoadError", msg);
 }
 
+static int fx_load_once(char *real, const char *extra);
+
 /* required: the name of the require that runs the file, or NULL */
 static int fx_load_once_as(char *real, char *feature, const char *extra, const char *required) {
   const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
@@ -1213,6 +1215,12 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }
+  /* concurrent-ruby: the engine questions of the gem, which pick its
+     classes for a Ruby with one lock (lib/fluxpinel/concurrent_ruby.rb) */
+  static const char engine[] = "/concurrent/utility/engine.rb";
+  const size_t rl = strlen(s->real);
+  if (rl >= sizeof engine - 1 && !strcmp(s->real + rl - (sizeof engine - 1), engine))
+    fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/concurrent_ruby.rb"), NULL);
   return 1;
 }
 
