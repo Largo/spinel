@@ -2688,7 +2688,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
            answers true) */
         int all = sp_streq(name, "all?"), one = sp_streq(name, "one?");
         /* (a Regexp's match sets $~, as the literal's arm does) */
-        buf_printf(b, " if (%ssp_poly_case_eq%s(_t%d, ", all ? "!" : "", cat == TY_REGEX ? "_match" : "", tv);
+        buf_printf(b, " if (%s%s(_t%d, ", all ? "!" : "", cat == TY_REGEX ? "sp_poly_case_eq_match" : cat == TY_POLY ? pattern_eqq_fn() : "sp_poly_case_eq", tv);
         emit_elem_boxed_text(c, recv, rt, arr, idx, b);
         if (one) buf_printf(b, ") && ++_t%d > 1) break;", tc);
         else     buf_printf(b, ")) { _t%d++; break; }", tc);
@@ -3352,6 +3352,15 @@ else {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti);
     if (first) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
     buf_puts(b, "; ");
+    if (nt_argv_has_splat(nt, argv, argc)) {
+      int ta = ++g_tmp, i = ++g_tmp;
+      emit_splat_args(c, ta, first, argc, argv, b);
+      buf_printf(b, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", t, t);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) ", i, i, ta, i);
+      buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + _t%d, sp_PolyArray_get(_t%d, _t%d)); ", t, ti, ti, ti, i, ta, i);
+      buf_printf(b, "_t%d; })", t);
+      { *out = 1; return 1; }
+    }
     for (int a = first; a < argc; a++) emit_root_boxed_node(c, argv[a], vbase + a, " ", b);
     for (int a = first; a < argc; a++)
       buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + %d, _t%d); ", t, ti, ti, ti, a - first, vbase + a);
@@ -8696,6 +8705,15 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
       buf_printf(b, "; sp_re_match(%s, %s) >= 0 ? sp_re_named_capture(%s, _t%d) : NULL; })",
                  re_pat_name(pi), r, re_pat_name(pi), tnm);
     }
+  }
+  else if ((is_slice_alias(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0 && repr_as_ty(c, argv[1]) == TY_POLY) {
+    /* s[/re/, k] with k boxed: once the pattern matches, a String or a Symbol names a group, anything else is
+       the index its Integer conversion gives (sp_re_last_group_v, as CRuby reads the backref after the search) */
+    int pi = re_lit_index(c, argv[0]);
+    int tk = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tk); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_re_match(%s, %s) >= 0 ? sp_re_last_group_v(_t%d) : NULL; })",
+               tk, re_pat_name(pi), r, tk);
   }
   else if ((is_slice_alias(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0) {
     /* s[/re/, n] -> capture group n (0 = whole match), or nil */
