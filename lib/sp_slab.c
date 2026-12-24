@@ -129,7 +129,7 @@ static inline int sp_worker_id_shadow(void) { return 0; }
 void sp_slab_note(const void *p, int what);
 extern int sp_slab_verify_on;
 
-/* 16-byte steps to 256, then coarser: an object header is 48 bytes and a
+/* 16-byte steps to 256, then coarser: an object header is 32 bytes and a
    string header 24, and most blocks are a header plus a few words, so the
    fine steps are where the population is. Past SP_SLAB_MAX a block is
    malloc'd as before. */
@@ -518,7 +518,12 @@ static int sp_slab_next_arena(void) {
      faults. */
   { static int huge = -1;
     if (huge < 0) { const char *e = getenv("SPINEL_SLAB_HUGE"); huge = e ? atoi(e) : 1; }   /* SPINEL_SLAB_HUGE=0 turns it off */
-    if (huge) madvise((void *)ar, SP_SLAB_ARENA, MADV_HUGEPAGE); }
+    /* Not the first half of the first arena: touching a huge page makes all
+       2 MB of it resident, and most small programs never use that much heap
+       (a hello world was 4.4 MB resident, 2 of them this page). What grows
+       past it gets huge pages from there on. */
+    size_t skip = (uintptr_t)ar == sp_slab_base ? SP_SLAB_ARENA / 2 : 0;
+    if (huge) madvise((char *)ar + skip, SP_SLAB_ARENA - skip, MADV_HUGEPAGE); }
 #endif
   for (int i = (int)SP_SLAB_NCHUNK - 1; i >= SP_SLAB_FIRST; i--) {   /* pops then ascend in address */
     ar->ch[i].next_avail = sp_slab_empty;
@@ -752,9 +757,11 @@ static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, 
       return p;
     }
   }
-  void *p = zero ? calloc(1, need) : malloc(need);
-  if (!p && !may_fail) sp_oom_die();
-  return p;
+  /* an object's block has its list link in front of the header (SP_GC_NEXT) */
+  size_t link = payload ? 0 : SP_GC_LINK_SIZE;
+  char *p = (char *)(zero ? calloc(1, link + need) : malloc(link + need));
+  if (!p) { if (!may_fail) sp_oom_die(); return NULL; }
+  return p + link;
 }
 /* The fast half, inlined into the entry points: the next slot of the
    claimed run, a bump. The claim was made for the whole run when it was
@@ -1225,12 +1232,13 @@ static void sp_slab_avail_push(sp_slab_chunk *ch) {
 #endif
 }
 
-/* An explicit free, from anywhere: a payload its container dropped, a pooled
-   header over the pool's cap, a malloc'd block. The slot leaves every
+/* An explicit free of an object, by its header, from anywhere: a pooled one
+   over the pool's cap, a dead one malloc'd, its link in front (SP_GC_NEXT).
+   A container's payload goes through sp_slab_free_raw. The slot leaves every
    generation and loses its marks; the chunk goes back on the owner's list. */
 SP_TLS unsigned long sp_slab_frees = 0;   /* this thread's explicit frees, counted (sp_gc_die_cb reads it around a recycler) */
 void sp_slab_free(void *p) {
-  if (!sp_slab_owns(p)) { free(p); return; }
+  if (!sp_slab_owns(p)) { free((char *)p - SP_GC_LINK_SIZE); return; }
   sp_slab_loc l; sp_slab_locate(p, &l);
   uint64_t nb = ~l.bit;
   /* only the words that hold the bit: a payload is pinned and nothing else,

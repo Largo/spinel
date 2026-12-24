@@ -336,13 +336,35 @@ typedef struct{const char *name;}sp_Encoding;
    full-list walks (old unmark + minor re-mark) that made every minor
    collection O(live) even when the live set was untouched. 0 never equals a
    generation (the counter skips it), so freshly-calloc'd headers are unmarked. */
-typedef struct sp_gc_hdr { struct sp_gc_hdr *next; void (*finalize)(void *); void (*scan)(void *); size_t size; unsigned marked : 27; unsigned frozen : 1; unsigned pinned : 1;
+/* Four words. Two that used to be here are not:
+
+   The list link. Only a block the slab does not hold is on a list
+   (SP_GC_HEAP_PUSH), and nearly every object is the slab's, whose
+   generation is a bit beside its chunk. So the link stands in front of the
+   header, in the blocks malloc answered (SP_GC_NEXT, sp_gc.h).
+
+   The recycler of a pooled object. The sweep calls it instead of the
+   finalizer, never both, so the two share a word and `pooled` says which it
+   is.
+
+   The byte before an object is a marker byte (SP_STR_MARKER_*), so the
+   header's last byte must never read as one: it is `guard` on a 64-bit
+   target. On a 32-bit one it is the top byte of `size`, and where that is
+   not the last byte (big-endian) the old six words are kept for it. */
+struct sp_gc_hdr;
+typedef struct sp_gc_hdr {
+   union { void (*finalize)(void *); void (*recycle)(struct sp_gc_hdr *); };
+   void (*scan)(void *);
+#if INTPTR_MAX == INT64_MAX
+   size_t size;
+#endif
+   unsigned marked : 26; unsigned pooled : 1; unsigned frozen : 1; unsigned pinned : 1;
    /* `old` says the object has survived a sweep and lives on the old list, so
       a reference stored into it may point at a younger object a minor mark
       would not reach on its own; `dirty` says it is already on the remembered
       set, so the write barrier's push happens once per collection rather than
-      once per store. `marked` gives up a bit for them: it is a wrapping
-      generation counter whose wrap path re-clears every stamp, and 2^27
+      once per store. `marked` gives up bits for them: it is a wrapping
+      generation counter whose wrap path re-clears every stamp, and 2^26
       collections between wraps is far past anything real.
 
       `pinned` says the object is on sp_gc_pinned, the STICKY half of the
@@ -359,7 +381,20 @@ typedef struct sp_gc_hdr { struct sp_gc_hdr *next; void (*finalize)(void *); voi
       next minor frees it, instead of being promoted to sit in the old
       generation until a full cycle -- promoted garbage was a third of an
       interpreter's heap and a third of its wall. */
-   unsigned old : 1; unsigned dirty : 1; unsigned aged : 1; void (*recycle)(struct sp_gc_hdr *); } sp_gc_hdr;
+   unsigned old : 1; unsigned dirty : 1; unsigned aged : 1;
+#if INTPTR_MAX == INT64_MAX
+   uint32_t guard;   /* always 0 */
+#else
+   size_t size;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+   uint32_t guard[2];   /* always 0 */
+#endif
+#endif
+} sp_gc_hdr;
+_Static_assert(sizeof(sp_gc_hdr) % (2 * sizeof(void *)) == 0 && sizeof(sp_gc_hdr) <= 6 * sizeof(void *), "an object keeps malloc's alignment behind its header");
+#if INTPTR_MAX == INT64_MAX
+_Static_assert(sizeof(sp_gc_hdr) == 32, "the header is four words");
+#endif
 /* Byte length and the encoding and ASCII hints fit in two 32-bit words.
    The last word caches the FNV hash or carries a retired payload's GC
    stamp. Mutation clears the cached hash. */
@@ -510,8 +545,8 @@ struct sp_String_s {
    a constant address: no slot to load, no handle made on first use and no
    root to keep it.
 
-   The header is the GC's contract for an object it never allocated: it
-   links to itself, which no list's header does (sp_gc_hdr_is_static), so
+   The header is the GC's contract for an object it never allocated: its
+   size is 0, which no allocated header's is (sp_gc_hdr_is_static), so
    the verify registry accepts it (sp_gc_obj_registered); `old` keeps a
    minor mark off it, and a major one stamps it and stops, since it has no
    scan; `pinned` keeps it off the sticky remembered set; `frozen` is the
@@ -523,7 +558,7 @@ typedef struct sp_StringLiteral { sp_gc_hdr g; struct sp_String_s s; } sp_String
 /* The constant initializer of literal object `o` over its bytes `d`, `len`
    bytes long: a static's initializer cannot be a function's answer. */
 #define SP_STRING_LITERAL_INIT(o, d, len) \
-  { { .next = &(o).g, .frozen = 1, .pinned = 1, .old = 1 }, { (char *)(d), (len), (len) + 1, 0, 0, 0, 0 } }
+  { { .frozen = 1, .pinned = 1, .old = 1 }, { (char *)(d), (len), (len) + 1, 0, 0, 0, 0 } }
 typedef struct sp_String_s *sp_strelem;
 /* head: the slots a shift stepped past (SP_ARR_BUF, above) */
 typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head;sp_strelem inline_data[SP_STRARR_INLINE];}sp_StrArray;

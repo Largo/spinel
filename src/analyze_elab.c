@@ -9794,7 +9794,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   }
   if (cvis && !sg && cls >= 0 && ac >= 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
-    if (lr_record_alias_at(x->c, cls, av[0], p)) {
+    {
       int guard = -1, replacement = -1;
       int word = lr_word_overridden(x->c, cls, nm, p, &guard, NULL);
       int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p, NULL, &replacement) : ELAB_NO;
@@ -9953,9 +9953,6 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       int mod = nt_kind(nt, av[i]) == NK_SelfNode && self && !sg && cls == fc && fs == LR_FS_NONE &&
                 fnode >= 0 && class_def_is_module(nt, fnode) && is_extend_name(nm)
                 ? cls : lr_mix_arg_ref(x->c, av[i], NULL);
-      /* a class among the arguments: TypeError where the statement runs
-         (codegen reads the mark), and no mixin, not of the modules beside it */
-      if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
       /* an argument whose lookup fails (a constant the program defines
          nowhere, or `Known::Thing` where Known holds no Thing): the
          statement raises NameError where it runs, before it mixes any in,
@@ -9980,6 +9977,10 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         foreign_all = 0;
         continue;
       }
+      /* a class among the arguments: TypeError where the statement runs, once every argument is
+         looked up (a NameError of one comes first, above)
+         (codegen reads the mark), and no mixin, not of the modules beside it */
+      if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
       /* (but `include Kernel` in Object's body or at the top level: Kernel is among Object's ancestors already,
          where CRuby's include changes nothing) */
       const char *bmix = mod < 0 && !sg && sp_streq(nm, "include") && (cls == LR_MAIN || cls == lr_core(x->r, CORE_OBJECT))
@@ -10270,7 +10271,9 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
   }
   if (k == NK_CallNode) {
     const char *name = nt_str(nt, ch, "name");
-    if (lr_nested_form(name) || (!q->partial && lr_nested_alias_word(n, ch, name))) {
+    /* (a send of a visibility word too, `flag && send(:private_class_method, :m)`: the word, as lr_call reads it) */
+    int sent_word = name && is_send_family(name) && vis_word_call(nt, ch, NULL) != NULL;
+    if (lr_nested_form(name) || sent_word || (!q->partial && lr_nested_alias_word(n, ch, name))) {
       lr_call(n->x, ch, n->fc, n->fs, n->vs, n->fnode, may, 1);
       return 0;
     }
@@ -24928,8 +24931,45 @@ static int lr_feat_write_elsewhere(Compiler *c, int mod, int w) {
   const char *key = class_def_key(c, body);
   return key && !sp_streq(key, c->classes[mod].name);
 }
+/* ...or in an instance method of another module, a statement of its body (hdr's own module is the one the hook is
+   in), whose every mention is an `extend` of it in the body of a class or module other than mod: its methods run
+   with one of those for self, never mod (two Concern-style modules that each keep `@blk`) */
+static int lr_feat_write_other_extender(Compiler *c, int mod, int hdr, int w) {
+  const NodeTable *nt = c->nt;
+  if (mod < 0 || mod >= c->nclasses) return 0;
+  const int *par = comp_parent_map(c);
+  int d = par[w];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (nt_is_block_kind(k) || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+    d = par[d];
+  }
+  if (d < 0 || nt_ref(nt, d, "receiver") >= 0) return 0;
+  int st = par[d], hm = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
+  if (hm < 0 || nt_kind(nt, hm) != NK_ModuleNode || hm == hdr) return 0;
+  int cp = nt_ref(nt, hm, "constant_path");
+  const char *leaf = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+  const char *hk = class_def_key(c, hm), *mk = hdr >= 0 ? class_def_key(c, hdr) : NULL;
+  if (!leaf || !hk || !mk || sp_streq(hk, mk) || par[hm] < 0 || nt_kind(nt, par[par[hm]]) != NK_ProgramNode) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, q) if (sp_streq(nt_str(nt, q, "name"), leaf)) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, q) {
+    if (!sp_streq(nt_str(nt, q, "name"), leaf)) continue;
+    /* (a header's own name, the module's or a reopening's) */
+    if (par[q] >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, par[q])) && nt_ref(nt, par[q], "constant_path") == q) continue;
+    int an = par[q], call = an >= 0 && nt_kind(nt, an) == NK_ArgumentsNode ? par[an] : -1;
+    int cs = call >= 0 ? par[call] : -1, x = cs >= 0 && nt_kind(nt, cs) == NK_StatementsNode ? par[cs] : -1;
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_EXTEND) || nt_ref(nt, call, "receiver") >= 0 ||
+        x < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, x))) return 0;
+    /* (a header the walk has not opened yet is another module's where its name is another's) */
+    int xk = elab_header_class(c, x, NULL, NULL);
+    const char *xkey = xk < 0 ? class_def_key(c, x) : NULL;
+    if (xk == mod || (xk < 0 && (!xkey || !c->classes[mod].name || sp_streq(xkey, c->classes[mod].name)))) return 0;
+  }
+  return 1;
+}
 static int lr_feat_blk_state(Compiler *c, int mod, int hdr, const char *iv, LoadPoint p, int *lit, int *frame) {
   const NodeTable *nt = c->nt;
+
   const LoadRecord *r = c->lrec;
   static const char *const by_name[] = { "instance_variable_set", "remove_instance_variable", NULL };
   *lit = -1;
@@ -24946,7 +24986,7 @@ static int lr_feat_blk_state(Compiler *c, int mod, int hdr, const char *iv, Load
     NodeKind wk = nt_kind(nt, id);
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, iv)) continue;
-    if (lr_feat_accessor_write(nt, id) || lr_feat_write_elsewhere(c, mod, id)) continue;
+    if (lr_feat_accessor_write(nt, id) || lr_feat_write_elsewhere(c, mod, id) || lr_feat_write_other_extender(c, mod, hdr, id)) continue;
     if (w >= 0 || wk != NK_InstanceVariableWriteNode) return 0;
     w = id;
   }
@@ -33391,8 +33431,19 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
       g0 = i;
       for (g1 = i + 1; g1 < ne && sp_streq(r->hist[es[g1].h].name, h->name); g1++) ;
     }
-    if (es[i].cls_ent) continue;
     int nested = es[i].path[0] != 0;
+    if (es[i].cls_ent) {
+      /* a value written over a class the owner declares, where the write
+         cannot run (lr_over_write_runs), takes a slot of its own beside a
+         namesake */
+      if (nested && !lr_over_write_runs(c, h) &&
+          !(sp_streq(es[g0].path, es[i].path) && sp_streq(es[g1 - 1].path, es[i].path))) {
+        size_t len = (size_t)snprintf(NULL, 0, "__over_%d__%s", es[i].h, h->name) + 1;
+        es[i].key = sp_xmalloc(len);
+        snprintf(es[i].key, len, "__over_%d__%s", es[i].h, h->name);
+      }
+      continue;
+    }
     int collide = 0, sgc = 0;
     collide = !sp_streq(es[g0].path, es[i].path) || !sp_streq(es[g1 - 1].path, es[i].path);
     /* a singleton's constant beside its class's own of the leaf */
@@ -33439,6 +33490,7 @@ char **elab_const_key_map(Compiler *c) {
     const LrHist *h = &r->hist[es[i].h];
     for (int v = 0; es[i].key && v < h->n; v++) {
       int n = h->v[v].node, kn = n >= 0 ? lr_key_node(nt, n) : -1;
+      if (es[i].cls_ent && (n < 0 || lr_write_is_class(c, n))) continue;
       if (n >= 0 && n < nt->count && !m[n]) m[n] = sp_xstrdup(es[i].key);
       if (kn >= 0 && kn < nt->count && !m[kn]) m[kn] = sp_xstrdup(es[i].key);
     }
@@ -33587,7 +33639,7 @@ void elab_const_keys(Compiler *c) {
   r->cwown = sp_xcalloc((size_t)nt->count + 1, sizeof *r->cwown);
   r->nckey = ne; r->ncent = nt->count; r->ckey_gen++;
   for (int i = 0; i < ne; i++) {
-    if (!es[i].cls_ent && es[i].key) {
+    if (es[i].key) {
       r->ckey[i] = sp_xstrdup(es[i].key);
       r->cdiffers[i] = !sp_streq(es[i].key, r->hist[es[i].h].name);
     }
@@ -33610,7 +33662,7 @@ void elab_const_keys(Compiler *c) {
       if (kn >= 0 && kn < nt->count) r->cwown[kn] = own;
     }
     int ei = we ? we - 1 : rent[id] - 1;
-    if (ei < 0 || !r->ckey[ei]) continue;
+    if (ei < 0 || !r->ckey[ei] || (es[ei].cls_ent && lr_write_is_class(c, id))) continue;
     r->cent[id] = ei + 1;
     nt_const_id_set((NodeTable *)nt, id, ei);
     /* (and the node that carries a write's name: a path write's target) */
@@ -33628,6 +33680,10 @@ void elab_const_keys(Compiler *c) {
   free(es);
 }
 
+/* Is k the key of a value written over a class (lr_key_entities)? A read of
+   the name is the class's, so the lookups of value constants pass it by. */
+static int lr_over_class_key(const char *k) { return !strncmp(k, "__over_", 7); }
+
 /* Does a descendant of class cls write leaf `name` as its own value
    constant? A read of `self::NAME` from cls's class method then goes by
    the run-time class (const_get_recv_class_for, the switch of
@@ -33643,7 +33699,7 @@ int elab_const_descendant_writes(Compiler *c, int cls, const char *name) {
     /* (a value's write: one elab_const_keys keyed as a value entity) */
     for (int j = 0; h && j < h->n; j++) {
       int n = h->v[j].node, ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
-      if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return 1;
+      if (ei >= 0 && ei < r->nckey && r->ckey[ei] && !lr_over_class_key(r->ckey[ei])) return 1;
     }
   }
   return 0;
@@ -33652,7 +33708,7 @@ static const char *lr_const_value_key(const LoadRecord *r, const LrHist *h) {
   for (int j = 0; h && j < h->n; j++) {
     int n = h->v[j].node;
     int ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
-    if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return r->ckey[ei];
+    if (ei >= 0 && ei < r->nckey && r->ckey[ei] && !lr_over_class_key(r->ckey[ei])) return r->ckey[ei];
   }
   return NULL;
 }
