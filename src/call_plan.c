@@ -6487,6 +6487,11 @@ static int bam_reopen_walk(Compiler *c, int site, const char *cls, const char *s
        program has, it cannot be told) */
     if (!in && own_at == ELAB_NO && i == nk - 1 && builtin_instance_method_known(lastn, sym)) continue;
     int v = in ? comp_method_version(c, k, sym, 0, d->node, &dc) : -1;
+    /* (a module the class includes, where the builtin has no method of the name: the class's copy of it) */
+    if (!in && !own && !builtin_method_known(cls, sym)) {
+      int m = call_target(c, site, ks[i], sym, CT_OWN, NULL);
+      if (m >= 0 && c->scopes[m].is_include_copy) v = m;
+    }
     r = v >= 0 ? v : -2;
   }
   free(ks);
@@ -15458,6 +15463,9 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
   *sg = method_owner_singleton(c, mi, unbound);
+  /* (an include's copy of a module's copy: the module that defines it, however many includes deep) */
+  int dm = m->is_include_copy ? mixin_def_module(c, &c->scopes[mi]) : -1;
+  if (dm >= 0) return dm;
   return m->origin_module_ci ? m->origin_module_ci - 1 : m->class_id;
 }
 
@@ -26142,7 +26150,8 @@ int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, 
   if (ml && ml->kind == ML_ENTRY && mi >= 0 && ver_face_closes(ver_entry_face(c, mi))) return 0;
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) return 0;
+  /* (a bare public_send's call, vis_enforce, asks as `self.public_send` does: a call from outside) */
+  if ((recv < 0 && !nt_str(nt, id, "vis_enforce")) || nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) return 0;
   if (!nt_str(nt, id, "vis_enforce") && (nt_kind(nt, recv) == NK_SelfNode || nt_int(nt, id, "self_call", 0))) return 0;
   if (nt_int(nt, id, "record_alias_denied", 0) && sp_streq(nm, call_node_own_name(nt, id))) return 1;
   /* A guard pinned the prior definition. Its visibility comes from
@@ -32923,6 +32932,18 @@ int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, 
   int first = nt->count, g = ver_cell_node(c, cell, at, v);
   DispArm unset = { unless_cell, 0, NULL, 0 };
   int conditional = disp_cell_guard(nt, &unset, 1, g);
+  comp_grow_node_arrays(c);
+  for (int n = first; n < nt->count; n++) c->nscope[n] = c->nscope[at];
+  ver_list_put(nt, list, at, 1, conditional);
+  return g;
+}
+/* `cell = v` where cell `if_cell` is set (1), put after statement `at` of list `list`: an include whose copy of a
+   module's guarded copy stands only where the module's own include ran too */
+int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list, int at, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, g = ver_cell_node(c, cell, at, v);
+  DispArm set = { if_cell, 1, NULL, 0 };
+  int conditional = disp_cell_guard(nt, &set, 1, g);
   comp_grow_node_arrays(c);
   for (int n = first; n < nt->count; n++) c->nscope[n] = c->nscope[at];
   ver_list_put(nt, list, at, 1, conditional);

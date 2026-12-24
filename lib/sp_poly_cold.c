@@ -2786,7 +2786,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     size_t payload = h->size - sizeof(sp_gc_hdr);
     void *src = v.v.p;
     SP_GC_ROOT(src);
-    void *n = sp_gc_alloc(payload, h->finalize, h->scan);
+    void *n = sp_gc_alloc(payload, SP_GC_FINALIZER(h), h->scan);
     memcpy(n, src, payload);
     /* a bare Object's ivars are its own table: the copy takes a copy */
     if (v.cls_id == SP_BUILTIN_OBJECT && ((sp_Object *)n)->ivars) {
@@ -16848,8 +16848,9 @@ sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   return items;
 }
 
+static sp_RbVal sp_poly_cycle_src(sp_RbVal v);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
-  sp_poly_cycle_recv_chk(v);
+  v = sp_poly_cycle_src(v);
   /* a generator or endless Enumerator is cycled as it is pulled: draining
      it first never returns for an endless one */
   if (v.cls_id == SP_BUILTIN_ENUMERATOR &&
@@ -22551,14 +22552,23 @@ void sp_poly_cycle_recv_chk(sp_RbVal v) { v = sp_arr_res(v);
     return;
   sp_raise_nomethod(sp_nomethod_msg("cycle", v));
 }
-sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
+/* What a blockless cycle walks: the elements a program object's #each
+   yields, where its class reaches Enumerable (one walk of each, the rounds
+   replaying it, as CRuby's Enumerable#cycle does), or the receiver itself */
+static sp_RbVal sp_poly_cycle_src(sp_RbVal v) {
+  sp_RbVal a = sp_obj_each_elems(v);
+  if (!sp_poly_nil_p(a)) return a;
   sp_poly_cycle_recv_chk(v);
+  return v;
+}
+sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
+  /* (a program object is checked as cycle walks it, sp_poly_cycle_src) */
+  if (!sp_poly_is_user_obj(sp_arr_res(v))) sp_poly_cycle_recv_chk(v);
   if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return sp_poly_arg_int_chk(n);
 }
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
-  sp_poly_cycle_recv_chk(v);
-  return sp_Enumerator_new_cycle(v, n);
+  return sp_Enumerator_new_cycle(sp_poly_cycle_src(v), n);
 }
 sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x) {
   if (x.tag == SP_TAG_OBJ && x.v.p && x.cls_id == SP_BUILTIN_RANGE) return sp_range_cover_rng(*r, *(sp_Range *)x.v.p);
