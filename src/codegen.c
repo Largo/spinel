@@ -333,6 +333,52 @@ static int poll_pure_targets(Compiler *c, const char *nm, int stores) {
   }
   return 1;
 }
+static int nc_same_slot(Compiler *c, TyKind st, TyKind vt);
+static int nc_val(Compiler *c, int n);
+/* The class whose attribute reader call n is: a call without arguments that
+   no method of the program answers, on self or on an object; else -1. */
+static int poll_reader_class(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, n, "name");
+  int recv = nt_ref(nt, n, "receiver"), args = nt_ref(nt, n, "arguments");
+  if (!nm || args >= 0 || nt_ref(nt, n, "block") >= 0 || nt_safe_nav(nt, n)) return -1;
+  int cid = -1;
+  if (recv >= 0) {
+    TyKind rt = comp_ntype_settled(c, recv);
+    if (ty_is_object(rt)) cid = ty_object_class(rt);
+  }
+  else {
+    Scope *sc = comp_scope_of(c, n);
+    if (sc && !sc->is_cmethod) cid = sc->class_id;
+  }
+  int cnt; poll_names_of(c, nm, &cnt);
+  return cnt == 0 && cid >= 0 && cid < c->nclasses && comp_is_reader(&c->classes[cid], nm) ? cid : -1;
+}
+/* Is n the walk of a linked structure's step, a write to a local of an object
+   (or nil) that a local, an instance variable or an attribute read of one of
+   those gives (`node = node.nxt`)? It moves a pointer, so it needs no
+   collector and no write barrier. The local's root may hold the object of an
+   earlier pass when a signal is raised in the region, which no collection has
+   run since, so it still names a live one; and no code reads the local after
+   that raise (loop_rescue_sees_interrupt). Asked of a loop only: a method of
+   its own would root the local in the middle of the region. */
+static int poll_pure_step(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  Scope *sc = comp_scope_of(c, n);
+  const char *nm = nt_str(nt, n, "name");
+  LocalVar *lv = sc && nm ? scope_local(sc, nm) : NULL;
+  int v = nt_ref(nt, n, "value");
+  if (!lv || lv->is_cell || v < 0 || !ty_is_object(lv->type)) return 0;
+  if (!nc_same_slot(c, lv->type, comp_ntype_settled(c, v)) || !nc_val(c, v)) return 0;
+  if (nt_kind(nt, v) == NK_CallNode) {
+    if (poll_reader_class(c, v) < 0) return 0;
+    v = nt_ref(nt, v, "receiver");
+    if (v < 0) return 1;
+    if (!nc_val(c, v)) return 0;
+  }
+  NodeKind k = nt_kind(nt, v);
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_SelfNode || k == NK_NilNode;
+}
 static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
   const NodeTable *nt = c->nt;
   switch (nt_kind(nt, n)) {
@@ -342,6 +388,7 @@ static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
     return 1;
   case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode:
     if (!stores && poll_local_on_heap(c, n)) return 0;
+    if (!ret_ok && nt_kind(nt, n) == NK_LocalVariableWriteNode && poll_pure_step(c, n)) return 1;
     return poll_scalar_ty(comp_ntype_settled(c, n)) && poll_pure_node(c, nt_ref(nt, n, "value"), ret_ok, stores);
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
     return stores && poll_scalar_ty(comp_ntype_settled(c, n)) && poll_pure_node(c, nt_ref(nt, n, "value"), ret_ok, stores);
@@ -376,12 +423,8 @@ static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
     if (!poll_scalar_ty(comp_ntype_settled(c, n))) return 0;
     if (poll_pure_targets(c, nm, stores)) return 1;
     /* an attribute reader of a scalar instance variable */
+    if (poll_reader_class(c, n) >= 0) return 1;
     TyKind rt = recv >= 0 ? comp_ntype_settled(c, recv) : TY_VOID;
-    if (an == 0 && recv >= 0 && ty_is_object(rt)) {
-      int cid = ty_object_class(rt);
-      int cnt; poll_names_of(c, nm, &cnt);
-      return cnt == 0 && cid >= 0 && cid < c->nclasses && comp_is_reader(&c->classes[cid], nm);
-    }
     /* ...and, in a chunked loop, its writer storing a value of the
        variable's own scalar type: the store an instance variable write is
        (`obj.levar = (obj.levar ^ i) + 1` on a Struct) */
@@ -403,13 +446,14 @@ static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
     return 0;
   }
 }
-static int poll_pure_shape(Compiler *c, int si) {
+/* stores: a method only a chunked loop calls, which has no wrapper */
+static int poll_pure_shape(Compiler *c, int si, int stores) {
   Scope *s = &c->scopes[si];
   if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param) return 0;
   if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams) return 0;
   if (s->ret != TY_INT && s->ret != TY_FLOAT && s->ret != TY_BOOL) return 0;
   ScopeAbi abi = repr_scope_abi(c, si);
-  if (abi.ret_void || sp_streq(s->name, "initialize")) return 0;   /* the wrapper returns the value */
+  if ((abi.ret_void && !stores) || sp_streq(s->name, "initialize")) return 0;   /* the wrapper returns the value */
   if (scope_has_begin(c, si) || abi.takes_self_cls) return 0;
   if (abi.takes_self) {
     const ClassInfo *ci = &c->classes[s->class_id];
@@ -426,7 +470,7 @@ int poll_pure_method(Compiler *c, int si) {
   if (g_pure_n != c->nscopes) {
     int ns = c->nscopes;
     free(g_pure_cand); g_pure_cand = sp_xcalloc((size_t)ns + 1, 1); g_pure_n = ns;
-    for (int t = 0; t < ns; t++) g_pure_cand[t] = (unsigned char)poll_pure_shape(c, t);
+    for (int t = 0; t < ns; t++) g_pure_cand[t] = (unsigned char)poll_pure_shape(c, t, 0);
     for (int changed = 1; changed; ) {
       changed = 0;
       for (int t = 0; t < ns; t++)
@@ -435,7 +479,7 @@ int poll_pure_method(Compiler *c, int si) {
     free(g_pure_short); g_pure_short = sp_xmalloc((size_t)ns + 1);
     memset(g_pure_short, -1, (size_t)ns + 1);
     free(g_chunk_cand); g_chunk_cand = sp_xcalloc((size_t)ns + 1, 1);
-    for (int t = 0; t < ns; t++) g_chunk_cand[t] = (unsigned char)(!g_pure_cand[t] && poll_pure_shape(c, t));
+    for (int t = 0; t < ns; t++) g_chunk_cand[t] = (unsigned char)(!g_pure_cand[t] && poll_pure_shape(c, t, 1));
     for (int changed = 1; changed; ) {
       changed = 0;
       for (int t = 0; t < ns; t++)
