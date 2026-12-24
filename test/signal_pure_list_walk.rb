@@ -1,5 +1,5 @@
-# A loop that walks linked objects, or calls a short method that returns
-# nothing, holds no poll at each pass: a SIGINT still ends it, a rescue sees
+# A loop that walks linked objects, or calls a short method whose value no
+# caller takes, holds no poll at each pass: a SIGINT still ends it, a rescue sees
 # the stores it made, and the objects it walked are whole afterwards.
 class Node
   attr_reader :v
@@ -21,7 +21,6 @@ class Counter
 
   def increment
     @value = @value + @step
-    nil
   end
 
   def own_sum(n)
