@@ -133,7 +133,9 @@ static const char *fx_str_encode_fallback(const char *s, int npos, sp_RbVal dst,
   SP_GC_ROOT_RBVAL(invalid);
   SP_GC_ROOT_RBVAL(replace);
   SP_GC_ROOT_RBVAL(fallback);
-  const int to = npos ? fx_str_enc_mode(dst) : -1, binary = sp_str_is_binary(s);
+  /* the source encoding is the one named, else the receiver's */
+  const int to = npos ? fx_str_enc_mode(dst) : -1;
+  const int binary = npos > 1 && src.tag != SP_TAG_NIL ? fx_str_enc_mode(src) == 1 : sp_str_is_binary(s);
   const char *dn = npos ? sp_poly_to_s(dst) : "";
   if (to < 0 || (!binary && !strcasecmp(dn, "UTF-8")) || sp_str_ascii_only(s))
     return sp_str_encode(s, npos, dst, src, invalid, nil, replace);
@@ -151,8 +153,11 @@ static const char *fx_str_encode_fallback(const char *s, int npos, sp_RbVal dst,
     for (w = 0; i + w < len && (unsigned char)s[i + w] < 0x80; w++) {}
     const int run = w > 0;
     if (!run) {
-      w = 1;
-      if (!binary) while (i + w < len && w < 4 && ((unsigned char)s[i + w] & 0xC0) == 0x80) w++;
+      /* as many continuation bytes as the lead byte asks for, so that a
+         stray one after a whole character is a broken byte of its own */
+      const unsigned char c = (unsigned char)s[i];
+      const size_t want = binary || c < 0xC2 || c > 0xF4 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+      for (w = 1; w < want && i + w < len && ((unsigned char)s[i + w] & 0xC0) == 0x80; w++) {}
     }
     part = sp_str_from_bytes(s + i, w);
     if (binary) part = sp_str_as_binary(part);

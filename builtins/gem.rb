@@ -42,11 +42,45 @@ module Gem
     def self.local = new(RUBY_PLATFORM)
 
     def initialize(name)
-      cpu, os, version = name.split("-", 3)
-      m = /\A([a-z]+)([0-9]+)\z/.match(os.to_s)
-      @cpu = cpu
-      @os = m ? m[1].to_s : os.to_s
-      @version = m ? m[2] : version
+      parts = name.to_s.split("-")
+      # "x86_64-linux-musl": the libc belongs to the OS part
+      if parts.length > 2 && !/\d+(\.\d+)?\z/.match?(parts[-1])
+        extra = parts.pop
+        parts[-1] = "#{parts[-1]}-#{extra}"
+      end
+      cpu = parts.shift
+      @cpu = /i\d86/.match?(cpu.to_s) ? "x86" : cpu
+      if parts.length == 2 && /\A\d+(\.\d+)?\z/.match?(parts[1])
+        @os = parts[0]
+        @version = parts[1]
+      else
+        os = parts[0]
+        if os.nil?
+          @cpu = nil
+          os = cpu.to_s
+        end
+        split_os(os)
+      end
+    end
+
+    # the name and the version of an OS part, by RubyGems' rule for each OS
+    def split_os(os)
+      @version = nil
+      if (m = /aix(\d+)?/.match(os)) then @os = "aix"; @version = m[1]
+      elsif os.include?("cygwin") then @os = "cygwin"
+      elsif (m = /darwin(\d+)?/.match(os)) then @os = "darwin"; @version = m[1]
+      elsif (m = /freebsd(\d+)?/.match(os)) then @os = "freebsd"; @version = m[1]
+      elsif os == "java" || os == "jruby" then @os = "java"
+      elsif (m = /linux-?(\w+)?/.match(os)) then @os = "linux"; @version = m[1]
+      elsif os.include?("mingw32") then @os = "mingw32"
+      elsif (m = /mingw-?(\w+)?/.match(os)) then @os = "mingw"; @version = m[1]
+      elsif (m = /(mswin\d+)(_(\d+))?/.match(os)) then @os = m[1].to_s; @version = m[3]
+      elsif os.include?("netbsdelf") then @os = "netbsdelf"
+      elsif (m = /openbsd(\d+\.\d+)?/.match(os)) then @os = "openbsd"; @version = m[1]
+      elsif (m = /solaris(\d+\.\d+)?/.match(os)) then @os = "solaris"; @version = m[1]
+      elsif os.include?("wasi") then @os = "wasi"
+      else @os = "unknown"
+      end
     end
 
     def to_a = [@cpu, @os, @version]

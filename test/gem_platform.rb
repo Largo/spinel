@@ -5,3 +5,9 @@ m = Gem::Platform.new("arm64-darwin-23")
 p m.cpu, m.os, m.to_s
 p m == Gem::Platform.new("arm64-darwin-23"), m == Gem::Platform.new("x86_64-linux")
 p Gem::Platform::RUBY
+# the OS and its version, by RubyGems' rule for each OS
+%w[x64-mingw32 x64-mingw-ucrt x86_64-freebsd13.2 arm64-darwin23 x86_64-linux x86_64-linux-musl
+   aarch64-linux-android wasm32-wasi i686-linux java x86-mswin32-60 x86_64-openbsd7.4].each do |n|
+  pl = Gem::Platform.new(n)
+  puts "#{n}: #{pl.to_a.inspect} #{pl}"
+end
