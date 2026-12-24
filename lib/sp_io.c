@@ -6647,6 +6647,7 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
         buf = NULL;
         grown = 1;
       }
+#ifdef MSG_CTRUNC   /* wasi-libc has none, and no control data */
       /* (room left beside a truncated list is the descriptor limit's doing,
          which no longer buffer helps) */
       if (grow_ctl && (rflags & MSG_CTRUNC) && !(clen > CTL_ROOM && got_ctl < clen - CTL_ROOM) &&
@@ -6655,6 +6656,7 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
         ctl = NULL;
         grown = 1;
       }
+#endif
       if (grown) continue;
       sizing = 0;
       if (!(fl & MSG_PEEK)) continue;   /* it fits: take it */
