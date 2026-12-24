@@ -1507,6 +1507,7 @@ static unsigned long long g_ev_arms = 0, g_ev_adds = 0, g_ev_lost = 0, g_ev_time
 static sp_thread *g_all = NULL;          /* registry of live threads, for GC rooting */
 static uint64_t   g_reg_gen = 1;         /* bumped under REG_LOCK on every g_all mutation */
 
+#ifdef SP_THREADS
 /* Is the descriptor one of the scheduler's own? (sp_io_for_fd) Outside the
    backend's block: a build without one (Windows) still has the monitor's pipe. */
 int sp_sched_owns_fd(int fd) {
@@ -1517,6 +1518,7 @@ int sp_sched_owns_fd(int fd) {
   }
   return 0;
 }
+#endif
 
 #ifdef SP_EV_BACKEND
 /* Bring up the event set once, lazily: a program with no I/O park never pays
