@@ -524,7 +524,10 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 /* The method name of the class of a user object, else NULL. v.v.p can be
    NULL: the runtime asks whether the class has the method. */
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
-  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE) return NULL;
+  if (v.tag != SP_TAG_OBJ) return NULL;
+  /* (Time itself, whose <=> the program can write) */
+  if (v.cls_id == SP_BUILTIN_TIME) return v.v.p ? fx_find_method(fx_lookup_class(v), sp_sym_intern(name)) : NULL;
+  if (v.cls_id < FX_CLS_BASE) return NULL;
   FxClass *k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }
