@@ -1657,9 +1657,11 @@ void sp_fd_retire(char *base, size_t bytes) {
   if (!sp_fd_nretired) sp_fd_nretired = 1;
   SP_GC_CTR_ADD(sp_fd_retired_bytes, bytes);
   size_t total = SP_GC_CTR_GET(sp_fd_retired_bytes);
-  /* (as much again as the old generation held live at the last full cycle,
-     where that is more: a full cycle's cost grows with what it marks) */
-  size_t budget = 2 * sp_gc_old_live > SP_FD_RETIRED_BUDGET ? 2 * sp_gc_old_live : SP_FD_RETIRED_BUDGET;
+  /* (half of what the old generation held live at the last full cycle, where
+     that is more: a full cycle's cost grows with what it marks. The bytes are
+     in no other count, so what this allows comes on top of the threshold:
+     twice the live set was a third of a string builder's resident memory) */
+  size_t budget = sp_gc_old_live / 2 > SP_FD_RETIRED_BUDGET ? sp_gc_old_live / 2 : SP_FD_RETIRED_BUDGET;
   /* (workers retire at once: one of them takes the latch and adds the bytes) */
   if (total > budget && !SP_ATOMIC_LOAD(&sp_fd_retired_kicked, __ATOMIC_RELAXED) &&
       !SP_ATOMIC_EXCHANGE(&sp_fd_retired_kicked, 1, __ATOMIC_RELAXED)) {

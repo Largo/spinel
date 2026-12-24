@@ -121,6 +121,14 @@ void sp_String_splice_match(sp_String *s, sp_int start, sp_int len, const char *
 /* String#replace(s): replace entire content. */
 void sp_String_replace(sp_String*s,const char*t){SP_GC_ROOT(s);SP_GC_ROOT_STR(t);if (SP_UNLIKELY(!s)) sp_nil_recv("replace"); if (!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}int64_t tl=(int64_t)strlen(t);if(!sp_fd_grow(s,tl))return;memcpy(s->data,t,tl);s->data[tl]='\0';s->len=tl;sp_fd_publish(s);}
 sp_String*sp_String_dup(sp_String*s){SP_GC_ROOT(s);return sp_String_new(s->data);}
+/* The room a growth to `need` bytes takes. A short String gets half as much
+   again: a program keeps those by the hundred thousand (a line per record),
+   and what doubling left unused was a tenth of such a heap. A longer one is
+   a buffer still being built and doubles: each move leaves the old block to
+   the next full cycle (sp_fd_retire), and fewer of them cost less. */
+static int64_t sp_fd_grown_cap(int64_t need) {
+  return need + (need < 64 ? need >> 1 : need) + 16;
+}
 /* The first growth past an inline payload (sp_String_new_inline_len) moves
    it to a malloc'd block, which the object now owns: its bytes are counted
    and the finalizer that frees them installed, as sp_String_new_len does
@@ -128,7 +136,7 @@ sp_String*sp_String_dup(sp_String*s){SP_GC_ROOT(s);return sp_String_new(s->data)
    out of sp_fd_grow so that one still inlines into every append. */
 int sp_fd_grow_inline(sp_String *s, int64_t need){
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = (need * 2) + 16;
+  int64_t new_cap = sp_fd_grown_cap(need);
   sp_str_lcache_drop(s->data);
   char *raw = (char *)malloc(SP_FD_OVH + new_cap);
   if (!raw) return 0;
@@ -146,7 +154,7 @@ int sp_fd_grow_inline(sp_String *s, int64_t need){
 /* sp_fd_grow of a payload outside its handle (lib/sp_string.h). */
 int sp_fd_grow_outside(sp_String *s, int64_t need){
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = (need * 2) + 16;
+  int64_t new_cap = sp_fd_grown_cap(need);
   sp_str_lcache_drop_only(s->data);
   char *old = sp_fd_base(s->data);
   char *raw = (char *)malloc(SP_FD_OVH + new_cap);

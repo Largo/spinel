@@ -175,6 +175,9 @@ Level 2 sets the floor to zero for every allocation point that can collect.
 After a collection that frees less than a quarter of the previous bytes,
 the collector doubles the previous live count for the next threshold.
 Otherwise it takes twice the surviving bytes, with the initial floor.
+Either way the room added is at most what the last full cycle found live, or
+8 MB (`SP_GC_ROOM_MIN`): what a minor cycle calls live includes the garbage it
+promoted, and doubling that let the heap grow to several times the live set.
 `SPINEL_GC_HEADROOM_KB` caps what the doubling adds: the threshold is then the
 surviving bytes plus at most that many KB per worker, still with the floor.
 Object handles and their String payloads contribute to the same count.
