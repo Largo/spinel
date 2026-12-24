@@ -1579,6 +1579,7 @@ static void fx_gem_of_feature(const char *feature) {
   }
   free(buf);
 }
+static int fx_feature_running(const char *feat);
 static sp_RbVal fx_require_lib_run(const char *name);
 static sp_RbVal fx_require_lib(const char *name) {
   sp_RbVal r = fx_require_lib_run(name);
@@ -1593,6 +1594,27 @@ static sp_RbVal fx_require_lib_run(const char *name) {
                                          "rubygems/platform", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
   if (fx_feature_in_path(name)) return sp_box_bool(0);
+  /* a library of Fluxpinel or of spinel that has run provides its feature:
+     a directory that $LOAD_PATH got since (the rexml gem, which another gem
+     activated) does not load the feature a second time, over the first.
+     Their directories are as the last ones of $LOAD_PATH, which CRuby asks
+     for a loaded feature before it looks for a file. */
+  if (name[0] != '/' && name[0] != '.' && name[0] != '~') {
+    sp_StrArray *feats = sp_get_loaded_features();
+    size_t l = strlen(name), top = strcspn(name, "/");
+    if (l > 3 && !strcmp(name + l - 3, ".rb")) l -= 3;
+    if (top > l) top = l;
+    const char *at[2] = { sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)l, name),
+                          sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)top, name, (int)l, name) };
+    for (int i = 0; feats && i < 2; i++) {
+      SP_GC_ROOT_STR(at[i]);
+      if (fx_feature_listed(feats, at[i]) || fx_feature_running(at[i])) return sp_box_bool(0);
+      char *real = fx_path_embedded(at[i]) ? NULL : realpath(at[i], NULL);
+      int had = real && strcmp(real, at[i]) && (fx_feature_listed(feats, real) || fx_feature_running(real));
+      free(real);
+      if (had) return sp_box_bool(0);
+    }
+  }
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
