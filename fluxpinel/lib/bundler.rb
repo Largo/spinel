@@ -10,6 +10,9 @@ module Bundler
 
   VERSION = "2.6.0"
 
+  # The environment before Bundler changed it. This one changes nothing.
+  ORIGINAL_ENV = ENV.to_h
+
   Dependency = Struct.new(:name, :groups, :autorequire, :platforms)
 
   # The methods of a Gemfile.
