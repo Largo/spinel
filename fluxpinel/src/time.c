@@ -374,8 +374,10 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = sp_poly_sub(r, argv[0]);
     return 1;
   }
-  /* a subclass of Time: the operators of Comparable, which ask its <=> */
-  if (fx_timesub_of(r)) {
+  /* a subclass of Time, and Time itself once the program wrote its <=>
+     (ActiveSupport does, to compare a Time with a TimeWithZone): the
+     operators of Comparable, which ask that <=> */
+  if (fx_timesub_of(r) || (argc && !FX_IS("<=>") && fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>")))) {
     if (argc == 1 && (FX_IS("==") || FX_IS("<") || FX_IS("<=") || FX_IS(">") || FX_IS(">=")) && fx_comparable(name, r, argv[0], out))
       return 1;
     if (argc == 1 && FX_IS("!=")) {
