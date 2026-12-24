@@ -4132,6 +4132,28 @@ sp_File *sp_sock_tcp_connect_timeout(const char *host, sp_int port, double timeo
   return sp_io_fdopen_sock(fd, SPL("tcp"));
 }
 
+/* Socket.tcp(host, port, connect_timeout: seconds): the connection of
+   sp_sock_tcp_connect_timeout as a Socket. A limit that runs out is CRuby's
+   Errno::ETIMEDOUT for an address and its IO::TimeoutError for a name. */
+sp_File *sp_sock_tcp_socket_timeout(const char *host, sp_int port, double timeout_s) {SP_GC_ROOT_STR(host);
+  extern int sp_net_connect_timeout(const char *host, int port, double timeout_s);
+  extern int sp_net_take_connect_timeout(void);
+  int fd = sp_net_connect_timeout(host, (int)port, timeout_s);
+  if (fd < 0 && sp_net_take_connect_timeout()) {
+    const char *msg = sp_sprintf("user specified timeout for %s:%lld", host, (long long)port);
+    int ip = strchr(host, ':') || (host[0] && strspn(host, "0123456789.") == strlen(host));
+    if (ip) sp_raise_cls("Errno::ETIMEDOUT", sp_sprintf("Connection timed out - %s", msg));
+    sp_raise_cls("IO::TimeoutError", msg);
+  }
+  if (fd < 0) {
+    sp_sock_raise_if_unresolved("getaddrinfo(3)");
+    sp_sock_raise_errno_host_port("connect(2)", host, port);
+  }
+  sp_File *f = sp_io_fdopen_sock(fd, SPL("tcp"));
+  f->mode = SPL("socket");
+  return f;
+}
+
 /* BasicSocket#do_not_reverse_lookup and its writer: a socket's own, so a
    File or a pipe answers NoMethodError, as CRuby does */
 static void sp_sock_dnrl_check(sp_File *f, const char *name) {

@@ -361,40 +361,50 @@ static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   return 1;
 }
 
-/* The methods that answer an Enumerator with no block, of which enum_for makes the same one: the call runs when a
-   block reaches it. The kinds of receiver that have the method, and whether the size is the one of the receiver. */
-enum { FX_BL_ARRAY = 1, FX_BL_HASH = 2, FX_BL_RANGE = 4, FX_BL_SIZED = 8, FX_BL_ENUM = 16 };
-static int fx_blockless_kinds(const char *name) {
-  enum { ENUM = FX_BL_ARRAY | FX_BL_HASH | FX_BL_RANGE | FX_BL_ENUM };
-  static const struct { const char *name; int kinds; } rows[] = {
-    { "partition", ENUM | FX_BL_SIZED }, { "group_by", ENUM | FX_BL_SIZED }, { "each_entry", ENUM | FX_BL_SIZED },
-    { "max_by", ENUM | FX_BL_SIZED }, { "min_by", ENUM | FX_BL_SIZED }, { "minmax_by", ENUM | FX_BL_SIZED },
-    { "find_index", ENUM }, { "take_while", ENUM }, { "drop_while", ENUM },
-    { "transform_keys", FX_BL_HASH | FX_BL_SIZED }, { "transform_values", FX_BL_HASH | FX_BL_SIZED },
-    { "transform_keys!", FX_BL_HASH | FX_BL_SIZED }, { "transform_values!", FX_BL_HASH | FX_BL_SIZED },
-    { "select!", FX_BL_ARRAY | FX_BL_HASH | FX_BL_SIZED }, { "filter!", FX_BL_ARRAY | FX_BL_HASH | FX_BL_SIZED },
-    { "reject!", FX_BL_ARRAY | FX_BL_HASH | FX_BL_SIZED }, { "delete_if", FX_BL_ARRAY | FX_BL_HASH | FX_BL_SIZED },
-    { "keep_if", FX_BL_ARRAY | FX_BL_HASH | FX_BL_SIZED }, { "map!", FX_BL_ARRAY | FX_BL_SIZED },
-    { "collect!", FX_BL_ARRAY | FX_BL_SIZED }, { "sort_by!", FX_BL_ARRAY | FX_BL_SIZED },
-    { "index", FX_BL_ARRAY }, { "rindex", FX_BL_ARRAY }, { "bsearch", FX_BL_ARRAY | FX_BL_RANGE },
-    { "bsearch_index", FX_BL_ARRAY }, { NULL, 0 } };
-  for (int i = 0; rows[i].name; i++) if (!strcmp(name, rows[i].name)) return rows[i].kinds;
-  return 0;
+/* Methods which run the block on each element, build their answer from what it answers and change nothing,
+   so that enum_for stands for a call with no block */
+static int fx_blockless_name(const char *name) {
+  return FX_IS("partition") || FX_IS("group_by") || FX_IS("transform_keys") || FX_IS("transform_values");
 }
 
-static int fx_blockless_name(const char *name) { return fx_blockless_kinds(name) != 0; }
-
 static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
-  const int kinds = fx_blockless_kinds(name);
-  if (!kinds || !(kinds & (fx_is_array(r) ? FX_BL_ARRAY : fx_is_hash(r) ? FX_BL_HASH : fx_is_range(r) ? FX_BL_RANGE : 0)))
+  int own = FX_IS("transform_keys") || FX_IS("transform_values");
+  if (!fx_blockless_name(name) || (own ? !fx_is_hash(r) : !fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r)))
     return 0;
   if (fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) return 0;
   /* (an Enumerator of enum_for passes by an each of the program, and Enumerable's size calls size) */
-  if (fx_find_hook(r, "each") || ((kinds & FX_BL_ENUM) && fx_find_hook(r, "size"))) return 0;
+  if (fx_find_hook(r, "each") || (!own && fx_find_hook(r, "size"))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
   *out = fx_to_enum(r, 1, &sym);
-  if (kinds & FX_BL_SIZED) fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
+}
+
+/* The other methods of an Array, a Hash and a Range that answer the Enumerator of enum_for without a block: a
+   block given to it later runs the method itself, so sort_by!.with_index { } sorts the receiver. The first
+   group has the size of the receiver, the second none, as its method can stop early. */
+static int fx_blockless_enum_for(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const every[] = { "min_by", "max_by", "minmax_by", "each_entry", NULL };
+  static const char *const change[] = { "select!", "filter!", "reject!", "delete_if", "keep_if", NULL };
+  static const char *const array[] = { "map!", "collect!", "sort_by!", NULL };
+  static const char *const hash[] = { "transform_values!", "transform_keys!", NULL };
+  static const char *const stops[] = { "find_index", "take_while", "drop_while", NULL };
+  static const char *const array_stops[] = { "index", "rindex", "bsearch", "bsearch_index", NULL };
+  const int is_a = fx_is_array(r), is_h = fx_is_hash(r);
+  if (!is_a && !is_h && !fx_is_range(r)) return 0;
+  /* min_by(n) and max_by(n) */
+  if (argc && (argc != 1 || !(FX_IS("min_by") || FX_IS("max_by")))) return 0;
+  const int sized = fx_lib_in(name, every) || ((is_a || is_h) && fx_lib_in(name, change)) ||
+                    (is_a && fx_lib_in(name, array)) || (is_h && fx_lib_in(name, hash));
+  if (!sized && !fx_lib_in(name, stops) && !(is_a && fx_lib_in(name, array_stops)) &&
+      !(fx_is_range(r) && FX_IS("bsearch")))
+    return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(args[1]);
+  *out = fx_to_enum(r, argc + 1, args);
+  if (sized) fx_recv_size_attach((sp_Enumerator *)out->v.p);
   return 1;
 }
 
@@ -628,6 +638,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
       fx_blockless_memo(r, name, argc, argv, out))
     return 1;
   if (argc == 0 && fx_blockless(r, name, out)) return 1;
+  if (fx_blockless_enum_for(r, name, argc, argv, out)) return 1;
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_PolyArray *a = fx_seq_array(r);
