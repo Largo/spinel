@@ -66,7 +66,7 @@ end
 # prism: the version of the spinel checkout, and the patch
 vendor = File.join(spinel, "vendor/prism")
 abort "fetch_libs: no #{vendor}/lib: build spinel first (make deps)" unless File.directory?(File.join(vendor, "lib"))
-version = File.read(File.join(spinel, "Makefile"))[/^PRISM_VERSION\s*\?=\s*(\S+)/, 1]
+version = File.read(File.join(spinel, "Makefile"), encoding: "UTF-8")[/^PRISM_VERSION\s*\?=\s*(\S+)/, 1]
 abort "fetch_libs: no PRISM_VERSION in #{spinel}/Makefile" unless version
 dir = File.join(out, "prism")
 stamp = "prism #{version} patch #{Digest::SHA256.file(patch).hexdigest}\n"
