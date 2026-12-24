@@ -508,12 +508,31 @@ static void emit_rtr_switch(Compiler *c, int tv, Buf *b) {
   {
     const CplanRtrLists *rl = rtr_lists(c, -1);
     const char *pub = rl->pub, *priv = rl->priv;
-    if (pub || priv) {
+    /* (a name Object's own table makes private, `class Object; private :methods; end`, is hidden from a builtin
+       value too, unless a builtin class below Object answers one of its own) */
+    Buf hid = {0};
+    int ok = comp_core_class(c, CORE_OBJECT);
+    const char *op = ok >= 0 ? rtr_lists(c, ok)->priv : NULL;
+    for (const char *p = op; p && (p = strchr(p, '"')); ) {
+      const char *e = strchr(p + 1, '"');
+      if (!e) break;
+      char nm[256];
+      size_t n = (size_t)(e - p - 1);
+      if (n < sizeof nm && !memchr(p + 1, '\\', n)) {
+        memcpy(nm, p + 1, n); nm[n] = 0;
+        if (!builtin_name_below_object(nm)) buf_printf(&hid, "\"%s\", ", nm);
+      }
+      p = e + 1;
+    }
+    if (pub || priv || hid.len) {
       buf_printf(b, " default: _r%d = ", tv);
       if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
       if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
-      buf_puts(b, "0; break;");
+      buf_puts(b, "0;");
+      if (hid.len) buf_printf(b, " _h%d = _h%d || (!_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL}));", tv, tv, tv, tv, hid.p);
+      buf_puts(b, " break;");
     }
+    free(hid.p);
   }
   buf_puts(b, " }");
 }
@@ -9356,6 +9375,20 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
+    /* (a builtin module the class or one above it includes: its methods, by the runtime's table, past the program's
+       own and Kernel's rows, for a name the run time gives) */
+    static const char *const refl_bmods[] = { "Comparable", "Enumerable", NULL };
+    for (int q = 0; refl_bmods[q]; q++) {
+      int inc = 0;
+      for (int u = k, n = 0; !inc && u >= 0 && u < c->nclasses && n < c->nclasses; u = c->classes[u].parent, n++) {
+        inc = q == 0 ? comp_comparable_reaches(c, u) : comp_enum_reaches(c, u);
+        if (u == c->classes[u].parent) break;
+      }
+      if (!inc) continue;
+      buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
+                        "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
+      nrows++;
+    }
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
       buf_puts(b, rows.p);

@@ -83,6 +83,28 @@ building `lib/sp_gc.c` and the generated TU. **Overflow is silent and drops the
 root**, which is a use-after-free; the bound is a real constraint, not a
 formality.
 
+## The object header
+
+`sp_gc_hdr` (`lib/sp_types.h`) is four words, 32 bytes on a 64-bit target, in
+front of every object:
+
+| Field | |
+|---|---|
+| `finalize` / `recycle` | one word: the finalizer, or the recycler of a pooled object, which the sweep calls instead of it. The `pooled` bit says which |
+| `scan` | marks what the object refers to |
+| `size` | the bytes it counts for, payload included |
+| flags | the mark stamp and the bits `pooled`, `frozen`, `pinned`, `old`, `dirty`, `aged` |
+
+The list link is not in it. An object in the slab is on no list: its generation
+is a bit in its chunk's bitmaps. Only an object that `malloc` answered (past the
+slab's largest class, or with the slab off) is listed, and its link stands two
+words in front of the header (`SP_GC_NEXT`). Naming that for a slab object would
+write into its neighbour, so ask `sp_slab_owns` first, as `SP_GC_HEAP_PUSH`
+does.
+
+The byte before an object is read as a marker (below), so the header's last byte
+must never look like one. `guard`, always 0, sees to that.
+
 ## Marker bytes
 
 `sp_gc_mark` reads `((unsigned char *)obj)[-1]` and dispatches. The String
@@ -128,19 +150,20 @@ written by `SP_STRING_LITERAL_INIT`. The collector never allocated it, so no
 list holds it and no sweep, finalizer or recycle reaches it. It holds nothing
 collectable either, since its bytes carry `0xf1`. Its header says the rest:
 
-- `next` points at the header itself, which no listed header does. That is how
-  the `SPINEL_GC_VERIFY` registry check (`sp_gc_obj_registered`) recognises it.
+- Its size is 0, where an allocated object's counts at least the header. With
+  the three bits below and no hooks, that is how the `SPINEL_GC_VERIFY` registry
+  check (`sp_gc_obj_registered`) recognises it. It also counts nothing to the
+  live bytes.
 - `old`: a minor mark returns at it, and a major mark stamps it and stops, since
   it has no `scan`. This saves the minor mark.
 - `pinned`: it takes no entry in the sticky remembered set.
-- `frozen` is the String's frozen bit. Its size is 0, so it counts nothing to
-  the live bytes.
+- `frozen` is the String's frozen bit.
 
 A store of it takes no write barrier (`wb_value_never_young`, `src/codegen.c`).
 The barrier exists so that a minor mark finds a young object an old holder now
 points at, and an object that is never freed and holds nothing needs no mark to
-survive. The tests pin the self-link: without it, the verifier aborts at the
-first literal it marks. They do not pin `old` or `pinned`, which only save work.
+survive. The tests pin the size of 0, `old`, `pinned` and `frozen`: without
+them, the verifier aborts at the first literal it marks.
 
 ## Marking
 
@@ -148,7 +171,7 @@ A minor mark traces young objects through roots and the old holders
 recorded by the write barrier. A full mark traces the whole reachable
 heap. `SPINEL_GC_MINOR=0` makes every mark full.
 
-Marks use a 27-bit generation stamp (`sp_gc_mark_gen`). On wrap,
+Marks use a 26-bit generation stamp (`sp_gc_mark_gen`). On wrap,
 the collector clears the heap's stamps before it reuses them.
 
 Tracing uses an explicit mark stack of 65536 entries. When it is full,
@@ -175,6 +198,9 @@ Level 2 sets the floor to zero for every allocation point that can collect.
 After a collection that frees less than a quarter of the previous bytes,
 the collector doubles the previous live count for the next threshold.
 Otherwise it takes twice the surviving bytes, with the initial floor.
+Either way the room added is at most what the last full cycle found live, or
+8 MB (`SP_GC_ROOM_MIN`): what a minor cycle calls live includes the garbage it
+promoted, and doubling that let the heap grow to several times the live set.
 `SPINEL_GC_HEADROOM_KB` caps what the doubling adds: the threshold is then the
 surviving bytes plus at most that many KB per worker, still with the floor.
 Object handles and their String payloads contribute to the same count.

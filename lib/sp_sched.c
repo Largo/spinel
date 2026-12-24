@@ -1559,15 +1559,6 @@ static int sp_ev_worker_up(int wid) {   /* PRE: sched lock held */
   g_ev_fd = fd;   /* any set being up is what tells the monitor the backend is live */
   return 1;
 }
-/* Is the descriptor one of the scheduler's own? (sp_io_for_fd) */
-int sp_sched_owns_fd(int fd) {
-  if (fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1]) return 1;
-  for (int w = 0; w < SP_MAX_WORKERS; w++) {
-    int ev = SP_ATOMIC_LOAD(&g_wslot[w].evfd, __ATOMIC_ACQUIRE);
-    if (ev > 0 && (fd == ev || fd == g_wslot[w].kick[0] || fd == g_wslot[w].kick[1])) return 1;
-  }
-  return 0;
-}
 /* Re-arm the kick pipe. One-shot like everything else in the set. */
 static void sp_ev_arm_kick(int wid) {   /* by worker wid itself: kick_armed is read and written by it alone */
   if (g_wslot[wid].evfd <= 0 || g_wslot[wid].kick_armed) return;
@@ -1938,6 +1929,20 @@ void sp_sched_ev_forget(int fd) {
 #else
 void sp_sched_ev_forget(int fd) { (void)fd; }
 /* no worker parks a thread on I/O without the event backend (Windows) */
+#endif
+#ifdef SP_THREADS
+/* Is the descriptor one of the scheduler's own? (sp_io_for_fd) Without a
+   readiness backend (Windows) the monitor's pipe is all it holds. */
+int sp_sched_owns_fd(int fd) {
+  if (fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1]) return 1;
+#ifdef SP_EV_BACKEND
+  for (int w = 0; w < SP_MAX_WORKERS; w++) {
+    int ev = SP_ATOMIC_LOAD(&g_wslot[w].evfd, __ATOMIC_ACQUIRE);
+    if (ev > 0 && (fd == ev || fd == g_wslot[w].kick[0] || fd == g_wslot[w].kick[1])) return 1;
+  }
+#endif
+  return 0;
+}
 #endif
 
 static unsigned   g_next_id = 1;

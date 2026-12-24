@@ -270,6 +270,9 @@ static void sp_gc_stats_emit(void) {
           sp_gc_ph_mk_globals, sp_gc_ph_mk_scan);
 }
 
+/* The room above the survivors a collection may always leave, a worker's
+   floor aside: below it the count of cycles is what costs, not the bytes. */
+#define SP_GC_ROOM_MIN ((size_t)8 << 20)
 void sp_gc_retune_object(size_t before) {
   sp_gc_stats_report();
   if (sp_gc_stress_pin || sp_gc_obj_budget_fixed) { sp_gc_threshold = sp_gc_threshold_init; return; }
@@ -303,6 +306,18 @@ void sp_gc_retune_object(size_t before) {
   size_t freed = before > live ? before - live : 0;
 
   size_t next = sp_gc_sat_mul(freed < before / 4 ? before : live, 2);
+  /* What a minor cycle calls live holds the garbage it promoted, which only a
+     full cycle finds, and doubling that count let the heap run to six times
+     the live set (threaded_render: 70 MB live, the next cycle at 420). So the
+     room added is at most the live set the last FULL cycle measured, or
+     SP_GC_ROOM_MIN where that is less. */
+  {
+    static unsigned long long fulls = 0;
+    static size_t full_live = 0;
+    if (sp_gc_stat_fulls != fulls) { fulls = sp_gc_stat_fulls; full_live = live; }
+    size_t room = full_live > SP_GC_ROOM_MIN ? full_live : SP_GC_ROOM_MIN;
+    if (next > live && next - live > room) next = live + room;
+  }
   /* Twice the survivors is headroom equal to the live set: a program that
      holds 600 MB collects at 1.2 GB however little it allocates between
      collections. With SPINEL_GC_HEADROOM_KB set, the threshold is the
@@ -432,7 +447,7 @@ void sp_str_lcache_clear(void) {
 
 /* PolyArray free-list pool (see sp_alloc.h). Bounded so a burst does not pin
    memory forever; an over-cap or oversized-buffer entry frees normally. The
-   scan/finalize hooks stay valid on recycled headers -- only `next` and the
+   scan/finalize hooks stay valid on recycled headers -- only the link and the
    heap-byte accounting change hands.
    PER THREAD. It was one Treiber stack for the process, pushed by every
    owner's sweep and popped by every allocating worker, and on a 32-core
@@ -461,12 +476,14 @@ void sp_PolyArray_pool_recycle(sp_gc_hdr *h) {
   /* the slots a shift stepped past are the buffer's again (a reused array
      starts empty, so no element moves) */
   a->len = 0; SP_ARR_REBASE(a);
-  if (sp_polyarr_pool_count >= SP_POLYARR_POOL_MAX || a->cap > SP_POLYARR_POOL_KEEP_CAP) {
+  /* a slab block (made before the slab was known to be on) has no link word,
+     and with the slab on nothing takes from the pool */
+  if (sp_slab_owns(h) || sp_polyarr_pool_count >= SP_POLYARR_POOL_MAX || a->cap > SP_POLYARR_POOL_KEEP_CAP) {
     if (a->data != a->inl) sp_pl_free(a->data);
     sp_slab_free(h);
     return;
   }
-  h->next = sp_polyarr_pool_head;
+  SP_GC_NEXT(h) = sp_polyarr_pool_head;
   sp_polyarr_pool_head = h;
   sp_polyarr_pool_count++;
 }
