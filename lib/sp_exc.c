@@ -827,7 +827,7 @@ sp_Exception *sp_exc_dup(sp_Exception *e) {
   }
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)e - sizeof(sp_gc_hdr));
   size_t payload = h->size - sizeof(sp_gc_hdr);
-  sp_Exception *n = (sp_Exception *)sp_gc_alloc(payload, h->finalize, h->scan);
+  sp_Exception *n = (sp_Exception *)sp_gc_alloc(payload, SP_GC_FINALIZER(h), h->scan);
   memcpy(n, e, payload);
   return n;
 }

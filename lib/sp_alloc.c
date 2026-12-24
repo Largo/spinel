@@ -447,7 +447,7 @@ void sp_str_lcache_clear(void) {
 
 /* PolyArray free-list pool (see sp_alloc.h). Bounded so a burst does not pin
    memory forever; an over-cap or oversized-buffer entry frees normally. The
-   scan/finalize hooks stay valid on recycled headers -- only `next` and the
+   scan/finalize hooks stay valid on recycled headers -- only the link and the
    heap-byte accounting change hands.
    PER THREAD. It was one Treiber stack for the process, pushed by every
    owner's sweep and popped by every allocating worker, and on a 32-core
@@ -476,12 +476,14 @@ void sp_PolyArray_pool_recycle(sp_gc_hdr *h) {
   /* the slots a shift stepped past are the buffer's again (a reused array
      starts empty, so no element moves) */
   a->len = 0; SP_ARR_REBASE(a);
-  if (sp_polyarr_pool_count >= SP_POLYARR_POOL_MAX || a->cap > SP_POLYARR_POOL_KEEP_CAP) {
+  /* a slab block (made before the slab was known to be on) has no link word,
+     and with the slab on nothing takes from the pool */
+  if (sp_slab_owns(h) || sp_polyarr_pool_count >= SP_POLYARR_POOL_MAX || a->cap > SP_POLYARR_POOL_KEEP_CAP) {
     if (a->data != a->inl) sp_pl_free(a->data);
     sp_slab_free(h);
     return;
   }
-  h->next = sp_polyarr_pool_head;
+  SP_GC_NEXT(h) = sp_polyarr_pool_head;
   sp_polyarr_pool_head = h;
   sp_polyarr_pool_count++;
 }

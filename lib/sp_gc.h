@@ -504,6 +504,16 @@ static inline int sp_slab_owns(const void *p) { (void)p; return 0; }   /* no ran
 #else
 static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_base < sp_slab_cap; }
 #endif
+/* the header's `marked` (sp_types.h): a stamp of 26 bits, the low ones of its word */
+#define SP_GC_FL_MARK_MASK 0x03ffffffu
+/* An object the slab does not hold is a malloc block with its list link in
+   front of the header (two words, which keep malloc's alignment). A pool of
+   dead headers links through the same word. Never to be named for a slab
+   block: what stands before that is its neighbour. */
+#define SP_GC_LINK_SIZE (2 * sizeof(void *))
+#define SP_GC_NEXT(hdr) (*(sp_gc_hdr **)(void *)((char *)(hdr) - SP_GC_LINK_SIZE))
+/* the finalizer, for a copy of the object: a pooled one has a recycler there */
+#define SP_GC_FINALIZER(hdr) ((hdr)->pooled ? NULL : (hdr)->finalize)
 /* Only a block the slab does not hold goes on a list: a slab block's
    generation is a bit in its chunk's bitmaps, set by the allocation itself
    (lib/sp_slab.c), and the lists carry what fell back to malloc. */
@@ -513,10 +523,10 @@ static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_ba
    race-free -- no CAS, no shared-head cache-line bounce. */
 #define SP_GC_HEAP_PUSH(hdr) do { if (!sp_slab_owns(hdr)) { \
     sp_gc_hdr **_sp_head = &sp_gc_wslot[sp_worker_id].young; \
-    (hdr)->next = *_sp_head; *_sp_head = (hdr); } \
+    SP_GC_NEXT(hdr) = *_sp_head; *_sp_head = (hdr); } \
   } while (0)
 #else
-#define SP_GC_HEAP_PUSH(hdr) do { if (!sp_slab_owns(hdr)) { (hdr)->next = sp_gc_heap; sp_gc_heap = (hdr); } } while (0)
+#define SP_GC_HEAP_PUSH(hdr) do { if (!sp_slab_owns(hdr)) { SP_GC_NEXT(hdr) = sp_gc_heap; sp_gc_heap = (hdr); } } while (0)
 #endif
 
 /* ---- Slab allocator for GC objects and raw payloads (lib/sp_slab.c) ----
@@ -576,9 +586,11 @@ void  sp_slab_release_from(int first);   /* the slots from `first` on, under the
 #include <stdlib.h>
 #include <string.h>
 __attribute__((noreturn)) void sp_oom_die(void);   /* the slab front's answer to a failed malloc, kept here */
-static inline void *sp_slab_alloc_off(size_t need) { void *p = calloc(1, need); if (!p) sp_oom_die(); return p; }
+static inline void *sp_slab_alloc_off(size_t need) { char *p = (char *)calloc(1, SP_GC_LINK_SIZE + need); if (!p) sp_oom_die(); return p + SP_GC_LINK_SIZE; }
+static inline void *sp_slab_zalloc_raw_off(size_t need) { void *p = calloc(1, need); if (!p) sp_oom_die(); return p; }
 static inline void *sp_slab_alloc_raw_off(size_t need) { void *p = malloc(need); if (!p) sp_oom_die(); return p; }
-static inline void sp_slab_free_off(void *p) { free(p); }
+static inline void sp_slab_free_off(void *h) { free((char *)h - SP_GC_LINK_SIZE); }
+static inline void sp_slab_free_raw_off(void *p) { free(p); }
 static inline void sp_slab_hdr_off(void *h) { (void)h; }
 static inline int sp_slab_query_off(const void *p) { (void)p; return 0; }
 static inline void sp_slab_ptr_off(const void *p) { (void)p; }
@@ -620,8 +632,8 @@ static inline void *sp_slab_alloc_obj_off(size_t need, void (*fin)(void *), void
 static inline void sp_slab_epoch_flip_off(void) { sp_slab_epoch = sp_slab_epoch + 1; }
 #define sp_slab_sweep_worker     sp_slab_sweep_worker_off
 #define sp_slab_alloc_obj        sp_slab_alloc_obj_off
-#define sp_slab_zalloc_raw       sp_slab_alloc_off
-#define sp_slab_free_raw         sp_slab_free_off
+#define sp_slab_zalloc_raw       sp_slab_zalloc_raw_off
+#define sp_slab_free_raw         sp_slab_free_raw_off
 #define sp_slab_epoch_flip       sp_slab_epoch_flip_off
 #endif
 extern int sp_slab_on;
@@ -717,18 +729,23 @@ void sp_gc_mark_par_run(void);
 void sp_gc_mark_par_begin(void);
 void sp_gc_mark_par_markers(int n);
 extern int sp_gc_par_mark_on;
-/* The header's flag word: `marked` (27 bits) and the five bits after it,
+/* The header's flag word: `marked` (26 bits) and the six bits after it,
    which the C bit-fields lay out from the low end of one 32-bit unit on
    every target spinel runs on. The parallel mark claims a stamp with an
    exchange on this word; sp_gc_hdr_flags_check aborts at start-up if the
    compiler laid the fields out differently. */
-#define SP_GC_FL_MARK_MASK 0x07ffffffu
+#define SP_GC_FL_POOLED    (1u << 26)
 #define SP_GC_FL_FROZEN    (1u << 27)
 #define SP_GC_FL_PINNED    (1u << 28)
 #define SP_GC_FL_OLD       (1u << 29)
 #define SP_GC_FL_DIRTY     (1u << 30)
 #define SP_GC_FL_AGED      (1u << 31)
-static inline unsigned *sp_gc_hdr_flags(sp_gc_hdr *h) { return (unsigned *)((char *)h + offsetof(sp_gc_hdr, size) + sizeof(size_t)); }
+#if INTPTR_MAX == INT64_MAX
+#define SP_GC_FL_OFFSET (offsetof(sp_gc_hdr, size) + sizeof(size_t))
+#else
+#define SP_GC_FL_OFFSET (offsetof(sp_gc_hdr, size) - sizeof(unsigned))
+#endif
+static inline unsigned *sp_gc_hdr_flags(sp_gc_hdr *h) { return (unsigned *)((char *)h + SP_GC_FL_OFFSET); }
 void sp_gc_hdr_flags_check(void);
 /* The concurrent sweep (see sp_gc.c): the driver installs both or neither. */
 extern void (*sp_gc_conc_sweep_hook)(int full);

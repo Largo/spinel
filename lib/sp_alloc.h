@@ -1043,12 +1043,12 @@ static inline sp_PolyArray *sp_PolyArray_new(void) {
     return a;
   }
   sp_gc_hdr *ph = sp_polyarr_pool_head;
-  if (ph) { sp_polyarr_pool_head = ph->next; sp_polyarr_pool_count--; }
+  if (ph) { sp_polyarr_pool_head = SP_GC_NEXT(ph); sp_polyarr_pool_count--; }
   if (ph) {
     /* back into the live heap (the sweep parked it); size still counts
        header + retained data buffer, so the byte accounting stays exact */
     ph->marked = 0; ph->old = 0; ph->dirty = 0;
-    ph->recycle = sp_PolyArray_pool_recycle;
+    ph->recycle = sp_PolyArray_pool_recycle; ph->pooled = 1;
     if (sp_slab_owns(ph)) sp_slab_relive(ph);
     else SP_GC_HEAP_PUSH(ph);
     sp_gc_bytes_add(ph->size);
@@ -1057,9 +1057,9 @@ static inline sp_PolyArray *sp_PolyArray_new(void) {
     a->frozen = 0;
     return a;
   }
-  sp_PolyArray *a = (sp_PolyArray *)sp_gc_alloc(sizeof(sp_PolyArray), sp_PolyArray_fin, sp_PolyArray_scan);
+  sp_PolyArray *a = (sp_PolyArray *)sp_gc_alloc(sizeof(sp_PolyArray), NULL, sp_PolyArray_scan);
   a->data = a->inl; a->cap = SP_POLYARR_INLINE; a->len = 0;
-  { sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr)); h->recycle = sp_PolyArray_pool_recycle; sp_slab_set_fin(h); }
+  { sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr)); h->recycle = sp_PolyArray_pool_recycle; h->pooled = 1; sp_slab_set_fin(h); }
   return a;
 }
 /* past the inline elements: the first growth moves them to a payload and

@@ -2786,7 +2786,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     size_t payload = h->size - sizeof(sp_gc_hdr);
     void *src = v.v.p;
     SP_GC_ROOT(src);
-    void *n = sp_gc_alloc(payload, h->finalize, h->scan);
+    void *n = sp_gc_alloc(payload, SP_GC_FINALIZER(h), h->scan);
     memcpy(n, src, payload);
     /* a bare Object's ivars are its own table: the copy takes a copy */
     if (v.cls_id == SP_BUILTIN_OBJECT && ((sp_Object *)n)->ivars) {
