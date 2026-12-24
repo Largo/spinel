@@ -1442,7 +1442,8 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 /* ---- Enumerable on a Fluxpinel object ---- */
 
 /* What a block of C does with each value that each yields. */
-enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H, FX_EN_SELECT };
+enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H, FX_EN_SELECT, FX_EN_MAP,
+       FX_EN_FILTER_MAP, FX_EN_WITH_INDEX, FX_EN_WITH_OBJECT };
 
 typedef struct {
   int mode;
@@ -1451,7 +1452,7 @@ typedef struct {
   const FxBlock *user;     /* the block of the call, for find and take_while */
   sp_RbVal arg;            /* the value that include? and find_index look for */
   sp_RbVal found;
-  sp_int index;
+  sp_int index;            /* also the count of the values, for FX_EN_WITH_INDEX */
   int hit;
   sp_PolyPolyHash *hash;   /* FX_EN_TO_H: the Hash that the block's pairs make */
   int reject;              /* FX_EN_SELECT: keep the values the block makes false */
@@ -1510,6 +1511,18 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (sp_poly_truthy(t) != w->reject) sp_PolyArray_push(w->acc, v);
     return sp_box_nil();
+  }
+  case FX_EN_MAP:
+  case FX_EN_FILTER_MAP: {
+    sp_RbVal t = fx_yield(w->user, argc, argv);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (w->mode == FX_EN_MAP || sp_poly_truthy(t)) sp_PolyArray_push(w->acc, t);
+    return sp_box_nil();
+  }
+  case FX_EN_WITH_INDEX:
+  case FX_EN_WITH_OBJECT: {
+    sp_RbVal two[2] = { v, w->mode == FX_EN_WITH_INDEX ? sp_box_int(w->index++) : w->arg };
+    return fx_yield(w->user, 2, two);
   }
   case FX_EN_TO_H: {
     sp_RbVal pair = fx_yield(w->user, argc, argv);
@@ -1630,6 +1643,18 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     w.reject = FX_IS("reject");
     if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
     *out = sp_box_poly_array(w.acc);
+    return 1;
+  }
+  /* the block runs as each yields its value: an each can yield one object again and again with a new state (the
+     cursor of a reader) */
+  const int map = FX_IS("map") || FX_IS("collect"), windex = FX_IS("each_with_index");
+  if (blk && (argc == 0 ? map || windex || FX_IS("filter_map") : argc == 1 && FX_IS("each_with_object"))) {
+    w.mode = map ? FX_EN_MAP : windex ? FX_EN_WITH_INDEX : argc ? FX_EN_WITH_OBJECT : FX_EN_FILTER_MAP;
+    w.user = blk;
+    if (argc) w.arg = argv[0];
+    SP_GC_ROOT_RBVAL(w.arg);
+    if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    *out = argc ? w.arg : windex ? r : sp_box_poly_array(w.acc);
     return 1;
   }
   if (FX_IS("to_h") && argc == 0 && blk) {

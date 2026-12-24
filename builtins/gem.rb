@@ -32,6 +32,28 @@ module Gem
   def self.path = []
   def self.default_dir = ""
 
+  # Gem::Platform: the platform of the program, from RUBY_PLATFORM
+  # ("x86_64-linux", "arm64-darwin23"), with no matching of other platforms.
+  class Platform
+    RUBY = "ruby"
+    CURRENT = "current"
+    attr_reader :cpu, :os, :version
+
+    def self.local = new(RUBY_PLATFORM)
+
+    def initialize(name)
+      cpu, os, version = name.split("-", 3)
+      m = /\A([a-z]+)([0-9]+)\z/.match(os.to_s)
+      @cpu = cpu
+      @os = m ? m[1].to_s : os.to_s
+      @version = m ? m[2] : version
+    end
+
+    def to_a = [@cpu, @os, @version]
+    def to_s = to_a.compact.join("-")
+    def ==(other) = other.is_a?(Platform) && to_a == other.to_a
+  end
+
   # Gem::Version: the runs of digits and of letters ("1.0.rc10" is
   # 1, 0, "rc", 10), numeric ones compared as numbers, a string segment (a
   # prerelease) sorting before any number -- RubyGems' own segmentation.
