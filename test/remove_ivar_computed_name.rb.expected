@@ -1,0 +1,19 @@
+1
+[:@b]
+"method"
+false
+true
+1
+[:@b]
+1
+[:@b]
+1
+[:@b]
+"instance variable @a not defined"
+"'plain' is not allowed as an instance variable name"
+:three
+[:@c]
+"instance variable @a not defined"
+"'plain' is not allowed as an instance variable name"
+frozen
+[:@c]

@@ -1,0 +1,1 @@
+test/exception_uncaught_runtime_error_keeps_cause.rb:14:in 'Hash#fetch': key=:a cause=#<ArgumentError: inner> (KeyError)

@@ -3,6 +3,7 @@
 # its bytes. Bound as a copy, the callee held a second String: a write the
 # caller made through its own name afterwards never reached it, and a context
 # built over a buffer read stale bytes for everything written after.
+# spinel: gc-minor
 class Opts
   attr_reader :threads
   def initialize
@@ -54,8 +55,8 @@ t = s
 k = Ctx.new(s, (s = +"q"; 1))
 t << "!"
 p [k.buf, s, t]
-# (d) a variable run first that is also lent to a byref slot, beside an
-# argument that takes a String's handle for itself: the slot's parameter
+# (d) a variable run first that is also handed to a parameter that appends,
+# beside an argument that takes a String's handle for itself: that parameter
 # takes the handle too, so the handle parameter binds the variable's own
 # String. While the variable stayed a plain String, the parameter bound a
 # fresh one, and before that the other argument's temp, which its block had

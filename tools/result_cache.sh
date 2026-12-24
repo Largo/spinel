@@ -8,11 +8,15 @@
 # same as in a run that passed. The reasoning, and what is deliberately out of
 # scope, is in the Makefile's comment above RUN_ONE_TEST.
 #
+#   pch-key CC VERSION INCLUDE_DIR FLAG...
+#       Hash the compiler command, version, any managed include directory
+#       and ordered arguments of a PCH build.
 #   fp FILE... [-- STRING...]
 #       The fingerprint of a configuration: the content of each FILE (a
 #       missing one counts as missing), every header under lib/ and packages/,
 #       the C compiler's identity ($RC_CC --version and -dumpmachine), the
-#       loader paths, and each STRING. Computed once per run.
+#       loader paths, the environment the bundled packages read (RC_ENV),
+#       and each STRING. Computed once per run.
 #   key SRC CFILE IDENT [SIDECAR...]
 #       Print the cache key of one program, or print nothing and exit 1 when
 #       the program must not be cached (GATE_CACHE=0, nocache below, or an
@@ -21,6 +25,9 @@
 #       fingerprint and its compile line), the C text, the Ruby source, and
 #       each SIDECAR's content (an absent sidecar is recorded as absent, so
 #       adding one changes the key).
+#   lookup KEY_OUT RESULT_OUT SRC CFILE IDENT [SIDECAR...]
+#       Write an eligible key to KEY_OUT. On a cached PASS, also write its
+#       payload to RESULT_OUT and succeed. A miss exits 1.
 #   nocache SRC
 #       Exit 0 when SRC must always run: it carries `# spinel: no-cache`, or
 #       it or a file it requires reaches the clock, the environment, the
@@ -28,6 +35,7 @@
 #       network, or the GC's own counters (see NC_WORDS).
 #   get KEY            print a stored result and exit 0, or exit 1
 #   put KEY            store stdin as KEY's result (temp file, then rename)
+#   put-pass KEY       store the corpus PASS line without a pipe or cat
 #   prune [DAYS]       drop entries not used for DAYS days (default 14)
 #
 # Only passes are ever stored; the callers never `put` anything else.
@@ -39,8 +47,21 @@ RC_FORMAT=1
 LC_ALL=C
 export LC_ALL
 
+# The SHA-256 tool: coreutils, Perl's shasum, then the BSDs' own (sha256 -r
+# on OpenBSD, cksum on NetBSD, whose sha256 has no -r), each printing the
+# hash before the name.
+if command -v sha256sum >/dev/null 2>&1; then RC_SHA="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then RC_SHA="shasum -a 256"
+elif sha256 -r </dev/null >/dev/null 2>&1; then RC_SHA="sha256 -r"
+else RC_SHA="cksum -n -a sha256"; fi
+
 rc_sha() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+  $RC_SHA "$@"
+}
+
+# Hash a sorted NUL-delimited file list without launching a hasher per path.
+rc_sha_paths() {
+  xargs -0 $RC_SHA
 }
 
 # Identifiers whose use makes a program's outcome depend on something outside
@@ -54,11 +75,21 @@ rc_sha() {
 NC_WORDS='Time|Process|Benchmark|Timeout|Date|DateTime|clock_gettime|sleep|ENV|Etc|getenv|isatty|tty|console|winsize|rand|srand|Random|SecureRandom|shuffle|sample|Thread|Queue|SizedQueue|Mutex|Monitor|ConditionVariable|Ractor|fork|spawn|system|exec|popen|Open3|Signal|trap|wait_readable|wait_writable|io_wait|scheduler|File|IO|Dir|FileUtils|Pathname|__dir__|Tempfile|Tmpdir|ARGF|DATA|GC|ObjectSpace|WeakRef|WeakMap|define_finalizer|Socket|TCPServer|TCPSocket|UDPSocket|UNIXSocket|UNIXServer|Addrinfo|Net|OpenSSL|Resolv'
 NC_OTHER='(^|[^.[:alnum:]_])(load|open)[ (]|\$\$|`|%x|_nonblock'
 
+# Environment variables that bundled packages read on a program's behalf. A
+# program that names ENV is never cached (NC_WORDS), but one that only
+# requires a package does not name it, so each variable's value, or its
+# absence, is part of the fingerprint instead: optparse's and getoptlong's
+# POSIXLY_CORRECT turns permutation into in-order parsing, and pp's COLUMNS
+# sets its line width.
+RC_ENV='POSIXLY_CORRECT COLUMNS'
+
 # nocache_one FILE: 0 when FILE itself opts out
 nocache_one() {
   grep -q '^# spinel: no-cache' "$1" && return 0
-  grep -v '^[[:space:]]*#' "$1" | grep -qwE "$NC_WORDS" && return 0
-  grep -v '^[[:space:]]*#' "$1" | grep -qE "$NC_OTHER" && return 0
+  # Drain the pipe so the comment filter can finish writing large sources.
+  # -a: a source with a NUL byte (data after __END__) is still read as lines.
+  grep -av '^[[:space:]]*#' "$1" | grep -awE "$NC_WORDS" >/dev/null && return 0
+  grep -av '^[[:space:]]*#' "$1" | grep -aE "$NC_OTHER" >/dev/null && return 0
   return 1
 }
 
@@ -91,7 +122,73 @@ nocache() {
   return 1
 }
 
+rc_key_file_hash() {
+  case "$1" in
+    *'
+'*)
+      # Some sha256sum implementations print these names on multiple
+      # lines. Keep the prior per-line key input.
+      file_hash=$(rc_sha "$1" && printf .) || return 1
+      printf '%s' "${file_hash%.}" | cut -c1-64;;
+    *)
+      file_hash=$(rc_sha "$1") || return 1
+      printf '%.64s\n' "$file_hash";;
+  esac
+}
+
+rc_key() {
+  [ "${GATE_CACHE:-1}" = 0 ] && return 1
+  src=$1; cfile=$2; ident=$3; shift 3
+  [ -f "$src" ] && [ -f "$cfile" ] || return 1
+  # IDENT starts with the fingerprint; a fingerprint that failed to compute
+  # would key every program on the C alone, so no key at all then
+  fp=${ident%%|*}
+  case "$fp" in *[!0-9a-f]*) return 1;; esac
+  [ ${#fp} -eq 64 ] || return 1
+  nocache "$src" && return 1
+  # Send the producer's success marker around the pipe. The digest alone
+  # cannot distinguish a complete input from a failed component hash.
+  digest=$(
+    {
+      {
+        echo "format $RC_FORMAT"
+        echo "$ident"
+        for f in "$cfile" "$src"; do
+          rc_key_file_hash "$f" || exit 1
+        done
+        for s in "$@"; do
+          if [ -f "$s" ]; then rc_sha "$s" || exit 1; else echo "absent $s"; fi
+        done
+        printf 'ok\n' >&3
+      } | rc_sha
+    } 3>&1
+  ) || return 1
+  case "$digest" in
+    'ok
+'*) printf '%.64s\n' "${digest#*'
+'}";;
+    *) return 1;;
+  esac
+}
+
+rc_get() {
+  [ -f "$RC_DIR/$1" ] || return 1
+  touch "$RC_DIR/$1" 2>/dev/null
+  cat "$RC_DIR/$1"
+}
+
 case "${1:-}" in
+pch-key)
+  shift
+  include_files=
+  if [ -n "$3" ]; then
+    include_files=$(find -L "$3" -type f -exec $RC_SHA {} +) || exit 1
+  fi
+  {
+    printf '%s\0' "$@"
+    if [ -n "$include_files" ]; then printf '%s\n' "$include_files" | sort; fi
+  } | rc_sha | cut -c1-64
+  ;;
 fp)
   shift
   files=; strs=
@@ -99,58 +196,90 @@ fp)
     if [ "$1" = "--" ]; then shift; strs="$*"; break; fi
     files="$files $1"; shift
   done
+  fp_dir=$(mktemp -d "${TMPDIR:-/tmp}/spinel-result-fp.XXXXXX") || exit 1
+  trap 'rm -rf "$fp_dir"' EXIT
+  # A partial manifest must not become a valid key when a tool fails.
+  find lib packages -type f \( -name '*.h' -o -name '*.inc' -o -name '*.def' \) -print0 > "$fp_dir/paths" 2>/dev/null || exit 1
+  perl -0e 'binmode STDIN; binmode STDOUT; print sort <STDIN>; close STDOUT or die $!' < "$fp_dir/paths" > "$fp_dir/sorted" || exit 1
+  if [ -s "$fp_dir/sorted" ]; then
+    rc_sha_paths < "$fp_dir/sorted" > "$fp_dir/headers" || exit 1
+  else
+    : > "$fp_dir/headers" || exit 1
+  fi
   {
-    echo "format $RC_FORMAT"
+    echo "format $RC_FORMAT" || exit 1
+    # Batch consecutive files in order. Keep option-like names isolated.
+    set --
     for f in $files; do
-      if [ -f "$f" ]; then rc_sha "$f"; else echo "absent $f"; fi
+      if [ -f "$f" ] && [ "${f#-}" = "$f" ]; then
+        set -- "$@" "$f"
+        continue
+      fi
+      if [ "$#" -gt 0 ]; then rc_sha "$@" || exit 1; set --; fi
+      if [ -f "$f" ]; then rc_sha "$f" || exit 1; else echo "absent $f" || exit 1; fi
     done
-    find lib packages -type f \( -name '*.h' -o -name '*.inc' -o -name '*.def' \) 2>/dev/null | sort | while read -r h; do rc_sha "$h"; done
+    if [ "$#" -gt 0 ]; then rc_sha "$@" || exit 1; fi
+    cat "$fp_dir/headers" || exit 1
     cc=${RC_CC:-cc}
-    $cc --version 2>&1
-    $cc -dumpmachine 2>&1
-    uname -sm
-    echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-} LIBRARY_PATH=${LIBRARY_PATH:-}"
+    $cc --version 2>&1 || exit 1
+    $cc -dumpmachine 2>&1 || exit 1
+    uname -sm || exit 1
+    echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-} LIBRARY_PATH=${LIBRARY_PATH:-}" || exit 1
+    for v in $RC_ENV; do
+      if val=$(printenv "$v"); then echo "$v=$val"; else echo "$v unset"; fi || exit 1
+    done
     echo "$strs"
-  } | rc_sha | cut -c1-64
+  } > "$fp_dir/input" || exit 1
+  fp_sum=$(rc_sha < "$fp_dir/input") || exit 1
+  printf '%.64s\n' "$fp_sum"
   ;;
 key)
-  [ "${GATE_CACHE:-1}" = 0 ] && exit 1
-  src=$2; cfile=$3; ident=$4; shift 4
-  [ -f "$src" ] && [ -f "$cfile" ] || exit 1
-  # IDENT starts with the fingerprint; a fingerprint that failed to compute
-  # would key every program on the C alone, so no key at all then
-  fp=${ident%%|*}
-  case "$fp" in *[!0-9a-f]*) exit 1;; esac
-  [ ${#fp} -eq 64 ] || exit 1
-  nocache "$src" && exit 1
-  {
-    echo "format $RC_FORMAT"
-    echo "$ident"
-    rc_sha "$cfile" | cut -c1-64
-    rc_sha "$src" | cut -c1-64
-    for s in "$@"; do
-      if [ -f "$s" ]; then rc_sha "$s"; else echo "absent $s"; fi
-    done
-  } | rc_sha | cut -c1-64
+  shift
+  rc_key "$@"
   ;;
 nocache)
   nocache "$2"
   ;;
 get)
-  [ -f "$RC_DIR/$2" ] || exit 1
-  touch "$RC_DIR/$2" 2>/dev/null
-  cat "$RC_DIR/$2"
+  rc_get "$2"
   ;;
-put)
-  mkdir -p "$RC_DIR"
+lookup)
+  key_out=$2; result_out=$3; shift 3
+  key=$(rc_key "$@") && [ -n "$key" ] || exit 1
+  printf '%s\n' "$key" > "$key_out" || exit 1
+  hit=$(rc_get "$key") || exit 1
+  case "$hit" in
+    *'
+'*) exit 1;;
+    PASS|PASS"	"?*) printf '%s\n' "$hit" > "$result_out";;
+    *) exit 1;;
+  esac
+  ;;
+put|put-pass)
+  [ -d "$RC_DIR" ] || mkdir -p "$RC_DIR"
   tmp="$RC_DIR/.tmp.$$.$2"
-  cat > "$tmp" && mv -f "$tmp" "$RC_DIR/$2"
+  if [ "$1" = put-pass ]; then printf 'PASS\n'; else cat; fi > "$tmp" && mv -f "$tmp" "$RC_DIR/$2"
+  ;;
+claim)
+  [ -d "$RC_DIR" ] || mkdir -p "$RC_DIR"
+  mkdir "$RC_DIR/.busy.$2" 2>/dev/null
+  ;;
+release)
+  rmdir "$RC_DIR/.busy.$2" 2>/dev/null
+  exit 0
+  ;;
+await)
+  n=0
+  while [ -d "$RC_DIR/.busy.$2" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+  [ -f "$RC_DIR/$2" ] || exit 1
+  cat "$RC_DIR/$2"
   ;;
 prune)
   [ -d "$RC_DIR" ] && find "$RC_DIR" -type f -mtime +"${2:-14}" -delete 2>/dev/null
+  [ -d "$RC_DIR" ] && find "$RC_DIR" -maxdepth 1 -type d -name '.busy.*' -mmin +60 -exec rmdir {} + 2>/dev/null
   exit 0
   ;;
 *)
-  echo "usage: $0 fp|key|nocache|get|put|prune ..." >&2; exit 2
+  echo "usage: $0 fp|key|lookup|nocache|get|put|put-pass|prune ..." >&2; exit 2
   ;;
 esac

@@ -92,6 +92,7 @@ int sp_w32_is_socket_handle(HANDLE h);
 #undef mkdir
 #undef chmod
 #undef strerror
+#undef strndup
 #undef nanosleep
 #undef execv
 #undef execvp
@@ -102,6 +103,28 @@ int sp_w32_is_socket_handle(HANDLE h);
 /* ===================================================================== */
 /* errno from a Win32 error                                              */
 /* ===================================================================== */
+
+char *sp_w32_strndup(const char *s, size_t n) {
+  size_t len = strnlen(s, n);
+  char *r = malloc(len + 1);
+  if (!r) { errno = ENOMEM; return NULL; }
+  memcpy(r, s, len);
+  r[len] = '\0';
+  return r;
+}
+
+void *sp_w32_memmem(const void *h, size_t hlen, const void *n, size_t nlen) {
+  const unsigned char *p = h, *last;
+  if (nlen == 0) return (void *)h;
+  if (hlen < nlen) return NULL;
+  last = p + (hlen - nlen);
+  for (; p <= last; p++) {
+    p = memchr(p, *(const unsigned char *)n, (size_t)(last - p) + 1);
+    if (!p) return NULL;
+    if (memcmp(p, n, nlen) == 0) return (void *)p;
+  }
+  return NULL;
+}
 
 /* glibc's strerror texts */
 char *sp_w32_strerror(int e) {
@@ -398,6 +421,14 @@ static void sp_w32_restore_cp(void) {
 /* Every stream binary, as on POSIX: a Ruby program's bytes are its bytes.
    The console reads and prints UTF-8 while the program runs (restored at
    exit, the console outlives it). Errors in a child must not pop a dialog box. */
+/* a standard handle that is a console (a pipe, a file or NUL is not; the
+   type check asks the console host nothing) */
+static int sp_w32_std_console(DWORD which) {
+  HANDLE h = GetStdHandle(which);
+  DWORD mode;
+  return h && h != INVALID_HANDLE_VALUE && GetFileType(h) == FILE_TYPE_CHAR && GetConsoleMode(h, &mode);
+}
+
 __attribute__((constructor)) static void sp_w32_boot(void) {
   DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &sp_w32_main_thread,
                   0, FALSE, DUPLICATE_SAME_ACCESS);
@@ -419,7 +450,7 @@ __attribute__((constructor)) static void sp_w32_boot(void) {
           !_stricmp(tz, "Etc/Zulu") || !_stricmp(tz, "UTC/UTC")) _putenv_s("TZ", "UTC0");
       else _putenv_s("TZ", "");
     } else if (tz && (!_stricmp(tz, "UTC") || !_stricmp(tz, "GMT") || !_stricmp(tz, "Z"))) _putenv_s("TZ", "UTC0");
-    _tzset();
+    sp_w32_tzset();
   }
   /* HOME and USER as CRuby on Windows sets them at startup: HOME from
      %USERPROFILE% when it is unset, with forward slashes either way; USER
@@ -436,10 +467,19 @@ __attribute__((constructor)) static void sp_w32_boot(void) {
     const char *u = getenv("USER");
     if ((!u || !*u) && getenv("USERNAME")) _putenv_s("USER", getenv("USERNAME"));
   }
-  UINT cp = GetConsoleOutputCP();
-  if (cp && cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) { sp_w32_saved_cp = cp; atexit(sp_w32_restore_cp); }
-  UINT icp = GetConsoleCP();
-  if (icp && icp != CP_UTF8 && SetConsoleCP(CP_UTF8)) { sp_w32_saved_icp = icp; if (!sp_w32_saved_cp) atexit(sp_w32_restore_cp); }
+  /* The console's code pages to UTF-8, put back at exit -- only where a
+     standard handle is a console. Under MSYS2's terminals, ssh and any
+     redirection the handles are pipes or files: the bytes reach their
+     reader as they are, and the console calls (each a round trip to the
+     console host) were a fifth of a small program's start. */
+  if (sp_w32_std_console(STD_OUTPUT_HANDLE) || sp_w32_std_console(STD_ERROR_HANDLE)) {
+    UINT cp = GetConsoleOutputCP();
+    if (cp && cp != CP_UTF8 && SetConsoleOutputCP(CP_UTF8)) { sp_w32_saved_cp = cp; atexit(sp_w32_restore_cp); }
+  }
+  if (sp_w32_std_console(STD_INPUT_HANDLE)) {
+    UINT icp = GetConsoleCP();
+    if (icp && icp != CP_UTF8 && SetConsoleCP(CP_UTF8)) { sp_w32_saved_icp = icp; if (!sp_w32_saved_cp) atexit(sp_w32_restore_cp); }
+  }
 }
 
 /* ===================================================================== */
@@ -914,6 +954,18 @@ int fchmod(int fd, mode_t mode) {
   return SetFileInformationByHandle(h, FileBasicInfo, &bi, sizeof bi) ? 0 : sp_w32_fail();
 }
 
+/* fchmodat(AT_FDCWD, path, mode, flags): a link has no mode of its own, so
+   AT_SYMLINK_NOFOLLOW on one is refused, as Linux refuses it */
+int sp_w32_fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
+  (void)dirfd;
+  if (flags & AT_SYMLINK_NOFOLLOW) {
+    struct sp_w32_stat st;
+    if (sp_w32_lstat(path, &st) != 0) return -1;
+    if (S_ISLNK(st.st_mode)) { errno = ENOTSUP; return -1; }
+  }
+  return sp_w32_chmod(path, mode);
+}
+
 int mkfifo(const char *path, mode_t mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
 
 /* utimensat(AT_FDCWD, path, times, flags): the access and write times */
@@ -1145,9 +1197,23 @@ int dprintf(int fd, const char *fmt, ...) {
 
 /* the UCRT's stream internals, exported for exactly this */
 _CRTIMP errno_t __cdecl _get_stream_buffer_pointers(FILE *, char ***, char ***, int **);
+/* Whether a stream is reading. The UCRT's count is what is left in the
+   buffer either way -- unread bytes on a read, free space on a write -- so
+   only the stream's _IOREAD flag tells them apart. The UCRT's FILE is
+   opaque; its layout (__crt_stdio_stream_data: _ptr, _base, _cnt, _flags)
+   is checked against the count pointer the UCRT hands out, and a stream
+   laid out otherwise counts as reading, as every stream did before. */
+struct sp_w32_crt_stream { char *ptr; char *base; int cnt; long flags; };
+#define SP_W32_IOREAD 0x0001
+static int sp_w32_stream_reading(FILE *f, int *count) {
+  struct sp_w32_crt_stream *st = (struct sp_w32_crt_stream *)f;
+  if ((void *)&st->cnt != (void *)count) return 1;
+  return (st->flags & SP_W32_IOREAD) != 0;
+}
 size_t __freadahead(FILE *f) {
   char **base = NULL, **ptr = NULL; int *count = NULL;
   if (_get_stream_buffer_pointers(f, &base, &ptr, &count) != 0 || !count) return 0;
+  if (!sp_w32_stream_reading(f, count)) return 0;   /* a write buffer's free space */
   return *count > 0 ? (size_t)*count : 0;
 }
 size_t __fpending(FILE *f) {
@@ -1370,6 +1436,18 @@ struct passwd *getpwnam(const char *name) {
 }
 struct group *getgrgid(gid_t gid) { (void)gid; errno = 0; return NULL; }
 struct group *getgrnam(const char *name) { (void)name; errno = 0; return NULL; }
+/* the walks of the two databases: the one user getpwuid knows, and no group */
+static int sp_w32_pw_walked;
+void setpwent(void) { sp_w32_pw_walked = 0; }
+void endpwent(void) { sp_w32_pw_walked = 0; }
+struct passwd *getpwent(void) {
+  if (sp_w32_pw_walked) return NULL;
+  sp_w32_pw_walked = 1;
+  return sp_w32_me();
+}
+void setgrent(void) {}
+void endgrent(void) {}
+struct group *getgrent(void) { return NULL; }
 
 uid_t getuid(void) { return 0; }
 uid_t geteuid(void) { return 0; }
@@ -1989,15 +2067,22 @@ int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t 
 
 /* exec: Windows cannot replace a process image, so the program runs as a
    child with this process's standard handles and this process exits with
-   its status when it ends -- what the MSVC runtime's _exec does. */
+   its status when it ends -- what the MSVC runtime's _exec does. Output
+   still in a stdio buffer is lost, as execve loses it: nothing is flushed,
+   and the process ends by TerminateProcess, since even _exit lets the
+   UCRT's DLL detach flush every stream. */
+static void sp_w32_exec_exit(int code) {
+  TerminateProcess(GetCurrentProcess(), (UINT)code);
+  _exit(code);
+}
 static int sp_w32_exec(const char *path, int search, char *const argv[], char *const envp[]) {
   pid_t pid;
-  fflush(NULL);
   int rc = sp_w32_spawn(&pid, path, search, NULL, NULL, argv, envp);
   if (rc != 0) { errno = rc; return -1; }
   int st = 0;
-  if (waitpid(pid, &st, 0) < 0) _exit(127);
-  _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+  if (waitpid(pid, &st, 0) < 0) sp_w32_exec_exit(127);
+  sp_w32_exec_exit(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+  return -1;
 }
 int sp_w32_execvp(const char *file, char *const argv[]) { return sp_w32_exec(file, 1, argv, NULL); }
 int sp_w32_execv(const char *path, char *const argv[]) { return sp_w32_exec(path, 0, argv, NULL); }
@@ -3038,6 +3123,42 @@ struct tm *sp_w32_gmtime_r(const time_t *t, struct tm *o) {
   o->tm_yday = (int)(days - sp_w32_days_from_civil(y, 1, 1));
   o->tm_isdst = 0;
   return o;
+}
+
+/* tzset(3). A POSIX TZ string is "std offset [dst [offset]][,rule]", the
+   offsets hours west of UTC; the DST one defaults to an hour less than the
+   standard one. The UCRT's _tzset reads the names and the standard offset,
+   applies its US rule for DST, and keeps whatever DST bias it had: set it
+   from the string. (A rule after the names is the UCRT's to apply.) */
+static int sp_w32_tz_name(const char **p) {
+  const char *s = *p;
+  if (*s == '<') { const char *e = strchr(s, '>'); if (!e) return 0; *p = e + 1; return 1; }
+  while ((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z')) s++;
+  if (s - *p < 3) return 0;
+  *p = s;
+  return 1;
+}
+static int sp_w32_tz_off(const char **p, long *out) {
+  const char *s = *p;
+  long sign = 1, h, m = 0, sec = 0;
+  if (*s == '+' || *s == '-') { if (*s == '-') sign = -1; s++; }
+  if (*s < '0' || *s > '9') return 0;
+  h = strtol(s, (char **)&s, 10);
+  if (*s == ':') { m = strtol(s + 1, (char **)&s, 10); if (*s == ':') sec = strtol(s + 1, (char **)&s, 10); }
+  *out = sign * (h * 3600 + m * 60 + sec);
+  *p = s;
+  return 1;
+}
+void sp_w32_tzset(void) {
+  _tzset();
+  const char *tz = getenv("TZ");
+  int daylight = 0;
+  _get_daylight(&daylight);
+  if (!tz || !*tz || *tz == ':' || !daylight) return;
+  const char *p = tz;
+  long std_off, dst_off;
+  if (!sp_w32_tz_name(&p) || !sp_w32_tz_off(&p, &std_off) || !sp_w32_tz_name(&p)) return;
+  _dstbias = sp_w32_tz_off(&p, &dst_off) ? dst_off - std_off : -3600L;
 }
 
 /* the UCRT's own range for its local-time conversions */

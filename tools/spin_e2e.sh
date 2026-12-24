@@ -3,6 +3,10 @@
 # offline -> test, all hermetic (file:// git remote, scratch HOME cache).
 # Usage: tools/spin_e2e.sh <spin-binary>   (run from the repo root)
 set -e
+# The fixture repositories are scratch: the user's own git settings (a signing key whose
+# agent may be locked) must not reach their commits and tags, nor spin's own git calls.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
+       GIT_CONFIG_KEY_1=tag.gpgsign GIT_CONFIG_VALUE_1=false
 
 SPIN=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 WORK=$(mktemp -d /tmp/spin-e2e.XXXXXX)
@@ -28,6 +32,70 @@ cd app
 
 expect "scaffold run" "Hello from app" "$("$SPIN" run 2>&1 | tail -1)"
 
+# --- the allocator is found where pkg-config says it is -------------------------
+# `[package] allocator` links as a bare -l<name>, which the linker looks for
+# only in its default directories; Homebrew's jemalloc on Apple Silicon lives
+# in /opt/homebrew/lib, outside them, and failed to link although installed.
+# spin puts pkg-config's -L directories into its flags as --link -L<dir>. A
+# stand-in library in a directory no linker searches, and a stand-in
+# pkg-config that knows it, make the case portable. The directory has a space
+# in its name, which pkg-config writes escaped ("lib\ dir"), and the build
+# inherits a LIBRARY_PATH with an apostrophe in it; neither may break the
+# lookup or the command it ends up in.
+mkdir -p "$WORK/alloc/lib dir" "$WORK/alloc/bin"
+printf 'int spin_e2e_fake_allocator;\n' > "$WORK/alloc/fake.c"
+${CC:-cc} -c "$WORK/alloc/fake.c" -o "$WORK/alloc/fake.o"
+ar rcs "$WORK/alloc/lib dir/libspine2efakealloc.a" "$WORK/alloc/fake.o"
+cat > "$WORK/alloc/bin/pkg-config" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "--libs-only-L spine2efakealloc" ] && { echo "-L$WORK/alloc/lib\\\\ dir"; exit 0; }
+exit 1
+EOF
+chmod +x "$WORK/alloc/bin/pkg-config"
+"$WORK/alloc/bin/pkg-config" --libs-only-L spine2efakealloc | grep -q 'lib\\ dir$' ||
+  fail "allocator: stand-in pkg-config does not escape the space"
+cp spin.toml spin.toml.orig
+printf '\n[package]\nallocator = "spine2efakealloc"\n' >> spin.toml
+"$SPIN" clean >/dev/null
+if env -u LIBRARY_PATH "$SPIN" build >/dev/null 2>&1; then
+  fail "allocator: linked a library nothing says where to find"
+fi
+PATH="$WORK/alloc/bin:$PATH" LIBRARY_PATH="$WORK/alloc/it's elsewhere" "$SPIN" build >/dev/null 2>&1 ||
+  fail "allocator: not found in the directory pkg-config reports"
+expect "allocator run" "Hello from app" "$(./build/bin/app 2>&1 | tail -1)"
+# `spin flags` carries the directory beside the library, so a driver that
+# compiles with the printed flags links what `spin build` links.
+PATH="$WORK/alloc/bin:$PATH" "$SPIN" flags > "$WORK/alloc/flags.out" 2>/dev/null
+grep -q -- "--link -lspine2efakealloc --link '-L$WORK/alloc/lib dir'" "$WORK/alloc/flags.out" ||
+  fail "allocator: spin flags does not carry the library's directory: $(cat "$WORK/alloc/flags.out")"
+SPINEL_BIN=$(dirname "$SPIN")/spinel
+eval "env -u LIBRARY_PATH \"\$SPINEL_BIN\" bin/app.rb $(cat "$WORK/alloc/flags.out") -o \"\$WORK/alloc/driver\"" >/dev/null 2>&1 ||
+  fail "allocator: a driver compiling with spin flags did not link"
+expect "allocator driver run" "Hello from app" "$("$WORK/alloc/driver" 2>&1 | tail -1)"
+# A directory of plain path characters is printed bare: $(spin flags) splits it.
+ln -s "$WORK/alloc/lib dir" "$WORK/alloc/plainlib"
+cat > "$WORK/alloc/bin/pkg-config" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "--libs-only-L spine2efakealloc" ] && { echo "-L$WORK/alloc/plainlib"; exit 0; }
+exit 1
+EOF
+env -u LIBRARY_PATH "$SPINEL_BIN" bin/app.rb $(PATH="$WORK/alloc/bin:$PATH" "$SPIN" flags 2>/dev/null) -o "$WORK/alloc/driver2" >/dev/null 2>&1 ||
+  fail "allocator: the words of spin flags did not link with a plain directory"
+# The directory is the build host's: a pack does not carry it.
+PATH="$WORK/alloc/bin:$PATH" "$SPIN" pack >/dev/null 2>&1 || fail "allocator: pack failed"
+if grep -rq "alloc/plainlib" build/pack; then fail "allocator: the pack holds the host's library directory"; fi
+# Not a library name: refused before anything reaches a shell.
+mv spin.toml.orig spin.toml
+cp spin.toml spin.toml.orig
+printf '\n[package]\nallocator = "x; touch %s/alloc/ran #"\n' "$WORK" >> spin.toml
+if PATH="$WORK/alloc/bin:$PATH" "$SPIN" build >"$WORK/alloc/bad.out" 2>&1; then
+  fail "allocator: built with an allocator that is not a library name"
+fi
+grep -q 'is not a library name' "$WORK/alloc/bad.out" || fail "allocator: no message for a non-name allocator"
+[ ! -e "$WORK/alloc/ran" ] || fail "allocator: a non-name allocator reached a shell"
+mv spin.toml.orig spin.toml
+"$SPIN" clean >/dev/null
+
 # --- `--` with no target ahead of it names every target, not `--` itself --------
 # `spin build -- --profile` passes a compiler flag and names no target. The
 # flag has to reach the compiler and every bin has to build; naming `--` as the
@@ -44,12 +112,49 @@ expect "scaffold run" "Hello from app" "$("$SPIN" run 2>&1 | tail -1)"
 # `spin build -- -c` used to write C SOURCE over build/bin/<target>, keep its
 # executable bit and exit 0, so nothing said the binary was gone.
 "$SPIN" build >/dev/null 2>&1 || fail "build before emit-only check: exited non-zero"
-before=$(head -c 4 build/bin/app | od -An -c | tr -d ' \n')
+before=$(od -An -c -N 4 build/bin/app | tr -d ' \n')
 "$SPIN" build -- -c >/dev/null 2>&1 && fail "build -- -c: exited zero"
 [ -f build/bin/app ] || fail "build -- -c: removed the binary"
-after=$(head -c 4 build/bin/app | od -An -c | tr -d ' \n')
+after=$(od -An -c -N 4 build/bin/app | tr -d ' \n')
 expect "build -- -c leaves the binary" "$before" "$after"
 "$SPIN" clean >/dev/null
+
+# --- `spin test -- <flags>` passes compiler flags --------------------------------
+# `spin test` passed the compiler -O 1 and the project's flags, and dropped the
+# words after `--`. A run with flags builds into build/test-flags/ and compiles
+# each time: with the inputs backdated, a reused binary would pass the
+# default-mode run after the promote run, or print "(cached)".
+printf 'x = 4611686018427387904 + ARGV.size\nputs x * 4\n' > test/ovf_test.rb
+printf '18446744073709551616\n' > test/ovf_test.rb.expected
+find . -path ./build -prune -o -type f -exec touch -t 200001010000 {} +
+expect "test (default mode raises)" "0/1 passed" "$("$SPIN" test ovf_test.rb 2>&1 | tail -1)"
+expect "test -- <flag>" "1/1 passed" "$("$SPIN" test ovf_test.rb -- --int-overflow=promote 2>&1 | tail -1)"
+[ -x build/test-flags/ovf_test ] || fail "test -- <flag>: no binary in build/test-flags/"
+expect "test -- <flag> (compiled again)" "ok   ovf_test.rb" "$("$SPIN" test ovf_test.rb -- --int-overflow=promote 2>&1 | grep '^ok')"
+expect "test (default mode after -- <flag>)" "0/1 passed" "$("$SPIN" test ovf_test.rb 2>&1 | tail -1)"
+"$SPIN" test ovf_test.rb -- -c >/dev/null 2>&1 && fail "test -- -c: exited zero"
+rm -f test/ovf_test.rb test/ovf_test.rb.expected
+# A word after `--` is one word to the compiler: a directory whose name has
+# spaces and ` -c ` in it, through the shell (build) and through xargs (test).
+mkdir -p "$WORK/inc -c dir"
+printf 'def helper = "h"\n' > "$WORK/inc -c dir/helper.rb"
+printf 'require "helper"\nputs helper\n' > test/inc_test.rb
+printf 'h\n' > test/inc_test.rb.expected
+expect "test -- -I <dir with a space>" "1/1 passed" "$("$SPIN" test inc_test.rb -- -I "$WORK/inc -c dir" 2>&1 | tail -1)"
+cp test/inc_test.rb bin/inc.rb
+"$SPIN" build inc -- -I "$WORK/inc -c dir" >/dev/null 2>&1 || fail "build -- -I <dir with a space>: exited non-zero"
+expect "build -- -I <dir with a space>" "h" "$(build/bin/inc)"
+"$SPIN" clean >/dev/null
+rm -rf bin/inc.rb test/inc_test.rb test/inc_test.rb.expected "$WORK/inc -c dir"
+
+# --- a manifest key outside the keys spin reads gets a warning on stderr ----------
+# `[build] spinel-flags` left the build as it was, and stderr was empty.
+cp spin.toml spin.toml.orig
+printf '[package]\nname = "app"\nversion = "0.1.0"\n' >> spin.toml
+[ -z "$("$SPIN" flags 2>&1 >/dev/null)" ] || fail "manifest of keys spin reads: warned"
+printf '\n[build]\nspinel-flags = ["--int-overflow=wrap"]\n' >> spin.toml
+"$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[build\] spinel-flags is ignored' || fail "unread manifest key: no warning"
+mv spin.toml.orig spin.toml
 
 # --- library package (path dependency) --------------------------------------------
 cd "$WORK"
@@ -69,7 +174,7 @@ git init -q
 printf '[package]\nname = "greet"\n' > spin.toml
 printf 'module Greet\n  def self.hi(n) = "hi " + n\nend\n' > greet.rb
 git add spin.toml greet.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm init
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm init
 cd "$WORK/app"
 
 printf '[package]\nname = "app"\n\n[dependencies]\nansi = { path = "../spinel-ansi" }\ngreet = { git = "file://%s/gitgem" }\n' "$WORK" > spin.toml
@@ -161,6 +266,46 @@ esac
 expect "test via an empty PATH component" "1/1 passed" "$(echo "$OUT" | tail -1)"
 cd "$WORK/app"; rm -rf "$WORK/stale" "$WORK/decoy"
 
+# A runtime archive can change while bin/spinel and every Ruby input stay
+# untouched. Use a private toolchain copy: changing a shared install's mtimes
+# would race with the other gate legs. Only the selected archive is newer
+# than each backdated application/test binary.
+for layout in checkout installed; do
+cd "$WORK"
+"$SPIN" new runtime_stale >/dev/null
+cd runtime_stale
+printf 'puts "runtime test"\n' > test/runtime_test.rb
+DEPS=$("$SPIN" flags --deps)
+COMPILER=${DEPS%% *}
+TOOLCHAIN=$(dirname "$COMPILER")
+[ -f "$TOOLCHAIN/lib/libspinel_rt.a" ] || TOOLCHAIN=$(dirname "$TOOLCHAIN")
+PRIVATE_BIN="$WORK/runtime-toolchain"
+[ "$layout" = installed ] || PRIVATE_BIN="$PRIVATE_BIN/bin"
+mkdir -p "$PRIVATE_BIN"
+cp "$SPIN" "$PRIVATE_BIN/spin"
+cp "$COMPILER" "$PRIVATE_BIN/spinel"
+cp -R "$TOOLCHAIN/lib" "$WORK/runtime-toolchain/lib"
+cp -R "$TOOLCHAIN/builtins" "$WORK/runtime-toolchain/builtins"
+ISOLATED="$PRIVATE_BIN/spin"
+find "$WORK/runtime-toolchain" -type f -exec touch -t 200001010000 {} +
+"$ISOLATED" build >/dev/null 2>&1 || fail "runtime freshness: initial build"
+"$ISOLATED" test --regen >/dev/null 2>&1 || fail "runtime freshness: initial test"
+find . -path ./build -prune -o -type f -exec touch -t 200001010000 {} +
+for archive in libspinel_rt.a libspinel_rt_mt.a; do
+  touch -t 200001010000 "$WORK/runtime-toolchain/lib/"libspinel_rt*.a
+  touch -t 200001010001 build/bin/runtime_stale
+  touch -t 200001010002 "$WORK/runtime-toolchain/lib/$archive"
+  OUT=$("$ISOLATED" build 2>&1) || fail "runtime freshness: build after $archive"
+  case "$OUT" in *"(up to date)"*) fail "build reused a binary older than $archive" ;; esac
+  expect "runtime freshness: rebuilt answer" "Hello from runtime_stale" "$(build/bin/runtime_stale)"
+  find build/test -type f ! -name '*.expected' -exec touch -t 200001010001 {} +
+  OUT=$("$ISOLATED" test 2>&1) || fail "runtime freshness: test after $archive"
+  case "$OUT" in *"(cached)"*) fail "test reused a binary older than $archive" ;; esac
+done
+cd "$WORK/app"
+rm -rf "$WORK/runtime_stale" "$WORK/runtime-toolchain"
+done
+
 # a build that FAILS must not be reported ok by the run phase: a failed compile
 # leaves the previous binary where it was, and File.exist? read that as "it
 # built", so `spin test` printed the parse error and then ran the executable an
@@ -174,6 +319,70 @@ expect "test (broken build is not ok)" "0/1 passed" "$(printf '%s\n' "$out" | ta
 case "$out" in *"ok   stale_test.rb"*) fail "broken build still reported ok" ;; esac
 if [ "$status" = "0" ]; then fail "broken build exited 0"; fi
 rm -f test/stale_test.rb test/stale_test.rb.expected
+
+# a test that exits non-zero fails although its output is the snapshot;
+# `spin test` read the output and dropped the exit status
+printf 'puts "first"\nexit 3\n' > test/status_test.rb
+printf 'first\n' > test/status_test.rb.expected
+out=$("$SPIN" test status_test.rb 2>&1) && fail "test exiting 3 with the snapshot's output: spin test exited 0"
+expect "test (exit status 3)" "0/1 passed" "$(printf '%s\n' "$out" | tail -1)"
+case "$out" in *"FAIL status_test.rb (exit status 3)"*) ;; *) fail "exit status 3: no status in the FAIL line" ;; esac
+case "$out" in *"--- expected"*) fail "exit status 3: printed a diff of equal output" ;; esac
+printf 'puts "second"\nexit 3\n' > test/status_test.rb
+out=$("$SPIN" test status_test.rb 2>&1) && fail "test exiting 3 with other output: spin test exited 0"
+case "$out" in *"FAIL status_test.rb (exit status 3)"*"--- actual"*) ;; *) fail "exit status 3 with other output: no status or no diff" ;; esac
+printf 'puts "first"\n$stdout.flush\nProcess.kill("KILL", Process.pid)\n' > test/status_test.rb
+out=$("$SPIN" test status_test.rb 2>&1) && fail "test killed by a signal: spin test exited 0"
+# sh runs the test: a shell that forks it exits 137 for the signal
+case "$out" in *"FAIL status_test.rb (signal 9)"*|*"FAIL status_test.rb (exit status 137)"*) ;; *) fail "signal 9: no signal in the FAIL line" ;; esac
+printf 'puts "first"\nexit 0\n' > test/status_test.rb
+expect "test (exit status 0)" "1/1 passed" "$("$SPIN" test status_test.rb 2>&1 | tail -1)"
+rm -f test/status_test.rb test/status_test.rb.expected
+
+# a test that exits 77 is skipped: spin test prints the line the test wrote
+# after the test name, the summary counts the skip apart, and a skip alone
+# leaves the exit status 0
+printf 'puts "needs a server"\nexit 77\n' > test/skip_test.rb
+printf 'served\n' > test/skip_test.rb.expected
+out=$("$SPIN" test skip_test.rb 2>&1) || fail "skip: exited non-zero"
+expect "test (skip)" "0/0 passed, 1 skipped" "$(printf '%s\n' "$out" | tail -1)"
+case "$out" in *"skip skip_test.rb: needs a server"*) ;; *) fail "skip: no skip line" ;; esac
+# with no snapshot, where CRuby exits 77 for the same program
+rm -f test/skip_test.rb.expected
+out=$("$SPIN" test skip_test.rb 2>&1) || fail "skip with no snapshot: exited non-zero"
+expect "test (skip, no snapshot)" "0/0 passed, 1 skipped" "$(printf '%s\n' "$out" | tail -1)"
+# --regen leaves the snapshot of a test that CRuby skips as it was
+printf 'served\n' > test/skip_test.rb.expected
+out=$("$SPIN" test --regen skip_test.rb 2>&1) || fail "regen of a skip: exited non-zero"
+expect "regen (skip)" "skip skip_test.rb: needs a server" "$out"
+expect "regen (skip) snapshot" "served" "$(cat test/skip_test.rb.expected)"
+expect "regen leaves no capture file" "" "$(ls build/test/*.regen 2>/dev/null)"
+# --regen stops where the capture file cannot be written: the snapshot is
+# kept and the message names the test (a user other than root only)
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 build/test
+  out=$("$SPIN" test --regen skip_test.rb 2>&1) && { chmod 755 build/test; fail "regen with build/test read-only exited 0"; }
+  chmod 755 build/test
+  case "$out" in *"cannot capture the output of test/skip_test.rb"*) ;; *) fail "regen read-only: got [$out]" ;; esac
+  expect "regen read-only snapshot" "served" "$(cat test/skip_test.rb.expected)"
+fi
+# output of two lines follows the skip line; empty output leaves the reason out
+printf 'puts "needs a server"\nputs "found none"\nexit 77\n' > test/skip_test.rb
+out=$("$SPIN" test skip_test.rb 2>&1) || fail "skip with two lines: exited non-zero"
+case "$out" in *"skip skip_test.rb
+needs a server
+found none
+0/0 passed, 1 skipped") ;; *) fail "skip with two lines: got [$out]" ;; esac
+printf 'exit 77\n' > test/skip_test.rb
+out=$("$SPIN" test skip_test.rb 2>&1) || fail "skip with empty output: exited non-zero"
+case "$out" in *"skip skip_test.rb
+0/0 passed, 1 skipped") ;; *) fail "skip with empty output: got [$out]" ;; esac
+# a skip beside a failure: the run exits 1 and the ratio leaves the skip out
+printf 'puts "second"\n' > test/status_test.rb
+printf 'first\n' > test/status_test.rb.expected
+out=$("$SPIN" test skip_test.rb status_test.rb 2>&1) && fail "skip beside a failure exited 0"
+expect "test (skip beside a failure)" "0/1 passed, 1 skipped" "$(printf '%s\n' "$out" | tail -1)"
+rm -f test/skip_test.rb test/skip_test.rb.expected test/status_test.rb test/status_test.rb.expected
 
 # a large test/ directory: enumerating ~60 entries allocates enough to GC
 # mid-glob, which swept the unrooted result array (heap corruption before
@@ -220,7 +429,54 @@ echo "$OUT" | grep -q "^cc fast/fast_ext.c$" || fail "touched .c not recompiled"
 OUT=$(CC="env ${CC:-cc}" "$SPIN" run 2>&1)
 expect "carried-C with a wrapped CC" "40" "$(echo "$OUT" | tail -1)"
 
-# --- unresolved require is a hard error (spin sets SPINEL_REQUIRE_GATE) ---------
+# --- one version, two commits: each project keeps its own pin ------------------------
+# The caches were named by version alone, so a second project's fetch replaced the first
+# one's sources, and its carried C could link the object of the other commit.
+(
+  cd "$WORK"
+  git_c() { git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e "$@"; }
+  mkdir twin && cd twin && git init -q
+  printf '[package]\nname = "twin"\nversion = "1.0.0"\nsources = ["*.c"]\n' > spin.toml
+  printf 'module Twin\n  ffi_func :twin_n, [:int], :int\n  def self.rev = "a"\nend\n' > twin.rb
+  printf '#include <stdint.h>\nintptr_t twin_n(intptr_t x) { return x + 1; }\n' > twin_ext.c
+  git add . && git_c commit -qm a
+  cd "$WORK"
+  for app in twin_a twin_b; do
+    mkdir -p "$app/bin"
+    printf '[package]\nname = "%s"\n\n[dependencies]\ntwin = { git = "file://%s/twin" }\n' "$app" "$WORK" > "$app/spin.toml"
+    printf 'require "twin"\nputs "#{Twin.rev} #{Twin.twin_n(10)}"\n' > "$app/bin/$app.rb"
+  done
+  (cd twin_a && "$SPIN" lock >/dev/null)
+  sed 's/"a"/"b"/' twin/twin.rb > twin.tmp && mv twin.tmp twin/twin.rb
+  sed 's/x + 1/x + 2/' twin/twin_ext.c > twin.tmp && mv twin.tmp twin/twin_ext.c
+  (cd twin && git_c commit -qam b)
+  (cd twin_b && "$SPIN" lock >/dev/null)
+  expect "the first commit" "a 11" "$(cd twin_a && "$SPIN" run 2>&1 | tail -1)"
+  expect "the second commit" "b 12" "$(cd twin_b && "$SPIN" run 2>&1 | tail -1)"
+  (cd twin_a && "$SPIN" clean >/dev/null)
+  expect "the first commit again, offline" "a 11" "$(cd twin_a && SPIN_OFFLINE=1 "$SPIN" run 2>&1 | tail -1)"
+)
+
+# --- a `spinel --emit-rbs` dump in the tree seeds no build -----------------------
+# Run at the project root it writes <name>.rbs there, and spin, which seeds the
+# build with every .rbs in the tree, built from the compiler's own guess: an
+# Array[Integer] parameter that raised on the String a second caller passes.
+# The package's own sidecars still seed it: a broken one still stops the build.
+(
+  cd "$WORK"
+  "$SPIN" new sigdump >/dev/null
+  cd sigdump
+  printf 'def app(o) = o << "!"\np app([1, 2])\np app(+"ok")\n' > bin/sigdump.rb
+  "$COMPILER" bin/sigdump.rb --emit-rbs >/dev/null 2>&1 || fail "sigdump: --emit-rbs"
+  [ -f sigdump.rbs ] || fail "sigdump: --emit-rbs wrote no sigdump.rbs"
+  OUT=$("$SPIN" run 2>"$WORK/sigdump.err" | tail -2 | tr '\n' ' ')
+  expect "an --emit-rbs dump seeded the build" '[1, 2, "!"] "ok!" ' "$OUT"
+  grep -q "sigdump.rbs is spinel's --emit-rbs output" "$WORK/sigdump.err" || fail "sigdump: the dump left out quietly"
+  printf 'class (\n' > own.rbs
+  if "$SPIN" build >/dev/null 2>&1; then fail "sigdump: an own sidecar beside the dump seeded nothing"; fi
+)
+
+# --- unresolved require is a hard error (spin sets SPINEL_STRICT_REQUIRE) ---------
 printf 'require "nosuchgem"\nputs 1\n' > bin/broken.rb
 if "$SPIN" build broken >/dev/null 2>"$WORK/gate.err"; then
   fail "unresolved require compiled anyway"
@@ -256,12 +512,12 @@ git init -q
 printf '[package]\nname = "hello"\nversion = "1.0.0"\n' > spin.toml
 printf 'module Hello\n  def self.greet = "hello v1"\nend\n' > hello.rb
 git add spin.toml hello.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
 SHA1=$(git rev-parse HEAD)
 printf '[package]\nname = "hello"\nversion = "1.1.0"\n' > spin.toml
 printf 'module Hello\n  def self.greet = "hello v11"\nend\n' > hello.rb
 git add spin.toml hello.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v11
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v11
 SHA2=$(git rev-parse HEAD)
 cd "$WORK"
 mkdir -p index/packages
@@ -269,7 +525,7 @@ cd index
 git init -q
 printf 'name = "hello"\nrepo = "file://%s/hello"\n\n[[release]]\nversion = "1.0.0"\nref = "%s"\n\n[[release]]\nversion = "1.1.0"\nref = "%s"\n' "$WORK" "$SHA1" "$SHA2" > packages/hello.toml
 git add packages
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm seed
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm seed
 cd "$WORK"
 export SPIN_INDEX="file://$WORK/index"
 "$SPIN" new idxapp >/dev/null
@@ -290,9 +546,40 @@ printf '[package]\nname = "idxapp"\n\n[dependencies]\n' > spin.toml
 grep -q '^hello = "~> 1.0"$' spin.toml || fail "spin add --version didn't write the constraint"
 "$SPIN" lock >/dev/null
 "$SPIN" vendor >/dev/null
-rm -rf "$XDG_CACHE_HOME/spin/packages" "$XDG_CACHE_HOME/spin/index"
+rm -rf "$XDG_CACHE_HOME/spin/packages" "$XDG_CACHE_HOME"/spin/index*
 "$SPIN" clean >/dev/null
 expect "index offline (locked, vendored)" "hello v1" "$(SPIN_OFFLINE=1 "$SPIN" run 2>&1 | tail -1)"
+unset SPIN_INDEX
+
+# --- index cache per URL: SPIN_INDEX never reads another index's clone ---------
+# One cache directory served every URL, so after one index was cloned, setting
+# SPIN_INDEX to another read the first -- and `publish --direct` pushed to it.
+cd "$WORK"
+git clone -q index index2
+printf 'name = "hello"\nrepo = "file://%s/hello"\n\n[[release]]\nversion = "1.0.0"\nref = "%s"\n' "$WORK" "$SHA1" > index2/packages/hello.toml
+git -C index2 -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "1.0.0 only"
+export SPIN_INDEX="file://$WORK/index"
+"$SPIN" search hell | grep -q "^hello 1.1.0 " || fail "first index not read"
+export SPIN_INDEX="file://$WORK/index2"
+"$SPIN" search hell | grep -q "^hello 1.0.0 " || fail "SPIN_INDEX switch read the previous index's cache"
+export SPIN_INDEX="file://$WORK/index"
+"$SPIN" search hell | grep -q "^hello 1.1.0 " || fail "switching SPIN_INDEX back read the other index's cache"
+# A cache cloned from another index (one directory used to serve every URL) is
+# re-cloned online and refused offline, never read.
+IDXC=""
+for c in "$XDG_CACHE_HOME"/spin/index*; do
+  [ "$(git -C "$c" remote get-url origin)" = "file://$WORK/index" ] && IDXC="$c"
+done
+[ -n "$IDXC" ] || fail "no cache directory cloned from the index"
+rm -rf "$IDXC"
+git clone -q "file://$WORK/index2" "$IDXC"
+"$SPIN" new offapp >/dev/null
+cd offapp
+printf '[package]\nname = "offapp"\n\n[dependencies]\nhello = ">= 1.0"\n' > spin.toml
+OUT=$(SPIN_OFFLINE=1 "$SPIN" lock 2>&1 || true)
+echo "$OUT" | grep -q "cached index is file://$WORK/index2" || fail "offline read a foreign cache: $OUT"
+"$SPIN" search hell | grep -q "^hello 1.1.0 " || fail "a foreign cache was read, not re-cloned"
+cd "$WORK"
 unset SPIN_INDEX
 
 # --- publish (M4): validations + --direct into the index -------------------------
@@ -305,7 +592,7 @@ printf '[package]\nname = "publib"\nversion = "0.1.0"\n' > spin.toml
 printf 'module Publib\n  def self.hi = "hi"\nend\n' > publib.rb
 git init -q
 git add spin.toml publib.rb .gitignore
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm v1
 git init -q --bare "$WORK/publib-remote.git"
 git remote add origin "$WORK/publib-remote.git"
 git push -q origin HEAD
@@ -313,9 +600,23 @@ git fetch -q origin
 OUT=$("$SPIN" publish --direct --repo https://example.com/you/spinel-publib 2>&1) \
   && fail "publish without tests must be refused"
 echo "$OUT" | grep -q "publish requires tests" || fail "missing-tests message"
+# a run in which every test skips returns normally, and is not a pass
+printf 'puts "needs a server"\nexit 77\n' > test/skip_only_test.rb
+git add test/skip_only_test.rb
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm "a test that skips"
+git push -q origin HEAD
+git fetch -q origin
+OUT=$("$SPIN" publish --direct --repo https://example.com/you/spinel-publib 2>&1) \
+  && fail "publish with every test skipped must be refused"
+echo "$OUT" | grep -q "every test skipped" || fail "all-skipped message: got [$OUT]"
+git rm -q test/skip_only_test.rb
+mkdir -p test
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm "drop the skipping test"
+git push -q origin HEAD
+git fetch -q origin
 printf 'require "publib"\nputs Publib.hi\n' > test/hi_test.rb
 git add test/hi_test.rb
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm tests
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm tests
 git push -q origin HEAD
 git fetch -q origin
 expect "publish --direct" "published publib 0.1.0 (direct)" "$("$SPIN" publish --direct --repo https://example.com/you/spinel-publib 2>&1 | tail -1)"
@@ -329,14 +630,14 @@ echo "$OUT" | grep -q "already in the index" || fail "duplicate message"
 # native object cache -- whose directory is the version AS WRITTEN -- then
 # split in two. Same shape as "2026.9.8" against "2026.09.08".
 sed 's/^version = "0.1.0"$/version = "0.1"/' spin.toml > spin.toml.t && mv spin.toml.t spin.toml
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "respell the version"
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "respell the version"
 git push -q origin HEAD
 git fetch -q origin
 OUT=$("$SPIN" publish --direct --repo https://example.com/you/spinel-publib 2>&1) \
   && fail "a respelled version must be refused as the duplicate it is"
 echo "$OUT" | grep -q "which is the same version" || fail "respelled-duplicate message"
 sed 's/^version = "0.1"$/version = "0.1.0"/' spin.toml > spin.toml.t && mv spin.toml.t spin.toml
-git -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "restore the version"
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam "restore the version"
 git push -q origin HEAD
 git fetch -q origin
 OUT=$("$SPIN" publish --direct --repo https://example.com/other/spinel-publib 2>&1) \
@@ -350,12 +651,12 @@ grep -q '^result = "pass"$' "$WORK/index/packages/publib.toml" || fail "probe re
 REV=$(cd "$WORK" && "$(dirname "$SPIN")/spinel" --version | awk '{print $3}' | tr -d '()')
 printf '\n[[probe]]\nversion = "0.1.0"\nspinel = "%s"\nresult = "fail"\ndetail = "e2e-injected"\ndate = "2026-01-01"\n' "$REV" >> "$WORK/index/packages/publib.toml"
 git -C "$WORK/index" add packages/publib.toml
-git -C "$WORK/index" -c user.email=spin@e2e -c user.name=spin-e2e commit -qm failprobe
+git -C "$WORK/index" -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm failprobe
 cd "$WORK"
 "$SPIN" new probeapp >/dev/null
 cd probeapp
 printf '[package]\nname = "probeapp"\n\n[dependencies]\npublib = "0.1.0"\n' > spin.toml
-rm -rf "$XDG_CACHE_HOME/spin/index"
+rm -rf "$XDG_CACHE_HOME"/spin/index*
 OUT=$("$SPIN" fetch 2>&1 || true)
 echo "$OUT" | grep -q "recorded FAILING with this compiler build" || fail "exact-build fail probe didn't warn"
 unset SPIN_INDEX
@@ -411,7 +712,7 @@ printf 'require "mathx"\nputs Mathx.mx_add(20, 21)\n' > spinel-mathx/bin/mxdemo.
 
 # app-as-root: unconsented build is refused with instructions
 cd spinel-mathx
-OUT=$("$SPIN" build 2>&1) && fail "unconsented native build must be refused"
+OUT=$("$SPIN" build 2>&1 </dev/null) && fail "unconsented native build must be refused"
 echo "$OUT" | grep -q "declares a native build step" || fail "refusal message"
 echo "$OUT" | grep -q "allow-native-build" || fail "refusal hint"
 # consented: the patch applied to the scratch copy biases the sum by one
@@ -428,6 +729,12 @@ expect "feature-gated artifact count" "1" "$N_ART"
 OUT=$("$SPIN" run --allow-native-build 2>&1)
 echo "$OUT" | grep -q '^native mathx:' && fail "cached native build re-ran"
 expect "native cached rerun" "42" "$(echo "$OUT" | tail -1)"
+# `spin flags` on a cold cache runs the build step first; its progress, and what the build
+# tool prints, stay off stdout, which carries only the one line of flags
+rm -rf "$XDG_CACHE_HOME/spin/native"
+FLAGS=$("$SPIN" flags --allow-native-build 2>/dev/null)
+[ "$(printf '%s' "$FLAGS" | wc -l | tr -d ' ')" = "0" ] || fail "spin flags: native build step leaked onto stdout"
+case "$FLAGS" in *"--link "*libmx*) ;; *) fail "spin flags: native artifact missing from [$FLAGS]" ;; esac
 # a content change moves the key and rebuilds
 printf 'int mx_add(int a, int b) { return a + b; }\nint mx_two(void) { return 2; }\n' > vendor/mx/mx.c
 printf -- '--- a/mx.c\n+++ b/mx.c\n@@ -1,2 +1,2 @@\n-int mx_add(int a, int b) { return a + b; }\n+int mx_add(int a, int b) { return a + b + 1; }\n int mx_two(void) { return 2; }\n' > patches/01-bias.patch
@@ -447,7 +754,7 @@ cd nbconsumer
 # fetch never runs a native build (R2: packages compute nothing at fetch)
 "$SPIN" fetch >/dev/null 2>&1
 # unconsented dependent build is refused; `spin trust` records durable consent
-OUT=$("$SPIN" build 2>&1) && fail "unconsented dependent native build must be refused"
+OUT=$("$SPIN" build 2>&1 </dev/null) && fail "unconsented dependent native build must be refused"
 "$SPIN" trust mathx | grep -q '^trusted: mathx' || fail "spin trust"
 OUT=$("$SPIN" run 2>&1)
 expect "native lib-dependency run (patched)" "201" "$(echo "$OUT" | tail -1)"
@@ -641,8 +948,8 @@ FLAGS=$("$SPIN" flags 2>/dev/null)
 # stdout, which would splice `cc fast/fast_ext.c` into the flag string.
 [ "$(printf '%s' "$FLAGS" | wc -l | tr -d ' ')" = "0" ] || fail "spin flags: progress leaked onto stdout"
 case "$FLAGS" in
-  --require-gate*) ;;
-  *) fail "spin flags: does not carry the require gate spin build compiles under" ;;
+  --strict-require*) ;;
+  *) fail "spin flags: does not carry strict require spin build compiles under" ;;
 esac
 # Absolute throughout: the caller's working directory is its own tree.
 case "$FLAGS" in
@@ -703,6 +1010,32 @@ echo "$OUT" | grep -q "standalone.c is not named by \[package\] sources" ||
   fail "sources: the undeclared .c was dropped without saying so"
 echo "$OUT" | grep -q "cbits/helper.c is not named by \[package\] sources" ||
   fail "sources: the undeclared .c in a subdirectory was not reported"
+
+# An excluded directory is neither compiled nor reported, written with or
+# without a trailing slash.
+for ex in cbits cbits/; do
+  printf '[package]\nname = "excl"\nexclude = ["%s"]\n' "$ex" > spin.toml
+  OUT=$("$SPIN" run 2>&1) || fail "exclude $ex: did not build"
+  echo "$OUT" | grep -q "cbits/helper.c" && fail "exclude $ex: the excluded directory's .c was reported"
+done
+printf '[package]\nname = "excl"\nsources = ["./cbits/*.c"]\nexclude = ["./cbits/helper.c"]\n' > spin.toml
+OUT=$("$SPIN" run 2>&1) || fail "exclude ./cbits/helper.c: did not build"
+echo "$OUT" | grep -q "^cc .*helper.c$" && fail "exclude ./cbits/helper.c: the excluded source was compiled"
+echo "$OUT" | grep -q "matched no .c file" && fail "exclude ./cbits/helper.c: a glob whose matches are all excluded was reported as empty"
+# An excluded directory also removes the sources declared under it, and
+# leaves a sibling whose name starts with the same letters.
+mkdir -p cbits2
+printf 'int cbits2_unused(void) { return 8; }\n' > cbits2/other.c
+n=0
+for ex in cbits cbits/; do
+  n=$((n + 1))
+  rm -rf build
+  printf '[package]\nname = "excl"\nsources = ["cbits/*.c", "cbits2/*.c"]\nexclude = ["%s"]\n' "$ex" > spin.toml
+  OUT=$(XDG_CACHE_HOME="$WORK/cache-sibling$n" "$SPIN" run 2>&1) || fail "exclude $ex with sources: did not build"
+  echo "$OUT" | grep -q "^cc .*helper.c$" && fail "exclude $ex: a source declared under the excluded directory was compiled"
+  echo "$OUT" | grep -q "^cc .*other.c$" || fail "exclude $ex: the sibling directory cbits2 was excluded"
+done
+rm -rf cbits2
 
 # A glob is allowed -- it is the old behaviour, and the author owns it. What it
 # picks up beyond the sources is `exclude`'s job: that field now subtracts from
@@ -1053,7 +1386,9 @@ for host_flag in -Werror= -fmax-errors -fno-show-column -fno-diagnostics-show-ca
     fail "pack: Makefile carries the packer's own $host_flag"
 done
 # the build itself, with PATH holding no spinel and no spin
-( cd build/pack/packer && make -j4 >/dev/null 2>&1 ) || fail "pack: make in the pack"
+# (GNU make: a BSD's make is gmake)
+GMAKE=make; command -v gmake >/dev/null 2>&1 && GMAKE=gmake
+( cd build/pack/packer && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in the pack"
 OUT=$( cd build/pack/packer && ./packer 2>&1 | tail -2 | tr '\n' '|' )
 expect "pack builds from C alone and answers the same" "$REF" "$OUT"
 
@@ -1069,7 +1404,7 @@ exec ${CC:-cc} "\$@"
 WRAPEOF
 chmod +x "$WORK/wrapcc"
 rm -f "$WORK/wrapcc.log"
-( cd build/pack/packer && make clean >/dev/null 2>&1 && make -j4 CC="$WORK/wrapcc" >/dev/null 2>&1 ) || \
+( cd build/pack/packer && $GMAKE clean >/dev/null 2>&1 && $GMAKE -j4 CC="$WORK/wrapcc" >/dev/null 2>&1 ) || \
   fail "pack: make CC=<other compiler> in the pack"
 [ -s "$WORK/wrapcc.log" ] || fail "pack: Makefile ignored CC"
 OUT2=$( cd build/pack/packer && ./packer 2>&1 | tail -2 | tr '\n' '|' )
@@ -1089,7 +1424,7 @@ for a in "\$@"; do case "\$a" in -lpthread|-pthread) echo "nopthread-cc: unknown
 exec ${CC:-cc} -I"$WORK/nopt/inc" "\$@"
 NOPTEOF
 chmod +x "$WORK/nopt/cc"
-NOPT_OUT=$( cd build/pack/packer && make clean >/dev/null 2>&1; make -j4 CC="$WORK/nopt/cc" 2>&1 || true )
+NOPT_OUT=$( cd build/pack/packer && $GMAKE clean >/dev/null 2>&1; $GMAKE -j4 CC="$WORK/nopt/cc" 2>&1 || true )
 case "$NOPT_OUT" in
   *"uses Thread"*"has no pthread"*) ;;
   *) fail "pack: a threaded pack on a target without pthread did not name the reason: $NOPT_OUT" ;;
@@ -1100,8 +1435,148 @@ cd plainpack
 printf 'puts "plain #{[1, 2, 3].sum}"\n' > bin/plainpack.rb
 "$SPIN" pack >/dev/null 2>&1 || fail "pack: spin pack plainpack"
 grep -q "SP_PTHREAD" build/pack/plainpack/Makefile && fail "pack: an unthreaded pack carries the pthread probe"
-( cd build/pack/plainpack && make -j4 CC="$WORK/nopt/cc" >/dev/null 2>&1 ) || \
+( cd build/pack/plainpack && $GMAKE -j4 CC="$WORK/nopt/cc" >/dev/null 2>&1 ) || \
   fail "pack: an unthreaded pack did not build on a target without pthread"
 expect "an unthreaded pack runs on a target without pthread" "plain 6" "$( cd build/pack/plainpack && ./plainpack 2>&1 )"
+
+# --- `spin build` (which always passes --strict-require) does not refuse a
+# `Kernel.require` written in the RUBY_ENGINE branch spinel never takes. The
+# textual require resolver has treated `Kernel.require`/`::Kernel.require` as
+# the bare require since 0c0f61fff, but the dead-branch require skip only
+# matched the literal bare form, so under the gate a require that never runs
+# was fetched and refused as missing (spinel-sqlite v0.1.0's CRuby backend
+# writes exactly this, following docs/require.md's own advice). ----------------
+cd "$WORK"
+"$SPIN" new reqgate >/dev/null || fail "reqgate: new reqgate"
+cd reqgate
+cat > bin/reqgate.rb <<'REQGATEEOF'
+if RUBY_ENGINE == "spinel"
+  puts "spinel"
+else
+  gem "sqlite3"
+  Kernel.require "sqlite3"
+  puts "cruby"
+end
+REQGATEEOF
+"$SPIN" build >/dev/null 2>&1 ||
+  fail "reqgate: spin build refused a Kernel.require in a dead RUBY_ENGINE branch"
+expect "reqgate: the dead Kernel.require's branch never runs" "spinel" "$("$SPIN" run 2>&1 | tail -1)"
+
+# --- a git dependency's pin follows its manifest: moving `ref` from one tag to
+# the next, or the dependency to another URL, is resolved again on `spin lock`,
+# where the lock used to keep the old tag's commit until it was deleted. An
+# unchanged ref keeps its pin when the tag it named has since moved. ---------
+cd "$WORK"
+mkdir refgem
+cd refgem
+git init -q
+printf '[package]\nname = "refgem"\nversion = "1.0.0"\n' > spin.toml
+printf 'module Refgem\n  def self.which = "one"\nend\n' > refgem.rb
+git add spin.toml refgem.rb
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qm one
+git -c tag.gpgsign=false tag v1
+printf '[package]\nname = "refgem"\nversion = "2.0.0"\n' > spin.toml
+printf 'module Refgem\n  def self.which = "two"\nend\n' > refgem.rb
+git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e commit -qam two
+git -c tag.gpgsign=false tag v2
+REF_V1=$(git rev-parse v1)
+REF_V2=$(git rev-parse v2)
+cd "$WORK"
+"$SPIN" new refapp >/dev/null || fail "refapp: new refapp"
+cd refapp
+printf 'require "refgem"\nputs Refgem.which\n' > bin/refapp.rb
+printf '[dependencies]\nrefgem = { git = "file://%s/refgem", ref = "v1" }\n' "$WORK" > spin.toml
+"$SPIN" lock >/dev/null 2>&1 || fail "refapp: lock at v1"
+grep -q "^ref = \"$REF_V1\"$" spin.lock || fail "refapp: the lock does not pin v1"
+grep -q '^requested = "v1"$' spin.lock || fail "refapp: the lock does not record the ref it answers"
+printf '[dependencies]\nrefgem = { git = "file://%s/refgem", ref = "v2" }\n' "$WORK" > spin.toml
+"$SPIN" lock >/dev/null 2>&1 || fail "refapp: lock at v2"
+grep -q "^ref = \"$REF_V2\"$" spin.lock || fail "refapp: moving ref to v2 kept the v1 pin"
+expect "refapp: the build takes the new ref" "two" "$("$SPIN" run 2>&1 | tail -1)"
+# offline, a ref changed since the lock is refused, not resolved to the
+# vendored copy of the old pin
+"$SPIN" vendor >/dev/null 2>&1 || fail "refapp: vendor at v2"
+printf '[dependencies]\nrefgem = { git = "file://%s/refgem", ref = "v1" }\n' "$WORK" > spin.toml
+OUT=$(SPIN_OFFLINE=1 "$SPIN" lock 2>&1) && fail "refapp: offline lock took a changed ref"
+echo "$OUT" | grep -q "ref changed since spin.lock" || fail "refapp: offline refusal does not say why: $OUT"
+grep -q "^ref = \"$REF_V2\"$" spin.lock || fail "refapp: the refused offline lock rewrote spin.lock"
+printf '[dependencies]\nrefgem = { git = "file://%s/refgem", ref = "v2" }\n' "$WORK" > spin.toml
+# the same ref with the tag moved behind it: the pin stays
+( cd "$WORK/refgem" && git -c tag.gpgsign=false tag -f v2 "$REF_V1" >/dev/null 2>&1 )
+"$SPIN" lock >/dev/null 2>&1 || fail "refapp: relock at a moved v2"
+grep -q "^ref = \"$REF_V2\"$" spin.lock || fail "refapp: an unchanged ref lost its pin"
+
+# --- a test edit is no input of an executable: touching test/*.rb leaves
+# `spin build` up to date, where a bin/*.rb edit rebuilds. A private copy of
+# the toolchain, its files dated 2000 (as the runtime freshness case has):
+# the live one's archives move under a gate that builds beside this script,
+# and a build is stale by them.
+cd "$WORK"
+TE_BIN="$WORK/te-toolchain"
+[ "$layout" = installed ] || TE_BIN="$TE_BIN/bin"
+mkdir -p "$TE_BIN"
+cp "$SPIN" "$TE_BIN/spin"
+cp "$COMPILER" "$TE_BIN/spinel"
+cp -R "$TOOLCHAIN/lib" "$WORK/te-toolchain/lib"
+cp -R "$TOOLCHAIN/builtins" "$WORK/te-toolchain/builtins"
+find "$WORK/te-toolchain" -type f -exec touch -t 200001010000 {} +
+"$TE_BIN/spin" new testedit >/dev/null || fail "testedit: new testedit"
+cd testedit
+mkdir -p test
+printf 'puts "ok"\n' > test/testedit_test.rb
+# (the freshness compares whole seconds: the first build in the second the
+# sources were written is stale by its own inputs)
+sleep 1.1
+"$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: first build"
+sleep 1.1; touch test/testedit_test.rb
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a test edit rebuilt the executable: $OUT" ;; esac
+sleep 1.1; touch bin/testedit.rb
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) fail "testedit: a bin edit did not rebuild" ;; esac
+
+# --- a locked commit is fetched alone, whichever object format it has ----------
+# `git fetch --depth 1` of a pinned commit needs a repository in the commit's
+# object format. spin falls back to a full clone, which gives the same lockfile
+# and package, so the git commands spin runs are what is checked.
+mkdir -p "$WORK/of/bin"
+cat > "$WORK/of/bin/git" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/of/git.log"
+case "\$SPIN_E2E_OLD_GIT \$*" in "1 "*--object-format*) exit 129 ;; esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$WORK/of/bin/git"
+shallow_case() { # shallow_case <package format> <default format> [old-git]
+  c="$WORK/of/$1-$2$3"
+  url="file://$c/pkg"
+  mkdir -p "$c/pkg" "$c/app"
+  (
+    export GIT_DEFAULT_HASH="$1"
+    cd "$c/pkg"
+    git init -q
+    printf '[package]\nname = "dep"\n' > spin.toml
+    git add spin.toml
+    git -c user.email=spin@e2e -c user.name=spin-e2e commit -qm init
+  )
+  printf '[package]\nname = "app"\n\n[dependencies]\ndep = { git = "%s" }\n' "$url" > "$c/app/spin.toml"
+  (
+    export GIT_DEFAULT_HASH="$2" PATH="$WORK/of/bin:$PATH" SPIN_E2E_OLD_GIT="${3:+1}"
+    cd "$c/app"
+    XDG_CACHE_HOME="$c/lock-cache" "$SPIN" lock >/dev/null 2>&1 || fail "object format $1/$2$3: lock"
+    : > "$WORK/of/git.log"
+    XDG_CACHE_HOME="$c/fetch-cache" "$SPIN" fetch >/dev/null 2>&1 || fail "object format $1/$2$3: fetch"
+  )
+  grep -q "fetch -q --depth 1 $url " "$WORK/of/git.log" || fail "object format $1/$2$3: no shallow fetch"
+  if grep -q "clone.* $url " "$WORK/of/git.log"; then fail "object format $1/$2$3: cloned the package"; fi
+}
+shallow_case sha1 sha1
+# a git before 2.29 has no --object-format
+shallow_case sha1 sha1 -old
+if git init -q --object-format=sha256 "$WORK/of/probe" 2>/dev/null; then
+  shallow_case sha256 sha1
+  shallow_case sha1 sha256
+  shallow_case sha256 sha256
+fi
 
 echo "spin-e2e: ALL GREEN"

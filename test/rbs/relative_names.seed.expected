@@ -1,0 +1,7 @@
+class Outer
+class Outer::Mid
+class Outer::Mid::Inner
+meth a obj_Outer::Sibling -
+meth b obj_Outer::Mid::Leaf -
+meth c obj_Nowhere::Thing -
+meth d obj_Mid::Leaf -

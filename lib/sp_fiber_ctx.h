@@ -32,13 +32,37 @@
   #define SP_FIBER_ASM 0
 #endif
 
+/* AddressSanitizer keeps its own record of the stack the thread runs on.
+   The asm switch moves the stack pointer without telling it, so the first
+   exception after a switch (a longjmp) found the stack out of its bounds,
+   left the frames it skipped poisoned, and later calls on those addresses
+   were reported as stack overflows and uses after scope. Under
+   -fsanitize=address (both the runtime and the program are built with it,
+   as with ThreadSanitizer's SP_TSAN) a context also carries the bounds of
+   its stack, and sp_ctx_swap announces each switch (sp_fiber.c). */
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+#if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
+#define SP_ASAN 1
+#endif
+
 #if SP_FIBER_ASM
 
 /* The whole machine context is the saved stack pointer; the callee-saved
    registers are pushed onto / popped from the coroutine's own stack by
    sp_ctx_swap (see the file-scope asm in sp_fiber.c). */
+#ifdef SP_ASAN
+typedef struct sp_fiber_ctx { void *sp; const void *asan_lo; size_t asan_size; } sp_fiber_ctx;
+#else
 typedef struct sp_fiber_ctx { void *sp; } sp_fiber_ctx;
+#endif
 
+#if defined(__aarch64__)
+/* The first code a fresh context runs (sp_fiber.c's asm): branches to the
+   entry in x19 with lr and fp zero */
+void sp_ctx_start(void);
+#endif
 static inline void sp_ctx_make(sp_fiber_ctx *ctx, void *base, size_t size,
                                void (*entry)(void)) {
   uintptr_t top = ((uintptr_t)base + size) & ~(uintptr_t)15; /* 16B-align the top */
@@ -52,12 +76,20 @@ static inline void sp_ctx_make(sp_fiber_ctx *ctx, void *base, size_t size,
   ctx->sp = s;                           /* top-64 */
 #else /* __aarch64__ */
   /* Mirror the aarch64 sp_ctx_swap frame: 160 bytes holding x19..x30 (12) then
-     d8..d15 (8). x30 (lr = entry) sits at offset 88 (slot 11). On the first
-     swap the ldp's load zeros + entry into lr and `ret` (br x30) jumps to it. */
-  void **s = (void **)(top - 160);
+     d8..d15 (8). On the first swap the ldp's load entry into x19 (slot 0) and
+     sp_ctx_start into lr (x30, slot 11), and `ret` goes to sp_ctx_start, which
+     enters entry with lr and fp zero: entry's frame then ends the stack for an
+     unwinder, as the zero above the entry's slot does on x86_64. The
+     frame sits 16 bytes below the top: OpenBSD faults a program whose sp
+     is outside a MAP_STACK mapping, and an sp at the top is one past it. */
+  void **s = (void **)(top - 16 - 160);
   for (int i = 0; i < 20; i++) s[i] = 0;
-  s[11] = (void *)entry;                 /* x30 (lr) */
+  s[0] = (void *)entry;                  /* x19 */
+  s[11] = (void *)sp_ctx_start;          /* x30 (lr) */
   ctx->sp = s;
+#endif
+#ifdef SP_ASAN
+  ctx->asan_lo = base; ctx->asan_size = size;
 #endif
 }
 
@@ -80,5 +112,9 @@ static inline void sp_ctx_make(sp_fiber_ctx *ctx, void *base, size_t size,
 /* Defined as file-scope asm in sp_fiber.c (asm backend) or a swapcontext
    wrapper (fallback). */
 void sp_ctx_swap(sp_fiber_ctx *from, sp_fiber_ctx *to);
+#if SP_FIBER_ASM && defined(SP_ASAN)
+/* The first code a fresh context runs (sp_fiber.c) */
+void sp_ctx_entered(void);
+#endif
 
 #endif /* SP_FIBER_CTX_H */

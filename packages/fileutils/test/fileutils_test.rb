@@ -1,4 +1,3 @@
-# spinel: posix -- permission bits
 # The bundled fileutils: what a program that requires it actually calls.
 # Every answer here is CRuby's, generated from it -- the point of the package
 # is that these calls mean the same thing under both.
@@ -88,6 +87,7 @@ begin
   FileUtils.chmod(0o600, cf)
   p (File.stat(cf).mode & 0o777).to_s(8)
 
+  File.utime(Time.at(1), Time.at(1), f)   # older than cf on a file system of coarse times too
   p FileUtils.uptodate?(cf, [f])
 
   # verbose: prints the equivalent shell command (to stdout, as CRuby's own

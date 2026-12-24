@@ -7,6 +7,7 @@
  */
 #ifndef SPINEL_TYPES_H
 #define SPINEL_TYPES_H
+#include <stddef.h>
 
 /* Fast equality for short strings. The iterated analysis/codegen passes compare
    huge numbers of short keys / type names / method names; glibc's strcmp
@@ -29,6 +30,12 @@ static inline int sp_streq(const char *a, const char *b) {
 static inline unsigned sp_strhash(const char *s) {
   unsigned h = 2166136261u;
   for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+  return h;
+}
+/* sp_strhash of the first n bytes of s (a name without its suffix, with no copy) */
+static inline unsigned sp_strnhash(const char *s, unsigned n) {
+  unsigned h = 2166136261u;
+  for (unsigned i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
   return h;
 }
 
@@ -64,18 +71,30 @@ enum {
   PF_HASH   = 1 << 3,  /* TY_POLY_POLY_HASH */
   PF_INT    = 1 << 4,  /* TY_INT */
   PF_FLOAT  = 1 << 5,  /* TY_FLOAT: an owner beside Integer for the names both have (step) */
-  PF_OWNERS = 0x3f,
-  PF_MUT      = 1 << 8,  /* mutates the receiver: the result is written back through the box */
-  PF_STR_BANG = 1 << 9,  /* String value-form bang: re-enter the plain name, nil when unchanged */
-  PF_STR_SELF = 1 << 10, /* ... but a bang that answers self (succ!/next!): never nil */
-  PF_ARGS_OWN = 1 << 11, /* the arguments must be of the owner's own kind (concat) */
-  PF_VAL_SELF = 1 << 12, /* a mutator whose value is the receiver: the box itself, or for a String the box its variable holds after the write */
-  PF_SAME_OK  = 1 << 14, /* ... and contents that are the receiver's own mean no write, so no frozen check (scrub!) */
-  PF_LAST     = 1 << 13  /* answers only once no poly-receiver emitter of its own has claimed the name */
+  PF_RANGE  = 1 << 6,  /* TY_RANGE: an Integer Range (step / bsearch with a block) */
+  PF_FRANGE = 1 << 7,  /* TY_FLOAT_RANGE */
+  PF_SRANGE = 1 << 8,  /* TY_STR_RANGE */
+  PF_RANDOM = 1 << 9,  /* TY_RANDOM */
+  PF_TRANGE = 1 << 10, /* TY_TIME_RANGE: a Range of Times (step with a block) */
+  PF_ORANGE = 1 << 11, /* TY_OBJ_RANGE: a Range of the program's objects (step with a block) */
+  PF_RATIONAL = 1 << 12, /* TY_RATIONAL: an owner beside Integer and Float for the names Numeric gives all three (step) */
+  PF_OWNERS = 0x1fff,
+  PF_ARRAY_LIVE = 1 << 24, /* read a boxed Array across yields without copying its elements */
+  PF_MUT      = 1 << 13,  /* mutates the receiver: the result is written back through the box */
+  PF_STR_BANG = 1 << 14, /* String value-form bang: re-enter the plain name, nil when unchanged */
+  PF_STR_SELF = 1 << 15, /* ... but a bang that answers self (succ!/next!): never nil */
+  PF_ARGS_OWN = 1 << 16, /* the arguments must be of the owner's own kind (concat) */
+  PF_VAL_SELF = 1 << 17, /* a mutator whose value is the receiver: the box itself, or for a String the box its variable holds after the write */
+  PF_SAME_OK  = 1 << 19, /* ... and contents that are the receiver's own mean no write, so no frozen check (scrub!) */
+  PF_ENC      = 1 << 20, /* ... and the new contents carry the result's encoding, which a shared handle takes, binary or text (bytesplice) */
+  PF_STR_TYPED = 1 << 21, /* a String bang for a receiver known to be a String (ty_str_typed_bang_flags), whose row is the mutator kind's for a boxed receiver (reverse!, scrub!); PF_STR_SELF on it says it answers self, PF_SAME_OK that an unchanged String is no write */
+  PF_SPREAD   = 1 << 22, /* the owner's typed emitter takes a splat's operand list too (concat, prepend, merge): a call that spreads one re-enters it */
+  PF_SPREAD_ONLY = 1 << 23, /* ... a row for that call alone: a plain one keeps the boxed arm it has (merge) */
+  PF_LAST     = 1 << 18  /* answers only once no poly-receiver emitter of its own has claimed the name */
 };
 typedef struct {
   const char *name;
-  unsigned short flags;
+  unsigned flags;
   signed char argc_min, argc_max;  /* argc_max -1: any count */
   signed char blk;                 /* 1 block required, 0 none, -1 either */
 } PolyFace;
@@ -94,6 +113,15 @@ unsigned ty_poly_face_owner_flags(const char *name, int argc, int has_blk, int p
 /* Does the read-only Hash face answer `name` in some form? The face sites
    ask by name alone, before the call's shape is known. */
 int ty_poly_hash_face_name(const char *nm);
+/* A String value-form bang -- a PF_STR_BANG row of the face table, the one
+   list of them: its PF_STR_BANG and PF_STR_SELF flags, or 0 for any other
+   name. Its plain name is the bang without the '!' (str_bang_plain). */
+unsigned ty_str_bang_flags(const char *name);
+/* ty_str_bang_flags for a receiver known to be a String, which the
+   PF_STR_TYPED rows (reverse!, scrub!) join: PF_STR_BANG, with their
+   PF_STR_SELF and PF_SAME_OK */
+unsigned ty_str_typed_bang_flags(const char *name);
+void str_bang_plain(const char *bang, char *out, int n);
 
 typedef enum {
   TY_UNKNOWN = 0,  /* not yet inferred, or an unsupported construct */
@@ -103,9 +131,6 @@ typedef enum {
   TY_BIGINT,       /* arbitrary-precision integer (sp_Bigint *) */
   TY_FLOAT,
   TY_STRING,
-  TY_STRBUF,       /* a mutable string (sp_String *); a storage refinement of
-                      TY_STRING used for locals repeatedly appended via `<<`.
-                      Demoted to TY_STRING on read, so it never escapes. */
   TY_SYMBOL,
   TY_BOOL,
   TY_RANGE,
@@ -162,7 +187,14 @@ typedef enum {
      only the element cast on index differs. Kept last, not beside its sibling:
      abi_sig_token encodes a kind as 100000 + (int)TyKind, so inserting mid-enum
      renumbers every kind after it. */
-  TY_FLOAT_ARRAY_ARRAY
+  TY_FLOAT_ARRAY_ARRAY,
+  TY_TIME_RANGE,   /* (t1..t2): a Range of Times (sp_TimeRange *), after the
+                      last for the same reason */
+  TY_OBJ_RANGE,    /* (d1..d2): a Range of the program's objects whose class
+                      defines <=> (sp_ObjRange *, its ends boxed) */
+  TY_ENV           /* ENV, the process environment: one value, a pointer to
+                      the static sp_env_obj as ARGF's is to its own (sp_Env *),
+                      after the last for the same reason */
 } TyKind;
 
 /* The receiver type an owner bit re-enters the typed emitter with. */
@@ -174,14 +206,49 @@ static inline TyKind ty_poly_face_kind(unsigned owner) {
     case PF_HASH:   return TY_POLY_POLY_HASH;
     case PF_INT:    return TY_INT;
     case PF_FLOAT:  return TY_FLOAT;
+    case PF_RANGE:  return TY_RANGE;
+    case PF_FRANGE: return TY_FLOAT_RANGE;
+    case PF_SRANGE: return TY_STR_RANGE;
+    case PF_RANDOM: return TY_RANDOM;
+    case PF_TRANGE: return TY_TIME_RANGE;
+    case PF_ORANGE: return TY_OBJ_RANGE;
+    case PF_RATIONAL: return TY_RATIONAL;
   }
   return TY_UNKNOWN;
 }
 
 const char *ty_name(TyKind t);         /* legacy string tag, for diagnostics */
-int ty_is_numeric(TyKind t);           /* INT or FLOAT */
+int ty_builtin_ivar_less(TyKind t);    /* a builtin value that lays out no ivars */
+int ty_bivar_keyed(TyKind t);          /* ...whose ivars the runtime's map can hold */
+int ty_is_numeric(TyKind t);           /* INT, BIGINT, or FLOAT */
+int ty_is_string(TyKind t);            /* TY_STRING. Repr distinguishes handles from byte views. */
+static inline int ty_is_range(TyKind t) {
+  return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
+}
+static inline int ty_is_int_or_float(TyKind t)       { return t == TY_INT || t == TY_FLOAT; }
+static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t == TY_UNKNOWN; }
+static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
+static inline int ty_is_unknown_or_void(TyKind t)    { return t == TY_UNKNOWN || t == TY_VOID; }
+static inline int ty_is_nil_void_or_unknown(TyKind t){ return t == TY_NIL || t == TY_UNKNOWN || t == TY_VOID; }
+/* Has the store `recv.attr op= v` makes at the ivar a form of the operator
+   for a slot of type t? An object's, a Time's or a Set's own operator, a
+   String's other than +, and an Array's under a boxed receiver have none. */
+int ty_attr_store_has_op(TyKind t, const char *op, int boxed_recv);
+static inline int ty_is_num_array(TyKind t)          { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY; }
+static inline int ty_is_prim_array(TyKind t)         { return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY; }
 int ty_never_callable(TyKind t);       /* kind can never answer #call */
-TyKind ty_promote_numeric(TyKind a, TyKind b); /* fold-accumulator numeric promotion */
+int ty_never_compares_int(TyKind t);   /* kind never compares with an Integer */
+/* The runtime check (sp_slot_*_ck) through which a slot of kind t takes a
+   boxed value: one of its kind or nil is stored, any other raises; NULL
+   for a kind that has none. Read by the emitter's store and by the
+   inference, which keeps such a slot typed where a boxed value is
+   destructured into it. */
+const char *ty_slot_check_fn(TyKind t);
+TyKind ty_promote_numeric(TyKind a, TyKind b); /* arithmetic promotion */
+/* What an arithmetic operator (`+ - * / %`) answers for two unboxed Integer,
+   Float, Rational or Complex operands; TY_UNKNOWN for any other pair, and for
+   a Complex `%`, which has none. */
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b);
 /* Can a seeded fold (sum(seed), inject(seed, :op)) keep the element's C type?
    Ruby's accumulator is the SEED's object and every step is the seed's own
    operator, so only a seed of the element's own class stays in that slot --
@@ -189,6 +256,9 @@ TyKind ty_promote_numeric(TyKind a, TyKind b); /* fold-accumulator numeric promo
    in Ruby too. Every other seed folds boxed. Read by the inference and by the
    emitters, so the two can never disagree about which fold is emitted. */
 int fold_seed_typed(TyKind seed, TyKind elem);
+TyKind fold_sum_type(TyKind seed, TyKind elem, int promote);
+/* Shared type for a block fold's accumulator binding and result slot. */
+TyKind fold_accumulator_type(TyKind seed, TyKind value);
 /* The seed kind a fold decides by, from the kind already resolved for the node
    and the node's own type name. An empty `[]` or `{}` literal resolves to
    TY_UNKNOWN so that a later push can narrow it, and TY_UNKNOWN is the one
@@ -198,6 +268,11 @@ int fold_seed_typed(TyKind seed, TyKind elem);
    rule itself is written once and they cannot answer differently. */
 TyKind fold_seed_kind(TyKind resolved, const char *node_type);
 int ty_is_array(TyKind t);
+int is_scalar_ret(TyKind t);
+/* Array.new(x) copies x when x is an Array of one of these kinds, which have
+   a copy constructor of their own (sp_<K>Array_dup); any other argument is
+   the size form. Read by the inference and the emitter alike (#7449). */
+int array_new_copies(TyKind t);
 /* Set while the type fixpoint iterates; defined in analyze.c. Declared here
    because ty_array_of consults it -- see the TY_UNKNOWN case. */
 extern int g_infer_optimistic;
@@ -217,11 +292,27 @@ TyKind ty_array_of(TyKind elem);       /* element type -> array kind */
 TyKind ty_array_elem(TyKind arr);      /* array kind -> element type */
 /* The type a builtin call answers on a receiver of kind `recv`, for the
    builtins whose result follows the receiver (yield.first, yield.dup, ...);
-   0 when the pair is not one of them. The analyzer widens a diverging yield
-   only where every site's kind is answered here, and codegen types each
-   site's call from it, so the two sides read one table (see types.c). */
-int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind recv, TyKind *out);
+   0 when the pair is not one of them. `promote` is the caller's
+   g_promote_mode (--int-overflow=promote), which a few arms (succ, sum)
+   answer differently under than the default. `arg1` is the second
+   argument's kind (TY_UNKNOWN when there is no second argument), needed
+   by clamp(lo, hi). `range_has_float_bound` is whether a one-argument Range
+   literal argument has a Float-typed left or right bound (0 when the
+   argument isn't such a literal), needed by clamp(range) -- both computed
+   by ty_recv_call_extra_args (analyze_infer.c), which either of this
+   function's two callers can call identically. The analyzer widens a
+   diverging yield only where every site's kind is answered here, and
+   codegen types each site's call from it, so the two sides read one table
+   (see types.c). *row, when not NULL, is the builtin-op row the answer came
+   from (NULL where a rule of the table answered with no row). */
+struct BuiltinOp;
+int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
+                            int range_has_float_bound, TyKind recv, int promote, TyKind *out,
+                            const struct BuiltinOp **row);
 int ty_is_hash(TyKind t);
+/* Does a receiver of type t, which may be nil, lack logic operator name (`&`, `|`, `^`), so that NilClass's
+   answers for nil and the class raises: a String's or a Hash's all three, an Array's `^` */
+int nil_logic_recv_lacks(TyKind t, const char *name);
 /* Object's identity protocol on the native kinds (=== == != equal? eql?
    frozen? freeze, and on the IO family to_s and <=> as well), answered by
    emit_native_object_protocol and typed by infer_call from this ONE decision
@@ -258,6 +349,7 @@ TyIterShape ty_iter_shape(const char *name);
    (numeric int+float stays POLY for now -- mixed-numeric vars are rare
    and handled when they appear). */
 TyKind ty_unify(TyKind a, TyKind b);
+extern int (*g_ty_obj_lca)(int a, int b);
 
 /* User-defined object types are encoded above the built-in range so the
    flat TyKind node-type array still works: a class with index i has type
@@ -297,14 +389,53 @@ static inline TyKind ty_poly_handle_face(const char *nm) {
     static const char *const ADDRINFO[] = {
       "ip_address", "unix_path", "afamily", "pfamily", "afamily_name",
       "ip_port", "socktype", "protocol", "ipv4?", "ipv6?", "unix?", "ip?",
-      "to_sockaddr", 0 };
+      "to_sockaddr", "inspect_sockaddr", "ip_unpack", "ipv6_to_ipv4", "canonname",
+      "ipv4_loopback?", "ipv4_multicast?", "ipv4_private?", "ipv6_loopback?",
+      "ipv6_multicast?", "ipv6_linklocal?", "ipv6_sitelocal?", "ipv6_unique_local?",
+      "ipv6_unspecified?", "ipv6_v4compat?", "ipv6_v4mapped?", "ipv6_mc_nodelocal?",
+      "ipv6_mc_linklocal?", "ipv6_mc_sitelocal?", "ipv6_mc_orglocal?", "ipv6_mc_global?", 0 };
     for (int i = 0; ADDRINFO[i]; i++) if (sp_streq(nm, ADDRINFO[i])) return TY_ADDRINFO;
   }
   {
     static const char *const SOCKOPT[] = {
-      "int", "bool", "level", "optname", "family", 0 };
+      "int", "bool", "level", "optname", "family", "linger", 0 };
     for (int i = 0; SOCKOPT[i]; i++) if (sp_streq(nm, SOCKOPT[i])) return TY_SOCKOPT;
   }
+  {
+    /* MatchData's own readers. strscan's StringScanner has these names too,
+       as native methods: the use sites stand down when a native class
+       defines the name (native_class_defines / an_native_defines_method). */
+    static const char *const MATCHDATA[] = { "pre_match", "post_match", "captures", "regexp", "string", 0 };
+    for (int i = 0; MATCHDATA[i]; i++) if (sp_streq(nm, MATCHDATA[i])) return TY_MATCHDATA;
+  }
+  {
+    /* an Enumerator's own: the external-iteration reads and the chain
+       steps no other class answers */
+    static const char *const ENUMERATOR[] = { "next_values", "peek_values", "with_index", 0 };
+    for (int i = 0; ENUMERATOR[i]; i++) if (sp_streq(nm, ENUMERATOR[i])) return TY_ENUMERATOR;
+  }
+  if (sp_streq(nm, "fixed_encoding?")) return TY_REGEX;
+  return TY_UNKNOWN;
+}
+/* The same, for a call passing `argc` arguments: the zero-argument names
+   above, and the handle names that take arguments, each with the counts it
+   takes. A name is exclusive at that count: Range#begin and #end take none,
+   so MatchData#begin(n) and #end(n) are MatchData's alone. */
+static inline TyKind ty_poly_handle_face_args(const char *nm, int argc) {
+  if (!nm || argc < 0) return TY_UNKNOWN;
+  if (argc == 0) return ty_poly_handle_face(nm);
+  static const struct { const char *nm; TyKind k; int lo, hi; } ARGS[] = {
+    { "begin", TY_MATCHDATA, 1, 1 }, { "end", TY_MATCHDATA, 1, 1 },
+    { "bytebegin", TY_MATCHDATA, 1, 1 }, { "byteend", TY_MATCHDATA, 1, 1 },
+    { "offset", TY_MATCHDATA, 1, 1 }, { "byteoffset", TY_MATCHDATA, 1, 1 },
+    { "match_length", TY_MATCHDATA, 1, 1 },
+    /* named_captures(symbolize_names: true): Regexp#named_captures takes none */
+    { "named_captures", TY_MATCHDATA, 1, 1 },
+    { "with_index", TY_ENUMERATOR, 1, 1 },
+    { "feed", TY_ENUMERATOR, 1, 1 },
+    { 0, TY_UNKNOWN, 0, 0 } };
+  for (int i = 0; ARGS[i].nm; i++)
+    if (sp_streq(nm, ARGS[i].nm) && argc >= ARGS[i].lo && argc <= ARGS[i].hi) return ARGS[i].k;
   return TY_UNKNOWN;
 }
 
@@ -323,5 +454,109 @@ static inline const char *ty_ptr_array_elem_ctype(TyKind t) {
   if (t == TY_FLOAT_ARRAY_ARRAY) return "sp_FloatArray";
   return 0;   /* types.h has no stddef.h; NULL is not in scope here */
 }
+
+/* ---- ty_traits: a builtin kind's spellings (R7, #7100) ----
+   One row per builtin TyKind, one column per spelling the compiler writes
+   for a value of that kind, each read off one existing function (named
+   beside it); where two functions spell the same thing differently, each
+   has its own column. A user object's kind (TY_OBJECT_BASE + class) has no
+   row: its spellings depend on its class. ty_traits_check.c compares every
+   cell with its function (spinel --check-traits). In the renderings, $e is
+   the expression and $t the first temp the form takes. */
+typedef struct {
+  const char *ctype;          /* c_type_name */
+  const char *zero;           /* default_value */
+  const char *zero_tail;      /* raise_tail_value: an untyped slot's dead value */
+  const char *nil;            /* nil_value */
+  const char *box;            /* ty_box_fn: emit_boxed, a value that is never nil */
+  const char *box_nil;        /* ty_box_nil_fn: emit_boxed, a slot that holds nil */
+  const char *box_text;       /* emit_boxed_text's rendering, or NULL: no box */
+  const char *box_id;         /* ty_nullable_builtin_id */
+  const char *hash_id;        /* hash_box_cls */
+  const char *unbox;          /* emit_unbox_text's rendering */
+  const char *unbox_nil;      /* emit_unbox_nilable_text's rendering */
+  const char *unbox_rhs;      /* poly_rhs_unbox_fn: emit_poly_rhs_coerced */
+  const char *unbox_sink;     /* poly_sink_unbox_fn: emit_typed_sink_text */
+  const char *unbox_token;    /* token_unbox_fmt: emit_unresolved_coerced */
+  const char *nil_test_local; /* local_nil_test for a slot with no flags, or NULL */
+  unsigned char null_is_nil;  /* ty_null_is_nil */
+  unsigned char needs_root;   /* needs_root */
+  unsigned char struct_valued;/* ty_is_struct_valued */
+  unsigned char scalar_ret;   /* is_scalar_ret */
+  unsigned char store_class;  /* repr_store_class (SC_*) */
+  unsigned char box_form;     /* the form --repr-check records for box_text (RF_*) */
+  const char *elem_sfx;       /* typed_elem_sfx: the element-store entries of a typed Array or a String Hash's values */
+  unsigned char elem_held;    /* typed_elem_held: the kind its element (a Hash's value) is held as */
+} TyTraits;
+#define TY_TRAITS_N ((int)TY_ENV + 1)
+extern const TyTraits ty_traits[TY_TRAITS_N];
+/* the row of builtin kind t, or NULL (a user object's kind) */
+extern int g_traits_promote;   /* --int-overflow=promote (main.c) */
+extern const TyTraits ty_traits_promote_rational;
+static inline const TyTraits *ty_traits_of(TyKind t) {
+  if (t == TY_RATIONAL && g_traits_promote) return &ty_traits_promote_rational;
+  return (int)t >= 0 && (int)t < TY_TRAITS_N ? &ty_traits[t] : (const TyTraits *)0;
+}
+
+/* A kind a value of which can be boxed into a poly value (emit_boxed_text):
+   a builtin kind whose row has a box, a String of either face, a user
+   object or an object array. An unsettled kind (TY_UNKNOWN) cannot. */
+static inline int ty_boxable(TyKind t) {
+  if (ty_is_string(t)) return 1;
+  const TyTraits *tr = ty_traits_of(t);
+  if (tr) return tr->box_text != 0;
+  return ty_is_object(t) || ty_is_obj_array(t);
+}
+
+/* A builtin kind held by a C pointer (a String handle, a Proc, a Regexp, an
+   Array or Hash variant, an Exception, ...): its ctype ends in `*`. Against
+   a different kind it is another C struct, a scalar, or an `sp_PtrArray *`
+   holding other elements, so neither passes as the other. A scalar, a by-value struct, a poly, a user object and an object
+   array (no row here) are not builtin pointer kinds. */
+static inline int ty_is_builtin_ptr(TyKind t) {
+  const TyTraits *tr = ty_traits_of(t);
+  if (!tr || !tr->ctype) return 0;
+  int n = 0; while (tr->ctype[n]) n++;
+  return n > 0 && tr->ctype[n - 1] == '*';
+}
+
+/* Checked compiler allocators: exit(1) with an OOM message on allocation failure. */
+void *sp_xmalloc(size_t n);
+void *sp_xcalloc(size_t n, size_t sz);
+void *sp_xrealloc(void *ptr, size_t n);
+char *sp_xstrdup(const char *s);
+void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
+
+/* A name composed by a format (`"%s="`, `"@%s"`, `"%s::%s"`): in the
+   struct's own bytes when it fits, else on the heap, so a long name (a
+   method, an attribute or a constant of any length) is never cut short.
+   Declare it with SP_NAME, which frees the heap copy as the scope ends:
+     SP_NAME(wn); const char *w = sp_namef(&wn, "%s=", base);
+   A second sp_namef on the same SpName replaces the first. */
+typedef struct { char *heap; char sb[256]; } SpName;
+/* The longest name every path is known to hold whole (each kind of name at
+   this length: test/long_names_at_limit.rb), and a fixed buffer with room
+   for a C text that composes a few such names with their prefixes
+   (`((sp_C *)_cap)->c_x`, `__cap_T_x`). A longer name may still be cut
+   short where a fixed buffer remains. */
+#define SP_NAME_MAX 240
+#define SP_NAMES_BUF 1024
+void sp_name_drop(SpName *n);
+const char *sp_namef(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#define SP_NAME(v) SpName v __attribute__((cleanup(sp_name_drop))) = { .heap = NULL }
+/* sp_namecat appends to what the SpName holds ("" as SP_NAME declares it);
+   an argument may be that text itself. sp_name_str is the text. */
+const char *sp_namecat(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static inline const char *sp_name_str(const SpName *n) { return n->heap ? n->heap : n->sb; }
+/* The one copy of name s for the rest of the run: what a maker that returns
+   its static buffer returns instead for a name longer than that buffer. */
+const char *sp_name_keep(const char *s);
+
+/* Ensure dynamic array `arr` (capacity `cap`) has room for `need` elements,
+   doubling from `init` via sp_xrealloc. */
+#define SP_VEC_ENSURE(arr, cap, need, init) do { \
+  int _sp_need = (need); \
+  if (_sp_need > (cap)) (arr) = sp_vec_grow((arr), &(cap), _sp_need, (init), sizeof(*(arr))); \
+} while (0)
 
 #endif

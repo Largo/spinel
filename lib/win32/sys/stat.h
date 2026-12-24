@@ -87,6 +87,8 @@ int sp_w32_lstat(const char *path, struct sp_w32_stat *st);
 int sp_w32_fstat(int fd, struct sp_w32_stat *st);
 int sp_w32_chmod(const char *path, int mode);
 int fchmod(int fd, mode_t mode);
+int sp_w32_fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+#define fchmodat(d, p, m, f) sp_w32_fchmodat((d), (p), (m), (f))
 int mkfifo(const char *path, mode_t mode);
 #define UTIME_NOW  ((1l << 30) - 1l)
 #define UTIME_OMIT ((1l << 30) - 2l)
@@ -96,6 +98,10 @@ int sp_w32_utimensat(int dirfd, const char *path, const struct timespec ts[2], i
 }
 #endif
 
+/* an older MinGW-w64 (v11, the cross toolchains Debian and Ubuntu ship)
+   spells these as macros of its own under _FILE_OFFSET_BITS=64 */
+#undef stat
+#undef fstat
 #define stat  sp_w32_stat
 #define lstat sp_w32_lstat
 #define fstat sp_w32_fstat

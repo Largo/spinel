@@ -19,19 +19,6 @@
 
 class Integer
   def digits(base = 10)
-    # The receiver's SLOT can carry the SP_INT_NIL / NaN nullable-scalar
-    # sentinel even where its static type is a plain Integer -- an ivar or a
-    # reader over one, a hash miss, `index`, `bsearch`. The C emitters these
-    # definitions replaced tested for it unconditionally; a Ruby body has no
-    # way to see it except by asking, and without the ask the sentinel was
-    # treated as an ordinary number: the receiver's own first operation
-    # raised naming ITS method ("undefined method '<' for nil") and `fdiv`
-    # answered 0.0 where CRuby raises. `.nil?` on a concrete Integer compiles
-    # to exactly that sentinel test, which is what nil's own dispatch would
-    # have done (test/nil_recv_integer_builtin.rb).
-    if self.nil?
-      raise NoMethodError, "undefined method 'digits' for nil"
-    end
     # CRuby's C implementation coerces `base` up front (rb_to_int), raising
     # this exact TypeError for anything that is not already an Integer,
     # before ever comparing it; a plain `base < 0` here would instead ask
@@ -39,12 +26,17 @@ class Integer
     # (NoMethodError / a comparison-failed ArgumentError). Written out
     # explicitly so the two match (test/numeric_nil_argument.rb,
     # test/numeric_string_argument.rb, test/strict_arg_conversion.rb).
+    # Float bases truncate through their own to_int before this check.
+    # A negative receiver is out of the domain before any base is looked at.
+    raise Math::DomainError, "out of domain" if self < 0
+    base = base.to_int if base.is_a?(Float)
+    # (an object of the program's converts through its own to_int, as rb_to_int asks it)
+    base = base.to_int if !base.is_a?(Integer) && !base.nil? && base.respond_to?(:to_int)
     unless base.is_a?(Integer)
       raise TypeError, "no implicit conversion of #{base.nil? ? "nil" : base.class} into Integer"
     end
     raise ArgumentError, "negative radix" if base < 0
     raise ArgumentError, "invalid radix #{base}" if base < 2
-    raise Math::DomainError, "out of domain" if self < 0
     return [0] if self == 0
     result = []
     n = self
@@ -56,10 +48,6 @@ class Integer
   end
 
   def bit_length
-    # the nullable-scalar sentinel, as in #digits above
-    if self.nil?
-      raise NoMethodError, "undefined method 'bit_length' for nil"
-    end
     # A linear shift-and-count loop measured 5x the cost of the C emitter's
     # binary-search reduction (a 200,000,000-call bench, well past the
     # ~10% bound); a first attempt at the same doubling technique
@@ -94,10 +82,6 @@ class Integer
   end
 
   def gcd(other)
-    # the nullable-scalar sentinel, as in #digits above
-    if self.nil?
-      raise NoMethodError, "undefined method 'gcd' for nil"
-    end
     # CRuby rejects anything but an Integer here, Float included (even a
     # whole one), with this exact message, no interpolated class name.
     # The if/else form matters, not just style: a guard-clause shape
@@ -111,22 +95,18 @@ class Integer
     # -- caught by test/integer_gcd_arg_check.rb, which the guard-clause
     # draft of this method failed outright.
     if other.is_a?(Integer)
-      a = self < 0 ? -self : self
-      b = other < 0 ? -other : other
+      a = self
+      b = other
       while b != 0
         a, b = b, a % b
       end
-      a
+      a < 0 ? -a : a
     else
       raise TypeError, "not an integer"
     end
   end
 
   def lcm(other)
-    # the nullable-scalar sentinel, as in #digits above
-    if self.nil?
-      raise NoMethodError, "undefined method 'lcm' for nil"
-    end
     if other.is_a?(Integer)
       if self == 0 || other == 0
         0
@@ -142,10 +122,6 @@ class Integer
   end
 
   def gcdlcm(other)
-    # the nullable-scalar sentinel, as in #digits above
-    if self.nil?
-      raise NoMethodError, "undefined method 'gcdlcm' for nil"
-    end
     if other.is_a?(Integer)
       [gcd(other), lcm(other)]
     else
@@ -154,43 +130,26 @@ class Integer
   end
 
   def ceildiv(other)
-    # the nullable-scalar sentinel, as in #digits above
-    if self.nil?
-      raise NoMethodError, "undefined method 'ceildiv' for nil"
-    end
-    # CRuby's own algorithm (found by black-box probing a coerce-tracing
-    # stub, since there is no source to read here): negate `other` FIRST
-    # (a real call to its own unary `-@`, which is why a receiver lacking
-    # one -- Array, Hash, Symbol, nil, true, false -- answers CRuby's
-    # "undefined method `-@'" rather than a coercion error), floor-divide,
-    # then negate the quotient. `elsif is_a?(Float)` (not a single
-    # `is_a?(Numeric)` arm) because the two need the SAME body but each
-    # needs its own is_a? to narrow `other` for codegen: a single shared
-    # arm left `other` at the call site's own concrete type in the arm
-    # CRuby ALSO takes, and a concrete Array/Hash/String argument (a call
-    # CRuby raises for at run time, not reject at compile time) has no
-    # `-@`/`div` to bind and failed to COMPILE outright -- the same
-    # REQUIRED-parameter pitfall gcd's own commit found, one narrowing
-    # arm per accepted type rather than gcd's single is_a? guard. The
-    # final `else` never touches `other` itself, so it compiles for any
-    # type; CRuby's own message there is class-specific (NoMethodError
-    # naming `-@`) but this is what the unmigrated compiler already
-    # answered for the same inputs (`5.gcd(other)`'s sibling arms took
-    # the same simplification), so this is not a new gap.
+    # CRuby's own definition (numeric.rb): `-div(0 - other)`. `0 - other`
+    # runs the coerce protocol, so a Rational, a Float, an object that
+    # defines coerce and a value held boxed all answer as CRuby's, and any
+    # other argument raises its TypeError ("Array can't be coerced into
+    # Integer"). The quotient is held in a local before it is negated: a
+    # Bignum's `-@` is 0 - q, and the 0 it allocates first could be
+    # collected while the quotient was made.
+    # An Integer divisor takes the floored quotient up by one when the
+    # division leaves a remainder: the same answer, without the negations,
+    # which overflow the word for a divisor of 1 or -2**63 where the
+    # answer fits (-2**63.ceildiv(1) is -2**63).
     if other.is_a?(Integer)
-      -(self.div(-other))
-    elsif other.is_a?(Float)
-      -(self.div(-other))
-    else
-      raise TypeError, "not an integer"
+      q = self.div(other)
+      return (self % other) == 0 ? q : q + 1
     end
+    q = self.div(0 - other)
+    -q
   end
 
   def remainder(other)
-    # the nullable-scalar sentinel, as in #digits above
-    if self.nil?
-      raise NoMethodError, "undefined method 'remainder' for nil"
-    end
     # The sign follows the RECEIVER, not the divisor (`%`/modulo's own
     # rule) -- (-7).remainder(3) is -1, (-7) % 3 is 2. `%` already floors
     # correctly for Integer/Float/Bignum/Rational, and correctly runs the
@@ -244,58 +203,148 @@ class Integer
       end
     else
       r = self % other
-      (r != 0 && (r < 0) != (self < 0)) ? r - other : r
+      if r != 0 && (r < 0) != (self < 0)
+        # (an infinite Float divisor of the other sign: `%` answered it, and
+        # CRuby's num_remainder answers the receiver itself, not r - other;
+        # a Bignum's remainder by a Float is the Float fmod, the receiver as
+        # a Float)
+        if other.is_a?(Float) && (r > 1.7976931348623157e+308 || r < -1.7976931348623157e+308)
+          self >= -4611686018427387904 && self < 4611686018427387904 ? self : self.to_f
+        else
+          r - other
+        end
+      else
+        r
+      end
     end
   end
 
   def fdiv(other)
-    # the nullable-scalar sentinel, as in #digits above
-    if self.nil?
-      raise NoMethodError, "undefined method 'fdiv' for nil"
-    end
-    # Always a Float, never raising (7.fdiv(0) is Infinity, matching
-    # IEEE754 float division, not ZeroDivisionError): `to_f / other`
-    # converts the receiver once (a Bignum receiver loses precision the
-    # same way CRuby's own conversion does) and leaves the division to
-    # `/`, which already runs the numeric #coerce protocol for a user
-    # object and handles Rational/Float/Integer/Bignum arguments
-    # correctly. Same exclusion-list shape as remainder, not
-    # is_a?(Integer)/is_a?(Float): `/` (the raw operator) silently
-    # miscompiles rather than failing to compile for a REQUIRED
-    # parameter of a String/Array/Hash/nil/true/false concrete type
-    # (confirmed via `def f(x, y) = x.to_f / y`, identical and
-    # pre-existing on the unmigrated compiler), so those seven types are
-    # excluded by name and everything else reaches `/` directly. The
-    # message says "into Integer", not "into Float" as `x.to_f / y`
-    # alone would answer: CRuby's own Integer#fdiv coerces the argument
-    # by that name before ever converting to a Float, verified against
-    # a literal `7.fdiv(nil)` etc on real CRuby.
-    #
-    # A genuine engine gap surfaced writing this, fixed in
-    # analyze_infer.c: an Integer/Bignum arith op with a non-coercible
-    # argument (String/Symbol/nil/bool/Array/Hash/Range) was already
-    # typed as the raising expression's own kind so it could sit in a
-    # value position (#2471) -- but only for an Integer/Bignum RECEIVER,
-    # not a Float one, even though codegen_call.c's own matching arm
-    # (#3645) already emits the Float-side raise correctly. Every method
-    # here that raises inside an is_a? branch (gcd, ceildiv, remainder)
-    # happened to keep a scalar return type across every clone anyway,
-    # so this never mattered until fdiv's `self.to_f / other`: for a
-    # call site whose argument is one of those excluded types, this
-    # exact expression is unreachable but still has to type as SOMETHING
-    # other than UNKNOWN -- UNKNOWN poisoned the whole clone's return
-    # type to void, and every caller of `7.fdiv([1, 2])`-shaped code
-    # failed to compile ("void value not ignored"). Added the missing
-    # TY_FLOAT arm right next to the existing TY_INT/TY_BIGINT one.
-    if other.nil? || other == true || other == false || other.is_a?(Symbol) ||
-       other.is_a?(String) || other.is_a?(Array) || other.is_a?(Hash)
+    # By an Integer it is CRuby's int_fdiv (numeric.c, bignum.c): the exact
+    # quotient, not the receiver's Float over the divisor's. Where either is
+    # past 2**53 the two are divided by their gcd first. A Fixnum (CRuby's,
+    # below 2**62) over a divisor a Float holds exactly, and a Bignum over a
+    # Fixnum, divide as Floats; anything else is the Integer quotient of the
+    # receiver scaled to 128 to 192 bits by the divisor scaled to 64, which
+    # the Float conversion rounds once. The is_a? is the method's first
+    # test and the arm is written in it, as gcd's: a clone for another kind
+    # of argument then never types the arm.
+    if other.is_a?(Integer)
+      return self.to_f / other if other == 0
+      fixmax = 4611686018427387903
+      g = 1
+      unless self > -9007199254740992 && self < 9007199254740992 && other > -9007199254740992 && other < 9007199254740992
+        # (gcd negates -2**63, which an Integer that is not promoted cannot
+        # hold; its gcd with anything but itself is -2**62's)
+        mn = -9223372036854775807 - 1
+        return 1.0 if self == mn && other == mn
+        g = (self == mn ? -4611686018427387904 : self).gcd(other == mn ? -4611686018427387904 : other)
+      end
+      x = self.div(g)
+      y = other.div(g)
+      xfix = x >= -fixmax - 1 && x <= fixmax
+      yfix = y >= -fixmax - 1 && y <= fixmax
+      return x.to_f / y.to_f if xfix && yfix && y > -9007199254740992 && y < 9007199254740992
+      if !xfix && yfix
+        dx = x.to_f
+        return dx / y.to_f unless dx.infinite?
+      end
+      # (-2**63, whose abs an Integer that is not promoted cannot hold: over
+      # it the quotient is the receiver's Float scaled exactly, and its own
+      # over a divisor past Fixnum is twice -2**62's, the same scaled
+      # quotient one place higher)
+      return x.to_f / -9223372036854775808.0 if y == -9223372036854775807 - 1
+      return 2 * (-4611686018427387904).fdiv(y) if x == -9223372036854775807 - 1
+      neg = (x < 0) != (y < 0)
+      a = x.abs
+      b = y.abs
+      ey = b.bit_length - 64
+      ex = a.bit_length - 128
+      if ex > 64
+        ex -= 64
+      elsif ex > 0
+        ex = 0
+      end
+      if a.bit_length <= 63
+        # (floor(a * 2**k / d), one bit at a time: shifting the receiver to
+        # 128 bits overflows an Integer that is not promoted. d is the
+        # divisor, or past 63 bits the divisor scaled to 64. The top 54 bits
+        # are kept and the rest only tell whether any is set, which is all
+        # the Float conversion's rounding reads.)
+        if b.bit_length <= 63
+          d = b
+          k = ey - ex
+        else
+          d = (y >> ey).abs
+          k = -ex
+        end
+        m = a / d
+        r = a % d
+        drop = 0
+        sticky = false
+        while m >= 18014398509481984
+          sticky = true if m & 1 == 1
+          m >>= 1
+          drop += 1
+        end
+        k.times do
+          bit = r >= d - r
+          r = bit ? r - (d - r) : r + r
+          if drop == 0 && m < 9007199254740992
+            m = m + m + (bit ? 1 : 0)
+          else
+            drop += 1
+            sticky = true if bit
+          end
+        end
+        if m >= 9007199254740992
+          half = m & 1
+          m >>= 1
+          drop += 1
+          m += 1 if half == 1 && (sticky || m & 1 == 1)
+        end
+        v = Math.ldexp(m.to_f, drop + ex - ey)
+      else
+        # (a divisor scaled up is the receiver scaled down by as much:
+        # floor(floor(p / 2**s) / b) is floor(p / (b * 2**s)))
+        xs = ex != 0 ? x >> ex : x
+        q = ey < 0 ? (xs.abs >> -ey) / b : xs.abs / (y >> ey).abs
+        v = Math.ldexp(q.to_f, ex - ey)
+      end
+      neg ? -v : v
+    elsif other.is_a?(Rational)
+      # (CRuby's coerces to Rational#fdiv: the exact quotient rounded once)
+      Rational(self, 1).fdiv(other)
+    elsif other.is_a?(Complex)
+      # Integer#fdiv converts the quotient to Float. Even an imaginary
+      # part of 0.0 is inexact and makes that conversion raise.
+      # Keep the Integer component (including exact zero) when it
+      # fits. Larger values enter floating-point division as Floats.
+      numerator = Complex.rect(bit_length > 62 ? to_f : self, 0)
+      # A reopened Complex can return a different object. Implicit
+      # conversion accepts its to_f protocol but never parses text.
+      quotient = numerator.fdiv(other)
+      if quotient.is_a?(String)
+        raise TypeError, "no implicit conversion to float from string"
+      elsif quotient.nil? || quotient.is_a?(TrueClass) || quotient.is_a?(FalseClass)
+        raise TypeError, "no implicit conversion to float from #{quotient.inspect}"
+      end
+      Float(quotient)
+    elsif other.nil? || other == true || other == false || other.is_a?(Symbol) ||
+          other.is_a?(String) || other.is_a?(Array) || other.is_a?(Hash)
+      # Reject these before Float division so the error names Integer.
       if other.nil? || other == true || other == false || other.is_a?(Symbol)
         raise TypeError, "#{other.inspect} can't be coerced into Integer"
       else
         raise TypeError, "#{other.class} can't be coerced into Integer"
       end
+    elsif !other.is_a?(Numeric) && !other.respond_to?(:coerce)
+      # (an object of the program's with no coerce: the Integer's coerce
+      # failure, as CRuby's int_fdiv names it, not the Float's)
+      raise TypeError, "#{other.class} can't be coerced into Integer"
     else
       self.to_f / other
     end
   end
+
 end

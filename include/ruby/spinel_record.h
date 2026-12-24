@@ -1,0 +1,94 @@
+/* Declaration and literal-dispatch API shared by the build-time recorder
+ * and the opted-in compiler bridge. */
+#ifndef SPINEL_RECORD_H
+#define SPINEL_RECORD_H
+#ifndef ANYARGS
+#ifdef __cplusplus
+#define ANYARGS ...
+#else
+#define ANYARGS
+#endif
+#endif
+#define RUBY_METHOD_FUNC(f) ((VALUE (*)(ANYARGS))(f))
+extern VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
+extern VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
+extern VALUE rb_cSymbol, rb_cNumeric;
+VALUE rb_define_class(const char *, VALUE);
+VALUE rb_obj_alloc(VALUE);
+VALUE rb_define_class_under(VALUE, const char *, VALUE);
+VALUE rb_define_module(const char *);
+VALUE rb_define_module_under(VALUE, const char *);
+void rb_define_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
+void rb_define_private_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
+void rb_define_singleton_method(VALUE, const char *, VALUE (*)(ANYARGS), int);
+void rb_define_module_function(VALUE, const char *, VALUE (*)(ANYARGS), int);
+void rb_define_alloc_func(VALUE, VALUE (*)(VALUE));
+void rb_define_const(VALUE, const char *, VALUE);
+void rb_define_alias(VALUE, const char *, const char *);
+void rb_define_attr(VALUE, const char *, int, int);
+void rb_include_module(VALUE, VALUE);
+void rb_extend_object(VALUE, VALUE);
+void rb_undef_method(VALUE, const char *);
+void rb_undef_alloc_func(VALUE);
+ID rb_intern(const char *);
+ID rb_intern2(const char *, long);
+#define rb_intern_const rb_intern
+const char *rb_id2name(ID);
+VALUE rb_str_new(const char *, long);
+VALUE rb_str_new_cstr(const char *);
+#define rb_str_new2 rb_str_new_cstr
+VALUE rb_str_freeze(VALUE);
+VALUE rb_str_intern(VALUE);
+VALUE rb_funcall(VALUE, ID, int, ...);
+VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
+#define rb_funcall2 rb_funcallv
+/* a send whose argument count is the Array's, known only when it runs */
+VALUE rb_apply(VALUE, ID, VALUE);
+/* Class.new during Init: a class with no constant of its own */
+VALUE rb_class_new(VALUE);
+#define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))
+/* StringValue: a String as it is, anything else through its to_str */
+VALUE sp_cext_to_str(VALUE, VALUE);
+#define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : \
+  sp_cext_to_str((v), rb_respond_to((v), rb_intern("to_str")) ? rb_funcall((v), rb_intern("to_str"), 0) : Qundef)))
+#define RB_BLOCK_CALL_FUNC_ARGLIST(yielded, data) VALUE yielded, VALUE data, int argc, const VALUE *argv, VALUE blockarg
+typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
+typedef rb_block_call_func *rb_block_call_func_t;
+VALUE rb_block_call(VALUE, ID, int, const VALUE *, rb_block_call_func_t, VALUE);
+VALUE rb_iv_get(VALUE, const char *);
+VALUE rb_iv_set(VALUE, const char *, VALUE);
+VALUE rb_ivar_get(VALUE, ID);
+VALUE rb_ivar_set(VALUE, ID, VALUE);
+VALUE rb_ivar_defined(VALUE, ID);
+VALUE rb_const_get(VALUE, ID);
+VALUE rb_const_get_at(VALUE, ID);
+int rb_const_defined(VALUE, ID);
+VALUE rb_eval_string(const char *);
+VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
+void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
+void rb_iter_break(void) SP_CEXT_NORETURN;
+void rb_iter_break_value(VALUE) SP_CEXT_NORETURN;
+
+/* CRuby answers these by calling the Ruby method, so they are rb_funcall with
+ * a literal name: the scanner records the name, and an override answers as it
+ * does in CRuby. The same object is equal without a call, as in CRuby. */
+#define rb_equal(a, b) ({ VALUE sp_eq_a_ = (a), sp_eq_b_ = (b); \
+  sp_eq_a_ == sp_eq_b_ || RTEST(rb_funcall(sp_eq_a_, rb_intern("=="), 1, sp_eq_b_)) ? Qtrue : Qfalse; })
+#define rb_eql(a, b) ({ VALUE sp_eql_a_ = (a), sp_eql_b_ = (b); \
+  sp_eql_a_ == sp_eql_b_ || RTEST(rb_funcall(sp_eql_a_, rb_intern("eql?"), 1, sp_eql_b_)); })
+#define rb_respond_to(obj, id) RTEST(rb_funcall((obj), rb_intern("respond_to?"), 1, ID2SYM(id)))
+/* rb_check_convert_type: the value as it is when it is the type, else what the
+ * named conversion answers, nil when it does not respond; the method is the
+ * call site's literal, so the scanner records it as it does StringValue's */
+VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
+#define rb_check_convert_type(v, t, tname, method) ({ VALUE sp_cc_v_ = (v); int sp_cc_t_ = (t); \
+  rb_type(sp_cc_v_) == sp_cc_t_ && sp_cc_t_ != T_DATA ? sp_cc_v_ : sp_cext_check_convert(sp_cc_v_, sp_cc_t_, (tname), (method), \
+    rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
+#define rb_check_string_type(v) rb_check_convert_type((v), T_STRING, "String", "to_str")
+#define rb_obj_respond_to(obj, id, priv) \
+  RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
+/* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */
+VALUE sp_cext_obj_as_string(VALUE, VALUE);
+#define rb_obj_as_string(v) ({ VALUE sp_os_v_ = (v); \
+  rb_type(sp_os_v_) == T_STRING ? sp_os_v_ : sp_cext_obj_as_string(sp_os_v_, rb_funcall(sp_os_v_, rb_intern("to_s"), 0)); })
+#endif

@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <string.h>
 #include "sp_alloc.h"   /* sp_str_byte_len: embedded-NUL detection in Integer()/Float() */
+#include "sp_str.h"    /* sp_str_inspect: the text a failed conversion names */
 #include "sp_dtoa.h"    /* sp_read_float: locale-independent String#to_f / Float() */
 #include <stdlib.h>
 #include <ctype.h>
@@ -22,7 +23,11 @@
 /* Must match sp_types.h: sp_int is pointer-width (int64 on 64-bit,
    int32 on 32-bit) so this TU's helper ABI agrees with the generated TU. */
 typedef intptr_t sp_int;
+#if SP_USE_FLOAT32   /* as sp_types.h decides */
+typedef float  sp_float;
+#else
 typedef double  sp_float;
+#endif
 /* 10^p fits sp_int only up to this exponent (p>= it collapses to 0):
    10^19 > INT64_MAX, 10^10 > INT32_MAX. */
 #if INTPTR_MAX == INT32_MAX
@@ -48,18 +53,24 @@ sp_int sp_str_to_i_cruby(const char *s) {SP_GC_ROOT_STR(s);
   int neg = 0;
   if (*p == '+') p++;
   else if (*p == '-') { neg = 1; p++; }
+  /* the explicit decimal prefix, as to_i(10) and Integer() read it:
+     "0d24" is 24 */
+  if (p[0] == '0' && (p[1] == 'd' || p[1] == 'D') && p[2] >= '0' && p[2] <= '9') p += 2;
   sp_int v = 0;
   int any = 0;
   while (*p) {
     if (*p >= '0' && *p <= '9') {
-      /* Signed-overflow on `v * 10 + digit` is undefined behavior;
+      /* Accumulate the signed value: the magnitude of INTPTR_MIN does not
+         fit sp_int, even though the negative value does. Signed-overflow
+         on `v * 10 + digit` is undefined behavior;
          detect via sp_ckd_*_iptr (sp_compat.h). CRuby promotes to Bignum
          on overflow but spinel's int model is int64-only -- raise
          RangeError instead of silently saturating, so a user-side
          `rescue` can react. */
-      sp_int t;
+      sp_int t, digit = (sp_int)(*p - '0');
+      if (neg) digit = -digit;
       if (sp_ckd_mul_iptr(v, 10, &t) ||
-          sp_ckd_add_iptr(t, (sp_int)(*p - '0'), &v)) {
+          sp_ckd_add_iptr(t, digit, &v)) {
         sp_raise_cls("RangeError", sp_sprintf("integer overflow parsing \"%s\"", s));
       }
       any = 1;
@@ -73,14 +84,14 @@ else {
     }
   }
   if (!any) return 0;
-  return neg ? -v : v;
+  return v;
 }
 
 /* `String#to_f`: parse a leading float, tolerating `_` between digits as a
    separator (CRuby's `"1_000.5".to_f == 1000.5`), returning 0.0 when no
    number leads. Underscores are stripped into a small scratch buffer before
    strtod so the C parser (which stops at `_`) sees clean digits. */
-double sp_str_to_f_cruby(const char *s) {
+sp_float sp_str_to_f_cruby(const char *s) {
   if (!s) return 0.0;
   const char *p = s;
   while (isspace((unsigned char)*p)) p++;
@@ -116,10 +127,27 @@ static int sp_digit36(int c) {
   return -1;
 }
 
+/* Kernel#Integer's negative radix, as CRuby reads it: a leading 0 (after
+   whitespace and sign) with more text after it selects the prefix (base 0),
+   otherwise -base is the radix, and -1 is base 10. Only Integer() takes it;
+   String#to_i refuses a negative radix before it parses. */
+sp_int sp_int_negative_base(const char *s, sp_int base) {
+  if (base >= 0 || !s) return base;
+  while (isspace((unsigned char)*s)) s++;
+  if (*s == '+' || *s == '-') s++;
+  if (*s == '0' && s[1] != 0) return 0;
+  if (base == -1) return 10;
+  /* CRuby holds the radix in a C int, whose -INT_MIN is INT_MIN again: a
+     radix at or below it keeps its sign, and the range check names it so */
+  return base <= INT32_MIN ? base : -base;
+}
+
 /* Skips leading whitespace and sign, resolves base 0 from the prefix
    (0x -> 16, 0b -> 2, 0/0o -> 8, 0d -> 10, otherwise 10), and skips a
    prefix matching the base. Per CRuby, only base 0 enables prefix-based
-   dispatch -- explicit bases just *accept* the matching prefix. */
+   dispatch -- explicit bases just *accept* the matching prefix. A leading
+   0 followed by anything but a prefix letter is octal whatever comes next,
+   so "08" stops at the 8 (Integer() refuses it) rather than reading 8. */
 static const char *sp_int_head(const char *p, sp_int *base, int *neg) {
   while (isspace((unsigned char)*p)) p++;
   *neg = 0;
@@ -132,7 +160,7 @@ static const char *sp_int_head(const char *p, sp_int *base, int *neg) {
       if (n == 'x' || n == 'X') *base = 16;
       else if (n == 'b' || n == 'B') *base = 2;
       else if (n == 'o' || n == 'O') *base = 8;
-      else if (n >= '0' && n <= '7') *base = 8;
+      else if (n != 0 && n != 'd' && n != 'D') *base = 8;
     }
   }
   if (*p == '0' && p[1] != 0) {
@@ -148,8 +176,10 @@ static const char *sp_int_head(const char *p, sp_int *base, int *neg) {
 
 /* Accumulates digits of `base` into *v, consuming `_` only between
    digits; *any is set once a digit is read. Returns the stop position,
-   or NULL on sp_int overflow. */
-static const char *sp_int_scan(const char *p, sp_int base, sp_int *v, int *any) {
+   or NULL on sp_int overflow. A negative number (neg) accumulates its
+   signed value, as sp_str_to_i_cruby does: -2**63 fits sp_int where its
+   magnitude does not. */
+static const char *sp_int_scan(const char *p, sp_int base, int neg, sp_int *v, int *any) {
   *v = 0;
   *any = 0;
   for (;; p++) {
@@ -163,7 +193,7 @@ static const char *sp_int_scan(const char *p, sp_int base, sp_int *v, int *any) 
     }
     sp_int t;
     if (sp_ckd_mul_iptr(*v, base, &t) ||
-        sp_ckd_add_iptr(t, (sp_int)d, v)) return NULL;
+        sp_ckd_add_iptr(t, neg ? -(sp_int)d : (sp_int)d, v)) return NULL;
     *any = 1;
   }
 }
@@ -178,7 +208,7 @@ int sp_str_int_overflows(const char *s, intptr_t base) {
   sp_int v, b = base;
   const char *p = sp_int_head(s, &b, &neg);
   if (b < 2 || b > 36) return 0;
-  return sp_int_scan(p, b, &v, &any) == NULL;
+  return sp_int_scan(p, b, neg, &v, &any) == NULL;
 }
 
 /* ...and the digits as the Bignum parser wants them: a '-' for a negative
@@ -222,10 +252,10 @@ sp_int sp_str_to_i_base(const char *s, sp_int base) {SP_GC_ROOT_STR(s);
   int neg, any;
   sp_int v;
   const char *p = sp_int_head(s, &base, &neg);
-  if (!sp_int_scan(p, base, &v, &any))
+  if (!sp_int_scan(p, base, neg, &v, &any))
     sp_raise_cls("RangeError", sp_sprintf("integer overflow parsing \"%s\"", s));
   if (!any) return 0;
-  return neg ? -v : v;
+  return v;
 }
 
 /* CRuby's `Integer(s)` raises ArgumentError for unparseable input
@@ -236,11 +266,12 @@ sp_int sp_str_to_i_base(const char *s, sp_int base) {SP_GC_ROOT_STR(s);
    leading/trailing whitespace, requires at least one valid digit,
    rejects trailing junk. Accepts an optional leading `+` / `-`. */
 sp_int sp_str_to_i_strict(const char *s) {SP_GC_ROOT_STR(s);
-  if (!s) sp_raise_cls("ArgumentError", "invalid value for Integer(): nil");
+  /* nil does not convert: CRuby's TypeError, not a parse failure */
+  if (!s) sp_raise_cls("TypeError", "can't convert nil into Integer");
   /* an embedded NUL makes the Ruby string longer than its C prefix: CRuby
      rejects it, a C-string scan would silently parse the prefix. */
   if (strlen(s) != sp_str_byte_len(s))
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   /* Delegate to the base-aware parser with auto-detection: unlike a bare
      strtoll it handles digit-separating underscores ("1_000") and CRuby's
      prefix bases ("0x1A", "0b101", and leading-0 octal "077" -> 63). */
@@ -251,33 +282,40 @@ sp_int sp_str_to_i_strict(const char *s) {SP_GC_ROOT_STR(s);
    prefix recognition (0x / 0b / 0o when the base matches). Raises
    ArgumentError on invalid input or unsupported base. Issue #887. */
 /* The shared body. `lenient` is Kernel#Integer's `exception: false`: every
-   rejection answers nil (SP_INT_NIL) instead of raising (#3718). */
-static sp_int sp_str_to_i_base_impl(const char *s, sp_int base, int lenient) {SP_GC_ROOT_STR(s);
-#define SP_INT_REJECT(cls, msg) do { if (lenient) return SP_INT_NIL; sp_raise_cls(cls, msg); } while (0)
-  if (!s) SP_INT_REJECT("ArgumentError", "invalid value for Integer(): nil");
+   rejection answers nil instead of raising (#3718); `*none` says so. */
+static sp_int sp_str_to_i_base_impl(const char *s, sp_int base, int lenient, int *none) {SP_GC_ROOT_STR(s);
+#define SP_INT_REJECT(cls, msg) do { if (lenient) { *none = 1; return 0; } sp_raise_cls(cls, msg); } while (0)
+  /* nil is the bare form's TypeError (sp_str_to_i_strict), and base 0 is no
+     base; with a base CRuby rejects a non-String as such */
+  if (!s && base == 0) SP_INT_REJECT("TypeError", "can't convert nil into Integer");
+  if (!s) SP_INT_REJECT("ArgumentError", "base specified for non string value");
   /* an embedded NUL makes the Ruby string longer than its C prefix: CRuby
      rejects it, a C-string scan would silently parse the prefix. */
   if (strlen(s) != sp_str_byte_len(s))
-    SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+    SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   int neg, any;
   sp_int v;
+  base = sp_int_negative_base(s, base);
   const char *p = sp_int_head(s, &base, &neg);
   if (base < 2 || base > 36) SP_INT_REJECT("ArgumentError", sp_sprintf("invalid radix %lld", (long long)base));
-  if (*p == '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
-  p = sp_int_scan(p, base, &v, &any);
+  if (*p == '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
+  p = sp_int_scan(p, base, neg, &v, &any);
   if (!p) SP_INT_REJECT("RangeError", sp_sprintf("integer overflow parsing \"%s\"", s));
-  if (!any) SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
+  if (!any) SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
   while (isspace((unsigned char)*p)) p++;
-  if (*p != '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): \"%s\"", s));
-  return neg ? -v : v;
+  if (*p != '\0') SP_INT_REJECT("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_str_inspect(s)));
+  return v;
 #undef SP_INT_REJECT
 }
 sp_int sp_str_to_i_strict_base(const char *s, sp_int base) {
-  return sp_str_to_i_base_impl(s, base, 0);
+  int none = 0;
+  return sp_str_to_i_base_impl(s, base, 0, &none);
 }
 /* Kernel#Integer(s[, base], exception: false) */
-sp_int sp_str_to_i_lenient_base(const char *s, sp_int base) {
-  return sp_str_to_i_base_impl(s, base, 1);
+sp_oint sp_str_to_i_lenient_base(const char *s, sp_int base) {
+  int none = 0;
+  sp_int n = sp_str_to_i_base_impl(s, base, 1, &none);
+  return none ? sp_oint_nil() : sp_oint_of(n);
 }
 
 /* The decimal text Float() accepts once its underscores are stripped: an
@@ -303,12 +341,16 @@ static int sp_float_text_shape_ok(const char *p) {
    on its own would silently return 0.0 for "abc" or empty input;
    match MRI semantics by validating at-least-one-digit + no-trailing-
    junk. Whitespace flanking is fine. Issue #888. */
-static sp_float sp_str_to_f_impl(const char *s, int lenient) {SP_GC_ROOT_STR(s);
-  if (!s) { if (lenient) return sp_float_nil(); sp_raise_cls("ArgumentError", "invalid value for Float(): nil"); }
+static sp_float sp_str_to_f_impl(const char *s, int lenient, int *none) {SP_GC_ROOT_STR(s);
+  if (!s) { if (lenient) { *none = 1; return 0.0; } sp_raise_cls("TypeError", "can't convert nil into Float"); }
   /* embedded NUL: the Ruby string extends past its C prefix -- reject rather
      than silently parsing the prefix ("1\\0" is not a float in CRuby). */
   size_t blen = sp_str_byte_len(s);
-  if (strlen(s) != blen) goto bad0;
+  /* (CRuby names the NUL itself, where exception: false answers nil) */
+  if (strlen(s) != blen) {
+    if (lenient) { *none = 1; return 0.0; }
+    sp_raise_cls("ArgumentError", "string for Float contains null byte");
+  }
   {
     /* Clean into a buffer, enforcing CRuby's shape rules that strtod is looser
        about: an '_' only BETWEEN two digits of the active base (stripped);
@@ -403,12 +445,12 @@ static sp_float sp_str_to_f_impl(const char *s, int lenient) {SP_GC_ROOT_STR(s);
   }
 bad0:
   /* Kernel#Float(s, exception: false) answers nil for everything this rejects */
-  if (lenient) return sp_float_nil();
-  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Float(): \"%s\"", s));
+  if (lenient) { *none = 1; return 0.0; }
+  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Float(): %s", sp_str_inspect(s)));
   return 0.0;  /* unreachable */
 }
-sp_float sp_str_to_f_strict(const char *s)  { return sp_str_to_f_impl(s, 0); }
-sp_float sp_str_to_f_lenient(const char *s) { return sp_str_to_f_impl(s, 1); }
+sp_float sp_str_to_f_strict(const char *s)  { int none = 0; return sp_str_to_f_impl(s, 0, &none); }
+sp_ofloat sp_str_to_f_lenient(const char *s) { int none = 0; sp_float f = sp_str_to_f_impl(s, 1, &none); return none ? sp_ofloat_nil() : sp_ofloat_of(f); }
 
 /* Kernel#sprintf's float directives (%f/%e/%g/%a with width/flags) are emitted
    by faithfully delegating to libc snprintf, which is locale-sensitive for the
@@ -416,7 +458,101 @@ sp_float sp_str_to_f_lenient(const char *s) { return sp_str_to_f_impl(s, 1); }
    always uses '.', matching Ruby, regardless of the process locale. The number
    primitives (Float#to_s / to_f) are locale-free via fp_uscale; this is only
    for the printf-compatible field/flag machinery libc handles best. */
-int sp_snprintf_c_float(char *buf, size_t size, const char *fmt, double v) {
+/* %a / %A of a finite double, as CRuby's BSD vfprintf writes it with its
+   __hdtoa: the leading digit is 1 (a denormal is normalized, with an
+   exponent below -1022), a precision rounds the hex digits half to even and
+   a carry moves into the exponent ("0x1p+1", not "0x2p+0"), a precision
+   of 13 rounds to 51 bits as __hdtoa's does, and no precision is the digits
+   up to the last nonzero one. libc's differ: glibc
+   carries into the leading digit and keeps a denormal's 0x0., macOS's
+   truncates. fmt is one directive, `%[flags][width][.prec]a`; anything else
+   (a `*`, a length) answers -2 for the caller's snprintf. */
+static void sp_hf_put(char *buf, size_t size, size_t *at, char ch) {
+  if (*at + 1 < size) buf[*at] = ch;
+  (*at)++;
+}
+static int sp_format_hexfloat(char *buf, size_t size, const char *fmt, double v) {
+  const char *f = fmt;
+  if (*f++ != '%') return -2;
+  int left = 0, plus = 0, space = 0, alt = 0, zero = 0, width = 0, prec = -1;
+  for (;; f++) {
+    if (*f == '-') left = 1;
+    else if (*f == '+') plus = 1;
+    else if (*f == ' ') space = 1;
+    else if (*f == '#') alt = 1;
+    else if (*f == '0') zero = 1;
+    else break;
+  }
+  while (*f >= '0' && *f <= '9') { width = width * 10 + (*f - '0'); if (width > 100000) return -2; f++; }
+  if (*f == '.') {
+    f++; prec = 0;
+    while (*f >= '0' && *f <= '9') { prec = prec * 10 + (*f - '0'); if (prec > 100000) return -2; f++; }
+  }
+  if ((*f != 'a' && *f != 'A') || f[1] != '\0' || !isfinite(v)) return -2;
+  int upper = *f == 'A';
+  const char *hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+  union { double d; uint64_t u; } x; x.d = v;
+  int neg = (int)(x.u >> 63);
+  int bexp = (int)((x.u >> 52) & 0x7ff);
+  uint64_t frac = x.u & 0x000fffffffffffffULL;
+  int lead = 0, e = 0;
+  if (bexp || frac) {
+    lead = 1;
+    if (bexp) e = bexp - 1023;
+    else {
+      e = -1022;
+      while (!(frac & (1ULL << 52))) { frac <<= 1; e--; }
+      frac &= 0x000fffffffffffffULL;
+    }
+  }
+  /* the hex digits after the point: 13 of the fraction, or prec of them */
+  int nd = 13;
+  if (prec < 0) { while (nd > 0 && ((frac >> (4 * (13 - nd))) & 0xf) == 0) nd--; }
+  else if (prec <= 13 && lead) {
+    /* (__hdtoa rounds by adding 1 to the value scaled to 2**(4*prec-52):
+       below 1 that keeps 4*prec bits, but at 13 digits the value is in
+       [1, 2) and the sum in [2, 3), which keeps 51 bits, not 52) */
+    int shift = prec == 13 ? 1 : 52 - 4 * prec;
+    int fb = 52 - shift;   /* the fraction bits kept */
+    uint64_t full = (1ULL << 52) | frac;
+    uint64_t keep = full >> shift, rem = full & ((1ULL << shift) - 1), half = 1ULL << (shift - 1);
+    if (rem > half || (rem == half && (keep & 1))) keep++;
+    if (keep >> fb >= 2) { keep >>= 1; e++; }
+    frac = (keep & ((1ULL << fb) - 1)) << shift;
+    nd = prec;
+  }
+  else if (prec <= 13) nd = prec;
+  int nz = prec > 13 ? prec - 13 : 0;   /* zeros past the 13 digits a double has */
+  char body[64];
+  int n = 0;
+  if (neg) body[n++] = '-';
+  else if (plus) body[n++] = '+';
+  else if (space) body[n++] = ' ';
+  int pfx = n + 2;   /* where a zero pad goes: after the 0x */
+  body[n++] = '0'; body[n++] = upper ? 'X' : 'x';
+  body[n++] = hex[lead];
+  if (nd > 0 || nz > 0 || alt) body[n++] = '.';
+  for (int i = 0; i < nd; i++) body[n++] = hex[(frac >> (48 - 4 * i)) & 0xf];
+  char tail[16];
+  int tn = snprintf(tail, sizeof tail, "%c%c%d", upper ? 'P' : 'p', e < 0 ? '-' : '+', e < 0 ? -e : e);
+  int len = n + nz + tn;
+  int pad = width > len ? width - len : 0;
+  int total = len + pad;
+  size_t at = 0;
+  if (pad && !left && !zero) for (int i = 0; i < pad; i++) sp_hf_put(buf, size, &at, ' ');
+  for (int i = 0; i < n; i++) {
+    if (i == pfx && pad && !left && zero) for (int j = 0; j < pad; j++) sp_hf_put(buf, size, &at, '0');
+    sp_hf_put(buf, size, &at, body[i]);
+  }
+  for (int i = 0; i < nz; i++) sp_hf_put(buf, size, &at, '0');
+  for (int i = 0; i < tn; i++) sp_hf_put(buf, size, &at, tail[i]);
+  if (pad && left) for (int i = 0; i < pad; i++) sp_hf_put(buf, size, &at, ' ');
+  if (size) buf[at < size ? at : size - 1] = '\0';
+  return total;
+}
+
+int sp_snprintf_c_float(char *buf, size_t size, const char *fmt, sp_float v) {
+  { int hf = sp_format_hexfloat(buf, size, fmt, v); if (hf != -2) return hf; }
 #if defined(_WIN32)
   /* the UCRT's %a keeps every trailing zero of the mantissa ("0x1.0000000000000p+0");
      MinGW-w64's own C99 printf trims as glibc does */
@@ -424,74 +560,327 @@ int sp_snprintf_c_float(char *buf, size_t size, const char *fmt, double v) {
 #endif
   static locale_t sp_c_loc = (locale_t)0;
   if (!sp_c_loc) sp_c_loc = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+#if defined(__NetBSD__) || defined(__APPLE__)
+  /* NetBSD has no uselocale; macOS snprintf_l avoids the pair of uselocale calls */
+  if (sp_c_loc) return snprintf_l(buf, size, sp_c_loc, fmt, v);
+#else
   if (sp_c_loc) {
     locale_t old = uselocale(sp_c_loc);
     int n = snprintf(buf, size, fmt, v);
     uselocale(old);
     return n;
   }
+#endif
   return snprintf(buf, size, fmt, v);
 }
 
-/* Ruby's float conversions round the SHORTEST round-trip decimal
-   representation, not the exact binary value: `format("%.2f", 2.675)` answers
-   2.68 where C's printf answers 2.67, since 2.675 is stored as
-   2.67499999999999982 and Ruby's dtoa works from the four digits "2675" that
-   identify that double. Ties there go to even, so 2.345 answers 2.34 where C
-   answers 2.35. Round to `keep` significant digits the same way and rebuild
-   the value, leaving libc to lay out the field. */
-static double sp_float_round_shortest(double v, int keep) {
-  if (!isfinite(v) || v == 0.0 || keep <= 0 || keep > 17) return v;
-  char digs[48];
-  int nd = 0;
-  double a = v < 0 ? -v : v;
-  int dp = sp_float_shortest(a, digs, &nd);
-  /* nothing to re-round: the cut falls before the first digit (where Ruby's
-     own dtoa consults the exact value instead) or past the last one. A value
-     that needs 16 or 17 digits to identify it is left alone as well -- Ruby's
-     dtoa gives up on its own fast path there and rounds the exact binary
-     value, which is what libc does below. */
-  if (nd <= 0 || keep >= nd || nd > 15) return v;
-  long long num = 0;
-  for (int i = 0; i < keep; i++) num = num * 10 + (digs[i] - '0');
-  int rd = digs[keep] - '0', tail = 0;
-  for (int i = keep + 1; i < nd; i++) if (digs[i] != '0') { tail = 1; break; }
-  if (rd > 5 || (rd == 5 && (tail || (num & 1)))) num++;
-  /* num scaled by 10^(dp-keep+1); parse it back for the correctly-rounded
-     double (a carry that lengthened num keeps the same scale) */
-  char buf[64];
-  snprintf(buf, sizeof buf, "%llde%d", num, dp - keep + 1);
-  char *end = NULL;
-  double r = 0;
-  if (!sp_read_float(buf, &end, &r)) return v;
-  return v < 0 ? -r : r;
+/* Ruby's float conversions go through its BSD__dtoa (missing/dtoa.c), whose
+   fast path generates the digits in double arithmetic and, unlike David
+   Gay's original, settles a remainder within its error bound of one half as
+   a tie, to even: `format("%.2f", 2.675)` answers 2.68 where C's printf
+   answers 2.67 (2.675 is stored as 2.67499999999999982), and
+   `format("%.2f", 0.69 / 6)` (0.11499999999999999112) answers 0.12 (#7270).
+   The fast path is run here as dtoa runs it (mode 3 for %f with the
+   precision as decimals, mode 2 for %e/%g as significant digits), returning
+   the rounded digits s[0..*out_n-1] and base-10 exponent *out_k directly so
+   sp_snprintf_ruby_float can lay out the string without round-tripping through
+   sp_read_float and libc snprintf. Where dtoa leaves the fast path for its
+   exact arithmetic (more than 14 digits, a cut before the first digit, a
+   denormal), returns 0 and the caller delegates to libc. *keep_zeros is set
+   when dtoa answers its digits untrimmed: a tie settled to even whose exact
+   value lies above the half keeps its trailing zeros, which %g then prints
+   (`format("%.5g", 7.91905000000000001)` is 7.9190). */
+static int sp_float_digits_ruby(double v, int mode, int ndigits,
+                                char s[24], int *out_n, int *out_k, int *keep_zeros) {
+  static const double tens[] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14,
+    1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+  static const double bigtens[] = { 1e16, 1e32, 1e64, 1e128, 1e256 };
+  if (!isfinite(v) || v == 0.0) return 0;
+  union { double f; uint64_t u; } x, d2, e;
+  double d = v < 0 ? -v : v;
+  x.f = d;
+  int bexp = (int)((x.u >> 52) & 0x7ff);
+  if (bexp == 0) return 0;
+  /* k: dtoa's estimate of floor(log10(d)), exact when it can check it */
+  d2.u = (x.u & 0x000fffffffffffffULL) | 0x3ff0000000000000ULL;
+  int i = bexp - 1023;
+  double dsl = (d2.f - 1.5) * 0.289529654602168 + 0.1760912590558 + i * 0.301029995663981;
+  int k = (int)dsl;
+  if (dsl < 0. && dsl != k) k--;
+  int k_check = 1;
+  if (k >= 0 && k <= 22) {
+    if (d < tens[k]) k--;
+    k_check = 0;
+  }
+  int ilim, ilim1;
+  if (mode == 2) {
+    if (ndigits <= 0) ndigits = 1;
+    ilim = ilim1 = ndigits;
+  }
+  else {
+    ilim = ndigits + k + 1;
+    ilim1 = ilim - 1;
+  }
+  if (ilim <= 0 || ilim > 14) return 0;
+  int ieps = 2;
+  if (k > 0) {
+    double ds = tens[k & 0xf];
+    int j = k >> 4;
+    if (j & 0x10) { j &= 0xf; d /= bigtens[4]; ieps++; }
+    for (int n = 0; j; j >>= 1, n++)
+      if (j & 1) { ieps++; ds *= bigtens[n]; }
+    d /= ds;
+  }
+  else if (k < 0) {
+    int j1 = -k;
+    d *= tens[j1 & 0xf];
+    for (int j = j1 >> 4, n = 0; j; j >>= 1, n++)
+      if (j & 1) { ieps++; d *= bigtens[n]; }
+  }
+  if (k_check && d < 1.) {
+    if (ilim1 <= 0) return 0;
+    ilim = ilim1; k--; d *= 10.; ieps++;
+  }
+  e.f = ieps * d + 7.;
+  e.u -= (uint64_t)52 << 52;
+  double eps = e.f * tens[ilim - 1];
+  int n = 0;
+  for (int t = 1;; t++, d *= 10.) {
+    long L = (long)d;
+    if (!(d -= L)) ilim = t;
+    s[n++] = (char)('0' + L);
+    if (t == ilim) {
+      if (d > 0.5 + eps) goto bump_up;
+      if (d < 0.5 - eps) break;
+      /* within the error bound of a half: a tie, to even */
+      if ((s[n - 1] - '0') & 1) goto bump_up;
+      /* dtoa redoes these digits exactly and keeps them whatever the exact
+         remainder; above an exact half it does not trim their zeros */
+      /* an integer below 1e15 is redone by dtoa's small-integer loop, which
+         stops at the last kept digit without trimming */
+      if (keep_zeros && x.f == floor(x.f) && k <= 14) *keep_zeros = 1;
+      else if (keep_zeros && n < 20) {
+        char ex[900];
+        snprintf(ex, sizeof ex, "%.800e", v < 0 ? -v : v);
+        int dpos = n;               /* digit after the kept ones, in ex's mantissa */
+        const char *q = ex; int seen = 0;
+        while (*q && *q != 'e') {
+          if (*q >= '0' && *q <= '9') {
+            if (seen == dpos) break;
+            seen++;
+          }
+          q++;
+        }
+        if (*q >= '0' && *q <= '9') {
+          int above = *q > '5';
+          if (*q == '5') for (const char *t = q + 1; *t && *t != 'e'; t++) if (*t != '0') { above = 1; break; }
+          *keep_zeros = above;
+        }
+      }
+      break;
+    }
+  }
+  *out_n = n;
+  *out_k = k;
+  return 1;
+bump_up:
+  while (n > 0 && s[n - 1] == '9') n--;
+  if (n == 0) { s[n++] = '1'; k++; }
+  else s[n - 1]++;
+  *out_n = n;
+  *out_k = k;
+  return 1;
 }
-/* sprintf's float directives: the C-locale delegation above, with Ruby's
-   rounding. The conversion decides how many significant digits survive --
-   %f counts them from the decimal point, %e from the first digit, %g is a
-   significant-digit count of its own. A `*` precision takes an argument this
-   call does not receive, so such a format is left to libc. */
-int sp_snprintf_ruby_float(char *buf, size_t size, const char *fmt, double v) {
-  size_t n = fmt ? strlen(fmt) : 0;
-  char conv = n ? fmt[n - 1] : 0;
-  if ((conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') &&
-      !strchr(fmt, '*') && isfinite(v) && v != 0.0) {
-    const char *dot = strchr(fmt, '.');
-    int prec = 6;   /* C's default for all five */
-    if (dot) {
-      prec = 0;
-      for (const char *q = dot + 1; *q >= '0' && *q <= '9'; q++) prec = prec * 10 + (*q - '0');
+
+/* Directly lay out a rounded decimal significand s[0..sn-1] * 10^k with sign
+   `neg` into buf[0..size-1] honoring printf flags, width, precision, and
+   conversion (%f/%e/%E/%g/%G). Always returns the full untruncated length and
+   NUL-terminates when size > 0. */
+static int sp_format_dec_float(char *buf, size_t size, char conv,
+                               int left, int plus, int space, int alt, int zero,
+                               int width, int prec, int neg,
+                               const char *s, int sn, int k, int keep_zeros) {
+  int use_exp = 0;
+  int frac_digits = prec;
+  int show_dot = 0;
+  char exp_ch = (conv == 'E' || conv == 'G') ? 'E' : 'e';
+
+  if (conv == 'f') {
+    use_exp = 0;
+    frac_digits = prec;
+    show_dot = (frac_digits > 0 || alt);
+  }
+  else if (conv == 'e' || conv == 'E') {
+    use_exp = 1;
+    frac_digits = prec;
+    show_dot = (frac_digits > 0 || alt);
+  }
+  else {
+    int p = prec == 0 ? 1 : prec;
+    use_exp = (k < -4 || k >= p);
+    if (!alt && !keep_zeros) {
+      while (sn > 1 && s[sn - 1] == '0') sn--;
+      if (use_exp) {
+        frac_digits = sn - 1;
+        show_dot = (frac_digits > 0);
+      }
+      else if (k >= 0) {
+        frac_digits = sn > k + 1 ? sn - (k + 1) : 0;
+        show_dot = (frac_digits > 0);
+      }
+      else {
+        frac_digits = (-k - 1) + sn;
+        show_dot = 1;
+      }
     }
-    int keep;
-    if (conv == 'f') {
-      char digs[48];
-      int nd = 0;
-      double a = v < 0 ? -v : v;
-      keep = sp_float_shortest(a, digs, &nd) + prec + 1;
+    else {
+      if (use_exp) {
+        frac_digits = p - 1;
+        show_dot = alt ? 1 : (frac_digits > 0);
+      }
+      else {
+        frac_digits = p - (k + 1);
+        if (frac_digits < 0) frac_digits = 0;
+        show_dot = alt ? 1 : (frac_digits > 0);
+      }
     }
-    else if (conv == 'g' || conv == 'G') keep = prec ? prec : 1;
-    else keep = prec + 1;
-    v = sp_float_round_shortest(v, keep);
+  }
+
+  char sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+  int sign_len = sign ? 1 : 0;
+  char expbuf[8];
+  int elen = 0;
+  if (use_exp) {
+    int ek = k < 0 ? -k : k;
+    expbuf[elen++] = exp_ch;
+    expbuf[elen++] = k < 0 ? '-' : '+';
+    if (ek >= 100) {
+      expbuf[elen++] = (char)('0' + (ek / 100));
+      ek %= 100;
+    }
+    expbuf[elen++] = (char)('0' + (ek / 10));
+    expbuf[elen++] = (char)('0' + (ek % 10));
+  }
+
+  int int_digits = use_exp ? 1 : (k >= 0 ? k + 1 : 1);
+  int body_len = sign_len + int_digits + (show_dot ? 1 : 0) + frac_digits + elen;
+  int pad = width > body_len ? width - body_len : 0;
+
+  size_t at = 0;
+  size_t lim = size ? size - 1 : 0;
+#define SP_FPUT(ch) do { if (at < lim) buf[at] = (ch); at++; } while (0)
+#define SP_FPUTN(ch, cnt) do { \
+    size_t _c = (size_t)(cnt); \
+    if (at < lim && _c) { \
+      size_t _w = lim - at; if (_w > _c) _w = _c; \
+      memset(buf + at, (ch), _w); \
+    } \
+    at += _c; \
+  } while (0)
+#define SP_FPUTS(src, cnt) do { \
+    size_t _c = (size_t)(cnt); \
+    if (at < lim && _c) { \
+      size_t _w = lim - at; if (_w > _c) _w = _c; \
+      memcpy(buf + at, (src), _w); \
+    } \
+    at += _c; \
+  } while (0)
+
+  if (!left && !zero && pad) SP_FPUTN(' ', pad);
+  if (sign) SP_FPUT(sign);
+  if (!left && zero && pad) SP_FPUTN('0', pad);
+
+  if (use_exp) {
+    SP_FPUT(s[0]);
+    if (show_dot) SP_FPUT('.');
+    int avail = sn > 1 ? sn - 1 : 0;
+    int from_s = avail < frac_digits ? avail : frac_digits;
+    if (from_s) SP_FPUTS(s + 1, from_s);
+    if (frac_digits > from_s) SP_FPUTN('0', frac_digits - from_s);
+    SP_FPUTS(expbuf, elen);
+  }
+  else if (k >= 0) {
+    int head = sn < k + 1 ? sn : k + 1;
+    SP_FPUTS(s, head);
+    if (k + 1 > head) SP_FPUTN('0', (k + 1) - head);
+    if (show_dot) SP_FPUT('.');
+    if (frac_digits > 0) {
+      int avail = sn > k + 1 ? sn - (k + 1) : 0;
+      int from_s = avail < frac_digits ? avail : frac_digits;
+      if (from_s) SP_FPUTS(s + k + 1, from_s);
+      if (frac_digits > from_s) SP_FPUTN('0', frac_digits - from_s);
+    }
+  }
+  else {
+    SP_FPUT('0');
+    if (show_dot) SP_FPUT('.');
+    if (frac_digits > 0) {
+      int lz = (-k) - 1;
+      if (lz > frac_digits) lz = frac_digits;
+      if (lz) SP_FPUTN('0', lz);
+      int rem = frac_digits - lz;
+      int from_s = sn < rem ? sn : rem;
+      if (from_s) SP_FPUTS(s, from_s);
+      if (rem > from_s) SP_FPUTN('0', rem - from_s);
+    }
+  }
+
+  if (left && pad) SP_FPUTN(' ', pad);
+  if (size) buf[at < lim ? at : lim] = '\0';
+
+#undef SP_FPUT
+#undef SP_FPUTN
+#undef SP_FPUTS
+  return (int)at;
+}
+
+/* sprintf's float directives: directly formats from sp_float_digits_ruby's
+   rounded digits on the common finite path, falling back to the C-locale
+   delegation above for >14 significant digits, denormals, %a/%A, or `*`. */
+int sp_snprintf_ruby_float(char *buf, size_t size, const char *fmt, sp_float v) {
+  if (fmt && fmt[0] == '%' && isfinite(v)) {
+    const char *f = fmt + 1;
+    int left = 0, plus = 0, space = 0, alt = 0, zero = 0, width = 0, prec = 6;
+    for (;; f++) {
+      if (*f == '-') left = 1;
+      else if (*f == '+') plus = 1;
+      else if (*f == ' ') space = 1;
+      else if (*f == '#') alt = 1;
+      else if (*f == '0') zero = 1;
+      else break;
+    }
+    int ok = 1;
+    while (*f >= '0' && *f <= '9') {
+      if (width > 100000) { ok = 0; break; }
+      width = width * 10 + (*f++ - '0');
+    }
+    if (ok && *f == '.') {
+      f++; prec = 0;
+      while (*f >= '0' && *f <= '9') {
+        if (prec > 100000) { ok = 0; break; }
+        prec = prec * 10 + (*f++ - '0');
+      }
+    }
+    char conv = *f;
+    if (ok &&
+        (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') &&
+        f[1] == '\0') {
+      char s[24];
+      int sn = 0, k = 0, keep_zeros = 0;
+      if (v == 0.0) {
+        s[0] = '0'; sn = 1; k = 0;
+        return sp_format_dec_float(buf, size, conv, left, plus, space, alt, zero,
+                                   width, prec, signbit(v) != 0, s, sn, k, 0);
+      }
+      int mode = (conv == 'f') ? 3 : 2;
+      int ndigits = (conv == 'e' || conv == 'E') ? (prec + 1) : prec;
+      int *kz = (conv == 'g' || conv == 'G') ? &keep_zeros : NULL;
+      if (sp_float_digits_ruby(v, mode, ndigits, s, &sn, &k, kz)) {
+        return sp_format_dec_float(buf, size, conv, left, plus, space, alt, zero,
+                                   width, prec, signbit(v) != 0, s, sn, k, keep_zeros);
+      }
+    }
   }
   return sp_snprintf_c_float(buf, size, fmt, v);
 }
@@ -500,19 +889,92 @@ int sp_snprintf_ruby_float(char *buf, size_t size, const char *fmt, double v) {
  * so they're compiled once into libspinel_rt.a rather than re-parsed
  * in every generated translation unit. Leaf functions: arithmetic +
  * libc + sp_raise_cls only. */
-sp_int sp_gcd(sp_int a,sp_int b){if(a<0)a=-a;if(b<0)b=-b;while(b){sp_int t=b;b=a%b;a=t;}return a;}
+/* Lemire's parallel-ctz Stein binary GCD on unsigned magnitudes: avoids
+   hardware division, computes ctz(u - v) in parallel with the conditional
+   swap/negate (ctz(u - v) == ctz(v - u)), and handles INTPTR_MIN without
+   signed-negation UB on both 32-bit and 64-bit. */
+sp_int sp_gcd(sp_int a, sp_int b) {
+  uintptr_t u = a < 0 ? (uintptr_t)0 - (uintptr_t)a : (uintptr_t)a;
+  uintptr_t v = b < 0 ? (uintptr_t)0 - (uintptr_t)b : (uintptr_t)b;
+  if (u == 0) return (sp_int)v;
+  if (v == 0) return (sp_int)u;
+  int shift = SP_CTZ64((uint64_t)(u | v));
+  u >>= SP_CTZ64((uint64_t)u);
+  v >>= SP_CTZ64((uint64_t)v);
+  while (u != v) {
+    uintptr_t diff = u - v;
+    int tz = SP_CTZ64((uint64_t)diff);
+    if (u > v) {
+      u = v;
+      v = diff;
+    }
+    else {
+      v = (uintptr_t)0 - diff;
+    }
+    v >>= tz;
+  }
+  return (sp_int)(u << shift);
+}
 sp_int sp_lcm(sp_int a,sp_int b){if(a==0||b==0)return 0;sp_int g=sp_gcd(a,b);if(a<0)a=-a;if(b<0)b=-b;return (a/g)*b;}
-sp_int sp_powmod(sp_int base,sp_int exp,sp_int mod){if(exp<0)sp_raise_cls("RangeError","Integer#pow() 1st argument cannot be negative when 2nd argument specified");if(mod==0)sp_raise_cls("ZeroDivisionError","divided by 0");sp_int r=1;sp_int m=mod<0?-mod:mod;if(m==1){r=0;}
-else{base=base%m;if(base<0)base+=m;while(exp>0){if(exp%2==1)r=r*base%m;exp=exp/2;base=base*base%m;}}if(mod<0&&r>0)r-=m;return r;}
+/* Both operands are normalized residues below a positive sp_int modulus.
+   Reduce their full product, rather than overflowing before the remainder. */
+static sp_int sp_powmod_mul(sp_int a, sp_int b, sp_int mod) {
+#if INTPTR_MAX <= 0x7fffffff
+  /* a 32-bit sp_int: both residues are below 2^31, so their product fits
+     64 bits (the 64-bit bound below does not fit this sp_int, and every
+     modulus passed it, multiplying in 32 bits) */
+  return (sp_int)((uint64_t)a * (uint64_t)b % (uint64_t)mod);
+#else
+  /* below 3037000500 (the square root of 2^63) the product itself fits */
+  if (mod > 0 && mod < 3037000500) return a * b % mod;
+#endif
+#if SP_HAVE_INT128
+  return (sp_int)(((sp_uint128)a * (sp_uint128)b) % (sp_uint128)mod);
+#else
+  uintptr_t r = 0, x = (uintptr_t)a, y = (uintptr_t)b, m = (uintptr_t)mod;
+  /* Each sum is below 2 * INTPTR_MAX, so it fits uintptr_t. */
+  while (y) {
+    if (y & 1) r = (r + x) % m;
+    y >>= 1;
+    x = (x + x) % m;
+  }
+  return (sp_int)r;
+#endif
+}
+/* Integer#pow(e, m): base**exp reduced below |mod|, with mod's sign. The
+   modulus INTPTR_MIN is the one whose magnitude (2^63, or 2^31 on a 32-bit
+   target) is past sp_int: negating it overflows, so its residues are kept
+   as the low bits of unsigned products (a product mod 2^64 has the right
+   low 63 bits), and the answer, 0 or a residue less that magnitude, fits. */
+sp_int sp_powmod(sp_int base,sp_int exp,sp_int mod){if(exp<0)sp_raise_cls("RangeError","Integer#pow() 1st argument cannot be negative when 2nd argument specified");if(mod==0)sp_raise_cls("ZeroDivisionError","divided by 0");
+if(mod==INTPTR_MIN){uintptr_t mask=(uintptr_t)INTPTR_MAX,r=1,b=(uintptr_t)base&mask;while(exp>0){if(exp%2==1)r=(r*b)&mask;exp=exp/2;b=(b*b)&mask;}return r==0?0:(sp_int)r-INTPTR_MAX-1;}
+sp_int r=1;sp_int m=mod<0?-mod:mod;if(m==1){r=0;}
+else{base=base%m;if(base<0)base+=m;while(exp>0){if(exp%2==1)r=sp_powmod_mul(r,base,m);exp=exp/2;base=sp_powmod_mul(base,base,m);}}if(mod<0&&r>0)r-=m;return r;}
 sp_int sp_ceildiv(sp_int a,sp_int b){if(b==0)sp_raise_cls("ZeroDivisionError","divided by 0");if(b==-1)return -a;sp_int q=a/b;if(a%b!=0&&((a^b)>=0))q++;return q;}
 sp_int sp_int_clamp(sp_int v,sp_int lo,sp_int hi){return v<lo?lo:v>hi?hi:v;}
 sp_float sp_float_clamp(sp_float v,sp_float lo,sp_float hi){return v<lo?lo:v>hi?hi:v;}
-/* Integer square root via Newton's method -- exact for the full
-   sp_int range. CRuby raises Math::DomainError on negative input
-   (flattened runtime name "Math::DomainError"). The seed is n/2, not
-   (n+1)/2: at n == INTPTR_MAX the latter overflows (signed UB), and
-   n/2 is a valid Newton seed for all n >= 2. */
-sp_int sp_int_sqrt(sp_int n){if(n<0)sp_raise_cls("Math::DomainError","Numerical argument is out of domain - \"isqrt\"");if(n<2)return n;sp_int x=n,y=n/2;while(y<x){x=y;y=(x+n/x)/2;}return x;}
+/* Integer square root -- exact for the full sp_int range. CRuby raises
+   Math::DomainError on negative input (flattened runtime name
+   "Math::DomainError"). For n < 2^52 (the full non-negative 32-bit range),
+   IEEE-754 double holds n exactly and sqrt(n) cannot round up to the next
+   integer because 1/(2*k) > 0.5 ULP for all k <= 2^26. Above 2^52 on 64-bit,
+   seed from sqrt((double)n) clamped to floor(sqrt(2^63 - 1)) = 3037000499
+   and adjust in uint64_t with zero divisions. */
+sp_int sp_int_sqrt(sp_int n) {
+  if (SP_UNLIKELY(n < 0))
+    sp_raise_cls("Math::DomainError", "Numerical argument is out of domain - \"isqrt\"");
+#if INTPTR_MAX > 0x7fffffff
+  if (SP_UNLIKELY(n >= (INT64_C(1) << 52))) {
+    uint64_t u = (uint64_t)n;
+    uint64_t x = (uint64_t)sqrt((double)u);
+    if (x > 3037000499ULL) x = 3037000499ULL;
+    while (x * x > u) x--;
+    while ((x + 1) * (x + 1) <= u) x++;
+    return (sp_int)x;
+  }
+#endif
+  return (sp_int)sqrt((double)n);
+}
 /* Integer#round/ceil/floor/truncate at 10^(-ndigits). Pure integer
    arithmetic (no double precision loss above 2^53). 10^p fits sp_int
    only for p<=18; p>=19 collapses to 0. Round-up multiply is overflow-
@@ -536,7 +998,7 @@ sp_int sp_int_truncate(sp_int v,sp_int nd){if(nd>=0)return v;sp_int p=-nd;if(p>=
    parsing too); an unparseable string is 0. A value past sp_int raises
    RangeError, like the sibling Integer() parsers. */
 sp_int sp_str_oct(const char*s){SP_GC_ROOT_STR(s);
-  if(!s)return 0;
+  if (SP_UNLIKELY(!s)) sp_nil_recv("oct");
   const char*p=s;
   while(isspace((unsigned char)*p))p++;
   int sign=1;
@@ -569,15 +1031,6 @@ sp_int sp_str_oct(const char*s){SP_GC_ROOT_STR(s);
   return sign*val;
 }
 
-/* Float#round(n) and its siblings at a positive digit count. Scaling by 10**n
-   and rounding the product reads the product's OWN representation error as
-   part of the value: 64.781995 * 1e5 is 6478199.4999999991, so the digit that
-   should round up rounds down and the answer comes out a decimal short. CRuby
-   compensates by asking whether the next step up is still <= the input, which
-   is what makes 64.781995.round(5) answer 64.782 rather than 64.78199. The
-   floor/ceil forms compensate the same way, from the other side.
-   nd <= 0 answers an Integer and is the caller's own path; this is the Float
-   half. (#3983) */
 /* Float#round / #floor / #ceil / #truncate at a POSITIVE digit count, laid
    out as CRuby lays it out (numeric.c: flo_round, rb_float_floor,
    rb_float_ceil). Scaling by a power of ten and rounding the product reads the
@@ -592,51 +1045,119 @@ sp_int sp_str_oct(const char*s){SP_GC_ROOT_STR(s);
    The two guards decide whether the digit being asked for is inside the
    double's reach at all: past it the value is unchanged, short of it the value
    rounds away to zero. A digit count a power of ten cannot represent exactly
-   (>= DBL_DIG) goes through the decimal conversion, which is exact, in place
-   of CRuby's rational arithmetic. */
-/* The round family past DBL_DIG digits, decided on the value's own decimal
-   expansion rather than on a scaled product. The cut digit and what follows it
-   settle the tie the same way CRuby's rational arithmetic does, which the
-   library conversion alone cannot: it breaks exact ties to even, and Ruby's
-   default breaks them away from zero. */
-static double sp_prec_decimal_round(double x, intptr_t nd, int op) {
-  char buf[512];
-  int extra = 25;
-  snprintf(buf, sizeof buf, "%.*f", (int)nd + extra, x);
+   (>= DBL_DIG) is CRuby's rational arithmetic, which the exact decimal
+   expansion below answers the same. */
+
+/* CRuby's round_half_up / round_half_down / round_half_even (numeric.c):
+   x * s rounded to an integral double, with the tie read off x itself rather
+   than off the product, which may have rounded across it. */
+sp_float sp_round_half_scaled(sp_float x, sp_float s, int op) {
+  sp_float f, xs = x * s;
+  if (op == SP_PREC_HALF_EVEN) {
+    sp_float u, v, us, vs, uf, d;
+    { double ud; v = modf(x, &ud); u = ud; }
+    us = u * s; vs = v * s;
+    if (x > 0.0) {
+      f = floor(vs); uf = us + f; d = vs - f;
+      if (d > 0.5) d = 1.0;
+      else if (d == 0.5 || (uf + 0.5) / s <= x) d = fmod(uf, 2.0);
+      else d = 0.0;
+      return us + (f + d);
+    }
+    if (x < 0.0) {
+      f = ceil(vs); uf = us + f; d = f - vs;
+      if (d > 0.5) d = 1.0;
+      else if (d == 0.5 || (uf - 0.5) / s >= x) d = fmod(-uf, 2.0);
+      else d = 0.0;
+      return us + (f - d);
+    }
+    return us + x;
+  }
+  f = round(xs);
+  if (op == SP_PREC_HALF_DOWN) {
+    if (x > 0) { if ((f - 0.5) / s >= x) f -= 1; }
+    else { if ((f + 0.5) / s <= x) f += 1; }
+    return f;
+  }
+  if (s == 1.0) return f;
+  if (x > 0) { if ((f + 0.5) / s <= x) f += 1; }
+  else { if ((f - 0.5) / s >= x) f -= 1; }
+  return f;
+}
+
+/* The round family past DBL_DIG digits: CRuby converts the Float to its
+   exact Rational, rounds that at the digit, and converts back. A double's
+   decimal expansion is finite (1074 fraction digits at most), and printing
+   all of it is exact, so the digits past the cut settle floor, ceil and every
+   tie rule as the Rational does; the kept digits plus the carry are the
+   rounded Rational, and strtod is its correctly rounded conversion. */
+static double sp_prec_decimal_op(double x, intptr_t nd, int op) {
+  /* 309 integer digits, a point and 1100 fraction digits */
+  char buf[1500];
+  int neg = signbit(x) != 0;
+  snprintf(buf, sizeof buf, "%.1100f", fabs(x));
   char *dot = strchr(buf, '.');
   if (!dot) return x;
-  char *cut = dot + 1 + (int)nd;      /* the first digit past the cut */
-  char cutd = *cut;
-  int tail_nonzero = 0;
-  for (char *q = cut + 1; *q; q++) if (*q != '0') { tail_nonzero = 1; break; }
-  *cut = '\0';                        /* the truncation toward zero */
-  double r = strtod(buf, NULL);
-  int away;
-  if (cutd > '5') away = 1;
-  else if (cutd < '5') away = 0;
-  else if (tail_nonzero) away = 1;
-  else if (op == SP_PREC_HALF_DOWN) away = 0;
-  else if (op == SP_PREC_HALF_EVEN) {
-    char last = cut[-1];
-    away = (last >= '0' && last <= '9') ? ((last - '0') % 2 != 0) : 0;
+  /* the kept digits, the integer part then nd fraction digits, as one
+     magnitude with a spare leading digit for the carry */
+  char m[1500];
+  size_t il = (size_t)(dot - buf);
+  m[0] = '0';
+  memcpy(m + 1, buf, il);
+  memcpy(m + 1 + il, dot + 1, (size_t)nd);
+  size_t ml = 1 + il + (size_t)nd;
+  m[ml] = '\0';
+  const char *cut = dot + 1 + nd;
+  int rest = 0;                 /* any nonzero digit past the cut */
+  for (const char *q = cut; *q; q++) if (*q != '0') { rest = 1; break; }
+  int cmp;                      /* the part past the cut against a half */
+  if (*cut > '5') cmp = 1;
+  else if (*cut < '5') cmp = -1;
+  else {
+    cmp = 0;
+    for (const char *q = cut + 1; *q; q++) if (*q != '0') { cmp = 1; break; }
   }
-  else away = 1;                      /* the default: ties leave zero behind */
-  if (!away) return r;
-  double step = 1.0 / pow(10, (double)nd);
-  snprintf(buf, sizeof buf, "%.*f", (int)nd, x < 0.0 ? r - step : r + step);
-  return strtod(buf, NULL);
+  int up;
+  switch (op) {
+    case SP_PREC_FLOOR: up = neg && rest; break;
+    case SP_PREC_CEIL: up = !neg && rest; break;
+    case SP_PREC_HALF_DOWN: up = cmp > 0; break;
+    case SP_PREC_HALF_EVEN: up = cmp > 0 || (cmp == 0 && (m[ml - 1] - '0') % 2 != 0); break;
+    default: up = cmp >= 0; break;
+  }
+  if (up) {
+    size_t i = ml;
+    while (i-- > 0) {
+      if (m[i] == '9') { m[i] = '0'; continue; }
+      m[i]++;
+      break;
+    }
+  }
+  int zero = 1;
+  for (size_t i = 0; i < ml; i++) if (m[i] != '0') { zero = 0; break; }
+  /* a Rational that rounded to zero converts to +0.0, whatever its sign */
+  if (zero) return 0.0;
+  char out[1600];
+  snprintf(out, sizeof out, "%s%.*s.%se0", neg ? "-" : "", (int)(ml - (size_t)nd), m, m + ml - nd);
+  return strtod(out, NULL);
 }
 static int sp_prec_overflow(intptr_t nd, int binexp) {
-  return nd >= (DBL_DIG + 2) - (binexp > 0 ? binexp / 4 : binexp / 3 - 1);
+  return nd >= (SP_FLT_DIG + 2) - (binexp > 0 ? binexp / 4 : binexp / 3 - 1);
 }
 static int sp_prec_underflow(intptr_t nd, int binexp) {
   return nd < -(binexp > 0 ? binexp / 3 + 1 : binexp / 4);
 }
-double sp_float_prec_op(double x, intptr_t nd, int op) {
-  if (x == 0.0 || !isfinite(x) || nd <= 0) return x;
-  if (op == SP_PREC_TRUNC) return sp_float_prec_op(x, nd, signbit(x) ? SP_PREC_CEIL : SP_PREC_FLOOR);
+sp_float sp_float_prec_op(sp_float x, intptr_t nd, int op) {
+  /* the digit count is a C int in CRuby, converted before anything else */
+  sp_int_round_check_ndigits(nd);
+  if (x == 0.0 || nd <= 0) return x;
+  if (op == SP_PREC_TRUNC) op = signbit(x) ? SP_PREC_CEIL : SP_PREC_FLOOR;
+  int rnd = op != SP_PREC_FLOOR && op != SP_PREC_CEIL;
+  /* round leaves a NaN or an infinity as it is; floor and ceil take it on
+     through the guards, where frexp reports no exponent for it */
+  if (rnd && !isfinite(x)) return x;
   int binexp = 0;
-  frexp(x, &binexp);
+  if (isfinite(x)) frexp(x, &binexp);
   if (sp_prec_overflow(nd, binexp)) return x;
   if (sp_prec_underflow(nd, binexp)) {
     /* round leaves zero whatever the sign; floor keeps a negative value's own
@@ -645,51 +1166,22 @@ double sp_float_prec_op(double x, intptr_t nd, int op) {
     else if (op == SP_PREC_CEIL && x > 0.0) { /* likewise */ }
     else return 0.0;
   }
-  /* Past DBL_DIG digits a power of ten is no longer exact, so the scaled form
-     reads its own error as part of the value; CRuby rounds those by rational.
-     The decimal conversion is the same exact answer. floor and ceil keep the
-     scaled form -- that is what CRuby answers for them. */
-  if (nd >= DBL_DIG && op != SP_PREC_FLOOR && op != SP_PREC_CEIL) return sp_prec_decimal_round(x, nd, op);
-  double s = pow(10, (double)nd);
-  double xs = x * s;
-  if (!isfinite(s) || !isfinite(xs)) return x;
-  double f;
-  switch (op) {
-    case SP_PREC_FLOOR: {
-      f = floor(xs);
-      double res = (f + 1) / s;
-      return res > x ? f / s : res;
-    }
-    case SP_PREC_CEIL:
-      return ceil(xs) / s;
-    case SP_PREC_HALF_EVEN: {
-      /* the tie is decided on the fractional part alone, so the integral part
-         is split off first and only rejoined at the end */
-      double u, v, us, vs, ff, d, uf;
-      v = modf(x, &u);
-      us = u * s; vs = v * s;
-      if (x > 0.0) {
-        ff = floor(vs); uf = us + ff; d = vs - ff;
-        if (d > 0.5) d = 1.0;
-        else if (d == 0.5 || (uf + 0.5) / s <= x) d = fmod(uf, 2.0);
-        else d = 0.0;
-        return (us + ff + d) / s;
-      }
-      ff = ceil(vs); uf = us + ff; d = ff - vs;
-      if (d > 0.5) d = 1.0;
-      else if (d == 0.5 || (uf - 0.5) / s >= x) d = fmod(-uf, 2.0);
-      else d = 0.0;
-      return (us + ff - d) / s;
-    }
-    case SP_PREC_HALF_DOWN:
-      f = round(xs);
-      if (x > 0) { if ((f - 0.5) / s >= x) f -= 1; }
-      else { if ((f + 0.5) / s <= x) f += 1; }
-      return f / s;
-    default:
-      f = round(xs);
-      if (x > 0) { if ((f + 0.5) / s <= x) f += 1; }
-      else { if ((f - 0.5) / s >= x) f -= 1; }
-      return f / s;
+  if (nd >= SP_FLT_DIG) {
+    /* CRuby's Rational of a NaN or an infinity is its FloatDomainError */
+    if (!isfinite(x)) sp_raise_cls("FloatDomainError", isnan(x) ? "NaN" : x > 0 ? "Infinity" : "-Infinity");
+    return sp_prec_decimal_op(x, nd, op);
   }
+  sp_float s = (sp_float)pow(10, (double)nd);
+#if SP_USE_FLOAT32
+  /* the guards above are CRuby's, sized for a double: a float whose x * s
+     is past its 24-bit significand has no digit there to round */
+  if (fabs((double)x) * s >= 0x1p24) return x;
+#endif
+  if (op == SP_PREC_FLOOR) {
+    sp_float f = floor(x * s);
+    sp_float res = (f + 1) / s;
+    return res > x ? f / s : res;
+  }
+  if (op == SP_PREC_CEIL) return ceil(x * s) / s;
+  return sp_round_half_scaled(x, s, op) / s;
 }

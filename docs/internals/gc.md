@@ -4,22 +4,11 @@ Spinel's garbage collector is **mark and sweep, non-moving, and precise**:
 every root is registered explicitly, so no stack or register is ever scanned
 conservatively and no pointer is ever guessed at.
 
-There are two heaps. This is the first thing to understand about the design,
-because almost everything else follows from it.
-
-|                | Object heap                                                   | String heap                                       |
-|----------------|---------------------------------------------------------------|---------------------------------------------------|
-| Allocator      | `sp_gc_alloc` (`lib/sp_alloc.c`)                              | `sp_str_alloc` (`lib/sp_alloc.c`)                 |
-| Header         | 48-byte `sp_gc_hdr` immediately before the object             | 24-byte `sp_str_hdr` plus **one marker byte**     |
-| What is handed out | `(char *)hdr + 48`                                        | `(char *)(hdr + 1) + 1` -- one past the marker     |
-| Live bytes     | `sp_gc_bytes`                                                 | a separate counter, deliberately not folded in    |
-| Swept          | inside `sp_gc_collect`                                        | through `sp_gc_str_sweep_hook`, on its own gate   |
-
-A Ruby `String` is a plain `const char *` in generated C. There is nowhere to
-put a header the caller can see, so a heap string is identified by **the byte
-immediately before the pointer**. That single decision shapes the mark path,
-and it is also the source of the collector's most persistent bug family (see
-[Marker bytes](#marker-bytes)).
+Strings use the object heap. A Ruby String is an `sp_String *`, with
+an `sp_gc_hdr` before the handle. Code borrowing its bytes can register
+a byte root. The marker byte and the `sp_str_hdr` before the payload
+let the collector follow that view back to its owner. See
+[Marker bytes](#marker-bytes).
 
 ## Roots
 
@@ -27,13 +16,17 @@ and it is also the source of the collector's most persistent bug family (see
 GCC/clang's `cleanup` attribute to pop it when the declaring scope ends. There
 is no manual unroot, and no way to leak a root by taking an early return.
 
+A generated adapter that captures an existing object in a Proc roots that
+object across Proc allocation. The Hash default-Proc adapter does this for
+its source Hash; the Proc owns that reference only after allocation finishes.
+
 The low two bits of the stored address are a tag:
 
 | Tag | Macro               | Marked through                                    |
 |-----|---------------------|---------------------------------------------------|
 | 0   | `SP_GC_ROOT`        | `sp_gc_mark` -- a direct GC pointer                 |
 | 1   | `SP_GC_ROOT_RBVAL`  | `sp_mark_rbval` -- the pointer lives in a union at a nonzero offset, and only for the STR/OBJ/BIGINT tags |
-| 2   | `SP_GC_ROOT_STR`    | `sp_mark_string` -- touches nothing unless the marker byte is exactly `0xfe`, so it is safe on a stack buffer or an external `char *` |
+| 2   | `SP_GC_ROOT_STR`    | `sp_mark_string` follows a recognized byte view to its owner |
 
 `SP_GC_SAVE()` snapshots the root depth for a whole function; `SP_GC_RESTORE()`
 returns to it.
@@ -56,6 +49,15 @@ whose address is taken, the runtime's own C) keep the per-root macro; the two
 forms coexist. `--no-root-frame` keeps every root in the per-root form, for
 bisecting.
 
+Comparing Struct or Data members can allocate boxes for by-value fields
+(such as Complex). The comparison retains each new box while boxing the
+other member and until the comparison returns. Rooting the containing
+Struct or Data alone does not retain those separate boxes.
+
+A frozen-object error keeps both the receiver and its message prefix
+rooted while inspecting the receiver. The prefix can be allocated when
+the object's class is determined at runtime.
+
 Beyond the root array the mark walk consults three hook groups, in this order:
 
 1. **fibers** -- `sp_gc_mark_suspended_fibers_hook`: the saved root stacks of
@@ -70,7 +72,8 @@ Beyond the root array the mark walk consults three hook groups, in this order:
 2. **globals** -- `sp_gc_mark_globals_hook`, installed by the *generated*
    translation unit, which owns state the collector cannot see: the regexp
    match registers, `ARGV`, `$0`, the in-flight exception stack, reassigned
-   standard streams;
+   standard streams, and the top-level `main` object. Its Object scan marks
+   the instance variable table and the values it holds;
 3. **the mark stack drain**, below.
 
 The root array holds `SP_GC_STACK_MAX` (65536) entries -- a 512 KB static
@@ -82,16 +85,18 @@ formality.
 
 ## Marker bytes
 
-`sp_gc_mark` reads `((unsigned char *)obj)[-1]` and dispatches:
+`sp_gc_mark` reads `((unsigned char *)obj)[-1]` and dispatches. The String
+markers are named in `lib/sp_types.h` (`SP_STR_MARKER_*`):
 
-| Byte   | Meaning                                            | Action                          |
-|--------|----------------------------------------------------|---------------------------------|
-| `0xfe` | heap string, unmarked                              | write `0xfc`, done              |
-| `0xfc` | heap string, already marked                        | skip                            |
-| `0xff` | a literal in static storage (rodata, `.bss`)       | skip                            |
-| `0xfd` | an `sp_String` buffer                              | skip                            |
-| `0xf1` | frozen                                             | skip                            |
-| *anything else* | a real GC object                          | header at `obj - 48`, stamp, push |
+| Byte | Name | Meaning | Action |
+|---|---|---|---|
+| `0xfe`, `0xfa` | `HEAP`, `HEAP_FROZEN` | bytes allocated with the handle, mutable or frozen | follow the owner link |
+| `0xfd` | `PAYLOAD` | the handle's current payload | mark the owner |
+| `0xf9` | `RETIRED` | a retired payload still visible through a view | stamp the view and mark the owner |
+| `0xff`, `0xfb` | `STATIC`, `STATIC_HDR` | static bytes | skip |
+| `0xf1` | `FROZEN` | frozen bytes | skip on the object path. A typed String root can follow an adjacent owner |
+| *anything else* | | a GC object | read its object header and mark it |
+
 
 The last row is unconditional: any pointer that reaches `sp_gc_mark` and does
 not carry a known marker is **treated as a GC object**, its header read out of
@@ -114,19 +119,37 @@ reports the root group (`phase=root|fibers|globals|scan`) and the object before
 invoking anything. New tests for this family assert under the flag; without it
 they pass against the broken build.
 
+**One kind of GC object is static.** A frozen String literal is one
+`sp_StringLiteral` (`lib/sp_types.h`): a GC header and the handle, defined
+statically per literal the unit names (`fzl_emit_defs`), and by the runtime
+for `nil.to_s`, `true.to_s` and `false.to_s`. It reaches `sp_gc_mark` through
+the last row of the table, as any GC object does, and its header is a real one,
+written by `SP_STRING_LITERAL_INIT`. The collector never allocated it, so no
+list holds it and no sweep, finalizer or recycle reaches it. It holds nothing
+collectable either, since its bytes carry `0xf1`. Its header says the rest:
+
+- `next` points at the header itself, which no listed header does. That is how
+  the `SPINEL_GC_VERIFY` registry check (`sp_gc_obj_registered`) recognises it.
+- `old`: a minor mark returns at it, and a major mark stamps it and stops, since
+  it has no `scan`. This saves the minor mark.
+- `pinned`: it takes no entry in the sticky remembered set.
+- `frozen` is the String's frozen bit. Its size is 0, so it counts nothing to
+  the live bytes.
+
+A store of it takes no write barrier (`wb_value_never_young`, `src/codegen.c`).
+The barrier exists so that a minor mark finds a young object an old holder now
+points at, and an object that is never freed and holds nothing needs no mark to
+survive. The tests pin the self-link: without it, the verifier aborts at the
+first literal it marks. They do not pin `old` or `pinned`, which only save work.
+
 ## Marking
 
-The mark phase is **full by default**. `sp_gc_mark_all` walks every root every
-cycle, and only the *sweep* is generational -- a distinction worth stating
-plainly, because "generational GC" usually implies the opposite.
+A minor mark traces young objects through roots and the old holders
+recorded by the write barrier. A full mark traces the whole reachable
+heap. `SPINEL_GC_MINOR=0` makes every mark full.
 
-`SPINEL_GC_MINOR=1` makes the mark generational too, through the write barrier
-and the remembered set. It is opt-in, for a measured reason rather than a
-doubtful one; see "The generational mark, and why it is opt-in" below.
-
-Marks are a 30-bit generation stamp (`sp_gc_mark_gen`), so a new cycle unmarks
-the whole heap without touching a single object. On the (rare) wrap the heap is
-cleared once so no stale stamp can alias the reused value.
+Marks use a 27-bit generation stamp (`sp_gc_mark_gen`). On wrap,
+the collector clears the heap's stamps before it reuses them.
 
 Tracing uses an explicit mark stack of 65536 entries. When it is full,
 `sp_gc_mark` calls `scan` directly instead -- correct, but recursive, so a very
@@ -134,39 +157,27 @@ deep object graph falls back to the C stack.
 
 ## Sweeping
 
-**Object heap.** Each worker owns a young list. Every collection sweeps young:
+Each worker owns a young list. Every collection sweeps young:
 dead objects are freed (through `recycle` if the type supplies one, else
 `finalize` + `free`), survivors are promoted onto the single shared old list.
 The old list is walked only on a **full** cycle, every 8th
 (`SP_GC_FULL_INTERVAL`). Between fulls an old object that dies is reclaimed
 late -- delayed reclamation, not a leak.
 
-**String heap.** The same young/old split, but gated on the string heap's own
-threshold. The collector used to run the full live-string walk on *every*
-object collection, making each one O(live strings) -- the dominant cost of
-allocation-heavy programs (2.9 s of an 8.0 s GC total on one profile). Skipping
-is safe because string marks accumulate: a dead string at worst survives to the
-next string sweep, and that sweep resets the marks. The old string generation is
-gated one level further, on a threshold of its own.
-
 ## Thresholds
 
-| Heap                  | Initial | Under `SPINEL_GC_STRESS` |
-|-----------------------|---------|--------------------------|
-| Object                | 256 KB  | 2048 B                   |
-| String (young)        | 256 KB  | 2048 B                   |
-| String (old)          | 1 MB    | unchanged                |
+The collection floor defaults to 256 KB and scales with the worker pool.
+`SPINEL_GC_THRESHOLD_KB` sets the base and `SPINEL_GC_THRESHOLD_OBJ_KB`
+overrides it. Stress level 1 starts with a 2048 B floor. Starting a worker pool
+scales the floor by the pool size and rereads any explicit threshold override.
+Level 2 sets the floor to zero for every allocation point that can collect.
 
-After each collection the threshold is retuned from what the sweep actually
-recovered:
-
-- freed less than a quarter of the pre-collect bytes: the heap is genuinely
-  growing, so `threshold = before * 2` and back off;
-- otherwise `threshold = live * 4`, floored at the initial value.
-
-A promoted string counts as a survivor, not a reclamation. Leaving it out would
-read as a very productive sweep and shrink the trigger, collecting harder and
-harder as the old generation grows.
+After a collection that frees less than a quarter of the previous bytes,
+the collector doubles the previous live count for the next threshold.
+Otherwise it takes twice the surviving bytes, with the initial floor.
+`SPINEL_GC_HEADROOM_KB` caps what the doubling adds: the threshold is then the
+surviving bytes plus at most that many KB per worker, still with the floor.
+Object handles and their String payloads contribute to the same count.
 
 ## Threads
 
@@ -192,12 +203,6 @@ tidiness:
   four workers. The trigger then lags the true total by at most
   quantum x workers, which is bounded overshoot for a heuristic.
 
-The string threshold is **per worker** in the threaded build: each worker fires
-at the full value, so the aggregate bound scales with the worker count and the
-stop-the-world frequency per worker stays independent of N. Checking a shared
-aggregate against threshold/N instead multiplied the collection count by N and
-left allocation-heavy parallel workloads stop-the-world bound.
-
 ## What a program can see
 
 ```ruby
@@ -207,9 +212,8 @@ GC.compact   # accepted, but see below
 ```
 
 `GC.stat` reports `bytes`, `old_bytes`, `threshold`, `cycle`, `full_runs`,
-`str_bytes`, `str_count`. The string figures are there because the string heap
-is excluded from `bytes`, and without them "RSS huge but bytes tiny" on a
-string-heavy workload has no explanation.
+`remembered`, `remembered_peak` and `heap_live_slots`. String handles and
+their collected payloads contribute to the object heap's counters.
 
 `GC.compact` is accepted and collects. **Nothing moves** -- the collector is
 non-moving, and the method exists so that code written for CRuby does not have
@@ -220,10 +224,87 @@ Environment variables:
 | Variable              | Effect                                                                 |
 |-----------------------|------------------------------------------------------------------------|
 | `SPINEL_GC_STRESS`    | drops the thresholds to 2048 B, so nearly every allocation collects     |
+| `SPINEL_GC_STRESS=2`  | collects at every allocation, poisons what dies and keeps it out of reuse; see "A lost object, made visible" |
 | `SPINEL_GC_VERIFY`    | registry check on every mark, plus a SIGSEGV/SIGBUS reporter naming the phase and object |
-| `SPINEL_GC_PHASES`    | adds two `[gcph]` lines: collector time split into mark / old sweep / slot sweep / remembered clear / string sweep / trim, and the mark split again into roots / fibers / globals / scan. Named as the collector's own comments and `sp_gc_dbg_phase` name them; arms the reporter on its own |
+| `SPINEL_GC_PHASES`    | adds two `[gcph]` lines: collector time split into mark / old sweep / slot sweep / remembered clear / trim, and the mark split again into roots / fibers / globals / scan. Named as the collector's own comments and `sp_gc_dbg_phase` name them; arms the reporter on its own |
 | `SPINEL_GC_MINOR`     | generational MARK: a non-full cycle walks the young objects and the remembered set instead of the whole live graph. Opt-in; see below |
 | `SPINEL_MAX_HEAP_MB`  | RSS ceiling, checked at GC trigger points against `/proc/self/statm`; Linux only, off by default |
+
+## A lost object, made visible
+
+An object the roots lost -- held in a C temporary across an allocation, or by
+an old object the write barrier did not record -- is freed by the first
+collection that runs while it is lost. The program usually answers right
+anyway, for three reasons, and `SPINEL_GC_STRESS=1` leaves all three standing:
+
+- **Nothing collected in the window.** Level 1 collects at every object
+  allocation only once 2 KB of objects are live, and once per 2 KB of young
+  strings. A short test never gets there.
+- **A freed slot keeps its bytes.** The sweep clears bitmap bits and writes
+  nothing, so a read through the lost reference returns what was there.
+- **A freed slot is reused.** The next allocation of its size class takes it,
+  the lost reference names a live object again, and `SPINEL_GC_VERIFY` has
+  nothing to say: the registry check passes, and the program reads or writes a
+  stranger's fields.
+
+`SPINEL_GC_STRESS=2` takes the three away:
+
+- the threshold is zero, so every allocation point that can collect does;
+- what a sweep or an explicit free (`sp_slab_free`) releases is filled with
+  `0xdb` and quarantined: its pin bit keeps the allocator off the slot, and a
+  bitmap of its own makes `sp_slab_is_live` answer no;
+- the verifier's registry check runs on every mark. Its walks of the whole
+  heap do not, since a collection here is per allocation; `SPINEL_GC_VERIFY=1`
+  beside it adds them, and the slot's history to the report.
+
+A lost object then shows in one of three ways, each of them a failure rather
+than a chance:
+
+- the mark reaches it, through the root registered too late or the holder the
+  barrier missed, and the collection stops with the phase and the holder:
+
+  ```
+  *** SPINEL_GC_STRESS: the mark reached a freed slot ***
+    obj = 0x7fe913020070   phase = root   ctx = 0x7ffce5ad8880
+    slab: chunk wid=0 cls=2 (64 B) in_use=1 slot=1 epoch=3 ... pin=1
+    freed: scan=(nil) size=56
+  ```
+
+  A swept object keeps its `sp_gc_hdr` so that this can name its scan hook
+  and size; a block freed explicitly is poison throughout;
+- the program reads a pointer out of it and faults on an address of `0xdb`
+  bytes (the reporter says `phase = ?`: the fault is the program's, not the
+  mark's), or copies that pointer into a live object, where the next mark
+  faults on it with `phase = scan`;
+- the program reads a number or a string out of it and prints `0xdb` bytes
+  where the answer was, which a test's expected output catches.
+
+A block the allocator hands out unzeroed (a raw payload) holds
+`0xdb` too where it used to hold a dead block's bytes, so a read of memory
+nobody wrote shows the same way.
+
+Any test runs under it as it is, and so does the corpus:
+
+```
+SPINEL_GC_STRESS=2 ./a.out
+SPINEL_GC_STRESS=2 make test-corpus GATE_CACHE=0
+```
+
+What it costs is a collection per allocation: a program that allocates N times
+collects N times, and a threaded one stops the world each time. It is for test
+programs, and one with a long allocating loop needs more than the harness's
+ten seconds. The quarantine holds 1 MB (`SP_SLAB_QUAR_MAX`) and is let go
+whole at the next collection once it is over, so a slot is reused only after
+its whole neighbourhood has been swept again. A run without the variable pays
+one not-taken branch per bitmap word the sweep frees from and one per explicit
+free; no inline allocation path changed.
+
+What it does not see: a block larger than the largest size class (2 KB) is
+malloc's, and neither poisoned nor kept; so is every block under
+`SPINEL_GC_SLAB=0`. A reference that outlives the quarantine is back to luck.
+`gc-stress-test` holds the level to both halves of this: a host that loses an
+object and a string on purpose must print the poison and stop in the root
+phase, and programs that root what they use must answer the same under it.
 
 ## The generational mark, and why it is opt-in
 
@@ -283,11 +364,6 @@ Also absent:
 - **incremental or concurrent marking** -- the pause is the whole mark;
 - **`ObjectSpace.define_finalizer`** -- `finalize` and `recycle` are internal
   hooks on `sp_gc_hdr`, with no Ruby-level surface.
-
-A nursery has been attempted twice and abandoned both times. The string heap's
-generational sweep, by contrast, worked (-6% runtime and -25% RSS on one
-benchmark) -- strings are leaves in the object graph, so the reason the nursery
-failed did not apply to them.
 
 The write barrier that section used to call the next step now exists (see
 above). The warning it carried is worth keeping, because it turned out to be

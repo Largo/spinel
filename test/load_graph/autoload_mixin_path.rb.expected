@@ -1,0 +1,13 @@
+main
+"inc"
+"ext"
+"pre"
+[5, 6]
+5
+"inc"
+"ext"
+"own"
+"base"
+MixPath::Base
+"base2"
+MixPathBase

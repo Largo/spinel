@@ -33,6 +33,12 @@ time_t sp_w32_timegm(struct tm *tm);
 #define localtime(t)      sp_w32_localtime(t)
 #define mktime(t)         sp_w32_mktime(t)
 #define timegm(t)         sp_w32_timegm(t)
+/* tzset as POSIX's: the UCRT's _tzset reads a TZ string's zone and offset
+   but keeps the DST bias of the zone it read before -- the system's, 0
+   where that has no DST -- so "EST5EDT" ran EDT at EST's hour. */
+void sp_w32_tzset(void);
+#undef tzset
+#define tzset() sp_w32_tzset()
 /* nanosleep that a signal cuts short with EINTR, as POSIX's is */
 int sp_w32_nanosleep(const struct timespec *req, struct timespec *rem);
 #undef nanosleep

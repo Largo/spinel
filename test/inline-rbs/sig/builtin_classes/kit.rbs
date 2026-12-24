@@ -1,0 +1,20 @@
+class Kit
+  @at: Time?
+  @cv: ConditionVariable?
+  def secs: (Time t) -> Integer
+  def total: (Range r) -> Integer
+  def joined: (Thread th) -> Integer
+  def resumed: (Fiber f) -> Integer
+  def gen_class: (Random g) -> String
+  def fd: (IO io) -> Integer
+  def named: (Class k) -> String
+  def said: (StandardError e) -> String
+  def errno: (Errno::ENOENT e) -> String
+  def byte_at: (IO::Buffer b, Integer i) -> Integer
+  def held: (Mutex m) -> bool
+  def popped: (Thread::Queue q) -> Integer
+  def cap: (SizedQueue q) -> Integer
+  def free: (Thread::Mutex m) -> bool
+  def keep_cv: (ConditionVariable? cv) -> void
+  def stamp: (Time? t) -> void
+end

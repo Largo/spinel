@@ -10,26 +10,40 @@
  *
  * Subset supported (everything else dropped without warning):
  *   - Primitives: Integer, Float, String, Symbol, TrueClass,
- *     FalseClass, NilClass, bool, nil, void (→ nil for returns)
+ *     FalseClass, NilClass, bool, nil; a void return pins nothing
  *   - Nominal class instances → obj_<QualifiedName>
  *   - Array[T] where T is in subset → str_array / int_array /
  *     float_array / sym_array / obj_X_ptr_array / poly_array
  *   - Array[Array[Integer]] / Array[Array[Float]] → int_array_array /
  *     float_array_array (a request the narrowing pass answers, not a pin)
- *   - Hash[K, V] → str_int_hash / sym_str_hash / str_poly_hash etc.
+ *   - Hash[K, V] → str_int_hash / str_str_hash / str_poly_hash, and
+ *     sym_poly_hash for every Symbol-keyed Hash (the analyzer has no
+ *     other Symbol-keyed kind)
  *   - Optional T (T?) → <subset>?    (recursive)
- *   - Union T | nil → T?    (any other union → skip)
+ *   - Union T | nil → T?    (any other union → poly)
+ *   - A record `{ name: T, ... }` → sym_poly_hash (str_poly_hash for
+ *     String keys, poly for other keys)
+ *   - A type alias (`type patch_t = Array[untyped]`, generic ones
+ *     excepted) → what its type maps to, wherever the name is referenced
+ *   - An `instance` return in a class, and a `self` return in its
+ *     instance method → obj_<QualifiedName>; `self` in its singleton
+ *     method → class
  *
- * Dropped: generics with variables, overloads beyond #1, blocks,
- * proc types, intersections, records, tuples, interfaces, literal
- * types, type aliases, self / instance / class / top / bottom /
- * any types.
+ * Parameters: required, optional and trailing positionals each take one
+ * field of the ptype list, in the Ruby def's order; a keyword takes a
+ * `name:type` field, applied by name; the rest parameter takes an empty field (the
+ * analyzer types it by construction), `**rest` none. A parameter whose
+ * type is outside the subset takes an empty field, and a return outside
+ * it reads "-": the method keeps the seeds of everything else.
+ *
+ * Dropped whole: generics with variables, overloaded methods, proc and
+ * untyped function types.
  *
  * Usage:
- *   spinel_rbs_extract DIR [DIR ...]
+ *   spinel_rbs_extract [--positions] [--decls] DIR [DIR ...]
  *
  * Walks each DIR recursively for *.rbs files, writes seed lines to
- * stdout. The `spinel` wrapper captures stdout to a tmpfile and
+ * stdout (with --positions, each preceded by `src FILE:LINE`). The `spinel` wrapper captures stdout to a tmpfile and
  * passes it as ARGV[2] to spinel_analyze. */
 
 #include <stdio.h>
@@ -45,513 +59,111 @@
 #include "rbs/ast.h"
 #include "rbs/util/rbs_encoding.h"
 #include "rbs/util/rbs_constant_pool.h"
+#include "rbs_map.h"
 
-/* ---- small string buffer ----------------------------------- */
+/* --positions: each seed line is preceded by `src FILE:LINE`, its place in
+ * the .rbs file, so the analyzer can name it when an inline RBS annotation
+ * in the program says something else (docs/inline-rbs.md). */
+static int g_positions = 0;
+/* --decls: each member's name is also written as `decl KIND NAME` (meth,
+ * cmeth, ivar, civar), whatever its type, and each file starts with
+ * `decl file PATH`: what --emit-rbs leaves out so that its file and the
+ * one that declares the member can be read together. */
+static int g_decls = 0;
+static const char *g_cur_path = NULL;
+static size_t *g_cur_newlines = NULL;
+static size_t g_cur_newlines_len = 0;
 
-typedef struct {
-    char *buf;
-    size_t len;
-    size_t cap;
-} sbuf_t;
-
-static void sbuf_init(sbuf_t *s) { s->buf = NULL; s->len = 0; s->cap = 0; }
-static void sbuf_free(sbuf_t *s) { free(s->buf); s->buf = NULL; s->len = 0; s->cap = 0; }
-
-static void sbuf_grow(sbuf_t *s, size_t need) {
-    if (s->cap >= need) return;
-    size_t ncap = s->cap == 0 ? 64 : s->cap;
-    while (ncap < need) ncap *= 2;
-    char *nbuf = (char *) realloc(s->buf, ncap);
-    if (nbuf == NULL) {
+/* Source locations are byte offsets. Index once per file: parent members
+ * are emitted before nested declarations, so lookups can move backwards. */
+static void index_positions(const char *src, size_t len) {
+    size_t count = 0;
+    for (size_t i = 0; i < len && src[i]; i++) if (src[i] == '\n') count++;
+    if (count == 0) return;
+    g_cur_newlines = (size_t *) malloc(count * sizeof(size_t));
+    if (g_cur_newlines == NULL) {
         fprintf(stderr, "spinel_rbs_extract: out of memory\n");
         exit(1);
     }
-    s->buf = nbuf;
-    s->cap = ncap;
-}
-
-static void sbuf_append(sbuf_t *s, const char *src, size_t n) {
-    sbuf_grow(s, s->len + n + 1);
-    memcpy(s->buf + s->len, src, n);
-    s->len += n;
-    s->buf[s->len] = '\0';
-}
-
-static void sbuf_append_cstr(sbuf_t *s, const char *src) {
-    sbuf_append(s, src, strlen(src));
-}
-
-static void sbuf_set(sbuf_t *s, const char *src, size_t n) {
-    s->len = 0;
-    sbuf_append(s, src, n);
-}
-
-/* ---- known-name set (issue #656) ---------------------------- */
-
-/* Set of qualified class/module names defined across all .rbs files
- * traversed. Populated by collect_decl_names in a pre-pass before
- * the emit pass; consulted by resolve_unqualified_name so a bare
- * `Article` written inside `module Views; module Articles` walks
- * the lexical chain (Views_Articles_Article, Views_Article,
- * Article) and picks the first match. Without the set we either
- * always prepend the enclosing scope (wrong when the referent is
- * top-level) or never prepend (wrong for the sibling-in-module
- * case). Issue #656. */
-static char **known_names = NULL;
-static size_t known_names_len = 0;
-static size_t known_names_cap = 0;
-/* The qualified name of the declaration whose members are being emitted
- * (`Rails` for the members of `module Rails`). An unqualified type name
- * resolves against it first: RBS, like Ruby, looks a constant up in the
- * innermost enclosing namespace, so `Application` inside `module Rails`
- * is `Rails::Application` when that is declared. */
-static const char *g_self_scope = NULL;
-
-static void known_names_add(const char *name, size_t n) {
-    /* dedupe (linear; n is small in practice) */
-    for (size_t i = 0; i < known_names_len; i++) {
-        if (strlen(known_names[i]) == n && memcmp(known_names[i], name, n) == 0) return;
+    for (size_t i = 0; i < len && src[i]; i++) {
+        if (src[i] == '\n') g_cur_newlines[g_cur_newlines_len++] = i;
     }
-    if (known_names_len >= known_names_cap) {
-        size_t ncap = known_names_cap == 0 ? 32 : known_names_cap * 2;
-        char **nbuf = (char **) realloc(known_names, ncap * sizeof(char *));
-        if (nbuf == NULL) {
-            fprintf(stderr, "spinel_rbs_extract: out of memory\n");
-            exit(1);
+}
+
+static void emit_position(FILE *out, int byte_pos) {
+    if (!g_positions || g_cur_path == NULL) return;
+    size_t lo = 0, hi = g_cur_newlines_len;
+    if (byte_pos > 0) {
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (g_cur_newlines[mid] < (size_t) byte_pos) lo = mid + 1;
+            else hi = mid;
         }
-        known_names = nbuf;
-        known_names_cap = ncap;
     }
-    char *copy = (char *) malloc(n + 1);
-    if (copy == NULL) {
-        fprintf(stderr, "spinel_rbs_extract: out of memory\n");
-        exit(1);
-    }
-    memcpy(copy, name, n);
-    copy[n] = '\0';
-    known_names[known_names_len++] = copy;
+    fprintf(out, "src %s:%zu\n", g_cur_path, lo + 1);
 }
 
-static bool known_names_has(const char *name) {
-    for (size_t i = 0; i < known_names_len; i++) {
-        if (strcmp(known_names[i], name) == 0) return true;
+/* ---- overloaded methods ------------------------------------ */
+
+/* The methods some declaration gives more than one overload: several
+ * `|`-separated signatures, or a `| ...` that adds to a declaration
+ * elsewhere (often another file). Keyed "<scope> <i|c> <name>". Collected
+ * over every file before any is emitted, so a declaration whose overloads
+ * another file adds is known for one when it is reached. */
+static char **g_overloaded = NULL;
+static size_t g_noverloaded = 0, g_coverloaded = 0;
+
+static void overloaded_key(char *buf, size_t n, const char *scope, char kind, const char *name) {
+    snprintf(buf, n, "%s %c %s", scope, kind, name);
+}
+
+static void overloaded_add(const char *scope, char kind, const char *name) {
+    char key[1024];
+    overloaded_key(key, sizeof key, scope, kind, name);
+    for (size_t i = 0; i < g_noverloaded; i++) if (strcmp(g_overloaded[i], key) == 0) return;
+    if (g_noverloaded == g_coverloaded) {
+        g_coverloaded = g_coverloaded ? g_coverloaded * 2 : 16;
+        g_overloaded = (char **) realloc(g_overloaded, g_coverloaded * sizeof(char *));
+        if (g_overloaded == NULL) { fprintf(stderr, "spinel_rbs_extract: out of memory\n"); exit(1); }
     }
+    g_overloaded[g_noverloaded++] = strdup(key);
+}
+
+static bool overloaded_has(const char *scope, char kind, const char *name) {
+    char key[1024];
+    overloaded_key(key, sizeof key, scope, kind, name);
+    for (size_t i = 0; i < g_noverloaded; i++) if (strcmp(g_overloaded[i], key) == 0) return true;
     return false;
 }
 
-/* ---- name lookup via rbs constant pool --------------------- */
-
-/* Read the bytes for a constant_id out of the parser's pool into a sbuf.
- * Resets the buffer first. Result is NUL-terminated. */
-static void name_of_symbol(rbs_parser_t *p, rbs_ast_symbol_t *sym, sbuf_t *out) {
-    out->len = 0;
-    if (sym == NULL) { sbuf_append(out, "", 0); return; }
-    rbs_constant_t *c = rbs_constant_pool_id_to_constant(&p->constant_pool, sym->constant_id);
-    if (c == NULL) { sbuf_append(out, "", 0); return; }
-    sbuf_set(out, (const char *) c->start, c->length);
+static bool method_kind_has(rbs_ast_members_method_definition_t *m, char kind) {
+    if (m->kind == RBS_METHOD_DEFINITION_KIND_SINGLETON_INSTANCE) return true;
+    return kind == 'i' ? m->kind == RBS_METHOD_DEFINITION_KIND_INSTANCE
+                       : m->kind == RBS_METHOD_DEFINITION_KIND_SINGLETON;
 }
 
-/* Qualified name from a type_name: namespace path joined with "_"
- * plus the leaf symbol. Spinel registers nested classes with "_"
- * separators (e.g. `module Tep; class Json` → `Tep_Json` in
- * @cls_names; `Tep::Security::Cors` → `Tep_Security_Cors`). RBS
- * spells them with `::`, so we translate here. */
-static void name_of_type_name(rbs_parser_t *p, rbs_type_name_t *tn, sbuf_t *out) {
-    out->len = 0;
-    if (tn == NULL) return;
-    if (tn->rbs_namespace != NULL && tn->rbs_namespace->path != NULL) {
-        rbs_node_list_node_t *cur = tn->rbs_namespace->path->head;
-        while (cur != NULL) {
-            if (cur->node->type == RBS_AST_SYMBOL) {
-                rbs_ast_symbol_t *seg = (rbs_ast_symbol_t *) cur->node;
-                rbs_constant_t *c = rbs_constant_pool_id_to_constant(&p->constant_pool, seg->constant_id);
-                if (c != NULL) {
-                    sbuf_append(out, (const char *) c->start, c->length);
-                    sbuf_append_cstr(out, "_");
-                }
-            }
-            cur = cur->next;
-        }
-    }
-    rbs_constant_t *c = rbs_constant_pool_id_to_constant(&p->constant_pool, tn->name->constant_id);
-    if (c != NULL) {
-        sbuf_append(out, (const char *) c->start, c->length);
-    }
-}
-
-/* ---- subset type mapping ----------------------------------- */
-
-/* Categorize a primitive name to a spinel scalar tag. NULL on
- * non-primitive (caller treats as nominal `obj_<Name>`). */
-static const char *primitive_tag(const char *name, size_t len) {
-    if (len == 7 && memcmp(name, "Integer", 7) == 0) return "int";
-    if (len == 5 && memcmp(name, "Float", 5) == 0)   return "float";
-    if (len == 6 && memcmp(name, "String", 6) == 0)  return "string";
-    if (len == 6 && memcmp(name, "Symbol", 6) == 0)  return "symbol";
-    if (len == 9 && memcmp(name, "TrueClass", 9) == 0)  return "bool";
-    if (len == 10 && memcmp(name, "FalseClass", 10) == 0) return "bool";
-    if (len == 8 && memcmp(name, "NilClass", 8) == 0)   return "nil";
-    return NULL;
-}
-
-/* Map a typed element (already mapped to a spinel scalar/obj tag) into
- * the array variant name spinel uses. NULL if unsupported. */
-static const char *array_tag_for_elem(const char *elem) {
-    if (strcmp(elem, "int") == 0)    return "int_array";
-    if (strcmp(elem, "float") == 0)  return "float_array";
-    if (strcmp(elem, "string") == 0) return "str_array";
-    if (strcmp(elem, "symbol") == 0) return "sym_array";
-    /* Array[Array[Integer]] / Array[Array[Float]]: map_type has already
-     * reduced the element, so the nested case is the element tag being an
-     * array tag itself. Without these two the pair fell to poly_array, and
-     * because a poly_array seed PINS the ivar it stopped the very pass that
-     * produces the unboxed table -- so writing the accurate signature made
-     * the program slower, with nothing said. Only these two nest: the other
-     * array kinds have no table form to ask for. */
-    if (strcmp(elem, "int_array") == 0)   return "int_array_array";
-    if (strcmp(elem, "float_array") == 0) return "float_array_array";
-    {
-        size_t l = strlen(elem);
-        int is_obj_arr = l >= 10 && strcmp(elem + l - 10, "_ptr_array") == 0;
-        if (strncmp(elem, "obj_", 4) == 0 && !is_obj_arr) {
-            /* obj_Foo → obj_Foo_ptr_array (heuristic, mirrors spinel's
-             * array-of-objects shape). Caller must append _ptr_array. */
-            return NULL;
-        }
-        /* an array OF object arrays has no table form, so it is an
-         * `Array[<other>]` like any other: poly_array, per the documented
-         * rule, rather than a dropped signature */
-    }
-    return "poly_array";
-}
-
-/* Map (K, V) of a Hash[K, V] to spinel's hash variant name. NULL on
- * unsupported combinations. */
-static const char *hash_tag_for_kv(const char *k, const char *v) {
-    if (strcmp(k, "string") == 0) {
-        if (strcmp(v, "int") == 0)    return "str_int_hash";
-        if (strcmp(v, "string") == 0) return "str_str_hash";
-        return "str_poly_hash";
-    }
-    if (strcmp(k, "symbol") == 0) {
-        if (strcmp(v, "int") == 0)    return "sym_int_hash";
-        if (strcmp(v, "string") == 0) return "sym_str_hash";
-        return "sym_poly_hash";
-    }
-    if (strcmp(k, "int") == 0) {
-        if (strcmp(v, "string") == 0) return "int_str_hash";
-    }
-    /* `Hash[untyped, untyped]` (and any leftover combination where
-     * one side is untyped without a matching concrete variant
-     * above) -- map to bare "poly" rather than poly_poly_hash. The
-     * analyzer treats this slot as sp_RbVal (tagged union), which
-     * matches how a top-level `def f(h)` with no caller signal
-     * settles. Picking poly_poly_hash here forced a specific tagged
-     * struct pointer (sp_PolyPolyHash *) that doesn't accept the
-     * sp_RbVal arguments callers actually pass through poly
-     * narrowing branches (e.g. `v.is_a?(Hash) ? f(v) : v`). Issue
-     * #613. */
-    if (strcmp(k, "poly") == 0 || strcmp(v, "poly") == 0) {
-        return "poly";
-    }
-    return NULL;
-}
-
-/* Forward decl. Write a spinel type tag into out; return true on
- * success, false to signal "out of subset, caller should skip".
- *
- * `enclosing_scope` (may be NULL/"") is the qualified name of the
- * declaration we're currently inside, e.g. `ActiveRecord` while
- * traversing members of `module ActiveRecord; class RecordInvalid`.
- * Used to resolve unqualified nominal type references: `Base` inside
- * `ActiveRecord` becomes `obj_ActiveRecord_Base`. Without this, the
- * extractor emits `obj_Base` and the seed misses any class actually
- * stored at the qualified name in spinel's tables. */
-static bool map_type(rbs_parser_t *p, rbs_node_t *node,
-                     const char *enclosing_scope, sbuf_t *out);
-
-/* True if the type_name was written unqualified in source (no `::`
- * separators, no leading `::`). RBS exposes this as an empty
- * namespace path. */
-static bool type_name_is_unqualified(rbs_type_name_t *tn) {
-    if (tn == NULL || tn->rbs_namespace == NULL) return true;
-    if (tn->rbs_namespace->path == NULL) return true;
-    return tn->rbs_namespace->path->length == 0;
-}
-
-/* Map a ClassInstance node. Handles Array[T], Hash[K,V], primitives,
- * and nominal classes. */
-static bool map_class_instance(rbs_parser_t *p, rbs_types_class_instance_t *ci,
-                                const char *enclosing_scope, sbuf_t *out) {
-    sbuf_t name;
-    sbuf_init(&name);
-    name_of_type_name(p, ci->name, &name);
-
-    /* Primitive lookup uses the leaf name only. After name_of_type_name
-     * the separator is "_" (translated from RBS's "::"), so the leaf
-     * is the substring after the last "_". Conservative: only treat
-     * the trailing segment as the primitive name; a class actually
-     * named `Foo_Integer` would shadow the primitive, but that's
-     * extremely unlikely in practice. */
-    const char *primitive = NULL;
-    {
-        const char *leaf = name.buf;
-        size_t leaf_len = name.len;
-        for (size_t i = 0; i < name.len; i++) {
-            if (name.buf[i] == '_') {
-                leaf = name.buf + i + 1;
-                leaf_len = name.len - (i + 1);
-            }
-        }
-        primitive = primitive_tag(leaf, leaf_len);
-    }
-
-    size_t argc = ci->args != NULL ? ci->args->length : 0;
-
-    if (primitive != NULL && argc == 0) {
-        sbuf_set(out, primitive, strlen(primitive));
-        sbuf_free(&name);
-        return true;
-    }
-
-    /* Array[T] */
-    if (name.len >= 5 && strcmp(name.buf + name.len - 5, "Array") == 0 && argc == 1) {
-        sbuf_t elem;
-        sbuf_init(&elem);
-        if (!map_type(p, ci->args->head->node, enclosing_scope, &elem)) {
-            sbuf_free(&elem);
-            sbuf_free(&name);
-            return false;
-        }
-        /* `Array[Foo]` is obj_Foo_ptr_array. `Array[Array[Foo]]` is NOT
-         * obj_Foo_ptr_array_ptr_array -- there is no table of object arrays,
-         * and that tag named nothing any consumer accepts, so it was a seed
-         * that could only ever be dropped. Nest only where a table exists. */
-        if (strncmp(elem.buf, "obj_", 4) == 0
-            && !(elem.len >= 10 && strcmp(elem.buf + elem.len - 10, "_ptr_array") == 0)) {
-            sbuf_set(out, elem.buf, elem.len);
-            sbuf_append_cstr(out, "_ptr_array");
-        }
-else {
-            const char *tag = array_tag_for_elem(elem.buf);
-            if (tag == NULL) {
-                sbuf_free(&elem);
-                sbuf_free(&name);
-                return false;
-            }
-            sbuf_set(out, tag, strlen(tag));
-        }
-        sbuf_free(&elem);
-        sbuf_free(&name);
-        return true;
-    }
-
-    /* Hash[K, V] */
-    if (name.len >= 4 && strcmp(name.buf + name.len - 4, "Hash") == 0 && argc == 2) {
-        sbuf_t k, v;
-        sbuf_init(&k); sbuf_init(&v);
-        if (!map_type(p, ci->args->head->node, enclosing_scope, &k)
-            || !map_type(p, ci->args->head->next->node, enclosing_scope, &v)) {
-            sbuf_free(&k); sbuf_free(&v); sbuf_free(&name); return false;
-        }
-        const char *tag = hash_tag_for_kv(k.buf, v.buf);
-        sbuf_free(&k); sbuf_free(&v);
-        if (tag == NULL) { sbuf_free(&name); return false; }
-        sbuf_set(out, tag, strlen(tag));
-        sbuf_free(&name);
-        return true;
-    }
-
-    /* Generic with arity > 0 of an unrecognized container → skip. */
-    if (argc > 0) {
-        sbuf_free(&name);
-        return false;
-    }
-
-    /* Nominal class instance: emit obj_<QualifiedName>. Three cases:
-     *
-     * 1. Source wrote `::Const` (absolute): use the bare name as-is,
-     *    never prepend the enclosing scope (issue #656).
-     * 2. Source wrote unqualified `Const` and we're inside a class/
-     *    module scope: walk the lexical chain from innermost outward
-     *    and pick the first qualified name present in known_names.
-     *    Fall back to bare when no candidate matches (matches Ruby's
-     *    `::Const` resolution at top-level).
-     * 3. Source wrote qualified `A::B::C`: use as-is (name already
-     *    contains the full path via name_of_type_name).
-     */
-    sbuf_set(out, "obj_", 4);
-    bool absolute = (ci->name != NULL && ci->name->rbs_namespace != NULL
-                     && ci->name->rbs_namespace->absolute);
-    /* The declaration's own namespace first: `Application` inside
-     * `module Rails` is `Rails_Application` when that is declared, even
-     * with a top-level `Application` in scope. */
-    bool self_resolved = false;
-    if (!absolute && g_self_scope != NULL && g_self_scope[0] != '\0'
-        && type_name_is_unqualified(ci->name)) {
-        sbuf_t own;
-        sbuf_init(&own);
-        sbuf_append_cstr(&own, g_self_scope);
-        sbuf_append_cstr(&own, "_");
-        sbuf_append(&own, name.buf, name.len);
-        if (known_names_has(own.buf)) {
-            sbuf_append(out, own.buf, own.len);
-            self_resolved = true;
-        }
-        sbuf_free(&own);
-    }
-    if (self_resolved) {
-        /* resolved against the declaration's own namespace */
-    }
-else if (!absolute && enclosing_scope != NULL && enclosing_scope[0] != '\0'
-        && type_name_is_unqualified(ci->name)) {
-        /* Walk the lexical chain: try `<chain>_<name>` for each suffix
-         * of enclosing_scope (innermost outward), then top-level. */
-        sbuf_t candidate;
-        sbuf_init(&candidate);
-        const char *scope_end = enclosing_scope + strlen(enclosing_scope);
-        const char *cur = enclosing_scope;
-        bool resolved = false;
-        while (cur != NULL && cur < scope_end) {
-            candidate.len = 0;
-            sbuf_append(&candidate, cur, scope_end - cur);
-            sbuf_append_cstr(&candidate, "_");
-            sbuf_append(&candidate, name.buf, name.len);
-            if (known_names_has(candidate.buf)) {
-                sbuf_append(out, candidate.buf, candidate.len);
-                resolved = true;
-                break;
-            }
-            /* Step to the next inner namespace by skipping past the
-             * next "_". `Views_Articles_Helpers` -> `Articles_Helpers`
-             * -> `Helpers` -> done. */
-            const char *next = (const char *) memchr(cur, '_', scope_end - cur);
-            if (next == NULL) break;
-            cur = next + 1;
-        }
-        if (!resolved) {
-            /* Top-level fallback: emit bare name. */
-            sbuf_append(out, name.buf, name.len);
-        }
-        sbuf_free(&candidate);
-    }
-else {
-        sbuf_append(out, name.buf, name.len);
-    }
-    sbuf_free(&name);
-    return true;
-}
-
-static bool map_type(rbs_parser_t *p, rbs_node_t *node,
-                     const char *enclosing_scope, sbuf_t *out) {
-    if (node == NULL) return false;
-    switch (node->type) {
-        case RBS_TYPES_BASES_BOOL:
-            sbuf_set(out, "bool", 4);
-            return true;
-        case RBS_TYPES_BASES_NIL:
-            sbuf_set(out, "nil", 3);
-            return true;
-        case RBS_TYPES_BASES_VOID:
-            /* void only appears as a return type; spinel uses "nil"
-             * (which void-returning methods discard). */
-            sbuf_set(out, "nil", 3);
-            return true;
-        case RBS_TYPES_BASES_ANY:
-            /* `untyped` in RBS == anything. Spinel's nearest is poly
-             * (sp_RbVal -- tagged union). Hash[untyped, untyped] uses
-             * this in hash_tag_for_kv to land on poly_poly_hash. */
-            sbuf_set(out, "poly", 4);
-            return true;
-        case RBS_TYPES_CLASS_INSTANCE:
-            return map_class_instance(p, (rbs_types_class_instance_t *) node, enclosing_scope, out);
-        case RBS_TYPES_OPTIONAL: {
-            rbs_types_optional_t *opt = (rbs_types_optional_t *) node;
-            sbuf_t inner;
-            sbuf_init(&inner);
-            if (!map_type(p, opt->type, enclosing_scope, &inner)) { sbuf_free(&inner); return false; }
-            /* Avoid double-?: nil? → just nil; obj_Foo?? → obj_Foo? */
-            if (inner.len > 0 && inner.buf[inner.len - 1] == '?') {
-                sbuf_set(out, inner.buf, inner.len);
-            }
-else if (inner.len == 3 && memcmp(inner.buf, "nil", 3) == 0) {
-                sbuf_set(out, "nil", 3);
-            }
-else {
-                sbuf_set(out, inner.buf, inner.len);
-                sbuf_append_cstr(out, "?");
-            }
-            sbuf_free(&inner);
-            return true;
-        }
-        case RBS_TYPES_UNION: {
-            /* `T | nil` (the nilable shape) maps to `T?`. Every other
-             * union has no single concrete C representation, so it
-             * maps to poly (sp_RbVal, the tagged union) -- the same
-             * target `untyped` uses. This boxes the value correctly.
-             *
-             * Previously any non-`T | nil` union returned false, which
-             * dropped the *entire* method seed (the caller bails on a
-             * false return type), letting inference collapse e.g.
-             * {int, string} to a single C type and mis-compile
-             * heterogeneous returns (matz/spinel#1255). Mapping to poly
-             * is the faithful choice: spinel's only representation for
-             * "one of several incompatible types" is the tagged union.
-             *
-             * This touches only the RBS-seed layer. The self-host build
-             * ships no `.rbs`, so the inference-level unify_return_type
-             * heuristic (load-bearing for stage-2) is unaffected. */
-            rbs_types_union_t *u = (rbs_types_union_t *) node;
-            /* a union of singleton(...) types is a Class value whatever the
-             * member: the `class` token, not poly -- which reads as a union
-             * of instances (matz/spinel#5036) */
-            if (u->types != NULL && u->types->length > 0) {
-                bool all_cls = true;
-                for (rbs_node_list_node_t *e = u->types->head; e; e = e->next)
-                    if (e->node->type != RBS_TYPES_CLASS_SINGLETON) { all_cls = false; break; }
-                if (all_cls) { sbuf_set(out, "class", 5); return true; }
-            }
-            if (u->types != NULL && u->types->length == 2) {
-                rbs_node_t *a = u->types->head->node;
-                rbs_node_t *b = u->types->head->next->node;
-                rbs_node_t *t = NULL;
-                if (a->type == RBS_TYPES_BASES_NIL) t = b;
-                else if (b->type == RBS_TYPES_BASES_NIL) t = a;
-                if (t != NULL) {
-                    sbuf_t inner;
-                    sbuf_init(&inner);
-                    if (map_type(p, t, enclosing_scope, &inner)) {
-                        sbuf_set(out, inner.buf, inner.len);
-                        if (inner.len == 0 || inner.buf[inner.len - 1] != '?') {
-                            sbuf_append_cstr(out, "?");
-                        }
-                        sbuf_free(&inner);
-                        return true;
-                    }
-                    /* `T | nil` where T is itself out-of-subset →
-                     * fall through to poly below. */
-                    sbuf_free(&inner);
-                }
-            }
-            sbuf_set(out, "poly", 4);
-            return true;
-        }
-        case RBS_TYPES_CLASS_SINGLETON:
-            /* `singleton(X)`: the class itself, a Class value. It used to
-             * fall out of the subset, which dropped the whole method's seed,
-             * parameters included (matz/spinel#5036). */
-            sbuf_set(out, "class", 5);
-            return true;
-        default:
-            /* Out of subset: Self / Top / Bottom / Any / Instance /
-             * Class / Block / Function / Interface / Intersection /
-             * Literal / Proc / Record / RecordFieldType / Tuple /
-             * UntypedFunction / Variable / Alias. */
-            return false;
+/* Note the methods of +members+ (of class/module +scope+) that are overloaded. */
+static void collect_overloaded(rbs_parser_t *p, rbs_node_list_t *members, const char *scope) {
+    if (members == NULL) return;
+    for (rbs_node_list_node_t *cur = members->head; cur != NULL; cur = cur->next) {
+        if (cur->node->type != RBS_AST_MEMBERS_METHOD_DEFINITION) continue;
+        rbs_ast_members_method_definition_t *m = (rbs_ast_members_method_definition_t *) cur->node;
+        if (!m->overloading && (m->overloads == NULL || m->overloads->length <= 1)) continue;
+        sbuf_t mname;
+        sbuf_init(&mname);
+        name_of_symbol(p, m->name, &mname);
+        if (method_kind_has(m, 'i')) overloaded_add(scope, 'i', mname.buf);
+        if (method_kind_has(m, 'c')) overloaded_add(scope, 'c', mname.buf);
+        sbuf_free(&mname);
     }
 }
 
 /* ---- emit one method signature ----------------------------- */
+
+/* Whether the declaration whose members are being emitted is a class
+ * (true) or a module (false): a `self` return names an instance of the
+ * former and nothing nameable of the latter. */
+static bool g_self_scope_is_class = false;
 
 /* Pick the seed-line keyword from rbs's method-definition kind.
  * `meth` lands in the instance table (@cls_meth_*), `cmeth` in the
@@ -559,10 +171,11 @@ else {
  * emits both so seed_class_method on the analyzer side hits whichever
  * the source actually defined. */
 static void emit_method(rbs_parser_t *p, rbs_ast_members_method_definition_t *m,
-                        const char *enclosing_scope, FILE *out) {
+                        const char *scope, const char *enclosing_scope, FILE *out) {
     if (m->overloads == NULL || m->overloads->head == NULL) return;
-    /* Only the first overload; multiple overloads are out of subset
-     * (spinel can't pick between them deterministically). */
+    /* An overloaded method is not seeded: a seed pins one signature, and
+     * the method takes what every overload takes, so any one overload
+     * would pin it narrower than its calls (collect_overloaded). */
     rbs_node_t *first = m->overloads->head->node;
     if (first->type != RBS_AST_MEMBERS_METHOD_DEFINITION_OVERLOAD) return;
     rbs_ast_members_method_definition_overload_t *ov =
@@ -579,45 +192,46 @@ static void emit_method(rbs_parser_t *p, rbs_ast_members_method_definition_t *m,
     }
     rbs_types_function_t *fn = (rbs_types_function_t *) mt->type;
 
-    /* Out-of-subset shapes: rest-positional / rest-keyword / optional
-     * or trailing positionals. These break the fixed-arity contract
-     * the seed format expects (one ptype slot per Ruby def param).
-     * Required + optional keywords ARE handled -- we walk them in
-     * insertion order (head/next linked list; rbs_hash_set appends
-     * to tail, matching RBS source order) and append the value types
-     * to the ptype list after the required positionals. The arity
-     * lines up with the Ruby def order spinel's collect_all sees.
+    /* One ptype field per parameter of the Ruby def, in the order the
+     * analyzer's collect_def_params stores them: required positionals,
+     * optional positionals, the rest parameter, trailing positionals,
+     * then the keywords, each as `name:type` since a def orders its
+     * keywords as it likes and seed_method applies them by name (the
+     * required and the optional ones together, in the signature's source
+     * order). A `**rest` is the analyzer's last slot and
+     * gets no field. A field is empty where the seed has nothing to say:
+     * the rest parameter (the analyzer types it a poly array by
+     * construction), and a parameter whose type is outside the subset.
+     * seed_method reads an empty field as "leave this one alone" and
+     * keeps the index aligned, so one such parameter no longer drops the
+     * whole signature (every other parameter was losing its seed with it).
      *
      * NOTE: rbs_hash_t.length is not incremented by rbs_hash_set
      * (upstream rbs/ast.c#rbs_hash_set inserts into head/tail without
      * updating length). Detect emptiness via `head == NULL`, not via
-     * `length`. Same applies in the walking code below.
-     *
-     * Positional rbs_node_list_t.length IS maintained by rbs_node_list_
-     * append -- so the optional/trailing positional checks below use
-     * `head == NULL` as the safer cross-cutting "is empty" predicate. */
-    if ((fn->optional_positionals != NULL && fn->optional_positionals->head != NULL)
-        || fn->rest_positionals != NULL
-        || (fn->trailing_positionals != NULL && fn->trailing_positionals->head != NULL)
-        || fn->rest_keywords != NULL) {
-        return;
-    }
-
-    /* Map every required positional. If any maps as out-of-subset,
-     * skip the whole signature -- the analyzer can't act on a
-     * partially-typed method (would need a sentinel for "leave
-     * alone" per-param, which the seed format doesn't have today). */
+     * `length`. */
     sbuf_t ptypes;
     sbuf_init(&ptypes);
     bool first_p = true;
-    if (fn->required_positionals != NULL) {
-        rbs_node_list_node_t *cur = fn->required_positionals->head;
+    bool any_type = false;
+    const rbs_node_list_t *pos_lists[] = { fn->required_positionals, fn->optional_positionals, NULL, fn->trailing_positionals };
+    for (size_t li = 0; li < sizeof(pos_lists)/sizeof(pos_lists[0]); li++) {
+        if (li == 2) {   /* the rest parameter's slot */
+            if (fn->rest_positionals == NULL) continue;
+            if (!first_p) sbuf_append_cstr(&ptypes, ",");
+            first_p = false;
+            continue;
+        }
+        const rbs_node_list_t *list = pos_lists[li];
+        if (list == NULL) continue;
+        rbs_node_list_node_t *cur = list->head;
         while (cur != NULL) {
             if (cur->node->type != RBS_TYPES_FUNCTION_PARAM) { sbuf_free(&ptypes); return; }
             rbs_types_function_param_t *pp = (rbs_types_function_param_t *) cur->node;
             sbuf_t t;
             sbuf_init(&t);
-            if (!map_type(p, pp->type, enclosing_scope, &t)) { sbuf_free(&t); sbuf_free(&ptypes); return; }
+            if (!map_type(p, pp->type, enclosing_scope, &t)) sbuf_set(&t, "", 0);
+            if (t.len > 0) any_type = true;
             if (!first_p) sbuf_append_cstr(&ptypes, ",");
             sbuf_append(&ptypes, t.buf, t.len);
             first_p = false;
@@ -625,59 +239,100 @@ static void emit_method(rbs_parser_t *p, rbs_ast_members_method_definition_t *m,
             cur = cur->next;
         }
     }
-
-    /* Required + optional keywords. Both are stored as rbs_hash
-     * mapping name-Symbol → function_param. The hash is insertion-
-     * ordered (head/tail linked list); RBS's parser inserts kwargs in
-     * source order. We walk required then optional, mapping each
-     * param's value type. The arity adds up to (positionals +
-     * required_kwargs + optional_kwargs), matching Ruby's def in
-     * source-order -- same shape collect_all sees. Optionality is an
-     * arity-affecting source property and doesn't change the type
-     * slot the seed targets. */
+    /* The keywords. Ruby matches a keyword argument by name, and a def
+     * lists its keywords in any order (`def m(b:, a: 1)`), so no order of
+     * the fields can stand for the def's: a keyword field carries its
+     * name, `a:int`, and seed_method applies it to the parameter of that
+     * name. The fields are written in the order the signature writes the
+     * keywords (rbs keeps the required and the optional ones in two
+     * hashes; the key's byte offset in the source restores the order), so
+     * the seed file reads as the signature does. */
     const rbs_hash_t *kw_hashes[] = { fn->required_keywords, fn->optional_keywords };
+    rbs_hash_node_t *kws[64];
+    size_t nkw = 0;
     for (size_t ki = 0; ki < sizeof(kw_hashes)/sizeof(kw_hashes[0]); ki++) {
         const rbs_hash_t *hash = kw_hashes[ki];
         if (hash == NULL) continue;
-        rbs_hash_node_t *cur = hash->head;
-        while (cur != NULL) {
+        for (rbs_hash_node_t *cur = hash->head; cur != NULL; cur = cur->next) {
             /* Defensive: an upstream rbs change adding a different
-             * value-node type would land here. Skipping the whole
-             * signature (rather than producing a partial seed) keeps
-             * the analyzer consistent -- apply_rbs_seeds overwrites a
-             * method's ptype list wholesale, so a half-populated entry
-             * is worse than no entry. Same policy as the positional
-             * loop above and the existing out-of-subset early-return. */
-            if (cur->value == NULL || cur->value->type != RBS_TYPES_FUNCTION_PARAM) {
+             * value-node type would land here; the signature is dropped
+             * rather than misaligned. So is one with more keywords than
+             * the table holds. */
+            if (cur->value == NULL || cur->value->type != RBS_TYPES_FUNCTION_PARAM
+                || cur->key == NULL || nkw == sizeof(kws)/sizeof(kws[0])) {
                 sbuf_free(&ptypes); return;
             }
-            rbs_types_function_param_t *pp = (rbs_types_function_param_t *) cur->value;
-            sbuf_t t;
-            sbuf_init(&t);
-            if (!map_type(p, pp->type, enclosing_scope, &t)) { sbuf_free(&t); sbuf_free(&ptypes); return; }
-            if (!first_p) sbuf_append_cstr(&ptypes, ",");
-            sbuf_append(&ptypes, t.buf, t.len);
-            first_p = false;
-            sbuf_free(&t);
-            cur = cur->next;
+            /* insertion sort by source offset: a few keywords at most */
+            size_t at = nkw;
+            while (at > 0 && kws[at - 1]->key->location.start_byte > cur->key->location.start_byte) {
+                kws[at] = kws[at - 1];
+                at--;
+            }
+            kws[at] = cur;
+            nkw++;
         }
     }
+    for (size_t i = 0; i < nkw; i++) {
+        rbs_types_function_param_t *pp = (rbs_types_function_param_t *) kws[i]->value;
+        sbuf_t t;
+        sbuf_init(&t);
+        if (!map_type(p, pp->type, enclosing_scope, &t)) sbuf_set(&t, "", 0);
+        if (t.len > 0) any_type = true;
+        sbuf_t kname;
+        sbuf_init(&kname);
+        name_of_symbol(p, (rbs_ast_symbol_t *) kws[i]->key, &kname);
+        if (!first_p) sbuf_append_cstr(&ptypes, ",");
+        sbuf_append(&ptypes, kname.buf, kname.len);
+        sbuf_append_cstr(&ptypes, ":");
+        sbuf_append(&ptypes, t.buf, t.len);
+        first_p = false;
+        sbuf_free(&kname);
+        sbuf_free(&t);
+    }
 
-    if (ptypes.len == 0) sbuf_append_cstr(&ptypes, "-");
+    /* No field with a type (no parameters, or none the seed can type)
+     * reads as the one field "-": nothing to pin. */
+    if (!any_type) sbuf_set(&ptypes, "-", 1);
 
+    /* The return. `instance` in a class is an instance of that class, and
+     * so is `self` in an instance method; `self` in a singleton method
+     * (`def self.make: () -> self`) is the class object, which the seed
+     * spells `class` as it does `singleton(K)`. A `def self?.x` is both an
+     * instance and a singleton method, so its `self` is two types and
+     * pins nothing. In a module `self` and `instance` are the including
+     * object, which the seed cannot name. Any other type outside the
+     * subset pins nothing ("-", as void does) and leaves the parameters'
+     * seeds in place: a tuple or a record return used to drop the whole
+     * signature. */
     sbuf_t ret;
     sbuf_init(&ret);
-    if (!map_type(p, fn->return_type, enclosing_scope, &ret)) { sbuf_free(&ret); sbuf_free(&ptypes); return; }
+    rbs_node_t *rt = fn->return_type;
+    bool self_in_class = rt != NULL && g_self_scope_is_class && g_self_scope != NULL && g_self_scope[0] != '\0';
+    if (self_in_class && (rt->type == RBS_TYPES_BASES_INSTANCE
+                          || (rt->type == RBS_TYPES_BASES_SELF && m->kind == RBS_METHOD_DEFINITION_KIND_INSTANCE))) {
+        sbuf_set(&ret, "obj_", 4);
+        sbuf_append_cstr(&ret, g_self_scope);
+    }
+    else if (self_in_class && rt->type == RBS_TYPES_BASES_SELF && m->kind == RBS_METHOD_DEFINITION_KIND_SINGLETON) {
+        sbuf_set(&ret, "class", 5);
+    }
+    else if (!map_type(p, rt, enclosing_scope, &ret)) {
+        sbuf_set(&ret, "-", 1);
+    }
 
     sbuf_t mname;
     sbuf_init(&mname);
     name_of_symbol(p, m->name, &mname);
 
-    bool emit_inst = (m->kind == RBS_METHOD_DEFINITION_KIND_INSTANCE)
-                  || (m->kind == RBS_METHOD_DEFINITION_KIND_SINGLETON_INSTANCE);
-    bool emit_cls  = (m->kind == RBS_METHOD_DEFINITION_KIND_SINGLETON)
-                  || (m->kind == RBS_METHOD_DEFINITION_KIND_SINGLETON_INSTANCE);
+    bool emit_inst = method_kind_has(m, 'i') && !overloaded_has(scope, 'i', mname.buf);
+    bool emit_cls  = method_kind_has(m, 'c') && !overloaded_has(scope, 'c', mname.buf);
+    /* A quoted name with a space (`` `__prep 0 speak` ``, a define_method's)
+     * or a line break (`` `a\nb` ``) cannot be one field of the record, so it
+     * seeds nothing. */
+    if (strpbrk(mname.buf, " \n\r")) emit_inst = emit_cls = false;
+    if (!emit_inst && !emit_cls) { sbuf_free(&mname); sbuf_free(&ret); sbuf_free(&ptypes); return; }
 
+    emit_position(out, m->base.location.start_byte);
     if (emit_inst) fprintf(out, "meth %s %s %s\n",  mname.buf, ret.buf, ptypes.buf);
     if (emit_cls)  fprintf(out, "cmeth %s %s %s\n", mname.buf, ret.buf, ptypes.buf);
 
@@ -696,9 +351,56 @@ static void emit_attr(rbs_parser_t *p, rbs_ast_symbol_t *name, rbs_node_t *type,
     sbuf_t n;
     sbuf_init(&n);
     name_of_symbol(p, name, &n);
+    emit_position(out, name ? name->base.location.start_byte : 0);
     fprintf(out, "ivar %s %s\n", n.buf, t.buf);
     sbuf_free(&n);
     sbuf_free(&t);
+}
+
+/* An attribute's seed is for the instance variable it declares: none for
+ * `attr_reader self.x` (the class object's, which the seed format cannot
+ * name) or `attr_reader x (): T` (no variable), @y for `x (@y): T`, and
+ * @x otherwise. */
+static void emit_attr_member(rbs_parser_t *p, rbs_ast_symbol_t *name, rbs_node_t *type,
+                             enum rbs_attribute_kind kind, rbs_attr_ivar_name_t ivar,
+                             const char *enclosing_scope, FILE *out) {
+    if (kind != RBS_ATTRIBUTE_KIND_INSTANCE) return;
+    if (ivar.tag == RBS_ATTR_IVAR_NAME_TAG_EMPTY) return;
+    if (ivar.tag == RBS_ATTR_IVAR_NAME_TAG_NAME) {
+        rbs_constant_t *cn = rbs_constant_pool_id_to_constant(&p->constant_pool, ivar.name);
+        if (cn == NULL) return;
+        sbuf_t t;
+        sbuf_init(&t);
+        if (!map_type(p, type, enclosing_scope, &t)) { sbuf_free(&t); return; }
+        emit_position(out, name ? name->base.location.start_byte : 0);
+        fprintf(out, "ivar %.*s %s\n", (int) cn->length, (const char *) cn->start, t.buf);
+        sbuf_free(&t);
+        return;
+    }
+    emit_attr(p, name, type, enclosing_scope, out);
+}
+
+/* --decls: one `decl KIND NAME` line. */
+static void emit_decl(rbs_parser_t *p, const char *kind, rbs_ast_symbol_t *name, FILE *out) {
+    if (!g_decls) return;
+    sbuf_t n;
+    sbuf_init(&n);
+    name_of_symbol(p, name, &n);
+    fprintf(out, "decl %s %s\n", kind, n.buf);
+    sbuf_free(&n);
+}
+
+/* --decls: the methods an attribute declares, `x` and/or `x=`. */
+static void emit_attr_decls(rbs_parser_t *p, rbs_ast_symbol_t *name, enum rbs_attribute_kind kind,
+                            bool reader, bool writer, FILE *out) {
+    if (!g_decls) return;
+    sbuf_t n;
+    sbuf_init(&n);
+    name_of_symbol(p, name, &n);
+    const char *k = kind == RBS_ATTRIBUTE_KIND_SINGLETON ? "cmeth" : "meth";
+    if (reader) fprintf(out, "decl %s %s\n", k, n.buf);
+    if (writer) fprintf(out, "decl %s %s=\n", k, n.buf);
+    sbuf_free(&n);
 }
 
 /* ---- traverse class/module body ---------------------------- */
@@ -707,40 +409,53 @@ static void emit_attr(rbs_parser_t *p, rbs_ast_symbol_t *name, rbs_node_t *type,
  * `class X` line). `lookup_scope` is the *parent* path (used to
  * resolve unqualified type references inside the members). For
  * `module ActiveRecord; class RecordInvalid; def record: () -> Base`:
- * qualified_scope = "ActiveRecord_RecordInvalid",
+ * qualified_scope = "ActiveRecord::RecordInvalid",
  * lookup_scope    = "ActiveRecord".
- * That makes `Base` resolve to `obj_ActiveRecord_Base` -- the sibling-
+ * That makes `Base` resolve to `obj_ActiveRecord::Base` -- the sibling-
  * in-module pattern, which dominates real RBS in practice. Ruby's
  * actual constant lookup walks every enclosing scope outward; this
  * single-level fallback covers the common case without a symbol
  * table. */
 static void traverse_members(rbs_parser_t *p, rbs_node_list_t *members,
-                             const char *qualified_scope,
+                             const char *qualified_scope, bool is_class,
                              const char *lookup_scope, FILE *out) {
     if (members == NULL || members->length == 0) return;
     fprintf(out, "class %s\n", qualified_scope);
     const char *sv_self_scope = g_self_scope;
+    bool sv_is_class = g_self_scope_is_class;
     g_self_scope = qualified_scope;
+    g_self_scope_is_class = is_class;
+    const char *sv_self_type = g_self_type;
     rbs_node_list_node_t *cur = members->head;
     while (cur != NULL) {
         rbs_node_t *n = cur->node;
+        /* an attribute's or instance variable's `self` is an instance of a class */
+        g_self_type = is_class ? qualified_scope : NULL;
         switch (n->type) {
-            case RBS_AST_MEMBERS_METHOD_DEFINITION:
-                emit_method(p, (rbs_ast_members_method_definition_t *) n, lookup_scope, out);
+            case RBS_AST_MEMBERS_METHOD_DEFINITION: {
+                rbs_ast_members_method_definition_t *m = (rbs_ast_members_method_definition_t *) n;
+                g_self_type = is_class && m->kind == RBS_METHOD_DEFINITION_KIND_INSTANCE ? qualified_scope : NULL;
+                emit_method(p, m, qualified_scope, lookup_scope, out);
+                if (method_kind_has(m, 'i')) emit_decl(p, "meth", m->name, out);
+                if (method_kind_has(m, 'c')) emit_decl(p, "cmeth", m->name, out);
                 break;
+            }
             case RBS_AST_MEMBERS_ATTR_ACCESSOR: {
                 rbs_ast_members_attr_accessor_t *a = (rbs_ast_members_attr_accessor_t *) n;
-                emit_attr(p, a->name, a->type, lookup_scope, out);
+                emit_attr_member(p, a->name, a->type, a->kind, a->ivar_name, lookup_scope, out);
+                emit_attr_decls(p, a->name, a->kind, true, true, out);
                 break;
             }
             case RBS_AST_MEMBERS_ATTR_READER: {
                 rbs_ast_members_attr_reader_t *a = (rbs_ast_members_attr_reader_t *) n;
-                emit_attr(p, a->name, a->type, lookup_scope, out);
+                emit_attr_member(p, a->name, a->type, a->kind, a->ivar_name, lookup_scope, out);
+                emit_attr_decls(p, a->name, a->kind, true, false, out);
                 break;
             }
             case RBS_AST_MEMBERS_ATTR_WRITER: {
                 rbs_ast_members_attr_writer_t *a = (rbs_ast_members_attr_writer_t *) n;
-                emit_attr(p, a->name, a->type, lookup_scope, out);
+                emit_attr_member(p, a->name, a->type, a->kind, a->ivar_name, lookup_scope, out);
+                emit_attr_decls(p, a->name, a->kind, false, true, out);
                 break;
             }
             case RBS_AST_MEMBERS_INSTANCE_VARIABLE: {
@@ -753,21 +468,34 @@ static void traverse_members(rbs_parser_t *p, rbs_node_list_t *members,
                  * matches the attr_* shape (single `@`). */
                 rbs_ast_members_instance_variable_t *iv = (rbs_ast_members_instance_variable_t *) n;
                 emit_attr(p, iv->name, iv->type, lookup_scope, out);
+                emit_decl(p, "ivar", iv->name, out);
+                break;
+            }
+            case RBS_AST_MEMBERS_CLASS_INSTANCE_VARIABLE: {
+                rbs_ast_members_class_instance_variable_t *iv = (rbs_ast_members_class_instance_variable_t *) n;
+                emit_decl(p, "civar", iv->name, out);
+                break;
+            }
+            case RBS_AST_MEMBERS_ALIAS: {
+                rbs_ast_members_alias_t *a = (rbs_ast_members_alias_t *) n;
+                emit_decl(p, a->kind == RBS_ALIAS_KIND_SINGLETON ? "cmeth" : "meth", a->new_name, out);
                 break;
             }
             default:
                 /* Skip: include / extend / prepend / public / private
-                 * / alias / class_variable. */
+                 * / class_variable. */
                 break;
         }
         cur = cur->next;
     }
     g_self_scope = sv_self_scope;
+    g_self_scope_is_class = sv_is_class;
+    g_self_type = sv_self_type;
 }
 
 /* Pre-pass: collect every Class/Module declaration's qualified name
- * (with "_" separators) into known_names. Recurses through members so
- * `module A; module B; class C` registers all of A, A_B, A_B_C. The
+ * (with "::" separators) into known_names. Recurses through members so
+ * `module A; module B; class C` registers all of A, A::B, A::B::C. The
  * later emit pass uses the set to disambiguate unqualified type
  * references (issue #656). */
 static void collect_decl_names(rbs_parser_t *p, rbs_node_t *node,
@@ -795,10 +523,11 @@ else {
     sbuf_init(&qualified);
     if (parent_scope != NULL && parent_scope[0] != '\0') {
         sbuf_append_cstr(&qualified, parent_scope);
-        sbuf_append_cstr(&qualified, "_");
+        sbuf_append_cstr(&qualified, "::");
     }
     sbuf_append(&qualified, leaf.buf, leaf.len);
     known_names_add(qualified.buf, qualified.len);
+    collect_overloaded(p, members, qualified.buf);
 
     if (members != NULL) {
         rbs_node_list_node_t *cur = members->head;
@@ -811,6 +540,58 @@ else {
         }
     }
 
+    sbuf_free(&qualified);
+    sbuf_free(&leaf);
+}
+
+/* Pre-passes over the `type name = T` declarations, at the top level or
+ * inside a class or module. The names pass declares each under its
+ * qualified name, so a reference resolves to the nearest declaration
+ * whatever the order of the files. The alias pass maps T, as a member of
+ * the declaring scope is mapped (the scope is g_self_scope, its parent
+ * the enclosing scope), and registers the tag. An alias whose type is
+ * out of the subset registers nothing; one that names an alias with no
+ * tag yet (declared later, or in a file read later) registers nothing on
+ * this round, so a fallback on the way (`later | nil` to poly) is not
+ * kept, and the caller runs the pass again while a round registers
+ * something. An alias in a cycle therefore never registers, in any
+ * order, and a reference to it is out of the subset. A generic alias
+ * (`type listed[T] = Array[T]`) stays out of the subset too. */
+static void collect_aliases(rbs_parser_t *p, rbs_node_t *node,
+                            const char *scope, const char *outer_scope, bool declare) {
+    if (node->type == RBS_AST_DECLARATIONS_TYPE_ALIAS) {
+        alias_register_decl(p, (rbs_ast_declarations_type_alias_t *) node, scope, outer_scope, declare);
+        return;
+    }
+    sbuf_t leaf;
+    sbuf_init(&leaf);
+    rbs_node_list_t *members = NULL;
+    if (node->type == RBS_AST_DECLARATIONS_CLASS) {
+        rbs_ast_declarations_class_t *c = (rbs_ast_declarations_class_t *) node;
+        name_of_type_name(p, c->name, &leaf);
+        members = c->members;
+    }
+else if (node->type == RBS_AST_DECLARATIONS_MODULE) {
+        rbs_ast_declarations_module_t *m = (rbs_ast_declarations_module_t *) node;
+        name_of_type_name(p, m->name, &leaf);
+        members = m->members;
+    }
+else {
+        sbuf_free(&leaf);
+        return;
+    }
+    sbuf_t qualified;
+    sbuf_init(&qualified);
+    if (scope != NULL && scope[0] != '\0') {
+        sbuf_append_cstr(&qualified, scope);
+        sbuf_append_cstr(&qualified, "::");
+    }
+    sbuf_append(&qualified, leaf.buf, leaf.len);
+    if (members != NULL) {
+        for (rbs_node_list_node_t *cur = members->head; cur != NULL; cur = cur->next) {
+            collect_aliases(p, cur->node, qualified.buf, scope, declare);
+        }
+    }
     sbuf_free(&qualified);
     sbuf_free(&leaf);
 }
@@ -842,17 +623,17 @@ else {
         return;
     }
 
-    /* qualified = parent_scope (if any) "_" + leaf -- spinel's
-     * nested-class storage uses underscore as separator. */
+    /* qualified = parent_scope (if any) "::" + leaf, the Ruby path
+     * seed_class_index resolves. */
     sbuf_t qualified;
     sbuf_init(&qualified);
     if (parent_scope != NULL && parent_scope[0] != '\0') {
         sbuf_append_cstr(&qualified, parent_scope);
-        sbuf_append_cstr(&qualified, "_");
+        sbuf_append_cstr(&qualified, "::");
     }
     sbuf_append(&qualified, leaf.buf, leaf.len);
 
-    traverse_members(p, members, qualified.buf, parent_scope, out);
+    traverse_members(p, members, qualified.buf, node->type == RBS_AST_DECLARATIONS_CLASS, parent_scope, out);
 
     /* Recurse into nested declarations. */
     if (members != NULL) {
@@ -891,20 +672,31 @@ static char *slurp(const char *path, size_t *len_out) {
 }
 
 /* Per-pass selector for process_file. Splitting the per-file work
- * into two phases (collect names; emit decls) lets walk() run twice
- * over the directory tree so cross-file module reopens have every
- * class registered before any unqualified-Const reference is
- * resolved. Issue #658. */
+ * into phases (collect names; collect aliases; emit decls) lets walk()
+ * run several times over the directory tree so cross-file module
+ * reopens have every class registered before any unqualified-Const
+ * reference is resolved (issue #658), and every alias before a
+ * signature names one. */
 typedef enum {
     PHASE_COLLECT_NAMES = 0,
-    PHASE_EMIT = 1
+    PHASE_COLLECT_ALIASES = 1,
+    PHASE_EMIT = 2
 } process_phase_t;
+
+/* A file whose signatures were lost (it did not parse, or could not be
+ * read): main exits 2, and spinel stops the build, since the signatures
+ * the file holds, valid ones among them, would otherwise vanish without
+ * failing anything (#11323). */
+static int g_lost;
 
 static void process_file_phase(const char *path, FILE *out, process_phase_t phase) {
     size_t len = 0;
     char *src = slurp(path, &len);
     if (src == NULL) {
-        fprintf(stderr, "spinel_rbs_extract: cannot read %s\n", path);
+        if (phase == PHASE_EMIT) {
+            fprintf(stderr, "spinel_rbs_extract: cannot read %s\n", path);
+            g_lost = 1;
+        }
         return;
     }
     rbs_string_t str = rbs_string_new(src, src + len);
@@ -918,15 +710,27 @@ static void process_file_phase(const char *path, FILE *out, process_phase_t phas
             if (p->error != NULL && p->error->message != NULL) {
                 fprintf(stderr, "  %s\n", p->error->message);
             }
+            g_lost = 1;
         }
         rbs_parser_free(p);
         free(src);
         return;
     }
+    g_cur_path = path;
+    if (g_positions && phase == PHASE_EMIT) index_positions(src, len);
+    if (g_decls && phase == PHASE_EMIT) fprintf(out, "decl file %s\n", path);
     if (phase == PHASE_COLLECT_NAMES) {
         rbs_node_list_node_t *pre = sig->declarations->head;
         while (pre != NULL) {
             collect_decl_names(p, pre->node, "");
+            collect_aliases(p, pre->node, "", "", true);
+            pre = pre->next;
+        }
+    }
+else if (phase == PHASE_COLLECT_ALIASES) {
+        rbs_node_list_node_t *pre = sig->declarations->head;
+        while (pre != NULL) {
+            collect_aliases(p, pre->node, "", "", false);
             pre = pre->next;
         }
     }
@@ -937,6 +741,10 @@ else {
             cur = cur->next;
         }
     }
+    g_cur_path = NULL;
+    free(g_cur_newlines);
+    g_cur_newlines = NULL;
+    g_cur_newlines_len = 0;
     rbs_parser_free(p);
     free(src);
 }
@@ -1016,8 +824,15 @@ static void walk_phase(const char *path, FILE *out, process_phase_t phase) {
 static void walk(const char *path, FILE *out) { walk_phase(path, out, PHASE_EMIT); }
 
 int main(int argc, char **argv) {
+    for (;;) {
+        if (argc > 1 && strcmp(argv[1], "--positions") == 0) g_positions = 1;
+        else if (argc > 1 && strcmp(argv[1], "--decls") == 0) g_decls = 1;
+        else break;
+        argv++;
+        argc--;
+    }
     if (argc < 2) {
-        fprintf(stderr, "Usage: spinel_rbs_extract DIR [DIR ...]\n");
+        fprintf(stderr, "Usage: spinel_rbs_extract [--positions] [--decls] DIR [DIR ...]\n");
         return 1;
     }
     /* Two-pass walk: first phase collects every Class / Module's
@@ -1029,8 +844,20 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         walk_phase(argv[i], stdout, PHASE_COLLECT_NAMES);
     }
+    /* The aliases, to a fixpoint: an alias whose type names another alias
+     * registers once that one has, whatever the order of the files, and a
+     * round that registers nothing ends it (the tags only grow, and the
+     * declarations bound them, so it ends). What still has no tag then (a
+     * cycle, a type out of the subset) stays out of it. */
+    for (;;) {
+        size_t before = alias_count();
+        for (int i = 1; i < argc; i++) {
+            walk_phase(argv[i], stdout, PHASE_COLLECT_ALIASES);
+        }
+        if (alias_count() == before) break;
+    }
     for (int i = 1; i < argc; i++) {
         walk_phase(argv[i], stdout, PHASE_EMIT);
     }
-    return 0;
+    return g_lost ? 2 : 0;
 }
