@@ -14,7 +14,9 @@ JSON still carries the refusals. With `-S` as well
 goes to stdout, so a consumer showing both runs the compiler once. It is the surface the out-of-tree
 editor tools read (rubys/spinel-ide); in this tree the gate's own check
 reads it, and `tools/order_probe.rb`, which compiles a program in two
-orders of its definitions and compares the two dumps node by node.
+orders of its definitions and compares the two dumps node by node, and
+`tools/dead_code_probe.rb`, which names the type a slot had before an
+edit that never runs boxed it.
 
 ```json
 {
@@ -50,7 +52,9 @@ orders of its definitions and compares the two dumps node by node.
 ## `types`
 
 One record per node the analyzer gave a concrete type (nodes typed
-unknown or void are left out), in node order.
+unknown or void are left out), in node order. A method body the analyzer
+analyzed more than once has a record per analysis at one place, each
+with its `owner` (below).
 
 - `file`, `line`, `col`: the node's start, as Prism reports it (the line
   is 1-based, the column 0-based).
@@ -76,6 +80,32 @@ unknown or void are left out), in node order.
   (`Object` at the top level) and `"singleton":true` for a `def self.x`.
   The signatures are all here, placed: a consumer does not need the
   `--emit-rbs` pass or a text scan for the defs.
+- `nullable`: whether the value can be nil, on a record whose kind has a
+  nil form of its own: an `Integer` or `Float` (the unboxed scalar carries
+  its nil beside the value, so `Integer` and `Integer?` are one type to
+  the tag), an object, a String, an Array, a Hash, an IO. A parameter
+  record answers for its slot. A Bool, a Symbol, nil, a class and an
+  untyped value have no such form and carry no field. The answer is the
+  compiler's own: the nullable marking of a scalar (what a Hash key or a
+  search miss can leave in an Integer slot) and the nil fact of a pointer
+  (what codegen's nil guards read). Both are may-be-nil
+  over-approximations: `false` is a proof that no nil reaches the value,
+  `true` is not a proof that one does. A consumer that unboxes on the
+  strength of `type` has to read this field first.
+- `return_nullable`: the same question for a `DefNode`'s method value,
+  from its inferred return (or an `Integer?` seed from `--rbs`); absent
+  where the return kind has no nil form.
+- `owner` (and `"singleton":true` for a class method), on a record that
+  shares its file, span and `kind` with another one: the class or module
+  whose analysis of the method body the record is. The analyzer analyzes
+  a module's method for the module and once more for each class that
+  includes it, and a class method that calls `new` once more for each
+  subclass it is called on; the types can differ between them
+  (`def bump(by)` in `module Step`, included by `Ticks` with `bump(1)`
+  and by `Meter` with `bump(0.5)`: `by` is `Integer` with owner `Ticks`
+  and `Float` with owner `Meter`). A consumer that wants one answer for
+  the place joins them. A record alone at its place has no `owner`; a
+  `DefNode` always has one (above).
 
 ## `diagnostics`
 
@@ -93,6 +123,20 @@ unknown or void are left out), in node order.
   it is in when a `require_relative` spliced it -- the same
   `file:line:col: message` lines the compile prints on stderr (where the
   column is 1-based, as an editor reads it; the JSON's is 0-based).
+
+With `--warn-conditional-def`, `diagnostics` also holds one record per
+definition the run decides (a method, a constant, a mixin, a visibility
+word or a class body that may not run once as the program loads), at the
+definition: `"kind":"conditional_def"`, `definition` its text (`def m`,
+`include`), `when` one of `condition`, `iterator`, `kept_block` (the
+block of a call that may keep it) and `later` (a method body, a lambda,
+a proc), and `why` the construct that holds it. The same warnings go to
+stderr during any compile:
+
+```
+spinel: app.rb:3:5: warning: `def area` runs only under a condition: the run decides what it defines, not the compiler
+spinel: app.rb:2:3: note: the `if` holds it
+```
 
 A plain compile says nothing about a widened slot. `--warn-widen` prints
 the same warnings on stderr during any compile, one per slot at the

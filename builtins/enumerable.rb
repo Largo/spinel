@@ -27,12 +27,12 @@ module Enumerable
       each { |x| yield x, memo }
       memo
     else
-      __enum_pairs(map { |x| [x, memo] })
+      __enum_pairs(map { |x| [x, memo] }, self, memo)
     end
   end
 
   def tally(hash = nil)
-    __no_false(hash, "Hash")
+    __no_false(hash, "Hash") unless nil.equal?(hash)
     if hash
       each { |x| hash[x] = hash.fetch(x, 0) + 1 }
       hash
@@ -51,22 +51,29 @@ module Enumerable
     if block_given?
       forever = true
       rounds = 0
-      __no_false(n, "Integer")
+      __no_false(n, "Integer") unless nil.equal?(n)
       if n
         raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer) || n.is_a?(Float)
         forever = false
         rounds = n.to_i
       end
-      if self.is_a?(Array)
-        # an Array is walked again each round, as Array#cycle does (a
-        # change to it between rounds shows)
-        unless empty?
+      # (a BasicObject has no is_a?: Kernel === self keeps it from the test,
+      # and its walk below raises the NoMethodError that names cycle)
+      walked = false
+      if Kernel === self
+        if self.is_a?(Array)
+          # an Array is walked again each round, as Array#cycle does (a
+          # change to it between rounds shows), while it is not empty: a
+          # block that empties it ends the walk
           r = 0
-          while forever || r < rounds
+          while !empty? && (forever || r < rounds)
             each { |x| yield x }
             r += 1
           end
+          walked = true
         end
+      end
+      if walked
       elsif forever || rounds > 0
         seen = []
         each do |x|
@@ -94,7 +101,7 @@ module Enumerable
       each { |x| (yield(x) ? yes : no) << x }
       [yes, no]
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -104,16 +111,17 @@ module Enumerable
       each { |x| (groups[yield(x)] ||= []) << x }
       groups
     else
-      each
+      __enum_named(each)
     end
   end
 
   def min_by(n = nil)
     if block_given?
-      __no_false(n, "Integer")
+      __no_false(n, "Integer") unless nil.equal?(n)
       if n
-        raise ArgumentError, "negative size (#{n})" if n < 0
-        sort_by { |x| yield x }.first(n)
+        # the count's walk is its own method (__nmin_by), so a call without one
+        # runs only the walk below
+        __nmin_by(__enum_count_int(n), false) { |x| yield x }
       else
         # one walk: the first element's key is taken as it comes, so a
         # receiver that yields once is not read twice, and a leading nil is
@@ -139,18 +147,17 @@ module Enumerable
         best
       end
     else
-      each
+      n.nil? ? __enum_named(each) : each
     end
   end
 
   def max_by(n = nil)
     if block_given?
-      __no_false(n, "Integer")
+      __no_false(n, "Integer") unless nil.equal?(n)
       if n
-        raise ArgumentError, "negative size (#{n})" if n < 0
-        # descending by key, ties in encounter order: a stable ascending sort
-        # of the reversed elements, read backwards
-        to_a.reverse.sort_by { |x| yield x }.reverse.first(n)
+        # the count's walk is its own method (__nmin_by), so a call without one
+        # runs only the walk below
+        __nmin_by(__enum_count_int(n), true) { |x| yield x }
       else
         # one walk: the first element's key is taken as it comes, so a
         # receiver that yields once is not read twice, and a leading nil is
@@ -176,7 +183,7 @@ module Enumerable
         best
       end
     else
-      each
+      n.nil? ? __enum_named(each) : each
     end
   end
 
@@ -212,7 +219,7 @@ module Enumerable
       end
       [min, max]
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -278,7 +285,7 @@ module Enumerable
       end
       out
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -289,13 +296,28 @@ module Enumerable
         v = yield x
         if v.is_a?(Array)
           out.concat(v)
+        elsif v.class.private_method_defined?(:to_ary) || v.class.protected_method_defined?(:to_ary) ||
+              v.respond_to?(:to_ary)
+          # CRuby splices whatever answers to_ary (rb_check_array_type), an ActiveRecord relation among them.
+          # a private or protected to_ary counts too (asked of the class, so
+          # a program respond_to?(n) with one parameter still works). A
+          # to_ary that answers nil leaves v as one element; any other
+          # non-Array is CRuby's TypeError
+          a = v.__send__(:to_ary)
+          if a.is_a?(Array)
+            out.concat(a)
+          elsif a.nil?
+            out << v
+          else
+            raise TypeError, "can't convert #{v.class} to Array (#{v.class}#to_ary gives #{a.class})"
+          end
         else
           out << v
         end
       end
       out
     else
-      each
+      __enum_named(each)
     end
   end
 
@@ -403,18 +425,51 @@ module Enumerable
     end
   end
 
-  def find
+  def find(ifnone = nil)
     if block_given?
       found = nil
+      hit = false
       each do |x|
         if yield(x)
           found = x
+          hit = true
           break
         end
       end
+      unless nil.equal?(ifnone)
+        found = ifnone.call unless hit
+      end
       found
     else
-      each
+      nil.equal?(ifnone) ? __enum_named(each) : __enum_sizeless(each)
+    end
+  end
+
+  def rfind(ifnone = nil)
+    if block_given?
+      # Only an Array reaches this walk, and it reads the array live at each
+      # step, as the typed path's loop does: an element the block writes
+      # before the walk gets to it is the element the walk sees, and an
+      # array the block shrinks is walked from its new end (CRuby's
+      # rb_ary_rfind clamps the index the same way)
+      found = nil
+      hit = false
+      i = size
+      while i > 0
+        i -= 1
+        x = self[i]
+        if yield(x)
+          found = x
+          hit = true
+          break
+        end
+        i = size if i > size
+      end
+      # (the ifnone callable answers when nothing matched, as find's does)
+      found = ifnone.call if !hit && !nil.equal?(ifnone)
+      found
+    else
+      to_a.reverse.each
     end
   end
 
@@ -442,20 +497,10 @@ module Enumerable
       end
       idx
     else
-      # unreached by the rewrite (desugar_builtin_enum_calls keeps the
-      # value-argument form `find_index(v)` and the blockless Enumerator
-      # form on the emitter); kept correct here for the same reason the
-      # other blockless arms are.
-      idx = nil
-      i = 0
-      each do |x|
-        if x
-          idx = i
-          break
-        end
-        i += 1
-      end
-      idx
+      # reached where the block is a value nil at run time (`&b`): the
+      # Enumerator, as the blockless call answers (the value-argument form
+      # `find_index(v)` stays on its emitter)
+      __enum_named(each)
     end
   end
 
@@ -466,7 +511,8 @@ module Enumerable
         yield x, i
         i += 1
       end
-      self
+      # (an Enumerator's answers what its each answers, Enumerator#each_with_index)
+      __enum_each_answer
     else
       # A fresh `recv`/`j`, not the `if` arm's `self`/`i`: CRuby scopes a
       # method's locals across its whole body, not per `if`/`else` branch, so
@@ -479,12 +525,24 @@ module Enumerable
       # shared, a typed Array's block form (the hot arm) cost 2-3x an
       # ordinary loop (a fresh GC-allocated cell per outer iteration).
       recv = self
-      Enumerator.new do |y|
+      # (its size is the receiver's, asked when it is, as CRuby's enum_size; nil
+      # where there is none. A plain call: a respond_to? here, or the name as a
+      # Symbol, is in every copy of this method, the block form's too, and
+      # keeps a typed Array from widening late)
+      size = lambda do
+        recv.size
+      rescue NoMethodError => e
+        raise unless e.receiver.equal?(recv)
+        nil
+      end
+      Enumerator.new(size) do |y|
         j = 0
         recv.each do |x|
           y << [x, j]
           j += 1
         end
+        # (Enumerator#each answers what each_with_index answers: the receiver)
+        recv
       end
     end
   end
@@ -494,11 +552,11 @@ module Enumerable
       out = []
       each do |x|
         break unless yield x
-        out << x
+        out << __enum_item(self, x)
       end
       out
     else
-      each
+      __take_while_enum
     end
   end
 
@@ -512,7 +570,35 @@ module Enumerable
       end
       out
     else
-      each
+      __drop_while_enum
+    end
+  end
+
+  # The blockless take_while / drop_while answer an Enumerator that runs the
+  # method with its consumer's block: to_a's answers nil, so take_while stops
+  # and drop_while stops dropping at the first element.
+  def __take_while_enum
+    recv = self
+    Enumerator.new do |y|
+      kept = []
+      recv.each do |v|
+        break unless y.yield(v)
+        kept << v
+      end
+      kept
+    end
+  end
+
+  def __drop_while_enum
+    recv = self
+    Enumerator.new do |y|
+      rest = []
+      skip = true
+      recv.each do |v|
+        skip = false if skip && !y.yield(v)
+        rest << v unless skip
+      end
+      rest
     end
   end
 
@@ -529,10 +615,13 @@ module Enumerable
   # do not cover.
   def inject
     if block_given?
-      acc = first
+      # one walk: the first element is the seed as it comes, so #each runs
+      # once (a `first` ahead of the walk ran it twice)
+      acc = nil
       skip = true
       each do |x|
         if skip
+          acc = x
           skip = false
         else
           acc = yield(acc, x)
@@ -550,10 +639,13 @@ module Enumerable
 
   def reduce
     if block_given?
-      acc = first
+      # one walk: the first element is the seed as it comes, so #each runs
+      # once (a `first` ahead of the walk ran it twice)
+      acc = nil
       skip = true
       each do |x|
         if skip
+          acc = x
           skip = false
         else
           acc = yield(acc, x)
@@ -595,6 +687,144 @@ module Enumerable
   # An optional argument is absent only when it is nil: false is one, which
   # CRuby refuses. The test is on truthiness, so an omitted argument folds
   # it away.
+  # min_by(n) / max_by(n) (rev): CRuby's nmin_run. Each key is taken as its
+  # element comes (a key block that changes the receiver changes the walk),
+  # into a buffer of up to 4n; a full buffer is cut to the n best
+  # (__nmin_filter), whose cut key a later key must then beat, so most
+  # elements cost one comparison. The kept ones are sorted by key at the end
+  # (a few in place, __nmin_sort; equal keys keep their order), reversed for
+  # max_by. A count of 0 walks nothing. The receiver itself is only walked,
+  # so a call keeps an Array of objects narrowed.
+  def __nmin_by(n, rev)
+    raise ArgumentError, "negative size (#{n})" if n < 0
+    if n == 0
+      []
+    else
+      keys = []
+      elems = []
+      limit = nil
+      limited = false
+      each do |x|
+        k = yield x
+        keep = true
+        if limited
+          c = k <=> limit
+          __nmin_cmp_fail(k, limit) if c.nil?
+          keep = rev ? c > 0 : c < 0
+        end
+        if keep
+          keys << k
+          elems << x
+          # (full at 4n: the buffer grows by one, so its size reaches 4n
+          # before any other size whose quarter is n, and no 4n is computed
+          # that could overflow)
+          if keys.size / 4 == n
+            limit = __nmin_filter(keys, elems, n, rev)
+            limited = true
+          end
+        end
+      end
+      __nmin_filter(keys, elems, n, rev) if keys.size > n
+      # (sort_by takes each element's key once, in order, so j walks keys
+      # beside elems; fetch, not keys[j]: a key that could be nil would sort
+      # through the checked comparison, where Integer keys compare natively)
+      j = -1
+      sorted = keys.size <= 16 ? __nmin_sort(keys, elems) : elems.sort_by { j += 1; keys.fetch(j) }
+      rev ? sorted.reverse! : sorted
+    end
+  end
+
+  # min_by(n) / max_by(n)'s cut, CRuby's nmin_filter: a quickselect over the
+  # buffered keys (elems moved alongside) that leaves the n best first --
+  # reversed for max_by -- and answers the cut key, the last pivot. The
+  # comparisons, and so a comparison's error, run in CRuby's order.
+  def __nmin_filter(keys, elems, n, rev)
+    left = 0
+    right = keys.size - 1
+    store = 0
+    while true
+      piv = left + (right - left) / 2
+      t = keys[piv]; keys[piv] = keys[right]; keys[right] = t
+      t = elems[piv]; elems[piv] = elems[right]; elems[right] = t
+      piv = right
+      store = left
+      npiv = 1
+      i = left
+      while i <= right - npiv
+        c = keys[i] <=> keys[piv]
+        __nmin_cmp_fail(keys[i], keys[piv]) if c.nil?
+        if c == 0
+          w = right - npiv
+          t = keys[i]; keys[i] = keys[w]; keys[w] = t
+          t = elems[i]; elems[i] = elems[w]; elems[w] = t
+          npiv += 1
+        else
+          # by its sign, as CRuby's rb_cmpint reads it: negating a key's own
+          # `<=>` answer could overflow
+          if rev ? c > 0 : c < 0
+            t = keys[i]; keys[i] = keys[store]; keys[store] = t
+            t = elems[i]; elems[i] = elems[store]; elems[store] = t
+            store += 1
+          end
+          i += 1
+        end
+      end
+      j = store
+      i = right
+      while right - npiv < i
+        if j <= i
+          t = keys[i]; keys[i] = keys[j]; keys[j] = t
+          t = elems[i]; elems[i] = elems[j]; elems[j] = t
+          j += 1
+        end
+        i -= 1
+      end
+      break if store <= n && n <= store + npiv
+      if n < store
+        right = store - 1
+      else
+        left = store + npiv
+      end
+    end
+    limit = keys[store]
+    while keys.size > n
+      keys.pop
+      elems.pop
+    end
+    limit
+  end
+
+  # min_by(n) / max_by(n)'s kept ones in key order, in place: an insertion
+  # sort of the few keys (elems moved alongside), a later equal key after an
+  # earlier one, as the stable sort of the positions orders them. Answers
+  # elems.
+  def __nmin_sort(keys, elems)
+    m = keys.size
+    i = 1
+    while i < m
+      k = keys[i]
+      x = elems[i]
+      j = i - 1
+      while j >= 0
+        c = k <=> keys[j]
+        __nmin_cmp_fail(k, keys[j]) if c.nil?
+        break if c >= 0
+        keys[j + 1] = keys[j]
+        elems[j + 1] = elems[j]
+        j -= 1
+      end
+      keys[j + 1] = k
+      elems[j + 1] = x
+      i += 1
+    end
+    elems
+  end
+
+  # the ArgumentError <=> raises for a key it cannot order (rb_cmperr)
+  def __nmin_cmp_fail(a, b)
+    raise ArgumentError, "comparison of #{a.class} with #{(b.nil? || b == true || b == false || b.is_a?(Numeric) || b.is_a?(Symbol)) ? b.inspect : b.class} failed"
+  end
+
   def __no_false(opt, what)
     raise TypeError, "no implicit conversion of false into #{what}" if !opt && !opt.nil?
   end

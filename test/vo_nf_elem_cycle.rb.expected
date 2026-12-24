@@ -1,0 +1,11 @@
+["NIL", "OK"]
+["NIL", "OK"]
+["NIL"]
+["NIL"]
+["NIL"]
+["NIL"]
+["NIL"]
+["NIL"]
+["NIL", "X", "Y"]
+RESCUED:NoMethodError
+42

@@ -53,16 +53,20 @@ static int sp_w32_drv_find_gcc(wchar_t *bin, size_t cap) {
     if (s) { *s = 0; s = wcsrchr(ruby, L'\\'); }
     if (s) { *s = 0; if (sp_w32_drv_devkit(ruby, bin, cap)) return 1; }
   }
+  /* RubyInstaller2 records an install as Inno Setup does, under
+     ...\CurrentVersion\Uninstall\RubyInstaller-<version>-<arch>_is1, for the
+     user (a /currentuser install) or the machine */
   static const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
   for (int r = 0; r < 2; r++) {
     HKEY k;
-    if (RegOpenKeyExW(roots[r], L"Software\\RubyInstaller\\MRI", 0, KEY_READ, &k) != ERROR_SUCCESS) continue;
-    wchar_t ver[64];
+    if (RegOpenKeyExW(roots[r], L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", 0, KEY_READ, &k) != ERROR_SUCCESS) continue;
+    wchar_t name[256];
     for (DWORD i = 0; ; i++) {
-      DWORD vl = 64;
-      if (RegEnumKeyExW(k, i, ver, &vl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+      DWORD nl = 256;
+      if (RegEnumKeyExW(k, i, name, &nl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+      if (wcsncmp(name, L"RubyInstaller-", 14) != 0) continue;
       wchar_t loc[MAX_PATH * 2]; DWORD ll = sizeof loc;
-      if (RegGetValueW(k, ver, L"InstallLocation", RRF_RT_REG_SZ, NULL, loc, &ll) == ERROR_SUCCESS) {
+      if (RegGetValueW(k, name, L"InstallLocation", RRF_RT_REG_SZ, NULL, loc, &ll) == ERROR_SUCCESS) {
         size_t m = wcslen(loc);
         while (m && (loc[m - 1] == L'\\' || loc[m - 1] == L'/')) loc[--m] = 0;
         if (sp_w32_drv_devkit(loc, bin, cap)) { RegCloseKey(k); return 1; }
@@ -98,5 +102,40 @@ void sp_w32_driver_init(void) {
   np[len - 1] = 0;
   _wputenv_s(L"PATH", np);   /* the CRT's copy and the process's, which children inherit */
   free(np);
+}
+/* A pre-installed package Windows has no facility for, whose C win32.mk
+   leaves out (PLATFORM_NO_PKG_OBJS): pty, as CRuby builds no ext/pty here. */
+int sp_w32_package_absent(const char *pkg) {
+  return strcmp(pkg, "pty") == 0;
+}
+/* lib/win32/overlay/<P>, appended to the file <root>/<P> the compiler read
+   (P under builtins/ or packages/): the root is wherever that file's
+   builtins/ or packages/ directory is, in the source tree or an install. */
+static const char *sp_w32_last(const char *s, const char *needle) {
+  const char *r = NULL;
+  for (const char *p = s; (p = strstr(p, needle)) != NULL; p++) r = p;
+  return r;
+}
+char *sp_w32_overlay(char *content, const char *path) {
+  const char *m = sp_w32_last(path, "/builtins/"), *pk = sp_w32_last(path, "/packages/");
+  if (!m || (pk && pk > m)) m = pk;
+  if (!m) return content;
+  char op[4096];
+  if ((size_t)snprintf(op, sizeof op, "%.*s/lib/win32/overlay%s", (int)(m - path), path, m) >= sizeof op) return content;
+  FILE *f = fopen(op, "rb");
+  if (!f) return content;
+  size_t cl = strlen(content), cap = cl + 4096, n = cl;
+  char *r = malloc(cap);
+  if (!r) { fclose(f); return content; }
+  memcpy(r, content, cl);
+  if (n && r[n - 1] != '\n') r[n++] = '\n';
+  for (size_t got; (got = fread(r + n, 1, cap - n - 1, f)) > 0; ) {
+    n += got;
+    if (cap - n < 2) { char *t = realloc(r, cap *= 2); if (!t) { free(r); fclose(f); return content; } r = t; }
+  }
+  fclose(f);
+  r[n] = 0;
+  free(content);
+  return r;
 }
 #endif

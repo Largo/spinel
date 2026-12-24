@@ -20,7 +20,7 @@ Ruby (.rb)
 parse (libprism)       Parse with Prism, linked in as a C library
     |                  (a CRuby + Prism-gem path produces the same AST)
     v
-text AST -> NodeTable  Loaded into an in-memory node table
+NodeTable              The walk fills an in-memory node table
     |
     v
 analyze                Whole-program type inference (src/analyze*.c).
@@ -44,7 +44,7 @@ Native binary           Standalone, no runtime dependencies
 Analyze and codegen run in one process and share the in-memory model:
 codegen reads the types analyze just inferred directly, with no
 serialization step in between. See [docs/internals/AST.md](docs/internals/AST.md)
-for the text AST format the parser emits and the analyzer consumes.
+for the node table the parser fills and the analyzer consumes.
 
 ## Quick Start
 
@@ -120,7 +120,12 @@ RUBY
 ./spinel -E app.rb a b c     # compile, run with ARGV=[a, b, c], discard binary
 ./spinel -e 'puts 42'        # compile inline source
 ./spinel app.rb --int-overflow=wrap   # +/-/* wrap silently instead of raising
+./spinel app.rb --incremental   # dev build: cache unchanged C units, recompile only what changed
 ```
+
+`--incremental` is a development-build mode: it gives up inlining across
+units for rebuilds that compile only the units an edit changed; release
+builds stay a single unit.
 
 `./spinel` is a single native binary (`build/spinel`; the repo-root
 `spinel` is a convenience symlink `make` creates) that parses, infers
@@ -129,8 +134,10 @@ wrapper or chained helper binaries, no network, no manifest knowledge
 (that separation is what keeps builds hermetic; `spin` owns the stateful
 side). It supports the full option set, including `--rbs DIR` (RBS-seeded
 inference), the `--emit-rbs` / `--emit-types` / `--emit-symbol-map`
-analysis modes, and `--warn-widen` (a warning at each parameter or
-return that widened to untyped, the boxed slow path).
+analysis modes, `--warn-widen` (a warning at each parameter or
+return that widened to untyped, the boxed slow path), and
+`--warn-conditional-def` (a warning at each definition that may not run
+as the program loads: under a condition, in a block, in a method body).
 
 #### Integer overflow
 
@@ -145,88 +152,124 @@ Integers are native fixed-width words. `--int-overflow=MODE` selects how
   CRuby. `9223372036854775807 + 1` returns `9223372036854775808`.
 
 In the default mode, integer locals that an obvious growth pattern would
-overflow (e.g. a `q = q * k` accumulator) are still auto-promoted to Bigint;
-`promote` extends that to every integer operation.
+overflow (e.g. a `q = q * k` accumulator, or `n = n * 256 + byte`) are still
+auto-promoted to Bigint; a decimal `n = n * 10 + digit` loop is not;
+`promote` extends that to every integer operation. `wrap` never widens an
+Integer implicitly: a growing loop local wraps like any other arithmetic.
+
+### The interpreter
+
+`spinel run` runs a program on Fluxpinel, the interpreter in
+[fluxpinel/](fluxpinel/README.md). It takes the command line of `ruby`,
+and it runs what the compiler does not compile, `eval` included.
+`spinel irb` starts IRB on the interpreter.
+
+```bash
+make fluxpinel                      # build the interpreter (needs ruby and libffi)
+./spinel run app.rb a b c           # run app.rb with ARGV=[a, b, c]
+./spinel run -e 'p eval("1 + 2")'   # prints 3
+./spinel irb
+```
+
+`make` does not build the interpreter. Without it, the two commands print
+one line that names `make fluxpinel`. The interpreter builds from a git
+checkout; the source archive of a release does not contain it yet.
 
 ### RBS type signatures
 
 Spinel can read RBS files to seed the analyzer. When invoked with
 `--rbs DIR`, `spinel` runs `spinel_rbs_extract` over a directory of
-`*.rbs` files (the same layout `rbs` and Steep use) and feeds the
+`*.rbs` files (the same layout `rbs` and Steep use; `--rbs` may be given
+more than once, and may name a single file) and feeds the
 resulting seed into the analyzer. A signature Spinel cannot represent
 is dropped, and inference falls back to what it would infer anyway. One
 it can is an assertion, not a hint: it pins the slot. A contradiction
 the compiler can see is a compile error (see
 [Contradictions](docs/rbs-extract.md#contradictions)); a value that only
 turns out wrong at run time, narrowed out of a box into the slot, is
-reinterpreted rather than widened. See
+reinterpreted rather than widened. A file that does not parse stops the
+build, since its signatures would otherwise be lost with it. See
 [docs/rbs-extract.md](docs/rbs-extract.md) for the supported subset.
+
+The same signatures can be written inline, as RBS comments in the Ruby
+source (`#: (Integer) -> String` above a `def`, `attr_reader :name #:
+String`); Spinel applies them on every compile, the same way. See
+[docs/inline-rbs.md](docs/inline-rbs.md).
 
 ## Benchmarks
 
-3,651 tests pass. 62 benchmarks pass.
-Geometric mean: **~8.5x faster** than Ruby 4.0.4 with `--yjit` across
-the 28 benchmarks below (~15.2x against the interpreter). Measured
-2026-09-17 on spinel 74c8e0a4 (32-core Linux box, gcc 13.3). Baseline is CRuby 4.0.4 (stable,
-revision b89eb1bc), run with `--disable-gems` and with `--yjit` for
-the JIT column. Each timing is the mean of five wall-clock runs under
-`perf stat -r 5`, which held every cell inside a few percent. A compiled binary
-starts in about 0.8 ms, so a sub-10 ms Spinel cell is mostly process
-startup and its ratio should be read as a lower bound on the machine,
-not as a measurement of the loop.
+3,651 tests pass. 75 benchmarks pass.
+Geometric mean: **~9.6x faster** than Ruby 4.0.9 with `--yjit` across
+the 28 benchmarks below, not counting the `JSON.parse` row (~15.9x against
+the interpreter). Measured 2026-12-02 on spinel 13ec4862e (16-core AMD
+Ryzen 7 8845HS laptop, performance power profile, gcc 16.2). Baseline is
+CRuby 4.0.9, run with `--disable-gems` and with `--yjit` for the JIT
+column. Each timing is the mean of five wall-clock runs under
+`perf stat -r 5`. A compiled binary starts in about 0.8 ms (a `puts 1`
+program, measured the same way), which is part of every short Spinel cell
+and most of the ones near 1 ms (fib, fannkuch, the bigint rows,
+str_concat): read those ratios as a lower bound, not as a measurement of
+the loop.
+
+`json_parse` is a JSON parser written in Ruby (compiled code against
+compiled code); `JSON.parse (json library)` parses the same document
+100,000 times through `require "json"`, which in CRuby is its C
+extension, so that row compares the two libraries rather than the two
+compilers.
 
 ### Computation
 
-| Benchmark | Spinel | Ruby 4.0.4 | + YJIT | Speedup vs YJIT |
+| Benchmark | Spinel | Ruby 4.0.9 | + YJIT | Speedup vs YJIT |
 |---|---|---|---|---|
-| mandelbrot | 18 ms | 939 ms | 938 ms | 53.6x |
-| fib (recursive) | 1.1 ms | 387 ms | 49 ms | 44.6x |
-| matmul | 6.1 ms | 200 ms | 201 ms | 32.9x |
-| nqueens | 6.0 ms | 147 ms | 141 ms | 23.6x |
-| sieve | 14 ms | 274 ms | 274 ms | 19.2x |
-| partial_sums | 41 ms | 786 ms | 777 ms | 19.0x |
-| life (Conway's GoL) | 19 ms | 499 ms | 229 ms | 12.1x |
-| sudoku | 3.3 ms | 63 ms | 32 ms | 9.6x |
-| fannkuch | 1.3 ms | 9.2 ms | 8.9 ms | 6.8x |
-| fasta (DNA seq gen) | 1.5 ms | 8.4 ms | 8.8 ms | 5.9x |
-| tak | 7.8 ms | 320 ms | 46 ms | 5.9x |
-| ackermann | 6.7 ms | 290 ms | 39 ms | 5.8x |
-| tarai | 6.9 ms | 255 ms | 38 ms | 5.5x |
+| fib (recursive) | 0.9 ms | 412 ms | 65 ms | 70.9x |
+| mandelbrot | 22 ms | 1_386 ms | 1_355 ms | 62.2x |
+| matmul | 4.3 ms | 282 ms | 237 ms | 54.5x |
+| nqueens | 6.0 ms | 174 ms | 179 ms | 29.7x |
+| sieve | 10 ms | 280 ms | 279 ms | 27.2x |
+| sudoku | 2.9 ms | 88 ms | 40 ms | 13.6x |
+| partial_sums | 65 ms | 805 ms | 829 ms | 12.7x |
+| life (Conway's GoL) | 24 ms | 592 ms | 255 ms | 10.6x |
+| fannkuch | 1.2 ms | 11 ms | 11 ms | 9.2x |
+| fasta (DNA seq gen) | 1.3 ms | 9.8 ms | 11 ms | 8.0x |
+| ackermann | 5.7 ms | 247 ms | 42 ms | 7.4x |
+| tarai | 7.1 ms | 241 ms | 43 ms | 6.0x |
+| tak | 9.1 ms | 298 ms | 51 ms | 5.6x |
 
 ### Data Structures & GC
 
-| Benchmark | Spinel | Ruby 4.0.4 | + YJIT | Speedup vs YJIT |
+| Benchmark | Spinel | Ruby 4.0.9 | + YJIT | Speedup vs YJIT |
 |---|---|---|---|---|
-| so_lists | 12 ms | 259 ms | 159 ms | 13.1x |
-| huffman (encoding) | 5.4 ms | 38 ms | 39 ms | 7.2x |
-| linked_list | 23 ms | 189 ms | 153 ms | 6.7x |
-| gcbench | 196 ms | 2_114 ms | 952 ms | 4.9x |
-| binary_trees | 2.7 ms | 23 ms | 13 ms | 4.7x |
-| rbtree (red-black tree) | 15 ms | 355 ms | 67 ms | 4.5x |
-| splay tree | 8.7 ms | 116 ms | 39 ms | 4.5x |
+| so_lists | 20 ms | 276 ms | 185 ms | 9.2x |
+| huffman (encoding) | 5.0 ms | 42 ms | 45 ms | 9.0x |
+| binary_trees | 4.8 ms | 42 ms | 31 ms | 6.4x |
+| linked_list | 26 ms | 195 ms | 164 ms | 6.3x |
+| splay tree | 20 ms | 225 ms | 105 ms | 5.3x |
+| gcbench | 285 ms | 2_731 ms | 1_486 ms | 5.2x |
+| rbtree (red-black tree) | 29 ms | 474 ms | 127 ms | 4.4x |
 
 ### Real-World Programs
 
-| Benchmark | Spinel | Ruby 4.0.4 | + YJIT | Speedup vs YJIT |
+| Benchmark | Spinel | Ruby 4.0.9 | + YJIT | Speedup vs YJIT |
 |---|---|---|---|---|
-| ao_render (ray tracer) | 70 ms | 1_646 ms | 611 ms | 8.7x |
-| bigint_fib (1000 digits) | 0.9 ms | 5.7 ms | 6.1 ms | 6.8x |
-| pidigits (bigint) | 1.0 ms | 5.8 ms | 6.2 ms | 6.2x |
-| template engine | 56 ms | 460 ms | 328 ms | 5.9x |
-| json_parse | 28 ms | 212 ms | 133 ms | 4.7x |
-| str_concat | 1.3 ms | 6.4 ms | 6.0 ms | 4.6x |
-| csv_process | 95 ms | 491 ms | 396 ms | 4.2x |
-| io_wordcount | 14 ms | 49 ms | 44 ms | 3.1x |
+| pidigits (bigint) | 1.1 ms | 8.1 ms | 8.3 ms | 7.5x |
+| str_concat | 1.1 ms | 7.3 ms | 8.1 ms | 7.4x |
+| bigint_fib (1000 digits) | 1.2 ms | 7.8 ms | 8.5 ms | 7.1x |
+| ao_render (ray tracer) | 109 ms | 2_278 ms | 713 ms | 6.5x |
+| template engine | 57 ms | 520 ms | 371 ms | 6.5x |
+| json_parse | 24 ms | 219 ms | 153 ms | 6.2x |
+| csv_process | 122 ms | 552 ms | 499 ms | 4.1x |
+| io_wordcount | 18 ms | 56 ms | 53 ms | 2.9x |
+| JSON.parse (json library) | 30 ms | 57 ms | 55 ms | 1.9x |
 
 A few notes on what YJIT does and doesn't change. On some integer-loop
 workloads (mandelbrot, nqueens, matmul, partial_sums, sieve) YJIT's
 numbers are essentially identical to interpreted Ruby; the benchmark
 is bound by integer / float operations that the interpreter already
 runs at native speed. On call-heavy code (ackermann, tarai, tak, rbtree)
-YJIT gives a real 5-8x lift over the interpreter, which is why those
+YJIT gives a real 4-6x lift over the interpreter, which is why those
 rows carry Spinel's smaller multiples.
 
-One row deserves a caveat rather than a boast. `fib` is not 45x faster
+One row deserves a caveat rather than a boast. `fib` is not 70x faster
 per call: its whole call tree is a pure function of a literal, so the C
 compiler collapses most of it at build time -- `fib(42)` retires 231M
 instructions where the recursion itself would make 866M calls. Read it
@@ -388,11 +431,13 @@ Whole-program type inference drives several compile-time optimizations:
 ```
 spinel                Single binary: parse + analyze + codegen + cc driver
                       (repo-root symlink to build/spinel)
-src/spinel_parse.c    Frontend: libprism → text AST
-src/node_table.c      AST loader: text AST → in-memory NodeTable
+src/spinel_parse.c    Frontend: libprism → NodeTable
+src/node_table.c      The in-memory NodeTable and its --dump-ast printer
 src/analyze*.c        Whole-program type inference
 src/codegen*.c        C code generation
 src/main.c            CLI driver: pipeline + cc invocation
+src/csplit.c          C splitter: --jobs parts and --incremental units
+src/unit_cache.c      Object cache, parallel cc and link for --incremental
 lib/spinel_rt.h       Runtime library header (GC, arrays, hashes, strings)
 lib/sp_*.c            Out-of-line runtime (bigint, GC, fiber, I/O, time, ...)
 lib/regexp/           Built-in regexp engine; all linked into libspinel_rt.a
@@ -468,7 +513,7 @@ Generated C includes the header and links the archive; `--gc-sections`
 drops every unused runtime function from the final binary.
 
 The parser is **src/spinel_parse.c**, which links libprism directly (no
-CRuby needed) and emits the text AST the compiler consumes.
+CRuby needed) and fills the node table the compiler consumes.
 `require_relative` is resolved at parse time by inlining the referenced
 file.
 
@@ -480,6 +525,7 @@ make              # build the compiler (parser + regexp library + spinel) and sp
 make test         # run the feature tests (always a fresh run)
 make bench        # run benchmarks vs CRuby
 make optcarrot    # end-to-end optcarrot integration test
+make fluxpinel    # build the interpreter for `spinel run` and `spinel irb` (optional)
 sudo make install # install to /usr/local (spinel and spin in PATH)
 make clean        # remove build artifacts
 ```
@@ -488,7 +534,9 @@ Override install prefix: `make install PREFIX=$HOME/.local`
 
 [Prism](https://github.com/ruby/prism) is the Ruby parser used by
 `spinel_parse`. `make deps` downloads the prism gem tarball from
-rubygems.org and extracts its C sources to `vendor/prism`. If you
+rubygems.org and extracts its C sources to `vendor/prism` (and the rbs
+gem's C parser to `vendor/rbs`); `make deps GEMS_URL=...` fetches them
+from a rubygems.org mirror instead. If you
 already have the prism gem installed, the build auto-detects it; you
 can also point at a custom location with `PRISM_DIR=/path/to/prism`.
 
@@ -513,6 +561,10 @@ compiles it against the `lib/` headers (`sp_runtime.h` and friends) and
 links `libspinel_rt.a` (the out-of-line runtime: bigint, regexp, GC,
 fiber, I/O); `--gc-sections` then drops whatever the program doesn't
 use. No CRuby and no `spinel` binary are needed on the target machine.
+Compile the `.c` with the `cflag` lines `spinel app.rb --print-build`
+reports, among them `-ffp-contract=off` and
+`-fno-delete-null-pointer-checks`: without the second, gcc can take a
+nil receiver for a set one after a read it dropped.
 
 The runtime is POSIX-flavoured and targets POSIX platforms:
 
@@ -521,16 +573,29 @@ The runtime is POSIX-flavoured and targets POSIX platforms:
 | Linux (x86-64, arm64) | Supported | gcc, clang |
 | macOS (Intel, Apple Silicon) | Supported | clang |
 | *BSD | Expected to work; not in CI | clang |
-| Windows (x64) | Supported natively (MSYS2 MinGW-w64, UCRT); see [docs/windows.md](docs/windows.md) | gcc |
+| Windows | Use [WSL](https://learn.microsoft.com/windows/wsl/) (builds/runs as Linux) | gcc, clang |
+| Windows, native (x64) | Community-maintained, best effort; may lag behind master; see [docs/windows.md](docs/windows.md) | MinGW-w64 gcc (UCRT) |
+| Bare-metal boards with newlib (Arm Cortex-M, -A; ESP32-S3) | Community-maintained, best effort; may lag behind master; built by the board's build; see [docs/newlib.md](docs/newlib.md) | arm-none-eabi-gcc, xtensa-esp32s3-elf-gcc |
 
-Every PR runs an `ubuntu-latest / clang` job end-to-end; pushes to master
-add `ubuntu-latest / gcc`, `macos-latest / clang`, a 32-bit gcc lane,
-wasm32-wasi and `windows-latest / mingw-w64 gcc`. The runtime is written
-against POSIX; on Windows the POSIX surface MinGW leaves out is supplied by
-`lib/win32/` (`posix_spawn` over `CreateProcess`, `mmap` over
-`VirtualAlloc`, sockets as file descriptors over winsock, a Windows x64
-fiber switch), the same arrangement `lib/wasi/` is for WebAssembly, so the
-POSIX build is unchanged. WSL also runs the Linux build.
+A pull request runs one job of the CI workflow, `ubuntu-latest / clang`:
+the parser build, the codegen build and the whole test corpus at -O0. A
+pull request that changes only `docs/` or top-level Markdown files skips
+the CI workflow. A push to master runs `ubuntu-latest / gcc`,
+`ubuntu-latest / clang` and `macos-latest / clang`, each on a rotating
+slice of the corpus (the macOS job adds the tests that
+`tools/os_sensitive.re` matches and the package tests, and the gcc job
+adds the benchmarks and optcarrot), along with the `clang -m32`,
+`--int-overflow=wrap`, `--int-overflow=promote` and
+`wasm32-wasi` jobs. WSL is the dependable way to run Spinel
+on Windows: it builds and runs there as a native Linux toolchain. A native
+build with MinGW-w64 gcc (as MSYS2 and RubyInstaller's Devkit ship it) is
+community-maintained and best effort: the runtime is written against POSIX,
+and `lib/win32/` supplies the POSIX surface MinGW leaves out, the
+arrangement `lib/wasi/` is for WebAssembly and `lib/newlib/` for a
+bare-metal board's newlib, so the POSIX build is
+unchanged by it. CI does not run it; it may lag behind master, and if it
+gets in the way of a POSIX change it may be removed. See
+[docs/windows.md](docs/windows.md).
 
 ## Limitations
 
@@ -543,9 +608,9 @@ POSIX build is unchanged. WSL also runs the Linux build.
 - **No general lambda calculus**: deeply nested `-> x { }` with `[]` calls
 
 A few cases deliberately diverge from CRuby because the CRuby behavior needs a
-feature Spinel does not implement (e.g. `Integer#**` with a negative exponent
-raises instead of returning a `Rational`). These are catalogued under "By
-design" in [docs/limitations.md](docs/limitations.md).
+feature Spinel does not implement (e.g. `Integer#**` with a `Rational`
+exponent returns a `Float`, not an exact `Rational`). These are catalogued
+under "By design" in [docs/limitations.md](docs/limitations.md).
 
 ## Dependencies
 
@@ -593,8 +658,11 @@ Workflow:
 
 - Open a focused PR. Small and contained merges faster than sweeping
   refactors.
-- Make `make gate` pass before pushing (`make test`, `make bench` and
-  `make optcarrot`, the checks CI runs).
+- Run `make gate` on your branch merged with the current `master`, and
+  paste its `Tests:`, `scale-test` and `gate:` lines into the PR. The gate
+  runs the test corpus, the benchmarks, optcarrot, rubyboy, the ruby/spec
+  retention gate, scale-test, spin-check and the other property tests; see
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 - Add a regression test under `test/` for any fix or new feature; the
   harness compares Spinel's output against CRuby on the same source,
   so the test usually doesn't need to assert anything beyond `puts`.
@@ -629,6 +697,11 @@ Adjacent ecosystem (community-built, not part of this repo):
   upstream [Lobsters](https://github.com/lobsters/lobsters) (the
   link-aggregation site behind lobste.rs) compiles and links. It also
   emits other target languages from the same analysis.
+- [awesome-spinel](https://github.com/aristotelesbr/awesome-spinel): a
+  curated list of programs, libraries and tools that run on Spinel
+  (games, web frameworks, ported gems, developer tooling), with
+  screenshots and links to live demos. Maintained by its author, not by
+  the Spinel maintainers.
 
 ## History
 

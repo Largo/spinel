@@ -1,0 +1,394 @@
+/* Restricted source API for Spinel extensions. This is not the CRuby ABI. */
+#ifndef SPINEL_RUBY_H
+#define SPINEL_RUBY_H
+
+/* What CRuby's ruby.h brings in for every extension, ahead of any system
+   header as its config.h does: the GNU / Darwin feature macros, so a
+   -std=c11 build still declares clock_gettime and getpid, and <time.h>,
+   <unistd.h>, bool and rb_pid_t (sqlite3 keeps a struct timespec deadline
+   and the pid that opened the database), and the C library headers it
+   includes on every platform, so memcpy, calloc, snprintf, isspace, errno
+   and va_list need no include of the extension's own (ed25519, lz4-ruby) */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1
+#endif
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE 1
+#endif
+#include <stdint.h>
+#include <inttypes.h>
+#include <stddef.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <time.h>
+#include <sys/types.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <errno.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <strings.h>
+#else
+/* getpid, which CRuby's win32.h declares for an extension there (sqlite3
+   compares the pid that opened a database with its own) */
+#include <process.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uintptr_t VALUE;
+typedef uintptr_t ID;
+typedef intptr_t SIGNED_VALUE;
+typedef pid_t rb_pid_t;
+
+/* config.h's helper for a -D value an extension prints (racc's
+   RACC_INFO_VERSION) */
+#define STRINGIZE(expr) STRINGIZE0(expr)
+#define STRINGIZE0(expr) #expr
+/* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
+   its inspect with the + flag, as CRuby's does */
+#define PRI_VALUE_PREFIX "l"
+#define RUBY_PRI_VALUE_MARK "\v"
+#define PRIsVALUE PRIiPTR RUBY_PRI_VALUE_MARK
+
+#define Qfalse ((VALUE)0x00)
+#define Qnil   ((VALUE)0x08)
+#define Qtrue  ((VALUE)0x14)
+#define Qundef ((VALUE)0x34)
+#define RUBY_Qfalse Qfalse
+#define RUBY_Qnil Qnil
+#define RUBY_Qtrue Qtrue
+#define RUBY_Qundef Qundef
+#define USE_FLONUM 0
+#define RUBY_FIXNUM_FLAG ((VALUE)1)
+#define RUBY_SYMBOL_FLAG ((VALUE)0x0c)
+#define RUBY_SPECIAL_SHIFT 8
+#define RUBY_FIXNUM_MAX (INTPTR_MAX / 2)
+#define RUBY_FIXNUM_MIN (INTPTR_MIN / 2)
+
+#define NIL_P(v) ((VALUE)(v) == Qnil)
+#define RTEST(v) (((VALUE)(v) & ~(VALUE)Qnil) != Qfalse)
+#define FIXNUM_P(v) (((VALUE)(v) & RUBY_FIXNUM_FLAG) != 0)
+#define SYMBOL_P(v) (((VALUE)(v) & (VALUE)0xff) == RUBY_SYMBOL_FLAG)
+static inline int sp_cext_flonum_p(VALUE v) { (void)v; return 0; }
+static inline int sp_cext_special_const_p(VALUE v) {
+    return FIXNUM_P(v) || SYMBOL_P(v) || v == Qfalse || v == Qnil || v == Qtrue || v == Qundef;
+}
+#define FLONUM_P(v) sp_cext_flonum_p((VALUE)(v))
+#define SPECIAL_CONST_P(v) sp_cext_special_const_p((VALUE)(v))
+#define RB_NIL_P NIL_P
+#define RB_TEST RTEST
+#define RB_FIXNUM_P FIXNUM_P
+#define RB_SYMBOL_P SYMBOL_P
+#define RB_FLONUM_P FLONUM_P
+#define RB_SPECIAL_CONST_P SPECIAL_CONST_P
+
+/* Unsigned shifting avoids undefined behaviour for negative integers. Decode
+ * without an implementation-defined unsigned-to-signed conversion or shift. */
+static inline VALUE sp_cext_int2fix(SIGNED_VALUE n) {
+    return ((VALUE)n << 1) | RUBY_FIXNUM_FLAG;
+}
+static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
+    VALUE magnitude = v >> 1;
+    return (v & ((VALUE)1 << (sizeof(VALUE) * CHAR_BIT - 1)))
+        ? -1 - (SIGNED_VALUE)(~magnitude & (VALUE)INTPTR_MAX)
+        : (SIGNED_VALUE)magnitude;
+}
+#define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
+#define LONG2FIX INT2FIX
+#define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
+#define FIX2INT(v) ((int)FIX2LONG(v))
+#define RB_INT2FIX INT2FIX
+#define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
+int rb_num2int(VALUE);
+VALUE rb_ll2inum(long long);
+VALUE rb_float_new(double);
+#define NUM2INT(v) rb_num2int((VALUE)(v))
+#define LL2NUM(v) rb_ll2inum((long long)(v))
+long rb_num2long(VALUE);
+#define NUM2LONG(v) rb_num2long((VALUE)(v))
+#define INT2NUM(v) LL2NUM((int)(v))
+#define LONG2NUM(v) LL2NUM((long)(v))
+#define DBL2NUM(v) rb_float_new((double)(v))
+long long rb_num2ll(VALUE);
+#define NUM2LL(v) rb_num2ll((VALUE)(v))
+unsigned long rb_num2ulong(VALUE);
+#define NUM2ULONG(v) rb_num2ulong((VALUE)(v))
+unsigned long long rb_num2ull(VALUE);
+#define NUM2ULL(v) rb_num2ull((VALUE)(v))
+#define NUM2SIZET(v) ((size_t)rb_num2ulong((VALUE)(v)))
+/* the narrower conversions take CRuby's ranges: a negative number down to the
+   signed type's minimum wraps, past either end raises its RangeError */
+unsigned int rb_num2uint(VALUE);
+short rb_num2short(VALUE);
+unsigned short rb_num2ushort(VALUE);
+char rb_num2chr(VALUE);
+#define NUM2UINT(v) rb_num2uint((VALUE)(v))
+#define FIX2UINT(v) rb_num2uint((VALUE)(v))
+#define NUM2SHORT(v) rb_num2short((VALUE)(v))
+#define NUM2USHORT(v) rb_num2ushort((VALUE)(v))
+#define NUM2CHR(v) rb_num2chr((VALUE)(v))
+VALUE rb_ull2inum(unsigned long long);
+#define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
+#define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
+#define UINT2NUM(v) ULL2NUM((unsigned int)(v))
+#define SIZET2NUM(v) ULL2NUM((size_t)(v))
+/* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
+   RangeError when the value does not fit */
+int sp_cext_integer_sign(VALUE);
+#define RBIGNUM_POSITIVE_P(v) (sp_cext_integer_sign((VALUE)(v)) >= 0)
+size_t rb_absint_size(VALUE, int *);
+long long rb_big2ll(VALUE);
+unsigned long long rb_big2ull(VALUE);
+double rb_num2dbl(VALUE);
+#define NUM2DBL(v) rb_num2dbl((VALUE)(v))
+/* CRuby's integer pack flags; rb_integer_pack takes two's complement in the
+ * native byte order */
+enum { INTEGER_PACK_MSWORD_FIRST = 0x01, INTEGER_PACK_LSWORD_FIRST = 0x02,
+       INTEGER_PACK_MSBYTE_FIRST = 0x10, INTEGER_PACK_LSBYTE_FIRST = 0x20,
+       INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80 };
+int rb_integer_pack(VALUE, void *, size_t, size_t, size_t, int);
+#define ID2SYM(id) (((VALUE)(id) << RUBY_SPECIAL_SHIFT) | RUBY_SYMBOL_FLAG)
+#ifdef SP_CEXT_RECORDER
+/* Keep this ID-producing operation visible in preprocessed extension source. */
+ID sp_cext_scanned_sym2id(VALUE);
+#define SYM2ID(v) sp_cext_scanned_sym2id((v))
+#else
+#define SYM2ID(v) ((ID)((VALUE)(v) >> RUBY_SPECIAL_SHIFT))
+#endif
+#define RB_GC_GUARD(v) (v)
+#if defined(__GNUC__) || defined(__clang__)
+#define RB_LIKELY(x) __builtin_expect(!!(x), 1)
+#define RB_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define RB_LIKELY(x) (x)
+#define RB_UNLIKELY(x) (x)
+#endif
+#define RUBY_FUNC_EXPORTED
+void ruby_xfree(void *);
+#define xfree ruby_xfree
+void *ruby_xmalloc(size_t);
+void *ruby_xmalloc2(size_t, size_t);
+void *ruby_xcalloc(size_t, size_t);
+void *ruby_xrealloc(void *, size_t);
+void *ruby_xrealloc2(void *, size_t, size_t);
+#define xmalloc ruby_xmalloc
+#define xmalloc2 ruby_xmalloc2
+#define xcalloc ruby_xcalloc
+#define xrealloc ruby_xrealloc
+#define xrealloc2 ruby_xrealloc2
+#define ALLOC_N(type,n) ((type *)ruby_xmalloc2((size_t)(n),sizeof(type)))
+#define ALLOC(type) ((type *)ruby_xmalloc(sizeof(type)))
+#define ZALLOC_N(type,n) ((type *)ruby_xcalloc((size_t)(n),sizeof(type)))
+#define ZALLOC(type) ZALLOC_N(type,1)
+#define MEMCPY(to, from, type, n) memcpy((to), (from), sizeof(type) * (size_t)(n))
+#define MEMMOVE(to, from, type, n) memmove((to), (from), sizeof(type) * (size_t)(n))
+#define REALLOC_N(var,type,n) ((var)=(type *)ruby_xrealloc2((void *)(var),(size_t)(n),sizeof(type)))
+void *sp_cext_allocv(VALUE *, size_t, size_t);
+#define RB_ALLOCV_N(type,handle,count) ((type *)sp_cext_allocv(&(handle),sizeof(type),(size_t)(count)))
+/* CRuby's value_type.h numbers */
+enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT = 0x04,
+       T_STRING = 0x05, T_REGEXP = 0x06, T_ARRAY = 0x07, T_HASH = 0x08, T_STRUCT = 0x09,
+       T_BIGNUM = 0x0a, T_FILE = 0x0b, T_DATA = 0x0c, T_MATCH = 0x0d, T_COMPLEX = 0x0e,
+       T_RATIONAL = 0x0f, T_NIL = 0x11, T_TRUE = 0x12, T_FALSE = 0x13, T_SYMBOL = 0x14,
+       T_FIXNUM = 0x15, T_UNDEF = 0x16 };
+int rb_type(VALUE);
+#define TYPE(v) rb_type((VALUE)(v))
+#define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
+VALUE rb_obj_class(VALUE);
+const char *rb_class2name(VALUE);
+void rb_check_type(VALUE, int);
+#define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
+#define CLASS_OF(v) rb_obj_class((VALUE)(v))
+VALUE rb_obj_freeze(VALUE);
+VALUE rb_obj_frozen_p(VALUE);
+#define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
+#define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
+/* the class of the value; a singleton class is not told apart */
+#define rb_class_of(v) rb_obj_class((VALUE)(v))
+const char *rb_obj_classname(VALUE);
+VALUE rb_obj_is_kind_of(VALUE, VALUE);
+VALUE rb_class_inherited_p(VALUE, VALUE);
+/* a literal name and length, as rb_intern2; the encoding is not kept */
+#define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
+VALUE rb_path2class(const char *);
+void rb_ext_ractor_safe(bool);
+int rb_scan_args(int, const VALUE *, const char *, ...);
+
+void rb_gc_mark(VALUE);
+void rb_gc_mark_locations(const VALUE *, const VALUE *);
+void rb_gc_mark_movable(VALUE);
+VALUE rb_gc_location(VALUE);
+void rb_gc_register_address(VALUE *);
+void rb_gc_unregister_address(VALUE *);
+void rb_global_variable(VALUE *);
+void rb_gc_register_mark_object(VALUE);
+VALUE sp_cext_obj_write(VALUE, VALUE *, VALUE);
+void sp_cext_obj_written(VALUE, VALUE);
+#define RB_OBJ_WRITE(a, slot, b) sp_cext_obj_write((VALUE)(a), (VALUE *)(slot), (VALUE)(b))
+#define RB_OBJ_WRITTEN(a, oldv, b) sp_cext_obj_written((VALUE)(a), (VALUE)(b))
+
+typedef void (*RUBY_DATA_FUNC)(void *);
+typedef struct rb_data_type_struct {
+    const char *wrap_struct_name;
+    struct {
+        RUBY_DATA_FUNC dmark;
+        RUBY_DATA_FUNC dfree;
+        size_t (*dsize)(const void *);
+        RUBY_DATA_FUNC dcompact;
+        void *reserved[1];
+    } function;
+    const struct rb_data_type_struct *parent;
+    void *data;
+    VALUE flags;
+} rb_data_type_t;
+#define RUBY_TYPED_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
+#define RUBY_TYPED_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
+#define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
+
+VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
+void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
+void *rb_check_typeddata(VALUE, const rb_data_type_t *);
+void *sp_cext_data_ptr(VALUE);
+const rb_data_type_t *sp_cext_data_type(VALUE);
+#define TypedData_Wrap_Struct(k,t,p) rb_data_typed_object_wrap((k),(p),(t))
+#define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
+#define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)rb_check_typeddata((v),(t)))
+#define DATA_PTR(v) sp_cext_data_ptr(v)
+#define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
+char *sp_cext_string_ptr(VALUE);
+long sp_cext_string_len(VALUE);
+#define RSTRING_PTR(v) sp_cext_string_ptr(v)
+#define RSTRING_LEN(v) sp_cext_string_len(v)
+#define RSTRING_END(v) (RSTRING_PTR(v) + RSTRING_LEN(v))
+#define RSTRING_GETMEM(str, ptrvar, lenvar) \
+    do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
+/* characters of a UTF-8 String, bytes of a binary one; nil out of range */
+VALUE rb_str_substr(VALUE, long, long);
+VALUE rb_str_replace(VALUE, VALUE);
+VALUE rb_str_dup(VALUE);
+/* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
+VALUE rb_str_new_frozen(VALUE);
+/* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
+static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
+char *sp_cext_string_cstr(VALUE);
+#define StringValuePtr(v) sp_cext_string_ptr((v))
+#define StringValueCStr(v) sp_cext_string_cstr((v))
+VALUE rb_str_cat(VALUE, const char *, long);
+VALUE rb_str_cat_cstr(VALUE, const char *);
+#define rb_str_buf_cat rb_str_cat
+#define rb_str_buf_cat2 rb_str_cat_cstr
+/* a String filled in place through RSTRING_PTR: grown or cut to a length,
+   checked writable, or set to the length the extension wrote */
+VALUE rb_str_resize(VALUE, long);
+void rb_str_modify(VALUE);
+void rb_str_modify_expand(VALUE, long);
+void rb_str_set_len(VALUE, long);
+VALUE rb_str_buf_new(long);
+/* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
+void rb_warn(const char *, ...);
+void rb_warning(const char *, ...);
+VALUE rb_str_plus(VALUE, VALUE);
+VALUE rb_sym2str(VALUE);
+int rb_proc_arity(VALUE);
+int rb_block_given_p(void);
+VALUE rb_block_proc(void);
+/* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
+   NULL. rb_struct_new takes one value for each. */
+VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_new(VALUE, ...);
+VALUE sp_cext_struct_get(VALUE, int);
+#define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
+#define NORETURN(x) __attribute__((__noreturn__)) x
+VALUE rb_yield(VALUE);
+VALUE rb_yield_values(int, ...);
+VALUE rb_yield_values2(int, const VALUE *);
+void rb_gc_start(void);
+
+VALUE rb_ary_new(void);
+VALUE rb_hash_new(void);
+VALUE rb_hash_new_capa(long);
+VALUE rb_hash_aset(VALUE, VALUE, VALUE);
+VALUE rb_ary_new_capa(long);
+#define rb_ary_new2 rb_ary_new_capa
+VALUE rb_ary_new_from_args(long, ...);
+#define rb_ary_new3 rb_ary_new_from_args
+VALUE rb_ary_new_from_values(long, const VALUE *);
+#define rb_ary_new4 rb_ary_new_from_values
+VALUE rb_ary_subseq(VALUE, long, long);
+VALUE rb_hash_aref(VALUE, VALUE);
+/* the value, or nil (lookup2: the fallback) without the Hash's default */
+VALUE rb_hash_lookup(VALUE, VALUE);
+VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
+VALUE rb_hash_dup(VALUE);
+VALUE rb_hash_clear(VALUE);
+VALUE rb_hash_freeze(VALUE);
+/* the callback answers ST_CONTINUE or ST_STOP */
+void rb_hash_foreach(VALUE, int (*)(VALUE, VALUE, VALUE), VALUE);
+size_t sp_cext_hash_size(VALUE);
+#define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
+VALUE rb_ary_push(VALUE, VALUE);
+VALUE rb_ary_pop(VALUE);
+void rb_ary_store(VALUE, long, VALUE);
+VALUE rb_ary_entry(VALUE, long);
+VALUE rb_ary_delete(VALUE, VALUE);
+long sp_cext_array_len(VALUE);
+#define RARRAY_LEN(v) sp_cext_array_len(v)
+#define RARRAY_AREF(v,i) rb_ary_entry((v),(i))
+
+extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
+extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
+extern VALUE rb_eNotImpError;
+extern VALUE rb_eEOFError, rb_eFrozenError;
+VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
+VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
+VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);
+VALUE rb_rescue2(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE, ...);
+VALUE rb_exc_new(VALUE, const char *, long);
+VALUE rb_exc_new_cstr(VALUE, const char *);
+#define rb_exc_new2 rb_exc_new_cstr
+VALUE rb_errinfo(void);
+void rb_set_errinfo(VALUE);
+#if defined(__GNUC__) || defined(__clang__)
+#define SP_CEXT_NORETURN __attribute__((noreturn))
+#else
+#define SP_CEXT_NORETURN
+#endif
+void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
+void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
+#define UNLIMITED_ARGUMENTS (-1)
+void rb_error_arity(int, int, int) SP_CEXT_NORETURN;
+void rb_jump_tag(int);
+void rb_sys_fail(const char *) SP_CEXT_NORETURN;
+void rb_bug(const char *, ...) SP_CEXT_NORETURN;
+void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
+
+/* APIs requiring CRuby's layout or VM are deliberately diagnosed at the
+ * call site. No dummy layout or unresolved linker symbol is supplied. */
+#if defined(__GNUC__) || defined(__clang__)
+#define SP_CEXT_REFUSED(reason) __attribute__((error(reason)))
+#else
+#define SP_CEXT_REFUSED(reason)
+#endif
+void *sp_cext_no_layout(VALUE) SP_CEXT_REFUSED("CRuby object layout is not provided by Spinel's C extension layer");
+#define RBASIC(v) sp_cext_no_layout(v)
+#define ROBJECT(v) sp_cext_no_layout(v)
+#define RSTRUCT(v) sp_cext_no_layout(v)
+#if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
+#include "ruby/spinel_record.h"
+#else
+VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C extension literal scanner");
+#endif
+/* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */
+#include "ruby/st.h"
+
+#ifdef __cplusplus
+}
+#endif
+#endif

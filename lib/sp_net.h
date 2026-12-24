@@ -25,6 +25,8 @@
 #ifndef SP_NET_H
 #define SP_NET_H
 
+#include <sys/types.h>   /* size_t, ssize_t */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -38,9 +40,10 @@ int sp_net_install_term_handlers(void);
 int sp_net_shutdown_requested(void);
 
 /* ---- TCP socket lifecycle ----
- * listen: bind+listen on `port` (INADDR_ANY); reuseport!=0 sets
- *   SO_REUSEPORT for kernel accept load-balancing across prefork
- *   workers. Disables Nagle + ignores SIGPIPE. Returns the listen fd.
+ * listen: bind+listen on `port` (INADDR_ANY), backlog SOMAXCONN;
+ *   reuseport!=0 sets SO_REUSEPORT for kernel accept load-balancing
+ *   across prefork workers. Disables Nagle + ignores SIGPIPE. Returns
+ *   the listen fd.
  * accept: blocking accept; returns -1 if a term signal arrived
  *   (checked before blocking and on EINTR), else the connection fd.
  * accept_nb: non-blocking accept; -1 with errno EAGAIN/EWOULDBLOCK if
@@ -53,22 +56,58 @@ int sp_net_shutdown_requested(void);
  *   accept/accept_nb/connect; exposed for fds obtained elsewhere). */
 int sp_net_listen(int port, int reuseport);
 int sp_net_listen_host(const char *host, int port, int backlog);
+int sp_net_listen_all(const char *host, int port, int *fds, int cap, const char **op);
 int sp_net_local_port(int fd);
 int sp_net_sock_ip(int fd, int peer, char *ipbuf, int cap);
+int sp_net_sock_host(int fd, int peer, char *hostbuf, int cap);
+int sp_net_sock_name(int fd, int peer, void *out, int cap);
 int sp_net_accept(int sfd);
+int sp_net_accept_unless(int sfd, const unsigned char *cancel);
 int sp_net_accept_nb(int sfd);
+/* The peer IP of a connected fd as text, "" when it has none. */
+const char *sp_net_peer_ip(int fd);
 int sp_net_connect(const char *host, int port);
+/* the packed address of connect's last failed attempt; returns its length */
+int sp_net_connect_failed_addr(void *out, int cap);
+/* connect an existing fd to a packed sockaddr, waiting as connect does */
+int sp_net_connect_sa(int fd, const void *sa, int len);
+/* the same with a limit in seconds; -2 when it passed first */
+int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s);
+
+/* connect with a deadline: gives up after timeout_s seconds and returns -1
+ * (a negative timeout_s waits as connect does). The deadline covers every
+ * address the host resolves to; the name lookup itself is not bounded.
+ * Under SP_THREADS the green thread parks with the deadline
+ * (sp_sched_wait_io_timeout), and the returned fd is non-blocking as
+ * connect's is there. take_connect_timeout tells a timeout apart from a
+ * refusal or a failed lookup: 1 when the calling worker's last
+ * connect_timeout gave up on the deadline, else 0. Reading it clears it.
+ * connect_timeout_ip then names the address that connect was waiting on,
+ * as sock_ip names a socket's: its IP as text into ipbuf, and the port
+ * returned (-1 when there is none). */
+int sp_net_connect_timeout(const char *host, int port, double timeout_s);
+int sp_net_take_connect_timeout(void);
+int sp_net_connect_timeout_ip(char *ipbuf, int cap);
 
 /* ---- UDP ----
- * udp_open: an unbound SOCK_DGRAM fd. bind/connect attach it to a local /
- * remote address. send_to with a NULL host uses the connected peer.
+ * udp_open: an unbound SOCK_DGRAM fd. udp_addr resolves the address a
+ * bind, a connect or a send names, apart from the call itself, which the
+ * caller makes on the fd.
  * recv_from reads one datagram and reports the sender. */
 int sp_net_udp_open(int family);
 int sp_net_fd_family(int fd);
-int sp_net_udp_bind(int fd, const char *host, int port);
-int sp_net_udp_connect(int fd, const char *host, int port);
-int sp_net_udp_send_to(int fd, const char *data, int len, const char *host, int port);
+int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap);
 int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int *port_out);
+int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
+int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
+                          int *port_out, int *fam_out);
+int sp_net_recv_from_addr_now(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
+                              int *port_out, int *fam_out);
+/* recvmsg(2) / sendmsg(2) once, without waiting (lib/sp_net.c) */
+ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, size_t *ctllen, int *rflags,
+                           char *addrbuf, int addrcap, int *port_out, int *fam_out);
+void sp_net_close_rights(void *ctl, size_t ctllen, int peek);
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen);
 
 /* ---- UNIX-domain stream sockets ---- */
 int sp_net_unix_listen(const char *path, int backlog);
@@ -79,14 +118,66 @@ int sp_net_unix_path(int fd, int peer, char *buf, int cap);
 int sp_net_gethostname(char *buf, int cap);
 int sp_net_socketpair(int domain, int type, int protocol, int fds[2]);
 int sp_net_socket(int domain, int type, int protocol);
-int sp_net_getaddrinfo_at(const char *host, int port, int socktype, int idx,
-                          int *family, int *stype, int *proto,
-                          char *ipbuf, int ipcap, int *port_out);
+/* The EAI_* code of the lookup a -1 above failed on, or 0 when it was not
+   a lookup that failed; reading it clears it. */
+int sp_net_take_resolution_error(void);
+typedef struct {
+    int  family;
+    int  socktype;
+    int  protocol;
+    int  port;
+    char ip[64];
+    char canon[256];   /* ai_canonname, "" for none (sp_net_getaddrinfo_hints) */
+} sp_net_addr_row;
+
+int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
+                           sp_net_addr_row *rows, int cap);
+/* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
+int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
+                             int flags, sp_net_addr_row *rows, int cap);
+/* What gethostbyname(3) and gethostbyaddr(3) say of a host. `names` is
+   malloc'd: the name and each alias, NUL-terminated, and an empty string at
+   the end; `addrs` is malloc'd: naddrs addresses of addrlen bytes. */
+typedef struct {
+    int family, addrlen, naddrs;
+    char *names;
+    unsigned char *addrs;
+} sp_net_hostent;
+/* the stream addresses +host+ resolves to and its canonical name (empty when
+   the resolver gives none): the entry count, or -1 when the lookup failed */
+int sp_net_getaddrinfo_canon(const char *host, char *canon, int ccap, sp_net_addr_row *rows, int cap);
+/* 0 with *out filled (free its two buffers), or -1 when no host is found */
+int sp_net_host_by_name(const char *name, sp_net_hostent *out);
+int sp_net_host_by_addr(const void *addr, int len, int family, sp_net_hostent *out);
+/* the port a service name or a String of digits stands for, or -1 */
+int sp_net_service_port(const char *service, int socktype);
 
 /* ---- socket options ----
  * The integer-valued options, which is what Ruby programs reach for
  * (SO_REUSEADDR, SO_KEEPALIVE, TCP_NODELAY, SO_RCVBUF, ...). */
 int sp_net_setsockopt_int(int fd, int level, int optname, int value);
+int sp_net_ip_address_list(char *rows, int width, int cap);
+/* One entry getifaddrs(3) reports, for Socket.getifaddrs: the interface's
+   name, index and flags, and its four addresses (the address, the netmask,
+   the broadcast and the destination address), each with its family (0 for
+   none) and text: the IP for AF_INET and AF_INET6, else the text CRuby's
+   Addrinfo#inspect_sockaddr writes ("PACKET[...]", "LINK[...]") with the
+   sockaddr's bytes. */
+typedef struct {
+  int family, rawlen;
+  char text[200];
+  unsigned char raw[128];
+} sp_net_ifaddr_addr;
+typedef struct {
+  char name[64];
+  unsigned ifindex, flags;
+  char flag_text[256];   /* " UP,LOOPBACK,0x10000": the flags as Socket::Ifaddr#inspect shows them */
+  sp_net_ifaddr_addr a[4];
+} sp_net_ifaddr;
+int sp_net_ifaddrs(sp_net_ifaddr **out);
+int sp_net_nameinfo(const void *sa, int salen, char *host, int hcap, char *serv, int scap, int flags);
+int sp_net_first_sockaddr(const char *host, const char *serv, int family, int socktype,
+                          void *out, int cap, int *gai);
 int sp_net_getsockopt_int(int fd, int level, int optname);
 int sp_net_shutdown(int fd, int how);
 int sp_net_close(int fd);
@@ -109,6 +200,17 @@ void sp_net_set_nodelay(int fd);
  * last recv's byte count. */
 const char *sp_net_recv_some(int fd, int maxlen);
 const char *sp_net_recv_all(int fd, int max_bytes);
+
+/* recv_some with a deadline: waits at most timeout_s seconds for the first
+ * byte (a negative timeout_s waits forever, as recv_some does). It parks the
+ * green thread with the deadline (sp_sched_wait_io_timeout) rather than in a
+ * separate readiness wait before each read, and works the same on a blocking
+ * fd. An empty result is EOF, an error or a timeout; take_recv_timeout tells
+ * them apart: 1 when the calling worker's last recv_some_timeout gave up on
+ * the deadline, else 0. Reading it clears it. */
+const char *sp_net_recv_some_timeout(int fd, int maxlen, double timeout_s);
+int         sp_net_take_recv_timeout(void);
+
 int         sp_net_write_str(int fd, const char *s);
 int         sp_net_write_bytes(int fd, const char *data, int n);
 
@@ -194,7 +296,7 @@ const char *sp_net_shell_capture(const char *cmd, int max_bytes);
  * and returns the packed length, or -1. sp_net_unpack_sockaddr_in reads one
  * back, returning the port and writing the numeric address into ipbuf. */
 int sp_net_pack_sockaddr_in(const char *host, int port, void *out, int cap);
-int sp_net_pack_sockaddr_un(const char *path, void *out, int cap);
+int sp_net_pack_sockaddr_un(const char *path, int n, void *out, int cap);
 int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
 
 #ifdef __cplusplus

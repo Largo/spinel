@@ -23,6 +23,11 @@ Each case is one input/golden pair:
 diffs stdout against the golden. It is a prerequisite of `make test`,
 and skips gracefully when `vendor/rbs` has not been fetched.
 
+`positions.rbs` also has a `.positions.expected` golden for `--positions`.
+The harness runs that fixture with LF and CRLF line endings, normalizes only
+the input path, and compares all seed records in order. Its UTF-8 comment,
+repeated declaration line, and nested class protect source-line mapping.
+
 ## Adding or updating a case
 
 1. Add (or edit) `<name>.rbs`.
@@ -36,8 +41,10 @@ Single-file fixtures cover the documented subset: the scalar type
 vocabulary, nominal types, `Array[T]` / `Hash[K,V]` tag selection,
 nullable (`T?` / `T | nil`), heterogeneous-union → `poly`, member kinds
 (`meth` / `cmeth` / `self?.` / `attr_*` / `@ivar`), unqualified
-parent-scope resolution, first-overload-wins, and the signature- and
-type-level shapes that drop a method wholesale.
+parent-scope resolution, type aliases (`aliases.rbs`), records
+(`records.rbs`),
+first-overload-wins, and the signature- and type-level shapes that drop
+a method wholesale.
 
 Multi-file cross-file resolution (issue #658) is not covered here:
 output ordering across files depends on `readdir`, which isn't portable

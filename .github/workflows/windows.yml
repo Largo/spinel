@@ -1,0 +1,136 @@
+name: Windows
+
+# The native Windows build, as docs/windows.md sets it up: MSYS2's UCRT64
+# gcc on a Windows runner builds the compiler and the runtime, and the
+# compiler then builds and runs a small program. It was a cross-build on
+# Linux, which stopped linking when ubuntu-latest moved to 26.04 (its
+# mingw-w64 13 builds its own libraries against msvcrt, and it has no
+# UCRT-targeting toolchain) and which could not see a build step that only
+# fails on Windows (a generator requiring pty).
+# Native Windows is community-maintained and nothing waits on it, so this
+# never blocks a push or a merge: it is a workflow of its own, not a
+# required check, and `continue-on-error` keeps a failure from failing the
+# run -- it only marks the job, for whoever maintains lib/win32/ to see.
+# It runs on master pushes, and on pull requests that touch the Windows
+# build, so it adds nothing to the queue of the other pull requests.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+    paths:
+      - 'lib/win32/**'
+      - 'lib/sp_alloc.c'
+      - 'win32.mk'
+      - 'common.mk'
+      - 'docs/windows.md'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: MSYS2 UCRT64
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      # The generated headers are compared byte for byte; CRLF checkouts
+      # would differ from what the generators write.
+      - run: git config --global core.autocrlf false
+        shell: bash
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # The packages docs/windows.md lists.
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl
+
+      - name: Fetch libprism sources
+        run: make deps
+
+      - name: Build the compiler and the runtime
+        run: make -j$(nproc) bin/spinel lib/libspinel_rt.a lib/libspinel_rt_mt.a
+
+      - name: Compile and run a program
+        run: |
+          printf 'puts [1, 2, 3].map { |x| x * 2 }.sum\nputs "%%s-%%d" %% ["ok", 42]\nh = {a: 1}; h[:b] = 2; p h\n' > smoke.rb
+          bin/spinel smoke.rb -o smoke.exe
+          test "$(./smoke.exe)" = "$(printf '12\nok-42\n{a: 1, b: 2}')"
+
+      - name: Compile and run a program that collects
+        run: |
+          printf 'a = "x" * 10\nGC.start\n100_000.times { |i| s = "item #{i}" }\nputs "collected"\n' > gc_smoke.rb
+          bin/spinel gc_smoke.rb -o gc_smoke.exe
+          output="$(timeout 60 ./gc_smoke.exe)" &&
+          test "$output" = "collected"
+
+      # The program runs on a stack the runtime mapped, which the TEB names
+      # while it runs. RtlUnwindEx checks every frame against those bounds,
+      # so a C++ exception thrown and caught in C the program calls (as
+      # DirectWrite does inside) ends it with STATUS_BAD_STACK when they are
+      # wrong. The throw sits more than a page down, past the top page.
+      - name: A C++ exception unwinds on the program's stack
+        run: |
+          cat > cxx_throw.cpp <<'EOF'
+          #include <stdexcept>
+          static int deep(int n) {
+            volatile char pad[512]; pad[0] = (char)n;
+            if (n == 0) throw std::runtime_error("deep");
+            return deep(n - 1) + pad[0];
+          }
+          extern "C" int cxx_throw_catch(int n) {
+            try { return deep(n); } catch (const std::exception &) { return 42; }
+          }
+          EOF
+          g++ -O1 -c cxx_throw.cpp -o cxx_throw.o
+          printf 'module CXX\n  ffi_func :cxx_throw_catch, [:int], :int\nend\nputs CXX.cxx_throw_catch(16)\n' > cxx_throw.rb
+          bin/spinel cxx_throw.rb -o cxx_throw.exe --link cxx_throw.o --link -lstdc++
+          test "$(timeout 60 ./cxx_throw.exe)" = "42"
+
+      # Every bundled package's C, as a shared object takes it: a package
+      # that compiles only on POSIX stops this build here.
+      - name: Build the bundled packages
+        run: make -j$(nproc) runtime-pic
+
+      # The probe built the package (its _pic object is there), and a
+      # program that requires it links statically: libcrypto.a needs the
+      # Windows libraries it calls after it on the line, which
+      # lib/win32/overlay/packages/openssl/openssl.rb adds. The answer is
+      # NIST SP 800-38A F.5.1's first block.
+      - name: Compile and run a program that requires openssl
+        run: |
+          make -j$(nproc) packages/openssl/sp_openssl.o
+          test -f packages/openssl/sp_openssl_pic.o
+          cat > ossl.rb <<'EOF'
+          require "openssl"
+          c = OpenSSL::Cipher.new("aes-128-ctr")
+          c.encrypt
+          c.key = ["2b7e151628aed2a6abf7158809cf4f3c"].pack("H*")
+          c.iv = ["f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"].pack("H*")
+          puts (c.update(["6bc1bee22e409f96e93d7e117393172a"].pack("H*")) + c.final).unpack1("H*")
+          EOF
+          bin/spinel ossl.rb -o ossl.exe
+          test "$(timeout 60 ./ossl.exe)" = "874d6191b620e3261bef6864990db6ce"
+
+      - name: A package Windows has no facility for is absent
+        run: |
+          printf 'require "pty"\np defined?(PTY)\n' > no_pty.rb
+          bin/spinel no_pty.rb -o no_pty.exe 2> no_pty.err
+          grep -q "cannot load such file -- pty" no_pty.err
+          if ./no_pty.exe > no_pty.out 2>&1; then exit 1; fi
+          grep -q "cannot load such file -- pty (LoadError)" no_pty.out

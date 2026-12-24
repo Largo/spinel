@@ -1,3 +1,5 @@
+# spinel: not-cruby -- typed-slot refusals (a String into an Integer array, a
+# false into an Integer parameter) raise here where CRuby takes the value.
 # Regression: the NO-user-`call` poly `.call` fast path and the poly `[]`
 # runtime arms must apply the same per-position legacy sp_int ABI gate as the
 # shadowed pre-arm.
@@ -29,10 +31,10 @@
 #
 # The snapshot is hand-written. Since #4542 a target the stamped ABI cannot
 # take rides the per-target thunk its bind site stamped, so most of the
-# former declines answer as CRuby does; what still diverges is the thunk's
-# boundary check (an argument of another kind than the compiled parameter is
-# a TypeError here, where CRuby runs the body with it), a class method that
-# takes its class, a bound builtin's wrapper, and the 16-slot cap.
+# former declines answer as CRuby does, and an argument of another kind than
+# the method's visible calls pass reaches the body as in CRuby; what still
+# diverges is a class method that takes its class, a bound builtin's
+# wrapper, and the 16-slot cap.
 
 def expect_nome(label)
   yield
@@ -82,8 +84,11 @@ class Base
 end
 
 # A descendant makes the class method's C signature lead with its receiving
-# class (cmethod_takes_self_cls), which the legacy cast cannot supply.
+# class (cmethod_takes_self_cls), which the legacy cast cannot supply: its
+# Method's thunk passes the class instead.
 class Derived < Base; end
+# (named, so the program keeps it: a class nothing names is left out)
+DERIVED = Derived
 
 # Seed the pointer parameter so the emitted signature is sp_String *; without
 # a call site the analyzer leaves `s` untyped (sp_int), which is a different,
@@ -103,8 +108,9 @@ expect_nome("rest_unused") { [Base.new.method(:rest_unused)][0].call(1, 2, 3) }
 expect_nome("rest_anon")   { [Base.new.method(:rest_anon)][0].call(1, 2, 3) }
 expect_nome("rest_aref")   { [Base.new.method(:rest_unused)][0][5] }
 expect_nome("rest_slice")  { [Base.new.method(:rest_unused)][0][1, 2] }
-# a class method whose C signature needs its receiving class declines
+# a class method whose C signature needs its receiving class runs through its thunk
 expect_nome("cmethod") { [Base.method(:cmethod)][0].call(5) }
+p [Base.method(:cmethod)][0].call(5)   # (the thunk passes Base: 4 + 5)
 
 class C
   attr_accessor :x
@@ -249,11 +255,11 @@ expect_nome("rest_opt_short") { RestOpt.new.method(:m).call(1) }
 puts RestOpt.new.method(:m).call(1, 9).inspect
 
 # A typed-array adapter holds one element kind. CRuby's Array is
-# heterogeneous, so a value the typed array cannot hold declines with the same
-# NoMethodError the poly-slot route raises -- not an index-style TypeError and
-# not the pointer read as an Integer. An INDEX still converts (or raises
-# CRuby's TypeError), and a zero-argument `[]` call is CRuby's ArgumentError,
-# not a padded index 0.
+# heterogeneous, so a value the typed array cannot hold is the TypeError every
+# typed-array store raises, through the poly slot (the adapter's thunk) as on
+# the static route -- not the pointer read as an Integer. An INDEX still
+# converts (or raises CRuby's TypeError), and a zero-argument `[]` call is
+# CRuby's ArgumentError, not a padded index 0.
 ia6 = [1, 2]
 expect_nome("iarr_push_str")   { ia6.method(:push).call("z") }
 expect_nome("iarr_push_float") { ia6.method(:push).call(5.5) }
@@ -302,16 +308,17 @@ class RestKwrest
 end
 expect_nome("rest_kwrest_toproc") { RestKwrest.new.method(:m).to_proc.call(1, 2, 3) }
 
-# Over-arity on a bound array operator is not modeled: the wrapper/adapter C
-# cast has no slot for extra operands, so they are ignored where CRuby raises
-# ArgumentError (`[]` takes 1..2, `[]=` takes 2..3); the in-range slice forms
-# are ignored the same way.
+# A bound `[]` takes CRuby's counts: a start and a length slice, and a third
+# operand is CRuby's ArgumentError, where the wrapper's C function was called
+# with more arguments than it takes. A bound `[]=` takes a start, a length
+# and a value too, and assigns the slice.
 ia7 = [1, 2, 3]
-puts "iarr_get_over: #{ia7.method(:[]).call(0, 2, 3)}"
+expect_raise("iarr_get_over") { ia7.method(:[]).call(0, 2, 3) }
+puts "iarr_get_slice: #{ia7.method(:[]).call(1, 2).inspect}"
 ia8 = [1, 2, 3]
 puts "iarr_set_over: #{ia8.method(:[]=).call(0, 9, 8).inspect} #{ia8.inspect}"
-# A multi-value `push` through a poly slot declines where the static route
-# pushes both values.
+# A multi-value `push` through a poly slot pushes both values, as the static
+# route does (the adapter's thunk takes any count).
 ia9 = [1, 2]
 expect_nome("iarr_poly_push_multi") { [ia9.method(:push)][0].call(8, 9) }
 puts ia9.inspect
@@ -337,20 +344,20 @@ end
 _bm1_z = 100
 puts RenameSpell.new.method(:m).call(5, _bm1_z).inspect
 
-# A default-created local whose name overflows the rename table's source
-# buffer is left unrenamed in BOTH the declaration and the default (a longer
-# name used to declare lv_Bm1_<name> while the default read an undeclared
-# lv_<name> -- a C compile failure).
+# A default-created local with a long name is renamed in BOTH the
+# declaration and the default, as a short one is (a longer name used to
+# declare lv_Bm1_<name> while the default read an undeclared lv_<name> -- a
+# C compile failure).
 class LongLocal
   def m(a, c = (zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = a + 1; zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz)) = [c]
 end
 puts LongLocal.new.method(:m).call(5).inspect
 
-# A PARAMETER name longer than the rename table's source buffer cannot ride the
-# alias registration that lets a default read an earlier parameter at the call
-# site. The old code truncated the source name but still declared the aliased
-# temp, so a default referencing the parameter emitted the undeclared
-# `lv_<name>` -- a C compile failure. Decline both routes instead.
+# A long PARAMETER name rides the alias registration that lets a default read
+# an earlier parameter at the call site, as a short one does. The rename
+# table once truncated the source name but still declared the aliased temp,
+# so a default referencing the parameter emitted the undeclared `lv_<name>`
+# -- a C compile failure -- and both routes were declined after that.
 class LongParam
   def m(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
         b = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa + 1) = [b]
@@ -451,7 +458,7 @@ expect_nome("toproc_req_kw")   { KwProc.new.method(:req).to_proc.call(1, c: 9) }
 expect_nome("toproc_req_nokw") { KwProc.new.method(:req).to_proc.call(1) }
 
 # A class value that is not a statically-known constant
-# (`self.class.method(:m)`) resolves no target, so the bind site stamps a NULL
+# (`self.class.method(:m)` in a class with a subclass) resolves no target, so the bind site stamps a NULL
 # fn. Invoking it -- directly, through a poly slot, or through #to_proc -- must
 # decline with NoMethodError rather than jump through NULL. CRuby answers this
 # specific shape, so the decline is a documented limitation; the guarantee
@@ -463,6 +470,7 @@ class ClassValueTarget
   def poly = (a = [self.class.method(:cm)]; a[0].call(3))
   def poly_proc = (a = [self.class.method(:cm)]; a[0].to_proc.call(3))
 end
+class ClassValueSub < ClassValueTarget; end
 expect_nome("class_value_call")     { ClassValueTarget.new.direct }
 expect_nome("class_value_toproc")   { ClassValueTarget.new.direct_proc }
 expect_nome("class_value_poly")     { ClassValueTarget.new.poly }

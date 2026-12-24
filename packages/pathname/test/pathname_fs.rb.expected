@@ -13,6 +13,9 @@ hello.txt
 a/b/c
 file
 Time
+true
+8
+File::Stat
 2
 one
 2
@@ -20,6 +23,8 @@ one
 [".", "..", "hello.txt", "z.txt"]
 false
 false
+["hello.txt", "z.txt"]
+["hello.txt", "z.txt"]
 ["hello.txt", "z.txt"]
 ["hello.txt", "z.txt"]
 [".", "a", "a/b", "a/b/c", "a/b/c/hello.txt", "a/b/c/z.txt"]

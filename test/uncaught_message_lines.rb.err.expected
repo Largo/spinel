@@ -1,0 +1,4 @@
+test/uncaught_message_lines.rb:5:in 'Object#boom': first line (RuntimeError)
+second line
+  third, indented
+

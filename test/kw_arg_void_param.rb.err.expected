@@ -1,0 +1,1 @@
+test/kw_arg_void_param.rb:9:in 'Object#missing_default': no default here (NotImplementedError)

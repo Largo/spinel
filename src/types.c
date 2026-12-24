@@ -1,12 +1,28 @@
 #include "types.h"
+#include "builtin_ops.h"
+#include "builtin_names.h"
+#include <limits.h>
+#include <stdarg.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- The boxed-receiver face table (see types.h) ---- */
 static const PolyFace ty_poly_face_tbl[] = {
+  /* Random stored in a mixed container keeps its instance surface. The
+     typed call also checks invalid counts; bytes without arguments belongs
+     to String and keeps its existing dispatch. */
+  {"rand", PF_RANDOM, 0, -1, -1},
+  {"bytes", PF_RANDOM, 1, -1, -1},
+  {"random_number", PF_RANDOM, 1, 1, -1},
+  {"seed", PF_RANDOM, 0, -1, -1},
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
-  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  /* (gsub!(pattern) with no block is no edit: an Enumerator, as gsub's) */
+  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, 1}, {"gsub!", PF_STRING | PF_STR_BANG, 0, 0, 0},
+  {"gsub!", PF_STRING | PF_STR_BANG, 2, -1, 0}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"upcase!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"downcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"capitalize!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"swapcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"strip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"lstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1},
@@ -18,9 +34,12 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"succ!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
   {"next!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
   /* The rest of the String surface. `partition` qualifies only in its
-     one-argument form: Enumerable#partition takes none. */
+     one-argument form: Enumerable#partition takes none. A block there is
+     String#partition's to ignore, as a `&b` a send or a forwarder hands on
+     (`o.__send__(m, *a, &b)`): without it the call took Enumerable's row,
+     which raised for the argument. */
   {"squeeze", PF_STRING, 0, 0, 0}, {"byteindex", PF_STRING, 1, 2, 0}, {"byterindex", PF_STRING, 1, 2, 0},
-  {"partition", PF_STRING, 1, 1, 0}, {"rpartition", PF_STRING, 1, 1, 0},
+  {"partition", PF_STRING, 1, 1, -1}, {"rpartition", PF_STRING, 1, 1, -1},
   {"hex", PF_STRING, 0, 0, 0}, {"oct", PF_STRING, 0, 0, 0}, {"tr_s", PF_STRING, 2, 2, 0},
   {"crypt", PF_STRING, 1, 1, 0}, {"casecmp", PF_STRING, 1, 1, 0}, {"casecmp?", PF_STRING, 1, 1, 0},
   /* The names Integer alone owns -- and step, which a Float receiver owns
@@ -32,18 +51,40 @@ static const PolyFace ty_poly_face_tbl[] = {
      narrowing to sp_int truncated a Bignum; they answer by the box's tag now
      (sp_poly_int_*, #4665) */
   {"times", PF_INT, 0, 0, 1}, {"upto", PF_INT, 1, 1, 1}, {"downto", PF_INT, 1, 1, 1},
-  {"step", PF_INT | PF_FLOAT, 0, 2, 1},   /* no limit: the endless Integer walk (the Float arm declines it) */
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL, 0, 2, 1},   /* no limit: the endless Integer walk (the Float arm declines it) */
   /* the blockless form materializes the sequence the way the typed
-     emitters do (an Integer or a Float array), boxed since the two arms
-     disagree, so `.to_a` / `.map` read it as the Enumerator's answer (#4779) */
-  {"step", PF_INT | PF_FLOAT, 1, 2, 0},
+     emitters do (an Integer or a Float array), boxed since the arms
+     disagree, so `.to_a` / `.map` read it as the Enumerator's answer (#4779);
+     an Integer or Float Range's step(n) materializes the same way */
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL | PF_RANGE | PF_FRANGE, 1, 2, 0},
+  /* with no argument at all, a step of 1 as an Enumerator: a number's
+     endless walk, a Range's members (sp_poly_step_noarg) */
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL | PF_RANGE | PF_FRANGE, 0, 0, 0},
+  /* a String Range's blockless step answers an Enumerator, built by its
+     own rows: with no row here a boxed one was a NoMethodError */
+  {"step", PF_SRANGE, 0, 1, 0},
+  /* A Range of each kind owns step and bsearch with a block: unboxed to its
+     own by-value struct, the typed emitter walks it. A blockless step(n)
+     takes the row above; blockless bsearch answers an Enumerator no typed
+     emitter builds.
+     An Array owns bsearch too: a row for the name decides every receiver
+     kind, so leaving it out made a boxed Array's bsearch a NoMethodError.
+     A String Range's bsearch is its TypeError, raised by its own row. */
+  {"step", PF_RANGE | PF_FRANGE | PF_SRANGE | PF_TRANGE | PF_ORANGE, 0, 1, 1},
+  {"bsearch", PF_ARRAY | PF_ARRAY_LIVE | PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, 1},
+  /* bsearch_index with a block is Array's alone (a Range has none) */
+  {"bsearch_index", PF_ARRAY | PF_ARRAY_LIVE, 0, 0, 1},
+  /* minmax is Range's own, read off the endpoints (a Float Range cannot be
+     walked), beside the Enumerable row below that walks a collection */
+  {"minmax", PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, -1},
   /* The Enumerable names a boxed receiver shares with Array: its elements
      (a hash's [key, value] pairs) materialize into a poly array once. */
-  {"minmax", PF_ENUM, 0, -1, -1}, {"tally", PF_ENUM, 0, -1, -1}, {"product", PF_ENUM, 0, -1, -1},
-  {"combination", PF_ENUM, 0, -1, -1}, {"permutation", PF_ENUM, 0, -1, -1},
+  {"minmax", PF_ENUM, 0, -1, -1}, {"tally", PF_ENUM, 0, -1, -1},
   {"group_by", PF_ENUM, 0, -1, 1}, {"partition", PF_ENUM, 0, -1, 1},
   {"each_with_object", PF_ENUM, 0, -1, 1}, {"chunk_while", PF_ENUM, 0, -1, 1},
   {"slice_when", PF_ENUM, 0, -1, 1},
+  /* the pattern forms: the materialized groups of the elements (emit_op_array_slice_groups) */
+  {"slice_before", PF_ENUM, 1, 1, 0}, {"slice_after", PF_ENUM, 1, 1, 0},
   /* Names served by unboxing to an Array, on an Array at run time; a mutator
      writes its result back into a typed original. */
   {"sort!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"sort_by!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, 1},
@@ -52,24 +93,32 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"flatten!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 1, 0}, {"fill", PF_ARRAY | PF_MUT | PF_VAL_SELF, 1, 3, 0},
   {"fill", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 2, 1},
   {"to_ary", PF_ARRAY, 0, 0, 0}, {"transpose", PF_ARRAY, 0, 0, 0},
+  /* (no Enumerable names: a Hash, a String or a Range has none of them) */
+  {"product", PF_ARRAY, 0, -1, -1},
+  {"combination", PF_ARRAY, 0, -1, -1}, {"permutation", PF_ARRAY, 0, -1, -1},
   /* and the Enumerable names that had no arm at all */
   {"grep", PF_ENUM, 1, 1, -1}, {"minmax_by", PF_ENUM, 0, 0, 1},
   /* The String mutators String alone owns. */
-  {"setbyte", PF_STRING | PF_MUT, 2, 2, 0}, {"scrub!", PF_STRING | PF_MUT | PF_VAL_SELF | PF_SAME_OK, 0, 1, -1},
-  {"bytesplice", PF_STRING | PF_MUT | PF_VAL_SELF, 2, 5, 0}, {"append_as_bytes", PF_STRING | PF_MUT | PF_VAL_SELF, 0, -1, 0},
+  {"setbyte", PF_STRING | PF_MUT, 2, 2, 0}, {"scrub!", PF_STRING | PF_MUT | PF_VAL_SELF | PF_SAME_OK | PF_STR_TYPED | PF_STR_SELF, 0, 1, -1},
+  {"bytesplice", PF_STRING | PF_MUT | PF_VAL_SELF | PF_ENC, 2, 5, 0},
   /* The names String and Array share: the receiver's run-time kind picks
      the arm. concat's arguments are of the receiver's own kind in CRuby
      (a String concatenates Strings, an Array Arrays), so an argument the
      inference has typed as the other kind rules that arm out. */
-  {"concat", PF_STRING | PF_MUT | PF_ARGS_OWN | PF_VAL_SELF, 0, -1, 0}, {"concat", PF_ARRAY | PF_MUT | PF_VAL_SELF | PF_ARGS_OWN, 0, -1, 0},
-  {"prepend", PF_STRING | PF_MUT | PF_ARGS_OWN | PF_VAL_SELF, 0, -1, 0}, {"prepend", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, -1, 0},
-  {"reverse!", PF_STRING | PF_MUT | PF_VAL_SELF, 0, 0, 0}, {"reverse!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, 0},
+  /* (a block, which CRuby ignores, takes the rows too, as the typed arms
+     take it: `a.prepend { }` on a boxed Array raised NoMethodError) */
+  {"concat", PF_STRING | PF_MUT | PF_ARGS_OWN | PF_VAL_SELF | PF_SPREAD, 0, -1, -1},
+  {"concat", PF_ARRAY | PF_MUT | PF_VAL_SELF | PF_ARGS_OWN | PF_SPREAD, 0, -1, -1},
+  {"prepend", PF_STRING | PF_MUT | PF_ARGS_OWN | PF_VAL_SELF | PF_SPREAD, 0, -1, -1},
+  {"prepend", PF_ARRAY | PF_MUT | PF_VAL_SELF | PF_SPREAD, 0, -1, -1},
+  {"reverse!", PF_STRING | PF_MUT | PF_VAL_SELF | PF_STR_TYPED | PF_STR_SELF, 0, 0, 0}, {"reverse!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, 0},
   {"slice!", PF_STRING | PF_MUT, 1, 2, 0}, {"slice!", PF_ARRAY | PF_MUT, 1, 2, 0},
   /* The Hash mutators, on a Hash at run time; a typed variant takes the
      result back from the general copy it was normalized to, and the value is
-     the box, since the copy is detached once written back. */
-  {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF, 1, -1, 0},
-  {"update", PF_HASH | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"update", PF_HASH | PF_MUT | PF_VAL_SELF, 1, -1, 0},
+     the box, since the copy is detached once written back. Their arguments
+     are Hashes. */
+  {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF | PF_ARGS_OWN, 1, -1, 0},
+  {"update", PF_HASH | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"update", PF_HASH | PF_MUT | PF_VAL_SELF | PF_ARGS_OWN, 1, -1, 0},
   /* The names Array and Hash share: the receiver's run-time kind picks the
      arm. The in-place filters take their block; of the blockless names,
      assoc, rassoc and fetch_values keep their last-resort Hash rows below, so
@@ -94,6 +143,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"rassoc", PF_ARRAY, 1, 1, 0}, {"rassoc", PF_HASH, 1, 1, 0},
   {"fetch_values", PF_ARRAY, 0, 0, -1}, {"fetch_values", PF_ARRAY, 1, -1, 0},
   {"fetch_values", PF_HASH, 0, 0, -1}, {"fetch_values", PF_HASH, 1, -1, 0},
+  /* ...and the block form, the block's value for a missing index or key */
+  {"fetch_values", PF_ARRAY, 1, -1, 1}, {"fetch_values", PF_HASH, 1, -1, 1},
   /* fetch's block form: the dispatch that serves the argument forms has no
      block to call on a miss */
   {"fetch", PF_ARRAY, 1, 2, 1}, {"fetch", PF_HASH, 1, 2, 1},
@@ -114,10 +165,34 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"collect_concat", PF_HASH | PF_LAST, 0, -1, -1}, {"none?", PF_HASH | PF_LAST, 0, -1, -1}, {"one?", PF_HASH | PF_LAST, 0, -1, -1},
   /* the readers of a hash's default, and deconstruct_keys */
   {"deconstruct_keys", PF_HASH | PF_LAST, 0, -1, -1}, {"default", PF_HASH | PF_LAST, 0, -1, -1}, {"default_proc", PF_HASH | PF_LAST, 0, -1, -1},
+  /* The zero-argument forms of names whose boxed arms were written for one
+     argument or more: the typed emitter of each owner answers them, so a
+     row sends the box there (a Hash's merge, an Array's values_at / union /
+     difference / intersection / zip, the blockless index family and
+     sort_by, slice, the String's start_with? / end_with? / dedup / encode!). */
+  {"merge", PF_HASH, 0, 0, -1},
+  /* and merge's spread form, whose operands the boxed arm read as one
+     (`x.merge(*hs)` passed the list itself, a TypeError): the typed
+     emitter spreads them. A plain merge keeps its boxed arm. */
+  {"merge", PF_HASH | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, -1},
+  /* and merge!'s and update's, blockless, which the typed emitter walks the list for */
+  {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
+  {"update", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
+
+  {"union", PF_ARRAY, 0, 0, 0}, {"difference", PF_ARRAY, 0, 0, 0}, {"intersection", PF_ARRAY, 0, 0, 0},
+  {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
+  {"index", PF_ARRAY | PF_STRING, 0, 0, 0}, {"rindex", PF_ARRAY | PF_STRING, 0, 0, 0},
+  {"find_index", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
+  {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0},
+  {"slice", PF_ARRAY | PF_STRING | PF_HASH, 0, 0, 0},
+  {"start_with?", PF_STRING, 0, 0, 0}, {"end_with?", PF_STRING, 0, 0, 0},
+  {"dedup", PF_STRING, 0, 0, 0}, {"encode!", PF_STRING | PF_MUT | PF_VAL_SELF, 0, 0, 0},
   {0, 0, 0, 0, 0}
 };
 static int face_row_matches(const PolyFace *r, int argc, int has_blk, int plain) {
-  if (!plain) return r->argc_min == 0 && r->argc_max < 0 && r->blk != 0;
+  if (!plain) return ((r->flags & PF_SPREAD) && (r->blk < 0 || r->blk == (has_blk != 0))) ||
+                    (r->argc_min == 0 && r->argc_max < 0 && r->blk != 0);
+  if (r->flags & PF_SPREAD_ONLY) return 0;
   if (argc < r->argc_min || (r->argc_max >= 0 && argc > r->argc_max)) return 0;
   return r->blk < 0 || r->blk == (has_blk != 0);
 }
@@ -143,6 +218,31 @@ unsigned ty_poly_face_owner_flags(const char *name, int argc, int has_blk, int p
   }
   return fl;
 }
+unsigned ty_str_bang_flags(const char *name) {
+  if (!name) return 0;
+  for (const PolyFace *r = ty_poly_face_tbl; r->name; r++)
+    if ((r->flags & PF_STR_BANG) && sp_streq(name, r->name))
+      return r->flags & (PF_STR_BANG | PF_STR_SELF);
+  return 0;
+}
+unsigned ty_str_typed_bang_flags(const char *name) {
+  if (!name) return 0;
+  /* reverse! and scrub! are String bangs too, answering self, but their
+     face rows are the mutator kind's (PF_MUT | PF_VAL_SELF): Array has
+     reverse! as well, so a boxed receiver's is either, and answers poly */
+  for (const PolyFace *r = ty_poly_face_tbl; r->name; r++)
+    if ((r->flags & (PF_STR_BANG | PF_STR_TYPED)) && sp_streq(name, r->name))
+      return PF_STR_BANG | (r->flags & (PF_STR_SELF | PF_SAME_OK));
+  return 0;
+}
+void str_bang_plain(const char *bang, char *out, int n) {
+  size_t len = bang ? strlen(bang) : 0;
+  if (len && bang[len - 1] == '!') len--;
+  if (n <= 0) return;
+  if (len >= (size_t)n) len = (size_t)n - 1;
+  if (len) memcpy(out, bang, len);
+  out[len] = 0;
+}
 int ty_poly_hash_face_name(const char *nm) {
   if (!nm) return 0;
   for (const PolyFace *r = ty_poly_face_tbl; r->name; r++)
@@ -159,7 +259,6 @@ const char *ty_name(TyKind t) {
     case TY_BIGINT:  return "bigint";
     case TY_FLOAT:   return "float";
     case TY_STRING:  return "string";
-    case TY_STRBUF:  return "strbuf";
     case TY_SYMBOL:  return "symbol";
     case TY_BOOL:    return "bool";
     case TY_RANGE:   return "range";
@@ -195,12 +294,15 @@ const char *ty_name(TyKind t) {
     case TY_ADDRINFO: return "addrinfo";
     case TY_SOCKOPT: return "sockopt";
     case TY_STR_RANGE: return "str_range";
+    case TY_TIME_RANGE: return "time_range";
+    case TY_OBJ_RANGE: return "obj_range";
     case TY_TMS:     return "tms";
     case TY_PROCESS_STATUS: return "process_status";
     case TY_OPENSTRUCT: return "openstruct";
     case TY_METHOD:  return "method";
     case TY_IO:      return "io";
     case TY_ARGF:    return "argf";
+    case TY_ENV:     return "env";
     case TY_ENUMERATOR: return "enumerator";
     case TY_CLASS:   return "class";
     case TY_POLY:    return "poly";
@@ -224,7 +326,13 @@ int ty_is_hash(TyKind t) {
     if (hash_tbl[i].kind == t) return 1;
   return 0;
 }
+int nil_logic_recv_lacks(TyKind t, const char *name) {
+  int op = name && (strcmp(name, "&") == 0 || strcmp(name, "|") == 0 || strcmp(name, "^") == 0);
+  return op && (t == TY_STRING || ty_is_hash(t) || (ty_is_array(t) && strcmp(name, "^") == 0));
+}
 TyKind ty_hash_of(TyKind key, TyKind val) {
+  /* Select the Hash by Ruby type. The runtime keeps frozen String
+     keys as bytes and stores String values as handles. */
   for (unsigned i = 0; i < sizeof hash_tbl / sizeof hash_tbl[0]; i++)
     if (hash_tbl[i].key == key && hash_tbl[i].val == val) return hash_tbl[i].kind;
   return TY_UNKNOWN;
@@ -246,23 +354,43 @@ const char *ty_hash_cname(TyKind h) {
 }
 
 int ty_is_numeric(TyKind t) { return t == TY_INT || t == TY_BIGINT || t == TY_FLOAT; }
+int ty_is_string(TyKind t) { return t == TY_STRING; }
 /* Kinds that can never answer #call: composing one is CRuby's TypeError
    (callable object is expected). A user object stays out -- it may define
    call -- as do poly/unknown, whose value is decided at run time. */
 int ty_never_callable(TyKind t) {
   return t == TY_INT || t == TY_FLOAT || t == TY_BIGINT || t == TY_RATIONAL ||
-         t == TY_COMPLEX || t == TY_STRING || t == TY_STRBUF ||
+         t == TY_COMPLEX || t == TY_STRING ||
          t == TY_SYMBOL || t == TY_BOOL ||
          t == TY_NIL || t == TY_RANGE || t == TY_FLOAT_RANGE ||
-         t == TY_STR_RANGE || t == TY_REGEX || t == TY_TIME ||
+         t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE || t == TY_REGEX || t == TY_TIME ||
          t == TY_MATCHDATA || t == TY_EXCEPTION || t == TY_IO ||
          t == TY_ENUMERATOR || ty_is_array(t) || ty_is_obj_array(t) ||
          ty_is_hash(t);
+}
+/* Kinds whose value never compares with an Integer (Integer#upto's limit):
+   the builtins above but the numbers, and a Proc. */
+int ty_never_compares_int(TyKind t) {
+  return (ty_never_callable(t) || t == TY_PROC) && !ty_is_numeric(t) &&
+         t != TY_RATIONAL && t != TY_COMPLEX;
+}
+const char *ty_slot_check_fn(TyKind t) {
+  switch (t) {
+  case TY_INT: return "sp_slot_oint_ck";
+  case TY_FLOAT: return "sp_slot_ofloat_ck";
+  case TY_STRING: return "sp_slot_strbuf_ck";
+  case TY_BOOL: return "sp_slot_bool_ck";
+  case TY_SYMBOL: return "sp_slot_sym_ck";
+  default: return NULL;
+  }
 }
 int ty_is_array(TyKind t) {
   return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY ||
          t == TY_STR_ARRAY || t == TY_POLY_ARRAY || t == TY_INT_ARRAY_ARRAY ||
          t == TY_FLOAT_ARRAY_ARRAY;
+}
+int array_new_copies(TyKind t) {
+  return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY || t == TY_POLY_ARRAY;
 }
 TyKind ty_array_of(TyKind elem) {
   switch (elem) {
@@ -307,48 +435,523 @@ TyKind ty_array_elem(TyKind arr) {
    whose lowering is a plain value of one kind. Two families: the element
    readers answer the array's element, and the copies and reorderings answer
    the receiver's own kind. A pair left out here keeps the yield's single
-   typing, as before. Some builtins look like they belong and do not: an
-   Integer's succ and an Integer Array's sum answer a Bignum under
-   --int-overflow=promote, so their type is the mode's and not the
-   receiver's, and a String Array's sum raises CRuby's TypeError through a
-   boxed path. dig's answer depends on how many indices it is given, and
-   under promote even an Integer Array's dig(0) is boxed. */
+   typing, as before. `dig` with one index answers the array's element --
+   same as `[]` -- since `builtin_ops.c`'s own `BOP_ANY_ARRAY "dig" 1 1` row
+   lowers it to the same nilable-aware getter (`sp_$AArray_get$O`) `[]`
+   uses, confirmed with `--emit-types` on a direct (non-yield) `arr.dig(0)`:
+   `int`, `nullable: true`, not poly. Only `dig` with two or more indices
+   (that row's `2 127` sibling) is poly, since a second level of navigation
+   is not guaranteed to be a plain scalar.
+   `promote` (the `--int-overflow=promote` flag) answers a different type
+   for `succ`'s Integer site, and an Integer Array's `sum`, than the
+   default (raise) mode: a receiver that is not a known constant promotes
+   past the word to a boxed Bignum, which the non-yield path already does
+   (`infer_numeric_call`'s `succ`/`next`/`abs` arm) and a yield's receiver,
+   never a compile-time constant, always takes. `succ` on a String or
+   Symbol site, and `sum` on a Float or String Array site, are unaffected
+   by `promote` -- confirmed each with `--emit-types` on a direct call
+   before writing its arm, not assumed from the pattern the Integer cases
+   follow. `sum` itself is answered by `fold_sum_type` (below), already
+   shaped for this: a Float or String Array's `sum` answers poly in BOTH
+   modes (the default Integer(0) seed's mismatch with a non-Integer
+   element, not a promote-mode rule -- a String Array's boxed path raises
+   CRuby's TypeError at runtime, same as the direct, non-yield call). */
 static int ty_recv_is_plain_array(TyKind t) {
   return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY;
 }
-int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind recv, TyKind *out) {
+/* bop_find_arg's BopArgKind callback: ud points at a two-element array
+   holding arg0 and arg1, so a row guarded on either argument's kind
+   (bop_find_stage checks both) can still be matched -- a lookup that
+   only ever supplied arg0 found the first unguarded row instead of a
+   row guarded on arg1, e.g. a two-argument IO#set_encoding row. */
+static TyKind bop_arg01_kind(const void *ud, int i) {
+  return i == 0 || i == 1 ? ((const TyKind *)ud)[i] : TY_UNKNOWN;
+}
+/* g_promote_mode gates a scattered, open-ended set of arms across
+   analyze_infer.c/analyze.c for a numeric scalar receiver -- pred, the
+   div/divmod/modulo family (Integer with a Float or poly argument, and
+   Float's own div), pow, to_i, <<, and others, found piecemeal rather
+   than from one table. An earlier version of this guard denylisted
+   names by hand and missed pred and the div family outright, a fresh
+   review found the miss by running those exact calls through a yield
+   receiver under --int-overflow=promote and comparing to CRuby directly
+   (four programs that matched CRuby on the unfixed compiler started
+   raising RangeError once this generic path started answering them with
+   the row's plain, non-promoting result). A name denylist cannot be
+   trusted to enumerate every such arm as new ones are added elsewhere;
+   gating by receiver kind instead is structural and can't miss one:
+   none of the names this generic path was written to answer
+   (sort!/reverse!/rotate/shuffle/sample/take/drop/first(n)/last(n)/fetch)
+   ever operate on a scalar numeric receiver, and clamp -- the only
+   numeric-receiver name reaching this function at all -- is answered by
+   its own hand-written arm above, which always returns before this
+   check runs. Excluding every numeric scalar receiver under promote
+   mode here therefore loses nothing this generic path exists for. */
+static int bop_result_excluded_for_promote(TyKind recv, int promote) {
+  return promote && (recv == TY_INT || recv == TY_FLOAT || recv == TY_BIGINT);
+}
+/* The names the generic bop_rows fallback below may answer for -- each
+   verified with its own RED (compile failure on differing-kind yield
+   sites) then GREEN test, not merely "the table has a concrete row for
+   it". A name not on this list never reaches the fallback, however
+   concrete its own bop_rows row looks; see the fallback's own comment
+   for why that distinction matters (inspect has a concrete row too, and
+   broke a real program once let through unverified). */
+static int bop_result_fallback_allowed(const char *name) {
+  return !strcmp(name, "sort!") || !strcmp(name, "reverse!") ||
+         !strcmp(name, "rotate") || !strcmp(name, "shuffle") ||
+         !strcmp(name, "first") || !strcmp(name, "last") ||
+         !strcmp(name, "take") || !strcmp(name, "drop") ||
+         !strcmp(name, "fetch") || !strcmp(name, "sample") ||
+         /* K-033: each verified with its own RED/GREEN test, same as above.
+            dig and fetch(1,2) stay OFF this list on purpose -- Hash's own
+            bop_rows row for either is a placeholder TY_UNKNOWN, not yet a
+            real answer, so adding them here would change nothing (bop_result
+            below declines a TY_UNKNOWN row) and falsely suggest they were
+            verified. */
+         !strcmp(name, "[]") || !strcmp(name, "slice") ||
+         !strcmp(name, "delete") || !strcmp(name, "delete_at") ||
+         !strcmp(name, "assoc") || !strcmp(name, "rassoc") ||
+         !strcmp(name, "values_at") || !strcmp(name, "pop") ||
+         !strcmp(name, "shift") ||
+         /* K-034: the one-argument forms of names whose 0-arg form is
+            already answered above (by yield_site_listed, not this
+            allowlist) -- flatten(n)/max(n)/min(n) each have their own
+            concrete row for argc 0..1 (BOPR_SELF/BOPE_ARRAY_NMIN), and
+            insert(n) (one index, no values to insert) is BOPR_SELF, "self,
+            or FrozenError" -- none of the four was ever on this allowlist,
+            so the argument form fell through unanswered even though the
+            0-arg form already worked. A Hash receiver's own row for
+            max(n)/min(n) stays a TY_UNKNOWN placeholder (same as the 0-arg
+            form before the top-of-function redirect answers it) and Hash
+            has no #insert at all, so this allowlist addition only ever
+            resolves a plain-Array site for these two; a Hash site among
+            them is left exactly as unanswered as before. */
+         !strcmp(name, "flatten") || !strcmp(name, "max") || !strcmp(name, "min") ||
+         !strcmp(name, "insert") || !strcmp(name, "prepend") ||
+         /* K-035: slice!(start, length)'s two-argument form -- String and
+            Array both have a concrete row for it (BOPE_STRING_SLICE /
+            BOPR_SELF), same shape as "slice" above, just never added
+            alongside it. A String site mixed with Array ones compiles now,
+            but on a literal still hits #2332's frozen-literal limitation at
+            runtime, same as every other mutator this family has fixed. */
+         !strcmp(name, "slice!") ||
+         /* K-036: rotate!(n) -- its own row is BOPR_SELF for a plain Array
+            at every argc (0..127, same row as the 0-arg form yield_site_
+            listed now answers), but the 0-arg form's success does not
+            reach this argc>=1 allowlist on its own; verified with its own
+            RED (differing-kind sites, raw C pointer-type error) then
+            GREEN test, same as every other name here. */
+         !strcmp(name, "rotate!");
+}
+/* Whether a yield site answers `name` on a receiver of kind recv from the
+   builtin-op rows rather than from a rule of its own: 1 for a listed pair,
+   0 for a listed name whose receiver is not one of its kinds (the site keeps
+   the yield's single typing), -1 for a name not listed. This list, not the
+   rows, is the set of pairs a yield may widen to poly: the rows answer
+   kinds beyond these (a poly Array's `first`, Complex#abs), and widening
+   those sites would change what is emitted. Every listed pair has a row
+   that states its kind. */
+static int yield_site_listed(const char *name, TyKind recv) {
+  int num = recv == TY_INT || recv == TY_FLOAT;
+  if (!strcmp(name, "abs") || !strcmp(name, "magnitude")) return num;
+  /* String#-@/#+@ are the deduplicated-frozen and unfrozen-copy String
+     respectively, so a String site belongs to both too; a String has no
+     abs or magnitude. +@ was never listed here at all before K-035 (its
+     own bop_rows row was also a TY_UNKNOWN placeholder, fixed alongside
+     this), unlike -@ which already was. */
+  if (!strcmp(name, "-@") || !strcmp(name, "+@")) return num || recv == TY_STRING;
+  /* itself alone also takes a Hash site (K-033) -- dup/clone already have
+     a concrete Hash row too, but widening them here is untested outside a
+     direct call and out of this fix's verified scope; freeze's Hash row is
+     a mutation (sp_gc_freeze), not a pure answer, and was never part of
+     K-033's finding either, so neither joins ty_is_hash(recv) here. */
+  if (!strcmp(name, "itself"))
+    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_recv_is_plain_array(recv) ||
+           ty_is_hash(recv);
+  if (!strcmp(name, "dup") || !strcmp(name, "clone") || !strcmp(name, "freeze"))
+    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_recv_is_plain_array(recv);
+  /* capitalize/downcase/upcase/swapcase: String and Symbol both have a
+     concrete own-kind row (K-033). Before this entry, neither site was
+     ever answered here, so the whole yield stayed unwidened and the
+     second site's value got forced through the first site's own concrete
+     representation (a String read on a freshly re-interned Symbol, reading as
+     NULL) -- a silently wrong value, not a compile failure, because
+     String's and Symbol's C representations both happen to coexist inside
+     the same narrow (non-poly) slot without the compiler ever noticing
+     the clash. Listing both here lets yield_recv_builtin_every_site see
+     every site answered and widen properly, the same fix shape as itself
+     above, this time for two kinds that were never touched by this table
+     at all rather than one kind (Hash) missing from an existing list. */
+  if (!strcmp(name, "capitalize") || !strcmp(name, "downcase") ||
+      !strcmp(name, "upcase") || !strcmp(name, "swapcase"))
+    return recv == TY_STRING || recv == TY_SYMBOL;
+  if (!strcmp(name, "sort") || !strcmp(name, "reverse") || !strcmp(name, "uniq") ||
+      !strcmp(name, "last") || !strcmp(name, "min") || !strcmp(name, "max") ||
+      !strcmp(name, "pop"))
+    return ty_recv_is_plain_array(recv);
+  /* rotate!: its own row is already BOPR_SELF for a plain Array (every
+     argc, unlike push/append/unshift below) -- never gated here before
+     (kilau K-036), so a bare `yield.rotate!` across differing Array-kind
+     sites failed to compile with a raw C pointer-type error, the same
+     shape minmax had in K-033. push/append/unshift are NOT listed here:
+     their row is TY_UNKNOWN on purpose (a direct, non-yield multi-arg
+     push of a mismatched-kind element, e.g. an IntArray's push("s"),
+     relies on that placeholder to answer poly rather than the receiver's
+     narrow kind -- confirmed by a real regression, test/
+     array_push_lift_splat.rb, when this fix first tried widening their
+     row to BOPR_SELF instead of adding a dedicated 0-arg arm below). */
+  if (!strcmp(name, "rotate!")) return ty_recv_is_plain_array(recv);
+  /* first/shift's own row states a Hash kind too (the [key, value] pair --
+     K-033/kilau), unlike min/max/uniq/minmax above, whose Hash row is a
+     placeholder TY_UNKNOWN (bop_result below declines it, so listing Hash
+     here for those would still answer nothing -- only a name whose row is
+     concrete for Hash belongs on this side of the list). */
+  if (!strcmp(name, "first") || !strcmp(name, "shift"))
+    return ty_recv_is_plain_array(recv) || ty_is_hash(recv);
+  /* clear: BOPR_SELF for a plain Array (K-033) AND for a String (#2332),
+     AND BOPR_SELF for a Hash (K-033) -- the only name in this family whose
+     row is concrete for all three. K-033's own fix added the Hash case but
+     missed that String answers #clear too (kilau K-034): a site mix
+     including a String failed to compile the same way a Hash-less mix did
+     before K-033. flatten's own row is TY_POLY_ARRAY, concrete for a plain
+     Array and a Hash (K-033), but String has no #flatten. */
+  if (!strcmp(name, "clear"))
+    return ty_recv_is_plain_array(recv) || ty_is_hash(recv) || recv == TY_STRING;
+  if (!strcmp(name, "flatten")) return ty_recv_is_plain_array(recv) || ty_is_hash(recv);
+  /* compact/to_a: each has its own concrete Hash row (BOPE_HASH_COMPACT,
+     BOPE_HASH_TO_A), same shape as clear/flatten above, just never gated
+     for a Hash receiver until now (kilau K-034). */
+  if (!strcmp(name, "compact") || !strcmp(name, "to_a"))
+    return ty_recv_is_plain_array(recv) || ty_is_hash(recv);
+  /* entries/fetch_values: concrete for both a plain Array and a Hash (the
+     only two receiver kinds either name answers on at all); never gated
+     here before K-034. */
+  if (!strcmp(name, "entries") || !strcmp(name, "fetch_values"))
+    return ty_recv_is_plain_array(recv) || ty_is_hash(recv);
+  /* concat: BOPR_SELF for a plain Array, and (#2309) for a String too --
+     neither was ever gated here before K-034, so even two plain Array
+     sites of differing element kind failed to compile. */
+  if (!strcmp(name, "concat")) return ty_recv_is_plain_array(recv) || recv == TY_STRING;
+  /* deconstruct/difference/intersection/to_ary/union: each exists only on
+     Array among this table's kinds (no String, Symbol or Hash row) --
+     never gated here before K-034, same "nobody tried the base case" gap
+     minmax turned out to have in K-033. */
+  if (!strcmp(name, "deconstruct") || !strcmp(name, "difference") ||
+      !strcmp(name, "intersection") || !strcmp(name, "to_ary") || !strcmp(name, "union"))
+    return ty_recv_is_plain_array(recv);
+  /* minmax was never listed here at all (K-033) -- an Int Array site beside
+     a String Array one failed to compile even with no Hash anywhere in the
+     picture, a plainer bug than the Hash-specific one below. */
+  if (!strcmp(name, "minmax")) return ty_recv_is_plain_array(recv);
+  return -1;
+}
+int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
+                            int range_has_float_bound, TyKind recv, int promote, TyKind *out,
+                            const struct BuiltinOp **row) {
   if (!name) return 0;
+  if (row) *row = NULL;
   if (argc == 0) {
-    if (!strcmp(name, "abs") || !strcmp(name, "magnitude")) {
-      if (recv != TY_INT && recv != TY_FLOAT) return 0;
-      *out = recv; return 1;
+    /* min/max/uniq on a Hash site: the normal (non-yield) call path already
+       answers these correctly (hash_enum_redispatch, analyze_infer.c) by
+       treating the Hash's materialized [key, value] pairs as a Poly Array
+       -- min/max answer one pair (poly), uniq answers an array of pairs
+       (poly array). This table is only ever consulted for a BLOCKLESS call
+       (yield_builtin_method_site_type's own guard), so the blockless-
+       always-redispatches condition hash_enum_redispatch checks for these
+       names is unconditionally true here; it is reproduced inline rather
+       than called (it also takes a node id for the block-form names, which
+       do not reach this table). The row is looked up in TY_POLY_ARRAY's own
+       family, and `recv` passed to bop_result is TY_POLY_ARRAY too (not the
+       real Hash kind) -- BOPR_ELEM/BOPR_SELF read it as "the poly array's
+       own element/self", exactly the answer a materialized pair array would
+       give; min/max/uniq's own BOP_ANY_HASH row stays a TY_UNKNOWN
+       placeholder on purpose; it isn't reached here at all, so no row's
+       result is misread (K-033).
+
+       minmax deliberately excluded (confirmed empirically, not assumed from
+       the pattern the other three follow): a Hash site beside an Array site
+       compiles and matches CRuby for min/max/uniq, each verified with their
+       own inlined-per-call-site RED/GREEN test, but minmax hits a separate,
+       pre-existing boxing gap in the method's own (non-inlined) compiled
+       body -- "incompatible pointer types assigning to 'sp_PolyArray *'
+       from 'sp_IntArray *'" at the method's own `yield.minmax` line, not at
+       either call site. Left as a documented limitation rather than papered
+       over; the root cause is in the per-site boxing emitter this fix does
+       not touch, not in this table. */
+    if (ty_is_hash(recv) &&
+        (!strcmp(name, "min") || !strcmp(name, "max") || !strcmp(name, "uniq") ||
+         !strcmp(name, "minmax"))) {
+      const BuiltinOp *op = bop_find(bop_family_of(TY_POLY_ARRAY), name, 0, 0);
+      TyKind r = op ? bop_result(op, TY_POLY_ARRAY) : TY_UNKNOWN;
+      if (r == TY_UNKNOWN) return 0;
+      *out = r; if (row) *row = op;
+      return 1;
     }
-    /* String#-@ is the deduplicated frozen String, so a String site belongs
-       here too; a String has no abs or magnitude. */
-    if (!strcmp(name, "-@")) {
-      if (recv != TY_INT && recv != TY_FLOAT && recv != TY_STRING) return 0;
-      *out = recv; return 1;
+    /* A listed name answers from its row: the receiver's own kind for the
+       copies, the identities and the reorderings, the element for the
+       element readers. */
+    int listed = yield_site_listed(name, recv);
+    if (listed == 0) return 0;
+    if (listed > 0) {
+      const BuiltinOp *op = bop_find(bop_family_of(recv), name, 0, 0);
+      TyKind r = op ? bop_result(op, recv) : TY_UNKNOWN;
+      if (r == TY_UNKNOWN) return 0;
+      *out = r; if (row) *row = op;
+      return 1;
     }
-    if (!strcmp(name, "itself") || !strcmp(name, "dup") || !strcmp(name, "clone") ||
-        !strcmp(name, "freeze")) {
-      if (recv != TY_INT && recv != TY_FLOAT && recv != TY_STRING && recv != TY_SYMBOL &&
-          !ty_recv_is_plain_array(recv)) return 0;
-      *out = recv; return 1;
+    /* 0-arg push/append/unshift: each answers self (CRuby's own no-op
+       push/append/unshift of nothing). Answered here by name, bypassing
+       the row entirely -- their shared bop_rows row states TY_UNKNOWN on
+       purpose, read by a direct (non-yield) multi-arg call of a
+       mismatched-kind element (an IntArray's push("s")) to fall through
+       to a poly answer there; widening that row to BOPR_SELF for this
+       fix instead regressed test/array_push_lift_splat.rb, a real,
+       unrelated direct call, so this arm leaves the row untouched and
+       only ever answers the plain-Array 0-arg yield-receiver case
+       (kilau K-036). */
+    if (ty_recv_is_plain_array(recv) &&
+        (!strcmp(name, "push") || !strcmp(name, "append") || !strcmp(name, "unshift"))) {
+      *out = recv;
+      return 1;
     }
-    if (!strcmp(name, "sort") || !strcmp(name, "reverse") || !strcmp(name, "uniq") ||
-        !strcmp(name, "compact") || !strcmp(name, "to_a")) {
-      if (!ty_recv_is_plain_array(recv)) return 0;
-      *out = recv; return 1;
+    /* succ: a String or Symbol site always answers its own kind (String's
+       and Symbol's own `succ` bop rows are a fixed result type, no
+       receiver-value dependence). An Integer site answers Integer in raise
+       (default) mode, poly under --int-overflow=promote -- a yield's
+       receiver is never a known constant, so it always takes that mode's
+       non-constant path (confirmed with --emit-types on a direct, non-yield
+       call: an Integer local read back from an array answers poly under
+       promote). next is succ's alias (Integer/String/Symbol each have their
+       own separate bop_rows row for the name "next", not "succ" -- the
+       `bop_find(recv, name, 0, 0)` below already looks up by `name`, so no
+       change needed there); K-024/#9419 fixed 0-arg succ, including a
+       Symbol arm, but never added the alias name itself (kilau K-034). */
+    if (!strcmp(name, "succ") || !strcmp(name, "next")) {
+      if (recv == TY_STRING) *out = TY_STRING;
+      else if (recv == TY_SYMBOL) *out = TY_SYMBOL;
+      else if (recv == TY_INT) *out = promote ? TY_POLY : TY_INT;
+      else return 0;
+      /* the kind's row, where it states that answer (not an Integer's under
+         promote, which the row does not know) */
+      const BuiltinOp *op = bop_find(recv, name, 0, 0);
+      if (row && op && bop_result(op, recv) == *out) *row = op;
+      return 1;
     }
-    if (!strcmp(name, "first") || !strcmp(name, "last") || !strcmp(name, "min") ||
-        !strcmp(name, "max") || !strcmp(name, "pop") || !strcmp(name, "shift")) {
-      if (!ty_recv_is_plain_array(recv)) return 0;
-      *out = ty_array_elem(recv); return 1;
+    /* sum (no seed, no block -- the only shape a yield receiver's inlined
+       call takes): fold_sum_type already names this exactly, with the
+       default Integer(0) seed every plain kind folds from. An Integer Array
+       answers Integer in raise mode and poly under promote (the same
+       non-constant-receiver rule succ above follows); a Float Array answers
+       poly in BOTH modes (0 + 1.5's seed/element mismatch, not a
+       receiver-follows rule -- confirmed with --emit-types on a direct
+       [1.5].sum, which is poly whether or not --int-overflow=promote is
+       given); a String Array also answers poly, and its boxed path raises
+       CRuby's TypeError at runtime (confirmed by running the compiled
+       binary), so it is answered here rather than declined like a truly
+       unresolvable pair. */
+    if (!strcmp(name, "sum") && ty_recv_is_plain_array(recv)) {
+      *out = fold_sum_type(TY_INT, ty_array_elem(recv), promote);
+      /* the kind's row is the call's: it states every kind's answer but an
+         Integer Array's, which it leaves to the mode (bop_result) */
+      const BuiltinOp *op = bop_find(bop_family_of(recv), name, 0, 0);
+      if (row && op && op->result == BOPR_ARRAY_SUM) *row = op;
+      return 1;
     }
-    return 0;
+    /* No hand-written arm above matched this argc=0 name: fall through
+       (instead of returning 0 here) to the generic bop_rows-backed check
+       below, which also answers argc=0 names (sort!, reverse!, rotate,
+       shuffle, sample). The dig/[] checks right after this block
+       self-guard on argc>=1, so they simply no-op for an argc=0 name that
+       reaches here. */
   }
+  /* min(n)/max(n) on a Hash site: the one-argument form of the redirect
+     above, needed separately because that block only runs for argc==0 and
+     bop_result_fallback_allowed's own addition for this argument form
+     (kilau K-034) only ever resolves a plain-Array site -- a Hash site in
+     the same mix was left exactly as unanswered as the 0-arg form was
+     before K-033's redirect, and an unanswered site keeps the whole
+     method unwidened even though the Array sites alone would have been
+     fine. Confirmed CRuby answers {a: 1}.max(2) as [[:a, 1]] (an array of
+     up to n pairs), the same "Hash's pairs as a Poly Array" rule as the
+     0-arg form, so the row is looked up the same way: in TY_POLY_ARRAY's
+     own family at this argc, with `recv` passed to bop_result as
+     TY_POLY_ARRAY rather than the real Hash kind. */
+  if (argc == 1 && ty_is_hash(recv) && (!strcmp(name, "min") || !strcmp(name, "max"))) {
+    const BuiltinOp *op = bop_find(bop_family_of(TY_POLY_ARRAY), name, 1, 0);
+    TyKind r = op ? bop_result(op, TY_POLY_ARRAY) : TY_UNKNOWN;
+    if (r == TY_UNKNOWN) return 0;
+    *out = r; if (row) *row = op;
+    return 1;
+  }
+  /* Unlike succ/sum above, dig ignores `promote`: a one-index dig answers
+     the same nilable element `[]` does (below), and `[]` is itself
+     promote-independent -- an Integer Array's indexed read stays Integer
+     under promote (only arithmetic results that could overflow become
+     poly), so dig at one index follows it rather than succ/sum's rule. */
+  /* fetch(i, default) (the 2-argument, with-default form): the element
+     kind when the default's own type is unknown or already agrees with
+     it, poly when it disagrees -- mirrors analyze_infer_recv.c's fetch
+     arm exactly (the 1-arg form above, in the generic fallback via
+     bop_rows, has no such dependence; this is why the two forms are
+     split into separate rows there). A fresh review found this form was
+     never actually exercised by the probing that found the rest of this
+     family broken, and an earlier ledger ruling wrongly concluded it was
+     untouched by this change -- it was broken on both sides, just never
+     tested; this arm closes it now that arg1 exists. */
+  if (!strcmp(name, "fetch") && argc == 2 && ty_recv_is_plain_array(recv)) {
+    TyKind et = ty_array_elem(recv);
+    *out = (arg1 == TY_UNKNOWN || arg1 == et) ? et : TY_POLY;
+    return 1;
+  }
+  /* fetch(key, default) on a Hash: the same rule as the Array arm above,
+     against the Hash's own value kind (ty_hash_val) rather than an
+     element kind -- the row for this exact shape (argc==2) is still a
+     TY_UNKNOWN placeholder in bop_rows (K-033), so it is answered here by
+     hand instead, mirroring analyze_infer_recv.c's own Hash#fetch arm. */
+  if (!strcmp(name, "fetch") && argc == 2 && ty_is_hash(recv)) {
+    TyKind vt = ty_hash_val(recv);
+    *out = (arg1 == TY_UNKNOWN || arg1 == vt) ? vt : TY_POLY;
+    return 1;
+  }
+  /* dig(key) on a Hash, one key only: the same answer as `[]` (BOPR_HASH_VAL,
+     the value kind, nilable on a miss) -- confirmed against CRuby, which
+     raises TypeError for a second key unless the first key's value itself
+     supports dig, something this per-receiver-kind table has no way to
+     check, so a Hash dig with 2+ keys is deliberately left unanswered here
+     (falls through, same as before this arm existed). */
+  if (!strcmp(name, "dig") && argc == 1 && ty_is_hash(recv)) {
+    const BuiltinOp *op = bop_find(bop_family_of(recv), "[]", 1, 0);
+    TyKind r = op ? bop_result(op, recv) : TY_UNKNOWN;
+    if (r != TY_UNKNOWN) { *out = r; if (row) *row = op; return 1; }
+  }
+  if (!strcmp(name, "dig") && argc >= 1 && ty_recv_is_plain_array(recv)) {
+    /* one index is the element, two or more are poly: the Array rows state
+       both, for any count of indexes */
+    const BuiltinOp *op = bop_find(bop_family_of(recv), name, argc, 0);
+    if (op) {
+      *out = bop_result(op, recv);
+      if (row) *row = op;
+      return 1;
+    }
+  }
+  /* sample(n): tells a count (arg0 == TY_INT, answers a subarray -- the
+     receiver's own kind) apart from a random: keyword hash (arg0 is a
+     Hash kind, answers one element) purely from arg0's own TyKind --
+     confirmed empirically (--emit-types on a direct sample(random: r)):
+     a KeywordHashNode literal's inferred type is a Hash kind, not TY_INT,
+     so no AST-shape inspection is needed, unlike it first looked. */
+  /* String#<< answers its receiver, a String whatever it appends (an
+     Integer appends a codepoint): `x = (yield.instance_variable_get(:@s)
+     << "?")` on a site whose receiver is a String read out of a box */
+  if (!strcmp(name, "<<") && argc == 1 && recv == TY_STRING) {
+    *out = TY_STRING;
+    return 1;
+  }
+  if (!strcmp(name, "sample") && argc == 1 && ty_recv_is_plain_array(recv)) {
+    *out = ty_is_hash(arg0) ? ty_array_elem(recv) : recv; return 1;
+  }
+  /* clamp(lo, hi): has no bop_rows row at all for Integer/Float -- its
+     answer is 100% hand-written, split across two files and two separate
+     receiver-specific rules (found by a fresh review after an earlier,
+     wrong version of this arm claimed to mirror them "line by line" but
+     missed both: an Integer receiver with a Float OR poly bound
+     (analyze_infer.c's clamp arm, inside its `rt == TY_INT` block) is
+     poly, not the Integer receiver this arm used to answer; a Float
+     receiver with a poly bound (confirmed empirically via --emit-types,
+     since analyze_infer_recv.c's own Float-receiver rule explicitly
+     excludes a poly bound from its own condition and falls through
+     elsewhere) is also poly, not the Float this arm used to answer).
+     Either bound TY_NIL keeps the receiver's own class boxed regardless
+     of receiver kind (analyze_infer_recv.c, checked for both TY_INT and
+     TY_FLOAT together).
+
+     Written as an allowlist ("both bounds match the receiver's own
+     kind"), not a blocklist of the bound kinds known to force poly: a
+     second review round (CodeRabbit, upstream) found the earlier
+     blocklist version (poly only for FLOAT or POLY bounds) left a
+     Bignum or Rational bound answering the receiver's own kind, where
+     a non-constant receiver (confirmed via --emit-types -- a yield's
+     receiver is never a compile-time constant, so it always takes this
+     general path, never the constant-folded one a literal receiver
+     can take) answers poly for ANY bound kind other than its own. */
+  if (!strcmp(name, "clamp") && argc == 2 && (recv == TY_INT || recv == TY_FLOAT)) {
+    if (arg0 == TY_NIL || arg1 == TY_NIL) { *out = TY_POLY; return 1; }
+    *out = (arg0 == recv && arg1 == recv) ? recv : TY_POLY;
+    return 1;
+  }
+  /* clamp(range): confirmed empirically (--emit-types on direct calls)
+     that the only case answering the receiver's own kind is an Integer
+     receiver with a plain (non-mixed-bound) Range; every other
+     combination -- a Float receiver with ANY Range, or either receiver
+     with a TY_FLOAT_RANGE or a mixed-bound Range literal -- is poly. The
+     mixed-bound case needs range_has_float_bound (the Range literal's own
+     left/right child types), since TY_RANGE alone does not distinguish a
+     plain Int range from a mixed one. */
+  if (!strcmp(name, "clamp") && argc == 1 && (recv == TY_INT || recv == TY_FLOAT) &&
+      (arg0 == TY_RANGE || arg0 == TY_FLOAT_RANGE)) {
+    *out = (recv == TY_INT && arg0 == TY_RANGE && !range_has_float_bound) ? TY_INT : TY_POLY;
+    return 1;
+  }
+  /* [] with an Integer index: the element, from the row that guards the
+     Integer. A Range or any other index kind is not answered here. */
   if (argc == 1 && !strcmp(name, "[]") && arg0 == TY_INT && ty_recv_is_plain_array(recv)) {
-    *out = ty_array_elem(recv); return 1;
+    TyKind ak[2] = { arg0, arg1 };
+    const BuiltinOp *op = bop_find_arg(bop_family_of(recv), name, argc, 0, bop_arg01_kind, ak);
+    TyKind r = op ? bop_result(op, recv) : TY_UNKNOWN;
+    if (r == TY_UNKNOWN) return 0;
+    *out = r; if (row) *row = op;
+    return 1;
+  }
+  /* flatten's generic-fallback row below is BOPR_SELF (the receiver's own
+     kind) -- right for a plain or Hash receiver (K-034), but WRONG for a
+     nested array receiver (TY_INT_ARRAY_ARRAY/TY_FLOAT_ARRAY_ARRAY):
+     flattening one level produces the ELEMENT kind (ty_array_elem), not
+     the still-nested receiver kind. Confirmed against spinel's own direct
+     (non-yield) call, which already answers mk.flatten(1) correctly where
+     mk returns a nested array -- this table must not disagree with it.
+     A yield's own forward inference never widens a literal
+     array-of-arrays to this concrete nested kind on its own (confirmed
+     empirically via --emit-types: it answers poly_array there instead),
+     but a value flowing in from a method's own post-fixpoint narrowed
+     return can still carry it to a yield site, so this is answered
+     explicitly ahead of the generic fallback rather than trusted to it. */
+  if (!strcmp(name, "flatten") && (recv == TY_INT_ARRAY_ARRAY || recv == TY_FLOAT_ARRAY_ARRAY)) {
+    *out = ty_array_elem(recv);
+    return 1;
+  }
+  /* Every name above answers from its own hand-written rule, several of
+     them mode-gated (succ/sum) or needing more than the receiver's kind
+     to answer (clamp). Below is a generic fallback, delegating to
+     builtin_ops.c's bop_rows table (a fixed TyKind or a BOPR_* result
+     derived purely from the receiver's kind, via the existing pure
+     bop_find_arg/bop_result) instead of hand-writing another arm --
+     closes sort!, reverse!, rotate, shuffle, first(n), last(n), take,
+     drop, fetch(1-arg) and sample(0-arg) with no per-name code.
+
+     Deliberately an ALLOWLIST (bop_result_fallback_allowed), not every
+     name the table happens to answer concretely: a first version of
+     this let any name through and answered `inspect` too (its own row
+     has a concrete TY_STRING result), which a fresh review found
+     breaking test/string_encode_arguments.rb -- the wider bop_rows
+     table's "concrete result" promise is about what a DIRECT call
+     answers, not about what's safe to answer per SITE across a
+     yield's diverging call sites, and only the ten names below were
+     ever verified for that second, stricter property. A future name
+     needs the same verification (a RED test with differing-kind sites,
+     confirmed GREEN) before joining the list, not just a concrete row. */
+  if (bop_result_fallback_allowed(name) &&
+      !bop_result_excluded_for_promote(recv, promote)) {
+    /* bop_find_arg looks rows up by their exact key, and plain-array rows
+       are keyed BOP_ANY_ARRAY (a family, not a real TyKind) -- a concrete
+       recv (TY_INT_ARRAY, ...) must be mapped to its family first, the
+       same way every other bop_rows caller (infer_array_call,
+       an_bop_find's own callers) already does, or the lookup finds
+       nothing for every plain-array name despite the row existing. */
+    TyKind ak[2] = { arg0, arg1 };
+    const BuiltinOp *op = bop_find_arg(bop_family_of(recv), name, argc,
+                                        /*has_block=*/0, bop_arg01_kind, ak);
+    if (op && op->result != TY_UNKNOWN) { *out = bop_result(op, recv); if (row) *row = op; return 1; }
   }
   return 0;
 }
@@ -358,6 +961,7 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind recv,
    forward mapping would cascade the nested type through the fixpoint and
    destabilize it). */
 
+int (*g_ty_obj_lca)(int a, int b);
 TyKind ty_unify(TyKind a, TyKind b) {
   if (a == b) return a;
   if (a == TY_UNKNOWN) return b;
@@ -366,9 +970,6 @@ TyKind ty_unify(TyKind a, TyKind b) {
      sp_bigint_new_int at the boundary), so a bigint-promoted local that
      also sees int writes stays bigint instead of widening to poly. */
   if ((a == TY_BIGINT && b == TY_INT) || (a == TY_INT && b == TY_BIGINT)) return TY_BIGINT;
-  /* a plain string value flows into a mutable-string (shared handle) slot
-     losslessly: the write re-wraps it in the sp_String (#3227 phase 3) */
-  if ((a == TY_STRBUF && b == TY_STRING) || (a == TY_STRING && b == TY_STRBUF)) return TY_STRBUF;
   /* A heap object reference that also sees nil stays the object type: the
      object pointer's NULL encodes nil (legacy's `ClassName?`), so a nullable
      single-class reference need not widen to poly. */
@@ -381,12 +982,13 @@ TyKind ty_unify(TyKind a, TyKind b) {
      widen to poly, so `v.nil? ? nil : v.upcase`, `return nil if v.nil?` and
      `t = nil; t = "y" if ...` all took the boxed slow path where `v&.upcase`
      did not, and that one rule was the largest single source of untyped
-     slots in a real tree (#4567). Integer and Float have sentinels too and
-     may follow; bool and Symbol have no spare inhabitant and stay poly. */
+     slots in a real tree (#4567). Integer and Float hold their nil beside
+     the value and follow below; bool and Symbol have no spare inhabitant and
+     stay poly. */
   if (a == TY_NIL && b == TY_STRING) return b;
   if (b == TY_NIL && a == TY_STRING) return a;
   /* An Integer or a Float that also sees nil stays a (nullable) scalar: the
-     slot's nil is the sentinel (SP_INT_NIL, the NaN payload), which the
+     slot's nil rides beside the value (sp_oint / sp_ofloat), which the
      search misses already leave there, and every consumer that can carry
      it is guarded by the #3505 marking (nullable_int on the local, the
      ivar, the return). `best = nil` followed by `best = x` in a search
@@ -412,13 +1014,31 @@ TyKind ty_unify(TyKind a, TyKind b) {
      to poly stripped every IO method from an `h = nil; h = <accept>` slot. */
   if (a == TY_NIL && b == TY_IO) return b;
   if (b == TY_NIL && a == TY_IO) return a;
+  if (g_ty_obj_lca && ty_is_object(a) && ty_is_object(b)) {
+    int k = g_ty_obj_lca(ty_object_class(a), ty_object_class(b));
+    if (k >= 0) return ty_object(k);
+  }
   return TY_POLY;
 }
 
-/* Numeric accumulator promotion: a fold accumulator seeded with one numeric
-   type but reassigned to another (e.g. `[1.5].reduce(0){|a,x| a+x}` -- an int
-   seed folded over floats) takes the wider numeric type (float > bigint > int)
-   rather than widening to poly. Non-numeric mixes fall back to ty_unify. */
+/* A fold passes the seed, then the previous block result. An object
+   returned by the block can be a nullable element, even when it has
+   the seed's class. Keep the boxed parameter and slot in agreement. */
+TyKind fold_accumulator_type(TyKind seed, TyKind value) {
+  if (seed == TY_NIL || value == TY_POLY || ty_is_object(value) ||
+      value == TY_RATIONAL || value == TY_COMPLEX) return TY_POLY;
+  if (ty_is_numeric(value) || ty_is_object(seed)) return ty_unify(seed, value);
+  /* (a number's, a String's, a Symbol's or a boolean's slot cannot hold a value of another kind the block
+     answers: `reduce(0) { |a, b| b > 1 }` kept true as 1, an Array did not build) */
+  if (value != TY_UNKNOWN && value != TY_NIL && value != seed &&
+      (ty_is_numeric(seed) || seed == TY_STRING || seed == TY_SYMBOL || seed == TY_BOOL))
+    return TY_POLY;
+  return seed;
+}
+
+/* Numeric operands of an arithmetic operation promote to the wider type
+   (float > bigint > int). A block accumulator instead takes successive
+   Ruby values, so its slot uses ty_unify. */
 TyKind ty_promote_numeric(TyKind a, TyKind b) {
   if (a == b) return a;
   if (a == TY_UNKNOWN) return b;
@@ -428,6 +1048,16 @@ TyKind ty_promote_numeric(TyKind a, TyKind b) {
     return TY_BIGINT;  /* int + bigint */
   }
   return ty_unify(a, b);
+}
+
+TyKind ty_scalar_arith_result(const char *op, TyKind a, TyKind b) {
+  static const TyKind wider[] = { TY_COMPLEX, TY_FLOAT, TY_RATIONAL, TY_INT };
+  int n = (int)(sizeof wider / sizeof wider[0]), ia = 0, ib = 0;
+  while (ia < n && wider[ia] != a) ia++;
+  while (ib < n && wider[ib] != b) ib++;
+  if (ia == n || ib == n) return TY_UNKNOWN;
+  TyKind r = wider[ia < ib ? ia : ib];
+  return r == TY_COMPLEX && sp_streq(op, "%") ? TY_UNKNOWN : r;
 }
 
 TyKind fold_seed_kind(TyKind resolved, const char *node_type) {
@@ -446,93 +1076,54 @@ int fold_seed_typed(TyKind seed, TyKind elem) {
   return elem == TY_FLOAT && seed == TY_INT;
 }
 
-/* The single-element-arg array iterators: a block bound to one of these
-   receives exactly one param = the array element. Enumerated once here so the
-   knowledge is not re-encoded as scattered method-name lists. */
-static int ty_is_array_elem_iter(const char *n) {
-  return sp_streq(n, "each") || sp_streq(n, "map") || sp_streq(n, "collect") ||
-         sp_streq(n, "select") || sp_streq(n, "reject") || sp_streq(n, "filter") ||
-         sp_streq(n, "find") || sp_streq(n, "detect") || sp_streq(n, "find_all") ||
-         sp_streq(n, "sort_by") || sp_streq(n, "min_by") || sp_streq(n, "max_by") ||
-         sp_streq(n, "count") || sp_streq(n, "sum") || sp_streq(n, "flat_map") ||
-         sp_streq(n, "collect_concat") ||
-         sp_streq(n, "filter_map") || sp_streq(n, "partition") || sp_streq(n, "group_by") ||
-         sp_streq(n, "any?") || sp_streq(n, "all?") || sp_streq(n, "none?") ||
-         sp_streq(n, "one?") || sp_streq(n, "take_while") || sp_streq(n, "drop_while") ||
-         sp_streq(n, "reverse_each") || sp_streq(n, "each_entry") || sp_streq(n, "find_index");
+/* A sum can return the untouched seed when empty. Keep that class as well as
+   the block's values; nonnumeric accumulators use the boxed Ruby operator. */
+TyKind fold_sum_type(TyKind seed, TyKind elem, int promote) {
+  if (elem != TY_INT && elem != TY_FLOAT) return TY_POLY;
+  if (seed == TY_POLY || seed == TY_STRING ||
+      (seed != TY_INT && seed != TY_FLOAT && seed != TY_UNKNOWN &&
+       !fold_seed_typed(seed, elem))) return TY_POLY;
+  if (elem == TY_FLOAT && seed != TY_FLOAT) return TY_POLY;
+  if (promote && elem == TY_INT && seed != TY_FLOAT) return TY_POLY;
+  return seed == TY_FLOAT ? TY_FLOAT : elem;
 }
 
 TyIterShape ty_iter_shape(const char *name) {
   if (!name) return TY_ITER_NONE;
-  if (sp_streq(name, "map") || sp_streq(name, "collect")) return TY_ITER_MAP;
-  if (sp_streq(name, "select") || sp_streq(name, "filter")) return TY_ITER_SELECT;
+  if (is_map_alias(name)) return TY_ITER_MAP;
+  if (is_select_alias(name)) return TY_ITER_SELECT;
   if (sp_streq(name, "reject")) return TY_ITER_REJECT;
   return TY_ITER_NONE;
 }
 
+/* Read off the iterator rows (builtin_ops.c iter_rows). A Hash's pair is
+   handed on as its key and its value: reporting 0 for the Hash iterators
+   that yield it did not mean "no block". The forwarded-callable desugar
+   reads 0 as "not a context-free iterator" and declines, and declining
+   left `h.map(&f)` in its &-form with no emitter to claim it: a
+   NoMethodError at run time from a program that compiled. The 1-param and
+   2-param callable cases are separated by the wrap_pair rule at the call
+   site. The boxed-element widening (analyze_pass.c
+   widen_boxed_elem_sources) asks it too, whether an Array iterator's
+   first parameter is an element. A run (each_slice, each_cons) is left
+   untyped: the block's parameter is typed from it as a literal block's
+   is. */
 int ty_block_yield(TyKind recv, const char *name, TyKind *out, int max) {
   if (!name || max < 1) return 0;
-#define BY_PUT(i, t) do { if ((i) < max) out[i] = (t); } while (0)
-  /* each_slice(n) and each_cons(n) hand their block one Array per step, which
-     the block's parameter is typed from as a literal block's is */
-  if ((ty_is_array(recv) || ty_is_hash(recv) || recv == TY_RANGE) &&
-      (sp_streq(name, "each_slice") || sp_streq(name, "each_cons"))) {
-    BY_PUT(0, TY_UNKNOWN); return 1;
+  TyKind fam = ty_is_array(recv) ? BOP_ANY_ARRAY
+             : ty_is_hash(recv) ? BOP_ANY_HASH
+             : recv == TY_RANGE || recv == TY_INT || recv == TY_STRING ? recv
+             : TY_UNKNOWN;
+  const IterRow *r = fam == TY_UNKNOWN ? NULL : iter_row(fam, name, -1, IRF_GAP_FWD);
+  if (!r) return 0;
+  if (r->nyield == 1 && r->yield[0] == YS_PAIR) {
+    out[0] = ty_hash_key(recv);
+    if (max > 1) out[1] = ty_hash_val(recv);
+    return 2;
   }
-  if (ty_is_array(recv)) {
-    TyKind e = ty_array_elem(recv);
-    if (ty_is_array_elem_iter(name) || sp_streq(name, "to_h")) { BY_PUT(0, e); return 1; }
-    if (sp_streq(name, "each_with_index")) { BY_PUT(0, e); BY_PUT(1, TY_INT); return 2; }
-    return 0;
-  }
-  if (ty_is_hash(recv)) {
-    if (sp_streq(name, "each") || sp_streq(name, "each_pair")) {
-      BY_PUT(0, ty_hash_key(recv)); BY_PUT(1, ty_hash_val(recv)); return 2;
-    }
-    if (sp_streq(name, "each_key")) { BY_PUT(0, ty_hash_key(recv)); return 1; }
-    if (sp_streq(name, "each_value")) { BY_PUT(0, ty_hash_val(recv)); return 1; }
-    /* Every other element iterator hands a Hash's block the same [k, v] pair
-       `each` does -- that is what Enumerable is, and Hash gets these names from
-       it. Reporting 0 for them did not mean "no block": this oracle's one
-       caller is the forwarded-callable desugar, which reads 0 as "not a
-       context-free iterator" and declines. Declining left `h.map(&f)` in its
-       &-form with no emitter to claim it, and the call became a NoMethodError
-       raised at run time by a program that compiled. The 1-param and 2-param
-       callable cases are then separated by the wrap_pair rule at the call site,
-       which already existed for `each` and needs nothing new. */
-    /* to_h's block takes the key and the value too, and answers the new pair
-       (an Array's or a Range's takes the element) */
-    if (ty_is_array_elem_iter(name) || sp_streq(name, "to_h")) {
-      BY_PUT(0, ty_hash_key(recv)); BY_PUT(1, ty_hash_val(recv)); return 2;
-    }
-    return 0;
-  }
-  if (recv == TY_RANGE) {
-    /* a range yields ints to its element iterators */
-    if (sp_streq(name, "each_with_index")) { BY_PUT(0, TY_INT); BY_PUT(1, TY_INT); return 2; }
-    if (ty_is_array_elem_iter(name) || sp_streq(name, "to_h")) { BY_PUT(0, TY_INT); return 1; }
-    return 0;
-  }
-  if (recv == TY_INT) {
-    if (sp_streq(name, "times") || sp_streq(name, "upto") || sp_streq(name, "downto")) {
-      BY_PUT(0, TY_INT); return 1;
-    }
-    return 0;
-  }
-  if (recv == TY_STRING) {
-    if (sp_streq(name, "each_char") || sp_streq(name, "each_line") ||
-        sp_streq(name, "each_grapheme_cluster") || sp_streq(name, "upto") ||
-        sp_streq(name, "gsub") || sp_streq(name, "sub") ||
-        sp_streq(name, "gsub!") || sp_streq(name, "sub!")) {
-      BY_PUT(0, TY_STRING); return 1;
-    }
-    if (sp_streq(name, "each_byte")) {
-      BY_PUT(0, TY_INT); return 1;
-    }
-    return 0;
-  }
-  return 0;
-#undef BY_PUT
+  for (int k = 0; k < r->nyield && k < max; k++)
+    out[k] = r->yield[k] == YS_SUB ? TY_UNKNOWN : iter_yield_kind(r, k, recv);
+  return r->nyield;
 }
 
 int ty_object_protocol_kind(TyKind t) {
@@ -557,10 +1148,10 @@ int ty_object_protocol_kind(TyKind t) {
    unknown kind is decidable: it is simply not equal to anything else. */
 int ty_object_protocol_family(TyKind t) {
   if (ty_is_numeric(t) || t == TY_RATIONAL || t == TY_COMPLEX) return 1;
-  if (t == TY_STRING || t == TY_STRBUF) return 2;
+  if (t == TY_STRING) return 2;
   if (ty_is_array(t) || ty_is_obj_array(t)) return 3;
   if (ty_is_hash(t)) return 4;
-  if (t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE) return 5;
+  if (t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE) return 5;
   return 100 + (int)t;
 }
 
@@ -573,12 +1164,19 @@ int ty_object_protocol_family(TyKind t) {
    their own to_s (Thread, Exception, Method) or are not audited here. */
 static int ty_object_protocol_io(TyKind t) { return t == TY_IO || t == TY_DIR; }
 
+/* See types.h. */
+int ty_attr_store_has_op(TyKind t, const char *op, int boxed_recv) {
+  if (t == TY_STRING) return op && sp_streq(op, "+");
+  if (ty_is_array(t)) return !boxed_recv;
+  return ty_is_nil_void_or_unknown(t) || t == TY_POLY || t == TY_BOOL || t == TY_BIGINT || ty_is_int_or_float(t);
+}
+
 int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc) {
   if (!name) return 0;
   int kind = ty_object_protocol_kind(rt);
   if (argc == 0) {
     if (kind == 1)
-      return sp_streq(name, "frozen?") || sp_streq(name, "freeze") ||
+      return is_freeze_family(name) ||
              (ty_object_protocol_io(rt) && sp_streq(name, "to_s"));
     /* a Range is always frozen; Time and Tms carry no frozen bit, so neither
        question is answered for them */
@@ -590,7 +1188,7 @@ int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc)
   int is_equal = sp_streq(name, "equal?");
   int is_eql = sp_streq(name, "eql?");
   int is_case = sp_streq(name, "===");
-  int is_eq = is_case || sp_streq(name, "==") || sp_streq(name, "!=");
+  int is_eq = is_case || is_eq_or_ne(name);
   if (!is_eq && !is_eql && !is_equal) return 0;
   if (kind == 0) {
     /* the cross-family tier */
@@ -598,12 +1196,172 @@ int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc)
     if (ty_is_array(rt) && ty_is_array(at) && at != rt) return !is_equal;
     if (at == TY_POLY || at == TY_UNKNOWN || at == TY_VOID) return 0;
     if (ty_is_object(at) || ty_is_obj_array(at)) return 0;
+    /* Integer#eql? a Rational, a Complex or a Float: another class, never
+       eql (== compares their values) */
+    if (rt == TY_BIGINT && is_eql && (at == TY_RATIONAL || at == TY_COMPLEX || at == TY_FLOAT)) return 1;
     return ty_object_protocol_family(at) != ty_object_protocol_family(rt);
   }
   /* Proc#=== (a curried one too), Method#=== and Range#=== call, invoke or
      cover: not identity */
   if (is_case && (rt == TY_METHOD || rt == TY_CURRY || rt == TY_STR_RANGE)) return 0;
-  /* a by-value struct has no identity to compare */
-  if (kind == 2 && is_equal) return 0;
+  /* a by-value struct has no identity to compare; a Time is a reference */
+  if (kind == 2 && is_equal && rt != TY_TIME) return 0;
   return 1;
+}
+
+/* ty_traits (types.h): generated from the functions each column names by
+   spinel --dump-traits, and checked against them by --check-traits. */
+const TyTraits ty_traits[TY_TRAITS_N] = {
+#include "ty_traits.inc"
+};
+/* --int-overflow=promote holds a Rational boxed (infer_type), and a value
+   rendered as one may be the box already, a big Rational's: boxed through
+   sp_promote_rat_box, which boxes an sp_Rational and passes a box on. The
+   rest of the row is the table's. */
+int g_traits_promote = 0;
+const TyTraits ty_traits_promote_rational = {
+  "sp_Rational", "(sp_Rational){0}", "(sp_Rational){0}", NULL, "sp_promote_rat_box", NULL,
+  "sp_promote_rat_box($e)", NULL, NULL, "(*(sp_Rational *)($e).v.p)", "(*(sp_Rational *)($e).v.p)",
+  NULL, NULL, NULL, NULL, 0, 0, 1, 1, 3, 10, NULL, 0 };
+
+/* A builtin value's type, which lays out no instance variables: a String,
+   a number, true, false, nil, a Symbol, a Range (of any endpoints), a Random,
+   an Array or a Hash. */
+int ty_builtin_ivar_less(TyKind t) {
+  return t == TY_STRING || t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_NIL ||
+         t == TY_SYMBOL || t == TY_BIGINT || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ||
+         t == TY_TIME_RANGE || t == TY_OBJ_RANGE || t == TY_RANDOM || ty_is_array(t) || ty_is_hash(t);
+}
+
+/* Of those, the values whose identity Spinel keeps, so the runtime's map can
+   hold their ivars (sp_bivar_*): an Array, a Hash, a Random. An exception
+   is keyed too, though it is no ivar-less builtin: one of the program's
+   exception classes keeps its ivars in its own layout, so the reflection on
+   it dispatches by the runtime class (emit_exc_ivar_call), and only a copy
+   of it reads this predicate. */
+int ty_bivar_keyed(TyKind t) {
+  return t == TY_RANDOM || t == TY_EXCEPTION || t == TY_STRING || ty_is_array(t) || ty_is_hash(t);
+}
+
+int is_scalar_ret(TyKind t) {
+  /* a builtin kind's ty_traits row says (types.c); a user object and an
+     object array are pointers a method can return */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->scalar_ret : (ty_is_object(t) || ty_is_obj_array(t));
+}
+
+void *sp_xmalloc(size_t n) {
+  void *p = malloc(n ? n : 1);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  return p;
+}
+
+void *sp_xcalloc(size_t n, size_t sz) {
+  void *p = (n == 0 || sz == 0) ? calloc(1, 1) : calloc(n, sz);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  return p;
+}
+
+void *sp_xrealloc(void *ptr, size_t n) {
+  void *p = realloc(ptr, n ? n : 1);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  return p;
+}
+
+char *sp_xstrdup(const char *s) {
+  size_t len = strlen(s) + 1;
+  char *p = malloc(len);
+  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  memcpy(p, s, len);
+  return p;
+}
+
+void sp_name_drop(SpName *n) {
+  free(n->heap);
+  n->heap = NULL;
+}
+
+const char *sp_namef(SpName *n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(n->sb, sizeof n->sb, fmt, ap);
+  va_end(ap);
+  /* (the previous heap copy goes last: an argument may be it) */
+  char *old = n->heap;
+  n->heap = NULL;
+  if (r < 0) n->sb[0] = '\0';
+  else if ((size_t)r >= sizeof n->sb) {
+    n->heap = sp_xmalloc((size_t)r + 1);
+    va_start(ap, fmt);
+    vsnprintf(n->heap, (size_t)r + 1, fmt, ap);
+    va_end(ap);
+  }
+  free(old);
+  return n->heap ? n->heap : n->sb;
+}
+
+const char *sp_namecat(SpName *n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  const char *cur = sp_name_str(n);
+  if (r <= 0) return cur;
+  /* (formatted apart first: an argument may be the text being appended to) */
+  char *add = sp_xmalloc((size_t)r + 1);
+  va_start(ap, fmt);
+  vsnprintf(add, (size_t)r + 1, fmt, ap);
+  va_end(ap);
+  size_t have = strlen(cur), need = have + (size_t)r + 1;
+  if (!n->heap && need <= sizeof n->sb) memcpy(n->sb + have, add, (size_t)r + 1);
+  else {
+    char *h = sp_xmalloc(need);
+    memcpy(h, cur, have);
+    memcpy(h + have, add, (size_t)r + 1);
+    free(n->heap);
+    n->heap = h;
+  }
+  free(add);
+  return sp_name_str(n);
+}
+
+/* The one copy of a name, kept for the run (a mangled name too long for
+   the static buffer its maker returns otherwise) */
+const char *sp_name_keep(const char *s) {
+  static char **tab; static size_t cap, n;
+  if (n * 2 >= cap) {
+    size_t ncap = cap ? cap * 2 : 64;
+    char **nt = sp_xcalloc(ncap, sizeof *nt);
+    for (size_t i = 0; i < cap; i++) {
+      if (!tab[i]) continue;
+      size_t h = 5381;
+      for (const char *p = tab[i]; *p; p++) h = h * 33 + (unsigned char)*p;
+      size_t j = h & (ncap - 1);
+      while (nt[j]) j = (j + 1) & (ncap - 1);
+      nt[j] = tab[i];
+    }
+    free(tab); tab = nt; cap = ncap;
+  }
+  size_t h = 5381;
+  for (const char *p = s; *p; p++) h = h * 33 + (unsigned char)*p;
+  size_t j = h & (cap - 1);
+  while (tab[j]) {
+    if (strcmp(tab[j], s) == 0) return tab[j];
+    j = (j + 1) & (cap - 1);
+  }
+  tab[j] = sp_xstrdup(s);
+  n++;
+  return tab[j];
+}
+
+void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz) {
+  int nc = *cap > 0 ? *cap : (init > 0 ? init : 8);
+  while (nc < need) nc = nc <= INT_MAX / 2 ? nc * 2 : need;
+  if (elem_sz > 0 && (size_t)nc > SIZE_MAX / elem_sz) {
+    fprintf(stderr, "spinel: out of memory\n");
+    exit(1);
+  }
+  void *p = sp_xrealloc(ptr, (size_t)nc * elem_sz);
+  *cap = nc;
+  return p;
 }

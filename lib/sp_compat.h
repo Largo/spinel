@@ -81,10 +81,26 @@
 # define SP_COLD
 #endif
 
+/* On a header function the program may not call. gcc at -O0 writes out
+   every static function a unit defines, called or not, and only an inline
+   one waits for a caller: hello world compiled 1,153 functions.
+   clang, and gcc when optimizing, leave an uncalled one out by themselves,
+   and there `inline` would move what gets inlined, so the word is given to
+   gcc at -O0 alone. That gcc inlines nothing it is not forced to, so
+   noinline asks it for nothing, and it warns where a function is both. */
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__OPTIMIZE__)
+# define SP_O0_INLINE inline
+# define SP_NOINLINE
+#else
+# define SP_O0_INLINE
+#endif
+
+#ifndef SP_NOINLINE
 #if SP_HAS_ATTRIBUTE(noinline) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(3, 1))
 # define SP_NOINLINE __attribute__((noinline))
 #else
 # define SP_NOINLINE
+#endif
 #endif
 
 /* `inline` stays: only the forcing is a hint. The generated C spells it
@@ -96,10 +112,31 @@
 #endif
 #define SP_INLINE inline SP_ALWAYS_INLINE
 
+/* A function the runtime archive defines whose body a generated unit keeps for
+   inlining: gnu_inline's `extern inline` hands the body to the optimizer and
+   never writes out a copy, so where the unit does not inline it (at -O0, or
+   where the call is not worth it) the unit calls the archive's one, and a
+   unit that never calls it compiles nothing for it. Without the attribute,
+   SP_HAVE_ARCHIVE_INLINE is 0 and the header leaves the body out. */
+#if SP_HAS_ATTRIBUTE(gnu_inline) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 2))
+# define SP_ARCHIVE_INLINE extern inline __attribute__((gnu_inline))
+# define SP_HAVE_ARCHIVE_INLINE 1
+#else
+# define SP_HAVE_ARCHIVE_INLINE 0
+#endif
+
 #if SP_HAS_ATTRIBUTE(unused) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(3, 0))
 # define SP_UNUSED __attribute__((unused))
 #else
 # define SP_UNUSED
+#endif
+
+/* A program class's struct (codegen.c emit_class_struct): read through a
+   parent's or a child's type, which shares its prefix (#8673) */
+#if SP_HAS_ATTRIBUTE(may_alias) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(3, 3))
+# define SP_MAY_ALIAS __attribute__((may_alias))
+#else
+# define SP_MAY_ALIAS
 #endif
 
 #if SP_HAS_ATTRIBUTE(format) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(3, 0))
@@ -154,6 +191,35 @@
 # define SP_CPU_RELAX() __asm__ __volatile__("yield" ::: "memory")
 #else
 # define SP_CPU_RELAX() ((void)0)
+#endif
+
+/* ---- instruction-set extensions ----
+   A function compiled for instructions the rest of the build does not assume
+   carries the target attribute, and its caller asks the CPU before calling
+   it. Where the macro is 0 the function is not compiled and the caller keeps
+   its portable C; SP_PORTABLE takes that side everywhere. */
+
+/* The x86-64 SHA extensions, with the SSSE3 and SSE4.1 their block function
+   shuffles and blends with. <immintrin.h> has the intrinsics, <cpuid.h> the
+   question. */
+#if !defined(SP_PORTABLE) && defined(__x86_64__) && SP_HAS_ATTRIBUTE(target) && defined(__has_include)
+# if __has_include(<immintrin.h>) && __has_include(<cpuid.h>)
+#  define SP_HAVE_X86_SHA 1
+#  define SP_TARGET_X86_SHA __attribute__((target("sha,sse4.1")))
+# endif
+#endif
+#if !defined(SP_HAVE_X86_SHA)
+# define SP_HAVE_X86_SHA 0
+#endif
+
+/* This path uses only features guaranteed by the compilation target. */
+#if !defined(SP_PORTABLE) && defined(__AARCH64EL__) && defined(__ARM_FEATURE_SHA2) && defined(__ARM_NEON) && defined(__has_include)
+# if __has_include(<arm_neon.h>)
+#  define SP_HAVE_ARM_SHA2 1
+# endif
+#endif
+#ifndef SP_HAVE_ARM_SHA2
+# define SP_HAVE_ARM_SHA2 0
 #endif
 
 /* ---- attributes with a meaning: no silent fallback ---- */
@@ -307,6 +373,17 @@ static inline int sp_popcount64_fallback(uint64_t x) {
 # define SP_POPCOUNT64(x) sp_popcount64_fallback((uint64_t)(x))
 #endif
 
+#if SP_HAS_BUILTIN(__builtin_bswap64) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 3))
+# define SP_BSWAP64(x) __builtin_bswap64((uint64_t)(x))
+#else
+static inline uint64_t sp_bswap64_fallback(uint64_t x) {
+  x = ((x & 0x00000000FFFFFFFFULL) << 32) | ((x & 0xFFFFFFFF00000000ULL) >> 32);
+  x = ((x & 0x0000FFFF0000FFFFULL) << 16) | ((x & 0xFFFF0000FFFF0000ULL) >> 16);
+  return ((x & 0x00FF00FF00FF00FFULL) << 8) | ((x & 0xFF00FF00FF00FF00ULL) >> 8);
+}
+# define SP_BSWAP64(x) sp_bswap64_fallback((uint64_t)(x))
+#endif
+
 /* ---- 128-bit integers ---- */
 
 #if !defined(SP_PORTABLE) && defined(__SIZEOF_INT128__)
@@ -326,7 +403,7 @@ __extension__ typedef unsigned __int128 sp_uint128;
 
 /* The threaded runtime needs them for its correctness, not its speed, so
    SP_PORTABLE keeps them there: its fallback is the single-threaded one. */
-#if defined(SP_PORTABLE) && !defined(SP_THREADS)
+#if (defined(SP_PORTABLE) || defined(SP_NO_SIGNALS)) && !defined(SP_THREADS)
 # define SP_ATOMICS_BUILTIN 0
 #elif SP_HAS_BUILTIN(__atomic_load_n) || SP_GNUC_PREREQ(4, 7) || defined(__clang__) || \
       (defined(SP_THREADS) && defined(__GNUC__))
@@ -394,7 +471,6 @@ static inline uint64_t sp_atomic_and_fallback(uint64_t *p, uint64_t v) { uint64_
    - __attribute__((cleanup)) on the GC root and regexp frame guards
      (SP_GC_SAVE / SP_GC_ROOT*, sp_re_frame), which pop at every scope exit;
    - __COUNTER__ in the guard names, and __typeof__ in a few spliced temps;
-   - SP_FLOAT_NIL_CONST, a NaN with a payload as a constant expression;
    - __attribute__((constructor)) hooks (SP_CONSTRUCTOR above);
    - an asm label (`__asm__("sym")`) on --ffi declarations;
    - the fiber context switch, written in asm per architecture. */

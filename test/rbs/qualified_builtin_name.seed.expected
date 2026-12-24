@@ -1,0 +1,25 @@
+class Jobs
+class Jobs::Store
+class Jobs::Store::String
+meth value string -
+class Jobs::Store::Integer
+meth count int -
+class Jobs::Store::Array
+meth first - -
+class Jobs::Store::Hash
+meth fetch - -
+class Jobs::Ticket
+meth code obj_Jobs::Store::String -
+meth total obj_Jobs::Store::Integer -
+meth label string -
+meth rows - -
+meth table - -
+meth ids int_array -
+meth counts sym_poly_hash -
+class RowArray
+meth first - -
+class Plain
+meth name string -
+meth size int -
+meth rows - -
+meth ids int_array -

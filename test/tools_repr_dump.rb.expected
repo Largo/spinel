@@ -1,0 +1,26 @@
+const LIMIT: scalar ty=int
+const Pt: none ty=unknown
+cvar Tally @@made: scalar ty=int
+gvar $log: ptr ty=str_array
+ivar Buf @hits: scalar ty=int
+ivar Buf @s: ptr ty=string handle
+ivar Pt @x: scalar ty=int
+ivar Pt @y: scalar ty=int
+local <main> buf: ptr ty=obj:Buf
+local <main> bump: ptr ty=proc may_nil
+local <main> gaps: ptr ty=int_array elem_nil
+local <main> mixed: boxed ty=poly
+local <main> range: struct ty=range
+local <main> seen: scalar ty=int cell=heap
+local Buf#peek t: ptr ty=string handle
+local pair_at a: boxed ty=poly may_nil arr_or_nil
+param Buf#initialize n: scalar ty=int
+param find a: ptr ty=int_array
+param find x: scalar ty=int
+param pair_at n: scalar ty=int
+ret Buf#initialize: none ty=int
+ret Buf#peek: opt ty=int may_nil
+ret Tally.add: scalar ty=int
+ret find: opt ty=int may_nil
+ret pair_at: boxed ty=poly
+repr_diff (--dump-repr): 0 slots became String buffers (strbuf), 0 became boxed, 0 left a by-value layout, 0 other changes, in 0 of 1 programs

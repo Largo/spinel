@@ -154,4 +154,22 @@ class TomlDoc
     return [] if joined == ""
     joined.split("\n")
   end
+
+  # the tables that set a key, "" (the keys ahead of the first table)
+  # included; a [[base]] entry is "base.<i>"
+  def table_names
+    names = []
+    @keys.each_key do |table|
+      names.push(table) if @keys[table] != ""
+    end
+    names.sort
+  end
+
+  def tables(prefix)
+    names = []
+    @keys.each_key do |table|
+      names.push(table) if table.start_with?(prefix + ".")
+    end
+    names.sort
+  end
 end

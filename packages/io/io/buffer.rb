@@ -77,9 +77,12 @@ module IOBufferPackage
   native_method :__set_i,   [:int, :int, :int], :int, "sp_IOBuffer_set_i"
   native_method :__set_f,   [:int, :int, :float], :int, "sp_IOBuffer_set_f"
   native_method :__set_v,   [:int, :int, :any], :int, "sp_IOBuffer_set_v"
+  native_method :__check_writable, [], :self, "sp_IOBuffer_check_writable"
   native_method :__lock,    [], :self, "sp_IOBuffer_lock"
   native_method :__unlock,  [], :self, "sp_IOBuffer_unlock"
   native_method :__become_for, [:string], :self, "sp_IOBuffer_become_for"
+  native_method :__borrow_string, [:string], :self, "sp_IOBuffer_borrow_string"
+  native_method :__end_borrow, [], :self, "sp_IOBuffer_end_borrow"
   # The IO integration: the Ruby-side read/write/pread/pwrite below hold the
   # lock around these; a negative length or size stands for nil.
   native_method :__read_io,   [:any, :int, :int], :int, "sp_IOBuffer_read_io"
@@ -108,21 +111,26 @@ class IO::Buffer
   DEFAULT_SIZE = 65536
   PAGE_SIZE = IOBufferPackage.__page_size
 
-  # IO::Buffer.for(string) answers a READONLY copy of the string's bytes.
-  # CRuby's is a zero-copy view; Spinel strings are immutable, so a copy is
-  # observably the same -- except the BLOCK form, whose whole point is
-  # writing through into the String. That cannot be represented here, so it
-  # refuses loudly rather than silently dropping the writes.
+  # With a block, lend the String's current bytes for the duration of
+  # the yield. The non-block form keeps its read-only snapshot.
   def self.for(string)
-    if block_given?
-      raise NotImplementedError, "IO::Buffer.for with a block (writing through into the String) is not supported"
+    return new(0).__become_for(string) unless block_given?
+
+    owner = new(0)
+    buffer = owner.__borrow_string(string)
+    begin
+      yield buffer
+    ensure
+      owner.__end_borrow
+      buffer.free
     end
-    new(0).__become_for(string)
   end
 
-  # IO::Buffer.map(file, size = nil, offset = 0, flags = READONLY): a view
-  # of the file through mmap (munmap'd by the finalizer; resize refused).
-  def self.map(file, size = nil, offset = 0, flags = READONLY)
+  # IO::Buffer.map(file, size = nil, offset = 0, flags = 0): a view of the
+  # file through mmap (munmap'd by the finalizer; resize refused). As in
+  # CRuby the default is a writable shared mapping, so a file opened
+  # read-only needs READONLY.
+  def self.map(file, size = nil, offset = 0, flags = 0)
     new(0).__become_map(file, size.nil? ? -1 : size, offset, flags)
   end
 
@@ -150,15 +158,18 @@ class IO::Buffer
     end
   end
 
-  # The BLOCK form only: without a block CRuby answers LocalJumpError (after
-  # taking the lock -- observable, so mirrored). NO ensure: in CRuby an
-  # exception out of the block leaves the buffer locked.
+  # The BLOCK form only: without a block CRuby answers LocalJumpError. The
+  # lock is taken first (an already locked buffer raises LockedError), and
+  # released on the way out, by an exception or a missing block too, as
+  # Ruby 4.0.7 does; 4.0.4 left it locked.
   def locked
     __lock
-    raise LocalJumpError, "no block given" unless block_given?
-    result = yield self
-    __unlock
-    result
+    begin
+      raise LocalJumpError, "no block given" unless block_given?
+      yield self
+    ensure
+      __unlock
+    end
   end
 
   # One read(2) / write(2) / pread(2) / pwrite(2) against `io`, answering
@@ -246,22 +257,27 @@ class IO::Buffer
     acc
   end
 
+  # Answers the offset past the last value, as set_value does. The buffer
+  # is checked first (read-only, an invalidated slice), then the types, the
+  # offset (so an empty list at a negative one raises too) and the values,
+  # in CRuby's order.
   def set_values(types, offset, values)
+    __check_writable
     unless types.is_a?(Array)
       raise ArgumentError, "Argument buffer_types should be an array!"
     end
+    raise ArgumentError, "Offset can't be negative!" if offset < 0
     unless values.is_a?(Array)
       raise ArgumentError, "Argument values should be an array!"
     end
     if types.size != values.size
       raise ArgumentError, "Argument buffer_types and values should have the same length!"
     end
-    total = 0
     i = 0
     while i < types.size
-      total += set_value(types[i], offset + total, values[i])
+      offset = set_value(types[i], offset, values[i])
       i += 1
     end
-    total
+    offset
   end
 end

@@ -1,0 +1,5 @@
+"wrong number of arguments (given 2, expected 0..1)"
+ArgumentError
+"a"
+[:r, :a]
+1..2

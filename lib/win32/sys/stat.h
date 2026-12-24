@@ -96,6 +96,10 @@ int sp_w32_utimensat(int dirfd, const char *path, const struct timespec ts[2], i
 }
 #endif
 
+/* an older MinGW-w64 (v11, the cross toolchains Debian and Ubuntu ship)
+   spells these as macros of its own under _FILE_OFFSET_BITS=64 */
+#undef stat
+#undef fstat
 #define stat  sp_w32_stat
 #define lstat sp_w32_lstat
 #define fstat sp_w32_fstat

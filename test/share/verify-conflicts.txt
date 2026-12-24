@@ -1,0 +1,2 @@
+# Exact conflicts on master plus the sharing checker corrections. Remove when fixed.
+# A * key is only a program-independent iterator-table diagnostic.

@@ -41,6 +41,28 @@ module SQL
 end
 ```
 
+The name may also be a library file name, a path, or an Array of
+candidates, as the ffi gem takes them:
+
+- a file name (`"libturbojpeg.so.0"`, `"libz.1.dylib"`) links that file:
+  `-l:<file>` for GNU ld and lld, which reaches a library installed
+  without its development link; on macOS, whose system libraries link from
+  the SDK's stubs, the `-l` of its base name (`-lz`);
+- a path (`"/opt/x/lib/libfoo.so"`) goes to the linker as it is;
+- an Array (`["libz.1.dylib", "z"]`) links the first candidate this machine
+  has a library file for, or the first one when it has none.
+
+Each name is a compile-time string, folded as `ffi_cflags` folds its
+argument: a literal, adjacent literals, `String#+`, `__dir__`, or
+`File.expand_path` of those, so a library beside the source is
+`ffi_lib File.expand_path("lib/libfoo.so", __dir__)`; with no base,
+`File.expand_path` is relative to the working directory of the compile,
+where the link runs. A name that does not fold (one read from a variable or
+`ENV`) is a compile error, every candidate of an Array included; under
+`require "ffi"` a module that `extend`s `FFI::Library` takes such a name at
+run time instead. The ffi gem's constants (`FFI::Library::LIBC`) name
+what every program links already, alone or as an Array's only candidates.
+
 ### `ffi_cflags "..."`
 
 Declares cflags (include dirs, defines, link-search paths) needed for
@@ -77,6 +99,19 @@ generated program's function bodies. Use `ffi_cflags` and `ffi_lib` for any
 headers and libraries it needs. Because this is native C, it has the same trust
 and portability implications as a package-carried `.c` file.
 
+Under `SP_USE_FLOAT32` (a Float as a C float, `lib/sp_types.h`), a `<math.h>`
+function the fragment calls with a float is its float version, as `<tgmath.h>`
+has it (`lib/sp_float32_math.h`); with a double it is the double one. The specs
+keep their C types: `:double` is a double, `:float_array` a `const double *`
+(there a double copy of the Array, made for the call).
+
+An `ffi_func` does not declare its function for the fragment: its `extern` is
+under a private name (see below). A fragment that calls a C function, an
+`ffi_func`'s included, declares it itself or includes the header that does,
+and may use the header's own types (`FILE *`, `char *`) whatever the specs say.
+A call to a function nothing declares is a build error, not a call C would
+take to return `int`, which cuts a returned pointer to its lower half.
+
 ### `ffi_func :name, [arg_types], ret_type`
 
 Declares a C function callable as `Module.name(...)`.
@@ -105,7 +140,7 @@ Recognized type specs:
 | `:double` | `double` | `float` |
 | `:bool` | `int` | `bool` |
 | `:str` | `const char *` | `string` (NUL-terminated) |
-| `:binstr` | `const char *` | `string` (binary-safe, return only) |
+| `:binstr` | `const char *` | `string` (a return is binary-safe) |
 | `:ptr` | `void *` | `ptr`; an argument also takes an `IO::Buffer` (its base address) |
 | `:float_array` | `const double *` | `Array<Float>` (`.data` pointer) |
 | `:int_array` | `const int64_t *` | `Array<Int>` (`.data` pointer) |
@@ -113,7 +148,21 @@ Recognized type specs:
 
 All integer types collapse to `sp_int` (int64) inside Spinel and are
 cast to the declared C type at the call boundary. Floats collapse to
-`double` the same way.
+`double` the same way. A nullable Integer passed where a C integer type
+is declared goes through `sp_oint_arg`, which raises the
+`no implicit conversion from nil to integer` TypeError for nil and passes
+every other value, `INT64_MIN` included.
+
+The other direction, the C contract header `--ext-entry` emits for a
+kernel's exported methods (see [spin.md](spin.md)), spells a nullable
+Integer or Float -- a parameter the kernel is also called with `nil`, a
+return that can be `nil` -- as `sp_oint` / `sp_ofloat` rather than
+`sp_int` / `sp_float`: a struct of the machine word and a nil flag
+(`{ sp_int v; sp_bool nil; }`), built with `sp_oint_of(v)` or
+`sp_oint_nil()` and read through `.nil` and `.v`. No bit pattern of the
+word means nil, so `INT64_MIN` and a NaN of any payload cross the
+boundary as values. A parameter or return the analysis never sees `nil`
+reach stays a plain `sp_int` / `sp_float`.
 
 The function's `extern` is built from these C types and declared under a
 private name that an asm label binds to the real symbol, so it can't
@@ -131,11 +180,16 @@ redirected variant, name it with the ffi gem's rename form,
 `attach_function :fopen, :fopen64, [:string, :string], :pointer`.
 
 `:str` builds the result String by `strlen`, so it stops at the first
-embedded NUL. `:binstr` is a return-only variant that builds a
-binary-safe String of an exact byte count instead (it reads
-`sp_ffi_bin_len`, which the callee sets to the exact byte count
-just before returning), so embedded NUL bytes are preserved. Use it for
-binary socket reads or raw digests where `:str` would truncate.
+embedded NUL. As a return, `:binstr` builds a binary-safe String of an
+exact byte count instead (it reads `sp_ffi_bin_len`, which the callee
+sets to the exact byte count just before returning), so embedded NUL
+bytes are preserved. Use it for binary socket reads or raw digests where
+`:str` would truncate.
+
+As an argument or an `ffi_callback` parameter, `:binstr` (and the ffi
+gem's `:string`) is the same as `:str`: a `const char *`. nil passes
+NULL and a non-String raises `TypeError`. The length is not part of it,
+so pass the bytesize separately as `:size_t` if the bytes may hold NUL.
 
 `:float_array` / `:int_array` hand the C side a pointer to the Spinel
 Array's contiguous storage (`.data`). Length is **not** part of the
@@ -158,8 +212,75 @@ the call runs does not wait for it to return (otherwise every other worker
 waits at the barrier until it does), and a collection in progress is
 waited out on the way back. The arguments are evaluated before the call
 leaves. The bracket costs a scheduler lock round trip, so it is for calls
-that block, not for every call; a callback-taking or variadic function
-keeps the plain call. The single-threaded runtime ignores the keyword.
+that block, not for every call; a variadic function keeps the plain call.
+The single-threaded runtime ignores the keyword.
+
+The worker itself stays in the call: `blocking: true` frees the other
+workers from waiting for it, not the green threads that share it. A thread
+stays for life on the worker it first ran on ([thread.md](thread.md)), so
+the others there wait while the call runs C, as under `SPINEL_WORKERS=1`.
+They run again whenever the call is back in Ruby and that Ruby waits: an
+`ffi_callback` (below) that sleeps or waits on I/O parks its thread, and the
+worker runs the others until the callback resumes. With
+`SPINEL_WORKERS=2`, every thread started by a main that only joins runs on
+the one helper, so one long call there (a SQLite
+step waiting on a lock, a resolver that does not answer) holds every other
+thread for as long. More workers spread the threads over more helpers;
+waiting in Ruby instead (a `sleep`, or an I/O wait) parks the thread in the
+scheduler and frees the worker, and so does `offload: true` (below).
+
+An `ffi_callback` from inside such a call comes back into the world for the
+method and goes out again when it has returned. That holds for one handed to
+the call and for one handed to C earlier, as an event loop calls back what was
+registered with it, so `[NSApp run]` can be declared blocking while its timers
+run Ruby. The method runs like any other: it allocates, starts threads and
+raises, and a raise unwinds out of the call as it does from a plain one. A
+String result crosses the callback boundary as borrowed bytes. A `:str`
+callback returns a C string. A `:binstr` callback also sets `sp_ffi_bin_len`
+to the byte length, including any embedded NUL. A nil result returns NULL
+and sets the binary length to zero. Keep the Ruby String alive while C uses
+the borrowed bytes. An operation that mutates the String can replace its
+buffer. Copy the bytes before reentering such an operation if C needs to
+retain them, using the reported byte count for `:binstr`.
+
+### `offload: true` (Spinel's own)
+
+A trailing `offload: true` runs the C function on another OS thread, one of
+a pool the runtime keeps for these calls, while the calling thread waits for
+it as it waits for I/O: its worker runs the other threads meanwhile, as CRuby
+runs other threads while a call is outside the GVL.
+
+```ruby
+ffi_func :sqlite3_step, [:ptr], :int, offload: true
+```
+
+**This is not the ffi gem's or Fiddle's behaviour.** CRuby runs a call that
+releases the GVL on the thread that called it; here the C function runs on a
+different OS thread from the Ruby thread, and from one call to the next.
+Declare a function `offload: true` only when nothing in it depends on the
+thread it runs on:
+
+- state C keeps per thread is the offload thread's, not the caller's:
+  OpenSSL's error queue (`ERR_get_error` in a later call sees nothing),
+  thread-local variables of the library, an OpenGL context, a GUI toolkit
+  that must be called from the thread that made its objects;
+- a lock taken in one offloaded call and released in another is released by
+  another thread;
+- the other threads now run while the call runs, so a library object two
+  threads share must be safe to use from both (CRuby has the same rule).
+
+`errno` is the exception: the value the call left is set on the caller's
+thread when it returns. Each call costs a hand-off to the pool and back, so
+it is for calls that wait, not for short ones. `offload: true` implies
+`blocking: true` (a collection does not wait for the call). A `#raise` or
+`#kill` sent to the waiting thread is delivered once the call has returned.
+A variadic function, and a program with an `ffi_callback` (the offload thread
+cannot run Ruby), are refused. A callback a bundled package declares counts
+only once the program reaches the call that registers it, and one it declares
+`package_only: true` (OpenSSL's ALPN, SNI and `verify_callback` callbacks, which
+C calls back only inside the package's own handshake) refuses only an offload a
+package declares, not the program's own. Without the threaded runtime the call
+runs in place.
 
 ### Passing an `IO::Buffer`
 
@@ -252,14 +373,30 @@ only need a few fields, or for reading back what a C function wrote
 into a buffer you handed it.
 
 The width suffix is one of `u8`, `u16`, `u32`, `u64`, `i8`, `i16`,
-`i32`, `i64`, and it is the width of the load: `ffi_read_u8` reads one
-byte, not four. A signed suffix sign-extends. `ffi_read_ptr` reads a
-`void *`. Any other suffix is refused at the call site rather than
-guessed at.
+`i32`, `i64`, `f32`, `f64`, and it is the width of the load: `ffi_read_u8`
+reads one byte, not four. A signed suffix sign-extends. `f32` reads a C
+`float` and `f64` a `double`, and both answer a Float; every other width
+answers an Integer. `ffi_read_ptr` reads a `void *`. Any other suffix is
+refused at the call site rather than guessed at.
 
 `ffi_write_<width> :name, <offset>` / `ffi_write_ptr` is the mirror
 image: `Module.name(buf, val)` stores `val` at `offset` and returns it,
-with the same suffixes and the same widths.
+with the same suffixes and the same widths. `ffi_write_f32` and
+`ffi_write_f64` take a Float or an Integer, as a `:double` argument does,
+and return the value as stored: `ffi_write_f32` gives back 0.1 rounded to a
+`float`.
+
+```ruby
+# getloadavg(3) fills an array of three doubles.
+module Load
+  ffi_func :getloadavg, [:ptr, :int], :int
+  ffi_buffer :avg, 24
+  ffi_read_f64 :one_minute, 0
+end
+
+Load.getloadavg(Load.avg, 3)
+puts Load.one_minute(Load.avg)
+```
 
 Applied to a declared `ffi_buffer`, the access is bounds-checked while
 compiling: `offset + width` past the buffer's size is refused at the call
@@ -297,12 +434,55 @@ puts M.Point_get_x(pt)     # => 3
 A struct pointer is a `:ptr`, so it can be handed to any `ffi_func`
 argument declared that way -- which is how a C function fills one in.
 
+An optional third argument names a header declaring an existing C typedef.
+For example, `ffi_struct :div_t, [[:rem, :int]], "stdlib.h"` uses the full
+layout of `div_t` and exposes only its remainder. Use the exact C types
+of the selected fields. The C compiler checks each with C11 `_Generic`,
+so a typed pointer cannot be declared as `:ptr` (void pointer).
+The header is included in the generated translation unit. Avoid conflicting
+extern declarations. As with other structs, free each allocated pointer.
+
+#### Passing a struct by value
+
+An `ffi_func` argument or return spec that names an `ffi_struct` of the
+same module passes that struct **by value**, the way raylib takes its
+`Color`, `Vector2` and `Rectangle`. The struct may be declared before or
+after the function.
+
+```ruby
+module RL
+  ffi_lib "raylib"
+  ffi_struct :Color,   [[:r, :uint8], [:g, :uint8], [:b, :uint8], [:a, :uint8]]
+  ffi_struct :Vector2, [[:x, :float], [:y, :float]]
+  ffi_func :ClearBackground,  [:Color], :void
+  ffi_func :GetMousePosition, [],       :Vector2
+end
+
+bg = RL.Color_new
+RL.Color_set_a(bg, 255)
+RL.ClearBackground(bg)          # C gets the Color itself
+pos = RL.GetMousePosition       # a fresh Vector2, read with Vector2_get_x
+```
+
+The Ruby side still holds the struct's pointer: an argument is a pointer
+as `Name_new` answers it, and C is handed the struct it points at (`nil`
+raises `TypeError`). A returned struct is copied into a fresh `malloc`'d
+one and its pointer is the answer. Like `Name_new`'s, it is not
+GC-tracked; `free` it (an `ffi_func :free, [:ptr], :void`) when a loop
+calls such a function every frame. The C compiler lays the struct out and
+applies the target ABI (registers, or memory for a large struct), since
+the extern is declared with the struct type itself. `offload: true` is
+refused on such a function.
+
 ### `ffi_callback :name, [arg_types], ret_type`
 
 Declares a C function-pointer type usable as an `ffi_func` argument spec.
 Passing `method(:some_method)` to an argument of that type compiles a
 trampoline that converts the C arguments, calls the method, and converts the
 result back, so a Ruby method can be handed to a C API that takes a callback.
+A `:str` parameter reaches the method as a new String holding a copy of the
+bytes C passed, or nil for NULL: the method may change it, and C's buffer
+stays as it was.
 
 ```ruby
 module L
@@ -363,7 +543,8 @@ yourself.
 ## Limitations
 
 Scalars, strings, opaque pointers, integer constants, raw byte buffers,
-struct declarations and callbacks are covered. Not supported yet:
+struct declarations (by pointer or by value) and callbacks are covered.
+Not supported yet:
 
 - **No variadic C functions** (`printf(...)`). Use Spinel's built-in
   `printf` if you want formatted output.
@@ -399,7 +580,13 @@ and nothing else.
 The package needs the system libffi where spinel is built (like openssl, it
 is probed for). Without it, `require "ffi"` stays a no-op and an `extend
 FFI::Library` module is read by the compile-time DSL, which accepts the
-gem's spellings for the literal cases.
+gem's spellings for the literal cases: `:pointer` (and the `:buffer_*`
+kinds) is the DSL's `:ptr`, whose class is `FFI::Pointer` but which has
+none of the gem's methods (`null?`, `read_string`), and which is `nil` when
+the C function answers NULL. The compile says so once
+on its standard error (`spinel: note: require "ffi": packages/ffi/sp_ffi.o
+is not built, ...`), so a program written for the gem knows which layer it
+got.
 
 ## Fiddle (`require "fiddle"`)
 

@@ -3,13 +3,20 @@ name: CI
 on:
   push:
     branches: [master]
+    # No job here builds or reads the directory fluxpinel; fluxpinel.yml
+    # runs its checks. A push that only touches it starts no run here, so
+    # it takes no macOS runner.
+    paths-ignore:
+      - 'fluxpinel/**'
   pull_request:
     branches: [master]
     # A PR that only touches docs or top-level markdown never affects the
-    # compiler, runtime, or tests; skip CI for it entirely.
+    # compiler, runtime, or tests; skip CI for it entirely. The same holds
+    # for a PR that only touches the directory fluxpinel.
     paths-ignore:
       - 'docs/**'
       - '*.md'
+      - 'fluxpinel/**'
 
 # One run per branch at a time: a push that supersedes a queued or running
 # run cancels it. Every run was 13 jobs against a small runner pool, and a
@@ -36,17 +43,18 @@ jobs:
   # Slice 1 of each lane carries the C-side test legs, the property gates,
   # the benchmarks and optcarrot.
   posix:
-    name: ${{ matrix.os }} / ${{ matrix.cc }} (${{ matrix.shard }}/${{ matrix.nshards }})
+    # The slice shows in the name only when the corpus is split.
+    name: ${{ matrix.os }} / ${{ matrix.cc }}${{ matrix.nshards > 1 && format(' ({0}/{1})', matrix.shard, matrix.nshards) || '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      # A pull request runs one job: the clang lane, the whole corpus at -O0.
-      # A PR is checked where the maintainer's own gate (gcc, with the
-      # property gates, benchmarks and optcarrot) is not, and every lane --
-      # gcc, clang, macOS, -m32 and wasm -- runs again on the merge commit,
-      # which is where the rest is caught and fixed. With a few dozen PRs
-      # open at once the runner pool, not a job's length, set the latency,
-      # and each PR held four jobs of it. The macOS runners are the fewest,
+      # A pull request runs one short job: the clang build, the pre-commit
+      # checks, the tests the PR adds or changes, and one 64th of the corpus.
+      # It ran the whole corpus until 2026-12-24, 40 to 60 minutes a run; at
+      # more than 400 runs a day that held the whole runner pool, and no run
+      # on master finished. The maintainer's checks run many more tests on a
+      # PR before it is merged, and every lane -- gcc, clang, macOS, -m32 and
+      # wasm -- runs on master. The macOS runners are the fewest,
       # so that lane stays on master pushes (its queue was 16 minutes at the
       # median and over an hour at the tail when every PR ran it).
       matrix:
@@ -80,7 +88,11 @@ jobs:
       # Keep the server alive across steps. See the pre-start step below.
       SCCACHE_IDLE_TIMEOUT: "0"
     steps:
+      # Two commits deep: a pull request's checkout is its merge commit, and
+      # the pre-commit check below compares it with its first parent.
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
 
       - name: Set up sccache
         uses: mozilla-actions/sccache-action@v0.0.10
@@ -105,6 +117,20 @@ jobs:
         with:
           ruby-version: "4.0"
 
+      # The runner image has no lld; the default bfd link was ~40% of each test's clang call.
+      - name: Install lld (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y -qq lld >/dev/null && ld.lld --version
+
+      # The pre-commit hook's checks (tools/gate.rb check) on what the pull
+      # request changes: the merge commit against its first parent, the base
+      # it merges into. A commit made without the hook reached master past
+      # them, and the next contributor's hook then refused a merge of master
+      # it did not write. It needs no build, so it runs first and fails fast.
+      - name: Check the change as the pre-commit hook does
+        if: github.event_name == 'pull_request'
+        run: ruby tools/gate.rb check-range HEAD^1 HEAD
+
       # coreutils is NOT preinstalled on the macOS runners, so `timeout` and
       # `gtimeout` were both absent and the whole suite ran with no time limit:
       # one hanging test held the job until GitHub's six-hour cap instead of
@@ -121,13 +147,79 @@ jobs:
         run: make deps
 
       - name: Build (parse + regexp + spinelc)
-        run: make -j$(getconf _NPROCESSORS_ONLN) all
+        id: build
+        run: |
+          SECONDS=0
+          make -j"$(getconf _NPROCESSORS_ONLN)" all
+          echo "seconds=$SECONDS" >> "$GITHUB_OUTPUT"
+
+      # Runner load and cache hits vary, so timing is informational and never
+      # decides whether a change passes.
+      - name: Report compile times
+        if: github.event_name == 'push' && matrix.os == 'ubuntu-latest' && matrix.cc == 'clang' && matrix.shard == 1
+        continue-on-error: true
+        env:
+          BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
+        run: |
+          {
+            echo '### Compile times (Linux / Clang)'
+            echo "Parallel make all with sccache: ${BUILD_SECONDS}s wall time."
+            echo
+            echo 'Ruby to C on generated inputs. The emit time includes analysis.'
+            echo
+            echo '```'
+            ruby tools/compile_scale.rb 50 100
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The result cache (tools/result_cache.sh), kept across runs as the
+      # overflow lanes keep it: a program whose C, runtime headers and flags
+      # match a run that passed is not compiled or run again. One entry per
+      # lane; the slices a lane rotates through share it. A push that edits
+      # a header under lib/ or packages/ misses every entry and runs its
+      # slice, as before.
+      - name: Restore the result cache
+        uses: actions/cache@v6
+        with:
+          path: build/result-cache
+          key: result-cache-${{ matrix.os }}-${{ matrix.cc }}-${{ github.run_id }}
+          restore-keys: result-cache-${{ matrix.os }}-${{ matrix.cc }}-
+
+      # Without the last run's seconds, TEST_HEAVY is empty and the slowest programs start last, alone.
+      - name: Restore the test times
+        uses: actions/cache@v6
+        with:
+          path: build/test-times
+          key: test-times-${{ matrix.os }}-${{ matrix.cc }}-${{ github.run_id }}
+          restore-keys: test-times-${{ matrix.os }}-${{ matrix.cc }}-
+
+      # The tests under test/ and packages/*/test/ that the pull request adds
+      # or changes, by the program or by its expected output, in the default
+      # mode. A file no target of the default run answers for is left out.
+      - name: Run the tests the pull request adds or changes
+        if: github.event_name == 'pull_request'
+        run: |
+          names=$(git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- test 'packages/*/test' |
+            sed -nE -e 's!^test/([A-Za-z0-9_]+)\.rb(\.expected)?$!\1!p' \
+                    -e 's!^packages/([A-Za-z0-9_-]+)/test/([A-Za-z0-9_]+)\.rb(\.expected)?$!pkg.\1.\2!p' | sort -u)
+          make -s test-list LIST=run | sed -nE -e 's!^test/([A-Za-z0-9_]+)\.rb$!\1!p' \
+            -e 's!^packages/([A-Za-z0-9_-]+)/test/([A-Za-z0-9_]+)\.rb$!pkg.\1.\2!p' | sort -u > run-list
+          oks=""
+          for n in $names; do if grep -qxF "$n" run-list; then oks="$oks build/pr-results/$n.ok"; else echo "not in the default run: $n"; fi; done
+          [ -n "$oks" ] || { echo "no test to run"; exit 0; }
+          make -k -j"$(getconf _NPROCESSORS_ONLN)" TEST_RESULT_DIR=build/pr-results OPT=-O0 CC=clang TEST_LD=lld $oks || true
+          bad=0; for f in $oks; do
+            if grep -q '^PASS' "$f" 2>/dev/null; then echo "ok $(basename "$f" .ok)"
+            else bad=1; echo "FAILED $(basename "$f" .ok)"; head -40 "$f.diff" 2>/dev/null || true; fi; done
+          exit $bad
 
       - name: Run tests
         # Opt level is compiler-specific -- they behave oppositely on the
         # spinel_rt.h-heavy per-test TUs (800+ static fns):
         #   gcc:   -O1 prunes unreferenced statics + DCEs before the costly
-        #          codegen, so -O1 compiles ~9x FASTER than -O0 (2.7 vs 25ms).
+        #          codegen, so -O1 compiles faster than -O0 (0.54 vs 0.94 s a
+        #          file on 2026-10-05; the header was far smaller when this
+        #          was first measured at 2.7 vs 25 ms).
         #   clang: -O1 still runs the full optimizer over every emitted inline
         #          static, so -O1 is ~2.5x SLOWER than -O0 (213 vs 88ms/file).
         # So gcc builds tests at -O1 and clang at -O0. Correctness is opt-level
@@ -144,27 +236,56 @@ jobs:
         # the -m32 lane paid until it got the same wrapper. The override
         # is kept as the spelling of the opt level per compiler; NO_CCACHE=1
         # would be the way to actually unwrap.
-        run: make -j$(getconf _NPROCESSORS_ONLN) ${{ matrix.shard == 1 && 'test' || 'test-corpus' }} TEST_SHARD=${{ matrix.shard }}/${{ matrix.nshards }} ${{ matrix.cc == 'clang' && 'OPT=-O0 CC=clang' || 'OPT=-O1 CC=gcc' }}
+        #
+        # The gcc lane runs one eighth of the corpus, a different eighth each
+        # run (the run number picks it), beside the C-side legs. The whole
+        # corpus under gcc is what `make gate` runs before every push to
+        # master, so the lane repeated it, and it had become the slowest job
+        # by far: 45 minutes of a 51-minute job on run 37272572814. Nearly
+        # every push touches lib/spinel_rt.h, which every test's C includes,
+        # so sccache missed on 96% of 6,366 compiles, and gcc takes about
+        # 0.5 s a file on this header where clang -O0 takes 0.08 s (1.4 s on
+        # the runner). The clang lanes and the -m32 lane still run every
+        # test; the eighth keeps a different gcc than the maintainer's own
+        # in the loop.
+        run: |
+          shard="${{ matrix.shard }}/${{ matrix.nshards }}"
+          if [ "${{ matrix.cc }}" = gcc ]; then shard="$(( GITHUB_RUN_NUMBER % 8 + 1 ))/8"; fi
+          # the Linux clang lane on a master push: a quarter, rotating. The maintainer's own
+          # pre-push lanes (clang, clang -m32, wasm32 on a separate machine) run the whole
+          # corpus before every push, so this lane was repeating them (2026-10-07).
+          if [ "${{ matrix.cc }}" = clang ] && [ "${{ matrix.os }}" = ubuntu-latest ] && [ "${{ github.event_name }}" = push ]; then shard="$(( GITHUB_RUN_NUMBER % 4 + 1 ))/4"; fi
+          # macOS on a master push: a rotating quarter plus every test whose answer depends on the
+          # operating system (tools/os_sensitive.re: time, files, processes, signals, sockets, threads,
+          # the GC, FFI) and the packages' tests, which is where its failures have been. It was the
+          # whole corpus, 20 of the run's 21 minutes. Add a pattern to the file when a test fails here
+          # alone and the pattern would have kept it in.
+          # a pull request: one 64th, rotating, and no C-side legs (see the matrix)
+          goal=${{ matrix.shard == 1 && 'test' || 'test-corpus' }}
+          if [ "${{ github.event_name }}" = pull_request ]; then shard="$(( GITHUB_RUN_NUMBER % 64 + 1 ))/64"; goal=test-corpus; fi
+          always=""
+          if [ "${{ matrix.os }}" = macos-latest ] && [ "${{ github.event_name }}" = push ]; then
+            shard="$(( GITHUB_RUN_NUMBER % 4 + 1 ))/4"
+            always="TEST_ALWAYS=tools/os_sensitive.re"
+          fi
+          echo "corpus slice: $shard $always"
+          make -j$(getconf _NPROCESSORS_ONLN) $goal TEST_SHARD=$shard $always ${{ matrix.cc == 'clang' && 'OPT=-O0 CC=clang' || 'OPT=-O1 CC=gcc' }} ${{ runner.os == 'Linux' && 'TEST_LD=lld' || '' }}
 
-      # Inference/allocation property gates. These assert the SHAPE of the
-      # generated C -- that a slot keeps its typed representation, that the
-      # alloc report keeps its format -- which the output diffs above cannot
-      # see: a boxed hash still prints the right answer. They lived only in the
-      # local `make check` target, so an Int-keyed hash lost its typed variant
-      # and stayed that way for weeks with CI green throughout. Linux/gcc only:
-      # what they read is compiler- and OS-independent.
-      - name: Run inference and allocation property gates
+      # spin's end-to-end check: it builds real projects, which a clean
+      # checkout on another machine is worth seeing. Linux/gcc only.
+      #
+      # alloc-report-test, infer-test and scale-test ran here too. What they
+      # read is the generated C and a count of the front end's work, neither
+      # of which depends on the machine or the C compiler, and `make gate`
+      # runs all three before every push to master (gate-props), so the lane
+      # only repeated an answer already known: about 3.5 minutes a run. They
+      # were put here when the pre-push gate did not include them (an Int-
+      # keyed hash lost its typed variant for weeks with CI green); it has
+      # since. scale-test has left `make gate` for `make gate-nightly`;
+      # scale-test.yml runs it once a day.
+      - name: Run spin's end-to-end check
         if: matrix.os == 'ubuntu-latest' && matrix.cc == 'gcc' && matrix.shard == 1
-        run: make alloc-report-test infer-test spin-check
-
-      # The front end's scaling, as a work ratio between a program and one four
-      # times its size (see scale-test in the Makefile). A per-node rescan of
-      # the node table has come back four times, each found weeks late by hand
-      # profiling (rubys/roundhouse#72); this makes the next one a red build.
-      # The count is deterministic, so one lane is enough.
-      - name: Run the front-end scaling test
-        if: matrix.os == 'ubuntu-latest' && matrix.cc == 'gcc' && matrix.shard == 1
-        run: make -j$(getconf _NPROCESSORS_ONLN) build/spinel-work && make scale-test
+        run: make spin-check
 
       # Benchmark integration test. Compiles every benchmark/*.rb through
       # the full pipeline (cc -Werror) and diffs the output against CRuby.
@@ -206,13 +327,14 @@ jobs:
   # SPINEL_INT_BITS). Every generated program links -lcrypt, hence the
   # i386 libcrypt; gcc-multilib brings the 32-bit libc and libgcc.
   #
-  # sccache, exactly as the posix lanes have it. Without it this lane
-  # compiled every per-test TU cold and its corpus slice took 370 s where
-  # the gcc lane's took 120 s (run 35701579214 on #4797): the -m32 compile
-  # itself costs the same as the 64-bit one (measured locally, cold, both
-  # 148 s for the same slice), the whole difference was the cache. The
-  # -m32 flag is part of sccache's key, so this lane's entries never
-  # collide with the 64-bit gcc lane's.
+  # sccache, exactly as the posix lanes have it. Under gcc it cached the
+  # per-test TUs too: without it a corpus slice took 370 s where the gcc
+  # lane's took 120 s (run 35701579214 on #4797). Under clang the per-test
+  # compiles load the precompiled spinel_rt.h with -include-pch, which
+  # sccache forwards uncached, and the result cache skips a test whose
+  # inputs did not change; sccache keeps the build's objects. The -m32 flag
+  # is part of every one of these keys, so this lane's entries never
+  # collide with a 64-bit lane's.
   #
   # master pushes only, not pull requests. A commit that changes the runtime
   # headers, or codegen every program goes through, misses sccache for the
@@ -222,16 +344,19 @@ jobs:
   # fixed there; splitting the lane into slices would halve it but take one
   # more runner per run, which is what queues the pool when pushes cluster.
   linux32:
-    name: ubuntu-latest / gcc -m32
+    name: ubuntu-latest / clang -m32
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    # ubuntu-latest moved to 26.04 (2026-11-30), which has no gcc-multilib,
+    # libc6-dev-i386 or libcrypt-dev:i386, so the toolchain step failed; the
+    # 32-bit packages are 24.04's (the job keeps its name for the caches)
+    runs-on: ubuntu-24.04
     # A hung apt-get in the toolchain step held this job for over four
     # hours on 2026-10-01, and with it the master concurrency group: every
     # later push waited as the group's pending run. The lane takes about
     # 20 minutes.
     timeout-minutes: 60
     env:
-      CC: sccache gcc -m32
+      CC: sccache clang -m32
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
       SCCACHE_STARTUP_TIMEOUT: "30"
       SCCACHE_IDLE_TIMEOUT: "0"
@@ -245,8 +370,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .sccache
-          key: sccache-ubuntu-latest-gcc-m32-${{ github.run_id }}
-          restore-keys: sccache-ubuntu-latest-gcc-m32-
+          key: sccache-ubuntu-latest-clang-m32-${{ github.run_id }}
+          restore-keys: sccache-ubuntu-latest-clang-m32-
 
       - name: Pre-start sccache server
         run: sccache --start-server
@@ -256,12 +381,15 @@ jobs:
         with:
           ruby-version: "4.0"
 
+      # The runner's mirror has served these packages at about 40 kB/s some
+      # days (three timeouts on 2026-10-27 at 10 minutes): the step has room
+      # for that, and apt retries a fetch that stalls.
       - name: Install the 32-bit toolchain
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib libc6-dev-i386 libcrypt-dev:i386
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y gcc-multilib libc6-dev-i386 libcrypt-dev:i386
 
       - name: Fetch libprism sources
         run: make deps
@@ -269,13 +397,101 @@ jobs:
       - name: Build (parse + regexp + spinelc), 32-bit
         run: make -j$(getconf _NPROCESSORS_ONLN) all
 
-      # -Og: the lane checks word-size assumptions, not what an optimizer
-      # makes of them (the gcc lanes' -O1 covers that), and the corpus is
-      # all compile time: -Og ran it in 164 s where -O1 took 246 s (the full
-      # 32-bit corpus on 16 cores, cold), every program passing either way.
-      # -O0 is slower than both, from the size of what it emits.
+      # The result cache, kept across runs as the other lanes keep it: one
+      # entry the rotating quarters share.
+      - name: Restore the result cache
+        uses: actions/cache@v6
+        with:
+          path: build/result-cache
+          key: result-cache-m32-${{ github.run_id }}
+          restore-keys: result-cache-m32-
+
+      # clang -O0: the lane checks word-size assumptions, not what an
+      # optimizer makes of them, and the corpus is all compile time. Nearly
+      # every push misses sccache for the whole corpus (the runtime header
+      # changed), and on that header gcc -m32 -Og takes 0.34 s a file where
+      # clang -m32 -O0 with its precompiled header takes 0.10 s; an eighth
+      # of the corpus ran in 32 s against 14 s on 16 cores (2026-10-05).
+      # Under gcc the lane took 26 to 28 minutes of a run.
+      # A quarter of the corpus per push, rotating by run number: the maintainer's pre-push
+      # -m32 lane runs the whole corpus (2026-10-07), so this one repeated it in 9 minutes.
       - name: Run the test corpus as 32-bit programs
-        run: make -j$(getconf _NPROCESSORS_ONLN) test-corpus OPT=-Og
+        run: |
+          shard="$(( GITHUB_RUN_NUMBER % 4 + 1 ))/4"
+          echo "corpus slice: $shard"
+          make -j$(getconf _NPROCESSORS_ONLN) test-corpus OPT=-O0 TEST_SHARD=$shard
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  # The other two Integer overflow modes. The corpus ran only under the
+  # default raise mode, so a change that broke wrap or promote was found
+  # from outside the repo, if at all (#8331). Master pushes only, as the
+  # 32-bit and macOS lanes: a pull request keeps its one job. The tests a
+  # mode answers otherwise today are listed in test/int-overflow/<mode>-skip.txt,
+  # and a gap leaves its list with its fix. clang -O0, as the 32-bit lane:
+  # the lane checks what the mode answers, not what an optimizer makes of it.
+  int-overflow:
+    name: ubuntu-latest / --int-overflow=${{ matrix.mode }} (${{ matrix.shard }}/2)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [wrap, promote]
+        # Each mode's corpus in two halves: a push that edits a runtime
+        # header misses every result-cache entry and runs all of it, which
+        # took 57 minutes for wrap and passed the 60-minute limit for
+        # promote (run 41163306805).
+        shard: [1, 2]
+    env:
+      CC: sccache clang
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_STARTUP_TIMEOUT: "30"
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
+
+      - name: Restore the sccache store
+        uses: actions/cache@v6
+        with:
+          path: .sccache
+          key: sccache-ubuntu-latest-clang-${{ matrix.mode }}-${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: sccache-ubuntu-latest-clang-${{ matrix.mode }}-${{ matrix.shard }}-
+
+      - name: Pre-start sccache server
+        run: sccache --start-server
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Fetch libprism sources
+        run: make deps
+
+      - name: Build (parse + regexp + spinelc)
+        run: make -j$(getconf _NPROCESSORS_ONLN) all
+
+      # The result cache (tools/result_cache.sh) skips the compile and run of
+      # a program whose C, runtime headers and flags match a run that
+      # passed. Kept across runs, a push recompiles only the programs whose C
+      # changed; one that edits a header under lib/ or packages/ misses every
+      # entry and runs the whole corpus, as before.
+      - name: Restore the result cache
+        uses: actions/cache@v6
+        with:
+          path: build/result-cache
+          key: result-cache-${{ matrix.mode }}-${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: result-cache-${{ matrix.mode }}-${{ matrix.shard }}-
+
+      - name: Run the test corpus under --int-overflow=${{ matrix.mode }}
+        run: make -j$(getconf _NPROCESSORS_ONLN) test-corpus OPT=-O0 SPINEL_INT_OVERFLOW=${{ matrix.mode }} TEST_SHARD=${{ matrix.shard }}/2
 
       - name: sccache stats
         if: always()
@@ -369,94 +585,90 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-  # Native Windows: MSYS2's MinGW-w64 gcc against the UCRT, with the runtime
-  # and the compiler built over lib/win32 -- the POSIX surface MinGW leaves
-  # out, as lib/wasi is for wasm32-wasi (see lib/win32/sp_win32.h). The lane
-  # is what keeps the port from rotting: a POSIX call the shim does not
-  # answer is a link error here, and a test that asserts POSIX-only
-  # behaviour says `# spinel: posix -- <why>` and is not run (win32.mk).
+  # wasm32-emscripten. #13590 adds `--target=wasm32-emscripten`, the same
+  # program as wasm32-wasi built with emcc for a browser page or Node, and
+  # nothing else builds it: the gate and the lanes have no emcc, and the
+  # wasm32-wasi job above links against the wasi-sdk, whose libc is not
+  # Emscripten's. A runtime change that needs a function Emscripten does not
+  # carry (or one #ifdef __wasi__ that should also name __EMSCRIPTEN__) would
+  # pass every other job and surface as a link error, or a wrong answer, the
+  # first time someone builds for the web: the wasm32-wasi job exists because
+  # that took days to notice. `make emscripten-test` builds the same
+  # `# spinel: wasm` programs as `make wasm-test` for this target and runs
+  # them under Node against their expected output.
   #
-  # master pushes only, as the other non-PR lanes. Every corpus test is a
-  # build -- spinel, gcc, a static link, a run -- and each of those costs
-  # more on Windows than on Linux (process creation, the static link, the
-  # MSYS2 tools the harness runs), so the corpus is split across three jobs
-  # and the compiles go through sccache, its store carried between runs as
-  # the posix lanes carry theirs. Defender's real-time scan of every
-  # compiler process and every test binary dominated the old MinGW job, so
-  # it is switched off for the run.
-  windows:
-    name: windows-latest / mingw-w64 gcc (ucrt64) (${{ matrix.shard }}/3)
+  # The emsdk (emcc, its LLVM and its Node) is installed at a pinned release
+  # and cached by version. EM_ENGINE_REQUIRED makes a missing emcc or node
+  # fail rather than skip, so this job cannot report success by doing nothing.
+  emscripten:
+    name: wasm32-emscripten
+    # master pushes only, as the wasm32-wasi job
     if: github.event_name == 'push'
-    runs-on: windows-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    defaults:
-      run:
-        shell: msys2 {0}
+    # pinned: ubuntu-latest moving to 26.04 broke the -m32 lane's toolchain
+    runs-on: ubuntu-24.04
     env:
-      SCCACHE_DIR: ${{ github.workspace }}\.sccache
+      # a released emsdk, not "latest": the version the job last passed with
+      EMSDK_VERSION: "7.0.1"
+      CC: sccache cc
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_STARTUP_TIMEOUT: "30"
       SCCACHE_IDLE_TIMEOUT: "0"
     steps:
-      - name: Disable Defender real-time monitoring
-        shell: pwsh
-        run: |
-          try { Set-MpPreference -DisableRealtimeMonitoring $true }
-          catch { Write-Host "Could not disable Defender real-time monitoring: $_" }
-
-      # The corpus and its .expected files are LF; a CRLF checkout would put
-      # a \r into every heredoc a test prints.
-      - name: Check out with LF line endings
-        shell: pwsh
-        run: git config --global core.autocrlf false
-
       - uses: actions/checkout@v6
 
-      # MSYS2's own sccache, so it is on the shell's PATH (common.mk wraps
-      # CC in it when it finds one) without inheriting the runner's.
-      - name: Set up MSYS2 (UCRT64)
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          cache: true
-          install: >-
-            make
-            diffutils
-            curl
-            tar
-            git
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-ruby
-            mingw-w64-ucrt-x86_64-sccache
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
 
-      # As in the posix lanes: the key never matches, so the post step saves
-      # this run's store; the restore key takes the newest earlier one.
       - name: Restore the sccache store
         uses: actions/cache@v6
         with:
           path: .sccache
-          key: sccache-windows-${{ matrix.shard }}-${{ github.run_id }}
-          restore-keys: sccache-windows-${{ matrix.shard }}-
+          key: sccache-emscripten-${{ github.run_id }}
+          restore-keys: sccache-emscripten-
 
-      - name: Show toolchain
+      - name: Pre-start sccache server
+        run: sccache --start-server
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Restore the emsdk
+        id: emsdk-cache
+        uses: actions/cache@v6
+        with:
+          path: .emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-x86_64-linux
+
+      - name: Install the emsdk
+        if: steps.emsdk-cache.outputs.cache-hit != 'true'
         run: |
-          uname -a
-          gcc --version | head -1
-          make --version | head -1
-          sccache --version
-          sccache --start-server
+          git clone --depth 1 --branch "${EMSDK_VERSION}" https://github.com/emscripten-core/emsdk.git .emsdk
+          .emsdk/emsdk install "${EMSDK_VERSION}"
+          .emsdk/emsdk activate "${EMSDK_VERSION}"
+
+      - name: Put emcc and node on PATH
+        run: |
+          source .emsdk/emsdk_env.sh >/dev/null
+          echo "EMSDK=$EMSDK" >> "$GITHUB_ENV"
+          echo "EMSDK_NODE=$EMSDK_NODE" >> "$GITHUB_ENV"
+          echo "$EMSDK/upstream/emscripten" >> "$GITHUB_PATH"
+          dirname "$EMSDK_NODE" >> "$GITHUB_PATH"
+          emcc --version
+          "$EMSDK_NODE" --version
 
       - name: Fetch libprism sources
         run: make deps
 
-      - name: Build (compiler, runtime, tools)
-        run: make -j$(nproc) all
+      - name: Build (parse + regexp + spinelc)
+        run: make -j$(getconf _NPROCESSORS_ONLN) all
 
-      - name: Run the test corpus
-        run: make -j$(nproc) test-corpus TEST_SHARD=${{ matrix.shard }}/3 OPT=-O1
+      - name: Build the wasm32-emscripten runtime
+        run: make -j$(getconf _NPROCESSORS_ONLN) emscripten-rt
+
+      - name: Run the wasm programs under Node
+        run: make emscripten-test EM_ENGINE_REQUIRED=1
 
       - name: sccache stats
         if: always()

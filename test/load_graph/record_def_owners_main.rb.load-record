@@ -1,0 +1,67 @@
+load record: 22 points, 1 regions
+r0 #0 f0 ProgramNode line 5
+r0 #1 f0 ClassNode Foo line 5
+  r0 #2 f0 DefNode x line 6
+  r0 #3 f0 DefNode y line 7
+r0 #4 f0 DefNode z line 9
+r0 #5 f0 DefNode hi line 10
+r0 #6 f0 ConstantWriteNode P line 12
+  r0 #7 f0 DefNode m line 13
+  r0 #8 f0 SingletonClassNode line 14
+    r0 #9 f0 DefNode make line 15
+  r0 #10 f0 CallNode private line 17
+  r0 #11 f0 DefNode uses_h line 18
+  r0 #12 f0 CallNode define_method line 19
+  r0 #13 f0 IfNode line 20
+    r0 #14 f0 CallNode define_method line 21
+  r0 #15 f0 CallNode each line 23
+    r0 #16 f0 CallNode define_method line 23
+r0 #17 f0 ConstantWriteNode D line 25
+  r0 #18 f0 DefNode twice line 26
+r0 #19 f0 CallNode p line 29
+r0 #20 f0 CallNode p line 30
+r0 #21 f0 CallNode p line 31
+block new line 12: assumed
+block define_method line 19: later
+block define_method line 21: later
+block each line 23: now
+block define_method line 23: later
+block define line 25: assumed
+class Foo: body#1
+class P: body#6
+class D: body#17
+entity Foo: owner main leaf Foo
+entity P: owner main leaf P
+entity D: owner main leaf D
+const Foo: write#1
+Foo.x: def#2 end=yes
+Foo.y: def#3 end=yes
+Foo.z: def#4 end=yes
+main.hi: def#5 end=yes
+const P: write#6
+P#m: def#7 end=yes
+P.make: def#9 end=yes
+P#h: def#10 private end=yes
+P#uses_h: def#11 end=yes
+P#dm: define_method#12 end=yes
+P#on: define_method#14 end=yes
+opaque P: opaque#16
+const D: write#17
+D#twice: def#18 end=yes
+post: after #21
+extent def x line 6: from=#16 sure=#19 count=many kept=no
+extent def y line 7: from=#16 sure=#19 count=many kept=no
+extent def z line 9: from=#16 sure=#19 count=many kept=no
+extent def hi line 10: from=#16 sure=never count=many kept=no
+extent block new line 12: from=#6 sure=never count=many kept=yes
+extent def m line 13: from=#16 sure=never count=many kept=no
+extent def make line 15: from=#16 sure=#20 count=many kept=no
+extent def h line 17: from=#16 sure=never count=many kept=no
+extent def uses_h line 18: from=#16 sure=never count=many kept=no
+extent block define_method line 19: from=#16 sure=never count=many kept=yes
+extent block define_method line 21: from=#16 sure=never count=many kept=yes
+extent block each line 23: from=#15 sure=never count=many kept=no
+extent block define_method line 23: from=#16 sure=never count=many kept=yes
+extent block define line 25: from=#17 sure=never count=many kept=yes
+extent def twice line 26: from=#21 sure=never count=many kept=no
+extent block line 23: from=any sure=never count=many kept=yes

@@ -1,0 +1,236 @@
+load record: 110 points, 2 regions
+r0 #0 f0 ProgramNode line 19
+r0 #1 f0 LoadNode line 0
+r0 #2 f2 ProgramNode line 24
+r0 #3 f2 NilNode Enumerable line 24
+r0 #4 f0 DefNode load_it line 19
+r0 #5 f0 ClassNode K line 20
+  r0 #6 f0 DefNode never line 21
+  r0 #7 f0 DefNode once line 22
+  r0 #8 f0 DefNode loop_run line 23
+  r0 #9 f0 DefNode guarded line 24
+r0 #10 f0 CallNode once line 26
+r0 #11 f0 CallNode load_it line 27
+r0 #12 f0 CallNode times line 28
+  r0 #13 f0 CallNode loop_run line 28
+r0 #14 f0 BeginNode line 29
+  r0 #15 f0 CallNode guarded line 30
+  r0 #16 may f0 CallNode p line 32
+r0 #17 f0 CallNode times line 34
+  r0 #18 f0 CallNode p line 34
+r0 #19 f0 CallNode times line 35
+  r0 #20 f0 CallNode p line 35
+r0 #21 f0 CallNode each line 36
+  r0 #22 f0 CallNode p line 36
+r0 #23 f0 LocalVariableWriteNode l line 37
+r0 #24 f0 CallNode at_exit line 38
+r0 #25 f0 CallNode p line 39
+r0 #26 f0 LocalVariableWriteNode c line 40
+r0 #27 f0 ClassNode G line 41
+  r0 #28 f0 DefNode a line 42
+  r0 #29 f0 DefNode b line 43
+  r0 #30 f0 DefNode c line 44
+  r0 #31 f0 DefNode d line 45
+r0 #32 f0 LocalVariableWriteNode x line 47
+r0 #33 f0 CallNode p line 48
+r0 #34 f0 LocalVariableWriteNode y line 49
+  r0 #35 may f0 CallNode c line 49
+r0 #36 f0 LocalVariableWriteNode z line 50
+  r0 #37 may f0 CallNode d line 50
+  r0 #38 may f0 IntegerNode line 50
+r0 #39 f0 LocalVariableWriteNode w line 51
+r0 #40 f0 LocalVariableWriteNode v line 52
+  r0 #41 may f0 CallNode each line 52
+    r0 #42 may f0 CallNode p line 52
+  r0 #43 may f0 IntegerNode line 52
+r0 #44 f0 CallNode each_with_index line 53
+  r0 #45 f0 CallNode p line 53
+r0 #46 f0 CallNode uniq line 54
+  r0 #47 f0 LocalVariableReadNode e line 54
+r0 #48 f0 CallNode sort_by! line 55
+  r0 #49 f0 LocalVariableReadNode e line 55
+r0 #50 f0 CallNode slice_before line 56
+  r0 #51 f0 CallNode > line 56
+r0 #52 f0 IfNode line 57
+  r0 #53 may f0 CallNode times line 57
+    r0 #54 may f0 BreakNode line 57
+r0 #55 f0 CallNode times line 58
+  r0 #56 f0 BreakNode line 58
+r0 #57 f0 CallNode times line 59
+  r0 #58 f0 CallNode at_exit line 59
+r0 #59 f0 CallNode p line 60
+r0 #60 f0 ClassNode H line 61
+  r0 #61 f0 DefNode a line 62
+  r0 #62 f0 DefNode b line 63
+  r0 #63 f0 DefNode c line 64
+  r0 #64 f0 DefNode d line 65
+  r0 #65 f0 DefNode e line 66
+  r0 #66 f0 DefNode f line 67
+r0 #67 f0 ClassNode NN line 69
+  r0 #68 f0 DefNode foo line 70
+r0 #69 f0 ClassNode OA line 72
+  r0 #70 f0 CallNode attr_accessor line 73
+r0 #71 f0 LocalVariableWriteNode nn line 75
+  r0 #72 may f0 CallNode new line 75
+  r0 #73 may f0 NilNode line 75
+r0 #74 f0 CallNode foo line 76
+r0 #75 f0 LocalVariableWriteNode nav1 line 77
+  r0 #76 f0 CallNode p line 77
+r0 #77 f0 LocalVariableWriteNode nav2 line 78
+  r0 #78 f0 CallNode p line 78
+r0 #79 f0 LocalVariableWriteNode dfn line 79
+r0 #80 f0 LocalVariableWriteNode hh line 80
+r0 #81 f0 IndexOrWriteNode line 81
+r0 #82 f0 LocalVariableWriteNode beg line 82
+  r0 #83 f0 UnlessNode line 83
+    r0 #84 may f0 CallNode raise line 83
+  r0 #85 may f0 CallNode d line 84
+  r0 #86 may f0 IntegerNode line 86
+r0 #87 f0 LocalVariableWriteNode oa line 88
+r0 #88 f0 CallNode x= line 89
+r0 #89 f0 CallOrWriteNode x line 90
+r0 #90 f0 LocalVariableWriteNode hk line 91
+r0 #91 f0 IndexAndWriteNode line 92
+r0 #92 f0 CallNode p line 93
+r0 #93 f0 ClassNode LC line 98
+  r0 #94 f0 ConstantWriteNode NEVER line 99
+  r0 #95 f0 ConstantWriteNode ONCE line 100
+  r0 #96 f0 ConstantWriteNode TWICE line 101
+  r0 #97 f0 ConstantWriteNode SEEN line 102
+r0 #98 f0 CallNode p line 104
+r0 #99 f0 LocalVariableWriteNode ll line 105
+r0 #100 f0 CallNode p line 106
+r0 #101 f0 ClassNode DM line 109
+  r0 #102 f0 CallNode define_singleton_method line 110
+  r0 #103 f0 CallNode define_singleton_method line 111
+  r0 #104 f0 CallNode define_method line 112
+r0 #105 f0 CallNode p line 114
+r0 #106 f0 CallNode p line 115
+r0 #107 f0 DefNode __enum_each_with_index__0 line 507
+r1 #108 f1 ProgramNode line 1
+r1 #109 f1 DefNode lib_m line 1
+block times line 28: now
+block times line 34: now
+block times line 35: now
+block each line 36: now
+block at_exit line 38: later
+block times line 51: now
+block each line 52: now
+block each_with_index line 53: now
+block uniq line 54: now
+block sort_by! line 55: now
+block slice_before line 56: now
+block times line 57: now
+block times line 58: now
+block times line 59: now
+block at_exit line 59: later
+block tap line 77: assumed
+block then line 78: assumed
+block lambda line 100: later
+block proc line 101: later
+block define_singleton_method line 110: later
+block define_singleton_method line 111: later
+block define_method line 112: later
+block each line 510: assumed
+block lambda line 532: later
+block new line 538: later
+block each line 540: assumed
+class K: body#5
+class G: body#27
+class H: body#60
+class NN: body#67
+class OA: body#69
+class LC: body#93
+class DM: body#101
+entity K: owner main leaf K
+entity G: owner main leaf G
+entity H: owner main leaf H
+entity NN: owner main leaf NN
+entity OA: owner main leaf OA
+entity LC: owner main leaf LC
+entity DM: owner main leaf DM
+region 1: entered #11
+main#load_it: def#4 private end=yes
+const K: write#5
+K.never: def#6 end=yes
+K.once: def#7 end=yes
+K.loop_run: def#8 end=yes
+K.guarded: def#9 end=yes
+const G: write#27
+G.a: def#28 runs=#32 end=yes
+G.b: def#29 runs=#33 end=yes
+G.c: def#30 runs=#35 end=yes
+G.d: def#31 runs=#37 end=yes
+const H: write#60
+H.a: def#61 runs=#74 end=yes
+H.b: def#62 runs=#79 end=yes
+H.c: def#63 runs=#81 end=yes
+H.d: def#64 runs=#85 end=yes
+H.e: def#65 end=yes
+H.f: def#66 end=yes
+const NN: write#67
+NN#foo: def#68 end=yes
+const OA: write#69
+OA#x: reader#70 end=yes
+OA#x=: writer#70 end=yes
+const LC: write#93
+const LC::NEVER: write#94
+const LC::ONCE: write#95
+const LC::TWICE: write#96
+const LC::SEEN: write#97
+const DM: write#101
+DM.later: define_method#102 end=yes
+DM.unused: define_method#103 end=yes
+DM#inst: define_method#104 end=yes
+main#__enum_each_with_index__0: def#107 private end=yes
+main#lib_m: def#109 private end=yes
+post: after #107
+extent def load_it line 19: from=#11 sure=#11 count=once kept=no
+extent def never line 21: from=never sure=never count=zero kept=no
+extent def once line 22: from=#10 sure=#10 count=once kept=no
+extent def loop_run line 23: from=#13 sure=#25 count=many kept=no
+extent def guarded line 24: from=#15 sure=#25 count=many kept=no
+extent block times line 28: from=#12 sure=#12 count=many kept=no
+extent block times line 34: from=never sure=never count=zero kept=no
+extent block times line 35: from=#19 sure=#19 count=once kept=no
+extent block each line 36: from=#21 sure=#21 count=once kept=no
+extent lambda line 37: from=post sure=never count=many kept=yes
+extent block at_exit line 38: from=post sure=never count=once kept=yes
+extent def a line 42: from=#32 sure=never count=many kept=no
+extent def b line 43: from=#33 sure=never count=many kept=no
+extent def c line 44: from=#35 sure=never count=many kept=no
+extent def d line 45: from=#37 sure=never count=many kept=no
+extent block times line 51: from=#39 sure=never count=once kept=no
+extent block each line 52: from=#41 sure=never count=once kept=no
+extent block each_with_index line 53: from=#44 sure=#44 count=once kept=no
+extent block uniq line 54: from=#46 sure=never count=once kept=no
+extent block sort_by! line 55: from=#48 sure=never count=once kept=no
+extent block slice_before line 56: from=#50 sure=never count=many kept=no
+extent block times line 57: from=#53 sure=never count=many kept=no
+extent block times line 58: from=#55 sure=#55 count=many kept=no
+extent block times line 59: from=never sure=never count=zero kept=no
+extent block at_exit line 59: from=never sure=never count=zero kept=yes
+extent def a line 62: from=#74 sure=never count=many kept=no
+extent def b line 63: from=#79 sure=never count=many kept=no
+extent def c line 64: from=#81 sure=never count=many kept=no
+extent def d line 65: from=#85 sure=never count=many kept=no
+extent def e line 66: from=#89 sure=never count=once kept=no
+extent def f line 67: from=#91 sure=never count=once kept=no
+extent def foo line 70: from=#74 sure=never count=many kept=no
+extent block tap line 77: from=#75 sure=never count=once kept=no
+extent block then line 78: from=#77 sure=never count=once kept=no
+extent lambda line 99: from=never sure=never count=zero kept=yes
+extent block lambda line 100: from=#98 sure=never count=once kept=yes
+extent block proc line 101: from=#98 sure=never count=many kept=yes
+extent lambda line 102: from=#97 sure=never count=many kept=yes
+extent lambda line 105: from=#100 sure=never count=once kept=yes
+extent block define_singleton_method line 110: from=#106 sure=never count=many kept=yes
+extent block define_singleton_method line 111: from=never sure=never count=zero kept=yes
+extent block define_method line 112: from=#106 sure=never count=many kept=yes
+extent region line 1: from=#11 sure=#11 count=once kept=no
+extent def lib_m line 1: from=never sure=never count=zero kept=no
+extent def __enum_each_with_index__0 line 507: from=never sure=never count=zero kept=no
+extent block each line 510: from=never sure=never count=zero kept=no
+extent block lambda line 532: from=never sure=never count=zero kept=yes
+extent block new line 538: from=never sure=never count=zero kept=yes
+extent block each line 540: from=never sure=never count=zero kept=no

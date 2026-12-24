@@ -1,0 +1,41 @@
+# Tests the corpus does not run under --int-overflow=wrap (#8331).
+#
+# By design: they pin raise mode's overflow answers, which wrap gives as
+# wrapped values.
+test/bounded_counter_unchecked_add.rb
+test/int_overflow_op_assign.rb
+test/int_overflow_raises.rb
+test/poly_int_overflow_raises.rb
+#
+# Gaps: none now. A wrong answer or C that does not build is listed here
+# and leaves with its fix. (stack_overflow_unhandled stood here; it is one
+# of WRAP_MODE_PINS in mk/test.mk, by design.)
+#
+# By design: their answer is the Bignum the default mode's loop-growth
+# promotion makes, which wrap does not make (an Integer stays a machine
+# integer there, #10094).
+test/bigint_float_mixed_arith.rb
+test/bigint_loop_local_through_ivar_getter.rb
+test/bigint_poly_container.rb
+test/bigint_return_int_literal.rb
+test/bigint_poly_arith.rb
+test/bigint_pow_shift.rb
+test/int_overflow_promote.rb
+test/loop_bigint_return.rb
+# a local a while multiplies past 2^64: the default mode grows it into a
+# Bignum (#10094), which wrap never makes
+test/while_mul_keeps_local_kind.rb
+# bytes_to_i multiplies a local from 0 past 2^64: the default mode grows
+# it into a Bignum (#10094), which wrap never makes
+test/bigint_op_assign_nilable_int.rb
+# a loop builds a local a byte at a time (n * 256 + b, (n << 8) | b) past
+# 2^64 (past 2^32 on a 32-bit target, or from a program's own getbyte): the
+# default mode grows it into a Bignum, which wrap never makes
+test/byte_radix_accumulator_32bit.rb
+test/byte_radix_accumulator_bignum.rb
+test/byte_radix_accumulator_own_index.rb
+test/byte_radix_accumulator_own_mod.rb
+test/byte_radix_accumulator_program_getbyte.rb
+test/radix_loop_own_ord_beside_coerce.rb
+# a value past the word is a Bignum in the default mode and a wrapped Integer here
+test/bignum_typed_fixnum_chr.rb
