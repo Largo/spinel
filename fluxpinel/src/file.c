@@ -1215,8 +1215,8 @@ static void fx_popen_opts_into(sp_PolyPolyHash *h, sp_RbVal hv, sp_RbVal opts) {
    stream or option named in both, or the stream of the pipe, is an
    ArgumentError, as CRuby raises. The IO of the parent's end goes into
    L.popens with the pid (fx_popen_pid): close waits for the child and sets
-   $?. The mode is that of CRuby (fx_popen_mode). A mode of both sides
-   ("r+") and the command "-" stop as gaps. */
+   $?. The mode is that of CRuby (fx_popen_mode). The command "-" stops as
+   a gap. */
 /* The mode of an open descriptor, for an IO made on it with no mode: its
    access mode, and "a" for O_APPEND, as CRuby reads the flags of the
    descriptor (rb_io_oflags_fmode). A marked literal, as the handle keeps
@@ -1336,7 +1336,6 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   SP_GC_ROOT_STR(mode);
   int write, bin, plus;
   const char *enc = fx_popen_mode(mode, &write, &bin, &plus);
-  if (plus) fx_gap(sp_sprintf("IO.popen with the mode %s", mode));
   if (fx_is_string(cmd) && !strcmp(sp_poly_recv_s(cmd, "popen"), "-")) fx_gap("IO.popen(\"-\"), a fork");
   /* the options of spawn, plus the child's stream on the pipe. The pipe
      opens after the checks of the options, so an ArgumentError of theirs
@@ -1350,9 +1349,27 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   sp_bool found;
   sp_poly_hash_get_pair_val(hv, stream, &found);
   if (found) fx_popen_option_twice(stream);
-  sp_PolyArray *ends = sp_io_pipe();
+  sp_RbVal child_end, ours;
+  sp_PolyArray *ends = NULL;
   SP_GC_ROOT(ends);
-  sp_RbVal child_end = ends->data[write ? 0 : 1], ours = ends->data[write ? 1 : 0];
+  if (plus) {
+    /* a mode of both sides: one stream pair for the child's stdin and
+       stdout, whose close_write gives the child its end of file */
+    sp_RbVal other = sp_box_sym(sp_sym_intern(write ? "out" : "in"));
+    sp_poly_hash_get_pair_val(hv, other, &found);
+    if (found) fx_popen_option_twice(other);
+    int fds[2];
+    sp_io_popen_duplex_pair(fds);
+    ends = sp_PolyArray_new();
+    for (int i = 0; i < 2; i++) sp_PolyArray_push(ends, sp_box_obj(sp_io_popen_duplex_end(fds, i), SP_BUILTIN_IO));
+    child_end = ends->data[1];
+    ours = ends->data[0];
+    sp_PolyPolyHash_set(h, other, child_end);
+  } else {
+    ends = sp_io_pipe();
+    child_end = ends->data[write ? 0 : 1];
+    ours = ends->data[write ? 1 : 0];
+  }
   sp_PolyPolyHash_set(h, stream, child_end);
   /* the arguments of spawn: the environment, the command, the options */
   sp_PolyArray *sa = sp_PolyArray_new();
