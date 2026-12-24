@@ -1737,7 +1737,7 @@ int block_tail_is_unresolved(Compiler *c, int node) {
    an Integer or Float array: its binder reads the element with the nil
    (oget) and a shadow declares the oint. */
 static int bp_slot_oint(Compiler *c, int block, const char *orig, const char *k) {
-  if (!orig || !k || (!sp_streq(k, "Int") && !sp_streq(k, "Float"))) return 0;
+  if (!orig || !k || (!sp_streq(k, "Int") && !sp_streq(k, "RangeWalk") && !sp_streq(k, "Float"))) return 0;
   Scope *sc = comp_scope_of(c, block);
   LocalVar *lv = sc ? scope_local(sc, orig) : NULL;
   return lv && slot_is_oint(lv);
@@ -6844,7 +6844,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   int trecv = ++g_tmp, tres = ++g_tmp, ti = ++g_tmp;
 
   /* eval receiver once (its own preludes must land before the decl line);
-     a range receiver is materialized to an int array first */
+     a range receiver is walked, not made an int array of (sp_range_walk) */
   Buf rb; memset(&rb, 0, sizeof rb);
   if (range_recv) {
     int tr = ++g_tmp;
@@ -6854,20 +6854,27 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     { Buf rgb; memset(&rgb, 0, sizeof rgb); emit_expr(c, recv, &rgb);
       buf_printf(g_pre, "sp_Range _t%d = %s;\n", tr, rgb.p ? rgb.p : "(sp_Range){0}");
       free(rgb.p); }
-    buf_printf(&rb, "sp_range_to_ia(_t%d)", tr);
+    int ta = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_RangeWalkArray _t%d = sp_range_walk(_t%d);\n", trecv, tr);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_IntArray *_t%d = _t%d.a; SP_GC_ROOT(_t%d);\n", ta, trecv, ta);
+    k = "RangeWalk";
     rt = TY_INT_ARRAY;
     rr.elem = TY_INT;
   }
-  else emit_expr(c, recv, &rb);
-  emit_indent(g_pre, g_indent);
-  emit_ctype(c, rt, g_pre);
-  buf_printf(g_pre, " _t%d = ", trecv);
-  buf_puts(g_pre, rb.p ? rb.p : "");
-  buf_puts(g_pre, ";\n");
-  free(rb.p);
-  /* root the iteration source: the loop body may allocate and collect it */
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trecv);
+  else {
+    emit_expr(c, recv, &rb);
+    emit_indent(g_pre, g_indent);
+    emit_ctype(c, rt, g_pre);
+    buf_printf(g_pre, " _t%d = ", trecv);
+    buf_puts(g_pre, rb.p ? rb.p : "");
+    buf_puts(g_pre, ";\n");
+    free(rb.p);
+    /* root the iteration source: the loop body may allocate and collect it */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trecv);
+  }
   emit_indent(g_pre, g_indent);
   /* a map answers one value per element: its result takes them all at its
      first size (map_fills_fresh) */
@@ -7071,6 +7078,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     else if (tsnap) buf_printf(g_pre, "sp_%sArray_push_o(_t%d, _t%d);\n", rk, tres, tsnap);
     else if (!range_recv && k && rk && sp_streq(rk, k) && is_numeric_literal_tag(k))
       buf_printf(g_pre, "sp_%sArray_push_o(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", rk, tres, k, trecv, ti);
+    /* a range's element is counted again, not read from the parameter, which
+       the block may have reassigned (to nil too) */
+    else if (range_recv && rk && sp_streq(rk, "Int"))
+      buf_printf(g_pre, "sp_IntArray_push(_t%d, sp_%sArray_get(_t%d, _t%d));\n", tres, k, trecv, ti);
     else if (p0 && !boxed_cell && !splat_bound) {
       if (rk && typed_elem_is_handle(array_kind_ty(rk))) {
         int p0_h = use_shadow ? sh_h : (as_handle || (clv0 && repr_of_slot(c, clv0).handle));
