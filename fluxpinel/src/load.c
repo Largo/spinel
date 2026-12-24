@@ -1040,6 +1040,25 @@ static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *require
 }
 
 /* required: the name of the require that runs the file, or NULL */
+static int fx_load_once(char *real, const char *extra);
+/* A file of a gem that asks which Ruby runs it and has no answer for
+   Fluxpinel gets a file of lib/fluxpinel/patches after it, at the same
+   path under that directory as the end of its own path. The patch runs
+   once, right after the file, so the rest of the gem reads the answer. */
+static void fx_gem_patch(const char *real) {
+  static const char *const patched[] = { "concurrent/utility/engine.rb", NULL };
+  if (!real) return;
+  const size_t n = strlen(real);
+  for (const char *const *p = patched; *p; p++) {
+    const size_t k = strlen(*p);
+    if (n > k && real[n - k - 1] == '/' && !strcmp(real + n - k, *p)) {
+      char *patch = fx_real_path(sp_sprintf("%s/fluxpinel/patches/%s", FX_LIB_DIR, *p));
+      if (patch) fx_load_once(patch, NULL);
+      return;
+    }
+  }
+}
+
 static int fx_load_once_as(char *real, char *feature, const char *extra, const char *required) {
   const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
   fx_load_preloaded = 0;
@@ -1115,6 +1134,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
+  fx_gem_patch(s->real);
   /* the feature path now names this file: an earlier file that the same
      path named (a link pointed elsewhere then) is no longer held by it */
   for (int i = 0; i < L.nsources; i++) {
