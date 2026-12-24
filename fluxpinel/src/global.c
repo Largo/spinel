@@ -326,7 +326,7 @@ static void fx_builtin_consts(void) {
   FxClass *fl = fx_builtin("Float");
   const struct { const char *name; double v; } floats[] = {
     { "MAX", DBL_MAX }, { "MIN", DBL_MIN }, { "EPSILON", DBL_EPSILON },
-    { "INFINITY", 1.0 / 0.0 }, { "NAN", 0.0 / 0.0 },
+    { "INFINITY", 1.0 / 0.0 }, { "NAN", NAN },
   };
   for (size_t i = 0; i < sizeof floats / sizeof floats[0]; i++)
     fx_const_set(fl, sp_sym_intern(floats[i].name), sp_box_float(floats[i].v));
