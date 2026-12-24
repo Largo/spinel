@@ -1930,6 +1930,7 @@ void sp_sched_ev_forget(int fd) {
 void sp_sched_ev_forget(int fd) { (void)fd; }
 /* no worker parks a thread on I/O without the event backend (Windows) */
 #endif
+#ifdef SP_THREADS
 /* Is the descriptor one of the scheduler's own? (sp_io_for_fd) Without a
    readiness backend (Windows) the monitor's pipe is all it holds. */
 int sp_sched_owns_fd(int fd) {
@@ -1942,6 +1943,7 @@ int sp_sched_owns_fd(int fd) {
 #endif
   return 0;
 }
+#endif
 
 static unsigned   g_next_id = 1;
 static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *obj);
