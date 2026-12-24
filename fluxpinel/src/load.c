@@ -976,14 +976,79 @@ static const char *fx_path_clean(const char *path) {
    not loaded, as in CRuby: the next require parses and runs it again, and
    $LOADED_FEATURES does not name it. The landing goes on with the jump
    first, as the other landings do. */
-/* Whether a require of real runs nothing: the file runs now (a require of
-   it from inside it), or it ran and $LOADED_FEATURES names it. A path that
-   a program deletes from $LOADED_FEATURES loads again, as in CRuby. */
-static int fx_feature_listed(sp_StrArray *feats, const char *real) {
-  for (sp_int j = 0; feats && j < feats->len; j++) {
-    const char *f = sp_StrArray_get(feats, j);
-    if (f && !strcmp(f, real)) return 1;
+/* An index of paths: the numbers of the entries by the hash of their path.
+   A program with thousands of files asks for each entry of $LOAD_PATH in each
+   require, so a walk over the files is most of the time of its start. */
+typedef struct { int *head, *next; int cap, n; } FxPathIndex;
+
+static uint32_t fx_path_hash(const char *s) {
+  uint32_t h = 2166136261u;
+  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+  return h ^ (h >> 15);
+}
+
+static void fx_path_index_clear(FxPathIndex *ix) {
+  free(ix->head);
+  free(ix->next);
+  *ix = (FxPathIndex){ 0 };
+}
+
+/* Adds the entry ix->n. path is the answer of name(j) for each entry j. */
+static void fx_path_index_add(FxPathIndex *ix, const char *(*name)(int)) {
+  if (ix->n * 2 >= ix->cap) {
+    ix->cap = ix->cap ? ix->cap * 2 : 256;
+    ix->head = realloc(ix->head, sizeof *ix->head * (size_t)ix->cap);
+    ix->next = realloc(ix->next, sizeof *ix->next * (size_t)ix->cap);
+    for (int i = 0; i < ix->cap; i++) ix->head[i] = -1;
+    for (int j = 0; j < ix->n; j++) {
+      uint32_t b = fx_path_hash(name(j)) & (uint32_t)(ix->cap - 1);
+      ix->next[j] = ix->head[b];
+      ix->head[b] = j;
+    }
   }
+  uint32_t b = fx_path_hash(name(ix->n)) & (uint32_t)(ix->cap - 1);
+  ix->next[ix->n] = ix->head[b];
+  ix->head[b] = ix->n++;
+}
+
+/* The first entry of the bucket of path; the others are ix->next[j], -1 ends them. */
+static int fx_path_index_first(const FxPathIndex *ix, const char *path) {
+  return ix->n ? ix->head[fx_path_hash(path) & (uint32_t)(ix->cap - 1)] : -1;
+}
+
+/* $LOADED_FEATURES as the index read it. The copy keeps each String alive, so
+   an element at the same address is the same String. As in CRuby, an entry
+   that the program changes in place after that is not read again. */
+static sp_StrArray *fx_feats_held;
+static FxPathIndex fx_feats_index;
+static const char *fx_feats_name(int j) {
+  const char *f = sp_StrArray_get(fx_feats_held, j);
+  return f ? f : "";
+}
+
+static void fx_feats_mark(void) {
+  if (fx_feats_held) sp_gc_mark(fx_feats_held);
+}
+
+static void fx_feats_sync(sp_StrArray *feats) {
+  const sp_int n = fx_feats_held ? fx_feats_held->len : 0;
+  if (n == feats->len && (!n || !memcmp(fx_feats_held->data, feats->data, sizeof *feats->data * (size_t)n))) return;
+  /* a list that only grew keeps its entries */
+  if (!n || n > feats->len || memcmp(fx_feats_held->data, feats->data, sizeof *feats->data * (size_t)n))
+    fx_path_index_clear(&fx_feats_index);
+  SP_GC_SAVE();
+  SP_GC_ROOT(feats);
+  fx_feats_held = sp_StrArray_dup(feats);
+  while (fx_feats_index.n < fx_feats_held->len) fx_path_index_add(&fx_feats_index, fx_feats_name);
+}
+
+/* Whether $LOADED_FEATURES names real. A path that a program deletes from
+   $LOADED_FEATURES loads again, as in CRuby. */
+static int fx_feature_listed(sp_StrArray *feats, const char *real) {
+  if (!feats) return 0;
+  fx_feats_sync(feats);
+  for (int j = fx_path_index_first(&fx_feats_index, real); j >= 0; j = fx_feats_index.next[j])
+    if (!strcmp(fx_feats_name(j), real)) return 1;
   return 0;
 }
 /* The list as the last lookup read it: its length and its elements. CRuby
@@ -1003,10 +1068,34 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
+/* The sources by their real path; a source stays in L.sources */
+static FxPathIndex fx_sources_index;
+static const char *fx_source_real(int i) { return L.sources[i]->real ? L.sources[i]->real : ""; }
+
+/* The sources whose file runs now */
+static FxSource **fx_running;
+static int fx_nrunning, fx_crunning;
+static void fx_running_add(FxSource *s) {
+  if (fx_nrunning == fx_crunning)
+    fx_running = realloc(fx_running, sizeof *fx_running * (size_t)(fx_crunning = fx_crunning ? fx_crunning * 2 : 16));
+  fx_running[fx_nrunning++] = s;
+}
+/* (by the source: another thread can start a file after it) */
+static void fx_running_remove(const FxSource *s) {
+  for (int i = fx_nrunning - 1; i >= 0; i--)
+    if (fx_running[i] == s) {
+      memmove(fx_running + i, fx_running + i + 1, sizeof *fx_running * (size_t)(--fx_nrunning - i));
+      return;
+    }
+}
+
+/* Whether a require of real runs nothing: the file runs now (a require of
+   it from inside it), or it ran and $LOADED_FEATURES names it. */
 static int fx_source_held(const char *real) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
-  for (int i = 0; i < L.nsources; i++) {
+  while (fx_sources_index.n < L.nsources) fx_path_index_add(&fx_sources_index, fx_source_real);
+  for (int i = fx_path_index_first(&fx_sources_index, real); i >= 0; i = fx_sources_index.next[i]) {
     const FxSource *s = L.sources[i];
     if (!s->loaded || strcmp(s->real, real)) continue;
     if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return 1;
@@ -1085,13 +1174,16 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   if (err) sp_raise_cls("SyntaxError", err);
   s->file = 1;
   s->loaded = 1;
+  fx_running_add(s);
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
     fx_run_source(s);
     sp_exc_top--;
+    fx_running_remove(s);
   } else {
     FX_TRY_LANDED(depth);
+    fx_running_remove(s);
     s->loaded = 0;
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
@@ -1601,10 +1693,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
 
 /* Whether a require runs the file of the feature now. */
 static int fx_feature_running(const char *feat) {
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
-    if (s->loaded == 1 && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
-  }
+  for (int i = fx_nrunning - 1; i >= 0; i--)
+    if (!strcmp(fx_running[i]->path, feat) || !strcmp(fx_running[i]->real, feat)) return 1;
   return 0;
 }
 
