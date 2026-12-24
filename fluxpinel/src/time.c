@@ -318,6 +318,12 @@ static int fx_is_plain_time(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p && !fx_timesub_of(v);
 }
 
+/* Whether name is an operator or a method that Comparable answers from <=> */
+static int fx_time_cmp_name(const char *name, int argc) {
+  if (argc == 2) return !strcmp(name, "between?") || !strcmp(name, "clamp");
+  return argc == 1 && (name[0] == '<' || name[0] == '>' || name[0] == '=' || name[0] == '!') && strcmp(name, "<=>");
+}
+
 /* An instance method of Time that has no generated wrapper, with the
    function that emit_value_recv_call and the operators of codegen call.
    Answers 1 and sets *out when it handles the call. */
@@ -374,8 +380,9 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = sp_poly_sub(r, argv[0]);
     return 1;
   }
-  /* a subclass of Time: the operators of Comparable, which ask its <=> */
-  if (fx_timesub_of(r)) {
+  /* a subclass of Time, or a Time whose <=> the program wrote (ActiveSupport
+     does): the operators of Comparable, which ask that <=> */
+  if (fx_timesub_of(r) || (fx_time_cmp_name(name, argc) && fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>")))) {
     if (argc == 1 && (FX_IS("==") || FX_IS("<") || FX_IS("<=") || FX_IS(">") || FX_IS(">=")) && fx_comparable(name, r, argv[0], out))
       return 1;
     if (argc == 1 && FX_IS("!=")) {
