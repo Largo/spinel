@@ -240,6 +240,11 @@ static int fx_class_hook_name(const FxClass *k, const char *name) {
 static int fx_builtin_anc_has(const FxClass *k, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton);
 static int fx_basic_private(const char *name);
+/* The names of the undef entries, as bits of L.undefs. Two names can have
+   one bit: a bit alone does not tell that name has an entry. */
+static void fx_undef_mark(sp_sym name) { L.undefs[(name >> 6) & 15] |= (uint64_t)1 << (name & 63); }
+static int fx_undef_marked(sp_sym name) { return L.undefs[(name >> 6) & 15] >> (name & 63) & 1; }
+
 /* undef and undef_method: an entry that stops the lookup of name at k, so
    the method of a superclass or a builtin method is no longer there.
    NameError when k has no such method to undefine. */
@@ -259,7 +264,7 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
                                          k->is_module ? "module" : "class", k->name));
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
-  L.nundefs++;
+  fx_undef_mark(name);
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
   if (!singleton) {
     sp_RbVal owner;
@@ -302,7 +307,7 @@ static const FxMethodTable *fx_entry_table(const FxEntry *e);
 static int fx_entry_meta(const FxEntry *e);
 static int fx_builtin_entry_has(const FxClass *mod, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
-  if (!L.nundefs) return 0;
+  if (!fx_undef_marked(name)) return 0;
   if (singleton) {
     /* the entries of the singleton class, as fx_find_smethod walks them: an
        undef in a module that a class extends is one of them */
@@ -331,7 +336,7 @@ static int fx_builtin_anc_has(const FxClass *k, sp_sym name) {
 }
 
 static int fx_undef_hides(sp_RbVal recv, sp_sym name) {
-  if (!L.nundefs) return 0;
+  if (!fx_undef_marked(name)) return 0;
   if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     return k && fx_undef_in(k, name, 1);
@@ -720,8 +725,15 @@ static FxClass *fx_builtin(const char *name) {
 #endif
   if (!fx_ostruct_loaded && !strcmp(name, "OpenStruct")) return NULL;
   if (!fx_fcntl_loaded && !strcmp(name, "Fcntl")) return NULL;
+  /* the class of each value is found here by its name: the last class of
+     each hash comes before the walk of all */
+  static FxClass *last[256];
+  unsigned h = 0;
+  for (const char *p = name; *p; p++) h = h * 31 + (unsigned char)*p;
+  FxClass **slot = &last[(h ^ h >> 8) & 255], *hit = *slot;
+  if (hit && !strcmp(hit->name, name)) return hit;
   for (int i = 0; i < L.nbuiltins; i++)
-    if (!strcmp(L.builtins[i]->name, name)) return L.builtins[i];
+    if (!strcmp(L.builtins[i]->name, name)) return *slot = L.builtins[i];
   sp_int id = fx_builtin_id(name);
   /* an exception class that only the runtime knows (LoadError, ...): an id
      of its own below the table, and the runtime's superclass */
@@ -1820,10 +1832,27 @@ static int fx_kernel_after(const FxClass *c, const FxMethod *m) {
 
 /* ---- constants ---- */
 
+/* The constant name of c itself. A slot of the cache keeps where the last
+   search found a pair, and -1 for a pair that is not there, which holds
+   until a class gets a constant (fx_consts_gen). */
+static unsigned fx_consts_gen = 1;
 static FxConst *fx_const_own(const FxClass *c, sp_sym name) {
-  for (int i = 0; i < c->nconsts; i++)
-    if (c->consts[i].name == name) return &c->consts[i];
-  return NULL;
+  static struct { const FxClass *c; sp_sym name; int at; unsigned gen; } cache[2048], *e;
+  e = &cache[(((uintptr_t)c >> 4) ^ ((size_t)name * 2654435761u)) & 2047];
+  if (e->c == c && e->name == name) {
+    if (e->at < 0) {
+      if (e->gen == fx_consts_gen) return NULL;
+    } else if (e->at < c->nconsts && c->consts[e->at].name == name) {
+      return &c->consts[e->at];
+    }
+  }
+  int i = 0;
+  while (i < c->nconsts && c->consts[i].name != name) i++;
+  e->c = c;
+  e->name = name;
+  e->at = i < c->nconsts ? i : -1;
+  e->gen = fx_consts_gen;
+  return i < c->nconsts ? &c->consts[i] : NULL;
 }
 
 /* The statement or the call that runs now (the frame tag of the walker);
@@ -1834,6 +1863,7 @@ static const pm_node_t *fx_const_here(void) {
 }
 
 static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
+  fx_consts_gen++;
   if (c->nconsts == c->consts_cap) {
     c->consts_cap = c->consts_cap ? c->consts_cap * 2 : 8;
     c->consts = realloc(c->consts, sizeof *c->consts * (size_t)c->consts_cap);
@@ -4706,6 +4736,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     fx_copy_vars(&dm->consts, &dm->nconsts, &dm->consts_cap, k->meta->consts, k->meta->nconsts);
   }
   fx_methods_gen++;
+  fx_consts_gen++;
   fx_fast_dirty = 1;
   /* (CRuby copies the singleton class before the ivars, and the methods after them) */
   if (!d->is_module) fx_copy_added(dv, &d->smethods);
