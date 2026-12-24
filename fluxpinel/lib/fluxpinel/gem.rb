@@ -15,6 +15,14 @@ module Gem
     dirs.reject(&:empty?).uniq
   end
 
+  # The directory that `gem install` writes to: GEM_HOME, else the default one.
+  def self.dir
+    home = ENV["GEM_HOME"]
+    home.nil? || home.empty? ? default_dir : home
+  end
+
+  def self.default_dir = path.last || File.join(RbConfig::CONFIG["rubylibprefix"].to_s, "gems", RbConfig::CONFIG["ruby_version"].to_s)
+
   def self.find_files(glob, check_load_path = true)
     dirs = check_load_path ? $LOAD_PATH.dup : []
     dirs.concat(__fx_gem_lib_dirs)

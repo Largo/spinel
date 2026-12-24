@@ -55,11 +55,45 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
   return 1;
 }
 
+/* The limit of Socket.tcp in seconds, from its keywords, or -1 for none.
+   connect_timeout bounds each address and open_timeout the whole call; the
+   lookup of the name takes no part in a limit here, so resolv_timeout has no
+   effect. fast_fallback chooses an order of the tries, not the answer. */
+static sp_float fx_sock_tcp_timeout(sp_RbVal kw) {
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
+  static const char *const known[] = { "connect_timeout", "open_timeout", "resolv_timeout", "fast_fallback" };
+  sp_int seen = 0;
+  int limits = 0;
+  sp_float secs = -SP_FLT(1.0);
+  for (int i = 0; i < 4; i++) {
+    sp_RbVal key = sp_box_sym(sp_sym_intern(known[i]));
+    if (!sp_PolyPolyHash_has_key(h, key)) continue;
+    seen++;
+    sp_RbVal v = sp_PolyPolyHash_get(h, key);
+    if (i < 3 && v.tag != SP_TAG_NIL) limits |= 1 << i;
+    if (i > 1 || v.tag == SP_TAG_NIL) continue;
+    sp_float s = sp_io_wait_interval(v);
+    if (secs < 0 || s < secs) secs = s;
+  }
+  if ((limits & 2) && limits != 2)
+    sp_raise_cls("ArgumentError", "Cannot specify open_timeout along with connect_timeout or resolv_timeout");
+  if (seen != sp_PolyPolyHash_length(h)) fx_gap("a keyword of Socket.tcp other than the timeouts");
+  return secs;
+}
+
 /* The class methods: new and open of each class, for_fd, and the class
    methods of Socket. */
 static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
-  if (k->cls_id >= 0 || blk) return 0;
+  if (k->cls_id >= 0) return 0;
+  /* the block form of Socket.tcp and Socket.unix closes the socket after the block */
+  if (blk && !strcmp(k->name, "Socket") && (FX_IS("tcp") || FX_IS("unix"))) {
+    sp_RbVal s;
+    if (!fx_sock_class(k, name, argc, argv, NULL, &s)) return 0;
+    *out = fx_file_with((sp_File *)s.v.p, blk);
+    return 1;
+  }
+  if (blk) return 0;
   if (!strcmp(k->name, "Addrinfo")) return fx_addrinfo_class(name, argc, argv, out);
   if (!fx_is_sock_class(k->name)) return 0;
   const char *cn = k->name;
@@ -166,10 +200,13 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && !strcmp(cn, "Socket") && argc >= 2 && argc <= 3) {
     f = sp_sock_new(sp_sock_family_arg(argv[0], 1), sp_sock_family_arg(argv[1], 0),
                     argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0);
-  } else if (!strcmp(cn, "Socket") && FX_IS("tcp") && argc == 2) {
+  } else if (!strcmp(cn, "Socket") && FX_IS("tcp") && (argc == 2 || (argc == 3 && fx_is_kwhash(argv[2])))) {
     const char *host = sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(host);
     sp_int port = sp_poly_arg_int_chk(argv[1]);
-    FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket(host, port), SP_GC_ROOT(f));
+    sp_float secs = argc == 3 ? fx_sock_tcp_timeout(argv[2]) : -SP_FLT(1.0);
+    if (secs < 0) FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket(host, port), SP_GC_ROOT(f));
+    else FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket_timeout(host, port, secs), SP_GC_ROOT(f));
   } else if (!strcmp(cn, "Socket") && FX_IS("unix") && argc == 1) {
     FX_UNLOCKED_ROOT(f = sp_sock_unix_socket(sp_poly_arg_str_chk(argv[0])), SP_GC_ROOT(f));
   } else if (!strcmp(cn, "Socket") && FX_IS("gethostname") && argc == 0) {
