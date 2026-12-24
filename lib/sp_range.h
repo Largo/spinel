@@ -210,6 +210,25 @@ static inline sp_IntArray *sp_range_to_ia(sp_Range r){
   }
   return sp_IntArray_from_range_step(r.first,r.last,s,r.excl);
 }
+/* The elements of sp_range_to_ia(r) one at a time, for a loop that only reads
+   them (map, select and reject with a block): a range that steps by one is
+   counted, not made an Array of. `(0...0x10000).map { }` took half a megabyte
+   for its receiver beside the one its result needs. Any other step is the
+   Array in `a`, which the loop's frame roots. */
+typedef struct { sp_int first, len; sp_IntArray *a; } sp_RangeWalkArray;
+static inline sp_RangeWalkArray sp_range_walk(sp_Range r){
+  sp_RangeWalkArray w={r.first,0,NULL};
+  if(sp_range_step(r)!=1){w.a=sp_range_to_ia(r);w.len=sp_IntArray_length(w.a);return w;}
+  sp_range_to_a_check(r);
+  if(r.excl&&r.last==INTPTR_MIN)return w;
+  sp_int e=r.last-r.excl;
+  /* as sp_IntArray_from_range counts them */
+  if(e>=r.first){uintptr_t d=(uintptr_t)e-(uintptr_t)r.first;w.len=d>=(uintptr_t)(1LL<<30)?(sp_int)(1LL<<30):(sp_int)d+1;}
+  return w;
+}
+static inline sp_int sp_RangeWalkArray_length(sp_RangeWalkArray w){return w.len;}
+static inline sp_int sp_RangeWalkArray_get(sp_RangeWalkArray w,sp_int i){return SP_UNLIKELY(w.a!=NULL)?sp_IntArray_get(w.a,i):w.first+i;}
+static inline sp_oint sp_RangeWalkArray_oget(sp_RangeWalkArray w,sp_int i){return sp_oint_of(sp_RangeWalkArray_get(w,i));}
 /* Range#first(n) of an Integer Range, n checked: the first n elements, or
    all of them when it has fewer. An endless range walked past 2**63 - 1
    reaches an Integer the word does not hold, a RangeError (as an
