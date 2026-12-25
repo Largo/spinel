@@ -1,0 +1,64 @@
+# C extensions of gems
+
+Fluxpinel loads the C extension of a gem: msgpack, oj and mini_racer run
+with the source of the gem as it is.
+
+```sh
+gem install msgpack          # with any Ruby, or unpack the gem under GEM_HOME/gems
+xpin ext msgpack             # build its C extension for Fluxpinel
+ruby -e 'require "msgpack"; p MessagePack.unpack(MessagePack.pack([1, "a"]))'
+```
+
+## How it works
+
+A C extension calls the C API of CRuby (`rb_define_method`, `rb_funcall`,
+...). spinel has that API in `include/ruby.h` and `lib/sp_cext*.c`: a
+`VALUE` is a handle of a table of the runtime, not a pointer to an object,
+so the macros of CRuby's headers that read the layout of an object are
+functions here. A library that was compiled with CRuby's headers cannot be
+loaded; the extension is compiled again with the headers of spinel.
+
+`xpin ext GEM` does that. It runs the `extconf.rb` of the gem in Fluxpinel
+with a `mkmf` of its own (`lib/fluxpinel/cext/mkmf.rb`), which compiles the
+C and C++ files and links
+
+    GEM_HOME/extensions/fluxpinel-1/GEM-VERSION/FEATURE.so
+
+beside the libraries that RubyGems builds for each CRuby. `have_func` of a
+function of the C API answers by the headers of spinel and by the symbols
+of the interpreter, so an extension takes the path it has for a Ruby with
+no such function. `xpin ext` fails with the names when the library calls a
+function that Fluxpinel does not have.
+
+A `require` that finds no Ruby file looks for such a library
+(`src/cext.c`). The headers put a mark in the library, and Fluxpinel opens
+no library without it: a library for CRuby in the same place is a
+LoadError that names `xpin ext`.
+
+The binary links the runtime of spinel for C extensions
+(`libspinel_cext_rt_mt.a`) and has the C API in its dynamic symbols.
+`make CEXT=0` builds a Fluxpinel with no C extension; a host build and a
+binary of `xpin build` have none.
+
+## What is different from CRuby
+
+- A String is UTF-8 or binary. `rb_enc_str_new` with UTF-16 or ISO-8859-1
+  gives the same text in UTF-8.
+- `RARRAY_PTR` and `RARRAY_CONST_PTR` are a copy of the elements: a write
+  to it reaches no Array. `RSTRING_PTR` is the bytes of the String.
+- A call through the C API costs more than in CRuby (each `VALUE` goes
+  through the handle table): msgpack and oj are about 4 to 6 times slower
+  than under CRuby on small documents.
+- While a C function waits with `rb_thread_call_without_gvl`, the other
+  Ruby threads of the interpreter wait too.
+- mini_racer: V8 counts the stack of its thread from the top, where the
+  thread-local variables of the runtime are (about 1.1 MiB).
+  `lib/mini_racer_loader.rb` of Fluxpinel stands in for the loader of the
+  gem: it loads the library of `xpin ext mini_racer` and sets V8's
+  `stack_size` flag for that.
+
+## Tests
+
+`make test-cext` builds the gem of `test/cext` with `xpin ext` and runs
+`test/cext/main.rb`, also under the GC stress mode. The expected output is
+that of CRuby with the same extension.

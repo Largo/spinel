@@ -1165,6 +1165,9 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
     }
     size_t sl = strlen(shown);
     if (sl > 3 && !strcmp(shown + sl - 3, ".rb")) shown = sp_sprintf("%.*s", (int)(sl - 3), shown);
+    /* the C extension of a gem, built for Fluxpinel (cext.c) */
+    int cx = fx_cext_require(path, 1);
+    if (cx >= 0) return sp_box_bool(cx);
     sp_raise_load_error(shown);
   }
   /* the path that $LOADED_FEATURES lists: a relative path from the real
@@ -1540,6 +1543,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pp.rb"), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
+    /* psych: an object of a class of the program from the tag !ruby/object (lib/fluxpinel/psych.rb) */
+    if (ran && !strcmp(name, "psych")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/psych.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
     if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
     /* json, strscan: the error classes the runtime raises by name, as constants of the package's module */
@@ -1586,6 +1591,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
       return sp_box_bool(first);
     }
     return sp_box_bool(0);
+  }
+  {
+    /* the C extension of a gem, built for Fluxpinel (cext.c) */
+    int cx = fx_cext_require(name, name[0] == '/');
+    if (cx >= 0) return sp_box_bool(cx);
   }
   const char *gem = fx_gem_lib_find(name);
   if (gem) {

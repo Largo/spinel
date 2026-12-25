@@ -98,7 +98,7 @@ static void append(char **out, size_t *length, size_t *capacity, const char *tex
     }
     memcpy(*out + *length, text, n); *length += n; (*out)[*length] = 0;
 }
-static const char *format(const char *fmt, va_list args) {
+const char *sp_cext_format(const char *fmt, va_list args) {
     char *out = NULL; size_t length = 0, capacity = 0;
     append(&out, &length, &capacity, "", 0);
     for (const char *p = fmt; *p;) {
@@ -166,14 +166,14 @@ static const char *format(const char *fmt, va_list args) {
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args); va_end(args);
+    const char *message = sp_cext_format(fmt, args); va_end(args);
     SP_GC_ROOT_STR(message);
     rb_exc_raise(new_exception(name, message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 void rb_warn(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args); va_end(args);
+    const char *message = sp_cext_format(fmt, args); va_end(args);
     fprintf(stderr, "warning: %s\n", message);
 }
 void rb_warning(const char *fmt, ...) { (void)fmt; }
@@ -201,12 +201,14 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     if (setjmp(frame) == 0) {
         sp_exc_arm(frame);
         VALUE result = body(argument);
-        sp_RbVal returned = sp_cext_rbval(result);
+        /* Qundef is no value, and a body may answer it for "none" (oj), or a pointer of its own */
+        int plain = result == Qundef || (!SPECIAL_CONST_P(result) && !sp_cext_handle_p(result));
+        sp_RbVal returned = plain ? sp_box_nil() : sp_cext_rbval(result);
         sp_exc_disarm();
         sp_cext_arena_restore(checkpoint);
         sp_gc_nroots = roots;
         if (state) *state = 0;
-        return sp_cext_value(returned);
+        return plain ? result : sp_cext_value(returned);
     }
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
@@ -226,13 +228,13 @@ VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE e
     int state;
     VALUE result = rb_protect(body, arg, &state);
     VALUE raised = errinfo;
-    sp_RbVal saved = sp_cext_rbval(raised), returned = sp_cext_rbval(result);
+    sp_RbVal saved = sp_cext_rbval(raised), returned = sp_cext_handle_p(result) || SPECIAL_CONST_P(result) ? sp_cext_rbval(result) : sp_box_nil();
     SP_GC_ROOT_RBVAL(saved); SP_GC_ROOT_RBVAL(returned);
     int handled = state ? sp_cext_handled_push(exception(raised)) : -1;
     ensure(ensure_arg); /* An exception here supersedes the body's exception. */
     if (handled >= 0) sp_cext_handled_restore(handled);
     if (state) rb_exc_raise(sp_cext_value(saved));
-    return sp_cext_value(returned);
+    return sp_cext_handle_p(result) || SPECIAL_CONST_P(result) ? sp_cext_value(returned) : result;
 }
 static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE),
                     VALUE handler_arg, VALUE klass, va_list *classes) {
@@ -281,7 +283,7 @@ void rb_bug(const char *fmt, ...) {
 }
 void rb_fatal(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args); va_end(args);
+    const char *message = sp_cext_format(fmt, args); va_end(args);
     sp_raise_cls("fatal", message);
 }
 #endif /* SP_CEXT: do not export rb_* symbols into a host CRuby extension. */

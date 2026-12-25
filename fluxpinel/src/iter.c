@@ -2894,6 +2894,7 @@ static int fx_method_value_arity(const FxMethodValue *mv) {
   case FX_M_WRITER: return 1;
   case FX_M_PROC: return fx_proc_arity(&((FxProc *)m->proc)->b);
   case FX_M_EXTM: return m->argc;
+  case FX_M_CEXT: return m->argc < 0 ? -1 : m->argc;
   default: return -1;
   }
 }

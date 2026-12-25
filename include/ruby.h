@@ -387,6 +387,9 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 #endif
 /* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */
 #include "ruby/st.h"
+#ifdef SP_CEXT_DYNAMIC
+#include "ruby/spinel_dynamic.h"
+#endif
 
 #ifdef __cplusplus
 }

@@ -3700,6 +3700,7 @@ static int fx_hook_class_is_module(sp_Class c) {
 }
 
 static void fx_hook_mark(void) {
+  fx_cext_mark();
   fx_time_zones_mark();
   for (int i = 0; i < L.nclasses; i++)
     for (int j = 0; j < L.classes[i]->nconsts; j++) sp_mark_rbval(L.classes[i]->consts[j].value);
@@ -3991,7 +3992,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       SP_GC_ROOT_RBVAL(r);
       FxObject *o = (FxObject *)r.v.p;
       FxClass *c = fx_class_by_id(o->cls_id);
-      sp_RbVal cp = fx_new_object(c);
+      sp_RbVal cp = fx_cext_allocate(c);
       SP_GC_ROOT_RBVAL(cp);
       if (o->iv) {
         sp_PolyArray *iv = sp_PolyArray_dup(o->iv);
@@ -5155,7 +5156,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     for (const FxClass *s = k->super; s && !lazy; s = s->super)
       if (s->cls_id < 0 && s != L.object && strcmp(s->name, "BasicObject") && strcmp(s->name, "Numeric"))
         fx_gap(sp_sprintf("instance of a subclass of %s", s->name));
-    sp_RbVal obj = fx_new_object(k);
+    sp_RbVal obj = fx_cext_allocate(k);
     SP_GC_ROOT_RBVAL(obj);
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));

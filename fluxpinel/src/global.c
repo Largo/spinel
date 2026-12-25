@@ -386,6 +386,11 @@ static void fx_builtin_consts(void) {
 static sp_File *fx_hook_to_io(sp_RbVal v);   /* the IO methods below */
 
 static void fx_global_init(void) {
+#if FX_CEXT
+  /* the runtime for C extensions keeps a fatal from each rescue, for rb_fatal: here it is the runtime of
+     every program, whose own fatal (a deadlock) `rescue Exception` takes */
+  { extern int sp_cext_fatal_rescued; sp_cext_fatal_rescued = 1; }
+#endif
   sp_user_to_io_hook = fx_hook_to_io;
   fx_const_set(L.object, sp_sym_intern("STDIN"), fx_io_box(sp_io_stdin()));
   fx_const_set(L.object, sp_sym_intern("STDOUT"), fx_io_box(sp_io_stdout()));

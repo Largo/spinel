@@ -1023,6 +1023,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv, blk);
   if (m->kind == FX_M_ENTRY) return fx_entry_invoke(m->entry, argc, argv);
   if (m->kind == FX_M_EXTM) return fx_extm_invoke(m, self, argc, argv, blk);
+  if (m->kind == FX_M_CEXT) return fx_cext_invoke(m, at, self, argc, argv, blk);
   if (m->kind == FX_M_BUILTIN) {
     /* as super does: an object of the program takes the defaults of
        Object, which do not call the hooks. An alias calls the builtin
@@ -1456,7 +1457,8 @@ static void fx_proc_scan(void *p) {
      code keeps the Proc of the runtime, and the Proc of the block of
      with_index keeps its context */
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
-      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step)
+      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step ||
+      b->cfn == fx_cext_block_step)
     sp_gc_mark(b->ctx);
   /* a dup keeps its origin, by which the runtime compares two Procs */
   if (((FxProc *)p)->p.origin) sp_gc_mark(((FxProc *)p)->p.origin);

@@ -1,0 +1,33 @@
+Hello, Spinel
+HELLO, SPINEL
+"1.0"
+4
+5
+[0, 2, 4, 6, 8]
+[0, 1]
+true
+Hello::Counter
+0
+"boom 42"
+"wrong argument type Integer (expected String)"
+true
+0
+1
+6
+55
+"s"
+NoMethodError
+:result
+[:body, :ensured]
+"in the block"
+[:body, :ensured, :ensured]
+55340232221128654845
+"ABC"
+["rb_hash_new_capa", "strnlen"]
+102
+2
+Hello::Counter
+9
+3
+["hello.rb", "hello.so"]
+false

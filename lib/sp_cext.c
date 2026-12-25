@@ -50,6 +50,17 @@ static sp_cext_handle *handle_alloc(void) {
     }
     return &handle_chunks->items[handle_chunk_used++];
 }
+/* Whether v is a handle of the table: C code passes its own pointers as the
+ * VALUE of a callback's data or of the result of a protected body. */
+int sp_cext_handle_p(VALUE v) {
+    if (SPECIAL_CONST_P(v) || v == Qundef) return 0;
+    uintptr_t p = (uintptr_t)v;
+    for (sp_cext_handle_chunk *c = handle_chunks; c; c = c->next) {
+        uintptr_t first = (uintptr_t)&c->items[0];
+        if (p >= first && p < first + sizeof c->items) return (p - first) % sizeof(sp_cext_handle) == 0;
+    }
+    return 0;
+}
 static void handle_free(sp_cext_handle *h) {
     h->u.next_free = handle_freelist;
     handle_freelist = h;
@@ -90,6 +101,9 @@ void sp_cext_set_errinfo(VALUE value) {
     sp_cext_errinfo = value;
 }
 int (*sp_cext_data_class_fn)(int);
+const sp_cext_host *sp_cext_live;
+/* set by an interpreter: `rescue Exception` takes a fatal (lib/sp_exc.c) */
+int sp_cext_fatal_rescued;
 static sp_cext_handle **table;
 static size_t capacity, count;
 static SP_TLS sp_cext_handle **arena;
@@ -187,6 +201,7 @@ VALUE sp_cext_value(sp_RbVal v) {
         return LONG2FIX(v.v.i);
     if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
     ensure_hooks();
+    if (v.tag == SP_TAG_CLASS && sp_cext_live) v = sp_cext_live->class_value(v);
     if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id >= 0 && sp_cext_data_class_fn && sp_cext_data_class_fn(v.cls_id))
         v.cls_id = (int)((sp_cext_data *)v.v.p)->cls_id;
     if (!capacity) rehash(32);
