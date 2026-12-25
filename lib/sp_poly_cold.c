@@ -475,11 +475,7 @@ int sp_cext_hash_find(sp_RbVal hash, sp_RbVal key, sp_RbVal *value) {
   return 1;
 }
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
-void sp_cext_hash_empty(sp_RbVal hash) {
-  if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) sp_raise_cls("TypeError", "expected a widened Hash");
-  if (sp_gc_is_frozen(hash.v.p)) sp_raise_frozen_hash_at(hash.v.p, SP_BUILTIN_POLY_POLY_HASH);
-  sp_PolyPolyHash_clear(hash.v.p);
-}
+void sp_cext_hash_empty(sp_RbVal hash) { sp_cext_hash_check(hash); sp_poly_clear(hash); }
 /* an object of the program as an Integer: its to_int, else CRuby's TypeError */
 sp_int sp_cext_object_to_int(sp_RbVal object) {
   return sp_poly_arg_int_obj(object);
@@ -593,12 +589,52 @@ void sp_cext_hidden_set(sp_RbVal o, sp_sym name, sp_RbVal value) {
 sp_RbVal sp_cext_freeze(sp_RbVal v) {
   return sp_poly_freeze(v);
 }
-/* rb_ary_delete: every element == item goes, and the answer is item, or nil
-   when none was there */
-sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
-  if (ary.tag != SP_TAG_OBJ || ary.cls_id != SP_BUILTIN_POLY_ARRAY)
-    sp_raise_cls("TypeError", "expected a widened Array");
-  return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
+/* An Array whose elements are of one kind keeps them unboxed, and one that
+   the analysis did not see on its way to C (the answer of a block that C
+   yields to, an element of an Array) crosses as that. C reads it and writes
+   to it as Ruby code does that holds it in a box: a value of another kind is
+   the TypeError it is there. */
+static sp_RbVal sp_cext_array_recv(sp_RbVal v) {
+  v = sp_arr_res(v);
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_array_kind(v.cls_id))
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
+  return v;
+}
+sp_int sp_cext_ary_len(sp_RbVal ary) { return sp_poly_arr_len(sp_cext_array_recv(ary)); }
+sp_RbVal sp_cext_ary_get(sp_RbVal ary, sp_int i) { return sp_poly_arr_get(sp_cext_array_recv(ary), i); }
+void sp_cext_ary_set(sp_RbVal ary, sp_int i, sp_RbVal item) { sp_poly_arr_set(sp_cext_array_recv(ary), i, item); }
+void sp_cext_ary_push(sp_RbVal ary, sp_RbVal item) { sp_poly_shl(sp_cext_array_recv(ary), item); }
+sp_RbVal sp_cext_ary_pop(sp_RbVal ary) { return sp_poly_pop(sp_cext_array_recv(ary)); }
+/* rb_ary_delete: every element == *item goes. Was there one? The last of
+   them is in *item then. As in sp_PolyArray_delete_found an == of the
+   program may collect, and may change the Array. */
+int sp_cext_ary_delete(sp_RbVal ary, sp_RbVal *item) {
+  ary = sp_cext_array_recv(ary);
+  int found = 0;
+  if (ary.cls_id == SP_BUILTIN_POLY_ARRAY) { *item = sp_PolyArray_delete_found((sp_PolyArray *)ary.v.p, *item, &found); return found; }
+  sp_RbVal sought = *item, removed = sought, e = sp_box_nil();
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(sought); SP_GC_ROOT_RBVAL(removed); SP_GC_ROOT_RBVAL(e);
+  sp_int kept = 0;
+  for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) {
+    e = sp_poly_arr_get(ary, i);
+    if (sp_poly_rb_equal(e, sought)) { removed = e; continue; }
+    if (kept != i) sp_poly_arr_set(ary, kept, e);   /* (raises for a frozen Array) */
+    kept++;
+  }
+  if (sp_poly_arr_len(ary) == kept) return 0;
+  if (sp_poly_frozen(ary)) sp_raise_frozen_array_v(ary);
+  while (sp_poly_arr_len(ary) > kept) (void)sp_poly_pop(ary);
+  *item = removed;
+  return 1;
+}
+/* The last value that C yields to `block` is of the builtin class `cls`: a
+   Hash is told to be a value of the block's and not its keywords. As in
+   sp_curry_call_target, the Proc of a Method without a thunk neither reads
+   that nor clears it for the next call. */
+void sp_cext_yield_last(sp_Proc *block, int cls) {
+  if (!sp_poly_is_hash_kind(cls)) return;
+  sp_BoundMethod *m = block->fn == (void *)sp_method_proc_entry ? (sp_BoundMethod *)block->cap : NULL;
+  if (!m || (m->thunk && !m->unbound)) _sp_proc_kwpos = 1;
 }
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */
@@ -684,9 +720,15 @@ sp_RbVal sp_cext_widen_array(sp_RbVal v) { v = sp_arr_res(v);
   SP_GC_ROOT(copy);
   return sp_box_poly_array(copy);
 }
+/* (a Hash of one kind of key and of value takes that kind, as an Array
+   does, sp_cext_array_recv) */
 void sp_cext_hash_set(sp_RbVal hash, sp_RbVal key, sp_RbVal value) {
-  if(hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH)
-    sp_raise_cls("TypeError", "expected a widened Hash");
+  if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
+    sp_cext_hash_check(hash);
+    SP_GC_ROOT_RBVAL(hash); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(value);
+    sp_poly_set_poly(hash, key, value);
+    return;
+  }
   if(sp_gc_is_frozen(hash.v.p))sp_raise_frozen_hash_at(hash.v.p,SP_BUILTIN_POLY_POLY_HASH);
   sp_PolyPolyHash_set(hash.v.p,key,value);
 }

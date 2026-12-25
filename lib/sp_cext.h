@@ -38,7 +38,14 @@ int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
 void sp_cext_hidden_set(sp_RbVal, sp_sym, sp_RbVal);
 sp_RbVal sp_cext_freeze(sp_RbVal);
-sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
+int sp_cext_ary_delete(sp_RbVal, sp_RbVal *);
+/* an Array whose elements are of one kind, by its box (lib/sp_poly_cold.c) */
+sp_int sp_cext_ary_len(sp_RbVal);
+sp_RbVal sp_cext_ary_get(sp_RbVal, sp_int);
+void sp_cext_ary_set(sp_RbVal, sp_int, sp_RbVal);
+void sp_cext_ary_push(sp_RbVal, sp_RbVal);
+sp_RbVal sp_cext_ary_pop(sp_RbVal);
+void sp_cext_yield_last(sp_Proc *, int);
 double sp_cext_num2dbl(sp_RbVal);
 int sp_cext_integer_pack(sp_RbVal, void *, size_t, size_t);
 sp_RbVal sp_cext_sym2str(sp_sym);

@@ -679,7 +679,12 @@ void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
 VALUE rb_path2class(const char *path) { return lookup(path); }
-VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
+/* (the block of the method that calls it answers for an item that is not there, as Array#delete's does) */
+VALUE rb_ary_delete(VALUE ary,VALUE item) {
+    sp_RbVal found=sp_cext_rbval(item);
+    if(sp_cext_ary_delete(sp_cext_rbval(ary),&found))return sp_cext_value(found);
+    return current_block?rb_yield(item):Qnil;
+}
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;
 static size_t permanent_n,permanent_cap;
@@ -819,10 +824,9 @@ static const char *type_name(int type) {
 void rb_check_type(VALUE value,int type) {
     sp_RbVal object=sp_cext_rbval(value);
     if(type==T_STRING && sp_rbval_is_string(object))return;
-    if(type==T_ARRAY && object.tag==SP_TAG_OBJ && object.cls_id==SP_BUILTIN_POLY_ARRAY)return;
+    if(type==T_ARRAY && object.tag==SP_TAG_OBJ && object.cls_id<0 && rb_type(value)==T_ARRAY)return;
     int actual=rb_type(value);
-    /* an Array the analysis did not widen, or a String or Array subclass:
-     * C could not use it as one */
+    /* a String or Array subclass: C could not use it as one */
     if(actual==type && (type==T_STRING || type==T_ARRAY))rb_raise(rb_eTypeError,"unexpected C extension argument type");
     if(actual==type)return;
     const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
@@ -1186,10 +1190,13 @@ VALUE rb_str_replace(VALUE v,VALUE from) {
     sp_String_force_encoding(s,mode);
     return v;
 }
-static sp_PolyArray *array(VALUE value) {
-    sp_RbVal r=sp_cext_rbval(value);
-    if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_POLY_ARRAY)return r.v.p;
-    rb_raise(rb_eTypeError,"expected a widened Array");
+/* the Array a VALUE names, or NULL and its box in *typed: one with elements of one kind (sp_cext_ary_len and the others,
+ * lib/sp_poly_cold.c), or no Array, which they refuse */
+static inline sp_PolyArray *array(VALUE value,sp_RbVal *typed) {
+    sp_RbVal r=sp_cext_rbval_fast(value);
+    if(SP_LIKELY(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_POLY_ARRAY))return r.v.p;
+    *typed=r;
+    return NULL;
 }
 /* An interpreter has Arrays of the runtime with typed elements too
  * ($LOADED_FEATURES): the Array answers for them by its methods. */
@@ -1240,7 +1247,11 @@ VALUE rb_ary_new_capa(long capacity) {
 }
 VALUE rb_ary_push(VALUE v,VALUE item) {
     if(array_by_call(v)){ rb_funcall(v,rb_intern("push"),1,item);return v; }
-    sp_PolyArray_push(array(v),sp_cext_rbval(item));return v;
+    sp_RbVal typed,value=sp_cext_rbval(item);
+    sp_PolyArray *a=array(v,&typed);
+    if(a)sp_PolyArray_push(a,value);
+    else sp_cext_ary_push(typed,value);
+    return v;
 }
 VALUE rb_ary_new_from_values(long n,const VALUE *values) {
     if(n<0)rb_raise(rb_eArgError,"negative array size");
@@ -1262,17 +1273,23 @@ VALUE rb_ary_new_from_args(long n,...) {
 }
 VALUE rb_ary_pop(VALUE v) {
     if(array_by_call(v))return rb_funcall(v,rb_intern("pop"),0);
-    sp_PolyArray *a=array(v);
+    sp_RbVal typed;
+    sp_PolyArray *a=array(v,&typed);
+    if(!a)return sp_cext_value(sp_cext_ary_pop(typed));
     if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
     return a->len ? sp_cext_value(a->data[--a->len]) : Qnil;
 }
 void rb_ary_store(VALUE v,long index,VALUE item) {
     if(array_by_call(v)){ rb_funcall(v,rb_intern("[]="),2,LONG2NUM(index),item);return; }
-    sp_PolyArray *a=array(v);
-    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
-    if(index<0)index+=a->len;
-    if(index<0)sp_raise_cls("IndexError","array index too small");
-    sp_RbVal value=sp_cext_rbval(item);
+    sp_RbVal typed,value=sp_cext_rbval(item);
+    sp_PolyArray *a=array(v,&typed);
+    if(a && a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
+    if(index<0) {
+        const long len=a?(long)a->len:(long)sp_cext_ary_len(typed);
+        index+=len;
+        if(index<0)sp_raise_cls("IndexError",sp_sprintf("index %ld too small for array; minimum: %ld",index-len,-len));
+    }
+    if(!a){ sp_cext_ary_set(typed,(sp_int)index,value);return; }
     while(a->len<index)sp_PolyArray_push(a,sp_box_nil());
     if(index==a->len)sp_PolyArray_push(a,value);
     else { sp_gc_wb(a);a->data[index]=value; }
@@ -1281,23 +1298,33 @@ void rb_ary_store(VALUE v,long index,VALUE item) {
  * begin is past the end or either bound is negative. */
 VALUE rb_ary_subseq(VALUE v,long begin,long length) {
     if(array_by_call(v))return rb_funcall(v,rb_intern("[]"),2,LONG2NUM(begin),LONG2NUM(length));
-    sp_PolyArray *a=array(v);
-    if(begin>a->len || begin<0 || length<0)return Qnil;
-    if(length>a->len-begin)length=a->len-begin;
-    SP_GC_ROOT(a);
+    sp_RbVal typed=sp_box_nil();
+    sp_PolyArray *a=array(v,&typed);
+    const long len=a?(long)a->len:(long)sp_cext_ary_len(typed);
+    if(begin>len || begin<0 || length<0)return Qnil;
+    if(length>len-begin)length=len-begin;
+    SP_GC_ROOT(a);SP_GC_ROOT_RBVAL(typed);
     sp_PolyArray *slice=length?sp_PolyArray_new_cap((sp_int)length):sp_PolyArray_new();
-    a=array(v);
-    if(length)memcpy(slice->data,a->data+begin,(size_t)length*sizeof(sp_RbVal));
+    SP_GC_ROOT(slice);
+    if(a && length)memcpy(slice->data,a->data+begin,(size_t)length*sizeof(sp_RbVal));
+    else for(long i=0;i<length;i++)sp_PolyArray_push(slice,sp_cext_ary_get(typed,(sp_int)(begin+i)));
     slice->len=(sp_int)length;
     return sp_cext_value(sp_box_poly_array(slice));
 }
 VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
 VALUE rb_ary_entry(VALUE v,long i) {
     if(array_by_call(v))return rb_funcall(v,rb_intern("[]"),1,LONG2NUM(i));
-    sp_PolyArray *a=array(v);if(i<0)i+=a->len;return i<0||i>=a->len?Qnil:sp_cext_value(a->data[i]); }
+    sp_RbVal typed;
+    sp_PolyArray *a=array(v,&typed);
+    if(!a)return sp_cext_value(sp_cext_ary_get(typed,(sp_int)i));
+    if(i<0)i+=a->len;
+    return i<0||i>=a->len?Qnil:sp_cext_value(a->data[i]);
+}
 long sp_cext_array_len(VALUE v) {
     if(array_by_call(v))return NUM2LONG(rb_funcall(v,rb_intern("length"),0));
-    return (long)array(v)->len;
+    sp_RbVal typed;
+    sp_PolyArray *a=array(v,&typed);
+    return a?(long)a->len:(long)sp_cext_ary_len(typed);
 }
 ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
@@ -1311,7 +1338,7 @@ VALUE rb_block_proc(void) {
     return sp_cext_value(sp_box_obj(current_block,SP_BUILTIN_PROC));
 }
 VALUE rb_yield_values2(int argc,const VALUE *argv) {
-    if(!current_block)sp_raise_cls("LocalJumpError","no block given (yield)");
+    if(!current_block)sp_raise_cls("LocalJumpError","no block given");
     if(sp_cext_live) {
         if(argc<0)rb_raise(rb_eArgError,"negative block argument count");
         SP_GC_SAVE();
@@ -1325,6 +1352,8 @@ VALUE rb_yield_values2(int argc,const VALUE *argv) {
         sp_RbVal v=sp_cext_rbval_fast(argv[i]);_sp_proc_poly_args[i]=v;
         raw[i]=v.v.i;
     }
+    if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ && _sp_proc_poly_args[argc-1].cls_id<0)
+        sp_cext_yield_last(current_block,_sp_proc_poly_args[argc-1].cls_id);
     return answer(call_ruby_unlocked(0,NULL,sp_box_nil(),argc,NULL,current_block,raw));
 }
 VALUE rb_yield(VALUE v) { return rb_yield_values2(1,&v); }
@@ -1384,7 +1413,7 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown method ID");
-    (void)array(list);
+    (void)RARRAY_LEN(list);   /* or TypeError */
     return dispatch(6, name, receiver, 1, &list, NULL);
 }
 VALUE rb_funcall(VALUE receiver, ID id, int argc, ...) {
@@ -1449,6 +1478,7 @@ ID rb_intern2(const char *s, long len) {
 #endif
 
 #ifdef SP_CEXT
+extern SP_TLS int _sp_proc_kwpos;
 typedef struct {
     rb_block_call_func_t callback;
     VALUE data;       /* as C gave it: a VALUE, or a pointer of its own */
@@ -1468,6 +1498,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     const int entry_roots = sp_gc_nroots;
     CextCallback *cap = p;
     SP_GC_ROOT(cap);
+    _sp_proc_kwpos = 0;   /* C gets the keywords as a Hash either way */
     sp_cext_lock();
     sp_cext_arena_mark mark = sp_cext_arena_enter();
     sp_Proc *saved = current_block;

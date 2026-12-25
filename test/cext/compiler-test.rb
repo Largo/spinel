@@ -195,6 +195,7 @@ cruby_oracle('unwinds')
 cruby_oracle('sends')
 cruby_oracle('copied')
 cruby_oracle('copied', program: 'missing_methods')
+cruby_oracle('typed_containers')
 # Methods are bound to C functions by the order of registration: an Init that registers another number of them in the
 # program than it did for the recorder raises, and calls no wrong function
 Dir.mktmpdir do |tmp|
