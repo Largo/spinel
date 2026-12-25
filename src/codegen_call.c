@@ -6420,8 +6420,11 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     free(pre.p); free(body.p);
   }
   TyKind nty = TY_STRING;
+  /* (of a path only the first letter is read: the arms answer the paths there are) */
+  char ok[96];
+  snprintf(ok, sizeof ok, "(strstr(_t%d, \"::\") ? sp_const_initial_p(_t%d) : sp_const_name_p(_t%d))", t, t, t);
   if (def) {
-    buf_printf(b, "{ if (!sp_const_initial_p(_t%d)) { ", t);
+    buf_printf(b, "{ if (!%s) { ", ok);
     if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
     buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } "
                   "_t%d = 0; } ", t, tr);
@@ -6436,7 +6439,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   buf_puts(b, "{ ");
   if (cm > 0) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
-  buf_printf(b, "if (!sp_const_initial_p(_t%d)) { ", t);
+  buf_printf(b, "if (!%s) { ", ok);
   if (wstage) buf_printf(b, "%s(_t%d); ", wstage, t);
   buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _t%d)); } ", t);
   /* (a path, "Outer::NOPE", is named as it was written: its first segment
