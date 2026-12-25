@@ -142,9 +142,11 @@ static inline uint32_t sp_cext_stamp_of(uint32_t kind, int cls_id) {
 }
 static inline int sp_cext_stamp_cls(uint32_t stamp) { return (int32_t)(stamp << 8) >> 12; }
 /* a value whose object has a header to stamp: every object but the ones the
- * collector does not trace by address, with a class id the stamp holds */
+ * collector does not trace by address, with a class id the stamp holds. An
+ * Enumerator::Yielder is its generator's Fiber under a second class: the
+ * address is the Fiber's, so the Yielder keeps a handle. */
 static inline int sp_cext_direct_obj_p(sp_RbVal v) {
-    return v.v.p && v.cls_id != SP_BUILTIN_FOREIGN_PTR && v.cls_id != SP_BUILTIN_REGEX &&
+    return v.v.p && v.cls_id != SP_BUILTIN_FOREIGN_PTR && v.cls_id != SP_BUILTIN_REGEX && v.cls_id != SP_BUILTIN_YIELDER &&
            (unsigned)(v.cls_id + 0x80000) < 0x100000u;
 }
 /* a VALUE that is an object's address */

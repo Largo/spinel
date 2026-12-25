@@ -40,7 +40,14 @@ static VALUE each_item(VALUE self, VALUE count) {
     }
     return count;
 }
-static VALUE mostly_freed(VALUE self) { (void)self; return freed * 2 > made ? Qtrue : Qfalse; }
+/* of the items made since the last call: a few may still be seen from a stale
+ * stack slot, most are gone */
+static VALUE mostly_freed(VALUE self) {
+    (void)self;
+    VALUE result = freed * 2 > made ? Qtrue : Qfalse;
+    made = freed = 0;
+    return result;
+}
 void Init_block_exits(void) {
     VALUE mod = rb_define_module("CextExits");
     Item = rb_define_class_under(mod, "Item", rb_cObject);

@@ -95,6 +95,6 @@ end
     leave_by(mode)
     i += 1
   end
+  GC.start
+  p [mode, CextExits.mostly_freed]
 end
-GC.start
-p CextExits.mostly_freed

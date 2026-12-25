@@ -13,4 +13,6 @@
 [:funcall_throw, [501, 502]]
 [:given_after_break, true]
 [:no_block, false]
-true
+[:break, true]
+[:throw, true]
+[:return, true]

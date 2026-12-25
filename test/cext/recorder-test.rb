@@ -168,6 +168,16 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     check(CextRecord.record(**options.merge(sources: [a,b], cc: cc))["definitions"].first["path"] == "Helper", "an optimizer's libc substitute (#{cc})")
   end
 
+  # A name only another platform's libc has is an import when a library given with `libs:` supplies it.
+  unless RUBY_PLATFORM.include?("darwin")
+    compat = File.join(dir, "compat.c")
+    File.write(compat, "#include <string.h>\nvoid memset_pattern4(void *to, const void *from, size_t n) { for (size_t i = 0; i < n; i++) ((char *)to)[i] = ((const char *)from)[i & 3]; }\n")
+    library = File.join(dir, "libcompat.a")
+    check(system(*Shellwords.split(ENV.fetch("CC", "cc")), "-c", compat, "-o", File.join(dir, "compat.o")) && system("ar", "rcs", library, File.join(dir, "compat.o")), "building a compatibility library")
+    File.write(a, '#include "ruby.h"' + "\nvoid memset_pattern4(void *, const void *, size_t); static VALUE fill(VALUE self) { char b[8]; memset_pattern4(b, \"abcd\", 8); return rb_str_new(b, 8); } void Init_sample(void) { rb_define_method(rb_cString, \"fill\", fill, 0); }\n")
+    check(CextRecord.record(**options.merge(sources: [a], libs: [library]))["definitions"].any? { |d| d["name"] == "fill" }, "a compatibility library's helper")
+  end
+
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")
   prologue = "#if defined(__APPLE__)\n#define SYMBOL(name) _##name\n#else\n#define SYMBOL(name) name\n#endif\n"
