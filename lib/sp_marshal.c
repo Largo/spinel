@@ -12,6 +12,7 @@
 #include "sp_string.h"    /* sp_String: a shared String handle in a box */
 #include "sp_str.h"       /* sp_utf8_valid_len */
 #include "sp_range.h"     /* the three Range kinds, their boxes and constructors */
+#include "sp_re.h"        /* a Regexp: its source, options and encoding */
 #include "sp_exc.h"       /* sp_Exception: an exception's message and backtrace */
 #include <limits.h>
 #include <stdint.h>
@@ -521,6 +522,21 @@ static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int bi
   if (!binary) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
   else if (binary > 1) { sp_mar_long(b, 1); sp_mar_w_enc_name(b, (unsigned)binary - 1); }
 }
+/* A Regexp: `/`, its source's bytes and a byte of its options, under `I` with
+   the encoding beside it unless that is ASCII-8BIT. */
+static void sp_mar_w_regexp(sp_mar_buf *b, void *pat) {
+  int kind = sp_re_encoding_kind(pat);
+  if (kind != 2) sp_mar_b(b, 'I');
+  sp_mar_b(b, '/');
+  sp_mar_bytes(b, sp_re_source(pat), sp_re_source_len(pat));
+  sp_mar_b(b, (unsigned char)sp_re_options(pat));
+  if (kind == 2) return;
+  sp_mar_long(b, 1);
+  if (kind < 2) { sp_mar_sym_e(b); sp_mar_b(b, kind ? 'T' : 'F'); return; }
+  const char *en = sp_encoding_mode_name(sp_encoding_mode_of_name(kind == 3 ? "EUC-JP" : "Windows-31J"));
+  sp_mar_sym(b, "encoding");
+  sp_mar_w_string(b, en, strlen(en), 1, (void *)en);
+}
 /* An exception, as CRuby writes one: `o`, its class, then `mesg` (the
    message, nil when none was given) and `bt` (the backtrace set on it, else
    nil). `nivar` more ivars follow: a user subclass's own, written by its
@@ -670,6 +686,10 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
                v.cls_id == SP_BUILTIN_TIME_RANGE) {
         if (sp_mar_seen_obj(b, v)) break;
         sp_mar_w_range(b, v);
+      }
+      else if (v.cls_id == SP_BUILTIN_REGEX && v.v.p) {
+        if (sp_mar_seen_obj(b, v)) break;
+        sp_mar_w_regexp(b, v.v.p);
       }
       else if (v.cls_id == SP_BUILTIN_TIME && v.v.p) { sp_mar_keep(b, v); sp_mar_w_time(b, v); }
       else {
@@ -1125,6 +1145,36 @@ static sp_RbVal sp_mar_range_of(sp_RbVal bg, sp_RbVal ed, int excl) {
   mar_raise("ArgumentError", "unsupported Range ends in Marshal.load");
   return mk_nil();
 }
+/* A Regexp's record past its `/`. With `ivars` it is the one inside an `I`,
+   whose encoding says how to compile the source, so those are read here too. */
+static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
+  int id = sp_mar_reg(r);
+  long n = sp_mar_rlong(r);
+  /* (the options' byte follows the source) */
+  if (n < 0 || r->pos >= r->len || (size_t)n >= r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+  const char *src = sp_str_from_bytes(r->s + r->pos, (size_t)n);
+  SP_GC_ROOT_STR(src);
+  r->pos += (size_t)n;
+  sp_int opts = sp_mar_rb(r);
+  uint32_t flags = sp_re_opts_to_flags(opts);
+  int binary = 1;
+  long niv = ivars ? sp_mar_rlong(r) : 0;
+  for (long i = 0; i < niv; i++) {
+    sp_RbVal k = sp_mar_r0(r), val = sp_mar_r(r);
+    const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
+    if (!strcmp(kn, "E")) binary = 0;
+    else if (!strcmp(kn, "encoding")) {
+      const char *en = sp_rbval_string_bytes(val);
+      if (!en) continue;
+      binary = 0;
+      if (!strcasecmp(en, "EUC-JP")) flags |= SP_RE_F_ENC_EUCJP;
+      else if (!strcasecmp(en, "Windows-31J")) flags |= SP_RE_F_ENC_SJIS;
+    }
+  }
+  /* (fixed to no other encoding: ASCII-8BIT) */
+  if (binary && (flags & SP_RE_F_FIXEDENCODING) && !(flags & SP_RE_F_NOENCODING)) flags |= SP_RE_F_ENC_BINARY;
+  return r->objs[id] = sp_box_obj((void *)sp_re_unfrozen(re_compile(src, (int64_t)n, flags)), SP_BUILTIN_REGEX);
+}
 /* A value of the stream, then what the caller of sp_marshal_load_each does
    with it. sp_mar_r0 reads with no such call: a class name, the name of a
    member or an instance variable, and the record inside an `I`. A `;` link
@@ -1233,6 +1283,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     case 'I': {
       if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       if (r->pos < r->len && r->s[r->pos] == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
+      if (r->pos < r->len && r->s[r->pos] == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
       int rec = r->pos < r->len && r->s[r->pos] == 'S';
       sp_RbVal inner = sp_mar_r0(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
@@ -1310,6 +1361,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       if (t == 'm' && !mod) mar_raise("ArgumentError", sp_sprintf("%s does not refer to module", cn));
       return r->objs[id] = k;
     }
+    case '/': return sp_mar_r_regexp(r, 0);
     case 'C': return sp_mar_r_bsub(r, 0);
     case 'u': return sp_mar_r_user(r, 0);
     case '@': {

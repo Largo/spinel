@@ -4312,6 +4312,7 @@ static void fx_hook_mark(void) {
   if (L.bt) sp_gc_mark(L.bt);
   fx_feats_mark();
   sp_mark_rbval(L.bt_locs);
+  sp_mark_rbval(L.tp_self);
   sp_mark_rbval(fx_argf.file);
   sp_mark_rbval(fx_argf.name);
   fx_lit_mark();

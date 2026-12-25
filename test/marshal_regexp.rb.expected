@@ -1,0 +1,73 @@
+"\x04\bI/\babc\x00\x06:\x06EF"
+/abc/
+true
+true
+true
+"\x04\bI/\x0Ea/b[c-f]+\a\x06:\x06EF"
+/a\/b[c-f]+/mix
+true
+true
+true
+"\x04\bI/\fa b # c\x02\x06:\x06EF"
+/a b # c/x
+true
+true
+true
+"\x04\bI/\ngr\xC3\xBCn\x10\x06:\x06ET"
+/grün/
+true
+true
+true
+"\x04\bI/\x06a\x10\x06:\x06ET"
+/a/
+true
+true
+true
+"\x04\bI/\x06a \x06:\x06EF"
+/a/n
+true
+true
+true
+"\x04\b/\t\\xff0"
+/\xff/n
+true
+true
+true
+"\x04\bI/\x06a\x10\x06:\rencoding\"\vEUC-JP"
+/a/
+true
+true
+true
+"\x04\bI/\x06a\x10\x06:\rencoding\"\x10Windows-31J"
+/a/
+true
+true
+true
+"\x04\bI/\x00\x00\x06:\x06EF"
+//
+true
+true
+true
+"\x04\bI/\bx\x00y\x00\x06:\x06EF"
+/x\x00y/
+true
+true
+true
+"\x04\b/\x06\xFF\x10"
+/\xFF/
+true
+true
+true
+"\x04\b[\tI/\nk(\\d)\x00\x06:\x06EF@\x06{\x06@\x06I\"\bstr\x06;\x00T@\b"
+[/k(\d)/, /k(\d)/, {/k(\d)/ => "str"}, "str"]
+true
+true
+true
+0
+"7"
+/a/
+"marshal data too short"
+end pattern with unmatched parenthesis: /(/
+/^r.le$/i
+"n"
+true

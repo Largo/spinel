@@ -165,6 +165,10 @@ static uint32_t fx_re_flags(const pm_node_t *n) {
   if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_IGNORE_CASE)) f |= 1;
   if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_EXTENDED)) f |= 8;
   if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_MULTI_LINE)) f |= 6;
+  if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_UTF_8)) f |= SP_RE_F_FIXEDENCODING;
+  if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_EUC_JP)) f |= SP_RE_F_FIXEDENCODING | SP_RE_F_ENC_EUCJP;
+  if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J)) f |= SP_RE_F_FIXEDENCODING | SP_RE_F_ENC_SJIS;
+  if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT)) f |= SP_RE_F_NOENCODING;
   return f;
 }
 
@@ -449,7 +453,7 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     }
     const char *s = sp_poly_arg_str_chk(p);
     SP_GC_ROOT_STR(s);
-    uint32_t fl = argc == 2 ? sp_re_opts_from_poly(argv[1]) : 0;
+    uint32_t fl = (argc == 2 ? sp_re_opts_from_poly(argv[1]) : 0) | sp_re_union_str_flag(s);
     *out = fx_re_box(fx_re_compile(s, (int64_t)(s ? sp_str_byte_len(s) : 0), fl));
     return 1;
   }

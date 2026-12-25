@@ -88,6 +88,7 @@
 #include "host.c"
 #include "binding.c"
 #include "location.c"
+#include "trace.c"
 #include "console.c"
 #include "xpin.c"
 #include "cext.c"
