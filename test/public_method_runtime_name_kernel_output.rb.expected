@@ -1,0 +1,26 @@
+puts Sink: :puts
+
+puts Module: nil
+puts String: private
+puts Integer: private
+puts NilClass: private
+print Sink: :print
+print Module: nil
+print String: private
+print Integer: private
+print NilClass: private
+p Sink: :p
+p Module: nil
+p String: private
+p Integer: private
+p NilClass: private
+printf Sink: :printf
+printf Module: nil
+printf String: private
+printf Integer: private
+printf NilClass: private
+warn Sink: :warn
+warn Module: nil
+warn String: private
+warn Integer: private
+warn NilClass: private
