@@ -119,7 +119,7 @@ static sp_RbVal fx_cext_super(const FxCextFrame *fr, int argc, sp_RbVal *argv, s
   sp_RbVal self = fr->self;
   SP_GC_ROOT_RBVAL(self);
   const FxClass *self_k = self.tag == SP_TAG_CLASS ? fx_class_value(self) : NULL;
-  const FxClass *start = self_k ? fx_meta_of(self_k) : fx_lookup_class(self);
+  const FxClass *start = self_k ? fx_meta_of((FxClass *)self_k) : fx_lookup_class(self);
   const FxEntry *at = NULL;
   const FxMethod *s = fx_find_super(start, m, fr->at, fr->gen, &at);
   FxBlock b;

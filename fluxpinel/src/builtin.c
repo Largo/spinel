@@ -170,12 +170,12 @@ static int fx_name_whole(const char *name) {
 
 /* (the entry is good until the next call: another name can take its place) */
 static FxNameInfo *fx_name_info(const char *name) {
-  static FxNameInfo kept[1024];
-  size_t h = ((uintptr_t)name >> 3) & 1023;
+  static FxNameInfo kept[4096];
+  size_t h = ((uintptr_t)name >> 3 ^ (uintptr_t)name >> 15) & 4095;
   if (SP_LIKELY(kept[h].name == name)) return &kept[h];
   /* a literal of the walker: the text of its Symbol has the entry */
   name = sp_sym_to_s(fx_name_sym(name));
-  h = ((uintptr_t)name >> 3) & 1023;
+  h = ((uintptr_t)name >> 3 ^ (uintptr_t)name >> 15) & 4095;
   if (kept[h].name == name) return &kept[h];
   FxNameInfo *i = &kept[h];
   i->name = name;
@@ -1090,9 +1090,9 @@ static const struct {
   { "Hash", { "[]", "!", "nil?", "empty?", "size", "length", "key?", "[]=", "has_key?", "include?", "member?", "delete" } },
   { "String", { "!", "nil?", "empty?", "size", "length", "==", "!=", "[]", "<<", "+", "to_s", "to_i", "+@", "bytesize",
                 "getbyte", "setbyte", "include?", "start_with?", "end_with?" } },
-  { "NilClass", { "!", "nil?", "==", "!=" } },
-  { "TrueClass", { "!", "nil?", "==", "!=" } },
-  { "FalseClass", { "!", "nil?", "==", "!=" } },
+  { "NilClass", { "!", "nil?", "==", "!=", "===" } },
+  { "TrueClass", { "!", "nil?", "==", "!=", "===" } },
+  { "FalseClass", { "!", "nil?", "==", "!=", "===" } },
 };
 static sp_sym fx_fast_syms[FX_FAST_KINDS][FX_FAST_NAMES];
 
@@ -1159,6 +1159,17 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.neg = sp_sym_intern("-@");
   fx_ops.pop = sp_sym_intern("pop");
   fx_ops.shift = sp_sym_intern("shift");
+  fx_ops.klass = sp_sym_intern("class");
+  fx_ops.fetch = sp_sym_intern("fetch");
+  fx_ops.matchp = sp_sym_intern("match?");
+  fx_ops.itself = sp_sym_intern("itself");
+  fx_ops.instof = sp_sym_intern("instance_of?");
+  fx_ops.respondp = sp_sym_intern("respond_to?");
+  fx_ops.send = sp_sym_intern("send");
+  fx_ops.usend = sp_sym_intern("__send__");
+  fx_ops.psend = sp_sym_intern("public_send");
+  fx_ops.current = sp_sym_intern("current");
+  fx_ops.tvget = sp_sym_intern("thread_variable_get");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
   fx_ops.ready = 1;
@@ -1307,7 +1318,7 @@ static int fx_fast_more_raw(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_R
   } else if (bit == FX_FAST_NIL || bit == FX_FAST_TRUE || bit == FX_FAST_FALSE) {
     /* the argument is not asked: == of nil, true and false is identity */
     int same = a.tag == r.tag && (r.tag == SP_TAG_NIL || !a.v.b == !r.v.b);
-    if (s == fx_ops.eq) { *out = sp_box_bool(same); return 1; }
+    if (s == fx_ops.eq || s == fx_ops.eqq) { *out = sp_box_bool(same); return 1; }
     if (s == fx_ops.ne) { *out = sp_box_bool(!same); return 1; }
   } else if (bit == FX_FAST_HASH && (s == fx_ops.keyp || s == fx_ops.has_keyp || s == fx_ops.includep || s == fx_ops.memberp) &&
              (a.tag != SP_TAG_OBJ || (a.cls_id == SP_BUILTIN_STRBUF && !fx_bsub_tail(a)))) {
@@ -1464,7 +1475,7 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   /* k === x of a class with no === of its own: is_a? (FxClass.eqq_gen) */
   if (r.tag == SP_TAG_CLASS && argc == 1 && s == fx_ops.eqq) {
     const FxClass *k = fx_class_value(r);
-    if (!k || k->eqq_gen != fx_methods_gen) return 0;
+    if (!k || k->eqq_gen != fx_lookup_gen) return 0;
     *out = sp_box_bool(fx_is_a(a, k));
     return 1;
   }
@@ -2182,10 +2193,14 @@ static int fx_builtin_call_0(sp_RbVal recv, const char *name, int argc, sp_RbVal
 static int fx_dup_hooked(sp_RbVal recv) {
   static struct { unsigned gen; int known, hooked; } kept[3];
   const int i = recv.cls_id == SP_BUILTIN_STRBUF ? 0 : recv.cls_id == SP_BUILTIN_POLY_ARRAY ? 1 : 2;
-  if (!kept[i].known || kept[i].gen != fx_methods_gen) {
+  if (fx_nweak && fx_singleton_of(recv, 0)) {
+    const FxClass *k = fx_lookup_class(recv);
+    return fx_find_method(k, sp_sym_intern("initialize_dup")) || fx_find_method(k, sp_sym_intern("initialize_copy"));
+  }
+  if (!kept[i].known || kept[i].gen != fx_lookup_gen) {
     const FxClass *k = fx_lookup_class(recv);
     kept[i].hooked = fx_find_method(k, sp_sym_intern("initialize_dup")) || fx_find_method(k, sp_sym_intern("initialize_copy"));
-    kept[i].gen = fx_methods_gen;
+    kept[i].gen = fx_lookup_gen;
     kept[i].known = 1;
   }
   return kept[i].hooked;
@@ -2210,8 +2225,12 @@ static const char *fx_core_cls(sp_RbVal v) {
    program can have a method of the name, or no stage and no row fits. */
 static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out) {
-  if (!fx_core_kind(recv) || fx_undef_marked(sym) || fx_flagged_kw) return 0;
-  for (int i = 0; i < argc; i++)
+  if (!fx_core_kind(recv) || fx_flagged_kw || (fx_undef_marked(sym) && fx_undef_in(fx_lookup_class(recv), sym, 0))) return 0;
+  /* (a key of a Hash and the argument of equal? are not converted) */
+  const int key = argc && ((recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_POLY_POLY_HASH &&
+                            (sym == fx_ops.fetch || sym == fx_ops.aref || sym == fx_ops.aset || sym == fx_ops.keyp || sym == fx_ops.del)) ||
+                           sym == fx_ops.equalp);
+  for (int i = key; i < argc; i++)
     if (fx_is_fx_object(argv[i]) || fx_is_orange(argv[i])) return 0;
   if (recv.tag == SP_TAG_OBJ && fx_singleton_of(recv, 0)) return 0;
   if (fx_reopened_builtins && fx_find_method(fx_lookup_class(recv), sym)) return 0;
