@@ -2088,7 +2088,7 @@ static inline void uk_poly_reserve(sp_PolyArray *out, size_t add) {
   if (add > (size_t)(SP_ARY_MAX_SIZE - out->len)) sp_oom_die();
   sp_int need = out->len + (sp_int)add;
   if (need > out->cap) {
-    sp_int doubled = out->cap < SP_TARR_MAX ? sp_tarr_grown_cap(out->cap) : SP_TARR_MAX;
+    sp_int doubled = out->cap <= (SP_ARY_MAX_SIZE - 1) / 2 ? (out->cap * 2 + 1) : SP_ARY_MAX_SIZE;
     sp_PolyArray_grow_to(out, need > doubled ? need : doubled);
   }
 }
@@ -2097,8 +2097,8 @@ static inline void uk_int_reserve(sp_IntArray *out, size_t add) {
   if (add == 0) return;
   if (add > (size_t)(SP_ARY_MAX_SIZE - out->len)) sp_oom_die();
   sp_int need = out->len + (sp_int)add;
-  if (need > out->cap) {
-    sp_int doubled = out->cap < SP_TARR_MAX ? sp_tarr_grown_cap(out->cap) : SP_TARR_MAX;
+  if (need > SP_TCAP(out)) {
+    sp_int doubled = SP_TCAP(out) <= (SP_ARY_MAX_SIZE - 1) / 2 ? (SP_TCAP(out) * 2 + 1) : SP_ARY_MAX_SIZE;
     sp_IntArray_set_cap(out, need > doubled ? need : doubled);
   }
 }
@@ -2706,12 +2706,12 @@ sp_IntArray *sp_str_unpack_ints(const char *str, const char *fmt) {
         size_t rem_bytes = slen - off;
         size_t rem_want = limit - got;
         size_t rem_max = rem_want < rem_bytes ? rem_want : rem_bytes;
-        size_t cap_avail = (size_t)(out->cap - out->len);
+        size_t cap_avail = (size_t)(SP_TCAP(out) - out->len);
         if (cap_avail == 0) {
           size_t batch = rem_max / 4;
           if (batch < 256) batch = rem_max < 256 ? rem_max : 256;
           uk_int_reserve(out, batch);
-          cap_avail = (size_t)(out->cap - out->len);
+          cap_avail = (size_t)(SP_TCAP(out) - out->len);
         }
         size_t run = rem_max < cap_avail ? rem_max : cap_avail;
         sp_int *dst = out->data + out->len;
