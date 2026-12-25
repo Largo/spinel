@@ -1177,7 +1177,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   } else {
     fx_bind_params(&f, ps, argc, argv, m->r2k && *m->r2k);
   }
-  sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
+  const pm_node_t *body = fx_def_body(def);
+  sp_RbVal v = body ? fx_eval(&f, body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
   return v;
@@ -3395,7 +3396,8 @@ static void fx_fill_note(FxClass *k, const pm_def_node_t *d, int kind) {
     fx_fills = realloc(fx_fills, sizeof *fx_fills * (size_t)fx_fills_cap);
   }
   int writes = 0;
-  if (d->body) pm_visit_node(d->body, fx_fill_writes_visit, &writes);
+  const pm_node_t *body = fx_def_body(d);
+  if (body) pm_visit_node(body, fx_fill_writes_visit, &writes);
   fx_fills[fx_nfills++] = (FxFill){ k->name, strdup(sp_sym_to_s(fx_sym(d->name))), fx_source_of(&d->base)->real,
                                     fx_line(&d->base), kind, writes };
 }
@@ -3455,7 +3457,8 @@ static bool fx_fill_state_visit(const pm_node_t *n, void *data) {
 static int fx_fill_wants_top(const pm_def_node_t *d) {
   int state = 0;
   if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_fill_state_visit, &state);
-  if (d->body) pm_visit_node(d->body, fx_fill_state_visit, &state);
+  const pm_node_t *body = fx_def_body(d);
+  if (body) pm_visit_node(body, fx_fill_state_visit, &state);
   /* The last def of a name is the method of the kernel. The list has one
      row for the name, that of the last def: the row of an earlier def
      goes. When fill mode leaves this def, the copy of an earlier def

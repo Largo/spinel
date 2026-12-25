@@ -60,3 +60,18 @@ begin
 rescue LocalJumpError => error
   p error.reason
 end
+
+# a throw out of a rescue clause, and past the scope of a block's break
+class CatchFromRescue
+  def give(x) = yield(x)
+  def step(tag)
+    begin
+      raise "inner"
+    rescue
+      give(1) { |x| break x if tag.nil?; throw tag, x + 1 }
+    end
+  end
+end
+last = nil
+1100.times { last = CextCatch.run(CatchFromRescue.new) }
+p last, $!

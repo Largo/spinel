@@ -1972,6 +1972,7 @@ SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
+SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX];
 #ifdef SP_CEXT
 SP_TLS sp_cext_arena_mark sp_catch_cextmark[SP_CATCH_STACK_MAX];
 SP_TLS sp_cext_arena_mark *sp_brk_cextmark;
@@ -2037,7 +2038,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     memcpy(&f->jb, &sp_catch_stack[i], sizeof(jmp_buf));
     f->tag = sp_catch_tag[i]; f->tag_kind = sp_catch_tag_kind[i];
     f->val = sp_catch_val[i]; f->exc_top = sp_catch_exc_top[i];
-    f->recur_mark = sp_catch_recur_mark[i]; f->root_mark = sp_catch_rootmark[i];
+    f->recur_mark = sp_catch_recur_mark[i]; f->root_mark = sp_catch_rootmark[i]; f->brk_top = sp_catch_brk_top[i];
 #ifdef SP_CEXT
     f->cext_mark = sp_catch_cextmark[i];
 #endif
@@ -2112,7 +2113,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     memcpy(&sp_catch_stack[i], &f->jb, sizeof(jmp_buf));
     sp_catch_tag[i] = f->tag; sp_catch_tag_kind[i] = f->tag_kind;
     sp_catch_val[i] = f->val; sp_catch_exc_top[i] = f->exc_top;
-    sp_catch_recur_mark[i] = f->recur_mark; sp_catch_rootmark[i] = f->root_mark;
+    sp_catch_recur_mark[i] = f->recur_mark; sp_catch_rootmark[i] = f->root_mark; sp_catch_brk_top[i] = f->brk_top;
 #ifdef SP_CEXT
     sp_catch_cextmark[i] = f->cext_mark;
 #endif
@@ -2955,7 +2956,7 @@ void sp_unwind_resume(void) {
     sp_re_unwind_to(sp_brk_re_top[sp_unwind_target]);
     longjmp(sp_brk_stack[sp_unwind_target], 1);
   }
-  sp_catch_top = sp_unwind_target + 1;
+  sp_catch_top = sp_unwind_target + 1; sp_brk_top = sp_catch_brk_top[sp_unwind_target];
 #ifdef SP_CEXT
   sp_cext_arena_back(sp_catch_cextmark[sp_unwind_target]);
 #endif
