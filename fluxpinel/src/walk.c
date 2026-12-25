@@ -1158,6 +1158,8 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
 static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                               const FxEntry *at, unsigned gen);
+static sp_RbVal fx_run_body(FxFrame *f, const pm_node_t *n, int kind);   /* bc.c */
+static sp_RbVal fx_run_part(FxFrame *f, const pm_statements_node_t *s);
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk);
 
@@ -1295,7 +1297,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   }
   const pm_node_t *body = fx_def_body(def);
   sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, body, FX_TP_CALL, FX_TP_RETURN)
-               : body                ? fx_eval(&f, body)
+               : body                ? fx_run_body(&f, body, 0)
                                      : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
@@ -1485,10 +1487,10 @@ static sp_RbVal fx_yield_plain(const FxBlock *b, int argc, const sp_RbVal *argv,
     for (int i = 0; i < argc; i++) bf.locals[i] = argv[i];
   }
   if (!n->body) return sp_box_nil();
-  sp_RbVal v = fx_eval(&bf, n->body);
+  sp_RbVal v = fx_run_body(&bf, n->body, 1);
   while (SP_UNLIKELY(L.ctl == FX_CTL_REDO)) {
     L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
-    v = fx_eval(&bf, n->body);
+    v = fx_run_body(&bf, n->body, 1);
   }
   return L.ctl == FX_CTL_NONE ? v : fx_yield_left(b, &bf, live, v);
 }
@@ -1633,10 +1635,10 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   fx_flagged_kw = NULL;
   sp_RbVal v = sp_box_nil();
   if (n->body) {
-    v = fx_eval(bf, n->body);
+    v = fx_run_body(bf, n->body, 1);
     while (SP_UNLIKELY(L.ctl == FX_CTL_REDO)) {
       L.ctl = FX_CTL_NONE;
-      v = fx_eval(bf, n->body);
+      v = fx_run_body(bf, n->body, 1);
     }
     if (SP_UNLIKELY(L.ctl != FX_CTL_NONE)) v = fx_yield_left(b, bf, live, v);
   }
@@ -2818,6 +2820,9 @@ static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (blk && !kw && !argc && c->receiver && (recv.tag == SP_TAG_OBJ || recv.tag == SP_TAG_INT) &&
              fx_fast_iter(recv, sym, name, blk, &v)) {
+  } else if (argc == 1 && !blk && !kw && c->receiver && recv.tag != SP_TAG_CLASS &&
+             (sym == fx_ops.isap || sym == fx_ops.kindp || sym == fx_ops.respondp) &&
+             fx_call_cached(f, c, cc, sym, recv, argc, argv, blk, &v)) {
   } else if (!cc->special && !kw && c->receiver && fx_core_call(recv, sym, name, argc, argv, blk, &v)) {
   } else if (recv.tag == SP_TAG_CLASS && !blk && !kw && c->receiver && fx_math_call(recv, sym, name, argc, argv, &v)) {
   } else if (cc->special && !blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
@@ -2901,24 +2906,28 @@ static SP_NOINLINE sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, Fx
   return v;
 }
 
+static SP_NOINLINE void fx_call_prep(const pm_call_node_t *c, FxCallCache *cc) {
+  const sp_sym sym = fx_sym(c->name);
+  const char *name = sp_sym_to_s(sym);
+  cc->dyn = (uint8_t)fx_args_dynamic(c->arguments);
+  cc->fwd = (uint8_t)fx_has_forwarding(c->arguments);
+  cc->special = (uint8_t)fx_call_special(name);
+  const size_t nargs = c->arguments ? c->arguments->arguments.size : 0;
+  cc->lean = !cc->dyn && !cc->fwd && !cc->special && !c->block && nargs <= FX_LEAN_ARGS &&
+             !(nargs && PM_NODE_TYPE_P(c->arguments->arguments.nodes[nargs - 1], PM_KEYWORD_HASH_NODE)) &&
+             !PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
+  const int op = cc->lean && c->receiver && nargs == 1 ? fx_op_code(sym) : FX_OP_OTHER;
+  cc->read = cc->lean && c->receiver && nargs == 0;
+  cc->op = (uint8_t)(op == FX_OP_OTHER ? FX_OP_NONE : op);
+  cc->ready = 1;
+}
+
 static SP_NOINLINE sp_RbVal fx_call_full(FxFrame *f, const pm_call_node_t *c) {
   SP_GC_SAVE();
   const sp_sym sym = fx_sym(c->name);
   const char *name = sp_sym_to_s(sym);
   FxCallCache *cc = &fx_side((const pm_node_t *)c)->call;
-  if (!cc->ready) {
-    cc->dyn = (uint8_t)fx_args_dynamic(c->arguments);
-    cc->fwd = (uint8_t)fx_has_forwarding(c->arguments);
-    cc->special = (uint8_t)fx_call_special(name);
-    const size_t nargs = c->arguments ? c->arguments->arguments.size : 0;
-    cc->lean = !cc->dyn && !cc->fwd && !cc->special && !c->block && nargs <= FX_LEAN_ARGS &&
-               !(nargs && PM_NODE_TYPE_P(c->arguments->arguments.nodes[nargs - 1], PM_KEYWORD_HASH_NODE)) &&
-               !PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
-    const int op = cc->lean && c->receiver && nargs == 1 ? fx_op_code(sym) : FX_OP_OTHER;
-    cc->read = cc->lean && c->receiver && nargs == 0;
-    cc->op = (uint8_t)(op == FX_OP_OTHER ? FX_OP_NONE : op);
-    cc->ready = 1;
-  }
+  if (!cc->ready) fx_call_prep(c, cc);
   sp_RbVal recv = sp_box_nil();
   SP_GC_ROOT_RBVAL(recv);
   if (c->receiver) {
@@ -4225,6 +4234,13 @@ static sp_RbVal fx_while(FxFrame *f, const pm_node_t *pred, const pm_statements_
     if (L.ctl == FX_CTL_NEXT) { L.ctl = FX_CTL_NONE; continue; }
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   }
+}
+
+/* The loop n in the tree walker. */
+static sp_RbVal fx_loop_node(FxFrame *f, const pm_node_t *n) {
+  const int post = PM_NODE_FLAG_P(n, PM_LOOP_FLAGS_BEGIN_MODIFIER);
+  if (PM_NODE_TYPE_P(n, PM_WHILE_NODE)) return fx_while(f, ((const pm_while_node_t *)n)->predicate, ((const pm_while_node_t *)n)->statements, 0, post);
+  return fx_while(f, ((const pm_until_node_t *)n)->predicate, ((const pm_until_node_t *)n)->statements, 1, post);
 }
 
 /* for x in c: each of c with a block of C. The index and the locals of the
@@ -5867,7 +5883,7 @@ static sp_RbVal fx_rescue(FxFrame *f, const pm_begin_node_t *b) {
 retry:;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-    v = fx_eval_stmts(f, b->statements);
+    v = fx_run_part(f, b->statements);
     sp_exc_top--;
   } else {
     FX_TRY_LANDED(depth);
@@ -5886,7 +5902,7 @@ retry:;
    it, and after a raise, which then goes on. A jump in the ensure clause
    takes the place of the jump or the raise that was passing. */
 static sp_RbVal fx_begin(FxFrame *f, const pm_begin_node_t *b) {
-  if (!b->ensure_clause) return b->rescue_clause ? fx_rescue(f, b) : fx_eval_stmts(f, b->statements);
+  if (!b->ensure_clause) return b->rescue_clause ? fx_rescue(f, b) : fx_run_part(f, b->statements);
   SP_GC_SAVE();
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
@@ -5896,7 +5912,7 @@ static sp_RbVal fx_begin(FxFrame *f, const pm_begin_node_t *b) {
   SP_GC_ROOT(exc);
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-    v = b->rescue_clause ? fx_rescue(f, b) : fx_eval_stmts(f, b->statements);
+    v = b->rescue_clause ? fx_rescue(f, b) : fx_run_part(f, b->statements);
     sp_exc_top--;
   } else {
     FX_TRY_LANDED(depth);
@@ -6399,14 +6415,8 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
     const pm_match_required_node_t *m = (const pm_match_required_node_t *)n;
     return fx_match(f, m->value, m->pattern, 1);
   }
-  case PM_WHILE_NODE: {
-    const pm_while_node_t *w = (const pm_while_node_t *)n;
-    return fx_while(f, w->predicate, w->statements, 0, PM_NODE_FLAG_P(n, PM_LOOP_FLAGS_BEGIN_MODIFIER));
-  }
-  case PM_UNTIL_NODE: {
-    const pm_until_node_t *u = (const pm_until_node_t *)n;
-    return fx_while(f, u->predicate, u->statements, 1, PM_NODE_FLAG_P(n, PM_LOOP_FLAGS_BEGIN_MODIFIER));
-  }
+  case PM_WHILE_NODE: case PM_UNTIL_NODE:
+    return fx_run_body(f, n, 2);
   case PM_FOR_NODE:
     return fx_for(f, (const pm_for_node_t *)n);
   case PM_REDO_NODE:
