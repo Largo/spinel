@@ -1201,6 +1201,32 @@ class BigDecimal < Numeric
   # n of to_s's 0.xxxen form; 0 for a zero, NaN and the infinities.
   def exponent = @kind == 0 && @sign != 0 ? @digits.length + @exp : 0
 
+  # Marshal's hooks, which ActiveSupport's MessagePack extension names too:
+  # "18:0.123456e3", CRuby's form. The number in front is the room CRuby
+  # has for the digits, nine for each of its words of nine decimal digits
+  # that the value touches; _load only checks that it is a number.
+  def _dump(_limit = nil)
+    words = 1
+    if @kind == 0 && @sign != 0
+      e = exponent
+      words = (e - 1).div(9) - (e - @digits.length).div(9) + 1
+    end
+    ((words * 9).to_s + ":" + __format([])).b
+  end
+
+  def self._load(str)
+    str = str.to_str if !str.is_a?(String) && str.respond_to?(:to_str)
+    raise TypeError, "no implicit conversion of #{str.class} into String" unless str.is_a?(String)
+    i = 0
+    while i < str.length
+      c = str[i]
+      i += 1
+      break if c == ":"
+      raise TypeError, "load failed: invalid character in the marshaled string" unless c >= "0" && c <= "9"
+    end
+    BigDecimal(str[i, str.length - i].to_s)
+  end
+
   # Digits after the decimal point, trailing zeros not counted.
   def scale = @kind == 0 && @exp < 0 ? -@exp : 0
 

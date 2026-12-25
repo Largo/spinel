@@ -7386,7 +7386,9 @@ void sp_sig_run_pending(void) {
   int here = sp_sig_procs_here();
   if (here) SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
   int dno = 0;
-  if (sp_sig_default_raiser) dno = sp_sig_default_take();
+  /* (a thread that is not main leaves a default signal recorded, as it does a
+     trapped one: raised here it would end this thread and main ran on) */
+  if (sp_sig_default_raiser && here) dno = sp_sig_default_take();
   sp_sig_take_end();
   sp_gc_poll_run();   /* (a collection sp_gc_alloc_nogc asked of this safe point) */
   /* a recorded default SIGINT / SIGTERM first: its raise leaves */
@@ -7433,7 +7435,7 @@ void sp_sig_run_pending(void) {
    is held: the handler would raise out of it and leave sp_sig_taking at 1,
    and the next sp_sig_hold_begin would wait on it. */
 void sp_sig_blocking_raise(void) {
-  if (!sp_sig_default_raiser) return;
+  if (!sp_sig_default_raiser || !sp_sig_procs_here()) return;
   sigset_t m, old; sigemptyset(&m); sigaddset(&m, SIGINT); sigaddset(&m, SIGTERM);
 #ifdef SP_THREADS
   pthread_sigmask(SIG_BLOCK, &m, &old);
@@ -7449,6 +7451,15 @@ void sp_sig_blocking_raise(void) {
 #endif
   if (no) sp_sig_default_raiser(no);
 }
+#ifdef SP_THREADS
+/* The recorded default signal that a main waiting in the scheduler's pump
+   takes (lib/sp_sched.c), or 0. While a spawn holds signals it stays recorded. */
+int sp_sig_default_claim(void) {
+  int no = 0;
+  if (sp_sig_take_begin()) { no = sp_sig_default_take(); sp_sig_take_end(); }
+  return no;
+}
+#endif
 /* A wait for a child has answered and its caller has stored $?: the signals
    recorded while it went on run now, as CRuby runs them on the way out of
    its wait (a trap for CHLD, which the child's own end records; a default

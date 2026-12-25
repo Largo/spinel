@@ -15,3 +15,10 @@ end
 
 def by_name(m, n) = m.find(n)
 p by_name([Encoding, Find][ARGV.size], "utf-8")
+
+class Nodes
+  def initialize(nodes) = @nodes = nodes
+  def find(&block) = @nodes.find(&block)
+end
+p Nodes.new(VALUES[ARGV.size + 2]).find { |x| x > "a" }
+p Nodes.new([[1], [2, 3]]).find { |x| x.size == 2 }

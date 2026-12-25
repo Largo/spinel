@@ -3,3 +3,5 @@
 3
 undefined method 'find' for class String
 #<Encoding:UTF-8>
+"b"
+[2, 3]
