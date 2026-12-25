@@ -45048,6 +45048,16 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
   }
   return 0;
 }
+/* Does the program define `name` where every class value finds it: at the top level, or in Object, Kernel, Module or
+   Class? A def of any other class (`def basename` of a Path) is no answer to `File.basename(*a)`. */
+static int splat_def_on_class_values(Compiler *c, const char *name) {
+  for (int si = an_scopes_named_first(c, name); si >= 0; si = an_scopes_named_next(c, name, si)) {
+    int k = c->scopes[si].class_id;
+    const char *kn = k >= 0 && k < c->nclasses ? c->classes[k].name : NULL;
+    if (!kn || is_object_root(kn) || sp_streq(kn, "Kernel") || sp_streq(kn, "Module") || sp_streq(kn, "Class")) return 1;
+  }
+  return 0;
+}
 static int splat_find_name(const char *name) {
   return sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "rfind");
 }
@@ -45068,11 +45078,13 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      call of Kernel.instance_method(:respond_to?) beside a module's def of
      the name) */
   int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name);
+  int r = nt_ref(nt, id, "receiver");
+  const char *on_class = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_name_is(nt, r, SYM_KERNEL) &&
+                         !is_new_name(name) && !splat_def_on_class_values(c, name) ? const_recv_builtin_name(c, r) : NULL;
   /* ...nor a reader it declares of the name */
-  if (!kfn && comp_name_reader_any(c, name)) return 0;
+  if (!kfn && !on_class && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
      is no row of theirs */
-  int r = nt_ref(nt, id, "receiver");
   /* ...but a builtin module's or class's own (Math.sqrt(*a), Integer.sqrt):
      its row in the class methods' table, where no class of the program
      takes the constant's name */
@@ -45100,7 +45112,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
     if (!cn || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
-    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
+    if (!sub && !on_class && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -61289,8 +61301,13 @@ static void an_phase_post_fixpoint(Compiler *c) {
     an_phase_post_fixpoint_unify_overrides(c);
 
     if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c)) && !rerun_now &&
-        (e2a_asked++ || !AN_PASS("e2a_wrap_widened", e2a_wrap_widened(c))))
-      break;
+        (e2a_asked++ || !AN_PASS("e2a_wrap_widened", e2a_wrap_widened(c)))) {
+      /* (`n.x ||= v` on a receiver that was one class in the fixpoint and is boxed only now has no store to
+         pair: the two calls, as there) */
+      int cow = desugar_call_op_write(c, 1);
+      cow |= desugar_call_or_write_reopen(c, 1);
+      if (!cow) break;
+    }
     g_an_infer_only = rerun_now;
     do {
       an_fixpoint_pf_rounds(c, 0);
