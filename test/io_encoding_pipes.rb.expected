@@ -1,0 +1,33 @@
+popen enc: "café;naïve\n1;2\n" UTF-8
+popen ext: ["caf\xE9;na\xEFve\n", #<Encoding:ISO-8859-1>]
+popen kw: "café;naïve\n" UTF-8
+popen w: "\xE9" ASCII-8BIT
+popen rb: "caf\xE9;na\xEFve\n1;2\n" ASCII-8BIT
+pipe: ["café\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+pipe2: ["café\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+pipe3: ["caf\xE9\n", #<Encoding:ISO-8859-1>, nil, #<Encoding:UTF-8>]
+pipe set: "café\n" UTF-8
+io new: ["café;naïve\n", #<Encoding:ISO-8859-1>]
+io new kw: ["café;naïve\n", #<Encoding:ISO-8859-1>]
+io new kwmode: ["café;naïve\n", #<Encoding:ISO-8859-1>]
+for_fd: ["caf\xE9;na\xEFve\n", #<Encoding:ISO-8859-1>]
+file new fd: "café;naïve\n" UTF-8
+kernel open: "café;naïve\n" UTF-8
+kernel open kw: "café;naïve\n" UTF-8
+kernel open kw2: "café;naïve\n1;2\n" UTF-8
+file new: "café;naïve\n1;2\n" UTF-8
+copy_stream: "caf\xE9;na\xEFve\n1;2\n" ASCII-8BIT
+copy_stream after: "af\xE9;na\xEFve\n1;2\n" ASCII-8BIT
+print: "\xE91\xE4\xFC2\xF6\n\xE0\n\n\xE9-3\xE9A" ASCII-8BIT
+line consts: ["café;", "naïve\n1;", "2\n"]
+line limit: ["caf", "é;", "naï", "ve\n", "1;2", "\n"]
+inplace: "café;naï" UTF-8
+lazy: ["café;naïve"]
+sorted: ["1;2\n", "CAFÉ;NAÏVE\n"]
+to_a: ["café;naïve\n", "1;2\n"]
+append: "x\xE9" ASCII-8BIT
+rplus: ["xé", "xéä"]
+flags: ["\xE9", #<Encoding:ISO-8859-1>]
+flags raw: "\xE9" ASCII-8BIT
+stdout enc: [#<Encoding:ISO-8859-1>, nil]
+string while: [["café", "naïve"], ["1", "2"]]
