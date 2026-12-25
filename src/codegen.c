@@ -28604,7 +28604,7 @@ static int cstr_ptr_cmp(const void *a, const void *b) {
    literal names anywhere (a String, alone or as part of an open mode, or an
    Encoding constant), and all four once an encoding is named only at run
    time: by a conversion's own argument, or by any other encoding argument
-   in a program that converts. */
+   in a program that converts, or asks whether a String is valid. */
 static int enc_arg_literal(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);
   return k == NK_StringNode || k == NK_NilNode || k == NK_KeywordHashNode || k == NK_HashNode || k == NK_SymbolNode ||
@@ -28625,9 +28625,9 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
   else if (k == NK_CallNode) {
     const char *nm = nt_str(nt, i, "name");
     if (!nm) return;
-    int conv = sp_streq(nm, "encode") || sp_streq(nm, "encode!");
+    int conv = sp_streq(nm, "encode") || sp_streq(nm, "encode!") || sp_streq(nm, "chr");
+    if (sp_streq(nm, "valid_encoding?") || sp_streq(nm, "scrub") || sp_streq(nm, "scrub!")) g_cgp.tc_converts = 1;
     int names = conv || sp_streq(nm, "force_encoding") || sp_streq(nm, "set_encoding") || sp_streq(nm, "find");
-    if (conv) g_cgp.tc_converts = 1;
     if (!names) return;
     int args = nt_ref(nt, i, "arguments"), argc = 0;
     const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
@@ -28635,6 +28635,7 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
       if (!enc_arg_literal(nt, argv[a])) {
         if (conv) g_cgp.tc_groups |= 1; else g_cgp.tc_dyn_name = 1;
       }
+    if (conv && !sp_streq(nm, "chr")) g_cgp.tc_converts = 1;
   }
 }
 

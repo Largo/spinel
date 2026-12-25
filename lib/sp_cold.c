@@ -9107,7 +9107,7 @@ static int sp_encoding_mode_full(const char *name) {
   return -1;
 }
 /* the name of the encoding a mode or a tag (the mode's place + 1) stands for */
-static const char *sp_encoding_mode_name(int mode) {
+const char *sp_encoding_mode_name(int mode) {
   if (mode >= SP_STR_FOREIGN) return sp_encoding_list_names[mode - SP_STR_FOREIGN];
   return mode == SP_STR_BINARY ? "ASCII-8BIT" : mode == SP_STR_US_ASCII ? "US-ASCII" : "UTF-8";
 }
@@ -9124,6 +9124,12 @@ sp_RbVal sp_str_encoding_box(const char *s) {
     return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   }
   return sp_box_encoding((sp_Encoding){ &("\xff" "UTF-8")[1] });
+}
+/* the mode of an encoding by any of its names, UTF-8 for a name that is no
+   encoding's (Marshal reads one from the stream) */
+int sp_encoding_mode_of_name(const char *name) {
+  const char *cn = sp_encoding_canon(name);
+  return cn ? sp_encoding_mode_full(cn) : SP_STR_UTF8;
 }
 int sp_force_encoding_mode(sp_RbVal enc) {
   sp_RbVal e = sp_encoding_find(enc);
@@ -10683,7 +10689,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     if (sp_re_track_last) sp_re_set_last_match(pat, str, lastcaps, 0);
     char *res = sp_str_alloc((size_t)slen);
     if (slen > 0) memcpy(res, str, (size_t)slen);
-    if (st == 1) sp_str_mark_binary(res);
+    if (st == 1) sp_str_bin_like(str, res);
     return res;
   }
   sp_re_sub_matched = 1;   /* (the bang forms' nil contract: a match, whatever it wrote) */
@@ -10700,7 +10706,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   char *res = sp_str_alloc(olen);
   memcpy(res, out, olen);
   if (out != out_sb) free(out);
-  if (st == 1) sp_str_mark_binary(res);   /* the receiver's encoding, or the one its replacements took it to */
+  if (st == 1) { sp_str_mark_binary(res); sp_str_bin_like(str, res); }   /* the receiver's encoding, or the one its replacements took it to */
   return res;
 }
 const char *sp_re_gsub_str_str_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h) {
@@ -11395,7 +11401,7 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
       continue;
     }
     if (!bad && has_fb) {
-      if (out.len) { sp_String_append_n(acc, (const char *)out.p, out.len); out.len = 0; }
+      if (out.len) { sp_fd_append_len(acc, (const char *)out.p, (int64_t)out.len); out.len = 0; }
       const char *ch = sp_enc_bytes_str((const char *)err.bytes, (size_t)err.nbytes, !u8);
       if (!u8) {
         const char *cn = sp_encoding_canon(t.path[err.hop]);
@@ -11442,7 +11448,7 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
   if (rcp != &dflt) free(rcp);
   const char *res;
   if (acc) {
-    if (out.len) sp_String_append_n(acc, (const char *)out.p, out.len);
+    if (out.len) sp_fd_append_len(acc, (const char *)out.p, (int64_t)out.len);
     res = sp_str_from_bytes(acc->data, (size_t)acc->len);
   }
   else res = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
@@ -11566,7 +11572,8 @@ static const char *sp_enc_op_inspect(const char *s) {
   sp_str_mark_ascii7(r);
   return r;
 }
-static const sp_enc_ops sp_enc_ops_impl = { sp_enc_op_valid, sp_enc_op_scrub, sp_enc_op_inspect };
+static int sp_enc_op_ascii_compat(unsigned tag) { return sp_enc_ascii_compat(sp_encoding_list_names[tag - 1]); }
+static const sp_enc_ops sp_enc_ops_impl = { sp_enc_op_valid, sp_enc_op_scrub, sp_enc_op_inspect, sp_enc_op_ascii_compat };
 /* Integer#chr(enc) for an encoding past the three: the character whose
    code is n, as CRuby's rb_enc_uint_chr makes it: a code point in a Unicode
    encoding, the character's bytes read as one number in any other. NULL for

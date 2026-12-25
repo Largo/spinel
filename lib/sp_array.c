@@ -1559,7 +1559,12 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
       }
     }
   }
-  if (st == 1) sp_str_mark_binary(r);
+  if (st == 1) {
+    /* (and the encoding name the first BINARY part carries: sp_String.enc) */
+    sp_str_mark_binary(r);
+    for (sp_int i = 0; i < n && !sp_str_enc_tag(r); i++) sp_str_interp_tag(r, SP_SEB(a->data[i]));
+    sp_str_interp_tag(r, sep);
+  }
   return r;
 }
 /* An element is rooted as one (SP_GC_ROOT): it is the handle,

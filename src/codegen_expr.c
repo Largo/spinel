@@ -882,13 +882,20 @@ void emit_interp(Compiler *c, int id, Buf *b) {
   int eid = interp_emit_parts(b, &pl, tail_id >= 0 ? &tail : NULL, rid, wpid);
   buf_printf(b, "*_t%d = 0; sp_str_set_len(_t%d, (size_t)(_t%d - _t%d)); ", wpid, rid, wpid, rid);
   if (eid >= 0) {
-    /* a BINARY result keeps the encoding name its first BINARY part
-       carries (sp_str_interp_tag: bytes in an encoding past the two) */
+    /* a BINARY result keeps the encoding name its parts' rule picks
+       (sp_str_cat_tagn: bytes in an encoding past the two) */
+    int nd = 0;
     buf_printf(b, "if (_e%d == 1) { sp_str_mark_binary(_t%d); ", eid, rid);
-    for (int k = 0; k < nwp; k++)
-      if (wp[k].kind == WK_DYN) buf_printf(b, "sp_str_interp_tag(_t%d, _t%d); ", rid, wp[k].tmp);
-    for (int k = 0; tail_id >= 0 && k < tail.nwp; k++)
-      if (tail.wp[k].kind == WK_DYN) buf_printf(b, "sp_str_interp_tag(_t%d, _t%d); ", rid, tail.wp[k].tmp);
+    for (int s = 0; s < 2; s++) {
+      const InterpPlan *q = s ? &tail : &pl;
+      for (int k = 0; (!s || tail_id >= 0) && k < q->nwp; k++)
+        if (q->wp[k].kind == WK_DYN) {
+          if (nd++) buf_puts(b, ", ");
+          else buf_printf(b, "sp_str_cat_tagn(_t%d, (const char *const[]){ ", rid);
+          buf_printf(b, "_t%d", q->wp[k].tmp);
+        }
+    }
+    if (nd) buf_printf(b, " }, %d); ", nd);
     buf_puts(b, "} ");
   }
   buf_printf(b, "(const char *)_t%d; })", rid);

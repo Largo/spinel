@@ -333,7 +333,7 @@ static const char *sp_fstr_lookup_as(sp_fstr_table *t, const char *s, int ascii_
     /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
        String's -@ is no UTF-8 one of the same bytes */
     if (sp_str_eq(t->tab[idx], s) && sp_str_is_binary(t->tab[idx]) == sp_str_is_binary(s) &&
-        sp_str_ascii_name(t->tab[idx]) == ascii_name)
+        sp_str_ascii_name(t->tab[idx]) == ascii_name && sp_str_enc_tag(t->tab[idx]) == sp_str_enc_tag(s))
       return t->tab[idx];
     idx = (idx + 1) & mask;
   }

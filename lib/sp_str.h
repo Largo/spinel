@@ -190,7 +190,9 @@ int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,
 int sp_str_ascii_only(const char*s);
 int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
 char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a substitution's result, as s + rep */
-void sp_str_interp_tag(char *r, const char *part);   /* an interpolation's BINARY result keeps a part's encoding name */
+void sp_str_interp_tag(char *r, const char *part);   /* a BINARY result built in pieces keeps a part's encoding name */
+void sp_str_enc_incompatible_modes(int a, int b);   /* the CompatibilityError of two encoding modes */
+void sp_str_cat_tagn(char *r, const char *const *parts, int n);   /* ...and one joined of n parts, the name CRuby's rule picks */
 /* the common step inline: a part in the encoding so far keeps it */
 static inline int sp_str_enc_step_i(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
   if (state == part_bin) return state;
@@ -312,18 +314,6 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, s
    character's replacement) and xml: */
 typedef sp_RbVal (*sp_enc_fallback_fn)(sp_RbVal fallback, sp_RbVal ch);
 void sp_str_encode_more(sp_RbVal fallback, sp_enc_fallback_fn call, sp_RbVal xml);
-/* What reads a String in an encoding past the three by its characters
-   (lib/sp_cold.c over lib/sp_transcode.c). Set by whatever can first give a
-   String such an encoding (sp_encoding_mode_full), so a program that makes
-   none links neither the readers nor their tables: valid_encoding?, scrub
-   and inspect ask through it, and take the String as bytes while it is
-   NULL. */
-typedef struct {
-  int (*valid)(const char *s);                          /* valid_encoding? */
-  const char *(*scrub)(const char *s, const char *repl); /* scrub, NULL for an encoding with no reader */
-  const char *(*inspect)(const char *s);                 /* inspect, NULL likewise */
-} sp_enc_ops;
-extern const sp_enc_ops *sp_enc_ops_p;
 /* a String's encoding, and its name: UTF-8, ASCII-8BIT, or the one its bytes carry */
 sp_RbVal sp_str_encoding_box(const char *s);
 const char *sp_str_encoding_name(const char *s);

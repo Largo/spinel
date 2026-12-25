@@ -1115,6 +1115,18 @@ static inline struct sp_String_s *sp_str_fd_owner(const char *s) {
   if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_PAYLOAD) return NULL;
   return (struct sp_String_s *)(void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
 }
+/* What reads a String in an encoding past the three by its characters
+   (lib/sp_cold.c over lib/sp_transcode.c). Set by whatever first gives a
+   String such an encoding (sp_encoding_mode_full), so no String carries a
+   tag while it is NULL, and a program that makes none links neither the
+   readers nor their tables. */
+typedef struct {
+  int (*valid)(const char *s);                           /* valid_encoding? */
+  const char *(*scrub)(const char *s, const char *repl); /* scrub, NULL for an encoding with no reader */
+  const char *(*inspect)(const char *s);                 /* inspect, NULL likewise */
+  int (*ascii_compat)(unsigned tag);                     /* whether a byte below 0x80 is that ASCII character */
+} sp_enc_ops;
+extern const sp_enc_ops *sp_enc_ops_p;
 /* The handle that carries a String's encoding tag: the one its bytes are
    the payload of, or the one they were born in (also when the runtime keeps
    them, sp_str_retained). NULL for bytes with neither (a static). */
@@ -1419,6 +1431,8 @@ sp_StrArray *sp_encoding_name_list(void);
 sp_StrStrHash *sp_encoding_aliases(void);
 /* force_encoding's tag for an Encoding or a name known at run time */
 int sp_force_encoding_mode(sp_RbVal enc);
+int sp_encoding_mode_of_name(const char *name);
+const char *sp_encoding_mode_name(int mode);
 sp_RbVal sp_box_nullable_str(const char *v);
 sp_RbVal sp_box_foreign_ptr(void *p);
 sp_RbVal sp_box_regexp(void *p);

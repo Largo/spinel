@@ -5318,7 +5318,15 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   sp_poly_recur_pop(rmark);
   char *r = (char *)sp_str_from_bytes(s->data, (size_t)s->len);
   /* (by the length: a join whose first byte is a NUL, `[0.chr, 200.chr]`, is no empty String) */
-  if (st == 1 && r && s->len > 0) sp_str_mark_binary(r);
+  if (st == 1 && r && s->len > 0) {
+    sp_str_mark_binary(r);
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL)) {
+      /* (and the encoding name its first named part carries) */
+      for (sp_int i = 0; i < a->len && !sp_str_enc_tag(r); i++)
+        if (sp_rbval_is_string(a->data[i])) sp_str_interp_tag(r, sp_rbval_string_bytes(a->data[i]));
+      sp_str_interp_tag(r, sep);
+    }
+  }
   if (!acc_non_ascii && r) sp_str_mark_ascii7(r);
   return r;
 }
@@ -10615,7 +10623,7 @@ static void sp_enum_gsub_walk_sub(sp_GsubWalk *w, const char *s, sp_int off, sp_
     for (sp_int i = 0; i < n; i++)
       if ((unsigned char)s[off + i] >= 0x80) {
         if (!sp_str_ascii_only(o->data)) sp_str_enc_incompatible((int)o->binary);
-        if (tb) { o->binary = 1; o->enc = 0; }
+        if (tb) { o->binary = 1; o->enc = sp_str_enc_tag(s); }
         else { o->binary = 0; o->enc = 0; sp_str_as_text(o->data); }
         break;
       }

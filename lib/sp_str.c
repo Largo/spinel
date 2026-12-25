@@ -290,20 +290,30 @@ sp_int sp_str_field_count(const char*s,const char*sep){
 static inline char *sp_str_bin_from(char *r, const char *a) {
   return a ? sp_str_bin_like(a, r) : r;
 }
-/* ...and a BINARY result of joining parts keeps the encoding name its first
-   BINARY part carries (bytes in an encoding past the two, sp_String.enc):
+/* ...and a BINARY result of joining parts keeps the encoding name CRuby's
+   rule picks among them (bytes in an encoding past the two, sp_String.enc):
    Latin-1 + Latin-1 is Latin-1. Reached only for a BINARY result. */
-static void sp_str_cat_tagn(char *r, const char *const *parts, int n) {
-  for (int i = 0; i < n; i++)
-    if (parts[i] && sp_str_is_binary(parts[i])) {
-      unsigned tag = sp_str_enc_tag(parts[i]);
-      if (tag) sp_str_enc_set(r, tag);
-      return;
+void sp_str_cat_tagn(char *r, const char *const *parts, int n) {
+  if (SP_LIKELY(sp_enc_ops_p == NULL)) return;   /* no String carries a name */
+  /* the first part with bytes of its encoding's own decides, and with none
+     the first part; two such parts have to agree */
+  const char *win = NULL;
+  for (int i = 0; i < n; i++) {
+    const char *p = parts[i];
+    if (!p || !sp_str_is_binary(p) || !sp_str_byte_len(p)) continue;
+    if (sp_str_ascii_only(p)) { if (!win) win = p; continue; }
+    if (win && !sp_str_ascii_only(win)) {
+      if (sp_str_enc_tag(win) != sp_str_enc_tag(p))
+        sp_str_enc_incompatible_modes(sp_str_encoding_mode_of(win), sp_str_encoding_mode_of(p));
     }
+    else win = p;
+  }
+  if (!win) for (int i = 0; i < n && !win; i++) if (parts[i] && sp_str_is_binary(parts[i])) win = parts[i];
+  if (win) sp_str_enc_set(r, sp_str_enc_tag(win));
 }
-/* the same for an interpolation's result, a part at a time */
+/* the same for a join's result, a part at a time: the first name there is */
 void sp_str_interp_tag(char *r, const char *part) {
-  if (part && sp_str_is_binary(part) && !sp_str_enc_tag(r)) {
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL) && part && sp_str_is_binary(part) && !sp_str_enc_tag(r)) {
     unsigned tag = sp_str_enc_tag(part);
     if (tag) sp_str_enc_set(r, tag);
   }
@@ -313,12 +323,31 @@ static inline void sp_str_cat_tag(char *r, const char *a, const char *b) {
   sp_str_cat_tagn(r, parts, 2);
 }
 
+const sp_enc_ops *sp_enc_ops_p;
 /* The error two Strings with high bytes in different encodings raise when
    joined; `recv_bin` is the encoding of the left (receiver) side. */
 void sp_str_enc_incompatible(int recv_bin) {
   sp_raise_cls("Encoding::CompatibilityError", recv_bin
     ? "incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
     : "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
+}
+/* ...each side named by its mode (sp_str_encoding_mode_of), as a String in
+   an encoding past the two has a name of its own */
+void sp_str_enc_incompatible_modes(int a, int b) {
+  const char *an = a == SP_STR_BINARY ? "BINARY (ASCII-8BIT)" : sp_encoding_mode_name(a);
+  const char *bn = b == SP_STR_BINARY ? "BINARY (ASCII-8BIT)" : sp_encoding_mode_name(b);
+  sp_raise_cls("Encoding::CompatibilityError", sp_sprintf("incompatible character encodings: %s and %s", an, bn));
+}
+/* The encoding `s << t` leaves s in where t is BINARY in a program that has
+   Strings past the two encodings: what sp_String_append_enc decides, with
+   the names. Answers -1, or 1 with t's tag above it. */
+int sp_String_append_enc_named(sp_String *s, const char *t) {
+  unsigned tag = sp_str_enc_tag(t), stag = s->binary ? s->enc : 0;
+  if (s->binary && stag == tag) return -1;
+  if (sp_str_ascii_only(t)) return -1;
+  if (s->len > 0 && !sp_str_ascii_only(s->data))
+    sp_str_enc_incompatible_modes(sp_str_encoding_mode_of(s->data), sp_str_encoding_mode_of(t));
+  return 1 | (int)(tag << 1);
 }
 /* One step of the encoding rule over an interpolation. `state` is the
    encoding so far, -1 while only
@@ -347,6 +376,7 @@ static int sp_str_cat_binary(const char *a, const char *b) {
   if (ab == bb) return ab;
   if (sp_str_ascii_only(b)) return ab;
   if (sp_str_ascii_only(a)) return bb;
+  if (sp_enc_ops_p) sp_str_enc_incompatible_modes(sp_str_encoding_mode_of(a), sp_str_encoding_mode_of(b));
   sp_str_enc_incompatible(ab);
   return 1;
 }
@@ -453,7 +483,7 @@ const char *sp_str_plus_lit(const char *a, const char *lit, size_t ll) {
   int lit_ascii = -1;
   if (sp_str_is_binary(a)) {
     lit_ascii = sp_bytes_all_ascii(lit, ll);
-    if (!lit_ascii && !sp_str_ascii_only(a)) sp_str_enc_incompatible(1);
+    if (!lit_ascii && !sp_str_ascii_only(a)) sp_str_enc_incompatible_modes(sp_str_encoding_mode_of(a), SP_STR_UTF8);
     if (lit_ascii) sp_str_bin_like(a, r);
   }
   if ((la == 0 || sp_str_is_ascii7(a)) && (lit_ascii == 1 || (lit_ascii < 0 && ll <= 64 && sp_bytes_all_ascii(lit, ll))))
@@ -752,6 +782,11 @@ const char*sp_str_bytesplice(const char*s,sp_int start,sp_int len,const char*val
 int sp_str_ascii_only(const char *s) {
   if (!s) return 1;
   if (sp_str_is_ascii7(s)) return 1;
+  /* (bytes below 0x80 are no ASCII in UTF-16 and its like) */
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_is_binary(s)) {
+    unsigned tag = sp_str_enc_tag(s);
+    if (tag && !sp_enc_ops_p->ascii_compat(tag)) return 0;
+  }
   return sp_str_check_ascii(s, sp_str_byte_len(s));
 }
 const char*sp_str_format_strarr(const char*fmt,sp_StrArray*a){SP_GC_ROOT_STR(fmt);size_t cap=strlen(fmt)+64;char*buf=(char*)malloc(cap);if(!buf){perror("malloc");exit(1);}size_t out=0;sp_int idx=0;int anybin=0;const char*p=fmt;while(*p){if(*p=='%'){if(p[1]=='s'){const char*s=(idx<a->len)?SP_SEB(a->data[idx]):"";size_t sl=sp_str_byte_len(s);if(sp_str_is_binary(s))anybin=1;   /* a BINARY argument makes the result BINARY, as CRuby's format does */   /* the byte length: an embedded NUL is a byte of the string (#4632) */if(out+sl>=cap){size_t nc=((out+sl)*2)+1;char*nb=(char*)realloc(buf,nc);if(!nb){free(buf);perror("realloc");exit(1);}buf=nb;cap=nc;}memcpy(buf+out,s,sl);out+=sl;idx++;p+=2;}
@@ -1180,7 +1215,6 @@ sp_int sp_str_length(const char *s) {
   return sp_str_measure(s, NULL);
 }
 
-const sp_enc_ops *sp_enc_ops_p;
 sp_bool sp_str_valid_encoding(const char *s) {
   if (!s) sp_nil_recv("valid_encoding?");
   if (sp_str_is_binary(s)) {
