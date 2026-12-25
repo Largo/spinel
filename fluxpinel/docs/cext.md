@@ -83,6 +83,10 @@ There is a stand-in for:
 
 For a Rust gem with no stand-in, `xpin ext` stops and says so.
 
+bootsnap needs no build: its extension only caches CRuby's compiled code, and
+`lib/bootsnap/bootsnap.rb` of Fluxpinel stands in for it, so that
+`require "bootsnap/setup"` loads and leaves both caches off.
+
 ## Tests
 
 `make test-cext` builds the gem of `test/cext` with `xpin ext` and runs

@@ -587,8 +587,10 @@ module MakeMakefile
     true
   end
 
+  # The lines of a Makefile that does nothing: an extconf.rb writes them out
+  # itself where it has nothing to build.
   def dummy_makefile(*)
-    File.write("Makefile", "all install clean distclean static:\n\t@:\n")
+    ["all install clean distclean static:\n", "\t@:\n"]
   end
 end
 
