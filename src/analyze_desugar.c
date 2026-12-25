@@ -20810,6 +20810,11 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     /* a class receiver (`self.method(name)` in a `def self.`, doorkeeper's
        `Token.from_request`) answers its own class methods, as its send does */
     int class_recv = rt == TY_CLASS ? dsend_class_recv(c, id, recv) : -1;
+    /* (self in a `module_function` method, where it is the module: the module's own functions) */
+    if (class_recv < 0 && rt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode) {
+      const Scope *ms = comp_scope_of(c, id);
+      if (ms && ms->is_cmethod && ms->is_module_function) class_recv = ms->class_id;
+    }
     if (class_recv >= 0) own_method = call_target(c, id, class_recv, "method", CT_CMETHOD, NULL) >= 0;
     /* a typed builtin receiver (an Array, a String) answers its class's builtin methods, as a boxed one's arms do */
     /* (true or false: TrueClass and FalseClass answer the same names) */
