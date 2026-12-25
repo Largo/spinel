@@ -379,7 +379,7 @@ static void fx_cext_undef_method(VALUE owner, const char *name) {
   FxMethod *m = fx_method_new(FX_M_UNDEF, sym, NULL, 0, k);
   m->single = singleton != 0;
   fx_table_put(singleton ? &k->smethods : &k->methods, m);
-  L.nundefs++;
+  fx_undef_mark(sym);
   fx_methods_gen++;
   if (fx_fast_name(sym)) fx_fast_dirty = 1;
 }
