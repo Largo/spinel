@@ -383,7 +383,8 @@ typedef struct sp_gc_hdr {
       interpreter's heap and a third of its wall. */
    unsigned old : 1; unsigned dirty : 1; unsigned aged : 1;
 #if INTPTR_MAX == INT64_MAX
-   uint32_t guard;   /* always 0 */
+   uint32_t guard;   /* top byte always 0 (the marker byte's place); the low
+                        24 bits are a C extension's stamp, else 0 (sp_cext.h) */
 #else
    size_t size;
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__

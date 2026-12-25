@@ -13189,6 +13189,9 @@ extern SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 extern SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];  /* exception depth at each catch's entry */
 extern SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX]; /* GC-root watermark at entry (see sp_exc_rootmark) */
 extern SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX]; /* walk-path depth at entry (see sp_poly_recur_mark) */
+#ifdef SP_CEXT
+extern SP_TLS sp_cext_arena_mark sp_catch_cextmark[SP_CATCH_STACK_MAX]; /* C-ext arena, block and lock at entry (see sp_exc_cextmark) */
+#endif
 extern SP_TLS volatile int sp_catch_top;
 /* Guard a catch push, like sp_exc_check_depth: the arm's first store is
    sp_catch_tag[sp_catch_top], so this runs in front of it -- which also makes
@@ -13197,6 +13200,9 @@ extern SP_TLS volatile int sp_catch_top;
 static inline void sp_catch_check_depth(void) {
   if (SP_UNLIKELY(sp_catch_top >= SP_CATCH_STACK_MAX)) sp_stack_too_deep();
   sp_catch_recur_mark[sp_catch_top] = sp_poly_recur_top;
+#ifdef SP_CEXT
+  sp_catch_cextmark[sp_catch_top] = sp_cext_arena_now();
+#endif
 }
 /* A catch scope's guard (SP_CLEANUP), as sp_brk_scope_end is a break
    scope's: a C `return` or a `goto` out of the block (a `return` in it,
@@ -13251,6 +13257,9 @@ static SP_O0_INLINE void sp_throw(const char *tag, int kind, sp_RbVal val) {
         sp_unwind_resume();
       }
       sp_catch_top = i + 1;
+#ifdef SP_CEXT
+      sp_cext_arena_back(sp_catch_cextmark[i]);
+#endif
       sp_poly_recur_pop(sp_catch_recur_mark[i]);
       if (sp_re_frame_top) sp_re_unwind_hook(1, i);
       longjmp(sp_catch_stack[i], 1);
@@ -13301,6 +13310,9 @@ extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
 extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
+#ifdef SP_CEXT
+extern SP_TLS sp_cext_arena_mark *sp_brk_cextmark; /* C-ext arena, block and lock at scope entry (see sp_exc_cextmark) */
+#endif
 extern SP_TLS volatile int sp_brk_top;
 /* shared counter (not SP_TLS) so serials are globally unique; see
    sp_proc_home_seq for the same shape */
@@ -13320,6 +13332,10 @@ static SP_O0_INLINE sp_int sp_brk_push(void) {
     if (!sp_brk_stack || !sp_brk_val || !sp_brk_serial || !sp_brk_exc_top ||
         !sp_brk_recur_mark || !sp_brk_re_top)
       sp_oom_die();
+#ifdef SP_CEXT
+    sp_brk_cextmark = (sp_cext_arena_mark *)malloc(sizeof(sp_cext_arena_mark) * SP_BRK_STACK_MAX);
+    if (!sp_brk_cextmark) sp_oom_die();
+#endif
   }
 #ifdef SP_THREADS
   sp_int s = SP_ATOMIC_FETCH_ADD(&sp_brk_seq, 1, __ATOMIC_RELAXED);
@@ -13330,6 +13346,9 @@ static SP_O0_INLINE sp_int sp_brk_push(void) {
   sp_brk_exc_top[sp_brk_top] = sp_exc_top;
   sp_brk_recur_mark[sp_brk_top] = sp_poly_recur_top;
   sp_brk_re_top[sp_brk_top] = sp_re_frame_top;
+#ifdef SP_CEXT
+  sp_brk_cextmark[sp_brk_top] = sp_cext_arena_now();
+#endif
   sp_brk_val[sp_brk_top] = sp_box_nil();
   sp_brk_top++;
   return s;
@@ -13355,6 +13374,9 @@ static SP_O0_INLINE SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
       sp_unwind_resume();
     }
     sp_brk_top = i + 1;
+#ifdef SP_CEXT
+    sp_cext_arena_back(sp_brk_cextmark[i]);
+#endif
     sp_poly_recur_pop(sp_brk_recur_mark[i]);
     sp_re_unwind_to(sp_brk_re_top[i]);
     longjmp(sp_brk_stack[i], 1);
@@ -13452,6 +13474,15 @@ static sp_bool sp_poly_cmp_eq_guarded(sp_RbVal a, sp_RbVal b) {
   return sp_cmp_eq_outer(a, b, sp_poly_cmp_eq_body);
 }
 
+/* The home node is built by the emitted arm; this records in it what only a
+   program with a C extension has (see sp_exc_cextmark). */
+static inline void sp_proc_home_cext(sp_proc_home *h) {
+#ifdef SP_CEXT
+  h->cext_mark = sp_cext_arena_now();
+#else
+  (void)h;
+#endif
+}
 static SP_O0_INLINE void sp_proc_return(sp_int id, sp_RbVal v) {
   for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) {
     if (h->id == id) {
@@ -13460,6 +13491,9 @@ static SP_O0_INLINE void sp_proc_return(sp_int id, sp_RbVal v) {
         sp_unwind_kind = SP_UNWIND_PROCRET; sp_unwind_home = h; sp_unwind_exc_top = h->exc_top;
         sp_unwind_resume();
       }
+#ifdef SP_CEXT
+      sp_cext_arena_back(h->cext_mark);
+#endif
       sp_poly_recur_pop(h->recur_mark);
       sp_re_unwind_to(h->re_top);
       longjmp(h->jb, 1);
@@ -14863,6 +14897,7 @@ sp_Enumerator *sp_Enumerator_new_cycle_endless(sp_RbVal arr);
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n);
 sp_Enumerator *sp_enum_ary_combinator(sp_RbVal ary, sp_int k, int kind, sp_bool full);   /* permutation 0, combination 1, repeated_permutation 2, repeated_combination 3 */
 sp_Enumerator *sp_poly_ary_combinator(sp_RbVal v, sp_RbVal k, int kind, sp_bool full);
+sp_Enumerator *sp_enum_ary_cycle(sp_RbVal ary, sp_int n);   /* sp_cold.c: over an Array, read as it is walked */
 /* blockless cycle(n) on a boxed receiver: an Array's, a Hash's, an Integer
    or String Range's or an Enumerator's items repeated n times, the
    Enumerator the typed arms build; anything else raises NoMethodError

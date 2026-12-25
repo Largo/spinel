@@ -280,7 +280,7 @@ static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     if (argc == 2) { *out = argv[1]; return 1; }
     sp_exc_stage_recv(r);
     sp_exc_stage_key(argv[0]);
-    sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
+    sp_raise_cls("KeyError", sp_sprintf("key not found: \"%s\"", sp_poly_to_s(argv[0])));
   }
   if (argc == 2 && (FX_IS("[]=") || FX_IS("store"))) {
     sp_env_aset(argv[0], argv[1], 1);
@@ -339,7 +339,7 @@ static void fx_builtin_consts(void) {
   FxClass *fl = fx_builtin("Float");
   const struct { const char *name; double v; } floats[] = {
     { "MAX", DBL_MAX }, { "MIN", DBL_MIN }, { "EPSILON", DBL_EPSILON },
-    { "INFINITY", 1.0 / 0.0 }, { "NAN", 0.0 / 0.0 },
+    { "INFINITY", 1.0 / 0.0 }, { "NAN", NAN },
   };
   for (size_t i = 0; i < sizeof floats / sizeof floats[0]; i++)
     fx_const_set(fl, sp_sym_intern(floats[i].name), sp_box_float(floats[i].v));
@@ -445,6 +445,7 @@ static void fx_global_init(void) {
   fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Chain"), FX_LIB_DIR "/fluxpinel/chain.rb");
   /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
   fx_autoload_builtin(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("Ractor"), FX_LIB_DIR "/fluxpinel/ractor.rb");
   /* ErrorHighlight: lib/error_highlight.rb of Fluxpinel, which a require names too */
   fx_autoload_builtin(L.object, sp_sym_intern("ErrorHighlight"), FX_LIB_DIR "/error_highlight.rb");
   /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */

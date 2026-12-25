@@ -6,6 +6,8 @@
 # package of spinel of the same name, and takes the version of
 # Gemfile.lock where two are installed. It resolves nothing and reports
 # no missing gem.
+require "fluxpinel/builtin_gems"
+
 module Bundler
   class GemfileNotFound < StandardError; end
   class GemNotFound < StandardError; end
@@ -117,10 +119,7 @@ module Bundler
 
     # Gems whose C part spinel has itself: the package of spinel stays
     # the one a require finds, whatever the Gemfile says.
-    BUILTIN_GEMS = %w[
-      bigdecimal cgi date digest erb etc fcntl ffi fiddle io-console json nokogiri openssl pathname
-      prism psych pty racc sqlite3 stringio strscan syslog zlib
-    ].freeze
+    BUILTIN_GEMS = Fluxpinel::BUILTIN_GEMS
 
     # `require` finds a gem by itself, in its newest version and after
     # the packages of spinel. Two cases need a lib directory at the front
