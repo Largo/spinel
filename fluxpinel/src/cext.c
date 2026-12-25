@@ -82,7 +82,11 @@ static sp_RbVal fx_cext_allocate(FxClass *k) {
   const FxClass *a = fx_cext_alloc_class(k);
   if (!a) return fx_new_object(k);
   if (a->cext_noalloc) sp_raise_cls("TypeError", sp_sprintf("allocator undefined for %s", k->name));
-  return fx_cext_call((VALUE (*)(ANYARGS))a->cext_alloc, 0, NULL, NULL, fx_class_box(k), 0, NULL, NULL);
+  /* the keywords of `new` are for initialize, after this call */
+  const void *kwhash = L.kwhash;
+  sp_RbVal obj = fx_cext_call((VALUE (*)(ANYARGS))a->cext_alloc, 0, NULL, NULL, fx_class_box(k), 0, NULL, NULL);
+  L.kwhash = kwhash;
+  return obj;
 }
 
 /* ---- calls ---- */

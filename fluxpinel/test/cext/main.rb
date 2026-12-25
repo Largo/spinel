@@ -39,6 +39,11 @@ s = Sub.new(1)
 p s.incr, s.count
 d = c.dup
 p d.class
+# the keywords of new reach an initialize written in Ruby
+class Keyed < Hello::Counter
+  def initialize(start: 0, by: 1) = super(start + by)
+end
+p Keyed.new(start: 4, by: 2).count
 2000.times { Hello::Counter.new(1).incr }
 t = Thread.new { Hello.sum([4, 5]) }
 p t.value

@@ -57,6 +57,32 @@ binary of `xpin build` have none.
   gem: it loads the library of `xpin ext mini_racer` and sets V8's
   `stack_size` flag for that.
 
+## Gems with a Rust extension
+
+A gem such as commonmarker has its native part in Rust. That code talks to
+CRuby through the crates magnus and rb-sys, which read CRuby's own headers
+and the layout of its objects, so it cannot be built against Fluxpinel's
+`ruby.h`.
+
+For such a gem Fluxpinel can carry a stand-in under
+`lib/fluxpinel/cext/rust/NAME/`: a small crate that puts the same Rust
+library behind a plain C interface, and a `glue.c` that defines the gem's
+methods with it. `xpin ext NAME` builds it: the gem's extconf.rb calls
+`create_rust_makefile`, and Fluxpinel's `rb_sys/mkmf` runs cargo on the
+stand-in (with the gem's own Cargo.lock, so the library versions are the
+gem's) and links the result with the glue. The gem's Ruby files are used as
+they are. This needs cargo on the machine, as an install of the gem from
+source does under CRuby.
+
+There is a stand-in for:
+
+- commonmarker 3.0 (comrak): `to_html` and `to_commonmark` of a String with
+  all options and the syntax highlighter give CRuby's output and errors.
+  `Commonmarker.parse` and `Commonmarker::Node` are not there and raise
+  NotImplementedError.
+
+For a Rust gem with no stand-in, `xpin ext` stops and says so.
+
 ## Tests
 
 `make test-cext` builds the gem of `test/cext` with `xpin ext` and runs
