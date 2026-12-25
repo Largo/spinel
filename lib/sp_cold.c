@@ -11747,14 +11747,14 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
       out.p = NULL; out.cap = 0;
       sp_tc_buf_free(&held);
       uint32_t *held_rcp = rcp != &dflt ? rcp : NULL;
-      sp_RbVal rv = sp_box_nil();
-      SP_GC_ROOT_RBVAL(rv);
+      sp_RbVal rv = sp_box_nil(), cv = sp_box_str_new(ch);
+      SP_GC_ROOT_RBVAL(rv); SP_GC_ROOT_RBVAL(cv);
       if (held_rcp) {
         /* (the replacement is read again after the call) */
         free(held_rcp);
         rcp = NULL;
       }
-      rv = fb_call(fallback, sp_box_str_new(ch));
+      rv = fb_call(fallback, cv);
       if (held_rcp) rcp = sp_enc_cps(repl, &rn);
       if (rv.tag != SP_TAG_NIL) {
         size_t fn = 0;
