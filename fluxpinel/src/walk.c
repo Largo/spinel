@@ -1478,7 +1478,7 @@ static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int stri
 }
 
 static sp_RbVal fx_yield_x(const FxBlock *b, int argc, sp_RbVal *argv, int strict) {
-  if (!b->cfn && b->node && !b->lambda && !b->re_home && !sp_re_frame_top) {
+  if (!b->cfn && b->node && !b->lambda && !b->re_home && !sp_re_frame_top && SP_LIKELY(!fx_tp_on)) {
     uint8_t *k = &fx_side(b->node)->block;
     if (SP_UNLIKELY(!*k)) *k = fx_block_plain(b->node) ? 1 : 2;
     if (*k == 1) {
@@ -2603,7 +2603,7 @@ static SP_NOINLINE sp_RbVal fx_call_op(FxFrame *f, const pm_call_node_t *c, FxCa
     a = fx_eval_leaf(f, arg);
   }
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-  if (SP_LIKELY(!L.nusing || cc->no_using == L.nusing)) {
+  if (SP_LIKELY((!L.nusing || cc->no_using == L.nusing) && !(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)))) {
     if (cc->op == FX_OP_AREF) {
       if (a.tag == SP_TAG_INT && fx_plain_array(r)) return sp_PolyArray_get((sp_PolyArray *)r.v.p, a.v.i);
     } else if (fx_num_op(cc->op, r, a, &v)) {
@@ -2623,7 +2623,7 @@ static SP_NOINLINE sp_RbVal fx_call_read(FxFrame *f, const pm_call_node_t *c, Fx
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   if (cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class && fx_is_fx_object(r) &&
       cc->cls_id == r.cls_id && cc->gen == fx_methods_gen && !(fx_singletons && fx_singleton_of(r, 0)) &&
-      (!L.nusing || cc->no_using == L.nusing)) {
+      (!L.nusing || cc->no_using == L.nusing) && SP_LIKELY(!(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)))) {
     L.kwhash = NULL;
     f->fs->tr[f->depth].at = (const pm_node_t *)c;
     return fx_ivar_get_c(fx_bsub_unview(r), cc->m->ivar, &cc->m->ic);
