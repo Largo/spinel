@@ -1256,8 +1256,13 @@ emit:;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
   if (rs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
-  buf_printf(g_pre, "!sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
-             "\"instance_eval of a proc spinel could not trace to %s\");\n", rc, tp, class_ruby_name(c, rc));
+  /* (the object's own class: a method a subclass inherits runs the block its caller made for the subclass;
+     an exception's struct holds no class id) */
+  char oc[64];
+  if (class_has_subclass(c, rc) && !class_is_exc_subclass(c, rc)) snprintf(oc, sizeof oc, "_t%d ? (int)_t%d->cls_id : %d", ts, ts, rc);
+  else snprintf(oc, sizeof oc, "%d", rc);
+  buf_printf(g_pre, "!sp_class_le_ids(%s, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
+             "\"instance_eval of a proc spinel could not trace to %s\");\n", oc, tp, class_ruby_name(c, rc));
   char self[24];
   snprintf(self, sizeof self, "_t%d", ts);
   /* (a literal that reads its self at run time takes the receiver boxed:
@@ -18625,14 +18630,17 @@ void emit_cmethod_block_arg(Compiler *c, int id, Scope *cm, int blk_tmp, Buf *b)
      forwards the caller's own blk param (#2444). */
   if (nt_kind(c->nt, blk_node) == NK_BlockArgumentNode) {
     int fe = nt_ref(c->nt, blk_node, "expression");
-    if (fe >= 0 && emit_block_arg_proc(c, fe, b)) return;
-    if (fe < 0) {
-      Scope *caller9 = comp_scope_of(c, id);
-      if (caller9 && caller9->blk_param && caller9->blk_param[0] && !caller9->yields) {
-        buf_printf(b, "lv_%s", caller9->blk_param); return;
-      }
+    /* (a proc made here is held while the arguments beside it are: C evaluates them in any order, and one that
+       allocates after it freed the proc before the method had it) */
+    int hold = fe >= 0 && g_pre && ctor_block_fresh(c, id);
+    if (hold) emit_ctor_block_hold_open(b);
+    if (fe < 0 || !emit_block_arg_proc(c, fe, b)) {
+      Scope *caller9 = fe < 0 ? comp_scope_of(c, id) : NULL;
+      if (caller9 && caller9->blk_param && caller9->blk_param[0] && !caller9->yields) buf_printf(b, "lv_%s", caller9->blk_param);
+      else buf_puts(b, "NULL");
     }
-    buf_puts(b, "NULL"); return;
+    if (hold) buf_puts(b, ")");
+    return;
   }
   buf_printf(b, "_t%d", hoist_block_proc(c, blk_node));
 }
@@ -32228,7 +32236,12 @@ void emit_method_call_block(Compiler *c, int id, Scope *tm, int lead_comma, Buf 
     buf_printf(b, "_t%d", tb);
   }
   else if (fwd) buf_puts(b, fwd);
-  else if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+  else {
+    int hold = g_pre && ctor_block_fresh(c, id);
+    if (hold) emit_ctor_block_hold_open(b);
+    if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+    if (hold) buf_puts(b, ")");
+  }
 }
 
 /* Whether a Method call passes more than plain positionals: a splat,

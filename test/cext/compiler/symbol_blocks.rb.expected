@@ -1,0 +1,52 @@
+[:missing, :foo, []]
+[:missing, :foo, [1, 2]]
+[:missing, :foo, [1, 2]]
+[:missing, :foo, [1, 2]]
+[:missing, :bar, [1]]
+[:missing, :foo, []]
+[:some, :foo, []]
+[:some, :foo, [1, 2]]
+[:some, :foo, [1, 2]]
+[:some, :foo, [1, 2]]
+[:bar, [1]]
+[:some, :foo, []]
+[:plain, []]
+[:plain, [1, 2]]
+[:plain, [1, 2]]
+[:plain, [1, 2]]
+[NoMethodError, "undefined method 'bar' for an instance of Plain"]
+[:plain, []]
+[:missing, :own, []]
+[:known, [1]]
+[NoMethodError, "undefined method 'foo' for an instance of String"]
+#<struct Pair a=5, b=6>
+#<struct Pair a=5, b=nil>
+#<data Point x=5, y=6>
+Any[5, 6]
+#<struct Pair a=5, b=6>
+5
+6
+6
+false
+false
+[1, 6]
+[1, 6]
+[1, 6]
+[1, 6]
+[1, 6]
+[1, 6]
+[1, 6]
+[1, 6]
+[1, 6]
+[1, 6]
+"X"
+"ABC"
+"X"
+"abc"
+"B"
+"aBc"
+"y"
+5
+"1"
+"abc"
+"s"

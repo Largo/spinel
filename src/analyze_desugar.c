@@ -8,6 +8,7 @@
    this file split. */
 #include "builtin_ops.h"
 #include "analyze_internal.h"
+#include "cext_bridge.h"
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"
@@ -7895,7 +7896,11 @@ int desugar_reduce_proc_arg(Compiler *c) {
        spliced into that method's body naming the caller's `b` from a frame
        that no longer has it (`'lv_b' undeclared`). */
     { TyKind rt0 = infer_type(c, nt_ref(nt, id, "receiver"));
-      if (ty_is_object(rt0) && !srec) continue; }
+      if (ty_is_object(rt0) && !srec) continue;
+      /* (nor where a boxed one, one not typed yet or an exception may be an object of such a class: its method says how
+         many values the block gets. The arms of a boxed builtin's sort and inject take the block form only) */
+      if ((rt0 == TY_EXCEPTION || ((rt0 == TY_POLY || rt0 == TY_UNKNOWN) && is_extrema_family(nm))) && !fallback && !conflict &&
+          !xform && !iterp && !matcher && !srec && an_user_defines_or_reads(c, nm)) continue; }
     int ex = nt_ref(nt, blk, "expression");
     if (ex < 0) continue;
     const char *exty = nt_type(nt, ex);
@@ -48215,8 +48220,9 @@ static int sym_proc_call2(BsB *b, const char *recv, const char *mn, int second) 
    `*sups` each `super` that hands the block on (none of its own, or `&b`),
    and `hand` each call of the program's that b is handed on to as `&b`, whose
    method then passes the values. */
-/* (the least and the largest count over the bodies walked, -1 for none, and whether one is not known) */
-typedef struct { int lo, hi, open; } BvSeen;
+/* (the least and the largest count over the bodies walked, -1 for none, whether one is not known, and whether a C
+   extension's method, which yields as its C code says, is among them) */
+typedef struct { int lo, hi, open, cext; } BvSeen;
 typedef struct { int *ids; int n, cap; BvSeen *seen; } BvHanded;
 static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n, int *calls, int *reads,
                            int *sups, BvHanded *hand) {
@@ -48280,6 +48286,10 @@ static int method_block_values(Compiler *c, int mi, int depth, BvSeen *seen) {
     if (seen) seen->open = 1;
     return -2;
   }
+  if (cext_scope(c, mi)) {
+    if (seen) seen->open = seen->cext = 1;
+    return -2;
+  }
   const NodeTable *nt = c->nt;
   Scope *ms = &c->scopes[mi];
   const char *bpn = ms->blk_param;
@@ -48315,7 +48325,7 @@ static int method_block_values(Compiler *c, int mi, int depth, BvSeen *seen) {
    none. *most is the largest count known, *open whether one is not known. */
 static int exc_reopen_block_values(Compiler *c, int id, const char *nm, int *most, int *open) {
   int n, *t = cplan_exc_block_targets(c, id, nm, &n);
-  BvSeen seen = { -1, -1, 0 };
+  BvSeen seen = { -1, -1, 0, 0 };
   *most = *open = 0;
   if (!t) return -1;
   for (int i = 0; i < n; i++) method_block_values(c, t[i], 0, &seen);
@@ -48323,6 +48333,43 @@ static int exc_reopen_block_values(Compiler *c, int id, const char *nm, int *mos
   if (seen.hi > 0) *most = seen.hi;
   *open = seen.open;
   return seen.open || seen.lo != seen.hi ? -2 : *most;
+}
+
+/* Is how many values call `id` passes its block known only as the block runs? So it is where a C extension's method
+   may call it, itself or handed it by a method of the program: its C code says how many. So it is for the call of a
+   Method object, and where the methods the call may run pass different counts, one of them more than one: an override
+   beside the method it overrides, a builtin beside a method of the program on a boxed receiver. (None and one are one
+   count: the Symbol's receiver.) -1: not known yet, for the receiver has no type and the program has a method of the
+   name. */
+int block_count_open(Compiler *c, int id) {
+  const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  if (!nm) return 0;
+  const int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && is_proc_invoke(nm) && infer_type(c, recv) == TY_METHOD) return 1;
+  int t[CPT_MAX], n = cplan_targets(c, id, t, CPT_MAX);
+  if (n < 0) {   /* a receiver not typed yet, or too many methods: an extension's of the name may be one */
+    const int first = an_scopes_named_first(c, nm);
+    if (cplan_targets_unsettled()) return first >= 0 ? -1 : 0;
+    for (int s = c->n_cext_extensions ? first : -1; s >= 0; s = an_scopes_named_next(c, nm, s))
+      if (cext_scope(c, s)) return 1;
+    return 0;
+  }
+  if (!n) return 0;
+  BvSeen seen = { -1, -1, 0, 0 };
+  for (int i = 0; i < n && !seen.cext; i++) method_block_values(c, t[i], 0, &seen);
+  if (seen.cext) return 1;
+  const int nv = sym_block_values(c, id);
+  if (seen.hi < 0 || (seen.hi < 2 && nv < 2)) return seen.open && nv > 1;
+  return seen.open || seen.lo != seen.hi || seen.hi != nv;
+}
+
+/* Is `id` a call on a boxed receiver that a builtin may be, whose arm there takes a literal block and no Proc value? */
+int boxed_arm_takes_no_proc(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver");
+  return nm && recv >= 0 && infer_type(c, recv) == TY_POLY &&
+         (is_tap_alias(nm) || sp_streq(nm, "zip") || sp_streq(nm, "sub") || sp_streq(nm, "gsub") ||
+          sp_streq(nm, "sub!") || sp_streq(nm, "gsub!"));
 }
 
 /* For a call `id` of a method of the program, how many values it passes its
@@ -48625,6 +48672,23 @@ int desugar_enum_pair_lone_param(Compiler *c) {
     { long long so = nt_kind(nt, blk) == NK_BlockNode ? nt_int(nt, blk, "spa_op_orig", 0) : 0;
       if (so > 0 && recv >= 0 && infer_type(c, recv) == TY_POLY && user_block_values(c, id) != 2) {
         nt_node_set_ref(nt, id, "block", (int)so - 1);
+        changed = 1;
+        continue;
+      } }
+    /* (a call that passes its block now one count of values, now another: `&:m` takes what each yield passes) */
+    { int ex = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+      const char *mn = ex < 0 ? sym_proc_block_name(nt, blk) : nt_kind(nt, ex) == NK_SymbolNode ? nt_str(nt, ex, "value") : NULL;
+      int nopen = mn && *mn ? block_count_open(c, id) : 0;
+      if (nopen < 0) continue;
+      /* (a boxed receiver may be a builtin, whose arm of these takes no Proc: the literal block stays) */
+      if (nopen && ex < 0 && boxed_arm_takes_no_proc(c, id)) nopen = 0;
+      if (nopen) {
+        int ba = ex < 0 ? nt_new_node(nt, "BlockArgumentNode") : blk;
+        char *name = sp_xstrdup(mn);
+        nt_node_set_ref(nt, ba, "expression", sym_values_lambda(c, id, name, -1));
+        free(name);
+        if (ex < 0) comp_stamp_scope_from(c, ba, id);
+        nt_node_set_ref(nt, id, "block", ba);
         changed = 1;
         continue;
       } }
@@ -64193,7 +64257,7 @@ int desugar_missing_method_calls(Compiler *c) {
             int e = cplan_class_name_entry(c, id, k, nm);
             if (e != -1 && e != SP_VIS_PUBLIC) own_vis = 1;
           }
-      } else if (rself && !set && !object_answers && !str_arm) {
+      } else if ((rself || nt_int(nt, r, "any_value", 0)) && !set && !object_answers && !str_arm) {
         /* (a rebound self, of no fact: any object, an arm for each class whose hook takes the name) */
         others = 1;
         nmiss = mm_rself_misses(c, id, nm, mm_cls_cache, miss, nmiss, ansg, &nansg);
