@@ -1560,10 +1560,16 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
     }
   }
   if (st == 1) {
-    /* (and the encoding name the first BINARY part carries: sp_String.enc) */
+    /* (and the encoding name its BINARY parts carry: sp_String.enc) */
     sp_str_mark_binary(r);
-    for (sp_int i = 0; i < n && !sp_str_enc_tag(r); i++) sp_str_interp_tag(r, SP_SEB(a->data[i]));
-    sp_str_interp_tag(r, sep);
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL)) {
+      int name = 0;
+      for (sp_int i = 0; i < n; i++) {
+        if (i > 0) name = sp_str_tag_step(name, sep);
+        name = sp_str_tag_step(name, SP_SEB(a->data[i]));
+      }
+      sp_str_tag_end(r, name);
+    }
   }
   return r;
 }

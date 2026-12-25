@@ -474,7 +474,7 @@ const char *sp_sym_inspect_key(const char *name) {SP_GC_ROOT_STR(name);
 /* byte_len, not strlen: an embedded NUL is a byte of the string, and mapping
    only up to it silently truncated the result (the opportunistic NUL policy --
    fix what is met). U+0000 maps to itself and encodes as the one byte. */
-static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l+1);for(size_t i=0;i<l;i++){unsigned char c=(unsigned char)s[i];int lo=c>=0x61&&c<=0x7A,up=c>=0x41&&c<=0x5A;int toup=mode==0||(mode==3&&i==0);int todn=mode==1||(mode==3&&i>0);if(mode==2)c=lo?c-32:up?c+32:c;else if(toup&&lo)c-=32;else if(todn&&up)c+=32;r[i]=(char)c;}r[l]=0;sp_str_set_len(r,l);sp_str_mark_binary(r);sp_str_bin_like(s,r);return r;}
+static const char*sp_str_case_bin(const char*s,int mode){SP_GC_ROOT_STR(s);if(SP_UNLIKELY(sp_enc_ops_p!=NULL)&&sp_str_enc_tag(s)){const char*m=sp_enc_ops_p->case_map(s,mode);if(m)return m;}size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l+1);for(size_t i=0;i<l;i++){unsigned char c=(unsigned char)s[i];int lo=c>=0x61&&c<=0x7A,up=c>=0x41&&c<=0x5A;int toup=mode==0||(mode==3&&i==0);int todn=mode==1||(mode==3&&i>0);if(mode==2)c=lo?c-32:up?c+32:c;else if(toup&&lo)c-=32;else if(todn&&up)c+=32;r[i]=(char)c;}r[l]=0;sp_str_set_len(r,l);sp_str_mark_binary(r);sp_str_bin_like(s,r);return r;}
 /* The Unicode case mappings read characters: a UTF-8 String with bytes that
    are none is CRuby's ArgumentError (its :ascii option reads bytes) */
 static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}

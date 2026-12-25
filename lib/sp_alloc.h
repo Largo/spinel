@@ -1125,6 +1125,8 @@ typedef struct {
   const char *(*scrub)(const char *s, const char *repl); /* scrub, NULL for an encoding with no reader */
   const char *(*inspect)(const char *s);                 /* inspect, NULL likewise */
   int (*ascii_compat)(unsigned tag);                     /* whether a byte below 0x80 is that ASCII character */
+  const char *(*case_map)(const char *s, int mode);      /* upcase 0, downcase 1, swapcase 2, capitalize 3 */
+  sp_int (*bad)(unsigned tag, const char *s, sp_int bl, sp_int from, sp_int *len);   /* scrub's walk (sp_str_scrub_bad) */
 } sp_enc_ops;
 extern const sp_enc_ops *sp_enc_ops_p;
 /* The handle that carries a String's encoding tag: the one its bytes are

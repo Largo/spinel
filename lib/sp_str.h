@@ -190,7 +190,8 @@ int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,
 int sp_str_ascii_only(const char*s);
 int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
 char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a substitution's result, as s + rep */
-void sp_str_interp_tag(char *r, const char *part);   /* a BINARY result built in pieces keeps a part's encoding name */
+int sp_str_tag_step(int st, const char *part);   /* the encoding name of a BINARY result built in pieces, a part at a time */
+void sp_str_tag_end(char *r, int st);            /* ...given to the result */
 void sp_str_enc_incompatible_modes(int a, int b);   /* the CompatibilityError of two encoding modes */
 void sp_str_cat_tagn(char *r, const char *const *parts, int n);   /* ...and one joined of n parts, the name CRuby's rule picks */
 /* the common step inline: a part in the encoding so far keeps it */
@@ -307,6 +308,10 @@ const char*sp_str_squeeze_n(const char*s,const char**chars,sp_int n);
 const char *sp_str_scrub(const char *s, const char *repl);
 const char *sp_str_scrub_utf8(const char *s, const char *repl);
 sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);
+/* the same for a String in any encoding: how is sp_str_scrub_how's answer
+   for it, -1 for BINARY, where no byte is bad */
+int sp_str_scrub_how(const char *s);
+sp_int sp_str_scrub_bad_in(int how, const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
 /* the options a caller passes beside sp_str_encode's arguments, right

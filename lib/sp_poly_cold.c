@@ -5095,10 +5095,11 @@ SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what) {
 /* Incremental O(1)-amortized encoding compatibility step for join: tracks
    whether any accumulated byte was >= 0x80 so mixed encodings never rescan
    the already-joined prefix. Exact semantic match for sp_str_enc_step. */
-static inline void sp_join_enc_step(int *st, int *acc_non_ascii,
+static inline void sp_join_enc_step(int *st, int *name, int *acc_non_ascii,
                                     const char *part, size_t part_len,
                                     int part_bin, int part_known_ascii7) {
   if (part_len == 0) return;
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) *name = sp_str_tag_step(*name, part);
   if (*st < 0) {
     *st = part_bin;
     if (!part_known_ascii7 && !sp_bytes_all_ascii(part, part_len)) *acc_non_ascii = 1;
@@ -5146,11 +5147,11 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   if (!sp_builtin_display_fn) {
     size_t total = 0;
     int st = -1;
-    int acc_non_ascii = 0;
+    int acc_non_ascii = 0, name = 0;   /* name: sp_str_tag_step */
     int fast_ok = 1;
     for (sp_int i = 0; i < n; i++) {
       if (i > 0 && sl > 0) {
-        sp_join_enc_step(&st, &acc_non_ascii, sep, sl, sep_enc_bin, sep_a7);
+        sp_join_enc_step(&st, &name, &acc_non_ascii, sep, sl, sep_enc_bin, sep_a7);
         if (total > SIZE_MAX - sl) sp_oom_die();
         total += sl;
       }
@@ -5159,7 +5160,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
         sp_String *ss = (sp_String *)e.v.p;
         if (ss && ss->len > 0) {
           size_t el = (size_t)ss->len;
-          sp_join_enc_step(&st, &acc_non_ascii, ss->data, el,
+          sp_join_enc_step(&st, &name, &acc_non_ascii, ss->data, el,
                            sp_str_is_binary(ss->data), sp_str_is_ascii7(ss->data));
           if (total > SIZE_MAX - el) sp_oom_die();
           total += el;
@@ -5200,7 +5201,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
           sp_u64_write_back(p, u);
         }
       }
-      if (st == 1 && total > 0) sp_str_mark_binary(r);
+      if (st == 1 && total > 0) { sp_str_mark_binary(r); sp_str_tag_end(r, name); }
       if (!acc_non_ascii) sp_str_mark_ascii7(r);
       return r;
     }
@@ -5215,7 +5216,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
     if (est > s->cap) sp_fd_grow(s, est);
   }
   int st = -1;   /* the joined encoding, part by part (sp_join_enc_step) */
-  int acc_non_ascii = 0;
+  int acc_non_ascii = 0, name = 0;
   /* If sep is a mutable String handle's payload (0xfd), an element's #to_s /
      #to_str / #to_ary may mutate or grow it in place; track the owning handle
      and refresh length/encoding on each separator append. */
@@ -5232,7 +5233,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
         int cur_bin = sep_hdl ? sp_str_is_binary(cur_sep) : sep_bin;
         int cur_a7 = sep_hdl ? (sp_str_is_ascii7(cur_sep) || sp_bytes_all_ascii(cur_sep, cur_sl)) : sep_a7;
         int cur_enc_bin = cur_a7 ? 0 : cur_bin;
-        sp_join_enc_step(&st, &acc_non_ascii, cur_sep, cur_sl, cur_enc_bin, cur_a7);
+        sp_join_enc_step(&st, &name, &acc_non_ascii, cur_sep, cur_sl, cur_enc_bin, cur_a7);
         sp_fd_append_len(s, cur_sep, (int64_t)cur_sl);   /* byte-exact: a separator may hold a NUL */
       }
     }
@@ -5248,7 +5249,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
       const char *us = sp_strface_b_box(sp_builtin_display_fn(e, 0, &found));
       if (found && us) {
         size_t ul = sp_str_byte_len(us);
-        sp_join_enc_step(&st, &acc_non_ascii, us, ul, sp_str_is_binary(us), sp_str_is_ascii7(us));
+        sp_join_enc_step(&st, &name, &acc_non_ascii, us, ul, sp_str_is_binary(us), sp_str_is_ascii7(us));
         sp_fd_append_len(s, us, (int64_t)ul);
         continue;
       }
@@ -5266,7 +5267,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
       sp_String *ss = (sp_String *)e.v.p;
       if (ss && ss->len > 0) {
         size_t el = (size_t)ss->len;
-        sp_join_enc_step(&st, &acc_non_ascii, ss->data, el,
+        sp_join_enc_step(&st, &name, &acc_non_ascii, ss->data, el,
                          sp_str_is_binary(ss->data), sp_str_is_ascii7(ss->data));
         sp_fd_append_len(s, ss->data, (int64_t)el);
       }
@@ -5303,7 +5304,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
     if (part) {
       size_t plen = sp_str_byte_len(part);
       if (plen > 0) {
-        sp_join_enc_step(&st, &acc_non_ascii, part, plen,
+        sp_join_enc_step(&st, &name, &acc_non_ascii, part, plen,
                          sp_str_is_binary(part), sp_str_is_ascii7(part));
         sp_fd_append_len(s, part, (int64_t)plen);
       }
@@ -5320,12 +5321,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   /* (by the length: a join whose first byte is a NUL, `[0.chr, 200.chr]`, is no empty String) */
   if (st == 1 && r && s->len > 0) {
     sp_str_mark_binary(r);
-    if (SP_UNLIKELY(sp_enc_ops_p != NULL)) {
-      /* (and the encoding name its first named part carries) */
-      for (sp_int i = 0; i < a->len && !sp_str_enc_tag(r); i++)
-        if (sp_rbval_is_string(a->data[i])) sp_str_interp_tag(r, sp_rbval_string_bytes(a->data[i]));
-      sp_str_interp_tag(r, sep);
-    }
+    sp_str_tag_end(r, name);
   }
   if (!acc_non_ascii && r) sp_str_mark_ascii7(r);
   return r;
@@ -8748,11 +8744,11 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
       int sep_a7 = sl == 0 ? 1 : (sp_str_is_ascii7(sep) || sp_bytes_all_ascii(sep, sl));
       size_t total = 0;
       int st = 0;
-      int acc_non_ascii = 0;
+      int acc_non_ascii = 0, name = 0;
       if (sl > 0 && n > 1) {
         if ((size_t)(n - 1) > SIZE_MAX / sl) sp_oom_die();
         total = (size_t)(n - 1) * sl;
-        sp_join_enc_step(&st, &acc_non_ascii, sep, sl, sep_bin, sep_a7);
+        sp_join_enc_step(&st, &name, &acc_non_ascii, sep, sl, sep_bin, sep_a7);
       }
       const sp_int *d = ar->data + ar->start;
       if (SP_UNLIKELY(ar->nilbits != NULL)) {
@@ -8787,7 +8783,7 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
           p = sp_w_int(p, d[i]);
         }
       }
-      if (st == 1 && total > 0) sp_str_mark_binary(r);
+      if (st == 1 && total > 0) { sp_str_mark_binary(r); sp_str_tag_end(r, name); }
       if (!acc_non_ascii) sp_str_mark_ascii7(r);
       return r;
     }
@@ -21579,7 +21575,14 @@ const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init) {
       }
     }
   }
-  if (st == 1) sp_str_mark_binary(r);
+  if (st == 1) {
+    sp_str_mark_binary(r);
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL)) {
+      int name = sp_str_tag_step(0, s0);
+      for (sp_int i = 0; i < n; i++) if (sp_rbval_is_string(a->data[i])) name = sp_str_tag_step(name, sp_rbval_string_bytes(a->data[i]));
+      sp_str_tag_end(r, name);
+    }
+  }
   return r;
 }
 sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init) {
@@ -26057,7 +26060,12 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
             off += el;
           }
         }
-        if (st == 1) sp_str_mark_binary(r);
+        if (st == 1) {
+          sp_str_mark_binary(r);
+          int name = sp_str_tag_step(0, s0);
+          for (sp_int k = 0; k < run; k++) name = sp_str_tag_step(name, sa->data[k]->data);
+          sp_str_tag_end(r, name);
+        }
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);
@@ -26098,7 +26106,12 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
             }
           }
         }
-        if (st == 1) sp_str_mark_binary(r);
+        if (st == 1) {
+          sp_str_mark_binary(r);
+          int name = sp_str_tag_step(0, s0);
+          for (sp_int k = 0; k < run; k++) name = sp_str_tag_step(name, sp_rbval_string_bytes(pa->data[k]));
+          sp_str_tag_end(r, name);
+        }
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);

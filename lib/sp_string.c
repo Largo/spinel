@@ -265,7 +265,7 @@ const char *sp_hash_key_from_str(const char *data) {
     }
   }
   sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
-  if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
+  if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); sp_String_name_like(h, data); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
       sp_str_is_binary(data) == bin && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_gen(sh) == gen1)) {

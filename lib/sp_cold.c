@@ -2376,7 +2376,11 @@ const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *v
   if (b0) memcpy(r, s, b0);
   if (vlen) memcpy(r + b0, val, vlen);
   if (tlen) memcpy(r + b0 + vlen, s + b1, tlen);
-  if (res_bin) sp_str_mark_binary(r);
+  if (res_bin) {
+    const char *const parts[2] = { s, val };
+    sp_str_mark_binary(r);
+    sp_str_cat_tagn(r, parts, 2);
+  }
   return r;
 }
 
@@ -3239,7 +3243,7 @@ sp_PolyArray *sp_str_chars_poly(const char *s) {SP_GC_ROOT_STR(s);
   const char *end = s + sp_str_byte_len(s);
   for (const char *p = s; p < end; ) {
     size_t n = bin ? 1 : sp_utf8_unit_len(p, (size_t)(end - p));
-    sp_String *ch = bin ? sp_String_from_cbinstr(p, n) : sp_String_new_inline_len(p, n);
+    sp_String *ch = bin ? sp_String_name_like(sp_String_from_cbinstr(p, n), s) : sp_String_new_inline_len(p, n);
     sp_PolyArray_push(a, sp_box_obj(ch, SP_BUILTIN_STRBUF));
     p += n;
   }
@@ -3254,7 +3258,7 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
   size_t bl = sp_str_byte_len(s);
   for (size_t at = 0; at < bl; ) {
     size_t n = sp_str_gcluster_width(s, bl, at);
-    sp_String *g = bin ? sp_String_from_cbinstr(s + at, n) : sp_String_new_inline_len(s + at, n);
+    sp_String *g = bin ? sp_String_name_like(sp_String_from_cbinstr(s + at, n), s) : sp_String_new_inline_len(s + at, n);
     sp_PolyArray_push(a, sp_box_obj(g, SP_BUILTIN_STRBUF));
     at += n;
   }
@@ -11508,7 +11512,17 @@ static const char *sp_enc_op_inspect(const char *s) {
   sp_tc_enc e;
   const char *en = sp_str_encoding_name(s);
   int dummy = !strcmp(en, "UTF-16") || !strcmp(en, "UTF-32");
-  if (dummy || !sp_tc_lookup(en, &e)) return NULL;
+  if (dummy) {   /* no byte order, so no characters: each byte is \xXX */
+    size_t bl = sp_str_byte_len(s);
+    char *r = sp_str_alloc_raw(4 * bl + 3), *w = r;
+    *w++ = '"';
+    for (size_t i = 0; i < bl; i++) w += snprintf(w, 5, "\\x%02X", (unsigned char)s[i]);
+    *w++ = '"'; *w = 0;
+    sp_str_set_len(r, (size_t)(w - r));
+    sp_str_mark_ascii7(r);
+    return r;
+  }
+  if (!sp_tc_lookup(en, &e)) return NULL;
   int unicode = e.unit > 1 || !strcmp(en, "CESU-8"), compat = e.ascii;
   size_t n = sp_str_byte_len(s);
   sp_tc_buf out = { 0 };
@@ -11573,7 +11587,80 @@ static const char *sp_enc_op_inspect(const char *s) {
   return r;
 }
 static int sp_enc_op_ascii_compat(unsigned tag) { return sp_enc_ascii_compat(sp_encoding_list_names[tag - 1]); }
-static const sp_enc_ops sp_enc_ops_impl = { sp_enc_op_valid, sp_enc_op_scrub, sp_enc_op_inspect, sp_enc_op_ascii_compat };
+/* The case mappings: the letters of ASCII, and past them those CRuby maps:
+   the ones of ISO-8859 and most of the Windows code pages, where the
+   mapped letter is in the encoding, and all of Unicode's. In a multibyte
+   encoding the bytes of a wider character are no letters. */
+static const char *sp_enc_op_case(const char *s, int mode) {
+  SP_GC_ROOT_STR(s);
+  sp_tc_enc e;
+  const char *en = sp_str_encoding_name(s);
+  if (!sp_tc_lookup(en, &e)) return NULL;
+  int unicode = e.unit > 1 || !strcmp(en, "CESU-8");
+  int letters = unicode || !strncmp(en, "ISO-8859-", 9) ||
+                (!strncmp(en, "Windows-125", 11) && en[11] && strchr("012347", en[11]));
+  size_t n = sp_str_byte_len(s);
+  sp_tc_buf out = { 0 };
+  sp_tc_state cs = { 0 }, ds = { 0 }, es = { 1 };
+  const char *cased = NULL;
+  SP_GC_ROOT_STR(cased);
+  int first = 1;
+  for (size_t at = 0; at < n;) {
+    const uint8_t *p = (const uint8_t *)s + at;
+    int k = sp_tc_char_len(&e, &cs, p, n - at);
+    if (k <= 0) {
+      if (letters) { sp_tc_buf_free(&out); sp_raise_cls("ArgumentError", "input string invalid"); }
+      k = k < 0 && (size_t)-k < n - at ? -k : (int)(n - at);
+      sp_tc_buf_put(&out, p, (size_t)k);
+      at += (size_t)k; first = 0;
+      continue;
+    }
+    int how = mode == 3 ? (first ? 3 : 1) : mode;
+    first = 0;
+    at += (size_t)k;
+    uint32_t c = 0;
+    int el, ag;
+    if (k == 1 && *p < 0x80 && e.ascii) c = *p;
+    else if (!letters || e.dec(&e, &ds, p, (size_t)k, &c, &el, &ag) <= 0 || c == SP_TC_NONE) { sp_tc_buf_put(&out, p, (size_t)k); continue; }
+    char u[8];
+    int ul = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (ul == 1) u[0] = (char)c;
+    else {
+      for (int i = ul - 1; i > 0; i--) { u[i] = (char)(0x80 | (c & 0x3F)); c >>= 6; }
+      u[0] = (char)((0xF00 >> ul & 0xFF) | c);
+    }
+    cased = sp_str_from_bytes(u, (size_t)ul);
+    cased = how == 0 ? sp_str_upcase(cased) : how == 1 ? sp_str_downcase(cased) : how == 2 ? sp_str_swapcase(cased) : sp_str_capitalize(cased);
+    size_t cn = 0, mark = out.len;
+    uint32_t *cp = sp_enc_cps(cased, &cn);
+    for (size_t i = 0; i < cn; i++) {
+      uint8_t b[SP_TC_MAXOUT];
+      int w = e.enc(&e, &es, cp[i], b);
+      if (w <= 0) { out.len = mark; sp_tc_buf_put(&out, p, (size_t)k); break; }   /* a letter the encoding has no other case of */
+      sp_tc_buf_put(&out, b, (size_t)w);
+    }
+    free(cp);
+    p = (const uint8_t *)s + at;
+  }
+  const char *r = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
+  sp_tc_buf_free(&out);
+  return sp_str_bin_like(s, (char *)r);
+}
+static sp_int sp_enc_op_bad(unsigned tag, const char *s, sp_int bl, sp_int from, sp_int *len) {
+  sp_tc_enc e;
+  sp_tc_state st = { 0 };
+  *len = 0;
+  if (!sp_tc_lookup(sp_encoding_list_names[tag - 1], &e)) return bl;
+  while (from < bl) {
+    int k = sp_tc_char_len(&e, &st, (const uint8_t *)s + from, (size_t)(bl - from));
+    if (k <= 0) { *len = k < 0 && -k < bl - from ? -k : bl - from; return from; }
+    from += k;
+  }
+  return bl;
+}
+static const sp_enc_ops sp_enc_ops_impl = {
+  sp_enc_op_valid, sp_enc_op_scrub, sp_enc_op_inspect, sp_enc_op_ascii_compat, sp_enc_op_case, sp_enc_op_bad
+};
 /* Integer#chr(enc) for an encoding past the three: the character whose
    code is n, as CRuby's rb_enc_uint_chr makes it: a code point in a Unicode
    encoding, the character's bytes read as one number in any other. NULL for

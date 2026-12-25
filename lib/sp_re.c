@@ -1439,7 +1439,7 @@ static sp_RbVal sp_re_capture_box(const char *str, int start, int end) {
   if (start < 0 || end < start) return sp_box_nil();
   int length = end - start;
   sp_String *value = sp_str_is_binary(str)
-                   ? sp_String_from_cbinstr(str + start, length)
+                   ? sp_String_name_like(sp_String_from_cbinstr(str + start, length), str)
                    : sp_String_new_inline_len(str + start, length);
   return sp_box_obj(value, SP_BUILTIN_STRBUF);
 }
@@ -2230,7 +2230,7 @@ sp_PolyArray *sp_MatchData_to_a(sp_MatchData *m) { return sp_md_groups_from(m, 0
 const char *sp_MatchData_pre_match(sp_MatchData *m) {SP_GC_ROOT(m);
   if (!m) return sp_str_empty;
   int e = m->caps[0];
-  if (e <= 0) return sp_str_is_binary(m->source) ? sp_str_empty_binary() : sp_str_empty;
+  if (e <= 0) return sp_str_is_binary(m->source) ? sp_str_bin_like(m->source, sp_str_empty_binary()) : sp_str_empty;
   char *b = sp_str_alloc((size_t)e);
   memcpy(b, m->source, e); b[e] = 0;
   sp_str_set_len(b, (size_t)e);
@@ -2240,7 +2240,7 @@ const char *sp_MatchData_post_match(sp_MatchData *m) {SP_GC_ROOT(m);
   if (!m) return sp_str_empty;
   int s = m->caps[1];
   size_t sl = sp_str_byte_len(m->source);
-  if (s < 0 || (size_t)s >= sl) return sp_str_is_binary(m->source) ? sp_str_empty_binary() : sp_str_empty;
+  if (s < 0 || (size_t)s >= sl) return sp_str_is_binary(m->source) ? sp_str_bin_like(m->source, sp_str_empty_binary()) : sp_str_empty;
   size_t len = sl - (size_t)s;
   char *b = sp_str_alloc(len);
   memcpy(b, m->source + s, len); b[len] = 0;

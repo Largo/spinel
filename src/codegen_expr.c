@@ -915,9 +915,10 @@ void emit_interp(Compiler *c, int id, Buf *b) {
    earlier append growing `s` in place cannot change what it contributes.
    `open`/`close` bracket each part's append statement: open(receiver text)
    ... part ... close; a NULL length-taking variant is spelled by the caller
-   through `open_n`/`close_n` when it has one. Answers 0 when the plan has no
+   through `open_n`/`close_n` when it has one, and `open_part` is that for a
+   String of its own, whose encoding name counts. Answers 0 when the plan has no
    dynamic part (a literal fold, left to the plain path). */
-int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent) {
+int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, const char *open_part, Buf *b, int indent) {
   if (interp_has_segments(c->nt, id)) return 0;
   InterpPlan pl; memset(&pl, 0, sizeof pl);
   interp_plan(c, id, &pl, -1, 0);
@@ -950,7 +951,7 @@ int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n
         buf_printf(b, "%s_t%d ? SPL(\"true\") : SPL(\"false\"));\n", open, w->tmp);
         break;
       default:
-        buf_printf(b, "%s_t%d, _l%d);\n", open_n, w->tmp, w->tmp);
+        buf_printf(b, "%s_t%d, _l%d);\n", open_part, w->tmp, w->tmp);
         break;
     }
   }
