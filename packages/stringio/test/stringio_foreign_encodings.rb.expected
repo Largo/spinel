@@ -1,0 +1,58 @@
+2
+latin1: "caf\xE9,1\n\xE4bx\xFC\n12\n1.5\n\n\xF6\nz\np\xDF3\xE9\xE8\xC4!" ISO-8859-1 true
+string: "caf\xE9,1\n\xE4bx\xFC\n12\n1.5\n\n\xF6\nz\np\xDF3\xE9\xE8\xC4!" ISO-8859-1 true
+#<Encoding:ISO-8859-1>
+nil
+31
+"café,1\näbxü\n12\n1.5\n\nö\nz\npß3éèÄ!"
+gets: "caf\xE9,1\n" ISO-8859-1 true
+getc: "\xE4" ISO-8859-1 true
+read 2: "bx" ASCII-8BIT true
+chomp: "\xFC" ISO-8859-1 true
+limit: "12\n" ISO-8859-1 true
+[[#<Encoding:ISO-8859-1>, 4], [#<Encoding:ISO-8859-1>, 1], [#<Encoding:ISO-8859-1>, 2], [#<Encoding:ISO-8859-1>, 2], [#<Encoding:ISO-8859-1>, 7]]
+rest: "" ISO-8859-1 true
+#<Encoding:ISO-8859-1>
+["c", "a", "f", "\xE9", ","]
+[99, 97, 102, 233, 44]
+Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+after: "ok" ISO-8859-1 true
+binary: "ok\xFF\xFE" ISO-8859-1 true
+cp1252: "\x80 5" Windows-1252 true
+#<Encoding:Windows-1252>
+sjis: "\x93\xFA\x96{\na\x95\\\n" Shift_JIS true
+getc: "\x93\xFA" Shift_JIS true
+limit: "\x96{" Shift_JIS true
+line: "\n" Shift_JIS true
+line: "a\x95\\" Shift_JIS true
+nil
+[2, 2, 1, 1, 2, 1]
+ungetc: "\x96{\x96{\na\x95\\\n" Shift_JIS true
+ungetc int: "\x93\xFA" Shift_JIS true
+utf8: "\xE6\x97\xA5\n\xC3\xA9" UTF-8 true
+utf16: "a\x00\xE9\x00\n\x00b\x00\n\x00\n\x007\x00" UTF-16LE true
+gets: "a\x00\xE9\x00\n\x00" UTF-16LE true
+getc: "b\x00" UTF-16LE true
+read: "\n\x00\n\x007\x00" UTF-16LE true
+ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS
+#<Encoding:UTF-16LE>
+#<Encoding:UTF-16LE>
+2
+bom: "a\x00\n\x00" UTF-16LE true
+bom write: "\xFF\xFEa\x00\n\x00\xE9\x00" UTF-16LE true
+#<Encoding:UTF-16BE>
+be: "\x00a" UTF-16BE true
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+#<Encoding:ISO-8859-15>
+#<Encoding:ISO-8859-15>
+read: "abc" ISO-8859-15 true
+frozen: "\xE9" ISO-8859-1 true
+#<Encoding:UTF-8>
+#<Encoding:ISO-8859-1>
+buffer: "\xE9t" ISO-8859-1 true
+pread: "\xE9" ASCII-8BIT true
+partial: "\xE9t" ASCII-8BIT true
