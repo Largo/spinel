@@ -1129,6 +1129,36 @@ static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *require
 }
 
 /* required: the name of the require that runs the file, or NULL */
+static int fx_load_once(char *real, const char *extra);
+/* A file of a gem that asks which Ruby runs it and has no answer for
+   Fluxpinel, or that does not work on it, gets a file of
+   lib/fluxpinel/patches after it, at the same path under that directory
+   as the end of its own path. The patch runs once, right after the file,
+   so the rest of the gem reads the answer. The file is one of the gem
+   named, at its place under a directory NAME-VERSION: a file of a
+   program at the same path gets none. */
+static void fx_gem_patch(const char *real) {
+  static const struct { const char *gem, *lib, *file; } patched[] = {
+    { "concurrent-ruby-", "lib/concurrent-ruby/", "concurrent/utility/engine.rb" },
+    { "nio4r-", "lib/", "nio/selector.rb" },
+  };
+  if (!real) return;
+  const size_t n = strlen(real);
+  for (size_t i = 0; i < sizeof patched / sizeof *patched; i++) {
+    const char *file = patched[i].file;
+    const size_t k = strlen(file), l = strlen(patched[i].lib), g = strlen(patched[i].gem);
+    if (n <= k + l + 1 || strcmp(real + n - k, file) || strncmp(real + n - k - l, patched[i].lib, l)) continue;
+    /* the directory above is NAME-VERSION, as a gem is installed */
+    const char *end = real + n - k - l - 1, *dir = end;
+    if (*end != '/') continue;
+    while (dir > real && dir[-1] != '/') dir--;
+    if ((size_t)(end - dir) <= g || strncmp(dir, patched[i].gem, g) || dir[g] < '0' || dir[g] > '9') continue;
+    char *patch = fx_real_path(sp_sprintf("%s/fluxpinel/patches/%s", FX_LIB_DIR, file));
+    if (patch) fx_load_once(patch, NULL);
+    return;
+  }
+}
+
 static int fx_load_once_as(char *real, char *feature, const char *extra, const char *required) {
   const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
   fx_load_preloaded = 0;
@@ -1207,6 +1237,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
+  fx_gem_patch(s->real);
   /* the feature path now names this file: an earlier file that the same
      path named (a link pointed elsewhere then) is no longer held by it */
   for (int i = 0; i < L.nsources; i++) {

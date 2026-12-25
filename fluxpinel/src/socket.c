@@ -121,6 +121,21 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     *out = sp_box_poly_array(pa);
     return 1;
   }
+  /* BasicSocket.do_not_reverse_lookup, one flag for every socket class,
+     true from the start as in CRuby. The runtime never looks a name up
+     for an address, so the flag is kept and read back and changes nothing. */
+  {
+    static int no_reverse = 1;
+    if (FX_IS("do_not_reverse_lookup") && argc == 0) {
+      *out = sp_box_bool(no_reverse);
+      return 1;
+    }
+    if (FX_IS("do_not_reverse_lookup=") && argc == 1) {
+      no_reverse = sp_poly_truthy(argv[0]);
+      *out = argv[0];
+      return 1;
+    }
+  }
   /* IPSocket.getaddress(host), on IPSocket and the classes below it: the
      first address of the name; the lookup can wait */
   if (FX_IS("getaddress") && argc == 1 && (!strcmp(cn, "IPSocket") || !strcmp(cn, "TCPSocket") || !strcmp(cn, "UDPSocket"))) {
@@ -211,6 +226,9 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     FX_UNLOCKED_ROOT(f = sp_sock_unix_socket(sp_poly_arg_str_chk(argv[0])), SP_GC_ROOT(f));
   } else if (!strcmp(cn, "Socket") && FX_IS("gethostname") && argc == 0) {
     *out = sp_box_str_new(sp_sock_gethostname());
+    return 1;
+  } else if (!strcmp(cn, "Socket") && FX_IS("ip_address_list") && argc == 0) {
+    *out = sp_box_poly_array(sp_sock_ip_address_list());
     return 1;
   } else if (!strcmp(cn, "Socket") && FX_IS("tcp_server_sockets") && argc == 2) {
     const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);

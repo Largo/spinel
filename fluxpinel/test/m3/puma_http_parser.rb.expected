@@ -1,0 +1,37 @@
+133
+true
+"abc"
+133
+CONTENT_LENGTH=3
+FRAGMENT=frag
+HTTP_ACCEPT=a, b
+HTTP_HOST=localhost:3000
+HTTP_USER_AGENT=curl
+HTTP_X_FOO,BAR=a b
+QUERY_STRING=x=1&y=2
+REQUEST_METHOD=GET
+REQUEST_PATH=/a/b
+REQUEST_URI=/a/b?x=1&y=2
+SERVER_PROTOCOL=HTTP/1.1
+false
+nil
+10
+false
+22
+true
+[["REQUEST_METHOD", "OPTIONS"], ["REQUEST_URI", "*"], ["SERVER_PROTOCOL", "HTTP/1.0"]]
+[["HTTP_HOST", ""], ["REQUEST_METHOD", "GET"], ["REQUEST_URI", "http://example.com/p?q"], ["SERVER_PROTOCOL", "HTTP/1.1"]]
+["Invalid HTTP format, parsing fails. Are you trying to open an SSL connection to a non-SSL Puma?", true]
+["Invalid Host header", false]
+["Invalid Host header", false]
+["Invalid HTTP format, non-ASCII byte in request URI", false]
+["Invalid HTTP format, parsing fails. Are you trying to open an SSL connection to a non-SSL Puma?", true]
+["Invalid HTTP format, parsing fails. Are you trying to open an SSL connection to a non-SSL Puma?", true]
+["Invalid HTTP format, parsing fails. Are you trying to open an SSL connection to a non-SSL Puma?", true]
+["Invalid HTTP format, parsing fails. Are you trying to open an SSL connection to a non-SSL Puma?", true]
+["HTTP element REQUEST_PATH is longer than the (8192) allowed length (was 9001)", false]
+["HTTP element QUERY_STRING is longer than the (1024 * 10) allowed length (was 10300)", false]
+["HTTP element FIELD_NAME is longer than the 256 allowed length (was 300)", false]
+[:ok, false]
+["Invalid Host header", false]
+"Requested start is after data buffer end."
