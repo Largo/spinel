@@ -39573,12 +39573,11 @@ static int value_block_name_free_scan(Compiler *c, const char *name, unsigned ho
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
     if (!nt_int(nt, a, "node_bi", 0) && value_block_lit_is(nt, nt_ref(nt, a, "new_name"), name)) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    const char *cn = nt_str(nt, k, "name");
-    if (!cn || nt_int(nt, k, "node_bi", 0)) continue;
-    int w = 0;
-    while (binders[w] && !sp_streq(binders[w], cn)) w++;
-    if (!binders[w]) continue;
+  /* (by the index of calls by name: the table changes between the captures
+     that ask, so a walk of every call was one walk a capture) */
+  for (int w = 0; binders[w]; w++)
+  for (int k = an_calls_named_first(c, binders[w]); k >= 0; k = an_calls_named_next(k)) {
+    if (nt_kind(nt, k) != NK_CallNode || nt_int(nt, k, "node_bi", 0)) continue;
     int an = 0; const int *av = call_args(nt, k, &an);
     /* Struct.new / Data.define name members; another `new` takes values */
     if (w >= 7) {
