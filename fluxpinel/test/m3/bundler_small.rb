@@ -36,6 +36,8 @@ Dir.mktmpdir do |dir|
     File.write("#{dir}/gems/#{gem}/lib/#{gem[/\A[a-z_]+/]}.rb", src + "\n")
   end
   File.write("#{dir}/Gemfile.lock", "GEM\n  remote: https://rubygems.org/\n  specs:\n    csv (9.9.9)\n    fx_locked (1.0.0)\n      fx_one (>= 1)\n\nPLATFORMS\n  ruby\n")
+  # the newer version is on $LOAD_PATH already: the locked one still wins
+  $LOAD_PATH.unshift("#{dir}/gems/fx_locked-2.0.0/lib", "#{dir}/gems/fx_locked-1.0.0/lib")
   ENV["GEM_HOME"] = dir
   ENV["GEM_PATH"] = dir
   ENV["BUNDLE_GEMFILE"] = "#{dir}/Gemfile"

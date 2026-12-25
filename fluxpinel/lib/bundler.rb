@@ -132,14 +132,18 @@ module Bundler
         dir = versions.find { |v| v[0] == locked_versions[dep.name] } || versions.first
         dirs << dir[1] unless dir[2]
       end
+      excluded = definition.dependencies.group_by(&:name).select do |_name, deps|
+        deps.none? { |dep| dep.platforms.empty? || !(dep.platforms & RUBY_PLATFORMS).empty? }
+      end
       locked_versions.each do |name, version|
-        next if BUILTIN_GEMS.include?(name)
+        next if BUILTIN_GEMS.include?(name) || excluded.key?(name)
         versions = installed(name)
         next if versions.empty? || versions.first[0] == version
         dir = versions.find { |v| v[0] == version }
         dirs << dir[1] if dir
       end
-      dirs = dirs.uniq - $LOAD_PATH
+      dirs.uniq!
+      $LOAD_PATH.reject! { |dir| dirs.include?(dir) }
       $LOAD_PATH.unshift(*dirs)
       self
     end
