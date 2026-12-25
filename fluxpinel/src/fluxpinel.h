@@ -540,6 +540,10 @@ typedef struct {
     uint8_t block;      /* a block node: 1 for one that fx_yield_plain takes,
                            2 for any other; 0 for not known yet */
     struct {
+      struct FxCode *code;   /* a loop, or the statements of a method or a block: the bytecode (bc.c) */
+      uint8_t no, runs;      /* no: it has none and gets none */
+    } bc;
+    struct {
       sp_sym id;        /* a Symbol of the source, once known is set */
       uint8_t known;
     } symbol;
