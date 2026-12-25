@@ -406,11 +406,19 @@ static inline void sp_str_mark_binary(char *s) {
 /* For a fixed-width String, read the byte length and the flags from
    one header. The encoding flag tells a character slice which bytes to
    return, even when both encodings index one byte at a time. */
+typedef struct sp_enc_ops_s sp_enc_ops;
+extern const sp_enc_ops *sp_enc_ops_p;
+int sp_str_mb_p(const char *s);
+/* Whether the characters of s are not its bytes though it is BINARY to who
+   does not ask: a multibyte encoding past the three (lib/sp_str_mb.c) */
+static inline int sp_str_mb(const char *s) { return SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_mb_p(s); }
+/* the same for a method on s with the argument a */
+static inline int sp_str_mb2(const char *s, const char *a) { return SP_UNLIKELY(sp_enc_ops_p != NULL) && (sp_str_mb_p(s) || sp_str_mb_p(a)); }
 static inline uint32_t sp_str_fixed_width_flags(const char *s, size_t *out) {
   if (s && sp_str_has_hdr(s)) {
     const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
     uint32_t flags = sp_str_hdr_size_load_acq(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
-    if (flags && h->len != SP_STR_LEN_UNSET) {
+    if (flags && h->len != SP_STR_LEN_UNSET && !((flags & SP_STR_SIZE_BINARY) && sp_str_mb(s))) {
       *out = h->len;
       return flags;
     }
@@ -1125,15 +1133,20 @@ static inline struct sp_String_s *sp_str_fd_owner(const char *s) {
    String such an encoding (sp_encoding_mode_full), so no String carries a
    tag while it is NULL, and a program that makes none links neither the
    readers nor their tables. */
-typedef struct {
+struct sp_enc_ops_s {
   int (*valid)(const char *s);                           /* valid_encoding? */
   const char *(*scrub)(const char *s, const char *repl); /* scrub, NULL for an encoding with no reader */
   const char *(*inspect)(const char *s);                 /* inspect, NULL likewise */
   int (*ascii_compat)(unsigned tag);                     /* whether a byte below 0x80 is that ASCII character */
   const char *(*case_map)(const char *s, int mode);      /* upcase 0, downcase 1, swapcase 2, capitalize 3 */
   sp_int (*bad)(unsigned tag, const char *s, sp_int bl, sp_int from, sp_int *len);   /* scrub's walk (sp_str_scrub_bad) */
-} sp_enc_ops;
-extern const sp_enc_ops *sp_enc_ops_p;
+  /* a multibyte or wide encoding, for lib/sp_str_mb.c */
+  int (*multibyte)(unsigned tag);
+  size_t (*char_width)(unsigned tag, const char *p, size_t n);                       /* the first of the n bytes at p that are one character */
+  sp_int (*char_code)(const char *s, size_t at, size_t bl, size_t *width);           /* its number, or ArgumentError */
+  const char *(*image)(const char *s);                                               /* a UTF-8 String of one character for each of s */
+  const char *(*unimage)(const char *r, const char *of);                             /* ...and back, in the encoding of `of` */
+};
 /* The handle that carries a String's encoding tag: the one its bytes are
    the payload of, or the one they were born in (also when the runtime keeps
    them, sp_str_retained). NULL for bytes with neither (a static). */

@@ -17,7 +17,8 @@ static int sp_bytes_ascii(const char *p, size_t n) {
    where s lives. The tail moves and nothing else is copied; a splice into a
    new String written back (sp_String_set_bin) copied the whole receiver
    twice, so a loop of splices was quadratic in its length. `bin` is the
-   encoding the result takes: 1 BINARY, 0 text, -1 the receiver's own. The
+   encoding the result takes: 1 BINARY (with the name such bytes carry above
+   that bit, sp_str_splice_encoding), 0 text, -1 the receiver's own. The
    caller has made every check but this one: FrozenError, after them, where
    sp_String_set_bin raised it after the splice it was handed. v may be a
    view of s's own bytes (`s[0] = s`), and is copied first.
@@ -45,7 +46,7 @@ static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v,
   memcpy(d + b, v, vl);
   s->len = (int64_t)nl; d[nl] = 0;
   free(own);
-  if (bin == 1) { if (!s->binary) s->enc = 0; s->binary = 1; }
+  if (bin > 0) { s->binary = 1; s->enc = (unsigned)bin >> 1; }
   else if (bin == 0 && s->binary) { s->binary = 0; s->enc = 0; sp_str_as_text(d); }
   sp_fd_publish(s);
   if (ascii7) sp_str_mark_ascii7(d);
@@ -81,7 +82,13 @@ void sp_String_splice_chars(sp_String *s, sp_int from, sp_int n, const char *val
   }
   if (n > len - from) n = len - from;
   size_t bl = sp_str_byte_len(d), b, e, fb;
-  if (single_byte || sp_str_fixed_width(d, &fb) || sp_str_is_binary(d)) { b = (size_t)from; e = b + (size_t)n; }
+  if (sp_str_mb(d)) {
+    b = 0;
+    for (sp_int k = from; k > 0 && b < bl; k--) b += sp_mb_char_width(d, bl, b);
+    e = b;
+    for (sp_int k = n; k > 0 && e < bl; k--) e += sp_mb_char_width(d, bl, e);
+  }
+  else if (single_byte || sp_str_fixed_width(d, &fb) || sp_str_is_binary(d)) { b = (size_t)from; e = b + (size_t)n; }
   else {
     b = sp_utf8_byte_offset(d, from);
     e = b;

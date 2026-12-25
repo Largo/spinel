@@ -355,6 +355,9 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
+/* The name of the encoding past the two that s.concat(*a) leaves s in, or 0
+   (sp_str_tag_step: arguments that cannot join raise) */
+unsigned sp_String_concat_name(const sp_String *s, int n, sp_String *const *a);
 /* concat(a, b, ...) with the arguments already taken (CRuby's
    rb_str_concat_multi: every argument is a value before the first change, so
    `s.concat(s, s)` appends the String as it was, and an argument an earlier
@@ -373,8 +376,9 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   int64_t orig_len = s->len;
   int orig_a7 = (orig_len == 0) || sp_fd_is_ascii7(s);
   int bin = (int)s->binary, high = 0;   /* high: an argument before brought high bytes */
-  unsigned etag = s->enc;               /* the name BINARY bytes carry */
+  unsigned etag = 0;                    /* the name BINARY bytes carry */
   int all_a7 = 1, has_self = 0;
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) etag = sp_String_concat_name(s, n, a);
   size_t total_len = 0;
   for (int i = 0; i < n; i++) {
     sp_String *ai = a[i];
@@ -395,7 +399,6 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
     if (ai_a7 || sp_str_ascii_only(ai->data)) continue;
     if (high || (!orig_a7 && !sp_str_ascii_only(s->data))) sp_str_enc_incompatible(bin);
     bin = tb; high = 1;
-    etag = tb ? ai->enc : 0;
   }
   if (total_len == 0) { sp_fd_sync_binary(s); return; }
   uint64_t new_len = (uint64_t)orig_len + (uint64_t)total_len;
@@ -429,9 +432,9 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   s->len = (int64_t)new_len;
   s->data[s->len] = 0;
   if (high) s->ascii_name = 0;
+  s->enc = etag;
   if (bin != (int)s->binary) {
     s->binary = (unsigned)bin;
-    s->enc = etag;
     if (!bin) sp_str_as_text(s->data);
   }
   sp_fd_publish(s);
