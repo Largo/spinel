@@ -314,8 +314,7 @@ static char *sc_substr(const char *src, int64_t start, int64_t len) {SP_GC_ROOT_
   memcpy(out, src + start, (size_t)len);
   out[len] = 0;
   sp_str_set_len(out, (size_t)len);
-  if (sp_str_is_binary(src)) sp_str_mark_binary(out);
-  return out;
+  return sp_str_bin_like(src, out);
 }
 
 /* The last match, source[off, len] (an offset and a length, no String). */

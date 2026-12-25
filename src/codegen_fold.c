@@ -2244,7 +2244,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* the SUBJECT's length bounds the scan, and strlen stops at an embedded
      NUL: `"a\0b".gsub(/./m) { }` walked one character and stopped. */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tslen, ts);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new(\"\"); _t%d->binary = sp_str_is_binary(_t%d); SP_GC_ROOT(_t%d);\n", tout, tout, ts, tout);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_begin_like(sp_String_new(\"\"), _t%d); SP_GC_ROOT(_t%d);\n", tout, ts, tout);
   /* `$~` is each turn's match inside the block and the last one after the
      call, or nil when nothing matched: the registers start cleared, every
      match sets them, and the miss that ends the loop leaves them alone
@@ -2377,7 +2377,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* the result of a binary subject is binary, as CRuby's gsub and the
      non-block form's (sp_re_gsub) */
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { _t%d->binary = 1; sp_fd_publish(_t%d); }\n", ts, tout, tout, tout);
+  buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { sp_String_begin_like(_t%d, _t%d); sp_fd_publish(_t%d); }\n", ts, tout, tout, ts, tout);
   buf_printf(b, "_t%d->data", tout);
   if (tsm) transform->matched = tsm;
   return 1;

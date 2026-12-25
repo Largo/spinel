@@ -10512,8 +10512,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   const char *ps = re ? NULL : sp_poly_to_s(pat); SP_GC_ROOT_STR(ps);
   sp_int plen = ps ? (sp_int)sp_str_byte_len(ps) : 0;
   sp_String *out = sp_String_new(""); SP_GC_ROOT(out);
-  out->binary = sp_str_is_binary(s);
-  if (out->binary) out->enc = sp_str_enc_tag(s);
+  sp_String_begin_like(out, s);
   sp_int pos = 0; int matched = 0;
   /* (a miss leaves the registers at the last match, which `$~` reads once the call returns: nil for no match) */
   sp_re_clear_last_match();
@@ -10584,8 +10583,7 @@ void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   const char *cur = sp_poly_to_s(e->source);
   const char *s = sp_str_keep(cur); SP_GC_ROOT_STR(s);
   sp_String *out = sp_String_new("");
-  out->binary = sp_str_is_binary(s);
-  if (out->binary) out->enc = sp_str_enc_tag(s);
+  sp_String_begin_like(out, s);
   w->pat = pat; w->re = re; w->bang = e->meth[4] == '!';
   w->live = sp_rbval_is_string(e->source);
   w->ob = cur; w->s = s; w->len = (sp_int)sp_str_byte_len(s); w->out = out;

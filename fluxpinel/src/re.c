@@ -623,7 +623,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   /* the encoding of the result so far (fx_re_subst_piece), from the
      receiver's; an ASCII-only receiver takes a replacement's, as CRuby's
      block form has it */
-  int sbin = sp_str_is_binary(s) ? 1 : 0, st = sbin;
+  int sbin = sp_str_is_binary(s) ? 1 : 0, st = sbin, named = 0;   /* named: sp_str_tag_step of the replacements */
   sp_RbVal m = sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(m);
   SP_GC_ROOT_RBVAL(v);
@@ -646,6 +646,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     FX_STOP();
     const char *t = fx_re_text(v);
     fx_re_subst_piece(&st, acc, t, sp_str_byte_len(t), sp_str_is_binary(t));
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL)) named = sp_str_tag_step(named, t);
     pos = e;
     if (b == e) {
       /* a match of no width keeps the next character and steps past it */
@@ -663,7 +664,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   char *res = sp_str_alloc(rl);
   if (rl) memcpy(res, sp_String_cstr(acc), rl);
   res[rl] = 0;
-  if (st == 1) { sp_str_mark_binary(res); if (sbin) sp_str_bin_like(s, res); }
+  if (st == 1) { sp_str_mark_binary(res); if (sbin) sp_str_bin_like(s, res); else sp_str_tag_end(res, named); }
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 

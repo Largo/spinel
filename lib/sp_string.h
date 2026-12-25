@@ -184,6 +184,11 @@ static inline sp_String *sp_String_name_like(sp_String *h, const char *s) {
   if (SP_UNLIKELY(sp_enc_ops_p != NULL)) h->enc = sp_str_enc_tag(s);
   return h;
 }
+/* An empty String h that takes pieces of s: in the encoding of s */
+static inline sp_String *sp_String_begin_like(sp_String *h, const char *s) {
+  h->binary = sp_str_is_binary(s);
+  return h->binary ? sp_String_name_like(h, s) : h;
+}
 static inline sp_String *sp_String_from_cbinstr(const char *s, int len) {
   int64_t n = s && len > 0 ? len : 0;
   sp_String *value = sp_String_new_inline_len(s ? s : "", n);
