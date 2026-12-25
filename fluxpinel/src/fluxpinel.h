@@ -165,7 +165,7 @@ typedef struct FxClass {
   sp_int inst_id;                   /* the id that an instance carries: cls_id for a Fluxpinel
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
-  unsigned uid;                     /* its number in the lookup caches (fx_class_changed) */
+  uint64_t uid;                     /* its number in the lookup caches (fx_class_changed) */
   int is_module;
   int by_program;                   /* a class or module statement, or Class.new and its kin, of the program made it */
   struct FxClass *super;          /* NULL for BasicObject and for a module */
@@ -733,6 +733,8 @@ static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, s
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static sp_RbVal fx_thread_box(sp_thread *t);   /* fiber.c */
+static sp_RbVal fx_fiber_box_current(void);
+static int fx_class_fast(const FxClass *k, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out);   /* walk.c */
 static int fx_object_fallback_ok(sp_RbVal recv, const char *name);   /* builtin.c */
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static FxSource *fx_source_at(const uint8_t *at);

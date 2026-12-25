@@ -11629,6 +11629,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   else {
     keep = nt_clone_subtree(nt, id);
     nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
+    /* (the class facts of the copy's receiver are the written one's: a class whose method_missing takes the name,
+       `d.p` past the arm for Kernel's own p, was none the call could reach, desugar_missing_method_calls) */
+    int kr = nt_ref(nt, keep, "receiver");
+    if (kr >= 0 && !nt_int(nt, kr, "fact_like", 0)) nt_node_set_int(nt, kr, "fact_like", held_recv + 1);
   }
   /* (nil, which a value of a Class or of several kinds may be, has a singleton list, empty, that the dispatch past
      the arms does not answer: `nil.singleton_methods`) */
