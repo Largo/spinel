@@ -1964,8 +1964,11 @@ static int fx_kernel_after(const FxClass *c, const FxMethod *m) {
 
 /* The constant name of c itself. A slot of the cache keeps where the last
    search found a pair, and -1 for a pair that is not there, which holds
-   until a class gets a constant (fx_consts_gen). */
+   until a class gets a constant (fx_consts_gen). The generation also goes
+   up when a constant gets another value, becomes private or goes, for the
+   cache of the reads (fx_const_seen). */
 static unsigned fx_consts_gen = 1;
+static int fx_const_loads;   /* the autoloads that run now: a read can wait for one */
 static FxConst *fx_const_own(const FxClass *c, sp_sym name) {
   static struct { const FxClass *c; sp_sym name; int at; unsigned gen; } cache[2048], *e;
   e = &cache[(((uintptr_t)c >> 4) ^ ((size_t)name * 2654435761u)) & 2047];
@@ -2054,6 +2057,7 @@ static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
   }
   FxConst *k = fx_const_own(c, name);
   if (k) {
+    fx_consts_gen++;
     /* the definition that an autoload waited for; one that comes from outside the autoload is public */
     if (k->autoload && !k->loading) k->priv = 0;
     free((char *)k->autoload);
@@ -2255,6 +2259,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   const int internal = k->internal, priv = k->priv;
   k->loading = 1;
   k->loader = sp_Thread_current();
+  fx_const_loads++;
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -2270,6 +2275,8 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     free(path);
   } else {
     FX_TRY_LANDED(depth);
+    fx_const_loads--;
+    fx_consts_gen++;
     k = fx_const_own(c, name);
     if (k) {
       k->loading = 0;
@@ -2283,6 +2290,8 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
   }
+  fx_const_loads--;
+  fx_consts_gen++;
   k = fx_const_own(c, name);   /* the file may have grown the table */
   if (k) k->loader = NULL;
   /* the constant stays private whatever its file did to the visibility */
@@ -4114,6 +4123,7 @@ static void fx_hook_mark(void) {
   if (L.bt) sp_gc_mark(L.bt);
   fx_feats_mark();
   sp_mark_rbval(L.bt_locs);
+  sp_mark_rbval(L.tp_self);
   sp_mark_rbval(fx_argf.file);
   sp_mark_rbval(fx_argf.name);
   fx_lit_mark();
@@ -6015,7 +6025,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       }
       sp_sym s = sp_sym_intern(fx_name_arg(n));
       FxConst *c = fx_const_own(kc, s);
-      if (c) c->priv = name[1] == 'r';
+      if (c) { c->priv = name[1] == 'r'; fx_consts_gen++; }
       else if (kc != L.object || !fx_builtin_in(kc, s)) {
         sp_exc_stage_recv(r);
         sp_exc_stage_name(sp_sym_to_s(s));
@@ -6187,6 +6197,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
      that a constant of the program hides goes with it */
   if (argc == 1 && !strcmp(name, "remove_const")) {
     const char *cn = fx_name_arg(argv[0]);
+    fx_consts_gen++;
     FxConst *c = fx_const_own(kc, sp_sym_intern(cn));
     FxClass *b = kc == L.object || kc->cls_id < 0 ? fx_builtin_in(kc, sp_sym_intern(cn)) : NULL;
     if (b) {
