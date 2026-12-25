@@ -963,8 +963,6 @@ static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *arg
 /* The kinds of receiver of fx_fast_call, with the names that it answers
    for each. A bit of fx_fast_off (1 << the index of the kind) is set while
    the program answers a name of the kind in place of the builtin method. */
-enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_STR = 32,
-       FX_FAST_NIL = 64, FX_FAST_TRUE = 128, FX_FAST_FALSE = 256, FX_FAST_KINDS = 9 };
 #define FX_FAST_NAMES 40
 static const struct {
   const char *cls;
@@ -985,7 +983,6 @@ static const struct {
   { "FalseClass", { "!", "nil?", "==", "!=" } },
 };
 static sp_sym fx_fast_syms[FX_FAST_KINDS][FX_FAST_NAMES];
-static int fx_fast_off;
 
 static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.add = sp_sym_intern("+");
@@ -1086,12 +1083,6 @@ static SP_NOINLINE SP_COLD void fx_fast_recheck(void) {
       }
     }
   }
-}
-
-/* Whether fx_fast_call answers for the Array or the Hash r, of the kind
-   bit: a value with a singleton class can have its own [], << or size. */
-static inline int fx_fast_obj(sp_RbVal r, int bit) {
-  return !(fx_fast_off & bit) && !(SP_UNLIKELY(fx_fast_singletons) && fx_singleton_of(r, 0));
 }
 
 /* More calls that fx_fast_call answers, each with the answer of the chain
@@ -1405,7 +1396,6 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   return argc == 1 ? fx_fast_more(r, s, argc, argv, out) : 0;
 }
 
-/* v === s through fx_fast_call, for a when clause. */
 /* Whether the names of fx_fast_kinds are the builtin ones for the Integer or the Array r (fx_fast_iter). */
 static int fx_fast_kind_on(sp_RbVal r) {
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
@@ -1414,6 +1404,7 @@ static int fx_fast_kind_on(sp_RbVal r) {
   return !fx_bsub_tail(r) && fx_fast_obj(r, FX_FAST_ARY);
 }
 
+/* v === s through fx_fast_call, for a when clause. */
 static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out) {
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   return fx_fast_call(v, fx_ops.eqq, 1, &s, out);

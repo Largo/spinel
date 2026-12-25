@@ -59,6 +59,7 @@
 #include "bop_gen_out.c"
 #include "fluxpinel.h"
 #include "object.c"
+#include "numop.c"
 #include "walk.c"
 #include "builtin.c"
 #include "responds.c"

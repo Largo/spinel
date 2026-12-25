@@ -365,6 +365,7 @@ typedef struct {
 /* The local variables and the context of one scope: the program, a class
    body, a method call or a block call. locals[i] holds the variable
    names->ids[i]; each slot is a GC root. */
+/* (fx_frame_init sets every field: a new one goes there too) */
 typedef struct FxFrame {
   sp_RbVal *locals;
   const pm_constant_id_list_t *names;
@@ -469,6 +470,11 @@ typedef struct FxSrcLink {
    makes sure of the kind. */
 /* The record of a call node: the shape of its arguments, and the method
    that the last call on an object of the program found. */
+/* The operators that the walker computes for two numbers itself (fx_num_op),
+   and Array#[]. FX_OP_OTHER is any other name. */
+enum { FX_OP_NONE, FX_OP_ADD, FX_OP_SUB, FX_OP_MUL, FX_OP_DIV, FX_OP_MOD, FX_OP_LT, FX_OP_LE, FX_OP_GT, FX_OP_GE,
+       FX_OP_EQ, FX_OP_NE, FX_OP_AND, FX_OP_OR, FX_OP_XOR, FX_OP_SHL, FX_OP_SHR, FX_OP_AREF, FX_OP_OTHER };
+
 typedef struct {
   uint8_t ready : 1;    /* the bits after it are set, but on_class */
   uint8_t dyn : 1;      /* fx_args_dynamic of the arguments */
@@ -481,6 +487,8 @@ typedef struct {
                            those arms */
   uint8_t on_class : 1; /* cls_id is the class that is the receiver itself, and
                            m its singleton method (fx_call_on_class) */
+  uint8_t op;       /* the operator of a lean call with a receiver and one
+                       argument (FX_OP_*), or 0 */
   int cls_id;       /* the class id of the last object of the program that
                        the call took as its receiver or self */
   int no_using;     /* L.nusing when no refinement was active at the call:
@@ -492,13 +500,22 @@ typedef struct {
 
 typedef struct {
   union {
-    FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
+    struct {
+      FxIvarCache ivar; /* a node of @x: read, write, op-write, target */
+      uint8_t ivar_op;  /* the operator of an op-write (fx_op_of) */
+    };
     FxCallCache call;   /* a call node */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
-    uint32_t local;     /* a read, a write or an operator write of a local
+    struct {
+      uint32_t local;   /* a read, a write or an operator write of a local
                            variable, or a required parameter: the index of
                            its slot plus 1 (fx_local_c); 0 for none yet */
+      uint8_t local_op; /* the operator of an operator write (fx_op_of) */
+    };
+    uint8_t index_op;   /* the operator of x[i] op= v (fx_op_of) */
+    uint8_t block;      /* a block node: 1 for one that fx_yield_plain takes,
+                           2 for any other; 0 for not known yet */
   };
 } FxSide;
 
