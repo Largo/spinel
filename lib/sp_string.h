@@ -294,6 +294,15 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
   size_t tl=sp_str_byte_len(t);
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
+  /* 7-bit bytes into room the payload has: no growth and no change of
+     encoding, so the bytes go in here, not through sp_fd_append_encoded's
+     call (memmove: t may be this very payload, which does not move) */
+  if(SP_EXPECT(t_a7&&s->len+(int64_t)tl<s->cap,1)){
+    int k7=s->len==0||sp_fd_is_ascii7(s);
+    memmove(s->data+s->len,t,tl);s->len+=(int64_t)tl;s->data[s->len]=0;sp_fd_publish(s);
+    if(k7)sp_fd_mark_ascii7(s);
+    return;
+  }
   int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
@@ -305,6 +314,13 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
+  /* as in sp_String_append_bin; a literal's bytes are never this payload */
+  if(SP_EXPECT(t_a7&&s->len+(int64_t)tl<s->cap,1)){
+    int k7=s->len==0||sp_fd_is_ascii7(s);
+    memcpy(s->data+s->len,t,tl);s->len+=(int64_t)tl;s->data[s->len]=0;sp_fd_publish(s);
+    if(k7)sp_fd_mark_ascii7(s);
+    return;
+  }
   int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
