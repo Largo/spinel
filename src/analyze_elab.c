@@ -16192,7 +16192,7 @@ static int lr_sg_tail_of(Compiler *c, int cls, int tail[LR_TAIL_N]) {   /* where
 static int lr_sg_tail_may_hold(Compiler *c, const char *name) {
   int tail[LR_TAIL_N];
   ElabVersion v;
-  for (int i = lr_sg_tail_of(c, -1, tail); i < LR_TAIL_N; i++)
+  for (int i = lr_sg_tail_of(c, LR_UNKNOWN_CLASS, tail); i < LR_TAIL_N; i++)
     if (tail[i] >= LR_MAIN && lr_chain_versions(c, tail[i], 0, name, &v, 1) != 0) return 1;
   return 0;
 }
