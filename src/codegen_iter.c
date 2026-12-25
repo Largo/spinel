@@ -422,6 +422,24 @@ int emit_handle_var_ref(Compiler *c, int a, Buf *b) {
       if (g_argov.node[i] == a) { emit_argov_handle(i, b); return 1; }
   return strbuf_slot_text(c, a, b);
 }
+/* The positional slots `...` stands for in forwarder encl, from the i-th on, packed into a new Array */
+static void emit_fwd_rest_pack(Compiler *c, Scope *encl, int i, Buf *b) {
+  int t = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_new(b, "sp_PolyArray", t, "");
+  for (; i < encl->nparams; i++) {
+    const char *pn = encl->pnames[i];
+    if (!pn || strncmp(pn, "__fwd_", 6) != 0) continue;
+    LocalVar *ep = scope_local(encl, pn);
+    char txt[96];
+    snprintf(txt, sizeof txt, "lv_%s", rename_local(pn));
+    buf_printf(b, " sp_PolyArray_push(_t%d, ", t);
+    if (ep && ep->type != TY_POLY) emit_boxed_repr(c, repr_rendered(c, ep->type, repr_of_slot(c, ep).handle), txt, b);
+    else buf_puts(b, txt);
+    buf_puts(b, ");");
+  }
+  buf_printf(b, " _t%d; })", t);
+}
 /* Bind an inlined yielding method's parameters from a call's arguments:
    a splat spread at run time, a keyword hash by name, a rest and its posts
    packed, as the ordinary call paths bind them. The expansion's renames
@@ -438,6 +456,8 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   Scope *fwd_encl = NULL;
   if (nt_argv_only_forwarding(nt, argv, argc))
     fwd_encl = comp_scope_of(c, argv[0]);
+  LocalVar *rest_lv = fwd_encl && m->rest_idx >= 0 && !m->npost_rest ? scope_local(m, m->pnames[m->rest_idx]) : NULL;
+  int fwd_rest = rest_lv && rest_lv->type == TY_POLY_ARRAY;
   /* A trailing keyword-hash arg binds by param name, not positionally. */
   int kwh = -1;
   if (nt_argv_kwh(nt, argv, argc) >= 0) {
@@ -514,7 +534,10 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
        nothing declares (#3943). Park the entries across the argument, not just
        the count. */
     RenPark park = ren_park(saved_nren);
-    if (fwd_encl && i < fwd_encl->nparams) {
+    /* the forwarder's slots into a rest: the entry of a method defined in versions takes `*rest, **kw`, whatever
+       the count the slots were made for (one bound as the Array itself) */
+    if (fwd_rest && i == m->rest_idx) emit_fwd_rest_pack(c, fwd_encl, i, b);
+    else if (fwd_encl && i < fwd_encl->nparams && !(fwd_rest && i > m->rest_idx)) {
       LocalVar *ep = scope_local(fwd_encl, fwd_encl->pnames[i]);
       LocalVar *mp = scope_local(m, m->pnames[i]);
       TyKind et = ep ? ep->type : TY_POLY;
