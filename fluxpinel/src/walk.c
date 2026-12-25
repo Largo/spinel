@@ -1503,6 +1503,111 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
   return fx_yield_x(b, argc, argv, 0);
 }
 
+/* The frame of a block that a builtin loop runs again and again. A run of a
+   block that fx_block_plain takes can keep its frame only by a Proc, which
+   sets env: with no env the next run takes the frame as it is, with a new
+   serial and its slots set back to nil. FX_LOOP declares the loop and its
+   roots; fx_loop_yield is fx_yield in it, always with the same block. Between two
+   runs the frame has no entry in the frame stack, as after fx_yield. */
+#define FX_LOOP_SLOTS 8
+typedef struct {
+  int state;                  /* 0: no frame; 1: the frame stands; 2: every run goes to fx_yield_x */
+  int want;                   /* the parameters of the block, or -1 for a block with none */
+  FxTrace tr;                 /* the entry of the frame in the frame stack, as a run starts */
+  FxFrame bf;
+  sp_RbVal buf[FX_LOOP_SLOTS + 4];   /* the header of the roots, then the slots (FX_FRAME) */
+} FxLoop;
+
+#define FX_LOOP_HDR(u) ((sp_gc_frame_hdr *)((char *)&(u)->buf[1] - sizeof(sp_gc_frame_hdr)))
+#define FX_LOOP(u)                                                                       \
+  FxLoop u;                                                                              \
+  u.state = 0;                                                                           \
+  u.bf.env = NULL;                                                                       \
+  FX_LOOP_HDR(&u)->nv = FX_LOOP_HDR(&u)->np = 0;                                         \
+  int u##_r1 SP_CLEANUP(_sp_gc_root_pop) = _sp_gc_root_push((void **)((uintptr_t)FX_LOOP_HDR(&u) | (uintptr_t)3)); \
+  int u##_r2 SP_CLEANUP(_sp_gc_root_pop) = _sp_gc_root_push((void **)&u.bf.env);         \
+  (void)u##_r1; (void)u##_r2
+
+/* The first run in a loop: whether the frame can stay. */
+static SP_NOINLINE int fx_loop_open(FxLoop *u, const FxBlock *b) {
+  u->state = 2;
+  if (b->cfn || !b->node || b->lambda) return 0;
+  uint8_t *k = &fx_side(b->node)->block;
+  if (!*k) *k = fx_block_plain(b->node) ? 1 : 2;
+  const pm_block_node_t *n = (const pm_block_node_t *)b->node;
+  if (*k != 1 || n->locals.size > FX_LOOP_SLOTS) return 0;
+  u->want = n->parameters ? (int)((const pm_block_parameters_node_t *)n->parameters)->parameters->requireds.size : -1;
+  for (int i = 1; i < FX_LOOP_SLOTS + 4; i++) u->buf[i] = sp_box_nil();
+  FX_LOOP_HDR(u)->nv = (int)n->locals.size + 3;
+  u->state = 0;
+  return 1;
+}
+
+/* A run that the frame of the loop cannot take. */
+static SP_NOINLINE sp_RbVal fx_loop_other(const FxBlock *b, int argc, sp_RbVal *argv) {
+  SP_GC_SAVE();
+  for (int i = 0; i < argc; i++) (void)_sp_gc_root_push(SP_GC_ENTRY_RBVAL(argv[i]));
+  return fx_yield_x(b, argc, argv, 0);
+}
+
+static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *argv) {
+  if (u->state == 2 || SP_UNLIKELY(b->re_home || sp_re_frame_top || fx_tp_on) || (!u->state && !fx_loop_open(u, b)))
+    return fx_loop_other(b, argc, argv);
+  const int spread = u->want >= 0 && argc != u->want;
+  if (spread && (argc != 1 || u->want < 2 || argv[0].tag != SP_TAG_OBJ || argv[0].cls_id != SP_BUILTIN_POLY_ARRAY ||
+                 !argv[0].v.p || fx_bsub_tail(argv[0])))
+    return fx_loop_other(b, argc, argv);
+  const pm_block_node_t *n = (const pm_block_node_t *)b->node;
+  FxFrame *h = b->home, *bf = &u->bf;
+  const int live = fx_frame_live(b);
+  if (SP_UNLIKELY(!live && !h->heap)) fx_gap("a call of a block whose scope has returned");
+  /* the arguments go to the slots, which are roots, ahead of the poll */
+  sp_RbVal *slots = &u->buf[1];
+  const int ns = (int)n->locals.size + 3;
+  int i = 0;
+  if (spread) {
+    sp_PolyArray *a = (sp_PolyArray *)argv[0].v.p;
+    for (; i < a->len && i < u->want; i++) slots[i] = sp_PolyArray_get(a, i);
+  } else if (u->want > 0) {
+    for (; i < argc; i++) slots[i] = argv[i];
+  }
+  for (; i < ns; i++) slots[i] = sp_box_nil();
+  fx_poll();
+  FxFrameStack *s = fx_fs();
+  if (SP_LIKELY(u->state && bf->fs == s && bf->depth == s->depth && bf->parent == h)) {
+    s->serial[s->depth] = bf->serial = ++L.serial;
+    s->tr[s->depth++] = u->tr;
+    bf->singleton_defs = h->singleton_defs;
+  } else {
+    fx_frame_init(bf, slots, &n->locals, h->self, h->cref);
+    bf->nest = h->nest;
+    bf->definee = h->definee;
+    bf->singleton_defs = h->singleton_defs;
+    bf->method = h->method;
+    bf->entry = h->entry;
+    bf->gen = h->gen;
+    bf->parent = h;
+    bf->block = h->block;
+    fx_frame_tag_block(bf, h, b->node);
+    u->tr = bf->fs->tr[bf->depth];
+    u->state = 1;
+  }
+  L.kwhash = NULL;
+  fx_flagged_kw = NULL;
+  sp_RbVal v = sp_box_nil();
+  if (n->body) {
+    v = fx_eval(bf, n->body);
+    while (SP_UNLIKELY(L.ctl == FX_CTL_REDO)) {
+      L.ctl = FX_CTL_NONE;
+      v = fx_eval(bf, n->body);
+    }
+    if (SP_UNLIKELY(L.ctl != FX_CTL_NONE)) v = fx_yield_left(b, bf, live, v);
+  }
+  fx_frame_exit(bf);
+  if (SP_UNLIKELY(bf->env != NULL)) { bf->env = NULL; u->state = 0; }
+  return v;
+}
+
 /* Calls a block with self and the definee replaced: a def in it defines a
    method of k. */
 static sp_RbVal fx_yield_under(const FxBlock *b, sp_RbVal self, FxClass *k, int argc, sp_RbVal *argv) {
