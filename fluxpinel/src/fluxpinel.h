@@ -306,6 +306,7 @@ typedef struct FxFrameStack {
   int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
+  int in_tp;                      /* the block of a TracePoint runs: no event (trace.c) */
   FxCextFrame *cext;              /* the innermost C function of an extension that runs */
 } FxFrameStack;
 
@@ -559,6 +560,9 @@ typedef struct {
                           exception object that fx_caught_obj makes */
   sp_RbVal bt_locs;    /* and its Thread::Backtrace::Location array */
   const pm_node_t *bt_node;   /* and the node of its raise, for the mark of a NameError */
+  sp_RbVal tp_self;    /* trace.c: the self of the statement that runs, and its fiber */
+  const FxFrameStack *tp_fs;
+  int tp_again;        /* a caught exception is raised again (fx_reraise): no raise event */
   struct { const void *fiber; FxFrameStack *fs; } *fstacks;   /* by fiber */
   int nfstacks, fstacks_cap;
   FxConst *globals;    /* the global variables that the program assigned;
@@ -729,6 +733,14 @@ static FxCaught fx_caught_slot(void);
 #define fx_caught() (_fx_landed)
 static sp_Exception *fx_caught_obj(FxCaught *c);
 static void fx_run_main_source(const FxSource *s);   /* load.c */
+
+/* The events that an enabled TracePoint asks for (trace.c), as lib/fluxpinel/trace_point.rb numbers them */
+enum { FX_TP_LINE = 1, FX_TP_CLASS = 2, FX_TP_END = 4, FX_TP_CALL = 8, FX_TP_RETURN = 16, FX_TP_C_CALL = 32, FX_TP_C_RETURN = 64,
+       FX_TP_RAISE = 128, FX_TP_B_CALL = 256, FX_TP_B_RETURN = 512 };
+static int fx_tp_on;
+static void fx_tp_landed(FxCaught *c, sp_Exception **obj);
+static sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *body, int in, int out);
+static sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t from);
 static __attribute__((noreturn)) void fx_reraise(FxCaught c);
 
 /* Pushes a rescue handler and pops it, as the code that spinel emits
@@ -764,6 +776,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   _fx_landed.msg = _fx_landed_msg;                                                     \
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
+  if (SP_UNLIKELY(fx_tp_on)) fx_tp_landed(&_fx_landed, &_fx_landed_obj);             \
   fx_fs()->depth = (d);                                                              \
   L.kwhash = NULL
 

@@ -1183,7 +1183,9 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     fx_bind_params(&f, ps, argc, argv, m->r2k && *m->r2k);
   }
   const pm_node_t *body = fx_def_body(def);
-  sp_RbVal v = body ? fx_eval(&f, body) : sp_box_nil();
+  sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, body, FX_TP_CALL, FX_TP_RETURN)
+               : body                ? fx_eval(&f, body)
+                                     : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
   return v;
@@ -1289,7 +1291,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
-      v = body ? fx_eval(&bf, body) : sp_box_nil();
+      if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
+      else v = body ? fx_eval(&bf, body) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
     }
@@ -2294,9 +2297,8 @@ static int fx_fast_iter(sp_RbVal r, sp_sym s, const char *name, const FxBlock *b
 /* The call of the node c, once the receiver, the arguments and the block
    are there: the arms of a call in their order. tried_fast is set when
    fx_fast_call turned the call away already. */
-static sp_RbVal fx_call_dispatch(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name,
-                                 sp_RbVal recv, int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk,
-                                 int tried_fast) {
+static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name,
+                            sp_RbVal recv, int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk, int tried_fast) {
   sp_RbVal v;
   /* require_relative and __dir__ answer from the file of the call, unless
      the program defines its own */
@@ -2321,6 +2323,17 @@ static sp_RbVal fx_call_dispatch(FxFrame *f, const pm_call_node_t *c, FxCallCach
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   return v;
+}
+
+static sp_RbVal fx_tp_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,
+                           int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk);   /* trace.c */
+
+/* fx_call_run, with the events of a TracePoint around it. */
+static inline sp_RbVal fx_call_dispatch(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name,
+                                        sp_RbVal recv, int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk,
+                                        int tried_fast) {
+  if (SP_UNLIKELY(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN))) return fx_tp_call(f, c, cc, sym, name, recv, argc, argv, kw, blk);
+  return fx_call_run(f, c, cc, sym, name, recv, argc, argv, kw, blk, tried_fast);
 }
 
 /* A call whose record says lean: the receiver and the arguments go into
@@ -2352,6 +2365,7 @@ static sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, FxCallCache *c
   sp_RbVal v;
   int tried = 0;
   if (SP_UNLIKELY(L.nusing && cc->no_using != L.nusing) || !c->receiver ||
+      SP_UNLIKELY(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) ||
       !(tried = 1, fx_fast_call(slots[0], sym, argc, argv, &v)))
     v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), slots[0], argc, argv, NULL, NULL, tried);
   L.kwhash = NULL;
@@ -3601,6 +3615,7 @@ static sp_RbVal fx_eval_stmts(FxFrame *f, const pm_statements_node_t *s) {
   if (!s) return v;
   if (fx_fill) return fx_fill_stmts(f, s);
   for (size_t i = 0; i < s->body.size; i++) {
+    if (SP_UNLIKELY(fx_tp_on)) return fx_tp_stmts(f, s, i);
     f->fs->tr[f->depth].at = s->body.nodes[i];
     v = fx_eval(f, s->body.nodes[i]);
     if (L.ctl != FX_CTL_NONE) break;
@@ -4447,7 +4462,8 @@ static void fx_raise_not_kind(const FxConst *prev, const char *cname, int is_mod
   sp_raise_cls("TypeError", sp_sprintf("%s is not a %s", cname, want));
 }
 
-static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t *super_node,
+/* The class or module node n, with the parts of either kind. */
+static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *n, const pm_node_t *path, const pm_node_t *super_node,
                                const pm_node_t *body, const pm_constant_id_list_t *locals, int is_module) {
   SP_GC_SAVE();
   FxClass *scope;
@@ -4510,11 +4526,12 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
       fx_invoke(hook, fx_class_box(super), 1, &sub);
     }
   }
-  if (!body) return sp_box_nil();
+  if (!body && !fx_tp_on) return sp_box_nil();
   FX_FRAME(cf, locals, fx_class_box(k), k);
   cf.nest = fx_nest(k, fx_frame_nest(f));
   cf.body = body;
   fx_frame_tag(&cf, k->is_module ? FX_TR_MODULE : FX_TR_CLASS, NULL, cname, body, 0, 0);
+  if (SP_UNLIKELY(fx_tp_on)) return fx_tp_eval(&cf, n, body, FX_TP_CLASS, FX_TP_END);
   return fx_eval(&cf, body);
 }
 
@@ -5090,6 +5107,7 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
 /* Raises a caught exception again, the same object. */
 static __attribute__((noreturn)) void fx_reraise(FxCaught c) {
   L.bt_keep = c.obj ? NULL : c.cls;
+  L.tp_again = fx_tp_on;
   sp_pending_exc_obj = c.obj;
   sp_bt_keep = 1;
   sp_raise_cls(c.cls, c.msg);
@@ -5839,11 +5857,11 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
     return f->self;
   case PM_CLASS_NODE: {
     const pm_class_node_t *c = (const pm_class_node_t *)n;
-    return fx_class_def(f, c->constant_path, c->superclass, c->body, &c->locals, 0);
+    return fx_class_def(f, n, c->constant_path, c->superclass, c->body, &c->locals, 0);
   }
   case PM_MODULE_NODE: {
     const pm_module_node_t *m = (const pm_module_node_t *)n;
-    return fx_class_def(f, m->constant_path, NULL, m->body, &m->locals, 1);
+    return fx_class_def(f, n, m->constant_path, NULL, m->body, &m->locals, 1);
   }
   case PM_SINGLETON_CLASS_NODE:
     return fx_singleton_class(f, (const pm_singleton_class_node_t *)n);
