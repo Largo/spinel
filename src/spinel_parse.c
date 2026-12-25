@@ -5815,8 +5815,9 @@ static bool sp_param_binds(const pm_node_t *n, void *data) {
    names it by that depth. A plain write is counted (its value and the write
    kept); any other form that assigns it (a target, an operator write) is
    `other`. It `escapes` where the String it holds may change: a call on it
-   but a reader of String's (`path << "x"`), and any read but such a
-   receiver and `self`, the read being resolved (`alias = path`, `m(path)`). */
+   but a reader of String's or `+` (`path << "x"`), and any read but such a
+   receiver, an argument of File's (`File.join(path, "x")`) and `self`, the
+   read being resolved (`alias = path`, `m(path)`). */
 typedef struct {
   pm_constant_id_t name; int lvl, nwrite, other, escapes;
   const pm_node_t *val, *write, *self, *reader;
@@ -5857,9 +5858,19 @@ static bool sp_local_scan(const pm_node_t *n, void *data) {
         else {
           memcpy(name, m->start, m->length);
           name[m->length] = '\0';
-          if (!is_string_read_only_method(name)) s->escapes = 1;
+          if (!is_string_read_only_method(name) && strcmp(name, "+") != 0) s->escapes = 1;
           else s->reader = c->receiver;   /* (visited next) */
         }
+      }
+      if (c->receiver && c->arguments && PM_NODE_TYPE(c->receiver) == PM_CONSTANT_READ_NODE &&
+          sp_pm_name_is(g_parser, ((const pm_constant_read_node_t *)c->receiver)->name, "File")) {
+        const pm_node_list_t *a = &c->arguments->arguments;
+        for (size_t i = 0; i < a->size; i++) {
+          if (PM_NODE_TYPE(a->nodes[i]) == PM_LOCAL_VARIABLE_READ_NODE) s->reader = a->nodes[i];
+          pm_visit_node(a->nodes[i], sp_local_scan, s);
+        }
+        if (c->block) pm_visit_node(c->block, sp_local_scan, s);
+        return false;
       }
       return true;
     }
@@ -6359,6 +6370,7 @@ static struct {
   SpAuMixin *mix; int nmix, cmix;
   SpAuConst *cw; int ncw, ccw;
   SpAuCall *call; int ncall, ccall;
+  struct { int file; const pm_node_t *call; } *known; int nknown, cknown;   /* the registrations whose path the load graph read */
   int query_named;   /* the program names a method `autoload?` */
 } g_au;
 
@@ -6385,7 +6397,9 @@ static void sp_au_forget(int f) {
   for (int i = 0; i < g_au.nmix; i++) { if (g_au.mix[i].file == f) { free(g_au.mix[i].name); free(g_au.mix[i].mod); } else g_au.mix[m++] = g_au.mix[i]; }
   g_au.nmix = m; m = 0;
   for (int i = 0; i < g_au.ncw; i++) { if (g_au.cw[i].file == f) { free(g_au.cw[i].name); free(g_au.cw[i].alias); } else g_au.cw[m++] = g_au.cw[i]; }
-  g_au.ncw = m;
+  g_au.ncw = m; m = 0;
+  for (int i = 0; i < g_au.nknown; i++) if (g_au.known[i].file != f) g_au.known[m++] = g_au.known[i];
+  g_au.nknown = m;
 }
 static void sp_au_reset(void) {
   for (int i = 0; i < g_au.ndef; i++) free(g_au.def[i].name);
@@ -6393,7 +6407,7 @@ static void sp_au_reset(void) {
   for (int i = 0; i < g_au.nmix; i++) { free(g_au.mix[i].name); free(g_au.mix[i].mod); }
   for (int i = 0; i < g_au.ncw; i++) { free(g_au.cw[i].name); free(g_au.cw[i].alias); }
   for (int i = 0; i < g_au.ncall; i++) free(g_au.call[i].self.name);
-  free(g_au.def); free(g_au.hdr); free(g_au.mix); free(g_au.cw); free(g_au.call);
+  free(g_au.def); free(g_au.hdr); free(g_au.mix); free(g_au.cw); free(g_au.call); free(g_au.known);
   memset(&g_au, 0, sizeof g_au);
 }
 static void sp_au_add_def(int f, int owner, char *name, int in_module, int wrapper) {
@@ -6809,6 +6823,11 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
        registration runs: nil past a write that did not run, the String a
        call left; the registration stays open) */
     edge->nauto = names.open || bad || beside || kv.n != 1 || nfile != 1 || kv.unsure || names.unsure ? 0 : names.n;
+    if (edge->nauto && PM_NODE_TYPE(name) == PM_SYMBOL_NODE) {
+      SP_VEC_ENSURE(g_au.known, g_au.cknown, g_au.nknown + 1, 8);
+      g_au.known[g_au.nknown].file = w->f;
+      g_au.known[g_au.nknown++].call = (const pm_node_t *)n;
+    }
     edge->autoload = edge->nauto ? calloc((size_t)edge->nauto, sizeof(char *)) : NULL;
     edge->auto_path = edge->nauto ? calloc((size_t)edge->nauto, sizeof(char *)) : NULL;
     edge->auto_file = edge->nauto ? calloc((size_t)edge->nauto, sizeof(int)) : NULL;
@@ -7986,7 +8005,10 @@ static struct {
 } g_aur;
 typedef struct { SpAuBody *into; int meth; const pm_node_t *skip; int probe; int closed; /* in a class or module of the program's own */
   SpSymId self, own; unsigned char ok;   /* the class or module self is, 0 not told; the owner of a def here, or in a def the def's */
-  const pm_def_node_t *def; } SpAuWalk;
+  const pm_def_node_t *def;
+  const pm_block_node_t *kept;           /* the block of a literal's iterator, which has self for its self */
+  const pm_array_node_t *words;          /* the names its parameter goes through, where it is an Array of them (sp_au_kept_block) */
+} SpAuWalk;
 
 static SpSymId sp_au_sym(pm_constant_id_t id) {
   const pm_constant_t *c = sp_pm_constant(g_parser, id);
@@ -8112,7 +8134,7 @@ static void sp_au_note_meth(SpSymId name, const pm_node_t *params, const pm_node
   int m = sp_au_new_meth(name);
   /* (g_aur.meth may move while the body is walked: the body is filled apart) */
   SpAuBody b; memset(&b, 0, sizeof b);
-  SpAuWalk in = { &b, m, NULL, 0, closed, 0, own, (unsigned char)ok, def };
+  SpAuWalk in = { &b, m, NULL, 0, closed, 0, own, (unsigned char)ok, def, NULL, NULL };
   if (params) pm_visit_node(params, sp_au_reach_visit, &in);
   if (body) pm_visit_node(body, sp_au_reach_visit, &in);
   b.name = name; b.own = own; b.ok = (unsigned char)ok;
@@ -8122,6 +8144,7 @@ static void sp_au_note_meth(SpSymId name, const pm_node_t *params, const pm_node
 static void sp_au_enter(SpAuWalk *w, const pm_node_t *n) {
   const pm_node_t *c = NULL;
   int ok = AU_OWN_SING;
+  w->kept = NULL; w->words = NULL;
   if (PM_NODE_TYPE(n) == PM_CLASS_NODE) { c = ((const pm_class_node_t *)n)->constant_path; ok = AU_OWN_CLASS; }
   else if (PM_NODE_TYPE(n) == PM_MODULE_NODE) { c = ((const pm_module_node_t *)n)->constant_path; ok = AU_OWN_MODULE; }
   else {
@@ -8151,6 +8174,30 @@ static bool sp_au_wrote_visit(const pm_node_t *n, void *data) {
     default: break;
   }
   return !w->hit;
+}
+/* The parameter of a block that takes one, 0 when it takes another number or its body assigns it */
+static pm_constant_id_t sp_au_block_param(const pm_block_node_t *b) {
+  if (!b->parameters || PM_NODE_TYPE(b->parameters) != PM_BLOCK_PARAMETERS_NODE) return 0;
+  const pm_parameters_node_t *ps = ((const pm_block_parameters_node_t *)b->parameters)->parameters;
+  if (!ps || ps->requireds.size != 1 || ps->optionals.size || ps->rest || ps->posts.size || ps->keywords.size || ps->keyword_rest || ps->block ||
+      PM_NODE_TYPE(ps->requireds.nodes[0]) != PM_REQUIRED_PARAMETER_NODE) return 0;
+  SpAuWrote wr = { ((const pm_required_parameter_node_t *)ps->requireds.nodes[0])->name, 0 };
+  if (b->body) pm_visit_node(b->body, sp_au_wrote_visit, &wr);
+  return wr.hit ? 0 : wr.name;
+}
+/* The block of call n runs with the self around it when n is a literal's iterator (`%i[a b].each do |m|`): it is
+   w->kept then, and w->words the names m goes through. */
+static void sp_au_kept_block(SpAuWalk *w, const pm_call_node_t *n) {
+  static const char *const names[] = { "each", "each_with_index", "map", "each_with_object", "each_key", "each_value", "each_pair", "each_slice", NULL };
+  char name[40];
+  if (!w->self || !n->receiver || !n->block || PM_NODE_TYPE(n->block) != PM_BLOCK_NODE || !sp_au_literal(n->receiver, 1) ||
+      !sp_name_buf(g_parser, n->name, name, sizeof name) || !sp_au_name_in(name, names)) return;
+  w->kept = (const pm_block_node_t *)n->block;
+  w->words = NULL;
+  if (PM_NODE_TYPE(n->receiver) != PM_ARRAY_NODE || strcmp(name, "each") != 0 || !sp_au_block_param(w->kept)) return;
+  const pm_array_node_t *a = (const pm_array_node_t *)n->receiver;
+  for (size_t i = 0; i < a->elements.size; i++) if (!sp_au_lit_sym(a->elements.nodes[i])) return;
+  w->words = a;
 }
 /* Is n the class or module the mixin hook w walks was called with? */
 static int sp_au_hook_base(const SpAuWalk *w, const pm_node_t *n) {
@@ -8269,6 +8316,12 @@ static int sp_au_path_only(const pm_node_t *n) {
   for (size_t i = 0; i < argc; i++) if (!sp_au_path_only(q->arguments->arguments.nodes[i])) return 0;
   return 1;
 }
+/* Did the load graph read the path of autoload call n (sp_graph_computed)?
+   Then its text calls nothing but String's and File's own (`root + "/x"`). */
+static int sp_au_path_known(const pm_node_t *n) {
+  for (int i = g_au.nknown; i-- > 0; ) if (g_au.known[i].call == n) return 1;
+  return 0;
+}
 /* Can the arguments of a call on self be asked anything by a builtin? */
 static int sp_au_args_quiet(const pm_call_node_t *n, int mixer) {
   size_t argc = n->arguments ? n->arguments->arguments.size : 0;
@@ -8314,6 +8367,11 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
       /* (its self may be another object's) */
       if (!w->self && !w->own) return true;
       SpAuWalk in = *w;
+      if (node == (const pm_node_t *)w->kept) {
+        pm_visit_child_nodes(node, sp_au_reach_visit, &in);
+        return false;
+      }
+      in.kept = NULL; in.words = NULL;
       in.self = in.own = 0; in.ok = AU_OWN_ANY;
       pm_visit_child_nodes(node, sp_au_reach_visit, &in);
       return false;
@@ -8397,9 +8455,9 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
       /* (an autoload's own registration runs Module#autoload, which no
          hook stands in for: it counts only where the program defines a
          method of the name) */
-      if (named && plain && !n->receiver && strcmp(name, "autoload") == 0) {
+      if (named && !n->receiver && strcmp(name, "autoload") == 0 && (plain || sp_au_path_known(node))) {
         sp_au_body_call(b, sp_au_sym(n->name));
-        return true;
+        return plain;
       }
       if (sp_au_path_only(node)) { sp_au_body_call(b, sp_au_sym(n->name)); return true; }   /* (methods of a builtin's: no hook takes them) */
       int mixer = named && sp_au_name_in(name, sp_au_mixers);
@@ -8425,7 +8483,15 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
       if (named && sp_au_name_in(name, makers) && n->block && PM_NODE_TYPE(n->block) == PM_BLOCK_NODE) {
         /* its block is the body of a method of that name */
         if (n->receiver) pm_visit_node(n->receiver, sp_au_reach_visit, w);
-        if (!w->probe) sp_au_note_meth(sp_au_lit_sym(a0), NULL, n->block, 0, AU_OWN_ANY, 0, NULL);
+        if (w->probe) return false;
+        if (!n->receiver && w->self && w->words && a0 && PM_NODE_TYPE(a0) == PM_LOCAL_VARIABLE_READ_NODE &&
+            ((const pm_local_variable_read_node_t *)a0)->name == sp_au_block_param(w->kept) && strcmp(name, "define_method") == 0) {
+          /* (one of each word, the class's own as a def's is) */
+          for (size_t i = 0; i < w->words->elements.size; i++)
+            sp_au_note_meth(sp_au_lit_sym(w->words->elements.nodes[i]), NULL, n->block, w->closed, w->ok, w->own, NULL);
+          return false;
+        }
+        sp_au_note_meth(sp_au_lit_sym(a0), NULL, n->block, 0, AU_OWN_ANY, 0, NULL);
         return false;
       }
       if (!named) return true;
@@ -8436,6 +8502,7 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
         else g_aur.meth[m].dynamic = 1;
       }
       if (!plain) sp_au_implied(b, name);
+      sp_au_kept_block(w, n);
       if (strcmp(name, "new") == 0) sp_au_body_add(b, sp_au_sym_s("initialize"));
       else if (strcmp(name, "include") == 0) sp_au_body_call(b, sp_au_sym_s("included"));
       else if (strcmp(name, "extend") == 0) sp_au_body_call(b, sp_au_sym_s("extended"));
@@ -8631,7 +8698,7 @@ static int sp_au_within(const pm_node_t *n, const pm_node_t *of) {
   return of && n->location.start >= of->location.start && n->location.start < of->location.end;
 }
 static void sp_au_stmt_read(SpAuBody *b, const pm_node_t *stmt, const pm_node_t *skip, const pm_node_t *const *stack, int depth) {
-  SpAuWalk w = { b, -1, skip, 1, 0, 0, 0, AU_OWN_ANY, NULL };
+  SpAuWalk w = { b, -1, skip, 1, 0, 0, 0, AU_OWN_ANY, NULL, NULL, NULL };
   for (int k = 0; k < depth; k++) {
     pm_node_type_t t = PM_NODE_TYPE(stack[k]);
     if (t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) sp_au_enter(&w, stack[k]);
@@ -8784,7 +8851,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     SpGraphFile *r = g->gf[f];
     if (!r || !r->read || !r->src.root) continue;
     g_parser = &r->src.parser;
-    SpAuWalk w = { &g_aur.top[f], -1, NULL, 0, 0, 0, 0, AU_OWN_ANY, NULL };
+    SpAuWalk w = { &g_aur.top[f], -1, NULL, 0, 0, 0, 0, AU_OWN_ANY, NULL, NULL, NULL };
     pm_visit_node(r->src.root, sp_au_reach_visit, &w);
   }
   sp_au_index();
