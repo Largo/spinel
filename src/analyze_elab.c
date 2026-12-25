@@ -3588,6 +3588,20 @@ int elab_class_ref_at(Compiler *c, int node, int *core) {
   return ci;
 }
 
+/* Does node stand in a file no load of the program runs (one a method nothing calls requires)? What it reads there is
+   settled by nothing: every write of a sibling file counts as one that never runs (lr_version_order), the ones the
+   file's own load would have run ahead of it too. */
+static void lr_run_points(Compiler *c);
+static int lr_in_unloaded_file(Compiler *c, int node) {
+  LoadPoint p = elab_point_of(c, node);
+  LoadRecord *r = c->lrec;
+  if (p.region <= 0 || p.seq < 0 || !r->recorded || r->walk || r->ext_building) return 0;
+  lr_run_points(c);
+  r = c->lrec;
+  p = elab_point_of(c, node);
+  int f = p.region > 0 && p.seq >= 0 ? r->st[p.seq].file : -1, root = f > 0 && f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
+  return root > 0 && root < r->cextix && r->extix[root] && r->ext[r->extix[root] - 1].from == LR_NEVER;
+}
 static int lr_path_names_none(Compiler *c, int node, int *scope) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -3600,7 +3614,7 @@ static int lr_path_names_none(Compiler *c, int node, int *scope) {
   const char *nm = lr_written_name(nt, node);
   if (!nm) return 0;
   LoadPoint p = elab_point_of(c, lr_anchor(c, node));
-  if (lr_const_in(c, pc, nm, p, 1, 0, &d, 0, LR_KEY_CONST) != ELAB_NO) return 0;
+  if (lr_const_in(c, pc, nm, p, 1, 0, &d, 0, LR_KEY_CONST) != ELAB_NO || lr_in_unloaded_file(c, lr_anchor(c, node))) return 0;
   /* a class's ancestors go on past Object to the modules Object includes
      (Kernel, a top-level include), whose constants a scoped read finds:
      settled only where Object's whole lookup, Kernel's among it, lacks
