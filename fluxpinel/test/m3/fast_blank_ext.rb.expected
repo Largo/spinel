@@ -1,0 +1,12 @@
+[[], true, true]
+[[32], true, true]
+[[9, 10, 11, 12, 13, 32], true, true]
+[[0], true, false]
+[[32, 97, 32], false, false]
+[[160], false, true]
+[[12288, 32, 8195], false, true]
+[[6158], false, false]
+[[8203], false, false]
+[[233], false, false]
+[[32, 133], false, true]
+false

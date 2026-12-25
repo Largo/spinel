@@ -1,0 +1,10 @@
+:current_user
+7
+:other
+8
+10
+7
+[:again, :current_user, :other]
+false
+:main
+wrong argument type Integer (expected Proc/Method/UnboundMethod)

@@ -57,6 +57,28 @@ Dir.mktmpdir do |home|
     failures += 1
     puts "NG a library with no mark of Fluxpinel", err.lines.map { |l| "   #{l}" }
   end
+  # a feature that Fluxpinel has a stand-in for (lib/fast_blank.rb): the
+  # stand-in as long as nobody built the extension, then the extension (its
+  # directory is in $LOAD_PATH, as Bundler puts it there)
+  gem = File.join(home, "gems", "fast_blank-1.0.0")
+  FileUtils.mkdir_p([File.join(gem, "lib"), File.join(gem, "ext", "fast_blank")])
+  File.write(File.join(gem, "ext", "fast_blank", "extconf.rb"), %(require "mkmf"\ncreate_makefile "fast_blank"\n))
+  File.write(File.join(gem, "ext", "fast_blank", "fast_blank.c"), <<~C)
+    #include <ruby.h>
+    void Init_fast_blank(void) { rb_define_global_const("BUILT_BLANK", Qtrue); }
+  C
+  File.write(File.join(home, "specifications", "fast_blank-1.0.0.gemspec"),
+             File.read(File.join(HERE, "specifications", "hello-1.0.0.gemspec")).gsub("hello", "fast_blank"))
+  ask = 'p require("fast_blank"), require("fast_blank"), defined?(BUILT_BLANK)'
+  before, = Open3.capture2e(env, RUBY, "-I", File.join(gem, "lib"), "-e", ask)
+  built, = Open3.capture2e(env, XPIN, "ext", "fast_blank")
+  after, = Open3.capture2e(env, RUBY, "-I", File.join(gem, "lib"), "-e", ask)
+  if before == "true\nfalse\nnil\n" && after == "true\nfalse\n\"constant\"\n"
+    puts "ok a built extension comes before the stand-in"
+  else
+    failures += 1
+    puts "NG a built extension comes before the stand-in", (before + built + after).lines.map { |l| "   #{l}" }
+  end
   # a gem with no extconf.rb, and a gem that is not there
   _out, err, st = Open3.capture3(env, XPIN, "ext", "no_such_gem")
   if st.exitstatus == 1 && err.include?("no gem no_such_gem")
