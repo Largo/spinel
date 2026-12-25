@@ -74,6 +74,14 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     actual = run_within(120, waiting_exe, env: {'SPINEL_WORKERS' => workers.to_s})
     raise "unexpected waiting output: #{actual}" unless actual == WAITING
   end
+  source = File.join(tmp, 'finished.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/finished.rb'), source)
+  finished_exe = File.join(tmp, 'finished')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', finished_exe)
+  [1, 4].each do |workers|
+    actual = run_within(120, finished_exe, env: {'SPINEL_WORKERS' => workers.to_s})
+    raise "unexpected finished output: #{actual}" unless actual == "released\n"
+  end
   source = File.join(tmp, 'ending.rb')
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/ending.rb'), source)
   ending_exe = File.join(tmp, 'ending')
@@ -84,7 +92,7 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
   end
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))
-  %w[program interrupt parked exits waiting ending].each do |name|
+  %w[program interrupt parked exits waiting finished ending].each do |name|
     FileUtils.cp(File.join(ROOT, "test/cext/threads/#{name}.rb"), File.join(native, "#{name}.rb"))
   end
   Dir.chdir(native) do
@@ -95,6 +103,7 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     raise 'CRuby parked differs' unless run(RbConfig.ruby, 'parked.rb') == PARKED
     raise 'CRuby exits differs' unless run(RbConfig.ruby, 'exits.rb') == EXITS
     raise 'CRuby waiting differs' unless run(RbConfig.ruby, 'waiting.rb') == WAITING
+    raise 'CRuby finished differs' unless run(RbConfig.ruby, 'finished.rb') == "released\n"
     ENDINGS.each do |mode, status|
       actual = run_within(120, RbConfig.ruby, 'ending.rb', mode, status: status)
       raise "CRuby #{mode} ending differs: #{actual}" unless actual.lines.include?("other: 1\n")

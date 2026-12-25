@@ -15,7 +15,7 @@ On a 64-bit little-endian target (`SP_CEXT_DIRECT`, `lib/sp_cext.h`):
 | a Float in flonum range | the immediate CRuby uses: `(v & 3) == 2` |
 | a class known by its id | an immediate: `(uint32_t)cls_id << 8 \| 0x1c` |
 | any object with a GC header (String, Array, Hash, a program object, a TypedData object, a big Integer, ...) | the object's own address |
-| the rest: a Regexp, a foreign pointer, a class known only by name, an Integer past the fixnum range, a Float past the flonum range | a canonical handle, with bit 63 set |
+| the rest: a Regexp, a foreign pointer, an `Enumerator::Yielder` (its generator's Fiber under a second class), a class known only by name, an Integer past the fixnum range, a Float past the flonum range | a canonical handle, with bit 63 set |
 
 An object's tag and class id are not in the pointer. They are stamped into
 the low three bytes of the `guard` word of the `sp_gc_hdr` in front of the
@@ -39,16 +39,24 @@ generated C and the same extension source build either way.
 The collector is precise and does not scan the C stack.
 
 - **An argument and the receiver are lent.** The compiled stub roots its
-  parameters in its own GC frame for the length of the call, so nothing is
-  pinned for them (`sp_cext_value_borrowed`).
+  parameters and its receiver in its own GC frame for the length of the call,
+  so nothing is pinned for them (`sp_cext_value_borrowed`). A Ruby method does
+  not root `self`; the stub must, because the block C yields to may drop the
+  last reference to it (`@parser = nil` inside `@parser.each_line { }`).
 - **A VALUE C acquires inside a call** (`rb_str_new`, `rb_ary_entry`, the
   result of `rb_funcall`, ...) is pushed on the context's arena block
   (`sp_cext_arena_blk`) and stays there until the call that acquired it
   returns. Every block is in a registry the collector walks
-  (`sp_cext_mark_roots`). A fiber or thread carries its own block.
+  (`sp_cext_mark_roots`). A fiber or thread carries its own block, and its
+  context gives it back when it ends. Leaving the body of `rb_protect`,
+  `rb_ensure` or `rb_catch` pops nothing (`SP_CEXT_KEEP_PINS`): the body may
+  have stored what it made in a struct of the caller's frame.
 - **Anything C keeps longer** needs what CRuby asks for: a `dmark` function
   on the TypedData object that holds it, or `rb_gc_register_address`.
-- A handle is weak: its table entry goes when nothing pins or marks it.
+- A handle is weak: its table entry goes when nothing pins or marks it. One
+  that names no collected object (a Regexp, a Float past the flonum range) is
+  freed by a full collection only, once it was marked: a minor one does not
+  visit an old holder that is write-barrier-protected.
 
 `RB_GC_GUARD` stays a no-op: a VALUE in a C local is covered by the arena,
 not by the stack.

@@ -89,6 +89,8 @@ sp_RbVal sp_cext_rbval(VALUE value);
  * arena's pins and depth, the block the C frame was called with, and the
  * depth of the extension lock. */
 typedef struct { size_t handles, depth; void *block; unsigned lock; } sp_cext_arena_mark;
+/* handles of a checkpoint that leaves the pins where they are (rb_protect) */
+#define SP_CEXT_KEEP_PINS ((size_t)-1)
 /* The same of a context that is not running, with its arena. The lock's depth
  * goes with it: a thread that waits inside Ruby code C called with the lock
  * held (a to_int, a Hash's default block) leaves its worker to other threads,

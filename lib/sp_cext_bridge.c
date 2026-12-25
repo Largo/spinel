@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include "sp_setjmp.h"
+#include "sp_exc_ctx.h"
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
 const char *sp_exc_cur_cls(void);
@@ -1251,12 +1252,17 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
 }
 sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
 void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
-/* A C body run under a Ruby catch: its handles are released when it returns
- * and when a throw or a raise leaves it. */
+/* A C body run under a Ruby catch. What it took stays pinned when it returns
+ * and when a throw or a raise leaves it: `data` may point to a struct the body
+ * filled, which the caller reads next (rb_protect). */
+extern SP_TLS sp_cext_arena_mark sp_catch_cextmark[];
+extern SP_TLS volatile int sp_catch_top;
 typedef struct { rb_block_call_func_t fn; VALUE tag, data; } CatchBody;
 static sp_RbVal catch_body(void *p) {
     CatchBody *body = p;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
+    mark.handles = SP_CEXT_KEEP_PINS;
+    sp_catch_cextmark[sp_catch_top - 1].handles = SP_CEXT_KEEP_PINS;
     const int roots = sp_gc_nroots;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
@@ -1265,6 +1271,7 @@ static sp_RbVal catch_body(void *p) {
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+    sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
     VALUE result = body->fn(body->tag, body->data, 0, NULL, Qnil);
     sp_RbVal value = sp_cext_rbval(result);
     sp_exc_disarm(); sp_cext_arena_restore(mark);

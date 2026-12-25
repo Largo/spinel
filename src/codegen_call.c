@@ -33050,12 +33050,22 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       const int *ev = nt_kind(c->nt, argv[3]) == NK_ArrayNode ? nt_arr(c->nt, argv[3], "elements", &en) : NULL;
       if (arity >= 0 && arity <= 15 && nt_kind(c->nt, argv[3]) == NK_ArrayNode && en == arity && (ev || !arity)) {
         int t = ++g_tmp;
-        buf_printf(b, "({ sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, ext, t);
+        /* The receiver has no root of its own: its caller may have read it out
+           of a slot the call empties, and a Range's box is made right here. A
+           class is an immediate. */
+        int held = !sc->is_cmethod;
+        buf_puts(b, "({ ");
+        if (held) {
+          buf_printf(b, "sp_RbVal _cs%d = ", t); emit_boxed(c, argv[2], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_cs%d); ", t);
+        }
+        buf_printf(b, "sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, ext, t);
         emit_expr(c, argv[4], b);
         buf_printf(b, "); VALUE _cr%d = ((VALUE (*)(VALUE", t);
         for (int j = 0; j < arity; j++) buf_puts(b, ", VALUE");
         buf_printf(b, "))_sp_cext_fns_%d[%d])(sp_cext_value_borrowed(", ext, slot);
-        emit_boxed(c, argv[2], b); buf_puts(b, ")");
+        if (held) buf_printf(b, "_cs%d", t); else emit_boxed(c, argv[2], b);
+        buf_puts(b, ")");
         for (int j = 0; j < arity; j++) {
           buf_puts(b, ", sp_cext_value_borrowed("); emit_boxed(c, ev[j], b); buf_puts(b, ")");
         }

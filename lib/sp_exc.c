@@ -2069,6 +2069,15 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   for (int i = 0; i < rrn; i++)
     if (x->rrf[i].kind == SP_POLY_RECUR_HASH_ITER) { hash_context_add(x); break; }
 }
+/* A fiber that ends after a transfer (every thread's main fiber) saves nothing
+   else, but its C extension arena is its context's to release. */
+void sp_exc_ctx_keep_cext(void *p) {
+#ifdef SP_CEXT
+  sp_cext_arena_context_save(&((sp_exc_ctx_t *)p)->cext_arena);
+#else
+  (void)p;
+#endif
+}
 void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
   hash_context_remove(x);

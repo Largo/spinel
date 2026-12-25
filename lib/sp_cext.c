@@ -343,7 +343,7 @@ sp_cext_arena_mark sp_cext_arena_snapshot(void) {
  * checkpoint was taken in, and the extension lock down to its depth there
  * (a raise that left compiled C calls behind did not run their exits). */
 void sp_cext_arena_restore(sp_cext_arena_mark mark) {
-    if (mark.depth > arena_depth || mark.handles > arena_n) abort();
+    if (mark.depth > arena_depth || (mark.handles != SP_CEXT_KEEP_PINS && mark.handles > arena_n)) abort();
 #ifdef SP_CEXT_DIRECT
     sp_cext_arena_blk *a = sp_cext_arena_cur;
     while (a->n > mark.handles) {
@@ -500,8 +500,11 @@ static int live(sp_cext_handle *h, int full) {
         return hdr->marked == sp_gc_mark_gen || (!full && hdr->old);
     }
     /* Heap liveness above is authoritative even on a GC generation wrap;
-       an old handle stamp must never retain a pointer the sweep will free. */
-    return h->marked == sp_gc_mark_gen;
+       an old handle stamp must never retain a pointer the sweep will free.
+       What is left names no collected object. A minor collection does not
+       scan an old holder again (a write-barrier-protected data object), so
+       there any mark since the last full collection, or by it, still counts. */
+    return h->marked == sp_gc_mark_gen || (!full && h->marked);
 }
 void sp_cext_sweep_handles(int full) {
     if (!capacity) return;
@@ -521,8 +524,6 @@ void sp_cext_sweep_handles(int full) {
                 handle_free(h);
                 table[i] = NULL;
                 --count;
-            } else {
-                h->marked = 0;
             }
         }
         rehash(target);
@@ -544,7 +545,6 @@ void sp_cext_sweep_handles(int full) {
             --count;
             delete_at(i);
         } else {
-            h->marked = 0;
             ++step;
         }
     }

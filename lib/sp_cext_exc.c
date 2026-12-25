@@ -2,6 +2,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_exc.h"
+#include "sp_exc_ctx.h"
 #include "sp_setjmp.h"
 #include <stdarg.h>
 #include <stdlib.h>
@@ -196,10 +197,15 @@ void rb_set_errinfo(VALUE value) {
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
+    /* The body hands values out through the struct `argument` points to, and
+       the caller, or rb_ensure's cleanup, reads them once the body is left:
+       its pins stay until the C call that took them returns. */
     sp_cext_arena_mark checkpoint = sp_cext_arena_snapshot();
+    checkpoint.handles = SP_CEXT_KEEP_PINS;
     jmp_buf frame;
     if (setjmp(frame) == 0) {
         sp_exc_arm(frame);
+        sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
         VALUE result = body(argument);
         sp_RbVal returned = sp_cext_rbval(result);
         sp_exc_disarm();
