@@ -1154,7 +1154,10 @@ static const char *fx_fast_verifying;
 static int fx_fast_more(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_fast_verifying) return 0;   /* the chain itself asks */
   /* str << other changes the receiver: the chain appends to a copy made before, and the two Strings are compared */
-  if (argc == 1 && s == fx_ops.shl && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF && r.v.p) {
+  /* (only a call that fx_fast_more_raw takes: the dup of a String with a singleton class can be the program's) */
+  if (argc == 1 && s == fx_ops.shl && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF && r.v.p &&
+      !(fx_fast_off & FX_FAST_STR) && !fx_singleton_of(r, 0) && !sp_String_is_frozen((sp_String *)r.v.p) &&
+      argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_STRBUF && argv[0].v.p && !fx_bsub_tail(argv[0])) {
     SP_GC_SAVE();
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal copy = sp_box_nil();
@@ -1178,6 +1181,9 @@ static int fx_fast_more(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     return 1;
   }
   if (!fx_fast_more_raw(r, s, argc, argv, out)) return 0;
+  /* key? asks the hash and eql? of its key, which can be methods of the program: a second call would run them
+     twice, so only a String or a plain value as the key is checked */
+  if (s == fx_ops.keyp && argc == 1 && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id != SP_BUILTIN_STRBUF) return 1;
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(*out);
