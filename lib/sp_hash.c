@@ -61,6 +61,12 @@ void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *
 /* Place pos of an order of olen places (an order allocated for cap) becomes
    a tombstone; the head moves past it and the tombstones after it. */
 void sp_hord_kill(void *owner, sp_HOrd *t, sp_int pos, sp_int olen, sp_int cap) {
+  /* The last place needs no tombstone: the caller takes len down, and the
+     order ends one place earlier. An entry that is deleted and stored again
+     (an LRU's touch) then never fills the order with tombstones. A head on
+     this place is the only live entry's, and stays as the place the next
+     append takes. A walk keeps its tombstone: its cursor counts places. */
+  if (pos == olen - 1 && !sp_hash_iter_active(owner)) return;
   if (!t->odead) t->odead = sp_nilbits_new(owner, cap);
   sp_nilbit_set(t->odead, pos);
   t->ndead++;

@@ -1106,6 +1106,10 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
        answers in O(1) without needing a TLS lcache slot, keeping lcache
        available for non-ASCII UTF-8 strings. */
     if (sp_str_is_ascii7(s)) return n;
+    /* A 7-bit String the bit could not be stamped on is not cached either:
+       sp_fd_publish drops no entry of a payload that has the bit, so no
+       entry may be of bytes that could come to have it unchanged. */
+    return n;
   }
   if (!cacheable) return n;
 #ifdef SP_THREADS

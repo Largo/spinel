@@ -68,9 +68,13 @@ static inline void sp_fd_own(sp_String *s){
 }
 static inline void sp_fd_publish(sp_String *s){
   sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
+  /* The length cache holds no String whose bytes are all 7-bit
+     (sp_str_measure stores none), and the bit read here is the one the bytes
+     had before this change: a payload that had it has no entry to drop. */
+  int had_a7 = (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) != 0;
   h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
   sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
-  sp_str_lcache_drop_only(s->data);
+  if (SP_UNLIKELY(!had_a7)) sp_str_lcache_drop_only(s->data);
 }
 static inline int sp_fd_is_ascii7(const sp_String *s){
   return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;

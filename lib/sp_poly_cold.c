@@ -8199,6 +8199,8 @@ sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a) {
 }
 
 sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
+  /* a String first: no arm below is about one before its own, the last */
+  if (sp_rbval_is_string(v)) return sp_str_length(sp_rbval_string_bytes(v));
   /* MatchData#size is its group count, 0 never: it had no arm */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) return sp_MatchData_length((sp_MatchData *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_frange_iter_raise((*(sp_FloatRange *)v.v.p), 0); return 0; }  /* a Float range has no size (TypeError) */
@@ -8828,6 +8830,10 @@ static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
+  /* a Symbol-keyed Hash, what `h[:k]` on a boxed value nearly always
+     meets: none of the checks below is about it */
+  if (SP_EXPECT(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH, 1))
+    return sp_SymPolyHash_get((sp_SymPolyHash*)v.v.p, key);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
   if (sp_poly_plain_obj_misses(v, "[]")) { sp_RbVal k = sp_box_sym(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
   if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)
