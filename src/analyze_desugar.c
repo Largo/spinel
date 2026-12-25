@@ -46148,7 +46148,13 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     /* (an alias again of the same pair, which names the method the first one made: CRuby leaves that alias as it
        is, visibility and all; the statement's value only) */
     int again = 0;
-    for (int j = 0; j < nmade && !again; j++) again = (sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc) && sp_streq(made_od[j], od);
+    /* (the newest forwarder of that name decides: after `alias saved name; alias saved new`, a third
+       `alias saved name` rebinds saved and is not the first pair again) */
+    for (int j = nmade - 1; j >= 0; j--) {
+      if (!((sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc))) continue;
+      again = sp_streq(made_od[j], od);
+      break;
+    }
     if (again) {
       int is_call = nt_kind(nt, s) == NK_CallNode;
       nt_node_reset_keep_loc(nt, s, is_call ? "SymbolNode" : "NilNode");
