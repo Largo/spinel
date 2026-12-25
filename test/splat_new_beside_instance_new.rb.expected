@@ -1,0 +1,5 @@
+2
+"abc"
+File
+# An instance method named `new` of one class does not take the splat of a
+wrong number of arguments (given 0, expected 1..3)
