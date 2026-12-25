@@ -576,11 +576,12 @@ static void class_unpin_ivar_nilable(ClassInfo *ci, const char *name) {
    still judge assignments and layout drops after a pin gives way. cls says
    whose variable it is: the class object's (a class-method reader's
    return) or an instance's, two variables that share the name. */
-static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int cls) {
+static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, TyKind parsed, int cls) {
   if (!ci || !name || t == TY_UNKNOWN) return;
   for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
     if (sp_streq(ci->rbs_orig_ivars[i], name) && !ci->rbs_orig_ivar_cls[i] == !cls) {
       ci->rbs_orig_ivar_types[i] = t;
+      ci->rbs_orig_ivar_parsed[i] = parsed;
       return;
     }
   }
@@ -589,10 +590,12 @@ static void class_record_rbs_ivar(ClassInfo *ci, const char *name, TyKind t, int
     ci->rbs_orig_ivars = sp_xrealloc(ci->rbs_orig_ivars, sizeof(char *) * (size_t)nc);
     ci->rbs_orig_ivar_types = sp_xrealloc(ci->rbs_orig_ivar_types, sizeof(TyKind) * (size_t)nc);
     ci->rbs_orig_ivar_cls = sp_xrealloc(ci->rbs_orig_ivar_cls, (size_t)nc);
+    ci->rbs_orig_ivar_parsed = sp_xrealloc(ci->rbs_orig_ivar_parsed, sizeof(TyKind) * (size_t)nc);
     ci->c_rbs_orig_ivars = nc;
   }
   ci->rbs_orig_ivars[ci->n_rbs_orig_ivars] = sp_xstrdup(name);
   ci->rbs_orig_ivar_cls[ci->n_rbs_orig_ivars] = cls ? 1 : 0;
+  ci->rbs_orig_ivar_parsed[ci->n_rbs_orig_ivars] = parsed;
   ci->rbs_orig_ivar_types[ci->n_rbs_orig_ivars++] = t;
 }
 
@@ -610,6 +613,22 @@ static TyKind class_rbs_orig_ivar_type(const Compiler *c, int cid, const char *n
     }
   }
   if (decl_cid) *decl_cid = -1;
+  return TY_UNKNOWN;
+}
+/* The type an --rbs seed declares for the ivar read node id names, as
+   written (a Hash's a Hash, where a subclass value took the slot boxed), in
+   the class of the scope the read is in (the class object's variable in a
+   class method or the class body); TY_UNKNOWN when none declares it. */
+TyKind rbs_ivar_read_declared(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  Scope *sc = comp_scope_of(c, id);
+  if (!nm || !sc || sc->class_id < 0) return TY_UNKNOWN;
+  int cls = sc->name ? sc->is_cmethod : 1;
+  for (int k = sc->class_id; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++)
+      if (sp_streq(ci->rbs_orig_ivars[i], nm) && !ci->rbs_orig_ivar_cls[i] == !cls) return ci->rbs_orig_ivar_parsed[i];
+  }
   return TY_UNKNOWN;
 }
 
@@ -1359,7 +1378,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
             ivar_set_type(ci, idx, rt);
             class_pin_ivar(ci, ivn);
             if (ret_nilable) class_pin_ivar_nilable(ci, ivn);
-            class_record_rbs_ivar(ci, ivn, rt, s->is_cmethod);
+            class_record_rbs_ivar(ci, ivn, rt, rt, s->is_cmethod);
             if (!from_rbs) {
               inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
             }
@@ -1397,6 +1416,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
       if (lv) {
         if (box_kind) lv->rbs_box = box_kind;
         lv_set_type(lv, pt); lv->rbs_seeded = 1; lv->rbs_type = pt; lv->rbs_decl_type = pt;
+        lv->rbs_parsed_type = pt0;
         lv->rbs_nilable = (unsigned char)(param_nilable != 0);
         if (nil_param) lv->nil_only = 1;
         /* a nilable int parameter can hold nil like any other: mark it so
@@ -1648,7 +1668,8 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
   char ivq[300];
   snprintf(ivq, sizeof ivq, "%s%s", a1[0] == '@' ? "" : "@", a1);
   int t_nilable = 0;
-  TyKind t = (oac >= 0 || nreq) ? TY_UNKNOWN : seed_slot_type(c, parse_seed_type(c, a2, &t_nilable, NULL), NULL, -1, ivq);
+  TyKind t0 = (oac >= 0 || nreq) ? TY_UNKNOWN : parse_seed_type(c, a2, &t_nilable, NULL);
+  TyKind t = t0 == TY_UNKNOWN ? TY_UNKNOWN : seed_slot_type(c, t0, NULL, -1, ivq);
   if (oac >= 0 || nreq) {   /* a request for narrow_object_arrays, not a pin */
     char ivn[300];
     snprintf(ivn, sizeof ivn, "%s%s", a1[0] == '@' ? "" : "@", a1);
@@ -1690,7 +1711,7 @@ static void seed_class_ivar(Compiler *c, int cur_ci, const char *a1, const char 
        parent's `@io: IO?`, an IO staying a typed slot either way) */
     if (t_nilable) class_pin_ivar_nilable(ci, ivn);
     else class_unpin_ivar_nilable(ci, ivn);
-    class_record_rbs_ivar(ci, ivn, t, 0);
+    class_record_rbs_ivar(ci, ivn, t, t0, 0);
     seed_ivar_literals_untyped(c, cur_ci, ivn, t);
   }
 }
@@ -2457,16 +2478,22 @@ static int seed_kwarg_value(const NodeTable *nt, int kwh, const char *name) {
 typedef struct {
   int *sites, *n, cap;
   unsigned *reach;
+  const NodeTable *nt;
 } SeedSites;
 static int seed_ret_site(const VpLeaf *leaf, void *ud) {
   SeedSites *s = ud;
   if (leaf->kind == VPK_NIL) return 0;
+  /* An arm cvb_split added to a call on a boxed value, for a class below a builtin whose Class object the value
+     may be (`@env[k]`, `Page[k]` where the facts let @env hold Page): the call as written answers a boxed value,
+     which the return converts and checks as it runs, and the arm's value is one more value of that box. Judged
+     by its own type it refused a method whose declaration the program keeps (`-> String?`). */
+  if (leaf->node >= 0 && nt_int(s->nt, leaf->node, "cvb_sub_arm", 0)) return 0;
   s->reach[*s->n] = leaf->reach;
   s->sites[(*s->n)++] = leaf->node;
   return *s->n >= s->cap;
 }
 static void seed_ret_branch_sites(const NodeTable *nt, int v, int *sites, unsigned *reach, int *n, int cap) {
-  SeedSites s = { sites, n, cap, reach };
+  SeedSites s = { sites, n, cap, reach, nt };
   if (v < 0 || *n >= cap) return;
   for_each_value_position(nt, v, VP_AND_LEFT | VP_LOGIC_NODES | VPS_ALL, seed_ret_site, &s);
 }

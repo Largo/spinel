@@ -14,7 +14,7 @@
   X(rb_cEncoding, "Encoding") X(rb_cNilClass, "NilClass") X(rb_cTrueClass, "TrueClass")               \
   X(rb_cFalseClass, "FalseClass") X(rb_cProc, "Proc") X(rb_cRange, "Range") X(rb_cRegexp, "Regexp")   \
   X(rb_cStruct, "Struct") X(rb_cThread, "Thread") X(rb_cTime, "Time") X(rb_cMethod, "Method")         \
-  X(rb_cRational, "Rational") X(rb_cComplex, "Complex") X(rb_mKernel, "Kernel")                       \
+  X(rb_cRational, "Rational") X(rb_cComplex, "Complex")                                             \
   X(rb_mComparable, "Comparable") X(rb_mEnumerable, "Enumerable") X(rb_mGC, "GC")                     \
   X(rb_mProcess, "Process") X(rb_eIndexError, "IndexError") X(rb_eKeyError, "KeyError")               \
   X(rb_eIOError, "IOError") X(rb_eNameError, "NameError") X(rb_eNoMethodError, "NoMethodError")       \
@@ -434,9 +434,9 @@ FX_API double rb_float_value(VALUE v) { return rb_num2dbl(v); }
 
 FX_API VALUE rb_vsprintf(const char *fmt, va_list ap) {
   SP_GC_SAVE();
-  const char *s = sp_cext_format(fmt, ap);
+  const char *s = sp_cext_format(fmt, ap, NULL);
   SP_GC_ROOT_STR(s);
-  return rb_utf8_str_new_cstr(s);
+  return rb_utf8_str_new(s, (long)sp_str_byte_len(s));
 }
 #define FX_API_FORMAT(var, fmt) va_list ap; va_start(ap, fmt); VALUE var = rb_vsprintf(fmt, ap); va_end(ap)
 FX_API VALUE rb_sprintf(const char *fmt, ...) { FX_API_FORMAT(s, fmt); return s; }

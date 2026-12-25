@@ -207,7 +207,8 @@ static sp_RbVal fx_cext_yield(sp_Proc *p, int argc, const sp_RbVal *argv) {
 
 /* What a C function asks of Ruby (lib/sp_cext_bridge.c, dispatch): 0 a
    call, 1 and 2 an ivar, 3 a constant, 4 an eval, 6 a call with the
-   elements of an Array as its arguments. */
+   elements of an Array as its arguments, 8 a call with its last argument as
+   the keywords, 9 allocate, sent as a call. */
 static int fx_cext_send_kw;   /* the last argument of the next call is its keywords */
 static sp_RbVal fx_cext_dispatch_u(int kind, const char *key, sp_RbVal recv, int argc, const sp_RbVal *argv, sp_Proc *p) {
   sp_RbVal *av = (sp_RbVal *)argv;
@@ -230,6 +231,7 @@ static sp_RbVal fx_cext_dispatch_u(int kind, const char *key, sp_RbVal recv, int
     av = a->data;
     break;
   }
+  case 8: fx_cext_send_kw = 1; break;
   default: break;
   }
   FxBlock b;

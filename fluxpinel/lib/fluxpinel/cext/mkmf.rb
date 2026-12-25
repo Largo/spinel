@@ -52,7 +52,7 @@ module MakeMakefile
     "target_cpu" => RUBY_PLATFORM[/\A[^-]+/], "MAKE" => "make", "RUBY_SO_NAME" => "fluxpinel",
     "sitearchdir" => "", "sitelibdir" => "", "rubyhdrdir" => "", "rubyarchhdrdir" => "", "AR" => "ar",
     "CPP" => "#{ENV['CC'] || 'cc'} -E", "PKG_CONFIG" => "pkg-config", "LIBEXT" => "a" }.each do |k, v|
-    CONFIG[k] = v unless CONFIG[k]
+    CONFIG[k] = v.dup unless CONFIG[k]   # (extconf.rb files change them in place)
   end
   # (a gem of the build reads the settings of the compiler from RbConfig)
   RbConfig.const_set(:MAKEFILE_CONFIG, CONFIG) unless RbConfig.const_defined?(:MAKEFILE_CONFIG, false)
