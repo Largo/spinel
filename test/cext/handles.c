@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 
+sp_int sp_builtin_id_of_name(const char *name) { (void)name; return SP_CLASS_NIL_ID; }
 void sp_raise_cls(const char *cls, const char *message) {
     fprintf(stderr, "%s: %s\n", cls, message); abort();
 }

@@ -1208,13 +1208,16 @@ ID rb_intern2(const char *s, long len) {
 #ifdef SP_CEXT
 typedef struct {
     rb_block_call_func_t callback;
-    sp_RbVal data;
+    VALUE data;       /* as C gave it: a VALUE, or a pointer of its own */
+    int foreign;      /* the latter, a struct the callback fills */
+    sp_RbVal held;    /* what data names when it is a handle, else nil */
     sp_Proc *outer;
 } CextCallback;
 static void callback_scan(void *p) {
     sp_gc_mark(p);
     CextCallback *cap = p;
-    sp_mark_rbval(cap->data);
+    sp_mark_rbval(cap->held);
+    sp_cext_mark_maybe(cap->data);
     sp_gc_mark(cap->outer);
 }
 static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
@@ -1241,10 +1244,13 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
-    VALUE result = cap->callback(yielded, sp_cext_value(cap->data), (int)argc, argv, Qnil);
+    VALUE data = cap->held.tag == SP_TAG_NIL ? cap->data : sp_cext_value(cap->held);
+    VALUE result = cap->callback(yielded, data, (int)argc, argv, Qnil);
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
     sp_cext_current_block = saved;
+    /* a value the callback put in the struct is read after the iteration */
+    if (cap->foreign && mark.depth) mark.handles = SP_CEXT_KEEP_PINS;
     sp_cext_arena_restore(mark);
     sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
@@ -1307,7 +1313,9 @@ VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block
     if (!fn) return rb_funcallv(receiver, id, argc, argv);
     CextCallback *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
     SP_GC_ROOT(cap);
-    cap->callback = fn; cap->data = sp_cext_rbval(data); cap->outer = current_block;
+    cap->callback = fn; cap->outer = current_block;
+    cap->data = data; cap->foreign = sp_cext_foreign_p(data);
+    cap->held = sp_cext_handle_p(data) ? sp_cext_rbval(data) : sp_box_nil();
     sp_Proc *block = sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, -1, FALSE, 0, NULL, NULL);
     SP_GC_ROOT(block);
     sp_RbVal tag = sp_box_obj(cap, SP_BUILTIN_OBJECT);

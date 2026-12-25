@@ -1206,6 +1206,17 @@ int sp_slab_is_live(const void *p) {
   if (SP_EXPECT(sp_slab_quar != NULL, 0) && (sp_slab_quar_of(l.ch)[l.w] & l.bit)) return 0;   /* pinned, and freed */
   return ((l.bm->young[0][l.w] | l.bm->young[1][l.w] | l.bm->old[l.w] | l.bm->pin[l.w]) & l.bit) != 0;
 }
+/* Exact, for a pointer that may be anything (an extension's own, cast to a
+   VALUE): only the first byte of a slot that is in a generation is the header
+   of an object. A slot held by its pin alone is a raw payload or a parked
+   header, and a pointer further inside a slot names no object. */
+int sp_slab_object_at(const void *hdr) {
+  if (sp_slab_on <= 0 || !sp_slab_owns(hdr)) return 0;
+  sp_slab_loc l; sp_slab_locate(hdr, &l);
+  if (SP_EXPECT(sp_slab_quar != NULL, 0) && (sp_slab_quar_of(l.ch)[l.w] & l.bit)) return 0;
+  if (!((l.bm->young[0][l.w] | l.bm->young[1][l.w] | l.bm->old[l.w]) & l.bit)) return 0;
+  return (const char *)hdr == sp_slab_chunk_base(l.ch) + (size_t)l.idx * sp_slab_csize[l.ch->cls];
+}
 /* A chunk a free put a slot back into rejoins its owner's available list,
    unless it is there already or is the chunk the owner allocates from. The
    owner's current chunk is read racily: when it is mid-refill the chunk it

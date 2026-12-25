@@ -199,7 +199,9 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     const int roots = sp_gc_nroots;
     /* The body hands values out through the struct `argument` points to, and
        the caller, or rb_ensure's cleanup, reads them once the body is left:
-       its pins stay until the C call that took them returns. */
+       its pins stay until the C call that took them returns. They hold the
+       result too, which goes back as it came: it may be no VALUE but a
+       pointer of the body's own. */
     sp_cext_arena_mark checkpoint = sp_cext_arena_snapshot();
     checkpoint.handles = SP_CEXT_KEEP_PINS;
     jmp_buf frame;
@@ -207,12 +209,11 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
         sp_exc_arm(frame);
         sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
         VALUE result = body(argument);
-        sp_RbVal returned = sp_cext_rbval(result);
         sp_exc_disarm();
         sp_cext_arena_restore(checkpoint);
         sp_gc_nroots = roots;
         if (state) *state = 0;
-        return sp_cext_value(returned);
+        return result;
     }
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
@@ -232,13 +233,13 @@ VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE e
     int state;
     VALUE result = rb_protect(body, arg, &state);
     VALUE raised = errinfo;
-    sp_RbVal saved = sp_cext_rbval(raised), returned = sp_cext_rbval(result);
-    SP_GC_ROOT_RBVAL(saved); SP_GC_ROOT_RBVAL(returned);
+    sp_RbVal saved = sp_cext_rbval(raised);
+    SP_GC_ROOT_RBVAL(saved);
     int handled = state ? sp_cext_handled_push(exception(raised)) : -1;
     ensure(ensure_arg); /* An exception here supersedes the body's exception. */
     if (handled >= 0) sp_cext_handled_restore(handled);
     if (state) rb_exc_raise(sp_cext_value(saved));
-    return sp_cext_value(returned);
+    return result;
 }
 static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE),
                     VALUE handler_arg, VALUE klass, va_list *classes) {

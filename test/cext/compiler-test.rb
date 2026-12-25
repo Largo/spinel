@@ -89,7 +89,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [], cc: nil)
+def cruby_oracle(name, assembly: [], cc: nil, options: [])
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     program = File.join(ROOT, "test/cext/compiler/#{name}.rb")
@@ -100,7 +100,7 @@ def cruby_oracle(name, assembly: [], cc: nil)
       object_archive: archive)
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
-    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), '-o', exe)
+    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), *options, '-o', exe)
     actual = command(exe)
     stressed = command(exe, env: {'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
     raise "GC stress changed the #{name} output" unless stressed == actual
@@ -130,6 +130,10 @@ cruby_oracle('block_exits')
 cruby_oracle('yielders')
 cruby_oracle('receivers')
 cruby_oracle('held_values')
+cruby_oracle('own_pointers')
+cruby_oracle('builtin_classes')
+# An Encoding is keyed by its name too, and a debug build does not merge the runtime's literals with the program's
+cruby_oracle('builtin_classes', options: ['--debug'])
 cruby_oracle('sealed')
 cruby_oracle('struct_values')
 cruby_oracle('made')

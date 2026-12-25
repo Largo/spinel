@@ -28,7 +28,9 @@ handle.
 
 Nothing moves in this collector, so the address is stable for the object's
 life. Two conversions of one object give the same VALUE, so C may compare
-VALUEs with `==` as it does under CRuby.
+VALUEs with `==` as it does under CRuby. A class or an Encoding has one VALUE
+too, whichever form the runtime holds it in: a builtin class carried by name
+crosses as its id, and what has only a name is keyed by the characters.
 
 Other targets (32-bit, big-endian) and a build with `-DSP_CEXT_NO_DIRECT`
 keep the canonical handle table for every non-immediate value. The same
@@ -60,6 +62,13 @@ The collector is precise and does not scan the C stack.
 
 `RB_GC_GUARD` stays a no-op: a VALUE in a C local is covered by the arena,
 not by the stack.
+
+C also passes words that are no VALUE through the runtime: the address of a
+memo struct as the data of `rb_block_call`, or as the result of a protected
+body. These go back as they came. Nothing at such an address is read, so
+whether it is an object (a block that outlives its call has to keep its data
+alive) is decided by the address alone (`sp_cext_foreign_p`,
+`sp_gc_mark_maybe`).
 
 ## The call
 

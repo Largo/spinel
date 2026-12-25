@@ -551,6 +551,7 @@ void  sp_slab_relive(void *hdr);         /* a pooled header handed out again */
 void  sp_slab_pin(const void *p);        /* a frozen heap string: immortal, as a literal is */
 void  sp_slab_mark_pinned(void);         /* the mark's roots: the pinned Strings in blocks the slab does not own */
 int   sp_slab_is_live(const void *p);    /* allocated, in some generation */
+int   sp_slab_object_at(const void *hdr); /* hdr is the header of a live GC object: its slot's first byte, in a generation */
 void  sp_slab_describe(const void *p);   /* the verifiers: what the bitmaps say about a slot */
 void  sp_slab_verify_all(void);          /* SPINEL_GC_VERIFY: the bitmaps against their invariants */
 /* the mark: caller has already claimed the object's header mark stamp; sets
@@ -607,6 +608,7 @@ static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*
 #define sp_slab_park             sp_slab_hdr_off
 #define sp_slab_relive           sp_slab_hdr_off
 #define sp_slab_is_live          sp_slab_query_off
+#define sp_slab_object_at        sp_slab_query_off
 #define sp_slab_is_old           sp_slab_query_off
 #define sp_slab_is_quarantined   sp_slab_query_off
 #define sp_slab_describe         sp_slab_ptr_off

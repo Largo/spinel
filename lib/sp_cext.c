@@ -7,6 +7,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_alloc.h"
+#include "sp_exc.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -151,9 +152,13 @@ static uint64_t name_bits(const char *s) {
     for (; s && *s; ++s) bits = (bits ^ (unsigned char)*s) * UINT64_C(0x100000001b3);
     return bits;
 }
+/* and so is an Encoding, which is its name */
+static int keyed_by_name(sp_RbVal v) {
+    return v.tag == SP_TAG_ENCODING || (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME);
+}
 static uint64_t payload(sp_RbVal v) {
     uint64_t bits = 0;
-    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) bits = name_bits(v.v.s);
+    if (keyed_by_name(v)) bits = name_bits(v.v.s);
     else if (v.tag == SP_TAG_FLT) memcpy(&bits, &v.v.f, sizeof(v.v.f));
     else if (v.tag == SP_TAG_INT || v.tag == SP_TAG_SYM ||
              (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME)) bits = (uint64_t)v.v.i;
@@ -166,7 +171,7 @@ static int name_immortal(const char *s) {
 }
 static int same_key(sp_RbVal a, sp_RbVal b, uint64_t bp) {
     if (a.tag != b.tag || a.cls_id != b.cls_id || payload(a) != bp) return 0;
-    if (a.tag == SP_TAG_CLASS && a.cls_id == SP_CLASS_BY_NAME)
+    if (keyed_by_name(a))
         return a.v.s == b.v.s || (a.v.s && b.v.s && !strcmp(a.v.s, b.v.s));
     return 1;
 }
@@ -274,6 +279,12 @@ static VALUE value_of(sp_RbVal v, int keep) {
     if (v.tag == SP_TAG_INT && v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)
         return LONG2FIX(v.v.i);
     if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
+    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) {
+        /* a builtin class has one VALUE: rb_cString, rb_obj_class (by name)
+           and a String the program passes (by id) are the same class */
+        sp_int id = sp_builtin_id_of_name(v.v.s);
+        if (id != SP_CLASS_NIL_ID) { v.cls_id = (int)id; v.v.i = id; }
+    }
 #ifdef SP_CEXT_DIRECT
     if (v.tag == SP_TAG_FLT) { VALUE f; if (sp_cext_flonum_of((double)v.v.f, &f)) return f; }
     if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && (sp_int)v.cls_id == v.v.i)
@@ -373,6 +384,22 @@ void rb_gc_mark(VALUE v) {
     h->marked = sp_gc_mark_gen;
     sp_mark_rbval(h->u.value);
 }
+/* Words C passes through the runtime as a VALUE that may be pointers of its
+ * own: they are told apart by address, and nothing at a pointer is read. */
+#ifdef SP_CEXT_DIRECT
+void sp_gc_mark_maybe(void *);   /* lib/sp_gc.c */
+int sp_cext_handle_p(VALUE v) { return handle_value_p(v); }
+int sp_cext_foreign_p(VALUE v) { return sp_cext_direct_value_p(v) && !sp_slab_object_at((sp_gc_hdr *)(uintptr_t)v - 1); }
+void sp_cext_mark_maybe(VALUE v) { if (sp_cext_direct_value_p(v)) sp_gc_mark_maybe((void *)(uintptr_t)v); }
+#else
+int sp_cext_handle_p(VALUE v) {
+    for (sp_cext_handle_chunk *c = handle_chunks; c; c = c->next)
+        if ((uintptr_t)v - (uintptr_t)c->items < sizeof(c->items)) return 1;
+    return 0;
+}
+int sp_cext_foreign_p(VALUE v) { return !SPECIAL_CONST_P(v) && !sp_cext_handle_p(v); }
+void sp_cext_mark_maybe(VALUE v) { (void)v; }
+#endif
 void rb_gc_mark_movable(VALUE v) { rb_gc_mark(v); }
 VALUE rb_gc_location(VALUE v) { return v; }
 int sp_cext_register_address(VALUE *address) {
@@ -494,7 +521,7 @@ static int live(sp_cext_handle *h, int full) {
             if (!owner || (const char *)owner + sizeof(struct sp_String_s) != (const char *)view)
                 return !full;
         } else {
-            return !full;
+            return 1;   /* a plain C literal: no marker byte, no owner */
         }
         const sp_gc_hdr *hdr = (const sp_gc_hdr *)owner - 1;
         return hdr->marked == sp_gc_mark_gen || (!full && hdr->old);

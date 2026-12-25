@@ -105,6 +105,13 @@ void sp_cext_arena_restore(sp_cext_arena_mark mark);
 size_t sp_cext_handle_count(void);
 size_t sp_cext_handle_capacity(void);
 void sp_cext_mark_roots(void);
+/* A word C passes through the runtime as a VALUE and gets back, which may be
+ * a pointer of its own (rb_block_call's data): is it a handle; may it be a
+ * pointer (an object the slab does not hold answers yes too); and the mark
+ * for one that is no handle. */
+int sp_cext_handle_p(VALUE word);
+int sp_cext_foreign_p(VALUE word);
+void sp_cext_mark_maybe(VALUE word);
 void sp_cext_sweep_handles(int full);
 
 /* Layout prefix for the compiler's future data classes. The compiler adds
