@@ -1128,6 +1128,8 @@ static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *require
   sp_raise_cls("LoadError", msg);
 }
 
+static int fx_load_once(char *real, const char *extra);
+
 /* required: the name of the require that runs the file, or NULL */
 static int fx_load_once(char *real, const char *extra);
 /* A file of a gem that asks which Ruby runs it and has no answer for
@@ -1244,6 +1246,12 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }
+  /* concurrent-ruby: the engine questions of the gem, which pick its
+     classes for a Ruby with one lock (lib/fluxpinel/concurrent_ruby.rb) */
+  static const char engine[] = "/concurrent/utility/engine.rb";
+  const size_t rl = strlen(s->real);
+  if (rl >= sizeof engine - 1 && !strcmp(s->real + rl - (sizeof engine - 1), engine))
+    fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/concurrent_ruby.rb"), NULL);
   return 1;
 }
 
@@ -1576,6 +1584,19 @@ static int fx_gem_known(const char *name) {
   for (sp_int i = 0; n && lp && i < lp->len; i++)
     for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
+  /* a gem that is installed: ROOT/gems/NAME-VERSION in a directory of the
+     gems. A require finds its files there (fx_gem_lib_find). */
+  for (const char *r = n && fx_gems ? fx_gem_roots() : ""; *r;) {
+    size_t rn = strcspn(r, ":");
+    char dir[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/gems", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));)
+      found = !strncmp(e->d_name, name, n) && e->d_name[n] == '-' && isdigit((unsigned char)e->d_name[n + 1]);
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
   return 0;
 }
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
