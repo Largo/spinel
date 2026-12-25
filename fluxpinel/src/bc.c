@@ -113,14 +113,17 @@ static bool bc_scan_visit(const pm_node_t *n, void *p) {
   }
 }
 
-/* n in the tree walker. One that jumps out of a translated loop would leave
+/* The walker evaluates n: one that jumps out of a translated loop would leave
    the jump in L.ctl, which the loop does not read. */
+static void bc_walked(FxBc *b, const pm_node_t *n) {
+  if (!b->loop) return;
+  FxBcScan s = { 0 };
+  pm_visit_node(n, bc_scan_visit, &s);
+  if (s.hit) b->bad = 1;
+}
+
 static int bc_eval(FxBc *b, const pm_node_t *n, int dst) {
-  if (b->loop) {
-    FxBcScan s = { 0 };
-    pm_visit_node(n, bc_scan_visit, &s);
-    if (s.hit) b->bad = 1;
-  }
+  bc_walked(b, n);
   int d = bc_out(b, dst);
   bc_emit(b, BC_EVAL, d, 0, 0, n);
   b->evals++;
@@ -148,7 +151,11 @@ static int bc_quiet(const pm_node_t *n) {
   switch (PM_NODE_TYPE(n)) {
   case PM_LOCAL_VARIABLE_READ_NODE: case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SELF_NODE: case PM_NIL_NODE:
   case PM_TRUE_NODE: case PM_FALSE_NODE: case PM_INSTANCE_VARIABLE_READ_NODE: case PM_SYMBOL_NODE: case PM_STRING_NODE:
-  case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE: return 1;
+  case PM_CONSTANT_READ_NODE: return 1;
+  case PM_CONSTANT_PATH_NODE: {
+    const pm_node_t *p = ((const pm_constant_path_node_t *)n)->parent;
+    return !p || bc_quiet(p);
+  }
   case PM_PARENTHESES_NODE: {
     const pm_node_t *p = ((const pm_parentheses_node_t *)n)->body;
     return !p || bc_quiet(p);
@@ -379,7 +386,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
   case PM_FALSE_NODE: return bc_put(b, bc_const(b, sp_box_bool(0)), dst);
   case PM_SYMBOL_NODE: return bc_put(b, bc_const(b, fx_eval(b->f, n)), dst);
   case PM_CONSTANT_READ_NODE: { int d = bc_out(b, dst); bc_emit(b, BC_CONSTANT, d, 0, 0, n); return d; }
-  case PM_CONSTANT_PATH_NODE: { int d = bc_out(b, dst); bc_emit(b, BC_CPATH, d, 0, 0, n); return d; }
+  case PM_CONSTANT_PATH_NODE: { bc_walked(b, n); int d = bc_out(b, dst); bc_emit(b, BC_CPATH, d, 0, 0, n); return d; }
   case PM_CASE_NODE: return bc_case(b, (const pm_case_node_t *)n, dst);
   case PM_LOCAL_VARIABLE_OR_WRITE_NODE: {
     const pm_local_variable_or_write_node_t *w = (const pm_local_variable_or_write_node_t *)n;
@@ -508,7 +515,12 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
     const int op = fx_op_of(&fx_side(n)->index_op, w->binary_operator);
     if (w->block || !bc_args_plain(w->arguments, 1) || !bc_quiet(w->arguments->arguments.nodes[0]) || !bc_quiet(w->receiver) ||
         op >= FX_OP_AREF) return bc_eval(b, n, dst);
-    int l = bc_held(b, w->receiver, w->value), i = bc_held(b, w->arguments->arguments.nodes[0], w->value), t = bc_temp(b);
+    /* ([] and the operator can be the program's, and write the locals through a Proc) */
+    int l = bc_expr(b, w->receiver, BC_ANY);
+    if ((l & 3) == 0) l = bc_put(b, l, bc_temp(b));
+    int i = bc_expr(b, w->arguments->arguments.nodes[0], BC_ANY);
+    if ((i & 3) == 0) i = bc_put(b, i, bc_temp(b));
+    const int t = bc_temp(b);
     bc_binary(b, FX_OP_AREF, l, i, t, n, w->binary_operator);
     int r = bc_expr(b, w->value, BC_ANY);
     bc_binary(b, op, t, r, t, n, w->binary_operator);
@@ -587,6 +599,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       if (cc->dyn || cc->fwd || argc > 32) return bc_eval(b, n, dst);
       /* a block, keywords or &. : what fx_call_full does after the arguments. &. on nil is nil, with no
          arguments evaluated */
+      if (c->block && PM_NODE_TYPE_P(c->block, PM_BLOCK_ARGUMENT_NODE)) bc_walked(b, c->block);
       const int base = bc_temp(b), m = b->nt;
       int nil = -1, end = -1;
       if (c->receiver) bc_expr(b, c->receiver, base);
@@ -609,6 +622,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       int l = bc_expr(b, c->receiver, BC_ANY);
       if ((l & 3) == 0 && !(bc_quiet(i) && bc_quiet(v))) l = bc_put(b, l, bc_temp(b));
       int ix = bc_held(b, i, v), r = bc_expr(b, v, BC_ANY);
+      if (dst != BC_VOID && (r & 3) == 0) r = bc_put(b, r, bc_temp(b));   /* ([]= can write the local) */
       bc_emit(b, BC_ASET, l, ix, r, n);
       return bc_put(b, r, dst);
     }

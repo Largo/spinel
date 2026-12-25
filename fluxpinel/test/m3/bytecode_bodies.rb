@@ -165,6 +165,56 @@ rescue LocalJumpError => e
   puts e.message
 end
 
+puts "-- what an operand changes on the way"
+module Outer; N = 2; end
+class Swap
+  attr_accessor :on, :v
+  def initialize(v) = @v = v
+  def [](i) = (@on&.call; @v)
+  def []=(i, v); @v = v; @on&.call; end
+end
+def path_sum
+  x = 5
+  x - (x = Outer)::N
+end
+def index_target
+  other = [100]
+  s = a = Swap.new(10)
+  s.on = -> { a = other }
+  a[0] += 1
+  [s.v, other, a.equal?(other)]
+end
+def index_value
+  s = Swap.new(0)
+  v = 1
+  s.on = -> { v = 2 }
+  r = (s[0] = v)
+  [r, v, s.v]
+end
+def sink(&) = :sunk
+def block_break(s = true)
+  while true
+    sink(&(break 7 if s))
+  end
+  :done
+end
+def path_break(s = true)
+  r = while true do (break 7 if s)::N end
+  [r, :done]
+end
+def block_next(s = true)
+  n = 0
+  while n < 3
+    n += 1
+    sink(&(next if s))
+  end
+  n
+end
+many { path_sum }
+many { index_target }
+many { index_value }
+many { [block_break, path_break, block_next] }
+
 puts "-- what changes while the bodies stay"
 def add(a, b) = a + b
 def neg(a) = !a
