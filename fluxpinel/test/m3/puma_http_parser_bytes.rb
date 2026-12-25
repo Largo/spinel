@@ -1,0 +1,49 @@
+# Puma::HttpParser in Ruby takes the bytes that the puma_http11 extension
+# takes at each place of a request head, and refuses the others
+require "puma/puma_http11"
+PR = Puma::HttpParser.new
+def ok?(s)
+  PR.reset
+  PR.execute({}, s.b, 0); PR.finished?
+rescue Puma::HttpParserError => e
+  e.message.start_with?("Invalid HTTP format, parsing") ? false : :other
+end
+def set(name)
+  acc = (0..255).select { |b| yield(b.chr.b) == true }
+  runs = acc.chunk_while { |a, b| b == a + 1 }.map { |r| r.size > 1 ? "%02x-%02x" % [r[0], r[-1]] : "%02x" % r[0] }
+  puts "#{name}: #{runs.join(' ')}"
+end
+t = "\r\n\r\n"
+set("method") { |c| ok?("G#{c}T / HTTP/1.1#{t}") }
+set("method first") { |c| ok?("#{c}T / HTTP/1.1#{t}") }
+set("path") { |c| ok?("GET /a#{c}b HTTP/1.1#{t}") }
+set("path first") { |c| ok?("GET #{c}b HTTP/1.1#{t}") }
+set("query") { |c| ok?("GET /a?x#{c}y HTTP/1.1#{t}") }
+set("fragment") { |c| ok?("GET /a#x#{c}y HTTP/1.1#{t}") }
+set("abs uri after scheme") { |c| ok?("GET http:x#{c}y HTTP/1.1#{t}") }
+set("scheme") { |c| ok?("GET h#{c}p:x HTTP/1.1#{t}") }
+set("scheme first") { |c| ok?("GET #{c}p:x HTTP/1.1#{t}") }
+set("version digit") { |c| ok?("GET / HTTP/#{c}.1#{t}") }
+set("field name") { |c| ok?("GET / HTTP/1.1\r\nX#{c}Y: v#{t}") }
+set("field name first") { |c| ok?("GET / HTTP/1.1\r\n#{c}Y: v#{t}") }
+set("field value") { |c| ok?("GET / HTTP/1.1\r\nX: a#{c}b#{t}") }
+set("field value first") { |c| ok?("GET / HTTP/1.1\r\nX:#{c}b#{t}") }
+(1..24).each { |n| print n, ok?("#{"A" * n} / HTTP/1.1#{t}") ? "+" : "-", " " }; puts
+p ok?("GET / HTTP/1.1\r\nX: v\r\n\tcont#{t}"), ok?("GET /%zz HTTP/1.1#{t}"), ok?("GET /a?b?c HTTP/1.1#{t}"), ok?("GET /a#b#c HTTP/1.1#{t}"), ok?("GET /a# HTTP/1.1#{t}"), ok?("GET * HTTP/1.1#{t}"), ok?("GET *#f HTTP/1.1#{t}"), ok?("GET h: HTTP/1.1#{t}"), ok?("GET /a? HTTP/1.1#{t}"), ok?("GET / HTTP/1.#{t}"), ok?("GET / HTTP/.1#{t}"), ok?("GET http://h/p?q#f HTTP/1.1#{t}")
+pr = Puma::HttpParser.new
+cases = ["VERSION-CONTROL / HTTP/1.1\r\n\r\n", "A.B / HTTP/1.1\r\n\r\n", "GET / HTTP/1.10\r\n\r\n", "GET / HTTP/11.1\r\n\r\n", "GET / HTTP/2.0\r\n\r\n",
+ "GET /p{a HTTP/1.1\r\n\r\n", "GET /p}a HTTP/1.1\r\n\r\n", "GET /p`a HTTP/1.1\r\n\r\n", "GET /p\\a HTTP/1.1\r\n\r\n", "GET /p?a{b}`\\ HTTP/1.1\r\n\r\n", "GET /p\"a<b>|^ HTTP/1.1\r\n\r\n", "GET /p?q\"<>|^ HTTP/1.1\r\n\r\n",
+ "GET /p#f{}`\\\"<> HTTP/1.1\r\n\r\n", "GET /p?a?b#c HTTP/1.1\r\n\r\n", "GET /a;b=c?d HTTP/1.1\r\n\r\n", "GET /%zz HTTP/1.1\r\n\r\n", "GET /a%2 HTTP/1.1\r\n\r\n",
+ "GET / HTTP/1.1\r\nX: a\x00b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\x01b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\x7fb\r\n\r\n", "GET / HTTP/1.1\r\nX: a\tb\r\n\r\n", "GET / HTTP/1.1\r\nX: a\xffb\r\n\r\n".b, "GET / HTTP/1.1\r\nX: a\rb\r\n\r\n",
+ "GET / HTTP/1.1\r\nX:\r\n\r\n", "GET / HTTP/1.1\r\n: v\r\n\r\n", "GET / HTTP/1.1\r\nX : v\r\n\r\n", "GET / HTTP/1.1\r\n X: v\r\n\r\n", "GET / HTTP/1.1\r\nX: v\r\n  cont\r\n\r\n", "GET / HTTP/1.1\nX: v\n\n",
+ "GET / HTTP/1.1\r\nX(y): v\r\n\r\n", "GET / HTTP/1.1\r\nX@y: v\r\n\r\n", "GET http://h/p{ HTTP/1.1\r\n\r\n", "GET foo HTTP/1.1\r\n\r\n", "GET *x HTTP/1.1\r\n\r\n", "GET h:p HTTP/1.1\r\n\r\n", "GET /\x7f HTTP/1.1\r\n\r\n",
+ "AAAAAAAAAAAAAAAAAAAAA / HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\nHost: a_b.c\r\n\r\n", "GET / HTTP/1.1\r\nHost: a:b\r\n\r\n", "GET / HTTP/1.1\r\nHost: a:\r\n\r\n", "GET / http/1.1\r\n\r\n", "GET /a b HTTP/1.1\r\n\r\n", "GET  / HTTP/1.1\r\n\r\n"]
+cases.each do |c|
+  pr.reset; env = {}
+  begin
+    n = pr.execute(env, c, 0)
+    puts "#{c[0, 40].inspect} => ok #{pr.finished?} #{env.sort.inspect}"
+  rescue Puma::HttpParserError => e
+    puts "#{c[0, 40].inspect} => #{e.message[0, 40]}"
+  end
+end

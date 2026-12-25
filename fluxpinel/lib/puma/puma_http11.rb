@@ -24,12 +24,15 @@ module Puma
     RAW_FIELDS = { "CONTENT_LENGTH" => true, "CONTENT_TYPE" => true }.freeze
     FIELD_NAMES = {}
 
-    METHOD = /\A[A-Z0-9$_]{1,20}\z/n
-    VERSION = /\AHTTP\/[0-9]+\.[0-9]+\z/n
-    TOKEN = /\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/n
-    # no control character and no space; a fragment has no "#" either
-    URI_TEXT = /\A[^\x00-\x20\x7f]*\z/n
-    SCHEME = /\A[A-Za-z][A-Za-z0-9+\-.]*:/n
+    # The bytes that the grammar of the extension takes at each place.
+    METHOD = /\A[A-Z0-9$_.\-]{1,20}\z/n
+    VERSION = /\AHTTP\/[0-9]\.[0-9]\z/n
+    TOKEN = /\A[!#-'*+\-.0-9A-Z^-z|~]+\z/n
+    PATH = /\A\/[!$-;=@-\[\]-_a-z|~\x80-\xff]*\z/n
+    QUERY = /\A[!$-;=?-~\x80-\xff]*\z/n
+    ABSOLUTE = /\A[A-Za-z0-9+\-.]*:[!$-;=?-~\x80-\xff]*\z/n
+    VALUE = /\A[\t\x20-\x7e\x80-\xff]*\z/n
+    BARE_LF = /(?<!\r)\n/n
     HOST_PLAIN = /\A(?:[A-Za-z0-9._~\-]|%[0-9A-Fa-f]{2})+(?::[0-9]*)?\z/n
     HOST_BRACKET = /\A\[[0-9A-Fa-f:.]+\](?::[0-9]*)?\z/n
 
@@ -105,12 +108,19 @@ module Puma
       raise HttpParserError, "Invalid HTTP format, non-ASCII byte in request URI" unless str.ascii_only?
     end
 
-    # A head that is not whole yet: its first bytes are those of a method.
+    # A head that is not whole yet: the lines that are there are checked,
+    # so that a client that sends no HTTP gets its answer at once.
     def check_start(data, len)
-      head = data.byteslice(0, len < 20 ? len : 20)
-      sp = head.index(" ")
-      head = head.byteslice(0, sp) if sp
-      invalid unless head.empty? || METHOD.match?(head)
+      invalid if BARE_LF.match?(data)
+      eol = data.byteindex("\r\n")
+      if eol
+        request_line({}, data.byteslice(0, eol))
+      else
+        head = data.byteslice(0, len < 21 ? len : 21)
+        sp = head.index(" ")
+        head = head.byteslice(0, sp) if sp
+        invalid unless head.empty? || METHOD.match?(head)
+      end
     end
 
     def request_line(env, line)
@@ -122,16 +132,34 @@ module Puma
       meth = line.byteslice(0, a)
       uri = line.byteslice(a + 1, b - a - 1)
       proto = line.byteslice(b + 1, line.bytesize - b - 1)
-      invalid unless METHOD.match?(meth) && VERSION.match?(proto) && !uri.empty?
+      invalid unless METHOD.match?(meth) && VERSION.match?(proto)
       env["REQUEST_METHOD"] = meth
 
       hash = uri.index("#")
       if hash
         frag = uri.byteslice(hash + 1, uri.bytesize - hash - 1)
         uri = uri.byteslice(0, hash)
-        invalid if uri.empty? || frag.include?("#") || !URI_TEXT.match?(frag)
+        invalid unless QUERY.match?(frag)
       end
-      invalid unless URI_TEXT.match?(uri)
+      if uri.start_with?("/")
+        q = uri.index("?")
+        if q
+          path = uri.byteslice(0, q)
+          query = uri.byteslice(q + 1, uri.bytesize - q - 1)
+          invalid unless QUERY.match?(query)
+        else
+          path = uri
+        end
+        invalid unless PATH.match?(path)
+        too_long(path.bytesize, MAX_REQUEST_PATH_LENGTH, "REQUEST_PATH")
+        env["REQUEST_PATH"] = path
+        if query
+          too_long(query.bytesize, MAX_QUERY_STRING_LENGTH, "QUERY_STRING")
+          env["QUERY_STRING"] = query
+        end
+      elsif uri != "*" && !ABSOLUTE.match?(uri)
+        invalid
+      end
       too_long(uri.bytesize, MAX_REQUEST_URI_LENGTH, "REQUEST_URI")
       ascii(uri)
       env["REQUEST_URI"] = uri
@@ -140,30 +168,18 @@ module Puma
         ascii(frag)
         env["FRAGMENT"] = frag
       end
-
-      if uri.start_with?("/")
-        q = uri.index("?")
-        if q
-          path = uri.byteslice(0, q)
-          query = uri.byteslice(q + 1, uri.bytesize - q - 1)
-          too_long(query.bytesize, MAX_QUERY_STRING_LENGTH, "QUERY_STRING")
-          env["QUERY_STRING"] = query
-        else
-          path = uri
-        end
-        too_long(path.bytesize, MAX_REQUEST_PATH_LENGTH, "REQUEST_PATH")
-        env["REQUEST_PATH"] = path
-      elsif uri != "*" && !SCHEME.match?(uri)
-        invalid
-      end
       env["SERVER_PROTOCOL"] = proto
     end
 
+    # The env key of a field name. The first names are kept, as the
+    # extension keeps the common ones; a client cannot grow the table.
     def field_name(name)
-      FIELD_NAMES[name] ||= begin
-        up = name.tr("a-z_\\-", "A-Z,_")
-        (RAW_FIELDS[up] ? up : "HTTP_#{up}").encode("UTF-8").freeze
-      end
+      key = FIELD_NAMES[name]
+      return key if key
+      up = name.tr("a-z_\\-", "A-Z,_")
+      key = (RAW_FIELDS[up] ? up : "HTTP_#{up}").encode("UTF-8").freeze
+      FIELD_NAMES[name.dup.freeze] = key if FIELD_NAMES.size < 256
+      key
     end
 
     def field(env, line)
@@ -173,10 +189,10 @@ module Puma
       invalid unless TOKEN.match?(name)
       too_long(name.bytesize, MAX_FIELD_NAME_LENGTH, "FIELD_NAME")
       value = line.byteslice(colon + 1, line.bytesize - colon - 1)
-      invalid if value.include?("\r") || value.include?("\n")
+      invalid unless VALUE.match?(value)
       too_long(value.bytesize, MAX_FIELD_VALUE_LENGTH, "FIELD_VALUE")
       value = value.sub(/\A[ \t]+/n, "").sub(/[ \t]+\z/n, "")
-      key = FIELD_NAMES.size < 1024 ? field_name(name) : field_name(name).dup
+      key = field_name(name)
       old = env[key]
       if key == "HTTP_HOST"
         raise HttpParserError, "Invalid Host header" if old

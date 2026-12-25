@@ -45,5 +45,15 @@ Dir.mktmpdir do |dir|
   Bundler.require(:default, :development)
   require "csv"
   p CSV::FX
+  # only the groups asked for; a gem whose own require fails is an error
+  Bundler.require(:production)
+  File.write("#{dir}/lib/fx_broken.rb", "require 'fx_not_there'\n")
+  File.write("#{dir}/Gemfile", "gem 'fx_broken', group: :broken\n")
+  Bundler.instance_variable_set(:@definition, nil)
+  begin
+    Bundler.require(:broken)
+  rescue LoadError => e
+    puts e.message
+  end
   Bundler.with_unbundled_env { puts "unbundled" }
 end

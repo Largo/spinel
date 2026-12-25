@@ -176,7 +176,6 @@ module Bundler
     def require(*groups)
       groups = groups.map(&:to_sym)
       groups = [:default] if groups.empty?
-      groups |= [:default]
       setup
       definition.dependencies.each do |dep|
         next if (dep.groups & groups).empty?
@@ -185,13 +184,19 @@ module Bundler
         when false, nil
           next
         when true
+          # A gem with no file of its name is left alone, as in Bundler;
+          # a LoadError of a file that the gem requires is the caller's.
           begin
             Kernel.require dep.name
-          rescue LoadError
-            begin
-              Kernel.require dep.name.tr("-", "/")
-            rescue LoadError
-              nil
+          rescue LoadError => e
+            raise unless missing?(e, dep.name)
+            if dep.name.include?("-")
+              nested = dep.name.tr("-", "/")
+              begin
+                Kernel.require nested
+              rescue LoadError => e
+                raise unless missing?(e, nested)
+              end
             end
           end
         else
@@ -199,6 +204,12 @@ module Bundler
         end
       end
       nil
+    end
+
+    # Whether e says that the file `name` itself is not there.
+    def missing?(e, name)
+      path = e.respond_to?(:path) ? e.path : nil
+      path ? path == name : e.message.end_with?("-- #{name}")
     end
 
     def with_unbundled_env

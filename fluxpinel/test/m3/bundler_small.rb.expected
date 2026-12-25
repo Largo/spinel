@@ -7,4 +7,6 @@ loaded fx_other
 locked 1.0.0
 loaded fx_dev
 :gem
+loaded fx_prod
+cannot load such file -- fx_not_there
 unbundled

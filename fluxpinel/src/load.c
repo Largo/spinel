@@ -1046,7 +1046,7 @@ static int fx_load_once(char *real, const char *extra);
    path under that directory as the end of its own path. The patch runs
    once, right after the file, so the rest of the gem reads the answer. */
 static void fx_gem_patch(const char *real) {
-  static const char *const patched[] = { "concurrent/utility/engine.rb", NULL };
+  static const char *const patched[] = { "concurrent/utility/engine.rb", "nio/selector.rb", NULL };
   if (!real) return;
   const size_t n = strlen(real);
   for (const char *const *p = patched; *p; p++) {
