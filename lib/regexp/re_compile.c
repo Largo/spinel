@@ -1652,23 +1652,12 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 #ifdef RE_UNICODE_CTYPE
 #define RE_PROP_NAME_MAX RE_RANGE_NAME_MAX
 #else
-#define RE_PROP_NAME_MAX 25
+#define RE_PROP_NAME_MAX 32
 #endif
 
 enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_REGIONAL, RE_PROP_RANGE, RE_PROP_IGNORABLE, RE_PROP_XID, RE_PROP_SCRIPT };
 
 #ifdef RE_UNICODE_CTYPE
-/* Default_Ignorable_Code_Point: the first and last codepoint of each run
-   (DerivedCoreProperties.txt). The runs hold unassigned codepoints reserved
-   for the property, so a new Unicode version seldom moves them. */
-static const uint32_t re_prop_ignorable[][2] = {
-  {0x00AD, 0x00AD}, {0x034F, 0x034F}, {0x061C, 0x061C}, {0x115F, 0x1160},
-  {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E},
-  {0x2060, 0x206F}, {0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF},
-  {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFF8}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A},
-  {0xE0000, 0xE0FFF},
-};
-
 /* Look up `norm` in a flat NUL-separated string table (terminated by an empty
    entry), returning its 0-based index or -1 if absent. */
 static int
@@ -1764,6 +1753,15 @@ static const struct {
 } prop_xid[] = {
   { "L Nl", PROP_SPANS(xid_start_add), PROP_SPANS(xid_start_del) },
   { "L NlMnMcNdPc", PROP_SPANS(xid_continue_add), PROP_SPANS(xid_continue_del) },
+};
+
+/* Default_Ignorable_Code_Point, of Unicode 17.0.0: the characters with no
+   glyph of their own, unassigned ones held for such a use among them. */
+static const uint32_t prop_ignorable[][2] = {
+  {0x00AD, 0x00AD}, {0x034F, 0x034F}, {0x061C, 0x061C}, {0x115F, 0x1160}, {0x17B4, 0x17B5},
+  {0x180B, 0x180F}, {0x200B, 0x200F}, {0x202A, 0x202E}, {0x2060, 0x206F}, {0x3164, 0x3164},
+  {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFF8}, {0x1BCA0, 0x1BCA3},
+  {0x1D173, 0x1D17A}, {0xE0000, 0xE0FFF},
 };
 #endif
 
@@ -2028,8 +2026,8 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
       }
     }
     else if (kind == RE_PROP_IGNORABLE) {
-      for (size_t i = 0; i < sizeof(re_prop_ignorable) / sizeof(re_prop_ignorable[0]); i++) {
-        class_add_range(c, set, re_prop_ignorable[i][0], re_prop_ignorable[i][1]);
+      for (size_t i = 0; i < sizeof(prop_ignorable) / sizeof(prop_ignorable[0]); i++) {
+        class_add_range(c, set, prop_ignorable[i][0], prop_ignorable[i][1]);
       }
     }
     else if (kind == RE_PROP_SCRIPT) {

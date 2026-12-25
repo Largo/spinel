@@ -1774,11 +1774,38 @@ static void fx_gem_of_feature(const char *feature) {
   }
   free(buf);
 }
+static int fx_feature_running(const char *feat);
 static sp_RbVal fx_require_lib_run(const char *name);
 static sp_RbVal fx_require_lib(const char *name) {
   sp_RbVal r = fx_require_lib_run(name);
   fx_gem_of_feature(name);
   return r;
+}
+
+/* Whether a library of Fluxpinel or of spinel that has run, or runs now,
+   provides the feature: a directory that $LOAD_PATH got since (the rexml
+   gem, which another gem activated) does not load it a second time, over
+   the first. Their directories are as the last ones of $LOAD_PATH, which
+   CRuby asks for a loaded feature before it looks for a file. */
+static int fx_feature_bundled(const char *name) {
+  if (name[0] == '/' || name[0] == '.' || name[0] == '~') return 0;
+  sp_StrArray *feats = sp_get_loaded_features();
+  size_t l = strlen(name), top = strcspn(name, "/");
+  if (l > 3 && !strcmp(name + l - 3, ".rb")) l -= 3;
+  if (top > l) top = l;
+  const char *at[2] = { NULL, NULL };
+  SP_GC_ROOT_STR(at[0]);
+  SP_GC_ROOT_STR(at[1]);
+  at[0] = sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)l, name);
+  at[1] = sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)top, name, (int)l, name);
+  for (int i = 0; feats && i < 2; i++) {
+    if (fx_feature_listed(feats, at[i]) || fx_feature_running(at[i])) return 1;
+    char *real = fx_path_embedded(at[i]) ? NULL : realpath(at[i], NULL);
+    int had = real && strcmp(real, at[i]) && (fx_feature_listed(feats, real) || fx_feature_running(real));
+    free(real);
+    if (had) return 1;
+  }
+  return 0;
 }
 
 static sp_RbVal fx_require_lib_run(const char *name) {
@@ -1787,7 +1814,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
                                          "io/wait", "rbconfig", "rubygems", "rubygems/version", "rubygems/requirement",
                                          "rubygems/platform", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
-  if (fx_loaded_wait(fx_feature_in_path, name)) return sp_box_bool(0);
+  if (fx_loaded_wait(fx_feature_in_path, name) || fx_loaded_wait(fx_feature_bundled, name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1798,6 +1825,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
      time, whose package is a stub (forwardable) */
   char *own = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
   if (own) {
+    int cx = fx_cext_require_built(name);
+    if (cx >= 0) {
+      free(own);
+      return sp_box_bool(cx);
+    }
     if (!fx_load_once(own, NULL)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -2151,19 +2183,24 @@ static void fx_require_exact(const char *path) {
 
 #undef FX_IS
 
-/* Whether the class or module k is one of a package of spinel or of lib/
-   of Fluxpinel: a native class, or one with a method from those files. */
+/* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
+static int fx_library_code(const pm_node_t *n) {
+  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  const char *path = fx_source_of(n)->real;
+  for (int d = 0; path && d < 3; d++)
+    if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+  return 0;
+}
+
+/* Whether the class or module k is one of those files: a native class, or
+   one with a method from there. */
 static int fx_library_class(const FxClass *k) {
   if (k->native) return 1;
   const FxMethodTable *tables[] = { &k->methods, &k->smethods };
-  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
   for (int t = 0; t < 2; t++)
     for (int i = 0; i < tables[t]->n; i++) {
       const FxMethod *m = tables[t]->items[i];
-      if (m->kind != FX_M_DEF || !m->def) continue;
-      const char *path = fx_source_of(&m->def->base)->real;
-      for (int d = 0; path && d < 3; d++)
-        if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+      if (m->kind == FX_M_DEF && m->def && fx_library_code(&m->def->base)) return 1;
     }
   return 0;
 }
