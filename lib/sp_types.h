@@ -533,13 +533,16 @@ static inline sp_int sp_FloatArray_cap(const sp_FloatArray *a) { return SP_LIKEL
 /* (the buffer has its front word already when n is SP_TCAP_BIG or more) */
 static inline void sp_IntArray_cap_set(sp_IntArray *a, sp_int n) { if (SP_LIKELY(n < SP_TCAP_BIG)) a->capq = (uint32_t)n; else { a->capq = SP_TCAP_ESC; SP_TCAP_FRONT(a->data) = n; } }
 /* (a Float array's buffer holds cap + head slots, SP_ARR_BUF: that sum says which form it has) */
-static inline void sp_FloatArray_cap_set(sp_FloatArray *a, sp_int n) { if (SP_LIKELY(n + a->head < SP_TCAP_BIG)) a->capq = (uint32_t)n; else { a->capq = SP_TCAP_ESC; SP_TCAP_FRONT(a->data - a->head) = n; } }
+static inline void sp_FloatArray_cap_set(sp_FloatArray *a, sp_int n) { if (SP_LIKELY(n < SP_TCAP_BIG)) a->capq = (uint32_t)n; else { a->capq = SP_TCAP_ESC; SP_TCAP_FRONT(a->data - a->head) = n; } }
 #define SP_TCAP(a) _Generic((a), sp_IntArray *: sp_IntArray_cap, const sp_IntArray *: sp_IntArray_cap, \
                                  sp_FloatArray *: sp_FloatArray_cap, const sp_FloatArray *: sp_FloatArray_cap)(a)
 #define SP_TCAP_SET(a, n) _Generic((a), sp_IntArray *: sp_IntArray_cap_set, sp_FloatArray *: sp_FloatArray_cap_set)((a), (n))
 /* SP_ARR_BUF_CAP and SP_ARR_REBASE for a Float array, and the step of
    `data` by n slots (a shift's, or back for an unshift): head follows and
-   the buffer stays where it is, so the capacity keeps its form */
+   the buffer stays where it is. The buffer has its front word when
+   SP_FA_BUF_CAP is SP_TCAP_BIG or more; the field goes by the capacity
+   left behind `data` alone, so that SP_TARR_FULL never reads a buffer
+   with a head as roomier than it is. */
 #define SP_FA_BUF_CAP(a) (SP_TCAP(a) + (a)->head)
 #define SP_FA_REBASE(a) do { sp_int _fa_c = SP_FA_BUF_CAP(a); memmove(SP_ARR_BUF(a), (a)->data, sizeof *(a)->data * (size_t)(a)->len); \
                              (a)->data = SP_ARR_BUF(a); (a)->head = 0; SP_TCAP_SET((a), _fa_c); } while (0)

@@ -746,7 +746,7 @@ sp_int sp_IntArray_rindex(sp_IntArray*a,sp_int v){
   for(sp_int i=a->len-1;i>=0;i--) if(d[i]==v&&!sp_IntArray_elem_nil(a,i)) return i;
   return -1;
 }
-sp_oint sp_IntArray_delete_at_o(sp_IntArray*a,sp_int i){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("delete_at");if(i<0)i+=a->len;if(i<0||i>=a->len)return sp_oint_nil();if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);return sp_oint_nil();}sp_oint v=sp_IntArray_oget(a,i);if(i==0){if(SP_UNLIKELY(v.nil))sp_IntArray_clr_nil(a,a->start);a->start++;a->len--;return v;}sp_int tail=a->len-1-i;if(tail>0){memmove(a->data+a->start+i,a->data+a->start+i+1,sizeof(sp_int)*(size_t)tail);if(SP_UNLIKELY(a->nilbits)){sp_nilbit_clr(a->nilbits,a->start+i);SP_NILBITS_MOVE_A(a, SP_TCAP(a), a->start+i+1, a->start+i, tail);}}else if(SP_UNLIKELY(v.nil)){sp_IntArray_clr_nil(a,a->start+i);}a->len--;return v;}
+sp_oint sp_IntArray_delete_at_o(sp_IntArray*a,sp_int i){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("delete_at");if(i<0)i+=a->len;if(i<0||i>=a->len)return sp_oint_nil();if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);return sp_oint_nil();}sp_oint v=sp_IntArray_oget(a,i);if(i==0){if(SP_UNLIKELY(a->start==INT32_MAX))sp_IntArray_rebase(a);if(SP_UNLIKELY(v.nil))sp_IntArray_clr_nil(a,a->start);a->start++;a->len--;return v;}sp_int tail=a->len-1-i;if(tail>0){memmove(a->data+a->start+i,a->data+a->start+i+1,sizeof(sp_int)*(size_t)tail);if(SP_UNLIKELY(a->nilbits)){sp_nilbit_clr(a->nilbits,a->start+i);SP_NILBITS_MOVE_A(a, SP_TCAP(a), a->start+i+1, a->start+i, tail);}}else if(SP_UNLIKELY(v.nil)){sp_IntArray_clr_nil(a,a->start+i);}a->len--;return v;}
 sp_oint sp_IntArray_delete_o(sp_IntArray*a,sp_int v){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("delete");if(a->frozen){if(sp_IntArray_index(a,v)>=0)sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);return sp_oint_nil();}sp_int w=0;if(SP_UNLIKELY(a->nilbits)){sp_oint*p=ia_pack(a);for(sp_int i=0;i<a->len;i++)if(p[i].nil||p[i].v!=v)p[w++]=p[i];sp_int d=a->len-w;ia_unpack(a,p,w);return d>0?sp_oint_of(v):sp_oint_nil();}for(sp_int i=0;i<a->len;i++){if(a->data[a->start+i]!=v){a->data[a->start+w]=a->data[a->start+i];w++;}}sp_int d=a->len-w;a->len=w;return d>0?sp_oint_of(v):sp_oint_nil();}  /* CRuby: nil when absent */
 sp_bool sp_IntArray_delete_nil(sp_IntArray*a){
   SP_GC_ROOT(a);
@@ -870,6 +870,7 @@ void sp_IntArray_unshift(sp_IntArray*a,sp_int v){
   if(a->start>0){a->start--;a->data[a->start]=v;a->len++;return;}
   if(a->len>SP_TCAP(a)/2||a->len+1>SP_TCAP(a))sp_IntArray_set_cap(a,sp_array_grown_cap(SP_TCAP(a)));
   sp_int pad=(SP_TCAP(a)-a->len+1)/2;
+  if(pad>INT32_MAX)pad=INT32_MAX;   /* start is 32 bits */
   if(a->len>0){
     memmove(a->data+pad,a->data,sizeof(sp_int)*(size_t)a->len);
     if(SP_UNLIKELY(a->nilbits))SP_NILBITS_MOVE_A(a,SP_TCAP(a),0,pad,a->len);
