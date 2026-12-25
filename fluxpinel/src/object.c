@@ -34,7 +34,7 @@ static unsigned fx_methods_gen = 1;
    number of a class, not by its address, which the next singleton class can
    have (fx_singleton_new). */
 static unsigned fx_lookup_gen = 1;
-static unsigned fx_class_uids;
+static uint64_t fx_class_uids;
 
 /* Whether k is the singleton class of an object with no class below it. */
 static inline int fx_class_leaf(const FxClass *k) { return k->singleton && !k->attached && !k->under; }
@@ -408,7 +408,7 @@ static SP_NOINLINE int fx_undef_in_slow(const FxClass *k, sp_sym name, int singl
    program that undefines a common name in one class (a proxy class does so
    with most names) has the question at each call of the name. */
 static struct {
-  unsigned uid;
+  uint64_t uid;
   sp_sym name;
   unsigned gen;
   signed char undef[2];   /* for an instance and for the class itself, -1: not asked yet */
@@ -1024,7 +1024,14 @@ static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a) {
 static FxClass *fx_class_by_id(sp_int cls_id) {
   if (cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses) return L.classes[cls_id - FX_CLS_BASE];
   int i = -100 - (int)cls_id;
-  if (i >= 0 && i < FX_NBUILTIN_CLASSES) return fx_builtin(fx_builtin_class_names[i]);
+  if (i >= 0 && i < FX_NBUILTIN_CLASSES) {
+    /* (a class that is there stays; one that waits for its library is asked again) */
+    static FxClass *kept[FX_NBUILTIN_CLASSES];
+    return kept[i] ? kept[i] : (kept[i] = fx_builtin(fx_builtin_class_names[i]));
+  }
+  /* most ids below the table count the builtin classes (fx_builtin) */
+  const sp_int at = FX_EXC_CLS_BASE - cls_id;
+  if (at >= 0 && at < L.nbuiltins && L.builtins[at]->cls_id == cls_id) return L.builtins[at];
   /* a class that only the runtime names, or a class of the kernel (host.c) */
   for (int j = 0; (cls_id <= FX_EXC_CLS_BASE || fx_kernel_cls(cls_id)) && j < L.nbuiltins; j++)
     if (L.builtins[j]->cls_id == cls_id) return L.builtins[j];
@@ -1502,8 +1509,15 @@ static FxClass *fx_singleton_new(FxClass *base) {
   return k;
 }
 
+/* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
+   have no such object, and this spares their values the search of fx_weak. */
+static uint64_t fx_singleton_ids[64];
+static uint64_t *fx_singleton_word(sp_int id) { return &fx_singleton_ids[(unsigned)id >> 6 & 63]; }
+static uint64_t fx_singleton_bit(sp_int id) { return (uint64_t)1 << ((unsigned)id & 63); }
+
 static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (!create && !(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) return NULL;
   const FxWeak *had = fx_weak_find(v.v.p);
   if (had && had->k) return had->k;
   if (!create) return NULL;
@@ -1525,6 +1539,10 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
     k->fast = 1;
   }
   fx_weak_at(v)->k = k;
+  /* (a value of a subclass of String, Array or Hash comes with the id of the builtin class or with its own) */
+  *fx_singleton_word(v.cls_id) |= fx_singleton_bit(v.cls_id);
+  *fx_singleton_word(base->cls_id) |= fx_singleton_bit(base->cls_id);
+  *fx_singleton_word(base->inst_id) |= fx_singleton_bit(base->inst_id);
   return k;
 }
 
@@ -1611,12 +1629,13 @@ static int fx_hook_bsub_cls(sp_RbVal v);
    and fx_builtin answers its first class of a name. An instance of a
    subclass of Array, Hash or String (fx_bsub_tail) is not asked here. */
 static FxClass **fx_class_kept(sp_RbVal v) {
-  static FxClass *kept[7];
+  static FxClass *kept[9];
   switch (v.tag) {
   case SP_TAG_INT: return &kept[0];
   case SP_TAG_FLT: return &kept[1];
   case SP_TAG_SYM: return &kept[2];
   case SP_TAG_NIL: return &kept[3];
+  case SP_TAG_BOOL: return &kept[v.v.b ? 8 : 7];
   case SP_TAG_OBJ:
     if (sp_bsub_cls_fn != fx_hook_bsub_cls) return NULL;   /* a kernel's hook can name a subclass */
     switch (v.cls_id) {
@@ -1635,6 +1654,11 @@ static FxClass *fx_class_of(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(v);
     if (k && k->mod_class) return k->mod_class;
+    if (k && k->cls_id >= FX_CLS_BASE) {
+      static FxClass *kept[2];
+      FxClass **of = &kept[k->is_module != 0];
+      return *of ? *of : (*of = fx_builtin(k->is_module ? "Module" : "Class"));
+    }
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
@@ -2136,7 +2160,7 @@ static SP_NOINLINE FxMethod *fx_find_method_slow(const FxClass *c, sp_sym name) 
 #define FX_MCACHE_SIZE 4096
 #define FX_MCACHE_AT(c, name) (((c)->uid * 2654435769u >> 7 ^ (size_t)(name) * 2654435761u) & (FX_MCACHE_SIZE - 1))
 static struct {
-  unsigned uid;
+  uint64_t uid;
   sp_sym name;
   unsigned gen;
   FxMethod *m;
@@ -2172,7 +2196,7 @@ static SP_NOINLINE FxMethod *fx_find_smethod_slow(const FxClass *c, sp_sym name)
 
 /* The cache of the class methods, as fx_mcache for the instance methods. */
 static struct {
-  unsigned uid;
+  uint64_t uid;
   sp_sym name;
   unsigned gen;
   FxMethod *m;
@@ -2284,7 +2308,7 @@ static int fx_is_a(sp_RbVal v, const FxClass *k) {
   const FxClass *of = sk ? fx_meta_of(sk) : fx_lookup_class(v);
   if (of == k && !k->chain->bare) return 1;
   /* a class can have tens of modules, and the answer is kept as a lookup is */
-  static struct { unsigned of, k, gen; int is; } kept[4096];
+  static struct { uint64_t of, k; unsigned gen; int is; } kept[4096];
   const size_t i = (of->uid * 2654435769u >> 7 ^ k->uid * 2246822519u >> 9) & 4095;
   if (kept[i].gen == fx_lookup_gen && kept[i].of == of->uid && kept[i].k == k->uid) return kept[i].is;
   int is = 0;
@@ -3268,7 +3292,16 @@ static sp_RbVal fx_strsub_bare_copy(sp_RbVal v, const FxStrSub *from) {
    with none): the bytes of String.new with the same arguments. */
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal plain = fx_send_b(fx_class_box(fx_builtin("String")), "new", argc, argv, blk);
+  /* the common call: one plain String, which String.new would copy first */
+  static sp_sym init = -1;
+  if (init < 0) init = sp_sym_intern("initialize");
+  FxClass *str = fx_builtin("String");
+  if (argc == 1 && !blk && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_STRBUF && argv[0].v.p &&
+      !fx_bsub_tail(argv[0]) && !fx_find_smethod(str, sp_sym_intern("new")) && !fx_find_method(str, init)) {
+    fx_strsub_fill(v, argv[0]);
+    return;
+  }
+  sp_RbVal plain = fx_send_b(fx_class_box(str), "new", argc, argv, blk);
   SP_GC_ROOT_RBVAL(plain);
   fx_strsub_fill(v, plain);
 }
@@ -5608,7 +5641,8 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     for (sp_int j = 0; j < n; j++) {
       const sp_int at = fo->iv_order ? fo->iv_order->data[fo->iv_order->start + j] : j;
       if (at < 0 || at >= fc->nivars || at >= fo->iv->len || fx_ivar_gone(fo->iv->data[at])) continue;
-      fx_ivar_set(dv, fc->ivars[at], fo->iv->data[at]);
+      /* (on the holder: a hook can have frozen the class) */
+      fx_ivar_set(to, fc->ivars[at], fo->iv->data[at]);
     }
   }
   fx_copy_added(dv, &d->methods);
