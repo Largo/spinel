@@ -264,6 +264,8 @@ static sp_RbVal fx_cext_catch(sp_RbVal tag, sp_RbVal (*body)(void *), void *ctx)
   sp_proc_home *const ret_head = sp_proc_ret_head;
   const int depth = fx_fs()->depth, lock = fx_lock_depth();
   FxCextFrame *const frame = fx_fs()->cext;
+  const int rescues = sp_rescue_sp;
+  void *const cause = sp_inflight_cause;
   sp_catch_top++;
   if (setjmp(sp_catch_stack[sp_catch_top - 1]) == 0) {
     sp_RbVal r = body(ctx);
@@ -273,6 +275,8 @@ static sp_RbVal fx_cext_catch(sp_RbVal tag, sp_RbVal (*body)(void *), void *ctx)
   sp_catch_top--;
   sp_gc_nroots = sp_catch_rootmark[sp_catch_top];
   sp_proc_ret_head = ret_head;
+  sp_rescue_sp = rescues;
+  sp_inflight_cause = cause;
   sp_RbVal r = sp_catch_val[sp_catch_top];
   SP_GC_ROOT_RBVAL(r);
   fx_lock_set_depth(lock);

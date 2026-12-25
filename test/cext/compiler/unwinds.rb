@@ -54,3 +54,20 @@ end
   end
   p got, log
 end
+
+# what leaves a rescue on its way into C is handled no more, however often it does
+def from_rescue
+  begin
+    raise "inner"
+  rescue
+    yield
+  end
+end
+def returned = CextUnwinds.swallowed([]) { |_| from_rescue { return 1 } }
+1100.times do
+  CextUnwinds.swallowed([]) { |_| from_rescue { raise "outer" } }
+  CextUnwinds.rescue_all([]) { |_| from_rescue { raise "outer" } }
+  catch(:tag) { CextUnwinds.swallowed([]) { |_| from_rescue { throw :tag } } }
+  returned
+end
+p $!
