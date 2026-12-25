@@ -87,10 +87,17 @@ static int fx_file_write(int bin, int argc, sp_RbVal *argv, sp_RbVal *out) {
     return 1;
   }
   if (argc == 4) return 0;
-  if (argc == 2 || argv[2].tag == SP_TAG_NIL) { *out = sp_box_int(bin ? sp_file_write_raw(path, data) : sp_file_write(path, data)); return 1; }
+  if (argc == 2 || argv[2].tag == SP_TAG_NIL) {
+    sp_int n;
+    FX_UNLOCKED(n = bin ? sp_file_write_raw(path, data) : sp_file_write(path, data));   /* (an open in the default encodings waits for a FIFO) */
+    *out = sp_box_int(n);
+    return 1;
+  }
   if (!fx_is_kwargs(argv[2])) {
     sp_oint off = sp_oint_of(sp_poly_arg_int_chk(argv[2]));
-    *out = sp_box_int(bin ? sp_file_binwrite_from(path, data, off) : sp_file_write_from(path, data, off));
+    sp_int n;
+    FX_UNLOCKED(n = bin ? sp_file_binwrite_from(path, data, off) : sp_file_write_from(path, data, off));
+    *out = sp_box_int(n);
     return 1;
   }
   if (!fx_kwargs_only(argv[2], keys)) return 0;
