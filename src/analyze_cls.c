@@ -7130,13 +7130,17 @@ static int cf_new_exec(CF *f, int id, int procs) {
   if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return procs || cf_exec_call(f, "new");
   const char *rn = nt_str(nt, r, "name");
   if (!rn) return procs || cf_exec_call(f, "new");
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].name || !sp_streq(c->classes[k].name, rn) || c->classes[k].def_node < 0) continue;
+  /* (the class the constant resolves to: two classes of one last name, A::Builder and B::Builder, are not kept under it) */
+  int k = const_node_class_ref(c, r);
+  for (int i = 0; k < 0 && i < c->nclasses; i++)
+    if (c->classes[i].name && sp_streq(c->classes[i].name, rn)) k = i;
+  if (k >= 0 && c->classes[k].def_node >= 0) {
     if (comp_cmethod_in_chain(c, k, "new", NULL) >= 0) return procs || cf_exec_call(f, "new");
     int im = comp_method_in_chain(c, k, "initialize", NULL);
     if (im >= 0) return f->exec_esc[im];
-    break;
   }
+  /* (a constant that is no class known here, one held by a value: by name, as a receiver that is no constant) */
+  else if (k == CLASS_REF_NONE && !is_builtin_reopen(rn) && !const_node_builtin_name(c, r)) return procs || cf_exec_call(f, "new");
   if (sp_streq(rn, "Enumerator") || sp_streq(rn, "Thread") || sp_streq(rn, "Fiber")) return 0;
   return procs;
 }
