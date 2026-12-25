@@ -205,36 +205,44 @@ static inline int sp_cext_traced_p(sp_RbVal v) {
     return !((held >> v.tag) & 1);
 }
 static inline sp_RbVal sp_cext_traced(sp_RbVal v) {
-    if (sp_cext_traced_p(v)) return v;
-    return sp_box_nil();
+    if (!sp_cext_traced_p(v)) return sp_box_nil();
+#if defined(__GNUC__) && UINTPTR_MAX > UINT32_MAX
+    /* The payload goes through a register: a copy of the value as one load of sixteen bytes waits for the two stores of
+     * eight that wrote it, where it is the result of the call before (sp_cext_rbval_word). */
+    __asm__("" : "+r"(v.v.p));
+#endif
+    return v;
 }
 /* The VALUE of a value its caller keeps alive across the call (an argument, the
  * receiver): nothing is pinned for it. */
 VALUE sp_cext_value_lent(sp_RbVal v);
-static inline VALUE sp_cext_value_borrowed(sp_RbVal v) {
+/* nil, true, false, a Symbol, and what the arms of sp_cext_value_borrowed do not take */
+static inline VALUE sp_cext_value_borrowed_rest(sp_RbVal v) {
+#ifdef SP_CEXT_DIRECT
+    if (v.tag == SP_TAG_NIL) return Qnil;
+    if (v.tag == SP_TAG_BOOL) return v.v.b ? Qtrue : Qfalse;
+    if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
+#endif
+    return sp_cext_value_lent(v);
+}
+/* Always inline: a class for a receiver is then a constant, and an Integer or a Float two tests. */
+static inline SP_ALWAYS_INLINE VALUE sp_cext_value_borrowed(sp_RbVal v) {
 #ifdef SP_CEXT_DIRECT
     if (v.tag == SP_TAG_INT) {
         if (SP_LIKELY(v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)) return LONG2FIX(v.v.i);
-        return sp_cext_value_lent(v);
-    }
-    switch (v.tag) {
-    case SP_TAG_OBJ:
+    } else if (v.tag == SP_TAG_OBJ) {
         if (SP_LIKELY(sp_cext_direct_obj_p(v)) &&
             SP_LIKELY((*sp_cext_stamp_word(v.v.p) & SP_CEXT_STAMP_MASK) == sp_cext_stamp_of(SP_CEXT_STAMP_OBJ, v.cls_id)))
             return (VALUE)(uintptr_t)v.v.p;
-        break;
-    case SP_TAG_NIL: return Qnil;
-    case SP_TAG_BOOL: return v.v.b ? Qtrue : Qfalse;
-    case SP_TAG_SYM: return ID2SYM(v.v.i);
-    case SP_TAG_FLT: { VALUE f; if (SP_LIKELY(sp_cext_flonum_of((double)v.v.f, &f))) return f; break; }
-    case SP_TAG_CLASS:
+    } else if (v.tag == SP_TAG_FLT) {
+        VALUE f;
+        if (SP_LIKELY(sp_cext_flonum_of((double)v.v.f, &f))) return f;
+    } else if (v.tag == SP_TAG_CLASS) {
         if (v.cls_id != SP_CLASS_BY_NAME && (sp_int)v.cls_id == v.v.i && !sp_cext_live)
             return ((VALUE)(uint32_t)v.cls_id << 8) | SP_CEXT_CLASS_FLAG;
-        break;
-    default: break;
     }
 #endif
-    return sp_cext_value_lent(v);
+    return sp_cext_value_borrowed_rest(v);
 }
 #ifdef SP_CEXT_DIRECT
 /* An sp_RbVal with its tag and class id written as one word. A caller that

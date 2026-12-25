@@ -205,36 +205,45 @@ inline copy, which answer alike.
 ## Cost
 
 x86-64, gcc 13, a micro-extension, 20 million calls, ns per call, the best of
-three runs. The first column is the argument Array, the `setjmp` frame and the
+five runs. The first column is the argument Array, the `setjmp` frame and the
 handle table, measured in an earlier run. The second is direct values with
 every accessor a call.
 
 | call | handles | direct values | now | CRuby 4.0.6 |
 |---|---|---|---|---|
-| empty method | 51.3 | 3.3 | 2.4 | 18.0 |
-| `add(Integer, Integer)` | 66.5 | 10.4 | 3.1 | 20.8 |
-| `fadd(Float, Float)` | 168.1 | 20.2 | 6.8 | 22.7 |
-| `slen(String)` | 76.9 | 9.2 | 4.5 | 22.8 |
-| `sbyte(String, Integer)` | 86.1 | 13.6 | 4.3 | 24.2 |
-| `asum(Array)`, per element | 10.6 | 5.1 | 1.5 | 3.2 |
+| empty method | 51.3 | 3.4 | 2.4 | 18.1 |
+| `add(Integer, Integer)` | 66.5 | 10.9 | 2.9 | 19.8 |
+| `fadd(Float, Float)` | 168.1 | 21.4 | 6.4 | 22.5 |
+| `slen(String)` | 76.9 | 9.7 | 5.1 | 21.1 |
+| `sbyte(String, Integer)` | 86.1 | 14.3 | 5.0 | 24.2 |
+| `asum(Array)`, per element | 10.6 | 5.3 | 2.1 | 3.2 |
+
+The methods of a TypedData object, whose receiver the call keeps in its frame:
+
+| call | now | CRuby 4.0.6 |
+|---|---|---|
+| `point.name`, a VALUE of the struct | 5.0 | 23.2 |
+| `point.bump(Integer)` | 5.3 | 21.6 |
+| `point.x`, a double, added up | 11.2 | 21.7 |
+| `point.dot(point)`, added up | 12.4 | 24.3 |
+| `point.each { }`, two `rb_yield` | 79.4 | 79.3 |
+| `Point.new(Float, Float, String)` | 63.3 | 124.7 |
 
 The same empty C function called through a pointer from a C loop takes 1.05 ns
 there, and `add` 1.3 ns, or 1.5 ns when each result is the next argument. An
 empty call from Ruby adds the loop's own signal check, the test of the result,
 and the bookkeeping: the errinfo and init checks, the arena position, the
-depth, the block and the root count. Each of those is a load, a store or a
-compare that nothing waits for, and all of them together are about 0.3 ns.
-`add` with arguments that do not depend on the call before costs the same as an
-empty method. In the table its result is
-the next call's argument, so the loop waits for the value to go through the
+depth, the block and the root count. In the table the result of `add` is the
+next call's argument, so the loop waits for the value to go through the
 caller's variable in memory, the encoding, the C function and the decoding;
-`fadd` waits for the flonum shifts and the addition as well. `slen` and `sbyte`
-have an argument the collector traces, so they fill a GC frame, and the
-table's loop adds their result to a sum.
+`fadd` waits for the flonum shifts and the addition as well.
 
-`sp_cext_rbval_fast` writes the tag and class id of the result as one word
-(`sp_cext_rbval_word`). Written as two, they stalled the load that reads them
-back as one for the next call, which cost the chained `add` 3.5 ns.
+That variable is why two helpers copy a value the way they do. The result's tag
+and class id are written as one word (`sp_cext_rbval_word`), for the next call
+reads them as one, and `sp_cext_traced` copies an argument in two halves: a load
+that covers two stores waits until both have left the core. The two together
+took 7 ns off the chained `add`. `sp_cext_value_borrowed` is always inline: left
+to the compiler, each argument of a larger program was a call of its own.
 
 ## For extension authors
 
