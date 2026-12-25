@@ -7628,10 +7628,14 @@ void sp_File_ungetbyte(sp_File *f, sp_int byte) {
 }
 /* IO#binmode?: true after #binmode, or for a handle opened in binary mode.
    A socket is binary too, as CRuby's is (its encoding is BINARY). */
+static sp_bool sock_binmode(sp_File *f) { return !sp_io_popen_both(f); }
 sp_bool sp_File_binmode_p(sp_File *f) {
   SP_IO_OPEN(f);
-  if (f->bin_flag || (f->is_sock && !sp_io_popen_both(f))) return 1;
-  return f->mode && strchr(f->mode, 'b') != NULL;   /* (the mode has no encoding in it, sp_File_open_perm) */
+  if (f->bin_flag) return 1;
+  if (f->is_sock) return sock_binmode(f);
+  /* (each_char asks this for each character; the mode has no encoding in it, sp_File_open_perm) */
+  if (f->mode) for (const char *m = f->mode; *m; m++) if (*m == 'b') return 1;
+  return 0;
 }
 /* binmode makes the external encoding ASCII-8BIT again, whatever an earlier
    #set_encoding chose */
