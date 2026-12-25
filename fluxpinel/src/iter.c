@@ -3562,7 +3562,6 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
         sp_RbVal cv = sp_box_obj(cp, SP_BUILTIN_METHOD);
         SP_GC_ROOT_RBVAL(cv);
         fx_class_set_super(fx_singleton_of(cv, 1), sg);
-        fx_methods_gen++;
       }
       if (sp_gc_is_frozen(r.v.p)) sp_gc_freeze(cp);
     }
