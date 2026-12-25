@@ -1,6 +1,7 @@
 #ifndef SP_CEXT_H
 #define SP_CEXT_H
 #include <ruby.h>
+#include <ruby/spinel_direct.h>
 #include "sp_gc.h"
 #include "sp_alloc.h"
 #include "sp_proc.h"
@@ -11,8 +12,7 @@
  * a foreign pointer, a class known by name only, an Integer past a Fixnum, a
  * Float no flonum holds) keep a canonical handle, told apart by the top bit.
  * -DSP_CEXT_NO_DIRECT, or any other target, keeps a handle for every object. */
-#if !defined(SP_CEXT_NO_DIRECT) && INTPTR_MAX == INT64_MAX && \
-    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#ifdef SP_CEXT_DIRECT_VALUES   /* include/ruby/spinel_direct.h: the encoding, shared with an extension's inline accessors */
 #define SP_CEXT_DIRECT 1
 #endif
 sp_RbVal sp_cext_object_class(sp_RbVal);
@@ -72,6 +72,9 @@ void sp_cext_lock_resume(unsigned);
 int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
+typedef struct { int kind, target, exc_top; void *home; } sp_cext_unwind;
+sp_cext_unwind sp_cext_unwind_take(void);
+void sp_cext_unwind_go_on(sp_cext_unwind) __attribute__((noreturn));
 extern SP_TLS void *sp_cext_current_block;
 extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
@@ -174,21 +177,9 @@ extern sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *);
 /* ---- Direct values and the compiled call (no bridge function between a
  * Ruby call site and the C function it names) ---- */
 #ifdef SP_CEXT_DIRECT
-#define SP_CEXT_HANDLE_BIT ((VALUE)1 << 63)
-#define SP_CEXT_CLASS_FLAG ((VALUE)0x1c)   /* a class by its id: (id << 8) | 0x1c */
-#define SP_CEXT_STAMP_MASK 0xffffffu
-#define SP_CEXT_STAMP_OBJ 1u
-#define SP_CEXT_STAMP_BIGINT 2u
-#define SP_CEXT_FLONUM_ZERO ((VALUE)0x8000000000000002)
 static inline uint32_t *sp_cext_stamp_word(const void *object) {
     return &((sp_gc_hdr *)(uintptr_t)object - 1)->guard;
 }
-/* tag and class of an sp_RbVal the header can name: kind in bits 0..3, the
- * class id (20 bits, signed) above it */
-static inline uint32_t sp_cext_stamp_of(uint32_t kind, int cls_id) {
-    return kind | (((uint32_t)cls_id & 0xfffffu) << 4);
-}
-static inline int sp_cext_stamp_cls(uint32_t stamp) { return (int32_t)(stamp << 8) >> 12; }
 /* a value whose object has a header to stamp: every object but the ones the
  * collector does not trace by address, with a class id the stamp holds. An
  * Enumerator::Yielder is its generator's Fiber under a second class: the
@@ -196,27 +187,6 @@ static inline int sp_cext_stamp_cls(uint32_t stamp) { return (int32_t)(stamp << 
 static inline int sp_cext_direct_obj_p(sp_RbVal v) {
     return v.v.p && v.cls_id != SP_BUILTIN_FOREIGN_PTR && v.cls_id != SP_BUILTIN_REGEX && v.cls_id != SP_BUILTIN_YIELDER &&
            (unsigned)(v.cls_id + 0x80000) < 0x100000u;
-}
-/* a VALUE that is an object's address */
-static inline int sp_cext_direct_value_p(VALUE v) { return (v & 7) == 0 && (intptr_t)v > (intptr_t)Qnil; }
-/* CRuby's flonum: the doubles whose exponent's top three bits are 011 or 100,
- * rotated so the low bits read 10, and +0.0 */
-static inline int sp_cext_flonum_of(double d, VALUE *out) {
-    union { double d; VALUE v; } t; t.d = d;
-    int bits = (int)((t.v >> 60) & 0x7);
-    if (t.v != (VALUE)0x3000000000000000 && !((bits - 3) & ~0x01)) {
-        t.v = (t.v << 3) | (t.v >> 61);
-        *out = (t.v & ~(VALUE)0x01) | 0x02; return 1;
-    }
-    if (t.v == 0) { *out = SP_CEXT_FLONUM_ZERO; return 1; }
-    return 0;
-}
-static inline double sp_cext_flonum_value(VALUE v) {
-    if (v == SP_CEXT_FLONUM_ZERO) return 0.0;
-    union { double d; VALUE v; } t;
-    VALUE x = (2 - (v >> 63)) | (v & ~(VALUE)0x03);
-    t.v = (x >> 3) | (x << 61);
-    return t.d;
 }
 typedef struct sp_cext_arena_blk {
     struct sp_cext_arena_blk *next, *prev;   /* every context's arena, for the collector */
@@ -227,45 +197,75 @@ extern SP_TLS sp_cext_arena_blk *sp_cext_arena_cur;
 extern SP_TLS size_t sp_cext_arena_depth;
 #endif
 
+/* An argument a compiled call keeps for the collector while C runs: a value
+ * that names something on the heap as it is, and nil in place of one that
+ * holds itself (an Integer, a Float, a Symbol, nil, true, false). */
+static inline int sp_cext_traced_p(sp_RbVal v) {
+    const unsigned held = 1u << SP_TAG_INT | 1u << SP_TAG_FLT | 1u << SP_TAG_BOOL | 1u << SP_TAG_NIL | 1u << SP_TAG_SYM;
+    return !((held >> v.tag) & 1);
+}
+static inline sp_RbVal sp_cext_traced(sp_RbVal v) {
+    if (!sp_cext_traced_p(v)) return sp_box_nil();
+#if defined(__GNUC__) && UINTPTR_MAX > UINT32_MAX
+    /* The payload goes through a register: a copy of the value as one load of sixteen bytes waits for the two stores of
+     * eight that wrote it, where it is the result of the call before (sp_cext_rbval_word). */
+    __asm__("" : "+r"(v.v.p));
+#endif
+    return v;
+}
 /* The VALUE of a value its caller keeps alive across the call (an argument, the
  * receiver): nothing is pinned for it. */
 VALUE sp_cext_value_lent(sp_RbVal v);
-static inline VALUE sp_cext_value_borrowed(sp_RbVal v) {
+/* nil, true, false, a Symbol, and what the arms of sp_cext_value_borrowed do not take */
+static inline VALUE sp_cext_value_borrowed_rest(sp_RbVal v) {
 #ifdef SP_CEXT_DIRECT
-    switch (v.tag) {
-    case SP_TAG_INT:
-        if (SP_LIKELY(v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)) return LONG2FIX(v.v.i);
-        break;
-    case SP_TAG_OBJ:
-        if (SP_LIKELY(sp_cext_direct_obj_p(v)) &&
-            SP_LIKELY((*sp_cext_stamp_word(v.v.p) & SP_CEXT_STAMP_MASK) == sp_cext_stamp_of(SP_CEXT_STAMP_OBJ, v.cls_id)))
-            return (VALUE)(uintptr_t)v.v.p;
-        break;
-    case SP_TAG_NIL: return Qnil;
-    case SP_TAG_BOOL: return v.v.b ? Qtrue : Qfalse;
-    case SP_TAG_SYM: return ID2SYM(v.v.i);
-    case SP_TAG_FLT: { VALUE f; if (SP_LIKELY(sp_cext_flonum_of((double)v.v.f, &f))) return f; break; }
-    case SP_TAG_CLASS:
-        if (v.cls_id != SP_CLASS_BY_NAME && (sp_int)v.cls_id == v.v.i && !sp_cext_live)
-            return ((VALUE)(uint32_t)v.cls_id << 8) | SP_CEXT_CLASS_FLAG;
-        break;
-    default: break;
-    }
+    if (v.tag == SP_TAG_NIL) return Qnil;
+    if (v.tag == SP_TAG_BOOL) return v.v.b ? Qtrue : Qfalse;
+    if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
 #endif
     return sp_cext_value_lent(v);
 }
+/* Always inline: a class for a receiver is then a constant, and an Integer or a Float two tests. */
+static inline SP_ALWAYS_INLINE VALUE sp_cext_value_borrowed(sp_RbVal v) {
+#ifdef SP_CEXT_DIRECT
+    if (v.tag == SP_TAG_INT) {
+        if (SP_LIKELY(v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)) return LONG2FIX(v.v.i);
+    } else if (v.tag == SP_TAG_OBJ) {
+        if (SP_LIKELY(sp_cext_direct_obj_p(v)) &&
+            SP_LIKELY((*sp_cext_stamp_word(v.v.p) & SP_CEXT_STAMP_MASK) == sp_cext_stamp_of(SP_CEXT_STAMP_OBJ, v.cls_id)))
+            return (VALUE)(uintptr_t)v.v.p;
+    } else if (v.tag == SP_TAG_FLT) {
+        VALUE f;
+        if (SP_LIKELY(sp_cext_flonum_of((double)v.v.f, &f))) return f;
+    } else if (v.tag == SP_TAG_CLASS) {
+        if (v.cls_id != SP_CLASS_BY_NAME && (sp_int)v.cls_id == v.v.i && !sp_cext_live)
+            return ((VALUE)(uint32_t)v.cls_id << 8) | SP_CEXT_CLASS_FLAG;
+    }
+#endif
+    return sp_cext_value_borrowed_rest(v);
+}
+#ifdef SP_CEXT_DIRECT
+/* An sp_RbVal with its tag and class id written as one word. A caller that
+ * keeps the result in memory reads the two back as one, and a load of eight
+ * bytes that two stores of four wrote waits until both have left the core. */
+static inline sp_RbVal sp_cext_rbval_word(int tag, int cls_id, uint64_t payload) {
+    const uint64_t word[2] = {(uint64_t)(uint32_t)tag | (uint64_t)(uint32_t)cls_id << 32, payload};
+    sp_RbVal r;
+    memcpy(&r, word, sizeof r);
+    return r;
+}
+#endif
 static inline sp_RbVal sp_cext_rbval_fast(VALUE v) {
 #ifdef SP_CEXT_DIRECT
-    sp_RbVal r;
-    if (v & 1) { r.tag = SP_TAG_INT; r.cls_id = 0; r.v.i = FIX2LONG(v); return r; }
+    if (v & 1) return sp_cext_rbval_word(SP_TAG_INT, 0, (uint64_t)FIX2LONG(v));
     if (sp_cext_direct_value_p(v)) {
         uint32_t stamp = *sp_cext_stamp_word((void *)(uintptr_t)v) & SP_CEXT_STAMP_MASK;
-        if (SP_LIKELY((stamp & 15) == SP_CEXT_STAMP_OBJ)) {
-            r.tag = SP_TAG_OBJ; r.cls_id = sp_cext_stamp_cls(stamp); r.v.p = (void *)(uintptr_t)v; return r;
-        }
+        if (SP_LIKELY((stamp & 15) == SP_CEXT_STAMP_OBJ)) return sp_cext_rbval_word(SP_TAG_OBJ, sp_cext_stamp_cls(stamp), v);
     } else if ((v & 3) == 2) {
-        r.tag = SP_TAG_FLT; r.cls_id = 0; r.v.f = (sp_float)sp_cext_flonum_value(v); return r;
-    } else if (v == Qnil) { r.tag = SP_TAG_NIL; r.cls_id = 0; r.v.i = 0; return r; }
+        /* (an sp_float is a C float in an SP_USE_FLOAT32 runtime) */
+        union { uint64_t word; sp_float f; } f = {0}; f.f = (sp_float)sp_cext_flonum_value(v);
+        return sp_cext_rbval_word(SP_TAG_FLT, 0, f.word);
+    } else if (v == Qnil) return sp_cext_rbval_word(SP_TAG_NIL, 0, 0);
 #endif
     return sp_cext_rbval(v);
 }
@@ -316,7 +316,10 @@ static inline void sp_cext_call_leave(sp_cext_call *call) {
     if (SP_LIKELY(sp_cext_arena_cur->n == call->mark.handles)) {
         sp_cext_arena_depth = call->mark.depth;
         sp_cext_current_block = call->mark.block;
-    } else sp_cext_arena_restore(call->mark);
+    } else {   /* (by its fields: passed whole, the mark would be stored in memory on the path above too) */
+        sp_cext_arena_mark mark = {call->mark.handles, call->mark.depth, call->mark.block, call->mark.lock};
+        sp_cext_arena_restore(mark);
+    }
 #else
     sp_cext_arena_restore(call->mark);
 #endif

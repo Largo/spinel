@@ -32,6 +32,15 @@ rescue => e
 end
 p Hello.big(3), Hello.upcase("abc")
 p Hello.features
+class PathLike
+  def to_str = "/a/b"
+end
+p Hello.path("x"), Hello.path(PathLike.new)
+begin
+  Hello.path(nil)
+rescue TypeError => e
+  p e.message
+end
 class Sub < Hello::Counter
   def incr = super + 100
 end

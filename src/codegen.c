@@ -6,6 +6,7 @@
 #include "method_table_check.h"
 #include "implied_calls.h"
 #include "implicit_calls.h"
+#include "cext_bridge.h"
 #include "codegen_call_arms.h"
 #include "timing.h"
 #include "sp_strtab.h"
@@ -5478,7 +5479,14 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
      so the proc box survives a GC fired by an allocation in the block body (or
      by the cell allocations just below). Without this the box's only reference
      is an untracked C parameter -- use-after-free on the next blk.call. */
-  if (s->blk_param && s->blk_param[0] && !s->yields)
+  /* a C method's stub keeps no roots beside the frame its call builds -- unless something can collect before that:
+     the polls at a method's entry, and a receiver whose box is allocated */
+  int lent = cext_fixed_call(c, si) && !g_cgp.uses_finalizers && !(sig_polls() && poll_scope_on_cycle(c, si));
+  if (lent && !s->is_cmethod) {
+    ScopeSelfKind sk = repr_self_kind_for(c, s->class_id, si);
+    lent = sk != SA_SELF_RANGE && sk != SA_SELF_VOBJ;
+  }
+  if (s->blk_param && s->blk_param[0] && !s->yields && !lent)
     buf_printf(b, "    SP_GC_ROOT(lv_%s);\n", s->blk_param);
   char **volnames = NULL; int nvol = 0, all_vol = 0;
   if (has_begin) begin_volatile_names(c, si, &volnames, &nvol, &all_vol);
@@ -5543,7 +5551,7 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
          struct's first word (the tag). */
       Repr lr = repr_of_slot(c, lv);
       TyKind st = lr.as_ty;
-      if (!comp_ty_value_obj(c, st))
+      if (!comp_ty_value_obj(c, st) && !lent)
         emit_gc_root_lv_lines(c, st, lr.handle, lv->name, "    ", b);
     }
     else {
@@ -34362,7 +34370,8 @@ static int program_needs_copy_hook(Compiler *c) {
   int id = reopened_dup_super(c);
   if (id >= 0) check_reopened_dup(c, id);
   /* (the host of --ext-class copies an object it holds, with sp_poly_dup) */
-  else if (!c->nclasses || (!(g_ext_classes && *g_ext_classes) && !program_has_boxed_copy(c))) return 0;
+  /* (and the C extension runtime copies a C object, whatever the receiver's type: sp_cext_duplicate) */
+  else if (!c->nclasses || (!(g_ext_classes && *g_ext_classes) && !c->n_cext_extensions && !program_has_boxed_copy(c))) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     int dc;
     if (scanner_subclass(c, k)) return 1;

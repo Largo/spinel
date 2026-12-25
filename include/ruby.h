@@ -96,15 +96,22 @@ static inline int sp_cext_special_const_p(VALUE v) {
 #define RB_SPECIAL_CONST_P SPECIAL_CONST_P
 
 /* Unsigned shifting avoids undefined behaviour for negative integers. Decode
- * without an implementation-defined unsigned-to-signed conversion or shift. */
+ * with one arithmetic shift where the compiler defines the conversion to the
+ * signed type and the shift of a negative value that way (GCC and Clang both
+ * do), so that FIX2LONG folds against LONG2FIX; anywhere else, without an
+ * implementation-defined unsigned-to-signed conversion or shift. */
 static inline VALUE sp_cext_int2fix(SIGNED_VALUE n) {
     return ((VALUE)n << 1) | RUBY_FIXNUM_FLAG;
 }
 static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
+#if defined(__GNUC__) || defined(__clang__)
+    return (SIGNED_VALUE)v >> 1;
+#else
     VALUE magnitude = v >> 1;
     return (v & ((VALUE)1 << (sizeof(VALUE) * CHAR_BIT - 1)))
         ? -1 - (SIGNED_VALUE)(~magnitude & (VALUE)INTPTR_MAX)
         : (SIGNED_VALUE)magnitude;
+#endif
 }
 #define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
 #define LONG2FIX INT2FIX
@@ -128,7 +135,7 @@ unsigned long rb_num2ulong(VALUE);
 #define NUM2ULONG(v) rb_num2ulong((VALUE)(v))
 unsigned long long rb_num2ull(VALUE);
 #define NUM2ULL(v) rb_num2ull((VALUE)(v))
-#define NUM2SIZET(v) ((size_t)rb_num2ulong((VALUE)(v)))
+#define NUM2SIZET(v) ((size_t)rb_num2ull((VALUE)(v)))
 /* the narrower conversions take CRuby's ranges: a negative number down to the
    signed type's minimum wraps, past either end raises its RangeError */
 unsigned int rb_num2uint(VALUE);
@@ -272,6 +279,7 @@ const rb_data_type_t *sp_cext_data_type(VALUE);
 #define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
 #define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)rb_check_typeddata((v),(t)))
 #define DATA_PTR(v) sp_cext_data_ptr(v)
+#define RTYPEDDATA_DATA(v) DATA_PTR(v)
 #define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
 char *sp_cext_string_ptr(VALUE);
 long sp_cext_string_len(VALUE);
@@ -400,6 +408,12 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 #include "ruby/st.h"
 #ifdef SP_CEXT_DYNAMIC
 #include "ruby/spinel_dynamic.h"
+#endif
+/* The object the program links takes the common case of the accessors CRuby
+ * inlines where it stands. The object the recorder runs at build time never
+ * does: its VALUEs are the recorder's own (tools/cext-record.rb). */
+#ifdef SP_CEXT_INLINE
+#include "ruby/spinel_direct.h"
 #endif
 
 #ifdef __cplusplus

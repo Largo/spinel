@@ -31,29 +31,36 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    Computed `rb_intern` arguments/argument counts and taking these API function
    addresses refuse. This collects dispatch inputs; full ID-flow checking is
    part of the later send-table bridge.
-2. Compile every extension translation unit once. Check its external imports
-   against the recorder's definitions, cross-unit extension definitions and a
-   small list of deterministic memory/string helpers. Environment, files,
-   clocks, dynamic loading, unknown Ruby/native APIs and inline assembly refuse.
+2. Compile every C translation unit twice, both times with
+   `-DSP_CEXT_RECORDER`: for the recorder, and with `-DSP_CEXT_INLINE` too for
+   the archive ([cext-values.md](cext-values.md), "The two compiles"). Both are scanned as
+   in step 1. Check the recorder object's external imports against the
+   recorder's definitions, cross-unit extension definitions and a small list
+   of deterministic memory/string helpers, and the archived object's against
+   the same list and the extension runtime, which must be built first.
+   Environment, files, clocks, dynamic loading, unknown Ruby/native APIs and
+   inline assembly refuse.
    This conservative check also applies to unexecuted method bodies. Additional
    APIs/native dependencies must be deliberately integrated in later steps.
-3. Link those objects with `libspinel_cext_rec.a` and a generated `Init_*`
-   launcher. Run it in a child process, with a ten-second limit. Ruby execution
+3. Link the recorder's objects with `libspinel_cext_rec.a` and a generated
+   `Init_*` launcher. Run it in a child process, with a ten-second limit. Ruby execution
    (`rb_funcall`, `rb_const_get`, `rb_eval_string`, protection/exception APIs,
    error-state reads) refuses when reached during initialization. Such calls in
    registered method bodies are not executed by the recorder.
 4. Only after success, publish JSON and optional generated Ruby declarations.
    A refused/crashed/timed-out initializer leaves existing artifacts intact.
-   `--object-archive` retains the exact extension objects for later program
-   linking. Remaining scratch objects, recorder archive and launcher are
-   removed on either outcome.
+   `--object-archive` keeps the objects compiled for the program. The
+   recorder's objects, its archive and the launcher are removed on either
+   outcome.
 
 This executes opted-in native source, as building native source already does;
 it is not a security sandbox for untrusted C. The import check is a restricted
 API boundary, not a proof about arbitrary C or undefined behavior. The compiler
-bridge must reuse the retained extension object archive and registration order, rather than
-recompile initialization with different settings or add a startup mismatch
-abort. Ordinary builds never invoke this tool.
+bridge must use the archive and the registration order the recorder left: the
+two compiles take the same sources and flags, and differ only in the define
+that selects the header's accessors (`SP_CEXT_INLINE`), which a source must
+not test. An `Init_*` that registers another number of functions in the program
+than it did for the recorder raises. Ordinary builds never invoke this tool.
 
 ## Manifest version 1
 
