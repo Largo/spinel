@@ -539,6 +539,23 @@ Fluxpinel does not load: the require of the extension is a LoadError.
 `require "racc/parser"` then runs the parser of racc in Ruby, and
 `require "sqlite3"` fails.
 
+For the C extension of some gems, Fluxpinel has a file of Ruby that calls
+the C library of the gem through FFI. The Ruby files of the gem run
+unchanged on it:
+
+- `pg` (`lib/pg_ext.rb`), over libpq
+- `mysql2` (`lib/mysql2/mysql2.rb`), over libmariadb, or libmysqlclient
+  where there is no libmariadb
+
+The extension of `trilogy` is the protocol of MySQL in C, with no library
+under it. `lib/trilogy/cext.rb` has that protocol in Ruby over a socket,
+with no TLS.
+
+With `sqlite3`, these are the three databases of ActiveRecord: the
+adapters `sqlite3`, `postgresql`, `mysql2` and `trilogy` of Rails 8.1
+connect, and run their statements as they do in CRuby. `test/db/README.md`
+tells how to check them against a server.
+
 The gem `bcrypt` runs where the `crypt(3)` of the platform makes bcrypt
 hashes (libxcrypt does): `bcrypt_ext`, the C extension that it requires, is
 a file of Fluxpinel over `String#crypt` (`lib/bcrypt_ext.rb`).
