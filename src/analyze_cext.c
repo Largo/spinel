@@ -592,6 +592,65 @@ static void lower_constant_stub(Compiler *c, int mi) {
       nt_node_set_int((NodeTable *)c->nt, id, "cext_synthetic", 1);
   }
 }
+/* Does the Method (or a Proc made of it) that `node` answers stay with Ruby code, whose own calls of it show what it is
+   called with? `depth` bounds a chain of locals. */
+static int method_object_stays(Compiler *c, const int *par, int node, int depth) {
+  static const char *const own[] = { "call", "()", "[]", "===", "bind_call", "name", "original_name", "owner", "receiver",
+    "arity", "parameters", "source_location", "inspect", "to_s", "hash", "==", "eql?", NULL };
+  static const char *const more[] = { "unbind", "bind", "to_proc", "super_method", "dup", "clone", NULL };
+  static const char *const iterators[] = { "each", "each_with_index", "each_index", "each_with_object", "each_slice", "each_cons",
+    "each_entry", "each_pair", "each_key", "each_value", "each_char", "each_line", "each_byte", "reverse_each", "map", "map!",
+    "collect", "collect!", "flat_map", "collect_concat", "filter_map", "select", "select!", "filter", "filter!", "reject",
+    "reject!", "delete_if", "keep_if", "find", "detect", "find_all", "find_index", "index", "all?", "any?", "none?", "one?",
+    "count", "sum", "inject", "reduce", "min_by", "max_by", "minmax_by", "sort_by", "sort_by!", "sort", "sort!", "min", "max",
+    "group_by", "partition", "chunk_while", "slice_when", "uniq", "take_while", "drop_while", "to_h", "transform_values",
+    "transform_keys", "times", "upto", "downto", "step", "then", "tap", "yield_self", NULL };
+  const NodeTable *nt = c->nt;
+  const int up = depth < 5 ? par[node] : -1;
+  const char *name = up >= 0 ? nt_str(nt, up, "name") : NULL;
+  switch (nt_kind(nt, up)) {
+    case NK_CallNode:
+      if (!name || nt_ref(nt, up, "receiver") != node) return 0;
+      return str_in(name, own) || (str_in(name, more) && method_object_stays(c, par, up, depth + 1));
+    case NK_BlockArgumentNode: {   /* a builtin iterator's block */
+      const int call = par[up];
+      name = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      return name && str_in(name, iterators) && an_scopes_named_first(c, name) < 0;
+    }
+    case NK_LocalVariableWriteNode: {   /* a statement, and each local of the name is read as a Method that stays */
+      const int st = par[up];
+      int n = 0; const int *body = nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &n) : NULL;
+      if (!name || !n || body[n - 1] == up) return 0;
+      NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+        if (sp_streq(nt_str(nt, r, "name"), name) && !method_object_stays(c, par, r, depth + 1)) return 0;
+      return 1;
+    }
+    default: return 0;
+  }
+}
+/* C calls a Method that it is given, as a block or as a value, with what it likes, and the program shows no such call: a
+   method of the program that such a Method is made of has parameters for any value. */
+static void open_method_object_params(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *par = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *made = an == 1 && str_in(nt_str(nt, id, "name"), method_object_maker_names) ? an_literal_name(nt, av[0]) : NULL;
+    if (!made || an_scopes_named_first(c, made) < 0) continue;
+    if (!par) par = nt_parents((NodeTable *)nt);
+    if (method_object_stays(c, par, id, 0)) continue;
+    for (int mi = an_scopes_named_first(c, made); mi >= 0; mi = an_scopes_named_next(c, made, mi)) {
+      Scope *s = &c->scopes[mi];
+      if (cext_scope(c, mi) || nt_kind(nt, s->def_node) != NK_DefNode || nt_int(nt, s->def_node, "node_bi", 0)) continue;
+      for (int p = 0; p < s->nparams; p++) {
+        LocalVar *lv = scope_local(s, s->pnames[p]);
+        if (!lv || lv->rbs_seeded || p == s->rest_idx || p == s->kwrest_idx || (s->blk_param && sp_streq(s->blk_param, s->pnames[p]))) continue;
+        lv_set_type(lv, TY_POLY);
+        lv->poly_dispatch_widened = 1;
+      }
+    }
+  }
+}
 void register_cext_layouts(Compiler *c) {
   if (!c->n_cext_extensions) return;
   for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) {
@@ -602,6 +661,7 @@ void register_cext_layouts(Compiler *c) {
       if (lv) lv_set_type(lv, p == s->rest_idx ? TY_POLY_ARRAY : TY_POLY);
     }
   }
+  open_method_object_params(c);
   /* A Ruby method C may call publishes an opaque VALUE. Pin its return
    * before inference, so ordinary callers and call plans see that same box;
    * only methods named by the literal send table cross this boundary. */
