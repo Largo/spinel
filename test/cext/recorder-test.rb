@@ -210,6 +210,31 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     rescue CextRecord::Refusal => e
       check(e.message.include?("compat_start"), "a library call in Init: wrong diagnostic #{e.message}")
     end
+
+    # What Init asks of the clock and the machine leaves no value of the build in the declarations (unicorn, raindrops),
+    # and a String it fills through its pointer none either.
+    File.write(a, <<~C)
+      #include "ruby.h"
+      #include <stdio.h>
+      static VALUE date;
+      void Init_sample(void) {
+          VALUE m = rb_define_module("Answers");
+          time_t now;
+          struct tm tm;
+          rb_define_const(m, "BEFORE", INT2FIX(7));
+          date = rb_str_new(NULL, 19);
+          rb_define_const(m, "SIZE", INT2FIX((int)RSTRING_LEN(date)));
+          now = time(&now);
+          gmtime_r(&now, &tm);
+          snprintf(RSTRING_PTR(date), 20, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+          rb_define_const(m, "DATE", date);
+          rb_define_const(m, "PAGE", LONG2NUM(sysconf(_SC_PAGESIZE)));
+          rb_define_const(m, "SAME", m);
+      }
+    C
+    values = CextRecord.record(**options.merge(sources: [a], libs: ["m"]))["definitions"].select { |d| d["kind"] == "constant" }.to_h { |d| [d["name"], d["value"]] }
+    check(values == {"BEFORE" => {"type" => "integer", "value" => 7}, "SIZE" => {"type" => "integer", "value" => 19}, "DATE" => {"type" => "object"},
+                     "PAGE" => {"type" => "object"}, "SAME" => {"type" => "reference", "value" => "Answers"}}, "answers of the machine in Init: #{values}")
   end
 
   # The two compiles of a source may name different functions of a library: gcc makes a sincos of a sin and a cos where it

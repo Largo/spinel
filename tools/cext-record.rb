@@ -43,6 +43,11 @@ module CextRecord
   # A library's functions that Init may run: they answer which version the
   # library is and change nothing (OpenSSL_version, zlibVersion, sqlite3_libversion).
   LIBRARY_VERSION = /(?:\A|_|[a-z])[vV]ersion(?:_(?:num|number|text|string|str|major|minor|patch))?\z/
+  # The C library's functions that Init may run: they answer from their arguments alone.
+  LIBC_INIT = %w[snprintf __snprintf_chk gmtime_r].freeze
+  # What the recorder answers for Init instead of the C library: a clock that stands still, and what the machine is. A
+  # constant made after such a question is declared without its value (recorder.c).
+  LIBC_ANSWERED = %w[time clock_gettime gettimeofday sysconf getpagesize].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # A C source is compiled twice. The recorder's object runs Init at build
   # time and is thrown away; the object that is archived for the program is
@@ -795,17 +800,19 @@ module CextRecord
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
         link_native(compiler,dir,unknown,links)
         init_imports|=unknown.grep(LIBRARY_VERSION) unless libs.empty?
+        init_imports|=unknown&LIBC_INIT
         data=unknown&LIBC_DATA
         unknown-=data
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
+        (unknown&LIBC_ANSWERED).each { |symbol| replacements[symbol]="sp_cext_record_#{symbol}" }
         environment=data&%w[environ __environ]
         record_objects=objects.each_with_index.map do |object,index|
           copy=File.join(dir,"record-extension#{index}.o")
           redirect_imports(object,copy,replacements.merge(environment.to_h { |symbol| [symbol,"sp_cext_record_environ"] }));copy
         end
-        File.write(stub,"#include \"recorder.h\"\n"+replacements.map { |symbol,replacement| "void #{replacement}(void){sp_cext_record_external(\"#{symbol}\");}" }.join("\n")+"\nstatic char *none[1];char **sp_cext_record_environ=none;\n")
+        File.write(stub,"#include \"recorder.h\"\n"+replacements.reject { |symbol,_| LIBC_ANSWERED.include?(symbol) }.map { |symbol,replacement| "void #{replacement}(void){sp_cext_record_external(\"#{symbol}\");}" }.join("\n")+"\nstatic char *none[1];char **sp_cext_record_environ=none;\n")
         object=File.join(dir,'imports.o')
         command(*compiler,'-I'+ROOT+'/tools/cext','-c',stub,'-o',object)
         imports << object

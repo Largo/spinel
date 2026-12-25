@@ -7,11 +7,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 
 typedef struct Node {
     char *name, *bytes;
     size_t length;
     int module, frozen, exported, opaque, structure;
+    int exposed; /* Init has a pointer to its bytes */
     char *superclass;
     unsigned index;
     struct Node *next;
@@ -32,6 +36,7 @@ static unsigned function_index;
 static char **symbols;
 static size_t symbol_count;
 static unsigned anonymous_index;
+static int answered; /* Init asked what may differ where the program runs */
 VALUE rb_mKernel;
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
@@ -265,9 +270,9 @@ ID rb_intern(const char *s) {
 }
 const char *rb_id2name(ID id) { if (!id || id>symbol_count) refuse("rb_id2name","unknown ID"); return symbols[id-1]; }
 VALUE rb_str_new(const char *s, long len) {
-    if (len < 0 || (!s && len)) refuse("rb_str_new","invalid string");
+    if (len < 0) refuse("rb_str_new","invalid string");
     Node *n=new_node(); n->length=(size_t)len; n->bytes=alloc((size_t)len+1);
-    if (len) memcpy(n->bytes,s,(size_t)len); return (VALUE)n;
+    if (len && s) memcpy(n->bytes,s,(size_t)len); return (VALUE)n;
 }
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 /* Not refused as runtime state: the bridge's own Init makes the value (UTF-8 there); this records the bytes. */
@@ -279,18 +284,25 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
     constant_name(n);
     bind(o,n,v);
     event("constant",o); field("name",n); fputs(",\"value\":{\"type\":",events);
-    if (FIXNUM_P(v)) { quoted(events,"integer"); fprintf(events,",\"value\":%lld",(long long)FIX2LONG(v)); }
+    if (answered && (SPECIAL_CONST_P(v) || !node(v,"rb_define_const")->name)) quoted(events,"object");
+    else if (FIXNUM_P(v)) { quoted(events,"integer"); fprintf(events,",\"value\":%lld",(long long)FIX2LONG(v)); }
     else if (v==Qnil) quoted(events,"nil");
     else if (v==Qtrue || v==Qfalse) { quoted(events,"boolean"); fprintf(events,",\"value\":%s",v==Qtrue?"true":"false"); }
     else if (SYMBOL_P(v)) { quoted(events,"symbol"); field("value",rb_id2name(SYM2ID(v))); }
     else {
         Node *x=node(v,"rb_define_const"); x->exported=1;
-        if (x->opaque) quoted(events,"object");
+        if (x->opaque || x->exposed) quoted(events,"object");
         else if (x->name) { quoted(events,"reference"); field("value",x->name); }
         else { quoted(events,"string"); fputs(",\"hex\":\"",events); for(size_t i=0;i<x->length;i++) fprintf(events,"%02x",(unsigned char)x->bytes[i]); fputc('"',events); fprintf(events, ",\"object\":%u,\"frozen\":%s", x->index, x->frozen ? "true" : "false"); }
     }
     fputc('}',events); end();
 }
+/* The clock stands still here, and a constant that may come from one of these answers is declared without its value. */
+time_t sp_cext_record_time(time_t *t) { answered=1; if (t) *t=0; return 0; }
+int sp_cext_record_clock_gettime(clockid_t c, struct timespec *t) { (void)c; answered=1; t->tv_sec=0; t->tv_nsec=0; return 0; }
+int sp_cext_record_gettimeofday(struct timeval *t, void *z) { (void)z; answered=1; if (t) t->tv_sec=0, t->tv_usec=0; return 0; }
+long sp_cext_record_sysconf(int name) { answered=1; return sysconf(name); }
+int sp_cext_record_getpagesize(void) { answered=1; return (int)sysconf(_SC_PAGESIZE); }
 void rb_gc_register_address(VALUE *v) { (void)v; }
 void rb_gc_unregister_address(VALUE *v) { (void)v; }
 void rb_global_variable(VALUE *v) { (void)v; }
@@ -500,8 +512,17 @@ VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
 void *rb_check_typeddata(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENIED("TypedData_Get_Struct"); }
 void *sp_cext_data_ptr(VALUE v) { (void)v;DENIED("DATA_PTR"); }
 const rb_data_type_t *sp_cext_data_type(VALUE v) { (void)v;DENIED("RTYPEDDATA_TYPE"); }
-char *sp_cext_string_ptr(VALUE v) { (void)v;DENIED("RSTRING_PTR"); }
-long sp_cext_string_len(VALUE v) { (void)v;DENIED("RSTRING_LEN"); }
+/* the bytes of a String that Init made and has not made a constant of */
+char *sp_cext_string_ptr(VALUE v) {
+    Node *n=node(v,"RSTRING_PTR");
+    if (n->opaque || !n->bytes || n->exported) DENIED("RSTRING_PTR");
+    n->exposed=1; return n->bytes;
+}
+long sp_cext_string_len(VALUE v) {
+    Node *n=node(v,"RSTRING_LEN");
+    if (n->opaque || !n->bytes) DENIED("RSTRING_LEN");
+    return (long)n->length;
+}
 VALUE rb_str_cat(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_str_cat"); }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_str_cat_cstr"); }
 VALUE rb_str_resize(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_resize"); }
