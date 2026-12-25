@@ -165,7 +165,7 @@ typedef struct FxClass {
   sp_int inst_id;                   /* the id that an instance carries: cls_id for a Fluxpinel
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
-  unsigned uid;                     /* its number in the lookup caches (fx_class_changed) */
+  uint64_t uid;                     /* its number in the lookup caches (fx_class_changed) */
   int is_module;
   int by_program;                   /* a class or module statement, or Class.new and its kin, of the program made it */
   struct FxClass *super;          /* NULL for BasicObject and for a module */

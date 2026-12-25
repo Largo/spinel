@@ -2330,14 +2330,16 @@ static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
 /* respond_to?(:name) of an object of the program, kept for its class as a lookup is, unless the
    program has a respond_to_missing? to ask. */
 static int fx_object_responds(const FxClass *k, sp_RbVal r, sp_RbVal *name) {
-  static struct { unsigned uid, gen; sp_sym name; int yes; } kept[2048];
+  static struct { uint64_t uid; unsigned gen; sp_sym name; int yes; } kept[2048];
   const sp_sym s = (sp_sym)name->v.i;
   const size_t i = (k->uid * 2654435769u >> 7 ^ (size_t)s * 2654435761u) & 2047;
   if (kept[i].gen == fx_lookup_gen && kept[i].uid == k->uid && kept[i].name == s) return kept[i].yes;
   static sp_sym missing = -1;
   if (missing < 0) missing = sp_sym_intern("respond_to_missing?");
+  /* (asked before: the hook can remove itself) */
+  const int hooked = fx_find_method(k, missing) != NULL;
   const int yes = sp_poly_truthy(fx_respond_to(r, *name, sp_box_bool(0)));
-  if (L.ctl == FX_CTL_NONE && !fx_find_method(k, missing)) {
+  if (L.ctl == FX_CTL_NONE && !hooked) {
     kept[i].uid = k->uid;
     kept[i].gen = fx_lookup_gen;
     kept[i].name = s;
@@ -2397,6 +2399,8 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
     switch (r.cls_id) {
     case SP_BUILTIN_STRBUF: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_POLY_POLY_HASH: case SP_BUILTIN_TIME:
     case SP_BUILTIN_THREAD: case SP_BUILTIN_REGEX: case SP_BUILTIN_PROC:
+      /* (the thread of Process.detach has a pid of its own: fx_builtin_shadows) */
+      if (r.cls_id == SP_BUILTIN_THREAD && fx_is_waiter_thread(r)) return 0;
       id = sub ? -2000000 - (int)sub->inst_id : -1000100 + r.cls_id;
       break;
     default: return 0;
