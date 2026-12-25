@@ -1409,8 +1409,9 @@ static SP_NOINLINE int fx_block_plain(const pm_node_t *n) {
 
 /* fx_yield_run for a yield to a block node that fx_block_plain takes, with
    as many arguments as it has parameters (any count for a block with
-   none). The self and the scope are the ones of the home frame. */
-static sp_RbVal fx_yield_plain(const FxBlock *b, int argc, const sp_RbVal *argv) {
+   none). With spread, argv is one plain Array for two parameters or more,
+   and its elements go to them: nil for a missing one. The self and the scope are the ones of the home frame. */
+static sp_RbVal fx_yield_plain(const FxBlock *b, int argc, const sp_RbVal *argv, int spread) {
   const pm_block_node_t *n = (const pm_block_node_t *)b->node;
   FxFrame *h = b->home;
   const int live = fx_frame_live(b);
@@ -1429,8 +1430,12 @@ static sp_RbVal fx_yield_plain(const FxBlock *b, int argc, const sp_RbVal *argv)
   fx_frame_tag_block(&bf, h, b->node);
   L.kwhash = NULL;
   fx_flagged_kw = NULL;
-  if (n->parameters)
+  if (spread) {
+    const sp_PolyArray *a = (const sp_PolyArray *)argv[0].v.p;
+    for (sp_int i = 0; i < a->len && i < argc; i++) bf.locals[i] = sp_PolyArray_get((sp_PolyArray *)a, i);
+  } else if (n->parameters) {
     for (int i = 0; i < argc; i++) bf.locals[i] = argv[i];
+  }
   if (!n->body) return sp_box_nil();
   sp_RbVal v = fx_eval(&bf, n->body);
   while (SP_UNLIKELY(L.ctl == FX_CTL_REDO)) {
@@ -1467,9 +1472,12 @@ static sp_RbVal fx_yield_x(const FxBlock *b, int argc, sp_RbVal *argv, int stric
     if (SP_UNLIKELY(!*k)) *k = fx_block_plain(b->node) ? 1 : 2;
     if (*k == 1) {
       const pm_block_node_t *n = (const pm_block_node_t *)b->node;
-      if (!n->parameters ||
-          (size_t)argc == ((const pm_block_parameters_node_t *)n->parameters)->parameters->requireds.size)
-        return fx_yield_plain(b, argc, argv);
+      const size_t want =
+        n->parameters ? ((const pm_block_parameters_node_t *)n->parameters)->parameters->requireds.size : (size_t)argc;
+      if ((size_t)argc == want) return fx_yield_plain(b, argc, argv, 0);
+      if (argc == 1 && want > 1 && !strict && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_POLY_ARRAY &&
+          argv[0].v.p && !fx_bsub_tail(argv[0]))
+        return fx_yield_plain(b, (int)want, argv, 1);
     }
   }
   return fx_yield_in(b, argc, argv, strict, NULL, NULL, 0, NULL, NULL);
