@@ -2356,25 +2356,12 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   return 1;
 }
 
-/* The builtin methods that take a block, and inject with a Symbol. */
-static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
-  const int core = fx_core_kind(r);
-  if (!core) {
-    if (fx_range_to_set(r, name, argc, blk, out)) return 1;
-    if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-    /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
-    if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
-    if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
-                (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
-        fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
-      return 1;
-    if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-    if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
-    if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
-  }
+/* tap, and then with its older name yield_self, of any object. */
+static int fx_tap_then(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
+  const int then = FX_IS("then") || FX_IS("yield_self");
+  if (argc != 0 || !(then || (blk && FX_IS("tap")))) return 0;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
-  if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
+  if (!blk) {
     SP_GC_ROOT_RBVAL(r);
     sp_PolyArray *one = sp_PolyArray_new();
     SP_GC_ROOT(one);
@@ -2390,22 +2377,47 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  *out = fx_y1(blk, r);
+  if (then) return 1;
+  FX_STOP();
+  *out = r;
+  return 1;
+}
+
+/* fx_iter for a value of a core kind (fx_core_kind): the functions that take
+   a Range, an Enumerator or a class have no answer for it. */
+static int fx_iter_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_str_upto(r, name, argc, argv, blk, out) || fx_tap_then(r, name, argc, blk, out)) return 1;
+  if (!blk)
+    return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
+           fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
+           fx_seq_pattern(r, name, argc, argv, out);
+  return fx_seq_iter(r, name, argc, argv, blk, out) || fx_int_iter(r, name, argc, argv, blk, out) ||
+         fx_str_iter(r, name, argc, blk, out);
+}
+
+/* The builtin methods that take a block, and inject with a Symbol. */
+static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
+  if (fx_core_kind(r)) return fx_iter_core(r, name, argc, argv, blk, out);
+  if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+  if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
+  /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
+  if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+    return 1;
+  if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
+  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  if (fx_tap_then(r, name, argc, blk, out)) return 1;
   if (!blk)
     return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
            fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
            fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
            fx_range_via_array(r, name, argc, argv, NULL, out) || fx_seq_pattern(r, name, argc, argv, out);
   if (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out)) return 1;
-  if (argc == 0 && FX_IS("tap")) {
-    fx_y1(blk, r);
-    FX_STOP();
-    *out = r;
-    return 1;
-  }
-  if (argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
-    *out = fx_y1(blk, r);
-    return 1;
-  }
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
     if (k && !strcmp(k->name, "Proc") && FX_IS("new") && argc == 0) {

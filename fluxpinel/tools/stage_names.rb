@@ -17,7 +17,7 @@
 # answers.
 
 STAGES = %w[fx_singleton_core fx_eval_block fx_hash_core fx_array_hash fx_array_core fx_re_call fx_string_core
-            fx_complex_core fx_to_c fx_iter fx_core fx_poly_helper].freeze
+            fx_complex_core fx_to_c fx_iter_core fx_core fx_poly_helper].freeze
 
 # These take a name that the stage has compared already: to call the method,
 # for the message of an error, or for its Symbol.
