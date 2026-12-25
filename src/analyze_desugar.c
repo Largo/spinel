@@ -10065,12 +10065,17 @@ static int cvb_new_block_call(const NodeTable *nt, int id) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_name_is(nt, id, SYM_NEW) &&
          nt_ref(nt, blk, "parameters") < 0 && !cvb_subtree_has_def(nt, nt_ref(nt, blk, "body"));
 }
+/* Is call id's block a bound Method wrapper's `&__bam_b`? */
+static int cvb_bam_blk(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b");
+}
 /* Does call id's block keep it from cvb_split (any block but cvb_mask_call's)? */
 static int cvb_block_kept(const NodeTable *nt, int id) {
   int blk = nt_ref(nt, id, "block");
   /* (a bound Method wrapper's `&__bam_b`: a read, which each arm's copy of the call reads again) */
-  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b")) return 0;
+  if (cvb_bam_blk(nt, id)) return 0;
   return blk >= 0 && !cvb_mask_call(nt, id) && !cvb_new_block_call(nt, id);
 }
 /* Is recv a bound Method wrapper's receiver (`__bam_r[0]`), and nm a class method the program gives builtin bn?
@@ -10368,6 +10373,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      /* (Kernel's output functions never call a block they are passed, `Kernel.puts(&b)` prints its newline and
+         leaves b alone: a bound Method wrapper's `&__bam_b` is not handed on to the arm, which loses its receiver
+         to a bare call no lowering takes with a block's read -- bam_make_kernel_wrapper's wrapper has none either) */
+      if (armk[i] < 0 && sp_streq(arms[i], "Kernel") && cvb_bam_blk(nt, arm) &&
+          (is_print_display_name(nm) || sp_streq(nm, "warn") || sp_streq(nm, "printf") || sp_streq(nm, "putc")))
+        nt_node_set_ref(nt, arm, "block", -1);
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
     if (i >= ntime0) an_rewrite_array_subclass_new(c, arm);
