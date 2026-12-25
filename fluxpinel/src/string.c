@@ -65,15 +65,6 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   return 1;
 }
 
-/* The name of an Encoding or of an encoding as a String, for
-   force_encoding: 1 for binary, 0 for UTF-8 and US-ASCII, -1 else. */
-static int fx_str_enc_mode(sp_RbVal e) {
-  const char *n = sp_poly_to_s(e);
-  if (!strcasecmp(n, "BINARY") || !strcasecmp(n, "ASCII-8BIT")) return 1;
-  if (!strcasecmp(n, "UTF-8") || !strcasecmp(n, "US-ASCII") || !strcasecmp(n, "ASCII")) return 0;
-  return -1;
-}
-
 /* to_i, and to_i(base) when base is not -1. In promote mode a value past
    the machine word is a Bignum, as the AOT code answers. */
 static sp_RbVal fx_str_to_i(const char *s, sp_int base) {
@@ -116,78 +107,27 @@ static int fx_string_class(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   SP_GC_ROOT_STR(s);
   *out = sp_box_str_new(s ? sp_str_dup(s) : sp_str_empty_binary());
   if (enc.tag != SP_TAG_NIL && sp_rbval_is_string(*out))
-    sp_String_force_encoding((sp_String *)out->v.p, fx_str_enc_mode(enc));
+    sp_String_force_encoding((sp_String *)out->v.p, sp_force_encoding_mode(enc));
   return 1;
 }
 
-/* encode with fallback: each character that dst does not have becomes what
-   the [] of the fallback (a Hash, a Proc, a Method, ...) answers for it, in
-   dst. nil for it is the error of an encode with no fallback. ASCII and a
-   String that is UTF-8 on both sides have no such character. */
-static const char *fx_str_encode_fallback(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid,
-                                          sp_RbVal replace, sp_RbVal fallback) {
-  const sp_RbVal nil = sp_box_nil(), put = sp_box_sym(sp_sym_intern("replace"));
-  SP_GC_ROOT_STR(s);
-  SP_GC_ROOT_RBVAL(dst);
-  SP_GC_ROOT_RBVAL(src);
-  SP_GC_ROOT_RBVAL(invalid);
-  SP_GC_ROOT_RBVAL(replace);
-  SP_GC_ROOT_RBVAL(fallback);
-  /* the source encoding is the one named, else the receiver's */
-  const int to = npos ? fx_str_enc_mode(dst) : -1;
-  const int binary = npos > 1 && src.tag != SP_TAG_NIL ? fx_str_enc_mode(src) == 1 : sp_str_is_binary(s);
-  const char *dn = npos ? sp_poly_to_s(dst) : "";
-  if (to < 0 || (!binary && !strcasecmp(dn, "UTF-8")) || sp_str_ascii_only(s))
-    return sp_str_encode(s, npos, dst, src, invalid, nil, replace);
-  const char *part = NULL;
-  SP_GC_ROOT_STR(part);
-  sp_RbVal none = sp_box_str_new(sp_str_from_bytes("", 0)), ch = nil, sub = nil;
-  SP_GC_ROOT_RBVAL(none);
-  SP_GC_ROOT_RBVAL(ch);
-  SP_GC_ROOT_RBVAL(sub);
-  sp_String *o = sp_String_new("");
-  SP_GC_ROOT(o);
-  const size_t len = sp_str_byte_len(s);
-  for (size_t i = 0, w; i < len; i += w) {
-    /* the bytes of one character, or a run of ASCII */
-    for (w = 0; i + w < len && (unsigned char)s[i + w] < 0x80; w++) {}
-    const int run = w > 0;
-    if (!run) {
-      /* as many continuation bytes as the lead byte asks for, so that a
-         stray one after a whole character is a broken byte of its own */
-      const unsigned char c = (unsigned char)s[i];
-      const size_t want = binary || c < 0xC2 || c > 0xF4 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
-      for (w = 1; w < want && i + w < len && ((unsigned char)s[i + w] & 0xC0) == 0x80; w++) {}
-    }
-    part = sp_str_from_bytes(s + i, w);
-    if (binary) part = sp_str_as_binary(part);
-    ch = sp_box_str_new(part);
-    if (!run) {
-      sp_int bad_len;
-      const int broken = !binary && sp_str_scrub_bad(part, (sp_int)w, 0, &bad_len) < (sp_int)w;
-      const char *t = sp_str_encode(part, npos, dst, src, invalid, put, broken ? replace : none);
-      if (!broken && !sp_str_byte_len(t)) {
-        sub = fx_send(fallback, "[]", 1, &ch);
-        t = sub.tag == SP_TAG_NIL ? sp_str_encode(part, npos, dst, src, invalid, nil, replace)
-                                  : sp_str_encode(sp_poly_arg_str_chk(sub), 1, dst, nil, nil, nil, nil);
-      }
-      part = t;
-    }
-    sp_String_append_n(o, part, sp_str_byte_len(part));
-  }
-  /* the result has the encoding named: UTF-8, US-ASCII or binary */
-  part = sp_str_from_bytes(o->data, (size_t)o->len);
-  return sp_str_apply_encoding(part, sp_force_encoding_mode(dst));
+/* What a fallback: answers for one character: its [] (a Hash, a Proc, a
+   Method, ...), asked by the conversion (sp_str_encode_more). */
+static sp_RbVal fx_str_encode_fallback(sp_RbVal fallback, sp_RbVal ch) {
+  return fx_send(fallback, "[]", 1, &ch);
 }
 
-/* String#encode(dst = nil, src = nil, invalid:, undef:, replace:), as
-   codegen passes them to sp_str_encode: the destination and the source
-   encodings, and the keywords that put a replacement in for a bad byte or
-   an unmappable character. fallback: goes to fx_str_encode_fallback. Another
-   keyword (xml:, a newline option) is a gap. Answers a new String. */
+/* String#encode(dst = nil, src = nil, **options), as codegen passes them to
+   sp_str_encode: the destination and the source encodings, the keywords
+   that put a replacement in for a bad byte or an unmappable character,
+   fallback: and xml: beside them, and the newline options over the answer.
+   Another keyword is ignored, as CRuby ignores it. Answers a new String. */
 static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *argv) {
-  sp_RbVal nil = sp_box_nil(), invalid = nil, undef = nil, replace = nil, fallback = nil;
+  sp_RbVal nil = sp_box_nil(), invalid = nil, undef = nil, replace = nil, fallback = nil, xml = nil;
+  sp_RbVal nl[5] = { nil, nil, nil, nil, nil };
+  int any_nl = 0;
   if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
+    static const char *const NL[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline" };
     sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
     SP_GC_ROOT(kw);
     for (sp_int i = 0; i < SP_HLEN(kw); i++) {
@@ -198,7 +138,8 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
       else if (!strcmp(kn, "undef")) undef = v;
       else if (!strcmp(kn, "replace")) replace = v;
       else if (!strcmp(kn, "fallback")) fallback = v;
-      else fx_gap(sp_sprintf("String#encode with the keyword %s", kn));
+      else if (!strcmp(kn, "xml")) xml = v;
+      else for (int n = 0; n < 5; n++) if (!strcmp(kn, NL[n])) { nl[n] = v; any_nl = 1; }
     }
   }
   if (argc > 2)
@@ -206,15 +147,12 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   SP_GC_ROOT_RBVAL(invalid);
   SP_GC_ROOT_RBVAL(undef);
   SP_GC_ROOT_RBVAL(replace);
+  SP_GC_ROOT_RBVAL(fallback);
+  int nlm = any_nl ? sp_enc_newline_mode(nl[0], nl[1], nl[2], nl[3], nl[4]) : 0;
   const char *s = sp_poly_recv_s(r, name);
-  /* undef: :replace comes before the fallback, as in CRuby, and so does a
-     replace: with no invalid:, which stands for both */
-  if (fallback.tag != SP_TAG_NIL && undef.tag == SP_TAG_NIL &&
-      (replace.tag == SP_TAG_NIL || invalid.tag != SP_TAG_NIL))
-    return sp_box_str_new(fx_str_encode_fallback(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil,
-                                                 invalid, replace, fallback));
-  return sp_box_str_new(sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil,
-                                      invalid, undef, replace));
+  if (fallback.tag != SP_TAG_NIL || xml.tag != SP_TAG_NIL) sp_str_encode_more(fallback, fx_str_encode_fallback, xml);
+  const char *t = sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil, invalid, undef, replace);
+  return sp_box_str_new(any_nl ? sp_str_newline_apply(t, nlm) : t);
 }
 
 /* A field of s in the encoding of s (the shared empty String cannot be
@@ -381,7 +319,9 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     fx_str_mut(r, name);
     sp_RbVal t = fx_str_encode(r, name, argc, argv);
     SP_GC_ROOT_RBVAL(t);
-    sp_poly_str_become(r, sp_poly_to_s(t));
+    /* the bytes and the encoding of the answer */
+    if (sp_rbval_is_string(r)) sp_String_encode_into((sp_String *)r.v.p, sp_poly_to_s(t));
+    else sp_poly_str_become(r, sp_poly_to_s(t));
     *out = r;
     return 1;
   }

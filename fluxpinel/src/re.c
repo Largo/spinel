@@ -31,10 +31,18 @@ static sp_RbVal fx_re_box(mrb_regexp_pattern *p) {
   return sp_box_obj(p, SP_BUILTIN_REGEX);
 }
 
-/* A runtime string as a new String value, or nil for NULL. */
+/* A runtime string as a new String value in its encoding, or nil for NULL. */
 static sp_RbVal fx_re_str(const char *s) {
   SP_GC_ROOT_STR(s);
-  return s ? fx_new_string((const uint8_t *)s, sp_str_byte_len(s)) : sp_box_nil();
+  if (!s) return sp_box_nil();
+  sp_RbVal v = fx_new_string((const uint8_t *)s, sp_str_byte_len(s));
+  if (sp_str_is_binary(s) && fx_is_string(v)) {
+    sp_String *ns = (sp_String *)v.v.p;
+    ns->binary = 1;
+    ns->enc = sp_str_enc_tag(s);
+    sp_fd_publish(ns);
+  }
+  return v;
 }
 
 static sp_RbVal fx_re_md(sp_MatchData *m) {
@@ -580,13 +588,7 @@ static int fx_re_regexp(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
    receiver, or answers nil when nothing matched. */
 static int fx_re_subst_done(sp_RbVal r, int bang, int matched, const char *res, sp_RbVal *out) {
   SP_GC_ROOT_STR(res);
-  int bin = res && sp_str_is_binary(res);
-  if (!bang) {
-    /* a copy, with the encoding of the result (fx_new_string copies the bytes alone) */
-    *out = fx_re_str(res);
-    if (bin && fx_is_string(*out)) { sp_String *ns = (sp_String *)out->v.p; ns->binary = 1; sp_fd_publish(ns); }
-    return 1;
-  }
+  if (!bang) { *out = fx_re_str(res); return 1; }
   if (!matched) { *out = sp_box_nil(); return 1; }
   if (r.tag != SP_TAG_OBJ) fx_gap("a bang method on a String that cannot change");
   /* the bytes and the encoding of the result together, in either direction */
@@ -637,7 +639,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   /* the encoding of the result so far (fx_re_subst_piece), from the
      receiver's; an ASCII-only receiver takes a replacement's, as CRuby's
      block form has it */
-  int sbin = sp_str_is_binary(s) ? 1 : 0, st = sbin;
+  int sbin = sp_str_is_binary(s) ? 1 : 0, st = sbin, named = 0;   /* named: sp_str_tag_step of the replacements */
   sp_RbVal m = sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(m);
   SP_GC_ROOT_RBVAL(v);
@@ -667,6 +669,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     FX_STOP();
     const char *t = fx_re_text(v);
     fx_re_subst_piece(&st, acc, t, sp_str_byte_len(t), sp_str_is_binary(t));
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL)) named = sp_str_tag_step(named, t);
     pos = e;
     if (b == e) {
       /* a match of no width keeps the next character and steps past it */
@@ -684,7 +687,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   char *res = sp_str_alloc(rl);
   if (rl) memcpy(res, sp_String_cstr(acc), rl);
   res[rl] = 0;
-  if (st == 1) sp_str_mark_binary(res);
+  if (st == 1) { sp_str_mark_binary(res); if (sbin) sp_str_bin_like(s, res); else sp_str_tag_end(res, named); }
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 

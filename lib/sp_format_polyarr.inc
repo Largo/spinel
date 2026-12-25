@@ -28,7 +28,9 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       buf = _nb; cap = _nc; \
     } \
   } while (0)
-  int anybin = 0;   /* a BINARY %s argument makes the result BINARY, as CRuby's format does */
+  /* a BINARY %s argument makes the result BINARY, as CRuby's format does;
+     above that bit, the name such bytes carry (sp_str_tag_step) */
+  int anybin = sp_str_format_tag0(fmt);
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
      references in one format string (#3723) */
   sp_bool used_numbered = FALSE, used_sequential = FALSE, used_named = FALSE;
@@ -56,7 +58,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         sv = sp_poly_to_s(v);
         if (!sv) sv = "";
       }
-      if (sp_str_is_binary(sv)) anybin = 1;
+      if (sp_str_is_binary(sv) || SP_UNLIKELY(sp_enc_ops_p != NULL)) anybin = sp_str_tag_step(anybin, sv);
       size_t svl = sp_str_byte_len(sv);
       SP_FMT_ENSURE(svl);
       if (svl) memcpy(buf + out, sv, svl);
@@ -473,7 +475,7 @@ else if (conv == 's' || conv == 'p') {
          conversion over the inspect text (C's %p is a pointer). */
       const char *sv = (conv == 's') ? (text ? text : sp_poly_to_s(v)) : sp_poly_inspect(v);
       if (!sv) sv = "";
-      if (conv == 's' && sp_str_is_binary(sv)) anybin = 1;
+      if (conv == 's' && (sp_str_is_binary(sv) || SP_UNLIKELY(sp_enc_ops_p != NULL))) anybin = sp_str_tag_step(anybin, sv);
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
          or a precision fell in the middle of a multibyte character (`%.1s` of
          "日本" cut it in half, `%-6s` padded it by its byte count), it stops at
@@ -600,7 +602,7 @@ else {
     free(wide);
   }
   buf[out] = 0;
-  char *r = sp_str_alloc(out); if (out) memcpy(r, buf, out); SP_FMT_FREE(); if (anybin) sp_str_mark_binary(r); return r;
+  char *r = sp_str_alloc(out); if (out) memcpy(r, buf, out); SP_FMT_FREE(); sp_str_format_tag(r, fmt, anybin); return r;
 #undef SP_FMT_ENSURE
 #undef SP_FMT_FREE
 }

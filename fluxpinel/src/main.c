@@ -640,6 +640,7 @@ static void fx_start_steps(void) {
      as CRuby's default does, in a wait of the runtime or at the next poll
      of the walker (fx_poll). */
   sp_sig_install_defaults();
+  sp_tc_use_all();   /* the interpreter converts between every encoding the runtime has tables for */
 #else
   /* A kernel can run more than one OS thread: the same raises, handed to the
      main thread, with a watch for a raise that does not get there (walk.c). */

@@ -1583,7 +1583,7 @@ void sp_StrStrHash_mark_env(sp_StrStrHash *h) {
 }
 static sp_strelem sp_StrStrHash_env_copy(sp_strelem v) {
   sp_String *c = sp_String_new_inline_len(v->data, v->len);
-  if (v->binary) { c->binary = 1; sp_fd_publish(c); }
+  if (v->binary) { c->binary = 1; c->enc = v->enc; sp_fd_publish(c); }
   return sp_String_freeze(c);
 }
 
