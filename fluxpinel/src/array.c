@@ -535,7 +535,7 @@ static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
   /* (Time itself, whose <=> the program can write) */
   if (v.cls_id == SP_BUILTIN_TIME) return v.v.p ? fx_find_method(fx_lookup_class(v), sp_sym_intern(name)) : NULL;
   if (v.cls_id < FX_CLS_BASE) return NULL;
-  FxClass *k = fx_singletons ? fx_singleton_of(v, 0) : NULL;
+  FxClass *k = fx_nweak ? fx_singleton_of(v, 0) : NULL;
   if (!k) k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }

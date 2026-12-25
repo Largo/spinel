@@ -56,6 +56,8 @@ size_t sp_gc_bytes = 0;
 size_t sp_gc_old_bytes = 0;
 int sp_gc_cycle = 0;
 void (*sp_gc_mark_suspended_fibers_hook)(void) = NULL;
+void (*sp_gc_mark_class_hook)(int64_t cls_id) = NULL;
+int (*sp_gc_weak_hook)(int op, int full) = NULL;
 void (*sp_gc_mark_globals_hook)(void) = NULL;
 void (*sp_gc_mark_static_streams_hook)(void) = NULL;
 #ifdef SP_CEXT
@@ -1087,6 +1089,7 @@ void sp_gc_sweep_chunks(int wid,int full){
 void sp_gc_sweep_chunks_slot(int wid){ sp_gc_sweep_chunks(wid,sp_gc_sweep_full_now); }
 static int sp_ivt_n;   /* the ivar tables of builtin values (sp_ivtbl_put, below) */
 static void sp_ivt_mark(int full, void (*drain)(void));
+static void sp_gc_weak_mark(int full, void (*drain)(void));
 static sp_gc_hdr **sp_gc_vg_cand; static size_t sp_gc_vg_n, sp_gc_vg_cap; static unsigned sp_gc_vg_gen;
 static void sp_gc_vg_cand_cb(void *hp,void *arg){
   (void)arg; sp_gc_hdr *h=(sp_gc_hdr*)hp;
@@ -1170,7 +1173,7 @@ static SP_NOINLINE void sp_gc_verify_gen_run(void) {
     }
     sp_gc_mark_drain();
     /* the sweep keeps what this mark reached: the ivar tables too */
-    if (sp_ivt_n) sp_ivt_mark(0, sp_gc_mark_drain);
+    sp_gc_weak_mark(0, sp_gc_mark_drain);
     size_t leaked = 0;
     for(size_t i=0;cand&&i<n;i++) if(cand[i]->marked==sp_gc_mark_gen) leaked++;
     if(leaked){
@@ -1620,6 +1623,21 @@ static void sp_ivt_after_mark(int full) {
 }
 static void sp_ivt_drain(void) { sp_gc_mark_drain_all(); sp_gc_mkl_fold(); }
 
+int sp_gc_key_live(const void *obj, int full) { return sp_ivt_key_live(obj, full); }
+
+/* The ivar tables and the table of the embedder (sp_gc_weak_hook). A value of
+   the one can reach a key of the other, so they take turns until neither
+   finds a new live key. */
+static void sp_gc_weak_mark(int full, void (*drain)(void)) {
+  if (sp_ivt_n) sp_ivt_mark(full, drain);
+  if (!sp_gc_weak_hook) return;
+  sp_gc_weak_hook(SP_GC_WEAK_BEGIN, full);
+  while (sp_gc_weak_hook(SP_GC_WEAK_MARK, full)) {
+    drain();
+    if (sp_ivt_n) sp_ivt_mark(full, drain);
+  }
+}
+
 /* The outside payloads a String's growth moved (sp_fd_grow, lib/sp_string.h).
    A view of the old bytes may still be held -- a temp a frame roots, a Hash
    key, a box -- and the mark reads the payload's owner link through it, so
@@ -1803,7 +1821,7 @@ static void sp_gc_collect_body(void){
   sp_str_lcache_clear();
   sp_gc_mark_all();
   /* the ivar tables of the builtin values the cycle keeps (sp_ivt_mark) */
-  if (sp_ivt_n) sp_ivt_mark(full, sp_ivt_drain);
+  sp_gc_weak_mark(full, sp_ivt_drain);
   sp_gc_minor = 0;
   sp_gc_conc_promote = 0;
   /* Verification: re-run the mark whole-heap and compare. Anything the full
@@ -1834,6 +1852,7 @@ static void sp_gc_collect_body(void){
     if (sp_gc_pin_overflow && keep < SP_GC_PINNED_MAX) sp_gc_pin_overflow = 0; }
   if (sp_fin_n) sp_fin_after_mark(full);
   if (sp_ivt_n) sp_ivt_after_mark(full);
+  if (sp_gc_weak_hook) sp_gc_weak_hook(SP_GC_WEAK_DROP, full);
 #ifdef SP_CEXT
   if (sp_gc_sweep_cext_hook) sp_gc_sweep_cext_hook(full);
 #endif

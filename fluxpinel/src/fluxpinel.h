@@ -84,7 +84,7 @@ typedef struct {
   int argc;                   /* FX_M_EXTM: the arity of the row of the table; FX_M_CEXT: the arity that
                                  rb_define_method gave (-1 argc and argv, -2 an Array) */
   void *cfn;                  /* FX_M_CEXT: the C function */
-  void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
+  void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs or the procs of a singleton class root it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
                                  (an alias of one); FX_NO_SYM for the method of its own name */
   const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
@@ -96,6 +96,7 @@ typedef struct {
                                  definition (an alias, a module_function copy); NULL for another kind */
   unsigned char plain_params; /* FX_M_DEF: 1 when the parameters are required ones with plain names and
                                  nothing more, 2 when they are not; 0 not known yet (fx_invoke_at) */
+  unsigned char copied;       /* another FxMethod has its r2k (fx_method_copy) */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
@@ -180,6 +181,7 @@ typedef struct FxClass {
                                        classes and modules that have it, for an
                                        include or a prepend into it afterwards */
   int nuses, uses_cap;
+  unsigned unlinked;              /* the last fx_singletons_unlink that went through uses */
   FxConst *consts;
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
@@ -225,6 +227,14 @@ typedef struct FxClass {
   struct FxClass **refines;       /* a module: its refinements, in refine order */
   int nrefines, refines_cap;
   int singleton;                    /* a singleton class, of an object or of a class */
+  /* the singleton class of an object (fx_singleton_of), which goes with it: */
+  sp_RbVal of;                      /* the object, not kept alive by this; nil once it is freed */
+  void **procs;                     /* the Procs of its methods (FxMethod.proc), instead of L.procs */
+  int nprocs, procs_cap;
+  uint8_t pinned;                   /* something else names the class from C: the object and the class stay */
+  uint8_t fast;                     /* counted in fx_fast_singletons */
+  struct FxClass *next_dead;        /* the next class whose object is freed, or whose memory waits for a new one */
+  sp_RbVal ivar_obj;                /* the hidden object with the ivars of the class value; nil for none */
   struct FxClass *attached;       /* the singleton class of a class M (fx_meta_of): M,
                                        whose smethods are the methods of this class */
   struct FxClass *meta;           /* the singleton class of this class, once asked */
@@ -257,7 +267,9 @@ struct FxFrame;
 
 /* The frames of one fiber that are live, outermost first, by serial. Each
    fiber that runs walker code has its own, since fibers interleave their
-   frames. A stack is never freed: a block may still name it. */
+   frames. The memory of a stack is never freed, since a block may still name
+   it: once its fiber is, the stack serves another one. No frame there has
+   the serial of the block, so the block finds its home ended. */
 /* What a backtrace says of a frame (fx_bt_build). The frames live on the
    C stack, which a raise unwinds before a handler can read them, so each
    frame stack keeps one of these per depth, on the heap. */
@@ -308,6 +320,8 @@ typedef struct FxFrameStack {
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
   int in_tp;                      /* the block of a TracePoint runs: no event (trace.c) */
   FxCextFrame *cext;              /* the innermost C function of an extension that runs */
+  uint8_t own;                    /* fiber is a Fiber of the collector, and the stack goes with it (fx_fs_drop) */
+  struct FxFrameStack *next_free;
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
