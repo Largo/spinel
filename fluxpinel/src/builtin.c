@@ -1738,6 +1738,8 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return fx_builtin_call_2(recv, name, argc, conv, blk, out);
 }
 
+static int fx_iter_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+
 /* A stage of the chain below runs only when it can answer the name. */
 #ifdef FX_FAST_VERIFY
 static int fx_stage_ran(int listed, const char *stage, const char *name, int answered) {
@@ -1908,7 +1910,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!blk && FX_STAGE(fx_complex_core, (recv, name, argc, argv, out))) return 1;
   if (!blk && FX_STAGE(fx_to_c, (recv, name, argc, out))) return 1;
   if (!core && !blk && fx_encoding_core(recv, name, argc, argv, out)) return 1;
-  if (FX_STAGE(fx_iter, (recv, name, argc, argv, blk, out))) return 1;
+  if (core ? FX_STAGE(fx_iter_core, (recv, name, argc, argv, blk, out)) : fx_iter(recv, name, argc, argv, blk, out)) return 1;
   /* a value with no singleton class of its own: nil, true and false take
      the method in their class, and any other raises TypeError */
   if (!strcmp(name, "define_singleton_method") && (blk ? argc == 1 : argc == 2)) {
@@ -2222,7 +2224,7 @@ static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, s
     if (!FX_STAGE(fx_hash_core, (recv, name, 0, argv, NULL, out)) &&
         !FX_STAGE(fx_array_core, (recv, name, 0, argv, NULL, out)) &&
         !FX_STAGE(fx_string_core, (recv, name, 0, argv, NULL, out)) &&
-        !FX_STAGE(fx_iter, (recv, name, 0, argv, NULL, out)) &&
+        !FX_STAGE(fx_iter_core, (recv, name, 0, argv, NULL, out)) &&
         !FX_STAGE(fx_core, (recv, name, 0, argv, out))) {
       const FxBop *b = fx_bop_match(recv, name, 0, argv, &lo, &hi);
       if (!b) return 0;
@@ -2241,7 +2243,7 @@ static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, s
   if (FX_STAGE(fx_string_core, (recv, name, argc, argv, blk, out))) return 1;
   if (!blk && FX_STAGE(fx_complex_core, (recv, name, argc, argv, out))) return 1;
   if (!blk && FX_STAGE(fx_to_c, (recv, name, argc, out))) return 1;
-  if (FX_STAGE(fx_iter, (recv, name, argc, argv, blk, out))) return 1;
+  if (FX_STAGE(fx_iter_core, (recv, name, argc, argv, blk, out))) return 1;
   if (blk) return 0;
   if (FX_STAGE(fx_core, (recv, name, argc, argv, out))) return 1;
   if (FX_STAGE(fx_poly_helper, (recv, name, argc, argv, out))) return 1;

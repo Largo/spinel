@@ -4739,7 +4739,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *n, const pm_node_t *pa
   } else if (scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) {
     /* A builtin class nested in another one (Process::Status), or a class
        of the kernel, is no constant of scope: it is found by its full name,
-       as a read of the constant finds it (fx_const_read). The body reopens
+       as a read of the constant finds it (fx_const_read_name). The body reopens
        that class. */
     k = fx_builtin_in(scope, name);
   }
@@ -4833,13 +4833,46 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
   return fx_eval(&of, n->body);
 }
 
-static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
+/* The last value of a read of a constant, by the id of its node, for the
+   scopes of the read (at is the class of a path A::B, and scope is NULL
+   then). It holds until a constant or an ancestor of any class changes:
+   the constant keeps the value alive for that time. No read is kept or
+   answered while the file of an autoload runs, as a read in another thread
+   waits for its end then. */
+typedef struct {
+  uint32_t id;
+  unsigned consts, methods;
+  const FxNest *scope;
+  const FxClass *at;
   sp_RbVal v;
-  if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) {
-    sp_sym name = fx_sym(((const pm_constant_read_node_t *)n)->name);
-    if (!fx_const_lookup_frame(f, name, &v)) return fx_const_missed(f->cref, name);
-    return v;
-  }
+} FxConstSeen;
+static FxConstSeen fx_const_seen[4096];
+
+static inline FxConstSeen *fx_const_slot(const pm_node_t *n) { return &fx_const_seen[n->node_id & 4095]; }
+
+static inline int fx_const_hit(const FxConstSeen *s, const pm_node_t *n, const FxNest *scope, const FxClass *at) {
+  return s->id == n->node_id && s->consts == fx_consts_gen && s->methods == fx_methods_gen && s->scope == scope &&
+         s->at == at && !fx_const_loads;
+}
+
+static sp_RbVal fx_const_keep(const pm_node_t *n, const FxNest *scope, const FxClass *at, sp_RbVal v) {
+  if (!fx_const_loads)
+    *fx_const_slot(n) = (FxConstSeen){ .id = n->node_id, .consts = fx_consts_gen, .methods = fx_methods_gen,
+                                       .scope = scope, .at = at, .v = v };
+  return v;
+}
+
+static SP_NOINLINE sp_RbVal fx_const_read_name(FxFrame *f, const pm_node_t *n) {
+  const FxConstSeen *s = fx_const_slot(n);
+  if (SP_LIKELY(fx_const_hit(s, n, f->nest, f->cref))) return s->v;
+  sp_RbVal v;
+  sp_sym name = fx_sym(((const pm_constant_read_node_t *)n)->name);
+  if (!fx_const_lookup_frame(f, name, &v)) return fx_const_missed(f->cref, name);
+  return fx_const_keep(n, f->nest, f->cref, v);
+}
+
+static SP_NOINLINE sp_RbVal fx_const_read_path(FxFrame *f, const pm_node_t *n) {
+  sp_RbVal v;
   const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)n;
   sp_sym name = fx_sym(cp->name);
   FxClass *scope = L.object;
@@ -4849,6 +4882,8 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     scope = fx_class_value(pv);
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
   }
+  const FxConstSeen *s = fx_const_slot(n);
+  if (SP_LIKELY(fx_const_hit(s, n, NULL, scope))) return s->v;
   /* a private constant goes to the const_missing of the program too, as an absent one */
   if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
     fx_const_private_ref = scope;
@@ -4858,7 +4893,7 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
   }
   fx_const_check_private(scope, name);
   if (!fx_const_path(scope, name, &v)) return fx_const_missed(scope, name);
-  return v;
+  return fx_const_keep(n, NULL, scope, v);
 }
 
 /* A OP= v, A ||= v and A &&= v, also on a path X::A. A ||= v reads an
@@ -6141,9 +6176,6 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   }
   case PM_SINGLETON_CLASS_NODE:
     return fx_singleton_class(f, (const pm_singleton_class_node_t *)n);
-  case PM_CONSTANT_READ_NODE:
-  case PM_CONSTANT_PATH_NODE:
-    return fx_const_read(f, n);
   case PM_CONSTANT_WRITE_NODE:
   case PM_CONSTANT_PATH_WRITE_NODE:
   case PM_CONSTANT_OPERATOR_WRITE_NODE:
@@ -6442,6 +6474,10 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_index_op_write(f, (const pm_index_operator_write_node_t *)n);
   case PM_SYMBOL_NODE:
     return fx_eval_symbol(n);
+  case PM_CONSTANT_READ_NODE:
+    return fx_const_read_name(f, n);
+  case PM_CONSTANT_PATH_NODE:
+    return fx_const_read_path(f, n);
   default:
     return fx_eval_slow(f, n);
   }
