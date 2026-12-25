@@ -178,6 +178,11 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  unsigned new_gen;                 /* fx_methods_gen when `new` with new_argc arguments and no
+                                       block was found to be the plain one: fx_new_object, then
+                                       new_init (fx_new_plain); 0 never hits */
+  int new_argc;
+  FxMethod *new_init;               /* the initialize of the program, or NULL */
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
                                        the kind of a subclass of one (fx_queue_kind) */
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
@@ -426,15 +431,17 @@ typedef struct FxSrcLink {
 /* The record of a call node: the shape of its arguments, and the method
    that the last call on an object of the program found. */
 typedef struct {
-  uint8_t ready;    /* dyn and fwd are set */
-  uint8_t dyn;      /* fx_args_dynamic of the arguments */
-  uint8_t fwd;      /* fx_has_forwarding of the arguments */
-  uint8_t lean;     /* the call takes fx_call_lean: a fixed count of at most 3
-                       arguments, with no keywords, no block and no `&.`,
-                       and a name that is not special */
-  uint8_t special;  /* the name is one that fx_call answers from the frame of
-                       the call (fx_call_special): any other name skips
-                       those arms */
+  uint8_t ready : 1;    /* the bits after it are set, but on_class */
+  uint8_t dyn : 1;      /* fx_args_dynamic of the arguments */
+  uint8_t fwd : 1;      /* fx_has_forwarding of the arguments */
+  uint8_t lean : 1;     /* the call takes fx_call_lean: a fixed count of at most 3
+                           arguments, with no keywords, no block and no `&.`,
+                           and a name that is not special */
+  uint8_t special : 1;  /* the name is one that fx_call answers from the frame of
+                           the call (fx_call_special): any other name skips
+                           those arms */
+  uint8_t on_class : 1; /* cls_id is the class that is the receiver itself, and
+                           m its singleton method (fx_call_on_class) */
   int cls_id;       /* the class id of the last object of the program that
                        the call took as its receiver or self */
   int no_using;     /* L.nusing when no refinement was active at the call:
@@ -578,6 +585,13 @@ static inline FxSide *fx_side(const pm_node_t *n) {
   return &L.side[id >> FX_SIDE_BITS][id & (FX_SIDE_CHUNK - 1)];
 }
 
+/* The names that the fast calls answer, as Symbols (fx_ops_init, builtin.c) */
+static struct {
+  int ready;
+  sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
+    length, bang, nilp, emptyp, first, last, keyp, pushw,
+    newm, isap, kindp, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift;
+} fx_ops;
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
 static sp_RbVal fx_send_b(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);

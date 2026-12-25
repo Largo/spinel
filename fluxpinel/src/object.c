@@ -5198,6 +5198,14 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     SP_GC_ROOT_RBVAL(obj);
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
+      /* every test before this line let the call go: the next one with as many arguments starts here (fx_new_plain) */
+      const sp_sym snew = sp_sym_intern("new");
+      if (!blk && !lazy && !k->native && k->cls_id >= FX_CLS_BASE && !fx_find_smethod(k, snew) &&
+          !fx_undef_hides(r, snew) && !fx_undef_in(fx_class_of(r), snew, 0)) {
+        k->new_gen = fx_methods_gen;
+        k->new_argc = argc;
+        k->new_init = init;
+      }
       if (init) fx_invoke_b(init, obj, argc, argv, blk);
       else if (qsub) fx_queue_init(obj, argc, argv, blk);
       else if (argc > 0)

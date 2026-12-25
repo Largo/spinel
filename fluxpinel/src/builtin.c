@@ -956,29 +956,24 @@ static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *arg
 }
 
 /* The names that fx_fast_call answers, as Symbols. */
-static struct {
-  int ready;
-  sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
-    length, bang, nilp, emptyp, first, last, keyp, pushw;
-} fx_ops;
 
 /* The kinds of receiver of fx_fast_call, with the names that it answers
    for each. A bit of fx_fast_off (1 << the index of the kind) is set while
    the program answers a name of the kind in place of the builtin method. */
 enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_STR = 32,
        FX_FAST_NIL = 64, FX_FAST_TRUE = 128, FX_FAST_FALSE = 256, FX_FAST_KINDS = 9 };
-#define FX_FAST_NAMES 24
+#define FX_FAST_NAMES 32
 static const struct {
   const char *cls;
   const char *names[FX_FAST_NAMES];
 } fx_fast_kinds[FX_FAST_KINDS] = {
   { "Integer", { "[]", "==", "===", "+", "-", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=", "!=", "*", "/", "%",
-                 "!", "nil?" } },
-  { "Float", { "+", "-", "*", "/", "<", "<=", ">", ">=", "!", "nil?" } },
+                 "!", "nil?", "even?", "odd?", "zero?", "to_i", "to_f", "to_s", "-@" } },
+  { "Float", { "+", "-", "*", "/", "<", "<=", ">", ">=", "!", "nil?", "to_i", "to_f", "-@" } },
   { "Symbol", { "==", "===", "!", "nil?" } },
-  { "Array", { "size", "length", "[]", "[]=", "<<", "!", "nil?", "empty?", "first", "last", "push" } },
+  { "Array", { "size", "length", "[]", "[]=", "<<", "!", "nil?", "empty?", "first", "last", "push", "pop", "shift" } },
   { "Hash", { "[]", "!", "nil?", "empty?", "size", "length", "key?", "[]=" } },
-  { "String", { "!", "nil?", "empty?", "size", "length", "==", "!=", "[]", "<<" } },
+  { "String", { "!", "nil?", "empty?", "size", "length", "==", "!=", "[]", "<<", "+", "to_s" } },
   { "NilClass", { "!", "nil?", "==", "!=" } },
   { "TrueClass", { "!", "nil?", "==", "!=" } },
   { "FalseClass", { "!", "nil?", "==", "!=" } },
@@ -1016,6 +1011,18 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.last = sp_sym_intern("last");
   fx_ops.keyp = sp_sym_intern("key?");
   fx_ops.pushw = sp_sym_intern("push");
+  fx_ops.newm = sp_sym_intern("new");
+  fx_ops.isap = sp_sym_intern("is_a?");
+  fx_ops.kindp = sp_sym_intern("kind_of?");
+  fx_ops.evenp = sp_sym_intern("even?");
+  fx_ops.oddp = sp_sym_intern("odd?");
+  fx_ops.zerop = sp_sym_intern("zero?");
+  fx_ops.to_i = sp_sym_intern("to_i");
+  fx_ops.to_f = sp_sym_intern("to_f");
+  fx_ops.to_s = sp_sym_intern("to_s");
+  fx_ops.neg = sp_sym_intern("-@");
+  fx_ops.pop = sp_sym_intern("pop");
+  fx_ops.shift = sp_sym_intern("shift");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
   fx_ops.ready = 1;
@@ -1092,8 +1099,26 @@ static int fx_fast_more_raw(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_R
   if (argc == 0) {
     if (s == fx_ops.bang) { *out = sp_box_bool(!sp_poly_truthy(r)); return 1; }
     if (s == fx_ops.nilp) { *out = sp_box_bool(r.tag == SP_TAG_NIL); return 1; }
+    if (bit == FX_FAST_INT) {
+      if (s == fx_ops.evenp) { *out = sp_box_bool((r.v.i & 1) == 0); return 1; }
+      if (s == fx_ops.oddp) { *out = sp_box_bool(r.v.i & 1); return 1; }
+      if (s == fx_ops.zerop) { *out = sp_box_bool(r.v.i == 0); return 1; }
+      if (s == fx_ops.to_i) { *out = r; return 1; }
+      if (s == fx_ops.to_f) { *out = sp_box_float((sp_float)r.v.i); return 1; }
+      if (s == fx_ops.to_s) { *out = sp_poly_to_s_box(r); return 1; }
+      if (s == fx_ops.neg) { *out = sp_poly_neg(r); return 1; }
+      return 0;
+    }
+    if (bit == FX_FAST_FLT) {
+      if (s == fx_ops.to_f) { *out = r; return 1; }
+      if (s == fx_ops.neg) { *out = sp_box_float(-r.v.f); return 1; }
+      /* NaN and an infinity take the chain, which raises, and so does a value that can need a Bignum */
+      if (s == fx_ops.to_i && r.v.f > -1e18 && r.v.f < 1e18) { *out = sp_box_int((sp_int)r.v.f); return 1; }
+      return 0;
+    }
     if (bit == FX_FAST_STR) {
       if (s == fx_ops.length || s == fx_ops.size) { *out = sp_box_int(sp_poly_length_m(r)); return 1; }
+      if (s == fx_ops.to_s) { *out = r; return 1; }
       if (s == fx_ops.emptyp) { *out = sp_box_bool(sp_str_byte_len(sp_String_cstr((sp_String *)r.v.p)) == 0); return 1; }
     } else if (bit == FX_FAST_ARY) {
       if (s == fx_ops.emptyp) { *out = sp_box_bool(sp_poly_length(r) == 0); return 1; }
@@ -1129,6 +1154,7 @@ static int fx_fast_more_raw(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_R
         *out = sp_poly_str_shl_builtin(r, a);
         return 1;
       }
+      if (s == fx_ops.add) { if (fx_bsub_tail(a)) return 0; *out = sp_poly_add(r, a); return 1; }
       if (s == fx_ops.eq) { *out = sp_poly_eq_value(r, a, 0); return 1; }
       if (s == fx_ops.ne) { *out = sp_box_bool(!sp_poly_truthy(sp_poly_eq_value(r, a, 0))); return 1; }
     } else if (a.tag == SP_TAG_INT && s == fx_ops.aref) {
@@ -1234,6 +1260,12 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     if ((s == fx_ops.size || s == fx_ops.length) && r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id) &&
         r.v.p && fx_fast_obj(r, FX_FAST_ARY)) {
       *out = sp_box_int(sp_poly_length(r));
+      return 1;
+    }
+    /* a frozen Array takes the chain, which raises */
+    if ((s == fx_ops.pop || s == fx_ops.shift) && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_POLY_ARRAY && r.v.p &&
+        !sp_gc_is_frozen(r.v.p) && !((sp_PolyArray *)r.v.p)->frozen && fx_fast_obj(r, FX_FAST_ARY)) {
+      *out = s == fx_ops.pop ? sp_poly_pop(r) : sp_poly_shift(r);
       return 1;
     }
     return fx_fast_more(r, s, argc, argv, out);

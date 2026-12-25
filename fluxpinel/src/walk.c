@@ -1892,6 +1892,55 @@ static int fx_is_block_given(const FxMethod *m, int argc) {
   return m->kind == FX_M_BUILTIN && argc == 0 && m->builtin == name;
 }
 
+/* `new` of the class k that fx_class_core found to be the plain one
+   (FxClass.new_gen): the end of its arm. */
+static sp_RbVal fx_new_plain(FxClass *k, int argc, sp_RbVal *argv) {
+  FxMethod *init = k->new_init;
+  sp_RbVal obj = fx_new_object(k);
+  SP_GC_ROOT_RBVAL(obj);
+  if (init) fx_invoke_b(init, obj, argc, argv, NULL);
+  else if (argc > 0)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
+  return obj;
+}
+
+/* A call with a class or a module of the program as its receiver: the
+   singleton method that the cache cc keeps for it, or its plain `new`.
+   fx_send_v also looks up the singleton method first. */
+static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, sp_RbVal r,
+                            int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  FxClass *k = fx_class_by_id(r.cls_id);
+  if (!k) return 0;
+  if (!cc->on_class || cc->cls_id != r.cls_id || cc->gen != fx_methods_gen) {
+    cc->m = fx_find_smethod(k, sym);
+    cc->on_class = 1;
+    cc->cls_id = r.cls_id;
+    cc->gen = fx_methods_gen;
+  }
+  const FxMethod *m = cc->m;
+  if (!m) {
+    if (sym != fx_ops.newm || blk || k->new_gen != fx_methods_gen || k->new_argc != argc) return 0;
+    *out = fx_new_plain(k, argc, argv);
+    return 1;
+  }
+  if (fx_vis_denied(m, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self)) return 0;
+  *out = fx_invoke_b(m, r, argc, argv, blk);
+  return 1;
+}
+
+/* nil?, !, is_a? and kind_of? of an object of the program whose class has
+   no such method of its own: the answers of fx_object_core. */
+static int fx_object_fast(sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  const int isa = argc == 1 && (sym == fx_ops.isap || sym == fx_ops.kindp) && argv[0].tag == SP_TAG_CLASS;
+  if (!isa && !(argc == 0 && (sym == fx_ops.nilp || sym == fx_ops.bang))) return 0;
+  const FxClass *k = fx_class_by_id(r.cls_id);
+  if (k->qkind != 1 || k->native || fx_record_of(k) || fx_undef_marked(sym) || !fx_is_a(r, L.object)) return 0;
+  const FxClass *a = isa ? fx_class_value(argv[0]) : NULL;
+  if (isa && !a) return 0;
+  *out = sp_box_bool(isa && fx_is_a(r, a));
+  return 1;
+}
+
 /* A call on an object of the program, with the method that the cache cc
    of the call node keeps for the class of the object. The object is recv,
    or self for a call with no receiver. For such an object, fx_call_self
@@ -1901,17 +1950,20 @@ static int fx_is_block_given(const FxMethod *m, int argc) {
 static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, sp_RbVal recv,
                           int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   sp_RbVal r = c->receiver ? recv : f->self;
+  if (c->receiver && r.tag == SP_TAG_CLASS && r.cls_id >= FX_CLS_BASE)
+    return fx_call_on_class(f, c, cc, sym, r, argc, argv, blk, out);
   if (!fx_is_fx_object(r)) return 0;
   /* the cache is keyed by the class: an object with a singleton class
      takes the general path, which asks that class first */
   if (fx_singletons && fx_singleton_of(r, 0)) return 0;
-  if (cc->cls_id != r.cls_id || cc->gen != fx_methods_gen) {
+  if (cc->on_class || cc->cls_id != r.cls_id || cc->gen != fx_methods_gen) {
+    cc->on_class = 0;
     cc->m = fx_find_method(fx_class_by_id(r.cls_id), sym);
     cc->cls_id = r.cls_id;
     cc->gen = fx_methods_gen;
   }
   const FxMethod *m = cc->m;
-  if (!m) return 0;
+  if (!m) return c->receiver && !blk && fx_object_fast(sym, r, argc, argv, out);
   /* a receiver other than `self.` sees the public methods, and the
      protected ones of a class of self */
   if (c->receiver && fx_vis_denied(m, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self)) return 0;
