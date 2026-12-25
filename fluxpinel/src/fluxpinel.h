@@ -12,7 +12,7 @@
 /* A builtin method is found by its name, in tests one after the other. Most
    of them fail at the first letter, so the test of it is here, before the
    call. */
-static inline int fx_strcmp(const char *a, const char *b) {
+static inline __attribute__((always_inline)) int fx_strcmp(const char *a, const char *b) {
   const int d = (int)(unsigned char)a[0] - (int)(unsigned char)b[0];
   return d ? d : (strcmp)(a, b);
 }
