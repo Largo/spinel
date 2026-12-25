@@ -13712,11 +13712,12 @@ int emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb) 
 }
 /* A rest binds each argument into a fresh container. Its element holder,
    rather than the Array holder itself, decides whether Strings share. */
-static void emit_proc_rest_bind(Compiler *c, Scope *bs, const char *name, int arity, Buf *pb) {
+static void emit_proc_rest_bind(Compiler *c, Scope *bs, const char *name, int arity, int from, Buf *pb) {
   LocalVar *lv = scope_local(bs, name);
   int lift = repr_local_may_hold_string(c, lv);
-  buf_printf(pb, "    sp_PolyArray *lv_%s = sp_PolyArray_new_cap(_sp_ps - %d - _sp_ot); SP_GC_ROOT(lv_%s);\n",
-             name, arity, name);
+  buf_printf(pb, "    sp_PolyArray *lv_%s = ", name);
+  if (from) buf_printf(pb, "argc < %d ? NULL : ", from);   /* (only read past that many values: sym_values_lambda) */
+  buf_printf(pb, "sp_PolyArray_new_cap(_sp_ps - %d - _sp_ot); SP_GC_ROOT(lv_%s);\n", arity, name);
   /* (every argument the call passed, past the channel's slots too) */
   buf_printf(pb, "    { sp_int __k = %d + _sp_ot, __hi = _sp_ps;\n", arity);
   if (lift) {
@@ -14717,7 +14718,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       emit_proc_param_cell(c, bs, on, pb);
     }
     if (restn && restn[0]) {
-      emit_proc_rest_bind(c, bs, restn, arity, pb);
+      int from = (int)nt_int(nt, nt_ref(nt, proc_params_node(c, create), "rest"), "rest_from", 0);
+      emit_proc_rest_bind(c, bs, restn, arity, from, pb);
       emit_proc_param_cell(c, bs, restn, pb);
     }
   }

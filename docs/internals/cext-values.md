@@ -149,6 +149,22 @@ ended it after 1,022.
 its letters, then compares: the number of names an extension sends does not
 matter.
 
+How many values C yields is known as the block runs only. A Ruby block and a
+lambda take them by their own parameters. A Symbol has none, so for a call that
+may reach a C extension's method (`block_count_open`) `&:m`, `&sym` and a boxed
+value that may be a Symbol become a lambda that sends the name with the second
+value and those after it as arguments (`sym_values_lambda`): `&:succ` over one
+value takes 14.6 ns, `&:+` over two 16.8 (CRuby 24). A Hash yielded last is a
+value and not keywords (`sp_cext_yield_last`).
+
+A Method object that may reach C can be called with a value of any kind there,
+so the method it is made of takes boxed parameters (`open_method_object_params`).
+That costs: a loop over an Array's elements in such a method took 1.0 s for
+0.04. So it is done only where the object may leave Ruby's sight, as an
+argument, a block of a C method, or an element or instance variable. One that is
+only called, asked for its arity or given to a builtin's iterator leaves the
+method's types alone.
+
 ## The two compiles
 
 `tools/cext-record.rb` compiles each C source twice.
