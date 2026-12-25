@@ -1,0 +1,30 @@
+"b"
+"b.txt"
+"hi\nyo\n"
+"hi\n"
+"a\\.b"
+"a/b"
+4
+5
+"hi\nyo\n"
+"hi\n"
+"hi\n"
+"yo\n"
+open: ArgumentError
+"hi\nyo\n"
+"b"
+"hi\n"
+3
+"hi\n"
+"hi\n"
+"HI\nYO\n"
+8
+8
+["hi\n", "yo\n"]
+["/a", "b"]
+["/a", "b"]
+"hi\n"
+"hi\n"
+"hi\n"
+"hi\n"
+2

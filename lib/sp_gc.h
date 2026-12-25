@@ -386,6 +386,7 @@ extern sp_gc_hdr *sp_gc_heap;
 #endif
 /* Current mark generation (see sp_gc_hdr.marked in sp_types.h). */
 extern unsigned sp_gc_mark_gen;
+int sp_gc_fork_freezes(void);   /* before a fork: the next full collection freezes the heap, so that both processes keep sharing it */
 extern void (*sp_gc_obj_retune_hook)(size_t before);
 extern size_t sp_gc_bytes;
 extern size_t sp_gc_old_bytes;
@@ -564,6 +565,9 @@ void  sp_slab_relive(void *hdr);         /* a pooled header handed out again */
 void  sp_slab_pin(const void *p);        /* a frozen heap string: immortal, as a literal is */
 void  sp_slab_mark_pinned(void);         /* the mark's roots: the pinned Strings in blocks the slab does not own */
 int   sp_slab_is_live(const void *p);    /* allocated, in some generation */
+int   sp_slab_perm_take(void);           /* the frozen generation: remember the old slots */
+void  sp_slab_perm_drop(void);
+int   sp_slab_perm_has(const void *p);
 int   sp_slab_object_at(const void *hdr); /* hdr is the header of a live GC object: its slot's first byte, in a generation */
 void  sp_slab_describe(const void *p);   /* the verifiers: what the bitmaps say about a slot */
 void  sp_slab_verify_all(void);          /* SPINEL_GC_VERIFY: the bitmaps against their invariants */
@@ -621,6 +625,9 @@ static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*
 #define sp_slab_park             sp_slab_hdr_off
 #define sp_slab_relive           sp_slab_hdr_off
 #define sp_slab_is_live          sp_slab_query_off
+#define sp_slab_perm_take()      0
+#define sp_slab_perm_drop()      ((void)0)
+#define sp_slab_perm_has         sp_slab_query_off
 #define sp_slab_object_at        sp_slab_query_off
 #define sp_slab_is_old           sp_slab_query_off
 #define sp_slab_is_quarantined   sp_slab_query_off

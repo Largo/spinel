@@ -190,6 +190,43 @@ The old list is walked only on a **full** cycle, every 8th
 (`SP_GC_FULL_INTERVAL`). Between fulls an old object that dies is reclaimed
 late -- delayed reclamation, not a leak.
 
+## The frozen generation
+
+A full mark writes its stamp into the header of every live object. After a
+`fork` that is a write to nearly every page of the heap, and the first full
+cycle of a child copied what the two processes shared (146 of 223 MB in a
+worker of a Rails application).
+
+So `sp_sched_fork` asks `sp_gc_fork_freezes` first. When the heap holds 64 MB
+or more it is collected in full, and that cycle's stamp is kept as
+`sp_gc_perm_gen`: an old object that carries it is live without a look. No
+later mark writes to it or scans it, minor or full, in the parent or the
+child. The slab's sweep reads the bits of a snapshot (`sp_slab_perm`, 16 KB
+per arena, made at the freeze) beside the mark bitmap, which has none for
+these objects.
+
+What keeps that sound is what keeps a minor cycle sound: what a frozen object
+held at the freeze is frozen too, and a store into it later passes the write
+barrier. The barrier's slow path takes such a holder out (`sp_gc_thaw`): it
+gets an ordinary stamp and an entry in `sp_gc_thawed`, whose members are roots
+of every full cycle until the freeze ends. A holder the barrier does not see
+(`sp_gc_pinned`) is taken out at the freeze. The bytes a frozen String had
+then are kept when it grows, since a frozen object may hold a view of them and
+stamps nothing (`sp_fd_retire`).
+
+An object that dies while it is frozen is not freed. The freeze ends, and the
+next full cycle looks at everything, when what lives beside it is twice its
+size, when the list of the thawed is full (1M entries), or when a C extension
+makes its first handle (a handle lives by its stamp). A later fork freezes
+again only when the heap has doubled since. The cadence of the full cycles and
+the room of the threshold go by what is not frozen.
+
+`SPINEL_GC_FREEZE=0` turns this off. `SPINEL_GC_FREEZE=N` freezes at every N-th
+full cycle, fork or not, for testing: with `SPINEL_GC_VERIFY_GEN=1` each full
+cycle that passes a frozen heap over is followed by a mark of the whole heap,
+which names what only that one reaches. Use N of 2 or more: at 1 every full
+cycle begins with a new freeze and none passes one over.
+
 ## Thresholds
 
 The collection floor defaults to 256 KB and scales with the worker pool.
