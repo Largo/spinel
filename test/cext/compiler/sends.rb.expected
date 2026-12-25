@@ -1,0 +1,29 @@
+[:abcd, :axcd, [:aycd, 7], [:azcd, 8, 0], [:azcd, 8, 9], :a, "plus 1", "at 2"]
+:abcd
+[:aycd, 3]
+[:azcd, 3, 4]
+0
+6
+4
+9
+2
+"left 0"
+"raised 0"
+"thrown 0"
+"broken 0"
+"deep 0"
+"inner 0, outer"
+"left 1"
+"raised 1"
+"thrown 1"
+"broken 1"
+"deep 1"
+"inner 1, outer"
+"left 2"
+"raised 2"
+"thrown 2"
+"broken 2"
+"deep 2"
+"inner 2, outer"
+42
+:bottom

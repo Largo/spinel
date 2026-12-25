@@ -17,6 +17,7 @@ const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *, const char *, void *);
 int sp_cext_handled_push(void *);
+extern SP_TLS void *sp_inflight_cause;
 void sp_cext_handled_restore(int);
 int sp_cext_exception_p(sp_RbVal);
 sp_RbVal sp_cext_box_exception(void *);
@@ -230,6 +231,9 @@ static SP_TLS sp_cext_unwind waiting;
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
+    /* what the body leaves from inside a rescue or an ensure is handled no more */
+    const int rescues = sp_rescue_sp;
+    void *const cause = sp_inflight_cause;
     /* The body hands values out through the struct `argument` points to, and
        the caller, or rb_ensure's cleanup, reads them once the body is left:
        its pins stay until the C call that took them returns. They hold the
@@ -253,6 +257,8 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_exc_disarm();
     sp_cext_arena_restore(checkpoint);
     sp_gc_nroots = roots;
+    sp_rescue_sp = rescues;
+    sp_inflight_cause = cause;
     if (sp_cext_unwinding()) {
         waiting = sp_cext_unwind_take();
         if (state) *state = TAG_UNWIND;
