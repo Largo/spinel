@@ -1760,13 +1760,16 @@ static void sp_gc_collect_body(void){
              !sp_gc_age_on;
 #ifdef SP_CEXT
   /* TypedData mark/free callbacks are extension code. Run them on the
-     collector under CXL, rather than on parallel marker/sweeper threads. */
-  conc = 0;
-  sp_gc_par_mark_on = 0;
-
+     collector under CXL, rather than on parallel marker/sweeper threads.
+     Until the first handle there is no such object (the interpreter links
+     this archive for every program, and few load an extension). */
+  if (sp_gc_mark_cext_hook) {
+    conc = 0;
+    sp_gc_par_mark_on = 0;
 #ifdef SP_THREADS
-  sp_gc_par_sweep_hook = NULL;
+    sp_gc_par_sweep_hook = NULL;
 #endif
+  }
 #endif
   sp_gc_conc_promote = conc;
   sp_gc_mk_bytes = 0; sp_gc_mk_young_bytes = 0;

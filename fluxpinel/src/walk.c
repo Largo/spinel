@@ -1052,12 +1052,13 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
 }
 
 /* fx_invoke_at for a method that is no def, no accessor and no
-   define_method: one of the kernel or of FFI, or a builtin one under a
+   define_method: one of the kernel, of FFI or of a C extension, or a builtin one under a
    name of the program (an alias). */
-static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
+static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv, blk);
   if (m->kind == FX_M_ENTRY) return fx_entry_invoke(m->entry, argc, argv);
   if (m->kind == FX_M_EXTM) return fx_extm_invoke(m, self, argc, argv, blk);
+  if (m->kind == FX_M_CEXT) return fx_cext_invoke(m, at, self, argc, argv, blk);
   if (m->kind == FX_M_BUILTIN) {
     /* as super does: an object of the program takes the defaults of
        Object, which do not call the hooks. An alias calls the builtin
@@ -1128,7 +1129,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     fx_ivar_set_c(self, m->ivar, argv[0], (FxIvarCache *)&m->ic);
     return argv[0];
   }
-  if (SP_UNLIKELY(m->kind != FX_M_DEF && m->kind != FX_M_PROC)) return fx_invoke_other(m, self, argc, argv, blk);
+  if (SP_UNLIKELY(m->kind != FX_M_DEF && m->kind != FX_M_PROC)) return fx_invoke_other(m, at, self, argc, argv, blk);
   /* the generation of the lookup that found m: fx_poll can run another
      thread, whose include or prepend is after that lookup */
   unsigned gen = fx_methods_gen;
@@ -1525,7 +1526,8 @@ static void fx_proc_scan(void *p) {
      code keeps the Proc of the runtime, and the Proc of the block of
      with_index keeps its context */
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
-      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step)
+      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step ||
+      b->cfn == fx_cext_block_step)
     sp_gc_mark(b->ctx);
   /* a dup keeps its origin, by which the runtime compares two Procs */
   if (((FxProc *)p)->p.origin) sp_gc_mark(((FxProc *)p)->p.origin);
@@ -1965,7 +1967,7 @@ static int fx_is_block_given(const FxMethod *m, int argc) {
    (FxClass.new_gen): the end of its arm. */
 static sp_RbVal fx_new_plain(FxClass *k, int argc, sp_RbVal *argv) {
   FxMethod *init = k->new_init;
-  sp_RbVal obj = fx_new_object(k);
+  sp_RbVal obj = fx_cext_allocate(k);
   SP_GC_ROOT_RBVAL(obj);
   if (init) fx_invoke_b(init, obj, argc, argv, NULL);
   else if (argc > 0)
