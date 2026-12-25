@@ -1702,8 +1702,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       /* A user object: the <=> these are built on asks it for #to_str first,
          so one that answers a string compares, and one that answers none is
-         the same failed comparison as above -- which CRuby names by its class
-         rather than its inspect (sp_cmperr_desc makes that distinction).
+         asked for its own <=> the other way (sp_str_cmp_other), which fails
+         as above when there is none -- which CRuby names by its class.
          Lowered as a byte compare, the object's pointer went to
          sp_str_cmp_bytes and the build failed -- or, before that, compared as
          bytes (found by matz reviewing #4265). Both halves are one arm: the
@@ -1714,10 +1714,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         Buf rb = expr_buf(c, recv);
         emit_str_cmp_prologue(c, rb.p ? rb.p : "", argv[0], &tr, &to, &ts, nilchk ? name : NULL, b);
         buf_printf(b, "sp_str_cmp_bytes(_t%d, _t%d) %s 0"
-                      " : (sp_raise_cls(\"ArgumentError\", sp_sprintf("
-                      "\"comparison of String with %%s failed\","
-                      " sp_cmperr_desc(_t%d))), FALSE); })",
-                   tr, ts, name, to);
+                      " : sp_str_cmp_other(_t%d, _t%d) %s 0; })",
+                   tr, ts, name, tr, to, name);
         free(rb.p);
         return 1;
       }

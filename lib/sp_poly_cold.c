@@ -15126,6 +15126,21 @@ sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
   if (r.nil) return r;
   return sp_oint_of(r.v > 0 ? -1 : r.v < 0 ? 1 : 0);
 }
+sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  if (sp_poly_is_user_obj(b) && sp_rbval_is_string(a)) {
+    sp_bool asked;
+    sp_oint r = sp_poly_str_invcmp(a, b, &asked);
+    if (asked && !r.nil) return r.v;
+  }
+  sp_poly_cmp_fail(a, b);
+  return 0;
+}
+sp_int sp_str_cmp_other(const char *s, sp_RbVal o) {
+  SP_GC_ROOT_RBVAL(o);
+  sp_RbVal a = sp_box_str_new(s);
+  return sp_poly_cmp_other(a, o);
+}
 sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p)
     return sp_complex_cmp_real(*(sp_Complex *)a.v.p, b);
@@ -25074,7 +25089,7 @@ sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b) {
       if (u.tag == SP_TAG_BIGINT && u.v.p) { int s = sp_bigint_sign((sp_Bigint *)u.v.p); return (s > 0) - (s < 0); }
       if (u.tag == SP_TAG_FLT) return (u.v.f > 0) - (u.v.f < 0);
     }
-    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(a), sp_cmperr_desc(b)));
+    return sp_poly_cmp_other(a, b);
   }
   return r;
 }

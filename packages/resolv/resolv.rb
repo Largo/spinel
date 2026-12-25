@@ -9,17 +9,17 @@
 # DNS. A name the hosts file lists more than once answers its addresses in
 # the reverse of the file's order, as CRuby's Resolv::Hosts does.
 #
-# What differs is how DNS is asked. CRuby's Resolv::DNS is a resolver of its
-# own, written in Ruby over UDP, that reads /etc/resolv.conf. Here the name
-# goes to the system resolver (getaddrinfo) instead, so it is answered the
-# way the operating system is configured to answer it -- nsswitch, mDNS and
-# a VPN's split DNS included, which CRuby's resolver does not consult -- and
-# the addresses come in the system's order.
+# What differs is how the module functions ask DNS. CRuby's go to
+# Resolv::DNS, which reads /etc/resolv.conf and asks the name servers over
+# UDP. Here the name goes to the system resolver (getaddrinfo) instead, so it
+# is answered the way the operating system is configured to answer it --
+# nsswitch, mDNS and a VPN's split DNS included, which CRuby's resolver does
+# not consult -- and the addresses come in the system's order.
 #
-# Absent, and so failing to compile when named: reverse lookup (getname,
-# getnames, each_name), Resolv::DNS and its record queries (getresource and
-# the Resource classes), Resolv::MDNS, and Resolv::IPv4 / Resolv::IPv6 as
-# objects -- every address here is a String, as Resolv.getaddress answers it.
+# Resolv::DNS is there for a program that names it (resolv/dns.rb): the
+# records of a name, and a Resolv.new with resolvers of the program.
+#
+# Absent: Resolv::MDNS, and what resolv/dns.rb says.
 require "socket"
 
 class Resolv
@@ -62,6 +62,70 @@ class Resolv
     nil
   end
 
+  # The names of an address: the hosts file first, then Resolv::DNS
+  def self.getname(address) = new.getname(address)
+
+  def self.getnames(address) = new.getnames(address)
+
+  def self.each_name(address)
+    new.getnames(address).each { |name| yield name }
+    nil
+  end
+
+  # A lookup over the resolvers that the program gives, each asked when the
+  # one before it knows nothing
+  def initialize(resolvers = nil)
+    @resolvers = resolvers || [Hosts.new, DNS.new]
+  end
+
+  def getaddress(name)
+    each_address(name) { |address| return address }
+    raise ResolvError, "no address for #{name}"
+  end
+
+  def getaddresses(name)
+    ret = []
+    each_address(name) { |address| ret << address }
+    ret
+  end
+
+  def each_address(name)
+    if AddressRegex.match?(name)
+      yield name
+      return
+    end
+    yielded = false
+    @resolvers.each do |resolver|
+      resolver.each_address(name) do |address|
+        yielded = true
+        yield address.to_s
+      end
+      return if yielded
+    end
+  end
+
+  def getname(address)
+    each_name(address) { |name| return name }
+    raise ResolvError, "no name for #{address}"
+  end
+
+  def getnames(address)
+    ret = []
+    each_name(address) { |name| ret << name }
+    ret
+  end
+
+  def each_name(address)
+    yielded = false
+    @resolvers.each do |resolver|
+      resolver.each_name(address) do |name|
+        yielded = true
+        yield name.to_s
+      end
+      return if yielded
+    end
+  end
+
   class Hosts
     # CRuby's Windows answer comes from the registry (win32/resolv); this is
     # the path that answer has unless an administrator moved it.
@@ -75,6 +139,7 @@ class Resolv
       @filename = filename
       @loaded = false
       @name2addr = {}
+      @addr2name = {}
     end
 
     def getaddress(name)
@@ -95,6 +160,24 @@ class Resolv
       nil
     end
 
+    def getname(address)
+      each_name(address) { |name| return name }
+      raise ResolvError, "#{@filename} has no address: #{address}"
+    end
+
+    def getnames(address)
+      ret = []
+      each_name(address) { |name| ret << name }
+      ret
+    end
+
+    def each_name(address)
+      load
+      list = @addr2name[address.to_s]
+      list.each { |name| yield name } unless list.nil?
+      nil
+    end
+
     private
 
     # CRuby's reading, as it is: a `#` starts a comment, the first field is
@@ -110,6 +193,7 @@ class Resolv
         address = fields[0]
         fields[1..].each do |host|
           (@name2addr[host] ||= []) << address
+          (@addr2name[address] ||= []) << host
         end
       end
       @name2addr.each_value(&:reverse!)
@@ -117,9 +201,8 @@ class Resolv
     end
   end
 
-  # Not CRuby's: what stands where its Resolv::DNS stands in the lookup.
-  # CRuby's DNS answers Resolv::IPv4 / IPv6 objects, which this package does
-  # not have, so it is not offered under that name.
+  # Not CRuby's: what stands where its Resolv::DNS stands in the lookup of
+  # the module functions.
   class SystemResolver
     # A name with no address is an empty answer, as it is from CRuby's
     # resolver, rather than getaddrinfo's SocketError.
@@ -140,3 +223,5 @@ class Resolv
     end
   end
 end
+
+require_relative "resolv/dns"
