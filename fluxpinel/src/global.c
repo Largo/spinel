@@ -446,6 +446,7 @@ static void fx_global_init(void) {
   /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
   fx_autoload_builtin(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
   fx_autoload_builtin(L.object, sp_sym_intern("Ractor"), FX_LIB_DIR "/fluxpinel/ractor.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("TracePoint"), FX_LIB_DIR "/fluxpinel/trace_point.rb");
   /* ErrorHighlight: lib/error_highlight.rb of Fluxpinel, which a require names too */
   fx_autoload_builtin(L.object, sp_sym_intern("ErrorHighlight"), FX_LIB_DIR "/error_highlight.rb");
   /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */

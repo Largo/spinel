@@ -756,6 +756,14 @@ static const char *fx_gem_roots_read(void);   /* load.c */
 
 /* The FxClass of a builtin class name, made on first use, or NULL. */
 static FxClass *fx_builtin(const char *name) {
+  /* the class of each value is found here by its name: the last class of
+     each hash comes before the walk of all (no class has the name of an
+     alias below, so that one never matches here) */
+  static FxClass *last[256];
+  unsigned h = 0;
+  for (const char *p = name; *p; p++) h = h * 31 + (unsigned char)*p;
+  FxClass **slot = &last[(h ^ h >> 8) & 255], *hit = *slot;
+  if (hit && !strcmp(hit->name, name)) return hit;
   /* the top-level names of the thread classes */
   static const char *const alias[][2] = { { "Queue", "Thread::Queue" }, { "SizedQueue", "Thread::SizedQueue" },
                                           { "Mutex", "Thread::Mutex" },
@@ -769,13 +777,6 @@ static FxClass *fx_builtin(const char *name) {
 #endif
   if (!fx_ostruct_loaded && !strcmp(name, "OpenStruct")) return NULL;
   if (!fx_fcntl_loaded && !strcmp(name, "Fcntl")) return NULL;
-  /* the class of each value is found here by its name: the last class of
-     each hash comes before the walk of all */
-  static FxClass *last[256];
-  unsigned h = 0;
-  for (const char *p = name; *p; p++) h = h * 31 + (unsigned char)*p;
-  FxClass **slot = &last[(h ^ h >> 8) & 255], *hit = *slot;
-  if (hit && !strcmp(hit->name, name)) return hit;
   for (int i = 0; i < L.nbuiltins; i++)
     if (!strcmp(L.builtins[i]->name, name)) return *slot = L.builtins[i];
   sp_int id = fx_builtin_id(name);
@@ -4113,6 +4114,7 @@ static void fx_hook_mark(void) {
   if (L.bt) sp_gc_mark(L.bt);
   fx_feats_mark();
   sp_mark_rbval(L.bt_locs);
+  sp_mark_rbval(L.tp_self);
   sp_mark_rbval(fx_argf.file);
   sp_mark_rbval(fx_argf.name);
   fx_lit_mark();
