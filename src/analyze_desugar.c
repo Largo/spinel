@@ -39573,12 +39573,11 @@ static int value_block_name_free_scan(Compiler *c, const char *name, unsigned ho
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
     if (!nt_int(nt, a, "node_bi", 0) && value_block_lit_is(nt, nt_ref(nt, a, "new_name"), name)) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    const char *cn = nt_str(nt, k, "name");
-    if (!cn || nt_int(nt, k, "node_bi", 0)) continue;
-    int w = 0;
-    while (binders[w] && !sp_streq(binders[w], cn)) w++;
-    if (!binders[w]) continue;
+  /* (by the index of calls by name: the table changes between the captures
+     that ask, so a walk of every call was one walk a capture) */
+  for (int w = 0; binders[w]; w++)
+  for (int k = an_calls_named_first(c, binders[w]); k >= 0; k = an_calls_named_next(k)) {
+    if (nt_kind(nt, k) != NK_CallNode || nt_int(nt, k, "node_bi", 0)) continue;
     int an = 0; const int *av = call_args(nt, k, &an);
     /* Struct.new / Data.define name members; another `new` takes values */
     if (w >= 7) {
@@ -46148,7 +46147,13 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     /* (an alias again of the same pair, which names the method the first one made: CRuby leaves that alias as it
        is, visibility and all; the statement's value only) */
     int again = 0;
-    for (int j = 0; j < nmade && !again; j++) again = (sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc) && sp_streq(made_od[j], od);
+    /* (the newest forwarder of that name decides: after `alias saved name; alias saved new`, a third
+       `alias saved name` rebinds saved and is not the first pair again) */
+    for (int j = nmade - 1; j >= 0; j--) {
+      if (!((sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc))) continue;
+      again = sp_streq(made_od[j], od);
+      break;
+    }
     if (again) {
       int is_call = nt_kind(nt, s) == NK_CallNode;
       nt_node_reset_keep_loc(nt, s, is_call ? "SymbolNode" : "NilNode");
