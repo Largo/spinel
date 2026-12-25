@@ -236,18 +236,35 @@ static int ec_raw(const sp_econv *ec) {
 /* `s` onto `out`, past the decorators; 0 where the destination does not have
    a character of it */
 static int ec_put(sp_econv *ec, sp_tc_buf *out, const char *s) {
-  size_t n = 0, len = out->len;
-  sp_tc_state before = ec->t.ds;
+  size_t n = 0;
+  sp_tc_mark before = sp_tc_marked(&ec->t, out);
   uint32_t *cp = ec->bytes ? NULL : sp_enc_cps(s, &n);
   int ok = cp != NULL;
   for (size_t i = 0; ok && i < n; i++) ok = sp_tc_put(&ec->t, out, cp[i]);
   free(cp);
-  if (ok || !ec_raw(ec)) return ok;
+  if (ok) return 1;
+  sp_tc_back_to(&ec->t, out, &before);
+  if (!ec_raw(ec)) return 0;
   /* (a String that is broken, but the destination's) */
-  out->len = len;
-  ec->t.ds = before;
   sp_tc_put_bytes(&ec->t, out, (const uint8_t *)s, sp_str_byte_len(s));
   return 1;
+}
+/* What stands for the error `r` a step stopped at: 0 where nothing does,
+   and a CR held back stays so, as what follows can be its LF */
+static int ec_replace(sp_econv *ec, sp_tc_buf *out, int r, int on_error, const char *repl) {
+  int undef = r == SP_TC_UNDEF, hex = undef && !(on_error & EC_UNDEF_REPLACE) && (on_error & EC_UNDEF_HEX) && ec->err.cp;
+  if (!hex && !(on_error & (undef ? EC_UNDEF_REPLACE : EC_INVALID_REPLACE))) return 0;
+  sp_tc_mark before = sp_tc_marked(&ec->t, out);
+  sp_tc_flush_cr(&ec->t, out);
+  if (hex) {
+    char ref[16];
+    snprintf(ref, sizeof ref, "&#x%X;", (unsigned)ec->err.cp);
+    for (const char *q = ref; *q; q++) sp_tc_put(&ec->t, out, (uint8_t)*q);
+    return 1;
+  }
+  if (ec_put(ec, out, repl)) return 1;
+  sp_tc_back_to(&ec->t, out, &before);
+  return 0;
 }
 /* One call of primitive_convert: converts `src` until the output has `size`
    bytes (-1 for no limit), with `on_error` (EC_*_REPLACE, EC_UNDEF_HEX) and
@@ -286,17 +303,7 @@ sp_RbVal sp_econv_step(const char *state, const char *src, sp_int size, sp_int f
         break;
       }
       p += ec.err.skip;
-      int ok = 0;
-      if (on_error) sp_tc_flush_cr(&ec.t, &out);
-      if (r != SP_TC_UNDEF) ok = (on_error & EC_INVALID_REPLACE) && ec_put(&ec, &out, repl);
-      else if (on_error & EC_UNDEF_REPLACE) ok = ec_put(&ec, &out, repl);
-      else if ((on_error & EC_UNDEF_HEX) && ec.err.cp) {
-        char ref[16];
-        snprintf(ref, sizeof ref, "&#x%X;", (unsigned)ec.err.cp);
-        for (const char *q = ref; *q; q++) sp_tc_put(&ec.t, &out, (uint8_t)*q);
-        ok = 1;
-      }
-      if (ok) continue;
+      if (ec_replace(&ec, &out, r, (int)on_error, repl)) continue;
       ec.result = r == SP_TC_INVALID ? EC_INVALID : r == SP_TC_INCOMPLETE ? EC_INCOMPLETE : EC_UNDEF;
       break;
     }

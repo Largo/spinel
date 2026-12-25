@@ -93,3 +93,18 @@ t("insert crlf") { c = C.new("UTF-8", "ISO-8859-1", crlf_newline: true); c.inser
 t("insert crlf16") { c = C.new("UTF-8", "UTF-16LE", crlf_newline: true); c.insert_output("x\n"); d = +""; [c.primitive_convert(+"a\n", d), d] }
 t("insert utf16 dummy") { c = C.new("UTF-8", "UTF-16"); c.insert_output("x"); d = +""; [c.primitive_convert(+"a", d), d.b] }
 t("insert mid") { c = C.new("UTF-8", "UTF-16LE"); s = +"\u3042b"; d = +""; r = [c.primitive_convert(s, d, nil, 1)]; c.insert_output("x"); r << c.primitive_convert(s, d) << d.b }
+# a CR held back stays held where nothing stands for the error behind it: what
+# follows can be its LF
+def held(c, src)
+  s = src.dup
+  d = +""
+  r = []
+  6.times { r << [c.primitive_convert(s, d), d.b, s.dup]; break if r[-1][0] == :finished }
+  r
+end
+t("held cr invalid") { held(C.new("EUC-JP", "UTF-8", universal_newline: true, undef: :replace), "a\r\xFF\nb".b) }
+t("held cr undef") { held(C.new("UTF-8", "EUC-JP", universal_newline: true, invalid: :replace), "a\r\u{1F600}\nb") }
+t("held cr neither") { held(C.new("UTF-8", "EUC-JP", universal_newline: true), "a\r\u{1F600}\nb\r\xFFc") }
+t("held cr again") { held(C.new("UTF-8", "EUC-JP", universal_newline: true), "\r\u{1F600}\u{1F600}\r\u{1F600}a") }
+t("held cr jis") { held(C.new("UTF-8", "ISO-2022-JP", universal_newline: true), "\u3042\r\u{1F600}\n\u3042") }
+t("held cr kana") { held(C.new("UTF-8", "CP50221", universal_newline: true), "\uFF76\r\u{1F600}\n\uFF9E") }
