@@ -27,9 +27,16 @@ module Bundler
       @platforms = []
     end
 
+    # A Gemfile, or one that a Gemfile names, from the directory of the
+    # Gemfile that names it.
     def eval_gemfile(path)
-      instance_eval(File.read(path), path.to_s, 1)
+      path = File.expand_path(path.to_s, @gemfile ? File.dirname(@gemfile) : Dir.pwd)
+      outer = @gemfile
+      @gemfile = path
+      instance_eval(File.read(path), path, 1)
       self
+    ensure
+      @gemfile = outer
     end
 
     def gem(name, *args)
@@ -130,7 +137,7 @@ module Bundler
         versions = installed(dep.name)
         next if versions.empty?
         dir = versions.find { |v| v[0] == locked_versions[dep.name] } || versions.first
-        dirs << dir[1] unless dir[2]
+        dirs.concat(dir[1]) unless dir[2]
       end
       excluded = definition.dependencies.group_by(&:name).select do |_name, deps|
         deps.none? { |dep| dep.platforms.empty? || !(dep.platforms & RUBY_PLATFORMS).empty? }
@@ -140,7 +147,7 @@ module Bundler
         versions = installed(name)
         next if versions.empty? || versions.first[0] == version
         dir = versions.find { |v| v[0] == version }
-        dirs << dir[1] if dir
+        dirs.concat(dir[1]) if dir
       end
       dirs.uniq!
       $LOAD_PATH.reject! { |dir| dirs.include?(dir) }
@@ -170,11 +177,23 @@ module Bundler
       Gem.path.each do |root|
         Dir.glob("#{root}/gems/#{name}-[0-9]*").each do |dir|
           version = File.basename(dir)[(name.length + 1)..][/\A[0-9][0-9A-Za-z.]*/]
-          next unless File.directory?("#{dir}/lib")
-          found << [version, "#{dir}/lib", File.directory?("#{dir}/ext")]
+          paths = require_paths(root, File.basename(dir)).map { |path| "#{dir}/#{path}" }
+          paths.select! { |path| File.directory?(path) }
+          next if paths.empty?
+          found << [version, paths, File.directory?("#{dir}/ext")]
         end
       end
       found.sort { |a, b| Gem::Version.new(b[0]) <=> Gem::Version.new(a[0]) }
+    end
+
+    # The require paths of an installed gem: the second line of its
+    # gemspec has them (`# stub: name version platform path\0path`), and
+    # a gem with no such line has lib.
+    def require_paths(root, full_name)
+      spec = "#{root}/specifications/#{full_name}.gemspec"
+      stub = File.file?(spec) ? File.foreach(spec).first(2).last.to_s.scrub[/\A# stub: (.*)/, 1] : nil
+      paths = stub ? stub.split(" ", 4)[3].to_s.split("\0").map(&:strip).reject(&:empty?) : []
+      paths.empty? ? ["lib"] : paths
     end
 
     def require(*groups)
@@ -216,16 +235,38 @@ module Bundler
       path ? path == name : e.message.end_with?("-- #{name}")
     end
 
-    def with_unbundled_env
+    # The block runs with the environment given, and the environment of
+    # the caller is back after it.
+    def with_env(env)
+      saved = ENV.to_h
+      ENV.replace(env)
       yield
+    ensure
+      ENV.replace(saved)
     end
-    alias with_original_env with_unbundled_env
+    private :with_env
+
+    def with_original_env(&block) = with_env(original_env, &block)
+    def with_unbundled_env(&block) = with_env(unbundled_env, &block)
     alias with_clean_env with_unbundled_env
 
-    def unbundled_env
-      ENV.to_h
+    # The environment as it was when this file was loaded.
+    def original_env
+      ORIGINAL_ENV.dup
     end
-    alias original_env unbundled_env
+
+    # original_env with no setting of Bundler, for a process that is to
+    # choose its own Gemfile.
+    def unbundled_env
+      env = original_env
+      env.delete_if { |key, _| key.start_with?("BUNDLE_") || key == "BUNDLER_VERSION" }
+      if env["RUBYOPT"]
+        opts = env["RUBYOPT"].split.reject { |opt| opt == "-rbundler/setup" }
+        opts.empty? ? env.delete("RUBYOPT") : env["RUBYOPT"] = opts.join(" ")
+      end
+      env
+    end
+    alias clean_env unbundled_env
 
     def environment
       self

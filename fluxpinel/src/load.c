@@ -1042,17 +1042,23 @@ static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *require
 /* required: the name of the require that runs the file, or NULL */
 static int fx_load_once(char *real, const char *extra);
 /* A file of a gem that asks which Ruby runs it and has no answer for
-   Fluxpinel gets a file of lib/fluxpinel/patches after it, at the same
-   path under that directory as the end of its own path. The patch runs
-   once, right after the file, so the rest of the gem reads the answer. */
+   Fluxpinel, or that does not work on it, gets a file of
+   lib/fluxpinel/patches after it, at the same path under that directory
+   as the end of its own path. The patch runs once, right after the file,
+   so the rest of the gem reads the answer. The file is one of the gem
+   named: a file of a program at the same path gets none. */
 static void fx_gem_patch(const char *real) {
-  static const char *const patched[] = { "concurrent/utility/engine.rb", "nio/selector.rb", NULL };
+  static const struct { const char *gem, *file; } patched[] = {
+    { "/concurrent-ruby-", "concurrent/utility/engine.rb" },
+    { "/nio4r-", "nio/selector.rb" },
+  };
   if (!real) return;
   const size_t n = strlen(real);
-  for (const char *const *p = patched; *p; p++) {
-    const size_t k = strlen(*p);
-    if (n > k && real[n - k - 1] == '/' && !strcmp(real + n - k, *p)) {
-      char *patch = fx_real_path(sp_sprintf("%s/fluxpinel/patches/%s", FX_LIB_DIR, *p));
+  for (size_t i = 0; i < sizeof patched / sizeof *patched; i++) {
+    const char *file = patched[i].file;
+    const size_t k = strlen(file);
+    if (n > k && real[n - k - 1] == '/' && !strcmp(real + n - k, file) && strstr(real, patched[i].gem)) {
+      char *patch = fx_real_path(sp_sprintf("%s/fluxpinel/patches/%s", FX_LIB_DIR, file));
       if (patch) fx_load_once(patch, NULL);
       return;
     }

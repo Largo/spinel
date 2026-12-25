@@ -33,6 +33,11 @@ module Puma
     ABSOLUTE = /\A[A-Za-z0-9+\-.]*:[!$-;=?-~\x80-\xff]*\z/n
     VALUE = /\A[\t\x20-\x7e\x80-\xff]*\z/n
     BARE_LF = /(?<!\r)\n/n
+    BARE_CR = /\r[^\n]/n
+    # What a request line may begin with, for a head that is not whole.
+    METHOD_START = /\A[A-Z0-9$_.\-]{0,20}\z/n
+    VERSION_START = /\A(?:H(?:T(?:T(?:P(?:\/(?:[0-9](?:\.[0-9]?)?)?)?)?)?)?)?\z/n
+    URI_START = /\A[A-Za-z0-9+\-.]+\z/n
     HOST_PLAIN = /\A(?:[A-Za-z0-9._~\-]|%[0-9A-Fa-f]{2})+(?::[0-9]*)?\z/n
     HOST_BRACKET = /\A\[[0-9A-Fa-f:.]+\](?::[0-9]*)?\z/n
 
@@ -108,19 +113,56 @@ module Puma
       raise HttpParserError, "Invalid HTTP format, non-ASCII byte in request URI" unless str.ascii_only?
     end
 
-    # A head that is not whole yet: the lines that are there are checked,
-    # so that a client that sends no HTTP gets its answer at once.
+    # A head that is not whole yet is checked as far as it goes, so that a
+    # client that sends no HTTP gets its answer at once, as from the
+    # extension, which reads byte by byte.
     def check_start(data, len)
-      invalid if BARE_LF.match?(data)
-      eol = data.byteindex("\r\n")
-      if eol
-        request_line({}, data.byteslice(0, eol))
-      else
-        head = data.byteslice(0, len < 21 ? len : 21)
-        sp = head.index(" ")
-        head = head.byteslice(0, sp) if sp
-        invalid unless head.empty? || METHOD.match?(head)
+      invalid if BARE_LF.match?(data) || BARE_CR.match?(data)
+      lines = data.split("\r\n", -1)
+      last = lines.pop || ""
+      # (a CR at the end can only be the first half of the end of a line)
+      if last.end_with?("\r")
+        lines << last.chop
+        last = nil
       end
+      scratch = {}
+      if lines.empty?
+        request_line_start(last)
+      else
+        request_line(scratch, lines.shift)
+        lines.each { |line| field(scratch, line) unless line.empty? }
+        field_start(last) if last
+      end
+    end
+
+    # The start of a request line.
+    def request_line_start(line)
+      parts = line.split(/ /, -1)
+      invalid if parts.size > 3
+      meth, uri, proto = parts
+      return unless meth
+      invalid unless uri ? METHOD.match?(meth) : METHOD_START.match?(meth)
+      return unless uri
+      if proto
+        invalid if uri.empty?
+        request_uri({}, uri)
+        invalid unless VERSION_START.match?(proto)
+      else
+        # (a length or a byte past ASCII is an error once the URI has ended)
+        begin
+          request_uri({}, uri) unless uri.empty? || URI_START.match?(uri)
+        rescue HttpParserError
+          raise if @error
+        end
+      end
+    end
+
+    # The start of a field line.
+    def field_start(line)
+      return if line.empty?
+      colon = line.index(":")
+      invalid unless TOKEN.match?(colon ? line.byteslice(0, colon) : line)
+      invalid if colon && !VALUE.match?(line.byteslice(colon + 1, line.bytesize - colon - 1))
     end
 
     def request_line(env, line)
@@ -134,7 +176,11 @@ module Puma
       proto = line.byteslice(b + 1, line.bytesize - b - 1)
       invalid unless METHOD.match?(meth) && VERSION.match?(proto)
       env["REQUEST_METHOD"] = meth
+      request_uri(env, uri)
+      env["SERVER_PROTOCOL"] = proto
+    end
 
+    def request_uri(env, uri)
       hash = uri.index("#")
       if hash
         frag = uri.byteslice(hash + 1, uri.bytesize - hash - 1)
@@ -168,7 +214,6 @@ module Puma
         ascii(frag)
         env["FRAGMENT"] = frag
       end
-      env["SERVER_PROTOCOL"] = proto
     end
 
     # The env key of a field name. The first names are kept, as the

@@ -57,5 +57,26 @@ Dir.mktmpdir do |dir|
   rescue LoadError => e
     puts e.message
   end
-  Bundler.with_unbundled_env { puts "unbundled" }
+  # a Gemfile named by a Gemfile is read from the directory of the first
+  File.write("#{dir}/Gemfile", "eval_gemfile 'Gemfile.more'\n")
+  File.write("#{dir}/Gemfile.more", "gem 'fx_more'\n")
+  File.write("#{dir}/lib/fx_more.rb", "puts 'loaded fx_more'\n")
+  Bundler.instance_variable_set(:@definition, nil)
+  Dir.chdir("#{dir}/lib") { Bundler.require }
+  # the require paths of the gemspec, not always lib
+  Dir.mkdir("#{dir}/specifications")
+  Dir.mkdir("#{dir}/gems/fx_paths-1.0.0")
+  Dir.mkdir("#{dir}/gems/fx_paths-1.0.0/lib")
+  Dir.mkdir("#{dir}/gems/fx_paths-1.0.0/lib/deep")
+  File.write("#{dir}/specifications/fx_paths-1.0.0.gemspec", "# -*- encoding: utf-8 -*-\n# stub: fx_paths 1.0.0 ruby lib/deep\n")
+  p Bundler.installed("fx_paths").map { |v| [v[0], v[1].map { |d| d.delete_prefix(dir) }] }
+  # the environment: a block leaves that of the caller as it was
+  ENV["FX_KEEP"] = "1"
+  Bundler.with_unbundled_env do
+    p ENV["BUNDLE_GEMFILE"], ENV["FX_KEEP"]
+    ENV["FX_INSIDE"] = "1"
+    puts "unbundled"
+  end
+  p ENV["BUNDLE_GEMFILE"] == "#{dir}/Gemfile", ENV["FX_KEEP"], ENV["FX_INSIDE"]
+  p Bundler.original_env == Bundler::ORIGINAL_ENV, Bundler.original_env.equal?(Bundler::ORIGINAL_ENV)
 end

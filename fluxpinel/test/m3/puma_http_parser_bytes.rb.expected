@@ -68,3 +68,39 @@ true
 "GET / http/1.1\r\n\r\n" => Invalid HTTP format, parsing fails. Are 
 "GET /a b HTTP/1.1\r\n\r\n" => Invalid HTTP format, parsing fails. Are 
 "GET  / HTTP/1.1\r\n\r\n" => Invalid HTTP format, parsing fails. Are 
+"GET /a/b?x=1#f HTTP/1.1\r\nHost: localhost:3000\r\nX-A:  b \r\n\r\n"
+  ..........................................................F
+"OPTIONS * HTTP/1.0\r\n\r\n"
+  .....................F
+"GET http://h/p?q HTTP/1.1\r\nHost:\r\n\r\n"
+  ...................................F
+"GET / SsUTF/1.1\r\n\r\n"
+  ......xxxxxxxxxxxxx
+"GET /a{b HTTP/1.1\r\n\r\n"
+  ......xxxxxxxxxxxxxxx
+"GET /a?b{c#d#e HTTP/1.1\r\n\r\n"
+  ............xxxxxxxxxxxxxxx
+"GET  / HTTP/1.1\r\n\r\n"
+  ....xxxxxxxxxxxxxxx
+"GET / HTTP/1.1 \r\n\r\n"
+  ..............xxxxx
+"GET / HTTP/1.10\r\n\r\n"
+  ..............xxxxx
+"GET / HTTP/1.1\r\nX y: 1\r\n\r\n"
+  .................xxxxxxxxx
+"GET / HTTP/1.1\r\nX: a\rb\r\n\r\n"
+  .....................xxxxx
+"GET / HTTP/1.1\r\nX: a\r\n b\r\n\r\n"
+  ......................xxxxxx
+"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"
+  ................................oooo
+"GET / HTTP/1.1\nHost: a\n\n"
+  ..............xxxxxxxxxx
+"get / HTTP/1.1\r\n\r\n"
+  xxxxxxxxxxxxxxxxxx
+"GET *a HTTP/1.1\r\n\r\n"
+  .....xxxxxxxxxxxxxx
+"GET /\xC3\xA4?\xFF HTTP/1.1\r\n\r\n"
+  .........ooooooooooooo
+"\u0016\u0003\u0001\u0002\u0000\u0001\u0000"
+  xxxxxxx

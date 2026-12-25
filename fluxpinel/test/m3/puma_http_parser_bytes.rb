@@ -47,3 +47,38 @@ cases.each do |c|
     puts "#{c[0, 40].inspect} => #{e.message[0, 40]}"
   end
 end
+
+# a head that arrives in pieces: every start of each request is taken or
+# refused where the extension takes or refuses it
+heads = [
+  "GET /a/b?x=1#f HTTP/1.1\r\nHost: localhost:3000\r\nX-A:  b \r\n\r\n",
+  "OPTIONS * HTTP/1.0\r\n\r\n",
+  "GET http://h/p?q HTTP/1.1\r\nHost:\r\n\r\n",
+  "GET / SsUTF/1.1\r\n\r\n",
+  "GET /a{b HTTP/1.1\r\n\r\n",
+  "GET /a?b{c#d#e HTTP/1.1\r\n\r\n",
+  "GET  / HTTP/1.1\r\n\r\n",
+  "GET / HTTP/1.1 \r\n\r\n",
+  "GET / HTTP/1.10\r\n\r\n",
+  "GET / HTTP/1.1\r\nX y: 1\r\n\r\n",
+  "GET / HTTP/1.1\r\nX: a\rb\r\n\r\n",
+  "GET / HTTP/1.1\r\nX: a\r\n b\r\n\r\n",
+  "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
+  "GET / HTTP/1.1\nHost: a\n\n",
+  "get / HTTP/1.1\r\n\r\n",
+  "GET *a HTTP/1.1\r\n\r\n",
+  "GET /\xc3\xa4?\xff HTTP/1.1\r\n\r\n".b,
+  "\x16\x03\x01\x02\x00\x01\x00",
+]
+heads.each do |head|
+  marks = (1..head.bytesize).map do |n|
+    pr.reset
+    begin
+      pr.execute({}, head.byteslice(0, n), 0)
+      pr.finished? ? "F" : "."
+    rescue Puma::HttpParserError => e
+      e.message.start_with?("Invalid HTTP format, parsing") ? "x" : "o"
+    end
+  end
+  puts "#{head.inspect}\n  #{marks.join}"
+end
