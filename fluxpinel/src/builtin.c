@@ -1204,7 +1204,7 @@ static int fx_fast_more_raw(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_R
     if (s == fx_ops.eq) { *out = sp_box_bool(same); return 1; }
     if (s == fx_ops.ne) { *out = sp_box_bool(!same); return 1; }
   } else if (bit == FX_FAST_HASH && (s == fx_ops.keyp || s == fx_ops.has_keyp || s == fx_ops.includep || s == fx_ops.memberp) &&
-             (a.tag != SP_TAG_OBJ || a.cls_id == SP_BUILTIN_STRBUF)) {
+             (a.tag != SP_TAG_OBJ || (a.cls_id == SP_BUILTIN_STRBUF && !fx_bsub_tail(a)))) {
     /* another key can ask a hash or an eql? of the program, whose backtrace has Hash#key?: the chain makes that entry */
     *out = sp_box_bool(sp_PolyPolyHash_has_key((sp_PolyPolyHash *)r.v.p, a));
     return 1;

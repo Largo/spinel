@@ -17,3 +17,9 @@ t { h = { 1 => 2 }; h.key?(K.new) }
 t { a = [1].freeze; a.push(1) }
 t { [].freeze.push(1) }
 p({ "a" => 1, 2 => nil }.then { |h| [h.key?("a"), h.key?(2), h.key?(:a), h.key?(nil)] })
+
+# a key of a subclass of String can have an eql? of its own
+class Boom < String
+  def eql?(_) = raise("eql")
+end
+t { { "a" => 1 }.key?(Boom.new("a")) }
