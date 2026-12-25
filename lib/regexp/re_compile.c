@@ -1647,8 +1647,13 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
    need the table, which only a build classifying characters by Unicode has;
    anywhere else they are refused, as every other property is. */
 
-/* Room for the longest name looked up, once normalized. */
+/* Room for the longest name looked up, once normalized. The table of ranges
+   has the longest names; a build without it knows the short ones only. */
+#ifdef RE_UNICODE_CTYPE
 #define RE_PROP_NAME_MAX RE_RANGE_NAME_MAX
+#else
+#define RE_PROP_NAME_MAX 24
+#endif
 
 enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_REGIONAL, RE_PROP_RANGE, RE_PROP_SCRIPT };
 

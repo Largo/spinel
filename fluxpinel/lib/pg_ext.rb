@@ -494,6 +494,14 @@ module PG
     FORMAT_ERROR_TO_STRING = 0x8
     FORMAT_ERROR_TO_PARTIAL = 0xc
 
+    # A coder of the binary format: format 1 unless the caller names one.
+    # lib/pg/coder.rb reopens the module with the initialize of the gem.
+    module BinaryFormatting
+      def initialize(**kwargs)
+        super(format: 1, **kwargs)
+      end
+    end
+
     attr_accessor :name
     attr_reader :oid, :format, :flags
 
@@ -967,7 +975,7 @@ module PG
 
   module BinaryEncoder
     class Boolean < SimpleEncoder
-      include Coder::BinaryFormatting if defined?(Coder::BinaryFormatting)
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value)
@@ -981,6 +989,7 @@ module PG
 
     { Int2: "s>", Int4: "l>", Int8: "q>", Float4: "g", Float8: "G" }.each do |name, template|
       const_set(name, Class.new(SimpleEncoder) do
+        include Coder::BinaryFormatting
         include Encode
 
         define_method(:__encode) { |value| [template.match?(/g/i) ? value.to_f : value.to_i].pack(template) }
@@ -989,6 +998,7 @@ module PG
     end
 
     class String < SimpleEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value) = value.to_s
@@ -997,6 +1007,7 @@ module PG
     class Bytea < String; end
 
     class Timestamp < SimpleEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value)
@@ -1006,16 +1017,19 @@ module PG
     end
 
     class Date < SimpleEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value) = [value.jd - 2_451_545].pack("l>")
     end
 
     class Array < CompositeEncoder
+      include Coder::BinaryFormatting
       def encode(*) = raise(NotImplementedError, "the binary format of an Array")
     end
 
     class FromBase64 < CompositeEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value)
@@ -1024,18 +1038,21 @@ module PG
     end
 
     class CopyRow < CopyEncoder
+      include Coder::BinaryFormatting
       def encode(*) = raise(NotImplementedError, "the binary format of COPY")
     end
   end
 
   module BinaryDecoder
     class Boolean < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string != "\0"
     end
 
     class Integer < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string)
@@ -1044,24 +1061,28 @@ module PG
     end
 
     class Float < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string.unpack1(string.bytesize == 4 ? "g" : "G")
     end
 
     class String < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string
     end
 
     class Bytea < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string.b
     end
 
     class Timestamp < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string)
@@ -1075,10 +1096,12 @@ module PG
     end
 
     class Array < CompositeDecoder
+      include Coder::BinaryFormatting
       def decode(*) = raise(NotImplementedError, "the binary format of an Array")
     end
 
     class ToBase64 < CompositeDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string)
@@ -1088,6 +1111,7 @@ module PG
     end
 
     class CopyRow < CopyDecoder
+      include Coder::BinaryFormatting
       def decode(*) = raise(NotImplementedError, "the binary format of COPY")
     end
 
@@ -1686,10 +1710,18 @@ module PG
       def escape_string(string)
         raise ArgumentError, "string contains null byte" if string.include?("\0")
 
-        # with no connection, a backslash is doubled as well (PQescapeString)
-        string.gsub("'", "''")
+        # with no connection, libpq goes by the last connection that said how
+        # the server reads a backslash, and doubles it until one said so
+        # (PQescapeString)
+        escaped = string.gsub("'", "''")
+        @std_strings ? escaped : escaped.gsub("\\") { "\\\\" }
       end
       alias escape escape_string
+
+      # What the last connection asked said of standard_conforming_strings
+      def __std_strings=(on) # :nodoc:
+        @std_strings = on
+      end
 
       def escape_bytea(string)
         bytes = string.b
@@ -2099,7 +2131,9 @@ module PG
 
       # the server says if a backslash of a literal is one (PQescapeStringConn)
       escaped = string.gsub("'", "''")
-      escaped = escaped.gsub("\\") { "\\\\" } if parameter_status("standard_conforming_strings") == "off"
+      std = parameter_status("standard_conforming_strings") != "off"
+      Connection.__std_strings = std
+      escaped = escaped.gsub("\\") { "\\\\" } unless std
       raise Error.new("incomplete multibyte character", connection: self) unless escaped.valid_encoding?
 
       escaped.encoding == external_encoding ? escaped : escaped.encode(external_encoding)
