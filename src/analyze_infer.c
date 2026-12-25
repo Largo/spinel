@@ -9759,6 +9759,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
   if (recv >= 0 && rt == TY_CLASS && !sp_streq(name, "new")) {
+    /* (an instance of whichever class the value is, though one class answers with a method of its own) */
+    if (is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) { *out = TY_POLY; return 1; }
     /* (a desugar's own Module query, nt_mark_builtin_call: the builtin's Boolean, past a class's own method) */
     if (cplan_builtin_call(c, id) && (sp_streq(name, "private_method_defined?") || sp_streq(name, "protected_method_defined?")))
       { *out = TY_BOOL; return 1; }
