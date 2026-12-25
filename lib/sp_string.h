@@ -71,7 +71,13 @@ static inline void sp_fd_publish(sp_String *s){
   /* The length cache holds no String whose bytes are all 7-bit
      (sp_str_measure stores none), and the bit read here is the one the bytes
      had before this change: a payload that had it has no entry to drop. */
+#ifdef SP_THREADS
+  /* (the cache is per worker: another worker may have set the bit over an
+     entry this one still holds, so here the drop is always made) */
+  int had_a7 = 0;
+#else
   int had_a7 = (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) != 0;
+#endif
   h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
   sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
   if (SP_UNLIKELY(!had_a7)) sp_str_lcache_drop_only(s->data);
