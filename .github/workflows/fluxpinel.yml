@@ -35,15 +35,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Two jobs, each with a build of its own: in one the checks took 25 to 30
+  # minutes, which is the limit. test-host is the longest check.
   check:
-    name: ubuntu-latest
+    name: ubuntu-latest / ${{ matrix.checks }}
     runs-on: ubuntu-latest
     # On a master push a failure only marks the job and does not fail the
     # run, as in windows.yml: the author of the push has nothing to do. A
     # run on a pull request or by hand fails, for its author to see.
     continue-on-error: ${{ github.event_name == 'push' }}
-    # A run takes about 25 minutes, and more than 30 on the slower runners.
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      # one run shows every check that a push breaks
+      fail-fast: false
+      matrix:
+        checks: [test and regress, test-host]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -81,24 +87,24 @@ jobs:
         working-directory: fluxpinel
         run: make -j$(getconf _NPROCESSORS_ONLN)
 
-      # Each check runs when the build passes, so one run shows every
-      # check that a push breaks.
+      # Each check of the job runs when the build passes, also after a
+      # failure of the one before it.
 
       # The tests of the interpreter against CRuby.
       - name: make test
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.checks == 'test and regress' }}
         working-directory: fluxpinel
         run: make test
 
       # The tests of spinel that Fluxpinel answers right
       # (tools/oracle_agree.txt), and the census of the builtin layer.
       - name: make regress
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.checks == 'test and regress' }}
         working-directory: fluxpinel
         run: make regress
 
       # The host build: IRB on a program that spinel compiles.
       - name: make test-host
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.checks == 'test-host' }}
         working-directory: fluxpinel
         run: make test-host
