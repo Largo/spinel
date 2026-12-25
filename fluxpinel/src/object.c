@@ -5502,7 +5502,14 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = r;
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "===")) { *out = sp_box_bool(fx_is_a(argv[0], k)); return 1; }
+  if (argc == 1 && !strcmp(name, "===")) {
+    /* no test before this line took the call: the next one is answered by fx_fast_call */
+    const sp_sym eqq = sp_sym_intern("===");
+    if (k == fx_class_value(r) && !fx_find_smethod(k, eqq) && !fx_undef_hides(r, eqq) && !fx_undef_in(fx_class_of(r), eqq, 0))
+      k->eqq_gen = fx_methods_gen;
+    *out = sp_box_bool(fx_is_a(argv[0], k));
+    return 1;
+  }
   if (argc == 1 && (!strcmp(name, "==") || !strcmp(name, "equal?"))) {
     *out = sp_box_bool(fx_class_value(argv[0]) == k);
     return 1;

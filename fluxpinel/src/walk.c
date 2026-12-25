@@ -1250,7 +1250,16 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
                   : ht->kind == FX_TR_TOP && ht->levels ? "<top (required)>"
                   : ht->kind == FX_TR_BLOCK ? ht->cls : NULL;
   fx_frame_tag(&bf, FX_TR_BLOCK, bf.method, top, b->node, bf.self.tag == SP_TAG_CLASS, lv);
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), mblk);
+  const pm_parameters_node_t *ps = params && PM_NODE_TYPE_P(params, PM_BLOCK_PARAMETERS_NODE) && !b->lambda
+                                   ? ((const pm_block_parameters_node_t *)params)->parameters : NULL;
+  /* as many arguments as plain parameters: no Array to spread and no
+     default, so each goes to its slot (fx_bind_block for the rest) */
+  if (ps && (size_t)argc == ps->requireds.size && fx_plain_params(ps)) {
+    L.kwhash = NULL;
+    for (int i = 0; i < argc; i++)
+      *fx_local_c(&bf, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
+  } else
+    fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
@@ -1928,9 +1937,21 @@ static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   return 1;
 }
 
-/* nil?, !, is_a? and kind_of? of an object of the program whose class has
+/* nil?, !, is_a?, kind_of?, ==, != and equal? of an object of the program whose class has
    no such method of its own: the answers of fx_object_core. */
 static int fx_object_fast(sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (argc == 1 && (sym == fx_ops.eq || sym == fx_ops.ne || sym == fx_ops.equalp)) {
+    /* identity, unless Comparable answers == from <=>; != asks the == of the class */
+    static const FxClass *comparable;
+    if (!comparable) comparable = fx_builtin("Comparable");
+    const FxClass *k = fx_class_by_id(r.cls_id);
+    if (k->qkind != 1 || k->native || fx_record_of(k) || fx_undef_marked(sym) || fx_undef_marked(fx_ops.eq) ||
+        !fx_is_a(r, L.object) || fx_is_a(r, comparable)) return 0;
+    if (sym == fx_ops.ne && fx_find_method(fx_lookup_class(r), fx_ops.eq)) return 0;
+    const int same = fx_is_fx_object(argv[0]) && argv[0].v.p == r.v.p;
+    *out = sp_box_bool(sym == fx_ops.ne ? !same : same);
+    return 1;
+  }
   const int isa = argc == 1 && (sym == fx_ops.isap || sym == fx_ops.kindp) && argv[0].tag == SP_TAG_CLASS;
   if (!isa && !(argc == 0 && (sym == fx_ops.nilp || sym == fx_ops.bang))) return 0;
   const FxClass *k = fx_class_by_id(r.cls_id);
@@ -2165,6 +2186,27 @@ static int fx_call_special(const char *name) {
   return 0;
 }
 
+static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+
+/* The commonest calls with a block, straight to the function of iter.c
+   that the chain of fx_builtin_call ends in: each, each_with_index, map,
+   select and reject of an Array, and Integer#times. The entries of the
+   backtrace are the ones of fx_send_v. */
+static int fx_fast_iter(sp_RbVal r, sp_sym s, const char *name, const FxBlock *blk, sp_RbVal *out) {
+  if (r.tag == SP_TAG_INT) {
+    if (s != fx_ops.times || !fx_fast_kind_on(r)) return 0;
+    int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter("Integer", name, 0);
+    return fx_int_iter(r, name, 0, NULL, blk, out);
+  }
+  if (r.cls_id != SP_BUILTIN_POLY_ARRAY || !r.v.p || !(s == fx_ops.each || s == fx_ops.map || s == fx_ops.each_wi ||
+      s == fx_ops.select || s == fx_ops.reject) || !fx_fast_kind_on(r)) return 0;
+  int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter("Array", name, 0);
+  /* a method of Enumerable walks the each of the receiver */
+  if (s == fx_ops.each_wi) fx_bt_builtin_enter("Array", "each", 0);
+  return fx_seq_iter(r, name, 0, NULL, blk, out);
+}
+
 /* The call of the node c, once the receiver, the arguments and the block
    are there: the arms of a call in their order. tried_fast is set when
    fx_fast_call turned the call away already. */
@@ -2177,6 +2219,8 @@ static sp_RbVal fx_call_dispatch(FxFrame *f, const pm_call_node_t *c, FxCallCach
   if (L.nusing && cc->no_using != L.nusing &&
       fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
   } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
+  } else if (blk && !kw && !argc && c->receiver && (recv.tag == SP_TAG_OBJ || recv.tag == SP_TAG_INT) &&
+             fx_fast_iter(recv, sym, name, blk, &v)) {
   } else if (cc->special && !blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
   } else if (cc->special && (!c->receiver || fx_is_kernel(recv)) && !blk &&
              fx_load_call((const pm_node_t *)c, f->self, c->receiver != NULL, name, argc, argv, &v)) {
