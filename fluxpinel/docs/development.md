@@ -95,6 +95,29 @@ of another mode.
 `test/xpin.rb` runs its sections in threads, one for each project, as a
 build uses one processor.
 
+### The fast calls and their check
+
+`fx_fast_call` (`src/builtin.c`) answers the commonest builtin calls
+before the chain of `fx_builtin_call`, which takes some thousands of
+instructions for one call. Each answer must be the one of the chain. A
+build with `-DFX_FAST_VERIFY` checks that: for each call that
+`fx_fast_more` answers, it asks the chain too and ends the process with
+status 97 when the two answers differ. `String#<<` changes its receiver,
+so the chain appends to a copy that the check made before.
+
+```sh
+touch src/main.c && make CC="cc -DFX_FAST_VERIFY" build/fluxpinel
+make regress
+touch src/main.c && make
+```
+
+Run it after a change of `fx_fast_more_raw`. Two tests fail under the
+check for a reason of the check itself: `string_boxed_reader_copy_reopened_dup`
+(the copy calls the `dup` of the program) and
+`string_method_unread_value_linear` (a copy for each append is too slow).
+`Array#push`, `Array#<<`, `Array#[]=` and `Hash#[]=` change their receiver
+and have no check.
+
 ### make regress
 
 `tools/oracle_agree.txt` names the spinel tests that Fluxpinel answers

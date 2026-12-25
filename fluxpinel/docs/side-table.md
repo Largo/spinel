@@ -102,6 +102,22 @@ so the case makes sure of the kind.
   calls (`L.nusing`) of that time. The next `using` makes the record
   stale.
 
+- **The lean path.** The record keeps whether the call takes
+  `fx_call_lean`: a fixed count of at most three arguments, no block, no
+  keywords, no `&.`, and a name that the call does not answer from its
+  frame (`fx_call_special`: `require`, `binding`, `send`, `using` and
+  their kin). Such a call puts its receiver and its arguments in one root
+  frame and goes to `fx_fast_call`, then to the arms of
+  `fx_call_dispatch`, which `fx_call_full` shares.
+
+### 3.1.1 Local variables (`FxSide.local`)
+
+- A read, a write or an operator write of a local variable, and a
+  required parameter, keep the index of the slot plus 1 (`fx_local_c`).
+  The frame tells whether the record is right: the name at that index of
+  its list of names. A node that runs under another list looks the name
+  up again.
+
 ### 3.2 Instance variables (`FxIvarCache`)
 
 - A node of `@x` keeps the class id and the slot of its last access. This

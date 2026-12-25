@@ -959,7 +959,7 @@ static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *arg
 static struct {
   int ready;
   sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
-    length, bang, nilp, emptyp, first, last, keyp;
+    length, bang, nilp, emptyp, first, last, keyp, pushw;
 } fx_ops;
 
 /* The kinds of receiver of fx_fast_call, with the names that it answers
@@ -976,9 +976,9 @@ static const struct {
                  "!", "nil?" } },
   { "Float", { "+", "-", "*", "/", "<", "<=", ">", ">=", "!", "nil?" } },
   { "Symbol", { "==", "===", "!", "nil?" } },
-  { "Array", { "size", "length", "[]", "[]=", "<<", "!", "nil?", "empty?", "first", "last" } },
-  { "Hash", { "[]", "!", "nil?", "empty?", "size", "length", "key?" } },
-  { "String", { "!", "nil?", "empty?", "size", "length", "==", "!=", "[]" } },
+  { "Array", { "size", "length", "[]", "[]=", "<<", "!", "nil?", "empty?", "first", "last", "push" } },
+  { "Hash", { "[]", "!", "nil?", "empty?", "size", "length", "key?", "[]=" } },
+  { "String", { "!", "nil?", "empty?", "size", "length", "==", "!=", "[]", "<<" } },
   { "NilClass", { "!", "nil?", "==", "!=" } },
   { "TrueClass", { "!", "nil?", "==", "!=" } },
   { "FalseClass", { "!", "nil?", "==", "!=" } },
@@ -1015,6 +1015,7 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.first = sp_sym_intern("first");
   fx_ops.last = sp_sym_intern("last");
   fx_ops.keyp = sp_sym_intern("key?");
+  fx_ops.pushw = sp_sym_intern("push");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
   fx_ops.ready = 1;
@@ -1107,8 +1108,27 @@ static int fx_fast_more_raw(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_R
   }
   if (argc != 1) return 0;
   sp_RbVal a = argv[0];
+  if ((bit == FX_FAST_INT && a.tag == SP_TAG_FLT) || (bit == FX_FAST_FLT && a.tag == SP_TAG_INT)) {
+    /* an Integer with a Float: the operators of the runtime, as fx_core calls them */
+    if (fx_fast_off & (FX_FAST_INT | FX_FAST_FLT)) return 0;
+    if (s == fx_ops.add) { *out = sp_poly_add(r, a); return 1; }
+    if (s == fx_ops.sub) { *out = sp_poly_sub(r, a); return 1; }
+    if (s == fx_ops.mul) { *out = sp_poly_mul(r, a); return 1; }
+    if (s == fx_ops.div) { *out = sp_poly_div(r, a); return 1; }
+    if (s == fx_ops.lt) { *out = sp_box_bool(sp_poly_lt(r, a)); return 1; }
+    if (s == fx_ops.le) { *out = sp_box_bool(sp_poly_le(r, a)); return 1; }
+    if (s == fx_ops.gt) { *out = sp_box_bool(sp_poly_gt(r, a)); return 1; }
+    if (s == fx_ops.ge) { *out = sp_box_bool(sp_poly_ge(r, a)); return 1; }
+    return 0;
+  }
   if (bit == FX_FAST_STR) {
     if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && a.v.p) {
+      /* str << other of two Strings: a frozen receiver takes the chain, which raises */
+      if (s == fx_ops.shl) {
+        if (sp_String_is_frozen((sp_String *)r.v.p) || fx_bsub_tail(a)) return 0;
+        *out = sp_poly_str_shl_builtin(r, a);
+        return 1;
+      }
       if (s == fx_ops.eq) { *out = sp_poly_eq_value(r, a, 0); return 1; }
       if (s == fx_ops.ne) { *out = sp_box_bool(!sp_poly_truthy(sp_poly_eq_value(r, a, 0))); return 1; }
     } else if (a.tag == SP_TAG_INT && s == fx_ops.aref) {
@@ -1133,6 +1153,30 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
 static const char *fx_fast_verifying;
 static int fx_fast_more(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_fast_verifying) return 0;   /* the chain itself asks */
+  /* str << other changes the receiver: the chain appends to a copy made before, and the two Strings are compared */
+  if (argc == 1 && s == fx_ops.shl && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF && r.v.p) {
+    SP_GC_SAVE();
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal copy = sp_box_nil();
+    SP_GC_ROOT_RBVAL(copy);
+    fx_fast_verifying = "dup";
+    copy = fx_send_v(r, "dup", 0, NULL, NULL, 0, NULL);
+    fx_fast_verifying = NULL;
+    const int self_arg = argv[0].tag == SP_TAG_OBJ && argv[0].v.p == r.v.p;
+    if (!fx_fast_more_raw(r, s, argc, argv, out)) return 0;
+    fx_fast_verifying = "<<";
+    /* (s << s appends the copy to itself) */
+    sp_RbVal slow = fx_send_v(copy, "<<", argc, self_arg ? &copy : argv, NULL, 1, NULL);
+    sp_RbVal enc1 = fx_send_v(r, "encoding", 0, NULL, NULL, 0, NULL), enc2 = fx_send_v(copy, "encoding", 0, NULL, NULL, 0, NULL);
+    fx_fast_verifying = NULL;
+    if (slow.v.p != copy.v.p || out->v.p != r.v.p || !sp_poly_truthy(sp_poly_eq_value(r, copy, 0)) ||
+        !sp_poly_truthy(sp_poly_eq_value(enc1, enc2, 0))) {
+      fprintf(stderr, "FX_FAST_VERIFY: String#<<: the answers differ\n");
+      fflush(stderr);
+      _exit(97);
+    }
+    return 1;
+  }
   if (!fx_fast_more_raw(r, s, argc, argv, out)) return 0;
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(r);
@@ -1243,7 +1287,7 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
       return 1;
     }
     /* a frozen Array takes the chain, which raises */
-    if (argc == 1 && s == fx_ops.push && r.cls_id == SP_BUILTIN_POLY_ARRAY && !sp_gc_is_frozen(r.v.p)) {
+    if (argc == 1 && (s == fx_ops.push || s == fx_ops.pushw) && r.cls_id == SP_BUILTIN_POLY_ARRAY && !sp_gc_is_frozen(r.v.p)) {
       sp_PolyArray_push((sp_PolyArray *)r.v.p, a);
       *out = r;
       return 1;
@@ -1252,6 +1296,13 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   }
   if (argc == 1 && s == fx_ops.aref && r.cls_id == SP_BUILTIN_POLY_POLY_HASH && fx_fast_obj(r, FX_FAST_HASH)) {
     *out = sp_PolyPolyHash_get((sp_PolyPolyHash *)r.v.p, a);
+    return 1;
+  }
+  /* a frozen Hash takes the chain, which raises */
+  if (argc == 2 && s == fx_ops.aset && r.cls_id == SP_BUILTIN_POLY_POLY_HASH && !sp_gc_is_frozen(r.v.p) &&
+      fx_fast_obj(r, FX_FAST_HASH)) {
+    sp_PolyPolyHash_set((sp_PolyPolyHash *)r.v.p, a, argv[1]);
+    *out = argv[1];
     return 1;
   }
   return argc == 1 ? fx_fast_more(r, s, argc, argv, out) : 0;
