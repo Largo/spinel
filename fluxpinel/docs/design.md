@@ -781,9 +781,16 @@ work that each call does again on each run:
 - **Lookup.** `fx_find_method` goes over the entries of the ancestors
   and searches each method table. The record of a call
   node keeps the last answer for an object of the program (measure 3).
-  One global cache keeps the answer for each (class, Symbol), a miss
-  included. A change of a method table or of the ancestors increments one
-  generation, and thus clears every entry.
+  Global caches keep the answer for each (class, Symbol), a miss
+  included: of `fx_find_method`, `fx_find_smethod` and `fx_undef_in`. The
+  key is the number of the class (`FxClass.uid`), not its address. A
+  change of a method table, of a visibility or of the ancestors increments
+  one generation (`fx_lookup_gen`), and thus clears every entry. The
+  exception is the singleton class of an object with no class below it
+  (`fx_class_leaf`): only lookups of the class itself go through it, so
+  its change gives the class a new number, and all the other entries stay.
+  A Rails server makes such classes at each request, so without this rule
+  the caches start empty each time.
 - **The name.** `fx_sym` keeps the Symbol of each constant id of prism,
   so the walker interns a name once. A call still passes the name to the
   builtin dispatch as a C string. `fx_name_sym` turns the text of a Symbol
@@ -817,7 +824,9 @@ The walker removes them. The measures, in order:
    generation (`FxCallCache`). The cache serves only an object of the
    program, as the receiver or as self. It hits when the class id and the
    generation are the same. A definition, an `include` or an `extend`
-   increments the generation, and thus clears every cache. A change of
+   increments the generation, and thus clears every cache; on the
+   singleton class of an object it gives that class a new number instead.
+   A change of
    visibility writes the method in place, and the call checks the
    visibility of the method each time. A program defines its methods
    mostly at the start, so the caches stay valid at run time. The global

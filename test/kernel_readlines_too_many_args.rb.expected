@@ -1,0 +1,9 @@
+ArgumentError
+wrong number of arguments (given 4, expected 0..2)
+ArgumentError
+wrong number of arguments (given 3, expected 0..2)
+["x"]
+ArgumentError
+wrong number of arguments (given 4, expected 0..2)
+ArgumentError
+wrong number of arguments (given 4, expected 1..3)

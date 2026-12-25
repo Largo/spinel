@@ -465,17 +465,22 @@ static int ie_join_class_fwd(int acc, int f) {
   return IE_FWD_CLASS - (2 * (tc + 1) + ((ea | eb) & 1));
 }
 
-/* Does the tree at n read the arity of the method's own block (`block.arity`), as a builder that takes both
-   `{ tag }` and `{ |b| b.tag }` does: `block.arity <= 0 ? instance_eval(&block) : yield(self)`? Its instance_eval
-   is of a block with no parameter, its yield of one with some. */
+/* Is node n the arity of the method's own block (`block.arity`)? */
+static int ie_is_blk_arity(const NodeTable *nt, int n, const char *blk) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !sp_streq(nt_str(nt, n, "name"), "arity")) return 0;
+  int r = nt_ref(nt, n, "receiver");
+  return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, r, "name"), blk);
+}
+/* Does the tree at n read that arity, as a builder that takes both `{ tag }` and `{ |b| b.tag }` does:
+   `block.arity <= 0 ? instance_eval(&block) : yield(self)`? Its instance_eval is of a block with no parameter, its
+   yield of one with some. An arity that only stands in for a missing one (`@arity ||= block.arity`,
+   `outer || block.arity`) says nothing: another block's may have picked. */
 static int ie_reads_blk_arity(const NodeTable *nt, int n, const char *blk) {
   if (n < 0 || nt_is_class_mod_def_kind(nt_kind(nt, n))) return 0;
-  if (nt_kind(nt, n) == NK_CallNode && sp_streq(nt_str(nt, n, "name"), "arity")) {
-    int r = nt_ref(nt, n, "receiver");
-    if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, r, "name"), blk)) return 1;
-  }
-  int ch;
-  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ie_reads_blk_arity(nt, ch, blk)) return 1;
+  if (ie_is_blk_arity(nt, n, blk)) return 1;
+  int spare = nt_kind(nt, n) == NK_OrNode || (nt_kind_traits(nt_kind(nt, n)) & NTK_OR_W), ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (!(spare && ie_is_blk_arity(nt, ch, blk)) && ie_reads_blk_arity(nt, ch, blk)) return 1;
   return 0;
 }
 /* (*rb set when a hop hands the block to a receiver other than its own self) */
@@ -2424,11 +2429,34 @@ static void ie_self_recv_untraced(Compiler *c, int id) {
   nt_copy_loc(nt, sn, id);
   nt_set_self_receiver(nt, id, sn);
 }
+/* Has the tree at n a yield, one with a value aside where split says so? */
+static int ie_tree_yields(const NodeTable *nt, int n, int split) {
+  if (n < 0 || nt_is_class_mod_def_kind(nt_kind(nt, n))) return 0;
+  if (nt_kind(nt, n) == NK_YieldNode && !(split && nt_ref(nt, n, "arguments") >= 0)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ie_tree_yields(nt, ch, split)) return 1;
+  return 0;
+}
+/* Is call id, `instance_eval(&block)` on self in an instance method, one that also yields to the block
+   (`@arity <= 0 ? instance_eval(&block) : yield(self)`)? A literal handed to the method then runs on its
+   maker's self or on the receiver as the run has it, which ie_forward_find names no class for: it reads its self
+   at run time. */
+static int ie_own_block_both_ways(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+  if (!nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC) || (r >= 0 && nt_kind(nt, r) != NK_SelfNode) ||
+      blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int x = nt_ref(nt, blk, "expression");
+  Scope *sc = comp_scope_of(c, id);
+  const char *pn = x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
+  if (!pn || !sc || sc->class_id < 0 || sc->is_cmethod || !sc->blk_param || !sp_streq(sc->blk_param, pn)) return 0;
+  return ie_tree_yields(nt, sc->body, ie_reads_blk_arity(nt, sc->body, pn));
+}
 void mark_ie_rebindable_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) ie_self_recv_untraced(c, id);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (ie_untraced_site(c, id)) { if (!nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; } any = 1; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (ie_untraced_site(c, id) || ie_own_block_both_ways(c, id)) { if (!nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; } any = 1; }
   if (any) ie_rself_mark_literals(c);
 }
 

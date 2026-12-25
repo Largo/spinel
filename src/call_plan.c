@@ -12055,7 +12055,7 @@ static int own_allocate_answers(Compiler *c, int call, int mi) {
    they had (that method is the user dispatch's). One rule for the analyzer's
    type of the call, the emitter, and the pass that asks for the sp_cls_*
    answers (g_gen_cls_answers). */
-int cplan_class_value_allocate(Compiler *c, int id) {
+static int class_value_allocate_site(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
@@ -12076,9 +12076,18 @@ int cplan_class_value_allocate(Compiler *c, int id) {
     NodeKind rk = nt_kind(nt, recv);
     if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) return 0;
   }
-  for (int k = 0; k < c->nclasses; k++)
-    if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 0;
   return 1;
+}
+static int some_class_allocates(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, -1, k, "allocate", CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
+}
+int cplan_class_value_allocate(Compiler *c, int id) { return class_value_allocate_site(c, id) && !some_class_allocates(c); }
+/* See call_plan.h. */
+int cplan_class_value_allocate_own(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  return recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode && class_value_allocate_site(c, id) && some_class_allocates(c);
 }
 /* See call_plan.h. */
 int cplan_cmethod_target(Compiler *c, int id, int ci, const char *name, unsigned flags) {

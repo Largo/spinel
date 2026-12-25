@@ -1115,6 +1115,7 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
   }
 }
 
+static void emit_env_arity_err(Compiler *c, int id, int eac, const int *eav, const char *expected, Buf *b);
 /* Kernel#select, #gets, #readline and #readlines (BOPE_KERNEL_INPUT) */
 int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
   enum { KIN_NONE = 0, KIN_SELECT, KIN_GETS, KIN_READLINE, KIN_READLINES };
@@ -1135,6 +1136,14 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
     return recv < 0 ? emit_io_select(c, argc, argv, b) : 0;
 
   if (!kernel_fn_reaches(c, id, recv, name)) return 0;
+  /* (a separator and a limit at most: more is an ArgumentError where the call runs) */
+  int npos = 0, plain = 1;
+  for (int i = 0; i < argc; i++) {
+    NodeKind ak = nt_kind(c->nt, argv[i]);
+    if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) plain = 0;
+    if (ak != NK_KeywordHashNode) npos++;
+  }
+  if (op == KIN_READLINES && plain && npos == argc && npos > 2) { emit_env_arity_err(c, id, argc, argv, "0..2", b); return 1; }
   /* Kernel#readlines is ARGF.readlines: every line left, under the
      separator, limit and chomp: it is given */
   if (op == KIN_READLINES) {

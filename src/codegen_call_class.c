@@ -7986,6 +7986,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
           else if (!rdef9 && fallback.kind == CF_NONE && (slot9 == TY_BOOL || slot9 == TY_POLY) && cplan_asks_respond_to_missing(c, id))
             buf_printf(b, " default: _t%d = %s; break;", tr9, slot9 == TY_POLY ? "sp_box_bool(0)" : "0");
+          /* (Class#allocate for a class with none of its own) */
+          else if (!rdef9 && slot9 == TY_POLY && cplan_class_value_allocate_own(c, id))
+            buf_printf(b, " default: _t%d = sp_cls_allocate(sp_box_class(_t%d)); break;", tr9, tk9);
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
           if (slot9_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && !repr_native_call_handle(c, id))
             buf_printf(b, " } sp_strbuf_read(_t%d); })", tr9);

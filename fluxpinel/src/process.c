@@ -1193,7 +1193,7 @@ static int fx_math_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, c
   if (!kept[h].fn) return 0;
   if (!math) math = fx_builtin("Math");
   FxClass *k = fx_class_value(recv);
-  if (k != math || fx_undef_marked(sym) || fx_flagged_kw || fx_find_smethod(k, sym)) return 0;
+  if (k != math || fx_undef_in(k, sym, 1) || fx_flagged_kw || fx_find_smethod(k, sym)) return 0;
   int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter("Math", name, 1);
   *out = sp_box_float(kept[h].fn(argv[0].tag == SP_TAG_FLT ? argv[0].v.f : (double)argv[0].v.i));
   return 1;

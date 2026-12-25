@@ -653,6 +653,12 @@ static sp_RbVal fx_thread_box(sp_thread *t) {
   return d && d->self.tag != SP_TAG_NIL ? d->self : sp_box_obj(t, SP_BUILTIN_THREAD);
 }
 
+/* Fiber.current: the instance of a subclass of Fiber that holds it, else the fiber. */
+static sp_RbVal fx_fiber_box_current(void) {
+  const FxFiberData *d = sp_fiber_current->body == fx_fiber_body ? (const FxFiberData *)sp_fiber_current->user_data : NULL;
+  return d && d->self.tag != SP_TAG_NIL ? d->self : sp_box_obj(sp_fiber_current, SP_BUILTIN_FIBER);
+}
+
 static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (k->cls_id >= 0) return 0;
@@ -672,8 +678,7 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     if (argc == 0 && (FX_IS("scheduler") || FX_IS("current_scheduler"))) { *out = sp_box_nil(); return 1; }
     if (FX_IS("yield")) { FX_YIELD(*out = sp_Fiber_yield(fx_fiber_pack(argc, argv))); return 1; }
     if (FX_IS("current") && argc == 0) {
-      const FxFiberData *d = sp_fiber_current->body == fx_fiber_body ? (const FxFiberData *)sp_fiber_current->user_data : NULL;
-      *out = d && d->self.tag != SP_TAG_NIL ? d->self : sp_box_obj(sp_fiber_current, SP_BUILTIN_FIBER);
+      *out = fx_fiber_box_current();
       return 1;
     }
     if (FX_IS("[]") && argc == 1 && argv[0].tag == SP_TAG_SYM) {
