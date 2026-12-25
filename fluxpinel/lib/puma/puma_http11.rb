@@ -7,9 +7,10 @@
 # all: `execute` leaves env alone until the blank line is there.
 # There is no MiniSSL::Engine, so Puma answers plain HTTP only (HAS_SSL is
 # false, as in a puma built with no OpenSSL).
-require "puma/http_parser_error"
-
 module Puma
+  # (lib/puma/http_parser_error.rb of puma has the class before this file)
+  class HttpParserError < StandardError; end unless const_defined?(:HttpParserError, false)
+
   class HttpParser
     MAX_FIELD_NAME_LENGTH = 256
     MAX_FIELD_VALUE_LENGTH = 80 * 1024
@@ -79,20 +80,25 @@ module Puma
       @body = data.byteslice(head_len, len - head_len)
       @finished = true
       @nread = head_len
-    rescue HttpParserError
-      @error = true
-      raise
     end
 
     private
 
     def invalid
+      @error = true
       raise HttpParserError, FORMAT_ERROR
     end
 
+    # The limits as the messages of the extension spell them.
+    LIMIT_TEXT = {
+      "FIELD_NAME" => "256", "FIELD_VALUE" => "80 * 1024", "REQUEST_URI" => "(1024 * 12)",
+      "FRAGMENT" => "1024", "REQUEST_PATH" => "(8192)", "QUERY_STRING" => "(1024 * 10)",
+      "HEADER" => "(1024 * (80 + 32))"
+    }.freeze
+
     def too_long(len, max, name)
       return if len <= max
-      raise HttpParserError, "HTTP element #{name} is longer than the (#{max}) allowed length (was #{len})"
+      raise HttpParserError, "HTTP element #{name} is longer than the #{LIMIT_TEXT[name]} allowed length (was #{len})"
     end
 
     def ascii(str)
