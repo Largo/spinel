@@ -14400,16 +14400,27 @@ const char *elab_version_name(Compiler *c, int i) {
   lr_vers_index(r);
   return i >= 0 && i < r->nvers ? r->vers[i].name : NULL;
 }
+static int lr_sg_tail_may_hold(Compiler *c, const char *name);
 int elab_history_classes(Compiler *c, const char *name, int sg, int *out, int cap) {
   LoadRecord *r = c->lrec;
-  /* (a module mixed onto a singleton brings its instance side's to the class side: no list by name tells those) */
-  if (!r || !r->recorded || !name || (sg && lr_singleton_mixed(r))) return -1;
+  if (!r || !r->recorded || !name) return -1;
+  int mixed = sg && lr_singleton_mixed(r), in_module = 0;
+  if (mixed && lr_sg_tail_may_hold(c, name)) return -1;
   lr_vers_index(r);
   const LrVers *x = lr_vers(r, name);
   int n = 0;
   for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink) {
     const LrHist *y = &r->hist[h];
     if (y->a >= 0 && (y->b != 0) == (sg != 0) && lr_first_version(y)) { if (n < cap) out[n] = y->a; n++; }
+    if (mixed && y->a >= 0 && y->a < c->nclasses && !y->b && comp_class_is_module(c, &c->classes[y->a])) in_module = 1;
+  }
+  /* (a module mixed onto a singleton brings its instance side's to the class side: any class with such a mixin may
+     hold a name some module does) */
+  for (int k = 0; in_module && k < c->nclasses; k++) {
+    const LrClass *lk = lr_class(r, k);
+    int on = 0;
+    for (int j = 0; lk && j < lk->nmix && !on; j++) on = elab_mix_on_singleton(lk->mix[j].kind);
+    if (on) { if (n < cap) out[n] = k; n++; }
   }
   return n;
 }
@@ -16176,6 +16187,14 @@ static int lr_sg_tail_of(Compiler *c, int cls, int tail[LR_TAIL_N]) {   /* where
   tail[0] = reopen >= 0 ? reopen : LR_UNKNOWN_CLASS, tail[1] = lr_core(r, CORE_MODULE), tail[2] = lr_core(r, CORE_OBJECT);
   tail[3] = LR_MAIN, tail[4] = lr_core(r, CORE_KERNEL), tail[5] = lr_core(r, CORE_BASIC_OBJECT);
   return cls == LR_MAIN ? 2 : cls >= 0 && comp_class_is_module(c, &c->classes[cls]) ? 1 : 0;
+}
+/* May the instance chain every class's singleton goes on into (lr_sg_tail_of) hold a version of name? */
+static int lr_sg_tail_may_hold(Compiler *c, const char *name) {
+  int tail[LR_TAIL_N];
+  ElabVersion v;
+  for (int i = lr_sg_tail_of(c, -1, tail); i < LR_TAIL_N; i++)
+    if (tail[i] >= LR_MAIN && lr_chain_versions(c, tail[i], 0, name, &v, 1) != 0) return 1;
+  return 0;
 }
 /* Follow the lookup side through the explicit ancestors. Both
    chains end in instance tables, starting at Class for a class's
