@@ -8829,7 +8829,7 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
 }
-sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
+sp_RbVal sp_poly_get_sym_slow(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   /* a Symbol-keyed Hash, what `h[:k]` on a boxed value nearly always
      meets: none of the checks below is about it */
   if (SP_EXPECT(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH, 1))
