@@ -29062,11 +29062,12 @@ static int cstr_ptr_cmp(const void *a, const void *b) {
 }
 
 /* The conversion tables of the East Asian encodings (lib/sp_transcode.h)
-   are a megabyte, and a program links the groups it can reach: the ones a
-   literal names anywhere (a String, alone or as part of an open mode, or an
-   Encoding constant), and all four once an encoding is named only at run
+   are a megabyte (UTF8-MAC has a small one), and a program links the groups it
+   can reach: the ones a literal names anywhere (a String, alone or as part of
+   an open mode, or an Encoding constant), and all of them once an encoding is named only at run
    time: by a conversion's own argument, or by any other encoding argument
-   in a program that converts, or asks whether a String is valid. */
+   in a program that converts. (Reading the characters of a String takes no
+   table.) */
 static int enc_arg_literal(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);
   return k == NK_StringNode || k == NK_NilNode || k == NK_KeywordHashNode || k == NK_HashNode || k == NK_SymbolNode ||
@@ -29084,11 +29085,15 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
     if (enc_const_path(nt, i)) g_cgp.tc_groups |= encoding_const_group(nm);
     if (nm && sp_streq(nm, "Converter")) g_cgp.tc_converts = 1;
   }
+  else if (k == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && (sp_streq(nm, "File") || sp_streq(nm, "IO"))) g_cgp.tc_io = 1;
+  }
   else if (k == NK_CallNode) {
     const char *nm = nt_str(nt, i, "name");
     if (!nm) return;
+    if (sp_streq(nm, "set_encoding") || sp_streq(nm, "open") || sp_streq(nm, "reopen")) g_cgp.tc_io = 1;
     int conv = sp_streq(nm, "encode") || sp_streq(nm, "encode!") || sp_streq(nm, "chr");
-    if (sp_streq(nm, "valid_encoding?") || sp_streq(nm, "scrub") || sp_streq(nm, "scrub!")) g_cgp.tc_converts = 1;
     int names = conv || sp_streq(nm, "force_encoding") || sp_streq(nm, "set_encoding") || sp_streq(nm, "find");
     if (!names) return;
     int args = nt_ref(nt, i, "arguments"), argc = 0;
@@ -34637,13 +34642,15 @@ static void emit_main_debug(Compiler *c, Buf *body) {
    Signal handlers, argv and debug frames belong to the executable. */
 static void emit_entry_startup(Compiler *c, Buf *body) {
   if (g_cgp.re_init_needed) buf_puts(body, "    sp_tu_init();\n");
-  /* the conversion tables of the East Asian encodings the program names */
+  /* the conversion tables of the encodings the program names (East Asian ones and UTF8-MAC) */
   if ((g_cgp.tc_groups & 1) || (g_cgp.tc_dyn_name && g_cgp.tc_converts)) buf_puts(body, "    sp_tc_use_all();\n");
   else {
-    static const char *const G[] = { "ja", "ko", "zh_cn", "zh_tw" };
-    for (int k = 0; k < 4; k++)
+    static const char *const G[] = { "ja", "ko", "zh_cn", "zh_tw", "mac" };
+    for (int k = 0; k < 5; k++)
       if (g_cgp.tc_groups & (2 << k)) buf_printf(body, "    sp_tc_use_%s();\n", G[k]);
   }
+  /* a File in such an encoding, or one that converts (lib/sp_io_enc.c) */
+  if (g_cgp.tc_io && (g_cgp.tc_groups & 64)) buf_puts(body, "    sp_io_use_enc();\n");
   emit_load_path_seed(c, body);
   int threads = g_cgp.uses_threads || g_cgp.uses_thread_current;
   if (threads) buf_puts(body, "    sp_sched_init();\n");

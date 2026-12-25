@@ -691,7 +691,7 @@ static sp_RbVal fx_io_wait_mask(sp_RbVal r, sp_File *io, int events, sp_RbVal ti
   return sp_box_int(got ? got : read ? read & -read : FX_IO_WRITABLE);
 }
 
-
+static int fx_is_kwargs(sp_RbVal v);   /* file.c */
 static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (!fx_is_io(r)) return 0;
   sp_File *io = (sp_File *)r.v.p;
@@ -720,9 +720,16 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   }
   /* accept, addr and the other methods of a socket (socket.c) */
   if (io->is_sock && fx_sock_core(io, name, argc, argv, out)) return 1;
-  /* external_encoding is the row of the runtime (the generated wrapper).
-     The runtime converts nothing, so internal_encoding is nil. */
-  if (argc == 0 && FX_IS("internal_encoding")) { *out = sp_box_nil(); return 1; }
+  /* (external_encoding is the row of the runtime, the generated wrapper) */
+  if (argc == 0 && FX_IS("internal_encoding")) { *out = sp_File_internal_encoding(io); return 1; }
+  if (argc == 0 && FX_IS("set_encoding_by_bom")) { *out = sp_File_set_encoding_by_bom(io); return 1; }
+  if (FX_IS("set_encoding") && argc >= 1 && argc <= 3) {
+    sp_RbVal kw = argc >= 2 && fx_is_kwargs(argv[argc - 1]) ? argv[argc - 1] : sp_box_nil();
+    if (kw.tag != SP_TAG_NIL) argc--;
+    sp_File_set_encoding_opts(io, argv[0], argc >= 2 ? argv[1] : sp_box_nil(), kw);
+    *out = r;
+    return 1;
+  }
   /* reopen(path[, mode]): the row of the table takes an IO only, so a
      path goes to the runtime's sp_File_reopen; with no mode the handle
      keeps its own, as CRuby's does. The argument follows sp_poly_arg_path

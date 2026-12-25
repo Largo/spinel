@@ -370,6 +370,7 @@ void sp_tc_use_ja(void);
 void sp_tc_use_ko(void);
 void sp_tc_use_zh_cn(void);
 void sp_tc_use_zh_tw(void);
+void sp_tc_use_mac(void);
 void sp_tc_use_all(void);
 int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf);
 const char *sp_str_newline_apply(const char *s, int mode);

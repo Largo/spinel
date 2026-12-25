@@ -40,7 +40,8 @@ typedef struct {
   unsigned char ext_enc;       /* #set_encoding chose the encoding a read with
                                   no length answers: 1 UTF-8, 2 ASCII-8BIT, 3
                                   US-ASCII (read as UTF-8 is, named as set);
-                                  0, the handle's binmode decides */
+                                  0, the handle's binmode decides;
+                                  SP_IO_ENC_OWN, conv below does */
   unsigned char no_autoclose;  /* #autoclose = false (#3131) */
   unsigned char is_sock;       /* a socket handle: writes bypass stdio (#2922) */
   unsigned char shut;          /* a socket's sides shut down by #close_read (1)
@@ -128,7 +129,56 @@ typedef struct {
                                   (sp_io_stat_handle, sp_cold.c) */
   int popen_pid;               /* IO.popen without a block: the child the
                                   close reaps, setting $? (0 for none) */
+  struct sp_io_conv *conv;     /* ext_enc SP_IO_ENC_OWN: the encodings of the
+                                  handle and the state of its conversion
+                                  (lib/sp_io_enc.c); never taken away again,
+                                  as another thread can be inside a read */
 } sp_File;
+
+/* A handle in an encoding past the three, or one that converts: the readers
+   and writers below test ext_enc and leave it to lib/sp_io_enc.c, through a
+   table that is NULL until a program names such an encoding (sp_io_use_enc,
+   which the compiler emits then), so the others do not link it. */
+#define SP_IO_ENC_OWN 4
+typedef struct {
+  const char *(*gets)(sp_File *f, const char *sep, sp_int limit, sp_bool chomp);
+  const char *(*getc)(sp_File *f);
+  const char *(*read)(sp_File *f);                       /* to the end */
+  int (*ungetc)(sp_File *f, const char *s, size_t n);    /* 0: the bytes are the file's to take back */
+  const char *(*chr)(sp_File *f, sp_int code);           /* #ungetc(Integer)'s character, NULL for one of the three */
+  int (*pending)(sp_File *f);                            /* converted text waits: no read of bytes */
+  void (*rewound)(sp_File *f);
+  const char *(*out)(sp_File *f, const char *s);         /* the bytes a write of s puts into the file */
+  void (*finish)(sp_File *f);                            /* what ends a stateful encoding */
+  const char *(*external)(sp_File *f);
+  const char *(*internal)(sp_File *f);
+  void (*copy)(sp_File *to, sp_File *from);
+  sp_File *(*open)(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts);
+  void (*mode)(sp_File *f, const char *names);           /* a mode's part past the colon, NULL for the defaults */
+  void (*set)(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
+} sp_io_enc_ops;
+extern const sp_io_enc_ops *sp_io_enc_p;
+void sp_io_use_enc(void);
+void sp_io_conv_set(sp_File *f, struct sp_io_conv *c);
+sp_File *sp_io_mode_names(sp_File *f, const char *names);   /* a mode's encodings, for a handle that is open */
+/* a default external encoding past the three, or a default internal one */
+extern unsigned char sp_enc_default_own;
+#define SP_IO_ENC(f) SP_UNLIKELY((f)->ext_enc == SP_IO_ENC_OWN)
+SP_NORETURN void sp_io_raise_byte_read(const char *msg);
+/* a read of bytes: none while converted text waits, as in CRuby */
+static inline void sp_io_check_bytes(sp_File *f) {
+  if (SP_IO_ENC(f) && sp_io_enc_p->pending(f)) sp_io_raise_byte_read("byte oriented read for character buffered IO");
+}
+sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts);
+const char *sp_file_read_opts(const char *path, sp_oint len, sp_oint off, sp_RbVal opts);
+sp_StrArray *sp_file_readlines_opts(const char *path, int np, sp_RbVal a, sp_RbVal b, sp_RbVal opts);
+sp_int sp_file_write_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts);
+sp_File *sp_File_set_encoding_opts(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
+sp_RbVal sp_File_set_encoding_by_bom(sp_File *f);
+sp_File *sp_File_apply_opts(sp_File *f, sp_RbVal opts);   /* the options of IO.new(fd) and IO.popen */
+sp_RbVal sp_File_external_encoding(void *fp);
+sp_RbVal sp_File_internal_encoding(sp_File *f);
+void sp_io_write_raw_bytes(sp_File *f, const char *s, size_t n);   /* past the conversion */
 
 sp_RbVal sp_File_timeout(sp_File *f);
 sp_File *sp_io_set_timeout(sp_File *f, sp_RbVal value, double seconds);
@@ -608,7 +658,6 @@ static inline sp_bool sp_File_reads_binary(sp_File *f) {
 }
 /* File.open(path, encoding: e): 1 UTF-8, 2 ASCII-8BIT */
 sp_File *sp_File_with_enc(sp_File *f, int e);
-sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v);
 sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, const char *path);   /* File.new(fd, path:) */
 sp_File *sp_File_reopen_io(sp_File *f, sp_File *other);
 sp_File *sp_File_dup(sp_File *f, int keep_frozen);

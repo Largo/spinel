@@ -41,9 +41,8 @@ class IO
     else
       access, enc = mode.split(":", 2)
     end
-    if enc && !%w[UTF-8 BINARY ASCII-8BIT].include?(enc.upcase)
-      raise NotImplementedError, "IO.popen with mode #{mode.inspect}: only UTF-8 and BINARY are read as they are"
-    end
+    ext = opts.delete(:external_encoding) || opts.delete(:encoding) || enc
+    int = opts.delete(:internal_encoding)
     raise ArgumentError, "invalid access mode #{access}" unless %w[r w rb wb rt wt r+ w+ rb+ wb+ r+b w+b].include?(access)
     both = access.include?("+")
     writes = access.start_with?("w") && !both
@@ -98,7 +97,8 @@ class IO
     end
     child.close
     io.sync = true if writes || both
-    io.binmode if access.include?("b") || (enc && %w[BINARY ASCII-8BIT].include?(enc.upcase))
+    io.binmode if access.include?("b")
+    io.set_encoding(ext, int) if ext || int
     # (the handle the close reaps the child through, as an IO)
     Process.__sp_popen_attach(io, pid)
   end

@@ -15,17 +15,23 @@
    CRuby on its own (tools/transcode_check.rb).
 
    Linking. The single-byte tables and the Unicode forms come with this
-   file. The large East Asian tables are four more files, and a program
-   links one only when it calls that group's sp_tc_use_* (the compiler emits
+   file. The large East Asian tables are four more files, UTF8-MAC's is a fifth, and
+   a program links one only when it calls that group's sp_tc_use_* (the compiler emits
    the call when the program names such an encoding, or names one it
-   computes at run time; the interpreter links all four). */
+   computes at run time; the interpreter links them all). */
 #ifndef SP_TRANSCODE_H
 #define SP_TRANSCODE_H
 #include <stddef.h>
 #include <stdint.h>
 
 typedef struct sp_tc_enc sp_tc_enc;
-typedef struct { uint32_t s; } sp_tc_state;
+typedef struct {
+  uint32_t s;           /* the coder's own: a byte order, what an escape sequence chose */
+  uint8_t partial;      /* more input can follow what the decoder is given */
+  uint8_t hop, nb;      /* a failure past the coder's first step: the step, and the nb bytes it reads */
+  uint8_t b[4];
+} sp_tc_state;
+typedef struct sp_tc_s sp_tc;
 
 /* what a decoder answers when it is no count of bytes */
 #define SP_TC_MORE     0    /* the bytes are the start of a character */
@@ -38,7 +44,8 @@ typedef struct { uint32_t s; } sp_tc_state;
 typedef int (*sp_tc_dec_fn)(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n,
                             uint32_t *cp, int *elen, int *again);
 /* the bytes of `cp` into out (at most SP_TC_MAXOUT), 0 when the encoding
-   has no such character */
+   has no such character, SP_TC_HELD when it waits for the next one */
+#define SP_TC_HELD (-9)
 typedef int (*sp_tc_enc_fn)(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8_t *out);
 /* the bytes that end the output (a stateful encoding's return to ASCII) */
 typedef int (*sp_tc_fin_fn)(const sp_tc_enc *e, sp_tc_state *st, uint8_t *out);
@@ -52,6 +59,9 @@ struct sp_tc_enc {
   sp_tc_fin_fn fin;
   const void *tab;
   const char *via[2];   /* the encodings CRuby converts through between this one and UTF-8, nearest first */
+  const char *evia[2];  /* ...and as an error names them on the way from UTF-8, where that differs */
+  int (*link)(sp_tc *t);   /* a way past UTF-8 to t->dst, when there is one: fills t */
+  uint32_t (*to_unicode)(const uint8_t *p, int n);   /* the character of an error on that way */
   uint8_t ascii;        /* a byte below 0x80 is that ASCII character wherever it stands, and ASCII encodes as itself */
   uint8_t unit;         /* the bytes of the shortest character (2 and 4 for UTF-16 and UTF-32) */
 };
@@ -107,12 +117,16 @@ void sp_tc_use_ja(void);      /* EUC-JP, Shift_JIS, Windows-31J, eucJP-ms, CP519
 void sp_tc_use_ko(void);      /* EUC-KR, CP949 */
 void sp_tc_use_zh_cn(void);   /* GB2312, GB12345, GBK, GB18030 */
 void sp_tc_use_zh_tw(void);   /* Big5, Big5-HKSCS, Big5-UAO, CP950, CP951 */
+void sp_tc_use_mac(void);     /* UTF8-MAC */
 void sp_tc_use_all(void);
 /* the group an encoding's tables are in: 0 none (it is always linked or has
-   no converter), else 1 ja, 2 ko, 3 zh_cn, 4 zh_tw */
+   no converter), else 1 ja, 2 ko, 3 zh_cn, 4 zh_tw, 5 mac */
 int sp_tc_group_of(const char *name);
 /* shared by the table files */
+int sp_tc_dec_utf8(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n, uint32_t *cp, int *elen, int *again);
 int sp_tc_mb_lookup(const sp_tc_mb *tabs, int n, const char *name, sp_tc_enc *e);
+int sp_tc_dec_mb(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n, uint32_t *cp, int *elen, int *again);
+int sp_tc_enc_mb(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8_t *out);
 
 /* ---- a conversion ---- */
 typedef struct { uint8_t *p; size_t len, cap; } sp_tc_buf;
@@ -130,20 +144,21 @@ typedef struct {
   int nbytes;
   uint8_t again[4];       /* the bytes read again */
   int nagain;
-  uint32_t cp;            /* the character, when the step reads UTF-8 (an undefined one) */
+  uint32_t cp;            /* the undefined character, 0 when it is none of Unicode's */
   size_t skip;            /* the source bytes the error stands for */
 } sp_tc_err;
 
-typedef struct {
+struct sp_tc_s {
   sp_tc_enc src, dst;
   sp_tc_state ss, ds;
   const char *path[8];    /* the transcoders' names from source to destination */
   int npath;
   int src_hops;           /* the steps before UTF-8 */
+  int hub;                /* the step a failure past the encoder's first is at (sp_tc_state.hop) */
   int nl, xml;
   int started;            /* something was written (the opening quote of xml: :attr) */
   int cr;                 /* universal newline: the last character was a CR */
-} sp_tc;
+};
 
 /* Opens the conversion from `src` to `dst` (canonical names). 0 when CRuby
    has no converter between them, or its tables are not linked. */
