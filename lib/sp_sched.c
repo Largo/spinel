@@ -6806,6 +6806,7 @@ int sp_sched_fork(void) {
   sp_raise_cls("NotImplementedError", "fork() function is unimplemented on this machine");
   return -1;
 #elif defined(SP_THREADS)
+  if (sp_gc_fork_freezes()) sp_gc_collect_request();
   if (!g_workers_started && !g_sysmon_started) return sp_fork_plain();
 #ifdef SP_CEXT
   sp_cext_lock();
@@ -6849,6 +6850,7 @@ int sp_sched_fork(void) {
   errno = fork_errno;
   return (int)pid;
 #else
+  if (sp_gc_fork_freezes()) sp_gc_collect_request();
   return sp_fork_plain();
 #endif
 }
