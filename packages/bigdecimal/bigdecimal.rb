@@ -1211,7 +1211,7 @@ class BigDecimal < Numeric
       e = exponent
       words = (e - 1).div(9) - (e - @digits.length).div(9) + 1
     end
-    ((words * 9).to_s + ":" + to_s).b
+    ((words * 9).to_s + ":" + __format([])).b
   end
 
   def self._load(str)
@@ -1223,8 +1223,7 @@ class BigDecimal < Numeric
       break if c == ":"
       raise TypeError, "load failed: invalid character in the marshaled string" unless c >= "0" && c <= "9"
     end
-    rest = str[i, str.length - i].to_s
-    rest.empty? ? BigDecimal("0") : BigDecimal(rest)
+    BigDecimal(str[i, str.length - i].to_s)
   end
 
   # Digits after the decimal point, trailing zeros not counted.

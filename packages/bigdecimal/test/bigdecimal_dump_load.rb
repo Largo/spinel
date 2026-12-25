@@ -22,3 +22,10 @@ begin
 rescue TypeError => e
   puts e.message
 end
+["9:", "123", ""].each do |payload|
+  begin
+    BigDecimal._load(payload)
+  rescue ArgumentError => e
+    puts e.message
+  end
+end

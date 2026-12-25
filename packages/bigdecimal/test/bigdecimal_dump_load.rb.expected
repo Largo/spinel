@@ -11,3 +11,6 @@ true
 0.1e1
 18:0.123456e3
 load failed: invalid character in the marshaled string
+invalid value for BigDecimal(): ""
+invalid value for BigDecimal(): ""
+invalid value for BigDecimal(): ""
