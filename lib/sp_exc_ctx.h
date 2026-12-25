@@ -83,6 +83,7 @@ typedef struct {
   int exc_top;
   int recur_mark;                    /* walk-path depth (sp_catch_recur_mark) */
   int root_mark;                     /* GC-root watermark (sp_catch_rootmark) */
+  int brk_top;                       /* break scopes at entry (sp_catch_brk_top) */
   unsigned char tag_kind;
 #ifdef SP_CEXT
   sp_cext_arena_mark cext_mark;      /* C-ext arena mark (sp_catch_cextmark) */

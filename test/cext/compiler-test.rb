@@ -192,6 +192,7 @@ cruby_oracle('argument_lifetime')
 cruby_oracle('stub_roots')
 cruby_oracle('stub_roots', program: 'stub_finalizers')
 cruby_oracle('unwinds')
+cruby_oracle('sends')
 cruby_oracle('copied')
 cruby_oracle('copied', program: 'missing_methods')
 # Methods are bound to C functions by the order of registration: an Init that registers another number of them in the
