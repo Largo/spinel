@@ -6,6 +6,22 @@
 # instance variables, as in Psych, for a load that permits the class.
 
 module Psych
+  # What init_with gets: the mapping of the object and its tag.
+  class FxCoder
+    attr_reader :tag, :map
+
+    def initialize(tag, map)
+      @tag = tag
+      @map = map
+    end
+
+    def type = :map
+    def [](key) = @map[key]
+    def []=(key, value)
+      @map[key] = value
+    end
+  end
+
   class SpParser
     alias __fx_tagged_mapping tagged_mapping
 
@@ -19,7 +35,12 @@ module Psych
           raise ArgumentError, "undefined class/module #{name}"
         end
         obj = klass.allocate
-        h.each { |k, v| obj.instance_variable_set("@#{k}", v) }
+        # a class with init_with reads the mapping itself, as in Psych
+        if obj.respond_to?(:init_with)
+          obj.init_with(FxCoder.new(tag, h))
+        else
+          h.each { |k, v| obj.instance_variable_set("@#{k}", v) }
+        end
         return obj
       end
       __fx_tagged_mapping(tag, h)

@@ -51,6 +51,9 @@ binary of `xpin build` have none.
   than under CRuby on small documents.
 - While a C function waits with `rb_thread_call_without_gvl`, the other
   Ruby threads of the interpreter wait too.
+- A C function that runs under `rb_thread_call_without_gvl`, calls back
+  with `rb_thread_call_with_gvl` and starts a second call without the lock
+  from there loses the unblock function of the first call.
 - mini_racer: V8 counts the stack of its thread from the top, where the
   thread-local variables of the runtime are (about 1.1 MiB).
   `lib/mini_racer_loader.rb` of Fluxpinel stands in for the loader of the
