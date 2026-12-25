@@ -101,6 +101,7 @@ module PG
     ffi_func :PQsendFlushRequest, [:long], :int
 
     ffi_func :PQescapeStringConn, [:long, :long, :binstr, :long, :long], :long
+    ffi_func :PQescapeString, [:long, :binstr, :long], :long
     ffi_func :PQencryptPasswordConn, [:long, :str, :str, :str], :long
 
     ffi_func :PQmakeEmptyPGresult, [:long, :int], :long
@@ -493,6 +494,14 @@ module PG
     FORMAT_ERROR_TO_RAISE = 0x4
     FORMAT_ERROR_TO_STRING = 0x8
     FORMAT_ERROR_TO_PARTIAL = 0xc
+
+    # A coder of the binary format: format 1 unless the caller names one.
+    # lib/pg/coder.rb reopens the module with the initialize of the gem.
+    module BinaryFormatting
+      def initialize(**kwargs)
+        super(format: 1, **kwargs)
+      end
+    end
 
     attr_accessor :name
     attr_reader :oid, :format, :flags
@@ -967,7 +976,7 @@ module PG
 
   module BinaryEncoder
     class Boolean < SimpleEncoder
-      include Coder::BinaryFormatting if defined?(Coder::BinaryFormatting)
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value)
@@ -981,6 +990,7 @@ module PG
 
     { Int2: "s>", Int4: "l>", Int8: "q>", Float4: "g", Float8: "G" }.each do |name, template|
       const_set(name, Class.new(SimpleEncoder) do
+        include Coder::BinaryFormatting
         include Encode
 
         define_method(:__encode) { |value| [template.match?(/g/i) ? value.to_f : value.to_i].pack(template) }
@@ -989,6 +999,7 @@ module PG
     end
 
     class String < SimpleEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value) = value.to_s
@@ -997,6 +1008,7 @@ module PG
     class Bytea < String; end
 
     class Timestamp < SimpleEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value)
@@ -1006,16 +1018,19 @@ module PG
     end
 
     class Date < SimpleEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value) = [value.jd - 2_451_545].pack("l>")
     end
 
     class Array < CompositeEncoder
+      include Coder::BinaryFormatting
       def encode(*) = raise(NotImplementedError, "the binary format of an Array")
     end
 
     class FromBase64 < CompositeEncoder
+      include Coder::BinaryFormatting
       include Encode
 
       private def __encode(value)
@@ -1024,18 +1039,21 @@ module PG
     end
 
     class CopyRow < CopyEncoder
+      include Coder::BinaryFormatting
       def encode(*) = raise(NotImplementedError, "the binary format of COPY")
     end
   end
 
   module BinaryDecoder
     class Boolean < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string != "\0"
     end
 
     class Integer < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string)
@@ -1044,24 +1062,28 @@ module PG
     end
 
     class Float < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string.unpack1(string.bytesize == 4 ? "g" : "G")
     end
 
     class String < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string
     end
 
     class Bytea < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string) = string.b
     end
 
     class Timestamp < SimpleDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string)
@@ -1069,16 +1091,22 @@ module PG
         return "infinity" if value == (1 << 63) - 1
         return "-infinity" if value == -(1 << 63)
 
-        time = ::Time.at(POSTGRES_EPOCH + Rational(value, 1_000_000))
-        flags & TIMESTAMP_APP_LOCAL != 0 ? time : time.getutc
+        time = ::Time.at(POSTGRES_EPOCH + Rational(value, 1_000_000)).getutc
+        if flags & TIMESTAMP_DB_LOCAL != 0
+          # the value is the wall clock of the local zone, not of UTC
+          time = ::Time.local(time.year, time.month, time.day, time.hour, time.min, time.sec + time.subsec)
+        end
+        flags & TIMESTAMP_APP_LOCAL != 0 ? time.getlocal : time.getutc
       end
     end
 
     class Array < CompositeDecoder
+      include Coder::BinaryFormatting
       def decode(*) = raise(NotImplementedError, "the binary format of an Array")
     end
 
     class ToBase64 < CompositeDecoder
+      include Coder::BinaryFormatting
       include Decode
 
       private def __decode(string)
@@ -1088,6 +1116,7 @@ module PG
     end
 
     class CopyRow < CopyDecoder
+      include Coder::BinaryFormatting
       def decode(*) = raise(NotImplementedError, "the binary format of COPY")
     end
 
@@ -1095,6 +1124,7 @@ module PG
       private def init_date
         require "date"
         const_set(:Date, Class.new(SimpleDecoder) do
+          include Coder::BinaryFormatting
           include Decode
 
           private def __decode(string) = ::Date.jd(string.unpack1("l>") + 2_451_545, ::Date::GREGORIAN)
@@ -1686,8 +1716,16 @@ module PG
       def escape_string(string)
         raise ArgumentError, "string contains null byte" if string.include?("\0")
 
-        # with no connection, a backslash is doubled as well (PQescapeString)
-        string.gsub("'", "''")
+        # with no connection, libpq goes by what the server of the last
+        # connection said of a backslash (PQescapeString), so libpq answers
+        bytes = string.b
+        buffer = LibPQ.calloc(bytes.bytesize * 2 + 1)
+        begin
+          length = LibPQ.PQescapeString(buffer, bytes, bytes.bytesize)
+          LibPQ.read_bytes(buffer, length).force_encoding(string.encoding)
+        ensure
+          LibPQ.free(buffer)
+        end
       end
       alias escape escape_string
 
@@ -1959,7 +1997,8 @@ module PG
         LibPQ.PQclear(address)
         sync_put_copy_end("COPY terminated by new query or discard_results") if status == PGRES_COPY_IN
         if status == PGRES_COPY_OUT
-          while (data = sync_get_copy_data(true)) || data == false
+          # the rows as libpq hands them: a decoder may answer nil or false
+          while (data = __copy_row(true)) || data == false
             wait_input(nil) if data == false
           end
         end
@@ -2068,6 +2107,15 @@ module PG
     end
 
     def sync_get_copy_data(async = false, decoder = nil)
+      data = __copy_row(async)
+      return data unless data
+
+      decoder ||= decoder_for_get_copy_data
+      decoder ? decoder.decode(data.force_encoding(external_encoding)) : data
+    end
+
+    # A row of COPY as its bytes: nil at the end, false when none is ready
+    private def __copy_row(async)
       pointer = LibPQ.calloc(8)
       length = LibPQ.PQgetCopyData(handle, pointer, async ? 1 : 0)
       return if length == -1
@@ -2077,8 +2125,7 @@ module PG
       buffer = LibPQ.get_int(pointer, LibPQ::INT64)
       data = LibPQ.read_bytes(buffer, length)
       LibPQ.PQfreemem(buffer)
-      decoder ||= decoder_for_get_copy_data
-      decoder ? decoder.decode(data.force_encoding(external_encoding)) : data
+      data
     ensure
       LibPQ.free(pointer)
     end
@@ -2387,8 +2434,9 @@ module PG
 
     def sync_cancel
       start
-      finish
       nil
+    ensure
+      finish
     end
 
     def start
