@@ -178,6 +178,15 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     /* each and each_with_index with no block: an Enumerator */
     if (FX_IS("each")) { *out = sp_box_obj(sp_Enumerator_new_from(r), SP_BUILTIN_ENUMERATOR); return 1; }
     if (FX_IS("each_with_index")) { *out = sp_box_obj(sp_Enumerator_new_ewi(r, 0), SP_BUILTIN_ENUMERATOR); return 1; }
+    /* a mutator with no block: an Enumerator of the call, whose block
+       (`a.sort_by!.with_index { }`) changes the receiver */
+    if (FX_IS("map!") || FX_IS("collect!") || FX_IS("select!") || FX_IS("filter!") || FX_IS("keep_if") ||
+        FX_IS("reject!") || FX_IS("delete_if") || FX_IS("sort_by!")) {
+      sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
+      *out = fx_to_enum(r, 1, &meth);
+      fx_recv_size_attach((sp_Enumerator *)out->v.p);
+      return 1;
+    }
     if (FX_IS("reverse_each")) {
       *out = sp_box_obj(sp_Enumerator_new_from_items(sp_poly_to_poly_array(sp_poly_reverse(r))), SP_BUILTIN_ENUMERATOR);
       return 1;
@@ -515,7 +524,10 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 /* The method name of the class of a user object, else NULL. v.v.p can be
    NULL: the runtime asks whether the class has the method. */
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
-  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE) return NULL;
+  if (v.tag != SP_TAG_OBJ) return NULL;
+  /* (Time itself, whose <=> the program can write) */
+  if (v.cls_id == SP_BUILTIN_TIME) return v.v.p ? fx_find_method(fx_lookup_class(v), sp_sym_intern(name)) : NULL;
+  if (v.cls_id < FX_CLS_BASE) return NULL;
   FxClass *k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }
