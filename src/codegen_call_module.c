@@ -399,9 +399,10 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
    mode is decided (int_mode: a flag word; poly_mode: at run time), the
    literal encoding (enc_lit, KWH_ENC_*), and the options hash when it has
    more to say than these (opts, -1 for none): the runtime reads it then
-   (lib/sp_io_enc.c), with the mode and the bits given beside it. */
+   (lib/sp_io_enc.c), with the mode and the bits given beside it. `any`: the
+   path may be a descriptor, an Integer. */
 typedef struct {
-  int path, mode, str_mode, perm, int_mode, poly_mode, enc_lit, opts;
+  int path, mode, str_mode, perm, int_mode, poly_mode, enc_lit, opts, any;
 } FileOpenSite;
 
 /* Whether an options hash names only what the plain open, read and write
@@ -430,9 +431,23 @@ static int io_opts_plain(const NodeTable *nt, int kwh, const char *const *known)
     if (e == KWH_ENC_NONE || (in && e == KWH_ENC_BINARY)) return 0;
     named = 1;
   }
-  return !(mode_enc && named);   /* (CRuby's "encoding specified twice") */
+  /* (CRuby's "encoding specified twice"; and under default encodings that the
+     program sets, one of its own can convert) */
+  return !(named && (mode_enc || g_cgp.enc_default));
 }
 static const char *const io_opts_mode_perm[] = { "mode", "perm", NULL };
+static const char *const fd_open_keys[] = { "mode", "path", "autoclose", NULL };
+/* Whether every key of an options hash is a literal Symbol in `known`. */
+static int kwh_only(const NodeTable *nt, int kwh, const char *const *known) {
+  int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int k = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1, listed = 0;
+    const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+    for (int j = 0; kn && known[j]; j++) if (sp_streq(kn, known[j])) listed = 1;
+    if (!listed) return 0;
+  }
+  return 1;
+}
 
 /* Whether an options hash the runtime reads (io_opts_plain is no) asks for
    the converter: a literal says so (another encoding, newline:, invalid:),
@@ -445,7 +460,7 @@ static int io_opts_convert(const NodeTable *nt, int kwh) {
   if (tier != SP_LIB_PACKAGE && tier != SP_LIB_BUILTIN && tier != SP_LIB_LIB) return 1;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   static const char *const conv[] = { "invalid", "undef", "replace", "xml", "newline", "universal_newline", "crlf_newline",
-                                      "cr_newline", "textmode", NULL };
+                                      "cr_newline", "lf_newline", "textmode", NULL };
   for (int i = 0; i < en; i++) {
     int k = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
     const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
@@ -487,7 +502,18 @@ static void emit_perm_expr(Compiler *c, int n, Buf *b) {
 
 /* The open itself, an sp_File * */
 static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
-  if (s->poly_mode) {
+  if (s->any) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, s->path, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d_m = ", t, t);
+    if (s->int_mode) { buf_puts(b, "sp_box_int("); emit_int_expr(c, s->mode, b); buf_puts(b, ")"); }
+    else if (s->str_mode >= 0) emit_boxed(c, s->str_mode, b);
+    else buf_puts(b, "sp_box_nil()");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_m); sp_File_open_any(_t%d, _t%d_m, ", t, t, t);
+    if (s->perm >= 0) emit_perm_expr(c, s->perm, b); else buf_puts(b, "sp_oint_nil()");
+    buf_puts(b, "); })");
+  }
+  else if (s->poly_mode) {
     buf_puts(b, "sp_File_open_val(");
     emit_path_expr(c, s->path, b); buf_puts(b, ", ");
     emit_boxed(c, s->mode, b); buf_puts(b, ", ");
@@ -518,14 +544,18 @@ static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
 /* The open with its encoding and options. */
 static void emit_file_open_enc(Compiler *c, const FileOpenSite *s, Buf *b) {
   if (s->opts >= 0) {
-    int t = emit_io_opts_head(c, s->path, b);
+    int t = s->any ? ++g_tmp : emit_io_opts_head(c, s->path, b);
+    if (s->any) {
+      buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, s->path, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
+    }
     buf_printf(b, "sp_RbVal _t%d_m = ", t);
     if (s->mode >= 0) emit_boxed(c, s->mode, b); else buf_puts(b, "sp_box_nil()");
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_m); sp_oint _t%d_p = ", t, t);
     if (s->perm >= 0) emit_perm_expr(c, s->perm, b); else buf_puts(b, "sp_oint_nil()");
     buf_puts(b, "; ");
     emit_io_opts_hash(c, s->opts, t, b);
-    buf_printf(b, "sp_File_open_opts(_t%d, _t%d_m, _t%d_p, _t%d_o); })", t, t, t, t);
+    buf_printf(b, "sp_File_open%s_opts(_t%d, _t%d_m, _t%d_p, _t%d_o); })", s->any ? "_any" : "", t, t, t, t);
   }
   else {
     if (s->enc_lit) buf_puts(b, "sp_File_with_enc(");
@@ -578,7 +608,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"chown", FOP_CHOWN, 2, -1, "sp_file_chown", 0}, {"lchown", FOP_CHOWN, 2, -1, "sp_file_lchown", 0}, {"fnmatch", FOP_FNMATCH, 2, -1, NULL, 0},
     {"fnmatch?", FOP_FNMATCH, 2, -1, NULL, 0}, {"dirname", FOP_DIRNAME2, 2, 2, NULL, 0},
     {"chmod", FOP_CHMOD, 1, -1, "sp_file_chmod", 0}, {"lchmod", FOP_CHMOD, 1, -1, "sp_file_lchmod", 0}, {"truncate", FOP_TRUNCATE, 2, 2, NULL, 0},
-    {"write", FOP_WRITE, 2, 4, NULL, 0}, {"binwrite", FOP_WRITE, 2, 4, NULL, 0},
+    {"write", FOP_WRITE, 2, 4, NULL, 0}, {"binwrite", FOP_WRITE, 2, 4, NULL, 1},
     {"exists?", FOP_EXISTS_REMOVED, 1, 1, NULL, 0}, {"mkfifo", FOP_MKFIFO, 1, 2, NULL, 0},
     {"umask", FOP_UMASK, 0, 1, NULL, 0}, {"utime", FOP_UTIME, 3, -1, NULL, 0},
     {"lutime", FOP_UTIME, 3, -1, NULL, 1}, {"file?", FOP_FILE_P, 1, 1, NULL, 0},
@@ -598,7 +628,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         int is_bin = arm->flag;
         int read_bin = 0, read_utf8 = 0;
         if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
-          int enc = kwh_read_encoding(nt, argv[argc - 1]);
+          int enc = g_cgp.enc_default ? KWH_ENC_NONE : kwh_read_encoding(nt, argv[argc - 1]);
           if (enc == KWH_ENC_NONE) {
             if (argc > 4) break;
             int t = emit_io_opts_head(c, argv[0], b);
@@ -777,20 +807,23 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       case FOP_TRUNCATE:
         buf_puts(b, "sp_file_truncate("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
         emit_int_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
-      case FOP_WRITE:
+      case FOP_WRITE: {
         /* File.write(path, str, [offset,] mode: "a", perm: 0o600, encoding: "UTF-8")
            (#2782). An encoding the text already has (UTF-8, or BINARY, which
            writes the same bytes) changes nothing, so the options hash is only
-           mode and perm. */
+           mode and perm. The bytes of File.binwrite are converted by none:
+           not by an option, nor by default encodings the program sets. */
+        const int bin_w = arm->flag;
+        const char *whole = bin_w ? "sp_file_write_raw" : "sp_file_write", *from = bin_w ? "sp_file_binwrite_from" : "sp_file_write_from";
         if ((argc == 3 || argc == 4) && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
           int kwh = argv[argc - 1];
-          if (!io_opts_plain(nt, kwh, io_opts_mode_perm)) {
+          if (!io_opts_plain(nt, kwh, io_opts_mode_perm) || (bin_w && g_cgp.enc_default)) {
             int t = emit_io_opts_head(c, argv[0], b);
             buf_printf(b, "const char *_t%d_s = ", t); emit_to_s_expr(c, argv[1], b);
             buf_printf(b, "; SP_GC_ROOT_STR(_t%d_s); ", t);
             emit_io_opts_int(c, argc == 4 ? argv[2] : -1, t, "a", b);
             emit_io_opts_hash(c, kwh, t, b);
-            buf_printf(b, "sp_file_write_opts(_t%d, _t%d_s, _t%d_a, _t%d_o); })", t, t, t, t);
+            buf_printf(b, "sp_file_%swrite_opts(_t%d, _t%d_s, _t%d_a, _t%d_o); })", bin_w ? "bin" : "", t, t, t, t);
             return 1;
           }
           int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
@@ -808,7 +841,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           if (argc == 4 && !nil_off) {
             if (mv >= 0 || pv >= 0)
               unsupported_feature(c, id, "File.write with an offset and mode: or perm: is not supported");
-            emit_file_write_head(c, "sp_file_write_from", argv, b); buf_puts(b, ", ");
+            emit_file_write_head(c, from, argv, b); buf_puts(b, ", ");
             emit_oint_expr(c, argv[2], TY_INT, b); buf_puts(b, ")");
             return 1;
           }
@@ -825,7 +858,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             emit_file_write_head(c, "sp_file_write_mode", argv, b); buf_puts(b, ", ");
             emit_str_expr(c, mv, b); buf_puts(b, ")");
           } else {
-            emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
+            emit_file_write_head(c, whole, argv, b); buf_puts(b, ")");
           }
           if (nil_off) buf_puts(b, "; })");
           return 1;
@@ -835,20 +868,21 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             /* a nil OFFSET is "no offset" -- a plain truncating write, not a
                write at position 0 (which would keep the file's tail) */
             buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b);
-            buf_puts(b, "); "); emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, "); })");
+            buf_puts(b, "); "); emit_file_write_head(c, whole, argv, b); buf_puts(b, "); })");
             return 1;
           }
           /* (one that is nil only at run time, too) */
-          emit_file_write_head(c, "sp_file_write_from", argv, b); buf_puts(b, ", ");
+          emit_file_write_head(c, from, argv, b); buf_puts(b, ", ");
           emit_oint_expr(c, argv[2], TY_INT, b); buf_puts(b, ")");
           return 1;
         }
         if (argc == 2) {
           /* the runtime answers the byte count it wrote */
-          emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
+          emit_file_write_head(c, whole, argv, b); buf_puts(b, ")");
           return 1;
         }
         break;
+      }
       case FOP_EXISTS_REMOVED:
         /* File.exists? was removed in Ruby 4.0: NoMethodError at the call (#2780) */
         buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
@@ -979,9 +1013,12 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int block = nt_ref(nt, id, "block");
       int kw_mode = -1;
       /* File.new(fd [, mode] [, path:, autoclose:]): the descriptor's handle,
-         as IO.new's, named by path: (sp_File_for_fd_path) */
-      if (sp_streq(name, "new") && block < 0 && argc >= 1 && repr_as_ty(c, argv[0]) == TY_INT) {
-        int kwh = nt_argv_kwh(nt, argv, argc);
+         as IO.new's, named by path: (sp_File_for_fd_path). An encoding or a
+         flag word is the runtime's to read (FileOpenSite.any) */
+      int fdkw = nt_argv_kwh(nt, argv, argc);
+      if (sp_streq(name, "new") && block < 0 && argc >= 1 && repr_as_ty(c, argv[0]) == TY_INT &&
+          (fdkw < 0 || kwh_only(nt, fdkw, fd_open_keys)) && (argc < 2 || argv[1] == fdkw || ty_is_string(repr_as_ty(c, argv[1])))) {
+        int kwh = fdkw;
         int pk = kwh >= 0 ? kwh_lookup(nt, kwh, "path") : -1, ak = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
         int mk = kwh >= 0 ? kwh_lookup(nt, kwh, "mode") : -1;
         buf_puts(b, "sp_File_for_fd_path(");
@@ -1002,6 +1039,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* a literal `encoding:` or `external_encoding:` of UTF-8 or BINARY is
          the handle's, whatever Encoding.default_external is */
       FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .opts = -1 };
+      fo.any = repr_as_ty(c, argv[0]) == TY_INT || repr_of(c, argv[0]).kind == RK_BOXED;
       if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0) {
         int ev = kwh_lookup(nt, argv[argc - 1], "external_encoding");
         if (ev < 0 && kwh_lookup(nt, argv[argc - 1], "internal_encoding") < 0) ev = kwh_lookup(nt, argv[argc - 1], "encoding");
@@ -1932,7 +1970,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   if (rcore == CORE_PROCESS) {
     enum {
       PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
-      PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
+      PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX, PROCOP_POPEN_MODE
     };
     static const ModArm k_process_mod_arms[] = {
       {"__sp_fork_pid", MOD_LIT0, 0, 0, "((sp_int)sp_kernel_fork_pid())", 0}, {"pid", MOD_LIT0, 0, 0, "((sp_int)getpid())", 0},
@@ -1948,6 +1986,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       {"getrlimit", PROCOP_RLIMIT, 1, 1, NULL, 0}, {"setrlimit", PROCOP_RLIMIT, 2, 3, NULL, 0},
       {"daemon", PROCOP_DAEMON, 0, -1, NULL, 0},
       {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2, 2, NULL, 0}, {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0, 0, NULL, 0},
+      {"__sp_popen_mode", PROCOP_POPEN_MODE, 3, 3, NULL, 0}, {"__sp_popen_pipe", MOD_LIT0, 0, 0, "sp_io_pipe_raw()", 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
     if (arm) {
@@ -1964,6 +2003,16 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         buf_puts(b, "sp_io_popen_attach(sp_poly_as_io("); emit_boxed(c, argv[0], b);
         buf_puts(b, ", \"__sp_popen_attach\"), "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
         return 1;
+      /* ...and the encodings of its end: a mode's names (nil for none) and
+         the options' */
+      case PROCOP_POPEN_MODE: {
+        int tf = ++g_tmp;
+        buf_printf(b, "({ sp_File *_t%d = sp_poly_as_io(", tf); emit_boxed(c, argv[0], b);
+        buf_printf(b, ", \"__sp_popen_mode\"); SP_GC_ROOT(_t%d); sp_RbVal _t%d_n = ", tf, tf); emit_boxed(c, argv[1], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_n); sp_RbVal _t%d_o = ", tf, tf); emit_boxed(c, argv[2], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_o); sp_io_popen_mode(_t%d, _t%d_n, _t%d_o); })", tf, tf, tf, tf);
+        return 1;
+      }
       case PROCOP_POPEN_DUPLEX: {
         int tf = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp, tp = ++g_tmp;
         buf_printf(b, "({ int _t%d[2]; sp_io_popen_duplex_pair(_t%d);"

@@ -156,6 +156,11 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
   if (FX_IS("$~")) { fx_re_set_last(v); return; }
   if (FX_IS("$.")) { sp_last_lineno = sp_poly_arg_int_chk(v); return; }
+  if (FX_IS("$VERBOSE")) {   /* (the runtime reads whether it is nil) */
+    static sp_RbVal verbose;
+    verbose = v;
+    sp_verbose_p = &verbose;
+  }
   sp_sym s = sp_sym_intern(name);
   FxConst *g = fx_gvar_slot(s);
   if (g) { g->value = v; return; }
@@ -437,6 +442,7 @@ static void fx_global_init(void) {
   fx_autoload_builtin(L.object, sp_sym_intern("ThreadGroup"), FX_BUILTINS_DIR "/thread_group.rb");
   fx_autoload_builtin(L.object, sp_sym_intern("ObjectSpace"), FX_BUILTINS_DIR "/object_space.rb");
   fx_autoload_builtin(L.object, sp_sym_intern("MonitorMixin"), FX_BUILTINS_DIR "/monitor_mixin.rb");
+  fx_autoload_builtin(fx_builtin("Encoding"), sp_sym_intern("Converter"), FX_BUILTINS_DIR "/encoding_converter.rb");
   /* Enumerator::Lazy: lib/fluxpinel/lazy.rb of Fluxpinel. spinel compiles
      a lazy chain to a loop and has no Lazy object in its runtime. */
   fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), FX_LIB_DIR "/fluxpinel/lazy.rb");
@@ -1240,15 +1246,15 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (blk || kw) return 0;
   if (FX_IS("read") && argc == 0) {
     /* (whole Strings, which keep a NUL and the encoding of the files) */
-    const char *acc = sp_str_empty;
-    SP_GC_ROOT_STR(acc);
+    sp_StrArray *all = sp_StrArray_new();
+    SP_GC_ROOT(all);
     while (fx_argf_ensure()) {
       const char *s;
       FX_UNLOCKED_ROOT(s = sp_File_read((sp_File *)fx_argf.file.v.p), SP_GC_ROOT_STR(s));
-      if (s) acc = sp_str_byte_len(acc) ? sp_str_concat(acc, s) : s;
+      if (s && (sp_str_byte_len(s) || !all->len)) fx_strs_push(all, s);
       fx_argf_next();
     }
-    *out = sp_box_str_new(sp_str_dup(acc));
+    *out = sp_box_str_new(sp_str_dup(sp_strs_joined(all)));
     return 1;
   }
   if ((FX_IS("eof?") || FX_IS("eof")) && argc == 0) {

@@ -3035,7 +3035,7 @@ int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b) {
       int ts = ++g_tmp;
       buf_puts(b, "({ "); ts = hold_operand(c, argv[0], TY_POLY, repr_of(c, argv[0]).kind != RK_BOXED, ts, 1, " ", b);
       buf_printf(b, "sp_rbval_is_string(_t%d)"
-                    " ? sp_file_read(sp_poly_unbox_s(_t%d)) : ", ts, ts);
+                    " ? sp_file_read_raw(sp_poly_unbox_s(_t%d)) : ", ts, ts);
       if (sio_cid >= 0)
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d"
                       " ? sp_StringIO_read((sp_StringIO *)_t%d.v.p) : ", ts, ts, sio_cid, ts);
@@ -3045,27 +3045,27 @@ int emit_op_io_copy_stream(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else if (a0_sio) { buf_puts(b, "sp_StringIO_read("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     else if (a0_io) { buf_puts(b, "sp_io_copy_stream_read("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-    else { buf_puts(b, "sp_file_read("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); }
+    else { buf_puts(b, "sp_file_read_raw("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); }
     buf_printf(b, "; SP_GC_ROOT(_t%d); ", td);
     if (a1_poly) {
       int tdd = ++g_tmp;
       tdd = hold_operand(c, argv[1], TY_POLY, repr_of(c, argv[1]).kind != RK_BOXED, tdd, 1, " ", b);
       buf_printf(b, "sp_rbval_is_string(_t%d)"
-                    " ? sp_file_write(sp_poly_unbox_s(_t%d), _t%d) : ", tdd, tdd, td);
+                    " ? sp_file_write_raw(sp_poly_unbox_s(_t%d), _t%d) : ", tdd, tdd, td);
       if (sio_cid >= 0)
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d"
                       " ? sp_StringIO_write((sp_StringIO *)_t%d.v.p, _t%d) : ", tdd, tdd, sio_cid, tdd, td);
       buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO"
-                    " ? sp_File_write_bin((sp_File *)_t%d.v.p, _t%d)"
+                    " ? sp_io_copy_stream_write((sp_File *)_t%d.v.p, _t%d)"
                     " : (sp_raise_nomethod(sp_nomethod_msg(\"write\", _t%d)), (sp_int)0); })", tdd, tdd, tdd, td, tdd);
     }
     else if (a1_sio) { buf_puts(b, "sp_StringIO_write("); emit_expr(c, argv[1], b); buf_printf(b, ", _t%d); })", td); }
-    else if (a1_io) { buf_puts(b, "sp_File_write_bin("); emit_expr(c, argv[1], b); buf_printf(b, ", _t%d); })", td); }
-    else { buf_puts(b, "sp_file_write("); emit_path_expr(c, argv[1], b); buf_printf(b, ", _t%d); })", td); }
+    else if (a1_io) { buf_puts(b, "sp_io_copy_stream_write("); emit_expr(c, argv[1], b); buf_printf(b, ", _t%d); })", td); }
+    else { buf_puts(b, "sp_file_write_raw("); emit_path_expr(c, argv[1], b); buf_printf(b, ", _t%d); })", td); }
     return 1;
   }
   if ((a0_sio || a0_io) && (a1_sio || a1_io)) {
-    buf_puts(b, a1_sio ? "sp_StringIO_write(" : "sp_File_write_bin(");
+    buf_puts(b, a1_sio ? "sp_StringIO_write(" : "sp_io_copy_stream_write(");
     emit_expr(c, argv[1], b);
     buf_puts(b, a0_sio ? ", sp_StringIO_read(" : ", sp_io_copy_stream_read(");
     emit_expr(c, argv[0], b);

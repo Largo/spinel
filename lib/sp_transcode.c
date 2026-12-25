@@ -412,7 +412,7 @@ int sp_tc_lookup(const char *name, sp_tc_enc *e) {
     e->tab = &sp_tc_sb_tabs[i];
     e->ascii = sp_tc_sb_tabs[i].ascii; e->unit = 1;
     /* CRuby reaches EBCDIC through ISO-8859-1 */
-    if (!strcmp(name, "IBM037")) e->via[0] = "ISO-8859-1";
+    if (!strcmp(name, "IBM037")) { e->tname = "IBM037"; e->via[0] = "ISO-8859-1"; }
     return 1;
   }
   for (int i = 0; i < SP_TC_MAX_FAMILIES && sp_tc_families[i]; i++)
@@ -444,18 +444,13 @@ int sp_tc_open(sp_tc *t, const char *src, const char *dst) {
   t->hub = t->src_hops + 1;
   return 1;
 }
-static void sp_tc_emit(sp_tc *t, sp_tc_buf *out, uint32_t cp, int *ok) {
+static inline int sp_tc_emit1(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
   uint8_t b[SP_TC_MAXOUT];
   int n = t->dst.enc(&t->dst, &t->ds, cp, b);
-  if (!n) { *ok = 0; return; }
-  if (n == SP_TC_HELD) return;
-  sp_tc_buf_put(out, b, (size_t)n);
+  if (n && n != SP_TC_HELD) sp_tc_buf_put(out, b, (size_t)n);
+  return n != 0;
 }
-int sp_tc_put(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
-  int ok = 1;
-  sp_tc_emit(t, out, cp, &ok);
-  return ok;
-}
+static void sp_tc_emit(sp_tc *t, sp_tc_buf *out, uint32_t cp, int *ok) { if (!sp_tc_emit1(t, out, cp)) *ok = 0; }
 static void sp_tc_puts(sp_tc *t, sp_tc_buf *out, const char *s) {
   int ok = 1;
   for (; *s; s++) sp_tc_emit(t, out, (uint8_t)*s, &ok);
@@ -463,15 +458,28 @@ static void sp_tc_puts(sp_tc *t, sp_tc_buf *out, const char *s) {
 static void sp_tc_open_quote(sp_tc *t, sp_tc_buf *out) {
   if (t->started) return;
   t->started = 1;
-  if (t->xml == SP_TC_XML_ATTR) sp_tc_puts(t, out, "\"");
+  if (t->xml & SP_TC_XML_ATTR_QUOTE) sp_tc_puts(t, out, "\"");
 }
+int sp_tc_put(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
+  int ok = 1;
+  sp_tc_open_quote(t, out);
+  sp_tc_emit(t, out, cp, &ok);
+  return ok;
+}
+void sp_tc_put_bytes(sp_tc *t, sp_tc_buf *out, const uint8_t *p, size_t n) {
+  sp_tc_open_quote(t, out);
+  sp_tc_buf_put(out, p, n);
+}
+/* the name of the encoding a step that failed reads, from its place in the
+   path (CRuby spells CP51932 both ways: as a step's end, and as its start) */
+const char *sp_tc_step_from(const char *n) { return strcmp(n, "cp51932") ? n : "CP51932"; }
 /* one code point through the decorators and the encoder; 0 when the
    destination has no such character */
 static int sp_tc_out(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
   sp_tc_open_quote(t, out);
-  if (t->xml) {
+  if (t->xml & (SP_TC_XML_TEXT | SP_TC_XML_ATTR_CONTENT)) {
     const char *esc = cp == '&' ? "&amp;" : cp == '<' ? "&lt;" : cp == '>' ? "&gt;"
-                    : (cp == '"' && t->xml == SP_TC_XML_ATTR) ? "&quot;" : NULL;
+                    : !(t->xml & SP_TC_XML_ATTR_CONTENT) ? NULL : cp == '"' ? "&quot;" : cp == '\'' ? "&apos;" : NULL;
     if (esc) { sp_tc_puts(t, out, esc); return 1; }
   }
   if (cp == '\n' && (t->nl == SP_TC_NL_CRLF || t->nl == SP_TC_NL_CR)) {
@@ -480,21 +488,21 @@ static int sp_tc_out(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
     if (t->nl == SP_TC_NL_CRLF) sp_tc_emit(t, out, '\n', &ok);
     return ok;
   }
-  int ok = 1;
-  sp_tc_emit(t, out, cp, &ok);
-  return ok;
+  return sp_tc_emit1(t, out, cp);
 }
 int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, int partial, sp_tc_err *err) {
   const uint8_t *p = *pp;
   int universal = t->nl == SP_TC_NL_UNIVERSAL || t->nl == SP_TC_NL_LF;
   t->ss.partial = (uint8_t)partial;
-  int plain = t->src.ascii && t->dst.ascii && !t->xml && !t->nl;
-  while (p < end) {
+  size_t lim = t->lim ? t->lim : (size_t)-1;
+  int bare = !t->xml && !t->nl, plain = bare && t->src.ascii && t->dst.ascii && !t->lim;
+  for (;;) {
+    if (out->len >= lim) { *pp = p; return SP_TC_FULL; }
+    if (p >= end) break;
     if (plain && *p < 0x80) {
       const uint8_t *q = p + 1;
       while (q < end && *q < 0x80) q++;
       sp_tc_buf_put(out, p, (size_t)(q - p));
-      t->started = 1;
       p = q;
       continue;
     }
@@ -505,11 +513,16 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
       if (cp == SP_TC_NONE) { p += n; continue; }
       if (universal) {
         /* CR LF and a lone CR read as LF */
-        if (t->cr && cp == '\n') { t->cr = 0; p += n; continue; }
+        if (t->cr && (cp == '\n' || t->hold_cr)) {
+          t->cr = 0;
+          if (t->hold_cr) sp_tc_out(t, out, '\n');
+          if (cp == '\n') { p += n; continue; }
+        }
         t->cr = cp == '\r';
+        if (t->cr && t->hold_cr) { p += n; continue; }
         if (t->cr) cp = '\n';
       }
-      if (!sp_tc_out(t, out, cp)) {
+      if (!(bare ? sp_tc_emit1(t, out, cp) : sp_tc_out(t, out, cp))) {
         memset(err, 0, sizeof *err);
         err->kind = SP_TC_UNDEF;
         err->skip = (size_t)n;
@@ -562,14 +575,19 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
   *pp = p;
   return SP_TC_DONE;
 }
+void sp_tc_flush_cr(sp_tc *t, sp_tc_buf *out) {
+  if (t->cr && t->hold_cr) sp_tc_out(t, out, '\n');
+  t->cr = 0;
+}
 void sp_tc_finish(sp_tc *t, sp_tc_buf *out) {
+  sp_tc_flush_cr(t, out);
   sp_tc_open_quote(t, out);
   if (t->dst.fin) {
     uint8_t b[SP_TC_MAXOUT];
     int n = t->dst.fin(&t->dst, &t->ds, b);
     if (n) sp_tc_buf_put(out, b, (size_t)n);
   }
-  if (t->xml == SP_TC_XML_ATTR) sp_tc_puts(t, out, "\"");
+  if (t->xml & SP_TC_XML_ATTR_QUOTE) sp_tc_puts(t, out, "\"");
 }
 
 /* ---- one character at a time ---- */

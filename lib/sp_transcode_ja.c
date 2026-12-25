@@ -104,7 +104,7 @@ static int jp_read_stateless(sp_tc_state *st, const uint8_t *p, size_t n, uint8_
    character */
 static int jp_has(const uint8_t *euc, int ne, int kana) {
   if (ne == 1) return euc[0] != 0x0E && euc[0] != 0x0F && euc[0] != 0x1B;
-  return ne == 2 && (euc[0] != 0x8E || (kana && euc[1] <= 0xDF));
+  return ne == 2 && (euc[0] != 0x8E || kana);
 }
 static int jp_choose(sp_tc_state *st, uint32_t set, uint8_t *out) {
   if ((st->s & 0xFF) == set) return 0;
@@ -153,7 +153,7 @@ static int jp_put_full(sp_tc_state *st, uint8_t k, int mark, uint8_t *out) {
 }
 static int jp_write_50220(sp_tc_state *st, const uint8_t *euc, int ne, uint8_t *out) {
   if (!jp_has(euc, ne, 1)) return 0;
-  uint8_t held = (uint8_t)(st->s >> 8), k = ne == 2 && euc[0] == 0x8E ? euc[1] : 0;
+  uint8_t held = (uint8_t)(st->s >> 8), k = ne == 2 && euc[0] == 0x8E && euc[1] <= 0xDF ? euc[1] : 0;
   int o = 0;
   st->s &= 0xFF;
   if (held) {
@@ -219,6 +219,7 @@ static int jp_enc_fn(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8_t *
    which ISO-2022-JP and its stateless form tell apart (sp_tc_state.b[3]). ---- */
 #define JP_CODE 0x01000000u
 #define JP_OLD  0x02000000u
+#define JP_RAW  0x04000000u   /* a byte that is no character, passed on */
 static uint32_t jp_code(const uint8_t *euc, int ne) {
   return ne == 1 ? euc[0] : JP_CODE | (ne == 3 ? 0x8F0000u : 0) | (uint32_t)euc[ne - 2] << 8 | euc[ne - 1];
 }
@@ -242,6 +243,9 @@ static int jp_read_euc(sp_tc_state *st, const uint8_t *p, size_t n, uint8_t *euc
   }
   *ne = k;
   return k;
+}
+static int jp_read_51932(sp_tc_state *st, const uint8_t *p, size_t n, uint8_t *euc, int *ne, int *elen, int *again) {
+  return p[0] == 0x8F ? jp_bad(elen, again, 1, 0) : jp_read_euc(st, p, n, euc, ne, elen, again);
 }
 static int jp_read_sjis(sp_tc_state *st, const uint8_t *p, size_t n, uint8_t *euc, int *ne, int *elen, int *again) {
   (void)st;
@@ -275,10 +279,11 @@ static int jp_write_sjis(sp_tc_state *st, const uint8_t *euc, int ne, uint8_t *o
 static const jp_enc jp_direct[] = {
   { "EUC-JP", "EUC-JP", jp_read_euc, jp_write_euc, NULL, { NULL, NULL }, { NULL, NULL }, 1, 0 },
   { "Shift_JIS", "EUC-JP", jp_read_sjis, jp_write_sjis, NULL, { "EUC-JP", NULL }, { NULL, NULL }, 1, 1 },
+  { "CP51932", "CP51932", jp_read_51932, jp_write_euc, NULL, { NULL, NULL }, { NULL, NULL }, 1, 0 },
 };
 static const jp_enc *jp_find(const char *name) {
-  for (int i = 0; i < 2; i++) if (!strcmp(jp_direct[i].name, name)) return &jp_direct[i];
-  for (int i = 0; i < 2; i++) if (!strcmp(jp_encs[i].name, name)) return &jp_encs[i];
+  for (size_t i = 0; i < sizeof jp_direct / sizeof jp_direct[0]; i++) if (!strcmp(jp_direct[i].name, name)) return &jp_direct[i];
+  for (size_t i = 0; i < sizeof jp_encs / sizeof jp_encs[0]; i++) if (!strcmp(jp_encs[i].name, name)) return &jp_encs[i];
   return NULL;
 }
 static int jp_dec_direct(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n, uint32_t *cp, int *elen, int *again) {
@@ -290,14 +295,24 @@ static int jp_dec_direct(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, 
   if (ne == 2 && ((read == jp_read_2022 && st->s == JP_78) || (read == jp_read_stateless && p[0] == 0x90))) *cp |= JP_OLD;
   return r;
 }
+/* (to CP51932 a byte that is none of it passes: CRuby leaves the refusal
+   to the step behind, and there is none) */
+static int jp_dec_raw(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n, uint32_t *cp, int *elen, int *again) {
+  int r = jp_dec_direct(e, st, p, n, cp, elen, again);
+  if (r > 0 || !st->hop) return r;
+  st->hop = 0;
+  *cp = JP_RAW | p[0];
+  return 1;
+}
 static int jp_enc_direct(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8_t *out) {
   uint8_t euc[4];
+  if (cp & JP_RAW) { out[0] = (uint8_t)cp; return 1; }
   /* (a character of its own, such as a replacement's, comes as Unicode) */
   int ne = cp < 0x80 ? 1 : 0;
   if (ne) euc[0] = (uint8_t)cp;
   else if (cp >= JP_CODE) ne = jp_code_euc(cp & 0xFFFFFF, euc);
   else {
-    sp_tc_enc hub = { .tab = jp_hub("EUC-JP") };
+    sp_tc_enc hub = { .tab = jp_hub(((const jp_enc *)e->tab)->hub) };
     ne = sp_tc_enc_mb(&hub, NULL, cp, euc);
     if (!ne) return 0;
   }
@@ -312,7 +327,7 @@ static int jp_enc_direct(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8
    what the two share, then down. */
 static int jp_link(sp_tc *t) {
   const jp_enc *a = jp_find(t->src.name), *b = jp_find(t->dst.name);
-  if (!a || !b) return 0;
+  if (!a || !b || strcmp(a->hub, b->hub)) return 0;
   const char *up[3] = { a->name, a->via[0], a->via[1] }, *down[3] = { b->name, b->via[0], b->via[1] };
   int na = a->hop + 1, nb = b->hop + 1;
   while (na > 1 && nb > 1 && !strcmp(up[na - 2], down[nb - 2])) { na--; nb--; }
@@ -321,7 +336,7 @@ static int jp_link(sp_tc *t) {
   for (int i = 0; i < na; i++) { if (!strcmp(up[i], "EUC-JP")) t->hub = n; t->path[n++] = up[i]; }
   for (int i = nb - 2; i >= 0; i--) t->path[n++] = down[i];
   t->npath = n;
-  t->src.dec = jp_dec_direct; t->src.tab = a;
+  t->src.dec = n == 2 && !strcmp(b->name, "CP51932") ? jp_dec_raw : jp_dec_direct; t->src.tab = a;
   t->dst.enc = jp_enc_direct; t->dst.tab = b;
   return 1;
 }

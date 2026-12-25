@@ -1242,6 +1242,7 @@ typedef struct {
      what decides bit 0: a conversion with a computed name, or a computed
      name anywhere in a program that converts */
   int tc_groups, tc_dyn_name, tc_converts, tc_io;
+  int enc_default;       /* the program sets Encoding.default_external or default_internal */
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;

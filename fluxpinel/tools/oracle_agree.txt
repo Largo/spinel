@@ -3530,6 +3530,12 @@ encoding_class_queries
 encoding_compatible
 encoding_constant_compare
 encoding_constant_names
+encoding_converter_convert
+encoding_converter_new
+encoding_converter_path
+encoding_converter_path_computed
+encoding_converter_primitive
+encoding_converter_tables
 encoding_default_argf_files
 encoding_find_runtime_name
 encoding_inspect_binary
@@ -4057,6 +4063,7 @@ fifo_read_writer_close
 fifo_second_reader_writer_close
 fifo_ungetbyte_after_writer_close
 fifo_ungetbyte_at_end
+fifo_write_waits_for_reader
 file_basename_extname_rooted
 file_basename_gc
 file_close_without_dev_null
@@ -4089,6 +4096,7 @@ file_open_block_closes_on_every_exit
 file_open_block_next
 file_open_block_program_close_super
 file_open_block_value
+file_open_descriptor
 file_open_encoding_cvar_unset
 file_open_flag_constants
 file_open_param_captured_by_proc
@@ -5603,11 +5611,14 @@ io_each_block_param_typed
 io_each_forward_poly_respond_to
 io_each_line_splat_args
 io_encoding_defaults
+io_encoding_edges
+io_encoding_flags
 io_encoding_opens
 io_encoding_pipes
 io_encoding_read
 io_encoding_state
 io_encoding_write
+io_encoding_xml_option
 io_external_encoding
 io_external_encoding_modes
 io_fcntl_clear_nonblock_before_write

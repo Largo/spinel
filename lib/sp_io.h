@@ -159,7 +159,7 @@ typedef struct {
   void (*mode)(sp_File *f, const char *names, int bom);  /* a mode's part past the colon, NULL for the defaults; `bom`: a byte order mark that "BOM|" asks for is read */
   void (*set)(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
   void (*apply)(sp_File *f, sp_RbVal opts, int bom);     /* the options of IO.new(fd) and IO.popen */
-  void (*check)(const char *names, int readable, int bin);   /* raises what `mode` would, before a file is opened */
+  void (*check)(const char *names, int readable, int bin);   /* raises what `mode` would, before a file is opened (NULL: the default encodings) */
   /* text of the default external encoding, read past a File */
   const char *(*text)(const char *s, int conv);
   void (*std)(sp_File *f);                               /* STDIN: the default external encoding, whichever it is, unconverted */
@@ -171,6 +171,8 @@ sp_File *sp_io_mode_names(sp_File *f, const char *names, int bom);   /* a mode's
 sp_File *sp_io_for_fd_enc(sp_File *f, const char *names);
 sp_int sp_File_close_written(sp_File *f, sp_int n);
 void sp_io_mode_check(const char *mode, const char *names);
+extern const sp_RbVal *sp_verbose_p;   /* the program's $VERBOSE */
+void sp_enc_warn(const char *fmt, ...);
 /* a default external encoding past the three, or a default internal one */
 extern unsigned char sp_enc_default_own;
 #define SP_IO_ENC(f) SP_UNLIKELY((f)->ext_enc == SP_IO_ENC_OWN)
@@ -183,6 +185,7 @@ sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbV
 const char *sp_file_read_opts(const char *path, sp_oint len, sp_oint off, sp_RbVal opts);
 sp_StrArray *sp_file_readlines_opts(const char *path, int np, sp_RbVal a, sp_RbVal b, sp_RbVal opts);
 sp_int sp_file_write_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts);
+sp_int sp_file_binwrite_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts);
 SP_NORETURN void sp_io_enc_unlinked(const char *what, const char *enc);
 sp_File *sp_File_set_encoding_opts(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
 sp_RbVal sp_File_set_encoding_by_bom(sp_File *f);
@@ -245,6 +248,8 @@ void sp_io_take_own_buf(sp_File *f);
    own_buf. */
 sp_File *sp_io_pipe_reader(int fd);
 sp_File *sp_io_pipe_writer(int fd);
+sp_File *sp_io_pipe_reader_raw(int fd);   /* with no encodings yet */
+sp_File *sp_io_pipe_writer_raw(int fd);
 /* IO#putc's byte: through stdio, or straight to the descriptor (own_buf). */
 void sp_File_put_byte(sp_File *f, int c);
 /* ...and its String's first character, of len bytes in all (len > 0) */
@@ -517,6 +522,7 @@ static inline size_t sp_io_output(FILE *fp, const char **base) {
 const char *sp_slurp_stream_parked(sp_File *f);
 sp_int sp_File_write(sp_File *f, const char *s);
 sp_int sp_File_write_bin(sp_File *f, const char *s);
+sp_int sp_io_copy_stream_write(sp_File *f, const char *s);   /* IO.copy_stream(src, io): the bytes, whatever io's encoding is */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n);   /* one write, parking as IO#write does */
 sp_int sp_File_syswrite(sp_File *f, const char *s, size_t n);
 sp_int sp_File_write_poly(sp_File *f, sp_RbVal v);
@@ -676,6 +682,8 @@ static inline sp_bool sp_File_reads_binary(sp_File *f) {
 /* File.open(path, encoding: e): 1 UTF-8, 2 ASCII-8BIT */
 sp_File *sp_File_with_enc(sp_File *f, int e);
 sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, const char *path);   /* File.new(fd, path:) */
+sp_File *sp_File_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts);   /* File.new(fd, mode, **opts) */
+const char *sp_io_fd_mode_arg(sp_RbVal mode);
 sp_File *sp_File_reopen_io(sp_File *f, sp_File *other);
 sp_File *sp_File_dup(sp_File *f, int keep_frozen);
 const char *sp_io_fd_mode(int fd);
@@ -690,6 +698,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading);
 /* IO.popen without a block (builtins/io_popen.rb): the child a handle's
    close reaps, and the two ends of a pipe that both reads and writes */
 sp_File *sp_io_popen_attach(sp_File *f, sp_int pid);
+sp_File *sp_io_popen_mode(sp_File *f, sp_RbVal names, sp_RbVal opts);
 sp_RbVal sp_io_popen_pid(sp_File *f);
 void sp_io_popen_duplex_pair(int fds[2]);
 sp_File *sp_io_popen_duplex_end(int fds[2], int i);
@@ -788,6 +797,7 @@ sp_Dir *sp_Dir_rewind(sp_Dir *d);
 
 /* ---- sp_io_pipe/sysopen relocated from spinel_rt.h (0 optcarrot uses). ---- */
 sp_PolyArray *sp_io_pipe(void);
+sp_PolyArray *sp_io_pipe_raw(void);
 sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm);
 
 /* IO.select accepts anything that answers #to_io, which is how CRuby lets a
