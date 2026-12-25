@@ -2515,6 +2515,7 @@ static SP_NOINLINE sp_RbVal fx_call_full(FxFrame *f, const pm_call_node_t *c) {
                !(nargs && PM_NODE_TYPE_P(c->arguments->arguments.nodes[nargs - 1], PM_KEYWORD_HASH_NODE)) &&
                !PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
     const int op = cc->lean && c->receiver && nargs == 1 ? fx_op_code(sym) : FX_OP_OTHER;
+    cc->read = cc->lean && c->receiver && nargs == 0;
     cc->op = (uint8_t)(op == FX_OP_OTHER ? FX_OP_NONE : op);
     cc->ready = 1;
   }
@@ -2582,8 +2583,26 @@ static SP_NOINLINE sp_RbVal fx_call_op(FxFrame *f, const pm_call_node_t *c, FxCa
   return fx_call_lean(f, c, cc, 2, r, a);
 }
 
+/* A lean call with a receiver and no argument. The public attr_reader that
+   the cache of the node keeps for the class of the receiver, as
+   fx_call_cached fills it, is the read of an ivar and needs no root frame:
+   fx_call_lean takes every other call. */
+static SP_NOINLINE sp_RbVal fx_call_read(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc) {
+  const sp_RbVal r = fx_eval(f, c->receiver);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  if (cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class && fx_is_fx_object(r) &&
+      cc->cls_id == r.cls_id && cc->gen == fx_methods_gen && !(fx_singletons && fx_singleton_of(r, 0)) &&
+      (!L.nusing || cc->no_using == L.nusing)) {
+    L.kwhash = NULL;
+    f->fs->tr[f->depth].at = (const pm_node_t *)c;
+    return fx_ivar_get_c(fx_bsub_unview(r), cc->m->ivar, &cc->m->ic);
+  }
+  return fx_call_lean(f, c, cc, 1, r, r);
+}
+
 static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   FxCallCache *cc = &fx_side((const pm_node_t *)c)->call;
+  if (cc->read) return fx_call_read(f, c, cc);
   if (cc->op) return fx_call_op(f, c, cc);
   if (SP_LIKELY(cc->lean)) return fx_call_lean(f, c, cc, 0, sp_box_nil(), sp_box_nil());
   return fx_call_full(f, c);

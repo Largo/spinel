@@ -489,6 +489,7 @@ typedef struct {
                            those arms */
   uint8_t on_class : 1; /* cls_id is the class that is the receiver itself, and
                            m its singleton method (fx_call_on_class) */
+  uint8_t read : 1;     /* a lean call with a receiver and no argument (fx_call_read) */
   uint8_t op;       /* the operator of a lean call with a receiver and one
                        argument (FX_OP_*), or 0 */
   int cls_id;       /* the class id of the last object of the program that
