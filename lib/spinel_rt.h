@@ -13195,6 +13195,8 @@ extern SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 extern SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];  /* exception depth at each catch's entry */
 extern SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX]; /* GC-root watermark at entry (see sp_exc_rootmark) */
 extern SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX]; /* walk-path depth at entry (see sp_poly_recur_mark) */
+extern SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX]; /* break scopes at entry: a throw leaves the ones above */
+extern SP_TLS volatile int sp_brk_top;
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_catch_cextmark[SP_CATCH_STACK_MAX]; /* C-ext arena, block and lock at entry (see sp_exc_cextmark) */
 #endif
@@ -13206,6 +13208,7 @@ extern SP_TLS volatile int sp_catch_top;
 static inline void sp_catch_check_depth(void) {
   if (SP_UNLIKELY(sp_catch_top >= SP_CATCH_STACK_MAX)) sp_stack_too_deep();
   sp_catch_recur_mark[sp_catch_top] = sp_poly_recur_top;
+  sp_catch_brk_top[sp_catch_top] = sp_brk_top;
 #ifdef SP_CEXT
   sp_catch_cextmark[sp_catch_top] = sp_cext_arena_now();
 #endif
@@ -13262,7 +13265,7 @@ static SP_O0_INLINE void sp_throw(const char *tag, int kind, sp_RbVal val) {
         sp_unwind_kind = SP_UNWIND_THROW; sp_unwind_target = i; sp_unwind_exc_top = sp_catch_exc_top[i];
         sp_unwind_resume();
       }
-      sp_catch_top = i + 1;
+      sp_catch_top = i + 1; sp_brk_top = sp_catch_brk_top[i];
 #ifdef SP_CEXT
       sp_cext_arena_back(sp_catch_cextmark[i]);
 #endif
@@ -13319,7 +13322,6 @@ extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark *sp_brk_cextmark; /* C-ext arena, block and lock at scope entry (see sp_exc_cextmark) */
 #endif
-extern SP_TLS volatile int sp_brk_top;
 /* shared counter (not SP_TLS) so serials are globally unique; see
    sp_proc_home_seq for the same shape */
 static sp_int sp_brk_seq = 1;
