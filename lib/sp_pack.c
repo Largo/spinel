@@ -2088,7 +2088,7 @@ static inline void uk_poly_reserve(sp_PolyArray *out, size_t add) {
   if (add > (size_t)(SP_ARY_MAX_SIZE - out->len)) sp_oom_die();
   sp_int need = out->len + (sp_int)add;
   if (need > out->cap) {
-    sp_int doubled = out->cap <= (SP_ARY_MAX_SIZE - 1) / 2 ? (out->cap * 2 + 1) : SP_ARY_MAX_SIZE;
+    sp_int doubled = out->cap < SP_TARR_MAX ? sp_tarr_grown_cap(out->cap) : SP_TARR_MAX;
     sp_PolyArray_grow_to(out, need > doubled ? need : doubled);
   }
 }
@@ -2098,7 +2098,7 @@ static inline void uk_int_reserve(sp_IntArray *out, size_t add) {
   if (add > (size_t)(SP_ARY_MAX_SIZE - out->len)) sp_oom_die();
   sp_int need = out->len + (sp_int)add;
   if (need > out->cap) {
-    sp_int doubled = out->cap <= (SP_ARY_MAX_SIZE - 1) / 2 ? (out->cap * 2 + 1) : SP_ARY_MAX_SIZE;
+    sp_int doubled = out->cap < SP_TARR_MAX ? sp_tarr_grown_cap(out->cap) : SP_TARR_MAX;
     sp_IntArray_set_cap(out, need > doubled ? need : doubled);
   }
 }

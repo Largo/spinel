@@ -476,9 +476,28 @@ _Static_assert(SP_ARRAY_INIT_CAP >= 1, "SP_ARRAY_INIT_CAP: at least 1");
    (sp_typed_fwd_get, lib/sp_array.c), and the mark of an array that
    forwards is its GC scanner, sp_typed_fwd_scan, which no other object
    has. */
-/* frozen is a flag (32 bits); nil_lo shares its word: the lowest physical
-   slot that can hold a nil while nilbits is set (SP_NILBITS_NEW_A, sp_array.h) */
-typedef struct{sp_int*data;sp_int start;sp_int len;sp_int cap;int32_t frozen;uint32_t nil_lo;uint64_t*nilbits;}sp_IntArray;
+/* Four words, so that the block with its header is the slab's 64-byte class
+   and not the 80-byte one: a program that holds many small arrays pays the
+   header and this struct once per array (optcarrot's tile table is 262,144
+   arrays of eight Integers). `start` and `cap` are 32 bits and `frozen` is
+   the top bit of cap's word, so an Integer or a Float array holds at most
+   SP_TARR_MAX elements; a size past it is "array size too big"
+   (sp_tarr_cap_chk). `cap` reads as an int: a product of it is computed in
+   sp_int (sp_tarr_grown_cap). The lowest slot that can hold a nil is in the
+   word in front of the bitmap (SP_NIL_LO, sp_array.h). */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define SP_TARR_CAP_WORD uint32_t frozen:1;uint32_t cap:31;
+#else
+/* frozen is the sign of the word cap is in (capf): a push tests "full or
+   frozen" with one signed compare (SP_TARR_FULL) */
+#define SP_TARR_CAP_WORD union{struct{uint32_t cap:31;uint32_t frozen:1;};int32_t capf;};
+#define SP_TARR_FULL(a, used) (SP_UNLIKELY((sp_int)(used) >= (sp_int)(a)->capf))
+#endif
+#ifndef SP_TARR_FULL
+#define SP_TARR_FULL(a, used) (SP_UNLIKELY((a)->frozen || (sp_int)(used) >= (sp_int)(a)->cap))
+#endif
+typedef struct{sp_int*data;int32_t start;SP_TARR_CAP_WORD sp_int len;uint64_t*nilbits;}sp_IntArray;
+#define SP_TARR_MAX ((sp_int)0x3fffffff)
 /* A shift on a Poly, Ptr, Str or Float array steps `data` past the first
    element instead of moving the rest down, and counts the slots it stepped
    past in `head` (sp_PtrArray_shift, sp_array.h). The element buffer then
@@ -491,11 +510,10 @@ typedef struct{sp_int*data;sp_int start;sp_int len;sp_int cap;int32_t frozen;uin
 #define SP_ARR_BUF_CAP(a) ((a)->cap + (a)->head)
 #define SP_ARR_REBASE(a)  do { memmove(SP_ARR_BUF(a), (a)->data, sizeof *(a)->data * (size_t)(a)->len); \
                                (a)->data = SP_ARR_BUF(a); (a)->cap = SP_ARR_BUF_CAP(a); (a)->head = 0; } while (0)
-/* FloatArray's head (SP_ARR_BUF): its word is full, and a FloatArray block
-   is in the same slab class at 48 bytes as at 40. nilbits count from data,
-   not from the buffer. */
-typedef struct{sp_float*data;sp_int len;sp_int cap;int32_t frozen;uint32_t nil_lo;uint64_t*nilbits;int32_t head;}sp_FloatArray;
-_Static_assert(sizeof(void *) != 8 || (sizeof(sp_IntArray) == 48 && sizeof(sp_FloatArray) == 48),
+/* FloatArray's head (SP_ARR_BUF) shares a word with cap and frozen (as
+   sp_IntArray's start does). nilbits count from data, not from the buffer. */
+typedef struct{sp_float*data;sp_int len;SP_TARR_CAP_WORD int32_t head;uint64_t*nilbits;}sp_FloatArray;
+_Static_assert(sizeof(void *) != 8 || (sizeof(sp_IntArray) == 32 && sizeof(sp_FloatArray) == 32),
                "the Int / Float array blocks keep their slab class");
 /* A push reads `len` once, as one load of that field alone, and stores
    l + 1 without reading it back (sp_IntArray_push, sp_FloatArray_push,

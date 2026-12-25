@@ -1061,6 +1061,16 @@ as on CRuby. In a few cases CRuby's behavior depends on a feature Spinel does
 not implement, and silently returning a wrong value would be worse than a
 visible error. Those deliberate divergences are listed here.
 
+#### An Array of Integers or of Floats holds at most 2^30 - 1 elements
+
+An Array whose elements are all Integers, or all Floats, is stored as one
+buffer of machine words, and its capacity is a 31-bit field: the block of
+such an array is then 64 bytes with its header instead of 80, which is what
+a program that holds hundreds of thousands of small arrays pays for. One
+that would grow past 1,073,741,823 elements (8 GB of elements) raises
+`ArgumentError` ("array size too big"), where CRuby goes on until memory
+runs out. An Array of other elements has CRuby's limit.
+
 #### Method lists name CRuby's methods, not in CRuby's order
 
 `instance_methods`, `public_instance_methods`, `private_instance_methods`,
