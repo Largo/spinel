@@ -127,22 +127,38 @@ static inline sp_sym fx_sym(pm_constant_id_t id) {
 
 /* The Symbol of a name. Most names are the text of a Symbol itself
    (sp_sym_to_s), which never moves or goes: a cache keyed by that pointer
-   answers them with no intern. Another text, such as a formatted one,
-   takes the intern each time and stays out of the cache. */
+   answers them with no intern. Another text (a literal of the walker, or a
+   formatted one) goes through a second cache, by its bytes. */
 static struct {
   const char *p;
   sp_sym s;
 } fx_name_cache[1024];
 
-static inline sp_sym fx_name_sym(const char *name) {
-  size_t h = ((uintptr_t)name >> 3) & 1023;
-  if (fx_name_cache[h].p == name) return fx_name_cache[h].s;
-  sp_sym s = sp_sym_intern(name);
-  if (sp_sym_to_s(s) == name) {
+static SP_NOINLINE sp_sym fx_name_sym_slow(const char *name) {
+  static struct { const char *text; sp_sym s; } by_text[1024];
+  unsigned k = 0;
+  for (const char *p = name; *p; p++) k = k * 31 + (unsigned char)*p;
+  k = (k ^ k >> 10) & 1023;
+  sp_sym s;
+  if (by_text[k].text && !strcmp(by_text[k].text, name)) {
+    s = by_text[k].s;
+  } else {
+    s = sp_sym_intern(name);
+    by_text[k].text = sp_sym_to_s(s);
+    by_text[k].s = s;
+  }
+  const size_t h = ((uintptr_t)name >> 3) & 1023;
+  if (by_text[k].text == name) {
     fx_name_cache[h].p = name;
     fx_name_cache[h].s = s;
   }
   return s;
+}
+
+static inline sp_sym fx_name_sym(const char *name) {
+  size_t h = ((uintptr_t)name >> 3) & 1023;
+  if (fx_name_cache[h].p == name) return fx_name_cache[h].s;
+  return fx_name_sym_slow(name);
 }
 
 /* The write barrier of a frame whose slots are on the heap (FxEnv): the
@@ -1578,7 +1594,7 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
             !strcmp(name, "module_exec");
   FxClass *k = fx_class_value(r);
   if (!(inst || (mod && k))) return 0;
-  int exec = strstr(name, "_exec") != NULL;
+  int exec = name[strlen(name) - 1] == 'c';   /* an _exec, not an _eval */
   /* a String from a call that did not come through its node (send): with
      no locals of a caller */
   if (!exec && !blk && argc > 0 && fx_eval_string_on(NULL, r, name, argc, argv, out)) return 1;
@@ -2388,6 +2404,7 @@ static int fx_call_special(const char *name) {
 
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static int fx_math_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, const sp_RbVal *argv, sp_RbVal *out);
 
 /* The commonest calls with a block, straight to the function of iter.c
    that the chain of fx_builtin_call ends in: each, each_with_index, map,
@@ -2421,6 +2438,8 @@ static sp_RbVal fx_call_dispatch(FxFrame *f, const pm_call_node_t *c, FxCallCach
   } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (blk && !kw && !argc && c->receiver && (recv.tag == SP_TAG_OBJ || recv.tag == SP_TAG_INT) &&
              fx_fast_iter(recv, sym, name, blk, &v)) {
+  } else if (!cc->special && !kw && c->receiver && fx_core_call(recv, sym, name, argc, argv, blk, &v)) {
+  } else if (recv.tag == SP_TAG_CLASS && !blk && !kw && c->receiver && fx_math_call(recv, sym, name, argc, argv, &v)) {
   } else if (cc->special && !blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
   } else if (cc->special && (!c->receiver || fx_is_kernel(recv)) && !blk &&
              fx_load_call((const pm_node_t *)c, f->self, c->receiver != NULL, name, argc, argv, &v)) {
@@ -2450,12 +2469,12 @@ static SP_NOINLINE sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, Fx
   const sp_sym sym = fx_sym(c->name);
   const int argc = c->arguments ? (int)c->arguments->arguments.size : 0;
   /* slot 0 is the receiver, and the arguments follow (FX_FRAME has the layout) */
-  sp_RbVal buf[argc + 2];
+  sp_RbVal buf[FX_LEAN_ARGS + 2];
   sp_RbVal *slots = &buf[1];
   sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));
   hdr->nv = argc + 1;
   hdr->np = 0;
-  for (int i = 0; i <= argc; i++) slots[i] = sp_box_nil();
+  for (int i = 0; i <= FX_LEAN_ARGS; i++) slots[i] = sp_box_nil();
   if (have) slots[0] = r0;
   if (have > 1) slots[1] = a0;
   SP_GC_ROOT_FRAME(*hdr);
@@ -2492,7 +2511,7 @@ static SP_NOINLINE sp_RbVal fx_call_full(FxFrame *f, const pm_call_node_t *c) {
     cc->fwd = (uint8_t)fx_has_forwarding(c->arguments);
     cc->special = (uint8_t)fx_call_special(name);
     const size_t nargs = c->arguments ? c->arguments->arguments.size : 0;
-    cc->lean = !cc->dyn && !cc->fwd && !cc->special && !c->block && nargs <= 3 &&
+    cc->lean = !cc->dyn && !cc->fwd && !cc->special && !c->block && nargs <= FX_LEAN_ARGS &&
                !(nargs && PM_NODE_TYPE_P(c->arguments->arguments.nodes[nargs - 1], PM_KEYWORD_HASH_NODE)) &&
                !PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
     const int op = cc->lean && c->receiver && nargs == 1 ? fx_op_code(sym) : FX_OP_OTHER;

@@ -1157,22 +1157,49 @@ static double fx_cbrt(double x) {
   return f;
 }
 
-/* A function of Math, as codegen emits it: libc for a function that takes
-   any real, sp_math_* for one with a domain (Math::DomainError outside).
-   An argument converts as sp_num_to_f converts it (TypeError for nil or a
-   String). */
+/* The functions of Math of one number, as codegen emits them: libc for one
+   that takes any real, sp_math_* for one with a domain (Math::DomainError
+   outside). */
+static const struct { const char *name; double (*fn)(double); } fx_math_one[] = {
+  { "sin", sin }, { "cos", cos }, { "tan", tan }, { "asin", sp_math_asin }, { "acos", sp_math_acos },
+  { "atan", atan }, { "sinh", sinh }, { "cosh", cosh }, { "tanh", tanh }, { "asinh", asinh },
+  { "acosh", sp_math_acosh }, { "atanh", sp_math_atanh }, { "exp", exp }, { "sqrt", sp_math_sqrt },
+  { "cbrt", fx_cbrt }, { "expm1", expm1 }, { "log1p", sp_math_log1p }, { "erf", erf }, { "erfc", erfc },
+  { "gamma", sp_math_gamma }, { "log2", sp_math_log2 }, { "log10", sp_math_log10 },
+};
+
+/* Math.sqrt(x) and the other functions of one number, for an Integer of one
+   word or a Float: what fx_class_core ends in, with the function kept by
+   the Symbol of the call. The entry of the backtrace is the one of
+   fx_send_v. */
+static int fx_math_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, const sp_RbVal *argv, sp_RbVal *out) {
+  static struct { sp_sym sym; int known; double (*fn)(double); } kept[64];
+  static const FxClass *math;
+  if (argc != 1 || (argv[0].tag != SP_TAG_FLT && argv[0].tag != SP_TAG_INT)) return 0;
+  const int h = (unsigned)sym & 63;
+  if (!kept[h].known || kept[h].sym != sym) {
+    kept[h].fn = NULL;
+    for (size_t i = 0; i < sizeof fx_math_one / sizeof fx_math_one[0]; i++)
+      if (!strcmp(name, fx_math_one[i].name)) kept[h].fn = fx_math_one[i].fn;
+    kept[h].sym = sym;
+    kept[h].known = 1;
+  }
+  if (!kept[h].fn) return 0;
+  if (!math) math = fx_builtin("Math");
+  FxClass *k = fx_class_value(recv);
+  if (k != math || fx_undef_marked(sym) || fx_flagged_kw || fx_find_smethod(k, sym)) return 0;
+  int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter("Math", name, 1);
+  *out = sp_box_float(kept[h].fn(argv[0].tag == SP_TAG_FLT ? argv[0].v.f : (double)argv[0].v.i));
+  return 1;
+}
+
+/* A function of Math. An argument converts as sp_num_to_f converts it
+   (TypeError for nil or a String). */
 static int fx_math_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  static const struct { const char *name; double (*fn)(double); } one[] = {
-    { "sin", sin }, { "cos", cos }, { "tan", tan }, { "asin", sp_math_asin }, { "acos", sp_math_acos },
-    { "atan", atan }, { "sinh", sinh }, { "cosh", cosh }, { "tanh", tanh }, { "asinh", asinh },
-    { "acosh", sp_math_acosh }, { "atanh", sp_math_atanh }, { "exp", exp }, { "sqrt", sp_math_sqrt },
-    { "cbrt", fx_cbrt }, { "expm1", expm1 }, { "log1p", sp_math_log1p }, { "erf", erf }, { "erfc", erfc },
-    { "gamma", sp_math_gamma }, { "log2", sp_math_log2 }, { "log10", sp_math_log10 },
-  };
   if (argc == 1) {
-    for (size_t i = 0; i < sizeof one / sizeof one[0]; i++)
-      if (FX_IS(one[i].name)) {
-        *out = sp_box_float(one[i].fn(sp_num_to_f(argv[0])));
+    for (size_t i = 0; i < sizeof fx_math_one / sizeof fx_math_one[0]; i++)
+      if (FX_IS(fx_math_one[i].name)) {
+        *out = sp_box_float(fx_math_one[i].fn(sp_num_to_f(argv[0])));
         return 1;
       }
     if (FX_IS("lgamma")) {

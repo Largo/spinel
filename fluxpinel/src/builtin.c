@@ -16,6 +16,8 @@
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
+#include "stage_names.inc"
+
 /* The family, variant and TyKind of a value, in the spelling of the
    generated table. Answers 0 for a value outside the table. */
 static int fx_kind_of(sp_RbVal v, const char **family, const char **variant) {
@@ -103,8 +105,92 @@ static void fx_bop_init(void) {
   qsort(fx_bop_index, fx_bop_nindex, sizeof *fx_bop_index, fx_bop_cmp);
 }
 
+/* Whether v is of a core kind: nil, true, false, an Integer of one word, a
+   Float, a Symbol, or a plain String, Array or Hash. A stage of the chain
+   of fx_builtin_call for another kind of receiver (a Range, an exception,
+   an IO, an instance of a class of the program, ...) has no answer for it. */
+static int fx_core_kind(sp_RbVal v) {
+  switch (v.tag) {
+  case SP_TAG_INT: case SP_TAG_FLT: case SP_TAG_SYM: case SP_TAG_NIL: case SP_TAG_BOOL: return 1;
+  case SP_TAG_OBJ:
+    return v.v.p && (v.cls_id == SP_BUILTIN_STRBUF || v.cls_id == SP_BUILTIN_POLY_ARRAY ||
+                     v.cls_id == SP_BUILTIN_POLY_POLY_HASH) && !fx_bsub_tail(v);
+  default: return 0;
+  }
+}
+
+/* What the calls of a name need: its rows in the index, and the stages of
+   fx_builtin_call_2 that can answer it (FX_ST_*, tools/stage_names.rb). It
+   is kept by the pointer to a name that is the text of a Symbol
+   (fx_name_sym). */
+typedef struct {
+  const char *name;
+  const FxBop **rows;
+  int nrows;
+  unsigned stages;
+  int whole;   /* fx_core_call leaves the name to the whole chain */
+  int dup;     /* the name is dup */
+  /* whether Enumerable owns the method in the builtin class owner_cls, for
+     the backtrace, as fx_rs_owner told it with fx_feature_loaded at owner_feat */
+  const char *owner_cls;
+  int owner_feat, owner_enum;
+} FxNameInfo;
+
+static const FxBop **fx_bop_find_rows(const char *name, int *n);
+
+static unsigned fx_stages_of(const char *name) {
+  size_t lo = 0, hi = sizeof fx_stage_names / sizeof fx_stage_names[0];
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    const int c = strcmp(fx_stage_names[mid].name, name);
+    if (!c) return fx_stage_names[mid].stages | FX_STAGES_ANY;
+    if (c < 0) lo = mid + 1; else hi = mid;
+  }
+  return FX_STAGES_ANY;
+}
+
+/* The names that a function around the stages of fx_builtin_call_2 reads for
+   a core value: fx_builtin_call_k (the hooks of a copy), fx_builtin_call_0
+   (the ivars of a copy), fx_builtin_call_2 between its stages, and
+   fx_bt_builtin_cls (a name with no entry in the backtrace). */
+static int fx_name_whole(const char *name) {
+  static const char *const names[] = {
+    "dup", "clone", "merge", "to_a", "join", "to_proc", "encoding", "to_enum", "enum_for", "zip", "slice_before",
+    "slice_after", "define_singleton_method", "send", "__send__", "public_send", "method_missing", "respond_to?",
+    "instance_eval", "instance_exec", "class_eval", "module_eval", "class_exec", "module_exec", "new", "allocate",
+    "binding", "define_method", NULL
+  };
+  for (int i = 0; names[i]; i++) if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* (the entry is good until the next call: another name can take its place) */
+static FxNameInfo *fx_name_info(const char *name) {
+  static FxNameInfo kept[1024];
+  size_t h = ((uintptr_t)name >> 3) & 1023;
+  if (SP_LIKELY(kept[h].name == name)) return &kept[h];
+  /* a literal of the walker: the text of its Symbol has the entry */
+  name = sp_sym_to_s(fx_name_sym(name));
+  h = ((uintptr_t)name >> 3) & 1023;
+  if (kept[h].name == name) return &kept[h];
+  FxNameInfo *i = &kept[h];
+  i->name = name;
+  i->stages = fx_stages_of(name);
+  i->rows = fx_bop_find_rows(name, &i->nrows);
+  i->whole = fx_name_whole(name);
+  i->dup = !strcmp(name, "dup");
+  i->owner_cls = NULL;
+  return i;
+}
+
 /* The first row of the index with this name; *n is the count of them. */
 static const FxBop **fx_bop_rows(const char *name, int *n) {
+  const FxNameInfo *i = fx_name_info(name);
+  *n = i->nrows;
+  return i->rows;
+}
+
+static const FxBop **fx_bop_find_rows(const char *name, int *n) {
   int lo = 0, hi = fx_bop_nindex;
   while (lo < hi) {
     int mid = (lo + hi) / 2;
@@ -177,10 +263,13 @@ static void fx_bop_mark(void) {
    what spinel gives, and can go. The core methods, which call one sp_poly_*
    function, are no shadow. The oracle (tools/oracle.rb) collects the report
    over the corpus for tools/builtin_census.rb. */
-static void fx_trace_shadow(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv) {
+static int fx_trace_shadow_on(void) {
   static int on = -1;
-  if (on < 0) { const char *e = getenv("FX_TRACE_SHADOW"); on = e && *e && *e != '0'; }
-  if (!on) return;
+  if (SP_UNLIKELY(on < 0)) { const char *e = getenv("FX_TRACE_SHADOW"); on = e && *e && *e != '0'; }
+  return on;
+}
+static void fx_trace_shadow(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv) {
+  if (!fx_trace_shadow_on()) return;
   int lo, hi;
   const FxBop *b = fx_bop_match(recv, name, argc, argv, &lo, &hi);
   if (b) fprintf(stderr, "fluxpinel: shadowed builtin %s/%s#%s/%d\n", b->recv, b->variant, name, argc);
@@ -1638,11 +1727,25 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return fx_builtin_call_2(recv, name, argc, conv, blk, out);
 }
 
+/* A stage of the chain below runs only when it can answer the name. */
+#ifdef FX_FAST_VERIFY
+static int fx_stage_ran(int listed, const char *stage, const char *name, int answered) {
+  if (listed || !answered) return answered;
+  fprintf(stderr, "FX_FAST_VERIFY: %s answers %s, which build/stage_names.inc does not list\n", stage, name);
+  _exit(97);
+}
+#define FX_STAGE(fn, args) fx_stage_ran((stages & FX_ST_##fn) != 0, #fn, name, fn args)
+#else
+#define FX_STAGE(fn, args) ((stages & FX_ST_##fn) && fn args)
+#endif
 static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                                sp_RbVal *out) {
+  /* a value of a core kind goes past the stages of the other kinds */
+  const int core = fx_core_kind(recv);
+  const unsigned stages = core ? fx_name_info(name)->stages : ~0u;
   /* IO#printf and StringIO#printf: Kernel#printf to the receiver, which
      needs a format */
-  if (!blk && !strcmp(name, "printf")) {
+  if (!core && !blk && !strcmp(name, "printf")) {
     int is_io = recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO;
     if (!is_io && fx_is_native_obj(recv))
       for (const FxClass *c = fx_class_of(recv); c && !is_io; c = c->super)
@@ -1656,7 +1759,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
       return fx_kernel(name, (int)a->len, a->data, out);
     }
   }
-  if (fx_singleton_core(recv, name, argc, argv, blk, out)) return 1;
+  if (FX_STAGE(fx_singleton_core, (recv, name, argc, argv, blk, out))) return 1;
   /* An instance of a subclass of String: to_s and to_str are a plain
      String of its bytes, as CRuby's String#to_s. The comparisons of the
      runtime read the class of the receiver, and take an instance for an
@@ -1665,7 +1768,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
      answer the receiver answer the instance. Kernel/Object/BasicObject block methods (tap, then, instance_eval,
      define_singleton_method, ...) stay on the instance itself so self and yielded values keep the subclass. gsub and
      scan raise when the block changes the receiver. */
-  if (blk && fx_strsub_of(recv) && fx_rs_own_of("String", name)) {
+  if (!core && blk && fx_strsub_of(recv) && fx_rs_own_of("String", name)) {
     size_t nl = strlen(name);
     if (name[nl - 1] != '!') {
       int self_ret = !strcmp(name, "each_line") || !strcmp(name, "each_char") || !strcmp(name, "each_byte") ||
@@ -1683,7 +1786,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
       }
     }
   }
-  if (!blk && fx_strsub_of(recv)) {
+  if (!core && !blk && fx_strsub_of(recv)) {
     int to_s = argc == 0 && (!strcmp(name, "to_s") || !strcmp(name, "to_str"));
     int cmp = argc == 1 && (!strcmp(name, "==") || !strcmp(name, "!=") || !strcmp(name, "eql?") ||
                             !strcmp(name, "===") || !strcmp(name, "<=>"));
@@ -1697,7 +1800,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   /* dup and clone of an instance of a subclass of Array or Hash keep its
      class; to_a and to_h are a plain Array or Hash of its elements; merge
      and compact of a Hash answer an instance of the class, as in CRuby */
-  if (!blk && fx_hashsub_of(recv) && ((!strcmp(name, "merge") && argc >= 1) || (!strcmp(name, "compact") && argc == 0))) {
+  if (!core && !blk && fx_hashsub_of(recv) && ((!strcmp(name, "merge") && argc >= 1) || (!strcmp(name, "compact") && argc == 0))) {
     SP_GC_ROOT_RBVAL(recv);
     sp_RbVal plain = fx_hash_box(fx_hash_dup((sp_PolyPolyHash *)recv.v.p));
     SP_GC_ROOT_RBVAL(plain);
@@ -1710,7 +1813,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     *out = obj;
     return 1;
   }
-  if (!blk && fx_bsub_tail(recv)) {
+  if (!core && !blk && fx_bsub_tail(recv)) {
     int ckw = argc == 1 && fx_timesub_of(recv) && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
     if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
       *out = fx_bsub_copy_kw(recv, name[0] == 'c', ckw ? argv[0] : sp_box_nil());
@@ -1730,11 +1833,11 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
       return 1;
     }
   }
-  if (fx_eval_block(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_record_first(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_enum_core(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_env_core(recv, name, argc, argv, blk, out)) return 1;
-  if (!fx_data_enum_to_h(recv, name) && fx_record_core(recv, name, argc, argv, blk, out)) return 1;
+  if (FX_STAGE(fx_eval_block, (recv, name, argc, argv, blk, out))) return 1;
+  if (!core && fx_record_first(recv, name, argc, argv, blk, out)) return 1;
+  if (!core && fx_enum_core(recv, name, argc, argv, blk, out)) return 1;
+  if (!core && fx_env_core(recv, name, argc, argv, blk, out)) return 1;
+  if (!core && !fx_data_enum_to_h(recv, name) && fx_record_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_is_rt_proc(recv)) {
     /* a Proc that compiled code made answers through its Proc of the walker */
     sp_RbVal pr = fx_proc_in(recv);
@@ -1760,9 +1863,9 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_is_method_value(recv) && fx_method_value_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_is_binding(recv) && fx_binding_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_is_location(recv) && fx_location_core(recv, name, argc, argv, blk, out)) return 1;
-  if (!blk && fx_range_core(recv, name, argc, argv, out)) return 1;
-  if (fx_hash_core(recv, name, argc, argv, blk, out)) return 1;
-  if (!blk && fx_array_hash(recv, name, argc, out)) return 1;
+  if (!core && !blk && fx_range_core(recv, name, argc, argv, out)) return 1;
+  if (FX_STAGE(fx_hash_core, (recv, name, argc, argv, blk, out))) return 1;
+  if (!blk && FX_STAGE(fx_array_hash, (recv, name, argc, out))) return 1;
   /* Array#to_a: the Array itself (spinel types it away, with no wrapper) */
   if (!blk && argc == 0 && fx_is_array(recv) && !strcmp(name, "to_a")) { *out = recv; return 1; }
   /* Array#join: to_s of each element, and a nested Array joined in turn */
@@ -1772,27 +1875,29 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     *out = sp_box_str_new(sp_poly_join(recv, sep));
     return 1;
   }
-  if (fx_array_core(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_exc_core(recv, name, argc, argv, out)) return 1;
-  if (fx_re_call(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_string_core(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_fiber_core(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_io_console(recv, name, argc, argv, blk, out)) return 1;
-  if (!blk && fx_io_core(recv, name, argc, argv, out)) return 1;
-  if (fx_dir_core(recv, name, argc, argv, blk, out)) return 1;
-  if (fx_argf_core(recv, name, argc, argv, blk, out)) return 1;
-  if (!blk && fx_time_core(recv, name, argc, argv, out)) return 1;
-  if (!blk && fx_random_core(recv, name, argc, argv, out)) return 1;
-  if (!blk && fx_addrinfo_core(recv, name, argc, out)) return 1;
-  if (!blk && fx_process_status_core(recv, name, argc, out)) return 1;
-  if (fx_ostruct_core(recv, name, argc, argv, blk, out)) return 1;
-  if (!blk && fx_ostruct_member(recv, name, argc, argv, out)) return 1;
+  if (FX_STAGE(fx_array_core, (recv, name, argc, argv, blk, out))) return 1;
+  if (!core && fx_exc_core(recv, name, argc, argv, out)) return 1;
+  if (FX_STAGE(fx_re_call, (recv, name, argc, argv, blk, out))) return 1;
+  if (FX_STAGE(fx_string_core, (recv, name, argc, argv, blk, out))) return 1;
+  if (!core) {
+    if (fx_fiber_core(recv, name, argc, argv, blk, out)) return 1;
+    if (fx_io_console(recv, name, argc, argv, blk, out)) return 1;
+    if (!blk && fx_io_core(recv, name, argc, argv, out)) return 1;
+    if (fx_dir_core(recv, name, argc, argv, blk, out)) return 1;
+    if (fx_argf_core(recv, name, argc, argv, blk, out)) return 1;
+    if (!blk && fx_time_core(recv, name, argc, argv, out)) return 1;
+    if (!blk && fx_random_core(recv, name, argc, argv, out)) return 1;
+    if (!blk && fx_addrinfo_core(recv, name, argc, out)) return 1;
+    if (!blk && fx_process_status_core(recv, name, argc, out)) return 1;
+    if (fx_ostruct_core(recv, name, argc, argv, blk, out)) return 1;
+    if (!blk && fx_ostruct_member(recv, name, argc, argv, out)) return 1;
+  }
   /* to_enum and enum_for of any value; a block is the size */
   if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) { *out = fx_to_enum_b(recv, argc, argv, blk); return 1; }
-  if (!blk && fx_complex_core(recv, name, argc, argv, out)) return 1;
-  if (!blk && fx_to_c(recv, name, argc, out)) return 1;
-  if (!blk && fx_encoding_core(recv, name, argc, argv, out)) return 1;
-  if (fx_iter(recv, name, argc, argv, blk, out)) return 1;
+  if (!blk && FX_STAGE(fx_complex_core, (recv, name, argc, argv, out))) return 1;
+  if (!blk && FX_STAGE(fx_to_c, (recv, name, argc, out))) return 1;
+  if (!core && !blk && fx_encoding_core(recv, name, argc, argv, out)) return 1;
+  if (FX_STAGE(fx_iter, (recv, name, argc, argv, blk, out))) return 1;
   /* a value with no singleton class of its own: nil, true and false take
      the method in their class, and any other raises TypeError */
   if (!strcmp(name, "define_singleton_method") && (blk ? argc == 1 : argc == 2)) {
@@ -1865,8 +1970,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     return 0;
   /* the core methods and the helpers call one sp_poly_* function of the
      runtime, as a wrapper does: no shadow (fx_trace_shadow) */
-  if (fx_core(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
-  if (fx_poly_helper(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
+  if (FX_STAGE(fx_core, (recv, name, argc, argv, out))) { fx_bop_mark(); return 1; }
+  if (FX_STAGE(fx_poly_helper, (recv, name, argc, argv, out))) { fx_bop_mark(); return 1; }
   fx_bop_fn fn = fx_bop_find(recv, name, argc, argv);
   if (fn) { *out = fn(recv, argv); fx_bop_mark(); return 1; }
   if (fx_slice_via_array(recv, name, argc, argv, NULL, out)) return 1;
@@ -1952,7 +2057,14 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (name[0] == 'c' && fz.tag == SP_TAG_NIL && fx_builtin_call_0(recv, "frozen?", 0, NULL, NULL, &tmp))
     was_frozen = sp_poly_truthy(tmp);
   const int refreeze = name[0] == 'c' && (fz.tag == SP_TAG_NIL ? was_frozen : fz.v.b);
-  if (!fx_builtin_call_h(recv, "dup", 0, NULL, blk, out)) return 0;
+  static sp_sym dup_sym = -1, init_dup, init_clone, init_copy;
+  if (dup_sym < 0) {
+    init_dup = sp_sym_intern("initialize_dup");
+    init_clone = sp_sym_intern("initialize_clone");
+    init_copy = sp_sym_intern("initialize_copy");
+    dup_sym = sp_sym_intern("dup");
+  }
+  if (!fx_builtin_call_h(recv, sp_sym_to_s(dup_sym), 0, NULL, blk, out)) return 0;
   SP_GC_ROOT_RBVAL(*out);
   if (name[0] == 'c') fx_singleton_copy(recv, *out);
   FxClass *lk = fx_lookup_class(*out);
@@ -1960,11 +2072,12 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
   /* (an undefined hook of a Time is sent too: NoMethodError, as for an instance of a subclass) */
   const int ptime = fx_is_plain_time(recv);
   if (ptime) fx_time_fresh_add(*out);
-  if (fx_find_method(lk, sp_sym_intern(hook)) || (ptime && fx_undef_in(lk, sp_sym_intern(hook), 0))) {
+  const sp_sym hook_sym = name[0] == 'd' ? init_dup : init_clone;
+  if (fx_find_method(lk, hook_sym) || (ptime && fx_undef_in(lk, hook_sym, 0))) {
     sp_RbVal av[2] = { recv, ckw ? argv[0] : sp_box_nil() };
     if (fz.tag != SP_TAG_NIL) L.kwhash = argv[0].v.p;
     fx_send(*out, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
-  } else if (fx_find_method(lk, sp_sym_intern("initialize_copy")) || (ptime && fx_undef_in(lk, sp_sym_intern("initialize_copy"), 0))) {
+  } else if (fx_find_method(lk, init_copy) || (ptime && fx_undef_in(lk, init_copy, 0))) {
     fx_send(*out, "initialize_copy", 1, &recv);
   }
   if (refreeze) fx_builtin_call_0(*out, "freeze", 0, NULL, NULL, &tmp);
@@ -2036,6 +2149,97 @@ static int fx_builtin_call_0(sp_RbVal recv, const char *name, int argc, sp_RbVal
       (!strcmp(name, "dup") || !strcmp(name, "clone") || !strcmp(name, "merge")))
     sp_bivar_copy(recv, *out);
   return r;
+}
+
+/* Whether the program has a hook of dup for a value of a builtin class,
+   which fx_builtin_call_k runs: the answer for each class is kept until a
+   method changes. */
+static int fx_dup_hooked(sp_RbVal recv) {
+  static struct { unsigned gen; int known, hooked; } kept[3];
+  const int i = recv.cls_id == SP_BUILTIN_STRBUF ? 0 : recv.cls_id == SP_BUILTIN_POLY_ARRAY ? 1 : 2;
+  if (!kept[i].known || kept[i].gen != fx_methods_gen) {
+    const FxClass *k = fx_lookup_class(recv);
+    kept[i].hooked = fx_find_method(k, sp_sym_intern("initialize_dup")) || fx_find_method(k, sp_sym_intern("initialize_copy"));
+    kept[i].gen = fx_methods_gen;
+    kept[i].known = 1;
+  }
+  return kept[i].hooked;
+}
+
+/* The class of a value of a core kind, as fx_bt_builtin_cls names it. */
+static const char *fx_core_cls(sp_RbVal v) {
+  switch (v.tag) {
+  case SP_TAG_INT: return "Integer";
+  case SP_TAG_FLT: return "Float";
+  case SP_TAG_SYM: return "Symbol";
+  case SP_TAG_NIL: return "NilClass";
+  case SP_TAG_BOOL: return sp_poly_class_name(v);
+  default: return v.cls_id == SP_BUILTIN_POLY_ARRAY ? "Array" : v.cls_id == SP_BUILTIN_STRBUF ? "String" : "Hash";
+  }
+}
+
+/* A call of the walker of a builtin method on a value of a core kind: what
+   fx_send_v and the functions around fx_builtin_call_2 do for it, with none
+   of the tests for another receiver, or for an argument that converts by
+   to_int or to_str. Answers 0 when the whole chain has to take the call: the
+   program can have a method of the name, or no stage and no row fits. */
+static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                        sp_RbVal *out) {
+  if (!fx_core_kind(recv) || fx_undef_marked(sym) || fx_flagged_kw) return 0;
+  for (int i = 0; i < argc; i++)
+    if (fx_is_fx_object(argv[i]) || fx_is_orange(argv[i])) return 0;
+  if (recv.tag == SP_TAG_OBJ && fx_singleton_of(recv, 0)) return 0;
+  if (fx_reopened_builtins && fx_find_method(fx_lookup_class(recv), sym)) return 0;
+  FxNameInfo *info = fx_name_info(name);
+  const int copy = info->dup && !argc && !blk && recv.tag == SP_TAG_OBJ && !fx_dup_hooked(recv);
+  if ((info->whole && !copy) || fx_trace_shadow_on()) return 0;
+  const unsigned stages = info->stages;
+  const int rows = info->nrows;
+  const char *cls = fx_core_cls(recv);
+  int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter(cls, name, 0);
+  if (blk) {
+    if (info->owner_cls != cls || info->owner_feat != fx_feature_loaded) {
+      info->owner_enum = !strcmp(fx_rs_owner(cls, name), "Enumerable");
+      info->owner_cls = cls;
+      info->owner_feat = fx_feature_loaded;
+    }
+    if (info->owner_enum) fx_bt_builtin_enter(cls, "each", 0);
+  }
+  if (copy) {
+    /* (the ivars that the runtime keeps for the receiver go along) */
+    int lo, hi;
+    if (!FX_STAGE(fx_hash_core, (recv, name, 0, argv, NULL, out)) &&
+        !FX_STAGE(fx_array_core, (recv, name, 0, argv, NULL, out)) &&
+        !FX_STAGE(fx_string_core, (recv, name, 0, argv, NULL, out)) &&
+        !FX_STAGE(fx_iter, (recv, name, 0, argv, NULL, out)) &&
+        !FX_STAGE(fx_core, (recv, name, 0, argv, out))) {
+      const FxBop *b = fx_bop_match(recv, name, 0, argv, &lo, &hi);
+      if (!b) return 0;
+      *out = b->fn(recv, argv);
+    }
+    sp_bivar_copy(recv, *out);
+    return 1;
+  }
+  /* the stages of fx_builtin_call_2 for a core value, in its order */
+  if (FX_STAGE(fx_singleton_core, (recv, name, argc, argv, blk, out))) return 1;
+  if (FX_STAGE(fx_eval_block, (recv, name, argc, argv, blk, out))) return 1;
+  if (FX_STAGE(fx_hash_core, (recv, name, argc, argv, blk, out))) return 1;
+  if (!blk && FX_STAGE(fx_array_hash, (recv, name, argc, out))) return 1;
+  if (FX_STAGE(fx_array_core, (recv, name, argc, argv, blk, out))) return 1;
+  if (FX_STAGE(fx_re_call, (recv, name, argc, argv, blk, out))) return 1;
+  if (FX_STAGE(fx_string_core, (recv, name, argc, argv, blk, out))) return 1;
+  if (!blk && FX_STAGE(fx_complex_core, (recv, name, argc, argv, out))) return 1;
+  if (!blk && FX_STAGE(fx_to_c, (recv, name, argc, out))) return 1;
+  if (FX_STAGE(fx_iter, (recv, name, argc, argv, blk, out))) return 1;
+  if (blk) return 0;
+  if (FX_STAGE(fx_core, (recv, name, argc, argv, out))) return 1;
+  if (FX_STAGE(fx_poly_helper, (recv, name, argc, argv, out))) return 1;
+  if (!rows) return fx_object_core(recv, name, argc, argv, out);
+  int lo, hi;
+  const FxBop *b = fx_bop_match(recv, name, argc, argv, &lo, &hi);
+  if (!b) return 0;
+  *out = b->fn(recv, argv);
+  return 1;
 }
 
 /* The same, with the block of the call. */

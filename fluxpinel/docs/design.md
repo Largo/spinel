@@ -927,6 +927,7 @@ builds in two stages.
 |---|---|---|
 | `responds.inc` | `pregen/` | `pregen/` |
 | `prelude.inc` | `pregen/` | `pregen/` |
+| `stage_names.inc` | `pregen/` | `pregen/` |
 | the engine flags (`RUBY_VERSION` and its kin) | `pregen/` | `pregen/` |
 | `off.flags` | `pregen/` | `tools/bop_report.rb` |
 | `native.flags` | not used (`FFI=0`) | `tools/native_link.rb` |
@@ -1025,7 +1026,7 @@ The build kit is the set of files that such a build needs.
 | The runtime of spinel | the headers of `lib`, the runtime archive of the interpreter and the one of a program with no thread, the headers of prism |
 | The source of Fluxpinel | `src/*.c` and `src/*.h`, `kernel/fluxpinel.rb` |
 | The tools | `tools/entry_gen.rb`, `tools/ivar_gen.rb`, `tools/c_box.rb`, `tools/embed_gen.rb` |
-| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `gem_dirs.h`, `libprism.a` |
+| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `stage_names.inc`, `gem_dirs.h`, `libprism.a` |
 
 - **`kit.conf` names each part.** The Makefile writes the file: a line
   `name=value` for each path, and for the flags of the compile and of the

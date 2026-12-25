@@ -122,6 +122,30 @@ RangeError there, and the fast call answers the Integer, as CRuby does.
 `Hash#[]=` and `String#setbyte` change their receiver and have no check,
 nor have `===` of a class and the calls with a block (`fx_fast_iter`).
 
+### The stages of a builtin call
+
+A builtin call that no fast call answers asks the stages of
+`fx_builtin_call_2` one after the other (`fx_hash_core`, `fx_iter`, ...).
+`tools/stage_names.rb` reads the C sources and writes
+`build/stage_names.inc`: for each name, the stages that can answer it.
+For a receiver of a core kind (`fx_core_kind`: a number, a Symbol, nil,
+true, false, a plain String, Array or Hash) a stage runs only when the
+list has it (`FX_STAGE`), and `fx_core_call` leaves out the tests for the
+other receivers.
+
+A stage tests its name with `FX_IS("name")`, `strcmp`, or a `static const`
+table of names, and may pass `name` on to another function of the
+sources. The tool prints a comment in `stage_names.inc` for a use that it
+cannot read, and that stage then runs for every name, which is right but
+slow. The build with `-DFX_FAST_VERIFY` runs every stage, and ends the
+process with status 97 when one answers a name that the list does not
+have for it.
+
+A name that a function around the stages reads for a core value belongs
+in `fx_name_whole`.
+
+### The backtrace of a fast call
+
 A fast call makes no entry in the backtrace. A call by a name that can
 raise, or that can run a method of the program, goes to the chain in that
 case (`push` on a frozen Array), or makes the entry itself

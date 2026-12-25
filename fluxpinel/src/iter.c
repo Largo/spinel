@@ -2355,18 +2355,21 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_range_to_set(r, name, argc, blk, out)) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
-  if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-  /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
-  if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
-  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
-              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
-      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
-    return 1;
-  if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
-  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  const int core = fx_core_kind(r);
+  if (!core) {
+    if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+    if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
+    /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
+    if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+    if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+                (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+        fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+      return 1;
+    if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
+    if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+    if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  }
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
     SP_GC_ROOT_RBVAL(r);

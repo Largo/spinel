@@ -472,6 +472,7 @@ typedef struct FxSrcLink {
    that the last call on an object of the program found. */
 /* The operators that the walker computes for two numbers itself (fx_num_op),
    and Array#[]. FX_OP_OTHER is any other name. */
+#define FX_LEAN_ARGS 3
 enum { FX_OP_NONE, FX_OP_ADD, FX_OP_SUB, FX_OP_MUL, FX_OP_DIV, FX_OP_MOD, FX_OP_LT, FX_OP_LE, FX_OP_GT, FX_OP_GE,
        FX_OP_EQ, FX_OP_NE, FX_OP_AND, FX_OP_OR, FX_OP_XOR, FX_OP_SHL, FX_OP_SHR, FX_OP_AREF, FX_OP_OTHER };
 
@@ -479,7 +480,7 @@ typedef struct {
   uint8_t ready : 1;    /* the bits after it are set, but on_class */
   uint8_t dyn : 1;      /* fx_args_dynamic of the arguments */
   uint8_t fwd : 1;      /* fx_has_forwarding of the arguments */
-  uint8_t lean : 1;     /* the call takes fx_call_lean: a fixed count of at most 3
+  uint8_t lean : 1;     /* the call takes fx_call_lean: a fixed count of at most FX_LEAN_ARGS
                            arguments, with no keywords, no block and no `&.`,
                            and a name that is not special */
   uint8_t special : 1;  /* the name is one that fx_call answers from the frame of
@@ -689,6 +690,8 @@ static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbV
 static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVal *out);
 static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out);
 static int fx_fast_kind_on(sp_RbVal r);
+static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                        sp_RbVal *out);
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
