@@ -115,6 +115,7 @@ typedef struct {
   sp_RbVal value;         /* marked by the globals hook */
   const char *autoload;   /* the file that defines it, until a read loads it */
   int loading;            /* the file runs now: the constant is not defined yet */
+  sp_thread *loader;      /* the thread whose read runs the file, until the file ends */
   int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
                              and stays marked once its file defines it */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
@@ -402,6 +403,7 @@ typedef struct {
                                 while $LOADED_FEATURES names its real path (fx_source_held).
                                 3: a library CRuby has before the program, loaded while the list
                                 was frozen. A file that raised is not loaded. */
+  sp_thread *loader;         /* the thread that runs the file while loaded is 1 */
   struct {                   /* the refinements that `using` made active in this
                                 file, newest last: a call at a byte in
                                 [from, to) sees r */
@@ -966,6 +968,8 @@ static int fx_gap_raises;
 static const char *fx_exe_real;
 static void fx_autoload_ran(const char *path);
 static int fx_autoload_provided(const char *path);
+static int fx_loaded_wait(int (*held)(const char *), const char *path);
+static int fx_running_elsewhere(void);
 static void fx_feats_mark(void);
 static int fx_lib_in(const char *name, const char *const *list);
 static int fx_feature_in_path(const char *path);

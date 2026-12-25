@@ -4945,9 +4945,22 @@ compile_quantifiers(re_compiler *c, uint32_t begin, uint32_t start)
         patch(c, split_pos, c->code_len);
       }
       else {
+        /* Each optional copy is skipped to the end of the repeat, x(x(x)?)?,
+           not to the copy after it, x?x?x?: a copy that did not match leaves
+           none after it to try, and the flat form had the backtracking
+           engine place the k copies that matched among all max - min of
+           them, C(121, 3) ways for three of `{7,128}`. The splits wait for
+           the end chained through their own offsets. */
+        uint32_t chain = 0;   /* the split before, plus one */
         for (int i = lo; i < max; i++) {
           uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
           emit_atom_copy(c, start, atom_size);
+          c->pat->code[split_pos].offset = chain;
+          chain = split_pos + 1;
+        }
+        while (chain) {
+          uint32_t split_pos = chain - 1;
+          chain = c->pat->code[split_pos].offset;
           patch(c, split_pos, c->code_len);
         }
       }
