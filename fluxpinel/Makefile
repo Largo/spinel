@@ -6,6 +6,9 @@
 #   make gems   install the gems of the Gemfile, which the tests need,
 #               into the Ruby that runs make
 #   make        build build/fluxpinel
+#   make test-cext
+#               build the C extension of the gem of test/cext with xpin ext
+#               and run it (also a part of make test)
 #   make test   run test/*.rb under CRuby and Fluxpinel and compare, once as is
 #               and once under the GC stress and verify modes of spinel, and
 #               run the cases of the command line (test/cli.rb), `spinel
@@ -157,6 +160,21 @@ else
 FFI_LIBS =
 NATIVE_FLAGS =
 endif
+# 1: a require loads the C extension of a gem that `xpin ext` built with
+# the headers of spinel (src/cext.c). The binary links the runtime of spinel
+# for C extensions, and has the C API in its dynamic symbols. 0: no C
+# extension. The first stage of a bootstrap build has none (FFI=0).
+CEXT ?= $(FFI)
+ifeq ($(CEXT),1)
+# (the binary of this make alone: a host build and the build kit keep RT_ARCHIVE)
+CEXT_ARCHIVE = $(subst libspinel_rt,libspinel_cext_rt,$(RT_ARCHIVE))
+CEXT_CFLAGS = -D_GNU_SOURCE -DFX_CEXT=1 -DSP_CEXT -DSP_CEXT_DYNAMIC -DSP_CEXT_HOST -I$(SPINEL)/include
+CEXT_LIBS = -ldl -rdynamic
+else
+CEXT_ARCHIVE = $(RT_ARCHIVE)
+CEXT_CFLAGS =
+CEXT_LIBS =
+endif
 # The version of Fluxpinel (VERSION: one integer, from 1 up) and the commit
 # of the spinel checkout, for `fluxpinel -v`. The engine constants that
 # spinel gives a program (RUBY_VERSION and its kin) come from the spinel
@@ -239,7 +257,7 @@ BASE_CFLAGS = -O2 -g -std=gnu11 -ffp-contract=off -DSP_ONE_STRING $(RT_CFLAGS) \
          $(LIB_DIR_FLAGS) -DFX_FFI=$(FFI) \
          -DFX_VERSION='"$(FX_VERSION)"' -DFX_SPINEL_REV='"$(FX_SPINEL_REV)"' $(FX_ENGINE_FLAGS) $(FX_HOOK_LIB) $(FX_EXT_KW) $(FX_EXT_RECORD) \
          -Isrc -I$(BUILD) -I$(SPINEL)/lib -I$(SPINEL)/lib/regexp -I$(SPINEL)/vendor/prism/include
-CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW)
+CFLAGS = $(BASE_CFLAGS) -DSP_INT_OVERFLOW_MODE_$(INT_OVERFLOW) $(CEXT_CFLAGS)
 # spinel 268fb1885 moved the coerce and <=> hooks into the runtime library
 # (sp_user_coerce_hook_lib, sp_obj_cmp_hook_lib): a runtime that has them reads
 # the library's, so the unit installs both (SP_INSTALL_HOOK, src/object.c and
@@ -513,8 +531,12 @@ $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(
                     $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
                     $(BUILD)/prefix_mode $(PRISM_LIB)
 	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
-	  $(LIBS)
+	  $(subst $(RT_ARCHIVE),$(CEXT_ARCHIVE),$(LIBS)) $(CEXT_LIBS)
 	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev
+
+# xpin ext on the gem of test/cext, and the C extension that it builds.
+test-cext: $(BUILD)/fluxpinel $(NAMES) ensure-kit
+	ruby test/cext.rb $(BUILD)
 
 # A missing GC root passes the plain run and fails the stress run: the
 # collector runs at each allocation, and the verify mode aborts on a freed
@@ -527,6 +549,7 @@ test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
+	ruby test/cext.rb $(BUILD)
 	ruby test/spinel_run.rb $(SPINEL)/bin/spinel $(BUILD)/fluxpinel
 	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/ripper.rb $(BUILD)/fluxpinel test/ripper
@@ -965,5 +988,5 @@ deps:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress select-agree measure census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
+.PHONY: all test test-cext park-audit host test-host test-embed test-valgrind oracle agree regress select-agree measure census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
         clean FORCE

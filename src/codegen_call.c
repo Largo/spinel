@@ -13910,9 +13910,14 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          the builtin default's own dispatch answered into a value dropped */
       int wr_empty = is_setter_val && pos_argc == 1 && splat_a < 0 && atmp_ty[0] == TY_POLY &&
                      an_bare_empty_container(c, argv[0]);
+      /* An IO's own writer has a builtin default that answers an IO alone, not
+         the one that writes the attr arms of the other names (io.timeout = v
+         beside an attr_accessor :timeout) */
+      int wr_io = is_setter_val && pos_argc == 1 && splat_a < 0 &&
+                  (sp_streq(name, "timeout=") || sp_streq(name, "winsize="));
       int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, ret,
                                           pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
-                                          is_setter_val && !wr_empty, &wbase);
+                                          is_setter_val && !wr_empty && !wr_io, &wbase);
       int wr_spl = attr_wr && splat_a == 0;
       int wr_src = attr_wr ? (wr_kw || wr_spl ? ++g_tmp : atmp[0]) : -1;
       TyKind wr_ty = wr_kw || wr_spl ? TY_POLY : attr_wr ? atmp_ty[0] : TY_UNKNOWN;
@@ -13987,7 +13992,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         else snprintf(an, sizeof an, "_t%d", wr_src);
         snprintf(objp, sizeof objp, "_t%d.v.p", tv);
         emit_boxed_writer_arms_h(c, wbase, name, objp, an, wr_ty, wr_h, wr_kw ? -1 : argv[0], tv, wr_src, 0, 0, -1,
-                                 1, wr_empty ? argv[0] : -1, b);
+                                 kwh < 0 && splat_a < 0 ? 2 : 1, wr_empty ? argv[0] : -1, b);
       }
       int is_aref = sp_streq(name, "[]") && argc == 1 && splat_a < 0;
       int is_aref2 = sp_streq(name, "[]") && argc == 2 && splat_a < 0;
@@ -34161,6 +34166,36 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       int slot = def >= 0 ? nt_int(c->nt, def, "cext_function", -1) : -1;
       int arity = def >= 0 ? nt_int(c->nt, def, "cext_arity", 0) : 0;
       if (argc != 5 || ext < 0 || slot < 0) unsupported_feature(c, id, "C extension invoke requires a recorder method");
+      /* A fixed arity is called where it stands: the C function by its slot,
+         each argument as the VALUE its own frame keeps alive (the stub roots
+         its parameters), and no Array, no exception frame and no runtime
+         call around it (sp_cext_call_enter, lib/sp_cext.h). */
+      int en = 0;
+      const int *ev = nt_kind(c->nt, argv[3]) == NK_ArrayNode ? nt_arr(c->nt, argv[3], "elements", &en) : NULL;
+      if (arity >= 0 && arity <= 15 && nt_kind(c->nt, argv[3]) == NK_ArrayNode && en == arity && (ev || !arity)) {
+        int t = ++g_tmp;
+        /* The receiver has no root of its own: its caller may have read it out
+           of a slot the call empties, and a Range's box is made right here. A
+           class is an immediate. */
+        int held = !sc->is_cmethod;
+        buf_puts(b, "({ ");
+        if (held) {
+          buf_printf(b, "sp_RbVal _cs%d = ", t); emit_boxed(c, argv[2], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_cs%d); ", t);
+        }
+        buf_printf(b, "sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, ext, t);
+        emit_expr(c, argv[4], b);
+        buf_printf(b, "); VALUE _cr%d = ((VALUE (*)(VALUE", t);
+        for (int j = 0; j < arity; j++) buf_puts(b, ", VALUE");
+        buf_printf(b, "))_sp_cext_fns_%d[%d])(sp_cext_value_borrowed(", ext, slot);
+        if (held) buf_printf(b, "_cs%d", t); else emit_boxed(c, argv[2], b);
+        buf_puts(b, ")");
+        for (int j = 0; j < arity; j++) {
+          buf_puts(b, ", sp_cext_value_borrowed("); emit_boxed(c, ev[j], b); buf_puts(b, ")");
+        }
+        buf_printf(b, "); sp_RbVal _cv%d = sp_cext_rbval_fast(_cr%d); sp_cext_call_leave(&_cx%d); _cv%d; })", t, t, t, t);
+        return 1;
+      }
       buf_printf(b, "sp_cext_invoke(&_sp_cext_%d, %d, %d, ", ext, slot, arity);
       emit_boxed(c, argv[2], b); buf_puts(b, ", ");
       emit_expr(c, argv[3], b); buf_puts(b, ", ");
