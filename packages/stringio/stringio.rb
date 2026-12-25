@@ -100,11 +100,15 @@ module StringIOPackage
   native_method :lineno=,  [:int], :int, "sp_StringIO_set_lineno"
   # the bytes #ungetc / #ungetbyte push back (below, in Ruby)
   native_method :__ungetbytes, [:string], :nil, "sp_StringIO_ungetbytes"
-  # the StringIO's own encoding: 0 its String's, 1 BINARY, 2 UTF-8, 3..6
-  # UTF-16LE, UTF-16BE, UTF-32LE, UTF-32BE (a byte order mark's: read as
-  # BINARY, and a write raises)
-  native_method :__set_enc, [:int], :self, "sp_StringIO_set_enc"
-  native_method :__enc,     [], :int,      "sp_StringIO_enc"
+  # the StringIO's own encoding (an Encoding, a name or nil), and what
+  # #ungetc pushes back in it: a String converted, a number's character
+  # (nil where the stream is UTF-8 or BINARY)
+  native_method :__set_enc, [:any], :nil,  "sp_StringIO_set_enc_arg"
+  native_method :__unget_str, [:string], :string, "sp_StringIO_unget_str"
+  native_method :__unget_chr, [:int], :string?, "sp_StringIO_unget_chr"
+  # The StringIO's own encoding once #binmode or #set_encoding set one, else
+  # its String's
+  native_method :external_encoding, [], :any, "sp_StringIO_ext_enc"
   # BINARY from now on, its String too when the StringIO can write it. A
   # native :self like #flush: a Ruby `def binmode` answering a StringIO
   # mistyped `x.binmode` where x may also be an IO (the IO arm's sp_File *)
@@ -398,9 +402,11 @@ class StringIO
     raise IOError, "not opened for reading" if closed_read?
     return nil if c.nil?
     if c.is_a?(Integer)
-      __ungetbytes(external_encoding == Encoding::BINARY ? c.chr : c.chr(Encoding::UTF_8))
+      s = __unget_chr(c)
+      s = external_encoding == Encoding::BINARY ? c.chr : c.chr(Encoding::UTF_8) if s.nil?
+      __ungetbytes(s)
     else
-      __ungetbytes(__str_arg(c))
+      __ungetbytes(__unget_str(__str_arg(c)))
     end
     nil
   end
@@ -441,51 +447,20 @@ class StringIO
     v
   end
 
-  # The StringIO's own encoding once #binmode or #set_encoding set one, else
-  # its String's
-  def external_encoding
-    e = __enc
-    if e == 1
-      Encoding::BINARY
-    elsif e == 2
-      Encoding::UTF_8
-    elsif e == 3
-      Encoding::UTF_16LE
-    elsif e == 4
-      Encoding::UTF_16BE
-    elsif e == 5
-      Encoding::UTF_32LE
-    elsif e == 6
-      Encoding::UTF_32BE
-    else
-      string.encoding
-    end
-  end
-
   def internal_encoding
     nil
   end
 
   # An Encoding or its name ("ext:int" takes the first); nil is the default
-  # external, UTF-8. Spinel's Strings are UTF-8 or BINARY, so another
-  # encoding raises rather than read as one of them.
+  # external, UTF-8. What is written is converted into it.
   def set_encoding(ext, int = nil, **opts)
-    name = ext.nil? ? "UTF-8" : ext.to_s.split(":").first.to_s.upcase
-    if name == "UTF-8"
-      __set_enc(2)
-    elsif name == "ASCII-8BIT" || name == "BINARY"
-      __set_enc(1)
-    else
-      raise NotImplementedError, "StringIO#set_encoding(#{name}): spinel's Strings are UTF-8 or ASCII-8BIT"
-    end
+    __set_enc(ext)
     self
   end
 
   # A byte order mark at the start is skipped, and the StringIO's encoding
   # becomes its encoding (its String's too when it can write it), as CRuby's;
-  # nil when there is none or the StringIO is not readable. Spinel has no
-  # UTF-16/32 Strings: under their marks the StringIO reads BINARY, and a
-  # write raises NotImplementedError.
+  # nil when there is none or the StringIO is not readable.
   def set_encoding_by_bom
     return nil if closed_read?
     s = string
@@ -493,26 +468,22 @@ class StringIO
     b0 = n > 0 ? s.getbyte(0) : -1
     b1 = n > 1 ? s.getbyte(1) : -1
     if n >= 3 && b0 == 0xEF && b1 == 0xBB && s.getbyte(2) == 0xBF
-      __bom(3, 2)
-      Encoding::UTF_8
+      __bom(3, Encoding::UTF_8)
     elsif n >= 4 && b0 == 0xFF && b1 == 0xFE && s.getbyte(2) == 0 && s.getbyte(3) == 0
-      __bom(4, 5)
-      Encoding::UTF_32LE
+      __bom(4, Encoding::UTF_32LE)
     elsif n >= 2 && b0 == 0xFF && b1 == 0xFE
-      __bom(2, 3)
-      Encoding::UTF_16LE
+      __bom(2, Encoding::UTF_16LE)
     elsif n >= 2 && b0 == 0xFE && b1 == 0xFF
-      __bom(2, 4)
-      Encoding::UTF_16BE
+      __bom(2, Encoding::UTF_16BE)
     elsif n >= 4 && b0 == 0 && b1 == 0 && s.getbyte(2) == 0xFE && s.getbyte(3) == 0xFF
-      __bom(4, 6)
-      Encoding::UTF_32BE
+      __bom(4, Encoding::UTF_32BE)
     end
   end
 
   def __bom(len, enc)
     self.pos = len
     __set_enc(enc)
+    enc
   end
 
   # #reopen: start over -- with no argument on an empty String, read-write;
