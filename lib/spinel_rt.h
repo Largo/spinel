@@ -7595,6 +7595,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_bxor(sp_RbVal a, sp_RbVal b) {
    plain handle with the same contents */
 static inline sp_String *sp_String_uplus(sp_String *h) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("+@"); if (!sp_String_is_frozen(h)) return h;
+  /* (an empty one is about to be appended to: sp_String_new_builder gives it room) */
+  if (h->len == 0) return sp_String_new_builder(sp_String_cstr(h));
   return sp_String_new_shared(sp_str_dup(sp_String_cstr(h)));
 }
 /* +s: s itself unless it is frozen, else a plain copy (CRuby) */

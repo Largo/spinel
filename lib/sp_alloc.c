@@ -273,6 +273,20 @@ static void sp_gc_stats_emit(void) {
 /* The room above the survivors a collection may always leave, a worker's
    floor aside: below it the count of cycles is what costs, not the bytes. */
 #define SP_GC_ROOM_MIN ((size_t)8 << 20)
+/* What the room costs to earn, for a heap whose objects are large: a cycle's
+   mark is paid per object, and the bytes a program may allocate before the
+   next one are what it buys. With room for the whole live set again, a heap
+   of 150-byte lines marked a few thousand objects per 60 MB allocated while
+   it stood at twice its live size. So the room is also at most
+   SP_GC_ROOM_PER_MARK bytes for each object a cycle marks, where that is
+   past SP_GC_ROOM_MARK_MIN; a heap of small nodes marks more than that and
+   keeps the room it had (bm_gcbench: 64-byte nodes, and a quarter slower with
+   8 MB of room for its 10 MB). */
+#define SP_GC_ROOM_PER_MARK ((size_t)192)
+#define SP_GC_ROOM_MARK_MIN ((size_t)12 << 20)
+#ifndef SP_GC_NONE
+extern int sp_gc_full_interval;
+#endif
 void sp_gc_retune_object(size_t before) {
   sp_gc_stats_report();
   if (sp_gc_stress_pin || sp_gc_obj_budget_fixed) { sp_gc_threshold = sp_gc_threshold_init; return; }
@@ -314,8 +328,24 @@ void sp_gc_retune_object(size_t before) {
   {
     static unsigned long long fulls = 0;
     static size_t full_live = 0;
-    if (sp_gc_stat_fulls != fulls) { fulls = sp_gc_stat_fulls; full_live = live; }
+    /* (what a cycle marks: a full cycle's count spread over the cycles to the
+       next one, and the mean of the minor cycles since, or of the ones before
+       it until one has run) */
+    static size_t mk_full = 0, mk_sum = 0, mk_n = 0, mk_prev = 0;
+    if (sp_gc_stat_fulls != fulls) {
+      fulls = sp_gc_stat_fulls; full_live = live;
+      mk_full = marked; if (mk_n) mk_prev = mk_sum / mk_n; mk_sum = 0; mk_n = 0;
+    }
+    else { mk_sum += marked; mk_n++; }
     size_t room = full_live > SP_GC_ROOM_MIN ? full_live : SP_GC_ROOM_MIN;
+#ifndef SP_GC_NONE
+    {
+      size_t ivl = sp_gc_full_interval > 0 ? (size_t)sp_gc_full_interval : 1;
+      size_t by_mark = sp_gc_sat_mul(mk_full / ivl + (mk_n ? mk_sum / mk_n : mk_prev), SP_GC_ROOM_PER_MARK);
+      if (by_mark < SP_GC_ROOM_MARK_MIN) by_mark = SP_GC_ROOM_MARK_MIN;
+      if (by_mark < room) room = by_mark;
+    }
+#endif
     if (next > live && next - live > room) next = live + room;
   }
   /* Twice the survivors is headroom equal to the live set: a program that

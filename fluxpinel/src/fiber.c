@@ -704,14 +704,13 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("main") && argc == 0) { *out = sp_box_obj(sp_Thread_main(), SP_BUILTIN_THREAD); return 1; }
     if (FX_IS("stop") && argc == 0) { FX_UNLOCKED(sp_Thread_stop()); *out = sp_box_nil(); return 1; }
     if (FX_IS("pass") && argc == 0) { FX_UNLOCKED(sp_Thread_pass()); *out = sp_box_nil(); return 1; }
-    /* Thread.exit ends the thread that asks, Thread.kill(t) the one it is given, as #kill does */
-    if (FX_IS("exit") && argc == 0) {
-      *out = sp_poly_thread_kill(sp_box_obj(sp_Thread_current(), SP_BUILTIN_THREAD));
-      return 1;
-    }
+    /* Thread.exit ends the thread that calls it, and Thread.kill(t) the thread t: Thread#kill of each */
+    if (FX_IS("exit") && argc == 0) { *out = sp_poly_thread_kill(sp_box_obj(sp_Thread_current(), SP_BUILTIN_THREAD)); return 1; }
     if (FX_IS("kill") && argc == 1) {
-      if (argv[0].tag != SP_TAG_OBJ || argv[0].cls_id != SP_BUILTIN_THREAD || !argv[0].v.p)
-        sp_raise_cls("TypeError", "wrong argument type (expected VM/thread)");
+      if (!(argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_THREAD))
+        /* (CRuby names a Fiber by its data type, "fiber") */
+        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected VM/thread)",
+                                             argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_FIBER ? "fiber" : fx_conv_name(argv[0])));
       *out = sp_poly_thread_kill(argv[0]);
       return 1;
     }
