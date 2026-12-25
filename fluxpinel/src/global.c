@@ -720,13 +720,9 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   }
   /* accept, addr and the other methods of a socket (socket.c) */
   if (io->is_sock && fx_sock_core(io, name, argc, argv, out)) return 1;
-  /* (external_encoding is the row of the runtime, the generated wrapper) */
-  if (argc == 0 && FX_IS("internal_encoding")) { *out = sp_File_internal_encoding(io); return 1; }
-  if (argc == 0 && FX_IS("set_encoding_by_bom")) { *out = sp_File_set_encoding_by_bom(io); return 1; }
-  if (FX_IS("set_encoding") && argc >= 1 && argc <= 3) {
-    sp_RbVal kw = argc >= 2 && fx_is_kwargs(argv[argc - 1]) ? argv[argc - 1] : sp_box_nil();
-    if (kw.tag != SP_TAG_NIL) argc--;
-    sp_File_set_encoding_opts(io, argv[0], argc >= 2 ? argv[1] : sp_box_nil(), kw);
+  /* set_encoding with options: the rows take the encodings alone */
+  if (FX_IS("set_encoding") && (argc == 2 || argc == 3) && fx_is_kwargs(argv[argc - 1])) {
+    sp_File_set_encoding_opts(io, argv[0], argc == 3 ? argv[1] : sp_box_nil(), argv[argc - 1]);
     *out = r;
     return 1;
   }

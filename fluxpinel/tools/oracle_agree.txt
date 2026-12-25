@@ -4098,6 +4098,7 @@ file_read_length_at_run_time
 file_read_negative_length
 file_read_nil_length
 file_read_offset
+file_read_other_options
 file_read_to_eof
 file_read_utf8_options
 file_readlines_long_line
@@ -5600,6 +5601,11 @@ io_copy_stream_poly_union
 io_each_block_param_typed
 io_each_forward_poly_respond_to
 io_each_line_splat_args
+io_encoding_defaults
+io_encoding_pipes
+io_encoding_read
+io_encoding_state
+io_encoding_write
 io_external_encoding
 io_external_encoding_modes
 io_fcntl_clear_nonblock_before_write
@@ -5635,6 +5641,7 @@ io_poly_write
 io_popen_array_options
 io_popen_block
 io_popen_comment_beside_eval
+io_popen_mode_encoding
 io_popen_text_not_a_call
 io_popen_write_block
 io_pread_negative_length
@@ -11120,7 +11127,11 @@ string_embedded_nul_transform
 string_empty_leading_nul
 string_encode_bang_options_result
 string_encode_binary_utf8
+string_encode_east_asian
+string_encode_iso2022_and_mac
 string_encode_replacement_conversion
+string_encode_single_byte
+string_encode_xml_option
 string_encoding
 string_encoding_eq_binary_tag
 string_encoding_nil_ivar_raises
