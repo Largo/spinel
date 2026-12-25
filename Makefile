@@ -5275,6 +5275,12 @@ cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
 	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-compiler-test: skipped (no ruby.h)"; exit 0; fi; \
 	CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb && CC="$(CC)" "$$r" test/cext/api-test.rb
 
+# Popular gems' extensions, fetched from rubygems.org: no CI job runs it.
+.PHONY: cext-gems-test
+cext-gems-test: $(SPINEL) bin/spinel-cext-build lib/libspinel_rt.a lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
+	@r=$$(sh tools/gate-ruby) || { echo "cext-gems-test: skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
+	CC="$(CC)" "$$r" test/cext/gems-test.rb $(GEMS)
+
 # Threaded extensions are an opt-in runtime; ordinary MT objects stay unchanged.
 build/cext-mt/%.o: lib/%.c $(RT_HDRS) lib/sp_cext.h $(CEXT_HDRS)
 	@mkdir -p $(@D)
