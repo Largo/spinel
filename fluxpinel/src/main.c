@@ -622,9 +622,12 @@ static void fx_start_steps(void) {
   fx_binding_init();
   fx_location_init();
   fx_marshal_init();
-  /* a fiber runs the walker, whose frames are larger than those of AOT
-     code: the size that codegen asks for an unoptimised build */
-  sp_fiber_stack_hint((size_t)1 << 20);
+  /* A Thread or Fiber runs the walker, whose frames are larger than those of
+     AOT code: a call through a block takes about 6 KB. 8 MB lets a Thread
+     recurse as deep as CRuby's (about 1250 such calls); with 1 MB a Rails
+     request in a Puma thread overflowed in a CSS selector of 46 parts. Only
+     touched pages cost memory. A 32-bit address space has no room for it. */
+  sp_fiber_stack_hint(sizeof(void *) >= 8 ? (size_t)8 << 20 : (size_t)1 << 20);
 #ifndef FX_KERNEL
   /* The fewest workers, also for a thread of the runtime itself (see
      Thread.new in fiber.c). */

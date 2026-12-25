@@ -640,9 +640,20 @@ module FFI
     def initialize(a = 0, b = nil)
       if b.nil?
         super(Pointer.__address(a), nil, 1)
+        __view_of(a) if a.is_a?(AbstractMemory)
       else
         super(Pointer.__address(b), nil, FFI.find_type(a).size)
+        __view_of(b) if b.is_a?(AbstractMemory)
       end
+    end
+
+    # A pointer made from another one is a view of its memory, as in the gem:
+    # it has its bounds, and holds it, so a MemoryPointer's bytes live as long
+    # as the pointer (ruby-vips: Pointer.new(GValue, MemoryPointer.new(GValue))).
+    def __view_of(ptr)
+      n = ptr.size
+      @size = n if n != LONG_MAX
+      __owned_by(ptr)
     end
 
     # The largest signed machine word (built so that no step overflows it).
