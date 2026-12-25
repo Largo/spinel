@@ -46149,11 +46149,10 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     int again = 0;
     /* (the newest forwarder of that name decides: after `alias saved name; alias saved new`, a third
        `alias saved name` rebinds saved and is not the first pair again) */
-    for (int j = nmade - 1; j >= 0; j--) {
-      if (!((sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc))) continue;
-      again = sp_streq(made_od[j], od);
-      break;
-    }
+    int prior = -1;
+    for (int j = nmade - 1; j >= 0 && prior < 0; j--)
+      if ((sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc)) prior = j;
+    if (prior >= 0) again = sp_streq(made_od[prior], od);
     if (again) {
       int is_call = nt_kind(nt, s) == NK_CallNode;
       nt_node_reset_keep_loc(nt, s, is_call ? "SymbolNode" : "NilNode");
@@ -46161,7 +46160,9 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
       *changed = 1;
       continue;
     }
-    if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
+    /* (a name bound again keeps its one entry, so a long run of rebindings does not fill the list) */
+    if (prior >= 0) made_od[prior] = nt_name_hold(nt, od);
+    else if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
     /* (a Struct class's `[]` is its `new`; a reader's forwarder calls the reader) */
     int fd = rd ? alias_forwarder_like(nt, s, nwc, od, 0) : send_forwarder_like(nt, s, nwc, "new");
     if (fd >= 0 && rd) {
