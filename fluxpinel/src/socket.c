@@ -48,6 +48,26 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     a = sp_addrinfo_new(sp_poly_arg_str_chk(argv[0]), 0, 0, 0);
   } else if (FX_IS("unix") && argc == 1) {
     a = sp_addrinfo_new(sp_poly_arg_str_chk(argv[0]), 0, sp_sock_const("SOCK_STREAM"), 1);
+  } else if (FX_IS("getaddrinfo") && argc >= 2) {
+    /* Addrinfo.getaddrinfo(host, port[, family[, socktype[, protocol[, flags]]]], timeout: nil): an Addrinfo for
+       each address; a nil host and a nil port are left open. The lookup takes no part in a limit here, so
+       timeout: has no effect. */
+    if (fx_is_kwhash(argv[argc - 1])) argc--;
+    if (argc < 2 || argc > 6) fx_arity_error(argc, 2, 4, 0);
+    const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(host);
+    sp_int port = argv[1].tag == SP_TAG_NIL ? 0 : sp_sock_port_arg(argv[1]);
+    sp_RbVal hint[4];
+    for (int i = 0; i < 4; i++) hint[i] = i + 2 < argc ? argv[i + 2] : sp_box_nil();
+    sp_PolyArray *list;
+    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
+    *out = sp_box_poly_array(list);
+    return 1;
+  } else if (FX_IS("new") && argc >= 1 && argc <= 4) {
+    /* Addrinfo.new(sockaddr[, family[, socktype[, protocol]]]): a packed sockaddr or an address array */
+    sp_RbVal v[4];
+    for (int i = 0; i < 4; i++) v[i] = i < argc ? argv[i] : sp_box_nil();
+    a = sp_addrinfo_from(v[0], v[1], v[2], v[3]);
   } else {
     return 0;
   }
