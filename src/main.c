@@ -1937,6 +1937,14 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      flag is gcc's alone (clang refuses it), so it is asked for where the -f
      spellings above are. */
   if (!o->print_build && !cc_clang) s_add(cmd, "-ftrack-macro-expansion=0 ");
+  /* gcc stops inlining into a function once it is twice its first size and
+     past 2700 insns, whatever the callee: a hot loop that is one big method
+     then calls the smallest helpers (a truth test, an addition and a store)
+     out of line, and which ones depends on code that never runs. Optcarrot's
+     PPU loop is such a method, and the overflow checks took it past the
+     limit: 980 fps, 1480 with the room it needs. The callees are held to
+     their own limits as before. gcc's alone, as the flag above is. */
+  if (!o->print_build && !cc_clang) s_add(cmd, "--param large-function-insns=10000 ");
   /* clang stops parsing at 256 nested brackets ("bracket nesting level
      exceeded maximum of 256"), a guard of its own stack against
      pathological input. The generated C nests a statement expression per
