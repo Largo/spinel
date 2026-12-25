@@ -26457,6 +26457,7 @@ static void bind_param_candidates(Compiler *c, int id, const char *name, int fla
   const PolyCand *pcs = flags == CT_CMETHOD ? comp_cmethod_candidates_at(c, id, name, &n)
                                              : comp_poly_candidates_at(c, id, name, &n);
   param_targets_begin(t, n, c->nscopes);
+  if (!held) cplan_cands_warm(c, id, name, pcs, n, flags);
   for (int i = 0; i < n; i++) {
     if (held && (pcs[i].cls < 0 || !cls_set_has(held, pcs[i].cls))) continue;
     int mi = cplan_cand_target(c, id, name, &pcs[i], flags);
