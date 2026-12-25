@@ -137,7 +137,9 @@ A stage tests its name with `FX_IS("name")`, `strcmp`, or a `static const`
 table of names, and may pass `name` on to another function of the
 sources. The tool prints a comment in `stage_names.inc` for a use that it
 cannot read, and that stage then runs for every name, which is right but
-slow. The build with `-DFX_FAST_VERIFY` runs every stage, and ends the
+slow. It gives no comment for a letter of the name (`name[0]`):
+it takes that for a choice among names that the stage also compares
+whole, so a stage must not answer a name by its letters alone. The build with `-DFX_FAST_VERIFY` runs every stage, and ends the
 process with status 97 when one answers a name that the list does not
 have for it.
 
