@@ -5824,7 +5824,7 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
       }
       return;
     }
-    if (is_kill) { t->aborting = 1; sp_fiber_raise_kill_self(); }   /* noreturn */
+    if (is_kill) { t->aborting = 1; sp_fiber_raise_kill_thread_self(); }   /* noreturn */
     sp_fiber_reraise_inject(cls, msg, obj);    /* noreturn */
   }
   SCHED_LOCK();
@@ -6188,11 +6188,11 @@ sp_mutex *sp_Monitor_new(void) {
 }
 
 const char *sp_Mutex_class_name(sp_mutex *m) {
-  return (m && m->reentrant) ? "Monitor" : "Thread::Mutex";
+  return (m && m->reentrant) ? SPL("Monitor") : SPL("Thread::Mutex");
 }/* A bounded queue is a SizedQueue; an unbounded one is a Queue. One object
    backs both, so the class name reads the bound rather than a separate tag. */
 const char *sp_Queue_class_name(sp_queue *q) {
-  return (q && SP_ATOMIC_LOAD(&q->max, __ATOMIC_RELAXED) > 0) ? "Thread::SizedQueue" : "Thread::Queue";
+  return (q && SP_ATOMIC_LOAD(&q->max, __ATOMIC_RELAXED) > 0) ? SPL("Thread::SizedQueue") : SPL("Thread::Queue");
 }
 
 

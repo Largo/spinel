@@ -68,6 +68,10 @@ How the compiler is built and where it is going. Not needed to *use* Spinel.
 - **[internals/architecture.md](internals/architecture.md)** -- where a change
   goes: the layer that owns each decision, its entry points, how the old way
   looks in a diff, and the verifiers that keep each layer and the C in step.
+- **[internals/cext-values.md](internals/cext-values.md)** -- what a `VALUE` is
+  while a C extension holds it (the object's own address, immediates, the few
+  handles left), who keeps it alive, and how a compiled call reaches the C
+  function without a frame or an argument Array.
 - **[internals/gc.md](internals/gc.md)** -- the collector: two heaps, the marker
   byte that identifies a heap string, explicit roots, a full mark with a
   generational sweep, and the limits that follow from having no write barrier.

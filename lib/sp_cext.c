@@ -1,9 +1,13 @@
-/* Canonical extension handles. The table is weak; arenas and registered
- * VALUE addresses provide the roots. Collection runs under the GC barrier.
- * Extension access will be serialized by the CXL in the threading stage. */
+/* Extension values. In direct mode (sp_cext.h) an object's VALUE is its own
+ * address and its header names its tag and class; only the kinds with no
+ * header to stamp take a canonical handle. Without direct mode every object
+ * does. The handle table is weak; arenas and registered VALUE addresses
+ * provide the roots. Collection runs under the GC barrier. Extension access
+ * is serialized by the CXL. */
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_alloc.h"
+#include "sp_exc.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -20,6 +24,20 @@ typedef struct sp_cext_handle {
        inside a chunk at an address ending in 0x0c read as a Symbol (SYMBOL_P); 16-byte alignment
        keeps every handle clear of the immediate tags, as malloc's alignment did */
 } __attribute__((aligned(16))) sp_cext_handle;
+
+#ifdef SP_CEXT_DIRECT
+#define HANDLE_VALUE(h) ((VALUE)(uintptr_t)(h) | SP_CEXT_HANDLE_BIT)
+#define VALUE_HANDLE(v) ((sp_cext_handle *)(uintptr_t)((v) & ~SP_CEXT_HANDLE_BIT))
+/* a VALUE that names a handle: neither an immediate nor an object's address */
+static inline int handle_value_p(VALUE v) { return (v & 7) == 0 && (intptr_t)v < 0; }
+static inline int class_value_p(VALUE v) { return (v & 0xff) == SP_CEXT_CLASS_FLAG; }
+_Static_assert(sizeof(((sp_gc_hdr *)0)->guard) == 4 && offsetof(sp_gc_hdr, guard) == sizeof(sp_gc_hdr) - 4,
+               "the stamp is the three bytes below the header's marker byte");
+#else
+#define HANDLE_VALUE(h) ((VALUE)(uintptr_t)(h))
+#define VALUE_HANDLE(v) ((sp_cext_handle *)(uintptr_t)(v))
+static inline int handle_value_p(VALUE v) { return !SPECIAL_CONST_P(v); }
+#endif
 
 static void *allocate(size_t bytes) {
     void *p = malloc(bytes);
@@ -49,17 +67,6 @@ static sp_cext_handle *handle_alloc(void) {
         handle_chunk_used = 0;
     }
     return &handle_chunks->items[handle_chunk_used++];
-}
-/* Whether v is a handle of the table: C code passes its own pointers as the
- * VALUE of a callback's data or of the result of a protected body. */
-int sp_cext_handle_p(VALUE v) {
-    if (SPECIAL_CONST_P(v) || v == Qundef) return 0;
-    uintptr_t p = (uintptr_t)v;
-    for (sp_cext_handle_chunk *c = handle_chunks; c; c = c->next) {
-        uintptr_t first = (uintptr_t)&c->items[0];
-        if (p >= first && p < first + sizeof c->items) return (p - first) % sizeof(sp_cext_handle) == 0;
-    }
-    return 0;
 }
 static void handle_free(sp_cext_handle *h) {
     h->u.next_free = handle_freelist;
@@ -95,10 +102,12 @@ static void pinned_remove_slow(sp_cext_handle *h) {
 }
 SP_TLS void *sp_cext_current_block;
 SP_TLS VALUE sp_cext_errinfo = Qnil;
+static void errinfo_root(VALUE value);
 void sp_cext_set_errinfo(VALUE value) {
-    if (!SPECIAL_CONST_P(value)) handle_pin((sp_cext_handle *)(uintptr_t)value);
-    if (!SPECIAL_CONST_P(sp_cext_errinfo)) handle_unpin((sp_cext_handle *)(uintptr_t)sp_cext_errinfo);
+    if (handle_value_p(value)) handle_pin(VALUE_HANDLE(value));
+    if (handle_value_p(sp_cext_errinfo)) handle_unpin(VALUE_HANDLE(sp_cext_errinfo));
     sp_cext_errinfo = value;
+    errinfo_root(value);
 }
 int (*sp_cext_data_class_fn)(int);
 const sp_cext_host *sp_cext_live;
@@ -108,8 +117,29 @@ int sp_cext_fatal_rescued;
 const char *sp_cext_pass_cls;
 static sp_cext_handle **table;
 static size_t capacity, count;
+#ifdef SP_CEXT_DIRECT
+/* A context's arena: the VALUEs C took since its calls were entered, each an
+ * object's address (the collector marks it through the registry below) or a
+ * pinned handle. A thread starts on the empty one all share, and gets its own
+ * at its first pin. */
+static sp_cext_arena_blk arena_none;
+SP_TLS sp_cext_arena_blk *sp_cext_arena_cur = &arena_none;
+SP_TLS size_t sp_cext_arena_depth;
+#define arena_depth sp_cext_arena_depth
+#define arena_n (sp_cext_arena_cur->n)
+static sp_cext_arena_blk *arena_all;
+#ifdef SP_THREADS
+static char arena_all_busy;
+static void arena_all_lock(void) { while (__atomic_test_and_set(&arena_all_busy, __ATOMIC_ACQUIRE)) { } }
+static void arena_all_unlock(void) { __atomic_clear(&arena_all_busy, __ATOMIC_RELEASE); }
+#else
+static void arena_all_lock(void) { }
+static void arena_all_unlock(void) { }
+#endif
+#else
 static SP_TLS sp_cext_handle **arena;
 static SP_TLS size_t arena_n, arena_cap, arena_depth;
+#endif
 static VALUE **globals;
 static size_t globals_n, globals_cap;
 static void install_hooks(void) {
@@ -127,9 +157,13 @@ static uint64_t name_bits(const char *s) {
     for (; s && *s; ++s) bits = (bits ^ (unsigned char)*s) * UINT64_C(0x100000001b3);
     return bits;
 }
+/* and so is an Encoding, which is its name */
+static int keyed_by_name(sp_RbVal v) {
+    return v.tag == SP_TAG_ENCODING || (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME);
+}
 static uint64_t payload(sp_RbVal v) {
     uint64_t bits = 0;
-    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) bits = name_bits(v.v.s);
+    if (keyed_by_name(v)) bits = name_bits(v.v.s);
     else if (v.tag == SP_TAG_FLT) memcpy(&bits, &v.v.f, sizeof(v.v.f));
     else if (v.tag == SP_TAG_INT || v.tag == SP_TAG_SYM ||
              (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME)) bits = (uint64_t)v.v.i;
@@ -142,7 +176,7 @@ static int name_immortal(const char *s) {
 }
 static int same_key(sp_RbVal a, sp_RbVal b, uint64_t bp) {
     if (a.tag != b.tag || a.cls_id != b.cls_id || payload(a) != bp) return 0;
-    if (a.tag == SP_TAG_CLASS && a.cls_id == SP_CLASS_BY_NAME)
+    if (keyed_by_name(a))
         return a.v.s == b.v.s || (a.v.s && b.v.s && !strcmp(a.v.s, b.v.s));
     return 1;
 }
@@ -186,6 +220,49 @@ static void delete_at(size_t hole) {
         j = (j + 1) & mask;
     }
 }
+#ifdef SP_CEXT_DIRECT
+static sp_cext_arena_blk *arena_own(void) {
+    sp_cext_arena_blk *a = sp_cext_arena_cur;
+    if (a != &arena_none) return a;
+    a = allocate(sizeof(*a)); memset(a, 0, sizeof(*a)); a->errinfo = Qnil;
+    arena_all_lock();
+    a->next = arena_all; if (arena_all) arena_all->prev = a; arena_all = a;
+    arena_all_unlock();
+    sp_cext_arena_cur = a;
+    return a;
+}
+static void arena_push(VALUE v) {
+    sp_cext_arena_blk *a = arena_own();
+    if (a->n == a->cap) {
+        size_t n = a->cap ? a->cap * 2 : 32;
+        VALUE *next = allocate(n * sizeof(*next));
+        if (a->n) memcpy(next, a->entries, a->n * sizeof(*next));
+        free(a->entries); a->entries = next; a->cap = n;
+    }
+    a->entries[a->n++] = v;
+}
+static void arena_release(sp_cext_arena_blk *a) {
+    if (!a || a == &arena_none) return;
+    arena_all_lock();
+    if (a->prev) a->prev->next = a->next; else arena_all = a->next;
+    if (a->next) a->next->prev = a->prev;
+    arena_all_unlock();
+    free(a->entries); free(a);
+}
+static void pin(sp_cext_handle *h) {
+    if (!arena_depth) return;
+    arena_push(HANDLE_VALUE(h)); handle_pin(h);
+}
+/* an object C took by its address: kept until the call that took it is left */
+static void pin_object(VALUE v) {
+    if (arena_depth) arena_push(v);
+}
+static void errinfo_root(VALUE value) {
+    VALUE root = sp_cext_direct_value_p(value) ? value : Qnil;
+    if (root == Qnil && sp_cext_arena_cur == &arena_none) return;
+    arena_own()->errinfo = root;
+}
+#else
 static void pin(sp_cext_handle *h) {
     if (!arena_depth) return;
     if (arena_n == arena_cap) {
@@ -196,16 +273,43 @@ static void pin(sp_cext_handle *h) {
     }
     arena[arena_n++] = h; handle_pin(h);
 }
-VALUE sp_cext_value(sp_RbVal v) {
+static void errinfo_root(VALUE value) { (void)value; }
+#endif
+/* keep: the VALUE is one C acquired inside a call, to be held until that call
+ * is left; without it the caller holds the value (sp_cext_value_borrowed). A
+ * handle is pinned either way: nothing else keeps it in the weak table. */
+static VALUE value_of(sp_RbVal v, int keep) {
     if (v.tag == SP_TAG_NIL) return Qnil;
     if (v.tag == SP_TAG_BOOL) return v.v.b ? Qtrue : Qfalse;
     if (v.tag == SP_TAG_INT && v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)
         return LONG2FIX(v.v.i);
     if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
-    ensure_hooks();
+    /* an interpreter boxes one class in more than one way: its one box first */
     if (v.tag == SP_TAG_CLASS && sp_cext_live) v = sp_cext_live->class_value(v);
+    else if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) {
+        /* a builtin class has one VALUE: rb_cString, rb_obj_class (by name)
+           and a String the program passes (by id) are the same class */
+        sp_int id = sp_builtin_id_of_name(v.v.s);
+        if (id != SP_CLASS_NIL_ID) { v.cls_id = (int)id; v.v.i = id; }
+    }
+#ifdef SP_CEXT_DIRECT
+    if (v.tag == SP_TAG_FLT) { VALUE f; if (sp_cext_flonum_of((double)v.v.f, &f)) return f; }
+    if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && (sp_int)v.cls_id == v.v.i)
+        return ((VALUE)(uint32_t)v.cls_id << 8) | SP_CEXT_CLASS_FLAG;
+#endif
+    ensure_hooks();
     if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id >= 0 && sp_cext_data_class_fn && sp_cext_data_class_fn(v.cls_id))
         v.cls_id = (int)((sp_cext_data *)v.v.p)->cls_id;
+#ifdef SP_CEXT_DIRECT
+    if ((v.tag == SP_TAG_OBJ || v.tag == SP_TAG_BIGINT) && sp_cext_direct_obj_p(v)) {
+        uint32_t *word = sp_cext_stamp_word(v.v.p);
+        uint32_t stamp = sp_cext_stamp_of(v.tag == SP_TAG_OBJ ? SP_CEXT_STAMP_OBJ : SP_CEXT_STAMP_BIGINT, v.cls_id);
+        if ((*word & SP_CEXT_STAMP_MASK) != stamp) *word = (*word & ~SP_CEXT_STAMP_MASK) | stamp;
+        VALUE direct = (VALUE)(uintptr_t)v.v.p;
+        if (keep) pin_object(direct);
+        return direct;
+    }
+#endif
     if (!capacity) rehash(32);
     if ((count + 1) * 2 >= capacity) rehash(capacity * 2);
     size_t i = slot(v);
@@ -218,8 +322,10 @@ VALUE sp_cext_value(sp_RbVal v) {
         table[i]->u.value.v.s = v.v.s;
     }
     pin(table[i]);
-    return (VALUE)(uintptr_t)table[i];
+    return HANDLE_VALUE(table[i]);
 }
+VALUE sp_cext_value(sp_RbVal v) { return value_of(v, 1); }
+VALUE sp_cext_value_lent(sp_RbVal v) { return value_of(v, 0); }
 sp_RbVal sp_cext_rbval(VALUE v) {
     sp_RbVal r = {0};
     if (v == Qnil) r.tag = SP_TAG_NIL;
@@ -227,32 +333,80 @@ sp_RbVal sp_cext_rbval(VALUE v) {
     else if (FIXNUM_P(v)) { r.tag = SP_TAG_INT; r.v.i = FIX2LONG(v); }
     else if (SYMBOL_P(v)) { r.tag = SP_TAG_SYM; r.v.i = SYM2ID(v); }
     else if (v == Qundef) { fputs("spinel: Qundef is not a Ruby value\n", stderr); abort(); }
-    else r = ((sp_cext_handle *)(uintptr_t)v)->u.value;
+#ifdef SP_CEXT_DIRECT
+    else if ((v & 3) == 2) { r.tag = SP_TAG_FLT; r.v.f = (sp_float)sp_cext_flonum_value(v); }
+    else if (class_value_p(v)) { r.tag = SP_TAG_CLASS; r.cls_id = (int)(int32_t)(uint32_t)(v >> 8); r.v.i = r.cls_id; }
+    else if (sp_cext_direct_value_p(v)) {
+        uint32_t stamp = *sp_cext_stamp_word((void *)(uintptr_t)v) & SP_CEXT_STAMP_MASK;
+        if ((stamp & 15) == SP_CEXT_STAMP_OBJ) r.tag = SP_TAG_OBJ;
+        else if ((stamp & 15) == SP_CEXT_STAMP_BIGINT) r.tag = SP_TAG_BIGINT;
+        else { fputs("spinel: a VALUE that no C extension call was given\n", stderr); abort(); }
+        r.cls_id = sp_cext_stamp_cls(stamp); r.v.p = (void *)(uintptr_t)v;
+    }
+    else if (!handle_value_p(v)) { fputs("spinel: not a VALUE\n", stderr); abort(); }
+#endif
+    else r = VALUE_HANDLE(v)->u.value;
     return r;
 }
 sp_cext_arena_mark sp_cext_arena_enter(void) {
     ensure_hooks();
-    sp_cext_arena_mark mark = {arena_n, arena_depth};
+    sp_cext_arena_mark mark = {arena_n, arena_depth, sp_cext_current_block, sp_cext_cxl_depth};
     ++arena_depth;
     return mark;
 }
 sp_cext_arena_mark sp_cext_arena_snapshot(void) {
-    sp_cext_arena_mark mark = {arena_n, arena_depth}; return mark;
+    sp_cext_arena_mark mark = {arena_n, arena_depth, sp_cext_current_block, sp_cext_cxl_depth}; return mark;
 }
+/* Put a checkpoint back: the pins and depth, the block of the C frame the
+ * checkpoint was taken in, and the extension lock down to its depth there
+ * (a raise that left compiled C calls behind did not run their exits). */
 void sp_cext_arena_restore(sp_cext_arena_mark mark) {
-    if (mark.depth > arena_depth || mark.handles > arena_n) abort();
+    if (mark.depth > arena_depth || (mark.handles != SP_CEXT_KEEP_PINS && mark.handles > arena_n)) abort();
+#ifdef SP_CEXT_DIRECT
+    sp_cext_arena_blk *a = sp_cext_arena_cur;
+    while (a->n > mark.handles) {
+        VALUE v = a->entries[--a->n];
+        if (handle_value_p(v)) handle_unpin(VALUE_HANDLE(v));
+    }
+#else
     while (arena_n > mark.handles) handle_unpin(arena[--arena_n]);
+#endif
     arena_depth = mark.depth;
+    sp_cext_current_block = mark.block;
+#ifdef SP_THREADS
+    while (sp_cext_cxl_depth > mark.lock) sp_cext_unlock();
+#endif
 }
 size_t sp_cext_handle_count(void) { return count; }
 size_t sp_cext_handle_capacity(void) { return capacity; }
 
 void rb_gc_mark(VALUE v) {
     if (SPECIAL_CONST_P(v)) return;
-    sp_cext_handle *h = (sp_cext_handle *)(uintptr_t)v;
+#ifdef SP_CEXT_DIRECT
+    if (class_value_p(v)) return;
+    if (sp_cext_direct_value_p(v)) { sp_mark_rbval(sp_cext_rbval(v)); return; }
+    if (!handle_value_p(v)) return;
+#endif
+    sp_cext_handle *h = VALUE_HANDLE(v);
     h->marked = sp_gc_mark_gen;
     sp_mark_rbval(h->u.value);
 }
+/* Words C passes through the runtime as a VALUE that may be pointers of its
+ * own: they are told apart by address, and nothing at a pointer is read. */
+#ifdef SP_CEXT_DIRECT
+void sp_gc_mark_maybe(void *);   /* lib/sp_gc.c */
+int sp_cext_handle_p(VALUE v) { return handle_value_p(v); }
+int sp_cext_foreign_p(VALUE v) { return sp_cext_direct_value_p(v) && !sp_slab_object_at((sp_gc_hdr *)(uintptr_t)v - 1); }
+void sp_cext_mark_maybe(VALUE v) { if (sp_cext_direct_value_p(v)) sp_gc_mark_maybe((void *)(uintptr_t)v); }
+#else
+int sp_cext_handle_p(VALUE v) {
+    for (sp_cext_handle_chunk *c = handle_chunks; c; c = c->next)
+        if ((uintptr_t)v - (uintptr_t)c->items < sizeof(c->items)) return 1;
+    return 0;
+}
+int sp_cext_foreign_p(VALUE v) { return !SPECIAL_CONST_P(v) && !sp_cext_handle_p(v); }
+void sp_cext_mark_maybe(VALUE v) { (void)v; }
+#endif
 void rb_gc_mark_movable(VALUE v) { rb_gc_mark(v); }
 VALUE rb_gc_location(VALUE v) { return v; }
 int sp_cext_register_address(VALUE *address) {
@@ -280,7 +434,7 @@ void sp_cext_mark_roots(void) {
     while (i < pinned_n) {
         sp_cext_handle *h = pinned[i];
         if (SP_ATOMIC_LOAD(&h->pins, __ATOMIC_RELAXED)) {
-            rb_gc_mark((VALUE)(uintptr_t)h);
+            rb_gc_mark(HANDLE_VALUE(h));
             ++i;
         } else {
             h->in_pinned = 0;
@@ -288,14 +442,56 @@ void sp_cext_mark_roots(void) {
         }
     }
     for (size_t j = 0; j < globals_n; ++j) rb_gc_mark(*globals[j]);
+#ifdef SP_CEXT_DIRECT
+    /* The objects C holds by address, in every context: a running thread's, a
+       parked worker's, a suspended fiber's. Their owners change them only
+       under the CXL, which the collector holds. */
+    for (sp_cext_arena_blk *a = arena_all; a; a = a->next) {
+        for (size_t j = 0; j < a->n; ++j)
+            if (sp_cext_direct_value_p(a->entries[j])) rb_gc_mark(a->entries[j]);
+        if (sp_cext_direct_value_p(a->errinfo)) rb_gc_mark(a->errinfo);
+    }
+#endif
 }
+#ifdef SP_CEXT_DIRECT
+/* The arena travels with its context as the block itself, which stays in the
+ * collector's registry while the context is suspended. */
+void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
+    sp_cext_arena_blk *a = sp_cext_arena_cur;
+    ctx->entries = a == &arena_none ? NULL : a; ctx->length = a->n;
+    ctx->capacity = a->cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;
+    ctx->lock = sp_cext_cxl_depth;
+}
+void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
+    sp_cext_arena_cur = ctx->entries ? (sp_cext_arena_blk *)ctx->entries : &arena_none;
+    arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;
+#ifdef SP_THREADS
+    sp_cext_cxl_depth = ctx->lock;
+#endif
+}
+void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
+    sp_cext_arena_blk *a = ctx->entries;
+    if (a) {
+        for (size_t i = 0; i < a->n; ++i)
+            if (handle_value_p(a->entries[i])) handle_unpin(VALUE_HANDLE(a->entries[i]));
+        if (sp_cext_arena_cur == a) sp_cext_arena_cur = &arena_none;
+        arena_release(a);
+    }
+    if (ctx->errinfo && handle_value_p(ctx->errinfo)) handle_unpin(VALUE_HANDLE(ctx->errinfo));
+    memset(ctx, 0, sizeof(*ctx));
+}
+#else
 void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
     ctx->entries = arena; ctx->length = arena_n;
     ctx->capacity = arena_cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;
+    ctx->lock = sp_cext_cxl_depth;
 }
 void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
     arena = ctx->entries; arena_n = ctx->length;
     arena_cap = ctx->capacity; arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;
+#ifdef SP_THREADS
+    sp_cext_cxl_depth = ctx->lock;
+#endif
 }
 void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
     sp_cext_handle **entries = ctx->entries;
@@ -303,6 +499,7 @@ void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
     if (ctx->errinfo && !SPECIAL_CONST_P(ctx->errinfo)) handle_unpin((sp_cext_handle *)(uintptr_t)ctx->errinfo);
     free(entries); memset(ctx, 0, sizeof(*ctx));
 }
+#endif
 /* Called after the mark drains, before the sweep can recycle an address.
  * Canonical handles of live objects survive even without
  * a C root; the table itself must never keep those objects alive. */
@@ -331,14 +528,17 @@ static int live(sp_cext_handle *h, int full) {
             if (!owner || (const char *)owner + sizeof(struct sp_String_s) != (const char *)view)
                 return !full;
         } else {
-            return !full;
+            return 1;   /* a plain C literal: no marker byte, no owner */
         }
         const sp_gc_hdr *hdr = (const sp_gc_hdr *)owner - 1;
         return hdr->marked == sp_gc_mark_gen || (!full && hdr->old);
     }
     /* Heap liveness above is authoritative even on a GC generation wrap;
-       an old handle stamp must never retain a pointer the sweep will free. */
-    return h->marked == sp_gc_mark_gen;
+       an old handle stamp must never retain a pointer the sweep will free.
+       What is left names no collected object. A minor collection does not
+       scan an old holder again (a write-barrier-protected data object), so
+       there any mark since the last full collection, or by it, still counts. */
+    return h->marked == sp_gc_mark_gen || (!full && h->marked);
 }
 void sp_cext_sweep_handles(int full) {
     if (!capacity) return;
@@ -358,8 +558,6 @@ void sp_cext_sweep_handles(int full) {
                 handle_free(h);
                 table[i] = NULL;
                 --count;
-            } else {
-                h->marked = 0;
             }
         }
         rehash(target);
@@ -381,7 +579,6 @@ void sp_cext_sweep_handles(int full) {
             --count;
             delete_at(i);
         } else {
-            h->marked = 0;
             ++step;
         }
     }

@@ -162,6 +162,23 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
 
+  # The archive is optimized, and an optimizer names libc helpers the source does not: clang's bcmp for a memcmp tested against zero.
+  File.write(a, '#include "ruby.h"' + "\n#include <string.h>\nextern int same(const char *, const char *, size_t); void Init_sample(void) { if (same(\"ab\", \"ab\", 2)) rb_define_module(\"Helper\"); }\n")
+  File.write(b, "#include <string.h>\nint same(const char *x, const char *y, size_t n) { return memcmp(x, y, n) == 0; }\n")
+  [ENV.fetch("CC", "cc"), *%w[gcc clang].select { |cc| system("command -v #{cc} >/dev/null 2>&1") }].uniq.each do |cc|
+    check(CextRecord.record(**options.merge(sources: [a,b], cc: cc))["definitions"].first["path"] == "Helper", "an optimizer's libc substitute (#{cc})")
+  end
+
+  # A name only another platform's libc has is an import when a library given with `libs:` supplies it.
+  unless RUBY_PLATFORM.include?("darwin")
+    compat = File.join(dir, "compat.c")
+    File.write(compat, "#include <string.h>\nvoid memset_pattern4(void *to, const void *from, size_t n) { for (size_t i = 0; i < n; i++) ((char *)to)[i] = ((const char *)from)[i & 3]; }\n")
+    library = File.join(dir, "libcompat.a")
+    check(system(*Shellwords.split(ENV.fetch("CC", "cc")), "-c", compat, "-o", File.join(dir, "compat.o")) && system("ar", "rcs", library, File.join(dir, "compat.o")), "building a compatibility library")
+    File.write(a, '#include "ruby.h"' + "\nvoid memset_pattern4(void *, const void *, size_t); static VALUE fill(VALUE self) { char b[8]; memset_pattern4(b, \"abcd\", 8); return rb_str_new(b, 8); } void Init_sample(void) { rb_define_method(rb_cString, \"fill\", fill, 0); }\n")
+    check(CextRecord.record(**options.merge(sources: [a], libs: [library]))["definitions"].any? { |d| d["name"] == "fill" }, "a compatibility library's helper")
+  end
+
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")
   prologue = "#if defined(__APPLE__)\n#define SYMBOL(name) _##name\n#else\n#define SYMBOL(name) name\n#endif\n"
