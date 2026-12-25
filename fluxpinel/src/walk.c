@@ -2521,6 +2521,14 @@ static SP_NOINLINE sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, Fx
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
   sp_RbVal v;
   int tried = 0;
+  /* the method of the program that the cache of the node keeps, as
+     fx_call_cached finds it: no arm before that one takes such a call */
+  const sp_RbVal self = c->receiver ? slots[0] : f->self;
+  if (cc->gen == fx_methods_gen && cc->m && cc->m->kind == FX_M_DEF && !cc->on_class && fx_is_fx_object(self) &&
+      cc->cls_id == self.cls_id && (!c->receiver || cc->m->vis == FX_VIS_PUBLIC) && SP_LIKELY(!fx_tp_on) &&
+      !(fx_singletons && fx_singleton_of(self, 0)) && SP_LIKELY(!L.nusing || cc->no_using == L.nusing))
+    v = fx_invoke_b(cc->m, self, argc, argv, NULL);
+  else
   if (SP_UNLIKELY(L.nusing && cc->no_using != L.nusing) || !c->receiver ||
       SP_UNLIKELY(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) ||
       !(tried = 1, fx_fast_call(slots[0], sym, argc, argv, &v)))
@@ -2621,8 +2629,8 @@ static SP_NOINLINE sp_RbVal fx_call_op(FxFrame *f, const pm_call_node_t *c, FxCa
 static SP_NOINLINE sp_RbVal fx_call_read(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc) {
   const sp_RbVal r = fx_eval(f, c->receiver);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-  if (cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class && fx_is_fx_object(r) &&
-      cc->cls_id == r.cls_id && cc->gen == fx_methods_gen && !(fx_singletons && fx_singleton_of(r, 0)) &&
+  if (cc->gen == fx_methods_gen && cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class &&
+      fx_is_fx_object(r) && cc->cls_id == r.cls_id && !(fx_singletons && fx_singleton_of(r, 0)) &&
       (!L.nusing || cc->no_using == L.nusing) && SP_LIKELY(!(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)))) {
     L.kwhash = NULL;
     f->fs->tr[f->depth].at = (const pm_node_t *)c;
