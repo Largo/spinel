@@ -84,17 +84,40 @@ so the case makes sure of the kind.
 
 The trees themselves are most of the memory of a large program. After the
 parse of a required file, and before it runs, `fx_defs_drop` (`src/load.c`)
-frees the body of each def of 200 bytes or more. `fx_def_body(d)` answers
-the body, and at the first use parses the def alone again, in its place in
-the source text, so the locations stay the same. The nodes get new ids.
-The def keeps its body when it has no `end` on a line of its own (the text
-of a heredoc could be behind it), when its receiver is in parentheses (a
-`next` in there needs the block around the def), or when it holds a
-flip-flop, whose number counts those of the file, or a constant under
-`shareable_constant_value`. The main script, an `eval` and the prelude keep all.
+frees the body of each def. `fx_def_body(d)` answers the body, and at the
+first use parses the def alone again, in its place in the source text, so
+the locations stay the same. The nodes get new ids. The def keeps its body
+in these cases:
 
-Discourse with its 48 plugins takes 810 MB after the boot; it took 992 to
-1000 MB before these two measures.
+- It has no `end` (`def x = 1`), or its `end` is not the first word of its
+  line and the def has a `<<`: the text of a heredoc could be behind it.
+- Its receiver is in parentheses: a `next` in there needs the block around
+  the def.
+- It holds a flip-flop, whose number counts those of the file, or a
+  constant under `shareable_constant_value`.
+
+### 2.2 The code of a file that ran
+
+The top level of a required file and its class bodies run once. When the
+file has run, `fx_ran_drop` (`src/load.c`) frees their nodes, and the
+chunks of the side table that have no other node. These stay:
+
+- Each def, and each block or lambda that a Proc has: `fx_block_proc`
+  marks its node (`FX_BLOCK_KEPT`), and it can run at any time.
+- The node of a class, a module or a block, with no children: it has the
+  list of the local variables, which a frame that a Proc or a Binding
+  keeps still names.
+- The whole tree of a file that holds a flip-flop, that raised, or where a
+  NameError was raised: the mark under its source reads the statement.
+
+So a struct that lives longer than the call must not keep a node, unless
+it is a def or the block of a Proc. A place in the source is a pointer to
+its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as the text stays.
+A cache by node goes into the side table and not into a table by address.
+The main script, a `load`, an `eval` and the prelude keep their trees.
+
+Discourse with its 48 plugins takes 660 MB after the boot. It took 805 MB
+when only the larger defs were dropped, and 1000 MB before that.
 
 ## 3. The records
 
