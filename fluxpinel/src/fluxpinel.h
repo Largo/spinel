@@ -165,6 +165,7 @@ typedef struct FxClass {
   sp_int inst_id;                   /* the id that an instance carries: cls_id for a Fluxpinel
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
+  unsigned uid;                     /* its number in the lookup caches (fx_class_changed) */
   int is_module;
   int by_program;                   /* a class or module statement, or Class.new and its kin, of the program made it */
   struct FxClass *super;          /* NULL for BasicObject and for a module */
@@ -188,11 +189,11 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
-  unsigned new_gen;                 /* fx_methods_gen when `new` with new_argc arguments and no
-                                       block was found to be the plain one: fx_cext_allocate, then
-                                       new_init (fx_new_plain); 0 never hits */
-  int new_argc;
-  unsigned eqq_gen;                 /* fx_methods_gen when k === x was found to be the plain one: fx_is_a */
+  unsigned new_gen;                 /* fx_lookup_gen when `new` with a count of arguments of new_argcs (a
+                                       bit for each) and no block was found to be the plain one:
+                                       fx_cext_allocate, then new_init (fx_new_plain); 0 never hits */
+  uint32_t new_argcs;
+  unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a */
   FxMethod *new_init;               /* the initialize of the program, or NULL */
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
                                        the kind of a subclass of one (fx_queue_kind) */
@@ -233,6 +234,7 @@ typedef struct FxClass {
   int nprocs, procs_cap;
   uint8_t pinned;                   /* something else names the class from C: the object and the class stay */
   uint8_t fast;                     /* counted in fx_fast_singletons */
+  uint8_t under;                    /* a singleton class that is the superclass of another one */
   struct FxClass *next_dead;        /* the next class whose object is freed, or whose memory waits for a new one */
   sp_RbVal ivar_obj;                /* the hidden object with the ivars of the class value; nil for none */
   struct FxClass *attached;       /* the singleton class of a class M (fx_meta_of): M,
@@ -516,7 +518,7 @@ typedef struct {
   int no_using;     /* L.nusing when no refinement was active at the call:
                        the call skips the refinements while L.nusing is
                        the same; 0 never hits */
-  unsigned gen;     /* fx_methods_gen of the lookup; 0 never hits */
+  unsigned gen;     /* fx_lookup_gen of the lookup; 0 never hits */
   FxMethod *m;      /* the method of cls_id, or NULL */
 } FxCallCache;
 
@@ -616,8 +618,9 @@ typedef struct {
                             missed (FX_MISS_*), for a super from the hook */
   int nusing;            /* the refinements active in all files: zero means no
                             call looks for one */
-  uint64_t undefs[16];   /* a bit for each name that an undef entry of a table has (fx_undef_mark):
+  uint64_t *undefs;      /* a bit for each name that an undef entry of a table has (fx_undef_mark):
                             a call of any other name looks for no undef */
+  size_t undefs_words;
 } Fluxpinel;
 
 static Fluxpinel L;
@@ -685,7 +688,8 @@ static struct {
   sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
     length, bang, nilp, emptyp, first, last, keyp, pushw,
     newm, isap, kindp, equalp, has_keyp, includep, memberp, del, bytesize, getbyte, setbyte, startp, endp, cmp,
-    succ, pred, pos, pow, each, each_wi, map, select, reject, times, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift;
+    succ, pred, pos, pow, each, each_wi, map, select, reject, times, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift,
+    klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp;
 } fx_ops;
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
@@ -728,6 +732,8 @@ static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, s
                         sp_RbVal *out);
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
+static sp_RbVal fx_thread_box(sp_thread *t);   /* fiber.c */
+static int fx_object_fallback_ok(sp_RbVal recv, const char *name);   /* builtin.c */
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static FxSource *fx_source_at(const uint8_t *at);
 static int fx_line_at(const uint8_t *at);
