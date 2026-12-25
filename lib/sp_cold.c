@@ -10422,6 +10422,16 @@ sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, con
   return f;
 }
 
+/* The mode of a descriptor's handle as a String: "" for none (the
+   descriptor's own), and that of a flag word. */
+const char *sp_io_fd_mode_arg(sp_RbVal mode) {
+  if (mode.tag == SP_TAG_NIL) return SPL("");
+  if (sp_rbval_is_string(mode)) return sp_rbval_string_bytes(mode);
+  if (mode.tag != SP_TAG_INT) return sp_poly_arg_str_chk_slow(mode);
+  const char *m = sp_io_fdopen_mode((int)mode.v.i);
+  return sp_str_from_bytes(m, strlen(m));
+}
+
 /* The readiness family and IO.select both run on select(2), which is what
    CRuby's IO.select is: its exceptfds set is the only portable spelling of
    "priority". poll(2)'s POLLPRI is not -- macOS raises it for ordinary readable

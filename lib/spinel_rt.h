@@ -13847,6 +13847,18 @@ static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, s
   if (mode.tag == SP_TAG_NIL) return sp_File_open_perm(path, "r", perm);
   return sp_File_open_perm(path, sp_poly_arg_str_chk(mode), perm);
 }
+/* File.new and File.open whose first operand only the run time knows: an
+   Integer is a descriptor and everything else a path. */
+static SP_O0_INLINE sp_File *sp_File_open_any(sp_RbVal what, sp_RbVal mode, sp_oint perm) {
+  SP_GC_ROOT_RBVAL(what); SP_GC_ROOT_RBVAL(mode);
+  if (what.tag == SP_TAG_INT) return sp_File_for_fd_path(what.v.i, sp_io_fd_mode_arg(mode), 1, NULL);
+  return sp_File_open_val(sp_poly_arg_path(what), mode, perm);
+}
+static SP_O0_INLINE sp_File *sp_File_open_any_opts(sp_RbVal what, sp_RbVal mode, sp_oint perm, sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(what); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(opts);
+  if (what.tag == SP_TAG_INT) return sp_File_for_fd_opts(what.v.i, mode, opts);
+  return sp_File_open_opts(sp_poly_arg_path(what), mode, perm, opts);
+}
 /* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
    (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
    File::Stat this backend models (#2775, #2790). */

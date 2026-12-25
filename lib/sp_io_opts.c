@@ -154,8 +154,17 @@ sp_File *sp_io_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts) {
     if (mode.tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "mode specified twice");
     mode = v;
   }
-  const char *m = mode.tag == SP_TAG_NIL ? "" : sp_rbval_is_string(mode) ? sp_rbval_string_bytes(mode) : sp_poly_arg_str_chk_slow(mode);
-  return sp_File_apply_opts(sp_io_for_fd_as(fd, m, !(ac.tag == SP_TAG_BOOL && !ac.v.b), 0), opts, 1);
+  return sp_File_apply_opts(sp_io_for_fd_as(fd, sp_io_fd_mode_arg(mode), !(ac.tag == SP_TAG_BOOL && !ac.v.b), 0), opts, 1);
+}
+/* File.new(fd, mode, **opts): the same, named by path: */
+sp_File *sp_File_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(opts);
+  sp_RbVal pv = opt_get(opts, "path");
+  const char *path = pv.tag == SP_TAG_NIL ? NULL : sp_str_keep(sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : sp_poly_arg_str_chk_slow(pv));
+  SP_GC_ROOT_STR(path);
+  sp_File *f = sp_io_for_fd_opts(fd, mode, opts);
+  if (path) { sp_gc_wb(f); f->path = path; f->is_file = 1; }
+  return f;
 }
 /* File.read(path[, length[, offset]], **opts) */
 const char *sp_file_read_opts(const char *path, sp_oint len, sp_oint off, sp_RbVal opts) {

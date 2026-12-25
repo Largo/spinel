@@ -4094,6 +4094,7 @@ file_open_block_closes_on_every_exit
 file_open_block_next
 file_open_block_program_close_super
 file_open_block_value
+file_open_descriptor
 file_open_encoding_cvar_unset
 file_open_flag_constants
 file_open_param_captured_by_proc

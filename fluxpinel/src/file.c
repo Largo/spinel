@@ -1545,7 +1545,7 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
      write-only descriptor would fail to open */
   sp_RbVal mv = n == 2 ? argv[1] : kw.tag != SP_TAG_NIL ? sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(kw), sp_box_sym(sp_sym_intern("mode"))) : sp_box_nil();
-  const char *mode = n == 2 || fx_is_string(mv) ? sp_poly_arg_str_chk(mv) : fx_fd_mode(fd);
+  const char *mode = mv.tag == SP_TAG_NIL ? fx_fd_mode(fd) : sp_io_fd_mode_arg(mv);
   SP_GC_ROOT_STR(mode);
   /* path: is read before the descriptor is taken, so one that is no String
      leaves the caller's descriptor alone, as in CRuby */

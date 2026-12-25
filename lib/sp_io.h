@@ -681,6 +681,8 @@ static inline sp_bool sp_File_reads_binary(sp_File *f) {
 /* File.open(path, encoding: e): 1 UTF-8, 2 ASCII-8BIT */
 sp_File *sp_File_with_enc(sp_File *f, int e);
 sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, const char *path);   /* File.new(fd, path:) */
+sp_File *sp_File_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts);   /* File.new(fd, mode, **opts) */
+const char *sp_io_fd_mode_arg(sp_RbVal mode);
 sp_File *sp_File_reopen_io(sp_File *f, sp_File *other);
 sp_File *sp_File_dup(sp_File *f, int keep_frozen);
 const char *sp_io_fd_mode(int fd);

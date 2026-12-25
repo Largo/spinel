@@ -1,0 +1,25 @@
+mode: ["café\n", #<Encoding:ISO-8859-1>, nil]
+encoding: ["café\n", #<Encoding:ISO-8859-1>, nil]
+external: ["caf\xE9\n", #<Encoding:ISO-8859-1>, "x"]
+binary: ["caf\xE9\n", #<Encoding:BINARY (ASCII-8BIT)>]
+binmode: ["caf\xE9\n", #<Encoding:BINARY (ASCII-8BIT)>]
+flags: "caf\xE9\n"
+open: "café\n"
+open encoding: "café\n"
+open no block: ["caf\xE9\n", nil]
+mixed: ["café\n", nil]
+mixed alone: ["caf\xE9\n", #<Encoding:UTF-8>]
+mixed flags: "caf\xE9\n"
+mixed encoding: "café\n"
+mixed path:: ["caf\xE9\n", "yy"]
+mixed open: "café\n"
+path: ["café\n", true]
+path alone: ["caf\xE9\n", true]
+path flags: "caf\xE9\n"
+path encoding: "café\n"
+path perm: 1
+path write: 1
+written: "\xE9"
+closed: Errno::EBADF: Bad file descriptor
+word: TypeError: no implicit conversion of Symbol into String
+nil: TypeError: no implicit conversion of nil into String
