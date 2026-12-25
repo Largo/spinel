@@ -1,0 +1,714 @@
+l1 concat l1: ["h\xE9h\xE9z", #<Encoding:ISO-8859-1>, 5]
+l1 concat z l1: ["h\xE9zh\xE9", #<Encoding:ISO-8859-1>, 5]
+l1 prepend l1: ["h\xE9zh\xE9", #<Encoding:ISO-8859-1>, 5]
+l1 prepend1 l1: ["h\xE9h\xE9", #<Encoding:ISO-8859-1>, 4]
+l1 << l1: ["h\xE9h\xE9", #<Encoding:ISO-8859-1>, 4]
+l1 + l1: ["h\xE9h\xE9", #<Encoding:ISO-8859-1>, 4]
+l1 insert l1: ["h\xE9h\xE9", #<Encoding:ISO-8859-1>, 4]
+l1 []= l1: ["h\xE9\xE9", #<Encoding:ISO-8859-1>, 3]
+l1 replace l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 join l1: ["h\xE9h\xE9", #<Encoding:ISO-8859-1>, 4]
+l1 join sep l1: ["h\xE9h\xE9h\xE9", #<Encoding:ISO-8859-1>, 6]
+l1 center l1: ["h\xE9h\xE9h\xE9", #<Encoding:ISO-8859-1>, 6]
+l1 tr l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 delete l1: ["", #<Encoding:ISO-8859-1>, 0]
+l1 index l1: [0, true, true, true, 2]
+l1 partition l1: [["", #<Encoding:ISO-8859-1>], ["h\xE9", #<Encoding:ISO-8859-1>], ["", #<Encoding:ISO-8859-1>]]
+l1 split l1: []
+l1 sub l1: ["h\xE9", #<Encoding:ISO-8859-1>]
+l1 format l1: ["h\xE9h\xE9", #<Encoding:ISO-8859-1>]
+l1 == l1: [true, true, Integer, #<Encoding:ISO-8859-1>]
+l1 concat l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 concat z l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 prepend l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 prepend1 l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 << l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 + l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 insert l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 []= l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 replace l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l1 join l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 join sep l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 center l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 tr l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 delete l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 index l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 partition l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 split l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 sub l2: ["h\xE9", #<Encoding:ISO-8859-1>]
+l1 format l2: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and ISO-8859-2
+l1 == l2: [false, false, Integer, nil]
+l1 concat sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 concat z sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 prepend sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 prepend1 sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 << sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 + sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 insert sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 []= sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 replace sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+l1 join sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 join sep sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 center sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 tr sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 delete sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 index sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 partition sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 split sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 sub sj: ["h\xE9", #<Encoding:ISO-8859-1>]
+l1 format sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+l1 == sj: [false, false, Integer, nil]
+l1 concat u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 concat z u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 prepend u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 prepend1 u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 << u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 + u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 insert u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 []= u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 replace u: ["ü", #<Encoding:UTF-8>, 1]
+l1 join u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 join sep u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 center u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 tr u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 delete u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 index u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 partition u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 split u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 sub u: ["h\xE9", #<Encoding:ISO-8859-1>]
+l1 format u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+l1 == u: [false, false, Integer, nil]
+l1 concat a: ["h\xE9abz", #<Encoding:ISO-8859-1>, 5]
+l1 concat z a: ["h\xE9zab", #<Encoding:ISO-8859-1>, 5]
+l1 prepend a: ["abzh\xE9", #<Encoding:ISO-8859-1>, 5]
+l1 prepend1 a: ["abh\xE9", #<Encoding:ISO-8859-1>, 4]
+l1 << a: ["h\xE9ab", #<Encoding:ISO-8859-1>, 4]
+l1 + a: ["h\xE9ab", #<Encoding:ISO-8859-1>, 4]
+l1 insert a: ["h\xE9ab", #<Encoding:ISO-8859-1>, 4]
+l1 []= a: ["ab\xE9", #<Encoding:ISO-8859-1>, 3]
+l1 replace a: ["ab", #<Encoding:UTF-8>, 2]
+l1 join a: ["h\xE9ab", #<Encoding:ISO-8859-1>, 4]
+l1 join sep a: ["h\xE9abh\xE9", #<Encoding:ISO-8859-1>, 6]
+l1 center a: ["abh\xE9ab", #<Encoding:ISO-8859-1>, 6]
+l1 tr a: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 delete a: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 index a: [nil, false, false, false, 0]
+l1 partition a: [["h\xE9", #<Encoding:ISO-8859-1>], ["", #<Encoding:ISO-8859-1>], ["", #<Encoding:ISO-8859-1>]]
+l1 split a: [["h\xE9", #<Encoding:ISO-8859-1>]]
+l1 sub a: ["h\xE9", #<Encoding:ISO-8859-1>]
+l1 format a: ["h\xE9ab", #<Encoding:ISO-8859-1>]
+l1 == a: [false, false, Integer, #<Encoding:ISO-8859-1>]
+l1 concat e: ["h\xE9z", #<Encoding:ISO-8859-1>, 3]
+l1 concat z e: ["h\xE9z", #<Encoding:ISO-8859-1>, 3]
+l1 prepend e: ["zh\xE9", #<Encoding:ISO-8859-1>, 3]
+l1 prepend1 e: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 << e: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 + e: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 insert e: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 []= e: ["\xE9", #<Encoding:ISO-8859-1>, 1]
+l1 replace e: ["", #<Encoding:UTF-8>, 0]
+l1 join e: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 join sep e: ["h\xE9h\xE9", #<Encoding:ISO-8859-1>, 4]
+l1 tr e: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 delete e: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l1 index e: [0, true, true, true, 0]
+l1 partition e: [["", #<Encoding:ISO-8859-1>], ["", #<Encoding:UTF-8>], ["h\xE9", #<Encoding:ISO-8859-1>]]
+l1 split e: [["h", #<Encoding:ISO-8859-1>], ["\xE9", #<Encoding:ISO-8859-1>]]
+l1 sub e: ["h\xE9", #<Encoding:ISO-8859-1>]
+l1 format e: ["h\xE9", #<Encoding:ISO-8859-1>]
+l1 == e: [false, false, Integer, #<Encoding:ISO-8859-1>]
+l2 concat l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 concat z l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 prepend l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 prepend1 l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 << l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 + l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 insert l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 []= l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 replace l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+l2 join l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 join sep l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 center l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 tr l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 delete l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 index l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 partition l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 split l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 sub l1: ["\xB3", #<Encoding:ISO-8859-2>]
+l2 format l1: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and ISO-8859-1
+l2 == l1: [false, false, Integer, nil]
+l2 concat l2: ["\xB3\xB3z", #<Encoding:ISO-8859-2>, 3]
+l2 concat z l2: ["\xB3z\xB3", #<Encoding:ISO-8859-2>, 3]
+l2 prepend l2: ["\xB3z\xB3", #<Encoding:ISO-8859-2>, 3]
+l2 prepend1 l2: ["\xB3\xB3", #<Encoding:ISO-8859-2>, 2]
+l2 << l2: ["\xB3\xB3", #<Encoding:ISO-8859-2>, 2]
+l2 + l2: ["\xB3\xB3", #<Encoding:ISO-8859-2>, 2]
+l2 insert l2: ["\xB3\xB3", #<Encoding:ISO-8859-2>, 2]
+l2 []= l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 replace l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 join l2: ["\xB3\xB3", #<Encoding:ISO-8859-2>, 2]
+l2 join sep l2: ["\xB3\xB3\xB3", #<Encoding:ISO-8859-2>, 3]
+l2 center l2: ["\xB3\xB3\xB3\xB3\xB3\xB3", #<Encoding:ISO-8859-2>, 6]
+l2 tr l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 delete l2: ["", #<Encoding:ISO-8859-2>, 0]
+l2 index l2: [0, true, true, true, 1]
+l2 partition l2: [["", #<Encoding:ISO-8859-2>], ["\xB3", #<Encoding:ISO-8859-2>], ["", #<Encoding:ISO-8859-2>]]
+l2 split l2: []
+l2 sub l2: ["\xB3", #<Encoding:ISO-8859-2>]
+l2 format l2: ["\xB3\xB3", #<Encoding:ISO-8859-2>]
+l2 == l2: [true, true, Integer, #<Encoding:ISO-8859-2>]
+l2 concat sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 concat z sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 prepend sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 prepend1 sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 << sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 + sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 insert sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 []= sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 replace sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+l2 join sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 join sep sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 center sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 tr sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 delete sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 index sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 partition sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 split sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 sub sj: ["\xB3", #<Encoding:ISO-8859-2>]
+l2 format sj: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and Shift_JIS
+l2 == sj: [false, false, Integer, nil]
+l2 concat u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 concat z u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 prepend u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 prepend1 u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 << u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 + u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 insert u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 []= u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 replace u: ["ü", #<Encoding:UTF-8>, 1]
+l2 join u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 join sep u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 center u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 tr u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 delete u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 index u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 partition u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 split u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 sub u: ["\xB3", #<Encoding:ISO-8859-2>]
+l2 format u: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-2 and UTF-8
+l2 == u: [false, false, Integer, nil]
+l2 concat a: ["\xB3abz", #<Encoding:ISO-8859-2>, 4]
+l2 concat z a: ["\xB3zab", #<Encoding:ISO-8859-2>, 4]
+l2 prepend a: ["abz\xB3", #<Encoding:ISO-8859-2>, 4]
+l2 prepend1 a: ["ab\xB3", #<Encoding:ISO-8859-2>, 3]
+l2 << a: ["\xB3ab", #<Encoding:ISO-8859-2>, 3]
+l2 + a: ["\xB3ab", #<Encoding:ISO-8859-2>, 3]
+l2 insert a: ["\xB3ab", #<Encoding:ISO-8859-2>, 3]
+l2 []= a: ["ab", #<Encoding:ISO-8859-2>, 2]
+l2 replace a: ["ab", #<Encoding:UTF-8>, 2]
+l2 join a: ["\xB3ab", #<Encoding:ISO-8859-2>, 3]
+l2 join sep a: ["\xB3ab\xB3", #<Encoding:ISO-8859-2>, 4]
+l2 center a: ["ab\xB3aba", #<Encoding:ISO-8859-2>, 6]
+l2 tr a: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 delete a: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 index a: [nil, false, false, false, 0]
+l2 partition a: [["\xB3", #<Encoding:ISO-8859-2>], ["", #<Encoding:ISO-8859-2>], ["", #<Encoding:ISO-8859-2>]]
+l2 split a: [["\xB3", #<Encoding:ISO-8859-2>]]
+l2 sub a: ["\xB3", #<Encoding:ISO-8859-2>]
+l2 format a: ["\xB3ab", #<Encoding:ISO-8859-2>]
+l2 == a: [false, false, Integer, #<Encoding:ISO-8859-2>]
+l2 concat e: ["\xB3z", #<Encoding:ISO-8859-2>, 2]
+l2 concat z e: ["\xB3z", #<Encoding:ISO-8859-2>, 2]
+l2 prepend e: ["z\xB3", #<Encoding:ISO-8859-2>, 2]
+l2 prepend1 e: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 << e: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 + e: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 insert e: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 []= e: ["", #<Encoding:ISO-8859-2>, 0]
+l2 replace e: ["", #<Encoding:UTF-8>, 0]
+l2 join e: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 join sep e: ["\xB3\xB3", #<Encoding:ISO-8859-2>, 2]
+l2 tr e: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 delete e: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+l2 index e: [0, true, true, true, 0]
+l2 partition e: [["", #<Encoding:ISO-8859-2>], ["", #<Encoding:UTF-8>], ["\xB3", #<Encoding:ISO-8859-2>]]
+l2 split e: [["\xB3", #<Encoding:ISO-8859-2>]]
+l2 sub e: ["\xB3", #<Encoding:ISO-8859-2>]
+l2 format e: ["\xB3", #<Encoding:ISO-8859-2>]
+l2 == e: [false, false, Integer, #<Encoding:ISO-8859-2>]
+sj concat l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj concat z l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj prepend l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj prepend1 l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj << l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj + l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj insert l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj []= l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj replace l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+sj join l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj join sep l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj center l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj tr l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj delete l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj index l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj partition l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj split l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj sub l1: ["\x{93FA}", #<Encoding:Shift_JIS>]
+sj format l1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-1
+sj == l1: [false, false, Integer, nil]
+sj concat l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj concat z l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj prepend l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj prepend1 l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj << l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj + l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj insert l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj []= l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj replace l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+sj join l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj join sep l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj center l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj tr l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj delete l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj index l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj partition l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj split l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj sub l2: ["\x{93FA}", #<Encoding:Shift_JIS>]
+sj format l2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and ISO-8859-2
+sj == l2: [false, false, Integer, nil]
+sj concat sj: ["\x{93FA}\x{93FA}z", #<Encoding:Shift_JIS>, 3]
+sj concat z sj: ["\x{93FA}z\x{93FA}", #<Encoding:Shift_JIS>, 3]
+sj prepend sj: ["\x{93FA}z\x{93FA}", #<Encoding:Shift_JIS>, 3]
+sj prepend1 sj: ["\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 2]
+sj << sj: ["\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 2]
+sj + sj: ["\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 2]
+sj insert sj: ["\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 2]
+sj []= sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj replace sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj join sj: ["\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 2]
+sj join sep sj: ["\x{93FA}\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 3]
+sj center sj: ["\x{93FA}\x{93FA}\x{93FA}\x{93FA}\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 6]
+sj tr sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj delete sj: ["", #<Encoding:Shift_JIS>, 0]
+sj index sj: [0, true, true, true, 1]
+sj partition sj: [["", #<Encoding:Shift_JIS>], ["\x{93FA}", #<Encoding:Shift_JIS>], ["", #<Encoding:Shift_JIS>]]
+sj split sj: []
+sj sub sj: ["\x{93FA}", #<Encoding:Shift_JIS>]
+sj format sj: ["\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>]
+sj == sj: [true, true, Integer, #<Encoding:Shift_JIS>]
+sj concat u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj concat z u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj prepend u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj prepend1 u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj << u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj + u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj insert u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj []= u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj replace u: ["ü", #<Encoding:UTF-8>, 1]
+sj join u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj join sep u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj center u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj tr u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj delete u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj index u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj partition u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj split u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj sub u: ["\x{93FA}", #<Encoding:Shift_JIS>]
+sj format u: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sj == u: [false, false, Integer, nil]
+sj concat a: ["\x{93FA}abz", #<Encoding:Shift_JIS>, 4]
+sj concat z a: ["\x{93FA}zab", #<Encoding:Shift_JIS>, 4]
+sj prepend a: ["abz\x{93FA}", #<Encoding:Shift_JIS>, 4]
+sj prepend1 a: ["ab\x{93FA}", #<Encoding:Shift_JIS>, 3]
+sj << a: ["\x{93FA}ab", #<Encoding:Shift_JIS>, 3]
+sj + a: ["\x{93FA}ab", #<Encoding:Shift_JIS>, 3]
+sj insert a: ["\x{93FA}ab", #<Encoding:Shift_JIS>, 3]
+sj []= a: ["ab", #<Encoding:Shift_JIS>, 2]
+sj replace a: ["ab", #<Encoding:UTF-8>, 2]
+sj join a: ["\x{93FA}ab", #<Encoding:Shift_JIS>, 3]
+sj join sep a: ["\x{93FA}ab\x{93FA}", #<Encoding:Shift_JIS>, 4]
+sj center a: ["ab\x{93FA}aba", #<Encoding:Shift_JIS>, 6]
+sj tr a: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj delete a: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj index a: [nil, false, false, false, 0]
+sj partition a: [["\x{93FA}", #<Encoding:Shift_JIS>], ["", #<Encoding:Shift_JIS>], ["", #<Encoding:Shift_JIS>]]
+sj split a: [["\x{93FA}", #<Encoding:Shift_JIS>]]
+sj sub a: ["\x{93FA}", #<Encoding:Shift_JIS>]
+sj format a: ["\x{93FA}ab", #<Encoding:Shift_JIS>]
+sj == a: [false, false, Integer, #<Encoding:Shift_JIS>]
+sj concat e: ["\x{93FA}z", #<Encoding:Shift_JIS>, 2]
+sj concat z e: ["\x{93FA}z", #<Encoding:Shift_JIS>, 2]
+sj prepend e: ["z\x{93FA}", #<Encoding:Shift_JIS>, 2]
+sj prepend1 e: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj << e: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj + e: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj insert e: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj []= e: ["", #<Encoding:Shift_JIS>, 0]
+sj replace e: ["", #<Encoding:UTF-8>, 0]
+sj join e: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj join sep e: ["\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 2]
+sj tr e: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj delete e: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+sj index e: [0, true, true, true, 0]
+sj partition e: [["", #<Encoding:Shift_JIS>], ["", #<Encoding:UTF-8>], ["\x{93FA}", #<Encoding:Shift_JIS>]]
+sj split e: [["\x{93FA}", #<Encoding:Shift_JIS>]]
+sj sub e: ["\x{93FA}", #<Encoding:Shift_JIS>]
+sj format e: ["\x{93FA}", #<Encoding:Shift_JIS>]
+sj == e: [false, false, Integer, #<Encoding:Shift_JIS>]
+u concat l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u concat z l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u prepend l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u prepend1 l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u << l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u + l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u insert l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u []= l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u replace l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+u join l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u join sep l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u center l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u tr l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u delete l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u index l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u partition l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u split l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u sub l1: ["ü", #<Encoding:UTF-8>]
+u format l1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-1
+u == l1: [false, false, Integer, nil]
+u concat l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u concat z l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u prepend l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u prepend1 l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u << l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u + l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u insert l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u []= l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u replace l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+u join l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u join sep l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u center l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u tr l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u delete l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u index l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u partition l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u split l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u sub l2: ["ü", #<Encoding:UTF-8>]
+u format l2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and ISO-8859-2
+u == l2: [false, false, Integer, nil]
+u concat sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u concat z sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u prepend sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u prepend1 sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u << sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u + sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u insert sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u []= sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u replace sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+u join sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u join sep sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u center sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u tr sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u delete sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u index sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u partition sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u split sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u sub sj: ["ü", #<Encoding:UTF-8>]
+u format sj: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+u == sj: [false, false, Integer, nil]
+u concat u: ["üüz", #<Encoding:UTF-8>, 3]
+u concat z u: ["üzü", #<Encoding:UTF-8>, 3]
+u prepend u: ["üzü", #<Encoding:UTF-8>, 3]
+u prepend1 u: ["üü", #<Encoding:UTF-8>, 2]
+u << u: ["üü", #<Encoding:UTF-8>, 2]
+u + u: ["üü", #<Encoding:UTF-8>, 2]
+u insert u: ["üü", #<Encoding:UTF-8>, 2]
+u []= u: ["ü", #<Encoding:UTF-8>, 1]
+u replace u: ["ü", #<Encoding:UTF-8>, 1]
+u join u: ["üü", #<Encoding:UTF-8>, 2]
+u join sep u: ["üüü", #<Encoding:UTF-8>, 3]
+u center u: ["üüüüüü", #<Encoding:UTF-8>, 6]
+u tr u: ["ü", #<Encoding:UTF-8>, 1]
+u delete u: ["", #<Encoding:UTF-8>, 0]
+u index u: [0, true, true, true, 1]
+u partition u: [["", #<Encoding:UTF-8>], ["ü", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+u split u: []
+u sub u: ["ü", #<Encoding:UTF-8>]
+u format u: ["üü", #<Encoding:UTF-8>]
+u == u: [true, true, Integer, #<Encoding:UTF-8>]
+u concat a: ["üabz", #<Encoding:UTF-8>, 4]
+u concat z a: ["üzab", #<Encoding:UTF-8>, 4]
+u prepend a: ["abzü", #<Encoding:UTF-8>, 4]
+u prepend1 a: ["abü", #<Encoding:UTF-8>, 3]
+u << a: ["üab", #<Encoding:UTF-8>, 3]
+u + a: ["üab", #<Encoding:UTF-8>, 3]
+u insert a: ["üab", #<Encoding:UTF-8>, 3]
+u []= a: ["ab", #<Encoding:UTF-8>, 2]
+u replace a: ["ab", #<Encoding:UTF-8>, 2]
+u join a: ["üab", #<Encoding:UTF-8>, 3]
+u join sep a: ["üabü", #<Encoding:UTF-8>, 4]
+u center a: ["abüaba", #<Encoding:UTF-8>, 6]
+u tr a: ["ü", #<Encoding:UTF-8>, 1]
+u delete a: ["ü", #<Encoding:UTF-8>, 1]
+u index a: [nil, false, false, false, 0]
+u partition a: [["ü", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+u split a: [["ü", #<Encoding:UTF-8>]]
+u sub a: ["ü", #<Encoding:UTF-8>]
+u format a: ["üab", #<Encoding:UTF-8>]
+u == a: [false, false, Integer, #<Encoding:UTF-8>]
+u concat e: ["üz", #<Encoding:UTF-8>, 2]
+u concat z e: ["üz", #<Encoding:UTF-8>, 2]
+u prepend e: ["zü", #<Encoding:UTF-8>, 2]
+u prepend1 e: ["ü", #<Encoding:UTF-8>, 1]
+u << e: ["ü", #<Encoding:UTF-8>, 1]
+u + e: ["ü", #<Encoding:UTF-8>, 1]
+u insert e: ["ü", #<Encoding:UTF-8>, 1]
+u []= e: ["", #<Encoding:UTF-8>, 0]
+u replace e: ["", #<Encoding:UTF-8>, 0]
+u join e: ["ü", #<Encoding:UTF-8>, 1]
+u join sep e: ["üü", #<Encoding:UTF-8>, 2]
+u tr e: ["ü", #<Encoding:UTF-8>, 1]
+u delete e: ["ü", #<Encoding:UTF-8>, 1]
+u index e: [0, true, true, true, 0]
+u partition e: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["ü", #<Encoding:UTF-8>]]
+u split e: [["ü", #<Encoding:UTF-8>]]
+u sub e: ["ü", #<Encoding:UTF-8>]
+u format e: ["ü", #<Encoding:UTF-8>]
+u == e: [false, false, Integer, #<Encoding:UTF-8>]
+a concat l1: ["abh\xE9z", #<Encoding:ISO-8859-1>, 5]
+a concat z l1: ["abzh\xE9", #<Encoding:ISO-8859-1>, 5]
+a prepend l1: ["h\xE9zab", #<Encoding:ISO-8859-1>, 5]
+a prepend1 l1: ["h\xE9ab", #<Encoding:ISO-8859-1>, 4]
+a << l1: ["abh\xE9", #<Encoding:ISO-8859-1>, 4]
+a + l1: ["abh\xE9", #<Encoding:ISO-8859-1>, 4]
+a insert l1: ["abh\xE9", #<Encoding:ISO-8859-1>, 4]
+a []= l1: ["h\xE9b", #<Encoding:ISO-8859-1>, 3]
+a replace l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+a join l1: ["abh\xE9", #<Encoding:ISO-8859-1>, 4]
+a join sep l1: ["abh\xE9ab", #<Encoding:ISO-8859-1>, 6]
+a center l1: ["h\xE9abh\xE9", #<Encoding:ISO-8859-1>, 6]
+a tr l1: ["hb", #<Encoding:ISO-8859-1>, 2]
+a delete l1: ["ab", #<Encoding:UTF-8>, 2]
+a index l1: [nil, false, false, false, 0]
+a partition l1: [["ab", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+a split l1: [["ab", #<Encoding:UTF-8>]]
+a sub l1: ["h\xE9b", #<Encoding:ISO-8859-1>]
+a format l1: ["abh\xE9", #<Encoding:ISO-8859-1>]
+a == l1: [false, false, Integer, #<Encoding:ISO-8859-1>]
+a concat l2: ["ab\xB3z", #<Encoding:ISO-8859-2>, 4]
+a concat z l2: ["abz\xB3", #<Encoding:ISO-8859-2>, 4]
+a prepend l2: ["\xB3zab", #<Encoding:ISO-8859-2>, 4]
+a prepend1 l2: ["\xB3ab", #<Encoding:ISO-8859-2>, 3]
+a << l2: ["ab\xB3", #<Encoding:ISO-8859-2>, 3]
+a + l2: ["ab\xB3", #<Encoding:ISO-8859-2>, 3]
+a insert l2: ["ab\xB3", #<Encoding:ISO-8859-2>, 3]
+a []= l2: ["\xB3b", #<Encoding:ISO-8859-2>, 2]
+a replace l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+a join l2: ["ab\xB3", #<Encoding:ISO-8859-2>, 3]
+a join sep l2: ["ab\xB3ab", #<Encoding:ISO-8859-2>, 5]
+a center l2: ["\xB3\xB3ab\xB3\xB3", #<Encoding:ISO-8859-2>, 6]
+a tr l2: ["\xB3b", #<Encoding:ISO-8859-2>, 2]
+a delete l2: ["ab", #<Encoding:UTF-8>, 2]
+a index l2: [nil, false, false, false, 0]
+a partition l2: [["ab", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+a split l2: [["ab", #<Encoding:UTF-8>]]
+a sub l2: ["\xB3b", #<Encoding:ISO-8859-2>]
+a format l2: ["ab\xB3", #<Encoding:ISO-8859-2>]
+a == l2: [false, false, Integer, #<Encoding:ISO-8859-2>]
+a concat sj: ["ab\x{93FA}z", #<Encoding:Shift_JIS>, 4]
+a concat z sj: ["abz\x{93FA}", #<Encoding:Shift_JIS>, 4]
+a prepend sj: ["\x{93FA}zab", #<Encoding:Shift_JIS>, 4]
+a prepend1 sj: ["\x{93FA}ab", #<Encoding:Shift_JIS>, 3]
+a << sj: ["ab\x{93FA}", #<Encoding:Shift_JIS>, 3]
+a + sj: ["ab\x{93FA}", #<Encoding:Shift_JIS>, 3]
+a insert sj: ["ab\x{93FA}", #<Encoding:Shift_JIS>, 3]
+a []= sj: ["\x{93FA}b", #<Encoding:Shift_JIS>, 2]
+a replace sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+a join sj: ["ab\x{93FA}", #<Encoding:Shift_JIS>, 3]
+a join sep sj: ["ab\x{93FA}ab", #<Encoding:Shift_JIS>, 5]
+a center sj: ["\x{93FA}\x{93FA}ab\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 6]
+a tr sj: ["\x{93FA}b", #<Encoding:Shift_JIS>, 2]
+a delete sj: ["ab", #<Encoding:UTF-8>, 2]
+a index sj: [nil, false, false, false, 0]
+a partition sj: [["ab", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+a split sj: [["ab", #<Encoding:UTF-8>]]
+a sub sj: ["\x{93FA}b", #<Encoding:Shift_JIS>]
+a format sj: ["ab\x{93FA}", #<Encoding:Shift_JIS>]
+a == sj: [false, false, Integer, #<Encoding:Shift_JIS>]
+a concat u: ["abüz", #<Encoding:UTF-8>, 4]
+a concat z u: ["abzü", #<Encoding:UTF-8>, 4]
+a prepend u: ["üzab", #<Encoding:UTF-8>, 4]
+a prepend1 u: ["üab", #<Encoding:UTF-8>, 3]
+a << u: ["abü", #<Encoding:UTF-8>, 3]
+a + u: ["abü", #<Encoding:UTF-8>, 3]
+a insert u: ["abü", #<Encoding:UTF-8>, 3]
+a []= u: ["üb", #<Encoding:UTF-8>, 2]
+a replace u: ["ü", #<Encoding:UTF-8>, 1]
+a join u: ["abü", #<Encoding:UTF-8>, 3]
+a join sep u: ["abüab", #<Encoding:UTF-8>, 5]
+a center u: ["üüabüü", #<Encoding:UTF-8>, 6]
+a tr u: ["üb", #<Encoding:UTF-8>, 2]
+a delete u: ["ab", #<Encoding:UTF-8>, 2]
+a index u: [nil, false, false, false, 0]
+a partition u: [["ab", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+a split u: [["ab", #<Encoding:UTF-8>]]
+a sub u: ["üb", #<Encoding:UTF-8>]
+a format u: ["abü", #<Encoding:UTF-8>]
+a == u: [false, false, Integer, #<Encoding:UTF-8>]
+a concat a: ["ababz", #<Encoding:UTF-8>, 5]
+a concat z a: ["abzab", #<Encoding:UTF-8>, 5]
+a prepend a: ["abzab", #<Encoding:UTF-8>, 5]
+a prepend1 a: ["abab", #<Encoding:UTF-8>, 4]
+a << a: ["abab", #<Encoding:UTF-8>, 4]
+a + a: ["abab", #<Encoding:UTF-8>, 4]
+a insert a: ["abab", #<Encoding:UTF-8>, 4]
+a []= a: ["abb", #<Encoding:UTF-8>, 3]
+a replace a: ["ab", #<Encoding:UTF-8>, 2]
+a join a: ["abab", #<Encoding:UTF-8>, 4]
+a join sep a: ["ababab", #<Encoding:UTF-8>, 6]
+a center a: ["ababab", #<Encoding:UTF-8>, 6]
+a tr a: ["ab", #<Encoding:UTF-8>, 2]
+a delete a: ["", #<Encoding:UTF-8>, 0]
+a index a: [0, true, true, true, 2]
+a partition a: [["", #<Encoding:UTF-8>], ["ab", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+a split a: []
+a sub a: ["abb", #<Encoding:UTF-8>]
+a format a: ["abab", #<Encoding:UTF-8>]
+a == a: [true, true, Integer, #<Encoding:UTF-8>]
+a concat e: ["abz", #<Encoding:UTF-8>, 3]
+a concat z e: ["abz", #<Encoding:UTF-8>, 3]
+a prepend e: ["zab", #<Encoding:UTF-8>, 3]
+a prepend1 e: ["ab", #<Encoding:UTF-8>, 2]
+a << e: ["ab", #<Encoding:UTF-8>, 2]
+a + e: ["ab", #<Encoding:UTF-8>, 2]
+a insert e: ["ab", #<Encoding:UTF-8>, 2]
+a []= e: ["b", #<Encoding:UTF-8>, 1]
+a replace e: ["", #<Encoding:UTF-8>, 0]
+a join e: ["ab", #<Encoding:UTF-8>, 2]
+a join sep e: ["abab", #<Encoding:UTF-8>, 4]
+a tr e: ["b", #<Encoding:UTF-8>, 1]
+a delete e: ["ab", #<Encoding:UTF-8>, 2]
+a index e: [0, true, true, true, 0]
+a partition e: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["ab", #<Encoding:UTF-8>]]
+a split e: [["a", #<Encoding:UTF-8>], ["b", #<Encoding:UTF-8>]]
+a sub e: ["b", #<Encoding:UTF-8>]
+a format e: ["ab", #<Encoding:UTF-8>]
+a == e: [false, false, Integer, #<Encoding:UTF-8>]
+e concat l1: ["h\xE9z", #<Encoding:ISO-8859-1>, 3]
+e concat z l1: ["zh\xE9", #<Encoding:ISO-8859-1>, 3]
+e prepend l1: ["h\xE9z", #<Encoding:ISO-8859-1>, 3]
+e prepend1 l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e << l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e + l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e insert l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e []= l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e replace l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e join l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e join sep l1: ["h\xE9", #<Encoding:ISO-8859-1>, 2]
+e center l1: ["h\xE9hh\xE9h", #<Encoding:ISO-8859-1>, 6]
+e tr l1: ["", #<Encoding:UTF-8>, 0]
+e delete l1: ["", #<Encoding:UTF-8>, 0]
+e index l1: [nil, false, false, false, 0]
+e partition l1: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+e split l1: []
+e sub l1: ["", #<Encoding:UTF-8>]
+e format l1: ["h\xE9", #<Encoding:ISO-8859-1>]
+e == l1: [false, false, Integer, #<Encoding:ISO-8859-1>]
+e concat l2: ["\xB3z", #<Encoding:ISO-8859-2>, 2]
+e concat z l2: ["z\xB3", #<Encoding:ISO-8859-2>, 2]
+e prepend l2: ["\xB3z", #<Encoding:ISO-8859-2>, 2]
+e prepend1 l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e << l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e + l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e insert l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e []= l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e replace l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e join l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e join sep l2: ["\xB3", #<Encoding:ISO-8859-2>, 1]
+e center l2: ["\xB3\xB3\xB3\xB3\xB3\xB3", #<Encoding:ISO-8859-2>, 6]
+e tr l2: ["", #<Encoding:UTF-8>, 0]
+e delete l2: ["", #<Encoding:UTF-8>, 0]
+e index l2: [nil, false, false, false, 0]
+e partition l2: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+e split l2: []
+e sub l2: ["", #<Encoding:UTF-8>]
+e format l2: ["\xB3", #<Encoding:ISO-8859-2>]
+e == l2: [false, false, Integer, #<Encoding:ISO-8859-2>]
+e concat sj: ["\x{93FA}z", #<Encoding:Shift_JIS>, 2]
+e concat z sj: ["z\x{93FA}", #<Encoding:Shift_JIS>, 2]
+e prepend sj: ["\x{93FA}z", #<Encoding:Shift_JIS>, 2]
+e prepend1 sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e << sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e + sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e insert sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e []= sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e replace sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e join sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e join sep sj: ["\x{93FA}", #<Encoding:Shift_JIS>, 1]
+e center sj: ["\x{93FA}\x{93FA}\x{93FA}\x{93FA}\x{93FA}\x{93FA}", #<Encoding:Shift_JIS>, 6]
+e tr sj: ["", #<Encoding:UTF-8>, 0]
+e delete sj: ["", #<Encoding:UTF-8>, 0]
+e index sj: [nil, false, false, false, 0]
+e partition sj: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+e split sj: []
+e sub sj: ["", #<Encoding:UTF-8>]
+e format sj: ["\x{93FA}", #<Encoding:Shift_JIS>]
+e == sj: [false, false, Integer, #<Encoding:Shift_JIS>]
+e concat u: ["üz", #<Encoding:UTF-8>, 2]
+e concat z u: ["zü", #<Encoding:UTF-8>, 2]
+e prepend u: ["üz", #<Encoding:UTF-8>, 2]
+e prepend1 u: ["ü", #<Encoding:UTF-8>, 1]
+e << u: ["ü", #<Encoding:UTF-8>, 1]
+e + u: ["ü", #<Encoding:UTF-8>, 1]
+e insert u: ["ü", #<Encoding:UTF-8>, 1]
+e []= u: ["ü", #<Encoding:UTF-8>, 1]
+e replace u: ["ü", #<Encoding:UTF-8>, 1]
+e join u: ["ü", #<Encoding:UTF-8>, 1]
+e join sep u: ["ü", #<Encoding:UTF-8>, 1]
+e center u: ["üüüüüü", #<Encoding:UTF-8>, 6]
+e tr u: ["", #<Encoding:UTF-8>, 0]
+e delete u: ["", #<Encoding:UTF-8>, 0]
+e index u: [nil, false, false, false, 0]
+e partition u: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+e split u: []
+e sub u: ["", #<Encoding:UTF-8>]
+e format u: ["ü", #<Encoding:UTF-8>]
+e == u: [false, false, Integer, #<Encoding:UTF-8>]
+e concat a: ["abz", #<Encoding:UTF-8>, 3]
+e concat z a: ["zab", #<Encoding:UTF-8>, 3]
+e prepend a: ["abz", #<Encoding:UTF-8>, 3]
+e prepend1 a: ["ab", #<Encoding:UTF-8>, 2]
+e << a: ["ab", #<Encoding:UTF-8>, 2]
+e + a: ["ab", #<Encoding:UTF-8>, 2]
+e insert a: ["ab", #<Encoding:UTF-8>, 2]
+e []= a: ["ab", #<Encoding:UTF-8>, 2]
+e replace a: ["ab", #<Encoding:UTF-8>, 2]
+e join a: ["ab", #<Encoding:UTF-8>, 2]
+e join sep a: ["ab", #<Encoding:UTF-8>, 2]
+e center a: ["abaaba", #<Encoding:UTF-8>, 6]
+e tr a: ["", #<Encoding:UTF-8>, 0]
+e delete a: ["", #<Encoding:UTF-8>, 0]
+e index a: [nil, false, false, false, 0]
+e partition a: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+e split a: []
+e sub a: ["", #<Encoding:UTF-8>]
+e format a: ["ab", #<Encoding:UTF-8>]
+e == a: [false, false, Integer, #<Encoding:UTF-8>]
+e concat e: ["z", #<Encoding:UTF-8>, 1]
+e concat z e: ["z", #<Encoding:UTF-8>, 1]
+e prepend e: ["z", #<Encoding:UTF-8>, 1]
+e prepend1 e: ["", #<Encoding:UTF-8>, 0]
+e << e: ["", #<Encoding:UTF-8>, 0]
+e + e: ["", #<Encoding:UTF-8>, 0]
+e insert e: ["", #<Encoding:UTF-8>, 0]
+e []= e: ["", #<Encoding:UTF-8>, 0]
+e replace e: ["", #<Encoding:UTF-8>, 0]
+e join e: ["", #<Encoding:UTF-8>, 0]
+e join sep e: ["", #<Encoding:UTF-8>, 0]
+e tr e: ["", #<Encoding:UTF-8>, 0]
+e delete e: ["", #<Encoding:UTF-8>, 0]
+e index e: [0, true, true, true, 0]
+e partition e: [["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>], ["", #<Encoding:UTF-8>]]
+e split e: []
+e sub e: ["", #<Encoding:UTF-8>]
+e format e: ["", #<Encoding:UTF-8>]
+e == e: [true, true, Integer, #<Encoding:UTF-8>]

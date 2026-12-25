@@ -15818,7 +15818,7 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
     buf_printf(b, "  if (mode < 4) { %s a = d->ary; *d = *o; d->ary = a; }\n", at);
     /* the bytes and the encoding tag; frozen is the header bit */
     buf_puts(b, "  d->ary.len = 0; sp_fd_append_len(&d->ary, o->ary.data, o->ary.len);\n"
-                "  if (o->ary.binary) { d->ary.binary = 1; sp_fd_publish(&d->ary); }\n");
+                "  if (o->ary.binary) { d->ary.binary = 1; d->ary.enc = o->ary.enc; sp_fd_publish(&d->ary); }\n");
     buf_puts(b, "  if (mode == 1 ? sp_gc_is_frozen(o) : (mode == 3 || mode == 5)) sp_gc_freeze(d);\n");
     if (c->classes[cid].computed_ivar_set) buf_puts(b, "  if (mode < 4) sp_bivar_copy_obj(o, d);\n");
     buf_puts(b, "  return d;\n}\n");
@@ -29061,6 +29061,46 @@ static int cstr_ptr_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+/* The conversion tables of the East Asian encodings (lib/sp_transcode.h)
+   are a megabyte, and a program links the groups it can reach: the ones a
+   literal names anywhere (a String, alone or as part of an open mode, or an
+   Encoding constant), and all four once an encoding is named only at run
+   time: by a conversion's own argument, or by any other encoding argument
+   in a program that converts, or asks whether a String is valid. */
+static int enc_arg_literal(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  return k == NK_StringNode || k == NK_NilNode || k == NK_KeywordHashNode || k == NK_HashNode || k == NK_SymbolNode ||
+         enc_const_path(nt, a);
+}
+static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
+  const NodeTable *nt = c->nt;
+  if (k == NK_StringNode) {
+    const char *s = nt_str(nt, i, "unescaped");
+    if (!s) s = nt_str(nt, i, "content");
+    g_cgp.tc_groups |= encoding_text_groups(s);
+  }
+  else if (k == NK_ConstantPathNode) {
+    const char *nm = nt_str(nt, i, "name");
+    if (enc_const_path(nt, i)) g_cgp.tc_groups |= encoding_const_group(nm);
+    if (nm && sp_streq(nm, "Converter")) g_cgp.tc_converts = 1;
+  }
+  else if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, i, "name");
+    if (!nm) return;
+    int conv = sp_streq(nm, "encode") || sp_streq(nm, "encode!") || sp_streq(nm, "chr");
+    if (sp_streq(nm, "valid_encoding?") || sp_streq(nm, "scrub") || sp_streq(nm, "scrub!")) g_cgp.tc_converts = 1;
+    int names = conv || sp_streq(nm, "force_encoding") || sp_streq(nm, "set_encoding") || sp_streq(nm, "find");
+    if (!names) return;
+    int args = nt_ref(nt, i, "arguments"), argc = 0;
+    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    for (int a = 0; a < argc; a++)
+      if (!enc_arg_literal(nt, argv[a])) {
+        if (conv) g_cgp.tc_groups |= 1; else g_cgp.tc_dyn_name = 1;
+      }
+    if (conv && !sp_streq(nm, "chr")) g_cgp.tc_converts = 1;
+  }
+}
+
 static void scan_prologue_features(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cpar = NULL;
@@ -29135,6 +29175,7 @@ static void scan_prologue_features(Compiler *c) {
     if (node_scope_unemitted(c, i) || cg_const_node_pruned(i)) continue;
     if (ty_k == NK_BackReferenceReadNode || ty_k == NK_NumberedReferenceReadNode)
       g_cgp.reads_match_regs = 1;
+    cgp_note_encodings(c, i, ty_k);
     /* An exception is in flight (sp_inflight_cause) only while the body of
        an ensure clause runs. The landings that give it back (a catch, a
        wrapped break, a proc's home) are emitted only in a program that
@@ -34596,6 +34637,13 @@ static void emit_main_debug(Compiler *c, Buf *body) {
    Signal handlers, argv and debug frames belong to the executable. */
 static void emit_entry_startup(Compiler *c, Buf *body) {
   if (g_cgp.re_init_needed) buf_puts(body, "    sp_tu_init();\n");
+  /* the conversion tables of the East Asian encodings the program names */
+  if ((g_cgp.tc_groups & 1) || (g_cgp.tc_dyn_name && g_cgp.tc_converts)) buf_puts(body, "    sp_tc_use_all();\n");
+  else {
+    static const char *const G[] = { "ja", "ko", "zh_cn", "zh_tw" };
+    for (int k = 0; k < 4; k++)
+      if (g_cgp.tc_groups & (2 << k)) buf_printf(body, "    sp_tc_use_%s();\n", G[k]);
+  }
   emit_load_path_seed(c, body);
   int threads = g_cgp.uses_threads || g_cgp.uses_thread_current;
   if (threads) buf_puts(body, "    sp_sched_init();\n");

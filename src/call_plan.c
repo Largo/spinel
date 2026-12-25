@@ -23107,6 +23107,9 @@ ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc) {
   if (is_enc && sp_streq(enm, "UTF_8")) return CHR_ENC_UTF8;
   if (is_enc && (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY"))) return CHR_ENC_BINARY;
   if (is_enc && (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII"))) return CHR_ENC_ASCII;
+  /* any other encoding: the runtime makes its character (sp_int_chr_foreign),
+     and refuses a String that names none */
+  if (is_enc && (ek == NK_StringNode || encoding_const_name(enm))) return CHR_ENC_RUNTIME;
   return CHR_ENC_UNSUP;
 }
 
