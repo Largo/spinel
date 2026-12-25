@@ -61,21 +61,40 @@ Each prism node gets one record (`FxSide`):
   `fx_session_state` (`src/console.c`) also parses, but only to see if the
   input is complete. It discards that tree, so the table does not see it.
 
-The table is a list of chunks (`L.side`). Each chunk holds 64K records:
+The table is a list of chunks (`L.side`). Each chunk holds 32 records:
 
-- `fx_side(n)` selects the chunk with `id >> 16`, and the record in the
-  chunk with `id & 0xffff`.
-- The table grows by more chunks after each parse. A chunk never moves, so
+- `fx_side(n)` selects the chunk with `id >> 5`, and the record in the
+  chunk with `id & 31`.
+- A chunk is made at the first use of one of its records
+  (`fx_side_chunk`). Most methods of a large program never run, so their
+  nodes cost a pointer for each 32.
+- The list grows after each parse. A chunk never moves, so
   an `FxSide*` stays valid across `eval` and `require`.
 - A `node_id` out of the table is a bug. `fx_side(n)` and the check after
   the parse call `fx_side_broken`, which writes a message and ends the
   process (`_exit(2)`), as the other fatal checks of the walker do.
 
-A record is a union of small structs, one for each node kind, and has 24
-bytes. Each node gets a record, also a node that needs none (a literal or
-`statements`). optcarrot has 4300 lines, so the table costs a few MB. Only
+A record is a union of small structs, one for each node kind. A chunk has
+a record for each of its nodes, also for a node that needs none (a literal
+or `statements`). Only
 the case of the walker for a kind reads or writes the field of that kind,
 so the case makes sure of the kind.
+
+### 2.1 Defs without a tree
+
+The trees themselves are most of the memory of a large program. After the
+parse of a required file, and before it runs, `fx_defs_drop` (`src/load.c`)
+frees the body of each def of 200 bytes or more. `fx_def_body(d)` answers
+the body, and at the first use parses the def alone again, in its place in
+the source text, so the locations stay the same. The nodes get new ids.
+The def keeps its body when it has no `end` on a line of its own (the text
+of a heredoc could be behind it), when its receiver is in parentheses (a
+`next` in there needs the block around the def), or when it holds a
+flip-flop, whose number counts those of the file, or a constant under
+`shareable_constant_value`. The main script, an `eval` and the prelude keep all.
+
+Discourse with its 48 plugins takes 810 MB after the boot; it took 992 to
+1000 MB before these two measures.
 
 ## 3. The records
 
