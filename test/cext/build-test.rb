@@ -136,4 +136,24 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
     raise unless error.message.include?('declarations differ')
   end
 end
+# `require "sample"` finds the package's sample.rb ahead of its extension of
+# that name, `require "sample.so"` the extension; a source with a main of its
+# own, a tool of the package's build, is none of the program's.
+Dir.mktmpdir('spinel-cext-feature-') do |root|
+  lib = File.join(root, 'lib')
+  FileUtils.mkdir_p(lib)
+  File.write(File.join(root, 'sample.c'), "#include <ruby.h>\nstatic VALUE answer(VALUE self) { (void)self; return INT2FIX(41); }\n" \
+                                          "void Init_sample(void) { rb_define_singleton_method(rb_define_module(\"Sample\"), \"answer\", answer, 0); }\n")
+  File.write(File.join(root, 'tool.c'), "#include <stdio.h>\nint main(void) { puts(\"tool\"); return 0; }\n")
+  File.write(File.join(root, 'spin.toml'), "[package]\nname = \"feature-test\"\n[cext.sample]\ninit = \"Init_sample\"\nsources = [\"sample.c\", \"tool.c\"]\nrequire = \"sample\"\n")
+  File.write(File.join(lib, 'sample.rb'), "require \"sample.so\"\nmodule Sample\n  def self.next = answer + 1\nend\n")
+  built = CextBuild.build(CextBuild.recipes(root).fetch(0), cache: File.join(root, 'cache'))
+  {"require \"sample\"\np Sample.answer, Sample.next\n" => "41\n42\n", "require \"sample.so\"\np Sample.answer\n" => "41\n"}.each do |code, want|
+    program = File.join(root, 'program.rb')
+    File.write(program, code)
+    CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-I', built.fetch('include'), '-I', lib, '--link', built.fetch('archive'), '-o', File.join(root, 'program'))
+    got = CextRecord.command(File.join(root, 'program'))
+    raise "#{code}: #{got}" unless got == want
+  end
+end
 puts 'C extension builder: variants, cache, dependencies and Init refusal passed'
