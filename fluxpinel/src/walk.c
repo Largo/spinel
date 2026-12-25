@@ -2320,7 +2320,7 @@ static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
       *out = sp_box_bool(argv[0].tag == SP_TAG_CLASS && fx_class_value(argv[0]) == k);
       return 1;
     }
-    return 0;
+    return c->receiver && !blk && fx_class_fast(k, sym, r, argc, argv, out);
   }
   if (c->receiver && fx_vis_denied(m, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self)) return 0;
   *out = fx_invoke_b(m, r, argc, argv, blk);
@@ -2387,6 +2387,74 @@ static int fx_object_fast(sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_R
   return 1;
 }
 
+/* respond_to?(:name) of a value of a builtin class, or of a class (on_class), kept as in
+   fx_object_responds. A library that adds to the builtin answers raises fx_lookup_gen too; the class
+   methods of an FFI library come from its tables, so they are not kept. */
+static int fx_builtin_responds_kept(const FxClass *k, int on_class, sp_RbVal r, sp_RbVal *name) {
+  static struct { uint64_t uid; unsigned gen; sp_sym name; int on_class, yes; } kept[1024];
+  static sp_sym missing = -1, ffi;
+  const sp_sym s = (sp_sym)name->v.i;
+  const size_t i = (k->uid * 2654435769u >> 7 ^ (size_t)s * 2654435761u ^ (size_t)on_class) & 1023;
+  if (kept[i].gen == fx_lookup_gen && kept[i].uid == k->uid && kept[i].name == s && kept[i].on_class == on_class)
+    return kept[i].yes;
+  if (missing < 0) {
+    ffi = sp_sym_intern("__ffi_call");
+    missing = sp_sym_intern("respond_to_missing?");
+  }
+  /* (asked before: the hook can remove itself) */
+  const int hooked = fx_find_method(fx_lookup_class(r), missing) ||
+                     (on_class && (fx_find_smethod(k, missing) || fx_find_smethod(k, ffi)));
+  const int yes = sp_poly_truthy(fx_respond_to(r, *name, sp_box_bool(0)));
+  if (L.ctl == FX_CTL_NONE && !hooked) {
+    kept[i].uid = k->uid;
+    kept[i].gen = fx_lookup_gen;
+    kept[i].name = s;
+    kept[i].on_class = on_class;
+    kept[i].yes = yes;
+  }
+  return yes;
+}
+
+/* nil?, class, itself, is_a? and its kin, equal? and respond_to? of a value of a builtin class (k), or of the
+   class k itself (on_class): the answers of fx_object_core. The caller knows that no method of the program and
+   no undef takes the name. A String is not asked for equal? (encoding.c). */
+static int fx_builtin_fast(const FxClass *k, int on_class, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (argc == 0) {
+    if (sym == fx_ops.nilp) *out = sp_box_bool(r.tag == SP_TAG_NIL);
+    else if (sym == fx_ops.itself) *out = r;
+    else if (sym == fx_ops.klass && !on_class) *out = fx_class_box(k);
+    else return 0;
+    return 1;
+  }
+  if (argc != 1) return 0;
+  const sp_RbVal a = argv[0];
+  if (sym == fx_ops.isap || sym == fx_ops.kindp || sym == fx_ops.instof) {
+    const FxClass *of = fx_class_value(a);
+    if (!of) return 0;
+    *out = sp_box_bool(sym == fx_ops.instof ? fx_class_of(r) == of : fx_is_a(r, of));
+    return 1;
+  }
+  if (sym == fx_ops.respondp && a.tag == SP_TAG_SYM) {
+    *out = sp_box_bool(fx_builtin_responds_kept(k, on_class, r, argv));
+    return 1;
+  }
+  if (sym == fx_ops.equalp && !on_class && !(r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF)) {
+    *out = sp_box_bool(r.tag == a.tag && r.cls_id == a.cls_id && r.v.i == a.v.i);
+    return 1;
+  }
+  return 0;
+}
+
+/* The same for the class k as the receiver r, when neither it nor a reopened Class or Module has a method or an
+   undef of the name. */
+static int fx_class_fast(const FxClass *k, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (!(argc == 0 ? sym == fx_ops.nilp || sym == fx_ops.itself
+                  : argc == 1 && (sym == fx_ops.respondp || sym == fx_ops.isap || sym == fx_ops.kindp || sym == fx_ops.instof)))
+    return 0;
+  if (fx_undef_hides(r, sym) || fx_undef_in(fx_class_of(r), sym, 0) || fx_find_method(fx_lookup_class(r), sym)) return 0;
+  return fx_builtin_fast(k, 1, sym, r, argc, argv, out);
+}
+
 /* A call on a value of a builtin class, or on an instance of a subclass of Array, Hash or String, with
    the method that the program gives its class (String#blank? of a library): the cache cc keeps the one that
    fx_send_v finds. The key is a number that no object of the program has. */
@@ -2398,7 +2466,7 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
     const FxSubTail *sub = fx_bsub_tail(r);
     switch (r.cls_id) {
     case SP_BUILTIN_STRBUF: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_POLY_POLY_HASH: case SP_BUILTIN_TIME:
-    case SP_BUILTIN_THREAD: case SP_BUILTIN_REGEX: case SP_BUILTIN_PROC:
+    case SP_BUILTIN_THREAD: case SP_BUILTIN_REGEX: case SP_BUILTIN_PROC: case SP_BUILTIN_FIBER:
       /* (the thread of Process.detach has a pid of its own: fx_builtin_shadows) */
       if (r.cls_id == SP_BUILTIN_THREAD && fx_is_waiter_thread(r)) return 0;
       id = sub ? -2000000 - (int)sub->inst_id : -1000100 + r.cls_id;
@@ -2422,18 +2490,37 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   }
   const FxMethod *m = cc->m;
   if (!m) {
-    if (r.tag != SP_TAG_OBJ || argc != 1 || blk || fx_undef_hides(r, sym)) return 0;
+    if (argc > 1 || blk || fx_undef_hides(r, sym)) return 0;
+    if (r.tag != SP_TAG_OBJ || r.cls_id == SP_BUILTIN_STRBUF || r.cls_id == SP_BUILTIN_POLY_ARRAY ||
+        r.cls_id == SP_BUILTIN_POLY_POLY_HASH || r.cls_id == SP_BUILTIN_FIBER) {
+      if (fx_builtin_fast(fx_class_of(r), 0, sym, r, argc, argv, out)) return 1;
+    }
+    if (r.tag != SP_TAG_OBJ) return 0;
+    if (!argc) {
+      if (sym != fx_ops.emptyp) return 0;
+      if (r.cls_id == SP_BUILTIN_STRBUF) *out = sp_box_bool(!sp_String_length((sp_String *)r.v.p));
+      else if (r.cls_id == SP_BUILTIN_POLY_ARRAY) *out = sp_box_bool(!sp_PolyArray_length((sp_PolyArray *)r.v.p));
+      else if (r.cls_id == SP_BUILTIN_POLY_POLY_HASH) *out = sp_box_bool(!sp_PolyPolyHash_length((sp_PolyPolyHash *)r.v.p));
+      else return 0;
+      return 1;
+    }
     const sp_RbVal a = argv[0];
+    if (r.cls_id == SP_BUILTIN_FIBER && (sym == fx_ops.eq || sym == fx_ops.ne)) {
+      const int same = a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_FIBER && a.v.p == r.v.p;
+      *out = sp_box_bool(sym == fx_ops.eq ? same : !same);
+      return 1;
+    }
     if (r.cls_id == SP_BUILTIN_THREAD && a.tag == SP_TAG_SYM && (sym == fx_ops.aref || sym == fx_ops.tvget)) {
       sp_thread *t = (sp_thread *)r.v.p;
       *out = sym == fx_ops.aref ? sp_Thread_tls_get(t, (sp_sym)a.v.i) : sp_Thread_tvar_get(t, (sp_sym)a.v.i);
       return 1;
     }
     /* an instance of a subclass of Hash: a key that it has (a miss asks default) */
-    if (r.cls_id == SP_BUILTIN_POLY_POLY_HASH && sym == fx_ops.aref &&
+    if (r.cls_id == SP_BUILTIN_POLY_POLY_HASH &&
+        (sym == fx_ops.aref || sym == fx_ops.keyp || sym == fx_ops.has_keyp || sym == fx_ops.includep || sym == fx_ops.memberp) &&
         (a.tag == SP_TAG_SYM || a.tag == SP_TAG_INT || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && !fx_bsub_tail(a))) &&
         sp_PolyPolyHash_has_key((sp_PolyPolyHash *)r.v.p, a)) {
-      *out = sp_PolyPolyHash_get((sp_PolyPolyHash *)r.v.p, a);
+      *out = sym == fx_ops.aref ? sp_PolyPolyHash_get((sp_PolyPolyHash *)r.v.p, a) : sp_box_bool(1);
       return 1;
     }
     if (r.cls_id == SP_BUILTIN_REGEX && sym == fx_ops.matchp && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && a.v.p) {
@@ -2448,14 +2535,25 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   return 1;
 }
 
-/* Thread.current, unless the program has one. */
-static int fx_thread_current_call(const pm_call_node_t *c, sp_sym sym, sp_RbVal r, int argc, const FxBlock *blk, sp_RbVal *out) {
-  static const FxClass *thread;
-  if (sym != fx_ops.current || argc || blk || !c->receiver) return 0;
-  if (!thread) thread = fx_builtin("Thread");
+/* Thread.current, Fiber.current, Fiber[:name] and the names of fx_class_fast on a builtin class, unless the
+   program has one. */
+static int fx_builtin_class_call(const pm_call_node_t *c, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv,
+                                 const FxBlock *blk, sp_RbVal *out) {
+  static const FxClass *thread, *fiber;
+  if (blk || argc > 1 || !c->receiver) return 0;
+  const int current = sym == fx_ops.current && !argc, aref = sym == fx_ops.aref && argc && argv[0].tag == SP_TAG_SYM;
+  if (!current && !aref) {
+    const FxClass *k = fx_class_value(r);
+    return k && !fx_find_smethod(k, sym) && fx_class_fast(k, sym, r, argc, argv, out);
+  }
+  if (!thread) {
+    fiber = fx_builtin("Fiber");
+    thread = fx_builtin("Thread");
+  }
   const FxClass *k = fx_class_value(r);
-  if (k != thread || fx_find_smethod(k, sym) || fx_undef_hides(r, sym)) return 0;
-  *out = fx_thread_box(sp_Thread_current());
+  if ((k != fiber && (k != thread || aref)) || fx_find_smethod(k, sym) || fx_undef_hides(r, sym)) return 0;
+  if (aref) *out = sp_Fiber_storage_get(sp_fiber_current, (sp_sym)argv[0].v.i);
+  else *out = k == thread ? fx_thread_box(sp_Thread_current()) : fx_fiber_box_current();
   return 1;
 }
 
@@ -2470,7 +2568,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
   sp_RbVal r = c->receiver ? recv : f->self;
   if (r.tag == SP_TAG_CLASS)
     return r.cls_id >= FX_CLS_BASE ? fx_call_on_class(f, c, cc, sym, r, argc, argv, blk, out)
-                                   : fx_thread_current_call(c, sym, r, argc, blk, out);
+                                   : fx_builtin_class_call(c, sym, r, argc, argv, blk, out);
   if (!fx_is_fx_object(r)) return c->receiver && fx_call_on_value(f, c, cc, sym, r, argc, argv, blk, out);
   /* the cache is keyed by the class: an object with a singleton class
      takes the general path, which asks that class first */
@@ -2511,8 +2609,9 @@ static const char *fx_eval_source_name_top(void) {
 
 /* The module Kernel as a receiver (`::Kernel.load`). */
 static int fx_is_kernel(sp_RbVal v) {
-  FxClass *k = fx_class_value(v);
-  return k && k->cls_id < 0 && !strcmp(k->name, "Kernel");
+  static const FxClass *kernel;
+  if (!kernel) kernel = fx_builtin("Kernel");
+  return v.tag == SP_TAG_CLASS && fx_class_value(v) == kernel;
 }
 
 /* The module functions of Kernel that read the frame of their call, on

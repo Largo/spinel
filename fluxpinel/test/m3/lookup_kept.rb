@@ -118,3 +118,5 @@ def pidof(t) = t.pid
 w = Process.detach(fork { exit!(0) })
 p pidof(Thread.new { }), pidof(w).is_a?(Integer), pidof(Thread.current)
 w.join
+class String; def respond_to_missing?(*) = (String.send(:remove_method, :respond_to_missing?); true); end
+p rs("a", :ghost), rs("a", :ghost)

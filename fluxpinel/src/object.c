@@ -1024,7 +1024,14 @@ static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a) {
 static FxClass *fx_class_by_id(sp_int cls_id) {
   if (cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses) return L.classes[cls_id - FX_CLS_BASE];
   int i = -100 - (int)cls_id;
-  if (i >= 0 && i < FX_NBUILTIN_CLASSES) return fx_builtin(fx_builtin_class_names[i]);
+  if (i >= 0 && i < FX_NBUILTIN_CLASSES) {
+    /* (a class that is there stays; one that waits for its library is asked again) */
+    static FxClass *kept[FX_NBUILTIN_CLASSES];
+    return kept[i] ? kept[i] : (kept[i] = fx_builtin(fx_builtin_class_names[i]));
+  }
+  /* most ids below the table count the builtin classes (fx_builtin) */
+  const sp_int at = FX_EXC_CLS_BASE - cls_id;
+  if (at >= 0 && at < L.nbuiltins && L.builtins[at]->cls_id == cls_id) return L.builtins[at];
   /* a class that only the runtime names, or a class of the kernel (host.c) */
   for (int j = 0; (cls_id <= FX_EXC_CLS_BASE || fx_kernel_cls(cls_id)) && j < L.nbuiltins; j++)
     if (L.builtins[j]->cls_id == cls_id) return L.builtins[j];
@@ -1502,8 +1509,15 @@ static FxClass *fx_singleton_new(FxClass *base) {
   return k;
 }
 
+/* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
+   have no such object, and this spares their values the search of fx_weak. */
+static uint64_t fx_singleton_ids[64];
+
 static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  uint64_t *ids = &fx_singleton_ids[(unsigned)v.cls_id >> 6 & 63];
+  const uint64_t bit = (uint64_t)1 << ((unsigned)v.cls_id & 63);
+  if (!create && !(*ids & bit)) return NULL;
   const FxWeak *had = fx_weak_find(v.v.p);
   if (had && had->k) return had->k;
   if (!create) return NULL;
@@ -1525,6 +1539,7 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
     k->fast = 1;
   }
   fx_weak_at(v)->k = k;
+  *ids |= bit;
   return k;
 }
 
@@ -1611,12 +1626,13 @@ static int fx_hook_bsub_cls(sp_RbVal v);
    and fx_builtin answers its first class of a name. An instance of a
    subclass of Array, Hash or String (fx_bsub_tail) is not asked here. */
 static FxClass **fx_class_kept(sp_RbVal v) {
-  static FxClass *kept[7];
+  static FxClass *kept[9];
   switch (v.tag) {
   case SP_TAG_INT: return &kept[0];
   case SP_TAG_FLT: return &kept[1];
   case SP_TAG_SYM: return &kept[2];
   case SP_TAG_NIL: return &kept[3];
+  case SP_TAG_BOOL: return &kept[v.v.b ? 8 : 7];
   case SP_TAG_OBJ:
     if (sp_bsub_cls_fn != fx_hook_bsub_cls) return NULL;   /* a kernel's hook can name a subclass */
     switch (v.cls_id) {
@@ -1635,6 +1651,11 @@ static FxClass *fx_class_of(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(v);
     if (k && k->mod_class) return k->mod_class;
+    if (k && k->cls_id >= FX_CLS_BASE) {
+      static FxClass *kept[2];
+      FxClass **of = &kept[k->is_module != 0];
+      return *of ? *of : (*of = fx_builtin(k->is_module ? "Module" : "Class"));
+    }
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
@@ -3268,7 +3289,16 @@ static sp_RbVal fx_strsub_bare_copy(sp_RbVal v, const FxStrSub *from) {
    with none): the bytes of String.new with the same arguments. */
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(v);
-  sp_RbVal plain = fx_send_b(fx_class_box(fx_builtin("String")), "new", argc, argv, blk);
+  /* the common call: one plain String, which String.new would copy first */
+  static sp_sym init = -1;
+  if (init < 0) init = sp_sym_intern("initialize");
+  FxClass *str = fx_builtin("String");
+  if (argc == 1 && !blk && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_STRBUF && argv[0].v.p &&
+      !fx_bsub_tail(argv[0]) && !fx_find_smethod(str, sp_sym_intern("new")) && !fx_find_method(str, init)) {
+    fx_strsub_fill(v, argv[0]);
+    return;
+  }
+  sp_RbVal plain = fx_send_b(fx_class_box(str), "new", argc, argv, blk);
   SP_GC_ROOT_RBVAL(plain);
   fx_strsub_fill(v, plain);
 }
