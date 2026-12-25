@@ -13651,6 +13651,7 @@ static SP_O0_INLINE void *sp_exc_check_cause_val(sp_RbVal v) {
    ftell's raw-file size. */
 /* sp_file_read: moved to lib/sp_cold.c */
 const char *sp_file_read(const char *path);
+const char *sp_file_read_as(const char *path, sp_oint off, int bin);   /* bytes, or UTF-8, whatever the default encodings are */
 
 /* sp_file_write: moved to lib/sp_cold.c */
 sp_int sp_file_write(const char *path, const char *data);
@@ -13793,6 +13794,7 @@ sp_int sp_file_lchmod(sp_int mode, const char *path);
 sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
+sp_int sp_file_write_from(const char *path, const char *data, sp_oint off);   /* nil: the whole file anew */
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);
 sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, sp_oint perm);
 /* File.open with integer open(2) flags: open the fd, then wrap it in the

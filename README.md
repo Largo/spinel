@@ -605,7 +605,8 @@ gets in the way of a POSIX change it may be removed. See
   `send` with a runtime-computed name (a literal `send(:name)` and
   literal `define_method` do work)
 - **Encodings**: text is UTF-8. `String#encode` converts to and from the other
-  encodings, whose strings are bytes with a name; IO does not transcode
+  encodings, whose strings are bytes with a name, and an IO converts what it
+  reads and writes (`"r:ISO-8859-1:UTF-8"`); no `Encoding::Converter`
 - **No general lambda calculus**: deeply nested `-> x { }` with `[]` calls
 
 A few cases deliberately diverge from CRuby because the CRuby behavior needs a

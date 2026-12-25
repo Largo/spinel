@@ -20517,24 +20517,7 @@ int desugar_io_popen_block_gate(Compiler *c, LowerCtx *lc) {
 }
 /* the row of the IO.popen call at id the library serves, or NULL */
 static const LowerRow *popen_block_site(const NodeTable *nt, int id) {
-  const LowerRow *r = lower_row_nt(nt, id, LR_POPEN_BLOCK);
-  if (!r) return NULL;
-  /* a literal mode with an encoding suffix the pipe would have to convert
-     to (`"w:UTF-16LE"`) keeps the compile-time refusal: only one that takes
-     the bytes as they are (UTF-8, BINARY / ASCII-8BIT, the second binmode)
-     is read or written. A mode known only at run time is the shim's to read
-     (an access mode it does not know is its ArgumentError, a converting
-     encoding its NotImplementedError). */
-  int an; const int *av = nt_call_args(nt, id, &an);
-  int mi = an >= 1 && nt_kind(nt, av[0]) == NK_HashNode ? 2 : 1;   /* (past an env Hash) */
-  if (an > mi && nt_kind(nt, av[mi]) == NK_StringNode) {
-    const char *mode = nt_str(nt, av[mi], "content");
-    if (!mode) return NULL;
-    const char *enc = strchr(mode, ':');
-    if (enc && strcasecmp(enc + 1, "UTF-8") != 0 && strcasecmp(enc + 1, "BINARY") != 0 &&
-        strcasecmp(enc + 1, "ASCII-8BIT") != 0) return NULL;
-  }
-  return r;
+  return lower_row_nt(nt, id, LR_POPEN_BLOCK);
 }
 int desugar_io_popen_block_left(Compiler *c, LowerCtx *lc, int id) {
   return popen_block_site(c->nt, id) != NULL;

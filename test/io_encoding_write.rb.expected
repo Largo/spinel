@@ -1,0 +1,144 @@
+write: "caf\xE9" ASCII-8BIT
+write raw: "caf\xE9" ASCII-8BIT
+write ret: [4, 2, nil, nil, File, "é", nil]
+write all: "caf\xE9a\xE9x\xE9\n\xE9\xE9\xE9" ASCII-8BIT
+syswrite: 5
+syswrite raw: "caf\xC3\xA9" ASCII-8BIT
+write_nonblock: 5
+write_nonblock raw: "caf\xC3\xA9" ASCII-8BIT
+pwrite: 5
+pwrite raw: "caf\xC3\xA9" ASCII-8BIT
+undef: Encoding::UndefinedConversionError: U+3042 from UTF-8 to ISO-8859-1
+undef raw: "" ASCII-8BIT
+undef puts: Encoding::UndefinedConversionError: U+3042 from UTF-8 to ISO-8859-1
+undef puts raw: "b\n" ASCII-8BIT
+undef raw: "b\n" ASCII-8BIT
+binary: Encoding::UndefinedConversionError: "\xE9" to UTF-8 in conversion from ASCII-8BIT to UTF-8 to ISO-8859-1
+binary raw: "" ASCII-8BIT
+binary ascii: "a" ASCII-8BIT
+binary ascii raw: "a" ASCII-8BIT
+invalid: Encoding::InvalidByteSequenceError: incomplete "\xE9" on UTF-8
+invalid raw: "" ASCII-8BIT
+foreign: "\xE9" ASCII-8BIT
+foreign raw: "\xE9" ASCII-8BIT
+same: "\xE9" ASCII-8BIT
+same raw: "\xE9" ASCII-8BIT
+utf8 foreign: "\xC3\xA9" ASCII-8BIT
+utf8 foreign raw: "\xC3\xA9" ASCII-8BIT
+utf8 binary: Encoding::UndefinedConversionError: "\xE9" from ASCII-8BIT to UTF-8
+utf8 binary raw: "" ASCII-8BIT
+none foreign: "\xE9" ASCII-8BIT
+none foreign raw: "\xE9" ASCII-8BIT
+b foreign: "\xE9" ASCII-8BIT
+b foreign raw: "\xE9" ASCII-8BIT
+w int: "\xE9" ASCII-8BIT
+w int raw: "\xE9" ASCII-8BIT
+utf16le: "a\x00\xE9\x00\n\x00b\x00" ASCII-8BIT
+utf16le raw: "a\x00\xE9\x00\n\x00b\x00" ASCII-8BIT
+utf16le text: "a\x00\xE9\x00\n\x00b\x00" ASCII-8BIT
+utf16le text raw: "a\x00\xE9\x00\n\x00b\x00" ASCII-8BIT
+utf16: "\xFE\xFF\x00a\x00\xE9\x00\n\x00b" ASCII-8BIT
+utf16 raw: "\xFE\xFF\x00a\x00\xE9\x00\n\x00b" ASCII-8BIT
+utf16 empty: "" ASCII-8BIT
+utf16 empty raw: "" ASCII-8BIT
+iso2022: "a\e$BF|K\\\e(B\n\e$BF|\e(B" ASCII-8BIT
+iso2022 raw: "a\e$BF|K\\\e(B\n\e$BF|\e(B" ASCII-8BIT
+iso2022 flush: "a\e$BF|K\\\e(B" ASCII-8BIT
+iso2022 flush raw: "a\e$BF|K\\\e(B" ASCII-8BIT
+6
+dummy: Encoding::ConverterNotFoundError: code converter not found (UTF-8 to UTF-7)
+dummy raw: "" ASCII-8BIT
+noconv: Encoding::ConverterNotFoundError: code converter not found (UTF-8 to Emacs-Mule)
+noconv raw: "" ASCII-8BIT
+noconv ascii: "a" ASCII-8BIT
+noconv ascii raw: "a" ASCII-8BIT
+kw enc: "\xE9" ASCII-8BIT
+kw enc raw: "\xE9" ASCII-8BIT
+kw ext: "\xE9" ASCII-8BIT
+kw ext raw: "\xE9" ASCII-8BIT
+kw ext const: "\xE9" ASCII-8BIT
+kw ext const raw: "\xE9" ASCII-8BIT
+kw enc pair: "\xE9" ASCII-8BIT
+kw enc pair raw: "\xE9" ASCII-8BIT
+kw mode: "\xE9" ASCII-8BIT
+kw mode raw: "\xE9" ASCII-8BIT
+kw both: ArgumentError: encoding specified twice
+kw both raw: "\xE9" ASCII-8BIT
+kw enc ext: "\xE9" ASCII-8BIT
+kw enc ext raw: "\xE9" ASCII-8BIT
+kw undef: "a?" ASCII-8BIT
+kw undef raw: "a?" ASCII-8BIT
+kw undef rep: "a*" ASCII-8BIT
+kw undef rep raw: "a*" ASCII-8BIT
+kw invalid: "a?b" ASCII-8BIT
+kw invalid raw: "a?b" ASCII-8BIT
+kw xml: "a&lt;&#x3042;" ASCII-8BIT
+kw xml raw: "a&lt;&#x3042;" ASCII-8BIT
+kw crlf: "a\r\n" ASCII-8BIT
+kw crlf raw: "a\r\n" ASCII-8BIT
+kw newline: "a\r\n" ASCII-8BIT
+kw newline raw: "a\r\n" ASCII-8BIT
+kw newline cr: "a\r" ASCII-8BIT
+kw newline cr raw: "a\r" ASCII-8BIT
+kw crlf enc: "\xE9\r\n" ASCII-8BIT
+kw crlf enc raw: "\xE9\r\n" ASCII-8BIT
+kw crlf utf16: ArgumentError: newline decorator with binary mode
+kw crlf utf16 raw: "\xE9\r\n" ASCII-8BIT
+kw crlf utf16 t: "\xE9\x00\r\x00\n\x00" ASCII-8BIT
+kw crlf utf16 t raw: "\xE9\x00\r\x00\n\x00" ASCII-8BIT
+#<Encoding:BINARY (ASCII-8BIT)>
+kw binmode: "\xC3\xA9\n" ASCII-8BIT
+kw binmode raw: "\xC3\xA9\n" ASCII-8BIT
+#<Encoding:ISO-8859-1>
+kw binmode enc: "\xE9\n" ASCII-8BIT
+kw binmode enc raw: "\xE9\n" ASCII-8BIT
+nil
+kw textmode: "\xC3\xA9\n" ASCII-8BIT
+kw textmode raw: "\xC3\xA9\n" ASCII-8BIT
+nil
+wt: "\xC3\xA9\n" ASCII-8BIT
+wt raw: "\xC3\xA9\n" ASCII-8BIT
+wbt: ArgumentError: invalid access mode wbt
+wbt raw: "\xC3\xA9\n" ASCII-8BIT
+kw both modes: ArgumentError: both textmode and binmode specified
+kw both modes raw: "\xC3\xA9\n" ASCII-8BIT
+File.write: 1
+File.write raw: "\xE9" ASCII-8BIT
+File.write ext: 2
+File.write ext raw: "\xE9?" ASCII-8BIT
+File.write mode: 1
+File.write mode raw: "\xE9?\xE9" ASCII-8BIT
+File.write off: 1
+File.write off raw: "\xE9\xE9\xE9" ASCII-8BIT
+binwrite: 1
+File.read: "caf\xE9\nna\xEFve\r\nlast\r" ISO-8859-1
+File.read pair: "café\nnaïve\r\nlast\r" UTF-8
+File.read ext int: "café\nnaïve\r\nlast\r" UTF-8
+File.read int only: Encoding::InvalidByteSequenceError: "\xE9" followed by "\n" on UTF-8
+File.read mode: "café\nnaïve\r\nlast\r" UTF-8
+File.read rb: "caf\xE9\nna\xEFve\r\nlast\r" ASCII-8BIT
+File.read rt: "caf\xE9\nna\xEFve\nlast\n" ISO-8859-1
+File.read rt2: "caf\xE9\nna\xEFve\nlast\n" UTF-8
+File.read univ: "caf\xE9\nna\xEFve\nlast\n" ISO-8859-1
+File.read len: "caf\xE9" ASCII-8BIT
+File.read len off: "f\xE9\nn" ASCII-8BIT
+File.read off: "fé\nnaïve\r\nlast\r" UTF-8
+readlines: ["café\n", "naïve\r\n", "last\r"]
+readlines chomp: ["café", "naïve", "last\r"]
+readlines sep: ["café\nnaï", "ve\r\nlast\r"]
+foreach: ["café\n", "naïve\r\n", "last\r"]
+foreach blk: ["caf\xE9\n", "na\xEFve\r\n", "last\r"]
+IO.read: "café\nnaïve\r\nlast\r" UTF-8
+bad ext: "caf\xE9\nna\xEFve\r\nlast\r" UTF-8
+bad type: TypeError: no implicit conversion of Integer into String
+nil enc: "caf\xE9\nna\xEFve\r\nlast\r" UTF-8
+nil ext: "caf\xE9\nna\xEFve\r\nlast\r" UTF-8
+dash int: "caf\xE9\nna\xEFve\r\nlast\r" ISO-8859-1
+nil int: "caf\xE9\nna\xEFve\r\nlast\r" ISO-8859-1
+sym: TypeError: no implicit conversion of Symbol into String
+utf16 text: ArgumentError: ASCII incompatible encoding needs binmode
+utf16 conv: "ca" ASCII-8BIT
+utf16 dflt: "ca" ASCII-8BIT
+rt gets: ["caf\xE9\n", "na\xEFve\n", "last\n"]
+rt read: "caf\xE9\nna\xEFve\nlast\n" UTF-8
+rt encs: [#<Encoding:UTF-8>, nil]

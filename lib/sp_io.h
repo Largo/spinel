@@ -156,6 +156,9 @@ typedef struct {
   sp_File *(*open)(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts);
   void (*mode)(sp_File *f, const char *names);           /* a mode's part past the colon, NULL for the defaults */
   void (*set)(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
+  void (*apply)(sp_File *f, sp_RbVal opts);              /* the options of IO.new(fd) and IO.popen */
+  /* text of the default external encoding, read past a File */
+  const char *(*text)(const char *s, int conv);
 } sp_io_enc_ops;
 extern const sp_io_enc_ops *sp_io_enc_p;
 void sp_io_use_enc(void);
@@ -173,8 +176,11 @@ sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbV
 const char *sp_file_read_opts(const char *path, sp_oint len, sp_oint off, sp_RbVal opts);
 sp_StrArray *sp_file_readlines_opts(const char *path, int np, sp_RbVal a, sp_RbVal b, sp_RbVal opts);
 sp_int sp_file_write_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts);
+SP_NORETURN void sp_io_enc_unlinked(const char *what, const char *enc);
 sp_File *sp_File_set_encoding_opts(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
 sp_RbVal sp_File_set_encoding_by_bom(sp_File *f);
+sp_File *sp_io_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts);   /* IO.new(fd, mode, **opts) */
+sp_PolyArray *sp_io_pipe_opts(sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
 sp_File *sp_File_apply_opts(sp_File *f, sp_RbVal opts);   /* the options of IO.new(fd) and IO.popen */
 sp_RbVal sp_File_external_encoding(void *fp);
 sp_RbVal sp_File_internal_encoding(sp_File *f);
@@ -653,6 +659,10 @@ void sp_File_set_binmode(sp_File *f);
 /* Encoding.default_external is ASCII-8BIT (lib/sp_cold.c) */
 extern unsigned char sp_enc_default_ext_bin;
 /* Does a read with no length (and getc) answer ASCII-8BIT? */
+/* IO.popen's handle of both the command's streams (sp_io_popen_duplex_end):
+   a stream pair by its descriptor, and an IO of text by what it reads. What
+   is written goes out as it is, as through CRuby's second descriptor. */
+static inline int sp_io_popen_both(const sp_File *f) { return f->is_sock && f->mode && strcmp(f->mode, "popen") == 0; }
 static inline sp_bool sp_File_reads_binary(sp_File *f) {
   return f->ext_enc ? f->ext_enc == 2 : sp_File_binmode_p(f) || sp_enc_default_ext_bin;
 }

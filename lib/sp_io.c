@@ -534,9 +534,14 @@ void sp_io_take_own_buf(sp_File *f) {
 /* The write end of IO.pipe: sync in CRuby, so a write reaches the
    descriptor at once and a reader (or an IO.select on it) sees it without a
    flush (#4263). Its open file is the program's own (wown). */
+static void sp_io_default_enc(sp_File *f) {
+  if (SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) sp_io_enc_p->mode(f, NULL);
+}
 sp_File *sp_io_pipe_writer(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("w"));
   if (f) {
+    SP_GC_ROOT(f);
+    sp_io_default_enc(f);
     f->sync_on = 1; setvbuf(f->fp, NULL, _IONBF, 0); f->wown = 1;
     f->wown_gen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);   /* made before any child had it */
     SP_ATOMIC_STORE(&f->wnb_gen, 0, __ATOMIC_RELAXED);
@@ -545,6 +550,8 @@ sp_File *sp_io_pipe_writer(int fd) {
 }
 sp_File *sp_io_pipe_reader(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("r"));
+  SP_GC_ROOT(f);
+  if (f) sp_io_default_enc(f);
   if (!f || sp_io_stdio_forced()) return f;
   unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
   int fl = fcntl(fd, F_GETFL);
@@ -1918,6 +1925,7 @@ void sp_io_write_raw_bytes(sp_File *f, const char *s, size_t n) { sp_File_write_
    the file (lib/sp_io_enc.c). `s` as it is where nothing converts. */
 static inline int sp_io_converts(sp_File *f) { return SP_UNLIKELY(f->ext_enc != 0); }
 static SP_NOINLINE const char *sp_io_out(sp_File *f, const char *s) {
+  if (sp_io_popen_both(f)) return s;
   if (sp_io_enc_p) return sp_io_enc_p->out(f, s);
   /* "w:UTF-8": BINARY bytes past ASCII are no UTF-8 text (CRuby converts what it writes to a named encoding) */
   if (f->ext_enc == 1 && sp_str_is_binary(s) && !sp_str_ascii_only(s)) {
@@ -2405,6 +2413,8 @@ sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
     if (i == 0) close(fds[1]);
     sp_raise_cls("IOError", "fdopen failed");
   }
+  SP_GC_ROOT(f);
+  sp_io_default_enc(f);
   return f;
 }
 
@@ -6468,6 +6478,7 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
      as CRuby's read_nonblock and recv do (read and readpartial raise) */
   else if (f && f->is_sock) SP_IO_OPEN(f);
   else sp_io_check_readable(f);
+  if (!is_recv) sp_io_check_bytes(f);
   /* the bytes read are BINARY, as CRuby's read_nonblock and recv answer them */
   if (len <= 0) { char *e = (char *)sp_str_from_bytes("", 0); sp_str_mark_binary(e); return e; }
   if ((size_t)len > SP_IO_STR_MAX_LEN)
@@ -7471,6 +7482,7 @@ const char *sp_io_copy_read(sp_File *f, size_t max) {
 void sp_pread_check(sp_File *f, sp_int len, sp_bool outbuf) {
   if (len == 0 && f && !outbuf) return;
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   sp_io_flush_pending(f);
 }
 
@@ -7618,7 +7630,7 @@ void sp_File_ungetbyte(sp_File *f, sp_int byte) {
    A socket is binary too, as CRuby's is (its encoding is BINARY). */
 sp_bool sp_File_binmode_p(sp_File *f) {
   SP_IO_OPEN(f);
-  if (f->bin_flag || f->is_sock) return 1;
+  if (f->bin_flag || (f->is_sock && !sp_io_popen_both(f))) return 1;
   return f->mode && strchr(f->mode, 'b') != NULL;   /* (the mode has no encoding in it, sp_File_open_perm) */
 }
 /* binmode makes the external encoding ASCII-8BIT again, whatever an earlier
@@ -8004,7 +8016,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
      #close_write do, ahead of the duplex check; a closed socket raises, as
      BasicSocket's do */
   if (f && f->closed) {
-    if (f->is_sock && !(f->mode && strcmp(f->mode, "popen") == 0)) sp_io_raise_closed();
+    if (f->is_sock && !sp_io_popen_both(f)) sp_io_raise_closed();
     return;
   }
   /* A socket shuts that direction down and keeps the other; once both are

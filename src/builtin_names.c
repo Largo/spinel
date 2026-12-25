@@ -3568,9 +3568,12 @@ static const LowerRow lower_rows[] = {
      in the same library) */
   { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, 0, 0, 0, 0,
     "__sp_popen", "builtins/io_popen" },
-  /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
-  { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
+  /* IO.pipe(ext, int, **opts) { |r, w| ... }: the pair yielded, both ends
+     closed after; and the pair by itself where it is given encodings */
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 1, -1, LR_NO_BLOCK, 0, 0, 0,
+    "__sp_pipe_ends", "builtins/io_pipe" },
   /* TCPSocket.open(host, port) { |s| ... }: the socket yielded, closed after */
   { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },

@@ -210,7 +210,7 @@ static void spec_check(const spec_t *s, int readable, int bin) {
 static int plain_enc(const char *n) {
   return !n ? 0 : !strcmp(n, "UTF-8") ? 1 : !strcmp(n, "ASCII-8BIT") ? 2 : !strcmp(n, "US-ASCII") ? 3 : -1;
 }
-static int f_readable(sp_File *f) { return !f->mode || !f->mode[0] || f->mode[0] == 'r' || strchr(f->mode, '+'); }
+static int f_readable(sp_File *f) { return f->is_sock || !f->mode || !f->mode[0] || f->mode[0] == 'r' || strchr(f->mode, '+'); }
 /* The handle takes the encodings. One of the three with nothing to convert
    is the handle's plain byte (ext_enc); every other choice is an object. */
 static void spec_apply(sp_File *f, const spec_t *s) {
@@ -288,7 +288,9 @@ static sp_File *open_with(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVa
   SP_GC_ROOT_STR(path); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(opts);
   sp_bool found;
   spec_t s = { 0 };
-  sp_RbVal v = opt_get(opts, "mode", &found);
+  sp_RbVal v = opt_get(opts, "open_args", &found);
+  if (v.tag != SP_TAG_NIL) sp_raise_cls("NotImplementedError", "open_args: is not supported; give mode:, encoding: and the others by name");
+  v = opt_get(opts, "mode", &found);
   if (v.tag != SP_TAG_NIL) {
     if (mode.tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "mode specified twice");
     mode = v;
@@ -347,62 +349,6 @@ static sp_File *open_with(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVa
   spec_apply(f, &s);
   return f;
 }
-sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts) {
-  sp_io_use_enc();
-  return open_with(path, mode, perm, opts);
-}
-/* File.read(path[, length[, offset]], **opts) */
-const char *sp_file_read_opts(const char *path, sp_oint len, sp_oint off, sp_RbVal opts) {
-  SP_GC_ROOT_STR(path); SP_GC_ROOT_RBVAL(opts);
-  sp_io_use_enc();
-  if (!len.nil && len.v < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)len.v));
-  sp_File *f = open_with(path, sp_box_nil(), sp_oint_nil(), opts);
-  SP_GC_ROOT(f);
-  if (!off.nil) sp_File_seek(f, off.v, 0);
-  const char *r = len.nil ? sp_File_read(f) : sp_File_read_n(f, len.v);
-  SP_GC_ROOT_STR(r);
-  sp_File_close(f);
-  return r;
-}
-/* File.readlines(path[, sep][, limit], **opts): `np` operands, a lone one
-   the separator when it is nil or a String and else the limit */
-sp_StrArray *sp_file_readlines_opts(const char *path, int np, sp_RbVal a, sp_RbVal b, sp_RbVal opts) {
-  SP_GC_ROOT_STR(path); SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); SP_GC_ROOT_RBVAL(opts);
-  sp_io_use_enc();
-  const char *sep = sp_rs_set ? sp_rs : SPL("\n");
-  SP_GC_ROOT_STR(sep);
-  sp_int limit = 0;
-  sp_RbVal lim = np == 2 ? b : sp_box_nil();
-  if (np == 1 && a.tag != SP_TAG_NIL && !sp_rbval_is_string(a)) lim = a;
-  else if (np) sep = a.tag == SP_TAG_NIL ? NULL : sp_rbval_is_string(a) ? sp_rbval_string_bytes(a) : sp_poly_arg_str_chk_slow(a);
-  sp_bool found;
-  sp_bool chomp = truthy(opt_get(opts, "chomp", &found));
-  if (lim.tag != SP_TAG_NIL) limit = sp_poly_arg_int(lim);
-  sp_File *f = open_with(path, sp_box_nil(), sp_oint_nil(), opts);
-  SP_GC_ROOT(f);
-  if (lim.tag != SP_TAG_NIL && limit == 0) sp_raise_cls("ArgumentError", "invalid limit: 0 for readlines");
-  sp_StrArray *r = sp_StrArray_new();
-  SP_GC_ROOT(r);
-  const char *l;
-  while ((l = sp_File_gets_sep(f, sep, limit < 0 ? 0 : limit, chomp)) != NULL) sp_StrArray_push_e(r, sp_String_new_shared(l));
-  sp_File_close(f);
-  return r;
-}
-/* File.write(path, string[, offset], **opts) */
-sp_int sp_file_write_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts) {
-  SP_GC_ROOT_STR(path); SP_GC_ROOT_STR(str); SP_GC_ROOT_RBVAL(opts);
-  sp_io_use_enc();
-  sp_bool found;
-  sp_RbVal mode = sp_box_nil(), mv = opt_get(opts, "mode", &found);
-  /* with no mode the file is made and emptied, or with an offset kept */
-  if (mv.tag == SP_TAG_NIL) mode = sp_box_int(O_WRONLY | O_CREAT | (off.nil ? O_TRUNC : 0));
-  sp_File *f = open_with(path, mode, sp_oint_nil(), opts);
-  SP_GC_ROOT(f);
-  if (!off.nil) sp_File_seek(f, off.v, 0);
-  sp_int n = sp_File_write_bin(f, str);
-  sp_File_close(f);
-  return n;
-}
 /* a mode's encodings for a handle opened with the rest of it (#reopen,
    IO.popen, IO.new); NULL, the default encodings */
 static void enc_mode(sp_File *f, const char *names) {
@@ -419,9 +365,8 @@ static void enc_mode(sp_File *f, const char *names) {
 
 /* the options of a handle that is open already: IO.new(fd, mode, **opts),
    IO.popen(cmd, mode, **opts) */
-sp_File *sp_File_apply_opts(sp_File *f, sp_RbVal opts) {
+static void enc_apply(sp_File *f, sp_RbVal opts) {
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(opts);
-  sp_io_use_enc();
   sp_bool found;
   if (truthy(opt_get(opts, "binmode", &found))) f->bin_flag = 1;
   spec_t s = { 0 };
@@ -437,7 +382,26 @@ sp_File *sp_File_apply_opts(sp_File *f, sp_RbVal opts) {
   spec_check(&s, f_readable(f), bin);
   apply_bom(f, &s);
   spec_apply(f, &s);
-  return f;
+}
+/* text the runtime read past a File (a command's output): of the default
+   external encoding, and with `conv` converted to the default internal one */
+static const char *enc_text(const char *s, int conv) {
+  SP_GC_ROOT_STR(s);
+  s = sp_str_apply_encoding(s, sp_encoding_mode_of_name(sp_enc_default_ext));
+  if (!conv || !sp_enc_default_int || !strcmp(sp_enc_default_int, sp_enc_default_ext)) return s;
+  return sp_str_encode(s, 1, sp_box_encoding((sp_Encoding){ sp_enc_default_int }), sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil());
+}
+/* IO.pipe(ext, int, **opts) */
+sp_PolyArray *sp_io_pipe_opts(sp_RbVal ext, sp_RbVal in, sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(ext); SP_GC_ROOT_RBVAL(in); SP_GC_ROOT_RBVAL(opts);
+  sp_io_use_enc();
+  sp_PolyArray *a = sp_io_pipe();
+  SP_GC_ROOT(a);
+  sp_File *r = (sp_File *)a->data[0].v.p, *w = (sp_File *)a->data[1].v.p;
+  sp_bool found;
+  if (truthy(opt_get(opts, "binmode", &found))) { sp_File_set_binmode(r); sp_File_set_binmode(w); }
+  if (ext.tag != SP_TAG_NIL || in.tag != SP_TAG_NIL) sp_File_set_encoding_opts(r, ext, in, opts);
+  return a;
 }
 
 /* ---- IO#set_encoding ---- */
@@ -470,15 +434,6 @@ static void enc_set(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts) {
   s.bom = 0;
   spec_check(&s, f_readable(f), sp_File_binmode_p(f));
   spec_apply(f, &s);
-}
-/* IO#set_encoding(ext, int = nil, **opts) */
-sp_File *sp_File_set_encoding_opts(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts) {
-  SP_GC_ROOT(f);
-  sp_io_use_enc();
-  SP_IO_OPEN(f);
-  if (in.tag == SP_TAG_OBJ && opts.tag == SP_TAG_NIL) { opts = in; in = sp_box_nil(); }   /* set_encoding(ext, **opts) */
-  enc_set(f, ext, in, opts);
-  return f;
 }
 /* IO#set_encoding_by_bom */
 sp_RbVal sp_File_set_encoding_by_bom(sp_File *f) {
@@ -929,6 +884,6 @@ static void enc_copy(sp_File *to, sp_File *from) {
 
 static const sp_io_enc_ops ops = {
   enc_gets, enc_getc, enc_read, enc_ungetc, enc_chr, enc_pending, enc_rewound,
-  enc_out, enc_finish, enc_external, enc_internal, enc_copy, open_with, enc_mode, enc_set
+  enc_out, enc_finish, enc_external, enc_internal, enc_copy, open_with, enc_mode, enc_set, enc_apply, enc_text
 };
 void sp_io_use_enc(void) { sp_io_enc_p = &ops; }

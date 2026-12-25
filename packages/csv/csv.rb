@@ -863,14 +863,17 @@ class CSV
     def initialize(file, col_sep, quote_char, skip_blanks, liberal, bom: false)
       @file = file
       @chunk_size = 32_768
-      buf = file.read(@chunk_size)
+      # a file that converts what it reads is read whole (a read with a
+      # length answers its bytes as they are)
+      converted = !file.internal_encoding.nil?
+      buf = converted ? file.read : file.read(@chunk_size)
       if buf.nil?
         @buf = ""
         @eof = true
         @scanner = nil
       else
-        buf.force_encoding(file.external_encoding || Encoding::UTF_8)
-        buf = buf.byteslice(3, buf.bytesize - 3) if bom && buf.getbyte(0) == 0xEF && buf.start_with?("\uFEFF")
+        buf.force_encoding(CSV.io_encoding(file)) unless converted
+        buf = CSV.without_bom(buf) if bom && buf.getbyte(0) == 0xEF
         @buf = buf
         @eof = file.eof?
         @scanner = RowScanner.new(@buf, col_sep, quote_char, skip_blanks, liberal,
@@ -907,7 +910,7 @@ class CSV
           @buf = @buf.byteslice(used, left)
           scanner.reset(@buf, partial: false)
         else
-          part.force_encoding(@file.external_encoding || Encoding::UTF_8)
+          part.force_encoding(CSV.io_encoding(@file))
           @buf = left == 0 ? part : @buf.byteslice(used, left) + part
           @eof = @file.eof?
           scanner.reset(@buf, partial: !@eof)
@@ -1105,9 +1108,31 @@ class CSV
     lf == cr + 1 ? "\r\n" : "\r"
   end
 
+  # (the encodings of a reader over a String or an open file are that
+  # String's and that file's: csv takes them only where neither has one)
   READ_OPTIONS = [:row_sep, :skip_lines, :strip, :max_field_size, :field_size_limit, :nil_value, :empty_value,
-                  :return_headers].freeze
+                  :return_headers, :encoding, :external_encoding, :internal_encoding].freeze
   private_constant :READ_OPTIONS
+
+  # What CSV.open, CSV.foreach and CSV.read hand on to File.open.
+  FILE_OPTIONS = [:encoding, :external_encoding, :internal_encoding, :invalid, :undef, :replace, :newline,
+                  :universal_newline, :crlf_newline, :cr_newline, :lf_newline].freeze
+  private_constant :FILE_OPTIONS
+
+  # The file at `path`, opened with those of its options that are
+  # File.open's, which `options` then no longer holds.
+  def self.open_file(path, mode, options) # :nodoc:
+    file_options = {}
+    FILE_OPTIONS.each { |k| file_options[k] = options.delete(k) if options.key?(k) } unless options.empty?
+    file_options.empty? ? File.open(path, mode) : File.open(path, mode, **file_options)
+  end
+
+  # The encoding of the Strings an IO's reads answer.
+  def self.io_encoding(io) # :nodoc:
+    encoding = io.internal_encoding || io.external_encoding || Encoding::UTF_8
+    return encoding if encoding.ascii_compatible?
+    raise NotImplementedError, "CSV rows in #{encoding}: open the file with a conversion, \"r:#{encoding}:UTF-8\""
+  end
 
   # The options a reader's own keywords do not name, checked.
   def self.read_options(opts) # :nodoc:
@@ -1124,7 +1149,16 @@ class CSV
 
   # Do the options need OptionScanner?
   def self.scan_options?(opts) # :nodoc:
-    opts.any? { |k, v| v && v != :auto && k != :nil_value && k != :empty_value && k != :return_headers }
+    opts.any? do |k, v|
+      v && v != :auto && k != :nil_value && k != :empty_value && k != :return_headers &&
+        k != :encoding && k != :external_encoding && k != :internal_encoding
+    end
+  end
+
+  # UTF-8 text without its byte order mark.
+  def self.without_bom(text) # :nodoc:
+    return text unless text.encoding == Encoding::UTF_8 && text.start_with?("\uFEFF")
+    text.byteslice(3, text.bytesize - 3)
   end
 
   # The rows of a String, or of an IO read as they are asked for.
@@ -1132,9 +1166,9 @@ class CSV
     if scan_options?(opts)
       raise ArgumentError, "Cannot parse nil as CSV" if src.nil?
       unless src.is_a?(String)
-        encoding = src.external_encoding || Encoding::UTF_8
+        encoding = io_encoding(src)
         src = (src.read || "").dup.force_encoding(encoding)
-        src = src.byteslice(3, src.bytesize - 3) if bom && src.start_with?("\uFEFF")
+        src = without_bom(src) if bom
       end
       return OptionScanner.new(src, col_sep, quote_char, skip_blanks, liberal, opts)
     end
@@ -1526,8 +1560,14 @@ class CSV
   def self.read(path, col_sep: ",", quote_char: "\"", headers: false,
                 skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
                  **options)
-    text = File.read(path)
-    text = text.byteslice(3, text.bytesize - 3) if text.start_with?("\uFEFF")
+    file = open_file(path, "r", options)
+    begin
+      io_encoding(file)
+      text = file.read
+    ensure
+      file.close
+    end
+    text = without_bom(text)
     parse(text, col_sep: col_sep, quote_char: quote_char,
           headers: headers, skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
           liberal_parsing: liberal_parsing, **options)
@@ -1551,7 +1591,7 @@ class CSV
                             liberal_parsing: liberal_parsing, **options) { |row| y << row }
       end
     end
-    file = File.open(path, mode)
+    file = open_file(path, mode, options)
     begin
       col_sep = normalize_col_sep(col_sep)
       quote_char = normalize_quote_char(quote_char)
@@ -1661,11 +1701,13 @@ class CSV
   # One CSV line (with its row separator) for `row`.
   def self.generate_line(row, col_sep: ",", quote_char: "\"", row_sep: "\n",
                          force_quotes: false, quote_empty: true, write_converters: nil,
-                         write_nil_value: nil, write_empty_value: "")
+                         write_nil_value: nil, write_empty_value: "", encoding: nil)
     raise NoMethodError, "undefined method 'collect' for nil" if row.is_a?(Hash)
     converter = write_converter(write_converters, write_nil_value, write_empty_value)
     fields = convert_row(fields_to_write(row, "each"), converter, nil, 1)
-    format_line(fields, col_sep, quote_char, row_sep, force_quotes_columns(force_quotes, nil), quote_empty)
+    line = format_line(fields, col_sep, quote_char, row_sep, force_quotes_columns(force_quotes, nil), quote_empty)
+    line.force_encoding(encoding) if !encoding.nil? && line.ascii_only?
+    line
   end
 
   def self.format_line(fields, col_sep, quote_char, row_sep, force_quotes, quote_empty) # :nodoc:
@@ -1693,7 +1735,8 @@ class CSV
   def self.generate(str = +"", col_sep: ",", quote_char: "\"", row_sep: "\n",
                     force_quotes: false, quote_empty: true,
                     headers: false, write_headers: nil, write_converters: nil,
-                    write_nil_value: nil, write_empty_value: "")
+                    write_nil_value: nil, write_empty_value: "", encoding: nil)
+    str.force_encoding(encoding) unless encoding.nil?
     csv = new(str, col_sep: col_sep, quote_char: quote_char,
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
               headers: headers, write_converters: write_converters,
@@ -1766,7 +1809,7 @@ class CSV
                 write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                 liberal_parsing: false, write_converters: nil,
                  write_nil_value: nil, write_empty_value: "", **options)
-    file = File.open(path, mode)
+    file = open_file(path, mode, options)
     begin
       csv = new(file, col_sep: col_sep, quote_char: quote_char,
                 row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
@@ -1961,7 +2004,7 @@ class CSV
   end
 
   def encoding
-    (@io.nil? ? @string.encoding : @io.external_encoding) || Encoding::UTF_8
+    @io.nil? ? @string.encoding : CSV.io_encoding(@io)
   end
 
   # the readers answer the normalized separators and raise on

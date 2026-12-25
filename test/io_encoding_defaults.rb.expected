@@ -1,0 +1,32 @@
+ext read: ["caf\xE9;na\xEFve\n1;2\n", #<Encoding:ISO-8859-1>]
+ext open: ["caf\xE9;na\xEFve\n", #<Encoding:ISO-8859-1>, nil, #<Encoding:ISO-8859-1>]
+ext readlines: [["caf\xE9;na\xEFve\n", #<Encoding:ISO-8859-1>], ["1;2\n", #<Encoding:ISO-8859-1>]]
+ext foreach: [["caf\xE9;na\xEFve\n", #<Encoding:ISO-8859-1>], ["1;2\n", #<Encoding:ISO-8859-1>]]
+ext rb: [#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>]
+ext w: nil
+ext w raw: "\xC3\xA9" ASCII-8BIT
+ext write: "\xC3\xA9" ASCII-8BIT
+ext explicit: ["caf\xE9;na\xEFve\n", #<Encoding:UTF-8>]
+ext popen: [#<Encoding:ISO-8859-1>, #<Encoding:ISO-8859-1>]
+ext backtick: #<Encoding:ISO-8859-1>
+ext pipe: [#<Encoding:ISO-8859-1>, #<Encoding:ISO-8859-1>]
+int read: "café;naïve\n1;2\n" UTF-8
+int open: ["café;naïve\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+int readlines: ["café;naïve\n", "1;2\n"]
+int foreach: ["café;naïve\n", "1;2\n"]
+int rb: ["caf\xE9;na\xEFve\n", #<Encoding:BINARY (ASCII-8BIT)>, nil]
+int w: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+int w raw: "\xE9" ASCII-8BIT
+int r ext: ["café;naïve\n", #<Encoding:ISO-8859-15>, #<Encoding:UTF-8>]
+int r utf8: ["caf\xE9;na\xEFve\n", #<Encoding:UTF-8>, nil]
+int w ext: [#<Encoding:ISO-8859-15>, #<Encoding:UTF-8>]
+int w ext raw: "\xA4" ASCII-8BIT
+int kw: "café;naïve\n1;2\n" UTF-8
+int kw ext: "café;naïve\n1;2\n" UTF-8
+int bin: "caf\xE9;na\xEFve\n1;2\n" ASCII-8BIT
+int binread: "caf\xE9;na\xEFve\n1;2\n" ASCII-8BIT
+int dash: ["caf\xE9;na\xEFve\n", #<Encoding:ISO-8859-1>, nil]
+int set: ["café;naïve\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+int set nil: ["café;naïve\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+int set nil2: ["café;naïve\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+back: [#<Encoding:UTF-8>, nil, #<Encoding:UTF-8>]

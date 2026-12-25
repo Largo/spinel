@@ -29098,6 +29098,10 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
     if (!names) return;
     int args = nt_ref(nt, i, "arguments"), argc = 0;
     const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    /* (set_encoding with options converts: undef:, newline:) */
+    if (sp_streq(nm, "set_encoding") && nt_argv_kwh(nt, argv, argc) >= 0 &&
+        nt_file_tier(nt, (int)nt_int(nt, i, "node_file", 0)) == SP_LIB_NONE)
+      g_cgp.tc_groups |= 64;
     for (int a = 0; a < argc; a++)
       if (!enc_arg_literal(nt, argv[a])) {
         if (conv) g_cgp.tc_groups |= 1; else g_cgp.tc_dyn_name = 1;

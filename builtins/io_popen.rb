@@ -5,9 +5,8 @@
 # waits for the child, so `$?` is the command's status once it is closed. With
 # a block the end is yielded and closed after it. A mode of both talks to the
 # child through one connected stream pair, whose #close_write is the child's
-# EOF. An encoding suffix the pipe would convert to is the compiler's refusal
-# when the mode is a literal, and NotImplementedError when it is not (only
-# UTF-8 and BINARY are taken).
+# EOF. The encodings a mode or the keywords name are the pipe's, as
+# IO#set_encoding takes them.
 class IO
   def self.__sp_fd_number(x)
     x == :in ? 0 : x == :out ? 1 : x == :err ? 2 : x.is_a?(Integer) ? x : x.is_a?(IO) ? x.fileno : nil
@@ -43,6 +42,12 @@ class IO
     end
     ext = opts.delete(:external_encoding) || opts.delete(:encoding) || enc
     int = opts.delete(:internal_encoding)
+    bin = opts.delete(:binmode)
+    # what converts, as IO#set_encoding takes it
+    conv = {}
+    %i[invalid undef replace xml newline universal_newline crlf_newline cr_newline textmode].each do |k|
+      conv[k] = opts.delete(k) if opts.key?(k)
+    end
     raise ArgumentError, "invalid access mode #{access}" unless %w[r w rb wb rt wt r+ w+ rb+ wb+ r+b w+b].include?(access)
     both = access.include?("+")
     writes = access.start_with?("w") && !both
@@ -97,8 +102,12 @@ class IO
     end
     child.close
     io.sync = true if writes || both
-    io.binmode if access.include?("b")
-    io.set_encoding(ext, int) if ext || int
+    io.binmode if bin || access.include?("b")
+    if !conv.empty?
+      io.set_encoding(ext, int, **conv)
+    elsif ext || int
+      io.set_encoding(ext, int)
+    end
     # (the handle the close reaps the child through, as an IO)
     Process.__sp_popen_attach(io, pid)
   end

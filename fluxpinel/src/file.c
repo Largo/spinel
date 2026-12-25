@@ -52,6 +52,24 @@ static const char *const fx_open_keys[] = { "mode", "perm", "flags", "encoding",
                                             "binmode", "textmode", "invalid", "undef", "replace", "xml", "newline",
                                             "universal_newline", "crlf_newline", "cr_newline", "lf_newline",
                                             "chomp", NULL };
+/* The options with every object of the program as the String it converts to:
+   the runtime reads them where the open waits, without the interpreter's
+   lock */
+static sp_RbVal fx_open_opts(sp_RbVal kw) {
+  if (kw.tag == SP_TAG_NIL) return kw;
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw), *copy = NULL;
+  SP_GC_ROOT(h);
+  SP_GC_ROOT(copy);
+  for (int i = 0; fx_open_keys[i]; i++) {
+    sp_RbVal k = sp_box_sym(sp_sym_intern(fx_open_keys[i])), v = sp_PolyPolyHash_get(h, k);
+    if (!fx_is_fx_object(v)) continue;
+    const char *s = sp_poly_arg_str_chk(v);
+    SP_GC_ROOT_STR(s);
+    if (!copy) copy = (sp_PolyPolyHash *)fx_send(sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH), "dup", 0, NULL).v.p;
+    sp_PolyPolyHash_set(copy, k, sp_box_str_new(sp_str_dup(s)));
+  }
+  return copy ? sp_box_obj(copy, SP_BUILTIN_POLY_POLY_HASH) : kw;
+}
 static sp_File *fx_file_open(int argc, sp_RbVal *argv);
 static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
   static const char *const keys[] = { "mode", "perm", NULL };
@@ -61,9 +79,9 @@ static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
   SP_GC_ROOT_STR(data);
   if (argc >= 3 && fx_is_kwargs(argv[argc - 1]) && (argc == 4 || !fx_kwargs_only(argv[2], keys))) {
     /* an encoding, or an offset with options */
-    if (!fx_kwargs_only(argv[argc - 1], fx_open_keys)) return 0;
     sp_oint off = argc == 4 ? sp_poly_arg_perm(argv[2]) : sp_oint_nil();
     sp_int n;
+    argv[argc - 1] = fx_open_opts(argv[argc - 1]);
     FX_UNLOCKED(n = sp_file_write_opts(path, data, off, argv[argc - 1]));   /* an open of a FIFO waits */
     *out = sp_box_int(n);
     return 1;
@@ -157,12 +175,14 @@ static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
     s = sp_str_from_bytes(bytes + at, !n.nil && (size_t)n.v < rest ? (size_t)n.v : rest);
     if (!n.nil) sp_str_mark_binary((char *)s);
   } else if (argc == 1) {
-    FX_UNLOCKED_ROOT(s = sp_file_read(path), SP_GC_ROOT_STR(s));   /* an open of a FIFO waits */
+    /* (an open of a FIFO waits; binread's bytes are the file's, whatever the default encodings are) */
+    FX_UNLOCKED_ROOT(s = bin ? sp_file_read_as(path, sp_oint_nil(), 1) : sp_file_read(path), SP_GC_ROOT_STR(s));
   } else {
     sp_oint n = sp_poly_arg_perm(argv[1]);
     int has_off = argc == 3 && argv[2].tag != SP_TAG_NIL;
     sp_int at = has_off ? sp_poly_arg_int_chk(argv[2]) : 0;
-    FX_UNLOCKED_ROOT(s = has_off ? sp_file_read_at_o(path, n, at) : sp_file_read_o(path, n), SP_GC_ROOT_STR(s));
+    FX_UNLOCKED_ROOT(s = bin && n.nil ? sp_file_read_as(path, has_off ? sp_oint_of(at) : sp_oint_nil(), 1)
+                       : has_off ? sp_file_read_at_o(path, n, at) : sp_file_read_o(path, n), SP_GC_ROOT_STR(s));
   }
   return sp_box_str_new(bin ? sp_str_as_binary(s) : s);
 }
@@ -230,7 +250,6 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     sp_RbVal kw = sp_box_nil();
     if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
       kw = argv[argc - 1];
-      if (!fx_kwargs_only(kw, fx_open_keys)) return 0;
       chomp = sp_poly_truthy(sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(kw), sp_box_sym(sp_sym_intern("chomp"))));
       argc--;
     }
@@ -270,7 +289,6 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   if ((FX_IS("read") || FX_IS("binread")) && argc >= 1 && argc <= 4) {
     int bin = name[0] == 'b';
     if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
-      if (!fx_kwargs_only(argv[argc - 1], fx_open_keys)) return 0;
       sp_oint n = argc >= 3 ? sp_poly_arg_perm(argv[1]) : sp_oint_nil(), at = argc >= 4 ? sp_poly_arg_perm(argv[2]) : sp_oint_nil();
       if (!at.nil && at.v < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative offset %lld given", (long long)at.v));
       sp_File *f = fx_file_open_kw(argv[0], argv[argc - 1]);
@@ -519,20 +537,21 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
 /* File.open(path[, mode[, perm]]) and File.new: mode is a String, an
    Integer of flags or nil, and the keywords mode: and perm: can give
    them. The keywords of the encoding are the runtime's to read
-   (sp_File_open_opts). Answers NULL for a keyword that this does not take. */
+   (sp_File_open_opts); one that CRuby does not know does nothing, as there. */
 static sp_File *fx_file_open(int argc, sp_RbVal *argv) {
   static const char *const plain[] = { "mode", "perm", "chomp", NULL };
   sp_RbVal kw = sp_box_nil();
   SP_GC_ROOT_RBVAL(kw);
   if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
     kw = argv[--argc];
-    if (!fx_kwargs_only(kw, fx_open_keys)) return NULL;
   }
   const char *path = sp_poly_arg_path(argv[0]);
   SP_GC_ROOT_STR(path);
   sp_RbVal mode = argc >= 2 ? argv[1] : sp_box_nil(), perm = argc >= 3 ? argv[2] : sp_box_nil();
   /* only mode: and perm:, once each: the plain open's own arguments */
-  sp_RbVal opts = kw;
+  sp_RbVal opts = kw = fx_open_opts(kw);
+  if (fx_is_fx_object(mode)) mode = sp_box_str_new(sp_str_dup(sp_poly_arg_str_chk(mode)));
+  SP_GC_ROOT_RBVAL(mode);
   if (kw.tag != SP_TAG_NIL && fx_kwargs_only(kw, plain)) {
     sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
     sp_RbVal km = sp_box_sym(sp_sym_intern("mode")), kp = sp_box_sym(sp_sym_intern("perm"));
@@ -652,7 +671,6 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
   sp_RbVal kw = sp_box_nil();
   if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
     kw = argv[argc - 1];
-    if (!fx_kwargs_only(kw, fx_open_keys)) return 0;
     chomp = sp_poly_truthy(sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(kw), sp_box_sym(sp_sym_intern("chomp"))));
     argc--;
   }
@@ -710,9 +728,9 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
 
 /* IO.pipe with a block: the block takes the reader and the writer, and
    both close when the block ends, also by a raise or a jump. */
-static sp_RbVal fx_io_pipe_with(const FxBlock *blk) {
+static sp_RbVal fx_io_pipe_with(sp_RbVal pair, const FxBlock *blk) {
   SP_GC_SAVE();
-  sp_PolyArray *ends = sp_io_pipe();
+  sp_PolyArray *ends = (sp_PolyArray *)pair.v.p;
   SP_GC_ROOT(ends);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
@@ -1497,7 +1515,8 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   sp_io_check_fd(fd);
   /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
      write-only descriptor would fail to open */
-  const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
+  sp_RbVal mv = n == 2 ? argv[1] : kw.tag != SP_TAG_NIL ? sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(kw), sp_box_sym(sp_sym_intern("mode"))) : sp_box_nil();
+  const char *mode = n == 2 || fx_is_string(mv) ? sp_poly_arg_str_chk(mv) : fx_fd_mode(fd);
   SP_GC_ROOT_STR(mode);
   /* path: is read before the descriptor is taken, so one that is no String
      leaves the caller's descriptor alone, as in CRuby */
@@ -1516,6 +1535,10 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   const int wr = mode[0] != 'r' || strchr(mode, '+'), rd = mode[0] == 'r' || strchr(mode, '+');
   if ((wr && acc == O_RDONLY) || (rd && acc == O_WRONLY)) sp_raise_cls("Errno::EINVAL", "Invalid argument");
   sp_File *f;
+  /* (the encodings of a mode go to the handle) */
+  const char *given = mode, *names = strchr(mode, ':');
+  SP_GC_ROOT_STR(given);
+  if (names) mode = sp_str_from_bytes(mode, (size_t)(names - mode));
   if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
   else {
     f = sp_io_fdopen_ex(fd, mode, fd > 2);
@@ -1523,6 +1546,7 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   }
   SP_GC_ROOT(f);
   f->is_file = file;
+  if (names) sp_io_mode_names(f, names + 1);
   if (kw.tag != SP_TAG_NIL) sp_File_apply_opts(f, kw);
   if (path) {
     sp_gc_wb(f);
@@ -1584,8 +1608,14 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   }
   if (strcmp(k->name, "File") && strcmp(k->name, "IO")) return 0;
   if (fx_io_on_fd(k, name, argc, argv, blk, out)) return 1;
-  if (FX_IS("pipe") && argc == 0) {
-    *out = blk ? fx_io_pipe_with(blk) : sp_box_poly_array(sp_io_pipe());
+  if (FX_IS("pipe") && argc <= 3) {
+    /* IO.pipe(ext, int, **opts): the encodings of the read end */
+    sp_RbVal kw = argc && fx_is_kwargs(argv[argc - 1]) ? argv[--argc] : sp_box_nil();
+    if (argc > 2) fx_arity_error(argc, 0, 2, 0);
+    sp_RbVal ends = sp_box_poly_array(argc || kw.tag != SP_TAG_NIL
+                                        ? sp_io_pipe_opts(argc ? argv[0] : sp_box_nil(), argc == 2 ? argv[1] : sp_box_nil(), kw)
+                                        : sp_io_pipe());
+    *out = blk ? fx_io_pipe_with(ends, blk) : ends;
     return 1;
   }
   if (FX_IS("sysopen") && argc >= 1 && argc <= 3 && !blk) {
