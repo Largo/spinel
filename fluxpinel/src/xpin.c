@@ -97,6 +97,7 @@ static const struct fx_xpin_cmd {
   { "check",   fx_xpin_ruby,   "Show the step of the project and what stops the next one" },
   { "status",  fx_xpin_ruby,   "Show the progress of a build in the background" },
   { "console", fx_xpin_ruby,   "Open IRB with the native part loaded" },
+  { "ext",     fx_xpin_ruby,   "Build the C extension of a gem for this interpreter" },
   { "doctor",  fx_xpin_doctor, "Check the tools that a build needs" },
   { "help",    fx_xpin_help,   "Print this list" },
 };

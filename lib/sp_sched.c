@@ -6809,7 +6809,7 @@ int sp_sched_fork(void) {
     { extern void sp_sig_fork_child_threads(void); sp_sig_fork_child_threads(); }   /* lib/sp_cold.c */
     if (self && self != &g_main_thread) sp_sched_fork_heir(self);
 #ifdef SP_CEXT
-    sp_cext_unlock();
+    { extern void sp_cext_unlock_fork_child(void); sp_cext_unlock_fork_child(); }
 #endif
     return 0;
   }

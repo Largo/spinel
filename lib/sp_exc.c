@@ -326,7 +326,10 @@ static int sp_exc_level_matches(const char *cls, const char *target) {
 int sp_exc_cls_matches(const char *raised, const char *target) {
   if (!raised || !target) return 0;
 #ifdef SP_CEXT
-  if (raised[0] == 'f' && !strcmp(raised, "fatal")) return 0; /* rb_fatal runs ensures, bypasses rescues */
+  /* rb_fatal runs ensures, bypasses rescues. An interpreter (sp_cext_fatal_rescued) links this runtime for every
+     program, and the fatal of the runtime itself (a deadlock) is one that `rescue Exception` takes. */
+  { extern int sp_cext_fatal_rescued;
+    if (!sp_cext_fatal_rescued && raised[0] == 'f' && !strcmp(raised, "fatal")) return 0; }
 #endif
   if (raised == target) return 1;
   if (raised[0] == 'E' || raised[0] == 'I') raised = sp_exc_canonical_name(raised);

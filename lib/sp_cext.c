@@ -110,6 +110,11 @@ void sp_cext_set_errinfo(VALUE value) {
     errinfo_root(value);
 }
 int (*sp_cext_data_class_fn)(int);
+const sp_cext_host *sp_cext_live;
+/* set by an interpreter: `rescue Exception` takes a fatal (lib/sp_exc.c) */
+int sp_cext_fatal_rescued;
+/* The class of an exception that rb_rescue never catches: a host's jump through C frames. */
+const char *sp_cext_pass_cls;
 static sp_cext_handle **table;
 static size_t capacity, count;
 #ifdef SP_CEXT_DIRECT
@@ -279,7 +284,9 @@ static VALUE value_of(sp_RbVal v, int keep) {
     if (v.tag == SP_TAG_INT && v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)
         return LONG2FIX(v.v.i);
     if (v.tag == SP_TAG_SYM) return ID2SYM(v.v.i);
-    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) {
+    /* an interpreter boxes one class in more than one way: its one box first */
+    if (v.tag == SP_TAG_CLASS && sp_cext_live) v = sp_cext_live->class_value(v);
+    else if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) {
         /* a builtin class has one VALUE: rb_cString, rb_obj_class (by name)
            and a String the program passes (by id) are the same class */
         sp_int id = sp_builtin_id_of_name(v.v.s);
