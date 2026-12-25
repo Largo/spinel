@@ -7035,6 +7035,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       }
       int par = c->classes[ci].parent;
       if (par >= 0 && !comp_queue_wrapper(c, par)) { buf_printf(b, "((sp_Class){%d})", par); return 1; }
+      if (par >= 0 && sp_streq(comp_queue_wrapper(c, par), "OpenStruct")) { emit_builtin_class_value(c, "OpenStruct", b); return 1; }
       /* a reopened builtin class: the builtin's own superclass */
       int rbid = reopened_builtin_chain_id(c, ci);
       if (rbid) { emit_cv_canon(c, b, "sp_builtin_superclass(((sp_Class){%d}))", rbid); return 1; }

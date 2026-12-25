@@ -15077,7 +15077,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
   if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
   /* builtins/queue.rb's classes show as the builtin each stands under */
   const char *qb = comp_queue_wrapper(c, ci);
-  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
+  if (qb) return sp_streq(qb, "OpenStruct") ? qb : sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
   /* collect ancestry. An encloser that carries its name (a class under a
      builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
      whole path above it. */
@@ -31789,6 +31789,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       if (par >= 0 && !comp_queue_wrapper(c, par)) {
         buf_printf(b, "  case %d: return ((sp_Class){%d});\n", i, par);
       }
+      else if (par >= 0 && sp_streq(comp_queue_wrapper(c, par), "OpenStruct"))   /* (a class known by its name) */
+        buf_printf(b, "  case %d: return ((sp_Class){-1,\"OpenStruct\"});\n", i);
       else if (class_builtin_superclass_name(c, i)) {
         buf_printf(b, "  case %d: return ", i);
         emit_builtin_class_value(c, class_builtin_superclass_name(c, i), b);
@@ -32189,8 +32191,10 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       "      if (_ec.cls_id >= 0 && sp_class_le(_ec, klass)) return 1;\n"
       "    }\n"
       "    return sp_poly_kind_of_builtin(obj, sp_class_to_s(klass));\n"
-      "  }\n"
-      "  if (klass.name) return sp_poly_is_a_named(obj, sp_class_val_display(sp_box_class(klass)), 0);\n");
+      "  }\n");
+    if (comp_queue_base(c, "OpenStruct") >= 0)   /* (the program's own subclass too, builtins/ostruct.rb) */
+      buf_puts(b, "  if (klass.name && !strcmp(klass.name, \"OpenStruct\")) return sp_poly_kind_of_builtin(obj, klass.name);\n");
+    buf_puts(b, "  if (klass.name) return sp_poly_is_a_named(obj, sp_class_val_display(sp_box_class(klass)), 0);\n");
     /* a class value is also an instance of the modules it (or a superclass)
        extends, its singleton's ancestors: one arm per such class. The arms
        are spliced in here at the end, and only when the program calls

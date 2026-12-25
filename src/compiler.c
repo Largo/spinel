@@ -2551,7 +2551,9 @@ int comp_core_class(const Compiler *c, int k) {
 const char *comp_queue_wrapper(const Compiler *c, int ci) {
   const char *b = ci >= 0 && ci < c->nclasses ? queue_base_builtin(c->classes[ci].name) : NULL;
   int def = b ? c->classes[ci].def_node : -1;
-  return def >= 0 && nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0)) == SP_LIB_BUILTIN ? b : NULL;
+  if (def < 0) return NULL;
+  int tier = nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0));
+  return tier == (sp_streq(b, "OpenStruct") ? SP_LIB_LIB : SP_LIB_BUILTIN) ? b : NULL;
 }
 /* See compiler.h */
 int comp_queue_base(const Compiler *c, const char *builtin) {
