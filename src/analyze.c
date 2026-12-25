@@ -10525,6 +10525,10 @@ static int bam_local_partly_typed(Compiler *c, int r) {
     int v = nt_ref(nt, w, "value");
     if (param || (v >= 0 && infer_type(c, v) == TY_UNKNOWN)) return 1;
   }
+  /* (and a target of a multiple assignment, `a, b = pair(1)`: the local takes its element of the values boxed,
+     whatever the element's type says, and a typed wrapper's capture raised NameError) */
+  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t)
+    if (c->nscope[t] == sc && !nt_int(nt, t, "depth", 0) && sp_streq(nt_str(nt, t, "name"), nm)) return 1;
   return 0;
 }
 /* Is r a local of the scope whose every write is an empty `{}` (through
@@ -42865,6 +42869,18 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   /* A PARAMETER bound from such a value carries nil into the callee,
      where boxing it (`other.inspect`, `x == other`) has the same problem the
      local marking exists to prevent. */
+  /* (so does the value of a conditional attribute write, `o.n &&= nil`, which the writer takes: a call of no call
+     node, infer_conditional_writer_param) */
+  static const NodeKind cwk[] = { NK_CallAndWriteNode, NK_CallOrWriteNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, cwk[q], id) {
+      int wr = nt_ref(nt, id, "receiver"), wv = nt_ref(nt, id, "value");
+      const char *wn = nt_str(nt, id, "name");
+      TyKind wrt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
+      if (wv < 0 || !wn || !ty_is_object(wrt)) continue;
+      int wmi = call_target(c, id, ty_object_class(wrt), wn, CT_WRITER, NULL);
+      if (wmi >= 0) changed |= mark_nullable_params_of_args(c, &wv, 1, wmi);
+    }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     int mi = recv < 0 ? comp_self_call_mi(c, id, nt_str(nt, id, "name"))
@@ -50842,7 +50858,7 @@ static int zsuper_read(Compiler *c, int at, const char *nm) {
    reads and writes from the first assignment on to a copy, whose name desugar_rest_param_writes_at gives
    (rest_param_copy_name) and the body's own write of it proves, so a bare super after the assignment passes that copy, as CRuby passes the parameter's
    current value. The copy's own assignment is a statement of the body; a super in a later statement reads it. */
-static const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap) {
+const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap) {
   const NodeTable *nt = c->nt;
   rest_param_copy_name(cp, cap, nm);
   if (!par) return nm;
@@ -54318,7 +54334,16 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
     const char *on = class_def_bare_name(nt, owner);
     if (nt_kind(nt, rv) != NK_ConstantReadNode || !on || !nt_str(nt, rv, "name") || !sp_streq(nt_str(nt, rv, "name"), on)) return 0;
   }
-  if (!sp_streq(nm, "__send__") && ct_method_defined(nt, nm) && send_decl_class_has(nt, owner, nm)) return 0;
+  if (!sp_streq(nm, "__send__")) {
+    /* (a send's lowering defines no send, so only the nodes added since the
+       last ask are scanned: a lowering's own, and a class_eval text's) */
+    int w = sp_streq(nm, "public_send");
+    if (!lc->send_defined[w]) {
+      lc->send_defined[w] = ct_method_defined_from(nt, nm, lc->send_scanned[w]);
+      lc->send_scanned[w] = nt->count;
+    }
+    if (lc->send_defined[w] && send_decl_class_has(nt, owner, nm)) return 0;
+  }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
   if (sac < 1 || sac - 1 > 64 || (nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode)) return 0;
   const char *mn = nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content");   /* (`send("define_method", :m)` names it as the Symbol does) */
@@ -55218,6 +55243,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_ALIAS_METHOD_VALUES);       /* r = alias_method :a, :b -> alias_method :a, :b; r = :a */
   AN_STEP_V("desugar_ext_forwarders", desugar_ext_forwarders(c));               /* --ext-class: def m(a = 1, *r) gets forwarders of fixed arguments */
   AN_STEP_V("desugar_send_aliases", desugar_send_aliases(c));                 /* alias send_action send -> def send_action(*a, **k, &b) = __send__(*a, **k, &b) */
+  AN_STEP_V("desugar_define_method_block_given", desugar_define_method_block_given(c));   /* a define_method block asks of its own frame */
   AN_STEP_V("desugar_comparable_eql_aliases", desugar_comparable_eql_aliases(c));  /* alias eql? == of Comparable's -> def eql?(o) = equal?(o) || (self <=> o) == 0 */
   AN_STEP_V("desugar_object_method_aliases", desugar_object_method_aliases(c));
   AN_STEP_V("desugar_sclass_cond_builtin_aliases", desugar_sclass_cond_builtin_aliases(c)); /* class << R; alias mk new if c -> def mk(*a, **k, &b) = new(*a, **k, &b) if c */  /* alias orig respond_to? -> def orig(a0, &b) = respond_to?(a0, &b) */
@@ -55250,6 +55276,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_eval_method_block", desugar_eval_method_block(c));          /* k.class_eval(&o.method(:m)) -> o.m(k) */
   lower_run(c, &lc, LW_NIL_BLOCK_ARG);
   AN_STEP_V("desugar_module_nesting", desugar_module_nesting(c));          /* Module.nesting -> [::A::B, ::A] */
+  AN_STEP_V("desugar_sclass_body_ivars", desugar_sclass_body_ivars(c));   /* class << self; @v = 1; end -> @__sp_sc_v */
   AN_STEP_V("desugar_readonly_gvar_write", desugar_readonly_gvar_write(c));   /* $$ = v -> (v; raise NameError.new("$$ is a read-only variable", :$$)) */
   AN_STEP_V("desugar_literal_const_get", desugar_literal_const_get(c));          /* Object.const_get("A::B") -> A::B */
   AN_STEP_V("desugar_self_const_get", desugar_self_const_get(c));            /* const_get(:X) / self::X in a class method -> per subclass */

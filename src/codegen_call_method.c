@@ -894,6 +894,8 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1, known = 1;
   if (nt_int(nt, dn, "bam_native", 0) || nt_int(nt, dn, "bam_ctor", 0) || nt_int(nt, dn, "member_alias", 0)) return 0;
+  /* (a forwarder standing for an alias of a builtin CRuby writes in C, fwd_orig_name: none) */
+  if (dn >= 0 && nt_str(nt, dn, "fwd_orig_name")) return 0;
   if (bam_builtin_sym(c, mi, NULL)) {
     int src = (int)nt_int(nt, dn, "bam_src", -1);
     /* (a method_missing Method's is nil, as CRuby's) */
@@ -2358,9 +2360,10 @@ int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b) {
   if (tg4 >= 0 && c->scopes[tg4].name) {
     /* (a forwarder def of an alias of an inherited method (alias_forwarder)
        is no def the program wrote: its scope's name stays the answer there,
+       or the name the forwarder records of the builtin it calls (fwd_orig_name),
        until the pass that makes the forwarder is deleted) */
     int fwd = c->scopes[tg4].def_node >= 0 && nt_int(c->nt, c->scopes[tg4].def_node, "alias_forwarder", 0);
-    const char *def_name = fwd ? NULL : method_def_name(c, tg4);
+    const char *def_name = fwd ? nt_str(c->nt, c->scopes[tg4].def_node, "fwd_orig_name") : method_def_name(c, tg4);
     /* a boxed receiver's wrapper (bam_poly_wrapper) stands for the def each
        class the receiver may be of has: an alias's is the name its def
        gives, by the class the held receiver has at run time */
@@ -3099,7 +3102,8 @@ static int g_nil_eqq_node = -1;
 /* The operand count of the program's own method a __bam_ wrapper calls on a builtin receiver, where the method
    requires all of them: another count is CRuby's ArgumentError. -1 where that is not known. */
 static int bam_required_count(Compiler *c, int recv, int target) {
-  const char *cn = recv >= 0 ? conv_wrong_cls_name(repr_as_ty(c, recv)) : NULL;
+  TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
+  const char *cn = rt == TY_NIL ? "NilClass" : recv >= 0 ? conv_wrong_cls_name(rt) : NULL;
   int k = cn ? comp_class_at_ruby_path(c, cn) : -1;
   if (k < 0) return -1;
   mtab_enter(c);   /* (the wrapper's own body, no call's read) */
