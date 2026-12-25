@@ -211,9 +211,28 @@ VALUE rb_data_object_zalloc(VALUE klass, size_t size, RUBY_DATA_FUNC mark, RUBY_
   DATA_PTR(v) = ruby_xcalloc(1, size);
   return v;
 }
+/* The object leaves the type it shares for one of its own, which its
+ * finalizer frees, so that a function assigned here is for this object alone. */
+struct RData *sp_cext_rdata(VALUE v) {
+  sp_cext_data *d = sp_cext_data_of(v);
+  if (!d || !d->cext_type || sp_cext_typeddata_p(v))
+    rb_raise(rb_eTypeError, "RDATA of %s, which Data_Wrap_Struct did not make", rb_obj_classname(v));
+  _Static_assert(offsetof(struct RData, dfree) == offsetof(rb_data_type_t, function.dfree) &&
+                 offsetof(struct RData, dmark) == offsetof(rb_data_type_t, function.dmark) &&
+                 offsetof(struct RData, data) == offsetof(rb_data_type_t, data), "struct RData is a view of an rb_data_type_t");
+  if (!(d->cext_type->flags & SP_CEXT_TYPE_OWN)) {
+    rb_data_type_t *own = malloc(sizeof *own);
+    if (!own) rb_memerror();
+    *own = *d->cext_type;
+    own->flags |= SP_CEXT_TYPE_OWN;
+    d->cext_type = own;
+  }
+  ((rb_data_type_t *)(uintptr_t)d->cext_type)->data = d->cext_data;
+  return (struct RData *)(uintptr_t)d->cext_type;
+}
 int sp_cext_typeddata_p(VALUE v) {
   const sp_cext_data *d = sp_cext_data_of(v);
-  if (!d || !d->cext_type) return 0;
+  if (!d || !d->cext_type || (d->cext_type->flags & SP_CEXT_TYPE_OWN)) return 0;
   for (const Untyped *t = untyped; t; t = t->next)
     if (d->cext_type == &t->type) return 0;
   return 1;

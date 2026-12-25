@@ -117,6 +117,8 @@ typedef struct {
     void *cext_data;
     const rb_data_type_t *cext_type;
 } sp_cext_data;
+/* a flag of the type that one object has to itself (sp_cext_rdata) */
+#define SP_CEXT_TYPE_OWN ((VALUE)1 << (sizeof(VALUE) * 8 - 1))
 /* An interpreter that loads an extension at run time (Fluxpinel) has no recorded
  * definitions to bind: it installs this table before the extension's Init_*, and
  * each definition goes to its live class tables. NULL in a compiled program. */

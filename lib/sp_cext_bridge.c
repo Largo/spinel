@@ -371,7 +371,7 @@ sp_cext_data *sp_cext_data_of(VALUE object) {
 }
 static sp_cext_data *data_object(VALUE object) {
     sp_cext_data *data=sp_cext_data_of(object);
-    if(!data)rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",type_word(object),"TypedData");
+    if(!data)rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",type_word(object),"Data");
     return data;
 }
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
@@ -408,9 +408,9 @@ void *rb_data_typed_object_zalloc(VALUE klass,size_t size,const rb_data_type_t *
     *value=object;return data;
 }
 void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
-    sp_cext_data *o=data_object(value);
-    if(!sp_cext_data_is_kind_of(o,type))rb_raise(rb_eTypeError,"wrong TypedData type");
-    return o->cext_data;
+    sp_cext_data *o=sp_cext_data_of(value);
+    if(o && sp_cext_data_is_kind_of(o,type))return o->cext_data;
+    rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",sp_cext_typeddata_p(value)?o->cext_type->wrap_struct_name:type_word(value),type->wrap_struct_name);
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 void **sp_cext_data_slot(VALUE value) { return &data_object(value)->cext_data; }
