@@ -88,9 +88,39 @@ static const char *class_name(VALUE v) {
     if (sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)r.v.i);
     sp_raise_cls("TypeError", "unknown C extension class");
 }
+#ifdef SP_CEXT_DIRECT
+/* What an extension object's inline accessors ask the bridge to have found
+ * out (include/ruby/spinel_direct.h). Both are written under the extension
+ * lock, which every C frame that reads them holds. Both hold only answers
+ * the class id alone gives for the whole run, which is so of the ids a
+ * compiled program fixes: a class id says whether its objects start with
+ * sp_cext_data, and an immediate's class never changes. An answer that comes
+ * from somewhere else (a host that numbers its classes while it runs, or
+ * decides object by object which of them carry data) must not be recorded. */
+VALUE sp_cext_immediate_class[SP_CEXT_IMMEDIATE_KINDS];
+uint32_t sp_cext_data_classes[SP_CEXT_DATA_CLASS_SLOTS];
+/* The class of a Fixnum, a flonum or a Symbol is one value for the whole
+ * run. It is remembered once it is a VALUE that stays what it is: a class by
+ * its id, which is an immediate, or the handle one of the builtin constants
+ * below keeps registered. */
+static void immediate_class_found(VALUE object, VALUE klass) {
+    int kind;
+    VALUE builtin;
+    if (FIXNUM_P(object)) { kind = SP_CEXT_IMMEDIATE_FIXNUM; builtin = rb_cInteger; }
+    else if (FLONUM_P(object)) { kind = SP_CEXT_IMMEDIATE_FLONUM; builtin = rb_cFloat; }
+    else if (SYMBOL_P(object)) { kind = SP_CEXT_IMMEDIATE_SYMBOL; builtin = rb_cSymbol; }
+    else return;
+    if (sp_cext_immediate_class[kind] != Qfalse) return;
+    if ((klass & 0xff) == SP_CEXT_CLASS_FLAG || (klass == builtin && klass != Qfalse)) sp_cext_immediate_class[kind] = klass;
+}
+#else
+#define immediate_class_found(object, klass) ((void)0)
+#endif
 VALUE rb_obj_class(VALUE object) {
     if(sp_cext_live)return sp_cext_value(sp_cext_live->class_of(sp_cext_rbval(object)));
-    return sp_cext_value(sp_cext_object_class(sp_cext_rbval(object)));
+    VALUE klass = sp_cext_value(sp_cext_object_class(sp_cext_rbval(object)));
+    immediate_class_found(object, klass);
+    return klass;
 }
 const char *rb_class2name(VALUE klass) {
     sp_RbVal value=sp_cext_rbval(klass);
@@ -274,6 +304,10 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     }
     sp_exc_arm(frame);
     init_roots=&journal;binding=extension;next_function=0;next_constant=0;next_anonymous=0;extension->init();
+    /* (a method is bound to its function by the order of registration alone) */
+    if(next_function!=extension->count || next_constant!=extension->constant_count)
+        rb_raise(rb_eRuntimeError,"C extension Init defined %d methods and %d constants, its recorder saw %d and %d",
+                 (int)next_function,(int)next_constant,(int)extension->count,(int)extension->constant_count);
     sp_exc_disarm();init_roots=previous_roots;free(addresses);binding=previous;
     while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
     next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
@@ -289,6 +323,10 @@ static sp_cext_data *data_object(VALUE object) {
     }
     if(r.tag!=SP_TAG_OBJ || r.cls_id<0 || !r.v.p || !sp_cext_data_class_fn || !sp_cext_data_class_fn(r.cls_id))
         rb_raise(rb_eTypeError,"expected TypedData object");
+#ifdef SP_CEXT_DIRECT
+    /* an inline DATA_PTR or TypedData_Get_Struct reads the next object of this class in place */
+    sp_cext_data_classes[(uint32_t)r.cls_id % SP_CEXT_DATA_CLASS_SLOTS] = (uint32_t)r.cls_id + 1;
+#endif
     return r.v.p;
 }
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
@@ -382,7 +420,11 @@ size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
  * same messages; an object of the program converts through its to_int. */
 long rb_num2long(VALUE value) {
     sp_RbVal number=integer_part(value);
-    if(number.tag==SP_TAG_INT)return (long)number.v.i;
+    if(number.tag==SP_TAG_INT) {
+        /* (a long of 32 bits beside a word of 64, on Windows) */
+        if(number.v.i<LONG_MIN || number.v.i>LONG_MAX)rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
+        return (long)number.v.i;
+    }
     if(number.tag==SP_TAG_FLT) {
         double d=number.v.f;
         if(d<-(double)LONG_MIN && d>=(double)LONG_MIN)return (long)d;
@@ -414,6 +456,7 @@ int rb_num2int(VALUE value) {
 /* NUM2LL: CRuby's rb_num2ll names the kind it cannot convert */
 long long rb_num2ll(VALUE value) {
     sp_RbVal number=integer_part(value);
+    if(number.tag==SP_TAG_INT)return (long long)number.v.i;
     value=sp_cext_value(number);
     if(number.tag==SP_TAG_FLT && !(number.v.f<9223372036854775808.0 && number.v.f>=-9223372036854775808.0))
         float_out_of_range(number.v.f,"long long");
@@ -424,12 +467,6 @@ long long rb_num2ll(VALUE value) {
     if(number.tag==SP_TAG_BIGINT && sp_bigint_bit_length((sp_Bigint *)number.v.p)>=64)
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
     return (long long)rb_num2long(value);
-}
-unsigned int rb_num2uint(VALUE value) {
-    long number=rb_num2long(value);
-    if(number>(long)UINT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'unsigned int'",number);
-    if(number<INT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'unsigned int'",number);
-    return (unsigned int)number;
 }
 short rb_num2short(VALUE value) {
     long number=rb_num2long(value);
@@ -453,6 +490,7 @@ char rb_num2chr(VALUE value) {
  * maximum converts, past either end raises CRuby's RangeError */
 static unsigned long long num2unsigned(VALUE value,const char *type) {
     sp_RbVal number=integer_part(value);
+    if(number.tag==SP_TAG_INT)return (unsigned long long)(long long)number.v.i;
     value=sp_cext_value(number);
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion of nil into Integer");
     if(number.tag==SP_TAG_BIGINT) {
@@ -477,6 +515,17 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
         float_out_of_range(d,strcmp(type,"unsigned long") ? type : "integer");
     }
     return (unsigned long long)rb_num2long(value);
+}
+/* through unsigned long, as CRuby converts: a Bignum or a Float within that
+ * range is refused as too big or too small, past it as out of range */
+unsigned int rb_num2uint(VALUE value) {
+    sp_RbVal number=integer_part(value);
+    unsigned long long n=num2unsigned(sp_cext_value(number),"unsigned long");
+    int negative=number.tag==SP_TAG_BIGINT ? sp_bigint_sign((sp_Bigint *)number.v.p)<0 :
+                 number.tag==SP_TAG_FLT ? number.v.f<=-1.0 : (long long)n<0;
+    if(negative && (long long)n<INT_MIN)rb_raise(rb_eRangeError,"integer %lld too small to convert to 'unsigned int'",(long long)n);
+    if(!negative && n>UINT_MAX)rb_raise(rb_eRangeError,"integer %llu too big to convert to 'unsigned int'",n);
+    return (unsigned int)n;
 }
 static sp_RbVal integer(VALUE value) {
     sp_RbVal number=sp_cext_rbval(value);
@@ -530,7 +579,12 @@ long long rb_big2ll(VALUE value) {
     return negative ? (long long)(0ULL-low) : (long long)low;
 }
 unsigned long long rb_big2ull(VALUE value) { integer(value); return num2unsigned(value,"unsigned long long"); }
-unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
+unsigned long rb_num2ulong(VALUE value) {
+    unsigned long long n=num2unsigned(value,"unsigned long");
+    if(n>ULONG_MAX && !((long long)n<0 && (long long)n>=LONG_MIN))
+        rb_raise(rb_eRangeError,"bignum too big to convert into 'unsigned long'");
+    return (unsigned long)n;
+}
 unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {
     if(number<=(unsigned long long)INT64_MAX)return sp_cext_value(sp_box_int((int64_t)number));

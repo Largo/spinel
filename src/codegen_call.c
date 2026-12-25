@@ -34162,23 +34162,38 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       int arity = def >= 0 ? nt_int(c->nt, def, "cext_arity", 0) : 0;
       if (argc != 5 || ext < 0 || slot < 0) unsupported_feature(c, id, "C extension invoke requires a recorder method");
       /* A fixed arity is called where it stands: the C function by its slot,
-         each argument as the VALUE its own frame keeps alive (the stub roots
-         its parameters), and no Array, no exception frame and no runtime
-         call around it (sp_cext_call_enter, lib/sp_cext.h). */
+         and no Array, no exception frame and no runtime call around it
+         (sp_cext_call_enter, lib/sp_cext.h). The receiver and each argument
+         are passed as VALUEs that borrow them, and kept for the collector by
+         copies in a frame of the call's own (sp_cext_traced), which the stub's
+         parameters are not rooted beside (cext_fixed_call): an address taken
+         of them would hold them in memory through the call. Where the
+         collector traces none of them and there is no block, there is no
+         frame. */
       int en = 0;
       const int *ev = nt_kind(c->nt, argv[3]) == NK_ArrayNode ? nt_arr(c->nt, argv[3], "elements", &en) : NULL;
-      if (arity >= 0 && arity <= 15 && nt_kind(c->nt, argv[3]) == NK_ArrayNode && en == arity && (ev || !arity)) {
+      if (arity >= 0) {
+        if (arity > 15 || nt_kind(c->nt, argv[3]) != NK_ArrayNode || en != arity || (arity && !ev))
+          unsupported_feature(c, id, "C extension invoke requires its argument list");
         int t = ++g_tmp;
         /* The receiver has no root of its own: its caller may have read it out
-           of a slot the call empties, and a Range's box is made right here. A
-           class is an immediate. */
-        int held = !sc->is_cmethod;
-        buf_puts(b, "({ ");
-        if (held) {
-          buf_printf(b, "sp_RbVal _cs%d = ", t); emit_boxed(c, argv[2], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_cs%d); ", t);
+           of a slot the call empties, and a Range's box is made right here, so
+           it is boxed once and kept with the arguments. A class is an
+           immediate. */
+        int held = !sc->is_cmethod, kept = arity + 1 + held;
+        buf_puts(b, "({ SP_GC_SAVE(); ");
+        if (held) { buf_printf(b, "sp_RbVal _cs%d = ", t); emit_boxed(c, argv[2], b); buf_puts(b, "; "); }
+        buf_printf(b, "struct { sp_gc_frame_hdr h; sp_RbVal v[%d]; } _cl%d; if (", kept, t);
+        emit_expr(c, argv[4], b);
+        if (held) buf_printf(b, " || sp_cext_traced_p(_cs%d)", t);
+        for (int j = 0; j < arity; j++) { buf_puts(b, " || sp_cext_traced_p("); emit_boxed(c, ev[j], b); buf_puts(b, ")"); }
+        buf_printf(b, ") { _cl%d.h = (sp_gc_frame_hdr){%d, 0}; _cl%d.v[0] = SP_GC_SLOT_PTR(", t, kept, t);
+        emit_expr(c, argv[4], b); buf_puts(b, ");");
+        for (int j = 0; j < arity; j++) {
+          buf_printf(b, " _cl%d.v[%d] = sp_cext_traced(", t, j + 1); emit_boxed(c, ev[j], b); buf_puts(b, ");");
         }
-        buf_printf(b, "sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, ext, t);
+        if (held) buf_printf(b, " _cl%d.v[%d] = sp_cext_traced(_cs%d);", t, arity + 1, t);
+        buf_printf(b, " SP_GC_ROOT_FRAME(_cl%d); } sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, t, ext, t);
         emit_expr(c, argv[4], b);
         buf_printf(b, "); VALUE _cr%d = ((VALUE (*)(VALUE", t);
         for (int j = 0; j < arity; j++) buf_puts(b, ", VALUE");

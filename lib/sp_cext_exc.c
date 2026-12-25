@@ -223,6 +223,10 @@ void rb_set_errinfo(VALUE value) {
     if (!NIL_P(value)) (void)exception(value);
     sp_cext_set_errinfo(value);
 }
+/* A break, throw or proc's return that reached rb_protect: no exception, so
+   $! says nothing of it. It waits here for the rb_jump_tag that sends it on. */
+#define TAG_UNWIND 7
+static SP_TLS sp_cext_unwind waiting;
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
@@ -249,6 +253,11 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_exc_disarm();
     sp_cext_arena_restore(checkpoint);
     sp_gc_nroots = roots;
+    if (sp_cext_unwinding()) {
+        waiting = sp_cext_unwind_take();
+        if (state) *state = TAG_UNWIND;
+        return Qnil;
+    }
     SP_GC_ROOT_STR(message);
     SP_GC_ROOT(object);
     if (!object) object = sp_cext_rbval(new_exception(cls, message)).v.p;
@@ -257,10 +266,18 @@ VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     if (state) *state = !strcmp(cls, "fatal") ? 8 : 6; /* TAG_FATAL / TAG_RAISE */
     return Qnil;
 }
-void rb_jump_tag(int state) { if (state) rb_exc_raise(errinfo); }
+void rb_jump_tag(int state) {
+    if (state == TAG_UNWIND) sp_cext_unwind_go_on(waiting);
+    if (state) rb_exc_raise(errinfo);
+}
 VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE ensure_arg) {
     int state;
     VALUE result = rb_protect(body, arg, &state);
+    if (state == TAG_UNWIND) {
+        sp_cext_unwind unwind = waiting;
+        ensure(ensure_arg);
+        sp_cext_unwind_go_on(unwind);
+    }
     VALUE raised = errinfo;
     sp_RbVal saved = sp_cext_rbval(raised);
     SP_GC_ROOT_RBVAL(saved);
@@ -276,7 +293,11 @@ static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VAL
     sp_RbVal prior = sp_cext_rbval(errinfo); SP_GC_ROOT_RBVAL(prior);
     int state;
     VALUE result = rb_protect(body, arg, &state);
-    if (!state) { if (classes) va_end(*classes); return result; }
+    if (!state || state == TAG_UNWIND) {
+        if (classes) va_end(*classes);
+        rb_jump_tag(state);
+        return result;
+    }
     sp_Exception *e = exception(errinfo);
     int matches = 0;
     if (classes) {

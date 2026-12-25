@@ -33,6 +33,58 @@ static inline int handle_value_p(VALUE v) { return (v & 7) == 0 && (intptr_t)v <
 static inline int class_value_p(VALUE v) { return (v & 0xff) == SP_CEXT_CLASS_FLAG; }
 _Static_assert(sizeof(((sp_gc_hdr *)0)->guard) == 4 && offsetof(sp_gc_hdr, guard) == sizeof(sp_gc_hdr) - 4,
                "the stamp is the three bytes below the header's marker byte");
+/* What an extension object's inline accessors read for themselves
+ * (include/ruby/spinel_direct.h): each fact there against the type it
+ * describes here. A failure means the header no longer describes this
+ * runtime: correct it there and take a new SP_CEXT_DIRECT_ABI, so that an
+ * object compiled against the old layout does not link. A Float narrower
+ * than a double is not what the accessors read; such a runtime defines no
+ * ABI symbol, and the recorder compiles extension objects without them. */
+#if !SP_USE_FLOAT32
+#define LAYOUT_SAME(type, field, layout, name) \
+    (offsetof(type, field) == offsetof(struct layout, name) && \
+     sizeof(((type *)0)->field) == sizeof(((struct layout *)0)->name))
+_Static_assert(sizeof(sp_RbVal) == sizeof(struct sp_cext_rbval_layout) &&
+               LAYOUT_SAME(sp_RbVal, tag, sp_cext_rbval_layout, tag) &&
+               LAYOUT_SAME(sp_RbVal, cls_id, sp_cext_rbval_layout, cls_id) &&
+               LAYOUT_SAME(sp_RbVal, v, sp_cext_rbval_layout, v) &&
+               LAYOUT_SAME(sp_RbVal, v.i, sp_cext_rbval_layout, v.i) &&
+               LAYOUT_SAME(sp_RbVal, v.b, sp_cext_rbval_layout, v.i) &&
+               LAYOUT_SAME(sp_RbVal, v.f, sp_cext_rbval_layout, v.f) &&
+               LAYOUT_SAME(sp_RbVal, v.p, sp_cext_rbval_layout, v.p) &&
+               _Generic(((sp_RbVal *)0)->v.f, double: 1, default: 0),
+               "spinel_direct.h: an Array's element is an sp_RbVal");
+_Static_assert(SP_TAG_INT == SP_CEXT_TAG_INT && SP_TAG_FLT == SP_CEXT_TAG_FLT && SP_TAG_BOOL == SP_CEXT_TAG_BOOL &&
+               SP_TAG_NIL == SP_CEXT_TAG_NIL && SP_TAG_OBJ == SP_CEXT_TAG_OBJ && SP_TAG_SYM == SP_CEXT_TAG_SYM,
+               "spinel_direct.h: the tags of an sp_RbVal");
+_Static_assert(SP_BUILTIN_STRBUF == SP_CEXT_CLS_STRING && SP_BUILTIN_POLY_ARRAY == SP_CEXT_CLS_ARRAY &&
+               SP_BUILTIN_POLY_POLY_HASH == SP_CEXT_CLS_HASH,
+               "spinel_direct.h: the class ids of the shared String, the general Array and the general Hash");
+_Static_assert(SP_CEXT_STAMP_STRING == (SP_CEXT_STAMP_OBJ | (((uint32_t)SP_BUILTIN_STRBUF & 0xfffffu) << 4)) &&
+               (unsigned)(SP_BUILTIN_STRBUF + 0x80000) < 0x100000u && (unsigned)(SP_BUILTIN_POLY_ARRAY + 0x80000) < 0x100000u &&
+               (unsigned)(SP_BUILTIN_POLY_POLY_HASH + 0x80000) < 0x100000u,
+               "spinel_direct.h: the stamps of the three are the ones value_of writes");
+_Static_assert(LAYOUT_SAME(struct sp_String_s, data, sp_cext_string_layout, data) &&
+               LAYOUT_SAME(struct sp_String_s, len, sp_cext_string_layout, len),
+               "spinel_direct.h: the head of sp_String");
+_Static_assert(offsetof(sp_str_hdr, len) + 13 == sizeof(sp_str_hdr) + 1 && sizeof(((sp_str_hdr *)0)->len) == 4 &&
+               SP_STR_LEN_UNSET == SP_CEXT_STR_LEN_UNSET,
+               "spinel_direct.h: a String's byte length is the header word 13 bytes before its bytes");
+_Static_assert(SP_STR_MARKER_HEAP == 0xfe && SP_STR_MARKER_PAYLOAD == 0xfd && SP_STR_MARKER_FROZEN == 0xf1 &&
+               SP_STR_MARKER_STATIC_HDR == 0xfb && SP_STR_MARKER_HEAP_FROZEN == 0xfa && SP_STR_MARKER_RETIRED == 0xf9,
+               "spinel_direct.h: the markers of bytes that carry a header (sp_str_marker_has_hdr)");
+_Static_assert(LAYOUT_SAME(sp_PolyArray, data, sp_cext_array_layout, data) &&
+               LAYOUT_SAME(sp_PolyArray, len, sp_cext_array_layout, len) &&
+               sizeof(*((sp_PolyArray *)0)->data) == sizeof(struct sp_cext_rbval_layout),
+               "spinel_direct.h: the head of sp_PolyArray");
+_Static_assert(sizeof(sp_cext_data) == sizeof(struct sp_cext_data_layout) &&
+               LAYOUT_SAME(sp_cext_data, cls_id, sp_cext_data_layout, cls_id) &&
+               LAYOUT_SAME(sp_cext_data, cext_data, sp_cext_data_layout, cext_data) &&
+               LAYOUT_SAME(sp_cext_data, cext_type, sp_cext_data_layout, cext_type),
+               "spinel_direct.h: the prefix of a data object");
+#undef LAYOUT_SAME
+const int SP_CEXT_DIRECT_ABI_SYMBOL = SP_CEXT_DIRECT_ABI;
+#endif
 #else
 #define HANDLE_VALUE(h) ((VALUE)(uintptr_t)(h))
 #define VALUE_HANDLE(v) ((sp_cext_handle *)(uintptr_t)(v))

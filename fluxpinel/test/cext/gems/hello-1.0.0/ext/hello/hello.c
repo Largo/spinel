@@ -89,9 +89,21 @@ static VALUE hello_features(VALUE mod) {
 #ifdef HAVE_STRNLEN
   rb_ary_push(a, rb_str_new_cstr("strnlen"));
 #endif
+#ifdef HAVE_MEMMEM
+  rb_ary_push(a, rb_str_new_cstr("memmem"));
+#endif
+#ifdef SIZEOF_LONG_LONG
+  rb_ary_push(a, INT2FIX(SIZEOF_LONG_LONG));
+#endif
   return a;
 }
+/* StringValuePtr converts, and leaves the String in the variable */
+static VALUE hello_path(VALUE mod, VALUE v) {
+  const char *p = StringValuePtr(v);
+  return rb_ary_new_from_args(2, rb_str_new_cstr(p), LONG2NUM(RSTRING_LEN(v)));
+}
 void Init_hello_more(VALUE m) {
+  rb_define_singleton_method(m, "path", hello_path, 1);
   rb_define_singleton_method(m, "sum", hello_sum, 1);
   rb_define_singleton_method(m, "try_to_str", hello_try, 1);
   rb_define_singleton_method(m, "with_ensure", hello_ensure, 1);

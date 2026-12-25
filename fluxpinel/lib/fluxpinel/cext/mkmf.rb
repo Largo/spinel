@@ -103,6 +103,13 @@ module MakeMakefile
     $configure_args[name] = value.nil? ? true : value
   end
 
+  # The sources of the extension alone read Fixnums, Strings and Arrays in
+  # place (ruby/spinel_direct.h). Such an object names the symbol of the layout
+  # that it reads: the interpreter has it, a program of a check has not.
+  def self.inline_flag
+    symbols.any? { |s, _| s.start_with?("sp_cext_direct_abi_") } ? "-DSP_CEXT_INLINE" : ""
+  end
+
   def self.symbols
     @symbols ||= begin
       file = ENV["FLUXPINEL_CEXT_SYMBOLS"]
@@ -574,7 +581,7 @@ module MakeMakefile
         obj = "#{n += 1}-#{stem}" while objs.include?(obj)
         objs << obj
         is_cxx = CXX_EXT.include?(File.extname(src).delete("."))
-        cmd = "#{cc_command(is_cxx)} #{compile_flags(is_cxx)} -I#{File.dirname(src).shellescape} -c -o #{obj.shellescape} #{src.shellescape}"
+        cmd = "#{cc_command(is_cxx)} #{MakeMakefile.inline_flag} #{compile_flags(is_cxx)} -I#{File.dirname(src).shellescape} -c -o #{obj.shellescape} #{src.shellescape}"
         log(cmd)
         puts "compiling #{File.basename(src)}"
         spawn("#{cmd} >> #{obj.shellescape}.log 2>&1")

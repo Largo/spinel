@@ -69,12 +69,20 @@ module CextBuild
     flags = recipe.fetch('cflags')
     CextRecord.validate_flags(flags)
     inputs = recipe.fetch('sources').dup
-    [[], ['-DSP_THREADS']].each do |variant|
-      recipe.fetch('sources').each do |source|
-        deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, ['-std=c11', '-DSP_CEXT_RECORDER', "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
-        # a continuation ends in CRLF on Windows (the C compiler's output is
-        # read as bytes there), and a backslash-CR would split as a file "\r"
-        inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
+    # each source is compiled for the recorder and for the archive, plain and
+    # threaded (CextRecord.record): the headers of all four
+    defines = []
+    [false, true].each do |threaded|
+      variant = threaded ? ['-DSP_THREADS'] : []
+      shipped = CextRecord.ship_defines(CextRecord.runtime_symbols(threaded))
+      defines << shipped
+      [CextRecord::RECORD_DEFINES, shipped].each do |define|
+        recipe.fetch('sources').each do |source|
+          deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, ['-std=c11', *define, "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
+          # a continuation ends in CRLF on Windows (the C compiler's output is
+          # read as bytes there), and a backslash-CR would split as a file "\r"
+          inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
+        end
       end
     end
     inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*')].select { |p| File.file?(p) })
@@ -82,6 +90,8 @@ module CextBuild
     inputs.concat(recipe.fetch('libs').select { |p| File.file?(p) })
     bytes = JSON.generate(recipe).b
     bytes << JSON.generate(compiler).b
+    # (what the runtime is decides how the archived objects are compiled)
+    bytes << JSON.generate(defines).b
     bytes << CextRecord.command(*compiler, '--version').b
     inputs.uniq.sort.each do |path|
       bytes << path.b << "\0".b << File.binread(path) << "\0".b

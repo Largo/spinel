@@ -23,7 +23,10 @@ NoMethodError
 [:body, :ensured, :ensured]
 55340232221128654845
 "ABC"
-["rb_hash_new_capa", "strnlen"]
+["rb_hash_new_capa", "strnlen", "memmem", 8]
+["x", 1]
+["/a/b", 4]
+"no implicit conversion of nil into String"
 102
 2
 Hello::Counter
