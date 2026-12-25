@@ -692,7 +692,7 @@ static sp_RbVal fx_io_wait_mask(sp_RbVal r, sp_File *io, int events, sp_RbVal ti
   return sp_box_int(got ? got : read ? read & -read : FX_IO_WRITABLE);
 }
 
-
+static int fx_is_kwargs(sp_RbVal v);   /* file.c */
 static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (!fx_is_io(r)) return 0;
   sp_File *io = (sp_File *)r.v.p;
@@ -721,9 +721,12 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
   }
   /* accept, addr and the other methods of a socket (socket.c) */
   if (io->is_sock && fx_sock_core(io, name, argc, argv, out)) return 1;
-  /* external_encoding is the row of the runtime (the generated wrapper).
-     The runtime converts nothing, so internal_encoding is nil. */
-  if (argc == 0 && FX_IS("internal_encoding")) { *out = sp_box_nil(); return 1; }
+  /* set_encoding with options: the rows take the encodings alone */
+  if (FX_IS("set_encoding") && (argc == 2 || argc == 3) && fx_is_kwargs(argv[argc - 1])) {
+    sp_File_set_encoding_opts(io, argv[0], argc == 3 ? argv[1] : sp_box_nil(), argv[argc - 1]);
+    *out = r;
+    return 1;
+  }
   /* reopen(path[, mode]): the row of the table takes an IO only, so a
      path goes to the runtime's sp_File_reopen; with no mode the handle
      keeps its own, as CRuby's does. The argument follows sp_poly_arg_path
@@ -1236,15 +1239,16 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (blk || kw) return 0;
   if (FX_IS("read") && argc == 0) {
-    sp_String *acc = sp_String_new("");
-    SP_GC_ROOT(acc);
+    /* (whole Strings, which keep a NUL and the encoding of the files) */
+    const char *acc = sp_str_empty;
+    SP_GC_ROOT_STR(acc);
     while (fx_argf_ensure()) {
       const char *s;
       FX_UNLOCKED_ROOT(s = sp_File_read((sp_File *)fx_argf.file.v.p), SP_GC_ROOT_STR(s));
-      if (s) sp_String_append(acc, s);
+      if (s) acc = sp_str_byte_len(acc) ? sp_str_concat(acc, s) : s;
       fx_argf_next();
     }
-    *out = sp_box_str_new(sp_str_dup(sp_String_cstr(acc)));
+    *out = sp_box_str_new(sp_str_dup(acc));
     return 1;
   }
   if ((FX_IS("eof?") || FX_IS("eof")) && argc == 0) {

@@ -107,9 +107,15 @@ typedef struct {
   FxTrace tr[];
 } FxBtFrames;
 
+static void fx_bt_frames_scan(void *p) {
+  const FxBtFrames *f = (const FxBtFrames *)p;
+  for (int i = 0; i < f->depth; i++)
+    if (f->tr[i].method) fx_singleton_mark_owner(f->tr[i].method->owner);
+}
+
 static sp_RbVal fx_bt_frames(const FxFrameStack *s) {
   size_t n = sizeof(FxTrace) * (size_t)s->depth;
-  FxBtFrames *f = (FxBtFrames *)sp_gc_alloc(sizeof *f + n, NULL, NULL);
+  FxBtFrames *f = (FxBtFrames *)sp_gc_alloc(sizeof *f + n, NULL, fx_bt_frames_scan);
   f->cls_id = fx_location_cls->inst_id;
   f->depth = s->depth;
   if (n) memcpy(f->tr, s->tr, n);

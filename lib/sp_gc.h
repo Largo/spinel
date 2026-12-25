@@ -386,6 +386,7 @@ extern sp_gc_hdr *sp_gc_heap;
 #endif
 /* Current mark generation (see sp_gc_hdr.marked in sp_types.h). */
 extern unsigned sp_gc_mark_gen;
+int sp_gc_fork_freezes(void);   /* before a fork: the next full collection freezes the heap, so that both processes keep sharing it */
 extern void (*sp_gc_obj_retune_hook)(size_t before);
 extern size_t sp_gc_bytes;
 extern size_t sp_gc_old_bytes;
@@ -400,6 +401,19 @@ extern unsigned long long sp_gc_stat_collections;
 extern unsigned long long sp_gc_stat_fulls;
 extern double sp_gc_stat_seconds;
 extern void (*sp_gc_mark_suspended_fibers_hook)(void);
+/* What a class value holds besides its name: Fluxpinel's singleton class of
+   an object keeps the object (fluxpinel/src/object.c). NULL in a compiled
+   program, whose classes are static. */
+extern void (*sp_gc_mark_class_hook)(int64_t cls_id);
+/* A table of the embedder keyed by objects that it does not keep alive, with
+   values that live as long as their key (sp_ivt_mark is the runtime's own).
+   Called with the world stopped: SP_GC_WEAK_BEGIN when a mark starts,
+   SP_GC_WEAK_MARK until it answers 0 (it marks the values of the keys found
+   live since, sp_gc_key_live), and SP_GC_WEAK_DROP with the marks final,
+   before any sweep: the entries of the keys the cycle frees go. */
+enum { SP_GC_WEAK_BEGIN, SP_GC_WEAK_MARK, SP_GC_WEAK_DROP };
+extern int (*sp_gc_weak_hook)(int op, int full);
+int sp_gc_key_live(const void *obj, int full);
 
 /* Heap byte-counter accounting. The container growth paths (sp_array.h,
    sp_alloc.h's PolyArray, the string builder) adjust sp_gc_bytes inline
@@ -551,6 +565,9 @@ void  sp_slab_relive(void *hdr);         /* a pooled header handed out again */
 void  sp_slab_pin(const void *p);        /* a frozen heap string: immortal, as a literal is */
 void  sp_slab_mark_pinned(void);         /* the mark's roots: the pinned Strings in blocks the slab does not own */
 int   sp_slab_is_live(const void *p);    /* allocated, in some generation */
+int   sp_slab_perm_take(void);           /* the frozen generation: remember the old slots */
+void  sp_slab_perm_drop(void);
+int   sp_slab_perm_has(const void *p);
 int   sp_slab_object_at(const void *hdr); /* hdr is the header of a live GC object: its slot's first byte, in a generation */
 void  sp_slab_describe(const void *p);   /* the verifiers: what the bitmaps say about a slot */
 void  sp_slab_verify_all(void);          /* SPINEL_GC_VERIFY: the bitmaps against their invariants */
@@ -608,6 +625,9 @@ static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*
 #define sp_slab_park             sp_slab_hdr_off
 #define sp_slab_relive           sp_slab_hdr_off
 #define sp_slab_is_live          sp_slab_query_off
+#define sp_slab_perm_take()      0
+#define sp_slab_perm_drop()      ((void)0)
+#define sp_slab_perm_has         sp_slab_query_off
 #define sp_slab_object_at        sp_slab_query_off
 #define sp_slab_is_old           sp_slab_query_off
 #define sp_slab_is_quarantined   sp_slab_query_off
@@ -1058,7 +1078,10 @@ static inline void sp_mark_rbval(sp_RbVal v) {
      class printed the next string allocated in its place. Literal names
      (SPL), and the copy kept for an exception's class (sp_exc_class_name),
      are not heap strings and mark as nothing. */
-  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) sp_mark_string(v.v.s);
+  if (v.tag == SP_TAG_CLASS) {
+    if (v.cls_id == SP_CLASS_BY_NAME) sp_mark_string(v.v.s);
+    else if (SP_UNLIKELY(sp_gc_mark_class_hook != NULL)) sp_gc_mark_class_hook(v.cls_id);
+  }
   else if (v.tag == SP_TAG_OBJ && v.cls_id != SP_BUILTIN_FOREIGN_PTR &&
            v.cls_id != SP_BUILTIN_REGEX && v.cls_id != SP_BUILTIN_ARGF && v.cls_id != SP_BUILTIN_ENV) sp_gc_mark(v.v.p);
   else if (v.tag == SP_TAG_BIGINT) sp_gc_mark(v.v.p);

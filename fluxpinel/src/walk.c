@@ -292,9 +292,14 @@ static SP_INLINE void fx_frame_init(FxFrame *f, sp_RbVal *slots, const pm_consta
    are on the heap, so a check never reads the stack memory of a frame
    that has ended. */
 
+static FxFrameStack *fx_fs_free;   /* the stacks of freed fibers */
+
 static FxFrameStack *fx_fs_new(const void *fiber) {
-  FxFrameStack *s = calloc(1, sizeof *s);
+  FxFrameStack *s = fx_fs_free;
+  if (s) fx_fs_free = s->next_free;
+  else if (!(s = calloc(1, sizeof *s))) sp_oom_die();
   s->fiber = fiber;
+  s->next_free = NULL;
   return s;
 }
 
@@ -319,6 +324,38 @@ static void fx_fs_put(const void *fiber, FxFrameStack *s) {
   if (!L.fstacks[i].fiber) L.nfstacks++;
   L.fstacks[i].fiber = fiber;
   L.fstacks[i].fs = s;
+}
+
+/* The collector frees fibers (fx_hook_weak): their stacks wait for new ones. */
+static void fx_fs_drop(int full) {
+  int dropped = 0;
+  for (int i = 0; i < L.fstacks_cap; i++) {
+    FxFrameStack *s = L.fstacks[i].fs;
+    if (!L.fstacks[i].fiber || !s->own || sp_gc_key_live(L.fstacks[i].fiber, full)) continue;
+    dropped++;
+    L.fstacks[i].fs = NULL;
+    uint64_t *serial = s->serial;
+    FxTrace *tr = s->tr;
+    int cap = s->cap;
+    if (cap > 256) {   /* a deep one */
+      free(serial);
+      free(tr);
+      serial = NULL;
+      tr = NULL;
+      cap = 0;
+    }
+    /* (L.fs can still be this one: it is no fiber's now) */
+    *s = (FxFrameStack){ .fiber = s, .serial = serial, .tr = tr, .cap = cap, .next_free = fx_fs_free };
+    fx_fs_free = s;
+  }
+  if (!dropped) return;
+  __typeof__(L.fstacks) old = L.fstacks;
+  L.fstacks = calloc((size_t)L.fstacks_cap, sizeof *L.fstacks);
+  if (!L.fstacks) sp_oom_die();
+  for (int i = 0; i < L.fstacks_cap; i++)
+    if (old[i].fs) L.fstacks[fx_fs_slot(old[i].fiber)] = old[i];
+  L.nfstacks -= dropped;
+  free(old);
 }
 
 /* The frame stack of the running fiber. A fiber that Fluxpinel started got one
@@ -348,7 +385,7 @@ static void fx_fs_init(void) {
 static int fx_frame_enter(uint64_t serial) {
   FxFrameStack *s = fx_fs();
   if (s->depth == s->cap) {
-    s->cap = s->cap ? s->cap * 2 : 256;
+    s->cap = s->cap ? s->cap * 2 : s->own ? 32 : 256;
     s->serial = realloc(s->serial, sizeof *s->serial * (size_t)s->cap);
     s->tr = realloc(s->tr, sizeof *s->tr * (size_t)s->cap);
   }
@@ -1503,6 +1540,111 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
   return fx_yield_x(b, argc, argv, 0);
 }
 
+/* The frame of a block that a builtin loop runs again and again. A run of a
+   block that fx_block_plain takes can keep its frame only by a Proc, which
+   sets env: with no env the next run takes the frame as it is, with a new
+   serial and its slots set back to nil. FX_LOOP declares the loop and its
+   roots; fx_loop_yield is fx_yield in it, always with the same block. Between two
+   runs the frame has no entry in the frame stack, as after fx_yield. */
+#define FX_LOOP_SLOTS 8
+typedef struct {
+  int state;                  /* 0: no frame; 1: the frame stands; 2: every run goes to fx_yield_x */
+  int want;                   /* the parameters of the block, or -1 for a block with none */
+  FxTrace tr;                 /* the entry of the frame in the frame stack, as a run starts */
+  FxFrame bf;
+  sp_RbVal buf[FX_LOOP_SLOTS + 4];   /* the header of the roots, then the slots (FX_FRAME) */
+} FxLoop;
+
+#define FX_LOOP_HDR(u) ((sp_gc_frame_hdr *)((char *)&(u)->buf[1] - sizeof(sp_gc_frame_hdr)))
+#define FX_LOOP(u)                                                                       \
+  FxLoop u;                                                                              \
+  u.state = 0;                                                                           \
+  u.bf.env = NULL;                                                                       \
+  FX_LOOP_HDR(&u)->nv = FX_LOOP_HDR(&u)->np = 0;                                         \
+  int u##_r1 SP_CLEANUP(_sp_gc_root_pop) = _sp_gc_root_push((void **)((uintptr_t)FX_LOOP_HDR(&u) | (uintptr_t)3)); \
+  int u##_r2 SP_CLEANUP(_sp_gc_root_pop) = _sp_gc_root_push((void **)&u.bf.env);         \
+  (void)u##_r1; (void)u##_r2
+
+/* The first run in a loop: whether the frame can stay. */
+static SP_NOINLINE int fx_loop_open(FxLoop *u, const FxBlock *b) {
+  u->state = 2;
+  if (b->cfn || !b->node || b->lambda) return 0;
+  uint8_t *k = &fx_side(b->node)->block;
+  if (!*k) *k = fx_block_plain(b->node) ? 1 : 2;
+  const pm_block_node_t *n = (const pm_block_node_t *)b->node;
+  if (*k != 1 || n->locals.size > FX_LOOP_SLOTS) return 0;
+  u->want = n->parameters ? (int)((const pm_block_parameters_node_t *)n->parameters)->parameters->requireds.size : -1;
+  for (int i = 1; i < FX_LOOP_SLOTS + 4; i++) u->buf[i] = sp_box_nil();
+  FX_LOOP_HDR(u)->nv = (int)n->locals.size + 3;
+  u->state = 0;
+  return 1;
+}
+
+/* A run that the frame of the loop cannot take. */
+static SP_NOINLINE sp_RbVal fx_loop_other(const FxBlock *b, int argc, sp_RbVal *argv) {
+  SP_GC_SAVE();
+  for (int i = 0; i < argc; i++) (void)_sp_gc_root_push(SP_GC_ENTRY_RBVAL(argv[i]));
+  return fx_yield_x(b, argc, argv, 0);
+}
+
+static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *argv) {
+  if (u->state == 2 || SP_UNLIKELY(b->re_home || sp_re_frame_top || fx_tp_on) || (!u->state && !fx_loop_open(u, b)))
+    return fx_loop_other(b, argc, argv);
+  const int spread = u->want >= 0 && argc != u->want;
+  if (spread && (argc != 1 || u->want < 2 || argv[0].tag != SP_TAG_OBJ || argv[0].cls_id != SP_BUILTIN_POLY_ARRAY ||
+                 !argv[0].v.p || fx_bsub_tail(argv[0])))
+    return fx_loop_other(b, argc, argv);
+  const pm_block_node_t *n = (const pm_block_node_t *)b->node;
+  FxFrame *h = b->home, *bf = &u->bf;
+  const int live = fx_frame_live(b);
+  if (SP_UNLIKELY(!live && !h->heap)) fx_gap("a call of a block whose scope has returned");
+  /* the arguments go to the slots, which are roots, ahead of the poll */
+  sp_RbVal *slots = &u->buf[1];
+  const int ns = (int)n->locals.size + 3;
+  int i = 0;
+  if (spread) {
+    sp_PolyArray *a = (sp_PolyArray *)argv[0].v.p;
+    for (; i < a->len && i < u->want; i++) slots[i] = sp_PolyArray_get(a, i);
+  } else if (u->want > 0) {
+    for (; i < argc; i++) slots[i] = argv[i];
+  }
+  for (; i < ns; i++) slots[i] = sp_box_nil();
+  fx_poll();
+  FxFrameStack *s = fx_fs();
+  if (SP_LIKELY(u->state && bf->fs == s && bf->depth == s->depth && bf->parent == h)) {
+    s->serial[s->depth] = bf->serial = ++L.serial;
+    s->tr[s->depth++] = u->tr;
+    bf->singleton_defs = h->singleton_defs;
+  } else {
+    fx_frame_init(bf, slots, &n->locals, h->self, h->cref);
+    bf->nest = h->nest;
+    bf->definee = h->definee;
+    bf->singleton_defs = h->singleton_defs;
+    bf->method = h->method;
+    bf->entry = h->entry;
+    bf->gen = h->gen;
+    bf->parent = h;
+    bf->block = h->block;
+    fx_frame_tag_block(bf, h, b->node);
+    u->tr = bf->fs->tr[bf->depth];
+    u->state = 1;
+  }
+  L.kwhash = NULL;
+  fx_flagged_kw = NULL;
+  sp_RbVal v = sp_box_nil();
+  if (n->body) {
+    v = fx_eval(bf, n->body);
+    while (SP_UNLIKELY(L.ctl == FX_CTL_REDO)) {
+      L.ctl = FX_CTL_NONE;
+      v = fx_eval(bf, n->body);
+    }
+    if (SP_UNLIKELY(L.ctl != FX_CTL_NONE)) v = fx_yield_left(b, bf, live, v);
+  }
+  fx_frame_exit(bf);
+  if (SP_UNLIKELY(bf->env != NULL)) { bf->env = NULL; u->state = 0; }
+  return v;
+}
+
 /* Calls a block with self and the definee replaced: a def in it defines a
    method of k. */
 static sp_RbVal fx_yield_under(const FxBlock *b, sp_RbVal self, FxClass *k, int argc, sp_RbVal *argv) {
@@ -2212,7 +2354,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
   if (!fx_is_fx_object(r)) return 0;
   /* the cache is keyed by the class: an object with a singleton class
      takes the general path, which asks that class first */
-  if (fx_singletons && fx_singleton_of(r, 0)) return 0;
+  if (fx_nweak && fx_singleton_of(r, 0)) return 0;
   if (cc->on_class || cc->cls_id != r.cls_id || cc->gen != fx_methods_gen) {
     cc->on_class = 0;
     cc->m = fx_find_method(fx_class_by_id(r.cls_id), sym);
@@ -2521,6 +2663,14 @@ static SP_NOINLINE sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, Fx
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
   sp_RbVal v;
   int tried = 0;
+  /* the method of the program that the cache of the node keeps, as
+     fx_call_cached finds it: no arm before that one takes such a call */
+  const sp_RbVal self = c->receiver ? slots[0] : f->self;
+  if (cc->gen == fx_methods_gen && cc->m && cc->m->kind == FX_M_DEF && !cc->on_class && fx_is_fx_object(self) &&
+      cc->cls_id == self.cls_id && (!c->receiver || cc->m->vis == FX_VIS_PUBLIC) && SP_LIKELY(!fx_tp_on) &&
+      !(fx_nweak && fx_singleton_of(self, 0)) && SP_LIKELY(!L.nusing || cc->no_using == L.nusing))
+    v = fx_invoke_b(cc->m, self, argc, argv, NULL);
+  else
   if (SP_UNLIKELY(L.nusing && cc->no_using != L.nusing) || !c->receiver ||
       SP_UNLIKELY(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) ||
       !(tried = 1, fx_fast_call(slots[0], sym, argc, argv, &v)))
@@ -2621,8 +2771,8 @@ static SP_NOINLINE sp_RbVal fx_call_op(FxFrame *f, const pm_call_node_t *c, FxCa
 static SP_NOINLINE sp_RbVal fx_call_read(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc) {
   const sp_RbVal r = fx_eval(f, c->receiver);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-  if (cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class && fx_is_fx_object(r) &&
-      cc->cls_id == r.cls_id && cc->gen == fx_methods_gen && !(fx_singletons && fx_singleton_of(r, 0)) &&
+  if (cc->gen == fx_methods_gen && cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class &&
+      fx_is_fx_object(r) && cc->cls_id == r.cls_id && !(fx_nweak && fx_singleton_of(r, 0)) &&
       (!L.nusing || cc->no_using == L.nusing) && SP_LIKELY(!(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)))) {
     L.kwhash = NULL;
     f->fs->tr[f->depth].at = (const pm_node_t *)c;
@@ -4702,7 +4852,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *n, const pm_node_t *pa
   } else if (scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) {
     /* A builtin class nested in another one (Process::Status), or a class
        of the kernel, is no constant of scope: it is found by its full name,
-       as a read of the constant finds it (fx_const_read). The body reopens
+       as a read of the constant finds it (fx_const_read_name). The body reopens
        that class. */
     k = fx_builtin_in(scope, name);
   }
@@ -4782,6 +4932,7 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
      its defs are the methods of that class */
   /* nil, true and false have their class for one */
   int own_class = target.tag == SP_TAG_NIL || target.tag == SP_TAG_BOOL;
+  SP_GC_ROOT_RBVAL(target);
   k = own_class ? fx_class_of(target) : fx_singleton_of(target, 1);
   if (!k) sp_raise_cls("TypeError", "can't define singleton");
   if (!n->body) return sp_box_nil();
@@ -4795,13 +4946,46 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
   return fx_eval(&of, n->body);
 }
 
-static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
+/* The last value of a read of a constant, by the id of its node, for the
+   scopes of the read (at is the class of a path A::B, and scope is NULL
+   then). It holds until a constant or an ancestor of any class changes:
+   the constant keeps the value alive for that time. No read is kept or
+   answered while the file of an autoload runs, as a read in another thread
+   waits for its end then. */
+typedef struct {
+  uint32_t id;
+  unsigned consts, methods;
+  const FxNest *scope;
+  const FxClass *at;
   sp_RbVal v;
-  if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) {
-    sp_sym name = fx_sym(((const pm_constant_read_node_t *)n)->name);
-    if (!fx_const_lookup_frame(f, name, &v)) return fx_const_missed(f->cref, name);
-    return v;
-  }
+} FxConstSeen;
+static FxConstSeen fx_const_seen[4096];
+
+static inline FxConstSeen *fx_const_slot(const pm_node_t *n) { return &fx_const_seen[n->node_id & 4095]; }
+
+static inline int fx_const_hit(const FxConstSeen *s, const pm_node_t *n, const FxNest *scope, const FxClass *at) {
+  return s->id == n->node_id && s->consts == fx_consts_gen && s->methods == fx_methods_gen && s->scope == scope &&
+         s->at == at && !fx_const_loads;
+}
+
+static sp_RbVal fx_const_keep(const pm_node_t *n, const FxNest *scope, const FxClass *at, sp_RbVal v) {
+  if (!fx_const_loads)
+    *fx_const_slot(n) = (FxConstSeen){ .id = n->node_id, .consts = fx_consts_gen, .methods = fx_methods_gen,
+                                       .scope = scope, .at = at, .v = v };
+  return v;
+}
+
+static SP_NOINLINE sp_RbVal fx_const_read_name(FxFrame *f, const pm_node_t *n) {
+  const FxConstSeen *s = fx_const_slot(n);
+  if (SP_LIKELY(fx_const_hit(s, n, f->nest, f->cref))) return s->v;
+  sp_RbVal v;
+  sp_sym name = fx_sym(((const pm_constant_read_node_t *)n)->name);
+  if (!fx_const_lookup_frame(f, name, &v)) return fx_const_missed(f->cref, name);
+  return fx_const_keep(n, f->nest, f->cref, v);
+}
+
+static SP_NOINLINE sp_RbVal fx_const_read_path(FxFrame *f, const pm_node_t *n) {
+  sp_RbVal v;
   const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)n;
   sp_sym name = fx_sym(cp->name);
   FxClass *scope = L.object;
@@ -4811,6 +4995,8 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     scope = fx_class_value(pv);
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
   }
+  const FxConstSeen *s = fx_const_slot(n);
+  if (SP_LIKELY(fx_const_hit(s, n, NULL, scope))) return s->v;
   /* a private constant goes to the const_missing of the program too, as an absent one */
   if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
     fx_const_private_ref = scope;
@@ -4820,7 +5006,7 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
   }
   fx_const_check_private(scope, name);
   if (!fx_const_path(scope, name, &v)) return fx_const_missed(scope, name);
-  return v;
+  return fx_const_keep(n, NULL, scope, v);
 }
 
 /* A OP= v, A ||= v and A &&= v, also on a path X::A. A ||= v reads an
@@ -6103,9 +6289,6 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   }
   case PM_SINGLETON_CLASS_NODE:
     return fx_singleton_class(f, (const pm_singleton_class_node_t *)n);
-  case PM_CONSTANT_READ_NODE:
-  case PM_CONSTANT_PATH_NODE:
-    return fx_const_read(f, n);
   case PM_CONSTANT_WRITE_NODE:
   case PM_CONSTANT_PATH_WRITE_NODE:
   case PM_CONSTANT_OPERATOR_WRITE_NODE:
@@ -6404,6 +6587,10 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_index_op_write(f, (const pm_index_operator_write_node_t *)n);
   case PM_SYMBOL_NODE:
     return fx_eval_symbol(n);
+  case PM_CONSTANT_READ_NODE:
+    return fx_const_read_name(f, n);
+  case PM_CONSTANT_PATH_NODE:
+    return fx_const_read_path(f, n);
   default:
     return fx_eval_slow(f, n);
   }

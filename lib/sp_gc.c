@@ -56,6 +56,8 @@ size_t sp_gc_bytes = 0;
 size_t sp_gc_old_bytes = 0;
 int sp_gc_cycle = 0;
 void (*sp_gc_mark_suspended_fibers_hook)(void) = NULL;
+void (*sp_gc_mark_class_hook)(int64_t cls_id) = NULL;
+int (*sp_gc_weak_hook)(int op, int full) = NULL;
 void (*sp_gc_mark_globals_hook)(void) = NULL;
 void (*sp_gc_mark_static_streams_hook)(void) = NULL;
 #ifdef SP_CEXT
@@ -142,9 +144,40 @@ SP_TLS int sp_gc_in_sweeper = 0; /* a sweeper thread: finalizers skip the per-wo
 #endif
 static int sp_gc_verify = 0;      /* 1: SPINEL_GC_VERIFY; 2: only its membership test on the mark path (SPINEL_GC_STRESS=2) */
 static int sp_gc_mark_special = 0; /* non-zero when verify, a probe, or root_phase is active */
+/* ---- the frozen generation ----
+   A full mark writes its stamp into the header of every live object, so in a
+   process that has forked its first full collection copied nearly every page
+   the two shared. sp_sched_fork runs that collection before the fork
+   (sp_gc_fork_freezes), and its stamp is kept: an old object that carries sp_gc_perm_gen is live without
+   a look, and no later mark writes to it or scans it. docs/internals/gc.md,
+   "The frozen generation".
+
+   What a frozen object held at the freeze is frozen too. What the program
+   stores into one afterwards passes the write barrier, which takes the holder
+   out (sp_gc_thaw): from then on it is a root of every full cycle, and an
+   ordinary old object to the minor ones. */
+#define SP_GC_PERM_OFF (~0u)   /* no 26-bit stamp equals it */
+unsigned sp_gc_perm_gen = SP_GC_PERM_OFF;
+static int sp_gc_perm_making = 0;      /* this cycle's stamp is the one to keep */
+static int sp_gc_perm_next = 0;        /* the next cycle freezes */
+static int sp_gc_perm_every = 0;       /* SPINEL_GC_FREEZE=n: every n-th full cycle freezes (a test's) */
+static int sp_gc_perm_on = 1;          /* SPINEL_GC_FREEZE=0: never */
+static size_t sp_gc_perm_bytes = 0;    /* what the frozen objects hold */
+/* The part of an old total that is frozen: the cadence of the full cycles
+   goes by the rest, which is all that one looks at. */
+#define SP_GC_PERM_IN(old) ((old) < sp_gc_perm_bytes ? (old) : sp_gc_perm_bytes)
+#define SP_GC_THAWED_MAX (1 << 20)
+static void **sp_gc_thawed = NULL;
+static int sp_gc_nthawed = 0;
+static int sp_gc_thawed_counted = 0;   /* those already taken out of sp_gc_perm_bytes */
+static int sp_gc_thaw_overflow = 0;    /* one was refused: the next full cycle ends the freeze */
+static inline int sp_gc_stamp_live(const sp_gc_hdr *h) {
+  return h->marked == sp_gc_mark_gen || h->marked == sp_gc_perm_gen;
+}
 static inline void sp_gc_mark_special_sync(void) {
   sp_gc_mark_special = (sp_gc_verify != 0) | (sp_gc_verify_probe_on != 0) |
-                       (sp_gc_young_probe_on != 0) | (sp_gc_root_phase != 0);
+                       (sp_gc_young_probe_on != 0) | (sp_gc_root_phase != 0) |
+                       (sp_gc_perm_making != 0);
 }
 static sp_gc_hdr *sp_gc_old_heap = NULL;
 /* The mark stack grows on demand: overflowing it used to drop the walk into
@@ -362,6 +395,7 @@ SP_CONSTRUCTOR static void sp_gc_debug_env(void){
      heap (the bitmaps, the remembered set) are per collection, and here a
      collection is per allocation; SPINEL_GC_VERIFY=1 beside it adds them.
      The thresholds are sp_alloc.c's to set. */
+  { const char *fz=getenv("SPINEL_GC_FREEZE"); if(fz&&*fz){ int n=atoi(fz); sp_gc_perm_on=n!=0; sp_gc_perm_every=n>0?n:0; } }
   { const char *st=getenv("SPINEL_GC_STRESS"); if(st&&atoi(st)>=2){
 #ifndef SP_NO_GC_VERIFY
     if(!sp_gc_verify)sp_gc_verify=2;
@@ -649,7 +683,7 @@ void sp_gc_mark(void *obj) {
   if (SP_UNLIKELY(sp_gc_mark_special)) {
     if (sp_gc_verify && !sp_gc_obj_registered(h)) sp_gc_verify_fail(obj, h);
     if (sp_gc_verify_probe_on) {
-      if (!h->old && h->marked == sp_gc_verify_probe) sp_gc_verify_probe_hit = 1;
+      if ((!h->old || sp_gc_verify_probe_on == 2) && h->marked == sp_gc_verify_probe) sp_gc_verify_probe_hit = 1;
       return;
     }
     if (sp_gc_young_probe_on) {
@@ -657,6 +691,7 @@ void sp_gc_mark(void *obj) {
       return;
     }
     if (sp_gc_root_phase && !h->old) h->aged = 1;
+    if (sp_gc_perm_making) h->aged = 0;   /* its bytes have not moved since the freeze (sp_fd_retire) */
   }
   int was_young=0;
   int is_slab=0;
@@ -668,6 +703,7 @@ void sp_gc_mark(void *obj) {
     unsigned *w=sp_gc_hdr_flags(h);unsigned o=SP_ATOMIC_LOAD(w,__ATOMIC_RELAXED);
     if((o&SP_GC_FL_MARK_MASK)==sp_gc_mark_gen)return;
     if(sp_gc_minor&&(o&SP_GC_FL_OLD))return;
+    if((o&SP_GC_FL_MARK_MASK)==sp_gc_perm_gen&&(o&SP_GC_FL_OLD))return;
     is_slab=sp_slab_owns(h);
     for(;;){
       unsigned nw=(o&~SP_GC_FL_MARK_MASK)|sp_gc_mark_gen;
@@ -680,7 +716,7 @@ void sp_gc_mark(void *obj) {
   }
   else
 #endif
-  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
+  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;if(h->marked==sp_gc_perm_gen&&h->old)return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
   /* A slab object: its generation is a bit in its chunk, and the mark is what
      promotes it -- the sweep reads the bitmaps and never this header. The
      header's `old` bit was already set above along with the mark stamp. */
@@ -759,6 +795,16 @@ else{void*obj=*e;if(obj)sp_gc_mark(obj);}}
   if(vd)sp_gc_dbg_phase="globals";if(sp_gc_mark_globals_hook)sp_gc_mark_globals_hook();
   void (*mark_static_streams)(void) = SP_ATOMIC_LOAD(&sp_gc_mark_static_streams_hook, __ATOMIC_ACQUIRE);
   if(mark_static_streams)mark_static_streams();
+  if(!sp_gc_minor&&sp_gc_perm_gen!=SP_GC_PERM_OFF){
+    /* (a thaw's stamp can be lost to another thread's store into the same
+       word, as the barrier's `dirty` can: the list is the record) */
+    for(int i=0;i<sp_gc_nthawed;i++){
+      sp_gc_hdr*th=(sp_gc_hdr*)sp_gc_thawed[i]-1;
+      if(vd){sp_gc_dbg_phase="thawed";sp_gc_dbg_ctx=sp_gc_thawed[i];}
+      if(th->marked==sp_gc_perm_gen)th->marked=0;
+      sp_gc_mark(sp_gc_thawed[i]);
+    }
+  }
   sp_slab_mark_pinned();   /* frozen heap Strings outside the slab, which no bitmap pins */
 #ifdef SP_CEXT
   if(sp_gc_mark_cext_hook)sp_gc_mark_cext_hook();
@@ -824,10 +870,32 @@ int sp_gc_pin_overflow = 0;
    small enough to walk on every minor cycle. Overflow degrades the same way
    the barrier's does -- to a full mark, which needs no remembered set at
    all -- rather than silently dropping a holder. */
+/* A frozen holder is about to be written to. The entry goes in before the
+   stamp comes off: a refused one leaves the object frozen, and the flag ends
+   the freeze before a full mark could miss what it holds. The new stamp is
+   the last cycle's, as a concurrent sweep of the old list may be reading it.
+   Two threads here at once enter it twice, which costs a second look. */
+static SP_NOINLINE void sp_gc_thaw(void *obj, sp_gc_hdr *h) {
+  if (!h->old) return;
+#ifdef SP_THREADS
+  int idx = SP_ATOMIC_FETCH_ADD(&sp_gc_nthawed, 1, __ATOMIC_RELAXED);
+#else
+  int idx = sp_gc_nthawed++;
+#endif
+  if (idx >= SP_GC_THAWED_MAX) {
+    SP_ATOMIC_STORE(&sp_gc_nthawed, SP_GC_THAWED_MAX, __ATOMIC_RELAXED);
+    SP_ATOMIC_STORE(&sp_gc_thaw_overflow, 1, __ATOMIC_RELAXED);
+    return;
+  }
+  sp_gc_thawed[idx] = obj;
+  h->marked = sp_gc_mark_gen;
+}
+
 void sp_gc_pin_remembered_slow(void *obj) {
   if (!obj) return;
   if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
   sp_gc_hdr *h = (sp_gc_hdr *)obj - 1;
+  if (SP_UNLIKELY(h->marked == sp_gc_perm_gen)) sp_gc_thaw(obj, h);
   if (h->pinned) return;
   /* The slot is claimed BEFORE the bit goes up, which is the opposite order to
      sp_gc_wb_slow's, and for the opposite reason. There the bit is the record
@@ -860,6 +928,7 @@ void sp_gc_wb_slow(void *obj) {
   if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
   sp_gc_hdr *h = (sp_gc_hdr *)obj - 1;
   if (!h->old || h->dirty) return;
+  if (SP_UNLIKELY(h->marked == sp_gc_perm_gen)) sp_gc_thaw(obj, h);
   /* The bit goes up before the entry goes in, so between here and the push an
      object carries it with nothing naming it, and the collector's clear reads
      the array. Two things keep that safe, and the second is the one that
@@ -916,7 +985,7 @@ void (*sp_gc_obj_retune_hook)(size_t before) = NULL;
 size_t sp_gc_ct_swept = 0, sp_gc_ct_marked = 0;
 static void sp_gc_sweep_young(sp_gc_hdr **pp){
   size_t swept=0, kept=0, promoted=0;
-  while(*pp){sp_gc_hdr*h=*pp;SP_PREFETCH(SP_GC_NEXT(h));swept++;if(h->marked!=sp_gc_mark_gen){*pp=SP_GC_NEXT(h);if(h->pooled){h->recycle(h);}
+  while(*pp){sp_gc_hdr*h=*pp;SP_PREFETCH(SP_GC_NEXT(h));swept++;if(!sp_gc_stamp_live(h)){*pp=SP_GC_NEXT(h);if(h->pooled){h->recycle(h);}
   else{if(h->finalize)h->finalize((char*)h+sizeof(sp_gc_hdr));sp_slab_free(h);}}
   else if(sp_gc_age_survivors&&!h->aged){h->aged=1;kept+=h->size;pp=&SP_GC_NEXT(h);}   /* first survival: stays young */
   else{*pp=SP_GC_NEXT(h);SP_GC_NEXT(h)=sp_gc_old_heap;sp_gc_old_heap=h;h->old=1;sp_gc_old_bytes+=h->size;sp_gc_bytes+=h->size;promoted++;}}
@@ -963,7 +1032,7 @@ void sp_gc_sweep_list(sp_gc_hdr **pp, int conc, sp_gc_hdr **out_head, sp_gc_hdr 
     sp_gc_hdr *h = *pp;
     SP_PREFETCH(SP_GC_NEXT(h));
     swept++;
-    if (h->marked != sp_gc_mark_gen) {
+    if (!sp_gc_stamp_live(h)) {
       *pp = SP_GC_NEXT(h);
       if (h->pooled) h->recycle(h);
       else { if (h->finalize) h->finalize((char *)h + sizeof(sp_gc_hdr)); sp_slab_free(h); }
@@ -997,7 +1066,7 @@ void sp_gc_sweep_old_list(sp_gc_hdr **pp, size_t *out_live, sp_gc_hdr **out_tail
     sp_gc_hdr *h = *pp;
     SP_PREFETCH(SP_GC_NEXT(h));
     swept++;
-    if (h->marked != sp_gc_mark_gen) {
+    if (!sp_gc_stamp_live(h)) {
       *pp = SP_GC_NEXT(h);
       if (h->pooled) h->recycle(h);
       else { if (h->finalize) h->finalize((char *)h + sizeof(sp_gc_hdr)); sp_slab_free(h); }
@@ -1049,7 +1118,7 @@ static int sp_gc_die_cb(void *hp){
   if(h->finalize)h->finalize((char*)h+sizeof(sp_gc_hdr));
   return 1;
 }
-static void sp_gc_clear_dirty_cb(void *hp,void *arg){(void)arg;((sp_gc_hdr*)hp)->dirty=0;}
+static void sp_gc_clear_dirty_cb(void *hp,void *arg){(void)arg;sp_gc_hdr*h=(sp_gc_hdr*)hp;if(h->dirty)h->dirty=0;}   /* (a clean one's page may be shared with a fork) */
 static void sp_gc_stamp_reset_cb(void *hp,void *arg){(void)arg;((sp_gc_hdr*)hp)->marked=0;}
 static void sp_gc_rem_invariant_cb(void *hp,void *arg){
   sp_gc_hdr *h=(sp_gc_hdr*)hp; void *o=(char*)h+sizeof(sp_gc_hdr); int listed=0;
@@ -1087,6 +1156,7 @@ void sp_gc_sweep_chunks(int wid,int full){
 void sp_gc_sweep_chunks_slot(int wid){ sp_gc_sweep_chunks(wid,sp_gc_sweep_full_now); }
 static int sp_ivt_n;   /* the ivar tables of builtin values (sp_ivtbl_put, below) */
 static void sp_ivt_mark(int full, void (*drain)(void));
+static void sp_gc_weak_mark(int full, void (*drain)(void));
 static sp_gc_hdr **sp_gc_vg_cand; static size_t sp_gc_vg_n, sp_gc_vg_cap; static unsigned sp_gc_vg_gen;
 static void sp_gc_vg_cand_cb(void *hp,void *arg){
   (void)arg; sp_gc_hdr *h=(sp_gc_hdr*)hp;
@@ -1170,7 +1240,7 @@ static SP_NOINLINE void sp_gc_verify_gen_run(void) {
     }
     sp_gc_mark_drain();
     /* the sweep keeps what this mark reached: the ivar tables too */
-    if (sp_ivt_n) sp_ivt_mark(0, sp_gc_mark_drain);
+    sp_gc_weak_mark(0, sp_gc_mark_drain);
     size_t leaked = 0;
     for(size_t i=0;cand&&i<n;i++) if(cand[i]->marked==sp_gc_mark_gen) leaked++;
     if(leaked){
@@ -1215,6 +1285,77 @@ static SP_NOINLINE void sp_gc_verify_gen_run(void) {
       sp_gc_verify_gen_fail = 1;
     }
     free(cand);
+}
+
+/* The same check for the frozen generation, after a full mark that passed it
+   over: the mark is run again as if nothing were frozen, and what only that
+   one reaches is held by a frozen object the barrier did not record. */
+static void sp_gc_vp_each(void (*fn)(void *, void *)) {
+  sp_slab_each_object(1, 1, fn, NULL);
+  for (sp_gc_hdr *h = sp_gc_old_heap; h; h = SP_GC_NEXT(h)) fn(h, NULL);
+#ifdef SP_THREADS
+  { int w = sp_active_workers; if (w < 1) w = 1; if (w > SP_MAX_WORKERS) w = SP_MAX_WORKERS;
+    for (int i = 0; i < w; i++) for (sp_gc_hdr *h = sp_gc_wslot[i].young; h; h = SP_GC_NEXT(h)) fn(h, NULL); }
+#else
+  for (sp_gc_hdr *h = sp_gc_heap; h; h = SP_GC_NEXT(h)) fn(h, NULL);
+#endif
+}
+static sp_gc_hdr **sp_gc_vp_v[2];   /* the unmarked, the frozen */
+static size_t sp_gc_vp_n[2], sp_gc_vp_cap[2];
+static unsigned sp_gc_vp_perm;
+static void sp_gc_vp_collect_cb(void *hp, void *arg) {
+  (void)arg;
+  sp_gc_hdr *h = (sp_gc_hdr *)hp;
+  if (h->marked == sp_gc_mark_gen) return;
+  int k = h->marked == sp_gc_vp_perm && h->old;
+  if (sp_gc_vp_n[k] == sp_gc_vp_cap[k]) {
+    sp_gc_vp_cap[k] = sp_gc_vp_cap[k] ? sp_gc_vp_cap[k] * 2 : 4096;
+    sp_gc_vp_v[k] = (sp_gc_hdr **)realloc(sp_gc_vp_v[k], sizeof(sp_gc_hdr *) * sp_gc_vp_cap[k]);
+    if (!sp_gc_vp_v[k]) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  }
+  sp_gc_vp_v[k][sp_gc_vp_n[k]++] = h;
+}
+static void sp_gc_vp_restamp_cb(void *hp, void *arg) {
+  (void)arg;
+  if (((sp_gc_hdr *)hp)->marked == sp_gc_vg_from) ((sp_gc_hdr *)hp)->marked = sp_gc_vg_to;
+}
+static SP_NOINLINE void sp_gc_verify_perm_run(void) {
+  unsigned gen = sp_gc_mark_gen;
+  sp_gc_vp_perm = sp_gc_perm_gen; sp_gc_vp_n[0] = sp_gc_vp_n[1] = 0;
+  sp_gc_vp_each(sp_gc_vp_collect_cb);
+  size_t mb = sp_gc_mk_bytes, my = sp_gc_mk_young_bytes, mp = sp_gc_mk_promo_bytes, mc = sp_gc_ct_marked;
+  sp_gc_mark_gen = gen + 1;   /* (a freeze ends before the counter wraps) */
+  sp_gc_perm_gen = SP_GC_PERM_OFF;
+  sp_gc_mark_all();
+  sp_gc_weak_mark(1, sp_gc_mark_drain);
+  size_t leaked = 0;
+  for (size_t i = 0; i < sp_gc_vp_n[0]; i++) {
+    sp_gc_hdr *h = sp_gc_vp_v[0][i];
+    if (h->marked != sp_gc_mark_gen) continue;
+    if (++leaked <= 20) fprintf(stderr, "spinel:   lost behind the frozen generation: scan=%p size=%zu old=%d fin=%p\n", (void *)h->scan, (size_t)h->size, (int)h->old, (void *)h->finalize);
+  }
+  if (leaked) {
+    fprintf(stderr, "spinel: GC frozen generation check: %zu object(s) reachable only through a frozen one the barrier did not record\n", leaked);
+    sp_gc_vg_from = sp_gc_mark_gen; sp_gc_vg_to = gen;
+    for (size_t i = 0; i < sp_gc_vp_n[0]; i++) if (sp_gc_vp_v[0][i]->marked == sp_gc_mark_gen) sp_gc_vp_v[0][i]->marked = sp_gc_mark_gen + 1;
+    sp_gc_vp_each(sp_gc_vp_restamp_cb);
+    int named = 0;
+    for (size_t i = 0; i < sp_gc_vp_n[1] && named < 20; i++) {
+      sp_gc_hdr *h = sp_gc_vp_v[1][i];
+      if (!h->scan) continue;
+      sp_gc_verify_probe_hit = 0; sp_gc_verify_probe = sp_gc_mark_gen + 1; sp_gc_verify_probe_on = 2; sp_gc_mark_special_sync();
+      h->scan((char *)h + sizeof(sp_gc_hdr));
+      sp_gc_verify_probe_on = 0; sp_gc_mark_special_sync();
+      if (sp_gc_verify_probe_hit) { named++; fprintf(stderr, "spinel:   frozen holder scan=%p size=%zu\n", (void *)h->scan, (size_t)h->size); }
+    }
+    sp_gc_verify_gen_fail = 1;
+    for (size_t i = 0; i < sp_gc_vp_n[0]; i++) if (sp_gc_vp_v[0][i]->marked == sp_gc_mark_gen + 1) sp_gc_vp_v[0][i]->marked = gen;
+  }
+  sp_gc_vg_from = sp_gc_mark_gen; sp_gc_vg_to = gen;
+  sp_gc_vp_each(sp_gc_vp_restamp_cb);
+  for (size_t i = 0; i < sp_gc_vp_n[1]; i++) sp_gc_vp_v[1][i]->marked = sp_gc_vp_perm;
+  sp_gc_perm_gen = sp_gc_vp_perm; sp_gc_mark_gen = gen;
+  sp_gc_mk_bytes = mb; sp_gc_mk_young_bytes = my; sp_gc_mk_promo_bytes = mp; sp_gc_ct_marked = mc;
 }
 
 /* Phase accounting (SPINEL_GC_PHASES=1). sp_gc_stat_seconds says how much time
@@ -1580,7 +1721,7 @@ static int sp_ivt_key_live(const void *obj, int full) {
   unsigned char pm = ((const unsigned char *)obj)[-1];
   if (pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_FROZEN || pm == SP_STR_MARKER_STATIC_HDR) return 1;
   const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
-  return full ? h->marked == sp_gc_mark_gen : (h->old || h->marked == sp_gc_mark_gen);
+  return full ? sp_gc_stamp_live(h) : (h->old || h->marked == sp_gc_mark_gen);
 }
 
 /* After the mark's drain: the tables of the live objects, as ephemerons. */
@@ -1620,6 +1761,21 @@ static void sp_ivt_after_mark(int full) {
 }
 static void sp_ivt_drain(void) { sp_gc_mark_drain_all(); sp_gc_mkl_fold(); }
 
+int sp_gc_key_live(const void *obj, int full) { return sp_ivt_key_live(obj, full); }
+
+/* The ivar tables and the table of the embedder (sp_gc_weak_hook). A value of
+   the one can reach a key of the other, so they take turns until neither
+   finds a new live key. */
+static void sp_gc_weak_mark(int full, void (*drain)(void)) {
+  if (sp_ivt_n) sp_ivt_mark(full, drain);
+  if (!sp_gc_weak_hook) return;
+  sp_gc_weak_hook(SP_GC_WEAK_BEGIN, full);
+  while (sp_gc_weak_hook(SP_GC_WEAK_MARK, full)) {
+    drain();
+    if (sp_ivt_n) sp_ivt_mark(full, drain);
+  }
+}
+
 /* The outside payloads a String's growth moved (sp_fd_grow, lib/sp_string.h).
    A view of the old bytes may still be held -- a temp a frame roots, a Hash
    key, a box -- and the mark reads the payload's owner link through it, so
@@ -1654,6 +1810,7 @@ static int sp_fd_nretired;   /* any list non-empty since the last full sweep */
    20 MB, and the full cycle that frees them marks almost nothing there) */
 #define SP_FD_RETIRED_BUDGET ((size_t)4 << 20)
 static size_t sp_fd_retired_bytes;
+#define SP_FD_RETIRED_KEEP ((size_t)0)   /* in place of the size: kept until the freeze ends */
 static int sp_fd_retired_kicked;
 void sp_fd_retire(char *base, size_t bytes) {
   sp_str_hdr *fh = (sp_str_hdr *)base;
@@ -1671,6 +1828,14 @@ void sp_fd_retire(char *base, size_t bytes) {
     size_t *ns = (size_t *)realloc(r->sz, sizeof(size_t) * (size_t)nc);
     if (!nv || !ns) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     r->v = nv; r->sz = ns; r->cap = nc;
+  }
+  /* A frozen holder of a view is not marked, so it stamps nothing: the bytes
+     a String had at the freeze are kept until the freeze ends. Those are the
+     first that move; `aged`, clear in every object the freeze marked, says
+     the String's have. */
+  if (SP_UNLIKELY(sp_gc_perm_gen != SP_GC_PERM_OFF) && fh->next) {
+    sp_gc_hdr *oh = (sp_gc_hdr *)(void *)fh->next - 1;
+    if (!oh->aged && sp_slab_perm_has(oh)) { oh->aged = 1; r->sz[r->n] = SP_FD_RETIRED_KEEP; r->v[r->n++] = base; return; }
   }
   r->sz[r->n] = bytes;
   r->v[r->n++] = base;
@@ -1698,19 +1863,68 @@ static void sp_fd_retired_sweep(void) {
     int keep = 0;
     for (int i = 0; i < r->n; i++) {
       sp_str_hdr *fh = (sp_str_hdr *)r->v[i];
-      if (fh->hash == (uint64_t)sp_gc_mark_gen) { r->sz[keep] = r->sz[i]; r->v[keep++] = r->v[i]; }
+      int perm = r->sz[i] == SP_FD_RETIRED_KEEP && sp_gc_perm_gen != SP_GC_PERM_OFF;
+      if (perm || fh->hash == (uint64_t)sp_gc_mark_gen) {
+        /* (what a freezing mark reached a view of, a frozen object may hold) */
+        r->sz[keep] = perm || sp_gc_perm_making ? SP_FD_RETIRED_KEEP : r->sz[i];
+        r->v[keep++] = r->v[i];
+      }
       else free(r->v[i]);
     }
     r->n = keep;
   }
   /* (what a view still reaches is kept, and counts toward the next budget) */
-  size_t held = 0;
+  size_t held = 0; int left = 0;
   for (int w = 0; w < SP_FD_RETIRED_LISTS; w++)
-    for (int i = 0; i < sp_fd_retired[w].n; i++) held += sp_fd_retired[w].sz[i];
+    for (int i = 0; i < sp_fd_retired[w].n; i++)
+      if (sp_fd_retired[w].sz[i] != SP_FD_RETIRED_KEEP) { held += sp_fd_retired[w].sz[i]; left = 1; }
   SP_GC_CTR_SET(sp_fd_retired_bytes, held);
   SP_ATOMIC_STORE(&sp_fd_retired_kicked, 0, __ATOMIC_RELAXED);
-  sp_fd_nretired = 0;
-  for (int w = 0; w < SP_FD_RETIRED_LISTS && !sp_fd_nretired; w++) sp_fd_nretired = sp_fd_retired[w].n > 0;
+  sp_fd_nretired = left;
+}
+
+/* Whether a freeze can hold: it leans on the write barrier and on the slab's
+   bitmaps, and an extension's handles live by stamps a frozen object no
+   longer refreshes. */
+static int sp_gc_perm_fulls = 0;
+static int sp_gc_perm_can(void) {
+#ifdef SP_CEXT
+  if (sp_gc_mark_cext_hook) return 0;
+#endif
+  return sp_gc_perm_on && sp_gc_minor_on && sp_slab_on > 0 && !sp_gc_age_on && !sp_gc_pin_overflow;
+}
+static void sp_gc_perm_end(void) {
+  sp_gc_perm_gen = SP_GC_PERM_OFF;
+  sp_gc_perm_bytes = 0;
+  sp_gc_nthawed = sp_gc_thawed_counted = 0; sp_gc_thaw_overflow = 0;
+  sp_slab_perm_drop();
+  sp_fd_nretired = 1;   /* the next full cycle looks at the bytes kept for it */
+}
+/* After the cycle that marked with sp_gc_perm_making: its stamp stays, and
+   the counter moves on so that a thaw has another to write. */
+static void sp_gc_perm_begin(void) {
+  sp_gc_perm_fulls = 0;
+  if (sp_gc_pin_overflow || sp_gc_mark_gen >= SP_GC_FL_MARK_MASK - 2) return;
+  /* (from calloc, so that no page of it is resident before it is used) */
+  if (!sp_gc_thawed) sp_gc_thawed = (void **)calloc(SP_GC_THAWED_MAX, sizeof(void *));
+  if (!sp_gc_thawed || !sp_slab_perm_take()) return;
+  sp_gc_perm_gen = sp_gc_mark_gen++;
+  sp_gc_perm_bytes = sp_gc_old_bytes;
+  /* a holder whose stores the barrier does not see is never frozen */
+  for (int i = 0; i < sp_gc_npinned; i++) sp_gc_thaw(sp_gc_pinned[i], (sp_gc_hdr *)sp_gc_pinned[i] - 1);
+}
+/* Before a fork, with the world running: whether the heap is large enough to
+   freeze, so that parent and child go on sharing it; the full collection the
+   caller then asks for does. A freeze that still
+   covers most of the heap stays (a second one would write to the pages the
+   first child shares). */
+#define SP_GC_FORK_FREEZE_MIN ((size_t)64 << 20)
+int sp_gc_fork_freezes(void) {
+  size_t bytes = SP_GC_CTR_GET(sp_gc_bytes);
+  if (bytes < SP_GC_FORK_FREEZE_MIN || !sp_gc_perm_can()) return 0;
+  if (sp_gc_perm_gen != SP_GC_PERM_OFF && bytes < sp_gc_perm_bytes * 2) return 0;
+  SP_ATOMIC_STORE(&sp_gc_perm_next, 1, __ATOMIC_RELAXED);
+  return 1;
 }
 
 static void sp_gc_collect_body(void);
@@ -1746,7 +1960,26 @@ static void sp_gc_collect_body(void){
      outgrown what the last full found live in it. */
   int forced_full=0;
   if(!full&&!sp_gc_full_interval_fixed&&
-     sp_gc_old_bytes>sp_gc_old_live*2+SP_GC_OLD_GROWTH_SLACK){ full=1; forced_full=1; }
+     sp_gc_old_bytes-SP_GC_PERM_IN(sp_gc_old_bytes)>
+     (sp_gc_old_live-SP_GC_PERM_IN(sp_gc_old_live))*2+SP_GC_OLD_GROWTH_SLACK){ full=1; forced_full=1; }
+  /* The frozen generation: ended where it kept a thaw out, where the wrap of
+     the counter is near, or where what lives beside it has grown to twice its
+     size (what died in it since is held, and is worth a look then). */
+  int freeze=SP_ATOMIC_EXCHANGE(&sp_gc_perm_next, 0, __ATOMIC_RELAXED);
+  if(sp_gc_perm_every&&full&&++sp_gc_perm_fulls>=sp_gc_perm_every) freeze=1;
+  if(freeze&&!sp_gc_perm_can()) freeze=0;
+  if(freeze) full=1;
+  if(sp_gc_perm_gen!=SP_GC_PERM_OFF&&
+     (freeze||sp_gc_thaw_overflow||sp_gc_mark_gen>=SP_GC_FL_MARK_MASK-2||
+      (full&&sp_gc_old_live>sp_gc_perm_bytes*3))) sp_gc_perm_end();
+#ifdef SP_CEXT
+  if(sp_gc_mark_cext_hook&&sp_gc_perm_gen!=SP_GC_PERM_OFF) sp_gc_perm_end();   /* a handle lives by its stamp */
+#endif
+  if(sp_gc_perm_gen!=SP_GC_PERM_OFF){
+    int n=sp_gc_nthawed;
+    for(int i=sp_gc_thawed_counted;i<n;i++){ size_t z=((sp_gc_hdr*)sp_gc_thawed[i]-1)->size; sp_gc_perm_bytes-=z<sp_gc_perm_bytes?z:sp_gc_perm_bytes; }
+    sp_gc_thawed_counted=n;
+  }
   if(full)sp_gc_full_runs++;
   if(!full)sp_gc_minors_since_full++;
   /* new mark generation: every object becomes unmarked without touching it.
@@ -1789,6 +2022,8 @@ static void sp_gc_collect_body(void){
 #endif
   }
 #endif
+  int par_mark_on = sp_gc_par_mark_on;
+  if (freeze) { conc = 0; sp_gc_par_mark_on = 0; sp_gc_perm_making = 1; sp_gc_mark_special_sync(); }
   sp_gc_conc_promote = conc;
   sp_gc_mk_bytes = 0; sp_gc_mk_young_bytes = 0;
   sp_gc_mk_promo_bytes = 0;
@@ -1803,9 +2038,10 @@ static void sp_gc_collect_body(void){
   sp_str_lcache_clear();
   sp_gc_mark_all();
   /* the ivar tables of the builtin values the cycle keeps (sp_ivt_mark) */
-  if (sp_ivt_n) sp_ivt_mark(full, sp_ivt_drain);
+  sp_gc_weak_mark(full, sp_ivt_drain);
   sp_gc_minor = 0;
   sp_gc_conc_promote = 0;
+  if(sp_gc_perm_gen!=SP_GC_PERM_OFF && full && SP_GC_VERIFY_GEN) sp_gc_verify_perm_run();
   /* Verification: re-run the mark whole-heap and compare. Anything the full
      mark reaches that the minor did not is a reference the barrier failed to
      record -- the one failure mode of this design, silent until it is a use
@@ -1822,7 +2058,7 @@ static void sp_gc_collect_body(void){
   { int keep = 0;
     for (int pi = 0; pi < sp_gc_npinned; pi++) {
       sp_gc_hdr *ph = (sp_gc_hdr *)sp_gc_pinned[pi] - 1;
-      int live = full ? (ph->marked == sp_gc_mark_gen)
+      int live = full ? sp_gc_stamp_live(ph)
                       : (ph->old || ph->marked == sp_gc_mark_gen);
       if (live) sp_gc_pinned[keep++] = sp_gc_pinned[pi];
       else ph->pinned = 0;
@@ -1834,18 +2070,19 @@ static void sp_gc_collect_body(void){
     if (sp_gc_pin_overflow && keep < SP_GC_PINNED_MAX) sp_gc_pin_overflow = 0; }
   if (sp_fin_n) sp_fin_after_mark(full);
   if (sp_ivt_n) sp_ivt_after_mark(full);
+  if (sp_gc_weak_hook) sp_gc_weak_hook(SP_GC_WEAK_DROP, full);
 #ifdef SP_CEXT
   if (sp_gc_sweep_cext_hook) sp_gc_sweep_cext_hook(full);
 #endif
   /* Weak handles can inspect retired views until this reclamation. */
-  if (full && sp_fd_nretired) sp_fd_retired_sweep();
+  if (full && (sp_fd_nretired || freeze)) sp_fd_retired_sweep();
   SP_GC_PH(sp_gc_ph_mark);
   if(full){
     size_t old_before=sp_gc_old_bytes;
     if(conc){
       /* the old list is swept beside the mutators; what stays is what the
          mark reached of it, and that is known now */
-      sp_gc_old_bytes=sp_gc_mk_bytes-sp_gc_mk_young_bytes;
+      sp_gc_old_bytes=sp_gc_mk_bytes-sp_gc_mk_young_bytes+sp_gc_perm_bytes;
     }
     else{
     /* the old LIST: the objects too large for the slab. The slab's old
@@ -1855,15 +2092,15 @@ static void sp_gc_collect_body(void){
        names live memory (the sweep below frees some of what it names), as
        the concurrent form does; only an overflowed set costs the walk of
        every old object, which on a list benchmark was a tenth of the run */
-    if(sp_gc_rem_overflow){ for(sp_gc_hdr*h=sp_gc_old_heap;h;h=SP_GC_NEXT(h))h->dirty=0; sp_slab_each_object(0,1,sp_gc_clear_dirty_cb,NULL); }
+    if(sp_gc_rem_overflow){ for(sp_gc_hdr*h=sp_gc_old_heap;h;h=SP_GC_NEXT(h))if(h->dirty)h->dirty=0; sp_slab_each_object(0,1,sp_gc_clear_dirty_cb,NULL); }
     else for(int ri=0;ri<sp_gc_nremembered;ri++)((sp_gc_hdr*)sp_gc_remembered[ri]-1)->dirty=0;
     size_t old_swept=0;
     sp_gc_hdr**pp=&sp_gc_old_heap;
-    while(*pp){sp_gc_hdr*h=*pp;SP_PREFETCH(SP_GC_NEXT(h));old_swept++;if(h->marked!=sp_gc_mark_gen){*pp=SP_GC_NEXT(h);if(h->pooled){h->recycle(h);}
+    while(*pp){sp_gc_hdr*h=*pp;SP_PREFETCH(SP_GC_NEXT(h));old_swept++;if(!sp_gc_stamp_live(h)){*pp=SP_GC_NEXT(h);if(h->pooled){h->recycle(h);}
     else{if(h->finalize)h->finalize((char*)h+sizeof(sp_gc_hdr));sp_slab_free(h);}}
     else{pp=&SP_GC_NEXT(h);}}
     SP_GC_CTR_ADD(sp_gc_ct_swept, old_swept);
-    sp_gc_old_bytes=sp_gc_mk_bytes-sp_gc_mk_young_bytes;
+    sp_gc_old_bytes=sp_gc_mk_bytes-sp_gc_mk_young_bytes+sp_gc_perm_bytes;
     }
     /* Retune the cadence on what this sweep actually reclaimed. A heap the
        full cycle barely touches is one the minor mark was re-walking for
@@ -1883,7 +2120,8 @@ static void sp_gc_collect_body(void){
       if(sp_gc_full_interval>SP_GC_FULL_INTERVAL) sp_gc_full_interval/=2;
     }
     else if(old_before>0&&!sp_gc_full_interval_fixed){
-      size_t kept=sp_gc_old_bytes;
+      size_t kept=sp_gc_old_bytes-SP_GC_PERM_IN(sp_gc_old_bytes);
+      old_before-=SP_GC_PERM_IN(old_before);
       if(kept>old_before-(old_before>>2)){            /* >75% survived */
         /* ...unless the minors between were promoting garbage (below): a
            high survival at a SHORT cadence is what the short cadence bought */
@@ -1963,7 +2201,7 @@ static void sp_gc_collect_body(void){
        the old sweep to clear the bits the way the barrier form does. Cleared
        before the sweepers start: they read the flag word of every old object
        and nobody else may be writing it then */
-    if(sp_gc_rem_overflow){ for(sp_gc_hdr*h=sp_gc_old_heap;h;h=SP_GC_NEXT(h))h->dirty=0; sp_slab_each_object(0,1,sp_gc_clear_dirty_cb,NULL); }
+    if(sp_gc_rem_overflow){ for(sp_gc_hdr*h=sp_gc_old_heap;h;h=SP_GC_NEXT(h))if(h->dirty)h->dirty=0; sp_slab_each_object(0,1,sp_gc_clear_dirty_cb,NULL); }
     else for(int ri=0;ri<sp_gc_nremembered;ri++)((sp_gc_hdr*)sp_gc_remembered[ri]-1)->dirty=0;
     sp_gc_nremembered=0; sp_gc_rem_overflow=0;
     SP_GC_PH(sp_gc_ph_rembclear);
@@ -2045,7 +2283,7 @@ static void sp_gc_collect_body(void){
      server it was the largest phase of the stopped window (5.7s of 13.1s of
      collector time, collector at 65% of wall; campfire from matz/spinel#4352). */
   else if(sp_gc_rem_overflow){
-    for(sp_gc_hdr*h=sp_gc_old_heap;h;h=SP_GC_NEXT(h))h->dirty=0;
+    for(sp_gc_hdr*h=sp_gc_old_heap;h;h=SP_GC_NEXT(h))if(h->dirty)h->dirty=0;
     sp_slab_each_object(0,1,sp_gc_clear_dirty_cb,NULL);
     sp_gc_nremembered=0; sp_gc_rem_overflow=0;
   }
@@ -2126,6 +2364,7 @@ static void sp_gc_collect_body(void){
     sp_gc_trim_request();
   }
   SP_GC_PH(sp_gc_ph_trim);
+  if(freeze){ sp_gc_perm_making=0; sp_gc_mark_special_sync(); sp_gc_par_mark_on=par_mark_on; sp_gc_perm_begin(); }
   /* Bump BEFORE the retune hook: the hook is where the stats line is printed
      (in sp_alloc.c), and it must read
      this collection, not the previous one. */

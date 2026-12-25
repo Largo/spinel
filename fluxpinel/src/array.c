@@ -114,11 +114,12 @@ static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc == 0) return 1;
   sp_int n = sp_poly_arg_int_chk(argv[0]);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  FX_LOOP(lp);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal v = argc == 2 ? argv[1] : sp_box_nil();
     if (blk) {
       sp_RbVal iv = sp_box_int(i);
-      v = fx_yield(blk, 1, &iv);
+      v = fx_loop_yield(&lp, blk, 1, &iv);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     }
     sp_PolyArray_push(a, v);
@@ -535,7 +536,7 @@ static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
   /* (Time itself, whose <=> the program can write) */
   if (v.cls_id == SP_BUILTIN_TIME) return v.v.p ? fx_find_method(fx_lookup_class(v), sp_sym_intern(name)) : NULL;
   if (v.cls_id < FX_CLS_BASE) return NULL;
-  FxClass *k = fx_singletons ? fx_singleton_of(v, 0) : NULL;
+  FxClass *k = fx_nweak ? fx_singleton_of(v, 0) : NULL;
   if (!k) k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }

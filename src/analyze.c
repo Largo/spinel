@@ -20604,24 +20604,7 @@ int desugar_io_popen_block_gate(Compiler *c, LowerCtx *lc) {
 }
 /* the row of the IO.popen call at id the library serves, or NULL */
 static const LowerRow *popen_block_site(const NodeTable *nt, int id) {
-  const LowerRow *r = lower_row_nt(nt, id, LR_POPEN_BLOCK);
-  if (!r) return NULL;
-  /* a literal mode with an encoding suffix the pipe would have to convert
-     to (`"w:UTF-16LE"`) keeps the compile-time refusal: only one that takes
-     the bytes as they are (UTF-8, BINARY / ASCII-8BIT, the second binmode)
-     is read or written. A mode known only at run time is the shim's to read
-     (an access mode it does not know is its ArgumentError, a converting
-     encoding its NotImplementedError). */
-  int an; const int *av = nt_call_args(nt, id, &an);
-  int mi = an >= 1 && nt_kind(nt, av[0]) == NK_HashNode ? 2 : 1;   /* (past an env Hash) */
-  if (an > mi && nt_kind(nt, av[mi]) == NK_StringNode) {
-    const char *mode = nt_str(nt, av[mi], "content");
-    if (!mode) return NULL;
-    const char *enc = strchr(mode, ':');
-    if (enc && strcasecmp(enc + 1, "UTF-8") != 0 && strcasecmp(enc + 1, "BINARY") != 0 &&
-        strcasecmp(enc + 1, "ASCII-8BIT") != 0) return NULL;
-  }
-  return r;
+  return lower_row_nt(nt, id, LR_POPEN_BLOCK);
 }
 int desugar_io_popen_block_left(Compiler *c, LowerCtx *lc, int id) {
   return popen_block_site(c->nt, id) != NULL;
@@ -45146,12 +45129,14 @@ static int splat_def_on_class_values(Compiler *c, const char *name) {
   return 0;
 }
 /* The builtin whose class method the call `id` of `name` is on a constant (`File.basename(*a)`), NULL for a call no
-   constant makes or one a method of the program may answer */
+   constant makes or one a method of the program may answer (a top-level `def read` is none for File.read: the
+   class's own method comes first) */
 static const char *splat_class_recv(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
-  return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_name_is(nt, r, SYM_KERNEL) &&
-         !is_new_name(name) && !splat_def_on_class_values(c, name) ? const_recv_builtin_name(c, r) : NULL;
+  if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || nt_name_is(nt, r, SYM_KERNEL) || is_new_name(name)) return NULL;
+  const char *cls = const_recv_builtin_name(c, r);
+  return cls && (builtin_cmethod_row(cls, name) || !splat_def_on_class_values(c, name)) ? cls : NULL;
 }
 static int splat_find_name(const char *name) {
   return sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "rfind");
@@ -45205,7 +45190,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     int ci = cn ? const_node_class_index(c, r) : -1;
     if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
-    if (!cn || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
+    /* (File.foreach is IO's: the row of the class on its singleton chain that has the method) */
+    const char *owner = cn && !builtin_cmethod_span(cn, name, &l, &h) ? builtin_singleton(cn, name, BSG_CHAIN).owner : cn;
+    if (!owner || !builtin_cmethod_span(owner, name, &l, &h) || h > l + 3) return 0;
     if (!sub && !on_class && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
@@ -46420,6 +46407,20 @@ static int splat_local_written_param(Compiler *c, int x) {
   return writes && (from_param || splat_param_around(c, x, nm));
 }
 
+/* Does call id hand a block, the method's own `&block` or one written at the call, to a class method of a builtin
+   (the constant's: splat_class_recv) that leaves it unused (`File.basename(*a, &b)`) or runs it during the call
+   (`File.open(*a) { |f| ... }`)? A delegator's or a dynamic send's `r.__send__(m, *a, &b)` hands one on whether or
+   not there is any. Each count's arm takes it. (`new`, which the arms above leave out, only of a builtin that makes
+   nothing of the block, as File.new: a warning where there is one) */
+static int splat_class_blk(Compiler *c, int id, const char *name) {
+  int r = nt_ref(c->nt, id, "receiver"), nw = is_new_name(name);
+  const char *cls = !nw ? splat_class_recv(c, id, name) : r >= 0 ? cplan_const_builtin(c, id, r) : NULL;
+  BlockUse u = cls ? builtin_cmethod_block_use(cls, name, NULL, NULL) : BU_UNPROVED;
+  int blk = nt_ref(c->nt, id, "block");
+  return (u == BU_IGNORES || (nw ? u == BU_IGNORES_WARNS : u == BU_RUNS)) && blk >= 0 &&
+         (nt_kind(c->nt, blk) == NK_BlockNode || an_call_blk_is_own_param(c, id));
+}
+
 /* `recv.m(pre, *a, post)` where a's length is only known at run time and m
    is a builtin taking lo..hi arguments. Expanding to the required count
    dropped every optional argument (`h.fetch(*[:k, 0])` ran fetch(:k) and
@@ -46450,14 +46451,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int ctor = range ? -1 : splat_constructor_arity(c, nt, id, cnm, &ctor_lo);
   if (range) { lo = range[0]; hi = range[1]; variadic = 0; spec = 1; }
   else if (ctor >= 0) { lo = ctor_lo; hi = ctor; variadic = 0; }
+  /* (a builtin's class method, `File.basename(*a)` in the arm for the class of a send's receiver: its own counts,
+     which no instance method of the program's widens, nor are they String#split's for File.split) */
+  else if ((blk < 0 ? splat_class_recv(c, id, cnm) != NULL : splat_class_blk(c, id, cnm)) &&
+           splat_builtin_spec_range(c, id, cnm, &lo, &hi)) {
+    variadic = 0;
+    spec = own_class = 1;
+  }
   else if (!splat_builtin_range(cnm, &lo, &hi, &variadic)) {
-    /* (a builtin's class method, `File.basename(*a)` in the arm for the class of a send's receiver: its own counts,
-       which no instance method of the program's widens) */
-    if (blk < 0 && splat_class_recv(c, id, cnm) && splat_builtin_spec_range(c, id, cnm, &lo, &hi)) {
-      variadic = 0;
-      spec = own_class = 1;
-    }
-    else if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
+    if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
     /* another builtin name the list above leaves out. A block-carrying
        call asks only where its block is a Method wrapper's `&__bam_b`
        (splat_bam_block), which each arm takes (fwd_blk below); another
@@ -46543,6 +46545,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
         bn && sp_streq(bn, "__bam_b")) fwd_blk = 1;
   }
+  /* ...and the one a builtin's class method is given (splat_class_blk) */
+  if (blk >= 0 && own_class) fwd_blk = 1;
   /* ...and the block step, upto and downto run, read of a local: each arm runs it */
   if (blk >= 0 && splat_counts_block(nt, cnm, blk)) fwd_blk = 1;
   int dyn_blk = 0;
@@ -47033,7 +47037,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        `center(*a)` arms of a pinned `__bam_` wrapper) */
     if (cplan_pin_scope(c, id) >= 0) cplan_ver_pin(c, cl, cplan_pin_scope(c, id));
     nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
-    nt_node_set_ref(nt, cl, "block", fwd_blk && !(del_blk && m != 1) ? nt_clone_subtree(nt, blk) :
+    /* (a block written at the call goes on the last arm made as it is, on the others as a copy) */
+    nt_node_set_ref(nt, cl, "block", own_class && fwd_blk && len == first_len ? blk :
+                                     fwd_blk && !(del_blk && m != 1) ? nt_clone_subtree(nt, blk) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || dyn_blk || ctor >= 0) ?
                                      (bxh >= 0 || dyn_blk || ctor_convert ? nt_clone_subtree(nt, blk) : blk) : -1);
@@ -47450,7 +47456,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
         !splat_dyn_arm_range(c, id, cnm, nt_ref(nt, id, "block") >= 0, NULL, NULL, NULL) &&
         /* (a Method wrapper's `&__bam_b` is no bar to the spec's counts
            either: splat_bam_block) */
-        ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm) &&
+        ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm) && !splat_class_blk(c, id, cnm) &&
           !splat_static_len_known(c, id, argv[sp_at]) && !string_edit_ignores_block(nt, id, cnm) &&
           !splat_bam_block(nt, nt_ref(nt, id, "block")) && !splat_counts_block(nt, cnm, nt_ref(nt, id, "block"))) ||
          !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) continue;

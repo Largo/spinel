@@ -1414,6 +1414,36 @@ void sp_slab_epoch_flip(void) {
    finalizer (or recycler) run, from this thread. The caller says which
    thread is sweeping: an owner beside the program, a sweeper thread, or the
    collector under the barrier -- the bit operations are the same. */
+/* The frozen generation (lib/sp_gc.c): the old slots of the moment it began.
+   The mark sets no bit for them, so the sweep reads this one instead. Kept
+   apart from the other bitmaps: a program that never freezes has none, and
+   after a fork nobody writes to it. */
+static uint64_t (*sp_slab_perm)[SP_SLAB_NW] = NULL;   /* by arena, by chunk */
+static size_t sp_slab_perm_n = 0;                     /* chunks covered */
+static inline size_t sp_slab_perm_ix(const sp_slab_chunk *ch) {
+  uintptr_t a = (uintptr_t)ch & ~(uintptr_t)(SP_SLAB_ARENA - 1);
+  return (size_t)((a - sp_slab_base) / SP_SLAB_ARENA) * SP_SLAB_NCHUNK + (size_t)(ch - ((sp_slab_arena *)a)->ch);
+}
+int sp_slab_perm_take(void) {
+  size_t n = (size_t)((sp_slab_brk - sp_slab_base) / SP_SLAB_ARENA) * SP_SLAB_NCHUNK;
+  uint64_t (*v)[SP_SLAB_NW] = calloc(n ? n : 1, sizeof *v);
+  if (!v) return 0;
+  for (uintptr_t a = sp_slab_base; a < sp_slab_brk; a += SP_SLAB_ARENA) {
+    sp_slab_arena *ar = (sp_slab_arena *)a;
+    for (int i = SP_SLAB_FIRST; i < (int)SP_SLAB_NCHUNK; i++)
+      if (ar->ch[i].in_use) memcpy(v[sp_slab_perm_ix(&ar->ch[i])], sp_slab_bm_of(&ar->ch[i])->old, sizeof *v);
+  }
+  free(sp_slab_perm);
+  sp_slab_perm = v; sp_slab_perm_n = n;
+  return 1;
+}
+void sp_slab_perm_drop(void) { free(sp_slab_perm); sp_slab_perm = NULL; sp_slab_perm_n = 0; }
+int sp_slab_perm_has(const void *p) {
+  if (!sp_slab_perm || !sp_slab_owns(p)) return 0;
+  sp_slab_loc l; sp_slab_locate(p, &l);
+  size_t ix = sp_slab_perm_ix(l.ch);
+  return ix < sp_slab_perm_n && (sp_slab_perm[ix][l.w] & l.bit) != 0;
+}
 void sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st) {
   sp_slab_sweep_stats acc; memset(&acc, 0, sizeof acc);
   if (sp_slab_on <= 0 || wid < 0 || wid >= SP_SLAB_NWK) { if (st) *st = acc; return; }
@@ -1433,6 +1463,8 @@ void sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), s
     sp_slab_bm *bm = sp_slab_bm_of(ch);
     unsigned nw = (ch->nslots + 63) >> 6;
     unsigned csize = sp_slab_csize[ch->cls];
+    const uint64_t *perm = NULL;
+    if (full && sp_slab_perm) { size_t ix = sp_slab_perm_ix(ch); if (ix < sp_slab_perm_n) perm = sp_slab_perm[ix]; }
     size_t freed = 0;
     uint64_t any_old = 0;
     int still_parked = 0;
@@ -1470,7 +1502,7 @@ void sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), s
       if (!yv && !mv && !(full && ov)) continue;
       if (!hp && !sp_slab_verify_on) pv = bm_load(&bm->pin[w]);
       uint64_t dead = yv & ~mv & ~ov & ~pv;
-      if (full) dead |= ov & ~mv & ~pv;
+      if (full) dead |= ov & ~mv & ~pv & ~(perm ? perm[w] : 0);
       if (aging) {
         uint64_t carry = yv & mv & ~ov;
         if (carry) {

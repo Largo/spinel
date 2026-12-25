@@ -203,6 +203,17 @@ static sp_RbVal fx_y1(const FxBlock *b, sp_RbVal v) {
   return fx_yield(b, 1, &v);
 }
 
+/* The two in a loop that keeps the frame of the block (FxLoop). */
+static sp_RbVal fx_ly1(FxLoop *u, const FxBlock *b, sp_RbVal v) {
+  if (SP_UNLIKELY(sp_poly_is_pack(v))) return fx_y1(b, v);
+  return fx_loop_yield(u, b, 1, &v);
+}
+
+static sp_RbVal fx_ly2(FxLoop *u, const FxBlock *b, sp_RbVal v, sp_RbVal w) {
+  sp_RbVal argv[2] = { v, w };
+  return fx_loop_yield(u, b, 2, argv);
+}
+
 static sp_RbVal fx_y2(const FxBlock *b, sp_RbVal v, sp_RbVal w) {
   sp_RbVal argv[2] = { v, w };
   SP_GC_ROOT_RBVAL(argv[0]);
@@ -688,6 +699,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   sp_RbVal v = sp_box_nil(), y = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(y);
+  FX_LOOP(lp);
   sp_PolyArray *acc = NULL;
   SP_GC_ROOT(acc);
   int k;
@@ -696,7 +708,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     const sp_Range *g = (const sp_Range *)r.v.p;
     if (g->noend) sp_raise_cls("TypeError", "can't iterate from NilClass");
     for (sp_int i = g->excl ? g->last - 1 : g->last;; i--) {
-      fx_y1(blk, sp_box_int(i));
+      fx_ly1(&lp, blk, sp_box_int(i));
       FX_STOP();
       if (i == INT64_MIN) break;
     }
@@ -715,7 +727,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_int i = argc == 1 && !memo ? argv[0].v.i : 0;
     acc = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = FX_IS("each") ? fx_y1(blk, v) : fx_y2(blk, v, memo ? argv[0] : sp_box_int(i++));
+      y = FX_IS("each") ? fx_ly1(&lp, blk, v) : fx_ly2(&lp, blk, v, memo ? argv[0] : sp_box_int(i++));
       FX_STOP();
       fx_collect(k, acc, v, y);
     }
@@ -723,7 +735,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (FX_IS("each") || FX_IS("each_entry") || (s.hash && FX_IS("each_pair")))) {
-    while (fx_seq_next(&s, &v)) { fx_y1(blk, v); FX_STOP(); }
+    while (fx_seq_next(&s, &v)) { fx_ly1(&lp, blk, v); FX_STOP(); }
     /* each_entry is a method of Enumerable: it answers its receiver, an
        Enumerator too */
     *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
@@ -733,7 +745,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if ((argc == 0 && FX_IS("each_with_index")) ||
       (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) {
     sp_int from = argc == 1 ? argv[0].v.i : 0;
-    for (sp_int i = from; fx_seq_next(&s, &v); i++) { fx_y2(blk, v, sp_box_int(i)); FX_STOP(); }
+    for (sp_int i = from; fx_seq_next(&s, &v); i++) { fx_ly2(&lp, blk, v, sp_box_int(i)); FX_STOP(); }
     *out = fx_walk_answer(r, s.src);
     return 1;
   }
@@ -743,7 +755,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     fx_hash_walked(&fx_seq_mark);
     fx_seq_mark = -1;
     for (sp_int i = acc->len - 1; i >= 0; i--) {
-      fx_y1(blk, acc->data[i]);
+      fx_ly1(&lp, blk, acc->data[i]);
       FX_STOP();
     }
     *out = r;
@@ -751,14 +763,14 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (argc == 1 && FX_IS("each_with_object")) {
     sp_RbVal memo = argv[0];
-    while (fx_seq_next(&s, &v)) { fx_y2(blk, v, memo); FX_STOP(); }
+    while (fx_seq_next(&s, &v)) { fx_ly2(&lp, blk, v, memo); FX_STOP(); }
     *out = memo;
     return 1;
   }
   if (argc == 0 && (k = fx_collector_kind(name))) {
     acc = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       fx_collect(k, acc, v, y);
     }
@@ -768,7 +780,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   int find = FX_IS("find") || FX_IS("detect");
   if ((find && argc <= 1) || (argc == 0 && (FX_IS("find_index") || FX_IS("index")))) {
     for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
@@ -778,7 +790,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (argc == 0 && (FX_IS("count") || FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) {
     sp_int n = 0, total = 0;
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       total++;
       if (sp_poly_truthy(y)) n++;
@@ -799,7 +811,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     SP_GC_ROOT_RBVAL(a);
     while (fx_seq_next(&s, &v)) {
       if (!have) { a = v; have = 1; continue; }
-      a = fx_y2(blk, a, v);
+      a = fx_ly2(&lp, blk, a, v);
       FX_STOP();
     }
     *out = a;
@@ -809,7 +821,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     acc = sp_PolyArray_new();
     int numeric = argc == 0 || fx_is_integer(argv[0]) || argv[0].tag == SP_TAG_FLT;
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       sp_PolyArray_push(acc, y);
       if (!fx_is_integer(y) && y.tag != SP_TAG_FLT) numeric = 0;
@@ -832,7 +844,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     SP_GC_ROOT_RBVAL(bkey);
     int have = 0, max = name[1] == 'a';
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       if (!have || (max ? fx_cmp(y, bkey) > 0 : fx_cmp(y, bkey) < 0)) { best = v; bkey = y; have = 1; }
     }
@@ -845,7 +857,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     int have = 0, max = name[1] == 'a';
     while (fx_seq_next(&s, &v)) {
       if (have) {
-        y = fx_y2(blk, v, best);
+        y = fx_ly2(&lp, blk, v, best);
         FX_STOP();
         sp_int c = fx_cmp_result(y, v, best);
         if (max ? c <= 0 : c >= 0) continue;
@@ -864,10 +876,10 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     int have = 0;
     while (fx_seq_next(&s, &v)) {
       if (!have) { lo = hi = v; have = 1; continue; }
-      y = fx_y2(blk, v, lo);
+      y = fx_ly2(&lp, blk, v, lo);
       FX_STOP();
       if (fx_cmp_result(y, v, lo) < 0) lo = v;
-      y = fx_y2(blk, v, hi);
+      y = fx_ly2(&lp, blk, v, hi);
       FX_STOP();
       if (fx_cmp_result(y, v, hi) > 0) hi = v;
     }
@@ -882,7 +894,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     if (name[4] == '_') {
       keys = sp_PolyArray_new();
       for (sp_int i = 0; i < acc->len; i++) {
-        y = fx_y1(blk, acc->data[i]);
+        y = fx_ly1(&lp, blk, acc->data[i]);
         FX_STOP();
         sp_PolyArray_push(keys, y);
       }
@@ -898,7 +910,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_int nel = 0;
     while (fx_seq_next(&s, &v)) {
       nel++;
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       if (group) {
         sp_RbVal list = sp_PolyPolyHash_get(h, y);
@@ -922,7 +934,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     SP_GC_ROOT(no);
     no = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       sp_PolyArray_push(sp_poly_truthy(y) ? yes : no, v);
     }
@@ -934,7 +946,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     int take = name[0] == 't', dropping = 1;
     while (fx_seq_next(&s, &v)) {
       if (take || dropping) {
-        y = fx_y1(blk, v);
+        y = fx_ly1(&lp, blk, v);
         FX_STOP();
         if (take && !sp_poly_truthy(y)) break;
         if (!take && sp_poly_truthy(y)) continue;
@@ -959,13 +971,13 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       win = sp_PolyArray_new();
       /* each_cons keeps the last n - 1 items for the next window */
       for (sp_int j = 1; cons && j < acc->len; j++) sp_PolyArray_push(win, acc->data[j]);
-      fx_y1(blk, sp_box_poly_array(acc));
+      fx_ly1(&lp, blk, sp_box_poly_array(acc));
       FX_STOP();
     }
     fx_hash_walked(&fx_seq_mark);
     fx_seq_mark = -1;
     if (!cons && win->len) {
-      fx_y1(blk, sp_box_poly_array(win));
+      fx_ly1(&lp, blk, sp_box_poly_array(win));
       FX_STOP();
     }
     *out = r;
@@ -984,7 +996,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_poly_array_recv(r, name, 1);   /* FrozenError before any change */
     if (mmap) {
       for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
-        y = fx_y1(blk, v);
+        y = fx_ly1(&lp, blk, v);
         FX_STOP();
         fx_array_mut(r);
         sp_poly_arr_live_set(r, i, y);
@@ -995,7 +1007,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     acc = sp_PolyArray_new();
     sp_int before = sp_poly_length(r), gone = 0;
     while (fx_seq_next(&s, &v)) {
-      y = fx_y1(blk, v);
+      y = fx_ly1(&lp, blk, v);
       FX_STOP();
       if (sp_poly_truthy(y) != msel) { gone++; continue; }
       if (gone) fx_array_mut(r);   /* CRuby moves the element down here */
@@ -1123,11 +1135,12 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   /* with no block: an Enumerator over the values */
   sp_PolyArray *a = blk ? NULL : sp_PolyArray_new();
   SP_GC_ROOT(a);
+  FX_LOOP(lp);
   for (sp_int i = from; step > 0 ? i <= to : i >= to; i += step) {
     if (a) {
       sp_PolyArray_push(a, sp_box_int(i));
     } else {
-      fx_y1(blk, sp_box_int(i));
+      fx_ly1(&lp, blk, sp_box_int(i));
       FX_STOP();
     }
     if ((step > 0 && i > INT64_MAX - step) || (step < 0 && i < INT64_MIN - step)) break;
@@ -1148,6 +1161,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
   if (!fx_is_string(r) || argc != 0 || !blk) return 0;
   if (!FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
   SP_GC_ROOT_RBVAL(r);
+  FX_LOOP(lp);
   /* scrub { |bad| } and scrub! { }: the block answers the replacement of
      each invalid byte sequence (sp_str_scrub_bad finds them). The bytes
      are read once, as the block can change the String. */
@@ -1167,7 +1181,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
       char *c = sp_str_alloc((size_t)len);
       memcpy(c, src + i, (size_t)len);
       c[len] = 0;
-      sp_RbVal y = fx_y1(blk, sp_box_str_new(how ? sp_str_apply_encoding(c, mode) : c));
+      sp_RbVal y = fx_ly1(&lp, blk, sp_box_str_new(how ? sp_str_apply_encoding(c, mode) : c));
       if (L.ctl != FX_CTL_NONE) { free(src); free(o); *out = sp_box_nil(); return 1; }
       const char *rep = sp_str_scrub_repl(sp_poly_arg_str_chk(y));
       sp_int rl = (sp_int)sp_str_byte_len(rep);
@@ -1195,7 +1209,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     SP_GC_ROOT_RBVAL(a);
     const sp_PolyArray *pa = (const sp_PolyArray *)a.v.p;
     for (sp_int i = 0; i < pa->len; i++) {
-      fx_y1(blk, pa->data[i]);
+      fx_ly1(&lp, blk, pa->data[i]);
       FX_STOP();
     }
     *out = r;
@@ -1213,7 +1227,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     memcpy(c, s + i, k);
     c[k] = 0;
     sp_str_bin_like(s, c);
-    fx_y1(blk, sp_box_str_new(c));
+    fx_ly1(&lp, blk, sp_box_str_new(c));
     FX_STOP();
     i += k;
   }
@@ -2356,25 +2370,12 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   return 1;
 }
 
-/* The builtin methods that take a block, and inject with a Symbol. */
-static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
-  const int core = fx_core_kind(r);
-  if (!core) {
-    if (fx_range_to_set(r, name, argc, blk, out)) return 1;
-    if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-    /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
-    if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
-    if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
-                (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
-        fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
-      return 1;
-    if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-    if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
-    if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
-  }
+/* tap, and then with its older name yield_self, of any object. */
+static int fx_tap_then(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
+  const int then = FX_IS("then") || FX_IS("yield_self");
+  if (argc != 0 || !(then || (blk && FX_IS("tap")))) return 0;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
-  if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
+  if (!blk) {
     SP_GC_ROOT_RBVAL(r);
     sp_PolyArray *one = sp_PolyArray_new();
     SP_GC_ROOT(one);
@@ -2390,22 +2391,47 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  *out = fx_y1(blk, r);
+  if (then) return 1;
+  FX_STOP();
+  *out = r;
+  return 1;
+}
+
+/* fx_iter for a value of a core kind (fx_core_kind): the functions that take
+   a Range, an Enumerator or a class have no answer for it. */
+static int fx_iter_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_str_upto(r, name, argc, argv, blk, out) || fx_tap_then(r, name, argc, blk, out)) return 1;
+  if (!blk)
+    return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
+           fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
+           fx_seq_pattern(r, name, argc, argv, out);
+  return fx_seq_iter(r, name, argc, argv, blk, out) || fx_int_iter(r, name, argc, argv, blk, out) ||
+         fx_str_iter(r, name, argc, blk, out);
+}
+
+/* The builtin methods that take a block, and inject with a Symbol. */
+static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
+  if (fx_core_kind(r)) return fx_iter_core(r, name, argc, argv, blk, out);
+  if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+  if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
+  /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
+  if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+    return 1;
+  if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
+  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  if (fx_tap_then(r, name, argc, blk, out)) return 1;
   if (!blk)
     return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
            fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
            fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
            fx_range_via_array(r, name, argc, argv, NULL, out) || fx_seq_pattern(r, name, argc, argv, out);
   if (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out)) return 1;
-  if (argc == 0 && FX_IS("tap")) {
-    fx_y1(blk, r);
-    FX_STOP();
-    *out = r;
-    return 1;
-  }
-  if (argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
-    *out = fx_y1(blk, r);
-    return 1;
-  }
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
     if (k && !strcmp(k->name, "Proc") && FX_IS("new") && argc == 0) {
@@ -2668,6 +2694,9 @@ static void fx_method_value_scan(void *p) {
   FxMethodValue *mv = (FxMethodValue *)p;
   sp_mark_rbval(mv->recv);
   if (mv->proc) sp_gc_mark(mv->proc);
+  if (mv->klass) fx_singleton_mark_owner(mv->klass);
+  if (mv->bowner) fx_singleton_mark_owner(mv->bowner);
+  if (mv->m) fx_singleton_mark_owner(mv->m->owner);
 }
 
 /* obj.method(:name), and public_method when public_only is 1: answers 0

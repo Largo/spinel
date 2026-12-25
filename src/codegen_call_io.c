@@ -1190,6 +1190,8 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
     { "tty?",              PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
     { "isatty",            PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
     { "external_encoding", PIO_UNARY,         PIOG_ARGC0,          "sp_File_external_encoding", NULL,               TY_UNKNOWN, 0 },
+    { "internal_encoding", PIO_UNARY,         PIOG_ARGC0,          "sp_File_internal_encoding", NULL,               TY_UNKNOWN, 0 },
+    { "set_encoding_by_bom", PIO_UNARY,       PIOG_ARGC0,          "sp_File_set_encoding_by_bom", NULL,             TY_UNKNOWN, 0 },
     { "__sp_tty_mode",     PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_mode",          NULL,               TY_UNKNOWN, 0 },
     { "__sp_tty_restore",  PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_restore",       NULL,               TY_UNKNOWN, 0 },
     { "__sp_tty_set",      PIO_TTY_CTL,       PIOG_TTY_4,          "sp_File_tty_set",           NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
@@ -1230,8 +1232,10 @@ static int poly_io_arm_matches(Compiler *c, int id, const NodeTable *nt, const P
   case PIOG_ARGC1:          return argc == 1;
   case PIOG_ARGC1_NOSPLAT:  return argc == 1 && !nt_argv_has_splat(nt, argv, argc);
   case PIOG_ARGC1_NO_ATTRW: return argc == 1 && !attr_writer_named(c, id, -1, pa->name);
-  case PIOG_SET_ENC:        return (argc == 1 || argc == 2) && !nt_argv_has_splat(nt, argv, argc) &&
-                                   nt_argv_kwh(nt, argv, argc) < 0;
+  case PIOG_SET_ENC: {
+    int pos = argc - (nt_argv_kwh(nt, argv, argc) >= 0);
+    return (pos == 1 || pos == 2) && !nt_argv_has_splat(nt, argv, argc);
+  }
   case PIOG_TTY_1_OR_4:     return argc == 1 || argc == 4;
   case PIOG_TTY_4:          return argc == 4;
   }
@@ -1770,12 +1774,18 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         Repr res = repr_of(c, id);
         if (pa->op == PIO_BM_BINMODE) buf_printf(b, "sp_File_set_binmode(_t%d); ", tio2);
         else {
-          int ta = ++g_tmp, tb = ++g_tmp;
+          int ta = ++g_tmp, tb = ++g_tmp, kwh = nt_argv_kwh(nt, argv, argc), pos = argc - (kwh >= 0);
           buf_printf(b, "SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tio2, ta);
           emit_boxed(c, argv[0], b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb);
-          if (argc == 2) emit_boxed(c, argv[1], b); else buf_puts(b, "sp_box_nil()");
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_File_set_encoding(_t%d, _t%d, _t%d); ", tb, tio2, ta, tb);
+          if (pos == 2) emit_boxed(c, argv[1], b); else buf_puts(b, "sp_box_nil()");
+          if (kwh >= 0) {
+            int to = ++g_tmp;
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tb, to);
+            emit_boxed(c, argv[argc - 1], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_File_set_encoding_opts(_t%d, _t%d, _t%d, _t%d); ", to, tio2, ta, tb, to);
+          }
+          else buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_File_set_encoding(_t%d, _t%d, _t%d); ", tb, tio2, ta, tb);
         }
         if (res.kind == RK_BOXED) emit_boxed_text(c, TY_IO, tio, b); else buf_puts(b, tio);
         buf_puts(b, "; })");
@@ -2922,6 +2932,19 @@ int emit_op_io_for_fd(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int kwh = nt_argv_kwh(nt, argv, argc);
   int ac = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+  /* a mode: or an encoding among the keywords is the runtime's to read */
+  int en = 0;
+  if (kwh >= 0) nt_arr(nt, kwh, "elements", &en);
+  if (en > (ac >= 0)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_int _t%d = ", t); emit_int_expr(c, argv[0], b);
+    buf_printf(b, "; sp_RbVal _t%d_m = ", t);
+    if (argc >= 2 && argv[1] != kwh) emit_boxed(c, argv[1], b); else buf_puts(b, "sp_box_nil()");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_m); ", t);
+    emit_io_opts_hash(c, kwh, t, b);
+    buf_printf(b, "sp_io_for_fd_opts(_t%d, _t%d_m, _t%d_o); })", t, t, t);
+    return 1;
+  }
   buf_puts(b, "sp_io_for_fd(");
   emit_int_expr(c, argv[0], b);
   buf_puts(b, ", ");

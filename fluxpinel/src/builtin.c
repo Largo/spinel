@@ -130,6 +130,10 @@ typedef struct {
   unsigned stages;
   int whole;   /* fx_core_call leaves the name to the whole chain */
   int dup;     /* the name is dup */
+  /* the rows below first are for another receiver than one of the variant
+     first_var (fx_kind_of) */
+  const char *first_var;
+  int first;
   /* whether Enumerable owns the method in the builtin class owner_cls, for
      the backtrace, as fx_rs_owner told it with fx_feature_loaded at owner_feat */
   const char *owner_cls;
@@ -180,6 +184,7 @@ static FxNameInfo *fx_name_info(const char *name) {
   i->whole = fx_name_whole(name);
   i->dup = !strcmp(name, "dup");
   i->owner_cls = NULL;
+  i->first_var = NULL;
   return i;
 }
 
@@ -217,9 +222,16 @@ static const FxBop *fx_bop_match(sp_RbVal recv, const char *name, int argc, sp_R
   *hi = -1;
   fx_kind_of(recv, &fam, &var);
   if (!fam) return NULL;
-  int n;
-  const FxBop **rows = fx_bop_rows(name, &n);
-  for (int i = 0; i < n; i++) {
+  FxNameInfo *info = fx_name_info(name);
+  const int n = info->nrows;
+  const FxBop **rows = info->rows;
+  if (info->first_var != var) {
+    int k = 0;
+    while (k < n && (strcmp(rows[k]->recv, fam) || strcmp(rows[k]->variant, var))) k++;
+    info->first = k;
+    info->first_var = var;
+  }
+  for (int i = info->first; i < n; i++) {
     const FxBop *b = rows[i];
     if (strcmp(b->recv, fam) || strcmp(b->variant, var) || !fx_bop_row_on(b)) continue;
     if (b->argc_min < *lo) *lo = b->argc_min;
@@ -1738,6 +1750,8 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   return fx_builtin_call_2(recv, name, argc, conv, blk, out);
 }
 
+static int fx_iter_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+
 /* A stage of the chain below runs only when it can answer the name. */
 #ifdef FX_FAST_VERIFY
 static int fx_stage_ran(int listed, const char *stage, const char *name, int answered) {
@@ -1908,7 +1922,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!blk && FX_STAGE(fx_complex_core, (recv, name, argc, argv, out))) return 1;
   if (!blk && FX_STAGE(fx_to_c, (recv, name, argc, out))) return 1;
   if (!core && !blk && fx_encoding_core(recv, name, argc, argv, out)) return 1;
-  if (FX_STAGE(fx_iter, (recv, name, argc, argv, blk, out))) return 1;
+  if (core ? FX_STAGE(fx_iter_core, (recv, name, argc, argv, blk, out)) : fx_iter(recv, name, argc, argv, blk, out)) return 1;
   /* a value with no singleton class of its own: nil, true and false take
      the method in their class, and any other raises TypeError */
   if (!strcmp(name, "define_singleton_method") && (blk ? argc == 1 : argc == 2)) {
@@ -2222,7 +2236,7 @@ static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, s
     if (!FX_STAGE(fx_hash_core, (recv, name, 0, argv, NULL, out)) &&
         !FX_STAGE(fx_array_core, (recv, name, 0, argv, NULL, out)) &&
         !FX_STAGE(fx_string_core, (recv, name, 0, argv, NULL, out)) &&
-        !FX_STAGE(fx_iter, (recv, name, 0, argv, NULL, out)) &&
+        !FX_STAGE(fx_iter_core, (recv, name, 0, argv, NULL, out)) &&
         !FX_STAGE(fx_core, (recv, name, 0, argv, out))) {
       const FxBop *b = fx_bop_match(recv, name, 0, argv, &lo, &hi);
       if (!b) return 0;
@@ -2241,7 +2255,7 @@ static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, s
   if (FX_STAGE(fx_string_core, (recv, name, argc, argv, blk, out))) return 1;
   if (!blk && FX_STAGE(fx_complex_core, (recv, name, argc, argv, out))) return 1;
   if (!blk && FX_STAGE(fx_to_c, (recv, name, argc, out))) return 1;
-  if (FX_STAGE(fx_iter, (recv, name, argc, argv, blk, out))) return 1;
+  if (FX_STAGE(fx_iter_core, (recv, name, argc, argv, blk, out))) return 1;
   if (blk) return 0;
   if (FX_STAGE(fx_core, (recv, name, argc, argv, out))) return 1;
   if (FX_STAGE(fx_poly_helper, (recv, name, argc, argv, out))) return 1;
