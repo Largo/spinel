@@ -22999,6 +22999,12 @@ static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
   if ((ck == NK_IndexOperatorWriteNode || ck == NK_IndexOrWriteNode || ck == NK_IndexAndWriteNode) &&
       nt_ref(nt, call, "receiver") == use)
     return NULL;   /* (a key of any kind) */
+  if (call < 0) return NULL;   /* (a read a rewrite took out of the program) */
+  /* (the temporary an index store whose value is used holds its receiver in, `(r = @h; v = x; r[k] = v; v)`:
+     desugar_index_assign_value) */
+  if (ck == NK_LocalVariableWriteNode && nt_ref(nt, call, "value") == use && nt_str(nt, call, "name") &&
+      !strncmp(nt_str(nt, call, "name"), "__ixr_", 6))
+    return NULL;
   if (ck != NK_CallNode || nt_ref(nt, call, "receiver") != use)
     return "the hash is used other than as a receiver";
   const char *m = nt_str(nt, call, "name");
@@ -23009,7 +23015,10 @@ static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
                                        "delete_if", "keep_if", "reject!", "select!", "filter!", "clear",
                                        "compare_by_identity", "compare_by_identity?", "freeze", "frozen?",
                                        "to_a", "map", "flat_map", "each_with_object", "sum", "min_by",
-                                       "max_by", "sort_by", "find", "detect", "default", "nil?", NULL };
+                                       "max_by", "sort_by", "find", "detect", "default", "nil?",
+                                       /* (the test a rewrite puts ahead of a builtin's class method of the name, `h.delete(k)`
+                                          beside a File class held as a value: cvb_split) */
+                                       "equal?", NULL };
   for (int i = 0; plain[i]; i++) if (m && sp_streq(m, plain[i])) return NULL;
   for (int i = 0; keyed[i]; i++) if (m && sp_streq(m, keyed[i])) return NULL;
   return "a method that answers another hash, or one the compiler cannot follow, is called on it";
