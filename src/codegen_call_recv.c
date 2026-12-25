@@ -7582,6 +7582,9 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
   buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); %s _t%d = ", th, c_bytes_type_name(kt), tk);
   emit_hash_key(c, argv[0], kt, b);
+  /* (a fresh key is held while the default and the proc are made) */
+  if (kt == TY_STRING) buf_printf(b, "; SP_GC_ROOT_STR(_t%d)", tk);
+  else if (kt == TY_POLY) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tk);
   /* the default, an argument, evaluates before the lookup; a nil
      block (`fetch(k, d, &nil)` is the two-argument fetch) answers it
      where the key misses, as CRuby does, rather than KeyError */

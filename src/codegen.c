@@ -13720,11 +13720,12 @@ int emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb) 
 }
 /* A rest binds each argument into a fresh container. Its element holder,
    rather than the Array holder itself, decides whether Strings share. */
-static void emit_proc_rest_bind(Compiler *c, Scope *bs, const char *name, int arity, Buf *pb) {
+static void emit_proc_rest_bind(Compiler *c, Scope *bs, const char *name, int arity, int from, Buf *pb) {
   LocalVar *lv = scope_local(bs, name);
   int lift = repr_local_may_hold_string(c, lv);
-  buf_printf(pb, "    sp_PolyArray *lv_%s = sp_PolyArray_new_cap(_sp_ps - %d - _sp_ot); SP_GC_ROOT(lv_%s);\n",
-             name, arity, name);
+  buf_printf(pb, "    sp_PolyArray *lv_%s = ", name);
+  if (from) buf_printf(pb, "argc < %d ? NULL : ", from);   /* (only read past that many values: sym_values_lambda) */
+  buf_printf(pb, "sp_PolyArray_new_cap(_sp_ps - %d - _sp_ot); SP_GC_ROOT(lv_%s);\n", arity, name);
   /* (every argument the call passed, past the channel's slots too) */
   buf_printf(pb, "    { sp_int __k = %d + _sp_ot, __hi = _sp_ps;\n", arity);
   if (lift) {
@@ -14725,7 +14726,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       emit_proc_param_cell(c, bs, on, pb);
     }
     if (restn && restn[0]) {
-      emit_proc_rest_bind(c, bs, restn, arity, pb);
+      int from = (int)nt_int(nt, nt_ref(nt, proc_params_node(c, create), "rest"), "rest_from", 0);
+      emit_proc_rest_bind(c, bs, restn, arity, from, pb);
       emit_proc_param_cell(c, bs, restn, pb);
     }
   }
@@ -21250,6 +21252,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      being spliced into this (inlined) method. */
   Buf fwd_pb; memset(&fwd_pb, 0, sizeof fwd_pb);
   const char *fwd_yield_proc = NULL;
+  char held_proc[24] = "";
   int explicit_block_arg = 0;
   if (block < 0) block = g_cg.yield.block_id;
   /* So does `super(&)` or `super(&blk)` naming this method's block; a
@@ -21260,6 +21263,11 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     if (block >= 0 && nt_kind(c->nt, block) == NK_BlockArgumentNode) {
       if (!block_arg_typed_nil(c, id)) emit_forwarded_proc_arg(c, block, &fwd_pb);
       if (fwd_pb.p && !sp_streq(fwd_pb.p, "NULL")) fwd_yield_proc = fwd_pb.p;
+      /* a proc made here (a Method's, a boxed value's, a lambda literal) is one for all the yields, and held while they run */
+      if (fwd_yield_proc && ctor_block_fresh(c, id)) {
+        snprintf(held_proc, sizeof held_proc, "_t%d", ++g_tmp);
+        fwd_yield_proc = held_proc;
+      }
       explicit_block_arg = 1;
       block = -1;
     }
@@ -21335,6 +21343,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (as_expr) buf_puts(b, "({\n");
   else { emit_indent(b, indent); buf_puts(b, "{\n"); }
   int din = indent + 1;
+  if (held_proc[0]) { emit_indent(b, din); buf_printf(b, "sp_Proc *%s = %s; SP_GC_ROOT(%s);\n", held_proc, fwd_pb.p, held_proc); }
 
   NodeKind k = nt_kind(c->nt, id);
   int is_forwarding = k == NK_ForwardingSuperNode;
@@ -29412,7 +29421,7 @@ static void scan_prologue_features(Compiler *c) {
         (nt_kind(c->nt, nrv) != NK_ConstantReadNode ||
          const_node_class_index(c, nrv) < 0)) { g_cgp.gen_cls_answers = 1; break; }
     /* and #allocate on one (`x.class.allocate`) */
-    if (cplan_class_value_allocate(c, nid)) { g_cgp.gen_cls_answers = 1; break; }
+    if (cplan_class_value_allocate(c, nid) || cplan_class_value_allocate_own(c, nid)) { g_cgp.gen_cls_answers = 1; break; }
     if (nrv < 0 || (repr_of(c, nrv).kind != RK_BOXED && repr_as_ty(c, nrv) != TY_UNKNOWN)) continue;
     if (nnm && (sp_streq(nnm, "subclasses") || sp_streq(nnm, "allocate") ||
                 sp_streq(nnm, "members") || sp_streq(nnm, "keyword_init?")))

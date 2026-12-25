@@ -178,7 +178,7 @@ FX_API int rb_get_kwargs(VALUE hash, const ID *table, int required, int optional
   if (!rest && !NIL_P(hash) && (long)RHASH_SIZE(hash) > (values ? 0 : found)) {
     VALUE unknown = rb_hash_keys(hash);
     if (!values)
-      for (int i = 0; i < required + optional; i++) rb_ary_delete(unknown, ID2SYM(table[i]));
+      for (int i = 0; i < required + optional; i++) FX_CALL1(unknown, "delete", ID2SYM(table[i]));
     VALUE text = rb_str_new_cstr("");
     for (long i = 0; i < RARRAY_LEN(unknown); i++) {
       if (i) rb_str_cat_cstr(text, ", ");
