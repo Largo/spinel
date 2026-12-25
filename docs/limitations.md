@@ -1666,16 +1666,16 @@ Building the regexp engine with `-DRE_NO_UNICODE_CASE` or
 together, folds ASCII alone, and a non-ASCII literal then matches literally
 under `/i` too.
 
-**A pattern may have at most 31 capture groups.** The match registers `$~`
+**A pattern may have at most 63 capture groups.** The match registers `$~`
 and `$1`..`$9` are built from hold that many, and so does the frame that saves
 them across a call to a method that matches, so a wider pattern is refused
 with `too many capture groups are specified` rather than compiled and then
-truncated to what fits. CRuby has no ceiling here. 31 is where the registers
-sit rather than where a program is likely to need to stop: of the 8,135 regexp
-literals in CRuby 4.0.4's stdlib and bundled gems, the widest has 8 capture
-groups. `(?:...)` costs nothing against it, and a named group counts as one.
-The refusal is at compile time for a literal and at run time for a pattern
-built there.
+truncated to what fits. CRuby has no ceiling here. 63 is where the registers
+sit rather than where a program is likely to need to stop: the widest regexp
+literal of the rouge gem, whose AppleScript lexer spells its commands out in
+one alternation, has 49. `(?:...)` costs nothing against it, and a named group
+counts as one. The refusal is at compile time for a literal and at run time
+for a pattern built there.
 
 **A regexp literal is compiled when the program is.** A pattern the engine
 cannot read is refused at compile time rather than raising `RegexpError` when
@@ -1728,13 +1728,18 @@ nine ASCII symbols `$`, `+`, `<`, `=`, `>`, `^`, `` ` ``, `|` and `~` that
 general categories are the thirty two-letter ones (`\p{Lu}` .. `\p{Cn}`) and
 the first letter alone for a group (`\p{L}`, `\p{M}`, `\p{N}`, `\p{P}`,
 `\p{S}`, `\p{Z}`, `\p{C}`); the emoji properties are `Emoji`,
-`Emoji_Presentation` and `Extended_Pictographic`. Names match as CRuby
+`Emoji_Presentation` and `Extended_Pictographic`. `XID_Start` (`XIDS`),
+`XID_Continue` (`XIDC`) and `Default_Ignorable_Code_Point` (`DI`) are there
+too. Names match as CRuby
 matches them: case, `_`, `-` and spaces make no difference. Under `/i` a
 property folds as the class of its members would (`/\p{Lu}/i` holds "e"), and
 a negated one follows CRuby: `\P{Lu}` under `/i` holds no cased letter, while
-`[\P{Lu}]` holds them all. A script (`\p{Han}`), a binary property
-(`\p{Alphabetic}`), an age, a block and every other name raise `RegexpError`
-naming the property, and a property cannot end a range (`[a-\p{L}]`). The
+`[\P{Lu}]` holds them all. The Unicode blocks
+(`\p{In_Arrows}`), `Emoji_Modifier`, `Emoji_Modifier_Base`, `Emoji_Component`,
+`Default_Ignorable_Code_Point`, `Noncharacter_Code_Point`, `Any`, `Assigned`
+and the long names of the POSIX brackets (`Alphabetic`, `White_Space`, ...) are
+there too (`lib/regexp/re_range.h`). An age, another binary property and every
+other name raise `RegexpError` naming the property, and a property cannot end a range (`[a-\p{L}]`). The
 tables come from the Unicode 17.0.0 database (`lib/regexp/re_prop.h`, about
 18KB); the ASCII build (see the fold note above) leaves them out, answers the
 POSIX names from ASCII as its brackets do, and refuses the categories and the

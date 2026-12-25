@@ -1,56 +1,38 @@
-# bcrypt_ext.rb -- a stand-in for the C extension of the bcrypt gem: its own
-# crypt_blowfish, by ffi_source. The file of the binding, bcrypt_ext.c, is
-# the only one that needs ruby.h.
-
-require "fluxpinel/gem_ext"
+# bcrypt_ext.rb -- the two native methods of the bcrypt gem, over
+# String#crypt. Fluxpinel loads no C extension, so `require "bcrypt"` gets
+# this file in place of the extension of the gem.
+#
+# The hash comes from crypt(3) of the machine, which has the bcrypt methods
+# where it is libxcrypt (Linux). Elsewhere __bc_crypt raises
+# NotImplementedError: a crypt(3) of DES alone reads "$2a$..." as a salt of
+# its own and answers a weak hash.
 
 module BCrypt
   class Engine
-    module Native # :nodoc:
-      dir = Fluxpinel.gem_dir("bcrypt", "ext/mri")
-      ffi_cflags "-I#{dir}"
-      ffi_source <<~C
-        #define _GNU_SOURCE
-        #include <string.h>
-        #define __SKIP_GNU
-        #include "crypt_blowfish.c"
-        #include "crypt_gensalt.c"
-        #{File.read(File.join(dir, "wrapper.c")).sub("#include <ruby/util.h>", "")}
-        #include <stdint.h>
-        static char *fx_bc_out;
-        const char *fx_bc_salt(const char *prefix, unsigned long count, const char *input, int size) {
-          free(fx_bc_out);
-          return fx_bc_out = crypt_gensalt_ra(prefix, count, input, size);
-        }
-        const char *fx_bc_crypt(const char *key, const char *setting) {
-          void *data = NULL;
-          int size = 0xDEADBEEF;
-          char *out = crypt_ra(key, setting, &data, &size);
-          free(fx_bc_out);
-          fx_bc_out = data;
-          return out;
-        }
-      C
-      ffi_func :fx_bc_salt, [:str, :long, :str, :int], :str
-      ffi_func :fx_bc_crypt, [:str, :str], :str
-    end
-    private_constant :Native
+    BASE64 = "A-Za-z0-9+/"
+    ITOA64 = "./A-Za-z0-9"
+    private_constant :BASE64, :ITOA64
 
-    def self.__bc_salt(prefix, count, input)
-      __bc_cstr(prefix)
-      Native.fx_bc_salt(prefix, count, input, input ? input.bytesize : 0)
+    # A salt: the prefix, the cost and the 16 bytes of `input` in the base64
+    # of bcrypt; nil for a prefix, a cost or an input that it does not take.
+    def self.__bc_salt(prefix, cost, input)
+      return nil if input.bytesize < 16 || !cost.between?(4, 31)
+      return nil unless ["$2a$", "$2b$", "$2y$"].include?(prefix)
+
+      format("%s%02d$", prefix, cost) + [input.byteslice(0, 16)].pack("m0").delete("=").tr(BASE64, ITOA64)
     end
 
+    # The hash of the key, or nil where the setting is no salt of bcrypt.
     def self.__bc_crypt(key, setting)
       return nil if key.nil? || setting.nil?
-      Native.fx_bc_crypt(__bc_cstr(key), __bc_cstr(setting))
-    end
+      raise ArgumentError, "string contains null byte" if key.include?("\0") || setting.include?("\0")
 
-    def self.__bc_cstr(string)
-      raise TypeError, "no implicit conversion of #{string.class} into String" unless string.is_a?(String)
-      raise ArgumentError, "string contains null byte" if string.b.include?("\0")
-      string
+      hash = key.crypt(setting)
+      return hash if hash.bytesize == 60 && hash.start_with?(setting[0, 7])
+
+      raise NotImplementedError, "crypt(3) of this machine has no bcrypt"
+    rescue Errno::EINVAL
+      nil
     end
-    private_class_method :__bc_cstr
   end
 end
