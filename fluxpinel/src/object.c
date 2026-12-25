@@ -6218,6 +6218,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = sp_box_str_new(sp_str_dup_external(fx_gem_roots_read()));
     return 1;
   }
+  /* the plain part of YAML, for Psych's loads (lib/fluxpinel/psych.rb) */
+  if (argc == 4 && !strcmp(name, "__fx_yaml_plain__") && !strcmp(k->name, "Psych")) {
+    *out = fx_yaml_plain_load(argv);
+    return 1;
+  }
   /* the builtin const_added, where the program has none to run */
   int hidden;
   if (!strcmp(name, "const_added") && !fx_const_added_hook(kc, &hidden) && !hidden) {

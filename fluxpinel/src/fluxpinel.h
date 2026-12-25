@@ -1187,6 +1187,9 @@ static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVa
                      sp_RbVal *out);
 static FxClass *fx_class_anon(int is_module, FxClass *super, FxClass *lexical);   /* struct.c */
 static const FxMethod *fx_frame_method(const FxFrame *f);
+/* the plain part of YAML (yaml.c) */
+static sp_RbVal fx_yaml_plain_load(sp_RbVal *argv);
+
 /* Marshal (marshal.c) */
 static void fx_marshal_init(void);
 static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);

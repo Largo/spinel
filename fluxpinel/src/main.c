@@ -71,6 +71,7 @@
 #include "global.c"
 #include "struct.c"
 #include "marshal.c"
+#include "yaml.c"
 #include "fiber.c"
 #include "load.c"
 #include "prelude.c"
