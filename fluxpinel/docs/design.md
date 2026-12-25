@@ -477,6 +477,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   (`sp_fiber_current`). A fiber that Fluxpinel did not start is a root fiber,
   and it shares the frame stack of the main program. The runtime swaps
   the GC roots and the rescue handlers itself.
+  A freed fiber leaves its stack to a new one (`fx_fs_drop`). A block
+  that names it still finds that its home has ended, since the serial of
+  a frame is unique.
 - **Stack size.** Fluxpinel asks the runtime for fiber stacks of 1 MB, the size
   that codegen asks for an unoptimised build. The walker uses more C stack
   for each Ruby call than AOT code does.
@@ -2047,7 +2050,13 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a value asks the singleton class first (`fx_lookup_class`), and a call
   node whose receiver has one takes the general path instead of its
   cache. A value with no heap pointer (an Integer, a Symbol, nil) raises
-  TypeError, as in CRuby. The runtime does not see the singleton class:
+  TypeError, as in CRuby. The class goes with the object: the table does
+  not keep the object, and what the class holds (Procs, constants, ivars)
+  is marked once the object is (`FxWeak`, `sp_gc_weak_hook`). A value of
+  the class, a Method and a stored backtrace keep the object. C code that
+  names such a class for longer than a call calls `fx_singleton_pin`, or
+  `fx_singleton_mark_owner` from its scan function. The ivars of an
+  exception are in the same table. The runtime does not see the singleton class:
   `p obj` prints as the class does. The singleton class of a class M
   (`M.singleton_class`, `fx_meta_of`) is a marker class: a definition
   through it, and a def in its `class_eval`, go to the class methods of

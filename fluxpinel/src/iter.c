@@ -2665,6 +2665,9 @@ static void fx_method_value_scan(void *p) {
   FxMethodValue *mv = (FxMethodValue *)p;
   sp_mark_rbval(mv->recv);
   if (mv->proc) sp_gc_mark(mv->proc);
+  if (mv->klass) fx_singleton_mark_owner(mv->klass);
+  if (mv->bowner) fx_singleton_mark_owner(mv->bowner);
+  if (mv->m) fx_singleton_mark_owner(mv->m->owner);
 }
 
 /* obj.method(:name), and public_method when public_only is 1: answers 0
