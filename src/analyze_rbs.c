@@ -438,6 +438,16 @@ static int seed_form_gives_way(TyKind seed, TyKind val) {
   return seed == TY_POLY_POLY_HASH || val == TY_POLY_POLY_HASH;
 }
 
+/* A Hash keyed as the seed says, but whose values inference boxes (an
+   sp_StrPolyHash under `Hash[String, Integer]`, an sp_StrIntHash): each value
+   may well be the Integer the seed declares, only its C form is a box. There
+   is no conversion between the two, so the argument was refused with "wrong
+   argument type Hash (expected Hash)", and one that rebuilt the Hash would
+   hand over a copy. The slot takes the boxed values. */
+static int seed_boxed_values_give_way(TyKind seed, TyKind val) {
+  return (seed == TY_STR_INT_HASH || seed == TY_STR_STR_HASH) && val == TY_STR_POLY_HASH;
+}
+
 /* A box written into an ivar, or answered by a return, the seed gives a
    container of one form: the box may hold a Hash with boxed keys (a parameter
    whose seed gave way to one, a method whose Hash did), or an Array of mixed
@@ -486,7 +496,7 @@ int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt
   if (iv < 0) return 1;
   if (ci->ivar_types[iv] == TY_INT && vt == TY_BIGINT) return 0;
   int form = seed_form_gives_way(ci->ivar_types[iv], vt);
-  if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt)) return 1;
+  if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt) && !seed_boxed_values_give_way(ci->ivar_types[iv], vt)) return 1;
   if (!form && !c->an.seed_box_settled) { ci->ivar_box_held = 1; return 1; }
   class_unpin_ivar(ci, name);
   ivar_set_type(ci, iv, TY_UNKNOWN);
@@ -499,7 +509,8 @@ int param_seed_holds(Compiler *c, LocalVar *lv, TyKind at) {
   /* (a box handed to a container seed is the caller's object: unboxed into
      the seed's form it would be a copy the method changes in vain) */
   int form = seed_form_gives_way(lv->rbs_type, at) || seed_symkey_box_gives_way(lv->rbs_type, at);
-  int box = seed_box_gives_way(lv->rbs_type, at) || (!lv->ext_abi && seed_int_box_gives_way(lv->rbs_type, at));
+  int box = seed_box_gives_way(lv->rbs_type, at) || seed_boxed_values_give_way(lv->rbs_type, at) ||
+            (!lv->ext_abi && seed_int_box_gives_way(lv->rbs_type, at));
   if (!form && !box) return 1;
   /* (only a box the settled types still hand it: one seen mid-fixpoint may be
      a transient, and a seed it dropped never came back -- the parameter
@@ -532,7 +543,8 @@ int ret_seed_holds(Compiler *c, Scope *s, TyKind r) {
   int symkey = seed_symkey_box_gives_way(s->ret, r);
   int boxed = seed_box_gives_way(s->ret, r) || symkey;
   int form = seed_form_gives_way(s->ret, r);
-  int intbox = !s->is_ext_entry && !s->is_ext_method && seed_int_box_gives_way(s->ret, r);
+  int intbox = seed_boxed_values_give_way(s->ret, r) ||
+               (!s->is_ext_entry && !s->is_ext_method && seed_int_box_gives_way(s->ret, r));
   if (!form && !boxed && !intbox) return 1;
   if (!form && !symkey && !c->an.seed_box_settled) { s->ret_rbs_box_held = 1; return 1; }
   /* The box the body answers keeps its form, which only the run time knows,
