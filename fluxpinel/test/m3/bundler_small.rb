@@ -13,6 +13,8 @@ Dir.mktmpdir do |dir|
     gem "fx_missing"
     gem "csv"
     gem "fx_locked"
+    gem "fx_str", "require" => false
+    gem "fx_ver"
     group :development, :test do
       gem "fx_dev"
     end
@@ -22,14 +24,16 @@ Dir.mktmpdir do |dir|
   G
   Dir.mkdir("#{dir}/lib")
   Dir.mkdir("#{dir}/lib/fx")
-  %w[fx_one fx/two fx_never fx_other fx_named fx_mri fx_dev fx_prod].each do |f|
+  %w[fx_one fx/two fx_never fx_str fx_other fx_named fx_mri fx_dev fx_prod].each do |f|
     File.write("#{dir}/lib/#{f}.rb", "puts 'loaded #{f}'\n")
   end
   $LOAD_PATH.unshift("#{dir}/lib")
   # a gem directory: csv, which spinel has a package for, and two versions
   # of fx_locked, the older one in Gemfile.lock
   { "csv-9.9.9" => "module CSV; FX = :gem; end", "fx_locked-1.0.0" => "puts 'locked 1.0.0'",
-    "fx_locked-2.0.0" => "puts 'locked 2.0.0'" }.each do |gem, src|
+    "fx_locked-2.0.0" => "puts 'locked 2.0.0'",
+    # (fx_ver-2 is another gem, not a version of fx_ver)
+    "fx_ver-1.0.0" => "puts 'ver 1.0.0'", "fx_ver-2-1.0.0" => "puts 'the gem fx_ver-2'" }.each do |gem, src|
     Dir.mkdir("#{dir}/gems") unless File.directory?("#{dir}/gems")
     Dir.mkdir("#{dir}/gems/#{gem}")
     Dir.mkdir("#{dir}/gems/#{gem}/lib")

@@ -40,7 +40,7 @@ module Bundler
     end
 
     def gem(name, *args)
-      opts = args.last.is_a?(Hash) ? args.last : {}
+      opts = args.last.is_a?(Hash) ? args.last.transform_keys(&:to_sym) : {}
       groups = @groups + Array(opts[:group]) + Array(opts[:groups])
       groups = [:default] if groups.empty?
       platforms = @platforms + Array(opts[:platform]) + Array(opts[:platforms])
@@ -176,7 +176,9 @@ module Bundler
       found = []
       Gem.path.each do |root|
         Dir.glob("#{root}/gems/#{name}-[0-9]*").each do |dir|
-          version = File.basename(dir)[(name.length + 1)..][/\A[0-9][0-9A-Za-z.]*/]
+          # (NAME-VERSION or NAME-VERSION-PLATFORM: fx-2-1.0 is the gem fx-2)
+          version = File.basename(dir)[(name.length + 1)..][/\A([0-9][0-9A-Za-z.]*)(-[A-Za-z][\w.\-]*)?\z/, 1]
+          next unless version
           paths = require_paths(root, File.basename(dir)).map { |path| "#{dir}/#{path}" }
           paths.select! { |path| File.directory?(path) }
           next if paths.empty?
