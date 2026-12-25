@@ -64,7 +64,11 @@ typedef pid_t rb_pid_t;
 #define RUBY_Qnil Qnil
 #define RUBY_Qtrue Qtrue
 #define RUBY_Qundef Qundef
+#if UINTPTR_MAX > 0xffffffffu
+#define USE_FLONUM 1
+#else
 #define USE_FLONUM 0
+#endif
 #define RUBY_FIXNUM_FLAG ((VALUE)1)
 #define RUBY_SYMBOL_FLAG ((VALUE)0x0c)
 #define RUBY_SPECIAL_SHIFT 8
@@ -75,9 +79,12 @@ typedef pid_t rb_pid_t;
 #define RTEST(v) (((VALUE)(v) & ~(VALUE)Qnil) != Qfalse)
 #define FIXNUM_P(v) (((VALUE)(v) & RUBY_FIXNUM_FLAG) != 0)
 #define SYMBOL_P(v) (((VALUE)(v) & (VALUE)0xff) == RUBY_SYMBOL_FLAG)
-static inline int sp_cext_flonum_p(VALUE v) { (void)v; return 0; }
+/* A Float held in the VALUE itself, as CRuby's flonum: the low bits read 10.
+   The runtime makes one where a VALUE is 64 bits wide (lib/sp_cext.h); no
+   other VALUE has these bits, so the test is the same everywhere. */
+static inline int sp_cext_flonum_p(VALUE v) { return (v & 3) == 2; }
 static inline int sp_cext_special_const_p(VALUE v) {
-    return FIXNUM_P(v) || SYMBOL_P(v) || v == Qfalse || v == Qnil || v == Qtrue || v == Qundef;
+    return FIXNUM_P(v) || sp_cext_flonum_p(v) || SYMBOL_P(v) || v == Qfalse || v == Qnil || v == Qtrue || v == Qundef;
 }
 #define FLONUM_P(v) sp_cext_flonum_p((VALUE)(v))
 #define SPECIAL_CONST_P(v) sp_cext_special_const_p((VALUE)(v))
@@ -391,6 +398,9 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 #endif
 /* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */
 #include "ruby/st.h"
+#ifdef SP_CEXT_DYNAMIC
+#include "ruby/spinel_dynamic.h"
+#endif
 
 #ifdef __cplusplus
 }

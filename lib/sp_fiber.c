@@ -242,6 +242,7 @@ void *sp_exc_ctx_new(void);
 void sp_exc_ctx_free(void *p);
 void sp_exc_ctx_save(void *p);
 void sp_exc_ctx_load(void *p);
+void sp_exc_ctx_keep_cext(void *p);
 void *sp_re_slot_new(void);   /* sp_re.c: a fiber's own `$~` */
 void sp_re_slot_free(void *p);
 void sp_re_slot_save(void *p);
@@ -1511,6 +1512,12 @@ void sp_fiber_fire_inject_at_check(void){sp_fiber_fire_inject_at(0);}
 /* Lock-free peek for the scheduler's pre-park checks (sp_sched_block etc.). */
 int sp_fiber_inject_pending(sp_Fiber*f){return SP_INJECT_PEEK(f)!=0;}
 SP_NORETURN void sp_fiber_raise_kill_self(void){sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));}
+/* A thread that kills itself (Thread.exit, Thread.current.kill) from inside
+   a Fiber it resumed: the signal is aimed at the thread's own fiber, so the
+   fibers on the way pass it on up and the thread ends, not only the Fiber. */
+SP_NORETURN void sp_fiber_raise_kill_thread_self(void){sp_Fiber*f=sp_fiber_current;
+  if(f&&!f->thread_main&&f!=&sp_fiber_root)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));
+  sp_fiber_raise_kill_self();}
 /* A fiber that just terminated cannot release its own stack while still running
    on it; park it in this TLS slot across the final sp_ctx_swap and reclaim it
    immediately at every context-switch landing site (sp_fiber_trampoline,
@@ -1537,6 +1544,7 @@ else{f->raised=1;f->raised_cls=_cc;f->raised_msg=sp_exc_cur_msg();f->raised_obj=
   if(!home||home==f)home=sp_sched_home_fiber();
   home->resumed_value=f->yielded_value;
   sp_fiber_re_switch(f,home,0);
+  if(f->exc_ctx)sp_exc_ctx_keep_cext(f->exc_ctx);
   if(home->exc_ctx)sp_exc_ctx_load(home->exc_ctx);
   sp_fiber_restore_roots(home);
   sp_fiber_current=home;

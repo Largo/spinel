@@ -61838,6 +61838,14 @@ static int mm_copy(NodeTable *nt, int o) {
   mm_copy_note(nt, o, n, 1);
   return n;
 }
+/* The block of a split's method_missing arm: a copy, but for an arm of dynamic send p whose literal block is the
+   send's own, which every arm shares already (desugar_dynamic_send): that arm's method_missing takes it too. A send of
+   any name has an arm for each method of the program, and a copy for each was as many blocks. */
+static int mm_arm_block(NodeTable *nt, int id, int blk, int p) {
+  if (blk >= 0 && nt_int(nt, id, "dyn_arm", 0) && p >= 0 && nt_ref(nt, p, "block") == blk &&
+      nt_kind(nt, p) == NK_CallNode && nt_arr(nt, p, "dyn_send_arms", NULL)) return blk;
+  return mm_copy(nt, blk);
+}
 /* The facts of the split's copies, in the order of their nodes, as cls_fact_same extends the facts */
 static void mm_copy_facts(Compiler *c, int count) {
   for (int k = 0; k < mm_copy_hi && mm_copy_mark + k < count; k++)
@@ -62370,6 +62378,42 @@ static void mm_iof_skip_mark(Compiler *c, NodeTable *nt, int q, int k, const int
     if (c->classes[sg[i]].is_singleton_of - 1 == k && len + 12 < sizeof buf)
       len += (size_t)snprintf(buf + len, sizeof buf - len, ",%d", sg[i]);
   if (len) nt_node_set_str(nt, q, "iof_skip", sp_xstrdup(buf));
+}
+
+/* Can a boxed value's class id alone tell whether it is an instance_of? class k: a plain class of the program's
+   below Object or BasicObject, not an exception's, a builtin's or one each run of a site makes, with no singleton
+   class of an instance? */
+static int mm_id_tells(Compiler *c, int k) {
+  if (k < 0 || k >= 0x7ffe || !c->classes[k].name || c->classes[k].is_singleton_of || c->classes[k].is_value_type ||
+      comp_class_anonymous(c, k) || cplan_rt_site(c, k) || cplan_rt_family(c, k) || class_is_exc_subclass(c, k)) return 0;
+  for (int a = k, n = 0; a >= 0 && n < 1000; a = c->classes[a].parent, n++) {
+    int cs = c->classes[a].core_slot;
+    if (cs == CORE_OBJECT || cs == CORE_BASIC_OBJECT) break;
+    if (cs >= 0 || c->classes[a].is_builtin_const) return 0;
+  }
+  if (comp_ary_root(c, k) >= 0) return 0;
+  for (int s = 0; s < c->nclasses; s++) if (c->classes[s].is_singleton_of == k + 1) return 0;
+  return 1;
+}
+/* `__cls_inN(<rr>, ids..)`: is rr an object of one of the n classes ks (MM_IDS_MAX at most), each of which
+   mm_id_tells? One node per two classes, where an `instance_of?` of each took five: a receiver that may be any of
+   many classes with a method_missing is split at every call on it. */
+enum { MM_IDS_MAX = 6 };
+static int mm_ids_test(NodeTable *nt, int id, int rr, const int *ks, int n) {
+  static const char *const fn[] = { "__cls_in1", "__cls_in2", "__cls_in3" };
+  int av[1 + MM_IDS_MAX / 2], an = 0;
+  av[an++] = rr;
+  for (int i = 0; i < n; i += 2) {
+    int v = fwd_new_node_like(nt, id, "IntegerNode");
+    nt_node_set_int(nt, v, "value", (ks[i] + 1) | (i + 1 < n ? (ks[i + 1] + 1) << 15 : 0));
+    av[an++] = v;
+  }
+  int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
+  nt_node_set_arr(nt, qa, "arguments", av, an);
+  nt_node_set_str(nt, q, "name", fn[an - 2]);
+  nt_node_set_ref(nt, q, "arguments", qa);
+  nt_mark_builtin_call(nt, q);
+  return q;
 }
 
 static int mm_value_may_be_nil(Compiler *c, int n) {
@@ -63778,7 +63822,21 @@ int desugar_missing_method_calls(Compiler *c) {
       if (r < n0) parent[r] = hold;
     }
     int pred = -1, str_pred = -1, clones[sizeof miss / sizeof miss[0] + sizeof vmiss / sizeof vmiss[0] + 8], ncl = 0;
+    /* (the classes an id tells, asked together: grouped marks them) */
+    int ids[MM_IDS_MAX], nids = 0;
+    unsigned char grouped[sizeof miss / sizeof miss[0]] = { 0 };
+    if (r >= 0 && !rself && !nansg && nmiss > 1) {
+      for (int i = 0; i < nmiss && nids < MM_IDS_MAX; i++)
+        if (!(str_arm && miss[i] == str_class) && mm_id_tells(c, miss[i])) { ids[nids++] = miss[i]; grouped[i] = 1; }
+      if (nids < 2) { nids = 0; memset(grouped, 0, sizeof grouped); }
+    }
+    if (nids) {
+      int rr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
+      clones[ncl++] = rr;
+      pred = mm_ids_test(nt, id, rr, ids, nids);
+    }
     for (int i = 0; i < nmiss; i++) {
+      if (grouped[i]) continue;
       const char *cn = c->classes[miss[i]].name;
       /* (`instance_of?`, not `===`: a subclass that answers the name is no miss) */
       int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
@@ -63862,14 +63920,14 @@ int desugar_missing_method_calls(Compiler *c) {
     if (vpred >= 0) {
       int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
       clones[ncl++] = mr;
-      int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), why);
+      int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_arm_block(nt, id, blk, p), why);
       replacement = mm_if_call(nt, id, vpred, mm, replacement, &es);
     }
     if (pred >= 0) {
       int mr = hold >= 0 ? local_read_like(nt, id, held)
              : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
       if (r >= 0) clones[ncl++] = mr;
-      int mm_blk = top_only_nil ? blk : mm_copy(nt, blk);
+      int mm_blk = top_only_nil ? blk : mm_arm_block(nt, id, blk, p);
       int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_blk, why);
       if (top_only_nil && blk >= 0) {
         nt_node_set_ref(nt, id, "block", -1);
@@ -63885,7 +63943,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (str_mi >= 0) {
         int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
         clones[ncl++] = mr;
-        dispatch = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), MM_WHY_NONE);
+        dispatch = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_arm_block(nt, id, blk, p), MM_WHY_NONE);
       }
       if (dispatch < 0 || hook_guard >= 0) {
         int er = local_read_like(nt, id, held);
@@ -63900,7 +63958,7 @@ int desugar_missing_method_calls(Compiler *c) {
       int tr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
       clones[ncl++] = tr;
       int mm = mm_call(c, nt, id, fwd_new_node_like(nt, id, "NilNode"), nm, mm_copy(nt, a),
-                       mm_copy(nt, blk), why);
+                       mm_arm_block(nt, id, blk, p), why);
       replacement = mm_if_call(nt, id, fwd_nil_test(nt, tr), mm, replacement, es < 0 ? &es : NULL);
     }
     nt_node_set_int(nt, id, "mm_split", 1);

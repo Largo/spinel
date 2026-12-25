@@ -2907,16 +2907,34 @@ static int fx_mv_each_defined(sp_RbVal v) {
   return k && k->cls_id >= FX_CLS_BASE && fx_find_method(k, sp_sym_intern("each")) != NULL;
 }
 
-/* Comparable#==: the same object, else the <=> of the receiver answering 0. */
-static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
-  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
-  sp_RbVal c = fx_send(r, "<=>", 1, &arg);
+/* Whether the <=> of a, of the program, finds a and b equal. */
+static sp_bool fx_comparable_eq_body(sp_RbVal a, sp_RbVal b) {
+  SP_GC_SAVE();
+  sp_RbVal c = fx_send(a, "<=>", 1, &b);
   SP_GC_ROOT_RBVAL(c);
   /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
   sp_RbVal zero = sp_box_int(0);
-  int eq = c.tag == SP_TAG_INT ? c.v.i == 0
-         : c.tag == SP_TAG_NIL ? 0
-         : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+  return c.tag == SP_TAG_INT ? c.v.i == 0
+       : c.tag == SP_TAG_NIL ? 0
+       : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+}
+
+/* Comparable#==: the same object, else the <=> of the receiver answering 0.
+   A <=> that asks == of the same pair again (its super, Object#<=>, does)
+   unwinds to the outermost == of the pair, which answers false
+   (sp_cmp_eq_outer). That landing is deeper in the frame stack than here,
+   and the state of the walker goes back as after a throw (fx_catch). */
+static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
+  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
+  const int depth = fx_fs()->depth, lockmark = fx_lock_depth(), brk_top = sp_brk_top;
+  sp_bool eq = sp_cmp_eq_outer(r, arg, fx_comparable_eq_body);
+  if (fx_fs()->depth != depth) {
+    fx_lock_set_depth(lockmark);
+    sp_brk_top = brk_top;
+    fx_fs()->depth = depth;
+    L.ctl = FX_CTL_NONE;
+    L.kwhash = NULL;
+  }
   *out = sp_box_bool(eq);
 }
 
@@ -3016,6 +3034,13 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
      the name (def y.frozen?, a clamp of the class): the builtin, not the
      method that a call by name finds */
   const FxClass *rk = mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
+  /* a function of Kernel, which the program may have defined again in
+     Kernel itself (the warn of rubygems calls the one it replaced): the
+     builtin, not the method that a call by name finds */
+  if (fx_kernel_private(mn) && (!blk || fx_kernel_drops_block(mn)) && fx_method_value_owner(mv) == fx_builtin("Kernel")) {
+    sp_RbVal out;
+    if (fx_kernel(mn, argc, argv, &out)) return out;
+  }
   /* a method of Enumerable on a receiver whose class defines each (with no Enumerable among its ancestors, or under
      Array, whose builtin reads the storage): over that each */
   if (!rk && fx_mv_each_defined(mv->recv) && fx_mv_enum_owner(fx_method_value_owner(mv))) {
@@ -3184,6 +3209,7 @@ static int fx_method_value_arity(const FxMethodValue *mv) {
   case FX_M_WRITER: return 1;
   case FX_M_PROC: return fx_proc_arity(&((FxProc *)m->proc)->b);
   case FX_M_EXTM: return m->argc;
+  case FX_M_CEXT: return m->argc < 0 ? -1 : m->argc;
   default: return -1;
   }
 }
