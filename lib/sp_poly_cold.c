@@ -2241,9 +2241,9 @@ sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor) {
     sp_PolyArray *keys = sp_PolyArray_new_cap(x->len);
     SP_GC_ROOT(keys);
     cursor->hashes = sp_IntArray_new_cap(x->len);
-    while (keys->cap < x->len || cursor->hashes->cap < x->len) {
+    while (keys->cap < x->len || SP_TCAP(cursor->hashes) < x->len) {
       if (keys->cap < x->len) sp_PolyArray_grow_to(keys, x->len);
-      if (cursor->hashes->cap < x->len) sp_IntArray_set_cap(cursor->hashes, x->len);
+      if (SP_TCAP(cursor->hashes) < x->len) sp_IntArray_set_cap(cursor->hashes, x->len);
     }
     sp_gc_wb(keys);
     for (sp_int i = 0; i < SP_HLEN(x); i++) {
@@ -8829,7 +8829,7 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
 }
-sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
+sp_RbVal sp_poly_get_sym_slow(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   /* a Symbol-keyed Hash, what `h[:k]` on a boxed value nearly always
      meets: none of the checks below is about it */
   if (SP_EXPECT(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH, 1))
@@ -23142,7 +23142,7 @@ sp_IntArray *sp_SymPolyHash_keys(sp_SymPolyHash *h) {
   SP_GC_ROOT(h);
   sp_IntArray *a = sp_IntArray_new_cap(h->len);
   SP_GC_ROOT(a);
-  while (SP_UNLIKELY(a->cap < h->len)) sp_IntArray_set_cap(a, h->len);
+  while (SP_UNLIKELY(SP_TCAP(a) < h->len)) sp_IntArray_set_cap(a, h->len);
   SP_HDENSE(h);
   if (h->len > 0) {
     memcpy(a->data, h->order, (size_t)h->len * sizeof(sp_int));
@@ -23403,7 +23403,7 @@ static sp_bool sp_sym_poly_hash_eq_impl(sp_SymPolyHash *a, sp_SymPolyHash *b, sp
     sp_int rem = a->len - i;
     sp_IntArray *ks = sp_IntArray_new_cap(rem);
     SP_GC_ROOT(ks);
-    while (SP_UNLIKELY(ks->cap < rem)) sp_IntArray_set_cap(ks, rem);
+    while (SP_UNLIKELY(SP_TCAP(ks) < rem)) sp_IntArray_set_cap(ks, rem);
     SP_HDENSE(a);
     if (rem > a->len - i) rem = a->len - i;
     if (rem > 0) {
@@ -23704,7 +23704,7 @@ static void sp_poly_arr_compact_tail(sp_RbVal recv, sp_int i1, sp_int i2) { recv
       if (tail > 0) {
         memmove(a->data + a->start + i2, a->data + a->start + i1, (size_t)tail * sizeof(sp_int));
         if (SP_UNLIKELY(a->nilbits))
-          SP_NILBITS_MOVE_A(a, a->cap, a->start + i1, a->start + i2, tail);
+          SP_NILBITS_MOVE_A(a, SP_TCAP(a), a->start + i1, a->start + i2, tail);
       }
       if (SP_UNLIKELY(a->nilbits))
         sp_nilbits_clear_range(a->nilbits, a->start + new_len, a->start + len);
@@ -23716,7 +23716,7 @@ static void sp_poly_arr_compact_tail(sp_RbVal recv, sp_int i1, sp_int i2) { recv
       if (tail > 0) {
         memmove(a->data + i2, a->data + i1, (size_t)tail * sizeof(sp_float));
         if (SP_UNLIKELY(a->nilbits))
-          SP_NILBITS_MOVE_A(a, a->cap, i1, i2, tail);
+          SP_NILBITS_MOVE_A(a, SP_TCAP(a), i1, i2, tail);
       }
       if (SP_UNLIKELY(a->nilbits))
         sp_nilbits_clear_range(a->nilbits, new_len, len);

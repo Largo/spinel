@@ -977,6 +977,9 @@ static int fx_gap_raises;
 static const char *fx_exe_real;
 static void fx_autoload_ran(const char *path);
 static int fx_autoload_provided(const char *path);
+static void fx_feats_mark(void);
+static int fx_lib_in(const char *name, const char *const *list);
+static int fx_feature_in_path(const char *path);
 /* The features of --enable and --disable (fx_options of main.c), as ruby
    names them: gems is on unless --disable-gems (then RbConfig and Gem are
    not defined before the program, and a require of rbconfig or rubygems
