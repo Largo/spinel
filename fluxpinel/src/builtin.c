@@ -130,6 +130,10 @@ typedef struct {
   unsigned stages;
   int whole;   /* fx_core_call leaves the name to the whole chain */
   int dup;     /* the name is dup */
+  /* the rows below first are for another receiver than one of the variant
+     first_var (fx_kind_of) */
+  const char *first_var;
+  int first;
   /* whether Enumerable owns the method in the builtin class owner_cls, for
      the backtrace, as fx_rs_owner told it with fx_feature_loaded at owner_feat */
   const char *owner_cls;
@@ -180,6 +184,7 @@ static FxNameInfo *fx_name_info(const char *name) {
   i->whole = fx_name_whole(name);
   i->dup = !strcmp(name, "dup");
   i->owner_cls = NULL;
+  i->first_var = NULL;
   return i;
 }
 
@@ -217,9 +222,16 @@ static const FxBop *fx_bop_match(sp_RbVal recv, const char *name, int argc, sp_R
   *hi = -1;
   fx_kind_of(recv, &fam, &var);
   if (!fam) return NULL;
-  int n;
-  const FxBop **rows = fx_bop_rows(name, &n);
-  for (int i = 0; i < n; i++) {
+  FxNameInfo *info = fx_name_info(name);
+  const int n = info->nrows;
+  const FxBop **rows = info->rows;
+  if (info->first_var != var) {
+    int k = 0;
+    while (k < n && (strcmp(rows[k]->recv, fam) || strcmp(rows[k]->variant, var))) k++;
+    info->first = k;
+    info->first_var = var;
+  }
+  for (int i = info->first; i < n; i++) {
     const FxBop *b = rows[i];
     if (strcmp(b->recv, fam) || strcmp(b->variant, var) || !fx_bop_row_on(b)) continue;
     if (b->argc_min < *lo) *lo = b->argc_min;
