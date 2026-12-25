@@ -42,6 +42,9 @@ typedef struct sp_proc_home {
   int brk_top;                /* sp_brk_top at the method's entry: the break scopes a
                                  return longjmps past are dropped at the landing */
   int recur_mark;             /* walk-path depth at the method's entry (see sp_poly_recur_mark) */
+#ifdef SP_CEXT
+  sp_cext_arena_mark cext_mark; /* C-ext arena, block and lock at the method's entry (sp_exc_cextmark) */
+#endif
   void *re_top;               /* the $~ frame live at the method's entry (sp_re_frame_top) */
   sp_int id;                 /* fresh id captured by the home's returning procs */
   struct sp_proc_home *prev;  /* enclosing home, forming the per-fiber chain */
@@ -81,6 +84,9 @@ typedef struct {
   int recur_mark;                    /* walk-path depth (sp_catch_recur_mark) */
   int root_mark;                     /* GC-root watermark (sp_catch_rootmark) */
   unsigned char tag_kind;
+#ifdef SP_CEXT
+  sp_cext_arena_mark cext_mark;      /* C-ext arena mark (sp_catch_cextmark) */
+#endif
 } sp_catch_saved_frame;
 
 typedef struct {
@@ -90,6 +96,9 @@ typedef struct {
   int exc_top;
   int recur_mark;                    /* walk-path depth (sp_brk_recur_mark) */
   void *re_top;                      /* $~ frame live at entry (sp_brk_re_top) */
+#ifdef SP_CEXT
+  sp_cext_arena_mark cext_mark;      /* C-ext arena mark (sp_brk_cextmark) */
+#endif
 } sp_brk_saved_frame;
 
 /* The live prefix of every handler array, saved into the outgoing fiber's
@@ -195,7 +204,7 @@ extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
    jumped over, so give the path back the depth that frame recorded. */
 static inline void sp_poly_recur_unwind(void) {
 #ifdef SP_CEXT
-  if (sp_exc_top > 0) sp_cext_arena_restore(sp_exc_cextmark[sp_exc_top - 1]);
+  if (sp_exc_top > 0) sp_cext_arena_back(sp_exc_cextmark[sp_exc_top - 1]);
 #endif
   if (sp_exc_top > 0) sp_poly_recur_pop(sp_poly_recur_mark[sp_exc_top - 1]);
   /* and the methods' $~ frames it jumps over (sp_re_frames_unwind) */
@@ -222,7 +231,7 @@ static inline void sp_exc_check_room(void) {
 static inline void sp_exc_check_depth(void) {
   sp_exc_check_room();
 #ifdef SP_CEXT
-  sp_exc_cextmark[sp_exc_top] = sp_cext_arena_snapshot();
+  sp_exc_cextmark[sp_exc_top] = sp_cext_arena_now();
 #endif
   sp_poly_recur_mark[sp_exc_top] = sp_poly_recur_top;
 }
