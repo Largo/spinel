@@ -1162,7 +1162,10 @@ static void emit_index_write_fields(int id, const pm_node_t *node, pm_node_t *re
 /* A frame (a file's top level, a method, a class body) of a scanned file, and
    whether it reads the match state (`$~`, `$1`, `Regexp.last_match`): a match
    in such a frame is run, not folded, since it sets `$~` for the frame. */
-typedef struct { const pm_parser_t *p; const uint8_t *start, *end; int hot; } SpPreFrame;
+typedef struct {
+  const pm_parser_t *p; const uint8_t *start, *end; int hot;
+  int ruby_engine;   /* (the file's) RUBY_ENGINE is "ruby" here, sp_file_wants_extension */
+} SpPreFrame;
 
 struct SpPreFileCtx {
   int initialized;
@@ -1213,6 +1216,12 @@ static int sp_pre_pm_match_hot(const SpPreFileCtx *ctx, const pm_parser_t *p, co
     if (!in || f->start > in->start || (f->start == in->start && f->end < in->end)) in = f;
   }
   return in ? in->hot : 1;
+}
+
+static int sp_pre_ruby_engine(const SpPreFileCtx *ctx, const pm_parser_t *p) {
+  for (int i = 0; i < ctx->nframes; i++)
+    if (ctx->frames[i].p == p && ctx->frames[i].ruby_engine) return 1;
+  return 0;
 }
 
 /* Merge `src` into `dst`. Returns 1 if `dst` was already initialized and any
@@ -1378,6 +1387,8 @@ static int sp_pre_pev_node(PevCtx *ev, pm_node_t *node, Mv *out) {
     if (sp_pre_pm_const_name(st->p, node, &nm, &len, st->allow_bare) &&
         sp_pre_lookup_const(nm, len, st->ctx->allow_engine, st->ctx->allow_platform,
                             st->ctx->allow_version, st->ctx->def_shadowed, out)) {
+      if (len == 11 && memcmp(nm, "RUBY_ENGINE", 11) == 0 && sp_pre_ruby_engine(st->ctx, st->p))
+        *out = (Mv){ .k = MV_STR, .s = (char *)"ruby", .slen = 4 };
       st->used_const = 1;
       return 1;
     }
@@ -1717,7 +1728,7 @@ static bool sp_pre_pm_match_read_visit(const pm_node_t *node, void *data) {
 
 /* Note the frame `node` opens (a def, class, module, singleton class, or the
    program) and whether its body reads the match state. */
-static void sp_pre_note_frame(const pm_parser_t *p, SpPreFileCtx *ctx, const pm_node_t *node) {
+static void sp_pre_note_frame(const pm_parser_t *p, SpPreFileCtx *ctx, const pm_node_t *node, int ruby_engine) {
   const pm_node_t *body = NULL;
   switch (PM_NODE_TYPE(node)) {
   case PM_DEF_NODE: body = ((const pm_def_node_t *)node)->body; break;
@@ -1732,7 +1743,7 @@ static void sp_pre_note_frame(const pm_parser_t *p, SpPreFileCtx *ctx, const pm_
   if (PM_NODE_TYPE(node) == PM_DEF_NODE && ((const pm_def_node_t *)node)->parameters)
     pm_visit_node((const pm_node_t *)((const pm_def_node_t *)node)->parameters, sp_pre_pm_match_read_visit, &m);
   if (body) pm_visit_node(body, sp_pre_pm_match_read_visit, &m);
-  SpPreFrame f = { p, node->location.start, node->location.end, m.hit };
+  SpPreFrame f = { p, node->location.start, node->location.end, m.hit, ruby_engine };
   sp_pre_frame_add(ctx, &f);
 }
 
@@ -1787,7 +1798,7 @@ static int sp_pre_pm_sent_name(const pm_parser_t *p, const pm_call_node_t *c,
 static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
   SpPreScan *s = data;
   pm_node_type_t t = PM_NODE_TYPE(node);
-  if (t == PM_DEF_NODE || t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) sp_pre_note_frame(s->p, s->ctx, node);
+  if (t == PM_DEF_NODE || t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) sp_pre_note_frame(s->p, s->ctx, node, 0);
   if (sp_pm_visit_branch(s->p, node, NULL, &s->in_pattern, !s->in_bo, 0, NULL, sp_pre_scan_visit, s))
     return false;
   SpPmCond cond;
@@ -1951,7 +1962,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
   return true;
 }
 
-static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
+static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root, int ruby_engine,
                              const SpPreFileCtx *inherit, SpPreFileCtx *out) {
   memset(out, 0, sizeof *out);
   int nd = sp_pre_define_count();
@@ -1978,7 +1989,7 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   if (all_shad) memset(all_shad, 1, (size_t)nd);
   SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0 };
   pm_visit_node(root, sp_pre_scan_visit, &s);
-  sp_pre_note_frame(p, out, root);
+  sp_pre_note_frame(p, out, root, ruby_engine);
   if (out->has_remove_const || out->core_ops_reopened || !out->allow_object) {
     for (int i = 0; i < nd; i++) if (guarded[i]) out->def_shadowed[i] = 1;
   }
@@ -7154,6 +7165,88 @@ static void sp_entry_data_attach(SpGraphFile *r, size_t n, const char *path) {
    file is flattened: its requires resolved (each target file a file of the
    graph, read in its turn) and the names it uses added to `facts`. 0 when it
    could not be read or parsed (reported). */
+/* Gems ask `RUBY_ENGINE == "ruby"` for whether their C extension can load, and
+   take a slower stand-in, or refuse, elsewhere (jaro_winkler, strscan). Where
+   the branches of such a condition require an extension this program has the
+   declarations of, the answer is yes: RUBY_ENGINE is "ruby" in the conditions
+   of that file. A file that says "spinel" has made its own choice. */
+typedef struct { SpLoadGraph *g; int f, guarded, wants, chose; const pm_parser_t *p; } SpExtWalk;
+typedef struct { const pm_parser_t *p; int engine, ruby; } SpExtCond;
+
+static int sp_pm_string_is(const pm_node_t *node, const char *want) {
+  if (PM_NODE_TYPE(node) != PM_STRING_NODE) return 0;
+  const pm_string_t *u = &((const pm_string_node_t *)node)->unescaped;
+  return pm_string_length(u) == strlen(want) && memcmp(pm_string_source(u), want, strlen(want)) == 0;
+}
+static bool sp_ext_cond_visit(const pm_node_t *node, void *data) {
+  SpExtCond *c = data;
+  if (sp_pm_string_is(node, "ruby")) c->ruby = 1;
+  else if (PM_NODE_TYPE(node) == PM_CONSTANT_READ_NODE) c->engine |= sp_pm_name_is(c->p, ((const pm_constant_read_node_t *)node)->name, "RUBY_ENGINE");
+  else if (PM_NODE_TYPE(node) == PM_CONSTANT_PATH_NODE) c->engine |= sp_pm_name_is(c->p, ((const pm_constant_path_node_t *)node)->name, "RUBY_ENGINE");
+  return true;
+}
+/* Does the file a require of `path` names declare a C extension (tools/cext-record.rb)? */
+static int sp_require_is_extension(SpLoadGraph *g, int f, int rel, const char *path) {
+  char found[1024];
+  int tier;
+  if (!sp_load_find(g, f, rel || path[0] == '/', path, found, sizeof found, &tier)) return 0;
+  FILE *in = fopen(found, "rb");
+  if (!in) return 0;
+  char head[4096];
+  head[fread(head, 1, sizeof head - 1, in)] = '\0';
+  fclose(in);
+  return strstr(head, "\n__cext_extension(") != NULL;
+}
+static bool sp_ext_walk_visit(const pm_node_t *node, void *data) {
+  SpExtWalk *w = data;
+  if (sp_pm_string_is(node, "spinel")) w->chose = 1;
+  pm_node_type_t t = PM_NODE_TYPE(node);
+  int guard = 0;
+  if (t == PM_IF_NODE || t == PM_UNLESS_NODE || t == PM_CASE_NODE) {
+    SpExtCond c = { w->p, 0, 0 };
+    if (t == PM_CASE_NODE) {
+      const pm_case_node_t *n = (const pm_case_node_t *)node;
+      if (n->predicate) pm_visit_node(n->predicate, sp_ext_cond_visit, &c);
+      for (size_t i = 0; i < n->conditions.size; i++) {
+        const pm_when_node_t *wn = (const pm_when_node_t *)n->conditions.nodes[i];
+        for (size_t k = 0; k < wn->conditions.size; k++) pm_visit_node(wn->conditions.nodes[k], sp_ext_cond_visit, &c);
+      }
+    }
+    else {
+      SpPmCond parts;
+      sp_pm_cond_parts(node, &parts);
+      if (parts.pred) pm_visit_node(parts.pred, sp_ext_cond_visit, &c);
+    }
+    guard = c.engine && c.ruby;
+  }
+  if (t == PM_CALL_NODE && w->guarded && !w->wants) {
+    const pm_call_node_t *n = (const pm_call_node_t *)node;
+    int rel = sp_pm_name_is(w->p, n->name, "require_relative");
+    const pm_node_t *arg = (rel || sp_pm_name_is(w->p, n->name, "require")) && n->arguments && n->arguments->arguments.size == 1
+                           ? n->arguments->arguments.nodes[0] : NULL;
+    if (arg && PM_NODE_TYPE(arg) == PM_STRING_NODE) {
+      const pm_string_t *u = &((const pm_string_node_t *)arg)->unescaped;
+      char path[256];
+      if (pm_string_length(u) && pm_string_length(u) < sizeof path) {
+        memcpy(path, pm_string_source(u), pm_string_length(u));
+        path[pm_string_length(u)] = '\0';
+        w->wants = sp_require_is_extension(w->g, w->f, rel, path);
+      }
+    }
+  }
+  w->guarded += guard;
+  pm_visit_child_nodes(node, sp_ext_walk_visit, w);
+  w->guarded -= guard;
+  return false;
+}
+static int sp_file_wants_extension(SpLoadGraph *g, int f, SpGraphFile *r) {
+  if (!g->niroots && !g->lib_dir) return 0;
+  SpExtWalk w = { g, f, 0, 0, 0, &r->src.parser };
+  sp_roots_set(g, r->dirs, r->ndirs);
+  pm_visit_node(r->src.root, sp_ext_walk_visit, &w);
+  return w.wants && !w.chose;
+}
+
 static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames *facts) {
   const char *path = f ? g->file[f] : source_file;
   if (!f) sp_main_path = source_file;
@@ -7193,7 +7286,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
   if (sp_load_tier(g, f) == SP_LIB_NONE && !(*sp_load_flags(g, f) & SP_FILE_BUILTIN))
     sp_report_parse_warnings(&r->src);
   if (!(*sp_load_flags(g, f) & SP_FILE_BUILTIN)) {
-    sp_pre_scan_file(&r->src.parser, r->src.root, g->has_pre_inherit ? &g->pre_inherit : NULL, &r->pre);
+    sp_pre_scan_file(&r->src.parser, r->src.root, sp_file_wants_extension(g, f, r), g->has_pre_inherit ? &g->pre_inherit : NULL, &r->pre);
     r->has_pre = 1;
     if (sp_pre_ctx_merge(&g->pre_inherit, &r->pre)) g->pre_tightened = 1;
     g->has_pre_inherit = 1;

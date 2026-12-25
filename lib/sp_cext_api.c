@@ -8,7 +8,7 @@
  * and those of the functions it calls. So each send stands here as CALL0 to
  * CALL3 (value, "name", arguments), as CALLV with a count and a vector, or
  * with a B after it when it hands on a block, always with a literal name;
- * and code of Ruby's own as RUBY0("code"). */
+ * and code of Ruby's own as RUBY0("code") or RUBY1("code of a0", value). */
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
@@ -23,6 +23,7 @@
 #define CALL3(v, name, a, b, c) sp_cext_send((v), (name), 3, (const VALUE[]){ (a), (b), (c) }, NULL)
 #define CALL0B(v, name, block) sp_cext_send((v), (name), 0, NULL, (block))
 #define RUBY0(code) sp_cext_code((code), Qnil, 0, NULL)
+#define RUBY1(code, a) sp_cext_code((code), Qnil, 1, (const VALUE[]){ (a) })
 #define CLASS(name) rb_path2class(name)
 
 static sp_Proc *current_block(void) { return (sp_Proc *)sp_cext_current_block; }
@@ -666,6 +667,15 @@ VALUE rb_make_exception(int argc, const VALUE *argv) {
   return e;
 }
 VALUE rb_make_backtrace(void) { return CALL1(rb_mKernel, "caller", INT2FIX(0)); }
+/* As Kernel#warn: to $stderr whatever it is, and not while $VERBOSE is nil.
+   Without CRuby's "file:line: " prefix: the Ruby frame that called the
+   extension is not known here. */
+void rb_warn(const char *fmt, ...) {
+  FORMAT(s, fmt);
+  VALUE text = rb_utf8_str_new_cstr("warning: ");
+  rb_str_cat(text, RSTRING_PTR(s), RSTRING_LEN(s));
+  RUBY1("Kernel.warn(a0)", text);
+}
 int rb_warning_category_enabled_p(rb_warning_category_t c) {
   const char *name = c == RB_WARN_CATEGORY_DEPRECATED ? "deprecated" : c == RB_WARN_CATEGORY_EXPERIMENTAL ? "experimental"
                      : c == RB_WARN_CATEGORY_PERFORMANCE ? "performance" : NULL;

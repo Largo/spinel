@@ -225,4 +225,27 @@ Dir.mktmpdir do |tmp|
   raise "an Init that registers less than its recorder saw: #{out}#{err}" unless inline ? refused : out == "2\n"
 end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'
+cruby_oracle('warnings') do |tmp, archive|
+  # A gem's choice between its extension and a stand-in: RUBY_ENGINE is "ruby" where the extension is one of the
+  # program's, and a `rescue LoadError` around it takes the stand-in's methods in neither where nothing raises.
+  File.write(File.join(tmp, 'stand_in.rb'), "module CextWarnings\n  TABLE = Hash.new { |h, k| h[k] = Hash.new(&h.default_proc) }\n" \
+                                            "  def self.verbose = :stand_in\nend\n")
+  extension = "begin\n  require 'warnings'\nrescue LoadError\n  require 'stand_in'\nend\n"
+  {
+    "if RUBY_ENGINE == 'ruby'\n#{extension}else\n  require 'stand_in'\nend\n" => "true",
+    "case RUBY_ENGINE\nwhen 'ruby' then require 'warnings'\nwhen 'truffleruby' then require 'other'\nelse raise NotImplementedError\nend\n" => "true",
+    "unless RUBY_ENGINE == 'ruby'\n  require 'stand_in'\nelse\n#{extension}end\n" => "true",
+    extension => "true",
+    "if RUBY_ENGINE == 'spinel'\n  require 'stand_in'\nelsif RUBY_ENGINE == 'ruby'\n#{extension}end\n" => ":stand_in",
+    "if RUBY_ENGINE == 'ruby'\n  require 'no_such_extension'\nelse\n  require 'stand_in'\nend\n" => ":stand_in"
+  }.each_with_index do |(text, answer), i|
+    File.write(File.join(tmp, "choice#{i}.rb"), text)
+    File.write(File.join(tmp, "chooses#{i}.rb"), "require 'choice#{i}'\np CextWarnings.verbose\n")
+    exe = File.join(tmp, "chooses#{i}")
+    command(File.join(ROOT, 'bin/spinel'), exe + '.rb', '-I', tmp, '--link', archive, '-o', exe)
+    got = command(exe).chomp
+    raise "a gem's choice #{i} of its extension: #{got}, not #{answer}\n#{text}" unless got == answer
+  end
+end
 cruby_oracle('init_values')
+cruby_oracle('program_modules')

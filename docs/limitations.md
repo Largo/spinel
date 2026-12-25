@@ -1173,6 +1173,12 @@ when the program is compiled, and the branch a guard rules out is left out of
 the binary. `RUBY_ENGINE` is `"spinel"`. CRuby calls the String method each
 time the comparison runs.
 
+A gem compares `RUBY_ENGINE` with `"ruby"` to choose between its C extension
+and a stand-in. Where a branch of such an `if`, `unless` or `case` requires an
+extension the program has the declarations of (built by `spinel-cext-build`),
+the conditions of that file are decided with `RUBY_ENGINE` as `"ruby"`, unless
+the file names `"spinel"`. The value itself, `p RUBY_ENGINE`, stays `"spinel"`.
+
 The comparison is compiled as a run-time call in a program that changes the
 operator where the compiler can read the change: a `def`, `alias` or `undef`
 of the operator in a reopened core class, a `prepend` into String,
