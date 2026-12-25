@@ -1171,6 +1171,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   if (SP_UNLIKELY(!m->plain_params)) ((FxMethod *)m)->plain_params = fx_plain_params(ps) ? 1 : 2;
   if (m->plain_params == 1 && (size_t)argc == (ps ? ps->requireds.size : 0)) {
     L.kwhash = NULL;
+    fx_flagged_kw = NULL;
     for (int i = 0; i < argc; i++)
       *fx_local_c(&f, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
   } else {
@@ -1274,6 +1275,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
      default, so each goes to its slot (fx_bind_block for the rest) */
   if (ps && (size_t)argc == ps->requireds.size && fx_plain_params(ps)) {
     L.kwhash = NULL;
+    fx_flagged_kw = NULL;
     for (int i = 0; i < argc; i++)
       *fx_local_c(&bf, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
   } else
