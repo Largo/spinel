@@ -1796,6 +1796,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
      time, whose package is a stub (forwardable) */
   char *own = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
   if (own) {
+    int cx = fx_cext_require_built(name);
+    if (cx >= 0) {
+      free(own);
+      return sp_box_bool(cx);
+    }
     if (!fx_load_once(own, NULL)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
