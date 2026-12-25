@@ -400,6 +400,19 @@ extern unsigned long long sp_gc_stat_collections;
 extern unsigned long long sp_gc_stat_fulls;
 extern double sp_gc_stat_seconds;
 extern void (*sp_gc_mark_suspended_fibers_hook)(void);
+/* What a class value holds besides its name: Fluxpinel's singleton class of
+   an object keeps the object (fluxpinel/src/object.c). NULL in a compiled
+   program, whose classes are static. */
+extern void (*sp_gc_mark_class_hook)(int64_t cls_id);
+/* A table of the embedder keyed by objects that it does not keep alive, with
+   values that live as long as their key (sp_ivt_mark is the runtime's own).
+   Called with the world stopped: SP_GC_WEAK_BEGIN when a mark starts,
+   SP_GC_WEAK_MARK until it answers 0 (it marks the values of the keys found
+   live since, sp_gc_key_live), and SP_GC_WEAK_DROP with the marks final,
+   before any sweep: the entries of the keys the cycle frees go. */
+enum { SP_GC_WEAK_BEGIN, SP_GC_WEAK_MARK, SP_GC_WEAK_DROP };
+extern int (*sp_gc_weak_hook)(int op, int full);
+int sp_gc_key_live(const void *obj, int full);
 
 /* Heap byte-counter accounting. The container growth paths (sp_array.h,
    sp_alloc.h's PolyArray, the string builder) adjust sp_gc_bytes inline
@@ -1058,7 +1071,10 @@ static inline void sp_mark_rbval(sp_RbVal v) {
      class printed the next string allocated in its place. Literal names
      (SPL), and the copy kept for an exception's class (sp_exc_class_name),
      are not heap strings and mark as nothing. */
-  if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) sp_mark_string(v.v.s);
+  if (v.tag == SP_TAG_CLASS) {
+    if (v.cls_id == SP_CLASS_BY_NAME) sp_mark_string(v.v.s);
+    else if (SP_UNLIKELY(sp_gc_mark_class_hook != NULL)) sp_gc_mark_class_hook(v.cls_id);
+  }
   else if (v.tag == SP_TAG_OBJ && v.cls_id != SP_BUILTIN_FOREIGN_PTR &&
            v.cls_id != SP_BUILTIN_REGEX && v.cls_id != SP_BUILTIN_ARGF && v.cls_id != SP_BUILTIN_ENV) sp_gc_mark(v.v.p);
   else if (v.tag == SP_TAG_BIGINT) sp_gc_mark(v.v.p);

@@ -292,9 +292,14 @@ static SP_INLINE void fx_frame_init(FxFrame *f, sp_RbVal *slots, const pm_consta
    are on the heap, so a check never reads the stack memory of a frame
    that has ended. */
 
+static FxFrameStack *fx_fs_free;   /* the stacks of freed fibers */
+
 static FxFrameStack *fx_fs_new(const void *fiber) {
-  FxFrameStack *s = calloc(1, sizeof *s);
+  FxFrameStack *s = fx_fs_free;
+  if (s) fx_fs_free = s->next_free;
+  else if (!(s = calloc(1, sizeof *s))) sp_oom_die();
   s->fiber = fiber;
+  s->next_free = NULL;
   return s;
 }
 
@@ -319,6 +324,38 @@ static void fx_fs_put(const void *fiber, FxFrameStack *s) {
   if (!L.fstacks[i].fiber) L.nfstacks++;
   L.fstacks[i].fiber = fiber;
   L.fstacks[i].fs = s;
+}
+
+/* The collector frees fibers (fx_hook_weak): their stacks wait for new ones. */
+static void fx_fs_drop(int full) {
+  int dropped = 0;
+  for (int i = 0; i < L.fstacks_cap; i++) {
+    FxFrameStack *s = L.fstacks[i].fs;
+    if (!L.fstacks[i].fiber || !s->own || sp_gc_key_live(L.fstacks[i].fiber, full)) continue;
+    dropped++;
+    L.fstacks[i].fs = NULL;
+    uint64_t *serial = s->serial;
+    FxTrace *tr = s->tr;
+    int cap = s->cap;
+    if (cap > 256) {   /* a deep one */
+      free(serial);
+      free(tr);
+      serial = NULL;
+      tr = NULL;
+      cap = 0;
+    }
+    /* (L.fs can still be this one: it is no fiber's now) */
+    *s = (FxFrameStack){ .fiber = s, .serial = serial, .tr = tr, .cap = cap, .next_free = fx_fs_free };
+    fx_fs_free = s;
+  }
+  if (!dropped) return;
+  __typeof__(L.fstacks) old = L.fstacks;
+  L.fstacks = calloc((size_t)L.fstacks_cap, sizeof *L.fstacks);
+  if (!L.fstacks) sp_oom_die();
+  for (int i = 0; i < L.fstacks_cap; i++)
+    if (old[i].fs) L.fstacks[fx_fs_slot(old[i].fiber)] = old[i];
+  L.nfstacks -= dropped;
+  free(old);
 }
 
 /* The frame stack of the running fiber. A fiber that Fluxpinel started got one
@@ -348,7 +385,7 @@ static void fx_fs_init(void) {
 static int fx_frame_enter(uint64_t serial) {
   FxFrameStack *s = fx_fs();
   if (s->depth == s->cap) {
-    s->cap = s->cap ? s->cap * 2 : 256;
+    s->cap = s->cap ? s->cap * 2 : s->own ? 32 : 256;
     s->serial = realloc(s->serial, sizeof *s->serial * (size_t)s->cap);
     s->tr = realloc(s->tr, sizeof *s->tr * (size_t)s->cap);
   }
@@ -2317,7 +2354,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
   if (!fx_is_fx_object(r)) return 0;
   /* the cache is keyed by the class: an object with a singleton class
      takes the general path, which asks that class first */
-  if (fx_singletons && fx_singleton_of(r, 0)) return 0;
+  if (fx_nweak && fx_singleton_of(r, 0)) return 0;
   if (cc->on_class || cc->cls_id != r.cls_id || cc->gen != fx_methods_gen) {
     cc->on_class = 0;
     cc->m = fx_find_method(fx_class_by_id(r.cls_id), sym);
@@ -2631,7 +2668,7 @@ static SP_NOINLINE sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, Fx
   const sp_RbVal self = c->receiver ? slots[0] : f->self;
   if (cc->gen == fx_methods_gen && cc->m && cc->m->kind == FX_M_DEF && !cc->on_class && fx_is_fx_object(self) &&
       cc->cls_id == self.cls_id && (!c->receiver || cc->m->vis == FX_VIS_PUBLIC) && SP_LIKELY(!fx_tp_on) &&
-      !(fx_singletons && fx_singleton_of(self, 0)) && SP_LIKELY(!L.nusing || cc->no_using == L.nusing))
+      !(fx_nweak && fx_singleton_of(self, 0)) && SP_LIKELY(!L.nusing || cc->no_using == L.nusing))
     v = fx_invoke_b(cc->m, self, argc, argv, NULL);
   else
   if (SP_UNLIKELY(L.nusing && cc->no_using != L.nusing) || !c->receiver ||
@@ -2735,7 +2772,7 @@ static SP_NOINLINE sp_RbVal fx_call_read(FxFrame *f, const pm_call_node_t *c, Fx
   const sp_RbVal r = fx_eval(f, c->receiver);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   if (cc->gen == fx_methods_gen && cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class &&
-      fx_is_fx_object(r) && cc->cls_id == r.cls_id && !(fx_singletons && fx_singleton_of(r, 0)) &&
+      fx_is_fx_object(r) && cc->cls_id == r.cls_id && !(fx_nweak && fx_singleton_of(r, 0)) &&
       (!L.nusing || cc->no_using == L.nusing) && SP_LIKELY(!(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)))) {
     L.kwhash = NULL;
     f->fs->tr[f->depth].at = (const pm_node_t *)c;
@@ -4895,6 +4932,7 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
      its defs are the methods of that class */
   /* nil, true and false have their class for one */
   int own_class = target.tag == SP_TAG_NIL || target.tag == SP_TAG_BOOL;
+  SP_GC_ROOT_RBVAL(target);
   k = own_class ? fx_class_of(target) : fx_singleton_of(target, 1);
   if (!k) sp_raise_cls("TypeError", "can't define singleton");
   if (!n->body) return sp_box_nil();

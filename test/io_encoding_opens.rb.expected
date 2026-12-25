@@ -1,0 +1,28 @@
+popen bom: "\xEF\xBB\xBFok"
+popen bom kw: ["\xEF\xBB\xBFok", #<Encoding:UTF-8>]
+popen bom utf16: "\xEF\xBB\xBFok"
+new bom: ["hey\nyou\n", #<Encoding:UTF-8>]
+new bom kw: ["hey\nyou\n", #<Encoding:UTF-8>]
+reopen bom: "\xEF\xBB\xBFhey\nyou\n"
+reopen rb: ["h\x00i\x00\n\x00", #<Encoding:UTF-16LE>, true]
+reopen r: [ArgumentError, "ASCII incompatible encoding needs binmode"]
+reopen conv: "hi\n"
+reopen w: "\xE9"
+popen refused: [ArgumentError, "ASCII incompatible encoding needs binmode"]
+false
+full: Errno::ENOSPC
+full mode: Errno::ENOSPC
+full plain: Errno::ENOSPC
+xml w: "&lt;é&gt;\na&amp;b&lt;&gt;"
+xml wb: "&lt;\xC3\xA9&gt;\n"
+xml crlf: "&lt;\xC3\xA9&gt;\r\n"
+xml write: "&lt;é&gt;"
+xml read: ["a<b", "a&lt;b"]
+new: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+new r: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+new rb: ["\xE9t\xE9\n", #<Encoding:BINARY (ASCII-8BIT)>, nil]
+new kept: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+for_fd: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+file: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+popen: ["é", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+new w: "\xE9"

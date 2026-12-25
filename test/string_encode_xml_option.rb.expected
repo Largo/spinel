@@ -1,0 +1,7 @@
+"&lt;a&gt;"
+"&lt;a href=\"x\"&gt;&amp;"
+"\"&lt;a href=&quot;x&quot;&gt;&amp;\""
+"&#xE9;&lt;&#x3042;&gt;"
+"\"\xE9&quot;&#x3042;&quot;\""
+"a\r\n&lt;b&gt;\r\n"
+"unexpected value for xml option: other"

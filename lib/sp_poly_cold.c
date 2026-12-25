@@ -4190,10 +4190,10 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   static const char *const iom[] = { "<<", "advise", "autoclose?", "binmode",
     "binmode?", "close", "close_on_exec?", "close_read", "close_write", "closed?",
     "each", "each_byte", "each_char", "each_line", "eof", "eof?", "external_encoding", "fcntl",
-    "fdatasync", "fileno", "flush", "fsync", "getbyte", "getc", "gets", "isatty",
+    "fdatasync", "fileno", "flush", "fsync", "getbyte", "getc", "gets", "internal_encoding", "isatty",
     "lineno", "path", "pos", "pos=", "pread", "print", "printf", "putc", "puts",
     "pwrite", "read", "read_nonblock", "readbyte", "readchar", "readline",
-    "readlines", "readpartial", "rewind", "seek", "set_encoding", "stat", "sync",
+    "readlines", "readpartial", "rewind", "seek", "set_encoding", "set_encoding_by_bom", "stat", "sync",
     "sync=", "sysread", "sysseek", "syswrite", "tell", "to_i", "to_io", "to_path",
     "tty?", "ungetbyte", "ungetc", "wait_priority", "wait_readable", "wait_writable",
     "write", "write_nonblock", NULL };
@@ -14378,6 +14378,7 @@ const char *sp_File_pread_or_nil(sp_File *f, sp_int len, sp_int off) {
 const char *sp_File_read(sp_File *f) {
   SP_GC_ROOT(f);   /* `IO.for_fd(fd).read` holds the handle nowhere else */
   sp_io_check_readable(f);
+  if (SP_IO_ENC(f)) return sp_io_enc_p->read(f);
   if (SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) return sp_File_read_timed(f, -1);
   if (!sp_io_wait_readable(f)) {   /* nothing came in the terminal's VTIME: "", as at the end */
     char *r = sp_str_alloc(0); r[0] = 0; sp_str_set_len(r, 0);
@@ -14404,6 +14405,7 @@ const char *sp_File_read_n(sp_File *f, sp_int n) {
   if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
   sp_io_check_readable(f);
   if (n == 0) return sp_str_empty_binary();
+  sp_io_check_bytes(f);
   if (SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) return sp_File_read_timed(f, n);
   if (!sp_io_wait_readable(f)) return NULL;
   char *r = sp_str_alloc((size_t)n);

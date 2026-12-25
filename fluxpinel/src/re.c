@@ -130,6 +130,28 @@ static mrb_regexp_pattern *fx_re_compile(const char *src, int64_t len, uint32_t 
   return re_compile(x ? x : src, x ? (int64_t)strlen(x) : len, flags);
 }
 
+/* The pattern of an escaped String (sp_re_escape), for a sub or a gsub with a
+   block and for a scan. The last one of each slot is kept, so that a loop
+   compiles it once. One that another replaces is not freed, as a MatchData
+   can still name it. */
+static mrb_regexp_pattern *fx_re_of_string(const char *src) {
+  static struct { char *src; size_t len; mrb_regexp_pattern *pat; } memo[256], *e;
+  const size_t len = sp_str_byte_len(src);
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)src[i]) * 16777619u;
+  e = &memo[(h ^ h >> 16) & 255];
+  if (e->pat && e->len == len && !memcmp(e->src, src, len)) return e->pat;
+  mrb_regexp_pattern *p = re_compile(src, (int64_t)len, 0);
+  char *copy = malloc(len + 1);
+  if (!copy) sp_oom_die();
+  memcpy(copy, src, len);
+  free(e->src);
+  e->src = copy;
+  e->len = len;
+  e->pat = p;
+  return p;
+}
+
 /* String#grapheme_clusters: the matches of `\X`. */
 static sp_RbVal fx_re_graphemes(const char *s) {
   static mrb_regexp_pattern *pat;
@@ -601,7 +623,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     pat = (mrb_regexp_pattern *)pv.v.p;
   } else {
     const char *ps = sp_re_escape(sp_poly_arg_str_chk(pv));
-    pat = re_compile(ps, (int64_t)sp_str_byte_len(ps), 0);
+    pat = fx_re_of_string(ps);
   }
   const char *s = fx_re_subject(r, name);
   SP_GC_ROOT_STR(s);
@@ -793,7 +815,7 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (FX_IS("scan") && argc == 1 && fx_is_string(argv[0])) {
     const char *ps = sp_re_escape(sp_poly_arg_str_chk(argv[0]));
     SP_GC_ROOT_STR(ps);
-    strpat[0] = fx_re_box(re_compile(ps, (int64_t)sp_str_byte_len(ps), 0));
+    strpat[0] = fx_re_box(fx_re_of_string(ps));
     SP_GC_ROOT_RBVAL(strpat[0]);
     argv = strpat;
   }

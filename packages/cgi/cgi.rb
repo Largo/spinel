@@ -14,8 +14,7 @@
 # same way.
 #
 # An unescape names its result in the encoding given (UTF-8 by default,
-# CRuby's accept_charset); Spinel's Strings are UTF-8 or binary, so
-# another encoding is refused where the String is made.
+# CRuby's accept_charset).
 #
 # EVERY RULE BELOW IS CRuby'S, READ OFF CRuby. The unreserved set is
 # the 66 bytes `CGI.escape` returns unchanged (`-.0-9A-Z_a-z~`, which
@@ -203,10 +202,11 @@ class CGI
   def self.unescapeHTML(string)
     string = string_arg(string)
     out = (+"").force_encoding(string.encoding)
-    # The numbers below this name a character: in a binary String only the
-    # ASCII ones do, and the last codepoint is left as written, as CRuby's
-    # extension leaves it.
-    limit_cp = string.encoding == Encoding::BINARY ? 0x80 : 0x10FFFF
+    # The numbers below this name a character: in UTF-8 and ISO-8859-1 all
+    # of theirs do but the last codepoint, which is left as written, and in
+    # another encoding only the ASCII ones, as in CRuby's extension.
+    latin1 = string.encoding == Encoding::ISO_8859_1
+    limit_cp = string.encoding == Encoding::UTF_8 ? 0x10FFFF : latin1 ? 0x100 : 0x80
     n = string.bytesize
     start = 0
     i = 0
@@ -248,6 +248,8 @@ class CGI
           out << string.byteslice(start, i - start) if i > start
           if cp < 0x80
             out << cp.chr
+          elsif latin1
+            out << cp.chr.force_encoding(Encoding::ISO_8859_1)
           else
             out << utf8_append(+"", cp)
           end
