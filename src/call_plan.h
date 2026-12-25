@@ -2205,6 +2205,12 @@ int cplan_struct_aset(Compiler *c, int cid, const char *name, int argc);
 /* The name index bounds a query for a native Ruby literal-block target. */
 int cplan_native_block_possible(Compiler *c, int id, const PolyCand *pc, int n);
 int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc, unsigned flags);
+/* A hint before cplan_cand_target is asked for each of a call's n candidates:
+   the version answers kept for them are fetched into the cache together. Each
+   is a line of a table of every (call, class) pair asked, far past the cache
+   in a large program, and read one after the other each waited for memory.
+   Changes no answer. */
+void cplan_cands_warm(Compiler *c, int id, const char *name, const PolyCand *pcs, int n, unsigned flags);
 /* Is mi a method an arm of call id's boxed dispatch on name reaches: a
    candidate class's table method or, for a name with versions, the
    version or entry call_target binds on that class, which the arm calls
