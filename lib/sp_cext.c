@@ -426,10 +426,14 @@ void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
     sp_cext_arena_blk *a = sp_cext_arena_cur;
     ctx->entries = a == &arena_none ? NULL : a; ctx->length = a->n;
     ctx->capacity = a->cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;
+    ctx->lock = sp_cext_cxl_depth;
 }
 void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
     sp_cext_arena_cur = ctx->entries ? (sp_cext_arena_blk *)ctx->entries : &arena_none;
     arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;
+#ifdef SP_THREADS
+    sp_cext_cxl_depth = ctx->lock;
+#endif
 }
 void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
     sp_cext_arena_blk *a = ctx->entries;
@@ -446,10 +450,14 @@ void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
 void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
     ctx->entries = arena; ctx->length = arena_n;
     ctx->capacity = arena_cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;
+    ctx->lock = sp_cext_cxl_depth;
 }
 void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
     arena = ctx->entries; arena_n = ctx->length;
     arena_cap = ctx->capacity; arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;
+#ifdef SP_THREADS
+    sp_cext_cxl_depth = ctx->lock;
+#endif
 }
 void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
     sp_cext_handle **entries = ctx->entries;

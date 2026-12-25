@@ -10,7 +10,7 @@ def run(*args, env: {})
   out
 end
 # A lock that stays held parks every worker, so this one has a deadline.
-def run_within(seconds, *args, env: {})
+def run_within(seconds, *args, env: {}, status: 0)
   Open3.popen2e(env, *args) do |input, output, waiter|
     input.close
     reader = Thread.new { output.read }
@@ -18,12 +18,14 @@ def run_within(seconds, *args, env: {})
       Process.kill('KILL', waiter.pid)
       raise "#{args.join(' ')}: still running after #{seconds} s"
     end
-    raise "#{args.join(' ')}\n#{reader.value}" unless waiter.value.success?
+    raise "#{args.join(' ')}\n#{reader.value}" unless waiter.value.exitstatus == status
     reader.value
   end
 end
 PARKED = "[500, 500, 500, 500]\n10\n20\n"
 EXITS = "[4200, 4200, 4200, 4200]\n"
+WAITING = "42\n\"unrelated\"\n4\n[42, 42, 42, 42]\n"
+ENDINGS = {'failure' => 1, 'failure_v' => 1, 'exit' => 3, 'nested' => 3}
 Dir.mktmpdir('spinel-cxl-') do |tmp|
   CextRecord.record(name: 'cxl_sample', init: 'Init_cxl_sample',
     libs: [],
@@ -64,9 +66,25 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     actual = run_within(120, exits_exe, env: {'SPINEL_WORKERS' => workers.to_s})
     raise "unexpected exits output: #{actual}" unless actual == EXITS
   end
+  source = File.join(tmp, 'waiting.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/waiting.rb'), source)
+  waiting_exe = File.join(tmp, 'waiting')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', waiting_exe)
+  [1, 2, 4].each do |workers|
+    actual = run_within(120, waiting_exe, env: {'SPINEL_WORKERS' => workers.to_s})
+    raise "unexpected waiting output: #{actual}" unless actual == WAITING
+  end
+  source = File.join(tmp, 'ending.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/ending.rb'), source)
+  ending_exe = File.join(tmp, 'ending')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', ending_exe)
+  ENDINGS.each do |mode, status|
+    actual = run_within(120, ending_exe, mode, env: {'SPINEL_WORKERS' => '4'}, status: status)
+    raise "unexpected #{mode} ending: #{actual}" unless actual.lines.include?("other: 1\n")
+  end
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))
-  %w[program interrupt parked exits].each do |name|
+  %w[program interrupt parked exits waiting ending].each do |name|
     FileUtils.cp(File.join(ROOT, "test/cext/threads/#{name}.rb"), File.join(native, "#{name}.rb"))
   end
   Dir.chdir(native) do
@@ -76,6 +94,11 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     raise 'CRuby interruption differs' unless run(RbConfig.ruby, 'interrupt.rb') == "kill ensured\ninterrupted\nraise ensured\n1\n"
     raise 'CRuby parked differs' unless run(RbConfig.ruby, 'parked.rb') == PARKED
     raise 'CRuby exits differs' unless run(RbConfig.ruby, 'exits.rb') == EXITS
+    raise 'CRuby waiting differs' unless run(RbConfig.ruby, 'waiting.rb') == WAITING
+    ENDINGS.each do |mode, status|
+      actual = run_within(120, RbConfig.ruby, 'ending.rb', mode, status: status)
+      raise "CRuby #{mode} ending differs: #{actual}" unless actual.lines.include?("other: 1\n")
+    end
   end
 end
 puts 'CXL threaded bridge: CRuby oracle and GC stress passed'

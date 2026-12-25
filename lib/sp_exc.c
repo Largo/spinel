@@ -2191,6 +2191,11 @@ void (*sp_exc_kill_threads_fn)(void) = NULL;
    the threads still alive are killed and their ensure clauses run, as
    CRuby's are when the program ends by an exit or an uncaught raise */
 static int sp_exc_at_exit(int status) {
+#ifdef SP_CEXT
+  /* No C frame below is returned to. One of them may hold the extension lock,
+     which the threads the hooks join and the kill waits for need. */
+  { sp_cext_arena_mark none = {0, 0, NULL, 0}; sp_cext_arena_back(none); }
+#endif
   int st = sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status;
   if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
   return st;

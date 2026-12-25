@@ -81,6 +81,7 @@ lands:
 | `catch` | `sp_catch_check_depth` | `sp_catch_cextmark[]` |
 | `break` scope | `sp_brk_push` | `sp_brk_cextmark[]` |
 | a proc's home method | `sp_proc_home_cext` | `sp_proc_home.cext_mark` |
+| the end of the program | `sp_exc_at_exit` | the empty one |
 
 The checkpoint (`sp_cext_arena_mark`) holds the arena position and depth, the
 current block and the extension lock's depth, so the landing restores all of
@@ -89,6 +90,11 @@ what the stub's exit would have. Taking one is four loads
 compares (`sp_cext_arena_back`). A new kind of landing needs the same pair:
 `test/cext/compiler/block_exits.rb` and `test/cext/threads/exits.rb` fail
 without it.
+
+The checkpoint belongs to one thread or fiber, so the lock's depth is saved and
+loaded with the rest of a context (`sp_cext_arena_context`). Ruby code that C
+calls with the lock held, such as a `to_int`, may wait, and its worker then runs
+other threads: what they take and give back is counted from their own depth.
 
 A method of arity -1 or -2, a call by name and an allocator go through
 `sp_cext_invoke` and `sp_cext_allocate` in `lib/sp_cext_bridge.c`, which
