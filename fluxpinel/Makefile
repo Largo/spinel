@@ -449,8 +449,13 @@ $(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb
 # CRuby, for respond_to? (src/responds.c); with no gems, so that the
 # methods of RubyGems stay out. A bootstrap build takes the two from
 # PREGEN: only a CRuby makes responds.inc, and prelude.inc is the same on
-# each machine.
+# each machine. stage_names.inc: the names that the stages of a builtin call
+# answer, read from the sources (src/builtin.c); the same on each machine too.
 ifeq ($(BOOTSTRAP),0)
+$(BUILD)/stage_names.inc: tools/stage_names.rb src/*.c
+	mkdir -p $(BUILD)
+	$(RUBY) tools/stage_names.rb src/*.c > $@.tmp && mv $@.tmp $@
+
 $(BUILD)/prelude.inc: src/prelude.rb tools/prelude_gen.rb
 	mkdir -p $(BUILD)
 	$(RUBY) tools/prelude_gen.rb src/prelude.rb > $@
@@ -459,6 +464,10 @@ $(BUILD)/responds.inc: tools/responds_gen.rb src/fx_tu.c
 	mkdir -p $(BUILD)
 	$(RUBY) --disable-gems tools/responds_gen.rb src/fx_tu.c > $@
 else
+$(BUILD)/stage_names.inc: $(PREGEN)/stage_names.inc
+	mkdir -p $(BUILD)
+	cp $< $@
+
 $(BUILD)/prelude.inc: $(PREGEN)/prelude.inc
 	mkdir -p $(BUILD)
 	cp $< $@
@@ -472,7 +481,7 @@ endif
 # bootstrap build (the source archive carries them).
 pregen: $(BUILD)/fluxpinel
 	mkdir -p $(PREGEN)
-	cp $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/off.flags $(PREGEN)/
+	cp $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/stage_names.inc $(BUILD)/off.flags $(PREGEN)/
 	ruby tools/engine_flags.rb $(SPINEL) > $(PREGEN)/engine.flags
 
 # A bootstrap build in BOOT_BUILD, with a ruby on PATH that fails when a
@@ -528,7 +537,7 @@ $(PRISM_LIB): $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util
 	$(AR) rcs $@ $(BUILD)/prism/*.o
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
-                    $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
+                    $(BUILD)/stage_names.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
                     $(BUILD)/prefix_mode $(PRISM_LIB)
 	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
 	  $(subst $(RT_ARCHIVE),$(CEXT_ARCHIVE),$(LIBS)) $(CEXT_LIBS)
@@ -645,7 +654,7 @@ $(HOST)/ivars.c: $(HOST)/kernel.c tools/ivar_gen.rb tools/c_box.rb
 	$(RUBY) tools/ivar_gen.rb $(HOST)/kernel.c > $@
 
 $(HOST)/$(HOST_NAME): src/*.c src/*.h $(HOST)/kernel.c $(HOST)/entries.c $(HOST)/ivars.c $(BUILD)/bop_gen_out.c \
-              $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
+              $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/stage_names.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
               $(HOST)/link.args $(HOST)/kernel.libs $(HOST)/embed_mode $(EMBED_INC) $(PRISM_LIB)
 	$(CC) $(HOST_CFLAGS) -I$(HOST) -DFX_KERNEL=fx_kernel_init $(if $(KERNEL_MAIN),'-DFX_KERNEL_MAIN="$(KERNEL_MAIN)"') \
 	  $(if $(KERNEL_PROGRAM),'-DFX_KERNEL_MAIN=""' -DFX_KERNEL_PROGRAM) \
@@ -835,7 +844,7 @@ INSTALL_TO = $(DESTDIR)$(PREFIX)
 INSTALL_HOME = $(DESTDIR)$(FX_HOME)
 # The tools and the generated files of the build kit.
 KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb tools/embed_gen.rb
-KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc gem_dirs.h libprism.a
+KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc stage_names.inc gem_dirs.h libprism.a
 install:
 	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
 	$(MAKE) BUILD=$(INSTALL_BUILD) PREFIX=$(PREFIX) all
