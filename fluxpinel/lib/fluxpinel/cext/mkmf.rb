@@ -60,6 +60,10 @@ module MakeMakefile
   INCLUDE_DIRS = ENV.fetch("FLUXPINEL_CEXT_INCLUDE", "").split(":")
   OUT_DIR = ENV["FLUXPINEL_CEXT_OUT"] || Dir.pwd
   ABI_FLAGS = "-DSP_CEXT -DSP_CEXT_DYNAMIC"
+  # In C23, the default of gcc 15, `VALUE (*)()` takes no arguments, and the
+  # functions that an extension gives to rb_define_method do not fit it. A
+  # -std in the flags of the gem comes later and wins.
+  C_STD = "-std=gnu17"
   LOG = "mkmf.log"
   C_EXT = %w[c m]
   CXX_EXT = %w[cc mm cxx cpp C]
@@ -136,7 +140,7 @@ module MakeMakefile
 
   # the flags of the compile of one file of the extension
   def compile_flags(cxx = false)
-    "#{ABI_FLAGS} -I. -I#{$srcdir.shellescape} #{inc_flags} #{$INCFLAGS} #{$defs.join(' ')} #{$CPPFLAGS} " \
+    "#{ABI_FLAGS} #{C_STD unless cxx} -I. -I#{$srcdir.shellescape} #{inc_flags} #{$INCFLAGS} #{$defs.join(' ')} #{$CPPFLAGS} " \
       "#{cxx ? $CXXFLAGS : $CFLAGS} #{$ARCH_FLAG} #{$warnflags}"
   end
 
