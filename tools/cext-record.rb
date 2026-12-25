@@ -162,6 +162,8 @@ module CextRecord
             "rb_thread_local_aset" => 1, "rb_id2name" => 0, "rb_id2str" => 0, "rb_id2sym" => 0, "rb_name_error" => 0}.freeze
   SCANNED = ["rb_class_new_instance_kw", "rb_intern", "rb_intern2", *SENDS.keys,
              *%w[rb_gv_get rb_gv_set rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string]].freeze
+  # A C string that may name a constant, whole or as a path
+  CONSTANT_TEXT = /\A"[A-Z][A-Za-z_0-9]*(?:::[A-Z][A-Za-z_0-9]*)*"\z/
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
@@ -458,6 +460,7 @@ module CextRecord
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
       "ivar_ids" => ivar_ids, "ivar_defined" => ivar_defined, "spread_sends" => spread,
       "globals" => (globals.uniq.sort unless globals.empty?),
+      "constant_names" => tokens.select { |t| t.match?(CONSTANT_TEXT) }.uniq,
       "constructors" => (constructors unless constructors.empty?)}.compact]
   end
 
@@ -775,7 +778,7 @@ module CextRecord
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
-      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; uses = Sends.new
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; constant_names = []; uses = Sends.new
       sources = sources.map { |source| File.expand_path(source) }
       sources.each { |source| raise Refusal, "missing C source #{source}" unless File.file?(source) }
       # Both compiles are scanned: a source may read differently under
@@ -809,6 +812,7 @@ module CextRecord
           ivar_defined ||= bridge["ivar_defined"]
           constructors.concat(bridge.fetch("constructors", []))
           globals.concat(bridge.fetch("globals", []))
+          constant_names |= bridge["constant_names"]
           spread_sends ||= bridge["spread_sends"]
           obj = File.join(dir, "#{pass}#{i}.o")
           (pass == "recorded" ? objects : shipped) << obj
@@ -961,6 +965,8 @@ module CextRecord
       manifest["snippets"] = snippets unless snippets.empty?
       receivers = class_receivers(undefined | ship_undefined)
       manifest["class_receivers"] = receivers unless receivers.empty?
+      # an ID made from a table of names reads the constants of those names
+      manifest["constant_names"] = constant_names.map { |text| c_string([text]) }.sort if constant_reads && computed_ids && !constant_names.empty?
       ruby = render(manifest)
       if object_archive
         extension_archive = File.join(dir, "extension.a")
@@ -1051,6 +1057,9 @@ module CextRecord
       lines << "__cext_#{d['kind']}(#{literal})"
     end
     manifest.fetch("class_receivers", []).each { |name| lines << "__cext_class_receiver(#{name.dump})" }
+    if (texts = manifest["constant_names"])
+      lines << "__cext_constant_names(#{texts.map(&:dump).join(", ")})"
+    end
     manifest["literal_ids"].each { |id| lines << "__cext_literal_id(#{id.dump})" }
     manifest["funcall_arities"].each { |arity| lines << "__cext_funcall_arity(#{arity})" }
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }

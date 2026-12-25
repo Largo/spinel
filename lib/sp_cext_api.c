@@ -8,7 +8,8 @@
  * and those of the functions it calls. So each send stands here as CALL0 to
  * CALL3 (value, "name", arguments), as CALLV with a count and a vector, or
  * with a B after it when it hands on a block, always with a literal name;
- * and code of Ruby's own as RUBY0("code"). */
+ * and code of Ruby's own as RUBY0("code"), or RUBY1 over a receiver r and an
+ * argument a0. */
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
@@ -23,6 +24,7 @@
 #define CALL3(v, name, a, b, c) sp_cext_send((v), (name), 3, (const VALUE[]){ (a), (b), (c) }, NULL)
 #define CALL0B(v, name, block) sp_cext_send((v), (name), 0, NULL, (block))
 #define RUBY0(code) sp_cext_code((code), Qnil, 0, NULL)
+#define RUBY1(code, r, a0) sp_cext_code((code), (r), 1, (const VALUE[]){ (a0) })
 #define CLASS(name) rb_path2class(name)
 
 static sp_Proc *current_block(void) { return (sp_Proc *)sp_cext_current_block; }
@@ -157,9 +159,13 @@ int rb_const_defined(VALUE outer, ID id) {
   const int known = sp_cext_const_defined_in_init(outer, name_of(id));
   return known >= 0 ? known : RTEST(CALL1(outer, "const_defined?", ID2SYM(id)));
 }
+/* The constants of `outer` alone: a name that is known only here has no compiled own-only const_defined?. */
 int rb_const_defined_at(VALUE outer, ID id) {
   const int known = sp_cext_live ? -1 : sp_cext_const_defined_in_init(outer, name_of(id));
-  return known >= 0 ? known : RTEST(CALL2(outer, "const_defined?", ID2SYM(id), Qfalse));
+  if (known >= 0) return known;
+  const VALUE name = ID2SYM(id);
+  if (outer == rb_cObject || !RTEST(CALL1(outer, "const_defined?", name))) return RTEST(CALL1(outer, "const_defined?", name));
+  return RTEST(RUBY1("r.constants(false).include?(a0)", outer, name));
 }
 VALUE rb_cvar_get(VALUE k, ID id) { return CALL1(k, "class_variable_get", ID2SYM(id)); }
 void rb_cvar_set(VALUE k, ID id, VALUE v) { CALL2(k, "class_variable_set", ID2SYM(id), v); }

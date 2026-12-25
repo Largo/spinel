@@ -246,6 +246,18 @@ void desugar_cext_decls(Compiler *c) {
         /* a builtin class C may send a class method: read as a value, it takes an arm in the stubs' calls */
         need(c, site, ac, 1); const char *cn = text(c, site, av[0]); path(c, site, cn);
         buf_printf(&b, "::%s\n", cn);
+      } else if (sp_streq(name, "__cext_constant_names")) {
+        /* C's strings that may name a constant: a const_get of a computed name reads the builtins the program writes
+           (cg_builtin_name_written), so those are written here */
+        buf_puts(&b, "[nil");
+        for (int m = 0; m < ac; m++) {
+          char segs[256]; snprintf(segs, sizeof segs, "%s", text(c, site, av[m]));
+          for (char *s = segs, *next; s; s = next) {
+            if ((next = strstr(s, "::"))) { *next = 0; next += 2; }
+            if (is_builtin_toplevel_const(s)) buf_printf(&b, ", \"%s\"", s);
+          }
+        }
+        buf_puts(&b, "]");
       } else if (sp_streq(name, "__cext_class") || sp_streq(name, "__cext_module")) {
         int mod = sp_streq(name, "__cext_module"); need(c, site, ac, mod ? 1 : 2);
         const char *cn = text(c, site, av[0]); path(c, site, cn);
