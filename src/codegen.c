@@ -29096,6 +29096,8 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
     for (int a = 0; a < argc; a++)
       if (!enc_arg_literal(nt, argv[a])) {
         if (conv) g_cgp.tc_groups |= 1; else g_cgp.tc_dyn_name = 1;
+        /* (a StringIO converts what is written to it) */
+        if (sp_streq(nm, "set_encoding")) g_cgp.tc_converts = 1;
       }
     if (conv && !sp_streq(nm, "chr")) g_cgp.tc_converts = 1;
   }

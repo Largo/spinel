@@ -1151,6 +1151,11 @@ struct sp_enc_ops_s {
   const char *(*image)(const char *s);                                               /* a UTF-8 String of one character for each of s */
   const char *(*unimage)(const char *r, const char *of);                             /* ...and back, in the encoding of `of` */
   const struct sp_mb_ops_s *mb;                                                      /* the methods over the two (sp_str.h) */
+  /* for a stream that writes in an encoding (StringIO): s in the encoding of
+     the mode `to`, NULL where a character has none there or the pair no
+     converter; and the character of a number (sp_int_chr_foreign) */
+  const char *(*conv)(const char *s, int to);
+  const char *(*chr)(sp_int n, int mode);
 };
 /* The handle that carries a String's encoding tag: the one its bytes are
    the payload of, or the one they were born in (also when the runtime keeps
@@ -1457,6 +1462,7 @@ sp_StrStrHash *sp_encoding_aliases(void);
 /* force_encoding's tag for an Encoding or a name known at run time */
 int sp_force_encoding_mode(sp_RbVal enc);
 int sp_encoding_mode_of_name(const char *name);
+int sp_encoding_mode_arg(sp_RbVal v, const char **unknown);
 const char *sp_encoding_mode_name(int mode);
 sp_RbVal sp_box_nullable_str(const char *v);
 sp_RbVal sp_box_foreign_ptr(void *p);
