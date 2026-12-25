@@ -21837,6 +21837,34 @@ int method_takes_call_args(Compiler *c, Scope *m, int call_id) {
 }
 
 static int arr_box_other_form(Compiler *c, int v, TyKind seed);
+/* A Hash literal handed to a parameter a signature gives Symbol or String keys
+   takes the declared form when its own keys fit. mark_mixed_key_hash_locals
+   made it the general Hash for a key stored anywhere the call's name leads,
+   and a name has no receiver there: `scope.merge(attributes)` reached the
+   merge of every class. The general literal dropped the parameter's seed
+   (param_seed_holds), and the callers whose Hash the binding cannot rebuild
+   were refused. Before any store has widened a Hash that kind is a guess,
+   which the signature corrects, as it does a default's. */
+static int seeded_param_corrects_literal(Compiler *c, LocalVar *p, int anode) {
+  const NodeTable *nt = c->nt;
+  if (!p->rbs_seeded || anode < 0 || !c->hash_want) return 0;
+  TyKind seed = p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type;
+  if (seed != TY_SYM_POLY_HASH && seed != TY_STR_POLY_HASH) return 0;
+  int lit = value_node_or_self(nt, anode);
+  if (nt_kind(nt, lit) != NK_HashNode || lit >= c->node_cap || c->hash_want[lit] != TY_POLY_POLY_HASH ||
+      pivs_hash_stores_widened(c) > 0)
+    return 0;
+  int n = 0;
+  const int *els = nt_arr(nt, lit, "elements", &n);
+  for (int i = 0; i < n; i++) {
+    int k = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+    if (k < 0 || nt_kind(nt, k) != (seed == TY_SYM_POLY_HASH ? NK_SymbolNode : NK_StringNode)) return 0;
+  }
+  if (n == 0) return 0;
+  comp_set_hash_want(c, lit, seed);
+  return 1;
+}
+
 /* param_seed_holds for an argument node: an Array seed handed a box whose
    every source is the seed's own form, or nil, unboxes to the object
    itself and holds, as an Array return seed does (arr_box_other_form) */
@@ -22782,6 +22810,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       if (ty_is_hash(at0) && at0 != TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, anode);
     }
     changed |= widen_seeded_array_arg(c, p, anode);
+    changed |= seeded_param_corrects_literal(c, p, anode);
     if (p->rbs_seeded && anode >= 0) changed |= param_seed_takes_bigint(p, infer_type(c, anode));
     if (p->rbs_seeded && (anode < 0 || param_seed_holds_arg(c, p, anode, infer_type(c, anode)))) {
       /* the declaration types the parameter; an empty-`{}`-only local passed
