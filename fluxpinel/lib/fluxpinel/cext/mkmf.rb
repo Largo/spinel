@@ -565,7 +565,9 @@ module MakeMakefile
       pids = group.map do |src|
         obj = File.basename(src).sub(/\.[^.]+\z/, "") + ".o"
         # two sources of one name in two directories keep an object each
-        obj = "#{objs.size}-#{obj}" if objs.include?(obj)
+        stem = obj
+        n = 1
+        obj = "#{n += 1}-#{stem}" while objs.include?(obj)
         objs << obj
         is_cxx = CXX_EXT.include?(File.extname(src).delete("."))
         cmd = "#{cc_command(is_cxx)} #{compile_flags(is_cxx)} -I#{File.dirname(src).shellescape} -c -o #{obj.shellescape} #{src.shellescape}"
