@@ -345,7 +345,7 @@ struct LoadRecord {
   unsigned char last_def_write;   /* 1 when lr_last_before hit a definite write (for lr_const_in memo replay) */
   int *mby, *mby_at, mby_unknown; struct { int nhist, ncls, recorded; unsigned ver; } mby_of;   /* lr_mixed_by: who mixes each module in, as (class + 1) * 2 + singleton, CSR by module + 1 */
   int *rclass; struct { unsigned long hgen, nedits; unsigned shape, nver; int nclasses; } rclass_of;
-  int *cref; int ncref, ccref; struct { unsigned long hgen; unsigned shape, pgen, const_ver, par_ver; int nclasses; } cref_of;   /* [ncref] by node: elab_class_ref_at's answer - LR_BUILTIN + 1 and its core + 2, 0 for not asked yet, and the state it is of */
+  int *cref; int ncref, ccref, cref_epoch; struct { unsigned long hgen; unsigned shape, pgen, const_ver, par_ver; int nclasses; } cref_of;   /* [3 * ncref] by node: elab_class_ref_at's answer, its core, and the epoch they are of (lr_cref_memo), and the state it is of */
   ANameHash path_w_names; struct { unsigned const_ver; int count, ndropped; unsigned char built; } path_w_of;   /* lr_path_names_none: all constant-path write/target/dropped leaf names */
   int *sghist_head, *sghist_next; int sghist_ncls, sghist_nhist; unsigned long sghist_hgen;   /* per-class singleton history lists for elab_singleton_made */
   unsigned char *removes; int removes_ncls, removes_nhist; unsigned long removes_hgen;   /* elab_class_removes: 1 its instance side, 2 its class side */
@@ -3531,7 +3531,10 @@ static int lr_mix_arg_ref(Compiler *c, int node, int *core) {
    known. SPINEL_ELAB_CHECK asks the map as it is too. */
 /* The memo of elab_class_ref_at, kept while what it reads holds, as
    lr_rclass_memo's, and the node count: a frame places a node by the tree
-   around it. */
+   around it. A node's three ints are its answer, the core slot, and the
+   epoch they were kept in (r->cref_epoch): what is read changes at nearly
+   every rewrite of a pass, and clearing two ints for each of a million
+   nodes at each was a twentieth of a large program's analysis. */
 static int *lr_cref_memo(Compiler *c) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -3545,11 +3548,14 @@ static int *lr_cref_memo(Compiler *c) {
       int nc = r->ccref ? r->ccref : 256;
       while (nc < nt->count) nc *= 2;
       free(r->cref);
-      r->cref = sp_xcalloc(2 * (size_t)nc + 2, sizeof(int));
+      r->cref = sp_xcalloc(3 * (size_t)nc, sizeof(int));
       r->ccref = nc;
-    } else if (nt->count > 0) {
-      memset(r->cref, 0, sizeof(int) * (2 * (size_t)nt->count + 2));
+      r->cref_epoch = 0;
+    } else if (r->cref_epoch == INT_MAX) {
+      memset(r->cref, 0, sizeof(int) * 3 * (size_t)r->ccref);
+      r->cref_epoch = 0;
     }
+    r->cref_epoch++;
     r->ncref = nt->count;
     r->cref_of.hgen = r->hgen; r->cref_of.shape = shape; r->cref_of.pgen = pgen;
     r->cref_of.nclasses = c->nclasses; r->cref_of.const_ver = nt->const_ver;
@@ -3559,10 +3565,10 @@ static int *lr_cref_memo(Compiler *c) {
     if (nt->count > r->ccref) {
       int nc = r->ccref ? r->ccref : 256;
       while (nc < nt->count) nc *= 2;
-      r->cref = sp_xrealloc(r->cref, sizeof(int) * (2 * (size_t)nc + 2));
+      r->cref = sp_xrealloc(r->cref, sizeof(int) * 3 * (size_t)nc);
+      memset(r->cref + 3 * (size_t)r->ccref, 0, sizeof(int) * 3 * (size_t)(nc - r->ccref));
       r->ccref = nc;
     }
-    memset(r->cref + 2 * (size_t)r->ncref, 0, sizeof(int) * (2 * (size_t)(nt->count - r->ncref) + 2));
     r->ncref = nt->count;
     ((NodeTable *)nt)->cref_mark = nt->count;
   }
@@ -3572,9 +3578,9 @@ int elab_class_ref_at(Compiler *c, int node, int *core) {
   LoadRecord *r = lr_get(c);
   if (!r->recorded || r->walk || r->plan_depth) return lr_class_ref_at(c, node, core);
   int *memo = !r->check && node >= 0 && node < c->nt->count ? lr_cref_memo(c) : NULL;
-  if (memo && memo[2 * node]) {
-    if (core) *core = memo[2 * node + 1] - 2;
-    return memo[2 * node] + LR_BUILTIN - 1;
+  if (memo && memo[3 * (size_t)node + 2] == r->cref_epoch) {
+    if (core) *core = memo[3 * (size_t)node + 1];
+    return memo[3 * (size_t)node];
   }
   int framed = elab_plan_enter(c, node), ci = LR_UNKNOWN_CLASS, co = -1;
   if (framed) {
@@ -3584,7 +3590,10 @@ int elab_class_ref_at(Compiler *c, int node, int *core) {
   if (core) *core = co;
   if (r->check) lr_check_class_ref(c, node, ci);
   /* (asked again: the answer's own asks can renew the memo under the one taken above; an unplaced node's unknown is not kept, since a later placement can answer it) */
-  if (memo && framed && ci >= LR_BUILTIN && co >= -1 && (memo = lr_cref_memo(c)) && node < r->ncref) { memo[2 * node] = ci - LR_BUILTIN + 1; memo[2 * node + 1] = co + 2; }
+  if (memo && framed && ci >= LR_BUILTIN && co >= -1 && (memo = lr_cref_memo(c)) && node < r->ncref) {
+    int *at = memo + 3 * (size_t)node;
+    at[0] = ci; at[1] = co; at[2] = r->cref_epoch;
+  }
   return ci;
 }
 
