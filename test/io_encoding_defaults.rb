@@ -7,8 +7,9 @@ rescue => e
   puts "#{label}: #{e.class}: #{e.message}"
 end
 $VERBOSE = nil
-P = "/tmp/spinel_io_encoding_defaults_#{$$}_p"
-Q = "/tmp/spinel_io_encoding_defaults_#{$$}_q"
+require "tmpdir"
+P = "#{Dir.tmpdir}/spinel_io_encoding_defaults_#{$$}_p"
+Q = "#{Dir.tmpdir}/spinel_io_encoding_defaults_#{$$}_q"
 File.binwrite(P, "caf\xE9;na\xEFve\n1;2\n")
 Encoding.default_external = "ISO-8859-1"
 show("ext read") { [File.read(P).b, File.read(P).encoding] }

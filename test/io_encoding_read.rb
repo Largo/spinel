@@ -7,8 +7,9 @@ def show(label)
 rescue => e
   puts "#{label}: #{e.class}: #{e.message}"
 end
-P = "/tmp/spinel_io_encoding_read_#{$$}_p"
-Q = "/tmp/spinel_io_encoding_read_#{$$}_q"
+require "tmpdir"
+P = "#{Dir.tmpdir}/spinel_io_encoding_read_#{$$}_p"
+Q = "#{Dir.tmpdir}/spinel_io_encoding_read_#{$$}_q"
 File.binwrite(P, "caf\xE9\nna\xEFve\r\nlast")
 show("read ext") { File.open(P, "r:ISO-8859-1") { |f| f.read } }
 show("read ext int") { File.open(P, "r:ISO-8859-1:UTF-8") { |f| f.read } }

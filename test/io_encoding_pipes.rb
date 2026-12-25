@@ -6,8 +6,9 @@ def show(label)
 rescue => e
   puts "#{label}: #{e.class}: #{e.message}"
 end
-P = "/tmp/spinel_io_encoding_pipes_#{$$}_p"
-Q = "/tmp/spinel_io_encoding_pipes_#{$$}_q"
+require "tmpdir"
+P = "#{Dir.tmpdir}/spinel_io_encoding_pipes_#{$$}_p"
+Q = "#{Dir.tmpdir}/spinel_io_encoding_pipes_#{$$}_q"
 File.binwrite(P, "caf\xE9;na\xEFve\n1;2\n")
 show("popen enc") { IO.popen(["cat", P], "r:ISO-8859-1:UTF-8") { |f| f.read } }
 show("popen ext") { IO.popen("cat #{P}", external_encoding: "ISO-8859-1") { |f| [f.gets, f.external_encoding] } }

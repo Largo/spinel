@@ -6,8 +6,9 @@ def show(label)
 rescue => e
   puts "#{label}: #{e.class}: #{e.message}"
 end
-P = "/tmp/spinel_io_encoding_write_#{$$}_p"
-Q = "/tmp/spinel_io_encoding_write_#{$$}_q"
+require "tmpdir"
+P = "#{Dir.tmpdir}/spinel_io_encoding_write_#{$$}_p"
+Q = "#{Dir.tmpdir}/spinel_io_encoding_write_#{$$}_q"
 def w(label, *a, **k)
   show(label) { File.open(Q, *a, **k) { |f| yield f }; File.binread(Q) }
   show(label + " partial") { File.binread(Q) } if $!

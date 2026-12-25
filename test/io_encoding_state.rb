@@ -7,9 +7,10 @@ def show(label)
 rescue => e
   puts "#{label}: #{e.class}: #{e.message}"
 end
-P = "/tmp/spinel_io_encoding_state_#{$$}_p"
-Q = "/tmp/spinel_io_encoding_state_#{$$}_q"
-R = "/tmp/spinel_io_encoding_state_#{$$}_r"
+require "tmpdir"
+P = "#{Dir.tmpdir}/spinel_io_encoding_state_#{$$}_p"
+Q = "#{Dir.tmpdir}/spinel_io_encoding_state_#{$$}_q"
+R = "#{Dir.tmpdir}/spinel_io_encoding_state_#{$$}_r"
 M = "r:ISO-8859-1:UTF-8"
 File.binwrite(P, "caf\xE9\nna\xEFve\r\nlast")
 def o(label, m = M, p = P)
