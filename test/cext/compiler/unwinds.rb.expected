@@ -1,0 +1,66 @@
+"broken"
+"returned"
+"past two"
+[0, "cleanup", "cleanup", "cleanup", "cleanup"]
+[0, "cleanup", "cleanup", "cleanup", "cleanup", "cleanup"]
+"broken 0"
+"thrown 0"
+[0, true, ArgumentError, "inner", true, ArgumentError, "inner"]
+5
+6
+nil
+[0, RuntimeError]
+[false, 7]
+[true, nil]
+[true, nil]
+[true, nil]
+"jumped"
+"far"
+"raised"
+[0, true, true, true]
+"outer"
+["ruby", "cleanup", "cleanup"]
+"broken"
+"returned"
+"past two"
+[1, "cleanup", "cleanup", "cleanup", "cleanup"]
+[1, "cleanup", "cleanup", "cleanup", "cleanup", "cleanup"]
+"broken 1"
+"thrown 1"
+[1, true, ArgumentError, "inner", true, ArgumentError, "inner"]
+5
+6
+nil
+[1, RuntimeError]
+[false, 7]
+[true, nil]
+[true, nil]
+[true, nil]
+"jumped"
+"far"
+"raised"
+[1, true, true, true]
+"outer"
+["ruby", "cleanup", "cleanup"]
+"broken"
+"returned"
+"past two"
+[2, "cleanup", "cleanup", "cleanup", "cleanup"]
+[2, "cleanup", "cleanup", "cleanup", "cleanup", "cleanup"]
+"broken 2"
+"thrown 2"
+[2, true, ArgumentError, "inner", true, ArgumentError, "inner"]
+5
+6
+nil
+[2, RuntimeError]
+[false, 7]
+[true, nil]
+[true, nil]
+[true, nil]
+"jumped"
+"far"
+"raised"
+[2, true, true, true]
+"outer"
+["ruby", "cleanup", "cleanup"]

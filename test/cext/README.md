@@ -8,6 +8,8 @@ Spinel builds continue using the existing runtime.
 `make cext-header-test` checks pointer width, signed Fixnum boundaries (with
 UBSan), nil/boolean truthiness, Symbol round trips, handle discrimination,
 and compile-time diagnostics for unsupported object layout access and eval.
+It also checks that an object with inline accessors does not link without the
+runtime layout it was compiled for.
 
 Fixnum conversion macros take values in `RUBY_FIXNUM_MIN..RUBY_FIXNUM_MAX`;
 heap integer conversions belong to the runtime layer. `VALUE` uses unsigned
@@ -100,10 +102,14 @@ checks deterministic output and compares the same C fixture against CRuby.
 during the walk raises RuntimeError.
 
 Step 5 adds the compiler bridge and an end-to-end CRuby oracle:
-`make cext-compiler-test`. Generated declarations can be required and the exact
-retained object archive passed with `--link`. Native methods use the ordinary
-call plan, data objects carry their Ruby ivars, and boundary sharing is decided
-by analysis.
+`make cext-compiler-test`. Generated declarations can be required and the
+object archive passed with `--link`. It holds a second compile of the sources,
+with the accessors of `include/ruby/spinel_direct.h` in place
+(`docs/internals/cext-values.md`); `test/cext/compiler/inline_accessors` takes
+each of them through the values it reads itself and the ones it leaves to the
+bridge, and `test/cext/compiler/argument_lifetime` checks what keeps a call's
+arguments alive. Native methods use the ordinary call plan, data objects carry
+their Ruby ivars, and boundary sharing is decided by analysis.
 
 The `symbol_names` fixture checks native `rb_sym2str` frozen state and
 identity, including empty, dynamically interned and embedded-NUL names,

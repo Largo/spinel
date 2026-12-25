@@ -13577,6 +13577,18 @@ SP_CONSTRUCTOR static void sp_install_safepoint_publish(void) {
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_unwinding(void) { return sp_unwind_kind != SP_UNWIND_NONE; }
 void sp_cext_resume_unwind(void) { sp_unwind_resume(); }
+/* The unwind in flight, set aside while C code runs that may raise or throw for itself (rb_ensure's cleanup), and put
+   back to go on with it. */
+sp_cext_unwind sp_cext_unwind_take(void) {
+  sp_cext_unwind u = {sp_unwind_kind, sp_unwind_target, sp_unwind_exc_top, sp_unwind_home};
+  sp_unwind_kind = SP_UNWIND_NONE;
+  return u;
+}
+void sp_cext_unwind_go_on(sp_cext_unwind u) {
+  sp_unwind_kind = u.kind; sp_unwind_target = u.target; sp_unwind_exc_top = u.exc_top;
+  sp_unwind_home = (struct sp_proc_home *)u.home;
+  sp_unwind_resume();
+}
 #endif
 
 

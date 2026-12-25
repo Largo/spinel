@@ -9596,6 +9596,19 @@ sp_RbVal sp_str_encoding_box(const char *s) {
   }
   return sp_box_encoding((sp_Encoding){ &("\xff" "UTF-8")[1] });
 }
+/* The mode of the encoding a stream's set_encoding names: an Encoding, or a
+   name ("ext:int" takes the first); nil is the default external one. A name
+   no encoding has is -1, and *unknown that name. */
+int sp_encoding_mode_arg(sp_RbVal v, const char **unknown) {
+  const char *n = sp_rbval_string_bytes(v);
+  if (v.tag == SP_TAG_NIL) return sp_enc_default_ext_bin ? SP_STR_BINARY : SP_STR_UTF8;
+  if (!n) return sp_encoding_mode_full(sp_encoding_find(v).v.s);   /* (or CRuby's TypeError) */
+  char b[64];
+  snprintf(b, sizeof b, "%.*s", (int)strcspn(n, ":"), n);
+  const char *cn = sp_encoding_canon(b);
+  if (!cn) { *unknown = n; return -1; }
+  return sp_encoding_mode_full(cn);
+}
 /* the mode of an encoding by any of its names, UTF-8 for a name that is no
    encoding's (Marshal reads one from the stream) */
 int sp_encoding_mode_of_name(const char *name) {
@@ -12339,9 +12352,31 @@ static const char *sp_enc_op_unimage(const char *r, const char *of) {
   sp_tc_buf_free(&out);
   return sp_str_apply_encoding(res, sp_str_encoding_mode_of(of));
 }
+static const char *sp_enc_op_conv(const char *s, int to) {
+  SP_GC_ROOT_STR(s);
+  const char *sn = sp_str_encoding_name(s), *dn = sp_encoding_mode_name(to);
+  sp_tc t;
+  if (sp_enc_no_converter(sn) || sp_enc_no_converter(dn)) return NULL;
+  if (!sp_tc_open(&t, sn, dn))
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("writing %s to a stream in %s: no converter for the pair is linked into this program", sn, dn));
+  sp_tc_buf out = { 0 };
+  const uint8_t *p = (const uint8_t *)s;
+  sp_tc_err err;
+  if (sp_tc_run(&t, &p, p + sp_str_byte_len(s), &out, 0, &err) != SP_TC_DONE) { sp_tc_buf_free(&out); return NULL; }
+  const char *r = sp_enc_bytes_str((const char *)out.p, out.len, to != SP_STR_UTF8);
+  sp_tc_buf_free(&out);
+  return sp_str_apply_encoding(r, to);
+}
+const char *sp_int_chr_foreign(sp_int n, const char *en);
+static const char *sp_enc_op_chr(sp_int n, int mode) {
+  const char *r = sp_int_chr_foreign(n, sp_encoding_mode_name(mode));
+  return r ? sp_str_apply_encoding(r, mode) : NULL;
+}
 static const sp_enc_ops sp_enc_ops_impl = {
   sp_enc_op_valid, sp_enc_op_scrub, sp_enc_op_inspect, sp_enc_op_ascii_compat, sp_enc_op_case, sp_enc_op_bad,
-  sp_enc_op_multibyte, sp_enc_op_char_width, sp_enc_op_char_code, sp_enc_op_image, sp_enc_op_unimage, &sp_mb_ops
+  sp_enc_op_multibyte, sp_enc_op_char_width, sp_enc_op_char_code, sp_enc_op_image, sp_enc_op_unimage, &sp_mb_ops,
+  sp_enc_op_conv, sp_enc_op_chr
 };
 /* Integer#chr(enc) for an encoding past the three: the character whose
    code is n, as CRuby's rb_enc_uint_chr makes it: a code point in a Unicode

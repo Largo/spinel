@@ -3,7 +3,9 @@
 How a compiled program calls a C extension method, and what a `VALUE` is
 while C holds it. The code is `lib/sp_cext.h` (the inline half),
 `lib/sp_cext.c` (conversion, arena, collector hooks), the `__cext_invoke` arm
-of `emit_cext_call` in `src/codegen_call.c`, and `include/ruby.h`.
+of `emit_cext_call` in `src/codegen_call.c`, `include/ruby.h`, and
+`include/ruby/spinel_direct.h` (the encoding, and what an extension reads for
+itself).
 
 ## What a VALUE is
 
@@ -40,11 +42,17 @@ generated C and the same extension source build either way.
 
 The collector is precise and does not scan the C stack.
 
-- **An argument and the receiver are lent.** The compiled stub roots its
-  parameters and its receiver in its own GC frame for the length of the call,
-  so nothing is pinned for them (`sp_cext_value_borrowed`). A Ruby method does
-  not root `self`; the stub must, because the block C yields to may drop the
-  last reference to it (`@parser = nil` inside `@parser.each_line { }`).
+- **An argument and the receiver are lent.** Nothing is pinned for them
+  (`sp_cext_value_borrowed`). The call copies the receiver, the arguments and
+  the block into a GC frame of its own when one of them is something the
+  collector traces; a class method given only Integers, Floats, Symbols, `nil`,
+  `true` and `false` and no block has no frame. A Ruby method does not root
+  `self`; the call must, because the block C yields to may drop the last
+  reference to it (`@parser = nil` inside `@parser.each_line { }`). The stub's
+  parameters are not rooted themselves (`cext_fixed_call`): rooting takes their
+  address, which would keep them in memory through the call. They are where
+  something can collect before the frame is made: the stub polls finalizers or
+  signals at its entry, or the box of its receiver is allocated (a Range).
 - **A VALUE C acquires inside a call** (`rb_str_new`, `rb_ary_entry`, the
   result of `rb_funcall`, ...) is pushed on the context's arena block
   (`sp_cext_arena_blk`) and stays there until the call that acquired it
@@ -75,7 +83,9 @@ alive) is decided by the address alone (`sp_cext_foreign_p`,
 For a method of fixed arity the stub's body is, in place:
 
 ```c
-({ sp_cext_call cx; sp_cext_call_enter(&_sp_cext_0, &cx, block);
+({ SP_GC_SAVE(); struct { sp_gc_frame_hdr h; sp_RbVal v[2]; } cl;
+   if (block || sp_cext_traced_p(a0)) { /* cl = {block, a0} */ SP_GC_ROOT_FRAME(cl); }
+   sp_cext_call cx; sp_cext_call_enter(&_sp_cext_0, &cx, block);
    VALUE r = ((VALUE (*)(VALUE, VALUE))_sp_cext_fns_0[9])(
        sp_cext_value_borrowed(self), sp_cext_value_borrowed(a0));
    sp_RbVal v = sp_cext_rbval_fast(r); sp_cext_call_leave(&cx); v; })
@@ -108,6 +118,11 @@ compares (`sp_cext_arena_back`). A new kind of landing needs the same pair:
 `test/cext/compiler/block_exits.rb` and `test/cext/threads/exits.rb` fail
 without it.
 
+A `break`, `throw` or `return` that lands in `rb_protect` is no exception:
+`rb_protect` sets the state to 7 (CRuby's `TAG_THROW`), leaves `rb_errinfo()`
+alone and sets the unwind aside, and `rb_jump_tag` sends it on. `rb_ensure`
+runs its cleanup in between; the `rb_rescue` functions pass it by.
+
 The checkpoint belongs to one thread or fiber, so the lock's depth is saved and
 loaded with the rest of a context (`sp_cext_arena_context`). Ruby code that C
 calls with the lock held, such as a `to_int`, may wait, and its worker then runs
@@ -117,28 +132,125 @@ A method of arity -1 or -2, a call by name and an allocator go through
 `sp_cext_invoke` and `sp_cext_allocate` in `lib/sp_cext_bridge.c`, which
 follow the same rules without a frame of their own.
 
+## The two compiles
+
+`tools/cext-record.rb` compiles each C source twice.
+
+- For the recorder, which runs `Init_*` at build time. Its VALUEs are the
+  recorder's own, so every accessor is a call. This object is thrown away.
+- With `-DSP_CEXT_INLINE`, for the archive the program links. Here `ruby.h`
+  includes `ruby/spinel_direct.h`, whose accessors take the common
+  representation where they stand and call the bridge function they replace
+  for anything else. What they answer, raise and keep alive is that
+  function's for every input.
+
+Both are scanned for the names and argument counts C sends, and the archived
+object's imports are checked against what the runtime's extension layer
+defines. Assembly sources are compiled once.
+
+| Inline | Taken in place for | Otherwise |
+|---|---|---|
+| `NUM2LONG`, `NUM2INT`, `NUM2UINT`, `NUM2LL`, `NUM2ULONG`, `NUM2ULL`, `NUM2SIZET` | a Fixnum in the C type's range | `rb_num2long`, ... |
+| `LONG2NUM`, `INT2NUM`, `UINT2NUM`, `LL2NUM`, `ULONG2NUM`, `ULL2NUM`, `SIZET2NUM` | a number in the Fixnum range | `rb_ll2inum`, `rb_ull2inum` |
+| `NUM2DBL` | a flonum, a Fixnum | `rb_num2dbl` |
+| `DBL2NUM`, `rb_float_new` | a double a flonum holds | `rb_float_new` |
+| `RSTRING_PTR`, `StringValuePtr` | a String | `sp_cext_string_ptr` |
+| `RSTRING_LEN` | a String whose bytes have a header with their length | `sp_cext_string_len` |
+| `RARRAY_LEN` | an Array | `sp_cext_array_len` |
+| `rb_ary_entry`, `RARRAY_AREF` | an element that is an immediate, an index out of range | `rb_ary_entry` |
+| `rb_type`, `TYPE`, `RB_TYPE_P`, `Check_Type` | an immediate, a String, an Array, a Hash, a big Integer | `rb_type`, `rb_check_type` |
+| `rb_obj_class`, `CLASS_OF`, `rb_class_of` | a Fixnum, a flonum or a Symbol, after the first time | `rb_obj_class` |
+| `DATA_PTR`, `RTYPEDDATA_TYPE` | an object of a class known to carry data | `sp_cext_data_ptr`, `sp_cext_data_type` |
+| `TypedData_Get_Struct`, `rb_check_typeddata` | the same, when its type is the one asked for | `rb_check_typeddata` |
+
+An Array element that is an object stays a call: C may take it out of the
+Array and go on using it, so it has to be pinned in the arena, and the arena
+belongs to the thread. No inline accessor reads thread-local state, so they
+are the same in the plain and the threaded runtime.
+
+The accessors know the layout as constants and small structs in
+`spinel_direct.h`. `lib/sp_cext.c` asserts each against the runtime's own
+types, so a layout that moves fails the runtime's build. The runtime defines
+the symbol `sp_cext_direct_abi_N`, and an object with inline accessors reads
+it in a constructor, which `--gc-sections` keeps: an object compiled for
+another layout, or for direct values when the runtime has none
+(`-DSP_CEXT_NO_DIRECT`), does not link. A change to the layout takes the next
+N. The recorder reads which one the runtime has, and compiles without the
+accessors for a runtime that defines none.
+
+A method is bound to its C function by the order in which `Init_*` registers
+them, so both compiles have to register the same. Both see
+`-DSP_CEXT_RECORDER`; a source must not test `SP_CEXT_INLINE`. An `Init_*`
+that defines another number of methods or constants in the program than it did
+for the recorder raises.
+
+Two tables are filled in by the bridge while the program runs, under the
+extension lock: the class of a Fixnum, a flonum and a Symbol
+(`sp_cext_immediate_class`), and the class ids whose objects start with
+`sp_cext_data` (`sp_cext_data_classes`, by the id's low six bits). Both rest
+on the class ids being fixed for the whole run, as a compiled program's are.
+A host that assigns ids while it runs, or that keeps an object's data
+somewhere other than at its start, must answer `rb_obj_class` and
+`data_object` before the lines that record. Fluxpinel is such a host. `xpin
+ext` compiles the sources of a gem with `-DSP_CEXT_INLINE` as well, but there
+(`SP_CEXT_DYNAMIC`) the class and data accessors stay calls, and so does
+`StringValuePtr`, which converts through `to_str`. Its `mkmf` leaves the define
+out of the checks an `extconf.rb` runs: a program of a check has no runtime to
+define the layout's symbol.
+
+An extension that declares, takes the address of or redefines one of the
+inlined functions still compiles; through a pointer it calls the bridge or the
+inline copy, which answer alike.
+
 ## Cost
 
-x86-64, gcc 13, a micro-extension, 20 million calls, ns per call. "Before"
-is the argument Array, the `setjmp` frame and the handle table.
+x86-64, gcc 13, a micro-extension, 20 million calls, ns per call, the best of
+five runs. The first column is the argument Array, the `setjmp` frame and the
+handle table, measured in an earlier run. The second is direct values with
+every accessor a call.
 
-| call | before | now |
+| call | handles | direct values | now | CRuby 4.0.6 |
+|---|---|---|---|---|
+| empty method | 51.3 | 3.4 | 2.4 | 18.1 |
+| `add(Integer, Integer)` | 66.5 | 10.9 | 2.9 | 19.8 |
+| `fadd(Float, Float)` | 168.1 | 21.4 | 6.4 | 22.5 |
+| `slen(String)` | 76.9 | 9.7 | 5.1 | 21.1 |
+| `sbyte(String, Integer)` | 86.1 | 14.3 | 5.0 | 24.2 |
+| `asum(Array)`, per element | 10.6 | 5.3 | 2.1 | 3.2 |
+
+The methods of a TypedData object, whose receiver the call keeps in its frame:
+
+| call | now | CRuby 4.0.6 |
 |---|---|---|
-| empty method | 51.3 | 4.3 |
-| `add(Integer, Integer)` | 66.5 | 12.2 |
-| `fadd(Float, Float)` | 168.1 | 26.8 |
-| `slen(String)` | 76.9 | 11.9 |
-| `sbyte(String, Integer)` | 86.1 | 17.6 |
-| `asum(Array)`, per element | 10.6 | 6.7 |
+| `point.name`, a VALUE of the struct | 5.0 | 23.2 |
+| `point.bump(Integer)` | 5.3 | 21.6 |
+| `point.x`, a double, added up | 11.2 | 21.7 |
+| `point.dot(point)`, added up | 12.4 | 24.3 |
+| `point.each { }`, two `rb_yield` | 79.4 | 79.3 |
+| `Point.new(Float, Float, String)` | 63.3 | 124.7 |
 
-What is left is inside the C function: `NUM2LONG`, `RSTRING_LEN`,
-`rb_ary_entry` and the like are calls into `lib/sp_cext_bridge.c`. The same
-C called as a plain function takes about 1 ns.
+The same empty C function called through a pointer from a C loop takes 1.05 ns
+there, and `add` 1.3 ns, or 1.5 ns when each result is the next argument. An
+empty call from Ruby adds the loop's own signal check, the test of the result,
+and the bookkeeping: the errinfo and init checks, the arena position, the
+depth, the block and the root count. In the table the result of `add` is the
+next call's argument, so the loop waits for the value to go through the
+caller's variable in memory, the encoding, the C function and the decoding;
+`fadd` waits for the flonum shifts and the addition as well.
+
+That variable is why two helpers copy a value the way they do. The result's tag
+and class id are written as one word (`sp_cext_rbval_word`), for the next call
+reads them as one, and `sp_cext_traced` copies an argument in two halves: a load
+that covers two stores waits until both have left the core. The two together
+took 7 ns off the chained `add`. `sp_cext_value_borrowed` is always inline: left
+to the compiler, each argument of a larger program was a call of its own.
 
 ## For extension authors
 
 - Do not keep a VALUE in a C global or a heap struct without marking it.
   This was already the rule; with direct pointers a stale VALUE is a stale
   pointer.
+- `DATA_PTR(object) = pointer` does not compile: `DATA_PTR` answers the
+  pointer, it is not a field.
 - `SPECIAL_CONST_P` is true for a flonum and false for a class, as under
   CRuby.

@@ -26,9 +26,8 @@ typedef struct sp_StringIO_core {
                           copies too, and SIO_APPEND */
   int lock;            /* 1 while a thread writes (sio_lock, threaded build) */
   int enc;             /* the StringIO's own encoding, set by #binmode /
-                          #set_encoding: 0 none (its String's), SIO_ENC_BINARY,
-                          SIO_ENC_UTF8; 3..6 the UTF-16LE/16BE/32LE/32BE
-                          #set_encoding_by_bom found, read as BINARY */
+                          #set_encoding / #set_encoding_by_bom: 0 none (its
+                          String's), else SIO_ENC(the encoding's mode) */
   int none;            /* it holds no String, as CRuby's StringIO.new(nil) and one
                           StringIO.open's block has ended: #string and #read
                           answer nil, a write writes nothing, and its size is 0 */
@@ -87,8 +86,10 @@ sp_bool sp_StringIO_closed_read_p(sp_StringIO *s);
 sp_bool sp_StringIO_closed_write_p(sp_StringIO *s);
 sp_int sp_StringIO_set_lineno(sp_StringIO *s, sp_int n);
 void sp_StringIO_ungetbytes(sp_StringIO *s, const char *d);
-sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e);
-sp_int sp_StringIO_enc(sp_StringIO *s);
+void sp_StringIO_set_enc_arg(sp_StringIO *s, sp_RbVal ext);
+sp_RbVal sp_StringIO_ext_enc(sp_StringIO *s);
+const char *sp_StringIO_unget_str(sp_StringIO *s, const char *str);
+const char *sp_StringIO_unget_chr(sp_StringIO *s, sp_int n);
 sp_StringIO *sp_StringIO_binmode(sp_StringIO *s);
 void sp_StringIO_attach(sp_StringIO *s, sp_RbVal other);
 void sp_StringIO_restart(sp_StringIO *s, const char *str, sp_int sides, sp_int trunc, sp_int append);
