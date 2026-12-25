@@ -9,7 +9,21 @@ def run(*args, env: {})
   raise "#{args.join(' ')}\n#{out}#{err}" unless status.success?
   out
 end
+# A lock that stays held parks every worker, so this one has a deadline.
+def run_within(seconds, *args, env: {})
+  Open3.popen2e(env, *args) do |input, output, waiter|
+    input.close
+    reader = Thread.new { output.read }
+    unless waiter.join(seconds)
+      Process.kill('KILL', waiter.pid)
+      raise "#{args.join(' ')}: still running after #{seconds} s"
+    end
+    raise "#{args.join(' ')}\n#{reader.value}" unless waiter.value.success?
+    reader.value
+  end
+end
 PARKED = "[500, 500, 500, 500]\n10\n20\n"
+EXITS = "[4200, 4200, 4200, 4200]\n"
 Dir.mktmpdir('spinel-cxl-') do |tmp|
   CextRecord.record(name: 'cxl_sample', init: 'Init_cxl_sample',
     libs: [],
@@ -42,9 +56,17 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     actual = run(parked_exe, env: {'SPINEL_WORKERS' => workers.to_s})
     raise "unexpected parked output: #{actual}" unless actual == PARKED
   end
+  source = File.join(tmp, 'exits.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/exits.rb'), source)
+  exits_exe = File.join(tmp, 'exits')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', exits_exe)
+  [1, 2, 4].each do |workers|
+    actual = run_within(120, exits_exe, env: {'SPINEL_WORKERS' => workers.to_s})
+    raise "unexpected exits output: #{actual}" unless actual == EXITS
+  end
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))
-  %w[program interrupt parked].each do |name|
+  %w[program interrupt parked exits].each do |name|
     FileUtils.cp(File.join(ROOT, "test/cext/threads/#{name}.rb"), File.join(native, "#{name}.rb"))
   end
   Dir.chdir(native) do
@@ -53,6 +75,7 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     raise 'CRuby serialization differs' unless run(RbConfig.ruby, 'program.rb') == "80\n"
     raise 'CRuby interruption differs' unless run(RbConfig.ruby, 'interrupt.rb') == "kill ensured\ninterrupted\nraise ensured\n1\n"
     raise 'CRuby parked differs' unless run(RbConfig.ruby, 'parked.rb') == PARKED
+    raise 'CRuby exits differs' unless run(RbConfig.ruby, 'exits.rb') == EXITS
   end
 end
 puts 'CXL threaded bridge: CRuby oracle and GC stress passed'

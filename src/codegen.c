@@ -10671,7 +10671,7 @@ static const char *emit_proc_home_push(Buf *b) {
      longjmp jumps over; the exception and catch stacks record theirs inside
      the runtime calls that open their arms, but this node is built here. */
   buf_puts(b, "    _h.exc_top = sp_exc_top; _h.catch_top = sp_catch_top; _h.brk_top = sp_brk_top;\n");
-  buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top;\n");
+  buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top; sp_proc_home_cext(&_h);\n");
   buf_puts(b, "    _h.prev = sp_proc_ret_head; sp_proc_ret_head = &_h;\n");
   /* a proc's return out of a rescue body skips the pop of the exception it
      handles, and out of an ensure body drops the one that body had in

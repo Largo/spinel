@@ -1,0 +1,16 @@
+[:break, [51, 52]]
+[:throw, [501, 502]]
+[:return, [5001, 5002]]
+[:raise, [8, 9]]
+[:next, [1, 2]]
+[:break_ensure, [51, 52]]
+[:throw_ensure, [501, 502]]
+[:return_ensure, [5001, 5002]]
+6
+[:variadic_break, [51, 52]]
+[:variadic_throw, [501, 502]]
+[:variadic_return, [5001, 5002]]
+[:funcall_throw, [501, 502]]
+[:given_after_break, true]
+[:no_block, false]
+true

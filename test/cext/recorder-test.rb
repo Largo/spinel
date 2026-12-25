@@ -161,6 +161,13 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
 
+  # The archive is optimized, and an optimizer names libc helpers the source does not: clang's bcmp for a memcmp tested against zero.
+  File.write(a, '#include "ruby.h"' + "\n#include <string.h>\nextern int same(const char *, const char *, size_t); void Init_sample(void) { if (same(\"ab\", \"ab\", 2)) rb_define_module(\"Helper\"); }\n")
+  File.write(b, "#include <string.h>\nint same(const char *x, const char *y, size_t n) { return memcmp(x, y, n) == 0; }\n")
+  [ENV.fetch("CC", "cc"), *%w[gcc clang].select { |cc| system("command -v #{cc} >/dev/null 2>&1") }].uniq.each do |cc|
+    check(CextRecord.record(**options.merge(sources: [a,b], cc: cc))["definitions"].first["path"] == "Helper", "an optimizer's libc substitute (#{cc})")
+  end
+
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")
   prologue = "#if defined(__APPLE__)\n#define SYMBOL(name) _##name\n#else\n#define SYMBOL(name) name\n#endif\n"

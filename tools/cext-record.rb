@@ -24,12 +24,17 @@ module CextRecord
   MAKE_ENV = {"MAKEFLAGS" => nil, "MFLAGS" => nil, "MAKELEVEL" => nil}.freeze
   # Only deterministic libc helpers are allowed in this initial subset. In
   # particular getenv/environ, files, clocks, dynamic loading and process APIs
-  # cannot be reached even through a local helper in Init.
+  # cannot be reached even through a local helper in Init. The last two lines
+  # are names an optimizing compiler puts in place of the ones above (clang's
+  # bcmp for a memcmp tested against zero, Darwin's bzero and memset_pattern
+  # for a fill loop, gcc's stpcpy for a strcpy whose end is used).
   LIBC = %w[malloc calloc realloc free memcpy memmove memset memcmp strlen
             strcmp strncmp strcpy strncpy strcat strchr strrchr strstr
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
-            __chkstk_darwin].freeze
+            __chkstk_darwin
+            bcmp __memcmpeq bzero __bzero memset_pattern4 memset_pattern8
+            memset_pattern16 stpcpy __stpcpy_chk mempcpy __mempcpy_chk].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # Match C tokens after preprocessing, not source-text strings/comments.
   TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*|[^\s]/m

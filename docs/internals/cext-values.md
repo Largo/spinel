@@ -69,13 +69,26 @@ a finished rescue's `rb_errinfo()`, records the arena position and installs
 the block. `sp_cext_call_leave` puts both back; when the call pinned nothing
 it does not call into the runtime at all.
 
-There is no exception frame around the call. A `rb_raise`, a `throw` or a
-`break` out of a yielded block leaves the C function by `longjmp` to the
-nearest armed frame, and every armed frame already carries a checkpoint of
-the arena (`sp_exc_check_depth`), which is put back before the jump lands
-(`sp_poly_recur_unwind`). The checkpoint (`sp_cext_arena_mark`) holds the
-arena position and depth, the current block and the extension lock's depth,
-so the landing restores all of what the stub's exit would have.
+There is no exception frame around the call. A `rb_raise`, a `throw`, a
+`break` or a proc's `return` out of a yielded block leaves the C function by
+`longjmp`, and the stub's exit never runs. So everything a jump can land on
+carries a checkpoint, taken where it was armed and put back before the jump
+lands:
+
+| Landing | Armed in | Checkpoint |
+|---|---|---|
+| `rescue`, `ensure` | `sp_exc_check_depth` | `sp_exc_cextmark[]` |
+| `catch` | `sp_catch_check_depth` | `sp_catch_cextmark[]` |
+| `break` scope | `sp_brk_push` | `sp_brk_cextmark[]` |
+| a proc's home method | `sp_proc_home_cext` | `sp_proc_home.cext_mark` |
+
+The checkpoint (`sp_cext_arena_mark`) holds the arena position and depth, the
+current block and the extension lock's depth, so the landing restores all of
+what the stub's exit would have. Taking one is four loads
+(`sp_cext_arena_now`); putting one back when nothing was left behind is four
+compares (`sp_cext_arena_back`). A new kind of landing needs the same pair:
+`test/cext/compiler/block_exits.rb` and `test/cext/threads/exits.rb` fail
+without it.
 
 A method of arity -1 or -2, a call by name and an allocator go through
 `sp_cext_invoke` and `sp_cext_allocate` in `lib/sp_cext_bridge.c`, which

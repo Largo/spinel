@@ -216,6 +216,26 @@ static inline sp_RbVal sp_cext_rbval_fast(VALUE v) {
     return sp_cext_rbval(v);
 }
 
+/* The checkpoint an unwind target records where it is armed (a break scope, a
+ * catch, a proc's home method), and its return at the landing: a break, a
+ * throw or a proc's return that leaves C calls behind runs none of their
+ * exits, as a raise does not (sp_exc_cextmark is the rescue's). */
+static inline sp_cext_arena_mark sp_cext_arena_now(void) {
+#ifdef SP_CEXT_DIRECT
+    sp_cext_arena_mark mark = {sp_cext_arena_cur->n, sp_cext_arena_depth, sp_cext_current_block, sp_cext_cxl_depth};
+    return mark;
+#else
+    return sp_cext_arena_snapshot();
+#endif
+}
+static inline void sp_cext_arena_back(sp_cext_arena_mark mark) {
+#ifdef SP_CEXT_DIRECT
+    if (SP_LIKELY(sp_cext_arena_cur->n == mark.handles && sp_cext_arena_depth == mark.depth &&
+                  sp_cext_current_block == mark.block && sp_cext_cxl_depth == mark.lock)) return;
+#endif
+    sp_cext_arena_restore(mark);
+}
+
 /* A compiled Ruby call of a C method: what sp_cext_invoke does around the
  * function, without its argument Array, its exception frame (the handler a
  * raise lands in puts the checkpoint back, sp_poly_recur_unwind) or a call

@@ -103,7 +103,10 @@ write into its neighbour, so ask `sp_slab_owns` first, as `SP_GC_HEAP_PUSH`
 does.
 
 The byte before an object is read as a marker (below), so the header's last byte
-must never look like one. `guard`, always 0, sees to that.
+must never look like one. `guard` sees to that: its top byte is always 0. On a
+64-bit target a program with a C extension keeps a stamp in the low 24 bits (the
+object's kind and class, see [cext-values.md](cext-values.md)); everywhere else
+the whole word is 0.
 
 ## Marker bytes
 
