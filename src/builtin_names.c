@@ -3429,7 +3429,7 @@ int encoding_const_spelling_at(int k, int up, char *out, size_t n) {
   return !s[i] && out[0] >= 'A' && out[0] <= 'Z';
 }
 /* See builtin_names.h. The groups are lib/sp_transcode.c's
-   (sp_tc_group_of): one bit each, 2 ja, 4 ko, 8 zh_cn, 16 zh_tw. */
+   (sp_tc_group_of): one bit each, 2 ja, 4 ko, 8 zh_cn, 16 zh_tw, 32 mac. */
 static int encoding_group_bit(const char *canon) {
   static const char *const g[][11] = {
     { "EUC-JP", "Shift_JIS", "Windows-31J", "eucJP-ms", "CP51932", "EUC-JIS-2004", "ISO-2022-JP", "CP50220", "CP50221",
@@ -3437,8 +3437,9 @@ static int encoding_group_bit(const char *canon) {
     { "EUC-KR", "CP949", NULL },
     { "GB2312", "GB12345", "GBK", "GB18030", NULL },
     { "Big5", "Big5-HKSCS", "Big5-UAO", "CP950", "CP951", NULL },
+    { "UTF8-MAC", NULL },
   };
-  for (int k = 0; k < 4; k++)
+  for (int k = 0; k < 5; k++)
     for (int i = 0; g[k][i]; i++)
       if (sp_streq(g[k][i], canon)) return 2 << k;
   return 0;

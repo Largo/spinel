@@ -11643,6 +11643,7 @@ static uint32_t *sp_enc_cps(const char *r, size_t *n) {
 static void sp_tc_raise(const sp_tc *t, const sp_tc_err *err) {
   const char *hs = t->path[err->hop], *hd = t->path[err->hop + 1];
   int bad = err->kind != SP_TC_UNDEF, u8 = !strcmp(hs, "UTF-8");
+  if (!strcmp(hs, "cp51932")) hs = "CP51932";   /* (CRuby spells it both ways, a step's end and its start) */
   const char *d = NULL, *msg = NULL, *again = NULL, *nx = NULL;
   SP_GC_ROOT_STR(d); SP_GC_ROOT_STR(msg); SP_GC_ROOT_STR(again); SP_GC_ROOT_STR(nx);
   if (bad) {
@@ -11694,7 +11695,7 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
   /* the replacement as the destination's characters. One the destination
      cannot hold is CRuby's ConverterNotFoundError, raised as the converter
      opens. */
-  uint32_t dflt = sp_enc_repl_fffd(dn) ? 0xFFFD : '?';
+  uint32_t dflt = sp_enc_repl_fffd(dn) && (strcmp(sn, "UTF8-MAC") || strcmp(dn, "UTF-8")) ? 0xFFFD : '?';
   uint32_t *rcp = &dflt;
   size_t rn = 1;
   if (repl) {
@@ -11728,7 +11729,7 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
     int r = sp_tc_run(&t, &p, end, &out, 0, &err);
     if (r == SP_TC_DONE) break;
     int bad = r != SP_TC_UNDEF, u8 = !strcmp(t.path[err.hop], "UTF-8");
-    if (!bad && xml && u8) {
+    if (!bad && xml && err.cp) {
       /* xml: writes a character the destination lacks as its reference */
       char ref[16];
       snprintf(ref, sizeof ref, "&#x%X;", (unsigned)err.cp);
@@ -11849,6 +11850,7 @@ static int sp_enc_reader(const char *en, sp_enc_rd *r) {
   r->shape = sp_enc_shape(en);
   int u8 = !strncmp(en, "UTF8-", 5);   /* UTF8-MAC and the carriers': UTF-8 to a reader */
   r->conv = sp_tc_lookup(u8 ? "UTF-8" : en, &r->e);
+  if (r->conv && r->e.fin) return 0;   /* escape sequences: CRuby reads these by their bytes */
   if (!r->conv) {
     if (!r->shape) return 0;
     r->e.unit = 1; r->e.ascii = 1;
