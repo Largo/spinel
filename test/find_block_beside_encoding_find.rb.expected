@@ -1,0 +1,5 @@
+"b"
+[:k, 1]
+3
+undefined method 'find' for class String
+#<Encoding:UTF-8>

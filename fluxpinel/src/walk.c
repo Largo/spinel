@@ -865,6 +865,10 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
   }
 }
 
+/* The keywords of the call in L.kwhash when a flagged Hash of a splat gave
+   them, else NULL. A call sets the two together, after its block argument. */
+static const void *fx_flagged_kw;
+
 /* Binds the arguments to the parameters: the required ones, the optional
    ones (a default is evaluated in the callee frame), *rest, the required
    ones after it and &block. With loose set (a block that is not a lambda),
@@ -872,7 +876,9 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
 static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int loose, int r2k,
                          const FxBlock *call_blk) {
   const void *kwp = L.kwhash;
+  const int kept = kwp && fx_flagged_kw == kwp;
   L.kwhash = NULL;
+  fx_flagged_kw = NULL;   /* (a later Hash can have the address) */
   if (!ps) {
     if (argc != 0 && !loose) fx_arity_error(argc, 0, 0, 0);
     return;
@@ -882,6 +888,9 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   const pm_node_t *kr = ps->keyword_rest;
   int fwd = kr && PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE);
   int haskw = ps->keywords.size || fwd || (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE));
+  if (kr && PM_NODE_TYPE_P(kr, PM_NO_KEYWORDS_PARAMETER_NODE) && kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
+      argv[argc - 1].v.p == kwp && !kept)   /* a flagged Hash of a splat stays positional */
+    sp_raise_cls("ArgumentError", "no keywords accepted");
   sp_RbVal kw = sp_box_nil();
   SP_GC_ROOT_RBVAL(kw);
   if (haskw && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == kwp) kw = argv[--argc];
@@ -1047,7 +1056,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     sp_RbVal out;
     /* an alias of the builtin const_added runs no hook, and one of
        inherited and its kin does nothing, as the hook does */
-    if (self.tag == SP_TAG_CLASS && (!strcmp(name, "const_added") || fx_class_hook_name(fx_class_value(self), name))) {
+    if (self.tag == SP_TAG_CLASS && (!strcmp(name, "const_added") || !strcmp(name, "singleton_method_added") ||
+                                      fx_class_hook_name(fx_class_value(self), name))) {
       if (argc != 1) fx_arity_error(argc, 1, 0, 0);
       return sp_box_nil();
     }
@@ -1828,6 +1838,7 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
       if (PM_NODE_TYPE_P(a, PM_KEYWORD_HASH_NODE)) *kw = v.v.p;
     }
   }
+  fx_flagged_kw = NULL;
   /* a flagged Hash at the end of the splats that end the arguments (a
      trailing empty splat adds nothing) is the keywords of the call */
   if (fx_r2k_used && last_splat && out->len > 0 && fx_r2k_flagged(out->data[out->len - 1])) {
@@ -1838,6 +1849,7 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
       out->data[out->len - 1] = kv;
       sp_gc_wb(out);
       *kw = kv.v.p;
+      fx_flagged_kw = kv.v.p;
     }
   }
   return 1;
@@ -1865,7 +1877,8 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
     ok = fx_args_spread(f, args, argc##_spread, &kw);                                    \
     argc = (int)argc##_spread->len;                                                        \
     argv = argc##_spread->data;                                                            \
-  }
+  }                                                                                        \
+  const void *const kw##_flagged __attribute__((unused)) = argc##_spread && kw && fx_flagged_kw == kw ? kw : NULL;
 
 /* Roots argv[0..argc) and evaluates the arguments into it. Answers 0 when
    a jump is pending. The roots stay until the caller's SP_GC_SAVE ends. */
@@ -2142,6 +2155,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   /* the callee's binder takes the keyword Hash; a builtin leaves it, so
      it is cleared after the call, before its address can be reused */
   L.kwhash = kw;
+  fx_flagged_kw = kw_flagged;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
   sp_RbVal v;
   /* require_relative and __dir__ answer from the file of the call, unless
@@ -2712,6 +2726,11 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     if ((!strcmp(name, "lazy") || !strcmp(name, "chain")) && fx_is_a(self, fx_builtin("Enumerable")))
       return fx_send_b(self, name, argc, argv, blk);
   }
+  /* define_singleton_method of self with a Proc or a Method as the body
+     (with a block it is among the methods that take the block, below) */
+  if (argc == 2 && !blk && !strcmp(name, "define_singleton_method") && !fx_undef_hides(self, s) &&
+      fx_singleton_core(self, name, argc, argv, blk, &out))
+    return out;
   /* singleton_class of self in a method of an object */
   if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
@@ -2791,6 +2810,7 @@ static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *
     }
     out->data[out->len - 1] = kv;
     sp_gc_wb(out);
+    fx_flagged_kw = kv.v.p;
     return kv.v.p;
   }
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
@@ -2911,12 +2931,15 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   SP_GC_SAVE();
   FX_ARGS(f, forward ? NULL : args, argc, argv, kw, ok);
   if (!ok) return sp_box_nil();
+  const void *flagged = kw_flagged;   /* (a block argument can run other calls) */
   if (forward && f->method->kind == FX_M_PROC)
     sp_raise_cls("RuntimeError", "implicit argument passing of super from method defined by define_method() is "
                                  "not supported. Specify all arguments explicitly.");
   if (forward) {
     argc_spread = sp_PolyArray_new();
+    fx_flagged_kw = NULL;
     kw = fx_zsuper_args(f, n, argc_spread);
+    flagged = fx_flagged_kw;
     argc = (int)argc_spread->len;
     argv = argc_spread->data;
   }
@@ -2925,6 +2948,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   const FxBlock *blk = bnode ? fx_make_block(f, bnode, lit, holder) : f->block;
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   L.kwhash = kw;
+  fx_flagged_kw = flagged;
   const FxMethod *m = f->method;
   /* a class value: the entries of its singleton class, which go on with
      those of Class or Module */
@@ -3102,6 +3126,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     fx_no_super(f->self, name, argc, argv);
   }
   L.kwhash = kw;
+  fx_flagged_kw = flagged;
   return fx_super_missing(f->self, name, argc, argv, blk);
 }
 
@@ -4241,6 +4266,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
     if (super_node && !is_module) fx_check_super(super);
     const char *full = scope == L.object ? cname : sp_sprintf("%s::%s", scope->name, cname);
     k = fx_class_new(fx_name_dup(full), is_module, super, scope);
+    k->by_program = !fx_library_code(path);
     fx_const_set(scope, name, fx_class_box(k));
     fx_const_added(scope, name, fx_class_box(k));
     /* the hook of the superclass: inherited(subclass), before the body */
@@ -5549,6 +5575,7 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     FX_ARGS(f, args, argc, argv, kw, ok);
     if (!ok) return sp_box_nil();
     L.kwhash = kw;
+    fx_flagged_kw = kw_flagged;
     sp_RbVal v = fx_yield(f->block, argc, argv);
     L.kwhash = NULL;
     return v;

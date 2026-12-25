@@ -1,0 +1,4 @@
+{"a" => 1}
+{room_id: 3, body: "hi", made: true}
+{body: "hi", made: true}
+{room_id: 3, attachment: 4.5, creator: "x", made: true}
