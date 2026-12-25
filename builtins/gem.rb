@@ -74,7 +74,10 @@ module Gem
       elsif (m = /linux-?(\w+)?/.match(os)) then @os = "linux"; @version = m[1]
       elsif os.include?("mingw32") then @os = "mingw32"
       elsif (m = /mingw-?(\w+)?/.match(os)) then @os = "mingw"; @version = m[1]
-      elsif (m = /(mswin\d+)(_(\d+))?/.match(os)) then @os = m[1].to_s; @version = m[3]
+      elsif (m = /(mswin\d+)(_(\d+))?/.match(os))
+        @os = m[1].to_s
+        @version = m[3]
+        @cpu = "x86" if @cpu.nil? && @os.end_with?("32")
       elsif os.include?("netbsdelf") then @os = "netbsdelf"
       elsif (m = /openbsd(\d+\.\d+)?/.match(os)) then @os = "openbsd"; @version = m[1]
       elsif (m = /solaris(\d+\.\d+)?/.match(os)) then @os = "solaris"; @version = m[1]

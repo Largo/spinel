@@ -29,3 +29,9 @@ try { "\u00E9\x80".encode("US-ASCII", invalid: :replace, replace: "?", fallback:
 # the source encoding named decides what a character is
 try { "\xC3\xA9".b.encode("US-ASCII", "UTF-8", fallback: { "\u00E9" => "e" }) }
 try { "a\u00E9".encode("UTF-8", "BINARY", fallback: ->(c) { "<#{c.unpack1("H*")}>" }) }
+# replace: with no invalid: stands for undef: too, and comes first
+try { "\u00E9".encode("US-ASCII", replace: "?", fallback: { "\u00E9" => "e" }) }
+try { "\u00E9".encode("US-ASCII", replace: "?", invalid: :replace, fallback: { "\u00E9" => "e" }) }
+# the result has the encoding named
+try { "\u00E9".encode("US-ASCII", fallback: { "\u00E9" => "e" }).encoding }
+try { "\u00E9".b.encode("UTF-8", fallback: ->(c) { "?" }).encoding }

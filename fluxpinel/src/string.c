@@ -175,8 +175,9 @@ static const char *fx_str_encode_fallback(const char *s, int npos, sp_RbVal dst,
     }
     sp_String_append_n(o, part, sp_str_byte_len(part));
   }
+  /* the result has the encoding named: UTF-8, US-ASCII or binary */
   part = sp_str_from_bytes(o->data, (size_t)o->len);
-  return to == 1 ? sp_str_as_binary(part) : part;
+  return sp_str_apply_encoding(part, sp_force_encoding_mode(dst));
 }
 
 /* String#encode(dst = nil, src = nil, invalid:, undef:, replace:), as
@@ -206,8 +207,10 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   SP_GC_ROOT_RBVAL(undef);
   SP_GC_ROOT_RBVAL(replace);
   const char *s = sp_poly_recv_s(r, name);
-  /* undef: :replace comes before the fallback, as in CRuby */
-  if (fallback.tag != SP_TAG_NIL && undef.tag == SP_TAG_NIL)
+  /* undef: :replace comes before the fallback, as in CRuby, and so does a
+     replace: with no invalid:, which stands for both */
+  if (fallback.tag != SP_TAG_NIL && undef.tag == SP_TAG_NIL &&
+      (replace.tag == SP_TAG_NIL || invalid.tag != SP_TAG_NIL))
     return sp_box_str_new(fx_str_encode_fallback(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil,
                                                  invalid, replace, fallback));
   return sp_box_str_new(sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil,
