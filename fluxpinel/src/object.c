@@ -34,7 +34,7 @@ static unsigned fx_methods_gen = 1;
    number of a class, not by its address, which the next singleton class can
    have (fx_singleton_new). */
 static unsigned fx_lookup_gen = 1;
-static unsigned fx_class_uids;
+static uint64_t fx_class_uids;
 
 /* Whether k is the singleton class of an object with no class below it. */
 static inline int fx_class_leaf(const FxClass *k) { return k->singleton && !k->attached && !k->under; }
@@ -408,7 +408,7 @@ static SP_NOINLINE int fx_undef_in_slow(const FxClass *k, sp_sym name, int singl
    program that undefines a common name in one class (a proxy class does so
    with most names) has the question at each call of the name. */
 static struct {
-  unsigned uid;
+  uint64_t uid;
   sp_sym name;
   unsigned gen;
   signed char undef[2];   /* for an instance and for the class itself, -1: not asked yet */
@@ -2160,7 +2160,7 @@ static SP_NOINLINE FxMethod *fx_find_method_slow(const FxClass *c, sp_sym name) 
 #define FX_MCACHE_SIZE 4096
 #define FX_MCACHE_AT(c, name) (((c)->uid * 2654435769u >> 7 ^ (size_t)(name) * 2654435761u) & (FX_MCACHE_SIZE - 1))
 static struct {
-  unsigned uid;
+  uint64_t uid;
   sp_sym name;
   unsigned gen;
   FxMethod *m;
@@ -2196,7 +2196,7 @@ static SP_NOINLINE FxMethod *fx_find_smethod_slow(const FxClass *c, sp_sym name)
 
 /* The cache of the class methods, as fx_mcache for the instance methods. */
 static struct {
-  unsigned uid;
+  uint64_t uid;
   sp_sym name;
   unsigned gen;
   FxMethod *m;
@@ -2308,7 +2308,7 @@ static int fx_is_a(sp_RbVal v, const FxClass *k) {
   const FxClass *of = sk ? fx_meta_of(sk) : fx_lookup_class(v);
   if (of == k && !k->chain->bare) return 1;
   /* a class can have tens of modules, and the answer is kept as a lookup is */
-  static struct { unsigned of, k, gen; int is; } kept[4096];
+  static struct { uint64_t of, k; unsigned gen; int is; } kept[4096];
   const size_t i = (of->uid * 2654435769u >> 7 ^ k->uid * 2246822519u >> 9) & 4095;
   if (kept[i].gen == fx_lookup_gen && kept[i].of == of->uid && kept[i].k == k->uid) return kept[i].is;
   int is = 0;
@@ -5641,7 +5641,8 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     for (sp_int j = 0; j < n; j++) {
       const sp_int at = fo->iv_order ? fo->iv_order->data[fo->iv_order->start + j] : j;
       if (at < 0 || at >= fc->nivars || at >= fo->iv->len || fx_ivar_gone(fo->iv->data[at])) continue;
-      fx_ivar_set(dv, fc->ivars[at], fo->iv->data[at]);
+      /* (on the holder: a hook can have frozen the class) */
+      fx_ivar_set(to, fc->ivars[at], fo->iv->data[at]);
     }
   }
   fx_copy_added(dv, &d->methods);

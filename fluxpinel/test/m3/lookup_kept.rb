@@ -108,3 +108,15 @@ def mt(r, s) = r.match?(s)
 p mt(re, "abc"), mt(re, "x"), mt(re, nil), mt(re, :abc)
 class Regexp; def match?(*) = "own"; end
 p mt(re, "abc")
+
+# A hook that takes itself away, and the thread of Process.detach
+class Q; def respond_to_missing?(*) = (Q.send(:remove_method, :respond_to_missing?); true); end
+q = Q.new
+p rs(q, :ghost), rs(q, :ghost)
+class Thread; def pid = :thread; end
+def pidof(t) = t.pid
+w = Process.detach(fork { exit!(0) })
+p pidof(Thread.new { }), pidof(w).is_a?(Integer), pidof(Thread.current)
+w.join
+class String; def respond_to_missing?(*) = (String.send(:remove_method, :respond_to_missing?); true); end
+p rs("a", :ghost), rs("a", :ghost)
