@@ -301,7 +301,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     sp_gc_payload_resize(h, (size_t)h->cap * T##_slot_bytes, 0); \
     sp_pl_free(h->keys); \
     sp_hord_free(h, &h->ho, h->cap); \
-    sp_pl_free(h->vnil); \
+    if (h->vnil) sp_pl_free(h->vnil - 1); \
   } \
   static void T##_init_cap(T *h, sp_int cap) { \
     h->len = 0; \
