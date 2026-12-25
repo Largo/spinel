@@ -10120,7 +10120,11 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
           int tv = ++g_tmp;
           buf_printf(out, "({ sp_RbVal _t%d = ", tv);
           emit_boxed(c, provided, out);
-          buf_printf(out, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
+          /* a nil the argument holds at run time is that slot's own nil, as a
+             boxed argument's is; a bool slot has none */
+          if (pt == TY_BOOL) buf_puts(out, "; ");
+          else buf_printf(out, "; if (_t%d.tag != SP_TAG_NIL) ", tv);
+          buf_printf(out, "sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
                           "sp_poly_class_name(_t%d))); %s; })", want, tv, raise_tail_value_c(c, pt));
         }
         else {

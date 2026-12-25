@@ -10472,6 +10472,13 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
    object to asks for it (src/analyze_core_extend.c). A frozen object raises FrozenError (lib/sp_poly_cold.c). */
 void sp_core_extend(sp_RbVal v, sp_int num);
 sp_bool sp_core_extended(sp_RbVal v, sp_int num);
+/* Is v an object of one of the program's classes whose ids a, b and c hold: two in each, id + 1 in 15 bits, 0 for
+   none (the compiler's __cls_in1 to __cls_in3)? */
+static inline sp_bool sp_cls_in(sp_RbVal v, sp_int a, sp_int b, sp_int c) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id < 0) return 0;
+  sp_int k = (sp_int)v.cls_id + 1;
+  return (a & 0x7fff) == k || (a >> 15) == k || (b & 0x7fff) == k || (b >> 15) == k || (c & 0x7fff) == k || (c >> 15) == k;
+}
 /* The instance variables of a builtin value (lib/sp_gc.c's map, which does
    not keep the value alive): an Array, a Hash, a Random, a Proc, a Thread, a
    Fiber or an exception keeps them in a symbol table of its own, made on its first

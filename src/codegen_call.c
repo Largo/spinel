@@ -13987,7 +13987,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         else snprintf(an, sizeof an, "_t%d", wr_src);
         snprintf(objp, sizeof objp, "_t%d.v.p", tv);
         emit_boxed_writer_arms_h(c, wbase, name, objp, an, wr_ty, wr_h, wr_kw ? -1 : argv[0], tv, wr_src, 0, 0, -1,
-                                 1, wr_empty ? argv[0] : -1, b);
+                                 kwh < 0 && splat_a < 0 ? 2 : 1, wr_empty ? argv[0] : -1, b);
       }
       int is_aref = sp_streq(name, "[]") && argc == 1 && splat_a < 0;
       int is_aref2 = sp_streq(name, "[]") && argc == 2 && splat_a < 0;

@@ -481,6 +481,10 @@ static const BuiltinOp bop_rows[] = {
   /* the mark of a Hash or an Array extended with a module (analyze_core_extend.c) */
   { BOP_KERNEL, "__core_extend", 2, 2, BF_NONE, TY_VOID, BOPE_TEMPLATE, "sp_core_extend($b0, $i1)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__core_extended", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_core_extended($b0, $i1)", 0, 0, BOPF_INTERNAL },
+  /* is the value an object of one of the classes whose ids the Integers hold, two in each (mm_split's test, mm_ids_test) */
+  { BOP_KERNEL, "__cls_in1", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_cls_in($b0, $i1, 0, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__cls_in2", 3, 3, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_cls_in($b0, $i1, $i2, 0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__cls_in3", 4, 4, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_cls_in($b0, $i1, $i2, $i3)", 0, 0, BOPF_INTERNAL },
   /* is the value an OpenStruct with a member of the Symbol's name (desugar_ostruct_member_shadow) */
   { BOP_KERNEL, "__ostruct_member_p", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_ostruct_member_p($b0, $b1)", 0, 0, BOPF_INTERNAL },
   /* the implicit conversions of a call's operands, run ahead of the call (split_kwsplat_calls): a `**` operand's to_hash, a `&` operand's whole conversion (a kind that is already what the call converts stays what it is, typed; any other is converted at run time) */
@@ -4654,6 +4658,9 @@ static const BopShareRow bop_share_rows[] = {
   { BOP_KERNEL, "__core_extend", BSH_PURE },
   { BOP_KERNEL, "__core_extended", BSH_PURE },
   { BOP_KERNEL, "__ostruct_member_p", BSH_PURE },
+  { BOP_KERNEL, "__cls_in1", BSH_PURE },
+  { BOP_KERNEL, "__cls_in2", BSH_PURE },
+  { BOP_KERNEL, "__cls_in3", BSH_PURE },
   { BOP_KERNEL, "__env_value", BSH_PURE },
   { BOP_KERNEL, "puts",     BSH_PURE },
   { BOP_KERNEL, "print",    BSH_PURE },
