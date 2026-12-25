@@ -21,10 +21,36 @@ typedef struct {
   int walk;               /* src is a walker (sp_enum_walker_boxed) */
   sp_PolyPolyHash *hash;  /* a Hash: src itself, or a poly copy of a typed one */
   sp_int i, last;
+  int mark;               /* the runtime's frame of the walk of hash, or -1 (FX_SEQ_WALK) */
+  sp_int len0;            /* the entries of hash when that walk began */
 } FxSeq;
 
 /* The caller roots a FxSeq with this, after fx_seq_open. */
 #define FX_SEQ_ROOT(s) SP_GC_ROOT((s).hash); SP_GC_ROOT_RBVAL((s).src)
+
+/* After FX_SEQ_ROOT, where a block of the program runs between two elements.
+   The block can delete entries of the Hash, which moves the ones after them:
+   the runtime keeps the place of each walk that it has a frame for
+   (sp_hash_iter_relocate). The frame goes when the scope ends, and a raise
+   or a jump drops it with the other frames of the runtime. */
+#define FX_HASH_WALK(m, h) \
+  int SP_CLEANUP(sp_hash_iter_leave) m = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, (h), NULL)
+#define FX_SEQ_WALK(s) \
+  FX_HASH_WALK(fx_walk_mark_, (s).hash); \
+  if ((s).hash) { (s).mark = fx_walk_mark_; (s).len0 = (s).hash->len; }
+/* The walk is over, or the method reads a copy of the elements: what runs
+   after (the fallback of find, the block of a sort) can add a key. */
+#define FX_SEQ_WALK_END(s) do { if ((s).mark >= 0) { sp_poly_recur_pop((s).mark); (s).mark = -1; } } while (0)
+
+/* The place of the next entry of the walk m of h, or -1 at its end. len0 is
+   the size of h when the walk began: a block that adds a key is an error. */
+static sp_int fx_hash_walk_next(const sp_PolyPolyHash *h, int m, sp_int len0) {
+  if (h->len > len0) sp_raise_hash_iter_add();
+  sp_int n = SP_HLEN((sp_PolyPolyHash *)h), i = sp_poly_recur_stack[m].hash_next;
+  if (i >= n) return -1;
+  sp_poly_recur_stack[m].hash_next = i + 1;
+  return i;
+}
 
 static int fx_is_range(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p;
@@ -72,6 +98,7 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->range = 0;
   s->walk = 0;
   s->hash = NULL;
+  s->mark = -1;
   if (fx_is_array(r)) return 1;
   /* an endless String Range: the Enumerator of the runtime that follows
      succ, one element at a time */
@@ -138,7 +165,15 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
     return 1;
   }
   if (s->hash) {
-    if (s->i >= SP_HLEN(s->hash)) return 0;
+    if (s->mark >= 0) {
+      s->i = fx_hash_walk_next(s->hash, s->mark, s->len0);
+      if (s->i < 0) {
+        /* the end of the walk ends its frame */
+        FX_SEQ_WALK_END(*s);
+        s->i = INT64_MAX - 1;
+        return 0;
+      }
+    } else if (s->i >= SP_HLEN(s->hash)) return 0;
     sp_int slot = s->hash->order[s->i++];
     *v = fx_pair(s->hash->keys[slot], s->hash->vals[slot]);
     return 1;
@@ -648,6 +683,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
+  FX_SEQ_WALK(s);
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
      with_index and with_object run the block and collect as the method does */
   int memo = FX_IS("with_object") || FX_IS("each_with_object");
@@ -681,6 +717,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && FX_IS("reverse_each")) {
+    FX_SEQ_WALK_END(s);
     acc = fx_seq_array(r);
     for (sp_int i = acc->len - 1; i >= 0; i--) {
       fx_y1(blk, acc->data[i]);
@@ -815,6 +852,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (FX_IS("sort_by") || FX_IS("sort"))) {
+    FX_SEQ_WALK_END(s);
     acc = fx_seq_array(r);
     sp_PolyArray *keys = NULL;
     SP_GC_ROOT(keys);
