@@ -16,3 +16,4 @@ try { InitValues::Thing.hidden }
 p InitValues.verbose, $init_values
 p InitValues.pair.sum
 p StringIO.new("required").read
+p InitValues.asked

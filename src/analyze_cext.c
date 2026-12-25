@@ -242,6 +242,10 @@ void desugar_cext_decls(Compiler *c) {
         c->cext_classes=sp_xrealloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
         c->cext_classes[q]=(CextClass){sp_xstrdup(cn),0,-1,-1,site};
         buf_printf(&b,"%s\n",cn);
+      } else if (sp_streq(name, "__cext_class_receiver")) {
+        /* a builtin class C may send a class method: read as a value, it takes an arm in the stubs' calls */
+        need(c, site, ac, 1); const char *cn = text(c, site, av[0]); path(c, site, cn);
+        buf_printf(&b, "::%s\n", cn);
       } else if (sp_streq(name, "__cext_class") || sp_streq(name, "__cext_module")) {
         int mod = sp_streq(name, "__cext_module"); need(c, site, ac, mod ? 1 : 2);
         const char *cn = text(c, site, av[0]); path(c, site, cn);

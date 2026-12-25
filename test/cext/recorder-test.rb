@@ -46,6 +46,7 @@ none = "((VALUE)0x08)"
 {
   'rb_funcall(o, rb_intern("a"), 1, x); rb_apply(o, rb_intern("b"), list);' => [[%w[a 1], %w[b *]], [], []],
   'static ID a, b; void f(void) { a = rb_intern("a"); b = rb_intern("b"); rb_funcall(o, a, 0); rb_funcallv(o, b, 2, v); }' => [[%w[a 0], %w[b 2]], [], []],
+  'ID a = rb_intern("a"); rb_funcall(o, a, 0); rb_ivar_get(o, a); rb_obj_method_arity(o, a); rb_const_get(o, rb_intern("B"));' => [[%w[a 0]], [], []],
   'ID a = rb_intern("a"); rb_funcall(o, a, 0); g(a);' => [[], %w[a], %w[0]],
   'static ID ids[2]; ids[0] = rb_intern("a"); rb_funcall(o, ids[0], 1, x);' => [[], %w[a], %w[1]],
   'ID a = rb_intern2("abc", 2); rb_funcall(o, a, 0);' => [[%w[ab 0]], [], []],
@@ -101,7 +102,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "class of nil during Init" => ['rb_obj_class(Qnil);', "rb_obj_class"],
     "class name during Init" => ['rb_class2name(rb_cObject);', "rb_class2name"],
     "number conversion during Init" => ['NUM2LONG(rb_funcall(rb_cObject, rb_intern("name"), 0));', "NUM2LONG"],
-    "value type during Init" => ['TYPE(rb_cObject);', "rb_type"],
+    "value type during Init" => ['TYPE(rb_ary_new());', "rb_type"],
     "hash read during Init" => ['rb_hash_aref(rb_cObject, Qnil);', "rb_hash_aref"],
     "a send that defines" => ['rb_funcall(rb_cObject, rb_intern("define_method"), 0);', "define_method"],
     "invalid constant lookup" => ['rb_const_get(rb_cObject, rb_intern("lower"));', "ASCII constant names"],

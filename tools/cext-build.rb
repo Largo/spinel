@@ -72,17 +72,24 @@ module CextBuild
     # each source is compiled for the recorder and for the archive, plain and
     # threaded (CextRecord.record): the headers of all four
     defines = []
-    [false, true].each do |threaded|
-      variant = threaded ? ['-DSP_THREADS'] : []
-      shipped = CextRecord.ship_defines(CextRecord.runtime_symbols(threaded))
-      defines << shipped
-      [CextRecord::RECORD_DEFINES, shipped].each do |define|
-        recipe.fetch('sources').each do |source|
-          deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, [CextRecord::C_STD, *define, "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
-          # a continuation ends in CRLF on Windows (the C compiler's output is
-          # read as bytes there), and a backslash-CR would split as a file "\r"
-          inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
+    Dir.mktmpdir('spinel-cext-deps-') do |dir|
+      commands = []
+      [false, true].each do |threaded|
+        variant = threaded ? ['-DSP_THREADS'] : []
+        shipped = CextRecord.ship_defines(CextRecord.runtime_symbols(threaded))
+        defines << shipped
+        [CextRecord::RECORD_DEFINES, shipped].each do |define|
+          recipe.fetch('sources').each do |source|
+            use = CextRecord.source_flags(source, [CextRecord::C_STD, *define, "-I#{CextRecord::ROOT}/include", *flags, *variant])
+            commands << [*compiler, *use, '-M', '-MT', 'spinel_cext', '-MF', File.join(dir, "#{commands.length}.d"), source]
+          end
         end
+      end
+      CextRecord.commands(commands, dir)
+      commands.length.times do |i|
+        # a continuation ends in CRLF on Windows (the C compiler's output is
+        # read as bytes there), and a backslash-CR would split as a file "\r"
+        inputs.concat(Shellwords.split(File.read(File.join(dir, "#{i}.d")).partition(':').last.gsub(/\\\r?\n/, ' ')))
       end
     end
     inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*.{c,h}')].select { |p| File.file?(p) })
@@ -115,12 +122,13 @@ module CextBuild
         scratch = Dir.mktmpdir('cext-', cache)
         begin
           plain = nil
+          kept = {}
           [false, true].each do |threaded|
             suffix = threaded ? '_mt' : ''
             manifest = CextRecord.record(name: recipe.fetch('name'), init: recipe.fetch('init'),
               sources: recipe.fetch('sources'), cflags: recipe.fetch('cflags'), cc: cc, threaded: threaded,
               libs: recipe.fetch('libs'),
-              init_imports: recipe.fetch('init_imports', []),
+              init_imports: recipe.fetch('init_imports', []), kept: kept,
               output: File.join(scratch, "manifest#{suffix}.json"),
               declarations: File.join(scratch, "declarations#{suffix}.rb"),
               object_archive: File.join(scratch, "extension#{suffix}.a"))

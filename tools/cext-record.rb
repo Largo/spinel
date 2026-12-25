@@ -1,5 +1,6 @@
 #!/usr/bin/env ruby
 # Build-time tool only. No extension is executed by an ordinary spin build.
+require "digest"
 require "json"
 require "open3"
 require "tmpdir"
@@ -34,6 +35,7 @@ module CextRecord
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
             __chkstk_darwin
+            pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_mutex_destroy
             bcmp bzero stpcpy __stpcpy_chk],
           *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
           *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
@@ -66,6 +68,28 @@ module CextRecord
     out
   end
 
+  # Compilers to run at once, for an extension of many sources.
+  JOBS = ENV.fetch("SPIN_CEXT_JOBS", "4").to_i.clamp(1, 64)
+
+  # Several commands, JOBS at a time, their output thrown away; each with its error output in a file of dir.
+  def commands(list, dir)
+    running = []
+    list.each_with_index do |args, i|
+      finish(running) if running.size >= JOBS
+      errors = File.join(dir, "command#{i}.err")
+      running << [Process.spawn(*args, out: File::NULL, err: errors), args[0], errors]
+    end
+    finish(running) until running.empty?
+  ensure
+    running.each { |pid, _, _| Process.waitpid2(pid) }
+  end
+
+  def finish(running)
+    pid, program, errors = running.shift
+    status = Process.waitpid2(pid)[1]
+    raise Refusal, "#{File.basename(program)}: #{File.read(errors).strip}" unless status.success?
+  end
+
   def c_string(tokens, api = "rb_intern")
     raise Refusal, "#{api}: method IDs must be literal C strings" unless !tokens.empty? && tokens.all? { |t| t.start_with?('"') }
     value = tokens.map do |t|
@@ -88,16 +112,17 @@ module CextRecord
   end
 
   def source_only(text)
-    selected = true
-    text.lines.map do |line|
-      if line =~ /^#\s+\d+\s+"([^"]+)"(.*)/
+    selected = true; headers = {}; own = []
+    text.each_line do |line|
+      if line.start_with?("#") && line =~ /^#\s+\d+\s+"([^"]+)"(.*)/
         file, flags = $1, $2
-        selected = !flags.split.include?("3") && !File.expand_path(file).start_with?(File.join(ROOT, "include") + "/")
-        nil
+        headers[file] = File.expand_path(file).start_with?(File.join(ROOT, "include") + "/") unless headers.key?(file)
+        selected = !flags.split.include?("3") && !headers[file]
       elsif selected
-        line
+        own << line
       end
-    end.compact.join
+    end
+    own.join
   end
 
   def arguments(tokens, start)
@@ -130,6 +155,11 @@ module CextRecord
   # stands, and the argument that is the block (nil: one it hands on, false: none).
   NAMED_SENDS = {"rb_class_new_instance" => ["new", 0, false], "rb_proc_call_with_block" => ["call", 1, 3], "rb_obj_call_init" => ["initialize", 1, nil],
                  "rb_obj_call_init_kw" => ["initialize", 1, nil]}.freeze
+  # Those that take an ID for a name and call no method by it: where it stands.
+  NAMING = {"rb_const_get" => 1, "rb_const_get_at" => 1, "rb_const_defined" => 1, "rb_const_defined_at" => 1, "rb_ivar_get" => 1,
+            "rb_ivar_set" => 1, "rb_ivar_defined" => 1, "rb_cvar_get" => 1, "rb_cvar_set" => 1, "rb_method_boundp" => 1,
+            "rb_obj_method_arity" => 1, "rb_mod_method_arity" => 1, "rb_struct_getmember" => 1, "rb_thread_local_aref" => 1,
+            "rb_thread_local_aset" => 1, "rb_id2name" => 0, "rb_id2str" => 0, "rb_id2sym" => 0, "rb_name_error" => 0}.freeze
   SCANNED = ["rb_class_new_instance_kw", "rb_intern", "rb_intern2", *SENDS.keys,
              *%w[rb_gv_get rb_gv_set rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string]].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
@@ -179,6 +209,7 @@ module CextRecord
         next unless tokens[i + 1] == "("
         call(tokens, i, settled) if CextRecord::SENDS.key?(t)
         named(tokens, i) if CextRecord::NAMED_SENDS.key?(t)
+        naming(tokens, i, settled) if CextRecord::NAMING.key?(t)
         instance(tokens, i) if t == "rb_class_new_instance_kw"
       end
       tokens.each_with_index do |t, i|
@@ -304,6 +335,16 @@ module CextRecord
       return if args[0].to_a.length > 1 && args[0][0] == "int"
       form = count_form(args[0])
       keyword_forms(form, args[3]).each { |f| @sends << ["new", f] } if form == "*"
+    end
+
+    # an ID that only names a constant, a variable or a method to ask about stays closed
+    def naming(tokens, i, settled)
+      args, = CextRecord.arguments(tokens, i + 2)
+      position = CextRecord::NAMING[tokens[i]]
+      id = args[position]
+      return unless id
+      variable = id.length == 1 && id[0].match?(CextRecord::IDENTIFIER)
+      settled[i + 2 + args.first(position).sum { |arg| arg.length + 1 }] = true if variable || CextRecord.interned(id)
     end
 
     def call(tokens, i, settled)
@@ -688,7 +729,31 @@ module CextRecord
     names
   end
 
-  def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
+  # Those of the names that the preprocessed sources declare or call as functions. Only the declarations with one
+  # of the names are split into tokens: the system headers of 60 sources are 100 MB.
+  def callable_names(paths, names)
+    names |= names.filter_map { |name| name[FORTIFIED, 1] }
+    found = []
+    paths.each do |path|
+      left = names - found
+      break if left.empty?
+      word = /(?<![A-Za-z_0-9])(?:#{left.join("|")})(?![A-Za-z_0-9])/
+      declaration = +""
+      File.binread(path).each_line do |line|
+        next if line.start_with?("#")
+        declaration << line
+        next unless line.match?(/[;{}]/)
+        found |= callable_symbols(declaration.scan(TOKEN)) if declaration.match?(word)
+        declaration = +""
+      end
+    end
+    found
+  end
+  # a fortified call, __strncat_chk for strncat, stands in no source
+  FORTIFIED = /\A__(\w+)_chk\z/
+
+  # kept: the objects of an extension that is recorded more than once, plain and threaded, by what was compiled
+  def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [], kept: {})
     raise Refusal, "invalid extension name" unless name =~ /\A[A-Za-z_][A-Za-z_0-9]*\z/
     raise Refusal, "invalid Init symbol" unless init =~ /\AInit_[A-Za-z_0-9]+\z/
     raise Refusal, "at least one C source is required" if sources.empty?
@@ -710,13 +775,20 @@ module CextRecord
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
-      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; callable = []; uses = Sends.new
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; uses = Sends.new
+      sources = sources.map { |source| File.expand_path(source) }
+      sources.each { |source| raise Refusal, "missing C source #{source}" unless File.file?(source) }
+      # Both compiles are scanned: a source may read differently under
+      # either define, and what the program links is the second one.
+      passes = [["recorded", flags], ["extension", ship]]
+      preprocessed = ->(pass, i) { File.join(dir, "#{pass}#{i}.i") }
+      scanned = sources.each_index.reject { |i| assembly?(sources[i]) }
+      commands(scanned.flat_map { |i| passes.map { |pass, use| [*compiler, *use, "-E", sources[i], "-o", preprocessed.call(pass, i)] } }, dir)
+      compiles = []; made = []
       sources.each_with_index do |source, i|
-        source = File.expand_path(source)
-        raise Refusal, "missing C source #{source}" unless File.file?(source)
-        obj = File.join(dir, "extension#{i}.o")
         if assembly?(source)
           # Not scanned: machine code names no Ruby method, and nm below refuses one that calls Ruby's C API.
+          obj = File.join(dir, "extension#{i}.o")
           command(*compiler, *source_flags(source, flags), "-c", source, "-o", obj)
           called = command("nm", "-u", "-P", obj).lines.map { |line| line.split.first.to_s }
           called = called.map { |sym| sym.delete_prefix("_") } if RUBY_PLATFORM.include?("darwin")
@@ -726,13 +798,9 @@ module CextRecord
           shipped << obj
           next
         end
-        # Both compiles are scanned: a source may read differently under
-        # either define, and what the program links is the second one.
-        [flags, ship].each_with_index do |use, pass|
-          preprocessed=command(*compiler,*use,"-E",source)
-          tokens=preprocessed.scan(TOKEN)
-          callable.concat(callable_symbols(tokens))
-          ids, argc, bridge = scan(preprocessed, uses)
+        passes.each do |pass, use|
+          text = File.read(preprocessed.call(pass, i))
+          ids, argc, bridge = scan(text, uses)
           names.concat(ids); arities.concat(argc)
           ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
           constant_reads ||= bridge["constant_reads"]
@@ -742,16 +810,23 @@ module CextRecord
           constructors.concat(bridge.fetch("constructors", []))
           globals.concat(bridge.fetch("globals", []))
           spread_sends ||= bridge["spread_sends"]
-          if pass == 0
-            recorded = File.join(dir, "recorded#{i}.o")
-            command(*compiler, *use, "-c", source, "-o", recorded)
-            objects << recorded
+          obj = File.join(dir, "#{pass}#{i}.o")
+          (pass == "recorded" ? objects : shipped) << obj
+          # The threaded compile is another one only for a source that tests
+          # SP_THREADS or has a thread-local variable (its -ftls-model).
+          text << "\0threaded" if threaded && text.match?(/__thread|_Thread_local/)
+          key = [source, pass, Digest::SHA256.hexdigest(text)]
+          if kept.key?(key)
+            File.binwrite(obj, kept[key])
           else
-            command(*compiler, *use, "-c", source, "-o", obj)
-            shipped << obj
+            compiles << [*compiler, *use, "-c", source, "-o", obj]
+            made << [key, obj]
           end
         end
       end
+      commands(compiles, dir)
+      made.each { |key, obj| kept[key] = File.binread(obj) }
+      texts = scanned.flat_map { |i| passes.map { |pass, _| preprocessed.call(pass, i) } }
       rec = File.join(dir, "recorder.o")
       command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
       # Cross-TU helpers are definitions of this extension, not imports. Parse
@@ -786,8 +861,8 @@ module CextRecord
       end
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
-        # (a fortified call, __strncat_chk for strncat, stands in no source)
-        invalid=(unknown-callable-LIBC_DATA).reject { |sym| callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) }
+        callable=callable_names(texts,unknown-LIBC_DATA)
+        invalid=(unknown-callable-LIBC_DATA).reject { |sym| callable.include?(sym[FORTIFIED, 1].to_s) }
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
         link_native(compiler,dir,unknown,links)
@@ -829,7 +904,8 @@ module CextRecord
       provided = (api + INLINE_IMPORTS + runtime.grep(API_NAMES)).select { |sym| runtime.include?(sym) } + runtime.select { |sym| sym.match?(DIRECT_ABI) }
       foreign = (ship_undefined.uniq - ship_defined - provided - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS) - unknown
       unless foreign.empty?
-        refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }.reject { |sym| LIBC_DATA.include?(sym) || callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) }
+        callable = callable_names(texts, foreign - LIBC_DATA)
+        refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }.reject { |sym| LIBC_DATA.include?(sym) || callable.include?(sym[FORTIFIED, 1].to_s) }
         raise Refusal, "#{refused.sort.join(', ')}: imported by the archived object, which the extension runtime does not provide to it" unless refused.empty?
         link_native(compiler, dir, foreign, libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib })
       end
@@ -883,6 +959,8 @@ module CextRecord
       manifest["ivar_defined"] = true if ivar_defined
       manifest["spread_sends"] = true if spread_sends
       manifest["snippets"] = snippets unless snippets.empty?
+      receivers = class_receivers(undefined | ship_undefined)
+      manifest["class_receivers"] = receivers unless receivers.empty?
       ruby = render(manifest)
       if object_archive
         extension_archive = File.join(dir, "extension.a")
@@ -933,6 +1011,16 @@ module CextRecord
     SPREAD_ARITIES.map { |arity| [block, name, arity] } << [6 + block, name, 1]
   end
 
+  # The builtin classes C has by their variable (rb_cTime) and may send a class method: the program need not name
+  # them, and the compiler gives the call of a value an arm for the classes that are named as values alone.
+  # Not those without class methods of their own.
+  def class_receivers(symbols)
+    lists = ["include/ruby/spinel_classes.h", "tools/cext/recorder.c"].map { |file| File.read(File.join(ROOT, file)) }
+    names = lists.join.scan(/\b(?:X|BUILTIN)\((rb_[cm]\w+), "(\w+)"/).to_h
+    symbols.filter_map { |symbol| names[symbol] }.uniq.sort -
+      %w[BasicObject Object Class Module Kernel NilClass TrueClass FalseClass Symbol Numeric Comparable Enumerable]
+  end
+
   # `# spinel: defer-refusals`: a stub of a method the compiler has no code
   # for raises where C calls it, and the program builds.
   def render(manifest)
@@ -962,6 +1050,7 @@ module CextRecord
       literal = args.map { |a| a.is_a?(String) ? a.dump : a.inspect }.join(", ")
       lines << "__cext_#{d['kind']}(#{literal})"
     end
+    manifest.fetch("class_receivers", []).each { |name| lines << "__cext_class_receiver(#{name.dump})" }
     manifest["literal_ids"].each { |id| lines << "__cext_literal_id(#{id.dump})" }
     manifest["funcall_arities"].each { |arity| lines << "__cext_funcall_arity(#{arity})" }
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }
