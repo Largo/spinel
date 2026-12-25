@@ -46,3 +46,9 @@ eof?: [IO::TimeoutError, "Blocking operation timed out!"]
 each_char: [IO::TimeoutError, "Blocking operation timed out!"]
 readlines: [IO::TimeoutError, "Blocking operation timed out!"]
 gets limit: [IO::TimeoutError, "Blocking operation timed out!"]
+readpartial: "lat"
+sysread: "lat"
+accept: [IO::TimeoutError, "Timed out waiting for IO to become readable!"]
+recv: [IO::TimeoutError, "Timed out waiting for IO to become readable!"]
+gets: [IO::TimeoutError, "Blocking operation timed out!"]
+recv: "hi"

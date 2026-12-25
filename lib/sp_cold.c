@@ -4883,6 +4883,7 @@ static int sp_io_mode_plain(const char *names, int quiet) {
     if (!strncasecmp(eb, "BOM|", 4)) e = "";
     else {
       if (!quiet) fprintf(stderr, "warning: Unsupported encoding %s ignored\n", eb);
+      if (sp_enc_plain(sp_enc_default_ext) < 0) sp_io_enc_unlinked("a File", sp_enc_default_ext);   /* (the encoding it has then) */
       return 0;
     }
   }

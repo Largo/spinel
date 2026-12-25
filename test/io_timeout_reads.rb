@@ -29,3 +29,30 @@ end
   pipe(enc) { |r, w| show("readlines") { r.readlines } }
   pipe(enc) { |r, w| show("gets limit") { r.gets(5) } }
 end
+
+# readpartial and sysread wait on past the timeout
+%w[readpartial sysread].each do |m|
+  r, w = IO.pipe
+  r.timeout = 0.05
+  late = Thread.new { sleep 0.2; w.write "late"; w.close }
+  show(m) { r.public_send(m, 3) }
+  late.join
+  r.close
+end
+
+# an accept and a recv end at it, with words of their own
+require "socket"
+server = TCPServer.new("127.0.0.1", 0)
+server.timeout = 0.05
+show("accept") { server.accept }
+client = TCPSocket.new("127.0.0.1", server.addr[1])
+peer = server.accept
+peer.timeout = 0.05
+show("recv") { peer.recv(2) }
+show("gets") { peer.gets }
+client.write "hi"
+client.close
+sleep 0.05
+show("recv") { peer.recv(5) }
+peer.close
+server.close
