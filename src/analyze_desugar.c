@@ -10901,8 +10901,8 @@ static int cvb_builtin_class_side_reopened(Compiler *c, const char *bn) {
     if (c->scopes[s].class_id == k && c->scopes[s].is_cmethod && c->scopes[s].def_node >= 0) return 1;
   return 0;
 }
-/* ...or one its instances answer too at another count, for a value the facts say may be a builtin's Class object
-   (`k = Time; k.utc(2000)`, k a local that may also be nil, where Time#utc takes none): the arm is taken by the
+/* ...or one its instances answer too, for a value the facts say may be a builtin's Class object (`k = Time;
+   k.utc(2000)`, k a local that may also be nil; `r.read(path)`, r File or a value of another kind): the arm is taken by the
    value, the instance's call is the else */
 static int cvb_builtin_takes_for(Compiler *c, const ClsSet *rs, const char *bn, const char *m, int argc) {
   if (cvb_builtin_takes(bn, m)) return 1;
@@ -10912,9 +10912,11 @@ static int cvb_builtin_takes_for(Compiler *c, const ClsSet *rs, const char *bn, 
   /* (not `new` nor an operator's `[]`: the dispatch of a Class value has its own arms for them) */
   if (!builtin_cmethod_known(bn, m) || !builtin_cmethod_takes_argc(bn, m, argc) || is_new_name(m) || !isalpha((unsigned char)m[0]))
     return 0;
-  if (cvb_may_hold_builtin_object(c, rs, bn)) return 1;
-  const SpAritySpec *ir = builtin_arity_spec_find(bn, m, 0, 0);
-  return rs && rs->bc && ir && ((ir->min >= 0 && argc < ir->min) || (ir->max >= 0 && argc > ir->max));
+  return cvb_may_hold_builtin_object(c, rs, bn) || (rs && rs->bc);
+}
+/* ...and for a call with a splat (`r.read(*a)`), whose count is the run's */
+static int cvb_builtin_takes_splat(const ClsSet *rs, int cls_typed, const char *bn, const char *m) {
+  return cvb_builtin_takes(bn, m) || ((cls_typed || (rs && rs->bc)) && builtin_cmethod_known(bn, m) && !is_new_name(m) && isalpha((unsigned char)m[0]));
 }
 /* The receivers cvb_split takes: a value read or made (a sequence's,
    `(f; m)`, too), not a constant (its call is the class's own) nor self */
@@ -11399,10 +11401,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* not a keyword hash with a `**h` on a boxed value: that one the boxed dispatch already counts as the run time's
      arguments; plain pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
   int kwh = nt_argv_kwh(nt, argv, argc);
-  /* (a splat, `m.sqrt(*a)`, on a boxed value only: its count is the run's, so an arm is each builtin's class method
+  /* (a splat, `m.sqrt(*a)`, on a boxed value or a Class: its count is the run's, so an arm is each builtin's class method
      of the name, which the constant's call, `Math.sqrt(*a)`, checks as CRuby does) */
   int splat = nt_argv_has_splat(nt, argv, argc);
-  if (splat && (rty != TY_POLY || kwh >= 0 || reflect || carg)) return 0;
+  if (splat && ((rty != TY_POLY && !cls_typed) || kwh >= 0 || reflect || carg)) return 0;
   if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && cvb_kwh_spreads(nt, kwh) &&
                     (!cls_typed || reflect || carg || is_new_name(nm))) ||
       (!splat && bop_class_answers(nm, argc, 0))) return 0;
@@ -11442,7 +11444,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        Enumerable's: `x.find { ... }` is Enumerable#find, and an arm of Encoding.find with no name was refused) */
     if (bn && has_blk && argc == 0 && !reflect && !carg && !builtin_cmethod_known(bn, nm) &&
         builtin_instance_method_known("Array", nm)) continue;
-    if (bn && (splat ? cvb_builtin_takes(bn, nm) && !cvb_builtin_class_side_reopened(c, bn) :
+    if (bn && (splat ? cvb_builtin_takes_splat(rs0, cls_typed, bn, nm) && !cvb_builtin_class_side_reopened(c, bn) :
                reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
                /* (a value typed a Class is no instance: a class method its instances share the name of, as
                   Complex.polar with Complex#polar, is the arm) */
@@ -23574,10 +23576,27 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
   nt_node_set_str(nt, tr2, "name", tname); nt_node_set_int(nt, tr2, "depth", 0);
 }
 
+/* `c = given || Ctx.new; c.a ||= v`, given a variable only nil reaches: it is boxed after the types settle
+   (an_phase_late_widen), and c, which joins it, with it */
+static int cow_leaf_nil_slot(const VpLeaf *leaf, void *ud) {
+  Compiler *c = ud;
+  return leaf->node >= 0 && nt_is_lvar_or_ivar_read_kind(nt_kind(c->nt, leaf->node)) && infer_type(c, leaf->node) == TY_NIL;
+}
+static int cow_local_joins_nil(Compiler *c, int recv) {
+  if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(c->nt, recv, "name");
+  Scope *s = comp_scope_of(c, recv);
+  if (!nm || !s) return 0;
+  for (int w = comp_lvw_first_sc(c, s->idx, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    int v = nt_kind(c->nt, w) == NK_LocalVariableWriteNode ? nt_ref(c->nt, w, "value") : -1;
+    if (v >= 0 && for_each_value_position(c->nt, v, VPS_ALL, cow_leaf_nil_slot, c)) return 1;
+  }
+  return 0;
+}
 /* `@x.a ||= v` where a superclass holds @x too (an attr_reader) and a sibling class puts another kind in
    it: the slot is boxed only once the classes' ivars are joined, after the types settle */
-static int cow_ivar_joins_later(Compiler *c, int recv, TyKind rt) {
-  if (nt_kind(c->nt, recv) != NK_InstanceVariableReadNode) return 0;
+static int cow_recv_joins_later(Compiler *c, int recv, TyKind rt) {
+  if (nt_kind(c->nt, recv) != NK_InstanceVariableReadNode) return cow_local_joins_nil(c, recv);
   const char *iv = nt_str(c->nt, recv, "name");
   Scope *s = comp_scope_of(c, recv);
   if (!iv || !s || s->class_id < 0 || s->is_cmethod) return 0;
@@ -23632,7 +23651,7 @@ int desugar_call_or_write_reopen(Compiler *c, int settled) {
        StringIO#string=), has no member of the
        program's to pair: the two calls are the bindings */
     int native_pair = 0;
-    if (ty_is_object(rt) && !(settled && cow_ivar_joins_later(c, recv, rt))) {
+    if (ty_is_object(rt) && !(settled && cow_recv_joins_later(c, recv, rt))) {
       int nk = comp_native_answer_class(c, ty_object_class(rt), attr);
       int rm = nk >= 0 ? comp_native_method_find(c, nk, attr, 0, 0) : -1;
       int wm = nk >= 0 ? comp_native_method_find(c, nk, wname, 1, 0) : -1;

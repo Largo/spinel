@@ -27876,14 +27876,15 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
      receiver answers is the raise alone, ENV's arm the same raise, and the
      raise is emitted as it is, unwrapped. The text its callers read
      (emitted_nomethod_token, the slot coercion that follows a raise) stays
-     at the front, as it was before the read through ENV existed. */
-  if (plain) {
+     at the front, as it was before the read through ENV existed. So does the call of a receiver that runs code
+     (`a[0].chunk`), where ENV's arm raises: two raises in a statement expression had no type but the box. */
+  {
     Buf ob = {0}, opre = {0};
     CgPre sv_pre = cg_pre_enter(&opre, 0);
     emit_call(c, id, &ob);
     cg_pre_leave(sv_pre);
     int raise_only = ob.p && strncmp(past_open_parens(ob.p), "sp_raise", 8) == 0;
-    int held = raise_only && opre.p && *opre.p;
+    int held = raise_only && (!plain || (opre.p && *opre.p));
     /* a raise behind a prelude (a Hash face's conversion) is the call as it stands too, when ENV's arm raises */
     if (held) {
       char probe[32];
