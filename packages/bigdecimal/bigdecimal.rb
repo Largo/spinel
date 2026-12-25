@@ -1215,6 +1215,7 @@ class BigDecimal < Numeric
   end
 
   def self._load(str)
+    str = str.to_str if !str.is_a?(String) && str.respond_to?(:to_str)
     raise TypeError, "no implicit conversion of #{str.class} into String" unless str.is_a?(String)
     i = 0
     while i < str.length

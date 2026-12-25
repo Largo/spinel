@@ -29,3 +29,12 @@ end
     puts e.message
   end
 end
+class Payload
+  def to_str = "9:0.1e1"
+end
+puts BigDecimal._load(Payload.new).to_s
+begin
+  BigDecimal._load(12)
+rescue TypeError => e
+  puts e.message
+end

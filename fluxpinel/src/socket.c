@@ -56,9 +56,12 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     if (argc < 2 || argc > 6) fx_arity_error(argc, 2, 4, 0);
     const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);
     SP_GC_ROOT_STR(host);
-    sp_int port = argv[1].tag == SP_TAG_NIL ? 0 : sp_sock_port_arg(argv[1]);
     sp_RbVal hint[4];
     for (int i = 0; i < 4; i++) hint[i] = i + 2 < argc ? argv[i + 2] : sp_box_nil();
+    /* a service name is looked up for the socket type asked for; the lookup can wait */
+    sp_int st = hint[1].tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(hint[1], 0);
+    sp_int port = 0;
+    if (argv[1].tag != SP_TAG_NIL) FX_UNLOCKED(port = sp_sock_port_arg_st(argv[1], st));
     sp_PolyArray *list;
     FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
     *out = sp_box_poly_array(list);
@@ -67,7 +70,7 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     /* Addrinfo.new(sockaddr[, family[, socktype[, protocol]]]): a packed sockaddr or an address array */
     sp_RbVal v[4];
     for (int i = 0; i < 4; i++) v[i] = i < argc ? argv[i] : sp_box_nil();
-    a = sp_addrinfo_from(v[0], v[1], v[2], v[3]);
+    FX_UNLOCKED_ROOT(a = sp_addrinfo_from(v[0], v[1], v[2], v[3]), SP_GC_ROOT(a));
   } else {
     return 0;
   }

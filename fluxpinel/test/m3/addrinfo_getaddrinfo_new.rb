@@ -19,3 +19,5 @@ end
 Addrinfo.singleton_class.prepend(Patch)
 p Addrinfo.getaddrinfo("token", 80).map(&:ip_address)
 p Addrinfo.getaddrinfo("127.0.0.1", 80, nil, :STREAM).map(&:ip_address)
+p Addrinfo.getaddrinfo("127.0.0.1", "80", nil, :STREAM).map(&:ip_port)
+p Addrinfo.new(["AF_INET", 80, "127.0.0.1", "127.0.0.1"], nil, Socket::SOCK_STREAM).inspect

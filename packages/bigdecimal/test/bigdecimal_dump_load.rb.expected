@@ -14,3 +14,5 @@ load failed: invalid character in the marshaled string
 invalid value for BigDecimal(): ""
 invalid value for BigDecimal(): ""
 invalid value for BigDecimal(): ""
+0.1e1
+no implicit conversion of Integer into String
