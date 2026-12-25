@@ -75,3 +75,4 @@ held cr neither: [[:undefined_conversion, "a", "\nb\r\xFFc"], [:invalid_byte_seq
 held cr again: [[:undefined_conversion, "", "😀\r😀a"], [:undefined_conversion, "", "\r😀a"], [:undefined_conversion, "\n", "a"], [:finished, "\n\na", ""]]
 held cr jis: [[:undefined_conversion, "\e$B$\"", "\nあ"], [:finished, "\e$B$\"\e(B\n\e$B$\"\e(B", ""]]
 held cr kana: [[:undefined_conversion, "\e(I6", "\nﾞ"], [:finished, "\e(I6\e(B\n\e(I^\e(B", ""]]
+insert after to_str: [nil, "X\nb", ""]

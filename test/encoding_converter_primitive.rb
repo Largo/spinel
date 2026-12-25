@@ -108,3 +108,12 @@ t("held cr neither") { held(C.new("UTF-8", "EUC-JP", universal_newline: true), "
 t("held cr again") { held(C.new("UTF-8", "EUC-JP", universal_newline: true), "\r\u{1F600}\u{1F600}\r\u{1F600}a") }
 t("held cr jis") { held(C.new("UTF-8", "ISO-2022-JP", universal_newline: true), "\u3042\r\u{1F600}\n\u3042") }
 t("held cr kana") { held(C.new("UTF-8", "CP50221", universal_newline: true), "\uFF76\r\u{1F600}\n\uFF9E") }
+# a to_str that moves the converter on before its String goes in
+class Mover
+  def initialize(c) = @c = c
+  def to_str
+    @c.convert("a\r")
+    "X"
+  end
+end
+t("insert after to_str") { c = C.new("UTF-8", "US-ASCII", universal_newline: true); [c.insert_output(Mover.new(c)), c.convert("b"), c.finish] }

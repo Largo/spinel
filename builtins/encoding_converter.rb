@@ -223,10 +223,10 @@ class Encoding::Converter
 
   def replacement=(string)
     s = Spinel__Econv.str_of(string)
-    state = __sp_opened[0]
+    __sp_opened
     begin
       @__sp_repl = __sp_own(s)
-      raise EncodingError if Spinel__Econv.insert(state, @__sp_repl).nil?
+      raise EncodingError if Spinel__Econv.insert(__sp_opened[0], @__sp_repl).nil?
     rescue EncodingError
       raise Encoding::UndefinedConversionError, "replacement character setup failed"
     end
@@ -296,9 +296,9 @@ class Encoding::Converter
   end
 
   def insert_output(string)
-    state = __sp_opened[0]
-    s = __sp_own(Spinel__Econv.str_of(string))
-    state = Spinel__Econv.insert(state, s)
+    __sp_opened
+    s = __sp_own(Spinel__Econv.str_of(string))   # (a to_str of the program can move the converter on)
+    state = Spinel__Econv.insert(__sp_opened[0], s)
     s.encode(@__sp_dst) if state.nil?   # (raises what the character is missing from)
     @__sp_at[0] = state
     nil
