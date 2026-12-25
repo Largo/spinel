@@ -2,6 +2,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_exc.h"
+#include "sp_exc_ctx.h"
 #include "sp_setjmp.h"
 #include <stdarg.h>
 #include <stdlib.h>
@@ -98,7 +99,7 @@ static void append(char **out, size_t *length, size_t *capacity, const char *tex
     }
     memcpy(*out + *length, text, n); *length += n; (*out)[*length] = 0;
 }
-static const char *format(const char *fmt, va_list args, size_t *bytes) {
+const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
     char *out = NULL; size_t length = 0, capacity = 0;
     append(&out, &length, &capacity, "", 0);
     for (const char *p = fmt; *p;) {
@@ -146,44 +147,48 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
             append(&out, &length, &capacity, text, sp_str_byte_len(text));
             continue;
         }
-        char piece[512]; int n;
-#define PIECE(arg) (star == 2 ? snprintf(piece, sizeof piece, spec, widths[0], widths[1], arg) : \
-                    star == 1 ? snprintf(piece, sizeof piece, spec, widths[0], arg) : snprintf(piece, sizeof piece, spec, arg))
+        char piece[512], *big = NULL; int n;
+        /* formats arg, into a buffer of the length it needs where piece is short */
+#define FORMAT(buf, size, arg) (star == 2 ? snprintf(buf, size, spec, widths[0], widths[1], arg) : \
+                                star == 1 ? snprintf(buf, size, spec, widths[0], arg) : snprintf(buf, size, spec, arg))
+#define PIECE(type, value) do { type v_ = (value); n = FORMAT(piece, sizeof piece, v_); \
+        if (n >= (int)sizeof piece) { big = malloc((size_t)n + 1); if (!big) abort(); n = FORMAT(big, (size_t)n + 1, v_); } } while (0)
         switch (conversion) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
-            if (size_t_arg) n = PIECE(va_arg(args, size_t));
-            else if (longs >= 2) n = PIECE(va_arg(args, long long));
-            else if (longs == 1) n = PIECE(va_arg(args, long));
-            else { (void)short_arg; n = PIECE(va_arg(args, int)); }
+            if (size_t_arg) PIECE(size_t, va_arg(args, size_t));
+            else if (longs >= 2) PIECE(long long, va_arg(args, long long));
+            else if (longs == 1) PIECE(long, va_arg(args, long));
+            else { (void)short_arg; PIECE(int, va_arg(args, int)); }
             break;
         case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
-            n = longs >= 2 ? PIECE(va_arg(args, long double)) : PIECE(va_arg(args, double)); break;
+            if (longs >= 2) PIECE(long double, va_arg(args, long double)); else PIECE(double, va_arg(args, double));
+            break;
         case 's': {
             const char *text = va_arg(args, const char *);
-            n = PIECE(text ? text : "(null)");
-            if (text && n >= (int)sizeof piece && !star && spec_length == 2) { append(&out, &length, &capacity, text, strlen(text)); continue; }
+            PIECE(const char *, text ? text : "(null)");
             break;
         }
-        case 'p': n = PIECE(va_arg(args, void *)); break;
+        case 'p': PIECE(void *, va_arg(args, void *)); break;
         default: sp_raise_cls("ArgumentError", "invalid exception format");
         }
 #undef PIECE
-        if (n < 0) sp_raise_cls("ArgumentError", "invalid exception format");
-        if (bytes && n >= (int)sizeof piece)
-            sp_raise_cls("ArgumentError", "rb_sprintf field too long");
-        if (n >= (int)sizeof piece) n = (int)sizeof piece - 1;
-        append(&out, &length, &capacity, piece, (size_t)n);
+#undef FORMAT
+        if (n < 0) { free(big); sp_raise_cls("ArgumentError", "invalid exception format"); }
+        append(&out, &length, &capacity, big ? big : piece, (size_t)n);
+        free(big);
     }
     if (bytes) *bytes = length;
     char *s = sp_str_alloc(length);
     memcpy(s, out, length + 1); free(out);
     return s;
 }
-VALUE rb_sprintf(const char *fmt, ...) {
+/* weak: Fluxpinel has its own (fluxpinel/src/cext_api.c), which takes the
+   conversions refused here */
+SP_WEAK VALUE rb_sprintf(const char *fmt, ...) {
     size_t bytes;
     va_list args;
     va_start(args, fmt);
-    const char *s = format(fmt, args, &bytes);
+    const char *s = sp_cext_format(fmt, args, &bytes);
     va_end(args);
     SP_GC_ROOT_STR(s);
     return rb_str_new(s, (long)bytes);
@@ -191,14 +196,14 @@ VALUE rb_sprintf(const char *fmt, ...) {
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args, NULL); va_end(args);
+    const char *message = sp_cext_format(fmt, args, NULL); va_end(args);
     SP_GC_ROOT_STR(message);
     rb_exc_raise(new_exception(name, message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 void rb_warn(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args, NULL); va_end(args);
+    const char *message = sp_cext_format(fmt, args, NULL); va_end(args);
     fprintf(stderr, "warning: %s\n", message);
 }
 void rb_warning(const char *fmt, ...) { (void)fmt; }
@@ -221,17 +226,23 @@ void rb_set_errinfo(VALUE value) {
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
+    /* The body hands values out through the struct `argument` points to, and
+       the caller, or rb_ensure's cleanup, reads them once the body is left:
+       its pins stay until the C call that took them returns. They hold the
+       result too, which goes back as it came: it may be no VALUE but a
+       pointer of the body's own. */
     sp_cext_arena_mark checkpoint = sp_cext_arena_snapshot();
+    checkpoint.handles = SP_CEXT_KEEP_PINS;
     jmp_buf frame;
     if (setjmp(frame) == 0) {
         sp_exc_arm(frame);
+        sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
         VALUE result = body(argument);
-        sp_RbVal returned = sp_cext_rbval(result);
         sp_exc_disarm();
         sp_cext_arena_restore(checkpoint);
         sp_gc_nroots = roots;
         if (state) *state = 0;
-        return sp_cext_value(returned);
+        return result;
     }
     const char *cls = sp_exc_cur_cls(), *message = sp_exc_cur_msg();
     sp_Exception *object = sp_exc_cur_obj();
@@ -251,13 +262,13 @@ VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE e
     int state;
     VALUE result = rb_protect(body, arg, &state);
     VALUE raised = errinfo;
-    sp_RbVal saved = sp_cext_rbval(raised), returned = sp_cext_rbval(result);
-    SP_GC_ROOT_RBVAL(saved); SP_GC_ROOT_RBVAL(returned);
+    sp_RbVal saved = sp_cext_rbval(raised);
+    SP_GC_ROOT_RBVAL(saved);
     int handled = state ? sp_cext_handled_push(exception(raised)) : -1;
     ensure(ensure_arg); /* An exception here supersedes the body's exception. */
     if (handled >= 0) sp_cext_handled_restore(handled);
     if (state) rb_exc_raise(sp_cext_value(saved));
-    return sp_cext_value(returned);
+    return result;
 }
 static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE),
                     VALUE handler_arg, VALUE klass, va_list *classes) {
@@ -274,6 +285,8 @@ static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VAL
         va_end(*classes);
     }
     else matches = state != 8 && sp_exc_is_a(e, class_name(klass));
+    /* a jump of the host through the C frames (break, throw) is no error to rescue */
+    { extern const char *sp_cext_pass_cls; if (sp_cext_pass_cls && sp_exc_is_a(e, sp_cext_pass_cls)) matches = 0; }
     if (matches) {
         int handled = sp_cext_handled_push(e);
         result = handler ? handler(handler_arg, errinfo) : Qnil;
@@ -306,7 +319,7 @@ void rb_bug(const char *fmt, ...) {
 }
 void rb_fatal(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args, NULL); va_end(args);
+    const char *message = sp_cext_format(fmt, args, NULL); va_end(args);
     sp_raise_cls("fatal", message);
 }
 #endif /* SP_CEXT: do not export rb_* symbols into a host CRuby extension. */

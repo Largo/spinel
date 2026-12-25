@@ -24,12 +24,19 @@ module CextRecord
   MAKE_ENV = {"MAKEFLAGS" => nil, "MFLAGS" => nil, "MAKELEVEL" => nil}.freeze
   # Only deterministic libc helpers are allowed in this initial subset. In
   # particular getenv/environ, files, clocks, dynamic loading and process APIs
-  # cannot be reached even through a local helper in Init.
-  LIBC = %w[malloc calloc realloc free memcpy memmove memset memcmp strlen
+  # cannot be reached even through a local helper in Init. The names from
+  # bcmp on are the ones an optimizing compiler puts in place of the others
+  # (clang's bcmp for a memcmp tested against zero, gcc's stpcpy for a strcpy
+  # whose end is used, Darwin's bzero and memset_pattern for a fill loop); one
+  # only some C libraries have is a library's own elsewhere (`libs:`).
+  LIBC = [*%w[malloc calloc realloc free memcpy memmove memset memcmp strlen
             strcmp strncmp strcpy strncpy strcat strchr strrchr strstr
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
-            __chkstk_darwin].freeze
+            __chkstk_darwin
+            bcmp bzero stpcpy __stpcpy_chk],
+          *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
+          *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # Match C tokens after preprocessing, not source-text strings/comments.
   TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*|[^\s]/m
@@ -340,7 +347,7 @@ module CextRecord
     raise Refusal,'invalid native initializer import' unless init_imports.all? { |symbol| symbol.match?(/\A[A-Za-z_][A-Za-z_0-9]*\z/) }
     raise Refusal,'native initializer imports require explicit libraries' if !init_imports.empty? && (libs.nil? || libs.empty?)
     Dir.mktmpdir("spinel-cext-record-") do |dir|
-      flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
+      flags = ["-std=c11", "-O2", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
       objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
       sources.each_with_index do |source, i|

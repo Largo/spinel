@@ -30,7 +30,8 @@ struct FxClass;
    method of the name, which an entry carries for its visibility only
    (`private :first` in a reopened Array, `private_class_method :new`). */
 typedef enum { FX_M_DEF, FX_M_READER, FX_M_WRITER, FX_M_FFI, FX_M_ENTRY, FX_M_EXTM, FX_M_PROC, FX_M_BUILTIN,
-               FX_M_UNDEF } FxMethodKind;
+               FX_M_UNDEF, FX_M_CEXT } FxMethodKind;
+/* FX_M_CEXT: a C function of an extension that a require loaded (cext.c) */
 /* FX_M_EXTM: a method of a class of the kernel, called by name through the
    table of --ext-class (sp_ext_send, host.c) */
 /* FX_M_UNDEF: an undef of the name in this class; a lookup that reaches it
@@ -80,7 +81,9 @@ typedef struct {
   unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
   int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
-  int argc;                   /* FX_M_EXTM: the arity of the row of the table */
+  int argc;                   /* FX_M_EXTM: the arity of the row of the table; FX_M_CEXT: the arity that
+                                 rb_define_method gave (-1 argc and argv, -2 an Array) */
+  void *cfn;                  /* FX_M_CEXT: the C function */
   void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
                                  (an alias of one); FX_NO_SYM for the method of its own name */
@@ -118,6 +121,7 @@ typedef struct {
   sp_RbVal value;         /* marked by the globals hook */
   const char *autoload;   /* the file that defines it, until a read loads it */
   int loading;            /* the file runs now: the constant is not defined yet */
+  sp_thread *loader;      /* the thread whose read runs the file, until the file ends */
   int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
                              and stays marked once its file defines it */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
@@ -159,6 +163,7 @@ typedef struct FxClass {
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
   int is_module;
+  int by_program;                   /* a class or module statement, or Class.new and its kin, of the program made it */
   struct FxClass *super;          /* NULL for BasicObject and for a module */
   struct FxClass *lexical;        /* the class or module around the first body: the
                                        lexical scope of a frame that has no nest of
@@ -217,6 +222,9 @@ typedef struct FxClass {
   struct FxClass *meta;           /* the singleton class of this class, once asked */
   struct FxClass *mod_class;      /* for an instance of a Module subclass: its class; NULL otherwise */
   struct FxClass *wrapof;         /* the singleton class of the self of a wrapped load: its wrap module */
+  unsigned char cext;               /* an instance can wrap a C pointer of an extension (cext.c) */
+  unsigned char cext_noalloc;       /* rb_undef_alloc_func: allocate is a TypeError */
+  void *cext_alloc;                 /* rb_define_alloc_func: the C allocator of an instance */
 } FxClass;
 
 #define FX_REC_STRUCT 1
@@ -263,6 +271,18 @@ typedef struct {
                                      block literal now (FxBlock.call); 0 for none */
 } FxTrace;
 
+/* A C function of an extension that runs (cext.c): what rb_call_super,
+   rb_block_given_p and rb_scan_args ask of its call. */
+typedef struct FxCextFrame {
+  const FxMethod *m;
+  const struct FxEntry *at;
+  unsigned gen;
+  sp_RbVal self;
+  const struct FxBlock *blk;
+  int kw;
+  struct FxCextFrame *outer;
+} FxCextFrame;
+
 /* a Time <=> b that asked b <=> Time, innermost first (fx_time_invcmp) */
 typedef struct FxInvCmp { const void *a, *b; struct FxInvCmp *prev; } FxInvCmp;
 
@@ -277,6 +297,7 @@ typedef struct FxFrameStack {
   int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
+  FxCextFrame *cext;              /* the innermost C function of an extension that runs */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -418,6 +439,7 @@ typedef struct {
                                 while $LOADED_FEATURES names its real path (fx_source_held).
                                 3: a library CRuby has before the program, loaded while the list
                                 was frozen. A file that raised is not loaded. */
+  sp_thread *loader;         /* the thread that runs the file while loaded is 1 */
   struct {                   /* the refinements that `using` made active in this
                                 file, newest last: a call at a byte in
                                 [from, to) sees r */
@@ -563,12 +585,15 @@ static inline void fx_strs_insert(sp_StrArray *a, sp_int i, const char *s) {
 }
 
 /* fx_tu.c: FX_UNLOCKED keeps the call state of this thread over a wait */
+static const void *fx_flagged_kw;   /* walk.c */
 static void fx_park_save(FxPark *p) {
+  p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
   p->vcall = L.vcall;
   p->mm_why = L.mm_why;
 }
 static void fx_park_restore(const FxPark *p) {
+  fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
   L.vcall = p->vcall;
   L.mm_why = p->mm_why;
@@ -888,6 +913,17 @@ static void fx_start(void);
 static void fx_host_init(void);
 static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv);
 static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+/* cext.c: the C extensions of gems. FX_CEXT 0 is a build with none. */
+#ifndef FX_CEXT
+#define FX_CEXT 0
+#endif
+static sp_RbVal fx_cext_invoke(const FxMethod *m, const struct FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                               const FxBlock *blk);
+static sp_RbVal fx_cext_allocate(FxClass *k);
+static int fx_cext_require(const char *name, int is_path);
+static int fx_cext_require_built(const char *name);
+static void fx_cext_mark(void);
+static sp_RbVal fx_cext_block_step(void *ctx, int argc, sp_RbVal *argv);
 
 /* load.c */
 static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const char *name, int argc,
@@ -987,6 +1023,8 @@ static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 static const char *fx_exe_real;
 static void fx_autoload_ran(const char *path);
 static int fx_autoload_provided(const char *path);
+static int fx_loaded_wait(int (*held)(const char *), const char *path);
+static int fx_running_elsewhere(void);
 static void fx_feats_mark(void);
 static int fx_lib_in(const char *name, const char *const *list);
 static int fx_feature_in_path(const char *path);
@@ -1044,6 +1082,7 @@ static sp_RbVal fx_class_cmp_int(sp_RbVal c);   /* array.c */
 static __attribute__((noreturn)) void fx_range_expected(sp_RbVal g);   /* object.c */
 static int fx_is_kernel_object(sp_RbVal v);
 static int fx_basic_only(sp_RbVal r, const char *name);
+static __attribute__((noreturn)) void fx_key_missing(sp_RbVal r, sp_RbVal key);
 static sp_int fx_identity_hash(sp_RbVal v);
 static int fx_kernel_after(const FxClass *c, const FxMethod *m);
 static int fx_unknown_builtin(const char *name);

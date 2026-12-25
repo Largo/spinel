@@ -368,7 +368,7 @@ module URI
     # for file and postgres URIs, as "file:///etc"), a default port left
     # off, and a "/" between an authority and a relative path.
     def to_s
-      s = String.new
+      s = +""
       s << "#{@scheme}:" unless @scheme.nil?
       if @opaque.nil?
         s << "//" if !@host.nil? || @scheme == "file" || @scheme == "postgres"
@@ -884,7 +884,7 @@ module URI
     end
 
     def to_s
-      s = String.new
+      s = +""
       s << "#{@scheme}://"
       s << "#{@userinfo}@" unless @userinfo.nil?
       s << @host.to_s
@@ -1108,7 +1108,7 @@ module URI
     # header added), the other headers capitalized, a blank line, the body.
     def to_mailtext
       to_line = URI.decode_www_form_component(to)
-      head = String.new
+      head = +""
       body = ""
       headers.each do |x|
         case x[0]
@@ -1371,7 +1371,7 @@ module URI
   def self.encode_component(str, plus)
     b = str.to_s.b
     n = b.bytesize
-    out = String.new
+    out = +""
     run = 0
     i = 0
     while i < n
@@ -1713,7 +1713,7 @@ module URI
     def escape(str, unsafe = regexp[:UNSAFE])
       unsafe = Regexp.new("[#{Regexp.quote(unsafe)}]") unless unsafe.is_a?(Regexp)
       str.gsub(unsafe) { |us|
-        out = String.new
+        out = +""
         us.each_byte { |b|
           out << 37
           out << FORM_HEX.getbyte(b >> 4)
@@ -2064,7 +2064,7 @@ module URI
     end
     b = s.b
     n = b.bytesize
-    out = String.new
+    out = +""
     run = 0
     i = 0
     while i < n
@@ -2091,7 +2091,7 @@ module URI
     return nil unless v
     b = v.to_str.delete("\t\r\n").b
     n = b.bytesize
-    out = String.new
+    out = +""
     run = 0
     i = 0
     while i < n

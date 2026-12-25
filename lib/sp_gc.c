@@ -107,6 +107,7 @@ int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;
 int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) = NULL;
 sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h) = NULL;
 void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b) = NULL;
+sp_bool (*sp_time_user_eq_fn)(void *a, void *b) = NULL;
 int (*sp_blank_slate_fn)(int cls_id, const char *m) = NULL;
 int (*sp_cls_visible_fn)(int cls_id) = NULL;
 int (*sp_cls_reopen_fn)(int bid) = NULL;
@@ -254,6 +255,23 @@ static void sp_gc_verify_snapshot(void){ sp_gc_vsnap_n=0;
    least the header. */
 static int sp_gc_hdr_is_static(const sp_gc_hdr *h){ return h->size == 0 && h->frozen && h->pinned && h->old && !h->scan && !h->finalize; }
 static int sp_gc_obj_registered(sp_gc_hdr *h){ if(sp_slab_owns(h))return sp_slab_is_live(h); if(sp_gc_hdr_is_static(h))return 1; uintptr_t hv=(uintptr_t)h; size_t lo=0,hi=sp_gc_vsnap_n; while(lo<hi){ size_t m=lo+(hi-lo)/2; uintptr_t x=(uintptr_t)sp_gc_vsnap[m]; if(x==hv)return 1; if(x<hv)lo=m+1; else hi=m; } return 0; }
+#ifdef SP_CEXT
+/* Mark p if it is an object, for a word C gave that may be a pointer of its
+   own: decided by address alone, nothing at p is read before. From a scan
+   function only, where the lists hold still. The slab answers for what it
+   holds; a larger object is looked up in the lists. */
+static int sp_gc_list_holds(const sp_gc_hdr *h,const sp_gc_hdr *want){ for(;h;h=SP_GC_NEXT(h))if(h==want)return 1; return 0; }
+void sp_gc_mark_maybe(void *p){
+  const sp_gc_hdr *want=(const sp_gc_hdr *)((uintptr_t)p-sizeof(sp_gc_hdr)); int found=sp_slab_object_at(want);
+#ifdef SP_THREADS
+  { int n=sp_active_workers; if(n<1)n=1; if(n>SP_MAX_WORKERS)n=SP_MAX_WORKERS; for(int i=0;i<n&&!found;i++)found=sp_gc_list_holds(sp_gc_wslot[i].young,want); }
+#else
+  if(!found)found=sp_gc_list_holds(sp_gc_heap,want);
+#endif
+  if(!found&&!sp_gc_minor)found=sp_gc_list_holds(sp_gc_old_heap,want);   /* (a minor collection keeps every old object) */
+  if(found)sp_gc_mark(p);
+}
+#endif
 /* Verify diagnostics: which phase/slot the bad pointer came from. */
 int sp_gc_verify_on(void) { return sp_gc_verify; }
 const char *sp_gc_dbg_phase = "?";
@@ -1760,13 +1778,16 @@ static void sp_gc_collect_body(void){
              !sp_gc_age_on;
 #ifdef SP_CEXT
   /* TypedData mark/free callbacks are extension code. Run them on the
-     collector under CXL, rather than on parallel marker/sweeper threads. */
-  conc = 0;
-  sp_gc_par_mark_on = 0;
-
+     collector under CXL, rather than on parallel marker/sweeper threads.
+     Until the first handle there is no such object (the interpreter links
+     this archive for every program, and few load an extension). */
+  if (sp_gc_mark_cext_hook) {
+    conc = 0;
+    sp_gc_par_mark_on = 0;
 #ifdef SP_THREADS
-  sp_gc_par_sweep_hook = NULL;
+    sp_gc_par_sweep_hook = NULL;
 #endif
+  }
 #endif
   sp_gc_conc_promote = conc;
   sp_gc_mk_bytes = 0; sp_gc_mk_young_bytes = 0;

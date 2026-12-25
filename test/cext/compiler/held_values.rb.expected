@@ -1,0 +1,6 @@
+[:wide, 0]
+[:float, 0]
+[:regexp, 0]
+[:string, 0]
+["a0 made in the body", "b0 made in the body, seen by the cleanup", ["c0 made in the body", "c0 made in the body, seen by the cleanup"], "d0 made under a catch", "e0 made under a catch"]
+["a9 made in the body", "b9 made in the body, seen by the cleanup", ["c9 made in the body", "c9 made in the body, seen by the cleanup"], "d9 made under a catch", "e9 made under a catch"]

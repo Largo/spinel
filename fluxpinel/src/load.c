@@ -1177,6 +1177,28 @@ static void fx_running_remove(const FxSource *s) {
     }
 }
 
+/* The thread that runs the file for which fx_source_held or fx_feature_running answered 1; NULL for a file that ran */
+static const sp_thread *fx_held_by;
+
+/* The answer of held(path), one of the lookups below, once no other thread
+   runs the file: a require or an autoload waits for its end, as in CRuby. When
+   the file raised there, the answer is 0, and the caller runs it. */
+static int fx_loaded_wait(int (*held)(const char *), const char *path) {
+  int r;
+  do {
+    fx_held_by = NULL;
+    r = held(path);
+  } while (r && fx_held_by && fx_loader_wait(fx_held_by));
+  return r;
+}
+
+/* Whether a thread other than the running one runs a file */
+static int fx_running_elsewhere(void) {
+  for (int i = 0; i < fx_nrunning; i++)
+    if (fx_running[i]->loader != sp_Thread_current()) return 1;
+  return 0;
+}
+
 /* Whether a require of real runs nothing: the file runs now (a require of
    it from inside it), or it ran and $LOADED_FEATURES names it. */
 static int fx_source_held(const char *real) {
@@ -1186,7 +1208,10 @@ static int fx_source_held(const char *real) {
   for (int i = fx_path_index_first(&fx_sources_index, real); i >= 0; i = fx_sources_index.next[i]) {
     const FxSource *s = L.sources[i];
     if (!s->loaded || strcmp(s->real, real)) continue;
-    if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return 1;
+    if (s->loaded != 2 || fx_feature_listed(feats, s->path)) {
+      if (s->loaded == 1) fx_held_by = s->loader;
+      return 1;
+    }
   }
   return 0;
 }
@@ -1266,7 +1291,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     }
 #endif
   /* a listed feature path answers false whatever file it names now (a link retargeted since) */
-  if (fx_source_held(real) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
+  if (fx_loaded_wait(fx_source_held, real) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
     free(feature);
     free(real);
     return 0;
@@ -1294,6 +1319,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   if (err) fx_raise_syntax(err, feature ? feature : real);
   s->file = 1;
   s->loaded = 1;
+  s->loader = sp_Thread_current();
   fx_running_add(s);
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
@@ -1379,6 +1405,9 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
     }
     size_t sl = strlen(shown);
     if (sl > 3 && !strcmp(shown + sl - 3, ".rb")) shown = sp_sprintf("%.*s", (int)(sl - 3), shown);
+    /* the C extension of a gem, built for Fluxpinel (cext.c) */
+    int cx = fx_cext_require(path, 1);
+    if (cx >= 0) return sp_box_bool(cx);
     sp_raise_load_error(shown);
   }
   /* the path that $LOADED_FEATURES lists: a relative path from the real
@@ -1745,11 +1774,38 @@ static void fx_gem_of_feature(const char *feature) {
   }
   free(buf);
 }
+static int fx_feature_running(const char *feat);
 static sp_RbVal fx_require_lib_run(const char *name);
 static sp_RbVal fx_require_lib(const char *name) {
   sp_RbVal r = fx_require_lib_run(name);
   fx_gem_of_feature(name);
   return r;
+}
+
+/* Whether a library of Fluxpinel or of spinel that has run, or runs now,
+   provides the feature: a directory that $LOAD_PATH got since (the rexml
+   gem, which another gem activated) does not load it a second time, over
+   the first. Their directories are as the last ones of $LOAD_PATH, which
+   CRuby asks for a loaded feature before it looks for a file. */
+static int fx_feature_bundled(const char *name) {
+  if (name[0] == '/' || name[0] == '.' || name[0] == '~') return 0;
+  sp_StrArray *feats = sp_get_loaded_features();
+  size_t l = strlen(name), top = strcspn(name, "/");
+  if (l > 3 && !strcmp(name + l - 3, ".rb")) l -= 3;
+  if (top > l) top = l;
+  const char *at[2] = { NULL, NULL };
+  SP_GC_ROOT_STR(at[0]);
+  SP_GC_ROOT_STR(at[1]);
+  at[0] = sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)l, name);
+  at[1] = sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)top, name, (int)l, name);
+  for (int i = 0; feats && i < 2; i++) {
+    if (fx_feature_listed(feats, at[i]) || fx_feature_running(at[i])) return 1;
+    char *real = fx_path_embedded(at[i]) ? NULL : realpath(at[i], NULL);
+    int had = real && strcmp(real, at[i]) && (fx_feature_listed(feats, real) || fx_feature_running(real));
+    free(real);
+    if (had) return 1;
+  }
+  return 0;
 }
 
 static sp_RbVal fx_require_lib_run(const char *name) {
@@ -1758,7 +1814,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
                                          "io/wait", "rbconfig", "rubygems", "rubygems/version", "rubygems/requirement",
                                          "rubygems/platform", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
-  if (fx_feature_in_path(name)) return sp_box_bool(0);
+  if (fx_loaded_wait(fx_feature_in_path, name) || fx_loaded_wait(fx_feature_bundled, name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1769,6 +1825,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
      time, whose package is a stub (forwardable) */
   char *own = fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name));
   if (own) {
+    int cx = fx_cext_require_built(name);
+    if (cx >= 0) {
+      free(own);
+      return sp_box_bool(cx);
+    }
     if (!fx_load_once(own, NULL)) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1799,6 +1860,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pp.rb"), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
+    /* psych: an object of a class of the program from the tag !ruby/object (lib/fluxpinel/psych.rb) */
+    if (ran && !strcmp(name, "psych")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/psych.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
     if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
     /* json, strscan: the error classes the runtime raises by name, as constants of the package's module */
@@ -1849,6 +1912,11 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     return sp_box_bool(0);
   }
   if (fx_feature_given_lib(name)) return sp_box_bool(0);
+  {
+    /* the C extension of a gem, built for Fluxpinel (cext.c) */
+    int cx = fx_cext_require(name, name[0] == '/');
+    if (cx >= 0) return sp_box_bool(cx);
+  }
   const char *gem = fx_gem_lib_find(name);
   if (gem) {
     fx_strs_push(sp_get_load_path(), gem);
@@ -1864,7 +1932,10 @@ static sp_RbVal fx_require_lib_run(const char *name) {
 /* Whether a require runs the file of the feature now. */
 static int fx_feature_running(const char *feat) {
   for (int i = fx_nrunning - 1; i >= 0; i--)
-    if (!strcmp(fx_running[i]->path, feat) || !strcmp(fx_running[i]->real, feat)) return 1;
+    if (!strcmp(fx_running[i]->path, feat) || !strcmp(fx_running[i]->real, feat)) {
+      fx_held_by = fx_running[i]->loader;
+      return 1;
+    }
   return 0;
 }
 
@@ -2085,10 +2156,9 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   }
   int rel = FX_IS("require_relative");
   if (!(rel || FX_IS("require")) || argc != 1) return 0;
-  if (!fx_is_string(argv[0]))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                         argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-  const char *arg = sp_poly_recv_s(argv[0], name);
+  /* a Pathname, or another object with to_path or to_str, names the file as a String does */
+  const char *arg = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(arg);
   if (!rel && !(arg[0] == '/' || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)))
     *out = fx_require_lib(arg);
   else
@@ -2113,19 +2183,24 @@ static void fx_require_exact(const char *path) {
 
 #undef FX_IS
 
-/* Whether the class or module k is one of a package of spinel or of lib/
-   of Fluxpinel: a native class, or one with a method from those files. */
+/* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
+static int fx_library_code(const pm_node_t *n) {
+  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  const char *path = fx_source_of(n)->real;
+  for (int d = 0; path && d < 3; d++)
+    if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+  return 0;
+}
+
+/* Whether the class or module k is one of those files: a native class, or
+   one with a method from there. */
 static int fx_library_class(const FxClass *k) {
   if (k->native) return 1;
   const FxMethodTable *tables[] = { &k->methods, &k->smethods };
-  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
   for (int t = 0; t < 2; t++)
     for (int i = 0; i < tables[t]->n; i++) {
       const FxMethod *m = tables[t]->items[i];
-      if (m->kind != FX_M_DEF || !m->def) continue;
-      const char *path = fx_source_of(&m->def->base)->real;
-      for (int d = 0; path && d < 3; d++)
-        if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+      if (m->kind == FX_M_DEF && m->def && fx_library_code(&m->def->base)) return 1;
     }
   return 0;
 }

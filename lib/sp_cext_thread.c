@@ -95,7 +95,8 @@ static void io_signal_init(void) {
 static void io_unblock(void *data) { pthread_kill(*(pthread_t *)data,SIGVTALRM); }
 static pthread_once_t cxl_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t cxl;
-static SP_TLS unsigned cxl_depth;
+SP_TLS unsigned sp_cext_cxl_depth;   /* a checkpoint reads it (lib/sp_cext.c, sp_cext_call_enter) */
+#define cxl_depth sp_cext_cxl_depth
 static void cxl_init(void) {
     pthread_mutexattr_t attr;
     if (pthread_mutexattr_init(&attr) ||
@@ -117,6 +118,14 @@ void sp_cext_unlock(void) {
     if (!cxl_depth) abort();
     if (!--cxl_depth && pthread_mutex_unlock(&cxl)) abort();
 }
+/* The child of a fork leaves the lock that sp_sched_fork took: its one thread
+ * has another id than the owner of the mutex, which an unlock would refuse, so
+ * the mutex is made again. */
+void sp_cext_unlock_fork_child(void) {
+    if (!cxl_depth) abort();
+    cxl_init();
+    if (--cxl_depth && pthread_mutex_lock(&cxl)) abort();
+}
 unsigned sp_cext_lock_depth(void) { return cxl_depth; }
 unsigned sp_cext_lock_suspend(void) {
     unsigned depth = cxl_depth;
@@ -134,11 +143,28 @@ void sp_cext_lock_resume(unsigned depth) {
 #else
 void sp_cext_lock(void) {}
 void sp_cext_unlock(void) {}
+void sp_cext_unlock_fork_child(void) {}
 unsigned sp_cext_lock_depth(void) { return 0; }
 unsigned sp_cext_lock_suspend(void) { return 0; }
 void sp_cext_lock_resume(unsigned depth) { (void)depth; }
 #endif
 
+/* The lock depth that the innermost rb_thread_call_without_gvl of this
+ * thread gave up, for a call back into Ruby from its function. */
+static SP_TLS unsigned nogvl_depth;
+static SP_TLS int nogvl_running;
+void *rb_thread_call_with_gvl(void *(*function)(void *), void *data) {
+    if (!nogvl_running) return function(data);
+    unsigned depth = nogvl_depth;
+    nogvl_running = 0;
+    sp_native_leave();
+    sp_cext_lock_resume(depth);
+    void *result = function(data);
+    nogvl_depth = sp_cext_lock_suspend();
+    sp_native_enter();
+    nogvl_running = 1;
+    return result;
+}
 void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
                                   rb_unblock_function_t *unblock, void *unblock_data) {
     void *result = NULL;
@@ -162,9 +188,13 @@ void *rb_thread_call_without_gvl(void *(*function)(void *), void *data,
     (void)unblock; (void)unblock_data;
 #endif
     if (run) {
+        unsigned outer_depth = nogvl_depth;
+        int outer_running = nogvl_running;
+        nogvl_depth = depth; nogvl_running = 1;
         sp_native_enter();
         result = function(data);
         sp_native_leave();
+        nogvl_depth = outer_depth; nogvl_running = outer_running;
 #ifdef SP_THREADS
         sp_cext_native_unregister();
 #endif

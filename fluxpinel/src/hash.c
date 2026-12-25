@@ -392,10 +392,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_PolyPolyHash_has_key(h, argv[0])) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
     if (blk) { *out = fx_y1(blk, argv[0]); return 1; }
     if (argc == 2) { *out = argv[1]; return 1; }
-    /* KeyError#receiver and #key: the runtime keeps them for the raise */
-    sp_exc_stage_recv(r);
-    sp_exc_stage_key(argv[0]);
-    sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
+    fx_key_missing(r, argv[0]);
   }
   /* fetch_values: fetch of each key; the block gets a missing key */
   if (FX_IS("fetch_values")) {
@@ -411,9 +408,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
         if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
         sp_PolyArray_push(a, y);
       } else {
-        sp_exc_stage_recv(r);
-        sp_exc_stage_key(argv[i]);
-        sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[i])));
+        fx_key_missing(r, argv[i]);
       }
     }
     *out = sp_box_poly_array(a);
@@ -549,6 +544,21 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       *out = name[0] == 's' ? s : n == 0 ? sp_box_nil() : sp_poly_arr_get(s, name[1] == 'i' ? 0 : n - 1);
       return 1;
     }
+  }
+  /* methods of Enumerable with a count or a start value, and uniq: the
+     Array of the pairs takes them */
+  int first = FX_IS("first");
+  if (first && argc > 1)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..1)", argc));
+  if (!argc && (FX_IS("take") || FX_IS("drop")))
+    sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");
+  if (!blk && (FX_IS("take") || FX_IS("drop") || (argc == 0 && FX_IS("uniq")) ||
+               (argc == 1 && (first || FX_IS("min") || FX_IS("max") || FX_IS("sum"))))) {
+    sp_RbVal a = sp_box_poly_array(fx_seq_array(r));
+    SP_GC_ROOT_RBVAL(a);
+    /* (Enumerable#first is worded as take, Array#first is not) */
+    *out = fx_send(a, first ? "take" : name, argc, argv);
+    return 1;
   }
   if (argc == 1 && !blk && FX_IS("default=")) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
