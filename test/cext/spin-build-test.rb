@@ -46,4 +46,42 @@ Dir.mktmpdir('spinel-spin-cext-') do |project|
   out, error, status = Open3.capture3(env, spin, 'run', 'main', chdir: project)
   raise "cached spin run failed: #{out}#{error}" unless status.success? && out.lines.last == "80\n"
 end
-puts 'spin C extension build: declarations, threaded linking and cached run passed'
+# A dependency laid out as RubyGems lays a gem out: lib/ is where its require
+# paths start, and its extension comes from ext/**/extconf.rb.
+Dir.mktmpdir('spinel-spin-gem-') do |dir|
+  project = File.join(dir, 'app'); gem = File.join(dir, 'counted')
+  FileUtils.mkdir_p([File.join(project, 'bin'), File.join(gem, 'lib/counted'), File.join(gem, 'ext/counted')])
+  File.write(File.join(gem, 'lib/counted.rb'), <<~RUBY)
+    require "counted/version"
+    require "counted/counted"
+    module Counted
+      def self.twice(text) = 2 * vowels(text)
+    end
+  RUBY
+  File.write(File.join(gem, 'lib/counted/version.rb'), "module Counted\n  VERSION = \"1.2.3\"\nend\n")
+  File.write(File.join(gem, 'ext/counted/extconf.rb'), <<~RUBY)
+    require "mkmf"
+    have_func("rb_str_new_cstr") or abort "no rb_str_new_cstr"
+    create_makefile("counted/counted")
+  RUBY
+  File.write(File.join(gem, 'ext/counted/counted.c'), <<~C)
+    #include <ruby.h>
+    #ifndef HAVE_RB_STR_NEW_CSTR
+    #error "the extconf's checks did not reach the source"
+    #endif
+    static VALUE vowels(VALUE self, VALUE text) {
+      const char *s = StringValueCStr(text);
+      int n = 0;
+      for (; *s; s++) if (strchr("aeiou", *s)) n++;
+      return INT2NUM(n);
+    }
+    void Init_counted(void) { rb_define_module_function(rb_define_module("Counted"), "vowels", vowels, 1); }
+  C
+  File.write(File.join(project, 'spin.toml'), "[package]\nname = \"app\"\n[dependencies]\ncounted = { path = \"../counted\" }\n")
+  File.write(File.join(project, 'bin/app.rb'), "require \"counted\"\np Counted::VERSION, Counted.vowels(\"banana\"), Counted.twice(\"tree\")\n")
+  env = {'SPIN_NATIVE_CACHE' => File.join(dir, 'cache')}
+  out, error, status = Open3.capture3(env, File.join(ROOT, 'bin/spin'), 'run', chdir: project)
+  raise "a gem's directory as a dependency: #{out}#{error}" unless status.success?
+  raise "a gem's directory as a dependency: wrong output #{out}" unless out.end_with?("\"1.2.3\"\n3\n4\n")
+end
+puts 'spin C extension build: declarations, threaded linking, cached run and a gem as a dependency passed'
