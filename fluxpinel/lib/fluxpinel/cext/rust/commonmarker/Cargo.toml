@@ -1,0 +1,25 @@
+[package]
+name = "fluxpinel_commonmarker"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+# The same libraries, in the same versions (the gem's Cargo.lock is copied in
+# at build time), as the gem commonmarker uses.
+[dependencies]
+syntect = { version = "5.3", default-features = false, features = [
+    "default-themes",
+    "plist-load",
+] }
+comrak = { version = "1.2", default-features = false, features = [
+    "attributes",
+    "shortcodes",
+    "syntect-onig",
+] }
+
+[lib]
+name = "fluxpinel_commonmarker"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "unwind"
