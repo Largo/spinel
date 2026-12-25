@@ -3,7 +3,7 @@
 #
 # Usage: ruby test/db/run.rb FLUXPINEL [ADAPTER...]
 #
-# The adapters are sqlite3, postgresql and mysql2 (README.md). A program
+# The adapters are sqlite3, postgresql, mysql2 and trilogy (README.md). A program
 # that prints "skip: REASON" under either Ruby is skipped: its server or
 # its gem is not there.
 
@@ -11,10 +11,11 @@ require "open3"
 
 fluxpinel, *adapters = ARGV
 abort "usage: ruby test/db/run.rb FLUXPINEL [ADAPTER...]" unless fluxpinel
-adapters = %w[sqlite3 postgresql mysql2] if adapters.empty?
+adapters = %w[sqlite3 postgresql mysql2 trilogy] if adapters.empty?
 dir = __dir__
 runs = adapters.map { |adapter| [File.join(dir, "active_record.rb"), adapter] }
 runs << [File.join(dir, "mysql2.rb")] if adapters.include?("mysql2")
+runs << [File.join(dir, "trilogy.rb")] if adapters.include?("trilogy")
 
 env = { "LANG" => "C.UTF-8", "LC_ALL" => "C.UTF-8", "TZ" => "UTC" }
 failed = 0

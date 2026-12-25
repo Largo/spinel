@@ -1,6 +1,6 @@
 # active_record.rb ADAPTER -- ActiveRecord on a real database: a schema,
 # each kind of column, queries, validations, transactions, and a pool
-# under threads. ADAPTER is sqlite3, postgresql or mysql2.
+# under threads. ADAPTER is sqlite3, postgresql, mysql2 or trilogy.
 require_relative "support"
 
 adapter = ARGV[0] or abort "usage: active_record.rb ADAPTER"
@@ -18,6 +18,9 @@ config =
       password: DBTest::PASSWORD, database: DBTest::NAME }
   when "mysql2"
     { adapter: "mysql2", host: DBTest::HOST, port: DBTest::MYSQL_PORT, username: DBTest::USER,
+      password: DBTest::PASSWORD, database: DBTest::NAME }
+  when "trilogy"
+    { adapter: "trilogy", host: DBTest::HOST, port: DBTest::MYSQL_PORT, username: DBTest::USER,
       password: DBTest::PASSWORD, database: DBTest::NAME }
   else abort "active_record.rb: no adapter #{adapter}"
   end

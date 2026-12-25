@@ -532,9 +532,13 @@ unchanged on it:
 - `mysql2` (`lib/mysql2/mysql2.rb`), over libmariadb, or libmysqlclient
   where there is no libmariadb
 
+The extension of `trilogy` is the protocol of MySQL in C, with no library
+under it. `lib/trilogy/cext.rb` has that protocol in Ruby over a socket,
+with no TLS.
+
 With `sqlite3`, these are the three databases of ActiveRecord: the
-adapters `sqlite3`, `postgresql` and `mysql2` of Rails 8.1 connect, and
-run their statements as they do in CRuby. `test/db/README.md` tells how to
+adapters `sqlite3`, `postgresql`, `mysql2` and `trilogy` of Rails 8.1
+connect, and run their statements as they do in CRuby. `test/db/README.md` tells how to
 check them against a server.
 
 A name that none of them has is the file of a gem of RubyGems.

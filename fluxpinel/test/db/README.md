@@ -5,7 +5,7 @@ test` does not run them. `run.rb` runs each program under CRuby and under
 Fluxpinel and compares the output.
 
 ```sh
-gem install activerecord pg mysql2 sqlite3
+gem install activerecord pg mysql2 trilogy sqlite3
 ruby test/db/run.rb build/fluxpinel                 # each adapter
 ruby test/db/run.rb build/fluxpinel mysql2          # the adapters named
 ```
@@ -19,6 +19,8 @@ A program that cannot reach its server prints `skip` and the reason, and
 | `active_record.rb postgresql` | `postgresql` | `lib/pg_ext.rb` under the `pg` gem, over libpq |
 | `active_record.rb mysql2` | `mysql2` | `lib/mysql2/mysql2.rb` under the `mysql2` gem, over libmariadb |
 | `mysql2.rb` | none | the same, with no ActiveRecord |
+| `active_record.rb trilogy` | `trilogy` | `lib/trilogy/cext.rb` under the `trilogy` gem: the protocol of MySQL in Ruby |
+| `trilogy.rb` | none | the same, with no ActiveRecord |
 
 The server, the user and the database come from the environment:
 
