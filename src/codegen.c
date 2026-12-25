@@ -10775,7 +10775,7 @@ static const char *emit_proc_home_push(Buf *b) {
      longjmp jumps over; the exception and catch stacks record theirs inside
      the runtime calls that open their arms, but this node is built here. */
   buf_puts(b, "    _h.exc_top = sp_exc_top; _h.catch_top = sp_catch_top; _h.brk_top = sp_brk_top;\n");
-  buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top;\n");
+  buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top; sp_proc_home_cext(&_h);\n");
   buf_puts(b, "    _h.prev = sp_proc_ret_head; sp_proc_ret_head = &_h;\n");
   /* a proc's return out of a rescue body skips the pop of the exception it
      handles, and out of an ensure body drops the one that body had in
@@ -11739,6 +11739,12 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
   const char *cn = nt_str(c->nt, create, "name");
   if (!cn) return 0;
   unsigned rj = elab_return_jumps(c);   /* a program's own lambda or define_method: its block a proc's */
+  /* A send of a computed name shares its literal block with each arm: an arm whose dispatch lifts the block hands it
+     over as itself, whose owner is the send (cg_block_owner), so the send's block is what an arm's is. */
+  { int lblk = nt_ref(c->nt, create, "block"), na = 0;
+    const int *arms = nt_kind(c->nt, lblk) == NK_BlockNode ? nt_arr(c->nt, create, "dyn_send_arms", &na) : NULL;
+    for (int i = 0; i < na; i++)
+      if (arms[i] != create && nt_ref(c->nt, arms[i], "block") == lblk && proc_does_nonlocal_return(c, arms[i])) return 1; }
   /* A plain block that is LIFTED to a proc (its call keeps a real &block, or a
      poly receiver's dispatch materializes it) leaves the home frame just like
      an explicit proc literal, so a `return` in it is non-local too. An inlined

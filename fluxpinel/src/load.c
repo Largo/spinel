@@ -1177,6 +1177,28 @@ static void fx_running_remove(const FxSource *s) {
     }
 }
 
+/* The thread that runs the file for which fx_source_held or fx_feature_running answered 1; NULL for a file that ran */
+static const sp_thread *fx_held_by;
+
+/* The answer of held(path), one of the lookups below, once no other thread
+   runs the file: a require or an autoload waits for its end, as in CRuby. When
+   the file raised there, the answer is 0, and the caller runs it. */
+static int fx_loaded_wait(int (*held)(const char *), const char *path) {
+  int r;
+  do {
+    fx_held_by = NULL;
+    r = held(path);
+  } while (r && fx_held_by && fx_loader_wait(fx_held_by));
+  return r;
+}
+
+/* Whether a thread other than the running one runs a file */
+static int fx_running_elsewhere(void) {
+  for (int i = 0; i < fx_nrunning; i++)
+    if (fx_running[i]->loader != sp_Thread_current()) return 1;
+  return 0;
+}
+
 /* Whether a require of real runs nothing: the file runs now (a require of
    it from inside it), or it ran and $LOADED_FEATURES names it. */
 static int fx_source_held(const char *real) {
@@ -1186,7 +1208,10 @@ static int fx_source_held(const char *real) {
   for (int i = fx_path_index_first(&fx_sources_index, real); i >= 0; i = fx_sources_index.next[i]) {
     const FxSource *s = L.sources[i];
     if (!s->loaded || strcmp(s->real, real)) continue;
-    if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return 1;
+    if (s->loaded != 2 || fx_feature_listed(feats, s->path)) {
+      if (s->loaded == 1) fx_held_by = s->loader;
+      return 1;
+    }
   }
   return 0;
 }
@@ -1266,7 +1291,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     }
 #endif
   /* a listed feature path answers false whatever file it names now (a link retargeted since) */
-  if (fx_source_held(real) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
+  if (fx_loaded_wait(fx_source_held, real) || (feature && fx_feature_listed(sp_get_loaded_features(), feature))) {
     free(feature);
     free(real);
     return 0;
@@ -1294,6 +1319,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   if (err) fx_raise_syntax(err, feature ? feature : real);
   s->file = 1;
   s->loaded = 1;
+  s->loader = sp_Thread_current();
   fx_running_add(s);
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
@@ -1761,7 +1787,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
                                          "io/wait", "rbconfig", "rubygems", "rubygems/version", "rubygems/requirement",
                                          "rubygems/platform", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
-  if (fx_feature_in_path(name)) return sp_box_bool(0);
+  if (fx_loaded_wait(fx_feature_in_path, name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1874,7 +1900,10 @@ static sp_RbVal fx_require_lib_run(const char *name) {
 /* Whether a require runs the file of the feature now. */
 static int fx_feature_running(const char *feat) {
   for (int i = fx_nrunning - 1; i >= 0; i--)
-    if (!strcmp(fx_running[i]->path, feat) || !strcmp(fx_running[i]->real, feat)) return 1;
+    if (!strcmp(fx_running[i]->path, feat) || !strcmp(fx_running[i]->real, feat)) {
+      fx_held_by = fx_running[i]->loader;
+      return 1;
+    }
   return 0;
 }
 
@@ -2095,10 +2124,9 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   }
   int rel = FX_IS("require_relative");
   if (!(rel || FX_IS("require")) || argc != 1) return 0;
-  if (!fx_is_string(argv[0]))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                         argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-  const char *arg = sp_poly_recv_s(argv[0], name);
+  /* a Pathname, or another object with to_path or to_str, names the file as a String does */
+  const char *arg = sp_poly_arg_path(argv[0]);
+  SP_GC_ROOT_STR(arg);
   if (!rel && !(arg[0] == '/' || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)))
     *out = fx_require_lib(arg);
   else

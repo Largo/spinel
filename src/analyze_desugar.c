@@ -61844,6 +61844,14 @@ static int mm_copy(NodeTable *nt, int o) {
   mm_copy_note(nt, o, n, 1);
   return n;
 }
+/* The block of a split's method_missing arm: a copy, but for an arm of dynamic send p whose literal block is the
+   send's own, which every arm shares already (desugar_dynamic_send): that arm's method_missing takes it too. A send of
+   any name has an arm for each method of the program, and a copy for each was as many blocks. */
+static int mm_arm_block(NodeTable *nt, int id, int blk, int p) {
+  if (blk >= 0 && nt_int(nt, id, "dyn_arm", 0) && p >= 0 && nt_ref(nt, p, "block") == blk &&
+      nt_kind(nt, p) == NK_CallNode && nt_arr(nt, p, "dyn_send_arms", NULL)) return blk;
+  return mm_copy(nt, blk);
+}
 /* The facts of the split's copies, in the order of their nodes, as cls_fact_same extends the facts */
 static void mm_copy_facts(Compiler *c, int count) {
   for (int k = 0; k < mm_copy_hi && mm_copy_mark + k < count; k++)
@@ -63918,14 +63926,14 @@ int desugar_missing_method_calls(Compiler *c) {
     if (vpred >= 0) {
       int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
       clones[ncl++] = mr;
-      int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), why);
+      int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_arm_block(nt, id, blk, p), why);
       replacement = mm_if_call(nt, id, vpred, mm, replacement, &es);
     }
     if (pred >= 0) {
       int mr = hold >= 0 ? local_read_like(nt, id, held)
              : r >= 0 ? nt_clone_subtree(nt, r) : fwd_new_node_like(nt, id, "SelfNode");
       if (r >= 0) clones[ncl++] = mr;
-      int mm_blk = top_only_nil ? blk : mm_copy(nt, blk);
+      int mm_blk = top_only_nil ? blk : mm_arm_block(nt, id, blk, p);
       int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_blk, why);
       if (top_only_nil && blk >= 0) {
         nt_node_set_ref(nt, id, "block", -1);
@@ -63941,7 +63949,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (str_mi >= 0) {
         int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
         clones[ncl++] = mr;
-        dispatch = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), MM_WHY_NONE);
+        dispatch = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_arm_block(nt, id, blk, p), MM_WHY_NONE);
       }
       if (dispatch < 0 || hook_guard >= 0) {
         int er = local_read_like(nt, id, held);
@@ -63956,7 +63964,7 @@ int desugar_missing_method_calls(Compiler *c) {
       int tr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
       clones[ncl++] = tr;
       int mm = mm_call(c, nt, id, fwd_new_node_like(nt, id, "NilNode"), nm, mm_copy(nt, a),
-                       mm_copy(nt, blk), why);
+                       mm_arm_block(nt, id, blk, p), why);
       replacement = mm_if_call(nt, id, fwd_nil_test(nt, tr), mm, replacement, es < 0 ? &es : NULL);
     }
     nt_node_set_int(nt, id, "mm_split", 1);

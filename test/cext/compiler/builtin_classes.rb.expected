@@ -1,0 +1,28 @@
+[:string, :integer, :array, :standard_error, nil]
+[:string, :integer, :array]
+true
+true
+true
+true
+true
+true
+false
+true
+["message", [nil, nil], {}, #<ArgumentError: message>, ""]
+true
+true
+false
+true
+true
+false
+true
+false
+true
+[true, true, true, true, true, true, true, true]
+false
+false
+Monitor
+Thread::Mutex
+Thread::Queue
+Thread::SizedQueue
+Random
