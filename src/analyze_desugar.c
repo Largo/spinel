@@ -42712,7 +42712,7 @@ static int rd_call_name_is(const LowerCtx *lc, const char *nm, const char *want)
    for each `X.new` of each pair of defaults was most of the pass. They are
    kept by name, sorted by name and then id, so the bodies of one name are a
    run found by a binary search, in program order. */
-typedef struct { const char *name; int id; unsigned seen; } RdClass;
+typedef struct { const char *name; int id; unsigned seen; int seen_depth; } RdClass;
 static RdClass *rd_classes;
 static int rd_nclasses;
 /* the number of the question rd_new_reaches answers now, in the `seen` of
@@ -42745,8 +42745,10 @@ static int rd_new_reaches(const NodeTable *nt, const char *x, const char *cls, i
   if (!depth) rd_query++;
   int first = rd_class_first(x);
   if (first < rd_nclasses && sp_streq(rd_classes[first].name, x)) {
-    if (rd_classes[first].seen == rd_query) return 0;
+    /* (seen again no nearer: the first look answered it. Nearer, the depth limit may have cut that look short) */
+    if (rd_classes[first].seen == rd_query && depth >= rd_classes[first].seen_depth) return 0;
     rd_classes[first].seen = rd_query;
+    rd_classes[first].seen_depth = depth;
   }
   for (int q = first; q < rd_nclasses && sp_streq(rd_classes[q].name, x); q++) {
     int id = rd_classes[q].id;
