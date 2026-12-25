@@ -1734,9 +1734,12 @@ too. Names match as CRuby
 matches them: case, `_`, `-` and spaces make no difference. Under `/i` a
 property folds as the class of its members would (`/\p{Lu}/i` holds "e"), and
 a negated one follows CRuby: `\P{Lu}` under `/i` holds no cased letter, while
-`[\P{Lu}]` holds them all. A script (`\p{Han}`), a binary property
-(`\p{Alphabetic}`), an age, a block and every other name raise `RegexpError`
-naming the property, and a property cannot end a range (`[a-\p{L}]`). The
+`[\P{Lu}]` holds them all. The Unicode blocks
+(`\p{In_Arrows}`), `Emoji_Modifier`, `Emoji_Modifier_Base`, `Emoji_Component`,
+`Default_Ignorable_Code_Point`, `Noncharacter_Code_Point`, `Any`, `Assigned`
+and the long names of the POSIX brackets (`Alphabetic`, `White_Space`, ...) are
+there too (`lib/regexp/re_range.h`). An age, another binary property and every
+other name raise `RegexpError` naming the property, and a property cannot end a range (`[a-\p{L}]`). The
 tables come from the Unicode 17.0.0 database (`lib/regexp/re_prop.h`, about
 18KB); the ASCII build (see the fold note above) leaves them out, answers the
 POSIX names from ASCII as its brackets do, and refuses the categories and the

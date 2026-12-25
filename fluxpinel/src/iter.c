@@ -416,6 +416,33 @@ static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
   return 1;
 }
 
+/* The other methods of an Array, a Hash and a Range that answer the Enumerator of enum_for without a block: a
+   block given to it later runs the method itself, so sort_by!.with_index { } sorts the receiver. The first
+   group has the size of the receiver, the second none, as its method can stop early. */
+static int fx_blockless_enum_for(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const every[] = { "min_by", "max_by", "minmax_by", "each_entry", NULL };
+  static const char *const change[] = { "select!", "filter!", "reject!", "delete_if", "keep_if", NULL };
+  static const char *const array[] = { "map!", "collect!", "sort_by!", NULL };
+  static const char *const hash[] = { "transform_values!", "transform_keys!", NULL };
+  static const char *const stops[] = { "find_index", "take_while", "drop_while", NULL };
+  static const char *const array_stops[] = { "index", "rindex", "bsearch", "bsearch_index", NULL };
+  const int is_a = fx_is_array(r), is_h = fx_is_hash(r);
+  if (!is_a && !is_h && !fx_is_range(r)) return 0;
+  /* min_by(n) and max_by(n) */
+  if (argc && (argc != 1 || !(FX_IS("min_by") || FX_IS("max_by")))) return 0;
+  const int sized = fx_lib_in(name, every) || ((is_a || is_h) && fx_lib_in(name, change)) ||
+                    (is_a && fx_lib_in(name, array)) || (is_h && fx_lib_in(name, hash));
+  if (!sized && !fx_lib_in(name, stops) && !(is_a && fx_lib_in(name, array_stops)) &&
+      !(fx_is_range(r) && FX_IS("bsearch")))
+    return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(args[1]);
+  *out = fx_to_enum(r, argc + 1, args);
+  if (sized) fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
+}
+
 /* A collector with no block: an Enumerator over the elements that
    remembers the method, so that with_index, with_object and each collect
    as the method does (fx_seq_iter). */
@@ -646,6 +673,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
       fx_blockless_memo(r, name, argc, argv, out))
     return 1;
   if (argc == 0 && fx_blockless(r, name, out)) return 1;
+  if (fx_blockless_enum_for(r, name, argc, argv, out)) return 1;
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_PolyArray *a = fx_seq_array(r);
@@ -3678,25 +3706,28 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   const sp_Range *g = (const sp_Range *)r.v.p;
   sp_int last = g->excl ? g->last - 1 : g->last;
   sp_int size = g->nobeg || g->noend ? -1 : last >= g->first ? last - g->first + 1 : 0;
+  /* a Float end keeps its exclusion in fe: 2 for `...`, where excl is of the walk (sp_range_new_fend) */
+  const int excl = g->fe ? g->fe == 2 || g->excl : g->excl != 0;
   if (argc == 0) {
     if (FX_IS("begin") || (FX_IS("first") && !g->nobeg)) {
       *out = g->nobeg ? sp_box_nil() : sp_box_int(g->first);
       return 1;
     }
     if (FX_IS("end")) {
-      *out = g->noend ? sp_box_nil() : g->fe ? sp_box_float(g->fend) : sp_box_int(g->last);
+      *out = g->fe ? sp_box_float(g->fend) : g->noend ? sp_box_nil() : sp_box_int(g->last);
       return 1;
     }
-    if (FX_IS("exclude_end?")) { *out = sp_box_bool(g->excl); return 1; }
+    if (FX_IS("exclude_end?")) { *out = sp_box_bool(excl); return 1; }
     /* min and max of an open Range or of a Float end, as CRuby's range_min
        and range_max; minmax calls max first, as CRuby does */
     if (FX_IS("min") || FX_IS("max") || FX_IS("minmax")) {
       sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
       if (!FX_IS("min")) {
-        if (g->noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+        /* (a Float end of infinity is an end, and the maximum) */
+        if (g->noend && !g->fe) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
         if (g->fe) {
           if (g->nobeg || (double)g->first <= g->fend) {
-            if (g->excl) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
+            if (excl) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
             hi = sp_box_float(g->fend);
           }
         } else if (g->nobeg || size > 0) {
@@ -3706,7 +3737,7 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       SP_GC_ROOT_RBVAL(hi);
       if (!FX_IS("max")) {
         if (g->nobeg) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
-        int empty = g->noend ? 0 : g->fe ? ((double)g->first > g->fend || (g->excl && (double)g->first == g->fend))
+        int empty = g->noend ? 0 : g->fe ? ((double)g->first > g->fend || (excl && (double)g->first == g->fend))
                                          : size <= 0;
         if (!empty) lo = sp_box_int(g->first);
       }
@@ -3714,6 +3745,9 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = FX_IS("minmax") ? fx_pair(lo, hi) : FX_IS("min") ? lo : hi;
       return 1;
     }
+    /* an infinite Float end: the size has no bound, and last is the end */
+    if (g->noend && g->fe && !g->nobeg && (FX_IS("size") || FX_IS("count"))) { *out = sp_box_float(HUGE_VAL); return 1; }
+    if (g->fe && FX_IS("last")) { *out = sp_box_float(g->fend); return 1; }
     if (size < 0) return 0;
     if (FX_IS("to_a") || FX_IS("entries")) { *out = sp_box_poly_array(fx_seq_array(r)); return 1; }
     if (FX_IS("size") || FX_IS("count")) { *out = sp_box_int(size); return 1; }
