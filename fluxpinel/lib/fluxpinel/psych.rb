@@ -22,6 +22,21 @@ module Psych
     end
   end
 
+  # Most YAML is plain: block mappings and sequences of scalars. The
+  # interpreter reads that natively (src/yaml.c) and answers [value], or nil
+  # for a document with anything else in it and for every error, which the
+  # parser in Ruby then reads from its start.
+  class << self
+    alias __fx_sp_load sp_load
+
+    def sp_load(yaml, resolver, aliases, filename, fallback, symbolize_names, freeze)
+      src = sp_source(yaml)
+      plain = __fx_yaml_plain__(src, resolver, symbolize_names, freeze)
+      return plain[0] if plain
+      __fx_sp_load(src, resolver, aliases, filename, fallback, symbolize_names, freeze)
+    end
+  end
+
   class SpParser
     alias __fx_tagged_mapping tagged_mapping
 
