@@ -34161,6 +34161,36 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       int slot = def >= 0 ? nt_int(c->nt, def, "cext_function", -1) : -1;
       int arity = def >= 0 ? nt_int(c->nt, def, "cext_arity", 0) : 0;
       if (argc != 5 || ext < 0 || slot < 0) unsupported_feature(c, id, "C extension invoke requires a recorder method");
+      /* A fixed arity is called where it stands: the C function by its slot,
+         each argument as the VALUE its own frame keeps alive (the stub roots
+         its parameters), and no Array, no exception frame and no runtime
+         call around it (sp_cext_call_enter, lib/sp_cext.h). */
+      int en = 0;
+      const int *ev = nt_kind(c->nt, argv[3]) == NK_ArrayNode ? nt_arr(c->nt, argv[3], "elements", &en) : NULL;
+      if (arity >= 0 && arity <= 15 && nt_kind(c->nt, argv[3]) == NK_ArrayNode && en == arity && (ev || !arity)) {
+        int t = ++g_tmp;
+        /* The receiver has no root of its own: its caller may have read it out
+           of a slot the call empties, and a Range's box is made right here. A
+           class is an immediate. */
+        int held = !sc->is_cmethod;
+        buf_puts(b, "({ ");
+        if (held) {
+          buf_printf(b, "sp_RbVal _cs%d = ", t); emit_boxed(c, argv[2], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_cs%d); ", t);
+        }
+        buf_printf(b, "sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, ext, t);
+        emit_expr(c, argv[4], b);
+        buf_printf(b, "); VALUE _cr%d = ((VALUE (*)(VALUE", t);
+        for (int j = 0; j < arity; j++) buf_puts(b, ", VALUE");
+        buf_printf(b, "))_sp_cext_fns_%d[%d])(sp_cext_value_borrowed(", ext, slot);
+        if (held) buf_printf(b, "_cs%d", t); else emit_boxed(c, argv[2], b);
+        buf_puts(b, ")");
+        for (int j = 0; j < arity; j++) {
+          buf_puts(b, ", sp_cext_value_borrowed("); emit_boxed(c, ev[j], b); buf_puts(b, ")");
+        }
+        buf_printf(b, "); sp_RbVal _cv%d = sp_cext_rbval_fast(_cr%d); sp_cext_call_leave(&_cx%d); _cv%d; })", t, t, t, t);
+        return 1;
+      }
       buf_printf(b, "sp_cext_invoke(&_sp_cext_%d, %d, %d, ", ext, slot, arity);
       emit_boxed(c, argv[2], b); buf_puts(b, ", ");
       emit_expr(c, argv[3], b); buf_puts(b, ", ");
