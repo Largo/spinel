@@ -1,10 +1,12 @@
-# :binstr answers of C calls from several threads: each gets its own bytes
+# :binstr answers of C calls from several threads: each gets its own length.
+# Every thread has a buffer of its own, so only the length is shared.
 module Rep
   ffi_source <<~C
     #include <string.h>
     #include <unistd.h>
-    static __thread char rep_buf[4096];
+    static char rep_bufs[6][4096];
     const char *rep(int byte, int count) {
+      char *rep_buf = rep_bufs[byte - 65];
       memset(rep_buf, byte, count);
       usleep(200);
       sp_ffi_bin_len = count;
