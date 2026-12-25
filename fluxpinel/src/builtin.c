@@ -1140,7 +1140,8 @@ static int fx_fast_more_raw(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_R
     int same = a.tag == r.tag && (r.tag == SP_TAG_NIL || !a.v.b == !r.v.b);
     if (s == fx_ops.eq) { *out = sp_box_bool(same); return 1; }
     if (s == fx_ops.ne) { *out = sp_box_bool(!same); return 1; }
-  } else if (bit == FX_FAST_HASH && s == fx_ops.keyp) {
+  } else if (bit == FX_FAST_HASH && s == fx_ops.keyp && (a.tag != SP_TAG_OBJ || a.cls_id == SP_BUILTIN_STRBUF)) {
+    /* another key can ask a hash or an eql? of the program, whose backtrace has Hash#key?: the chain makes that entry */
     *out = sp_box_bool(sp_PolyPolyHash_has_key((sp_PolyPolyHash *)r.v.p, a));
     return 1;
   }
@@ -1181,9 +1182,6 @@ static int fx_fast_more(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     return 1;
   }
   if (!fx_fast_more_raw(r, s, argc, argv, out)) return 0;
-  /* key? asks the hash and eql? of its key, which can be methods of the program: a second call would run them
-     twice, so only a String or a plain value as the key is checked */
-  if (s == fx_ops.keyp && argc == 1 && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id != SP_BUILTIN_STRBUF) return 1;
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(*out);
@@ -1293,7 +1291,8 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
       return 1;
     }
     /* a frozen Array takes the chain, which raises */
-    if (argc == 1 && (s == fx_ops.push || s == fx_ops.pushw) && r.cls_id == SP_BUILTIN_POLY_ARRAY && !sp_gc_is_frozen(r.v.p)) {
+    if (argc == 1 && (s == fx_ops.push || s == fx_ops.pushw) && r.cls_id == SP_BUILTIN_POLY_ARRAY &&
+        !sp_gc_is_frozen(r.v.p) && !((sp_PolyArray *)r.v.p)->frozen) {
       sp_PolyArray_push((sp_PolyArray *)r.v.p, a);
       *out = r;
       return 1;
