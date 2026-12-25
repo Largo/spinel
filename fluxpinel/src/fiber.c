@@ -123,6 +123,7 @@ static void fx_fiber_body(sp_Fiber *f) {
      holds it */
   if (d->kind == FX_FIB_THREAD) fx_lock();
   FxFrameStack *fs = fx_fs_new(f);
+  fs->own = 1;
   fx_fs_put(f, fs);
   L.fs = fs;
   /* the arguments of the block: Thread.new's, the yielder of a generator,

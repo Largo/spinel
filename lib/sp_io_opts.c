@@ -79,7 +79,7 @@ static void apply_plain(sp_File *f, sp_RbVal opts, int e) {
 static int f_reads(sp_File *f) { return !f->mode || !f->mode[0] || f->mode[0] == 'r' || strchr(f->mode, '+'); }
 
 sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts) {
-  if (sp_io_enc_p) return sp_io_enc_p->open(path, mode, perm, opts);
+  if (sp_io_enc_p) return sp_io_enc_p->open_file(path, mode, perm, opts);
   SP_GC_ROOT_STR(path); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(opts);
   if (truthy(opt_get(opts, "binmode")) && truthy(opt_get(opts, "textmode")))
     sp_raise_cls("ArgumentError", "both textmode and binmode specified");
