@@ -204,6 +204,7 @@ int  sp_fiber_pending_interrupt(const char *err);   /* Thread.pending_interrupt?
 int  sp_fiber_inject_hold(sp_Fiber *f);
 void sp_fiber_inject_release(sp_Fiber *f, int kind);
 SP_NORETURN void sp_fiber_raise_kill_self(void);
+SP_NORETURN void sp_fiber_raise_kill_thread_self(void);   /* Thread#kill of the running thread */
 
 /* A C stack that ran out is CRuby's SystemStackError, and a program that
    rescues it goes on running. The raise cannot live here: the exception
