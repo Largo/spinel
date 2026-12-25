@@ -46340,12 +46340,14 @@ static int splat_local_written_param(Compiler *c, int x) {
 /* Does call id hand a block, the method's own `&block` or one written at the call, to a class method of a builtin
    (the constant's: splat_class_recv) that leaves it unused (`File.basename(*a, &b)`) or runs it during the call
    (`File.open(*a) { |f| ... }`)? A delegator's or a dynamic send's `r.__send__(m, *a, &b)` hands one on whether or
-   not there is any. Each count's arm takes it. */
+   not there is any. Each count's arm takes it. (`new`, which the arms above leave out, only of a builtin that makes
+   nothing of the block, as File.new: a warning where there is one) */
 static int splat_class_blk(Compiler *c, int id, const char *name) {
-  const char *cls = splat_class_recv(c, id, name);
+  int r = nt_ref(c->nt, id, "receiver"), nw = is_new_name(name);
+  const char *cls = !nw ? splat_class_recv(c, id, name) : r >= 0 ? cplan_const_builtin(c, id, r) : NULL;
   BlockUse u = cls ? builtin_cmethod_block_use(cls, name, NULL, NULL) : BU_UNPROVED;
   int blk = nt_ref(c->nt, id, "block");
-  return (u == BU_IGNORES || u == BU_RUNS) && blk >= 0 &&
+  return (u == BU_IGNORES || (nw ? u == BU_IGNORES_WARNS : u == BU_RUNS)) && blk >= 0 &&
          (nt_kind(c->nt, blk) == NK_BlockNode || an_call_blk_is_own_param(c, id));
 }
 
@@ -46379,15 +46381,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int ctor = range ? -1 : splat_constructor_arity(c, nt, id, cnm, &ctor_lo);
   if (range) { lo = range[0]; hi = range[1]; variadic = 0; spec = 1; }
   else if (ctor >= 0) { lo = ctor_lo; hi = ctor; variadic = 0; }
+  /* (a builtin's class method, `File.basename(*a)` in the arm for the class of a send's receiver: its own counts,
+     which no instance method of the program's widens, nor are they String#split's for File.split) */
+  else if ((blk < 0 ? splat_class_recv(c, id, cnm) != NULL : splat_class_blk(c, id, cnm)) &&
+           splat_builtin_spec_range(c, id, cnm, &lo, &hi)) {
+    variadic = 0;
+    spec = own_class = 1;
+  }
   else if (!splat_builtin_range(cnm, &lo, &hi, &variadic)) {
-    /* (a builtin's class method, `File.basename(*a)` in the arm for the class of a send's receiver: its own counts,
-       which no instance method of the program's widens) */
-    if ((blk < 0 || splat_class_blk(c, id, cnm)) && splat_class_recv(c, id, cnm) &&
-        splat_builtin_spec_range(c, id, cnm, &lo, &hi)) {
-      variadic = 0;
-      spec = own_class = 1;
-    }
-    else if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
+    if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
     /* another builtin name the list above leaves out. A block-carrying
        call asks only where its block is a Method wrapper's `&__bam_b`
        (splat_bam_block), which each arm takes (fwd_blk below); another

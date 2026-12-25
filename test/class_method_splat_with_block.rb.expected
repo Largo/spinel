@@ -21,3 +21,10 @@ open: ArgumentError
 8
 8
 ["hi\n", "yo\n"]
+["/a", "b"]
+["/a", "b"]
+"hi\n"
+"hi\n"
+"hi\n"
+"hi\n"
+2

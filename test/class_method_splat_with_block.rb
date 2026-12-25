@@ -1,7 +1,8 @@
 # A builtin's class method given a splat of the run's length and a block:
 # the method's own `&b`, handed on whether or not there is one, or a block
 # written at the call. The list went to C whole, as the path.
-PATH = "/tmp/spinel_class_method_splat_with_block_#{Process.pid}.txt"
+require "tmpdir"
+PATH = File.join(Dir.tmpdir, "spinel_class_method_splat_with_block_#{Process.pid}.txt")
 File.write(PATH, "hi\nyo\n")
 
 def base(*a, &b) = File.basename(*a, &b)
@@ -52,4 +53,16 @@ p first_line(PATH), first_line(PATH, "r"), upcased(PATH), count(PATH), count(PAT
 # File.foreach is IO's, with no block
 def each_line_of(*a) = File.foreach(*a)
 p each_line_of(PATH).to_a
+
+# File.split has its own count, not String#split's; File.new leaves a block
+# unused (CRuby warns so) and answers the File
+def split(*a, &b) = File.split(*a, &b)
+def made(*a, &b) = File.new(*a, &b)
+def made_one(a, &b) = File.new(a, &b)
+p split("/a/b"), split("/a/b") { 1 }
+p made(PATH).gets, made(PATH, "r").gets, made_one(PATH) { 1 }.gets, File.new(PATH) { 1 }.gets
+class Pair
+  def self.new(*a) = a.size
+end
+p Pair.new(1, 2)
 File.delete(PATH)

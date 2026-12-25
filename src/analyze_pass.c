@@ -31188,7 +31188,7 @@ int desugar_dir_surface(Compiler *c) {
        IO/File/Dir surface methods, and dir_surface_alias(). */
     static const char *const ds_extra[] = {
       "open", "pipe", "read", "write", "binread", "binwrite", "readlines",
-      "foreach", "each_child", "glob", "chdir", "getwd", "delete", "unlink", "[]"
+      "foreach", "each_child", "glob", "chdir", "getwd", "delete", "unlink", "[]", "new"
     };
     size_t n_enum = (sizeof dir_enum_names / sizeof dir_enum_names[0]) - 1;
     size_t n_extra = sizeof ds_extra / sizeof ds_extra[0];
@@ -31258,6 +31258,18 @@ int desugar_dir_surface(Compiler *c) {
     if (id >= n0) break;
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
+    /* `File.new(path) { }` leaves its block unused (CRuby warns so) and answers the File, where it went on as
+       File.open's block form: one written there, or the method's own `&b`, whose read does nothing, is dropped */
+    if (nm && is_new_name(nm)) {
+      int blk = nt_ref(nt, id, "block");
+      const char *cls = blk >= 0 ? cplan_const_builtin(c, id, nt_ref(nt, id, "receiver")) : NULL;
+      if (cls && builtin_cmethod_block_use(cls, nm, NULL, NULL) == BU_IGNORES_WARNS &&
+          (nt_kind(nt, blk) == NK_BlockNode || an_call_blk_is_own_param(c, id))) {
+        nt_node_set_ref(nt, id, "block", -1);
+        changed = 1;
+      }
+      continue;
+    }
     int recv = nt_ref(nt, id, "receiver");
     if (nm && recv >= 0 && dir_enumerable_name(nm)) {
       NodeKind rk = nt_kind(nt, recv);
