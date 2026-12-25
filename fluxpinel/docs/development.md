@@ -111,12 +111,21 @@ make regress
 touch src/main.c && make
 ```
 
-Run it after a change of `fx_fast_more_raw`. Two tests fail under the
+Run it after a change of `fx_fast_more_raw`. Three tests fail under the
 check for a reason of the check itself: `string_boxed_reader_copy_reopened_dup`
 (the copy calls the `dup` of the program) and
-`string_method_unread_value_linear` (a copy for each append is too slow).
-`Array#push`, `Array#<<`, `Array#[]=` and `Hash#[]=` change their receiver
-and have no check.
+`string_method_unread_value_linear` (a copy for each append is too slow) and
+`stack_overflow_inside_allocation` (it passes in a normal build; the check adds frames). An
+`Integer#succ` past 64 bits ends the process too: the chain raises
+RangeError there, and the fast call answers the Integer, as CRuby does.
+`Array#push`, `Array#<<`, `Array#pop`, `Array#shift`, `Array#[]=`,
+`Hash#[]=` and `String#setbyte` change their receiver and have no check,
+nor have `===` of a class and the calls with a block (`fx_fast_iter`).
+
+A fast call makes no entry in the backtrace. A call by a name that can
+raise, or that can run a method of the program, goes to the chain in that
+case (`push` on a frozen Array), or makes the entry itself
+(`fx_fast_iter`). `test/m3/bt_fast_calls.rb` checks it.
 
 ### make regress
 

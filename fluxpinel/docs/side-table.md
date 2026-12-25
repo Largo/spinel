@@ -110,6 +110,14 @@ so the case makes sure of the kind.
   frame and goes to `fx_fast_call`, then to the arms of
   `fx_call_dispatch`, which `fx_call_full` shares.
 
+- **A call on a class.** With `on_class` set, the record keeps the
+  singleton method of the class that is the receiver
+  (`fx_call_on_class`). For a class of the program with no `new` of its
+  own, the class keeps that its `new` is the plain one, with the count of
+  arguments and the `initialize` (`FxClass.new_gen`, `new_init`). A class
+  with no `===` of its own keeps that too (`eqq_gen`). All of them hold
+  until `fx_methods_gen` changes.
+
 ### 3.1.1 Local variables (`FxSide.local`)
 
 - A read, a write or an operator write of a local variable, and a
