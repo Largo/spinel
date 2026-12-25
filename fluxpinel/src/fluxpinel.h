@@ -9,6 +9,16 @@
 #include "fx_tu.h"
 #include "prism.h"
 
+/* A builtin method is found by its name, in tests one after the other. Most
+   of them fail at the first letter, so the test of it is here, before the
+   call. */
+static inline int fx_strcmp(const char *a, const char *b) {
+  const int d = (int)(unsigned char)a[0] - (int)(unsigned char)b[0];
+  return d ? d : (strcmp)(a, b);
+}
+#undef strcmp
+#define strcmp(a, b) fx_strcmp((a), (b))
+
 /* the members of the records are a part of the table of a kernel */
 #ifndef FX_KERNEL
 #undef FX_EXT_RECORD
@@ -519,8 +529,8 @@ typedef struct {
                             missed (FX_MISS_*), for a super from the hook */
   int nusing;            /* the refinements active in all files: zero means no
                             call looks for one */
-  int nundefs;           /* the undef entries of all tables: zero means no call
-                            looks for one */
+  uint64_t undefs[16];   /* a bit for each name that an undef entry of a table has (fx_undef_mark):
+                            a call of any other name looks for no undef */
 } Fluxpinel;
 
 static Fluxpinel L;

@@ -33608,7 +33608,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return;
     }
-    if (recv_is_tilde && sp_streq(name, "[]") && argc == 1) {
+    /* (a Range takes a slice of the groups: the MatchData arms answer it) */
+    if (recv_is_tilde && sp_streq(name, "[]") && argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE) {
       buf_puts(b, "({ sp_int _mi = "); emit_int_expr(c, argv[0], b);
       buf_puts(b, "; _mi = sp_re_group_nth(_mi); _mi == 0 ? sp_re_match_str : sp_re_capture(_mi); })");
       return;
