@@ -1206,7 +1206,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
   for (size_t i = 0; i < sp_str_byte_len(sp_poly_recv_s(r, name));) {
     const char *s = sp_poly_recv_s(r, name);
     size_t n = sp_str_byte_len(s), k = 1;
-    if (sp_str_mb(s)) k = sp_mb_char_width(s, n, i);
+    if (sp_str_mb(s)) k = SP_MB(char_width)(s, n, i);
     else if (!sp_str_is_binary(s))
       while (i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
     char *c = sp_str_alloc(k);

@@ -84,9 +84,9 @@ void sp_String_splice_chars(sp_String *s, sp_int from, sp_int n, const char *val
   size_t bl = sp_str_byte_len(d), b, e, fb;
   if (sp_str_mb(d)) {
     b = 0;
-    for (sp_int k = from; k > 0 && b < bl; k--) b += sp_mb_char_width(d, bl, b);
+    for (sp_int k = from; k > 0 && b < bl; k--) b += SP_MB(char_width)(d, bl, b);
     e = b;
-    for (sp_int k = n; k > 0 && e < bl; k--) e += sp_mb_char_width(d, bl, e);
+    for (sp_int k = n; k > 0 && e < bl; k--) e += SP_MB(char_width)(d, bl, e);
   }
   else if (single_byte || sp_str_fixed_width(d, &fb) || sp_str_is_binary(d)) { b = (size_t)from; e = b + (size_t)n; }
   else {

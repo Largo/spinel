@@ -56,17 +56,17 @@ static sp_StrArray *sp_mb_out_arr(const char *of, sp_StrArray *a) {
 #define MB_ARG(v, a) SP_GC_ROOT_STR(a); const char *v = sp_mb_arg(s, a); SP_GC_ROOT_STR(v)
 
 /* ---- one character ---- */
-size_t sp_mb_char_width(const char *s, size_t blen, size_t at) {
+static size_t sp_mb_char_width(const char *s, size_t blen, size_t at) {
   return sp_enc_ops_p->char_width(sp_str_enc_tag(s), s + at, blen - at);
 }
-sp_int sp_mb_length(const char *s, size_t blen) {
+static sp_int sp_mb_length(const char *s, size_t blen) {
   sp_int n = 0;
   for (size_t at = 0; at < blen; n++) at += sp_mb_char_width(s, blen, at);
   return n;
 }
 /* the codes of the characters: a code point in a Unicode encoding, the
    character's bytes as one number in any other */
-sp_IntArray *sp_mb_codepoints(const char *s) {
+static sp_IntArray *sp_mb_codepoints(const char *s) {
   SP_GC_ROOT_STR(s);
   sp_IntArray *a = sp_IntArray_new();
   SP_GC_ROOT(a);
@@ -79,15 +79,15 @@ sp_IntArray *sp_mb_codepoints(const char *s) {
   }
   return a;
 }
-sp_int sp_mb_ord(const char *s) { size_t w; return sp_enc_ops_p->char_code(s, 0, sp_str_byte_len(s), &w); }
+static sp_int sp_mb_ord(const char *s) { size_t w; return sp_enc_ops_p->char_code(s, 0, sp_str_byte_len(s), &w); }
 
 /* ---- slices ---- */
-const char *sp_mb_sub_range(const char *s, sp_int start, sp_int len) { MB(s); return sp_mb_out(s, sp_str_sub_range(m, start, len)); }
-const char *sp_mb_splice_at(const char *s, sp_int from, sp_int n, const char *val, int range_form) {
+static const char *sp_mb_sub_range(const char *s, sp_int start, sp_int len) { MB(s); return sp_mb_out(s, sp_str_sub_range(m, start, len)); }
+static const char *sp_mb_splice_at(const char *s, sp_int from, sp_int n, const char *val, int range_form) {
   MB(s); MB_ARG(v, val);
   return sp_mb_out(sp_mb_of(s, val), sp_str_splice_at(m, from, n, v, range_form));
 }
-sp_StrArray *sp_mb_chars(const char *s) {
+static sp_StrArray *sp_mb_chars(const char *s) {
   SP_GC_ROOT_STR(s);
   sp_StrArray *r = sp_StrArray_new();
   SP_GC_ROOT(r);
@@ -99,17 +99,17 @@ sp_StrArray *sp_mb_chars(const char *s) {
   }
   return r;
 }
-const char *sp_mb_reverse(const char *s) { MB(s); return sp_mb_out(s, sp_str_reverse(m)); }
-const char *sp_mb_chop(const char *s) { MB(s); return sp_mb_out(s, sp_str_chop(m)); }
+static const char *sp_mb_reverse(const char *s) { MB(s); return sp_mb_out(s, sp_str_reverse(m)); }
+static const char *sp_mb_chop(const char *s) { MB(s); return sp_mb_out(s, sp_str_chop(m)); }
 
 /* ---- searches ---- */
-sp_bool sp_mb_include(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_include(m, v); }
-sp_bool sp_mb_start_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_start_with(m, v); }
-sp_bool sp_mb_end_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_end_with(m, v); }
-sp_int sp_mb_index_from(const char *s, const char *a, sp_int start) { MB(s); MB_ARG(v, a); return sp_str_index_from(m, v, start); }
-sp_int sp_mb_rindex(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_rindex(m, v); }
-sp_oint sp_mb_rindex_from(const char *s, const char *a, sp_int pos) { MB(s); MB_ARG(v, a); return sp_str_rindex_from(m, v, pos); }
-sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
+static sp_bool sp_mb_include(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_include(m, v); }
+static sp_bool sp_mb_start_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_start_with(m, v); }
+static sp_bool sp_mb_end_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_end_with(m, v); }
+static sp_int sp_mb_index_from(const char *s, const char *a, sp_int start) { MB(s); MB_ARG(v, a); return sp_str_index_from(m, v, start); }
+static sp_int sp_mb_rindex(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_rindex(m, v); }
+static sp_oint sp_mb_rindex_from(const char *s, const char *a, sp_int pos) { MB(s); MB_ARG(v, a); return sp_str_rindex_from(m, v, pos); }
+static sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
   MB(s); MB_ARG(v, a);
   sp_StrArray *r = sp_mb_out_arr(s, last ? sp_str_rpartition(m, v) : sp_str_partition(m, v));
   SP_GC_ROOT(r);
@@ -117,7 +117,7 @@ sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
   if (!sp_str_byte_len(a) || sp_str_byte_len(SP_SEB(r->data[1]))) sp_StrArray_set_e(r, 1, sp_String_new_shared(a));
   return r;
 }
-sp_StrArray *sp_mb_split_limit(const char *s, const char *a, sp_int n) {
+static sp_StrArray *sp_mb_split_limit(const char *s, const char *a, sp_int n) {
   MB(s); MB_ARG(v, a);
   return sp_mb_out_arr(s, sp_str_split_limit(m, v, n));
 }
@@ -140,30 +140,58 @@ static void sp_mb_args(const char *s, const char **a, sp_int n, const char **v, 
   sp_StrArray *keep = sp_StrArray_new(); SP_GC_ROOT(keep); \
   const char *v[(n) > 0 ? (n) : 1]; \
   sp_mb_args(s, a, n, v, keep)
-sp_int sp_mb_count_n(const char *s, const char **a, sp_int n) { MB_ARGS(a, n); return sp_str_count_n(m, v, n); }
-const char *sp_mb_delete_n(const char *s, const char **a, sp_int n) { MB_ARGS(a, n); return sp_mb_out(s, sp_str_delete_n(m, v, n)); }
-const char *sp_mb_squeeze_n(const char *s, const char **a, sp_int n) {
+static sp_int sp_mb_count_n(const char *s, const char **a, sp_int n) { MB_ARGS(a, n); return sp_str_count_n(m, v, n); }
+static const char *sp_mb_delete_n(const char *s, const char **a, sp_int n) { MB_ARGS(a, n); return sp_mb_out(s, sp_str_delete_n(m, v, n)); }
+static const char *sp_mb_squeeze_n(const char *s, const char **a, sp_int n) {
   MB_ARGS(a, n);
   return sp_mb_out(s, n > 0 ? sp_str_squeeze_n(m, v, n) : sp_str_squeeze(m));
 }
-const char *sp_mb_tr(const char *s, const char *from, const char *to, int squeeze) {
+static const char *sp_mb_tr(const char *s, const char *from, const char *to, int squeeze) {
   MB(s); MB_ARG(f, from); MB_ARG(t, to);
   return sp_mb_out(sp_mb_of(s, to), squeeze ? sp_str_tr_s(m, f, t) : sp_str_tr(m, f, t));
 }
 
 /* ---- the rest ---- */
-const char *sp_mb_justify(const char *s, sp_int width, const char *pad, int placement) {
+static const char *sp_mb_justify(const char *s, sp_int width, const char *pad, int placement) {
   MB(s); MB_ARG(v, pad);
   return sp_mb_out(sp_mb_of(s, pad), placement == 0 ? sp_str_ljust2(m, width, v) : placement == 1 ? sp_str_rjust2(m, width, v) : sp_str_center2(m, width, v));
 }
-const char *sp_mb_strip(const char *s, int ends) {   /* ends: 1 the front, 2 the back, 3 both */
+static const char *sp_mb_strip(const char *s, int ends) {   /* ends: 1 the front, 2 the back, 3 both */
   MB(s);
   return sp_mb_out(s, ends == 1 ? sp_str_lstrip(m) : ends == 2 ? sp_str_rstrip(m) : sp_str_strip(m));
 }
-const char *sp_mb_chomp(const char *s) { MB(s); return sp_mb_out(s, sp_str_chomp(m)); }
-const char *sp_mb_sub(const char *s, const char *pat, const char *rep, int all) {
+static const char *sp_mb_chomp(const char *s) { MB(s); return sp_mb_out(s, sp_str_chomp(m)); }
+static const char *sp_mb_sub(const char *s, const char *pat, const char *rep, int all) {
   MB(s); MB_ARG(p, pat);
   if (!sp_str_include(m, p)) return sp_str_dup(s);   /* (rep has no part in the answer) */
   MB_ARG(r, rep);
   return sp_mb_out(sp_mb_of(s, rep), all ? sp_str_gsub(m, p, r) : sp_str_sub(m, p, r));
 }
+
+const struct sp_mb_ops_s sp_mb_ops = {
+  .char_width = sp_mb_char_width,
+  .length = sp_mb_length,
+  .codepoints = sp_mb_codepoints,
+  .ord = sp_mb_ord,
+  .sub_range = sp_mb_sub_range,
+  .splice_at = sp_mb_splice_at,
+  .chars = sp_mb_chars,
+  .reverse = sp_mb_reverse,
+  .chop = sp_mb_chop,
+  .include = sp_mb_include,
+  .start_with = sp_mb_start_with,
+  .end_with = sp_mb_end_with,
+  .index_from = sp_mb_index_from,
+  .rindex = sp_mb_rindex,
+  .rindex_from = sp_mb_rindex_from,
+  .partition = sp_mb_partition,
+  .split_limit = sp_mb_split_limit,
+  .count_n = sp_mb_count_n,
+  .delete_n = sp_mb_delete_n,
+  .squeeze_n = sp_mb_squeeze_n,
+  .tr = sp_mb_tr,
+  .justify = sp_mb_justify,
+  .strip = sp_mb_strip,
+  .chomp = sp_mb_chomp,
+  .sub = sp_mb_sub,
+};

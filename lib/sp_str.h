@@ -197,32 +197,37 @@ int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,
 int sp_str_ascii_only(const char*s);
 int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
 char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a substitution's result, as s + rep */
-/* lib/sp_str_mb.c: the methods on a String in a multibyte encoding (sp_str_mb) */
-size_t sp_mb_char_width(const char *s, size_t blen, size_t at);
-sp_int sp_mb_length(const char *s, size_t blen);
-sp_IntArray *sp_mb_codepoints(const char *s);
-sp_int sp_mb_ord(const char *s);
-const char *sp_mb_sub_range(const char *s, sp_int start, sp_int len);
-const char *sp_mb_splice_at(const char *s, sp_int from, sp_int n, const char *val, int range_form);
-sp_StrArray *sp_mb_chars(const char *s);
-const char *sp_mb_reverse(const char *s);
-const char *sp_mb_chop(const char *s);
-sp_bool sp_mb_include(const char *s, const char *a);
-sp_bool sp_mb_start_with(const char *s, const char *a);
-sp_bool sp_mb_end_with(const char *s, const char *a);
-sp_int sp_mb_index_from(const char *s, const char *a, sp_int start);
-sp_int sp_mb_rindex(const char *s, const char *a);
-sp_oint sp_mb_rindex_from(const char *s, const char *a, sp_int pos);
-sp_StrArray *sp_mb_partition(const char *s, const char *a, int last);
-sp_StrArray *sp_mb_split_limit(const char *s, const char *a, sp_int n);
-sp_int sp_mb_count_n(const char *s, const char **a, sp_int n);
-const char *sp_mb_delete_n(const char *s, const char **a, sp_int n);
-const char *sp_mb_squeeze_n(const char *s, const char **a, sp_int n);
-const char *sp_mb_tr(const char *s, const char *from, const char *to, int squeeze);
-const char *sp_mb_justify(const char *s, sp_int width, const char *pad, int placement);
-const char *sp_mb_strip(const char *s, int ends);
-const char *sp_mb_chomp(const char *s);
-const char *sp_mb_sub(const char *s, const char *pat, const char *rep, int all);
+/* lib/sp_str_mb.c: the methods on a String in a multibyte encoding
+   (sp_str_mb), reached through the hook that makes such Strings, so that a
+   program without them does not link them */
+struct sp_mb_ops_s {
+  size_t (*char_width)(const char *s, size_t blen, size_t at);
+  sp_int (*length)(const char *s, size_t blen);
+  sp_IntArray *(*codepoints)(const char *s);
+  sp_int (*ord)(const char *s);
+  const char *(*sub_range)(const char *s, sp_int start, sp_int len);
+  const char *(*splice_at)(const char *s, sp_int from, sp_int n, const char *val, int range_form);
+  sp_StrArray *(*chars)(const char *s);
+  const char *(*reverse)(const char *s);
+  const char *(*chop)(const char *s);
+  sp_bool (*include)(const char *s, const char *a);
+  sp_bool (*start_with)(const char *s, const char *a);
+  sp_bool (*end_with)(const char *s, const char *a);
+  sp_int (*index_from)(const char *s, const char *a, sp_int start);
+  sp_int (*rindex)(const char *s, const char *a);
+  sp_oint (*rindex_from)(const char *s, const char *a, sp_int pos);
+  sp_StrArray *(*partition)(const char *s, const char *a, int last);
+  sp_StrArray *(*split_limit)(const char *s, const char *a, sp_int n);
+  sp_int (*count_n)(const char *s, const char **a, sp_int n);
+  const char *(*delete_n)(const char *s, const char **a, sp_int n);
+  const char *(*squeeze_n)(const char *s, const char **a, sp_int n);
+  const char *(*tr)(const char *s, const char *from, const char *to, int squeeze);
+  const char *(*justify)(const char *s, sp_int width, const char *pad, int placement);
+  const char *(*strip)(const char *s, int ends);
+  const char *(*chomp)(const char *s);
+  const char *(*sub)(const char *s, const char *pat, const char *rep, int all);
+};
+#define SP_MB(method) sp_enc_ops_p->mb->method
 void sp_str_search_check(const char *s, const char *sub);   /* rb_enc_check of a method's argument */
 int sp_str_tag_step(int st, const char *part);   /* the encoding name of a BINARY result built in pieces, a part at a time */
 void sp_str_tag_end(char *r, int st);            /* ...given to the result */

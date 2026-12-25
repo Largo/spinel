@@ -418,7 +418,11 @@ static inline uint32_t sp_str_fixed_width_flags(const char *s, size_t *out) {
   if (s && sp_str_has_hdr(s)) {
     const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
     uint32_t flags = sp_str_hdr_size_load_acq(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
-    if (flags && h->len != SP_STR_LEN_UNSET && !((flags & SP_STR_SIZE_BINARY) && sp_str_mb(s))) {
+    /* (all bytes below 0x80 are one character each in the multibyte encodings,
+       too: the wide ones do not take the ASCII7 flag. Other BINARY bytes are
+       the caller's slow path once the program has such an encoding: a call
+       here would cost every caller the values it holds in registers.) */
+    if ((SP_LIKELY(flags & SP_STR_SIZE_ASCII7) || (flags && !sp_enc_ops_p)) && h->len != SP_STR_LEN_UNSET) {
       *out = h->len;
       return flags;
     }
@@ -1146,6 +1150,7 @@ struct sp_enc_ops_s {
   sp_int (*char_code)(const char *s, size_t at, size_t bl, size_t *width);           /* its number, or ArgumentError */
   const char *(*image)(const char *s);                                               /* a UTF-8 String of one character for each of s */
   const char *(*unimage)(const char *r, const char *of);                             /* ...and back, in the encoding of `of` */
+  const struct sp_mb_ops_s *mb;                                                      /* the methods over the two (sp_str.h) */
 };
 /* The handle that carries a String's encoding tag: the one its bytes are
    the payload of, or the one they were born in (also when the runtime keeps

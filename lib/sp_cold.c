@@ -2336,7 +2336,7 @@ const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *v
   SP_GC_ROOT_STR(val);
   if (!s) s = sp_str_empty;
   if (!val) val = sp_str_empty;
-  if (sp_str_mb2(s, val)) return sp_mb_splice_at(s, from, n, val, range_form);
+  if (sp_str_mb2(s, val)) return SP_MB(splice_at)(s, from, n, val, range_form);
   size_t bl;
   int fixed = sp_str_fixed_width(s, &bl);
   sp_int len;
@@ -9398,6 +9398,7 @@ static int sp_encoding_mode(const char *name) {
 /* ...and the mode of every other encoding: SP_STR_FOREIGN + its place in
    Encoding.list. A String in one is bytes that carry the name
    (sp_String.enc, sp_str_enc_tag). */
+extern const struct sp_mb_ops_s sp_mb_ops;   /* lib/sp_str_mb.c */
 static const sp_enc_ops sp_enc_ops_impl;
 static int sp_encoding_mode_full(const char *name) {
   int m = sp_encoding_mode(name);
@@ -12173,7 +12174,7 @@ static const char *sp_enc_op_unimage(const char *r, const char *of) {
 }
 static const sp_enc_ops sp_enc_ops_impl = {
   sp_enc_op_valid, sp_enc_op_scrub, sp_enc_op_inspect, sp_enc_op_ascii_compat, sp_enc_op_case, sp_enc_op_bad,
-  sp_enc_op_multibyte, sp_enc_op_char_width, sp_enc_op_char_code, sp_enc_op_image, sp_enc_op_unimage
+  sp_enc_op_multibyte, sp_enc_op_char_width, sp_enc_op_char_code, sp_enc_op_image, sp_enc_op_unimage, &sp_mb_ops
 };
 /* Integer#chr(enc) for an encoding past the three: the character whose
    code is n, as CRuby's rb_enc_uint_chr makes it: a code point in a Unicode
