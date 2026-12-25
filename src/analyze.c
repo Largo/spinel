@@ -48379,7 +48379,8 @@ static struct PsbIndex *psb_untraced_index(Compiler *c) {
    class (`Struct.new(:a)`) or a class of the program that is neither cls nor under it, nor on the self of a class
    method (`def self.make = new(:a)`), the method's class or one under it, where the two classes are unrelated. An
    initialize in a module or a reopened builtin (Object) may run for any class, and any other receiver may be any
-   class. */
+   class. A constant nothing defines runs none, its read raises: `Parslet::Alternative.new(*a)` of a gem the program
+   lacks passed every initialize a Symbol made at run time, and net/protocol's `&@block` took 100 MB of C to send it. */
 static int psb_new_may_run(Compiler *c, int call, int cls) {
   int rv = nt_ref(c->nt, call, "receiver");
   if (cls < 0 || comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].core_slot >= 0) return 1;
@@ -48394,7 +48395,7 @@ static int psb_new_may_run(Compiler *c, int call, int cls) {
   if (!nt_is_const_ref_kind(nt_kind(c->nt, rv))) return 1;
   int k = const_node_class_index(c, rv);
   if (k >= 0) return cr_class_is_ancestor(c, cls, k);
-  return const_node_builtin_name(c, rv) == NULL;
+  return const_node_builtin_name(c, rv) == NULL && !comp_const_undefined(c, rv);
 }
 /* Can a call of sc's name reach sc's def? A call that cannot passes it
    nothing: one on a receiver of a known class, or on self in an instance
@@ -48981,6 +48982,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
+    /* (a boxed value the class facts say is never a Symbol has no Symbol arm) */
+    if (et == TY_POLY && !cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL)) continue;
     PsbSyms syms;
     psb_syms_init(&syms);
     syms.wide = 1;
