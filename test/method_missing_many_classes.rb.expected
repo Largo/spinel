@@ -1,0 +1,51 @@
+Echo:go:[3]:-
+Echo:size:[]:-
+Echo:each_thing:[1, 2]:blk1
+Count1:go:1
+42
+Count1:each_thing:2
+Sub#go 3
+42
+Count2:each_thing:2
+Blank:go
+Blank:size
+Blank:each_thing
+Fail:go
+Fail:size
+Fail:each_thing
+W1:go
+W1:size
+W1:each_thing
+W2:go
+W2:size
+W2:each_thing
+W3:go
+W3:size
+W3:each_thing
+W4:go
+W4:size
+W4:each_thing
+Plain#go 3
+7
+Plain#each_thing blk3
+Items2:go
+Plain#go 9
+W3:go
+Echo:go:[9]:-
+Sub#go 9
+4
+nil
+Count3:length:0
+W2:length
+3
+2
+1
+String
+String
+String
+String
+String
+String
+one.special
+W1:special
+W2:special
