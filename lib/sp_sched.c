@@ -5783,7 +5783,7 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
       }
       return;
     }
-    if (is_kill) sp_fiber_raise_kill_self();   /* noreturn */
+    if (is_kill) sp_fiber_raise_kill_thread_self();   /* noreturn */
     sp_fiber_reraise_inject(cls, msg, obj);    /* noreturn */
   }
   SCHED_LOCK();
