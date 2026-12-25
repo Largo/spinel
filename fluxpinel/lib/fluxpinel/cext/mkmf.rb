@@ -122,7 +122,8 @@ module MakeMakefile
   def checking_for(what, fmt = nil)
     message "checking for #{what}... "
     r = yield
-    message "#{fmt && r ? format(fmt, r) : r ? 'yes' : 'no'}\n"
+    # (fmt can be an object with a % of its own, which takes nil too: nokogiri)
+    message "#{fmt && (r || !fmt.is_a?(String)) ? fmt % r : r ? 'yes' : 'no'}\n"
     r
   end
 
