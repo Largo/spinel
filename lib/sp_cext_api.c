@@ -324,7 +324,10 @@ VALUE rb_to_symbol(VALUE v) {
   return rb_str_intern(s);
 }
 ID rb_to_id(VALUE v) { return SYM2ID(rb_to_symbol(v)); }
-ID rb_sym2id(VALUE v) { return SYM2ID(v); }
+ID rb_sym2id(VALUE v) {
+  Check_Type(v, T_SYMBOL);
+  return SYM2ID(v);
+}
 VALUE rb_id2sym(ID id) { return ID2SYM(id); }
 VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
 ID rb_intern_str(VALUE v) { return SYM2ID(rb_str_intern(v)); }

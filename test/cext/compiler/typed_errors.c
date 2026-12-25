@@ -22,6 +22,8 @@ static VALUE typed_get(VALUE self, VALUE obj) {
 static VALUE typed_special(VALUE self, VALUE obj) {
     return INT2NUM(((Box *)rb_check_typeddata(obj, &special_type))->n);
 }
+static VALUE symbol_id(VALUE self, VALUE v) { return rb_str_new_cstr(rb_id2name(SYM2ID(v))); }
+static VALUE symbol_id_too(VALUE self, VALUE v) { return ID2SYM(rb_sym2id(v)); }
 
 void Init_typed_errors(void) {
     VALUE mod = rb_define_module("CextTypedErrors");
@@ -30,4 +32,6 @@ void Init_typed_errors(void) {
     rb_define_alloc_func(rb_define_class_under(mod, "Lid", rb_cObject), lid_alloc);
     rb_define_singleton_method(mod, "get", typed_get, 1);
     rb_define_singleton_method(mod, "special", typed_special, 1);
+    rb_define_singleton_method(mod, "symbol_id", symbol_id, 1);
+    rb_define_singleton_method(mod, "symbol_id_too", symbol_id_too, 1);
 }
