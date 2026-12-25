@@ -1154,11 +1154,12 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
   if (name[0] == 's') {
     const char *s = FX_IS("scrub!") ? fx_str_mut(r, name) : sp_poly_recv_s(r, name);
     sp_int bl = (sp_int)sp_str_byte_len(s);
+    int how = sp_str_scrub_how(s), mode = sp_str_encoding_mode_of(s);
     char *src = malloc((size_t)bl + 1), *o = malloc((size_t)bl + 1);
     memcpy(src, s, (size_t)bl);
     sp_int n = 0, cap = bl + 1;
     for (sp_int i = 0; i < bl;) {
-      sp_int len, bad = sp_str_scrub_bad(src, bl, i, &len);
+      sp_int len, bad = sp_str_scrub_bad_in(how, src, bl, i, &len);
       memcpy(o + n, src + i, (size_t)(bad - i));
       n += bad - i;
       i = bad;
@@ -1166,7 +1167,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
       char *c = sp_str_alloc((size_t)len);
       memcpy(c, src + i, (size_t)len);
       c[len] = 0;
-      sp_RbVal y = fx_y1(blk, sp_box_str_new(c));
+      sp_RbVal y = fx_y1(blk, sp_box_str_new(how ? sp_str_apply_encoding(c, mode) : c));
       if (L.ctl != FX_CTL_NONE) { free(src); free(o); *out = sp_box_nil(); return 1; }
       const char *rep = sp_str_scrub_repl(sp_poly_arg_str_chk(y));
       sp_int rl = (sp_int)sp_str_byte_len(rep);
@@ -1180,6 +1181,7 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
     memcpy(t, o, (size_t)n);
     t[n] = 0;
     free(o);
+    if (how) sp_str_apply_encoding(t, mode);
     if (FX_IS("scrub!")) {
       sp_poly_str_become(r, t);
       *out = r;
@@ -1204,7 +1206,8 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
   for (size_t i = 0; i < sp_str_byte_len(sp_poly_recv_s(r, name));) {
     const char *s = sp_poly_recv_s(r, name);
     size_t n = sp_str_byte_len(s), k = 1;
-    if (!sp_str_is_binary(s))
+    if (sp_str_mb(s)) k = SP_MB(char_width)(s, n, i);
+    else if (!sp_str_is_binary(s))
       while (i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
     char *c = sp_str_alloc(k);
     memcpy(c, s + i, k);

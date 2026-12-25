@@ -242,7 +242,8 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
          before this one is read; every other bound spills boxed, which is
          both what the conversion reads and what sp_cmperr_desc names in the
          message. A bound whose class answers no usable #to_str converts to
-         NULL, so its half of the `&&` IS the comparison error #4265 gives; a
+         NULL, so its half of the `&&` asks the bound's own <=>
+         (sp_str_cmp_other), or IS the comparison error #4265 gives; a
          BOXED bound asks the runtime's rb_check_string_type instead, so one
          holding a String or a converting object compares here exactly as it
          would as a boxed operand anywhere else. */
@@ -269,10 +270,8 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, "({ const char *_t%d = ", tc[i]);
         emit_str_cmp_conv(c, argv[i], tb[i], b);
         buf_printf(b, "; _t%d ? sp_str_cmp_bytes(_t%d, _t%d) %s 0"
-                      " : (sp_raise_cls(\"ArgumentError\", sp_sprintf("
-                      "\"comparison of String with %%s failed\","
-                      " sp_cmperr_desc(_t%d))), FALSE); })",
-                   tc[i], tv, tc[i], op, tb[i]);
+                      " : sp_str_cmp_other(_t%d, _t%d) %s 0; })",
+                   tc[i], tv, tc[i], op, tv, tb[i], op);
       }
       buf_puts(b, "); })");
       return 1;

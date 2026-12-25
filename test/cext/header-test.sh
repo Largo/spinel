@@ -48,4 +48,26 @@ if ${CC:-cc} -O2 -Iinclude -c "$tmp/refuse.c" -o "$tmp/refuse.o" > "$tmp/error" 
     echo 'cext-header-test: FAIL (eval accepted)'; exit 1
 fi
 grep -q 'Ruby eval requires' "$tmp/error"
+# An object with inline accessors names the layout it was compiled for: without a
+# runtime of that layout it does not link, also where the link drops what nothing uses.
+drop=-Wl,--gc-sections
+[ "$(uname)" = Darwin ] && drop=-Wl,-dead_strip
+cat > "$tmp/inline.c" <<'EOF'
+#include <ruby.h>
+int main(void) { return FIX2LONG(LONG2FIX(-3)) + 3 != 0; }
+EOF
+cat > "$tmp/layout.c" <<'EOF'
+#include <ruby.h>
+const int SP_CEXT_DIRECT_ABI_SYMBOL = SP_CEXT_DIRECT_ABI;
+EOF
+if echo '#include <ruby.h>' | ${CC:-cc} -DSP_CEXT_INLINE -Iinclude -dM -E -xc - | grep -q 'define SP_CEXT_INLINE_ACCESSORS'; then
+    ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror -DSP_CEXT_INLINE -Iinclude -c "$tmp/inline.c" -o "$tmp/inline.o"
+    ${CC:-cc} -std=c11 -O2 -DSP_CEXT_INLINE -Iinclude -c "$tmp/layout.c" -o "$tmp/layout.o"
+    if ${CC:-cc} $drop "$tmp/inline.o" -o "$tmp/inline" > "$tmp/error" 2>&1; then
+        echo 'cext-header-test: FAIL (inline accessors linked without their layout)'; exit 1
+    fi
+    grep -q sp_cext_direct_abi "$tmp/error"
+    ${CC:-cc} $drop "$tmp/inline.o" "$tmp/layout.o" -o "$tmp/inline"
+    "$tmp/inline"
+fi
 echo 'cext-header-test: pass'

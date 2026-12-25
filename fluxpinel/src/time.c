@@ -335,9 +335,9 @@ static sp_RbVal fx_time_to_a(sp_Time *t) {
   return sp_box_poly_array(a);
 }
 
-/* v <=> r negated, for a v that is no Time (rb_invcmp): nil when v has no
+/* v <=> r negated, for a Time or a String r and a v that is none (rb_invcmp): nil when v has no
    order with r, or when the <=> of v asks for this one again. */
-static sp_RbVal fx_time_invcmp(sp_RbVal r, sp_RbVal v) {
+sp_RbVal fx_invcmp(sp_RbVal r, sp_RbVal v) {
   if (!fx_is_fx_object(v)) return sp_box_nil();
   FxFrameStack *fs = fx_fs();
   for (const FxInvCmp *c = fs->invcmp; c; c = c->prev)
@@ -374,7 +374,7 @@ static sp_int fx_time_order(sp_RbVal r, sp_RbVal v, int *nil) {
     fx_timesub_check(v);
     return sp_time_cmp((sp_Time *)r.v.p, (sp_Time *)v.v.p);
   }
-  sp_RbVal c = m ? fx_class_cmp_int(fx_invoke(m, r, 1, &v)) : fx_time_invcmp(r, v);
+  sp_RbVal c = m ? fx_class_cmp_int(fx_invoke(m, r, 1, &v)) : fx_invcmp(r, v);
   *nil = c.tag != SP_TAG_INT;
   return *nil ? 0 : c.v.i;
 }
@@ -509,7 +509,7 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       fx_timesub_check(v);
       *out = sp_box_int(sp_time_cmp(t, (sp_Time *)v.v.p));
     } else {
-      *out = fx_time_invcmp(r, v);
+      *out = fx_invcmp(r, v);
     }
     return 1;
   }

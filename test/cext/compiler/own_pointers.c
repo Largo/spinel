@@ -24,7 +24,10 @@ static VALUE on_stack(VALUE self, VALUE list) { (void)self; memo_t memo = { 0, 0
 static VALUE on_heap(VALUE self, VALUE list) {
     (void)self;
     memo_t *memo = ZALLOC(memo_t);
+    /* no collector looks into memory of malloc */
+    rb_gc_register_address(&memo->longest);
     VALUE answer = each_into(list, memo);
+    rb_gc_unregister_address(&memo->longest);
     xfree(memo);
     return answer;
 }

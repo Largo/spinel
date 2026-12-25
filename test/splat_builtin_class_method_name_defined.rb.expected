@@ -1,0 +1,12 @@
+"z"
+"z"
+false
+"/x\\.y/z"
+"B/x.y/z"
+"a"
+ArgumentError
+"/x\\.y/z"
+"z"
+false
+"B/x.y/z"
+"r"

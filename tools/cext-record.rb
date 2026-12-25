@@ -38,6 +38,17 @@ module CextRecord
           *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
           *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
+  # A C source is compiled twice. The recorder's object runs Init at build
+  # time and is thrown away; the object that is archived for the program is
+  # compiled for the runtime, where the accessors CRuby inlines are inline
+  # too (SP_CEXT_INLINE, include/ruby/spinel_direct.h). Both see the
+  # recorder's define: a source that tests it registers the same methods in
+  # the same order in both, which is what binds a method to its function.
+  RECORD_DEFINES = ["-DSP_CEXT_RECORDER"].freeze
+  # The runtime names the layout its inline accessors read by this symbol.
+  DIRECT_ABI = /\Asp_cext_direct_abi_[0-9]+\z/
+  # What the inline accessors read of the runtime besides the API's functions.
+  INLINE_IMPORTS = %w[sp_cext_data_classes sp_cext_immediate_class].freeze
   # Match C tokens after preprocessing, not source-text strings/comments.
   TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*|[^\s]/m
   module_function
@@ -207,13 +218,54 @@ module CextRecord
     assembly?(path) ? flags.reject { |flag| flag.start_with?('-std=') } : flags
   end
 
+  # The symbols the runtime's extension layer defines (the sp_cext* members
+  # of its archive): what an archived extension object can import of it.
+  def runtime_symbols(threaded)
+    archive = File.join(ROOT, "lib", threaded ? "libspinel_cext_rt_mt.a" : "libspinel_cext_rt.a")
+    raise Refusal, "#{archive} is missing: build the extension runtime before an extension" unless File.file?(archive)
+    darwin = RUBY_PLATFORM.include?("darwin")
+    symbols = []
+    ours = false
+    command("nm", "-g", "-P", archive).lines.each do |line|
+      text = line.strip
+      # a member's heading: "libx.a[sp_cext.o]:" (GNU), "sp_cext.o:" (LLVM)
+      if text.match?(/:\z/)
+        ours = text.match?(/(?:\A|[\[(\/])sp_cext[A-Za-z_0-9]*\.o[\])]?:\z/)
+        next
+      end
+      next unless ours
+      sym, type, = text.split
+      next unless sym && type
+      next if type == "U" || type == "w" || type == "v"
+      sym = sym.delete_prefix("_") if darwin
+      symbols << sym
+    end
+    symbols.uniq
+  end
+
+  # What the archived object is compiled with: the inline accessors too,
+  # unless the runtime is one without direct values (SP_CEXT_NO_DIRECT, a
+  # 32-bit or big-endian target), which defines no layout symbol for them.
+  def ship_defines(runtime)
+    return [*RECORD_DEFINES, "-DSP_CEXT_INLINE"] if runtime.any? { |sym| sym.match?(DIRECT_ABI) }
+    RECORD_DEFINES
+  end
+
   def validate_flags(flags)
     safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|99|11|17|18|23)|-O[0-3sg]|-g(?:gdb)?[0-3]?|-pipe|-pthread|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|no-strict-aliasing|no-strict-overflow|wrapv|no-omit-frame-pointer|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
     raise Refusal, "unsupported C extension compiler flag" unless flags.all? { |flag| flag.match?(safe) }
     flags
   end
 
-  # Rename undefined symbols in a recorder-only copy. Retained runtime
+  # Links a program that names the functions: the libraries define them, or this refuses.
+  def link_native(compiler, dir, symbols, links)
+    probe = File.join(dir, "import-probe.c")
+    declarations = symbols.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
+    File.write(probe, declarations + "\nvoid (*volatile imports[])(void)={" + symbols.join(",") + "};\nint main(void){return imports[0]==0;}\n")
+    command(*compiler, probe, *links, "-o", File.join(dir, "import-probe"))
+  end
+
+  # Rename undefined symbols in a recorder-only copy. The recorder's own
   # objects and their preprocessor decisions stay exactly as compiled.
   def redirect_imports(input, output, replacements)
     bytes=File.binread(input)
@@ -347,9 +399,15 @@ module CextRecord
     raise Refusal,'invalid native initializer import' unless init_imports.all? { |symbol| symbol.match?(/\A[A-Za-z_][A-Za-z_0-9]*\z/) }
     raise Refusal,'native initializer imports require explicit libraries' if !init_imports.empty? && (libs.nil? || libs.empty?)
     Dir.mktmpdir("spinel-cext-record-") do |dir|
-      flags = ["-std=c11", "-O2", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
-      flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
-      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
+      runtime = runtime_symbols(threaded)
+      flags = ["-std=c11", "-O2", *RECORD_DEFINES, "-I#{ROOT}/include", *cflags]
+      ship = ["-std=c11", "-O2", *ship_defines(runtime), "-I#{ROOT}/include", *cflags]
+      if threaded
+        flags += ["-DSP_THREADS", "-ftls-model=initial-exec"]
+        ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
+      end
+      # objects: what the recorder links and runs; shipped: what the archive keeps
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -362,20 +420,31 @@ module CextRecord
           ruby = called.grep(RUBY_API)
           raise Refusal, "#{File.basename(source)}: assembly calling #{ruby.sort.join(', ')} is outside the recorder subset" unless ruby.empty?
           objects << obj
+          shipped << obj
           next
         end
-        preprocessed=command(*compiler,*flags,"-E",source)
-        tokens=preprocessed.scan(TOKEN)
-        callable.concat(callable_symbols(tokens))
-        ids, argc, bridge = scan(preprocessed)
-        names.concat(ids); arities.concat(argc)
-        ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
-        constant_reads ||= bridge["constant_reads"]
-        computed_ids ||= bridge["computed_ids"]
-        constructors.concat(bridge.fetch("constructors", []))
-        spread_sends ||= bridge["spread_sends"]
-        command(*compiler, *flags, "-c", source, "-o", obj)
-        objects << obj
+        # Both compiles are scanned: a source may read differently under
+        # either define, and what the program links is the second one.
+        [flags, ship].each_with_index do |use, pass|
+          preprocessed=command(*compiler,*use,"-E",source)
+          tokens=preprocessed.scan(TOKEN)
+          callable.concat(callable_symbols(tokens))
+          ids, argc, bridge = scan(preprocessed)
+          names.concat(ids); arities.concat(argc)
+          ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
+          constant_reads ||= bridge["constant_reads"]
+          computed_ids ||= bridge["computed_ids"]
+          constructors.concat(bridge.fetch("constructors", []))
+          spread_sends ||= bridge["spread_sends"]
+          if pass == 0
+            recorded = File.join(dir, "recorded#{i}.o")
+            command(*compiler, *use, "-c", source, "-o", recorded)
+            objects << recorded
+          else
+            command(*compiler, *use, "-c", source, "-o", obj)
+            shipped << obj
+          end
+        end
       end
       rec = File.join(dir, "recorder.o")
       command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
@@ -383,7 +452,7 @@ module CextRecord
       # nm's portable format on Darwin and GNU binutils, stripping Darwin's
       # single ABI underscore only (not the C identifier's own underscore).
       darwin = RUBY_PLATFORM.include?("darwin")
-      defined = []; undefined = []
+      defined = []; undefined = []; api = []
       [rec, *objects].each do |obj|
         command("nm", "-g", "-P", obj).lines.each do |line|
           sym, type, = line.split
@@ -393,6 +462,7 @@ module CextRecord
             undefined << sym unless obj == rec
           else
             defined << sym
+            api << sym if obj == rec
           end
         end
       end
@@ -404,10 +474,7 @@ module CextRecord
         invalid=unknown-callable
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
-        probe=File.join(dir,'import-probe.c')
-        probe_declarations=unknown.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
-        File.write(probe,probe_declarations+"\nvoid (*volatile imports[])(void)={"+unknown.join(',')+"};\nint main(void){return imports[0]==0;}\n")
-        command(*compiler,probe,*links,'-o',File.join(dir,'import-probe'))
+        link_native(compiler,dir,unknown,links)
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
@@ -419,6 +486,33 @@ module CextRecord
         object=File.join(dir,'imports.o')
         command(*compiler,'-I'+ROOT+'/tools/cext','-c',stub,'-o',object)
         imports << object
+      end
+      # The archived objects pass the same check, against the runtime they
+      # will be linked with: an import is the extension's own definition, a
+      # libc helper, a symbol of the API (one the recorder defines, or one the
+      # inline accessors read) that the runtime's extension layer defines, or a
+      # native function of the recipe's libraries. Those need not be the ones
+      # the recorded objects import: the C compiler may join a sin and a cos
+      # into a sincos in one of the two compiles alone.
+      ship_defined = []; ship_undefined = []
+      shipped.each do |obj|
+        command("nm", "-g", "-P", obj).lines.each do |line|
+          sym, type, = line.split
+          next unless sym && type
+          sym = sym.delete_prefix("_") if darwin
+          if type == "U" || type == "w" || type == "v"
+            ship_undefined << sym
+          else
+            ship_defined << sym
+          end
+        end
+      end
+      provided = (api + INLINE_IMPORTS).select { |sym| runtime.include?(sym) } + runtime.select { |sym| sym.match?(DIRECT_ABI) }
+      foreign = (ship_undefined.uniq - ship_defined - provided - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS) - unknown
+      unless foreign.empty?
+        refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }
+        raise Refusal, "#{refused.sort.join(', ')}: imported by the archived object, which the extension runtime does not provide to it" unless refused.empty?
+        link_native(compiler, dir, foreign, libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib })
       end
       main = File.join(dir, "main.c")
       File.write(main, "#include \"recorder.h\"\nvoid #{init}(void);\nint main(void) { sp_cext_record_begin(\"#{name}\"); #{init}(); sp_cext_record_finish(); return 0; }\n")
@@ -465,7 +559,7 @@ module CextRecord
       ruby = render(manifest)
       if object_archive
         extension_archive = File.join(dir, "extension.a")
-        command("ar", "rcs", extension_archive, *objects)
+        command("ar", "rcs", extension_archive, *shipped)
         write_atomic(object_archive, File.binread(extension_archive))
       end
       write_atomic(declarations, ruby) if declarations

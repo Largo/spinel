@@ -26220,7 +26220,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
           return 1;
         }
         int taP = str_mut_arg_first(c, argv[0], b);
-        buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(", tbR);
+        buf_printf(b, "sp_String_set_bin_enc(_t%d, sp_str_prepend_concat(", tbR);
         if (taP >= 0) buf_printf(b, "_t%d", taP); else emit_str_expr(c, argv[0], b);
         buf_printf(b, ", sp_String_cstr(_t%d))", tbR);
         buf_puts(b, "); }\n");
@@ -26584,11 +26584,12 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
         /* an interpolation appends its parts straight into the buffer, no
            intermediate string (emit_interp_append) */
         if (nt_kind(nt, arg) == NK_InterpolatedStringNode) {
-          Buf o1 = {0}, o2 = {0};
+          Buf o1 = {0}, o2 = {0}, o3 = {0};
           buf_printf(&o1, "sp_String_append_bin(%s, ", srefC.p);
           buf_printf(&o2, "sp_String_append_n(%s, ", srefC.p);
-          int done = emit_interp_append(c, arg, o1.p, o2.p, b, indent + held);
-          free(o1.p); free(o2.p);
+          buf_printf(&o3, "sp_String_append_part(%s, ", srefC.p);
+          int done = emit_interp_append(c, arg, o1.p, o2.p, o3.p, b, indent + held);
+          free(o1.p); free(o2.p); free(o3.p);
           if (done) continue;
         }
         (void)at;

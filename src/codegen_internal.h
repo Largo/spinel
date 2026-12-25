@@ -1235,6 +1235,11 @@ typedef struct {
   int reads_match_regs;
   int match_method;       /* 1 + does the program hold a Method of a builtin that matches (program_has_match_method) */
   int records_re_home;   /* a proc's $~ frame is asked for (rehome_of): blocks record it */
+  /* the East Asian conversion tables the program links (encoding_text_groups'
+     bits; bit 0: all of them, for an encoding named only at run time), and
+     what decides bit 0: a conversion with a computed name, or a computed
+     name anywhere in a program that converts */
+  int tc_groups, tc_dyn_name, tc_converts;
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
@@ -1977,7 +1982,7 @@ void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
    capture detection). Returns NULL when nid is not a resolvable regex. */
 const char *re_lit_src(Compiler *c, int nid);
 void emit_interp(Compiler *c, int id, Buf *b);
-int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent);
+int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, const char *open_part, Buf *b, int indent);
 int interp_is_literal_fold(const NodeTable *nt, int id);
 int str_literal_ascii(const NodeTable *nt, int id);
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b);

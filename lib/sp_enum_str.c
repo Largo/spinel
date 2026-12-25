@@ -78,7 +78,7 @@ static sp_PolyArray *sp_str_each_items(const char *s, unsigned char kind) {
 /* the handle's bytes as they are now, a String of its own */
 static const char *sp_str_each_snapshot(sp_String *h) {
   char *s = (char *)sp_str_from_bytes(sp_String_cstr(h), (size_t)sp_String_length(h));
-  if (h->binary) sp_str_mark_binary(s);
+  if (h->binary) { sp_str_mark_binary(s); if (h->enc) sp_str_enc_set(s, h->enc); }
   return s;
 }
 static void sp_EnumStr_scan(void *p) {

@@ -293,6 +293,7 @@ typedef struct FxCextFrame {
 
 /* a Time <=> b that asked b <=> Time, innermost first (fx_time_invcmp) */
 typedef struct FxInvCmp { const void *a, *b; struct FxInvCmp *prev; } FxInvCmp;
+sp_RbVal fx_invcmp(sp_RbVal r, sp_RbVal v);
 
 typedef struct FxFrameStack {
   const void *fiber;              /* the sp_Fiber that runs these frames */
@@ -1059,6 +1060,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
 static int fx_class_copyable(const FxClass *k);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_kernel_drops_block(const char *name);
+static int fx_object_no_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
@@ -1238,6 +1240,9 @@ static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVa
                      sp_RbVal *out);
 static FxClass *fx_class_anon(int is_module, FxClass *super, FxClass *lexical);   /* struct.c */
 static const FxMethod *fx_frame_method(const FxFrame *f);
+/* the plain part of YAML (yaml.c) */
+static sp_RbVal fx_yaml_plain_load(sp_RbVal *argv);
+
 /* Marshal (marshal.c) */
 static void fx_marshal_init(void);
 static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);

@@ -268,6 +268,12 @@ static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (FX_IS("egid")) { *out = sp_box_int((sp_int)getegid()); return 1; }
     if (FX_IS("getpgrp")) { *out = sp_box_int((sp_int)getpgrp()); return 1; }
     if (FX_IS("fork")) { *out = fx_fork(NULL); return 1; }
+    /* the program has booted (Sidekiq calls it before its threads): a collection, as CRuby runs one */
+    if (FX_IS("warmup")) {
+      sp_gc_collect_request();
+      *out = sp_box_bool(1);
+      return 1;
+    }
     if (FX_IS("_fork")) { *out = sp_box_int(fx_fork_pid()); return 1; }
     if (FX_IS("times")) { *out = sp_box_tms(sp_process_times()); return 1; }
     if (FX_IS("groups")) { *out = sp_box_int_array(sp_process_groups()); return 1; }
@@ -1133,7 +1139,7 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
                                          "exit", "exit!", "abort",
                                          "getsid", "setsid", "getpgid", "setpgid", "clock_gettime", "clock_getres", "getpriority", "kill", "spawn",
                                          "exec", "fork", "_fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
-                                         "setproctitle", "argv0", NULL };
+                                         "setproctitle", "argv0", "warmup", NULL };
   static const char *const gc[] = { "start", "compact", "stat", "total_time", "enable", "disable", NULL };
   if (FX_IS("pid") && fx_is_waiter_thread(r)) return 1;
   FxClass *k = fx_class_value(r);

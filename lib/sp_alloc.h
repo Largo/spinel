@@ -233,7 +233,7 @@ static SP_ALWAYS_INLINE inline char *sp_str_alloc_born(size_t len, int nogc) {
   body[0] = (char)SP_STR_MARKER_HEAP;
   body[1 + len] = 0;
   r->data = body + 1; r->len = (int64_t)len; r->cap = (int64_t)len; r->binary = 0;
-  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0;
+  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0; r->enc = 0;
   if (sp_alloc_report_on) sp_alloc_report_str(len);
   return body + 1;
 }
@@ -406,11 +406,23 @@ static inline void sp_str_mark_binary(char *s) {
 /* For a fixed-width String, read the byte length and the flags from
    one header. The encoding flag tells a character slice which bytes to
    return, even when both encodings index one byte at a time. */
+typedef struct sp_enc_ops_s sp_enc_ops;
+extern const sp_enc_ops *sp_enc_ops_p;
+int sp_str_mb_p(const char *s);
+/* Whether the characters of s are not its bytes though it is BINARY to who
+   does not ask: a multibyte encoding past the three (lib/sp_str_mb.c) */
+static inline int sp_str_mb(const char *s) { return SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_mb_p(s); }
+/* the same for a method on s with the argument a */
+static inline int sp_str_mb2(const char *s, const char *a) { return SP_UNLIKELY(sp_enc_ops_p != NULL) && (sp_str_mb_p(s) || sp_str_mb_p(a)); }
 static inline uint32_t sp_str_fixed_width_flags(const char *s, size_t *out) {
   if (s && sp_str_has_hdr(s)) {
     const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
     uint32_t flags = sp_str_hdr_size_load_acq(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
-    if (flags && h->len != SP_STR_LEN_UNSET) {
+    /* (all bytes below 0x80 are one character each in the multibyte encodings,
+       too: the wide ones do not take the ASCII7 flag. Other BINARY bytes are
+       the caller's slow path once the program has such an encoding: a call
+       here would cost every caller the values it holds in registers.) */
+    if ((SP_LIKELY(flags & SP_STR_SIZE_ASCII7) || (flags && !sp_enc_ops_p)) && h->len != SP_STR_LEN_UNSET) {
       *out = h->len;
       return flags;
     }
@@ -500,8 +512,15 @@ static inline void sp_str_set_len(char *s, size_t len) {
    `io.read(0)` the binary encoding, and the shared empty string cannot carry
    it -- marking that would tag it for every other holder of the same pointer.
    So these allocate, and only on that path. */
+static inline unsigned sp_str_enc_tag(const char *s);   /* below, with the handle's readers */
+static inline void sp_str_enc_set(char *r, unsigned tag);
 static inline char *sp_str_bin_like(const char *s, char *r) {
-  if (sp_str_is_binary(s)) sp_str_mark_binary(r);
+  if (sp_str_is_binary(s)) {
+    sp_str_mark_binary(r);
+    /* bytes in an encoding past the two keep its name (sp_String.enc) */
+    unsigned tag = sp_str_enc_tag(s);
+    if (SP_UNLIKELY(tag)) sp_str_enc_set(r, tag);
+  }
   return r;
 }
 static inline char *sp_str_empty_binary(void) {
@@ -1113,6 +1132,56 @@ static inline struct sp_String_s *sp_str_fd_owner(const char *s) {
   if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_PAYLOAD) return NULL;
   return (struct sp_String_s *)(void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
 }
+/* What reads a String in an encoding past the three by its characters
+   (lib/sp_cold.c over lib/sp_transcode.c). Set by whatever first gives a
+   String such an encoding (sp_encoding_mode_full), so no String carries a
+   tag while it is NULL, and a program that makes none links neither the
+   readers nor their tables. */
+struct sp_enc_ops_s {
+  int (*valid)(const char *s);                           /* valid_encoding? */
+  const char *(*scrub)(const char *s, const char *repl); /* scrub, NULL for an encoding with no reader */
+  const char *(*inspect)(const char *s);                 /* inspect, NULL likewise */
+  int (*ascii_compat)(unsigned tag);                     /* whether a byte below 0x80 is that ASCII character */
+  const char *(*case_map)(const char *s, int mode);      /* upcase 0, downcase 1, swapcase 2, capitalize 3 */
+  sp_int (*bad)(unsigned tag, const char *s, sp_int bl, sp_int from, sp_int *len);   /* scrub's walk (sp_str_scrub_bad) */
+  /* a multibyte or wide encoding, for lib/sp_str_mb.c */
+  int (*multibyte)(unsigned tag);
+  size_t (*char_width)(unsigned tag, const char *p, size_t n);                       /* the first of the n bytes at p that are one character */
+  sp_int (*char_code)(const char *s, size_t at, size_t bl, size_t *width);           /* its number, or ArgumentError */
+  const char *(*image)(const char *s);                                               /* a UTF-8 String of one character for each of s */
+  const char *(*unimage)(const char *r, const char *of);                             /* ...and back, in the encoding of `of` */
+  const struct sp_mb_ops_s *mb;                                                      /* the methods over the two (sp_str.h) */
+  /* for a stream that writes in an encoding (StringIO): s in the encoding of
+     the mode `to`, NULL where a character has none there or the pair no
+     converter; and the character of a number (sp_int_chr_foreign) */
+  const char *(*conv)(const char *s, int to);
+  const char *(*chr)(sp_int n, int mode);
+};
+/* The handle that carries a String's encoding tag: the one its bytes are
+   the payload of, or the one they were born in (also when the runtime keeps
+   them, sp_str_retained). NULL for bytes with neither (a static). */
+static inline struct sp_String_s *sp_str_enc_owner(const char *s) {
+  unsigned char mk = ((const unsigned char *)s)[-1];
+  if (mk == SP_STR_MARKER_PAYLOAD) return sp_str_fd_owner(s);
+  if (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) {
+    const sp_str_hdr *h = ((const sp_str_hdr *)(const void *)(s - 1)) - 1;
+    char *o = (char *)SP_STR_BORN_LINK(h);
+    return o && o + sizeof(struct sp_String_s) == (const char *)h ? (struct sp_String_s *)(void *)o : NULL;
+  }
+  return NULL;
+}
+/* The tag of the encoding a String carries beyond UTF-8 and BINARY
+   (sp_String.enc: 1 + the encoding's place in Encoding.list), 0 for none.
+   Such a String is BINARY to every reader that does not ask. */
+static inline unsigned sp_str_enc_tag(const char *s) {
+  if (!s) return 0;
+  const struct sp_String_s *o = sp_str_enc_owner(s);
+  return o ? o->enc : 0;
+}
+static inline void sp_str_enc_set(char *r, unsigned tag) {
+  struct sp_String_s *o = r ? sp_str_enc_owner(r) : NULL;
+  if (o) o->enc = tag;
+}
 /* 0xf1 = heap string frozen by an explicit .freeze call.
    Unlike 0xff (rodata literal) this marker lives in a malloc'd buffer
    so sp_str_freeze_val can set it.  The frozen? predicate and mutation
@@ -1347,7 +1416,8 @@ static inline const char*sp_encoding_name(sp_Encoding e){return e.name?e.name:sp
 /* (CRuby marks an encoding not yet loaded "#<Encoding:Shift_JIS (autoload)>"
    until it is used; every encoding here is one table row, none loaded later,
    so no inspect carries the mark) */
-static inline const char*sp_encoding_inspect_name(const char*n){return !strcmp(n,"ASCII-8BIT")?sp_sprintf("#<Encoding:BINARY (ASCII-8BIT)>"):sp_sprintf("#<Encoding:%s>",n);}
+int sp_enc_dummy(const char *n);   /* lib/sp_cold.c */
+static inline const char*sp_encoding_inspect_name(const char*n){return !strcmp(n,"ASCII-8BIT")?sp_sprintf("#<Encoding:BINARY (ASCII-8BIT)>"):sp_sprintf(sp_enc_dummy(n)?"#<Encoding:%s (dummy)>":"#<Encoding:%s>",n);}
 static inline const char*sp_encoding_inspect(sp_Encoding e){return sp_encoding_inspect_name(sp_encoding_name(e));}
 static inline sp_bool sp_encoding_eq(sp_Encoding a,sp_Encoding b){const char*an=sp_encoding_name(a);const char*bn=sp_encoding_name(b);return strcmp(an,bn)==0;}
 
@@ -1391,6 +1461,9 @@ sp_StrArray *sp_encoding_name_list(void);
 sp_StrStrHash *sp_encoding_aliases(void);
 /* force_encoding's tag for an Encoding or a name known at run time */
 int sp_force_encoding_mode(sp_RbVal enc);
+int sp_encoding_mode_of_name(const char *name);
+int sp_encoding_mode_arg(sp_RbVal v, const char **unknown);
+const char *sp_encoding_mode_name(int mode);
 sp_RbVal sp_box_nullable_str(const char *v);
 sp_RbVal sp_box_foreign_ptr(void *p);
 sp_RbVal sp_box_regexp(void *p);

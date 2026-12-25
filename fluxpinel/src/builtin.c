@@ -572,7 +572,8 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     const char *en = sp_poly_arg_str_chk(fx_send(enc, "to_s", 0, NULL));
     SP_GC_ROOT_STR(en);
     int bin = !strcmp(en, "ASCII-8BIT"), ascii = !strcmp(en, "US-ASCII"), utf8 = !strcmp(en, "UTF-8");
-    if (!bin && !ascii && !utf8) fx_gap(sp_sprintf("Integer#chr with the encoding %s", en));
+    /* another encoding: the runtime's (its character by code, or its error) */
+    if (!bin && !ascii && !utf8) { *out = sp_box_str_new(sp_int_chr_enc(r.v.i, enc)); return 1; }
     sp_int cp = r.v.i;
     if (cp < 0 || cp > 0xFFFFFFFFLL || (utf8 && cp > 0x10FFFF))
       sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)cp));
@@ -872,6 +873,16 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
         *out = sp_box_bool(!sp_poly_truthy(fn(r, argv)));
         return 1;
       }
+    }
+    /* a String and an object with no to_str: the <=> of the object, turned round */
+    int lt = !strcmp(name, "<"), le = !strcmp(name, "<="), gt = !strcmp(name, ">"), ge = !strcmp(name, ">=");
+    if ((lt || le || gt || ge || !strcmp(name, "<=>")) && fx_is_string(r) && fx_is_fx_object(a) &&
+        !fx_is_string(sp_poly_check_str_box(a))) {
+      sp_RbVal c = fx_invcmp(r, a);
+      if (!(lt || le || gt || ge)) { *out = c; return 1; }
+      if (c.tag == SP_TAG_NIL) sp_poly_cmp_fail(r, a);
+      *out = sp_box_bool(lt ? c.v.i < 0 : le ? c.v.i <= 0 : gt ? c.v.i > 0 : c.v.i >= 0);
+      return 1;
     }
     if (!strcmp(name, "<=>")) {
       /* a number asks the #coerce of an object, as its other operators do */

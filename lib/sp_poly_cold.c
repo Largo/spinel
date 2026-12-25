@@ -154,6 +154,7 @@ void sp_strbuf_append_byteslice(sp_String *s, const char *src, sp_int start, sp_
    Encoding::CompatibilityError (sp_str_enc_step); otherwise the append
    picks the encoding. */
 static void sp_strbuf_enc_check(const sp_String *s, const char *t, size_t tl) {
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) sp_str_search_check(s->data, t);
   sp_str_enc_step((int)s->binary, s->data, (size_t)s->len, t, tl, sp_str_is_binary(t));
 }
 
@@ -175,28 +176,28 @@ void sp_strbuf_concat_list(sp_String *s, sp_int argc, const sp_RbVal *args, int 
   SP_GC_ROOT(s);
   sp_String *parts = sp_String_new_len("", 0);
   SP_GC_ROOT(parts);
-  if (s->binary) { parts->binary = 1; sp_fd_publish(parts); }
+  if (s->binary) { parts->binary = 1; parts->enc = s->enc; sp_fd_publish(parts); }
   for (sp_int i = 0; i < argc; i++) {
     sp_RbVal arg = args[i];
     if (!prepend && arg.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum out of char range");
     if (!prepend && arg.tag == SP_TAG_INT) {
       const char *ch = sp_int_codepoint_to_str_in(parts->data, arg.v.i);
-      sp_String_append_n(parts, ch, sp_str_byte_len(ch));
+      sp_String_append_bin(parts, ch);
     }
     else if (sp_strface_b_box(arg)) {
       sp_String *part = arg.v.p;
       sp_strbuf_enc_check(parts, part->data, (size_t)part->len);
-      sp_String_append_n(parts, part->data, (size_t)part->len);
+      sp_String_append_bin(parts, part->data);
     }
     else {
       const char *text = sp_poly_arg_str_chk(arg);
       sp_strbuf_enc_check(parts, text, sp_str_byte_len(text));
-      sp_String_append_n(parts, text, sp_str_byte_len(text));
+      sp_String_append_bin(parts, text);
     }
   }
   sp_strbuf_enc_check(s, parts->data, (size_t)parts->len);
   if (prepend) sp_String_splice_bytes(s, 0, 0, parts->data, 0, parts->len, 0);
-  else sp_String_append_n(s, parts->data, (size_t)parts->len);
+  else sp_String_append_bin(s, parts->data);
 }
 
 /* Builtin String#<< on a boxed String handle (without subclass/reopen hooks):
@@ -4273,8 +4274,13 @@ sp_RbVal sp_exc_enc_acc(sp_Exception *e, int which) {SP_GC_ROOT(e);
   sp_RbVal name = a->data[which & 1];
   if (which < 2) return name;
   const char *n = sp_rbval_string_bytes(name);
-  return sp_box_encoding(!strcmp(n, "ASCII-8BIT") ? sp_encoding_binary()
-                         : !strcmp(n, "US-ASCII") ? sp_encoding_us_ascii() : sp_encoding_utf8());
+  if (!strcmp(n, "ASCII-8BIT")) return sp_box_encoding(sp_encoding_binary());
+  if (!strcmp(n, "US-ASCII")) return sp_box_encoding(sp_encoding_us_ascii());
+  if (!strcmp(n, "UTF-8")) return sp_box_encoding(sp_encoding_utf8());
+  /* a conversion step's name ("WINDOWS-1252") is its encoding's, in any case */
+  extern const char *sp_encoding_canon_name(const char *n);   /* lib/sp_cold.c */
+  const char *cn = sp_encoding_canon_name(n);
+  return cn ? sp_box_encoding((sp_Encoding){ cn }) : sp_box_nil();
 }
 sp_RbVal sp_exc_enc_src_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 0); }
 sp_RbVal sp_exc_enc_dst_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 1); }
@@ -5218,10 +5224,11 @@ SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what) {
 /* Incremental O(1)-amortized encoding compatibility step for join: tracks
    whether any accumulated byte was >= 0x80 so mixed encodings never rescan
    the already-joined prefix. Exact semantic match for sp_str_enc_step. */
-static inline void sp_join_enc_step(int *st, int *acc_non_ascii,
+static inline void sp_join_enc_step(int *st, int *name, int *acc_non_ascii,
                                     const char *part, size_t part_len,
                                     int part_bin, int part_known_ascii7) {
   if (part_len == 0) return;
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) *name = sp_str_tag_step(*name, part);
   if (*st < 0) {
     *st = part_bin;
     if (!part_known_ascii7 && !sp_bytes_all_ascii(part, part_len)) *acc_non_ascii = 1;
@@ -5269,11 +5276,11 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   if (!sp_builtin_display_fn) {
     size_t total = 0;
     int st = -1;
-    int acc_non_ascii = 0;
+    int acc_non_ascii = 0, name = 0;   /* name: sp_str_tag_step */
     int fast_ok = 1;
     for (sp_int i = 0; i < n; i++) {
       if (i > 0 && sl > 0) {
-        sp_join_enc_step(&st, &acc_non_ascii, sep, sl, sep_enc_bin, sep_a7);
+        sp_join_enc_step(&st, &name, &acc_non_ascii, sep, sl, sep_enc_bin, sep_a7);
         if (total > SIZE_MAX - sl) sp_oom_die();
         total += sl;
       }
@@ -5282,7 +5289,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
         sp_String *ss = (sp_String *)e.v.p;
         if (ss && ss->len > 0) {
           size_t el = (size_t)ss->len;
-          sp_join_enc_step(&st, &acc_non_ascii, ss->data, el,
+          sp_join_enc_step(&st, &name, &acc_non_ascii, ss->data, el,
                            sp_str_is_binary(ss->data), sp_str_is_ascii7(ss->data));
           if (total > SIZE_MAX - el) sp_oom_die();
           total += el;
@@ -5323,7 +5330,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
           sp_u64_write_back(p, u);
         }
       }
-      if (st == 1 && total > 0) sp_str_mark_binary(r);
+      if (st == 1 && total > 0) { sp_str_mark_binary(r); sp_str_tag_end(r, name); }
       if (!acc_non_ascii) sp_str_mark_ascii7(r);
       return r;
     }
@@ -5338,7 +5345,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
     if (est > s->cap) sp_fd_grow(s, est);
   }
   int st = -1;   /* the joined encoding, part by part (sp_join_enc_step) */
-  int acc_non_ascii = 0;
+  int acc_non_ascii = 0, name = 0;
   /* If sep is a mutable String handle's payload (0xfd), an element's #to_s /
      #to_str / #to_ary may mutate or grow it in place; track the owning handle
      and refresh length/encoding on each separator append. */
@@ -5355,7 +5362,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
         int cur_bin = sep_hdl ? sp_str_is_binary(cur_sep) : sep_bin;
         int cur_a7 = sep_hdl ? (sp_str_is_ascii7(cur_sep) || sp_bytes_all_ascii(cur_sep, cur_sl)) : sep_a7;
         int cur_enc_bin = cur_a7 ? 0 : cur_bin;
-        sp_join_enc_step(&st, &acc_non_ascii, cur_sep, cur_sl, cur_enc_bin, cur_a7);
+        sp_join_enc_step(&st, &name, &acc_non_ascii, cur_sep, cur_sl, cur_enc_bin, cur_a7);
         sp_fd_append_len(s, cur_sep, (int64_t)cur_sl);   /* byte-exact: a separator may hold a NUL */
       }
     }
@@ -5371,7 +5378,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
       const char *us = sp_strface_b_box(sp_builtin_display_fn(e, 0, &found));
       if (found && us) {
         size_t ul = sp_str_byte_len(us);
-        sp_join_enc_step(&st, &acc_non_ascii, us, ul, sp_str_is_binary(us), sp_str_is_ascii7(us));
+        sp_join_enc_step(&st, &name, &acc_non_ascii, us, ul, sp_str_is_binary(us), sp_str_is_ascii7(us));
         sp_fd_append_len(s, us, (int64_t)ul);
         continue;
       }
@@ -5389,7 +5396,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
       sp_String *ss = (sp_String *)e.v.p;
       if (ss && ss->len > 0) {
         size_t el = (size_t)ss->len;
-        sp_join_enc_step(&st, &acc_non_ascii, ss->data, el,
+        sp_join_enc_step(&st, &name, &acc_non_ascii, ss->data, el,
                          sp_str_is_binary(ss->data), sp_str_is_ascii7(ss->data));
         sp_fd_append_len(s, ss->data, (int64_t)el);
       }
@@ -5426,7 +5433,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
     if (part) {
       size_t plen = sp_str_byte_len(part);
       if (plen > 0) {
-        sp_join_enc_step(&st, &acc_non_ascii, part, plen,
+        sp_join_enc_step(&st, &name, &acc_non_ascii, part, plen,
                          sp_str_is_binary(part), sp_str_is_ascii7(part));
         sp_fd_append_len(s, part, (int64_t)plen);
       }
@@ -5441,7 +5448,10 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   sp_poly_recur_pop(rmark);
   char *r = (char *)sp_str_from_bytes(s->data, (size_t)s->len);
   /* (by the length: a join whose first byte is a NUL, `[0.chr, 200.chr]`, is no empty String) */
-  if (st == 1 && r && s->len > 0) sp_str_mark_binary(r);
+  if (st == 1 && r && s->len > 0) {
+    sp_str_mark_binary(r);
+    sp_str_tag_end(r, name);
+  }
   if (!acc_non_ascii && r) sp_str_mark_ascii7(r);
   return r;
 }
@@ -8940,11 +8950,11 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
       int sep_a7 = sl == 0 ? 1 : (sp_str_is_ascii7(sep) || sp_bytes_all_ascii(sep, sl));
       size_t total = 0;
       int st = 0;
-      int acc_non_ascii = 0;
+      int acc_non_ascii = 0, name = 0;
       if (sl > 0 && n > 1) {
         if ((size_t)(n - 1) > SIZE_MAX / sl) sp_oom_die();
         total = (size_t)(n - 1) * sl;
-        sp_join_enc_step(&st, &acc_non_ascii, sep, sl, sep_bin, sep_a7);
+        sp_join_enc_step(&st, &name, &acc_non_ascii, sep, sl, sep_bin, sep_a7);
       }
       const sp_int *d = ar->data + ar->start;
       if (SP_UNLIKELY(ar->nilbits != NULL)) {
@@ -8979,7 +8989,7 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
           p = sp_w_int(p, d[i]);
         }
       }
-      if (st == 1 && total > 0) sp_str_mark_binary(r);
+      if (st == 1 && total > 0) { sp_str_mark_binary(r); sp_str_tag_end(r, name); }
       if (!acc_non_ascii) sp_str_mark_ascii7(r);
       return r;
     }
@@ -9094,7 +9104,8 @@ sp_RbVal sp_poly_insert(sp_RbVal v, sp_int i, sp_RbVal x) {
     if (!s) s = (&("\xff")[1]);
     if (i == -1) i = (sp_int)sp_str_length(s);
     else if (i < 0) i++;
-    return sp_poly_str_become(v, sp_str_splice_at(s, i, 0, sp_poly_arg_str_chk(x), 0));
+    sp_String_splice_chars((sp_String *)v.v.p, i, 0, sp_poly_arg_str_chk(x), 0, 0);
+    return v;
   }
   if (v.tag == SP_TAG_OBJ && v.v.p) {
     /* frozen before the element kind: a FrozenError, not a TypeError */
@@ -10738,7 +10749,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   const char *ps = re ? NULL : sp_poly_to_s(pat); SP_GC_ROOT_STR(ps);
   sp_int plen = ps ? (sp_int)sp_str_byte_len(ps) : 0;
   sp_String *out = sp_String_new(""); SP_GC_ROOT(out);
-  out->binary = sp_str_is_binary(s);
+  sp_String_begin_like(out, s);
   sp_int pos = 0; int matched = 0;
   /* (a miss leaves the registers at the last match, which `$~` reads once the call returns: nil for no match) */
   sp_re_clear_last_match();
@@ -10809,7 +10820,7 @@ void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   const char *cur = sp_poly_to_s(e->source);
   const char *s = sp_str_keep(cur); SP_GC_ROOT_STR(s);
   sp_String *out = sp_String_new("");
-  out->binary = sp_str_is_binary(s);
+  sp_String_begin_like(out, s);
   w->pat = pat; w->re = re; w->bang = e->meth[4] == '!';
   w->live = sp_rbval_is_string(e->source);
   w->ob = cur; w->s = s; w->len = (sp_int)sp_str_byte_len(s); w->out = out;
@@ -10843,8 +10854,8 @@ static void sp_enum_gsub_walk_sub(sp_GsubWalk *w, const char *s, sp_int off, sp_
     for (sp_int i = 0; i < n; i++)
       if ((unsigned char)s[off + i] >= 0x80) {
         if (!sp_str_ascii_only(o->data)) sp_str_enc_incompatible((int)o->binary);
-        if (tb) o->binary = 1;
-        else { o->binary = 0; sp_str_as_text(o->data); }
+        if (tb) { o->binary = 1; o->enc = sp_str_enc_tag(s); }
+        else { o->binary = 0; o->enc = 0; sp_str_as_text(o->data); }
         break;
       }
   sp_fd_append_len(o, s + off, (int64_t)n);
@@ -15115,6 +15126,21 @@ sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
   if (r.nil) return r;
   return sp_oint_of(r.v > 0 ? -1 : r.v < 0 ? 1 : 0);
 }
+sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  if (sp_poly_is_user_obj(b) && sp_rbval_is_string(a)) {
+    sp_bool asked;
+    sp_oint r = sp_poly_str_invcmp(a, b, &asked);
+    if (asked && !r.nil) return r.v;
+  }
+  sp_poly_cmp_fail(a, b);
+  return 0;
+}
+sp_int sp_str_cmp_other(const char *s, sp_RbVal o) {
+  SP_GC_ROOT_RBVAL(o);
+  sp_RbVal a = sp_box_str_new(s);
+  return sp_poly_cmp_other(a, o);
+}
 sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p)
     return sp_complex_cmp_real(*(sp_Complex *)a.v.p, b);
@@ -18597,8 +18623,9 @@ sp_RbVal sp_poly_slot_set_key(sp_RbVal outer, sp_int oidx, sp_RbVal key, sp_RbVa
 
 void sp_str_encode_kw_splat(sp_RbVal h, sp_RbVal *invalid, sp_RbVal *undef, sp_RbVal *replace) {
   if (h.tag == SP_TAG_NIL) return;
-  static const char *const unread[] = { "xml", "fallback", "newline", "universal_newline", "crlf_newline",
+  static const char *const unread[] = { "newline", "universal_newline", "crlf_newline",
                                         "cr_newline", "lf_newline", NULL };
+  sp_RbVal fallback = sp_box_nil(), xml = sp_box_nil();
   sp_int n = sp_poly_length(h);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal k, v;
@@ -18608,11 +18635,15 @@ void sp_str_encode_kw_splat(sp_RbVal h, sp_RbVal *invalid, sp_RbVal *undef, sp_R
     if (!strcmp(nm, "invalid")) *invalid = v;
     else if (!strcmp(nm, "undef")) *undef = v;
     else if (!strcmp(nm, "replace")) *replace = v;
+    else if (!strcmp(nm, "fallback")) fallback = v;
+    else if (!strcmp(nm, "xml")) xml = v;
     else if (v.tag != SP_TAG_NIL)
       for (int u = 0; unread[u]; u++)
         if (!strcmp(nm, unread[u]))
           sp_raise_cls("NotImplementedError", sp_sprintf("String#encode with the %s: option", unread[u]));
   }
+  /* (they wait beside the arguments for the call that follows) */
+  if (fallback.tag != SP_TAG_NIL || xml.tag != SP_TAG_NIL) sp_str_encode_more(fallback, sp_poly_index_poly, xml);
 }
 
 sp_RbVal sp_poly_iter_elem(sp_RbVal recv, sp_int i) { recv = sp_arr_res(recv);
@@ -22096,7 +22127,14 @@ const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init) {
       }
     }
   }
-  if (st == 1) sp_str_mark_binary(r);
+  if (st == 1) {
+    sp_str_mark_binary(r);
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL)) {
+      int name = sp_str_tag_step(0, s0);
+      for (sp_int i = 0; i < n; i++) if (sp_rbval_is_string(a->data[i])) name = sp_str_tag_step(name, sp_rbval_string_bytes(a->data[i]));
+      sp_str_tag_end(r, name);
+    }
+  }
   return r;
 }
 sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init) {
@@ -25051,7 +25089,7 @@ sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b) {
       if (u.tag == SP_TAG_BIGINT && u.v.p) { int s = sp_bigint_sign((sp_Bigint *)u.v.p); return (s > 0) - (s < 0); }
       if (u.tag == SP_TAG_FLT) return (u.v.f > 0) - (u.v.f < 0);
     }
-    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(a), sp_cmperr_desc(b)));
+    return sp_poly_cmp_other(a, b);
   }
   return r;
 }
@@ -26610,7 +26648,12 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
             off += el;
           }
         }
-        if (st == 1) sp_str_mark_binary(r);
+        if (st == 1) {
+          sp_str_mark_binary(r);
+          int name = sp_str_tag_step(0, s0);
+          for (sp_int k = 0; k < run; k++) name = sp_str_tag_step(name, sa->data[k]->data);
+          sp_str_tag_end(r, name);
+        }
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);
@@ -26651,7 +26694,12 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
             }
           }
         }
-        if (st == 1) sp_str_mark_binary(r);
+        if (st == 1) {
+          sp_str_mark_binary(r);
+          int name = sp_str_tag_step(0, s0);
+          for (sp_int k = 0; k < run; k++) name = sp_str_tag_step(name, sp_rbval_string_bytes(pa->data[k]));
+          sp_str_tag_end(r, name);
+        }
         sp_RbVal acc = sp_box_str_new(r);
         if (run == n) return acc;
         SP_GC_ROOT_RBVAL(acc);

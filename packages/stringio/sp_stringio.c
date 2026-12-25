@@ -5,6 +5,7 @@
    sp_stringio.h, the interface the compiler's StringIO dispatch emits calls to. */
 #include "sp_stringio.h"      /* the StringIO struct + this unit's prototypes */
 #include "sp_string.h"        /* sp_String, for a boxed shared-mutable String */
+#include "sp_str.h"           /* sp_str_encoding_name */
 #include "sp_inspect.h"       /* sp_poly_recur_*: puts of an Array that holds itself */
 #include "sp_sched.h"         /* sp_native_enter / sp_native_leave: no-ops without threads */
 #include <stdlib.h>
@@ -58,9 +59,23 @@ static void sio_publish(sp_StringIO *sio) {
 /* opened to append ("a", IO::APPEND): each write goes to the end, wherever
    the position is, as CRuby's strio_write; the position starts at 0 */
 #define SIO_APPEND 16
-/* sp_StringIO.enc */
-#define SIO_ENC_BINARY 1
-#define SIO_ENC_UTF8   2
+/* sp_StringIO.enc: an encoding's mode (SP_STR_UTF8 ..., sp_string.h) + 1 */
+#define SIO_ENC(mode) ((mode) + 1)
+#define SIO_ENC_BINARY SIO_ENC(SP_STR_BINARY)
+#define SIO_ENC_UTF8   SIO_ENC(SP_STR_UTF8)
+/* the mode of the encoding the stream reads and writes in: its own, else its
+   String's */
+static int sio_enc_mode(sp_StringIO *s) {
+  const sp_StringIO_core *h = sio_sh(s);
+  if (h->enc) return h->enc - 1;
+  if (h->str) return h->str->enc ? SP_STR_FOREIGN + (int)h->str->enc - 1 : h->str->binary ? SP_STR_BINARY : SP_STR_UTF8;
+  return s->borrowed && s->buf ? sp_str_encoding_mode_of(s->buf) : SP_STR_UTF8;
+}
+/* an encoding past the three, whose readers are in sp_enc_ops_p */
+#define SIO_FOREIGN(mode) SP_UNLIKELY((mode) >= SP_STR_FOREIGN)
+#define SIO_TAG(mode) ((unsigned)((mode) - SP_STR_FOREIGN + 1))
+/* ...where a byte below 0x80 is not that ASCII character (UTF-16 and its like) */
+static int sio_wide(int mode) { return SIO_FOREIGN(mode) && !sp_enc_ops_p->ascii_compat(SIO_TAG(mode)); }
 static void sio_check_writable(sp_StringIO *sio) {
   if ((sio_shut(sio) & SIO_NO_WRITE) || sio_sh(sio)->ro) sp_raise_cls("IOError", "not opened for writing");
 }
@@ -146,9 +161,6 @@ static void sio_grow(sp_StringIO *sio, int64_t need) {SP_GC_ROOT(sio);
    a String nothing roots (or a stack buffer in sio_write_val), a literal or
    a byte on the stack, which no root takes: a write that has to wait writes
    a copy of them. */
-static const char *sio_wide_enc_name(int e) {
-  return e == 3 ? "UTF-16LE" : e == 4 ? "UTF-16BE" : e == 5 ? "UTF-32LE" : "UTF-32BE";
-}
 static int sio_has_high(const char *d, int64_t n) {
   for (int64_t i = 0; i < n; i++) if ((unsigned char)d[i] >= 0x80) return 1;
   return 0;
@@ -161,14 +173,6 @@ static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int lin
   /* (one that holds no String writes nothing, as CRuby's: 0) */
   if (sio_sh(sio)->none) { sio_check_writable(sio); return 0; }
   sio_check_write(sio);
-  /* CRuby transcodes what it writes into a UTF-16/32 StringIO (one
-     #set_encoding_by_bom found the mark of); spinel's Strings are UTF-8 or
-     BINARY, so such a write raises rather than store the UTF-8 bytes */
-  if (sio_sh(sio)->enc > SIO_ENC_UTF8 && (dl > 0 || line)) {
-    char msg[96];
-    snprintf(msg, sizeof msg, "StringIO#write in %s: spinel's Strings are UTF-8 or ASCII-8BIT", sio_wide_enc_name(sio_sh(sio)->enc));
-    sp_raise_cls("NotImplementedError", msg);
-  }
   /* a BINARY stream's write at the end of its String (CRuby's strio_write
      appends with rb_enc_str_buf_cat in the stream's encoding): bytes past
      ASCII make an ASCII-only UTF-8 String BINARY, and do not go with one
@@ -206,13 +210,53 @@ static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int lin
   sio_sh(sio)->pos += total;
   if (sio_sh(sio)->pos > sio->len) sio->len = sio_sh(sio)->pos;
   sio->buf[sio->len] = '\0';
-  if (retag) sio_sh(sio)->str->binary = 1;
+  if (retag) { sio_sh(sio)->str->binary = 1; sio_sh(sio)->str->enc = 0; }
   sio_publish(sio);
   sio_unlock(sio);
   free(copy);
   return total;
 }
 static int64_t sio_write(sp_StringIO *sio, const char *d, int64_t dl) { return sio_write_ln(sio, d, dl, 0); }
+/* str as the stream takes it: in the stream's encoding, as CRuby's
+   strio_write converts it (rb_str_conv_enc). BINARY bytes, and any bytes for a
+   BINARY or US-ASCII stream, go in as they are. NULL where a character has
+   no place in the stream's encoding. */
+static const char *sio_conv(int to, const char *str) {
+  int from = sp_str_encoding_mode_of(str);
+  if (from == to || from == SP_STR_BINARY || to == SP_STR_BINARY || to == SP_STR_US_ASCII) return str;
+  if (!SIO_FOREIGN(from) && !SIO_FOREIGN(to)) return str;
+  if (!sio_wide(from) && !sio_wide(to) && sp_str_ascii_only(str)) return str;
+  return sp_enc_ops_p->conv(str, to);
+}
+/* A String, and for puts (line) its newline, written in the stream's encoding */
+static int64_t sio_write_str(sp_StringIO *sio, const char *str, int line) {
+  if (SP_LIKELY(sp_enc_ops_p == NULL)) return sio_write_ln(sio, str, (int64_t)sp_str_byte_len(str), line);
+  SP_GC_ROOT(sio); SP_GC_ROOT_STR(str);
+  sio_check_writable(sio);
+  int to = sio_enc_mode(sio);
+  const char *c = sio_conv(to, str);
+  SP_GC_ROOT_STR(c);
+  if (!c)
+    sp_raise_cls("Encoding::CompatibilityError",
+                 sp_sprintf("incompatible character encodings: %s and %s", sp_encoding_mode_name(to), sp_str_encoding_name(str)));
+  size_t n = sp_str_byte_len(c);
+  if (line && sio_wide(to)) {
+    const char *nl = sp_enc_ops_p->conv(SPL("\n"), to);
+    SP_GC_ROOT_STR(nl);
+    size_t w = nl ? sp_str_byte_len(nl) : 0;
+    if (n < w || memcmp(c + n - w, nl, w) != 0) {
+      char *r = sp_str_alloc_raw(n + w + 1);
+      memcpy(r, c, n);
+      memcpy(r + n, nl, w);
+      r[n + w] = '\0';
+      sp_str_set_len(r, n + w);
+      c = r;
+      n += w;
+    }
+    line = 0;
+  }
+  return sio_write_ln(sio, c, (int64_t)n, line);
+}
 
 /* the bytes of a shared handle (sio_sh(s)->str) are the handle's: it keeps them
    alive and frees them */
@@ -459,24 +503,19 @@ sp_int sp_StringIO_pos(sp_StringIO *s) { return sio_sh(s)->pos; }
 sp_int sp_StringIO_size(sp_StringIO *s) { sio_sync(s); return s->len; }
 /* Binary-safe: a Ruby String may carry an embedded NUL (`[0].pack("C")`),
    so the operand is measured with its recorded length, not strlen. */
-sp_int sp_StringIO_write(sp_StringIO *s, const char *str) { return sio_write(s, str, (int64_t)sp_str_byte_len(str)); }
-void sp_StringIO_puts(sp_StringIO *s, const char *str) { sio_write_ln(s, str, (int64_t)sp_str_byte_len(str), 1); }
-void sp_StringIO_puts_empty(sp_StringIO *s) { sio_write(s, "\n", 1); }
+sp_int sp_StringIO_write(sp_StringIO *s, const char *str) { return sio_write_str(s, str, 0); }
+void sp_StringIO_puts(sp_StringIO *s, const char *str) { sio_write_str(s, str, 1); }
+void sp_StringIO_puts_empty(sp_StringIO *s) { sio_write_str(s, SPL("\n"), 0); }
 /* what #print writes last: `$\`, when the program assigned one */
-static void sio_print_ors(sp_StringIO *s) { if (sp_ors) sio_write(s, sp_ors, (int64_t)sp_str_byte_len(sp_ors)); }
-void sp_StringIO_print(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); sio_write(s, str, (int64_t)sp_str_byte_len(str)); sio_print_ors(s); }
+static void sio_print_ors(sp_StringIO *s) { if (sp_ors) sio_write_str(s, sp_ors, 0); }
+void sp_StringIO_print(sp_StringIO *s, const char *str) {SP_GC_ROOT(s); sio_write_str(s, str, 0); sio_print_ors(s); }
 sp_int sp_StringIO_putc(sp_StringIO *s, sp_int ch) { char c = (char)(ch & 0xFF); sio_write(s, &c, 1); return ch; }
-/* Is the buffer binary: the shared handle's own mark, or a borrowed
-   String's header */
-static int sio_is_binary(sp_StringIO *s) {
-  if (sio_sh(s)->enc) return sio_sh(s)->enc != SIO_ENC_UTF8;   /* BINARY, or a UTF-16/32 byte order mark's */
-  return sio_sh(s)->str ? (int)sio_sh(s)->str->binary : s->borrowed && sp_str_is_binary(s->buf);
-}
-/* A new String of n bytes from p, BINARY when bin (CRuby: read with a
-   length answers ASCII-8BIT, read and gets the buffer's own encoding, #11344) */
-static char *sio_take(const char *p, int64_t n, int bin) {
+/* A new String of n bytes from p, in the encoding of the mode (CRuby: read
+   with a length answers ASCII-8BIT, read and gets the stream's own, #11344) */
+static const char *sio_take(const char *p, int64_t n, int mode) {
   char *r = sp_str_alloc_raw(n + 1); if (n > 0) memcpy(r, p, (size_t)n); r[n] = '\0'; sp_str_set_len(r, (size_t)n);
-  if (bin) sp_str_mark_binary(r);
+  if (mode == SP_STR_BINARY) sp_str_mark_binary(r);
+  else if (SP_UNLIKELY(mode != SP_STR_UTF8)) return sp_str_apply_encoding(r, mode);
   return r;
 }
 /* The stream has already passed its readability check. Conversion can
@@ -484,13 +523,13 @@ static char *sio_take(const char *p, int64_t n, int bin) {
 static const char *sio_read_chunk(sp_StringIO *s, sp_int count, int rest, sp_String *out) {
   sio_sync(s);
   /* (no String: nil, as CRuby's, but for a read of no bytes) */
-  if (sio_sh(s)->none && !out) return !rest && count == 0 ? sio_take("", 0, 1) : NULL;
+  if (sio_sh(s)->none && !out) return !rest && count == 0 ? sio_take("", 0, SP_STR_BINARY) : NULL;
   int64_t available = sio_sh(s)->pos < s->len ? s->len - sio_sh(s)->pos : 0;
   int64_t length = rest || count > available ? available : count;
-  int binary = rest ? sio_is_binary(s) : 1;
+  int mode = rest ? sio_enc_mode(s) : SP_STR_BINARY;
   if (!out) {
     if (!rest && count > 0 && !available) return NULL;
-    const char *result = sio_take(length ? s->buf + sio_sh(s)->pos : "", length, binary);
+    const char *result = sio_take(length ? s->buf + sio_sh(s)->pos : "", length, mode);
     sio_sh(s)->pos += length;
     return result;
   }
@@ -504,11 +543,11 @@ static const char *sio_read_chunk(sp_StringIO *s, sp_int count, int rest, sp_Str
   out->len = length;
   out->data[length] = '\0';
   if (length) memmove(out->data, source + sio_sh(s)->pos, (size_t)length);
-  if (rest) sp_String_force_encoding(out, binary);
+  if (rest) sp_String_force_encoding(out, mode);
   sp_fd_publish(out);
   sio_sync(s);
   sio_sh(s)->pos += length;
-  if (!rest && !available) return count ? NULL : sio_take("", 0, 1);
+  if (!rest && !available) return count ? NULL : sio_take("", 0, SP_STR_BINARY);
   return sp_String_cstr(out);
 }
 const char *sp_StringIO_read(sp_StringIO *s) {
@@ -524,11 +563,14 @@ const char *sp_StringIO_read_n(sp_StringIO *s, sp_int n) {
 }
 static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp_bool chomp);
 /* gets with no separator: $/'s, once a program assigns it (sp_rs_default) */
-const char *sp_StringIO_gets(sp_StringIO *s) {SP_GC_ROOT(s); sio_check_read(s); if (sp_rs_set) return sio_getline(s, sp_rs, -1, 0); sio_sync(s); if (sio_sh(s)->pos >= s->len) return NULL; const char *st = s->buf + sio_sh(s)->pos; const char *nl = memchr(st, '\n', s->len - sio_sh(s)->pos); int64_t ll = nl ? (nl - st) + 1 : s->len - sio_sh(s)->pos; char *r = sio_take(st, ll, sio_is_binary(s)); sio_sh(s)->pos += ll; sio_sh(s)->lineno++; return r; }
+const char *sp_StringIO_gets(sp_StringIO *s) {SP_GC_ROOT(s); sio_check_read(s); if (sp_rs_set) return sio_getline(s, sp_rs, -1, 0); int mode = sio_enc_mode(s); if (sio_wide(mode)) return sio_getline(s, SPL("\n"), -1, 0); sio_sync(s); if (sio_sh(s)->pos >= s->len) return NULL; const char *st = s->buf + sio_sh(s)->pos; const char *nl = memchr(st, '\n', s->len - sio_sh(s)->pos); int64_t ll = nl ? (nl - st) + 1 : s->len - sio_sh(s)->pos; const char *r = sio_take(st, ll, mode); sio_sh(s)->pos += ll; sio_sh(s)->lineno++; return r; }
 /* The byte length of the character at p, n bytes available: a whole UTF-8
    sequence, or one byte where the sequence is malformed or cut short (CRuby
-   hands those out a byte at a time). A binary buffer is bytes only. */
-static int64_t sio_char_len(const char *p, int64_t n, int binary) {
+   hands those out a byte at a time). A binary buffer is bytes only, and
+   another encoding has its own reader. */
+static int64_t sio_char_len(const char *p, int64_t n, int mode) {
+  if (SIO_FOREIGN(mode)) return (int64_t)sp_enc_ops_p->char_width(SIO_TAG(mode), p, (size_t)n);
+  int binary = mode != SP_STR_UTF8;
   unsigned char c = (unsigned char)p[0];
   int64_t cl = binary ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 1;
   if (cl > n) return 1;
@@ -543,11 +585,9 @@ static int64_t sio_char_len(const char *p, int64_t n, int binary) {
   return cl;
 }
 const char *sp_StringIO_getc(sp_StringIO *s) {SP_GC_ROOT(s); sio_check_read(s); sio_sync(s); if (sio_sh(s)->pos >= s->len) return NULL;
-  /* a binary String is read a byte at a time: the shared handle's own
-     mark, or a borrowed String's header */
-  int binary = sio_is_binary(s);
-  int64_t cl = sio_char_len(s->buf + sio_sh(s)->pos, s->len - sio_sh(s)->pos, binary);
-  char *gc = sio_take(s->buf + sio_sh(s)->pos, cl, binary);
+  int mode = sio_enc_mode(s);
+  int64_t cl = sio_char_len(s->buf + sio_sh(s)->pos, s->len - sio_sh(s)->pos, mode);
+  const char *gc = sio_take(s->buf + sio_sh(s)->pos, cl, mode);
   sio_sh(s)->pos += cl;
   return gc;
 }
@@ -616,15 +656,31 @@ sp_bool sp_StringIO_isatty(sp_StringIO *s) { (void)sio_sh(s); return 0; }
 const char *sp_StringIO_putc_s(sp_StringIO *s, const char *str) {SP_GC_ROOT(s);SP_GC_ROOT_STR(str);
   if (!str) { sio_check_write(s); sp_raise_nil_to_int(0); }
   int64_t l = (int64_t)sp_str_byte_len(str);
-  if (l > 0) sio_write(s, str, sio_char_len(str, l, sp_str_is_binary(str)));
+  if (l > 0) {
+    int64_t cl = sio_char_len(str, l, sp_str_encoding_mode_of(str));
+    if (cl == l || SP_LIKELY(sp_enc_ops_p == NULL)) { if (cl == l) sio_write_str(s, str, 0); else sio_write(s, str, cl); }
+    else sio_write_str(s, sio_take(str, cl, sp_str_encoding_mode_of(str)), 0);
+  }
   else sio_check_write(s);   /* putc("") writes nothing, but asks first */
   return str; }
 sp_int sp_StringIO_lineno(sp_StringIO *s) { return sio_sh(s)->lineno; }
 sp_int sp_StringIO_zero(sp_StringIO *s) { (void)sio_sh(s); return 0; }
 
 /* << writes and returns the receiver (chainable), unlike write's byte count. */
-sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) { sio_write(s, str, (int64_t)sp_str_byte_len(str)); return s; }
+sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) { sio_write_str(s, str, 0); return s; }
 
+/* The separator in a stream of another encoding: "\n" is the stream's own
+   newline there, and one that is neither ASCII in an encoding that has it
+   nor in the stream's is CRuby's ArgumentError. (CRuby takes only $/ for the
+   newline of UTF-16; each_line hands it on here, so any "\n" is.) */
+static const char *sio_sep(int mode, const char *sep) {
+  int m = sp_str_encoding_mode_of(sep), wide = sio_wide(mode);
+  if (m == mode || (!wide && sp_str_ascii_only(sep))) return sep;
+  const char *r = wide && !strcmp(sep, "\n") ? sp_enc_ops_p->conv(SPL("\n"), mode) : NULL;
+  if (!r)
+    sp_raise_cls("ArgumentError", sp_sprintf("encoding mismatch: %s IO with %s RS", sp_encoding_mode_name(mode), sp_encoding_mode_name(m)));
+  return r;
+}
 /* One line from the stream, read as CRuby's strio_getline reads it. `sep` NULL
    is nil (read to the end); "" is paragraph mode; a `limit` above zero ends
    the line at that many bytes, rounded up to the end of the character it
@@ -632,17 +688,21 @@ sp_StringIO *sp_StringIO_shl(sp_StringIO *s, const char *str) { sio_write(s, str
 static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(s);SP_GC_ROOT_STR(sep);
   sio_sync(s);
   if (sio_sh(s)->pos >= s->len) return NULL;
-  int binary = sio_is_binary(s);
+  int mode = sio_enc_mode(s);
+  if (SIO_FOREIGN(mode) && sep && sep[0]) sep = sio_sep(mode, sep);
   const char *st = s->buf + sio_sh(s)->pos, *e = s->buf + s->len, *p;
   int64_t w = 0;
   if (limit > 0 && (size_t)limit < (size_t)(e - st)) {
     const char *le = st + limit;
-    if (!binary && ((unsigned char)*le & 0xC0) == 0x80) {
+    if (SIO_FOREIGN(mode)) {
+      for (le = st; le < st + limit;) le += sio_char_len(le, e - le, mode);
+    }
+    else if (mode == SP_STR_UTF8 && ((unsigned char)*le & 0xC0) == 0x80) {
       const char *b = le;
       while (b > st && le - b < 3 && ((unsigned char)b[-1] & 0xC0) == 0x80) b--;
       if (b > st) {
         b--;
-        int64_t cl = sio_char_len(b, e - b, 0);
+        int64_t cl = sio_char_len(b, e - b, SP_STR_UTF8);
         if (b + cl > le) le = b + cl;
       }
     }
@@ -687,7 +747,7 @@ static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp
     }
   }
   int64_t ll = (e - st) - w;
-  char *r = sio_take(st, ll, binary);
+  const char *r = sio_take(st, ll, mode);
   sio_sh(s)->pos = e - s->buf;
   sio_sh(s)->lineno++;
   return r;
@@ -795,7 +855,7 @@ static const char *sio_gets_n(sp_StringIO *s, const sp_RbVal *a, int n) {SP_GC_R
   sio_check_read(s);
   const char *sep; sp_int limit; sp_bool chomp;
   sio_line_args(a, n, &sep, &limit, &chomp);
-  if (limit == 0) return sio_take("", 0, sio_is_binary(s));
+  if (limit == 0) return sio_take("", 0, sio_enc_mode(s));
   return sio_getline(s, sep, limit, chomp);
 }
 const char *sp_StringIO_gets_a1(sp_StringIO *s, sp_RbVal a) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(a); return sio_gets_n(s, &a, 1); }
@@ -849,6 +909,7 @@ const char *sp_StringIO_readline(sp_StringIO *s) {SP_GC_ROOT(s);
 sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
   /* $/'s separator, once a program assigns it */
   if (sp_rs_set) { sp_RbVal a = sp_box_nullable_str_new(sp_rs); SP_GC_ROOT_RBVAL(a); return sio_readlines_n(s, &a, 1); }
+  if (sp_enc_ops_p && sio_wide(sio_enc_mode(s))) return sio_readlines_n(s, NULL, 0);
 #ifdef SP_THREADS
   /* Snapshot the remaining bytes and advance pos/lineno atomically under the
      stream lock so a concurrent write/string= cannot invalidate s->buf mid-scan,
@@ -856,7 +917,7 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
   char stk[4096];
   char *snap = NULL;
   int64_t rem = 0;
-  int binary = 0;
+  int mode = SP_STR_UTF8;
   if (!sio_trylock(s)) sio_lock_wait(s);
   if (sio_shut(s) & SIO_NO_READ) {
     sio_unlock(s);
@@ -866,7 +927,7 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
   int64_t pos = sio_sh(s)->pos, len = s->len;
   if (pos < len) {
     rem = len - pos;
-    binary = sio_is_binary(s);
+    mode = sio_enc_mode(s);
     snap = (size_t)rem <= sizeof(stk) ? stk : (char *)malloc((size_t)rem);
     if (!snap) { sio_unlock(s); sp_oom_die(); }
     memcpy(snap, s->buf + pos, (size_t)rem);
@@ -888,7 +949,7 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
     while (p < end) {
       const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p));
       int64_t ll = nl ? (nl - p) + 1 : (end - p);
-      char *r = sio_take(p, ll, binary);
+      const char *r = sio_take(p, ll, mode);
       sp_PolyArray_push(a, sp_box_str_new(r));
       p += ll;
     }
@@ -902,13 +963,13 @@ sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
   SP_GC_ROOT(a);
   int64_t pos = sio_sh(s)->pos, len = s->len;
   if (pos >= len) return sp_box_poly_array(a);
-  int binary = sio_is_binary(s);
+  int mode = sio_enc_mode(s);
   int64_t lineno = sio_sh(s)->lineno;
   while (pos < len) {
     const char *st = s->buf + pos;
     const char *nl = (const char *)memchr(st, '\n', (size_t)(len - pos));
     int64_t ll = nl ? (nl - st) + 1 : (len - pos);
-    char *r = sio_take(st, ll, binary);
+    const char *r = sio_take(st, ll, mode);
     pos += ll;
     lineno++;
     sio_sh(s)->pos = pos;
@@ -929,7 +990,7 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
   size_t n = 0;
   if (sp_rbval_is_string(v)) {
     t = sp_rbval_string_bytes(v);
-    if (t) n = sp_str_byte_len(t);
+    if (t) return sio_write_str(s, t, is_puts);
   }
   else switch (v.tag) {
     case SP_TAG_INT: {
@@ -954,7 +1015,7 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
       if (is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1) {
         /* an Array that holds itself is one "[...]" line, as Kernel#puts
            writes it (sp_poly_puts), not an endless flattening */
-        if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) return sio_write_ln(s, "[...]", 5, 1);
+        if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) return sio_write_str(s, SPL("[...]"), 1);
         int pm = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
         int64_t w = 0;
         sp_int len = sp_json_len_fn(v);
@@ -968,6 +1029,7 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
   }
   /* terminated unless THIS value's bytes already end with a newline */
   if (!t) { t = ""; n = 0; }
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) return sio_write_str(s, sp_str_from_bytes(t, n), is_puts);
   return sio_write_ln(s, t, (int64_t)n, is_puts);
 }
 
@@ -1224,22 +1286,42 @@ void sp_StringIO_attach(sp_StringIO *s, sp_RbVal other) {SP_GC_ROOT(s);
 }
 
 /* #binmode / #set_encoding: CRuby's strio_binmode / strio_set_encoding -- the
-   StringIO reads in that encoding from now on, and its String is re-tagged
-   too when the StringIO can write it (a frozen one keeps its own). Spinel's
-   Strings are UTF-8 or BINARY: stringio.rb refuses the others. */
-sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e) {
-  sio_sh(s)->enc = (int)e;
-  if (sio_sh(s)->str && !(sio_shut(s) & SIO_NO_WRITE) && !sio_sh(s)->ro && !sp_String_is_frozen(sio_sh(s)->str)) {
-    /* the tag is the handle's, stamped into the payload header by
-       sp_fd_publish, which only ever sets it: a UTF-8 String clears it */
-    sio_sh(s)->str->binary = e != SIO_ENC_UTF8;
-    if (!sio_sh(s)->str->binary) ((sp_str_hdr *)sp_fd_base(sio_sh(s)->str->data))->size &= ~SP_STR_SIZE_BINARY;
-    sp_fd_publish(sio_sh(s)->str);
-  }
-  return s;
+   StringIO reads and writes in that encoding from now on, and its String is
+   re-tagged too when the StringIO can write it (a frozen one keeps its own). */
+static void sio_set_enc(sp_StringIO *s, int mode) {
+  sio_sh(s)->enc = SIO_ENC(mode);
+  if (sio_sh(s)->str && !(sio_shut(s) & SIO_NO_WRITE) && !sio_sh(s)->ro && !sp_String_is_frozen(sio_sh(s)->str))
+    sp_String_force_encoding(sio_sh(s)->str, mode);
 }
-sp_int sp_StringIO_enc(sp_StringIO *s) { return sio_sh(s)->enc; }
-sp_StringIO *sp_StringIO_binmode(sp_StringIO *s) { return sp_StringIO_set_enc(s, SIO_ENC_BINARY); }
+sp_StringIO *sp_StringIO_binmode(sp_StringIO *s) { sio_set_enc(s, SP_STR_BINARY); return s; }
+/* set_encoding(ext): an Encoding or its name; a name no encoding has is
+   CRuby's warning, and leaves BINARY */
+void sp_StringIO_set_enc_arg(sp_StringIO *s, sp_RbVal ext) {SP_GC_ROOT(s);SP_GC_ROOT_RBVAL(ext);
+  const char *unknown = NULL;
+  (void)sio_sh(s);
+  int mode = sp_encoding_mode_arg(ext, &unknown);
+  if (mode < 0) {
+    fprintf(stderr, "warning: Unsupported encoding %s ignored\n", unknown);
+    mode = SP_STR_BINARY;
+  }
+  sio_set_enc(s, mode);
+}
+/* #external_encoding: nil for one that holds no String and has none set */
+sp_RbVal sp_StringIO_ext_enc(sp_StringIO *s) {
+  if (sio_sh(s)->none && !sio_sh(s)->enc) return sp_box_nil();
+  return sp_box_encoding((sp_Encoding){ sp_encoding_mode_name(sio_enc_mode(s)) });
+}
+/* What #ungetc pushes back: a String in the stream's encoding (its own bytes
+   where it has no place there), or the character of a number */
+const char *sp_StringIO_unget_str(sp_StringIO *s, const char *str) {
+  if (SP_LIKELY(sp_enc_ops_p == NULL)) return str;
+  const char *c = sio_conv(sio_enc_mode(s), str);
+  return c ? c : str;
+}
+const char *sp_StringIO_unget_chr(sp_StringIO *s, sp_int n) {
+  int mode = sio_enc_mode(s);
+  return SIO_FOREIGN(mode) ? sp_enc_ops_p->chr(n, mode) : NULL;
+}
 
 /* #reopen(string, ...) (named _restart: a Ruby method of StringIO compiles
    to sp_StringIO_<name>, and #reopen is one): the StringIO starts over on that String, in place
