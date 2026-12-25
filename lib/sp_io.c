@@ -15,6 +15,7 @@
 #define __APPLE_USE_RFC_3542
 #endif
 #include "sp_io.h"
+#include "sp_enc.h"
 #include "sp_net.h"
 #include "sp_str.h"  /* sp_const_name_p */
 #include "sp_exc.h"  /* byte-counted exception messages */
@@ -152,11 +153,13 @@ static void sp_io_mark_static_stream(sp_File *f) {
   sp_mark_string(f->mode);
 }
 
+static sp_File *sp_io_argf_f;      /* ARGF's handle on a file (sp_io_argf), or NULL */
 static sp_File *sp_io_console_f;   /* IO.console's File (sp_io_console), or NULL */
 static void sp_io_mark_static_streams(void) {
   sp_io_mark_static_stream(sp_io_stdout());
   sp_io_mark_static_stream(sp_io_stderr());
   sp_io_mark_static_stream(sp_io_stdin());
+  if (sp_io_argf_f) sp_io_mark_static_stream(sp_io_argf_f);
   sp_File *con = SP_ATOMIC_LOAD(&sp_io_console_f, __ATOMIC_ACQUIRE);
   if (con) sp_gc_mark(con);
 }
@@ -535,7 +538,7 @@ void sp_io_take_own_buf(sp_File *f) {
    descriptor at once and a reader (or an IO.select on it) sees it without a
    flush (#4263). Its open file is the program's own (wown). */
 static void sp_io_default_enc(sp_File *f) {
-  if (SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) sp_io_enc_p->mode(f, NULL);
+  if (SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) sp_io_enc_p->mode(f, NULL, 0);
 }
 sp_File *sp_io_pipe_writer(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("w"));
@@ -994,6 +997,7 @@ static void sp_io_rbuf_grow(sp_File *f) {
    every other reader, without its zero-timeout poll first: this one comes
    after a read(2) that already answered EAGAIN. */
 static void sp_io_rbuf_park(sp_File *f, int fd) {
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) { sp_io_wait_deadline(f, POLLIN, sp_io_deadline(f)); return; }
 #ifdef SP_THREADS
   extern int sp_sched_wait_io_unless(int fd, short events, const unsigned char *cancel);
   sp_sched_wait_io_unless(fd, POLLIN, &f->closed);
@@ -1552,6 +1556,7 @@ static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
        found no byte is the read's answer (0): the caller does not read,
        which would have had the terminal wait VTIME a second time */
     if (vt > 0) return sp_io_wait_events(f, vt / 10.0, 0) != 0; }
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) { sp_io_wait_deadline(f, POLLIN, sp_io_deadline(f)); return 1; }
   sp_io_park_fd_readable(fd, &f->closed);
   /* woken by a close from another thread: the handle is gone, and a read
      would touch a descriptor that is closed or already someone else's */
@@ -2313,12 +2318,19 @@ sp_File *sp_io_stdin(void) {
 
 /* ARGF's stream as a handle, for its reads that take a separator, a limit or
    chomp: (sp_argf_gets_limit). Another stream (NULL once one ends) starts it
-   afresh. */
+   afresh, in the default encodings as they are then; the standard input
+   keeps its own. */
 sp_File *sp_io_argf(FILE *fp) {
   static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("ARGF"), SPL("r") } };
+  if (fp == stdin && SP_IO_ENC(sp_io_stdin())) return sp_io_stdin();
   if (s.f.fp != fp) {
     sp_File z = { fp, SPL("ARGF"), SPL("r") };
     s.f = z;
+    sp_io_argf_f = &s.f;
+    if (fp && fp != stdin && SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) {
+      if (sp_enc_default_int && strcmp(sp_enc_default_int, sp_enc_default_ext)) sp_io_enc_p->mode(&s.f, NULL, 0);
+      else sp_io_enc_p->std(&s.f);
+    }
   }
   return &s.f;
 }
@@ -8221,6 +8233,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
      takes the access part of it only: no encoding suffix, no "x" */
   char km[8]; const char *om = mode && mode[0] ? mode : "r", *names = strchr(om, ':'), *given = mode;
   SP_GC_ROOT_STR(given);   /* (`names` points into it) */
+  if (names) sp_io_mode_check(om, names + 1);
   if (names) om = mode = sp_str_from_bytes(om, (size_t)(names - om));
   if (!(mode && mode[0]) && f->mode && (f->mode[0] == 'r' || f->mode[0] == 'w' || f->mode[0] == 'a')) {
     int n = 0;
@@ -8325,10 +8338,10 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
      #binmode or #set_encoding no longer decides what a read answers */
   if (mode && mode[0]) { f->bin_flag = 0; f->ext_enc = 0; }
   else if (SP_IO_ENC(f)) sp_io_enc_p->copy(f, f);
-  if (names) sp_io_mode_names(f, names + 1);
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
+  if (names) sp_io_mode_names(f, names + 1, 0);
   f->lineno = 0;
   return f;
 }

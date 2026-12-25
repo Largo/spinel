@@ -92,6 +92,8 @@ typedef struct {
   int given;            /* an encoding was named */
   int bom;
   int bin, text;
+  int writes;           /* the handle takes writes */
+  int quiet;            /* no warnings: the names are read again */
   int nl, inv, undef, xml;
   const char *repl;
 } spec_t;
@@ -119,7 +121,7 @@ static void spec_names(spec_t *s, const char *e) {
   if (n >= 4 && !strncasecmp(e, "BOM|", 4)) {
     e += 4; n -= 4;
     if (!strncasecmp(e, "utf-", 4)) s->bom = 1;
-    else fprintf(stderr, "warning: BOM with non-UTF encoding %s is nonsense\n", e);
+    else if (!s->quiet) fprintf(stderr, "warning: BOM with non-UTF encoding %s is nonsense\n", e);
   }
   char eb[64];
   const char *ext = NULL, *in = NULL;
@@ -128,7 +130,7 @@ static void spec_names(spec_t *s, const char *e) {
     memcpy(eb, e, n); eb[n] = 0;
     ext = sp_encoding_canon_name(eb);
   }
-  if (!ext) {
+  if (!ext && !s->quiet) {
     char full[128];
     snprintf(full, sizeof full, "%.*s", (int)n, e);
     warn_unsupported(full);
@@ -137,7 +139,7 @@ static void spec_names(spec_t *s, const char *e) {
     if (!strcmp(colon + 1, "-")) none = 1;
     else {
       in = sp_encoding_canon_name(colon + 1);
-      if (!in) warn_unsupported(colon + 1);
+      if (!in) { if (!s->quiet) warn_unsupported(colon + 1); }
       else if (!s->bom && ext && !strcmp(in, ext)) { in = NULL; none = 1; }
     }
   }
@@ -201,8 +203,10 @@ static void spec_conv_opts(spec_t *s, sp_RbVal h) {
   int m = sp_enc_newline_mode(nl[0], nl[1], nl[2], nl[3], nl[4]);
   if (m) s->nl = m;
 }
-/* CRuby's validate_enc_binmode */
+/* CRuby's validate_enc_binmode, and what an IO here does not do */
 static void spec_check(const spec_t *s, int readable, int bin) {
+  if (s->xml == SP_TC_XML_ATTR && (s->writes || s->enc2))
+    sp_raise_cls("NotImplementedError", "xml: :attr on an IO is not supported (it quotes the whole stream); encode the String");
   if (readable && !s->enc2 && !bin && !sp_enc_ascii_compat(s->enc ? s->enc : sp_enc_default_ext))
     sp_raise_cls("ArgumentError", "ASCII incompatible encoding needs binmode");
   if (bin && s->nl) sp_raise_cls("ArgumentError", "newline decorator with binary mode");
@@ -210,6 +214,7 @@ static void spec_check(const spec_t *s, int readable, int bin) {
 static int plain_enc(const char *n) {
   return !n ? 0 : !strcmp(n, "UTF-8") ? 1 : !strcmp(n, "ASCII-8BIT") ? 2 : !strcmp(n, "US-ASCII") ? 3 : -1;
 }
+static int f_writes(sp_File *f) { return f->is_sock || (f->mode && (f->mode[0] != 'r' || strchr(f->mode, '+'))); }
 static int f_readable(sp_File *f) { return f->is_sock || !f->mode || !f->mode[0] || f->mode[0] == 'r' || strchr(f->mode, '+'); }
 /* The handle takes the encodings. One of the three with nothing to convert
    is the handle's plain byte (ext_enc); every other choice is an object. */
@@ -221,7 +226,7 @@ static void spec_apply(sp_File *f, const spec_t *s) {
   if (!s->enc && plain_enc(sp_enc_default_ext) < 0) own = 1;
   /* (no encoding on a binary handle is the default one, not BINARY) */
   if (!s->enc && !own && f_readable(f) && sp_File_binmode_p(f)) plain = plain_enc(sp_enc_default_ext);
-  if (s->enc && (s->inv || s->undef || s->xml)) own = 1;
+  if (s->xml || (s->enc && (s->inv || s->undef))) own = 1;
   if (!own) {
     f->ext_enc = (unsigned char)plain;
     return;
@@ -234,8 +239,6 @@ static void spec_apply(sp_File *f, const spec_t *s) {
   c->nl_write = s->nl == SP_TC_NL_UNIVERSAL ? 0 : (uint8_t)s->nl;
   c->inv = (uint8_t)s->inv; c->undef = (uint8_t)s->undef; c->xml = (uint8_t)s->xml;
   c->repl = repl;
-  if (s->xml == SP_TC_XML_ATTR)
-    sp_raise_cls("NotImplementedError", "xml: :attr on an IO is not supported (it quotes the whole stream); encode the String");
   sp_io_conv_set(f, c);   /* (the write barrier, and a standard stream's mark hook) */
 }
 
@@ -318,6 +321,7 @@ static sp_File *open_with(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVa
   }
   fl |= (int)extra;
   int readable = (fl & O_ACCMODE) != O_WRONLY, named = s.given;
+  s.writes = (fl & O_ACCMODE) != O_RDONLY;
   if (opts.tag != SP_TAG_NIL) {
     v = opt_get(opts, "textmode", &found);
     if (v.tag != SP_TAG_NIL) {
@@ -351,7 +355,7 @@ static sp_File *open_with(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVa
 }
 /* a mode's encodings for a handle opened with the rest of it (#reopen,
    IO.popen, IO.new); NULL, the default encodings */
-static void enc_mode(sp_File *f, const char *names) {
+static void enc_mode(sp_File *f, const char *names, int bom) {
   SP_GC_ROOT(f);
   spec_t s = { 0 };
   int bin = sp_File_binmode_p(f);
@@ -359,18 +363,26 @@ static void enc_mode(sp_File *f, const char *names) {
   else if (bin) return;
   else spec_pair(&s, NULL, NULL, 0);
   spec_check(&s, f_readable(f), bin);
+  if (!bom) s.bom = 0;
   apply_bom(f, &s);
   spec_apply(f, &s);
+}
+static void mode_check(const char *names, int readable, int bin) {
+  spec_t s = { 0 };
+  s.quiet = 1;
+  spec_names(&s, names);
+  spec_check(&s, readable, bin);
 }
 
 /* the options of a handle that is open already: IO.new(fd, mode, **opts),
    IO.popen(cmd, mode, **opts) */
-static void enc_apply(sp_File *f, sp_RbVal opts) {
+static void enc_apply(sp_File *f, sp_RbVal opts, int bom) {
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(opts);
   sp_bool found;
   if (truthy(opt_get(opts, "binmode", &found))) f->bin_flag = 1;
   spec_t s = { 0 };
   int bin = sp_File_binmode_p(f), text = truthy(opt_get(opts, "textmode", &found));
+  s.writes = f_writes(f);
   if (!spec_enc_opts(&s, opts)) {   /* the mode's stay */
     if (SP_IO_ENC(f)) { s.enc = f->conv->enc; s.enc2 = f->conv->enc2; s.nl = f->conv->nl_read ? SP_TC_NL_UNIVERSAL : f->conv->nl_write; }
     else if (f->ext_enc || bin) s.enc = f->ext_enc == 1 ? "UTF-8" : f->ext_enc == 3 ? "US-ASCII" : "ASCII-8BIT";
@@ -380,6 +392,7 @@ static void enc_apply(sp_File *f, sp_RbVal opts) {
   const char *repl = s.repl;
   SP_GC_ROOT_STR(repl);
   spec_check(&s, f_readable(f), bin);
+  if (!bom) s.bom = 0;
   apply_bom(f, &s);
   spec_apply(f, &s);
 }
@@ -432,6 +445,7 @@ static void enc_set(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts) {
   const char *repl = s.repl;
   SP_GC_ROOT_STR(repl);
   s.bom = 0;
+  s.writes = f_writes(f);
   spec_check(&s, f_readable(f), sp_File_binmode_p(f));
   spec_apply(f, &s);
 }
@@ -470,7 +484,11 @@ static int enc_pending(sp_File *f) {
 }
 /* bytes of the file given back to it, the last read first */
 static void raw_unget(sp_File *f, const uint8_t *p, size_t n) {
-  if (n > 64 && !f->own_buf && fseeko(f->fp, -(off_t)n, SEEK_CUR) == 0) return;
+  if (n > 64 && !f->own_buf) {
+    int moved = fseeko(sp_io_enter(f), -(off_t)n, SEEK_CUR) == 0;
+    sp_io_leave(f);
+    if (moved) return;
+  }
   while (n > 0) sp_io_ungetc(f, p[--n]);
 }
 
@@ -847,6 +865,7 @@ static const char *enc_out(sp_File *f, const char *s) {
     sp_tc_buf_free(&out);
     return s;
   }
+  if (!to && c->xml) to = sp_str_encoding_name(s);   /* (no encoding: the text's own, escaped) */
   if (to) s = encode_opts(c, s, to);
   return c->nl_write ? sp_str_newline_apply(s, c->nl_write) : s;
 }
@@ -882,8 +901,14 @@ static void enc_copy(sp_File *to, sp_File *from) {
   sp_io_conv_set(to, c);
 }
 
+static void enc_std(sp_File *f) {
+  spec_t s;
+  memset(&s, 0, sizeof s);
+  spec_apply(f, &s);
+}
+
 static const sp_io_enc_ops ops = {
   enc_gets, enc_getc, enc_read, enc_ungetc, enc_chr, enc_pending, enc_rewound,
-  enc_out, enc_finish, enc_external, enc_internal, enc_copy, open_with, enc_mode, enc_set, enc_apply, enc_text
+  enc_out, enc_finish, enc_external, enc_internal, enc_copy, open_with, enc_mode, enc_set, enc_apply, mode_check, enc_text, enc_std
 };
 void sp_io_use_enc(void) { sp_io_enc_p = &ops; }

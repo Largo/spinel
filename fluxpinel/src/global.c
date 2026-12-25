@@ -1238,15 +1238,16 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (blk || kw) return 0;
   if (FX_IS("read") && argc == 0) {
-    sp_String *acc = sp_String_new("");
-    SP_GC_ROOT(acc);
+    /* (whole Strings, which keep a NUL and the encoding of the files) */
+    const char *acc = sp_str_empty;
+    SP_GC_ROOT_STR(acc);
     while (fx_argf_ensure()) {
       const char *s;
       FX_UNLOCKED_ROOT(s = sp_File_read((sp_File *)fx_argf.file.v.p), SP_GC_ROOT_STR(s));
-      if (s) sp_String_append(acc, s);
+      if (s) acc = sp_str_byte_len(acc) ? sp_str_concat(acc, s) : s;
       fx_argf_next();
     }
-    *out = sp_box_str_new(sp_str_dup(sp_String_cstr(acc)));
+    *out = sp_box_str_new(sp_str_dup(acc));
     return 1;
   }
   if ((FX_IS("eof?") || FX_IS("eof")) && argc == 0) {

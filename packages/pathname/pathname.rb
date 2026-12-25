@@ -527,14 +527,19 @@ class Pathname
   def each_line(*args, chomp: false, **opts)
     unless block_given?
       return to_enum(:each_line, *args, chomp: chomp) if opts.empty?
-      return readlines(*args, chomp: chomp, **opts).each
+      # (opened when the lines are asked for, one line at a time)
+      return Enumerator.new { |y| each_line(*args, chomp: chomp, **opts) { |line| y << line } }
     end
     if args.empty? && opts.empty?
       File.foreach(@path, chomp: chomp) { |line| yield line }
     elsif args.empty?
       File.foreach(@path, chomp: chomp, **opts) { |line| yield line }
+    elsif args.size == 1
+      File.foreach(@path, args[0], chomp: chomp, **opts) { |line| yield line }
+    elsif args.size == 2
+      File.foreach(@path, args[0], args[1], chomp: chomp, **opts) { |line| yield line }
     else
-      readlines(*args, chomp: chomp, **opts).each { |line| yield line }
+      raise ArgumentError, "wrong number of arguments (given #{args.size + 1}, expected 1..3)"
     end
     nil
   end

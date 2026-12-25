@@ -1347,8 +1347,8 @@ static const char *fx_popen_mode(const char *mode, int *write, int *bin, int *pl
 static void fx_popen_mode_apply(sp_File *f, const char *enc, int bin, sp_RbVal opts) {
   SP_GC_ROOT(f);
   if (bin) sp_File_set_binmode(f);
-  if (enc) sp_io_mode_names(f, enc);
-  if (opts.tag != SP_TAG_NIL) sp_File_apply_opts(f, opts);
+  if (enc) sp_io_mode_names(f, enc, 0);
+  if (opts.tag != SP_TAG_NIL) sp_File_apply_opts(f, opts, 0);
 }
 
 /* The keywords of IO.popen that are the handle's, taken out of the options
@@ -1559,8 +1559,8 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   }
   SP_GC_ROOT(f);
   f->is_file = file;
-  if (names) sp_io_mode_names(f, names + 1);
-  if (kw.tag != SP_TAG_NIL) sp_File_apply_opts(f, kw);
+  if (names || autoclose) sp_io_for_fd_enc(f, names);
+  if (kw.tag != SP_TAG_NIL) sp_File_apply_opts(f, kw, 1);
   if (path) {
     sp_gc_wb(f);
     f->path = path;

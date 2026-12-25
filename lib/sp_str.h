@@ -355,6 +355,7 @@ int sp_str_scrub_how(const char *s);
 sp_int sp_str_scrub_bad_in(int how, const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
+const char *sp_str_encode_dflt(const char *s);   /* encode without arguments */
 /* the options a caller passes beside sp_str_encode's arguments, right
    before the call: fallback: (with the call that asks it for one
    character's replacement) and xml: */

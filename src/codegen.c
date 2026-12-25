@@ -29086,14 +29086,34 @@ static int enc_arg_literal(const NodeTable *nt, int a) {
     const char *nm = nt_str(nt, a, "name");
     if (nm && (sp_streq(nm, "encoding") || sp_streq(nm, "default_external") || sp_streq(nm, "default_internal"))) return 1;
   }
+  if (k == NK_CallNode && nt_str(nt, a, "name") && sp_streq(nt_str(nt, a, "name"), "find")) {   /* Encoding.find("Shift_JIS") */
+    int ac; const int *av = nt_call_args(nt, a, &ac);
+    return ac == 1 && nt_kind(nt, av[0]) == NK_StringNode;
+  }
   return k == NK_StringNode || k == NK_NilNode || k == NK_KeywordHashNode || k == NK_HashNode || k == NK_SymbolNode ||
          enc_const_path(nt, a);
+}
+/* Encoding.default_external = or default_internal =: 1, and 2 for an encoding
+   that only the run knows: every read and write can convert then, and to or
+   from any encoding */
+static int enc_default_set(const NodeTable *nt, int i, NodeKind k) {
+  int call = k == NK_CallNode || k == NK_CallTargetNode;
+  if (!call && k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) return 0;
+  const char *nm = nt_str(nt, i, call ? "name" : "write_name");
+  if (!nm || (!sp_streq(nm, "default_external=") && !sp_streq(nm, "default_internal="))) return 0;
+  int ac = 0, v = -1;
+  if (k == NK_CallNode) { const int *av = nt_call_args(nt, i, &ac); if (ac == 1) v = av[0]; }
+  else if (!call) v = nt_ref(nt, i, "value");
+  return v < 0 || !enc_arg_literal(nt, v) ? 2 : 1;
 }
 static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
   const NodeTable *nt = c->nt;
   int tier = k == NK_StringNode || k == NK_ConstantPathNode || k == NK_CallNode || k == NK_AssocNode
              ? nt_file_tier(nt, (int)nt_int(nt, i, "node_file", 0)) : 0;
   int lib = tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN || tier == SP_LIB_LIB;
+  int dflt = lib ? 0 : enc_default_set(nt, i, k);
+  if (dflt) g_cgp.tc_io = 1;   /* (gets, ARGF and STDIN convert too, with no File in sight) */
+  if (dflt == 2) g_cgp.tc_groups |= 1 | 64;
   if (k == NK_StringNode) {
     const char *s = nt_str(nt, i, "unescaped");
     if (!s) s = nt_str(nt, i, "content");

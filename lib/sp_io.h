@@ -154,16 +154,21 @@ typedef struct {
   const char *(*internal)(sp_File *f);
   void (*copy)(sp_File *to, sp_File *from);
   sp_File *(*open)(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts);
-  void (*mode)(sp_File *f, const char *names);           /* a mode's part past the colon, NULL for the defaults */
+  void (*mode)(sp_File *f, const char *names, int bom);  /* a mode's part past the colon, NULL for the defaults; `bom`: a byte order mark that "BOM|" asks for is read */
   void (*set)(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
-  void (*apply)(sp_File *f, sp_RbVal opts);              /* the options of IO.new(fd) and IO.popen */
+  void (*apply)(sp_File *f, sp_RbVal opts, int bom);     /* the options of IO.new(fd) and IO.popen */
+  void (*check)(const char *names, int readable, int bin);   /* raises what `mode` would, before a file is opened */
   /* text of the default external encoding, read past a File */
   const char *(*text)(const char *s, int conv);
+  void (*std)(sp_File *f);                               /* STDIN: the default external encoding, whichever it is, unconverted */
 } sp_io_enc_ops;
 extern const sp_io_enc_ops *sp_io_enc_p;
 void sp_io_use_enc(void);
 void sp_io_conv_set(sp_File *f, struct sp_io_conv *c);
-sp_File *sp_io_mode_names(sp_File *f, const char *names);   /* a mode's encodings, for a handle that is open */
+sp_File *sp_io_mode_names(sp_File *f, const char *names, int bom);   /* a mode's encodings, for a handle that is open */
+sp_File *sp_io_for_fd_enc(sp_File *f, const char *names);
+sp_int sp_File_close_written(sp_File *f, sp_int n);
+void sp_io_mode_check(const char *mode, const char *names);
 /* a default external encoding past the three, or a default internal one */
 extern unsigned char sp_enc_default_own;
 #define SP_IO_ENC(f) SP_UNLIKELY((f)->ext_enc == SP_IO_ENC_OWN)
@@ -181,7 +186,7 @@ sp_File *sp_File_set_encoding_opts(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbV
 sp_RbVal sp_File_set_encoding_by_bom(sp_File *f);
 sp_File *sp_io_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts);   /* IO.new(fd, mode, **opts) */
 sp_PolyArray *sp_io_pipe_opts(sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
-sp_File *sp_File_apply_opts(sp_File *f, sp_RbVal opts);   /* the options of IO.new(fd) and IO.popen */
+sp_File *sp_File_apply_opts(sp_File *f, sp_RbVal opts, int bom);   /* the options of IO.new(fd) and IO.popen (which reads no byte order mark) */
 sp_RbVal sp_File_external_encoding(void *fp);
 sp_RbVal sp_File_internal_encoding(sp_File *f);
 void sp_io_write_raw_bytes(sp_File *f, const char *s, size_t n);   /* past the conversion */

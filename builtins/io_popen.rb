@@ -87,6 +87,14 @@ class IO
       child, io = writes ? [r, w] : [w, r]
     end
     pid = begin
+      # (the mode and the encodings first: what they refuse starts nothing)
+      io.sync = true if writes || both
+      io.binmode if bin || access.include?("b")
+      if !conv.empty?
+        io.set_encoding(ext, int, **conv)
+      elsif ext || int
+        io.set_encoding(ext, int)
+      end
       if both
         env ? Process.spawn(env, *args, in: child, out: child, **opts) : Process.spawn(*args, in: child, out: child, **opts)
       elsif env
@@ -101,13 +109,6 @@ class IO
       raise
     end
     child.close
-    io.sync = true if writes || both
-    io.binmode if bin || access.include?("b")
-    if !conv.empty?
-      io.set_encoding(ext, int, **conv)
-    elsif ext || int
-      io.set_encoding(ext, int)
-    end
     # (the handle the close reaps the child through, as an IO)
     Process.__sp_popen_attach(io, pid)
   end
