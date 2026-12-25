@@ -3,16 +3,14 @@
 #include <ruby.h>
 /* Encoding operations arrive with the runtime API; no CRuby layout leaks. */
 typedef struct sp_cext_encoding rb_encoding;
-/* an encoding by its fields, as CRuby's OnigEncodingType starts with its name
- * elsewhere: here only the name is for an extension to read */
-struct sp_cext_encoding { int binary; int index; const char *name; };
+/* of the fields of CRuby's OnigEncodingType only the name is here */
+struct sp_cext_encoding { const char *name; };
 enum { ENC_CODERANGE_UNKNOWN = 0, ENC_CODERANGE_7BIT = 1,
        ENC_CODERANGE_VALID = 2, ENC_CODERANGE_BROKEN = 3 };
 rb_encoding *rb_ascii8bit_encoding(void);
 rb_encoding *rb_utf8_encoding(void);
 rb_encoding *rb_usascii_encoding(void);
-/* CRuby's indexes of the three encodings a Spinel String can carry: a String
- * is ASCII-8BIT or UTF-8; US-ASCII is an encoding no String answers with */
+/* CRuby's indexes. US-ASCII is an encoding no String answers with */
 int rb_ascii8bit_encindex(void);
 int rb_utf8_encindex(void);
 int rb_usascii_encindex(void);
@@ -45,7 +43,6 @@ int sp_cext_enc_coderange(VALUE);
 #define ENC_CODERANGE_ASCIIONLY(v) (ENC_CODERANGE(v) == ENC_CODERANGE_7BIT)
 VALUE rb_enc_str_new(const char *, long, rb_encoding *);
 const char *rb_enc_name(rb_encoding *);
-/* UTF-8 and UTF-16 take up to 4 bytes a character; ASCII-8BIT and US-ASCII one */
 int rb_enc_mbmaxlen(rb_encoding *);
 /* the character at p before e and its byte length, raising ArgumentError on an
  * empty or invalid sequence as CRuby does */

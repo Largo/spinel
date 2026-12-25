@@ -232,7 +232,9 @@ rb_encoding *rb_enc_check(VALUE, VALUE);
 void rb_enc_copy(VALUE, VALUE);
 int rb_enc_str_asciionly_p(VALUE);
 int rb_enc_str_asciicompat_p(VALUE);
-#define rb_enc_asciicompat(enc) (rb_enc_mbminlen(enc) == 1)
+int sp_cext_enc_asciicompat(rb_encoding *);
+VALUE sp_cext_str_encode(VALUE, rb_encoding *, rb_encoding *);
+#define rb_enc_asciicompat(enc) sp_cext_enc_asciicompat(enc)
 int rb_enc_mbminlen(rb_encoding *);
 VALUE rb_obj_encoding(VALUE);
 VALUE rb_enc_symname_p(const char *, rb_encoding *);

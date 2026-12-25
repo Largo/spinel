@@ -227,3 +227,4 @@ end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'
 cruby_oracle('init_values')
 cruby_oracle('data_functions')
+cruby_oracle('encodings')
