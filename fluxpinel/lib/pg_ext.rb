@@ -101,6 +101,7 @@ module PG
     ffi_func :PQsendFlushRequest, [:long], :int
 
     ffi_func :PQescapeStringConn, [:long, :long, :binstr, :long, :long], :long
+    ffi_func :PQescapeString, [:long, :binstr, :long], :long
     ffi_func :PQencryptPasswordConn, [:long, :str, :str, :str], :long
 
     ffi_func :PQmakeEmptyPGresult, [:long, :int], :long
@@ -1090,8 +1091,12 @@ module PG
         return "infinity" if value == (1 << 63) - 1
         return "-infinity" if value == -(1 << 63)
 
-        time = ::Time.at(POSTGRES_EPOCH + Rational(value, 1_000_000))
-        flags & TIMESTAMP_APP_LOCAL != 0 ? time : time.getutc
+        time = ::Time.at(POSTGRES_EPOCH + Rational(value, 1_000_000)).getutc
+        if flags & TIMESTAMP_DB_LOCAL != 0
+          # the value is the wall clock of the local zone, not of UTC
+          time = ::Time.local(time.year, time.month, time.day, time.hour, time.min, time.sec + time.subsec)
+        end
+        flags & TIMESTAMP_APP_LOCAL != 0 ? time.getlocal : time.getutc
       end
     end
 
@@ -1119,6 +1124,7 @@ module PG
       private def init_date
         require "date"
         const_set(:Date, Class.new(SimpleDecoder) do
+          include Coder::BinaryFormatting
           include Decode
 
           private def __decode(string) = ::Date.jd(string.unpack1("l>") + 2_451_545, ::Date::GREGORIAN)
@@ -1710,18 +1716,18 @@ module PG
       def escape_string(string)
         raise ArgumentError, "string contains null byte" if string.include?("\0")
 
-        # with no connection, libpq goes by the last connection that said how
-        # the server reads a backslash, and doubles it until one said so
-        # (PQescapeString)
-        escaped = string.gsub("'", "''")
-        @std_strings ? escaped : escaped.gsub("\\") { "\\\\" }
+        # with no connection, libpq goes by what the server of the last
+        # connection said of a backslash (PQescapeString), so libpq answers
+        bytes = string.b
+        buffer = LibPQ.calloc(bytes.bytesize * 2 + 1)
+        begin
+          length = LibPQ.PQescapeString(buffer, bytes, bytes.bytesize)
+          LibPQ.read_bytes(buffer, length).force_encoding(string.encoding)
+        ensure
+          LibPQ.free(buffer)
+        end
       end
       alias escape escape_string
-
-      # What the last connection asked said of standard_conforming_strings
-      def __std_strings=(on) # :nodoc:
-        @std_strings = on
-      end
 
       def escape_bytea(string)
         bytes = string.b
@@ -1991,7 +1997,8 @@ module PG
         LibPQ.PQclear(address)
         sync_put_copy_end("COPY terminated by new query or discard_results") if status == PGRES_COPY_IN
         if status == PGRES_COPY_OUT
-          while (data = sync_get_copy_data(true)) || data == false
+          # the rows as libpq hands them: a decoder may answer nil or false
+          while (data = __copy_row(true)) || data == false
             wait_input(nil) if data == false
           end
         end
@@ -2100,6 +2107,15 @@ module PG
     end
 
     def sync_get_copy_data(async = false, decoder = nil)
+      data = __copy_row(async)
+      return data unless data
+
+      decoder ||= decoder_for_get_copy_data
+      decoder ? decoder.decode(data.force_encoding(external_encoding)) : data
+    end
+
+    # A row of COPY as its bytes: nil at the end, false when none is ready
+    private def __copy_row(async)
       pointer = LibPQ.calloc(8)
       length = LibPQ.PQgetCopyData(handle, pointer, async ? 1 : 0)
       return if length == -1
@@ -2109,8 +2125,7 @@ module PG
       buffer = LibPQ.get_int(pointer, LibPQ::INT64)
       data = LibPQ.read_bytes(buffer, length)
       LibPQ.PQfreemem(buffer)
-      decoder ||= decoder_for_get_copy_data
-      decoder ? decoder.decode(data.force_encoding(external_encoding)) : data
+      data
     ensure
       LibPQ.free(pointer)
     end
@@ -2131,9 +2146,7 @@ module PG
 
       # the server says if a backslash of a literal is one (PQescapeStringConn)
       escaped = string.gsub("'", "''")
-      std = parameter_status("standard_conforming_strings") != "off"
-      Connection.__std_strings = std
-      escaped = escaped.gsub("\\") { "\\\\" } unless std
+      escaped = escaped.gsub("\\") { "\\\\" } if parameter_status("standard_conforming_strings") == "off"
       raise Error.new("incomplete multibyte character", connection: self) unless escaped.valid_encoding?
 
       escaped.encoding == external_encoding ? escaped : escaped.encode(external_encoding)
@@ -2421,8 +2434,9 @@ module PG
 
     def sync_cancel
       start
-      finish
       nil
+    ensure
+      finish
     end
 
     def start
