@@ -11739,6 +11739,12 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
   const char *cn = nt_str(c->nt, create, "name");
   if (!cn) return 0;
   unsigned rj = elab_return_jumps(c);   /* a program's own lambda or define_method: its block a proc's */
+  /* A send of a computed name shares its literal block with each arm: an arm whose dispatch lifts the block hands it
+     over as itself, whose owner is the send (cg_block_owner), so the send's block is what an arm's is. */
+  { int lblk = nt_ref(c->nt, create, "block"), na = 0;
+    const int *arms = nt_kind(c->nt, lblk) == NK_BlockNode ? nt_arr(c->nt, create, "dyn_send_arms", &na) : NULL;
+    for (int i = 0; i < na; i++)
+      if (arms[i] != create && nt_ref(c->nt, arms[i], "block") == lblk && proc_does_nonlocal_return(c, arms[i])) return 1; }
   /* A plain block that is LIFTED to a proc (its call keeps a real &block, or a
      poly receiver's dispatch materializes it) leaves the home frame just like
      an explicit proc literal, so a `return` in it is non-local too. An inlined
