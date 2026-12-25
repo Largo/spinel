@@ -12145,6 +12145,21 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
   if (flags & CT_METHODS) return comp_method_in_chain(c, cls, name, def_class);
   return ct_member(c, cls, name, flags, def_class, attr);
 }
+/* See call_plan.h. */
+void cplan_cands_warm(Compiler *c, int id, const char *name, const PolyCand *pcs, int n, unsigned flags) {
+#if defined(__GNUC__) || defined(__clang__)
+  const NodeTable *nt = c->nt;
+  if (n < 4 || !c->ver_memo_cap || !c->ver_built || !name || id < 0 || id >= nt->count) return;
+  SpSymId sym = nt->nodes[id].name_sym;
+  if (!sym || nt_sym_cstr(nt, sym) != name) return;
+  unsigned vf = ct_vis_flags(c, id, name, flags), mask = (unsigned)(c->ver_memo_cap - 1);
+  if (n > 256) n = 256;
+  for (int i = 0; i < n; i++)
+    if (pcs[i].mi >= 0) __builtin_prefetch(&c->ver_memo[ver_memo_hash(id, pcs[i].cls, sym, vf) & mask]);
+#else
+  (void)c; (void)id; (void)name; (void)pcs; (void)n; (void)flags;
+#endif
+}
 /* The method call id runs on candidate pc of its boxed dispatch: the
    table's, or for a name with versions the one call_target binds on pc's
    class (a version, an entry), which the dispatch's arm calls */

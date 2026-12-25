@@ -1579,6 +1579,13 @@ static int range_src_param(const NodeTable *nt, Scope *sc, SpSymId sym, const ch
 static void range_srcs_walk(Compiler *c, int node, int rel, VoMemo *seen, RangeSrcs *out) {
   const NodeTable *nt = c->nt;
   if (node < 0 || node >= nt->count) return;
+  /* A way that has met the step cap is not read: `deep` is past every walk's
+     depth cap by then (the largest is 16), so array_src_holds_range takes the
+     writes themselves and the list is no answer. Walking on only found more of
+     a list nobody reads, and in a program whose parameters feed each other
+     through thousands of calls that was most of the walk, once per instance
+     variable and again whenever the tree moved. */
+  if (out->deep > RANGE_SRC_STEPS) return;
   if (rel + 1 > out->deep) out->deep = rel + 1;   /* (an element is one step more) */
   if (rel > RANGE_SRC_STEPS) return;
   NodeKind k = nt_kind(nt, node);
