@@ -71,25 +71,26 @@ static sp_RbVal fx_open_opts(sp_RbVal kw) {
   return copy ? sp_box_obj(copy, SP_BUILTIN_POLY_POLY_HASH) : kw;
 }
 static sp_File *fx_file_open(int argc, sp_RbVal *argv);
-static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
+static int fx_file_write(int bin, int argc, sp_RbVal *argv, sp_RbVal *out) {
   static const char *const keys[] = { "mode", "perm", NULL };
   const char *path = sp_poly_arg_path(argv[0]);
   SP_GC_ROOT_STR(path);
   const char *data = sp_poly_to_s(argv[1]);
   SP_GC_ROOT_STR(data);
-  if (argc >= 3 && fx_is_kwargs(argv[argc - 1]) && (argc == 4 || !fx_kwargs_only(argv[2], keys))) {
+  if (argc >= 3 && fx_is_kwargs(argv[argc - 1]) && (bin || argc == 4 || !fx_kwargs_only(argv[2], keys))) {
     /* an encoding, or an offset with options */
     sp_oint off = argc == 4 ? sp_poly_arg_perm(argv[2]) : sp_oint_nil();
     sp_int n;
     argv[argc - 1] = fx_open_opts(argv[argc - 1]);
-    FX_UNLOCKED(n = sp_file_write_opts(path, data, off, argv[argc - 1]));   /* an open of a FIFO waits */
+    FX_UNLOCKED(n = bin ? sp_file_binwrite_opts(path, data, off, argv[argc - 1]) : sp_file_write_opts(path, data, off, argv[argc - 1]));   /* an open of a FIFO waits */
     *out = sp_box_int(n);
     return 1;
   }
   if (argc == 4) return 0;
-  if (argc == 2 || argv[2].tag == SP_TAG_NIL) { *out = sp_box_int(sp_file_write(path, data)); return 1; }
+  if (argc == 2 || argv[2].tag == SP_TAG_NIL) { *out = sp_box_int(bin ? sp_file_write_raw(path, data) : sp_file_write(path, data)); return 1; }
   if (!fx_is_kwargs(argv[2])) {
-    *out = sp_box_int(sp_file_write_at(path, data, sp_poly_arg_int_chk(argv[2])));
+    sp_oint off = sp_oint_of(sp_poly_arg_int_chk(argv[2]));
+    *out = sp_box_int(bin ? sp_file_binwrite_from(path, data, off) : sp_file_write_from(path, data, off));
     return 1;
   }
   if (!fx_kwargs_only(argv[2], keys)) return 0;
@@ -283,7 +284,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     return 1;
   }
   if (FX_IS("delete") || FX_IS("unlink")) { *out = fx_file_delete(argc, argv); return 1; }
-  if ((FX_IS("write") || FX_IS("binwrite")) && argc >= 2 && argc <= 4) return fx_file_write(argc, argv, out);
+  if ((FX_IS("write") || FX_IS("binwrite")) && argc >= 2 && argc <= 4) return fx_file_write(name[0] == 'b', argc, argv, out);
   /* File.read(path[, length[, offset]], mode:, encoding:, ...): with
      keywords, a read of the File they open */
   if ((FX_IS("read") || FX_IS("binread")) && argc >= 1 && argc <= 4) {
@@ -1322,21 +1323,23 @@ static const char *fx_fd_mode(int fd) {
    *plus is 1 for "+". A mode that CRuby does not know, or one with both
    "b" and "t", is its ArgumentError, with the whole mode in the message,
    before anything is opened; so is "x" of a "w" mode, which a pipe does
-   not take. The answer is the name of the encoding, or NULL for none. */
-static const char *fx_popen_mode(const char *mode, int *write, int *bin, int *plus) {
-  int text = 0, excl = 0, ok = mode[0] == 'r' || mode[0] == 'w' || mode[0] == 'a';
+   not take. *text is 1 for "t" of an end that reads. The answer is the name
+   of the encoding, or NULL for none. */
+static const char *fx_popen_mode(const char *mode, int *write, int *bin, int *plus, int *text) {
+  int excl = 0, ok = mode[0] == 'r' || mode[0] == 'w' || mode[0] == 'a';
   const char *q = mode + (ok ? 1 : 0);
   *write = mode[0] != 'r';
-  *bin = *plus = 0;
+  *bin = *plus = *text = 0;
   for (; ok && *q && *q != ':'; q++) {
     if (*q == 'b') *bin = 1;
-    else if (*q == 't') text = 1;
+    else if (*q == 't') *text = 1;
     else if (*q == '+') *plus = 1;
     else if (*q == 'x' && mode[0] == 'w') excl = 1;
     else ok = 0;
   }
-  if (!ok || (*bin && text)) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
+  if (!ok || (*bin && *text)) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
   if (excl) sp_raise_cls("ArgumentError", "exclusive access mode is not supported");
+  if (*write && !*plus) *text = 0;
   return *q == ':' ? q + 1 : NULL;
 }
 
@@ -1344,11 +1347,17 @@ static const char *fx_popen_mode(const char *mode, int *write, int *bin, int *pl
    of the handle, and an encoding after it is still that of the handle
    ("rb:UTF-8", "r:ISO-8859-1:UTF-8"), as in a mode of File.open. Then the
    keywords of the encoding. */
-static void fx_popen_mode_apply(sp_File *f, const char *enc, int bin, sp_RbVal opts) {
+static void fx_popen_mode_apply(sp_File *f, const char *enc, int bin, int text, sp_RbVal opts) {
   SP_GC_ROOT(f);
+  SP_GC_ROOT_RBVAL(opts);
   if (bin) sp_File_set_binmode(f);
   if (enc) sp_io_mode_names(f, enc, 0);
+  if (text) {   /* ("rt" reads CRLF as "\n", as textmode: does) */
+    opts = opts.tag == SP_TAG_NIL ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : fx_send(opts, "dup", 0, NULL);
+    sp_PolyPolyHash_set((sp_PolyPolyHash *)opts.v.p, sp_box_sym(sp_sym_intern("textmode")), sp_box_bool(1));
+  }
   if (opts.tag != SP_TAG_NIL) sp_File_apply_opts(f, opts, 0);
+  else if (!enc) sp_io_popen_mode(f, sp_box_nil(), sp_box_nil());   /* the default encodings */
 }
 
 /* The keywords of IO.popen that are the handle's, taken out of the options
@@ -1401,8 +1410,8 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   const char *mode = mv.tag != SP_TAG_NIL ? sp_poly_arg_str_chk(mv)
                                                            : SPL("r");   /* rooted: a marked literal */
   SP_GC_ROOT_STR(mode);
-  int write, bin, plus;
-  const char *enc = fx_popen_mode(mode, &write, &bin, &plus);
+  int write, bin, plus, text;
+  const char *enc = fx_popen_mode(mode, &write, &bin, &plus, &text);
   if (fx_is_string(cmd) && !strcmp(sp_poly_recv_s(cmd, "popen"), "-")) fx_gap("IO.popen(\"-\"), a fork");
   /* the options of spawn, plus the child's stream on the pipe. The pipe
      opens after the checks of the options, so an ArgumentError of theirs
@@ -1433,7 +1442,7 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
     ours = ends->data[0];
     sp_PolyPolyHash_set(h, other, child_end);
   } else {
-    ends = sp_io_pipe();
+    ends = sp_io_pipe_raw();
     child_end = ends->data[write ? 0 : 1];
     ours = ends->data[write ? 1 : 0];
   }
@@ -1453,7 +1462,7 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
     /* an encoding that the runtime refuses raises ahead of the child */
-    fx_popen_mode_apply((sp_File *)ours.v.p, enc, bin, io_opts);
+    fx_popen_mode_apply((sp_File *)ours.v.p, enc, bin, text, io_opts);
     pid = fx_spawn((int)sa->len, sa->data);
     sp_exc_top--;
   } else {
@@ -1552,14 +1561,14 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   const char *given = mode, *names = strchr(mode, ':');
   SP_GC_ROOT_STR(given);
   if (names) mode = sp_str_from_bytes(mode, (size_t)(names - mode));
-  if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
+  if (!autoclose) f = sp_io_for_fd_as(fd, mode, 0, 0);
   else {
     f = sp_io_fdopen_ex(fd, mode, fd > 2);
     if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
   }
   SP_GC_ROOT(f);
   f->is_file = file;
-  if (names || autoclose) sp_io_for_fd_enc(f, names);
+  if (names || kw.tag == SP_TAG_NIL) sp_io_for_fd_enc(f, names);   /* (the options add the default ones) */
   if (kw.tag != SP_TAG_NIL) sp_File_apply_opts(f, kw, 1);
   if (path) {
     sp_gc_wb(f);

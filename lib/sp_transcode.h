@@ -133,9 +133,10 @@ typedef struct { uint8_t *p; size_t len, cap; } sp_tc_buf;
 void sp_tc_buf_put(sp_tc_buf *b, const uint8_t *p, size_t n);
 void sp_tc_buf_free(sp_tc_buf *b);
 
-enum { SP_TC_DONE = 0, SP_TC_INVALID = 1, SP_TC_INCOMPLETE = 2, SP_TC_UNDEF = 3 };
+enum { SP_TC_DONE = 0, SP_TC_INVALID = 1, SP_TC_INCOMPLETE = 2, SP_TC_UNDEF = 3, SP_TC_FULL = 4 };
 enum { SP_TC_NL_UNIVERSAL = 1, SP_TC_NL_CRLF = 2, SP_TC_NL_CR = 3, SP_TC_NL_LF = 4 };
-enum { SP_TC_XML_TEXT = 1, SP_TC_XML_ATTR = 2 };
+/* xml: :text, and xml: :attr, which is two: the escapes and the quotes around */
+enum { SP_TC_XML_TEXT = 1, SP_TC_XML_ATTR_CONTENT = 2, SP_TC_XML_ATTR_QUOTE = 4, SP_TC_XML_ATTR = 6 };
 
 typedef struct {
   int kind;               /* SP_TC_INVALID, SP_TC_INCOMPLETE or SP_TC_UNDEF */
@@ -158,6 +159,8 @@ struct sp_tc_s {
   int nl, xml;
   int started;            /* something was written (the opening quote of xml: :attr) */
   int cr;                 /* universal newline: the last character was a CR */
+  int hold_cr;            /* ...and is written when the next one is known, as Encoding::Converter does */
+  size_t lim;             /* the output's length to stop at (0 for none) */
 };
 
 /* Opens the conversion from `src` to `dst` (canonical names). 0 when CRuby
@@ -166,12 +169,14 @@ int sp_tc_open(sp_tc *t, const char *src, const char *dst);
 /* Converts [*pp, end) onto `out`. Answers SP_TC_DONE at the end of the
    input, or stops at an error with *pp at its first byte and *err filled:
    the caller writes what stands for it (sp_tc_put), steps over err->skip
-   bytes and calls again. With `partial` a character cut short by the end is
+   bytes and calls again. SP_TC_FULL: the output has t->lim bytes or more, and
+   *pp is at the next character. With `partial` a character cut short by the end is
    left unread (*pp stops before it) rather than answered as incomplete. */
 int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, int partial, sp_tc_err *err);
 /* One code point through the destination's encoder, with no decorator. 0
    when the destination does not have it. */
 int sp_tc_put(sp_tc *t, sp_tc_buf *out, uint32_t cp);
+const char *sp_tc_step_from(const sp_tc *t, const sp_tc_err *err);
 /* What ends the output. */
 void sp_tc_finish(sp_tc *t, sp_tc_buf *out);
 

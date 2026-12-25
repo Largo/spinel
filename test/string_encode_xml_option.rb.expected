@@ -5,3 +5,9 @@
 "\"\xE9&quot;&#x3042;&quot;\""
 "a\r\n&lt;b&gt;\r\n"
 "unexpected value for xml option: other"
+"\"it&apos;s\""
+"it's"
+"\"it&apos;s &#x3042;\""
+"\"?a\""
+U+20AC to ISO-8859-1 in conversion from UTF-8 to ISO-8859-1 to IBM037
+U+00E9 to KOI8-R in conversion from IBM037 to ISO-8859-1 to UTF-8 to KOI8-R

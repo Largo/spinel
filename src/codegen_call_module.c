@@ -430,7 +430,9 @@ static int io_opts_plain(const NodeTable *nt, int kwh, const char *const *known)
     if (e == KWH_ENC_NONE || (in && e == KWH_ENC_BINARY)) return 0;
     named = 1;
   }
-  return !(mode_enc && named);   /* (CRuby's "encoding specified twice") */
+  /* (CRuby's "encoding specified twice"; and under default encodings that the
+     program sets, one of its own can convert) */
+  return !(named && (mode_enc || g_cgp.enc_default));
 }
 static const char *const io_opts_mode_perm[] = { "mode", "perm", NULL };
 
@@ -578,7 +580,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"chown", FOP_CHOWN, 2, -1, "sp_file_chown", 0}, {"lchown", FOP_CHOWN, 2, -1, "sp_file_lchown", 0}, {"fnmatch", FOP_FNMATCH, 2, -1, NULL, 0},
     {"fnmatch?", FOP_FNMATCH, 2, -1, NULL, 0}, {"dirname", FOP_DIRNAME2, 2, 2, NULL, 0},
     {"chmod", FOP_CHMOD, 1, -1, "sp_file_chmod", 0}, {"lchmod", FOP_CHMOD, 1, -1, "sp_file_lchmod", 0}, {"truncate", FOP_TRUNCATE, 2, 2, NULL, 0},
-    {"write", FOP_WRITE, 2, 4, NULL, 0}, {"binwrite", FOP_WRITE, 2, 4, NULL, 0},
+    {"write", FOP_WRITE, 2, 4, NULL, 0}, {"binwrite", FOP_WRITE, 2, 4, NULL, 1},
     {"exists?", FOP_EXISTS_REMOVED, 1, 1, NULL, 0}, {"mkfifo", FOP_MKFIFO, 1, 2, NULL, 0},
     {"umask", FOP_UMASK, 0, 1, NULL, 0}, {"utime", FOP_UTIME, 3, -1, NULL, 0},
     {"lutime", FOP_UTIME, 3, -1, NULL, 1}, {"file?", FOP_FILE_P, 1, 1, NULL, 0},
@@ -598,7 +600,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         int is_bin = arm->flag;
         int read_bin = 0, read_utf8 = 0;
         if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
-          int enc = kwh_read_encoding(nt, argv[argc - 1]);
+          int enc = g_cgp.enc_default ? KWH_ENC_NONE : kwh_read_encoding(nt, argv[argc - 1]);
           if (enc == KWH_ENC_NONE) {
             if (argc > 4) break;
             int t = emit_io_opts_head(c, argv[0], b);
@@ -777,20 +779,23 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       case FOP_TRUNCATE:
         buf_puts(b, "sp_file_truncate("); emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
         emit_int_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
-      case FOP_WRITE:
+      case FOP_WRITE: {
         /* File.write(path, str, [offset,] mode: "a", perm: 0o600, encoding: "UTF-8")
            (#2782). An encoding the text already has (UTF-8, or BINARY, which
            writes the same bytes) changes nothing, so the options hash is only
-           mode and perm. */
+           mode and perm. The bytes of File.binwrite are converted by none:
+           not by an option, nor by default encodings the program sets. */
+        const int bin_w = arm->flag;
+        const char *whole = bin_w ? "sp_file_write_raw" : "sp_file_write", *from = bin_w ? "sp_file_binwrite_from" : "sp_file_write_from";
         if ((argc == 3 || argc == 4) && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
           int kwh = argv[argc - 1];
-          if (!io_opts_plain(nt, kwh, io_opts_mode_perm)) {
+          if (!io_opts_plain(nt, kwh, io_opts_mode_perm) || (bin_w && g_cgp.enc_default)) {
             int t = emit_io_opts_head(c, argv[0], b);
             buf_printf(b, "const char *_t%d_s = ", t); emit_to_s_expr(c, argv[1], b);
             buf_printf(b, "; SP_GC_ROOT_STR(_t%d_s); ", t);
             emit_io_opts_int(c, argc == 4 ? argv[2] : -1, t, "a", b);
             emit_io_opts_hash(c, kwh, t, b);
-            buf_printf(b, "sp_file_write_opts(_t%d, _t%d_s, _t%d_a, _t%d_o); })", t, t, t, t);
+            buf_printf(b, "sp_file_%swrite_opts(_t%d, _t%d_s, _t%d_a, _t%d_o); })", bin_w ? "bin" : "", t, t, t, t);
             return 1;
           }
           int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
@@ -808,7 +813,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           if (argc == 4 && !nil_off) {
             if (mv >= 0 || pv >= 0)
               unsupported_feature(c, id, "File.write with an offset and mode: or perm: is not supported");
-            emit_file_write_head(c, "sp_file_write_from", argv, b); buf_puts(b, ", ");
+            emit_file_write_head(c, from, argv, b); buf_puts(b, ", ");
             emit_oint_expr(c, argv[2], TY_INT, b); buf_puts(b, ")");
             return 1;
           }
@@ -825,7 +830,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             emit_file_write_head(c, "sp_file_write_mode", argv, b); buf_puts(b, ", ");
             emit_str_expr(c, mv, b); buf_puts(b, ")");
           } else {
-            emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
+            emit_file_write_head(c, whole, argv, b); buf_puts(b, ")");
           }
           if (nil_off) buf_puts(b, "; })");
           return 1;
@@ -835,20 +840,21 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             /* a nil OFFSET is "no offset" -- a plain truncating write, not a
                write at position 0 (which would keep the file's tail) */
             buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b);
-            buf_puts(b, "); "); emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, "); })");
+            buf_puts(b, "); "); emit_file_write_head(c, whole, argv, b); buf_puts(b, "); })");
             return 1;
           }
           /* (one that is nil only at run time, too) */
-          emit_file_write_head(c, "sp_file_write_from", argv, b); buf_puts(b, ", ");
+          emit_file_write_head(c, from, argv, b); buf_puts(b, ", ");
           emit_oint_expr(c, argv[2], TY_INT, b); buf_puts(b, ")");
           return 1;
         }
         if (argc == 2) {
           /* the runtime answers the byte count it wrote */
-          emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, ")");
+          emit_file_write_head(c, whole, argv, b); buf_puts(b, ")");
           return 1;
         }
         break;
+      }
       case FOP_EXISTS_REMOVED:
         /* File.exists? was removed in Ruby 4.0: NoMethodError at the call (#2780) */
         buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
@@ -1932,7 +1938,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   if (rcore == CORE_PROCESS) {
     enum {
       PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
-      PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
+      PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX, PROCOP_POPEN_MODE
     };
     static const ModArm k_process_mod_arms[] = {
       {"__sp_fork_pid", MOD_LIT0, 0, 0, "((sp_int)sp_kernel_fork_pid())", 0}, {"pid", MOD_LIT0, 0, 0, "((sp_int)getpid())", 0},
@@ -1948,6 +1954,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       {"getrlimit", PROCOP_RLIMIT, 1, 1, NULL, 0}, {"setrlimit", PROCOP_RLIMIT, 2, 3, NULL, 0},
       {"daemon", PROCOP_DAEMON, 0, -1, NULL, 0},
       {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2, 2, NULL, 0}, {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0, 0, NULL, 0},
+      {"__sp_popen_mode", PROCOP_POPEN_MODE, 3, 3, NULL, 0}, {"__sp_popen_pipe", MOD_LIT0, 0, 0, "sp_io_pipe_raw()", 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
     if (arm) {
@@ -1964,6 +1971,16 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         buf_puts(b, "sp_io_popen_attach(sp_poly_as_io("); emit_boxed(c, argv[0], b);
         buf_puts(b, ", \"__sp_popen_attach\"), "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
         return 1;
+      /* ...and the encodings of its end: a mode's names (nil for none) and
+         the options' */
+      case PROCOP_POPEN_MODE: {
+        int tf = ++g_tmp;
+        buf_printf(b, "({ sp_File *_t%d = sp_poly_as_io(", tf); emit_boxed(c, argv[0], b);
+        buf_printf(b, ", \"__sp_popen_mode\"); SP_GC_ROOT(_t%d); sp_RbVal _t%d_n = ", tf, tf); emit_boxed(c, argv[1], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_n); sp_RbVal _t%d_o = ", tf, tf); emit_boxed(c, argv[2], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_o); sp_io_popen_mode(_t%d, _t%d_n, _t%d_o); })", tf, tf, tf, tf);
+        return 1;
+      }
       case PROCOP_POPEN_DUPLEX: {
         int tf = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp, tp = ++g_tmp;
         buf_printf(b, "({ int _t%d[2]; sp_io_popen_duplex_pair(_t%d);"

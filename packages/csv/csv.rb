@@ -882,9 +882,10 @@ class CSV
 
     # At most about `size` bytes more, in the encoding of the rows; nil at the end.
     def read_chunk(size)
+      encoding = CSV.io_encoding(@file)
       return @file.gets(nil, size) if @converted
       part = @file.read(size)
-      part.force_encoding(CSV.io_encoding(@file)) unless part.nil?
+      part.force_encoding(encoding) unless part.nil?
       part
     end
 

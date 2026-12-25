@@ -13679,10 +13679,12 @@ static SP_O0_INLINE void *sp_exc_check_cause_val(sp_RbVal v) {
    ftell's raw-file size. */
 /* sp_file_read: moved to lib/sp_cold.c */
 const char *sp_file_read(const char *path);
+const char *sp_file_read_raw(const char *path);   /* the bytes, in no encoding (IO.copy_stream) */
 const char *sp_file_read_as(const char *path, sp_oint off, int bin);   /* bytes, or UTF-8, whatever the default encodings are */
 
 /* sp_file_write: moved to lib/sp_cold.c */
 sp_int sp_file_write(const char *path, const char *data);
+sp_int sp_file_write_raw(const char *path, const char *data);
 /* sp_filev_mtime: moved to lib/sp_cold.c */
 sp_Time sp_filev_mtime(const char *path);
 sp_Time sp_filev_atime(const char *path);
@@ -13755,6 +13757,7 @@ sp_bool sp_file_writable_real(const char *path);
 sp_bool sp_file_executable_real(const char *path);
 const char *sp_file_realdirpath(const char *path);
 sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
+sp_File *sp_io_for_fd_as(sp_int fd, const char *mode, sp_bool autoclose, int dflt);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 /* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);
@@ -13822,6 +13825,7 @@ sp_int sp_file_lchmod(sp_int mode, const char *path);
 sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
+sp_int sp_file_binwrite_from(const char *path, const char *data, sp_oint off);
 sp_int sp_file_write_from(const char *path, const char *data, sp_oint off);   /* nil: the whole file anew */
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);
 sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, sp_oint perm);

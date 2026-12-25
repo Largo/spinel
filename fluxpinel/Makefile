@@ -440,7 +440,7 @@ endif
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
-$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) | $(RUBY_DEP)
+$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb $(SPINEL)/builtins/*.rb) | $(RUBY_DEP)
 	mkdir -p $(BUILD)
 	$(RUBY) tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
 

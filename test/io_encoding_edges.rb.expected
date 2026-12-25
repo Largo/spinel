@@ -1,0 +1,56 @@
+popen r: "a\r\nb\rc\n"
+popen rt: "a\nb\nc\n"
+popen rt conv: "a\nb\nc\n"
+popen rt one: ["a\nb\nc\n", #<Encoding:ISO-8859-1>]
+popen textmode: "a\n"
+popen textmode off: "a\r\n"
+popen rt+: "a\nb"
+popen r+t: "a\n"
+w
+popen wt: 2
+gets nul: "a\nb\n\u0000"
+gets nul conv: "a\nb\n\u0000"
+gets nul one: "a\nb\n\x00"
+readlines nul: ["a\nb\n\x00", "c\nd"]
+both ways: ["?", "a", "?", "c", "d\xE9"]
+reopen io: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+reopen io plain: ["\xE9t\xE9\n", #<Encoding:BINARY (ASCII-8BIT)>, nil]
+reopen io wide: ["hi", #<Encoding:UTF-16LE>, #<Encoding:UTF-8>]
+reopen io writes: "\xE9"
+reopen r: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+reopen r+: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+reopen rb: ["\xE9t\xE9\n", #<Encoding:BINARY (ASCII-8BIT)>, nil]
+reopen kept: ["\xE9t\xE9\n", #<Encoding:BINARY (ASCII-8BIT)>, nil]
+reopen io: ["été\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+flags: ["\xE9t\xE9\n", #<Encoding:UTF-8>, nil]
+flags kw: ["\xC3\xA9t\xC3\xA9\n", #<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+literal: ["\xE9t\xE9\n", #<Encoding:UTF-8>, nil]
+literal b: ["\xE9t\xE9\n", #<Encoding:BINARY (ASCII-8BIT)>, nil]
+flags refused: [ArgumentError, "ASCII incompatible encoding needs binmode"]
+w+ refused: [ArgumentError, "ASCII incompatible encoding needs binmode"]
+reopen refused: [ArgumentError, "ASCII incompatible encoding needs binmode"]
+4
+flags empties: ["", #<Encoding:UTF-8>, nil]
+0
+reopen w: "\xC3\xA9"
+popen enc: "ok"
+popen b: ["ok", #<Encoding:BINARY (ASCII-8BIT)>]
+w
+popen w: 2
+popen refused: [ArgumentError, "ASCII incompatible encoding needs binmode"]
+new enc: ["\xC3\xA9", #<Encoding:UTF-8>, nil]
+new refused: [ArgumentError, "ASCII incompatible encoding needs binmode"]
+write: "\xE9\x00"
+write a: "\xE9\x00\xE9\x00"
+write at: "\xE9\xE9\x00\x00"
+write perm: "\xE9\x00"
+write wb: "\xC3\xA9"
+write enc: "\xE9"
+write bytes: [Encoding::UndefinedConversionError, "\"\\xC3\" from ASCII-8BIT to UTF-8"]
+binwrite: "\xC3\xA9"
+binwrite a: "\xC3\xA9\xC3\xA9"
+binwrite at: "\xC3\xC3\xA9\xA9"
+binwrite enc: "\xC3\xA9"
+readlines: ["a\n", "b\n"]
+foreach: ["a\n", "b\n"]
+argf: [#<Encoding:UTF-8>, 10000, 5000, true]
