@@ -31,12 +31,16 @@ module IDN
       const char *fx_idn_encode(const char *s, long n) {
         size_t len = 0, size = 0x100;
         punycode_uint *u = stringprep_utf8_to_ucs4(s, n, &len);
+        /* no UTF-8: the gem answers the overflow of punycode for it */
+        if (!u) return fx_idn_done(PUNYCODE_OVERFLOW, NULL);
         char *buf = NULL;
         int rc;
         do {
           size += 0x100;
           size_t out = size - 1;
-          buf = realloc(buf, size);
+          char *grown = realloc(buf, size);
+          if (!grown) { free(buf); idn_free(u); return fx_idn_done(PUNYCODE_BIG_OUTPUT, NULL); }
+          buf = grown;
           rc = punycode_encode(len, u, NULL, &out, buf);
           if (rc == PUNYCODE_SUCCESS) buf[out] = 0;
         } while (rc == PUNYCODE_BIG_OUTPUT);
@@ -61,6 +65,14 @@ module IDN
     ffi_func :fx_idn_encode, [:str, :long], :str
     ffi_func :fx_idn_decode, [:str, :long], :str
 
+    # The C side keeps its answer in statics, and a call lets other threads
+    # run: one call at a time, until its answer is a String of Ruby
+    LOCK = Mutex.new
+    def self.sync
+      return yield if LOCK.owned?
+      LOCK.synchronize { yield }
+    end
+
     def self.string(value)
       raise TypeError, "no implicit conversion of #{value.class} into String" unless value.respond_to?(:to_s)
       value.to_s
@@ -81,11 +93,11 @@ module IDN
     USE_STD3_ASCII_RULES = 2
 
     def self.toASCII(str, flags = nil)
-      LibIDN.answer(LibIDN.fx_idn_to_ascii(LibIDN.string(str), flags || 0), IdnaError, 0)
+      LibIDN.sync { LibIDN.answer(LibIDN.fx_idn_to_ascii(LibIDN.string(str), flags || 0), IdnaError, 0) }
     end
 
     def self.toUnicode(str, flags = nil)
-      LibIDN.answer(LibIDN.fx_idn_to_unicode(LibIDN.string(str), flags || 0), IdnaError, 0)
+      LibIDN.sync { LibIDN.answer(LibIDN.fx_idn_to_unicode(LibIDN.string(str), flags || 0), IdnaError, 0) }
     end
   end
 
@@ -94,12 +106,12 @@ module IDN
 
     def self.encode(str)
       str = LibIDN.string(str)
-      LibIDN.answer(LibIDN.fx_idn_encode(str, str.bytesize), PunycodeError, 1).b
+      LibIDN.sync { LibIDN.answer(LibIDN.fx_idn_encode(str, str.bytesize), PunycodeError, 1).b }
     end
 
     def self.decode(str)
       str = LibIDN.string(str)
-      LibIDN.answer(LibIDN.fx_idn_decode(str, str.bytesize), PunycodeError, 1)
+      LibIDN.sync { LibIDN.answer(LibIDN.fx_idn_decode(str, str.bytesize), PunycodeError, 1) }
     end
   end
 
@@ -111,12 +123,12 @@ module IDN
     def self.resourceprep(str) = with_profile(str, "Resourceprep")
 
     def self.with_profile(str, profile)
-      LibIDN.answer(LibIDN.fx_idn_prep(LibIDN.string(str), LibIDN.string(profile)), StringprepError, 2)
+      LibIDN.sync { LibIDN.answer(LibIDN.fx_idn_prep(LibIDN.string(str), LibIDN.string(profile)), StringprepError, 2) }
     end
 
     def self.nfkc_normalize(str)
       str = LibIDN.string(str)
-      LibIDN.fx_idn_nfkc(str, str.bytesize) || raise(ArgumentError, "Invalid string or encoding, normalize failed")
+      LibIDN.sync { LibIDN.fx_idn_nfkc(str, str.bytesize) || raise(ArgumentError, "Invalid string or encoding, normalize failed") }
     end
   end
 end

@@ -303,11 +303,19 @@ module Ox
 
     def add(node)
       parent = @stack.last || @document
-      parent ? parent.nodes << node : @result = node
+      if parent then parent.nodes << node
+      elsif node.is_a?(Element) then @result = node
+      else
+        # a comment or an instruction outside of an element makes the
+        # Document, which drops an element that came before it, as in the gem
+        @result = @document = Document.new
+        @document.nodes << node
+      end
     end
 
     def instruct(target, attributes, body)
       if target == "xml" && @stack.empty?
+        raise SyntaxError, "Prolog must be the first element in an XML document." if @result
         @result = @document = Document.new
         @document.attributes.update(keys(attributes))
       else
@@ -318,7 +326,6 @@ module Ox
     end
 
     def doctype(text)
-      @result = @document = Document.new unless @document
       add(DocType.new(text))
     end
 

@@ -62,6 +62,14 @@ module CharlockHolmes
     ffi_func :fx_icu_charset, [:int], :str
     ffi_func :fx_icu_convert, [:str, :str, :str, :long], :binstr
 
+    # The C side keeps its answer in statics, and a call lets other threads
+    # run: one call at a time, until its answer is a String of Ruby
+    LOCK = Mutex.new
+    def self.sync
+      return yield if LOCK.owned?
+      LOCK.synchronize { yield }
+    end
+
     def self.string!(value)
       return value if value.is_a?(String)
       raise TypeError, "wrong argument type #{value.nil? ? "nil" : value.class} (expected String)"
@@ -72,8 +80,9 @@ module CharlockHolmes
   module Converter
     def self.convert(text, from, to)
       [text, from, to].each { |value| ICU.string!(value) }
-      out = ICU.fx_icu_convert(to, from, text, text.bytesize)
-      raise ArgumentError, ICU.fx_icu_status_name if out.nil?
+      out = ICU.sync do
+        ICU.fx_icu_convert(to, from, text, text.bytesize) || raise(ArgumentError, ICU.fx_icu_status_name)
+      end
       begin
         out.force_encoding(to)
       rescue ArgumentError
@@ -94,7 +103,7 @@ module CharlockHolmes
     private_constant :MAGIC
 
     def self.supported_encodings
-      @supported_encodings ||= begin
+      @supported_encodings ||= ICU.sync do
         names = %w[windows-1250 windows-1252 windows-1253 windows-1254 windows-1255]
         i = 0
         while (name = ICU.fx_icu_charset(i))
@@ -134,17 +143,20 @@ module CharlockHolmes
 
     def __matches(string, hint, all)
       ICU.string!(hint) unless hint.nil?
-      count = ICU.fx_icu_detect(string, string.bytesize, hint, hint ? hint.bytesize : 0, strip_tags ? 1 : 0, all)
-      Array.new(count) do |i|
-        name = ICU.fx_icu_name(i)
-        match = { type: :text, encoding: name }
-        ruby = EncodingDetector.encoding_table[name]
-        match[:ruby_encoding] = ruby if ruby
-        match[:confidence] = ICU.fx_icu_confidence(i)
-        language = ICU.fx_icu_language(i)
-        match[:language] = language unless language.nil? || language.empty?
-        match
+      ICU.sync do
+        count = ICU.fx_icu_detect(string, string.bytesize, hint, hint ? hint.bytesize : 0, strip_tags ? 1 : 0, all)
+        Array.new(count) do |i|
+          name = ICU.fx_icu_name(i)
+          match = { type: :text, encoding: name }
+          ruby = EncodingDetector.encoding_table[name]
+          match[:ruby_encoding] = ruby if ruby
+          match[:confidence] = ICU.fx_icu_confidence(i)
+          language = ICU.fx_icu_language(i)
+          match[:language] = language unless language.nil? || language.empty?
+          match
+    
       end
+    end
     end
   end
 end

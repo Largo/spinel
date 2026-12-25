@@ -146,13 +146,21 @@ module Redcarpet
       end
       @running.push([renderer, text.encoding])
       begin
-        fx_rc_render(kind, flags, mask, extensions, bounds[0], bounds[1], attributes, text, text.bytesize).force_encoding(text.encoding)
+        sync { fx_rc_render(kind, flags, mask, extensions, bounds[0], bounds[1], attributes, text, text.bytesize).force_encoding(text.encoding) }
       ensure
         @running.pop
       end
     end
 
-    def self.smartypants(text) = fx_rc_smartypants(text, text.bytesize).force_encoding(text.encoding)
+    # The C side keeps its answer in statics, and a call lets other threads
+    # run: one call at a time, until its answer is a String of Ruby
+    LOCK = Mutex.new
+    def self.sync
+      return yield if LOCK.owned?
+      LOCK.synchronize { yield }
+    end
+
+    def self.smartypants(text) = sync { fx_rc_smartypants(text, text.bytesize).force_encoding(text.encoding) }
 
     # As Check_Type and rb_scan_args of a Hash
     def self.hash!(value)
