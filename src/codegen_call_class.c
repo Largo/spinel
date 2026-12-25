@@ -2521,9 +2521,12 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       if (g_cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cget_cls);
       else emit_boxed(c, recv, b);
       buf_puts(b, "), ");
-      if (!const_initial_ok(cg_qm)) { emit_const_wrong_name_stage(c, argv[0], cg_qm, 0, b); buf_puts(b, ", "); }
+      int wrong = !const_initial_ok(cg_qm) || const_name_is_wrong(cg_qm);
+      if (wrong) { emit_const_wrong_name_stage(c, argv[0], cg_qm, 0, b); buf_puts(b, ", "); }
       buf_puts(b, "sp_raise_cls(\"NameError\", ");
-      if (const_initial_ok(cg_qm)) {
+      Buf text = {0};   /* (the name is the program's: a quote or a newline in it) */
+      emit_c_escaped(&text, cg_qm);
+      if (!wrong) {
         /* Qualify by the receiver's full Ruby name when it resolves to a known
            class/module (M, or nested M::N); a builtin like Object resolves to no
            user-class index and stays unqualified, matching CRuby. */
@@ -2539,17 +2542,18 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
         if (g_cget_cls >= 0)
-          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", cg_qm, g_cget_cls);
+          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%%s\", sp_class_val_name(sp_box_class(_t%d)), \"%s\")", g_cget_cls, text.p);
         else if (qn && !sp_streq(qn, "Object")) {
-          buf_printf(b, "\"uninitialized constant %s::%s\"", qn, cg_qm);
+          buf_printf(b, "\"uninitialized constant %s::%s\"", qn, text.p);
         }
         else {
-          buf_printf(b, "\"uninitialized constant %s\"", cg_qm);
+          buf_printf(b, "\"uninitialized constant %s\"", text.p);
         }
       }
       else {
-        buf_printf(b, "\"wrong constant name %s\"", cg_qm);
+        buf_printf(b, "\"wrong constant name %s\"", text.p);
       }
+      free(text.p);
       buf_puts(b, "), sp_box_nil())");
       return 1;
     }

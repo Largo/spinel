@@ -561,6 +561,20 @@ void cext_resolve_constant(Compiler *c, int call) {
   Scope *scope = comp_scope_of(c, call);
   if (scope) builtin_constant_read(c, call, (int)(scope - c->scopes));
 }
+/* `r == Outer` for the builtin class or module `name` that is Outer::key */
+static void nested_constant_arm(Buf *body, const char *name, const char *key, const char *const *listed) {
+  const char *leaf = strrchr(name, ':');
+  if (!leaf || !sp_streq(leaf + 1, key)) return;
+  char *outer = sp_xstrdup(name);
+  outer[leaf - name - 1] = '\0';
+  int done = 0;
+  for (int i = 0; listed[i]; i++) done |= sp_streq(listed[i], outer);
+  if (!done && builtin_class_known(outer)) {
+    buf_printf(body, "elsif r == %s\n__cext_box(%s.const_get(", outer, outer);
+    symbol(body, key); buf_puts(body, "))\n");
+  }
+  free(outer);
+}
 static void lower_constant_stub(Compiler *c, int mi) {
   Scope *sc = &c->scopes[mi];
   int index = nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1;
@@ -587,6 +601,10 @@ static void lower_constant_stub(Compiler *c, int mi) {
     buf_printf(&body, "elsif r == %s\n__cext_box(%s.const_get(", cn, cn);
     symbol(&body, key); buf_puts(&body, "))\n");
   }
+  /* (a class of a builtin's: Encoding's CompatibilityError) */
+#define NESTED_ARM(ID, NAME, NUM, FLAGS) nested_constant_arm(&body, NAME, key, core);
+  SP_BUILTIN_CLASSES(NESTED_ARM)
+#undef NESTED_ARM
   if (opened) buf_puts(&body, "else\n");
   buf_puts(&body, "__cext_box(Object.const_get("); symbol(&body, key); buf_puts(&body, "))\n");
   if (opened) buf_puts(&body, "end");
@@ -707,6 +725,8 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
+    /* (a builtin that Init only names: rb_const_get(rb_cEncoding, "CompatibilityError")) */
+    if (cid < 0 && cc->extension < 0 && builtin_class_known(cc->path)) continue;
     if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
     /* -2: the allocator is undefined, so instances come only from
      * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */

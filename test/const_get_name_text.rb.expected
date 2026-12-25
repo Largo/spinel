@@ -1,0 +1,20 @@
+NameError
+"wrong constant name <a b='%20'>\n"
+NameError
+"wrong constant name A \"quoted\" %s name\n"
+NameError
+"wrong constant name a\"b"
+NameError
+"wrong constant name A\tb"
+NameError
+"uninitialized constant Deep::Missing"
+NameError
+"uninitialized constant Missing"
+NameError
+"wrong constant name A\nb"
+NameError
+"wrong constant name a \"b\"\n"
+NameError
+"wrong constant name <\"%d\n>"
+NameError
+"wrong constant name <\"%d\n>"
