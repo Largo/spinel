@@ -9103,7 +9103,8 @@ sp_RbVal sp_poly_insert(sp_RbVal v, sp_int i, sp_RbVal x) {
     if (!s) s = (&("\xff")[1]);
     if (i == -1) i = (sp_int)sp_str_length(s);
     else if (i < 0) i++;
-    return sp_poly_str_become(v, sp_str_splice_at(s, i, 0, sp_poly_arg_str_chk(x), 0));
+    sp_String_splice_chars((sp_String *)v.v.p, i, 0, sp_poly_arg_str_chk(x), 0, 0);
+    return v;
   }
   if (v.tag == SP_TAG_OBJ && v.v.p) {
     /* frozen before the element kind: a FrozenError, not a TypeError */

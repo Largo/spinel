@@ -11790,29 +11790,100 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
   sp_tc_buf_free(&out);
   return res;
 }
+/* The structure of the multibyte encodings, which bytes are one character,
+   as CRuby's encodings have it: a String in one is read without its
+   conversion tables, which only a program that converts links. */
+enum { SP_ENC_SHAPE_NONE, SP_ENC_EUC_JP, SP_ENC_SJIS, SP_ENC_BIG5, SP_ENC_CP949, SP_ENC_GBK, SP_ENC_GB18030, SP_ENC_EUC_KR, SP_ENC_MULE };
+static int sp_enc_shape(const char *en) {
+  static const struct { const char *name; int shape; } T[] = {
+    { "EUC-JP", SP_ENC_EUC_JP }, { "eucJP-ms", SP_ENC_EUC_JP }, { "CP51932", SP_ENC_EUC_JP }, { "EUC-JIS-2004", SP_ENC_EUC_JP },
+    { "Shift_JIS", SP_ENC_SJIS }, { "Windows-31J", SP_ENC_SJIS }, { "MacJapanese", SP_ENC_SJIS }, { "SJIS-DoCoMo", SP_ENC_SJIS },
+    { "SJIS-KDDI", SP_ENC_SJIS }, { "SJIS-SoftBank", SP_ENC_SJIS },
+    { "Big5", SP_ENC_BIG5 }, { "Big5-HKSCS", SP_ENC_BIG5 }, { "Big5-UAO", SP_ENC_BIG5 }, { "CP950", SP_ENC_BIG5 }, { "CP951", SP_ENC_BIG5 },
+    { "CP949", SP_ENC_CP949 }, { "GBK", SP_ENC_GBK }, { "GB18030", SP_ENC_GB18030 },
+    { "EUC-KR", SP_ENC_EUC_KR }, { "EUC-TW", SP_ENC_EUC_KR }, { "GB2312", SP_ENC_EUC_KR }, { "GB12345", SP_ENC_EUC_KR },
+    { "Emacs-Mule", SP_ENC_MULE }, { "stateless-ISO-2022-JP", SP_ENC_MULE }, { "stateless-ISO-2022-JP-KDDI", SP_ENC_MULE },
+  };
+  for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (!strcmp(T[i].name, en)) return T[i].shape;
+  return SP_ENC_SHAPE_NONE;
+}
+static inline int sp_in(int c, int lo, int hi) { return c >= lo && c <= hi; }
+/* The length of the character the n bytes at p begin, 0 where they end
+   inside one, or minus the number of bytes that are no character */
+static int sp_enc_shape_len(int shape, const uint8_t *p, size_t n) {
+  int a = p[0], b = n > 1 ? p[1] : -1, lead, trail;
+  if (a < 0x80) return 1;
+  switch (shape) {
+    case SP_ENC_SJIS:
+      if (sp_in(a, 0xA1, 0xDF)) return 1;
+      lead = sp_in(a, 0x81, 0x9F) || sp_in(a, 0xE0, 0xFC); trail = sp_in(b, 0x40, 0x7E) || sp_in(b, 0x80, 0xFC); break;
+    case SP_ENC_BIG5: lead = sp_in(a, 0xA1, 0xFE); trail = sp_in(b, 0x40, 0x7E) || sp_in(b, 0xA1, 0xFE); break;
+    case SP_ENC_CP949:
+      if (a == 0x80) return 1;
+      lead = sp_in(a, 0x81, 0xFE); trail = sp_in(b, 0x41, 0x5A) || sp_in(b, 0x61, 0x7A) || sp_in(b, 0x81, 0xFE); break;
+    case SP_ENC_GBK:
+      if (a == 0x80) return 1;
+      lead = sp_in(a, 0x81, 0xFE); trail = sp_in(b, 0x40, 0x7E) || sp_in(b, 0x80, 0xFE); break;
+    case SP_ENC_GB18030:
+      lead = sp_in(a, 0x81, 0xFE); trail = sp_in(b, 0x40, 0x7E) || sp_in(b, 0x80, 0xFE);
+      if (lead && sp_in(b, 0x30, 0x39)) return n < 3 ? 0 : !sp_in(p[2], 0x81, 0xFE) ? -2 : n < 4 ? 0 : sp_in(p[3], 0x30, 0x39) ? 4 : -3;
+      break;
+    case SP_ENC_MULE:
+      lead = sp_in(a, 0x81, 0x99); trail = b >= 0xA0;
+      if (lead && a >= 0x90 && trail) return n < 3 ? 0 : p[2] >= 0xA0 ? 3 : -2;
+      break;
+    case SP_ENC_EUC_JP:
+      lead = a == 0x8E || a == 0x8F || sp_in(a, 0xA1, 0xFE); trail = sp_in(b, 0xA1, 0xFE);
+      if (a == 0x8F && trail) return n < 3 ? 0 : sp_in(p[2], 0xA1, 0xFE) ? 3 : -2;
+      break;
+    default: lead = sp_in(a, 0xA1, 0xFE); trail = sp_in(b, 0xA1, 0xFE); break;
+  }
+  return !lead ? -1 : n < 2 ? 0 : trail ? 2 : -1;
+}
+/* What reads a String in the encoding `en`: its structure, and the
+   converter where one is linked (`conv`) */
+typedef struct { sp_tc_enc e; int shape, conv, unicode; } sp_enc_rd;
+static int sp_enc_reader(const char *en, sp_enc_rd *r) {
+  memset(r, 0, sizeof *r);
+  r->shape = sp_enc_shape(en);
+  int u8 = !strncmp(en, "UTF8-", 5);   /* UTF8-MAC and the carriers': UTF-8 to a reader */
+  r->conv = sp_tc_lookup(u8 ? "UTF-8" : en, &r->e);
+  if (!r->conv) {
+    if (!r->shape) return 0;
+    r->e.unit = 1; r->e.ascii = 1;
+  }
+  r->unicode = u8 || r->e.unit > 1 || !strcmp(en, "CESU-8");
+  return 1;
+}
+static int sp_enc_char_len(const sp_enc_rd *r, sp_tc_state *st, const uint8_t *p, size_t n) {
+  return r->shape ? sp_enc_shape_len(r->shape, p, n) : sp_tc_char_len(&r->e, st, p, n);
+}
+static int sp_enc_dummy_wide(const char *en) { return !strcmp(en, "UTF-16") || !strcmp(en, "UTF-32"); }
 /* invalid: :replace with nothing to convert, in an encoding past the
    three: each run of bytes that is no character of it becomes the
    replacement (CRuby scrubs the String). */
 static const char *sp_str_scrub_foreign(const char *s, size_t bl, const char *en, const char *repl) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(repl);
-  sp_tc_enc e;
-  if (!sp_tc_lookup(en, &e) || sp_tc_valid(&e, (const uint8_t *)s, bl)) return sp_str_dup(s);
-  uint8_t dr[8];
-  size_t rl = 0;
-  if (!repl) {
+  sp_enc_rd r;
+  if (sp_enc_dummy_wide(en) || !sp_enc_reader(en, &r)) return sp_str_dup(s);
+  uint8_t dr[SP_TC_MAXOUT] = { '?' };
+  size_t rl = 1;
+  if (repl) rl = sp_str_byte_len(repl);
+  else if (!r.e.ascii) {
     sp_tc_state rs = { 1 };   /* (no byte order mark) */
-    rl = (size_t)e.enc(&e, &rs, sp_enc_repl_fffd(en) ? 0xFFFD : '?', dr);
-  } else rl = sp_str_byte_len(repl);
+    int w = r.e.enc(&r.e, &rs, sp_enc_repl_fffd(en) ? 0xFFFD : '?', dr);
+    rl = w > 0 ? (size_t)w : 0;
+  }
   const uint8_t *rb = repl ? (const uint8_t *)repl : dr;
   sp_tc_buf out = { 0 };
   sp_tc_state st = { 0 };
   const uint8_t *p = (const uint8_t *)s, *end = p + bl;
   int in_bad = 0;
   while (p < end) {
-    int k = sp_tc_char_len(&e, &st, p, (size_t)(end - p));
+    int k = sp_enc_char_len(&r, &st, p, (size_t)(end - p));
     if (k > 0) { sp_tc_buf_put(&out, p, (size_t)k); p += k; in_bad = 0; continue; }
     if (!in_bad) sp_tc_buf_put(&out, rb, rl);
-    in_bad = e.unit == 1;
+    in_bad = r.e.unit == 1;
     p += k < 0 ? -k : end - p;
   }
   const char *res = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
@@ -11822,14 +11893,22 @@ static const char *sp_str_scrub_foreign(const char *s, size_t bl, const char *en
 /* ---- a String in an encoding past the three, read by its characters
    (sp_enc_ops) ---- */
 static int sp_enc_op_valid(const char *s) {
-  sp_tc_enc e;
-  if (!sp_tc_lookup(sp_str_encoding_name(s), &e)) return 1;
-  return sp_tc_valid(&e, (const uint8_t *)s, sp_str_byte_len(s));
+  sp_enc_rd r;
+  sp_tc_state st = { 0 };
+  const char *en = sp_str_encoding_name(s);
+  if (sp_enc_dummy_wide(en) || !sp_enc_reader(en, &r)) return 1;
+  const uint8_t *p = (const uint8_t *)s, *end = p + sp_str_byte_len(s);
+  while (p < end) {
+    int k = sp_enc_char_len(&r, &st, p, (size_t)(end - p));
+    if (k <= 0) return 0;
+    p += k;
+  }
+  return 1;
 }
 static const char *sp_enc_op_scrub(const char *s, const char *repl) {
-  sp_tc_enc e;
+  sp_enc_rd e;
   const char *en = sp_str_encoding_name(s);
-  if (!sp_tc_lookup(en, &e)) return NULL;
+  if (!sp_enc_dummy_wide(en) && !sp_enc_reader(en, &e)) return NULL;
   return sp_str_apply_encoding(sp_str_scrub_foreign(s, sp_str_byte_len(s), en, repl), sp_str_encoding_mode_of(s));
 }
 /* String#inspect as CRuby's rb_str_inspect writes a String that is not in
@@ -11840,21 +11919,12 @@ static const char *sp_enc_op_scrub(const char *s, const char *repl) {
    character written as itself. */
 static const char *sp_enc_op_inspect(const char *s) {
   SP_GC_ROOT_STR(s);
-  sp_tc_enc e;
+  sp_enc_rd r;
   const char *en = sp_str_encoding_name(s);
-  int dummy = !strcmp(en, "UTF-16") || !strcmp(en, "UTF-32");
-  if (dummy) {   /* no byte order, so no characters: each byte is \xXX */
-    size_t bl = sp_str_byte_len(s);
-    char *r = sp_str_alloc_raw(4 * bl + 3), *w = r;
-    *w++ = '"';
-    for (size_t i = 0; i < bl; i++) w += snprintf(w, 5, "\\x%02X", (unsigned char)s[i]);
-    *w++ = '"'; *w = 0;
-    sp_str_set_len(r, (size_t)(w - r));
-    sp_str_mark_ascii7(r);
-    return r;
-  }
-  if (!sp_tc_lookup(en, &e)) return NULL;
-  int unicode = e.unit > 1 || !strcmp(en, "CESU-8"), compat = e.ascii;
+  int dummy = sp_enc_dummy_wide(en);   /* no byte order, so no characters: each byte by itself */
+  if (dummy) { memset(&r, 0, sizeof r); r.e.unit = 1; }
+  else if (!sp_enc_reader(en, &r)) return NULL;
+  int unicode = r.unicode, compat = r.e.ascii;
   size_t n = sp_str_byte_len(s);
   sp_tc_buf out = { 0 };
   sp_tc_state st = { 0 }, cs = { 0 };
@@ -11862,9 +11932,9 @@ static const char *sp_enc_op_inspect(const char *s) {
   char buf[24];
   sp_tc_buf_put(&out, (const uint8_t *)"\"", 1);
   while (p < end) {
-    int k = sp_tc_char_len(&e, &cs, p, (size_t)(end - p));
+    int k = dummy ? 1 : sp_enc_char_len(&r, &cs, p, (size_t)(end - p));
     if (k <= 0) {
-      int m = (int)e.unit < end - p ? (int)e.unit : (int)(end - p);
+      int m = (int)r.e.unit < end - p ? (int)r.e.unit : (int)(end - p);
       for (int i = 0; i < m; i++) { snprintf(buf, sizeof buf, "\\x%02X", p[i]); sp_tc_buf_put(&out, (const uint8_t *)buf, 4); }
       p += m;
       continue;
@@ -11872,7 +11942,7 @@ static const char *sp_enc_op_inspect(const char *s) {
     uint32_t c = 0;
     if (unicode) {
       int el, ag;
-      if (e.dec(&e, &st, p, (size_t)(end - p), &c, &el, &ag) <= 0 || c == SP_TC_NONE) c = 0xFFFD;
+      if (r.e.dec(&r.e, &st, p, (size_t)(end - p), &c, &el, &ag) <= 0 || c == SP_TC_NONE) c = 0xFFFD;
     }
     else for (int i = 0; i < k && i < 4; i++) c = c << 8 | p[i];
     const uint8_t *q = p + k;
@@ -11882,9 +11952,9 @@ static const char *sp_enc_op_inspect(const char *s) {
       /* #$ #@ #{ would read as an interpolation */
       uint32_t c2 = 0;
       sp_tc_state s2 = cs;
-      int k2 = sp_tc_char_len(&e, &s2, q, (size_t)(end - q));
+      int k2 = sp_enc_char_len(&r, &s2, q, (size_t)(end - q));
       if (k2 > 0) {
-        if (unicode) { int el, ag; sp_tc_state s3 = st; if (e.dec(&e, &s3, q, (size_t)(end - q), &c2, &el, &ag) <= 0) c2 = 0; }
+        if (unicode) { int el, ag; sp_tc_state s3 = st; if (r.e.dec(&r.e, &s3, q, (size_t)(end - q), &c2, &el, &ag) <= 0) c2 = 0; }
         else if (k2 == 1) c2 = *q;
       }
       if (c2 == '$' || c2 == '@' || c2 == '{') esc = "\\#";
@@ -11912,10 +11982,10 @@ static const char *sp_enc_op_inspect(const char *s) {
     p = q;
   }
   sp_tc_buf_put(&out, (const uint8_t *)"\"", 1);
-  const char *r = sp_str_from_bytes((const char *)out.p, out.len);
+  const char *res = sp_str_from_bytes((const char *)out.p, out.len);
   sp_tc_buf_free(&out);
-  sp_str_mark_ascii7(r);
-  return r;
+  sp_str_mark_ascii7(res);
+  return res;
 }
 static int sp_enc_op_ascii_compat(unsigned tag) { return sp_enc_ascii_compat(sp_encoding_list_names[tag - 1]); }
 /* The case mappings: the letters of ASCII, and past them those CRuby maps:
@@ -11924,10 +11994,11 @@ static int sp_enc_op_ascii_compat(unsigned tag) { return sp_enc_ascii_compat(sp_
    encoding the bytes of a wider character are no letters. */
 static const char *sp_enc_op_case(const char *s, int mode) {
   SP_GC_ROOT_STR(s);
-  sp_tc_enc e;
+  sp_enc_rd r;
   const char *en = sp_str_encoding_name(s);
-  if (!sp_tc_lookup(en, &e)) return NULL;
-  int unicode = e.unit > 1 || !strcmp(en, "CESU-8");
+  if (!sp_enc_reader(en, &r)) return NULL;
+  const sp_tc_enc e = r.e;
+  int unicode = r.unicode;
   int letters = unicode || !strncmp(en, "ISO-8859-", 9) ||
                 (!strncmp(en, "Windows-125", 11) && en[11] && strchr("012347", en[11]));
   size_t n = sp_str_byte_len(s);
@@ -11938,14 +12009,8 @@ static const char *sp_enc_op_case(const char *s, int mode) {
   int first = 1;
   for (size_t at = 0; at < n;) {
     const uint8_t *p = (const uint8_t *)s + at;
-    int k = sp_tc_char_len(&e, &cs, p, n - at);
-    if (k <= 0) {
-      if (letters) { sp_tc_buf_free(&out); sp_raise_cls("ArgumentError", "input string invalid"); }
-      k = k < 0 && (size_t)-k < n - at ? -k : (int)(n - at);
-      sp_tc_buf_put(&out, p, (size_t)k);
-      at += (size_t)k; first = 0;
-      continue;
-    }
+    int k = sp_enc_char_len(&r, &cs, p, n - at);
+    if (k <= 0) { sp_tc_buf_free(&out); sp_raise_cls("ArgumentError", "input string invalid"); }
     int how = mode == 3 ? (first ? 3 : 1) : mode;
     first = 0;
     at += (size_t)k;
@@ -11981,70 +12046,65 @@ static const char *sp_enc_op_case(const char *s, int mode) {
     free(cp);
     p = (const uint8_t *)s + at;
   }
-  const char *r = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
+  const char *res = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
   sp_tc_buf_free(&out);
-  return sp_str_bin_like(s, (char *)r);
+  return sp_str_bin_like(s, (char *)res);
 }
 static sp_int sp_enc_op_bad(unsigned tag, const char *s, sp_int bl, sp_int from, sp_int *len) {
-  sp_tc_enc e;
+  sp_enc_rd e;
   sp_tc_state st = { 0 };
   *len = 0;
-  if (!sp_tc_lookup(sp_encoding_list_names[tag - 1], &e)) return bl;
+  if (sp_enc_dummy_wide(sp_encoding_list_names[tag - 1]) || !sp_enc_reader(sp_encoding_list_names[tag - 1], &e)) return bl;
   while (from < bl) {
-    int k = sp_tc_char_len(&e, &st, (const uint8_t *)s + from, (size_t)(bl - from));
+    int k = sp_enc_char_len(&e, &st, (const uint8_t *)s + from, (size_t)(bl - from));
     if (k <= 0) { *len = k < 0 && -k < bl - from ? -k : bl - from; return from; }
     from += k;
   }
   return bl;
 }
 /* ---- a multibyte or wide encoding (lib/sp_str_mb.c) ---- */
-static int sp_tc_unicode(const sp_tc_enc *e, const char *en) {
-  return e->unit > 1 || !strcmp(en, "CESU-8") || !strncmp(en, "UTF8-", 5);
-}
 /* Whether an encoding has characters of more than one byte, as each String
-   operation asks: found once for each */
+   operation asks: found once for each. (A dummy encoding, UTF-16 without a
+   byte order among them, is read by its bytes, as CRuby reads one; so is one
+   whose four-byte characters need a table that is not linked.) */
 static int sp_enc_op_multibyte(unsigned tag) {
   static signed char known[256];   /* 0 not asked, 1 no, 2 yes */
   if (!known[tag]) {
-    sp_tc_enc e;
+    sp_enc_rd r;
     const char *en = sp_encoding_list_names[tag - 1];
-    int mb = 0;
-    /* (a dummy encoding, UTF-16 without a byte order among them, is read by
-       its bytes, as CRuby reads one) */
-    if (strcmp(en, "UTF-16") && strcmp(en, "UTF-32") && sp_tc_lookup(en, &e)) {
-      mb = sp_tc_unicode(&e, en);
-      /* a first byte some second byte completes */
-      sp_tc_state st = { 0 };
-      for (int a = 0x80; a < 0x100 && !mb; a++) {
-        uint8_t b[4] = { (uint8_t)a, 0xA1, 0xA1, 0xA1 };
-        if (sp_tc_char_len(&e, &st, b, 4) > 1) mb = 1;
-      }
-    }
-    known[tag] = mb ? 2 : 1;
+    known[tag] = !sp_enc_dummy_wide(en) && sp_enc_reader(en, &r) && (r.unicode || r.shape) &&
+                 (r.conv || r.shape != SP_ENC_GB18030) ? 2 : 1;
   }
   return known[tag] == 2;
 }
 /* The bytes at p that are one character; a byte (a unit of UTF-16 or
    UTF-32) that begins none counts as one, as in CRuby */
 static size_t sp_enc_op_char_width(unsigned tag, const char *p, size_t n) {
-  sp_tc_enc e;
+  /* (a walk over a String asks once for each character: the reader is kept) */
+  static SP_TLS sp_enc_rd e;
+  static SP_TLS unsigned e_tag;
   sp_tc_state st = { 0 };
-  if (!n || !sp_tc_lookup(sp_encoding_list_names[tag - 1], &e)) return n ? 1 : 0;
-  int k = sp_tc_char_len(&e, &st, (const uint8_t *)p, n);
+  if (!n) return 0;
+  if (e_tag != tag) {
+    e_tag = 0;
+    if (!sp_enc_reader(sp_encoding_list_names[tag - 1], &e)) return 1;
+    e_tag = tag;
+  }
+  int k = sp_enc_char_len(&e, &st, (const uint8_t *)p, n);
   if (k > 0) return (size_t)k;
-  return (size_t)e.unit < n ? (size_t)e.unit : n;
+  return (size_t)e.e.unit < n ? (size_t)e.e.unit : n;
 }
 static sp_int sp_enc_op_char_code(const char *s, size_t at, size_t bl, size_t *width) {
-  sp_tc_enc e;
+  sp_enc_rd r;
   sp_tc_state st = { 0 }, ds = { 0 };
   const char *en = sp_str_encoding_name(s);
   const uint8_t *p = (const uint8_t *)s + at;
-  int k = sp_tc_lookup(en, &e) ? sp_tc_char_len(&e, &st, p, bl - at) : 1;
+  int k = sp_enc_reader(en, &r) ? sp_enc_char_len(&r, &st, p, bl - at) : 1;
   if (k <= 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid byte sequence in %s", en));
   *width = (size_t)k;
   uint32_t c = 0;
   int el, ag;
-  if (sp_tc_unicode(&e, en) && e.dec(&e, &ds, p, (size_t)k, &c, &el, &ag) > 0 && c != SP_TC_NONE) return (sp_int)c;
+  if (r.unicode && r.e.dec(&r.e, &ds, p, (size_t)k, &c, &el, &ag) > 0 && c != SP_TC_NONE) return (sp_int)c;
   c = 0;
   for (int i = 0; i < k && i < 4; i++) c = c << 8 | p[i];
   return (sp_int)c;
@@ -12058,15 +12118,15 @@ static sp_int sp_enc_op_char_code(const char *s, size_t at, size_t bl, size_t *w
    is its code point. */
 static const char *sp_enc_op_image(const char *s) {
   SP_GC_ROOT_STR(s);
-  sp_tc_enc e;
-  const char *en = sp_str_encoding_name(s);
-  if (!sp_tc_lookup(en, &e)) return s;
-  int unicode = sp_tc_unicode(&e, en);
+  sp_enc_rd r;
+  if (!sp_enc_reader(sp_str_encoding_name(s), &r)) return s;
+  const sp_tc_enc e = r.e;
+  int unicode = r.unicode;
   sp_tc_state st = { 0 }, ds = { 0 };
   sp_tc_buf out = { 0 };
   const uint8_t *p = (const uint8_t *)s, *end = p + sp_str_byte_len(s);
   while (p < end) {
-    int k = sp_tc_char_len(&e, &st, p, (size_t)(end - p));
+    int k = sp_enc_char_len(&r, &st, p, (size_t)(end - p));
     uint32_t c = 0;
     int el, ag;
     int whole = k > 0;
@@ -12083,14 +12143,15 @@ static const char *sp_enc_op_image(const char *s) {
     sp_tc_buf_put(&out, u, (size_t)sp_tc_utf8_put(c, u));
     p += k;
   }
-  const char *r = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
+  const char *res = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
   sp_tc_buf_free(&out);
-  return r;
+  return res;
 }
 static const char *sp_enc_op_unimage(const char *r, const char *of) {
   SP_GC_ROOT_STR(r); SP_GC_ROOT_STR(of);
-  sp_tc_enc e;
-  if (!sp_tc_lookup(sp_str_encoding_name(of), &e)) return r;
+  sp_enc_rd rd;
+  if (!sp_enc_reader(sp_str_encoding_name(of), &rd)) return r;
+  const sp_tc_enc e = rd.e;
   sp_tc_state st = { 1 };   /* (no byte order mark) */
   sp_tc_buf out = { 0 };
   const char *p = r, *end = r + sp_str_byte_len(r);
@@ -12103,7 +12164,7 @@ static const char *sp_enc_op_unimage(const char *r, const char *of) {
     else if (c >= 0x70000 && c < 0x70100) { b[0] = (uint8_t)c; n = 1; }
     else if (c >= 0x50000 && c < 0x60000) { b[0] = (uint8_t)(c >> 8); b[1] = (uint8_t)c; n = 2; }
     else if (c >= 0x60000 && c < 0x70000) { b[0] = 0x8F; b[1] = (uint8_t)(c >> 8); b[2] = (uint8_t)c; n = 3; }
-    else if ((n = e.enc(&e, &st, c, b)) <= 0) { b[0] = '?'; n = 1; }
+    else if (!rd.conv || (n = e.enc(&e, &st, c, b)) <= 0) { b[0] = '?'; n = 1; }
     sp_tc_buf_put(&out, b, (size_t)n);
   }
   const char *res = sp_str_from_bytes(out.p ? (const char *)out.p : "", out.len);
@@ -12197,6 +12258,9 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   if (!same && (from < 0 || to < 0 || xml || (fallback.tag != SP_TAG_NIL && fb_call))) {
     /* An encoding past the three, or an option the conversion loop has:
        the transcoder (sp_transcode.c), whose tables are CRuby's. */
+    /* ASCII is the same bytes in both, whatever is linked */
+    if ((from < 0 || to < 0) && !xml && sp_enc_ascii_compat(sn) && sp_enc_ascii_compat(dn) && sp_str_ascii_only(s))
+      return sp_str_apply_encoding(sp_str_dup(s), sp_encoding_mode_full(dn));
     if (sp_enc_no_converter(sn) || sp_enc_no_converter(dn))
       sp_raise_cls("Encoding::ConverterNotFoundError",
                    sp_sprintf("code converter not found (%s to %s)", sn, dn));

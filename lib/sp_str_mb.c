@@ -87,7 +87,18 @@ const char *sp_mb_splice_at(const char *s, sp_int from, sp_int n, const char *va
   MB(s); MB_ARG(v, val);
   return sp_mb_out(sp_mb_of(s, val), sp_str_splice_at(m, from, n, v, range_form));
 }
-sp_StrArray *sp_mb_chars(const char *s) { MB(s); return sp_mb_out_arr(s, sp_str_chars(m)); }
+sp_StrArray *sp_mb_chars(const char *s) {
+  SP_GC_ROOT_STR(s);
+  sp_StrArray *r = sp_StrArray_new();
+  SP_GC_ROOT(r);
+  size_t bl = sp_str_byte_len(s);
+  for (size_t at = 0; at < bl;) {
+    size_t w = sp_mb_char_width(s, bl, at);
+    sp_StrArray_push_e(r, sp_String_new_shared(sp_str_byteslice(s, (sp_int)at, (sp_int)w)));
+    at += w;
+  }
+  return r;
+}
 const char *sp_mb_reverse(const char *s) { MB(s); return sp_mb_out(s, sp_str_reverse(m)); }
 const char *sp_mb_chop(const char *s) { MB(s); return sp_mb_out(s, sp_str_chop(m)); }
 
