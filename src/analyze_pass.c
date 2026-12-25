@@ -7200,6 +7200,16 @@ static const NodeTable *g_yso_nt;
 static unsigned long g_yso_edits;
 static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
 static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit set, ascending */
+/* Per scope, the names of the parameters of its blocks, as a 64-bit filter
+   over a hash of the name: tap_param_recv asks it before it walks the
+   program's calls for a block that binds a name, which was most of the
+   write pass on a large program. Built and kept with the index above. */
+static uint64_t *g_bpn; static int g_bpn_cap;
+static uint64_t bpn_bit(const char *nm) {
+  unsigned h = 2166136261u;
+  for (const unsigned char *p = (const unsigned char *)nm; *p; p++) h = (h ^ *p) * 16777619u;
+  return (uint64_t)1 << (h & 63);
+}
 /* whether node is a read of the `&blk` parameter of the def of scope s */
 static int reads_own_blk_param(const NodeTable *nt, const Scope *s, int node) {
   if (!s->blk_param || !s->blk_param[0] || node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
@@ -7247,6 +7257,16 @@ static void yields_self_index(Compiler *c) {
   g_yso_rewrites = c->nscope_rewrites;
   SP_VEC_ENSURE(g_yso, g_yso_cap, c->nscopes, 256);
   memset(g_yso, 0, sizeof *g_yso * (size_t)c->nscopes);
+  SP_VEC_ENSURE(g_bpn, g_bpn_cap, c->nscopes, 256);
+  memset(g_bpn, 0, sizeof *g_bpn * (size_t)c->nscopes);
+  NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
+    Scope *bs = comp_scope_of(c, blk);
+    if (!bs) continue;
+    for (int i = 0; i < 32; i++) {
+      const char *pn = block_param_name(c, blk, i);
+      if (pn) g_bpn[bs - c->scopes] |= bpn_bit(pn);
+    }
+  }
   NT_FOREACH_KIND(nt, NK_YieldNode, y) {
     Scope *ys = comp_scope_of(c, y);
     if (!ys) continue;
@@ -7278,6 +7298,9 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (!nm || !sc) return -1;
   /* A write rules out the alias before we search for a block that binds it. */
   if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
+  /* no block of this scope has a parameter of that name: nothing below can find one */
+  yields_self_index(c);
+  if (!(g_bpn[sc - c->scopes] & bpn_bit(nm))) return -1;
   static const char *const names[] = { "tap", "then", "yield_self" };
   int found = -1;
   for (int i = 0; i < 3 && found != -2; i++)
