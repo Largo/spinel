@@ -133,31 +133,35 @@ const char *sp_cext_format(const char *fmt, va_list args) {
             append(&out, &length, &capacity, text, strlen(text));
             continue;
         }
-        char piece[512]; int n;
-#define PIECE(arg) (star == 2 ? snprintf(piece, sizeof piece, spec, widths[0], widths[1], arg) : \
-                    star == 1 ? snprintf(piece, sizeof piece, spec, widths[0], arg) : snprintf(piece, sizeof piece, spec, arg))
+        char piece[512], *big = NULL; int n;
+        /* formats arg, into a buffer of the length it needs where piece is short */
+#define FORMAT(buf, size, arg) (star == 2 ? snprintf(buf, size, spec, widths[0], widths[1], arg) : \
+                                star == 1 ? snprintf(buf, size, spec, widths[0], arg) : snprintf(buf, size, spec, arg))
+#define PIECE(type, value) do { type v_ = (value); n = FORMAT(piece, sizeof piece, v_); \
+        if (n >= (int)sizeof piece) { big = malloc((size_t)n + 1); if (!big) abort(); n = FORMAT(big, (size_t)n + 1, v_); } } while (0)
         switch (conversion) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
-            if (size_t_arg) n = PIECE(va_arg(args, size_t));
-            else if (longs >= 2) n = PIECE(va_arg(args, long long));
-            else if (longs == 1) n = PIECE(va_arg(args, long));
-            else { (void)short_arg; n = PIECE(va_arg(args, int)); }
+            if (size_t_arg) PIECE(size_t, va_arg(args, size_t));
+            else if (longs >= 2) PIECE(long long, va_arg(args, long long));
+            else if (longs == 1) PIECE(long, va_arg(args, long));
+            else { (void)short_arg; PIECE(int, va_arg(args, int)); }
             break;
         case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
-            n = longs >= 2 ? PIECE(va_arg(args, long double)) : PIECE(va_arg(args, double)); break;
+            if (longs >= 2) PIECE(long double, va_arg(args, long double)); else PIECE(double, va_arg(args, double));
+            break;
         case 's': {
             const char *text = va_arg(args, const char *);
-            n = PIECE(text ? text : "(null)");
-            if (n >= (int)sizeof piece && !star && spec_length == 2) { append(&out, &length, &capacity, text, strlen(text)); continue; }
+            PIECE(const char *, text ? text : "(null)");
             break;
         }
-        case 'p': n = PIECE(va_arg(args, void *)); break;
+        case 'p': PIECE(void *, va_arg(args, void *)); break;
         default: sp_raise_cls("ArgumentError", "invalid exception format");
         }
 #undef PIECE
-        if (n < 0) sp_raise_cls("ArgumentError", "invalid exception format");
-        if (n >= (int)sizeof piece) n = (int)sizeof piece - 1;
-        append(&out, &length, &capacity, piece, (size_t)n);
+#undef FORMAT
+        if (n < 0) { free(big); sp_raise_cls("ArgumentError", "invalid exception format"); }
+        append(&out, &length, &capacity, big ? big : piece, (size_t)n);
+        free(big);
     }
     char *s = sp_str_alloc(length);
     memcpy(s, out, length + 1); free(out);
@@ -228,13 +232,15 @@ VALUE rb_ensure(VALUE (*body)(VALUE), VALUE arg, VALUE (*ensure)(VALUE), VALUE e
     int state;
     VALUE result = rb_protect(body, arg, &state);
     VALUE raised = errinfo;
-    sp_RbVal saved = sp_cext_rbval(raised), returned = sp_cext_handle_p(result) || SPECIAL_CONST_P(result) ? sp_cext_rbval(result) : sp_box_nil();
+    /* as in rb_protect: Qundef and a pointer of the body's own pass through */
+    const int plain = result == Qundef || (!SPECIAL_CONST_P(result) && !sp_cext_handle_p(result));
+    sp_RbVal saved = sp_cext_rbval(raised), returned = plain ? sp_box_nil() : sp_cext_rbval(result);
     SP_GC_ROOT_RBVAL(saved); SP_GC_ROOT_RBVAL(returned);
     int handled = state ? sp_cext_handled_push(exception(raised)) : -1;
     ensure(ensure_arg); /* An exception here supersedes the body's exception. */
     if (handled >= 0) sp_cext_handled_restore(handled);
     if (state) rb_exc_raise(sp_cext_value(saved));
-    return sp_cext_handle_p(result) || SPECIAL_CONST_P(result) ? sp_cext_value(returned) : result;
+    return plain ? result : sp_cext_value(returned);
 }
 static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VALUE),
                     VALUE handler_arg, VALUE klass, va_list *classes) {
@@ -251,6 +257,8 @@ static VALUE rescue(VALUE (*body)(VALUE), VALUE arg, VALUE (*handler)(VALUE, VAL
         va_end(*classes);
     }
     else matches = state != 8 && sp_exc_is_a(e, class_name(klass));
+    /* a jump of the host through the C frames (break, throw) is no error to rescue */
+    { extern const char *sp_cext_pass_cls; if (sp_cext_pass_cls && sp_exc_is_a(e, sp_cext_pass_cls)) matches = 0; }
     if (matches) {
         int handled = sp_cext_handled_push(e);
         result = handler ? handler(handler_arg, errinfo) : Qnil;

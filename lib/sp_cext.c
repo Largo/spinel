@@ -104,6 +104,8 @@ int (*sp_cext_data_class_fn)(int);
 const sp_cext_host *sp_cext_live;
 /* set by an interpreter: `rescue Exception` takes a fatal (lib/sp_exc.c) */
 int sp_cext_fatal_rescued;
+/* The class of an exception that rb_rescue never catches: a host's jump through C frames. */
+const char *sp_cext_pass_cls;
 static sp_cext_handle **table;
 static size_t capacity, count;
 static SP_TLS sp_cext_handle **arena;

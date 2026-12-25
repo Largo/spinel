@@ -733,10 +733,20 @@ static VALUE fx_api_thread_body(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback
   FxThreadStart s = *(FxThreadStart *)DATA_PTR(callback_arg);
   return s.fn(s.arg);
 }
+/* The class of the objects that keep a C pointer of this file alive. Not
+   Object: a class with such an instance counts as a data class for rb_type. */
+static VALUE fx_api_hold_class(void) {
+  static VALUE k;
+  if (!k) {
+    k = rb_define_class("FluxpinelCextHold", rb_cObject);
+    rb_gc_register_mark_object(k);
+  }
+  return k;
+}
 FX_API VALUE rb_thread_create(VALUE (*fn)(void *), void *arg) {
   FxThreadStart *s = ALLOC(FxThreadStart);
   *s = (FxThreadStart){ fn, arg };
-  VALUE hold = rb_data_object_wrap(rb_cObject, s, NULL, ruby_xfree);
+  VALUE hold = rb_data_object_wrap(fx_api_hold_class(), s, NULL, ruby_xfree);
   return rb_funcall_with_block(rb_cThread, rb_intern("new"), 0, NULL, rb_proc_new(fx_api_thread_body, hold));
 }
 FX_API void rb_thread_check_ints(void) { fx_poll(); }
@@ -762,7 +772,7 @@ static VALUE fx_api_end_body(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_ar
 FX_API void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
   FxEndProc *e = ALLOC(FxEndProc);
   e->fn = fn;
-  VALUE pair = rb_assoc_new(rb_data_object_wrap(rb_cObject, e, NULL, ruby_xfree), data);
+  VALUE pair = rb_assoc_new(rb_data_object_wrap(fx_api_hold_class(), e, NULL, ruby_xfree), data);
   rb_funcall_with_block(rb_mKernel, rb_intern("at_exit"), 0, NULL, rb_proc_new(fx_api_end_body, pair));
 }
 

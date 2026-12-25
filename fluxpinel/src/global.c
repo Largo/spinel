@@ -390,6 +390,7 @@ static void fx_global_init(void) {
   /* the runtime for C extensions keeps a fatal from each rescue, for rb_fatal: here it is the runtime of
      every program, whose own fatal (a deadlock) `rescue Exception` takes */
   { extern int sp_cext_fatal_rescued; sp_cext_fatal_rescued = 1; }
+  { extern const char *sp_cext_pass_cls; sp_cext_pass_cls = "FluxpinelCextJump"; }
 #endif
   sp_user_to_io_hook = fx_hook_to_io;
   fx_const_set(L.object, sp_sym_intern("STDIN"), fx_io_box(sp_io_stdin()));

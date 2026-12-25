@@ -10,6 +10,9 @@
 /* What tells a library built with these headers from one built for CRuby,
  * whose macros read CRuby's object layout: the loader opens no other. */
 #define SP_CEXT_ABI_MARK "spinel-cext-abi:1"
+#ifdef __cplusplus
+extern "C" /* a const at namespace scope is internal in C++ otherwise */
+#endif
 __attribute__((weak, used, visibility("default"))) const char spinel_cext_abi[] = SP_CEXT_ABI_MARK;
 #undef RUBY_FUNC_EXPORTED
 #define RUBY_FUNC_EXPORTED __attribute__((visibility("default")))

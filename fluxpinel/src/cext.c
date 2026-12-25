@@ -483,6 +483,7 @@ static void fx_cext_setup(void) {
    which it takes 1 MiB for JavaScript) would have less. The binary has this function in its dynamic
    symbols, before the one of libc: a size that is asked for is the size without those variables. */
 #include <link.h>
+#ifdef __linux__
 static int fx_cext_tls_phdr(struct dl_phdr_info *info, size_t size, void *data) {
   (void)size;
   for (int i = 0; i < info->dlpi_phnum; i++)
@@ -500,6 +501,7 @@ __attribute__((visibility("default"))) int pthread_attr_setstacksize(pthread_att
   }
   return real ? real(attr, size + tls) : EINVAL;
 }
+#endif
 
 /* ---- the library of a require ---- */
 
@@ -627,6 +629,17 @@ static int fx_cext_require(const char *name, int is_path) {
     if (leaf && (size_t)snprintf(file, sizeof file, "%s.so", base) < sizeof file && !access(file, R_OK)) {
       if (fx_cext_ours(file)) real = realpath(file, NULL);
       else foreign = 1;
+    }
+    /* require_relative from the gem's lib: the library of `xpin ext` for the
+       same name under a directory of $LOAD_PATH */
+    sp_StrArray *lp = sp_get_load_path();
+    for (sp_int i = 0; !real && i < lp->len; i++) {
+      const char *d = sp_StrArray_get(lp, i);
+      size_t dn = d ? strlen(d) : 0;
+      while (dn > 1 && d[dn - 1] == '/') dn--;
+      if (dn && !strncmp(base, d, dn) && base[dn] == '/') {
+        real = fx_cext_in_dir(d, base + dn + 1, &foreign);
+      }
     }
     free(dir);
   } else {

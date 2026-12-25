@@ -168,7 +168,7 @@ module MakeMakefile
     file = conftest(src)
     out = file.sub(/\.c\z/, link ? "" : ".o")
     cmd = if link
-            "#{cc_command} #{compile_flags} #{opt} -o #{out} #{file} #{link_flags} -lm"
+            "#{cc_command} #{compile_flags} -o #{out} #{file} #{opt} #{link_flags} -lm"
           else
             "#{cc_command} #{compile_flags} #{opt} -c -o #{out} #{file}"
           end
@@ -494,8 +494,14 @@ module MakeMakefile
     roots = [ENV["GEM_HOME"], *ENV["GEM_PATH"].to_s.split(":")].compact.reject(&:empty?)
     roots = Gem.path if roots.empty?
     found = roots.flat_map { |r| Dir.glob(File.join(r, "gems", "#{name}-[0-9]*")).map { |d| [r, d] } }
-    exact = requirements.flatten.grep(String).map { |q| q[/\A=?\s*(\d[\w.]*)\z/, 1] }.compact.first
-    found = found.select { |_, d| File.basename(d).start_with?("#{name}-#{exact}") } if exact
+    wanted = requirements.flatten.grep(String)
+    unless wanted.empty?
+      req = Gem::Requirement.new(*wanted)
+      found = found.select do |_, d|
+        v = File.basename(d)[name.size + 1..][/\A\d[\w.]*/]
+        v && Gem::Version.correct?(v) && req.satisfied_by?(Gem::Version.new(v))
+      end
+    end
     raise LoadError, "mkmf: no gem #{name} #{requirements.join(', ')}" if found.empty?
     root, dir = found.max_by { |_, d| File.basename(d)[name.size + 1..].split(/[.-]/).map { |x| x =~ /\A\d+\z/ ? [1, x.to_i, ""] : [0, 0, x] } }
     spec = File.join(root, "specifications", "#{File.basename(dir)}.gemspec")
@@ -558,6 +564,8 @@ module MakeMakefile
     srcs.each_slice(jobs) do |group|
       pids = group.map do |src|
         obj = File.basename(src).sub(/\.[^.]+\z/, "") + ".o"
+        # two sources of one name in two directories keep an object each
+        obj = "#{objs.size}-#{obj}" if objs.include?(obj)
         objs << obj
         is_cxx = CXX_EXT.include?(File.extname(src).delete("."))
         cmd = "#{cc_command(is_cxx)} #{compile_flags(is_cxx)} -I#{File.dirname(src).shellescape} -c -o #{obj.shellescape} #{src.shellescape}"
