@@ -144,11 +144,13 @@ module Redcarpet
         @callback = method(:callback)
         fx_rc_set(@callback)
       end
-      @running.push([renderer, text.encoding])
-      begin
-        sync { fx_rc_render(kind, flags, mask, extensions, bounds[0], bounds[1], attributes, text, text.bytesize).force_encoding(text.encoding) }
-      ensure
-        @running.pop
+      sync do
+        @running.push([renderer, text.encoding])
+        begin
+          fx_rc_render(kind, flags, mask, extensions, bounds[0], bounds[1], attributes, text, text.bytesize).force_encoding(text.encoding)
+        ensure
+          @running.pop
+        end
       end
     end
 

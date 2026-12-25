@@ -1282,7 +1282,12 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
     sp_ffi_bin_len = job.bin_len;   /* the callee set the offload thread's copies */
     errno = job.err;
   } else {
-    FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+    /* the length of a :binstr answer is read before the lock is taken
+       again: this thread can wait for the lock while another one calls a
+       C function that sets the length */
+    int bin_len = 0;
+    FX_UNLOCKED((ffi_call(&x->cif, FFI_FN(x->fn), &r, values), bin_len = sp_ffi_bin_len));
+    sp_ffi_bin_len = bin_len;
   }
   for (int i = 0; i < x->nargs; i++) free(heap[i]);
   return fx_ffi_ret(x->ret, &r);
