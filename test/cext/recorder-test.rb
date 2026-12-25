@@ -197,6 +197,19 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     check(system(*Shellwords.split(ENV.fetch("CC", "cc")), "-c", compat, "-o", File.join(dir, "compat.o")) && system("ar", "rcs", library, File.join(dir, "compat.o")), "building a compatibility library")
     File.write(a, '#include "ruby.h"' + "\nvoid memset_pattern4(void *, const void *, size_t); static VALUE fill(VALUE self) { char b[8]; memset_pattern4(b, \"abcd\", 8); return rb_str_new(b, 8); } void Init_sample(void) { rb_define_method(rb_cString, \"fill\", fill, 0); }\n")
     check(CextRecord.record(**options.merge(sources: [a], libs: [library]))["definitions"].any? { |d| d["name"] == "fill" }, "a compatibility library's helper")
+
+    # Init may ask a library which version it is (puma's Init calls OpenSSL_version), not run its other functions.
+    File.write(compat, "const char *compat_version(int w) { (void)w; return \"1.2\"; }\nvoid compat_start(void) { }\n")
+    check(system(*Shellwords.split(ENV.fetch("CC", "cc")), "-c", compat, "-o", File.join(dir, "compat.o")) && system("ar", "rcs", library, File.join(dir, "compat.o")), "building a versioned library")
+    File.write(a, '#include "ruby.h"' + "\nconst char *compat_version(int); void Init_sample(void) { rb_define_const(rb_define_module(\"Compat\"), \"VERSION\", rb_str_new2(compat_version(0))); }\n")
+    check(CextRecord.record(**options.merge(sources: [a], libs: [library]))["definitions"].any? { |d| d["name"] == "VERSION" }, "a library's version in Init")
+    File.write(a, '#include "ruby.h"' + "\nvoid compat_start(void); void Init_sample(void) { compat_start(); rb_define_module(\"Compat\"); }\n")
+    begin
+      CextRecord.record(**options.merge(sources: [a], libs: [library]))
+      raise "a library call in Init accepted"
+    rescue CextRecord::Refusal => e
+      check(e.message.include?("compat_start"), "a library call in Init: wrong diagnostic #{e.message}")
+    end
   end
 
   # The two compiles of a source may name different functions of a library: gcc makes a sincos of a sin and a cos where it

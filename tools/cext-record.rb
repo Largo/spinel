@@ -40,6 +40,9 @@ module CextRecord
   # Data an Init may name: the C library's own, which decides nothing it
   # declares. environ is replaced by an empty one while Init runs.
   LIBC_DATA = %w[stdin stdout stderr __stdinp __stdoutp __stderrp __cpu_model environ __environ].freeze
+  # A library's functions that Init may run: they answer which version the
+  # library is and change nothing (OpenSSL_version, zlibVersion, sqlite3_libversion).
+  LIBRARY_VERSION = /(?:\A|_|[a-z])[vV]ersion(?:_(?:num|number|text|string|str|major|minor|patch))?\z/
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # A C source is compiled twice. The recorder's object runs Init at build
   # time and is thrown away; the object that is archived for the program is
@@ -791,6 +794,7 @@ module CextRecord
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
         link_native(compiler,dir,unknown,links)
+        init_imports|=unknown.grep(LIBRARY_VERSION) unless libs.empty?
         data=unknown&LIBC_DATA
         unknown-=data
         stub=File.join(dir,'imports.c')
