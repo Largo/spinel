@@ -210,6 +210,7 @@ CLASS_TARGETS = {
   "StructClass" => %w[members keyword_init?],
   "DataClass"   => %w[members],
   "Marshal" => %w[dump load],
+  "Encoding" => %w[find],
   # arity-only probing is safe here: every call is made with nil arguments,
   # which these constructors and entry points reject before acting
   "Signal"  => %w[signame list trap],

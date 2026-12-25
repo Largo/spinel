@@ -5152,6 +5152,9 @@ TyKind infer_call(Compiler *c, int id) {
      builtin's answer alone (an_builtin_answer), which the dispatch's builtin
      arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
      a Symbol was read as the box and assigned its Boolean to the slot. */
+  /* (the Module arm of that test, enum_cls_own: whichever class method of
+     the name the value has, or CRuby's NoMethodError) */
+  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) return TY_POLY;
   if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
@@ -5201,6 +5204,15 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a method of NilClass's on an object whose class has none of the name:
+     nil's answer where the object is nil, which goes boxed beside the raise
+     for the rest (cplan_nil_program_served) */
+  if (t == TY_UNKNOWN && !an_builtin_only && comp_core_class(c, CORE_NILCLASS) >= 0) {
+    int nr = nt_ref(c->nt, id, "receiver");
+    const char *nn = nr >= 0 ? cplan_call_name(c->nt, id) : NULL;
+    TyKind nrt = nn && cplan_core_method(c, id, CORE_NILCLASS, nn) >= 0 ? infer_type(c, nr) : TY_UNKNOWN;
+    if (ty_is_object(nrt) && !cplan_class_answers_name(c, id, ty_object_class(nrt), nn)) return TY_POLY;
+  }
   /* a call on a boxed receiver that holds a class whose method never answers
      (it only raises, or ends in a throw or an exit), where another class's
      method or reader of the name does: that one is no arm, as the receiver
@@ -11738,8 +11750,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
      base-typed exception or on a user subclass instance whose own chain
      lacks it (`class Exception; def as_json`) */
   if (recv >= 0 && (rt == TY_EXCEPTION ||
-                    (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)) &&
-                     call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0))) {
+                    (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
     /* the runtime class picks among several definers, so the call answers
        what they all do, or a boxed value when they disagree */
     int n;
@@ -13856,11 +13867,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* Runtime edits on self. A dynamic send has its own result below. */
+  /* Runtime edits on self. A send that is no edit has its own result below. */
   switch (dedit_shape(c, id, name)) {
     case DEDIT_SDEF: return TY_SYMBOL;
     case DEDIT_UNDEF: case DEDIT_REMOVE: return TY_CLASS;
-    case DEDIT_VIS: if (!is_send_family(name)) return TY_POLY; break;
+    case DEDIT_VIS: if (!is_send_family(name) || dedit_edit_call(c, id)) return TY_POLY; break;
   }
   /* An Enumerator reached through a marked to_a hop answers the
      generator's body value or the original collection. */

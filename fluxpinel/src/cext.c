@@ -610,6 +610,28 @@ static int fx_cext_open(char *real) {
   return 1;
 }
 
+/* The library of `xpin ext` for a feature that Fluxpinel also has a
+   stand-in for (lib/msgpack/msgpack.rb): whoever built the extension gets it.
+   Answers as fx_cext_require, with -1 also where only a library for CRuby is
+   there. mini_racer_extension.rb is no stand-in: it opens the library itself. */
+static int fx_cext_require_built(const char *name) {
+  size_t n = strlen(name);
+  char base[PATH_MAX];
+  if (n > 3 && !strcmp(name + n - 3, ".so")) n -= 3;
+  if (name[0] == '/' || n >= sizeof base) return -1;
+  memcpy(base, name, n);
+  base[n] = 0;
+  if (!strcmp(base, "mini_racer_extension")) return -1;
+  int foreign = 0;
+  char *real = NULL;
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; !real && i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    if (dir) real = fx_cext_in_dir(dir, base, &foreign);
+  }
+  return real ? fx_cext_open(real) : -1;
+}
+
 /* require name for a C extension: name is a feature of $LOAD_PATH, or with
    a path the file itself. Answers -1 for no such library, else what the
    require answers. A library for CRuby alone is a LoadError, which tells
@@ -672,6 +694,7 @@ static sp_RbVal fx_cext_invoke(const FxMethod *m, const FxEntry *at, sp_RbVal se
 }
 static sp_RbVal fx_cext_allocate(FxClass *k) { return fx_new_object(k); }
 static int fx_cext_require(const char *name, int is_path) { (void)name; (void)is_path; return -1; }
+static int fx_cext_require_built(const char *name) { (void)name; return -1; }
 static void fx_cext_mark(void) {}
 static sp_RbVal fx_cext_block_step(void *ctx, int argc, sp_RbVal *argv) {
   (void)ctx; (void)argc; (void)argv;

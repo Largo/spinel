@@ -743,6 +743,32 @@ module OpenSSL
         der
       end
 
+      # CRuby's: the PEM of to_der, RSA PRIVATE KEY or PUBLIC KEY. A cipher
+      # and a password to encrypt the private key are not supported.
+      def to_pem(cipher = nil, password = nil)
+        raise NotImplementedError, "OpenSSL::PKey::RSA#to_pem with a cipher" unless cipher.nil? && password.nil?
+        RSA.pem(private? ? "RSA PRIVATE KEY" : "PUBLIC KEY", to_der)
+      end
+
+      def export(cipher = nil, password = nil) = to_pem(cipher, password)
+      def to_s = to_pem
+
+      # CRuby's: the public half as a SubjectPublicKeyInfo, DER and PEM.
+      def public_to_der = public_key.to_der
+      def public_to_pem = RSA.pem("PUBLIC KEY", public_to_der)
+
+      # Not CRuby's: DER as PEM under the label, 64 characters a line.
+      def self.pem(label, der)
+        body = [der].pack("m0")
+        out = "-----BEGIN #{label}-----\n"
+        at = 0
+        while at < body.length
+          out << body[at, 64] << "\n"
+          at += 64
+        end
+        out << "-----END #{label}-----\n"
+      end
+
       # PKCS#1 v1.5 over the named digest of the data, as CRuby's PKey#sign:
       # ArgumentError without the private half, and DigestError for an
       # algorithm OpenSSL does not know.

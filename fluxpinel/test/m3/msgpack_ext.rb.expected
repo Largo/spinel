@@ -1,0 +1,31 @@
+"c0"
+nil
+"c2"
+false
+"7f"
+127
+"ce00010000"
+65536
+"d0df"
+-33
+"cfffffffffffffffff"
+18446744073709551615
+"cb3ff8000000000000"
+1.5
+"d9206161616161616161616161616161616161616161616161616161616161616161"
+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"c401ff"
+"\xFF"
+"a373796d"
+"sym"
+"92019102"
+[1, [2]]
+"81a16181a16201"
+{"a" => {"b" => 1}}
+{a: 1}
+#<struct MessagePack::ExtensionValue type=5, payload="a">
+EOFError: end of buffer reached
+MessagePack::MalformedFormatError: invalid byte
+MessagePack::MalformedFormatError: 1 extra bytes after the deserialized object
+MessagePack::StackError: stack level too deep
+[1, "abc", {"k" => [1.5]}]

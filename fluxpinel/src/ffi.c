@@ -1213,7 +1213,9 @@ static void fx_ffi_closure_fn(ffi_cif *cif, void *ret, void **args, void *ud) {
       switch (cb->ret) {
       case FX_FT_FLOAT: *(float *)ret = s.f; break;
       case FX_FT_DOUBLE: *(double *)ret = s.d; break;
-      case FX_FT_PTR: case FX_FT_STR: case FX_FT_BINSTR: *(void **)ret = (void *)s.p; break;
+      /* (C reads the length of the bytes beside them) */
+      case FX_FT_BINSTR: sp_ffi_bin_len = s.p ? (int)sp_str_byte_len((const char *)s.p) : 0;   /* fallthrough */
+      case FX_FT_PTR: case FX_FT_STR: *(void **)ret = (void *)s.p; break;
       /* libffi takes an integer narrower than ffi_arg widened to it */
       case FX_FT_INT: case FX_FT_INT32: case FX_FT_BOOL: *(ffi_arg *)ret = (ffi_arg)s.i32; break;
       case FX_FT_UINT32: *(ffi_arg *)ret = s.u32; break;
@@ -1296,7 +1298,12 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
     sp_ffi_bin_len = job.bin_len;   /* the callee set the offload thread's copies */
     errno = job.err;
   } else {
-    FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+    /* the length of a :binstr answer is read before the lock is taken
+       again: this thread can wait for the lock while another one calls a
+       C function that sets the length */
+    int bin_len = 0;
+    FX_UNLOCKED((ffi_call(&x->cif, FFI_FN(x->fn), &r, values), bin_len = sp_ffi_bin_len));
+    sp_ffi_bin_len = bin_len;
   }
   for (int i = 0; i < x->nargs; i++) free(heap[i]);
   return fx_ffi_ret(x->ret, &r);
