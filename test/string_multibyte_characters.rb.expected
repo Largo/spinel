@@ -1,0 +1,292 @@
+Shift_JIS length: [6, 6, 9]
+Shift_JIS [i]: ["61", "93fa", "63", "62", "8cea"]
+Shift_JIS [i] nil: [nil, nil]
+Shift_JIS [a,b]: ["93fa62", "967b8cea63", "", ""]
+Shift_JIS [r]: ["93fa62967b8cea63", "93fa62", "93fa62967b8cea", "967b8cea63"]
+Shift_JIS enc: [#<Encoding:Shift_JIS>, #<Encoding:Shift_JIS>, #<Encoding:Shift_JIS>]
+Shift_JIS chars: ["61", "93fa", "62", "967b", "8cea", "63"]
+Shift_JIS each_char: ["61", "93fa", "62", "967b", "8cea", "63"]
+Shift_JIS reverse: "638cea967b6293fa61"
+Shift_JIS index: [1, 3, 4]
+Shift_JIS chop: "6193fa62967b8cea"
+Shift_JIS chop2: "6193fa62967b"
+Shift_JIS []=: "616162967b8cea63"
+Shift_JIS []= 2: "6193fa967b8cea63"
+Shift_JIS insert: "6193fa93fa62967b8cea63"
+Shift_JIS slice!: ["61967b8cea63", "93fa62"]
+Shift_JIS ljust: "6193fa62967b8cea636161"
+Shift_JIS count: 1
+Shift_JIS delete: "6162967b8cea63"
+Shift_JIS squeeze: "93fa6193fa62967b8cea63"
+Shift_JIS ord: [97, 37882]
+Shift_JIS codepoints: [97, 37882, 98, 38523, 36074, 99]
+Shift_JIS start_with: [true, true, true]
+Shift_JIS slice(str): true
+Shift_JIS partition: ["61", "93fa", "62967b8cea63"]
+Shift_JIS split: ["61", "62967b8cea63"]
+EUC-JP length: [6, 6, 9]
+EUC-JP [i]: ["61", "c6fc", "63", "62", "b8ec"]
+EUC-JP [i] nil: [nil, nil]
+EUC-JP [a,b]: ["c6fc62", "cbdcb8ec63", "", ""]
+EUC-JP [r]: ["c6fc62cbdcb8ec63", "c6fc62", "c6fc62cbdcb8ec", "cbdcb8ec63"]
+EUC-JP enc: [#<Encoding:EUC-JP>, #<Encoding:EUC-JP>, #<Encoding:EUC-JP>]
+EUC-JP chars: ["61", "c6fc", "62", "cbdc", "b8ec", "63"]
+EUC-JP each_char: ["61", "c6fc", "62", "cbdc", "b8ec", "63"]
+EUC-JP reverse: "63b8eccbdc62c6fc61"
+EUC-JP index: [1, 3, 4]
+EUC-JP chop: "61c6fc62cbdcb8ec"
+EUC-JP chop2: "61c6fc62cbdc"
+EUC-JP []=: "616162cbdcb8ec63"
+EUC-JP []= 2: "61c6fccbdcb8ec63"
+EUC-JP insert: "61c6fcc6fc62cbdcb8ec63"
+EUC-JP slice!: ["61cbdcb8ec63", "c6fc62"]
+EUC-JP ljust: "61c6fc62cbdcb8ec636161"
+EUC-JP count: 1
+EUC-JP delete: "6162cbdcb8ec63"
+EUC-JP squeeze: "c6fc61c6fc62cbdcb8ec63"
+EUC-JP ord: [97, 50940]
+EUC-JP codepoints: [97, 50940, 98, 52188, 47340, 99]
+EUC-JP start_with: [true, true, true]
+EUC-JP slice(str): true
+EUC-JP partition: ["61", "c6fc", "62cbdcb8ec63"]
+EUC-JP split: ["61", "62cbdcb8ec63"]
+Windows-31J length: [6, 6, 9]
+Windows-31J [i]: ["61", "93fa", "63", "62", "8cea"]
+Windows-31J [i] nil: [nil, nil]
+Windows-31J [a,b]: ["93fa62", "967b8cea63", "", ""]
+Windows-31J [r]: ["93fa62967b8cea63", "93fa62", "93fa62967b8cea", "967b8cea63"]
+Windows-31J enc: [#<Encoding:Windows-31J>, #<Encoding:Windows-31J>, #<Encoding:Windows-31J>]
+Windows-31J chars: ["61", "93fa", "62", "967b", "8cea", "63"]
+Windows-31J each_char: ["61", "93fa", "62", "967b", "8cea", "63"]
+Windows-31J reverse: "638cea967b6293fa61"
+Windows-31J index: [1, 3, 4]
+Windows-31J chop: "6193fa62967b8cea"
+Windows-31J chop2: "6193fa62967b"
+Windows-31J []=: "616162967b8cea63"
+Windows-31J []= 2: "6193fa967b8cea63"
+Windows-31J insert: "6193fa93fa62967b8cea63"
+Windows-31J slice!: ["61967b8cea63", "93fa62"]
+Windows-31J ljust: "6193fa62967b8cea636161"
+Windows-31J count: 1
+Windows-31J delete: "6162967b8cea63"
+Windows-31J squeeze: "93fa6193fa62967b8cea63"
+Windows-31J ord: [97, 37882]
+Windows-31J codepoints: [97, 37882, 98, 38523, 36074, 99]
+Windows-31J start_with: [true, true, true]
+Windows-31J slice(str): true
+Windows-31J partition: ["61", "93fa", "62967b8cea63"]
+Windows-31J split: ["61", "62967b8cea63"]
+GBK length: [6, 6, 9]
+GBK [i]: ["61", "d6d0", "63", "62", "d7d6"]
+GBK [i] nil: [nil, nil]
+GBK [a,b]: ["d6d062", "cec4d7d663", "", ""]
+GBK [r]: ["d6d062cec4d7d663", "d6d062", "d6d062cec4d7d6", "cec4d7d663"]
+GBK enc: [#<Encoding:GBK>, #<Encoding:GBK>, #<Encoding:GBK>]
+GBK chars: ["61", "d6d0", "62", "cec4", "d7d6", "63"]
+GBK each_char: ["61", "d6d0", "62", "cec4", "d7d6", "63"]
+GBK reverse: "63d7d6cec462d6d061"
+GBK index: [1, 3, 4]
+GBK chop: "61d6d062cec4d7d6"
+GBK chop2: "61d6d062cec4"
+GBK []=: "616162cec4d7d663"
+GBK []= 2: "61d6d0cec4d7d663"
+GBK insert: "61d6d0d6d062cec4d7d663"
+GBK slice!: ["61cec4d7d663", "d6d062"]
+GBK ljust: "61d6d062cec4d7d6636161"
+GBK count: 1
+GBK delete: "6162cec4d7d663"
+GBK squeeze: "d6d061d6d062cec4d7d663"
+GBK ord: [97, 54992]
+GBK codepoints: [97, 54992, 98, 52932, 55254, 99]
+GBK start_with: [true, true, true]
+GBK slice(str): true
+GBK partition: ["61", "d6d0", "62cec4d7d663"]
+GBK split: ["61", "62cec4d7d663"]
+GB18030 length: [6, 6, 9]
+GB18030 [i]: ["61", "d6d0", "63", "62", "d7d6"]
+GB18030 [i] nil: [nil, nil]
+GB18030 [a,b]: ["d6d062", "cec4d7d663", "", ""]
+GB18030 [r]: ["d6d062cec4d7d663", "d6d062", "d6d062cec4d7d6", "cec4d7d663"]
+GB18030 enc: [#<Encoding:GB18030>, #<Encoding:GB18030>, #<Encoding:GB18030>]
+GB18030 chars: ["61", "d6d0", "62", "cec4", "d7d6", "63"]
+GB18030 each_char: ["61", "d6d0", "62", "cec4", "d7d6", "63"]
+GB18030 reverse: "63d7d6cec462d6d061"
+GB18030 index: [1, 3, 4]
+GB18030 chop: "61d6d062cec4d7d6"
+GB18030 chop2: "61d6d062cec4"
+GB18030 []=: "616162cec4d7d663"
+GB18030 []= 2: "61d6d0cec4d7d663"
+GB18030 insert: "61d6d0d6d062cec4d7d663"
+GB18030 slice!: ["61cec4d7d663", "d6d062"]
+GB18030 ljust: "61d6d062cec4d7d6636161"
+GB18030 count: 1
+GB18030 delete: "6162cec4d7d663"
+GB18030 squeeze: "d6d061d6d062cec4d7d663"
+GB18030 ord: [97, 54992]
+GB18030 codepoints: [97, 54992, 98, 52932, 55254, 99]
+GB18030 start_with: [true, true, true]
+GB18030 slice(str): true
+GB18030 partition: ["61", "d6d0", "62cec4d7d663"]
+GB18030 split: ["61", "62cec4d7d663"]
+Big5 length: [6, 6, 9]
+Big5 [i]: ["61", "a4a4", "63", "62", "a672"]
+Big5 [i] nil: [nil, nil]
+Big5 [a,b]: ["a4a462", "a4e5a67263", "", ""]
+Big5 [r]: ["a4a462a4e5a67263", "a4a462", "a4a462a4e5a672", "a4e5a67263"]
+Big5 enc: [#<Encoding:Big5>, #<Encoding:Big5>, #<Encoding:Big5>]
+Big5 chars: ["61", "a4a4", "62", "a4e5", "a672", "63"]
+Big5 each_char: ["61", "a4a4", "62", "a4e5", "a672", "63"]
+Big5 reverse: "63a672a4e562a4a461"
+Big5 index: [1, 3, 4]
+Big5 chop: "61a4a462a4e5a672"
+Big5 chop2: "61a4a462a4e5"
+Big5 []=: "616162a4e5a67263"
+Big5 []= 2: "61a4a4a4e5a67263"
+Big5 insert: "61a4a4a4a462a4e5a67263"
+Big5 slice!: ["61a4e5a67263", "a4a462"]
+Big5 ljust: "61a4a462a4e5a672636161"
+Big5 count: 1
+Big5 delete: "6162a4e5a67263"
+Big5 squeeze: "a4a461a4a462a4e5a67263"
+Big5 ord: [97, 42148]
+Big5 codepoints: [97, 42148, 98, 42213, 42610, 99]
+Big5 start_with: [true, true, true]
+Big5 slice(str): true
+Big5 partition: ["61", "a4a4", "62a4e5a67263"]
+Big5 split: ["61", "62a4e5a67263"]
+UTF-16LE length: [6, 6, 12]
+UTF-16LE [i]: ["6100", "e565", "6300", "6200", "9e8a"]
+UTF-16LE [i] nil: [nil, nil]
+UTF-16LE [a,b]: ["e5656200", "2c679e8a6300", "", ""]
+UTF-16LE [r]: ["e56562002c679e8a6300", "e5656200", "e56562002c679e8a", "2c679e8a6300"]
+UTF-16LE enc: [#<Encoding:UTF-16LE>, #<Encoding:UTF-16LE>, #<Encoding:UTF-16LE>]
+UTF-16LE chars: ["6100", "e565", "6200", "2c67", "9e8a", "6300"]
+UTF-16LE each_char: ["6100", "e565", "6200", "2c67", "9e8a", "6300"]
+UTF-16LE reverse: "63009e8a2c676200e5656100"
+UTF-16LE index: [1, 3, 4]
+UTF-16LE chop: "6100e56562002c679e8a"
+UTF-16LE chop2: "6100e56562002c67"
+UTF-16LE []=: "6100610062002c679e8a6300"
+UTF-16LE []= 2: "6100e5652c679e8a6300"
+UTF-16LE insert: "6100e565e56562002c679e8a6300"
+UTF-16LE slice!: ["61002c679e8a6300", "e5656200"]
+UTF-16LE ljust: "6100e56562002c679e8a630061006100"
+UTF-16LE count: 1
+UTF-16LE delete: "610062002c679e8a6300"
+UTF-16LE squeeze: "e5656100e56562002c679e8a6300"
+UTF-16LE ord: [97, 26085]
+UTF-16LE codepoints: [97, 26085, 98, 26412, 35486, 99]
+UTF-16LE start_with: [true, true, true]
+UTF-16LE slice(str): true
+UTF-16LE partition: ["6100", "e565", "62002c679e8a6300"]
+UTF-16LE split: ["6100", "62002c679e8a6300"]
+UTF-16BE length: [6, 6, 12]
+UTF-16BE [i]: ["0061", "65e5", "0063", "0062", "8a9e"]
+UTF-16BE [i] nil: [nil, nil]
+UTF-16BE [a,b]: ["65e50062", "672c8a9e0063", "", ""]
+UTF-16BE [r]: ["65e50062672c8a9e0063", "65e50062", "65e50062672c8a9e", "672c8a9e0063"]
+UTF-16BE enc: [#<Encoding:UTF-16BE>, #<Encoding:UTF-16BE>, #<Encoding:UTF-16BE>]
+UTF-16BE chars: ["0061", "65e5", "0062", "672c", "8a9e", "0063"]
+UTF-16BE each_char: ["0061", "65e5", "0062", "672c", "8a9e", "0063"]
+UTF-16BE reverse: "00638a9e672c006265e50061"
+UTF-16BE index: [1, 3, 4]
+UTF-16BE chop: "006165e50062672c8a9e"
+UTF-16BE chop2: "006165e50062672c"
+UTF-16BE []=: "006100610062672c8a9e0063"
+UTF-16BE []= 2: "006165e5672c8a9e0063"
+UTF-16BE insert: "006165e565e50062672c8a9e0063"
+UTF-16BE slice!: ["0061672c8a9e0063", "65e50062"]
+UTF-16BE ljust: "006165e50062672c8a9e006300610061"
+UTF-16BE count: 1
+UTF-16BE delete: "00610062672c8a9e0063"
+UTF-16BE squeeze: "65e5006165e50062672c8a9e0063"
+UTF-16BE ord: [97, 26085]
+UTF-16BE codepoints: [97, 26085, 98, 26412, 35486, 99]
+UTF-16BE start_with: [true, true, true]
+UTF-16BE slice(str): true
+UTF-16BE partition: ["0061", "65e5", "0062672c8a9e0063"]
+UTF-16BE split: ["0061", "0062672c8a9e0063"]
+UTF-32LE length: [6, 6, 24]
+UTF-32LE [i]: ["61000000", "e5650000", "63000000", "62000000", "9e8a0000"]
+UTF-32LE [i] nil: [nil, nil]
+UTF-32LE [a,b]: ["e565000062000000", "2c6700009e8a000063000000", "", ""]
+UTF-32LE [r]: ["e5650000620000002c6700009e8a000063000000", "e565000062000000", "e5650000620000002c6700009e8a0000", "2c6700009e8a000063000000"]
+UTF-32LE enc: [#<Encoding:UTF-32LE>, #<Encoding:UTF-32LE>, #<Encoding:UTF-32LE>]
+UTF-32LE chars: ["61000000", "e5650000", "62000000", "2c670000", "9e8a0000", "63000000"]
+UTF-32LE each_char: ["61000000", "e5650000", "62000000", "2c670000", "9e8a0000", "63000000"]
+UTF-32LE reverse: "630000009e8a00002c67000062000000e565000061000000"
+UTF-32LE index: [1, 3, 4]
+UTF-32LE chop: "61000000e5650000620000002c6700009e8a0000"
+UTF-32LE chop2: "61000000e5650000620000002c670000"
+UTF-32LE []=: "6100000061000000620000002c6700009e8a000063000000"
+UTF-32LE []= 2: "61000000e56500002c6700009e8a000063000000"
+UTF-32LE insert: "61000000e5650000e5650000620000002c6700009e8a000063000000"
+UTF-32LE slice!: ["610000002c6700009e8a000063000000", "e565000062000000"]
+UTF-32LE ljust: "61000000e5650000620000002c6700009e8a0000630000006100000061000000"
+UTF-32LE count: 1
+UTF-32LE delete: "61000000620000002c6700009e8a000063000000"
+UTF-32LE squeeze: "e565000061000000e5650000620000002c6700009e8a000063000000"
+UTF-32LE ord: [97, 26085]
+UTF-32LE codepoints: [97, 26085, 98, 26412, 35486, 99]
+UTF-32LE start_with: [true, true, true]
+UTF-32LE slice(str): true
+UTF-32LE partition: ["61000000", "e5650000", "620000002c6700009e8a000063000000"]
+UTF-32LE split: ["61000000", "620000002c6700009e8a000063000000"]
+UTF-32BE length: [6, 6, 24]
+UTF-32BE [i]: ["00000061", "000065e5", "00000063", "00000062", "00008a9e"]
+UTF-32BE [i] nil: [nil, nil]
+UTF-32BE [a,b]: ["000065e500000062", "0000672c00008a9e00000063", "", ""]
+UTF-32BE [r]: ["000065e5000000620000672c00008a9e00000063", "000065e500000062", "000065e5000000620000672c00008a9e", "0000672c00008a9e00000063"]
+UTF-32BE enc: [#<Encoding:UTF-32BE>, #<Encoding:UTF-32BE>, #<Encoding:UTF-32BE>]
+UTF-32BE chars: ["00000061", "000065e5", "00000062", "0000672c", "00008a9e", "00000063"]
+UTF-32BE each_char: ["00000061", "000065e5", "00000062", "0000672c", "00008a9e", "00000063"]
+UTF-32BE reverse: "0000006300008a9e0000672c00000062000065e500000061"
+UTF-32BE index: [1, 3, 4]
+UTF-32BE chop: "00000061000065e5000000620000672c00008a9e"
+UTF-32BE chop2: "00000061000065e5000000620000672c"
+UTF-32BE []=: "0000006100000061000000620000672c00008a9e00000063"
+UTF-32BE []= 2: "00000061000065e50000672c00008a9e00000063"
+UTF-32BE insert: "00000061000065e5000065e5000000620000672c00008a9e00000063"
+UTF-32BE slice!: ["000000610000672c00008a9e00000063", "000065e500000062"]
+UTF-32BE ljust: "00000061000065e5000000620000672c00008a9e000000630000006100000061"
+UTF-32BE count: 1
+UTF-32BE delete: "00000061000000620000672c00008a9e00000063"
+UTF-32BE squeeze: "000065e500000061000065e5000000620000672c00008a9e00000063"
+UTF-32BE ord: [97, 26085]
+UTF-32BE codepoints: [97, 26085, 98, 26412, 35486, 99]
+UTF-32BE start_with: [true, true, true]
+UTF-32BE slice(str): true
+UTF-32BE partition: ["00000061", "000065e5", "000000620000672c00008a9e00000063"]
+UTF-32BE split: ["00000061", "000000620000672c00008a9e00000063"]
+EUC-KR length: [6, 6, 9]
+EUC-KR [i]: ["61", "b0a1", "63", "62", "b4d9"]
+EUC-KR [i] nil: [nil, nil]
+EUC-KR [a,b]: ["b0a162", "b3aab4d963", "", ""]
+EUC-KR [r]: ["b0a162b3aab4d963", "b0a162", "b0a162b3aab4d9", "b3aab4d963"]
+EUC-KR enc: [#<Encoding:EUC-KR>, #<Encoding:EUC-KR>, #<Encoding:EUC-KR>]
+EUC-KR chars: ["61", "b0a1", "62", "b3aa", "b4d9", "63"]
+EUC-KR each_char: ["61", "b0a1", "62", "b3aa", "b4d9", "63"]
+EUC-KR reverse: "63b4d9b3aa62b0a161"
+EUC-KR index: [1, 3, 4]
+EUC-KR chop: "61b0a162b3aab4d9"
+EUC-KR chop2: "61b0a162b3aa"
+EUC-KR []=: "616162b3aab4d963"
+EUC-KR []= 2: "61b0a1b3aab4d963"
+EUC-KR insert: "61b0a1b0a162b3aab4d963"
+EUC-KR slice!: ["61b3aab4d963", "b0a162"]
+EUC-KR ljust: "61b0a162b3aab4d9636161"
+EUC-KR count: 1
+EUC-KR delete: "6162b3aab4d963"
+EUC-KR squeeze: "b0a161b0a162b3aab4d963"
+EUC-KR ord: [97, 45217]
+EUC-KR codepoints: [97, 45217, 98, 45994, 46297, 99]
+EUC-KR start_with: [true, true, true]
+EUC-KR slice(str): true
+EUC-KR partition: ["61", "b0a1", "62b3aab4d963"]
+EUC-KR split: ["61", "62b3aab4d963"]
+sjis backslash: [false, nil, 0, false]
+sjis delete: "955c835c2d945c"
+sjis tr: "955c835c2d945c"
+sjis upcase: "834141"
+invalid: [2, [1, 1]]
+surrogates: [3, 4, [97, 128512, 98], "62003dd800de6100"]
