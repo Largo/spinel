@@ -50374,6 +50374,58 @@ static int sca_reader_alias_in(const NodeTable *nt, int body) {
   }
   return 0;
 }
+/* Does the program derive a class from one named name? */
+static int sca_has_subclass(const NodeTable *nt, const char *name, int n0) {
+  for (int id = 0; id < n0; id++) {
+    int sup = nt_kind(nt, id) == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
+    if (sup < 0) continue;
+    NodeKind sk = nt_kind(nt, sup);
+    if ((sk != NK_ConstantReadNode && sk != NK_ConstantPathNode) || sp_streq(nt_str(nt, sup, "name"), name)) return 1;
+  }
+  return 0;
+}
+/* `alias [] new` in the `class << self` of class cls, for a name the program calls on a class it reads from an
+   instance, `self.class[h]`: an ordinary singleton def in the alias's place, `def [](*a, **k, &b) = new(*a, **k, &b)`,
+   which that call finds. A class with a subclass keeps the alias (the call of such a def on the class of an
+   instance, which may be either's, has no form), and so does one with another singleton def of the name. */
+static int sca_new_alias_on_class_read(Compiler *c, int cls, int body, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bn = 0, changed = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  for (int k = 0; k < bn; k++) {
+    const char *nw = NULL, *od = NULL;
+    alias_pair_names(nt, bs[k], &nw, &od);
+    if (!nw || !od || !sp_streq(od, "new") || sp_streq(nw, od) || strchr(nw, '#')) continue;
+    int called = 0;
+    for (int id = 0; id < n0 && !called; id++) {
+      if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
+      int r = nt_ref(nt, id, "receiver");
+      called = r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS);
+    }
+    int cp = nt_ref(nt, cls, "constant_path");
+    if (!called || cp < 0 || sca_has_subclass(nt, nt_str(nt, cp, "name"), n0) || core_class_value_answers("Class#", nw) ||
+        oma_named_elsewhere(nt, od, bs[k], n0, 0, NULL) || sca_name_taken(nt, od, n0) || sca_name_taken(nt, nw, n0)) continue;
+    int other = 0, vis = 0;
+    for (int j = 0; j < bn && !other; j++) {
+      const char *w = NULL, *q = NULL;
+      if (nt_kind(nt, bs[j]) == NK_DefNode) w = nt_str(nt, bs[j], "name");
+      else if (j != k) alias_pair_names(nt, bs[j], &w, &q);
+      other = w && sp_streq(w, nw);
+      int stp = 0;
+      if (j < k && vis >= 0) vis = sca_word_vis(nt, bs[j], od, vis, &stp);
+    }
+    int fd = other || vis ? -1 : send_forwarder_like(nt, bs[k], nt_name_hold(nt, nw), "new");
+    if (fd < 0) continue;
+    bs = nt_arr(nt, body, "body", &bn);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; i++) out[i] = i == k ? fd : bs[i];
+    nt_node_reset_keep_loc(nt, bs[k], "NilNode");
+    nt_node_set_arr(nt, body, "body", out, bn);
+    free(out);
+    bs = nt_arr(nt, body, "body", &bn);
+    changed = 1;
+  }
+  return changed;
+}
 /* Does a statement of body under `if` or `unless` hold a visibility word, `protected :saved if c`? */
 static int sca_cond_word_in(const NodeTable *nt, int body) {
   int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
@@ -50423,6 +50475,12 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     /* (and a plain class's alias of a name every class answers with its own, `alias_method :orig_inspect, :inspect`:
        the forwarder a subclass reached through any value inherits, as the alias's method answers for it) */
     else if (sca_reader_alias_in(nt, body) && sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    /* (and one of `new` called on the class of an instance, `self.class[h]` beside `alias [] new`) */
+    else if (nt_kind(nt, ex) == NK_SelfNode && sca_runs_in_place(nt, m)) {
+      int p = nt_parents(nt)[m];
+      if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = nt_parents(nt)[p];
+      if (p >= 0 && sca_new_alias_on_class_read(c, p, body, n0)) changed = 1;
+    }
     bs = nt_arr(nt, body, "body", &bn);
     for (int k = 0; k < bn; k++) {
       int s = bs[k];
