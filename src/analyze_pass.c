@@ -7237,6 +7237,11 @@ static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit set,
    program's calls for a block that binds a name, which was most of the
    write pass on a large program. Built and kept with the index above. */
 static uint64_t *g_bpn; static int g_bpn_cap;
+/* Per scope, the calls with a receiver whose literal block is in it, a chain
+   through g_bcall_next: tap_param_recv looks for its block among them. The
+   chain of a name (`send`, a method many calls name) runs over the whole
+   program, once per read asked about. */
+static int *g_bcall_head, *g_bcall_next, *g_bcall_node, g_bcall_hcap, g_bcall_ncap, g_bcall_ccap;
 static uint64_t bpn_bit(const char *nm) {
   unsigned h = 2166136261u;
   for (const unsigned char *p = (const unsigned char *)nm; *p; p++) h = (h ^ *p) * 16777619u;
@@ -7299,6 +7304,20 @@ static void yields_self_index(Compiler *c) {
       if (pn) g_bpn[bs - c->scopes] |= bpn_bit(pn);
     }
   }
+  SP_VEC_ENSURE(g_bcall_head, g_bcall_hcap, c->nscopes, 256);
+  for (int q = 0; q < c->nscopes; q++) g_bcall_head[q] = -1;
+  int nb = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    int blk = nt_ref(nt, k, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, k, "receiver") < 0) continue;
+    Scope *bs = comp_scope_of(c, blk);
+    if (!bs) continue;
+    SP_VEC_ENSURE(g_bcall_next, g_bcall_ncap, nb + 1, 256);
+    SP_VEC_ENSURE(g_bcall_node, g_bcall_ccap, nb + 1, 256);
+    g_bcall_node[nb] = k;
+    g_bcall_next[nb] = g_bcall_head[bs - c->scopes];
+    g_bcall_head[bs - c->scopes] = nb++;
+  }
   NT_FOREACH_KIND(nt, NK_YieldNode, y) {
     Scope *ys = comp_scope_of(c, y);
     if (!ys) continue;
@@ -7316,10 +7335,6 @@ static void yields_self_index(Compiler *c) {
       g_yso_list[g_yso_nlist++] = q;
     }
 }
-static unsigned yields_self_mask(Compiler *c, int q) {
-  yields_self_index(c);
-  return g_yso[q];
-}
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
    fills the literal as `[1] << :s` does. -1 otherwise. */
@@ -7333,41 +7348,35 @@ static int tap_param_recv(Compiler *c, int recv) {
   /* no block of this scope has a parameter of that name: nothing below can find one */
   yields_self_index(c);
   if (!(g_bpn[sc - c->scopes] & bpn_bit(nm))) return -1;
-  static const char *const names[] = { "tap", "then", "yield_self" };
-  int found = -1;
-  for (int i = 0; i < 3 && found != -2; i++)
-    for (int q = an_calls_named_first(c, names[i]); q >= 0 && found != -2; q = an_calls_named_next(q)) {
-      int blk = nt_ref(nt, q, "block"), r = nt_ref(nt, q, "receiver");
-      if (nt_kind(nt, q) != NK_CallNode || r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
-          comp_scope_of(c, blk) != sc) continue;
-      const char *pn = block_param_name(c, blk, 0);
-      if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
-      if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
-    }
+  int found = -1, first = g_bcall_head[sc - c->scopes];
+  for (int e = first; e >= 0 && found != -2; e = g_bcall_next[e]) {
+    int q = g_bcall_node[e];
+    const char *cn = nt_str(nt, q, "name");
+    if (!cn || !(sp_streq(cn, "tap") || sp_streq(cn, "then") || sp_streq(cn, "yield_self"))) continue;
+    const char *pn = block_param_name(c, nt_ref(nt, q, "block"), 0);
+    if (!pn || !sp_streq(pn, nm)) continue;
+    found = found == -1 && !cplan_object_method_named(c, cn) ? nt_ref(nt, q, "receiver") : -2;
+  }
   /* a program's method that yields its self: the block parameter at a position a yield passes self is the receiver the same way */
-  yields_self_index(c);
-  for (int qi = 0; qi < g_yso_nlist && found != -2; qi++) {
-    int q = g_yso_list[qi];
-    const char *dn = c->scopes[q].name;
-    int dd = c->scopes[q].def_node;
-    unsigned mask = dn && dd >= 0 ? yields_self_mask(c, q) : 0;
-    if (!mask) continue;
-    static const char *const via[] = { NULL, "send", "public_send", "__send__" };
-    for (int vi = 0; vi < 4 && found != -2; vi++)
-    for (int k = an_calls_named_first(c, via[vi] ? via[vi] : dn); k >= 0 && found != -2; k = an_calls_named_next(k)) {
-      int blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
-      if (nt_kind(nt, k) != NK_CallNode || r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
-          comp_scope_of(c, blk) != sc) continue;
-      if (via[vi]) {
-        int ca = nt_ref(nt, k, "arguments"), cn = 0;
-        const int *cv = ca >= 0 ? nt_arr(nt, ca, "arguments", &cn) : NULL;
-        const char *sn = cn == 1 && nt_kind(nt, cv[0]) == NK_SymbolNode ? nt_str(nt, cv[0], "value") : NULL;
-        if (!sn || !sp_streq(sn, dn)) continue;
-      }
-      for (int i = 0; i < 32 && found != -2; i++) {
-        const char *pn = mask >> i & 1 ? block_param_name(c, blk, i) : NULL;
-        if (pn && sp_streq(pn, nm)) found = found == -1 || found == r ? r : -2;
-      }
+  for (int e = g_yso_nlist ? first : -1; e >= 0 && found != -2; e = g_bcall_next[e]) {
+    int k = g_bcall_node[e], blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
+    const char *cn = nt_str(nt, k, "name"), *sn = NULL;
+    if (!cn) continue;
+    unsigned at = 0;   /* the positions nm is a parameter at */
+    for (int i = 0; i < 32; i++) {
+      const char *pn = block_param_name(c, blk, i);
+      if (pn && sp_streq(pn, nm)) at |= 1u << i;
+    }
+    if (!at) continue;
+    if (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) {
+      int ca = nt_ref(nt, k, "arguments"), an = 0;
+      const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+      if (an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) sn = nt_str(nt, av[0], "value");
+    }
+    for (int qi = 0; qi < g_yso_nlist && found != -2; qi++) {
+      const Scope *ds = &c->scopes[g_yso_list[qi]];
+      if (!ds->name || ds->def_node < 0 || !(g_yso[g_yso_list[qi]] & at)) continue;
+      if (sp_streq(cn, ds->name) || (sn && sp_streq(sn, ds->name))) found = found == -1 || found == r ? r : -2;
     }
   }
   return found < 0 ? -1 : found;
