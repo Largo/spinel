@@ -106,7 +106,7 @@ static void fx_tp_at(int ev, FxFrame *f, const pm_node_t *scope, int line, sp_Rb
    f, with the event in before it and out after it, however it ends. A
    method that define_method made gives those of a method around those of
    its block. (`class << x` gives none, as in CRuby.) */
-static sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *body, int in, int out) {
+static FX_TP_COLD sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *body, int in, int out) {
   const int on = fx_tp_state();
   const int inner = in == FX_TP_CALL && !PM_NODE_TYPE_P(scope, PM_DEF_NODE);
 #define FX_TP_BODY() (inner ? fx_tp_eval(f, scope, body, FX_TP_B_CALL, FX_TP_B_RETURN) : body ? fx_eval(f, body) : sp_box_nil())
@@ -151,7 +151,7 @@ static sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *
 /* fx_eval_stmts from the statement at from on, with a line event for each statement. One on the line of
    the statement around it (`x = 1 if y`) or before it gives none. L.tp_self
    is the self of the statement that runs, for the raise event. */
-static sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t from) {
+static FX_TP_COLD sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t from) {
   SP_GC_SAVE();
   static const pm_node_t *around;
   static const FxFrame *around_f;
@@ -191,7 +191,7 @@ static sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t fr
 
 /* The raise event of the exception that landed first in the handler of the
    caller, before its frames are cut. */
-static void fx_tp_landed(FxCaught *c, sp_Exception **obj) {
+static FX_TP_COLD void fx_tp_landed(FxCaught *c, sp_Exception **obj) {
   const int again = L.tp_again;
   L.tp_again = 0;
   if (again || !(fx_tp_state() & FX_TP_RAISE) || sp_unwind_kind != SP_UNWIND_NONE || !strcmp(c->cls, "FiberKillSignal")) return;
@@ -218,7 +218,7 @@ static int fx_tp_builtin_call(const pm_node_t *n, sp_RbVal self, sp_sym sym) {
   return m->kind != FX_M_PROC && (m->kind != FX_M_DEF || fx_library_code((const pm_node_t *)m->def));
 }
 
-static sp_RbVal fx_tp_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,
+static FX_TP_COLD sp_RbVal fx_tp_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,
                            int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk) {
   const sp_RbVal self = c->receiver ? recv : f->self;
   const pm_node_t *n = (const pm_node_t *)c;

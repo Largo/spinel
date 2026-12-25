@@ -763,9 +763,11 @@ static void fx_run_main_source(const FxSource *s);   /* load.c */
 enum { FX_TP_LINE = 1, FX_TP_CLASS = 2, FX_TP_END = 4, FX_TP_CALL = 8, FX_TP_RETURN = 16, FX_TP_C_CALL = 32, FX_TP_C_RETURN = 64,
        FX_TP_RAISE = 128, FX_TP_B_CALL = 256, FX_TP_B_RETURN = 512 };
 static int fx_tp_on;
-static void fx_tp_landed(FxCaught *c, sp_Exception **obj);
-static sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *body, int in, int out);
-static sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t from);
+/* out of the way of the code that runs without a TracePoint */
+#define FX_TP_COLD SP_NOINLINE SP_COLD
+static FX_TP_COLD void fx_tp_landed(FxCaught *c, sp_Exception **obj);
+static FX_TP_COLD sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const pm_node_t *body, int in, int out);
+static FX_TP_COLD sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t from);
 static __attribute__((noreturn)) void fx_reraise(FxCaught c);
 
 /* Pushes a rescue handler and pops it, as the code that spinel emits

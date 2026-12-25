@@ -2477,7 +2477,7 @@ static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   return v;
 }
 
-static sp_RbVal fx_tp_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,
+static FX_TP_COLD sp_RbVal fx_tp_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,
                            int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk);   /* trace.c */
 
 /* fx_call_run, with the events of a TracePoint around it. */
