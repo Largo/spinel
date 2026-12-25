@@ -299,6 +299,21 @@ Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the
 native code.
 
+A program that asks for Bundler gets a small one (`lib/bundler.rb`):
+`require "bundler/setup"` sets nothing up, as `require` finds the gems by
+itself, and `Bundler.require` reads the names and the groups of the
+Gemfile and requires each gem. It reads no `Gemfile.lock` and checks no
+version. So the `config/boot.rb` and `bin/rails` of a generated Rails app
+run as they are.
+
+Three gems of a Rails app get a stand-in for the part that Fluxpinel
+cannot load or that does not know it: `lib/puma/puma_http11.rb` is the
+HTTP parser of Puma in Ruby (no TLS in Puma itself), `lib/nio4r_ext.rb`
+loads the Ruby selector of nio4r, and `lib/fluxpinel/patches` holds a file
+that runs right after a file of a gem at the same path (concurrent-ruby
+takes the classes it has for CRuby). `bin/rails server` then serves a new
+Rails 8 app with Puma.
+
 ## What you get
 
 - **Plugins and scripts.** The binary loads a Ruby file at run time. You
