@@ -3850,6 +3850,7 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence);
 sp_RbVal sp_File_flock(sp_File *f, sp_int op);
 sp_int sp_File_fsync(sp_File *f);
 sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v);
+sp_int sp_poly_arg_int(sp_RbVal v);
 SP_NORETURN void sp_raise_nil_to_int(int of_wording);
 const char *sp_file_ftype(const char *path);
 sp_bool sp_file_readable(const char *path);
@@ -4373,14 +4374,13 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
     if (len) { SP_IO_OPEN(f); sp_File_put_char(f, bytes, len); }
     return v;
   }
+  /* anything else is converted as an Integer that a C int holds, before the
+     stream is looked at, and its low byte is written */
+  sp_int n = v.tag == SP_TAG_INT ? v.v.i : sp_poly_arg_int(v);
+  if (n > INT_MAX || n < INT_MIN)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)n, n < 0 ? "small" : "big"));
   SP_IO_OPEN(f);
-  if (v.tag == SP_TAG_INT) sp_File_put_byte(f, (int)(v.v.i & 0xff));
-  /* anything else is no character: CRuby converts it as an Integer and
-     raises for nil (the boxed nil wrote nothing and answered nil) */
-  else if (v.tag == SP_TAG_NIL) sp_raise_nil_to_int(0);
-  else if (v.tag == SP_TAG_FLT && v.v.f > -9.0e18 && v.v.f < 9.0e18) sp_File_put_byte(f, (int)((sp_int)v.v.f & 0xff));
-  else if (v.tag == SP_TAG_BOOL)
-    sp_raise_cls("TypeError", v.v.b ? "no implicit conversion of true into Integer" : "no implicit conversion of false into Integer");
+  sp_File_put_byte(f, (int)(n & 0xff));
   return v;
 }
 const char *sp_file_ftype(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
@@ -6178,6 +6178,63 @@ sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   return r;
 }
 
+/* A blockless cycle(n) over an Array: the Array is read as it is walked, each round as long as it is by then */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_RbVal ary;
+  sp_int rounds, left, i;
+} sp_AryCycleRun;
+sp_int sp_enum_ary_len(sp_RbVal a);
+sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
+static void sp_ary_cycle_scan(void *p) {
+  sp_AryCycleRun *run = (sp_AryCycleRun *)p;
+  sp_mark_rbval(run->direct.last); sp_mark_rbval(run->ary);
+}
+static sp_AryCycleRun *sp_ary_cycle_run(sp_RbVal ary, sp_int n);
+static sp_EnumDirect *sp_ary_cycle_fresh(sp_EnumDirect *direct) {
+  sp_AryCycleRun *source = (sp_AryCycleRun *)direct;
+  return &sp_ary_cycle_run(source->ary, source->rounds)->direct;
+}
+static sp_EnumRunStep sp_ary_cycle_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  sp_AryCycleRun *run = (sp_AryCycleRun *)direct;
+  sp_int len = sp_enum_ary_len(run->ary);
+  if (run->i > 0 && run->i >= len) {   /* the round is over */
+    run->i = 0;
+    run->left--;
+  }
+  if (len <= 0 || run->left <= 0) { run->left = 0; *out = sp_box_nil(); return SP_ENUM_RUN_RETURN; }
+  *out = sp_enum_ary_at(run->ary, run->i++);
+  return SP_ENUM_RUN_YIELD;
+}
+static sp_AryCycleRun *sp_ary_cycle_run(sp_RbVal ary, sp_int n) {
+  SP_GC_ROOT_RBVAL(ary);
+  sp_AryCycleRun *run = (sp_AryCycleRun *)sp_gc_alloc(sizeof *run, NULL, sp_ary_cycle_scan);
+  run->direct.fresh = sp_ary_cycle_fresh;
+  run->direct.pull = sp_ary_cycle_pull;
+  run->direct.last = sp_box_nil();
+  run->ary = ary; run->rounds = run->left = n;
+  return run;
+}
+sp_Enumerator *sp_enum_ary_cycle(sp_RbVal ary, sp_int n) {
+  SP_GC_ROOT_RBVAL(ary);
+  sp_AryCycleRun *run = sp_ary_cycle_run(ary, n);
+  SP_GC_ROOT(run);
+  sp_Enumerator *e = sp_Enumerator_new_direct(&run->direct, sp_box_nil());
+  SP_GC_ROOT(e);
+  return sp_enum_with_src(e, ary, sp_sprintf("cycle(%lld)", (long long)n));
+}
+/* its size, from the Array's length now */
+static sp_RbVal sp_ary_cycle_size(sp_Enumerator *e) {
+  const sp_AryCycleRun *run = (const sp_AryCycleRun *)e->gen_cap;
+  sp_int len = sp_enum_ary_len(run->ary), n = run->rounds, z;
+  if (len <= 0 || n <= 0) return sp_box_int(0);
+  if (!__builtin_mul_overflow(len, n, &z)) return sp_box_int(z);
+  sp_Bigint *b = sp_bigint_new_int(len); SP_GC_ROOT(b);
+  sp_Bigint *m = sp_bigint_new_int(n);
+  return sp_box_bigint(sp_bigint_mul(b, m));
+}
+
 /* each_entry's step: the item the source yields, several values a step
    packed into one Array, as CRuby's each_entry yields them */
 static sp_EnumRunStep sp_enum_entries_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
@@ -7771,6 +7828,7 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!sp_enum_meth_sizeless(e) && sp_enum_over_nobeg(e))
     sp_raise_cls("TypeError", "can't iterate from NilClass");
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cmb_pull) return sp_ary_cmb_size(e);
+  if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cycle_pull) return sp_ary_cycle_size(e);
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();
