@@ -2422,12 +2422,34 @@ static void fx_sig_defaults_host(void) {
     if (old[i].sa_handler != SIG_DFL) sigaction(sigs[i], &old[i], NULL);
 }
 #else
+/* On a thread that is not main the signal is recorded: main raises it at its
+   next poll, or takes it in its wait (sp_sched_sig_exc_fn). */
 static void fx_sig_watch_handler(int no) {
   fx_sig_watch_tell(no);
+  const sp_thread *cur = sp_Thread_current();
+  if (cur && cur != sp_Thread_main()) {
+    sp_sig_default_pending[no == SIGTERM] = 1;
+    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
+    return;
+  }
   sp_sig_default_handler(no);
 }
 
+/* The class, message and object of what sp_sig_default_raise raises. */
+static void fx_sig_exc(int no, const char **cls, const char **msg, void **obj) {
+  if (no == SIGINT) {
+    *cls = "Interrupt";
+    *msg = sp_exc_no_msg;
+    return;
+  }
+  *obj = sp_signal_exc_new(sp_box_int(no));
+  *cls = "SignalException";
+  *msg = "SIGTERM";
+}
+
 static void fx_sig_defaults_threaded(void) {
+  extern void (*sp_sched_sig_exc_fn)(int, const char **, const char **, void **);
+  sp_sched_sig_exc_fn = fx_sig_exc;
   if (!fx_sig_watch_start()) return;
   static const int sigs[] = { SIGINT, SIGTERM };
   for (int i = 0; i < 2; i++) {

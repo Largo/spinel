@@ -743,6 +743,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   do {                                                                                 \
     if (fx_lock_depth()) { stmt; } else FX_LOCKED(stmt);                               \
   } while (0)
+/* time.c: whether v responds to name, private methods too */
+static int fx_responds(sp_RbVal v, const char *name);
 /* iter.c: Method values */
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);

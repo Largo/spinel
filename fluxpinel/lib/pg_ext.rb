@@ -912,7 +912,10 @@ module PG
         fields.each_with_index.map do |(field), i|
           next if field == null_string
 
-          text = field.gsub(/\\(.)/m) { ESCAPES.fetch($1, $1) }
+          # \141 and \x61 are a byte each, by its number
+          text = field.b.gsub(/\\(?:([0-7]{1,3})|x(\h{1,2})|(.))/mn) do
+            $1 ? ($1.to_i(8) & 0xff).chr : $2 ? $2.hex.chr : ESCAPES.fetch($3, $3)
+          end.force_encoding(field.encoding)
           coder = type_map.__decoder(nil, i)
           coder ? coder.decode(text, nil, i) : text
         end
@@ -1012,7 +1015,15 @@ module PG
       include Encode
 
       private def __encode(value)
-        value = ::Time.utc(value.year, value.month, value.day, value.hour, value.min, value.sec + value.subsec) if flags & TIMESTAMP_DB_LOCAL != 0
+        if value.is_a?(::String)
+          return [(1 << 63) - 1].pack("q>") if value.casecmp?("infinity")
+          return [-(1 << 63)].pack("q>") if value.casecmp?("-infinity")
+        end
+        if flags & TIMESTAMP_DB_LOCAL != 0
+          # the wall clock of the local zone is what the database keeps
+          value = value.getlocal
+          value = ::Time.utc(value.year, value.month, value.day, value.hour, value.min, value.sec + value.subsec)
+        end
         [((value.to_r - POSTGRES_EPOCH) * 1_000_000).to_i].pack("q>")
       end
     end
@@ -1021,7 +1032,13 @@ module PG
       include Coder::BinaryFormatting
       include Encode
 
-      private def __encode(value) = [value.jd - 2_451_545].pack("l>")
+      private def __encode(value)
+        if value.is_a?(::String)
+          return [0x7fffffff].pack("l>") if value.casecmp?("infinity")
+          return [-0x80000000].pack("l>") if value.casecmp?("-infinity")
+        end
+        [value.jd - 2_451_545].pack("l>")
+      end
     end
 
     class Array < CompositeEncoder
@@ -1127,7 +1144,13 @@ module PG
           include Coder::BinaryFormatting
           include Decode
 
-          private def __decode(string) = ::Date.jd(string.unpack1("l>") + 2_451_545, ::Date::GREGORIAN)
+          private def __decode(string)
+            days = string.unpack1("l>")
+            return "infinity" if days == 0x7fffffff
+            return "-infinity" if days == -0x80000000
+
+            ::Date.jd(days + 2_451_545, ::Date::GREGORIAN)
+          end
         end)
       end
     end
@@ -1171,7 +1194,8 @@ module PG
     # The value of a column, for the maps that decode in Ruby
     def __value(result, tuple, index, decoder) # :nodoc:
       text = result.__text(tuple, index)
-      decoder && !text.nil? ? decoder.decode(text, tuple, index) : text
+      # (a String of its own for each read, as the gem makes one)
+      decoder && !text.nil? ? decoder.decode(text, tuple, index) : text&.dup
     end
   end
 
@@ -1598,7 +1622,7 @@ module PG
       Array.new(row.size) do |i|
         text = row[i]
         coder = coders[i]
-        coder && !text.nil? ? coder.decode(text, tuple, i) : text
+        coder && !text.nil? ? coder.decode(text, tuple, i) : text&.dup
       end
     end
 
@@ -1902,21 +1926,21 @@ module PG
     alias async_exec_prepared exec_prepared
     alias sync_exec_prepared exec_prepared
 
-    def describe_prepared(name) = run(nil) { send_describe_prepared(name) }
+    def describe_prepared(name, &block) = run(block) { send_describe_prepared(name) }
     alias async_describe_prepared describe_prepared
     alias sync_describe_prepared describe_prepared
 
-    def describe_portal(name) = run(nil) { send_describe_portal(name) }
+    def describe_portal(name, &block) = run(block) { send_describe_portal(name) }
     alias async_describe_portal describe_portal
     alias sync_describe_portal describe_portal
 
     # The close of a statement or a portal came with libpq 17
     if LibPQ.PQlibVersion >= 170_000
-      def close_prepared(name) = run(nil) { sent(LibPQ.PQsendClosePrepared(handle, name.to_s), :PQsendClosePrepared) }
+      def close_prepared(name, &block) = run(block) { sent(LibPQ.PQsendClosePrepared(handle, name.to_s), :PQsendClosePrepared) }
       alias async_close_prepared close_prepared
       alias sync_close_prepared close_prepared
 
-      def close_portal(name) = run(nil) { sent(LibPQ.PQsendClosePortal(handle, name.to_s), :PQsendClosePortal) }
+      def close_portal(name, &block) = run(block) { sent(LibPQ.PQsendClosePortal(handle, name.to_s), :PQsendClosePortal) }
       alias async_close_portal close_portal
       alias sync_close_portal close_portal
     end
@@ -2036,14 +2060,22 @@ module PG
       end
     end
 
-    def flush
+    def flush = __flush(nil)
+    alias async_flush flush
+
+    # false when the time of `limit` (of the monotonic clock) comes first
+    private def __flush(limit)
       until sync_flush
-        events = socket_io.wait(IO::READABLE | IO::WRITABLE, nil)
+        left = limit && limit - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return false if left && left <= 0
+
+        events = socket_io.wait(IO::READABLE | IO::WRITABLE, left)
+        next unless events
+
         consume_input if events.is_a?(::Integer) ? events & IO::READABLE != 0 : socket_io.wait_readable(0)
       end
       true
     end
-    alias async_flush flush
 
     # ---- notifications and notices ----
 
@@ -2320,7 +2352,7 @@ module PG
     def wait_readable(timeout = nil)
       limit = timeout && Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
       until (found = yield)
-        flush
+        return unless __flush(limit)
         break if (found = yield)
 
         left = limit && limit - Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -2383,11 +2415,12 @@ module PG
       types = []
       formats = []
       texts = params.each_with_index.map do |value, i|
-        coder = value.is_a?(Hash) || !value.nil? ? map.__encoder(value, i) : nil
+        coder = map.__encoder(value, i)
         if coder
+          # nil keeps the type and the format of its coder, and is sent as NULL
           types << coder.oid
           formats << coder.format
-          text = coder.encode(value)
+          text = value.nil? ? nil : coder.encode(value)
         else
           if value.is_a?(Hash)
             types << value[:type].to_i
@@ -2440,6 +2473,7 @@ module PG
     end
 
     def start
+      @cancel ||= LibPQ.PQgetCancel(@connection.__handle)   # (again after a poll that let it go)
       raise ConnectionBad, "PQgetCancel failed" if @cancel.nil? || @cancel == 0
 
       message = LibPQ.calloc(256)
@@ -2454,7 +2488,11 @@ module PG
       LibPQ.free(message) if message
     end
 
-    def poll = @status == CONNECTION_OK ? PGRES_POLLING_OK : PGRES_POLLING_FAILED
+    # the cancel is over once it was sent, and so is the need for its handle
+    def poll
+      finish unless @status == CONNECTION_ALLOCATED
+      @status == CONNECTION_OK ? PGRES_POLLING_OK : PGRES_POLLING_FAILED
+    end
     def status = @status
     def socket_io = @connection.socket_io
     def error_message = @error_message || ""

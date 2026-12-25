@@ -1323,6 +1323,17 @@ const char *sp_File_read(sp_File *f);
    naming "ODES" with a nonsense size, and the renderer then drew 1496 pixels
    out of 76800. */
 const char *sp_File_read_n(sp_File *f, sp_int n);
+/* the bytes of the one dump at the stream's place, for Marshal.load(io) */
+static inline int sp_File_mar_byte(void *f) {
+  sp_oint c = sp_File_getbyte((sp_File *)f);
+  return c.nil ? -1 : (int)c.v;
+}
+static inline const char *sp_File_mar_bytes(void *f, sp_int n) { return sp_File_read_n((sp_File *)f, n); }
+static inline const char *sp_File_read_marshal(sp_File *f) {
+  static const sp_mar_source src = { sp_File_mar_byte, sp_File_mar_bytes };
+  SP_GC_ROOT(f);
+  return sp_marshal_read_one(&src, f);
+}
 /* A socket has no path of its own; a UNIX socket's is its bound one */
 const char *sp_sock_unix_path_of(sp_File *f);
 static inline const char *sp_File_path(sp_File *f) {
