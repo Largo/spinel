@@ -132,6 +132,23 @@ A method of arity -1 or -2, a call by name and an allocator go through
 `sp_cext_invoke` and `sp_cext_allocate` in `lib/sp_cext_bridge.c`, which
 follow the same rules without a frame of their own.
 
+## Back into Ruby
+
+`rb_yield` and `rb_funcall` arm no exception frame either, in a program without
+threads: what leaves Ruby goes over the C frames to its landing. With threads
+the frame stays (`call_ruby_unlocked`), for Ruby runs without the extension
+lock, which has to be taken again before C goes on. The interpreter has its
+own path (`sp_cext_live`).
+
+Without the frame a recursion through C goes as deep as the stack is, 36,000
+levels of `rb_yield` and a block, where the fixed stack of exception frames
+ended it after 1,022.
+
+`rb_funcall` goes by name through one generated function
+(`emit_cext_dispatch`). It switches on a hash of the name's length and three of
+its letters, then compares: the number of names an extension sends does not
+matter.
+
 ## The two compiles
 
 `tools/cext-record.rb` compiles each C source twice.
@@ -226,8 +243,18 @@ The methods of a TypedData object, whose receiver the call keeps in its frame:
 | `point.bump(Integer)` | 5.3 | 21.6 |
 | `point.x`, a double, added up | 11.2 | 21.7 |
 | `point.dot(point)`, added up | 12.4 | 24.3 |
-| `point.each { }`, two `rb_yield` | 79.4 | 79.3 |
+| `point.each { }`, two `rb_yield` | 54.9 | 79.3 |
 | `Point.new(Float, Float, String)` | 63.3 | 124.7 |
+
+The other direction, per call from C (CRuby 4.0.6 in the last column):
+
+| call | with a frame | now | CRuby 4.0.6 |
+|---|---|---|---|
+| `rb_yield(Integer)`, the block adds it up | 27.1 | 15.5 | 25.5 |
+| `rb_yield_values(2, ...)`, the block adds the two | 29.6 | 13.5 | 23.4 |
+| `rb_yield(String)`, the block adds its size | 36.6 | 25.5 | 30.1 |
+| `rb_funcall(object, name, 1, Integer)` | 33.7 | 21.4 | 30.7 |
+| the same with 63 names in the extension, no argument | 93.0 | 30.9 | 32.6 |
 
 The same empty C function called through a pointer from a C loop takes 1.05 ns
 there, and `add` 1.3 ns, or 1.5 ns when each result is the next argument. An
