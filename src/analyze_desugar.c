@@ -5825,7 +5825,8 @@ static int cg_class_below(Compiler *c, int k, int a) {
    classes below RK that hold candidate i themselves or through a module
    they include are (*bk)[(*bstart)[i] .. (*bstart)[i + 1]), the deepest
    first, and *ATRK[i] says whether RK's own lookup reaches it. A receiver
-   not known here takes them all. Answers the count. */
+   not known here takes them all, and with VALUE a class known at run time
+   its own of those more than one class holds. Answers the count. */
 typedef struct { int *v; int n, cap; } CgBelow;
 
 static void cg_below_add(CgBelow *l, int k) {
@@ -5847,7 +5848,44 @@ static int cg_class_depth(Compiler *c, int k) {
   return d;
 }
 
-static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, char ***out,
+/* The classes that hold candidate CD, for a const_get on a value whose class is known only at run time, into L with
+   the deepest first and the modules last: a name more than one class holds, each value answering its own class's. *TOP
+   says whether Object holds it as well. Not for one a class may find in a module ahead of its superclass's: L stays
+   empty. */
+static void cg_owners_of_value(Compiler *c, const CgCand *cd, CgBelow *l, int *top) {
+  int nk = 0, nm = 0, maxd = 0;
+  *top = 0;
+  for (int j = 0; j < cd->nown; j++) {
+    int o = cd->own[j];
+    if (o == -1) { *top = 1; continue; }
+    if (o < 0 || o >= c->nclasses || !class_ruby_name(c, o)) return;
+    if (comp_class_is_module(c, &c->classes[o])) nm++; else nk++;
+    int d = cg_class_depth(c, o);
+    if (d > maxd) maxd = d;
+  }
+  if (nk + nm < 2 && !(nk + nm && *top)) return;
+  if (nm > 0 && nk + nm > 1) {
+    unsigned char *vis = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    int mixed = 0;
+    for (int k = 0; k < c->nclasses && !mixed; k++) {
+      memset(vis, 0, (size_t)c->nclasses + 1);
+      cg_mark_ancestors(c, k, vis, 0);
+      int seen = 0;
+      for (int j = 0; j < cd->nown; j++) if (cd->own[j] >= 0 && cd->own[j] != k) seen += vis[cd->own[j]];
+      mixed = seen > 1;
+    }
+    free(vis);
+    if (mixed) return;
+  }
+  for (int mod = 0; mod < 2; mod++)
+    for (int d = maxd; d > 0; d--)
+      for (int j = 0; j < cd->nown; j++) {
+        int o = cd->own[j];
+        if (o >= 0 && !!comp_class_is_module(c, &c->classes[o]) == mod && cg_class_depth(c, o) == d) cg_below_add(l, o);
+      }
+}
+
+static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, int value, char ***out,
                              int **bstart, int **bk, unsigned char **atrk) {
   *out = sp_xmalloc(sizeof(char *) * (size_t)(cs->n > 0 ? cs->n : 1));
   int known = rk >= 0 || rk == CG_OBJECT;
@@ -5863,6 +5901,11 @@ static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, c
     /* (or one a module RK includes under a condition brings: the arm's literal read asks where the include ran,
        as `K::NAME` does) */
     if (!ok[i] && rk >= 0 && rk < c->nclasses && class_const_by_may_mixin(c, rk, cd->name) >= 0) ok0[i] = ok[i] = 1;
+    if (value) {
+      int top = 0;
+      cg_owners_of_value(c, cd, &bl[i], &top);
+      if (bl[i].n > 0) ok0[i] = top ? 2 : 0;   /* (2: Object's own) */
+    }
   }
   /* the classes below RK, the deepest first: a constant a class holds
      again below another answers by the nearer one */
@@ -6306,7 +6349,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (sp_streq(nm, "const_defined?") && argc != 1) {
       if (cbt && own_only && !nt_int(nt, id, "dyn_cbt", 0)) {
         free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, &cand, &bstart, &bk, &atrk) == 0) {
+        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, 0, &cand, &bstart, &bk, &atrk) == 0) {
           nt_node_set_int(nt, id, "dyn_cbt", 1);
           changed = 1;
         }
@@ -6327,7 +6370,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int rest[8]; for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
     free(cand);
     free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, &cand,
+    int value = rk1 == CG_NONE && nrest == 0 && !nt_is_const_ref_kind(rvk0) && rvk0 != NK_SelfNode && sp_streq(nm, "const_get");
+    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, value, &cand,
                                   &bstart, &bk, &atrk);
     int nbase = ncand;   /* the const_defined? names appended below have no class to be under */
     /* const_defined? also knows the builtin top-level names (String,
@@ -6432,6 +6476,14 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       int q = 0, fail = 0;
       for (; q < nb + own && !fail; q++) {
         int on = -1;
+        /* (past the classes that hold it, a value's Object: the top level's) */
+        if (q == nb && nb > 0 && atrk[k] == 2) {
+          int rd = nt_new_node(nt, "ConstantReadNode"); if (rd < 0) { fail = 1; break; }
+          nt_node_set_str(nt, rd, "name", cand[k]);
+          nt_node_set_int(nt, rd, "root_anchored", 1);
+          arms[narm++] = rd;
+          continue;
+        }
         if (q < nb || (rkc >= 0 && class_ruby_name(c, rkc))) {
           const char *qn = class_ruby_name(c, q < nb ? bk[bstart[k] + q] : rkc);
           if (!qn) continue;
