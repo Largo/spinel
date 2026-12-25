@@ -1360,17 +1360,12 @@ void sp_cext_init(sp_cext_extension *extension) {
 #endif
 
 #ifdef SP_CEXT
+/* Neither entry arms a frame of its own: the handler a raise or an unwind
+ * lands in puts the arena, the current block and the lock's depth back to its
+ * checkpoint before the jump (sp_poly_recur_unwind), and restores its roots. */
 void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
     sp_cext_lock();
-    const int roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
-    jmp_buf frame;
-    if (setjmp(frame) != 0) {
-        CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_cext_arena_restore(mark); sp_gc_nroots = roots; sp_cext_unlock();
-        cext_exit_resume(left);
-    }
-    sp_exc_arm(frame);
     /* rb_undef_alloc_func: no slot, as CRuby's allocator-undefined class */
     if (slot < 0) rb_raise(rb_eTypeError, "allocator undefined for %s", sp_obj_cls_name_fn ? sp_obj_cls_name_fn(cls) : "class");
     if (SP_UNLIKELY(!ext->initialized)) sp_cext_init_locked(ext);
@@ -1379,36 +1374,19 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
     sp_RbVal r = sp_cext_rbval(obj);
     if (r.tag != SP_TAG_OBJ || !r.v.p || r.cls_id != cls) rb_raise(rb_eTypeError, "allocator returned the wrong class");
     void *result = r.v.p;
-    sp_exc_disarm(); sp_cext_arena_restore(mark); sp_cext_unlock();
+    sp_cext_arena_restore(mark); sp_cext_unlock();
     return result;
 }
 #endif
 
 #ifdef SP_CEXT
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
-    const int entry_roots = sp_gc_nroots;
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
-    sp_cext_lock();
-    /* no exception is in flight where Ruby calls a C method: rb_errinfo()
-       answers nil, as CRuby's does once a rescue is done, rather than the
-       exception a C raise left (sqlite3's step() re-raised the last one) */
-    if (SP_UNLIKELY(sp_cext_errinfo != Qnil)) sp_cext_set_errinfo(Qnil);
     const int body_roots = sp_gc_nroots;
-    sp_cext_arena_mark mark = sp_cext_arena_enter();
-    sp_Proc *saved = current_block;
-    jmp_buf frame;
-    if (setjmp(frame) != 0) {
-        CextExit left = cext_exit_take();
-        sp_exc_disarm();
-        sp_cext_current_block = saved;
-        sp_cext_arena_restore(mark);
-        sp_gc_nroots = entry_roots;
-        sp_cext_unlock();
-        cext_exit_resume(left);
-    }
-    sp_exc_arm(frame);
-    if (SP_UNLIKELY(!ext->initialized)) sp_cext_init_locked(ext);
-    sp_cext_current_block = block;
+    /* takes the lock, forgets a finished rescue's rb_errinfo() (sqlite3's
+       step() re-raised the last one), opens the arena, sets the block */
+    sp_cext_call call;
+    sp_cext_call_enter(ext, &call, block);
     int argc = args ? (int)args->len : 0;
     if (arity >= 0 && argc != arity) {
         rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, arity);
@@ -1425,12 +1403,13 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
         } else {
             argv = sargv;
         }
-        for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(args->data[i]);
+        /* the rooted Array holds them, the caller holds the receiver */
+        for (int i = 0; i < argc; i++) argv[i] = sp_cext_value_borrowed(args->data[i]);
     }
-    VALUE recv = sp_cext_value(self), result = Qnil;
+    VALUE recv = sp_cext_value_borrowed(self), result = Qnil;
     VALUE (*fn)(ANYARGS) = ext->functions[slot];
     if (arity == -1) result = ((VALUE (*)(int,VALUE *,VALUE))fn)(argc, argv, recv);
-    else if (arity == -2) result = ((VALUE (*)(VALUE,VALUE))fn)(recv, sp_cext_value(sp_box_poly_array(args)));
+    else if (arity == -2) result = ((VALUE (*)(VALUE,VALUE))fn)(recv, sp_cext_value_borrowed(sp_box_poly_array(args)));
     else switch (arity) {
     case 0: result = ((VALUE (*)(VALUE))fn)(recv); break;
     case 1: result = ((VALUE (*)(VALUE, VALUE))fn)(recv, argv[0]); break;
@@ -1450,12 +1429,9 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     case 15: result = ((VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))fn)(recv, argv[0], argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9], argv[10], argv[11], argv[12], argv[13], argv[14]); break;
     default: rb_raise(rb_eArgError, "unsupported C method arity");
     }
-    sp_exc_disarm();
-    sp_cext_current_block = saved;
-    sp_RbVal value = sp_cext_rbval(result);
-    sp_cext_arena_restore(mark);
+    sp_RbVal value = sp_cext_rbval_fast(result);
+    sp_cext_call_leave(&call);
     sp_gc_nroots = body_roots;
-    sp_cext_unlock();
     return value;
 }
 #endif
