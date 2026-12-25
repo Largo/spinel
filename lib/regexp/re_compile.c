@@ -16,6 +16,7 @@
 #ifdef RE_UNICODE_CTYPE
 #include "re_prop.h"
 #include "re_script.h"
+#include "re_range.h"
 #endif
 
 /* A class instruction (RE_CLASS, RE_NCLASS) names its class by id in
@@ -1646,10 +1647,15 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
    need the table, which only a build classifying characters by Unicode has;
    anywhere else they are refused, as every other property is. */
 
-/* Room for the longest name looked up, once normalized. */
+/* Room for the longest name looked up, once normalized. The table of ranges
+   has the longest names; a build without it knows the short ones only. */
+#ifdef RE_UNICODE_CTYPE
+#define RE_PROP_NAME_MAX RE_RANGE_NAME_MAX
+#else
 #define RE_PROP_NAME_MAX 25
+#endif
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_IGNORABLE, RE_PROP_XID, RE_PROP_SCRIPT };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_REGIONAL, RE_PROP_RANGE, RE_PROP_IGNORABLE, RE_PROP_XID, RE_PROP_SCRIPT };
 
 #ifdef RE_UNICODE_CTYPE
 /* Default_Ignorable_Code_Point: the first and last codepoint of each run
@@ -1750,13 +1756,18 @@ prop_gc_mask(const char *code, size_t n)
 }
 #endif
 
+#ifdef RE_UNICODE_CTYPE
+static const uint32_t prop_all_gc = ((uint32_t)1 << RE_PROP_GC_COUNT) - 1;
+#endif
+
 /* What the property `name` is: CRuby reads one without regard to case or to
    '_', '-' and ' ', and so does this. For a category the members are `*want`
    as a mask of the categories it holds, a letter standing for every category
    it begins and a long name for the ones prop_gc_long_names lists; for an
-   emoji property they are its bit, for Regional_Indicator RE_PROP_RANGE, for
-   Default_Ignorable_Code_Point RE_PROP_IGNORABLE, for XID_Start and
-   XID_Continue the entry of re_prop_xid, and for a script its number in re_script.h, by its long name or a 4-character
+   emoji property they are its bit, for a block and the other properties of
+   re_range.h their number there, for Default_Ignorable_Code_Point
+   RE_PROP_IGNORABLE, for XID_Start and XID_Continue the entry of re_prop_xid, and
+   for a script its number in re_script.h, by its long name or a 4-character
    short one. */
 static int
 prop_lookup(const char *name, size_t len, uint32_t *want)
@@ -1770,7 +1781,16 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     norm[n++] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 32) : ch;
   }
   norm[n] = '\0';
-  int posix_idx = posix_class_find(norm, n);
+  /* the names of the Unicode properties that the POSIX brackets hold */
+  static const char *const posix_long[][2] = {
+    {"alphabetic", "alpha"}, {"uppercase", "upper"}, {"lowercase", "lower"},
+    {"whitespace", "space"}, {"wspace", "space"}, {"asciihexdigit", "xdigit"}, {"ahex", "xdigit"}
+  };
+  const char *posix = norm;
+  for (size_t i = 0; i < sizeof(posix_long) / sizeof(posix_long[0]); i++) {
+    if (strcmp(norm, posix_long[i][0]) == 0) posix = posix_long[i][1];
+  }
+  int posix_idx = posix_class_find(posix, strlen(posix));
   if (posix_idx >= 0) {
     *want = (uint32_t)posix_idx;
     return RE_PROP_POSIX;
@@ -1794,6 +1814,24 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     return RE_PROP_EMOJI;
   }
   if (strcmp(norm, "ri") == 0 || strcmp(norm, "regionalindicator") == 0) {
+    return RE_PROP_REGIONAL;
+  }
+  if (strcmp(norm, "epres") == 0) return prop_lookup("emojipresentation", 17, want);
+  if (strcmp(norm, "extpict") == 0) return prop_lookup("extendedpictographic", 20, want);
+  if (strcmp(norm, "any") == 0) {
+    *want = prop_all_gc;
+    return RE_PROP_GC;
+  }
+  if (strcmp(norm, "assigned") == 0) {
+    *want = prop_all_gc & ~prop_gc_mask("cn", 2);
+    return RE_PROP_GC;
+  }
+  idx = prop_find_name(re_range_names, norm);
+  for (size_t i = 0; idx < 0 && i < sizeof(re_range_aliases) / sizeof(re_range_aliases[0]); i++) {
+    if (strcmp(norm, re_range_aliases[i].name) == 0) idx = re_range_aliases[i].index;
+  }
+  if (idx >= 0) {
+    *want = (uint32_t)idx;
     return RE_PROP_RANGE;
   }
   if (strcmp(norm, "di") == 0 || strcmp(norm, "defaultignorablecodepoint") == 0) {
@@ -1967,8 +2005,13 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
                             RE_PROP_GC_BITS, want, RE_PROP_GC);
     }
-    else if (kind == RE_PROP_RANGE) {
+    else if (kind == RE_PROP_REGIONAL) {
       class_add_range(c, set, 0x1F1E6, 0x1F1FF);
+    }
+    else if (kind == RE_PROP_RANGE) {
+      for (int i = re_range_first[want]; i < re_range_first[want + 1]; i++) {
+        class_add_span(c, set, re_ranges[i][0], re_ranges[i][1]);
+      }
     }
     else if (kind == RE_PROP_IGNORABLE) {
       for (size_t i = 0; i < sizeof(re_prop_ignorable) / sizeof(re_prop_ignorable[0]); i++) {
