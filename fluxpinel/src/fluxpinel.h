@@ -126,7 +126,7 @@ typedef struct {
   sp_thread *loader;      /* the thread whose read runs the file, until the file ends */
   int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
                              and stays marked once its file defines it */
-  const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
+  const uint8_t *at;      /* the start of the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
   int priv;               /* private_constant */
   int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
@@ -443,6 +443,10 @@ typedef struct {
   pm_options_t options;      /* the parser reads its filepath from here */
   pm_parser_t parser;
   pm_node_t *root;
+  uint32_t first_id;         /* the node ids of its parse: after first_id, up to last_id */
+  uint32_t last_id;
+  uint8_t kept;              /* something holds a node outside the defs and the blocks that Procs carry:
+                                the tree stays (fx_ran_drop) */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
@@ -510,6 +514,7 @@ typedef struct {
     FxCallCache call;   /* a call node */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
+    struct mrb_regexp_pattern *re;   /* a Regexp literal: its pattern (fx_re_literal); NULL for none yet */
     struct {
       uint32_t local;   /* a read, a write or an operator write of a local
                            variable, or a required parameter: the index of
@@ -706,6 +711,8 @@ static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, s
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
+static FxSource *fx_source_at(const uint8_t *at);
+static int fx_line_at(const uint8_t *at);
 
 /* The body of a def, or NULL. A required file keeps the bodies of its larger
    defs as source text only (fx_defs_drop, load.c), and the first use of one
@@ -716,6 +723,8 @@ static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
   if (__builtin_expect(d->base.flags & FX_DEF_DROPPED, 0)) return fx_def_body_parse(d);
   return d->body;
 }
+/* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
+#define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
 static int fx_library_class(const FxClass *k);        /* load.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);

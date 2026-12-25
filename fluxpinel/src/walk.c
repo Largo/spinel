@@ -60,12 +60,11 @@ static void fx_source_index(FxSource *s) {
   }
 }
 
-/* The source file that holds node n, by the bytes it points into: the last
+/* The source file that holds the byte at, or the node n by its start: the last
    answer first (a source lives to the end of the process, so it never
    dangles), then the chain of the node's page. A node in no source, which
    should not happen, is the main one's. */
-static FxSource *fx_source_of(const pm_node_t *n) {
-  const uint8_t *at = n->location.start;
+static FxSource *fx_source_at(const uint8_t *at) {
   static FxSource *last;
   FxSource *l = last;
   if (l && at >= l->start && at <= l->end) return l;
@@ -79,10 +78,16 @@ static FxSource *fx_source_of(const pm_node_t *n) {
   }
   return L.sources[0];
 }
+static FxSource *fx_source_of(const pm_node_t *n) {
+  return fx_source_at(n->location.start);
+}
 
+static int fx_line_at(const uint8_t *at) {
+  const pm_parser_t *p = &fx_source_at(at)->parser;
+  return pm_newline_list_line_column(&p->newline_list, at, p->start_line).line;
+}
 static int fx_line(const pm_node_t *n) {
-  const pm_parser_t *p = &fx_source_of(n)->parser;
-  return pm_newline_list_line_column(&p->newline_list, n->location.start, p->start_line).line;
+  return fx_line_at(n->location.start);
 }
 
 static void fx_unsupported(const pm_node_t *n, const char *what) {
@@ -1804,6 +1809,7 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
    the heap. */
 static sp_RbVal fx_block_proc(const FxBlock *b) {
   if (b->proc) return sp_box_obj(b->proc, SP_BUILTIN_PROC);
+  if (b->node) ((pm_node_t *)b->node)->flags |= FX_BLOCK_KEPT;
   /* the env of a home on the C stack stays a root of that frame here */
   FxFrame *home = b->node && fx_frame_live(b) ? fx_frame_heap(b->home) : b->home;
   FxProc *p = (FxProc *)sp_gc_alloc(sizeof *p, NULL, fx_proc_scan);
@@ -3193,6 +3199,10 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     return fx_send(self, name, argc, argv);
   /* a method that a class has as an object (eql?, singleton_method): the call with self as the receiver */
   if (self.tag == SP_TAG_CLASS && fx_rs_responds(self, name) && !fx_undef_hides(self, s)) return fx_send(self, name, argc, argv);
+  /* a public method of Object that the arms above do not have (hash, singleton_methods): the same */
+  if (fx_is_fx_object(self) && (fx_object_no_block(name) || !strcmp(name, "yield_self") || !strcmp(name, "then")) &&
+      !fx_undef_hides(self, s))
+    return fx_send(self, name, argc, argv);
   if (fx_method_missing(self, name, argc, argv, NULL, why, &out)) return out;
   fx_trace_missing("Kernel#", name, argc);
   /* a bare name that could be a local variable is a NameError, which
@@ -4645,7 +4655,7 @@ static void fx_raise_not_kind(const FxConst *prev, const char *cname, int is_mod
     sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n:: previous definition of %s was here", cname, want, cname));
   if (prev->at)
     sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n%s:%d: previous definition of %s was here", cname, want,
-                                         fx_source_of(prev->at)->path, fx_line(prev->at), cname));
+                                         fx_source_at(prev->at)->path, fx_line_at(prev->at), cname));
   sp_raise_cls("TypeError", sp_sprintf("%s is not a %s", cname, want));
 }
 

@@ -1987,9 +1987,10 @@ static FxConst *fx_const_own(const FxClass *c, sp_sym name) {
 
 /* The statement or the call that runs now (the frame tag of the walker);
    none at the start of the program, when the builtin constants are made */
-static const pm_node_t *fx_const_here(void) {
+static const uint8_t *fx_const_here(void) {
   const FxFrameStack *s = L.nsources > 0 ? fx_fs() : NULL;
-  return s && s->depth ? s->tr[s->depth - 1].at : NULL;
+  const pm_node_t *at = s && s->depth ? s->tr[s->depth - 1].at : NULL;
+  return at ? at->location.start : NULL;
 }
 
 static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
@@ -6139,8 +6140,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     if (found && found->at) {
-      sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_of(found->at)->path)));
-      sp_PolyArray_push(a, sp_box_int(fx_line(found->at)));
+      sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_at(found->at)->path)));
+      sp_PolyArray_push(a, sp_box_int(fx_line_at(found->at)));
     }
     *out = sp_box_poly_array(a);
     return 1;

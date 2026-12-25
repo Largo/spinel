@@ -73,13 +73,19 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     if (FX_IS("to_s") || FX_IS("inspect")) { *out = sp_box_str_new(sp_OpenStruct_inspect(o)); return 1; }
     return 0;
   }
+  /* respond_to?(name): a member, its writer, or a method (with a second argument a private one too) */
+  if ((argc == 1 || argc == 2) && FX_IS("respond_to?")) {
+    const char *mn = fx_name_arg(argv[0]);
+    size_t n = strlen(mn);
+    int yes = sp_OpenStruct_has(o, sp_sym_intern(mn)) || fx_builtin_responds(r, mn);
+    if (!yes && n > 1 && mn[n - 1] == '=') yes = sp_OpenStruct_has(o, sp_sym_intern(sp_sprintf("%.*s", (int)(n - 1), mn)));
+    if (!yes && argc == 2) return 0;
+    *out = sp_box_bool(yes);
+    return 1;
+  }
   if (argc == 1) {
     sp_RbVal a = argv[0];
     if (FX_IS("[]")) { *out = sp_OpenStruct_get(o, fx_ostruct_key(a)); return 1; }
-    if (FX_IS("respond_to?")) {
-      *out = sp_box_bool(sp_OpenStruct_has(o, fx_ostruct_key(a)) || fx_builtin_responds(r, fx_name_arg(a)));
-      return 1;
-    }
     if (FX_IS("==") || FX_IS("===")) {
       /* (an instance of a subclass compares by the OpenStruct it holds) */
       sp_RbVal held = fx_native_held(a);

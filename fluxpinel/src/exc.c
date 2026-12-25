@@ -465,6 +465,7 @@ static sp_sym fx_mark_key(void) {
 static void fx_mark_note(sp_Exception *e, const pm_node_t *n) {
   if (!e || !n || !sp_exc_cls_matches(e->cls_name, "NameError")) return;
   SP_GC_ROOT(e);
+  fx_source_of(n)->kept = 1;
   sp_RbVal v = sp_box_int((sp_int)(intptr_t)n);
   /* made and written under the tables' lock, as sp_bivar_set does */
   FX_UNLOCKED(sp_ivtbl_tables_lock());   /* the lock is a park */

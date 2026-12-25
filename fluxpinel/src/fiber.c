@@ -1014,6 +1014,13 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   if (kind == 7 && (!strcmp(name, "==") || !strcmp(name, "eql?") || !strcmp(name, "hash"))) return 0;
   if (!ne && !fx_native_hit(kind, name)) return 0;
   SP_GC_ROOT_RBVAL(self);
+  /* respond_to? asks the class of the program as well: for an Enumerator that
+     is Object's own, for an OpenStruct what the held one has no yes for */
+  if ((kind == 6 || kind == 7) && !strcmp(name, "respond_to?")) {
+    if (kind == 7 || (argc != 1 && argc != 2)) return 0;
+    if (!fx_builtin_call(fx_queue_inner(self), name, argc, argv, blk, out)) return 0;
+    return sp_poly_truthy(*out);
+  }
   if (kind == 2 && !strncmp(name, "max", 3)) return 0;
   /* (what a Queue that is not initialized answers) */
   if ((kind == 2 || kind == 3) && !argc && !fx_ivar_defined(self, sp_sym_intern("queue"))) {
@@ -1323,7 +1330,21 @@ static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
   }
   if (fx_timesub_of(argv[0]))
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", fx_class_of(argv[0])->name));
-  sp_float s = sp_poly_to_f(argv[0]);
+  sp_float s;
+  if (argv[0].tag == SP_TAG_NIL) {
+    FX_UNLOCKED(sp_sleep_forever());
+    *out = sp_box_int(0);
+    return 1;
+  }
+  /* an object of the program is the sum of what its divmod(1) answers, by
+     method_missing too (ActiveSupport::Duration), as CRuby reads an interval */
+  if (fx_is_fx_object(argv[0]) || fx_is_string(argv[0])) {
+    sp_RbVal one = sp_box_int(1), pair = sp_box_nil();
+    if (fx_is_string(argv[0]) || !fx_check_funcall(argv[0], "divmod", 1, &one, &pair) || !fx_is_array(pair))
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s into time interval", fx_class_of(argv[0])->name));
+    SP_GC_ROOT_RBVAL(pair);
+    s = sp_poly_to_f(sp_poly_arr_get(pair, 0)) + sp_poly_to_f(sp_poly_arr_get(pair, 1));
+  } else s = sp_poly_to_f(argv[0]);
   if (s < 0) sp_raise_cls("ArgumentError", "time interval must not be negative");
   FX_UNLOCKED(sp_sleep(s));
   *out = sp_box_int((sp_int)(s + 0.5));
