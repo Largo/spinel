@@ -650,7 +650,19 @@ typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head
    a wrong answer. A walk over the order takes it without tombstones first
    (SP_HDENSE, or SP_HLEN as the loop bound, which runs again after the body
    when the body may delete); the head (first, shift) reads order[ohead]. */
-typedef struct{sp_int ndead;sp_int ohead;sp_int*opos;sp_int opos_cap;uint64_t*odead;}sp_HOrd;
+/* oslot is the other direction, for a String-keyed Hash big enough that a
+   probe leaves the cache: the table slot of each place's entry, for
+   oslot_cap slots, with wp the place a walk is expected to ask for next.
+   A walk reads its values by the keys the order holds, in order
+   (`get(h, h->order[i])`), and each of those probes was two cache misses
+   in a table of megabytes; with the hint the walk reads the order's
+   neighbour. It is a hint only: the slot is taken when it holds that very
+   key, so a stale one costs the probe and never a wrong answer. Built when
+   the first key of the order is looked up by its own pointer, which is how
+   a walk starts (sp_hord_walk_slot). Not in the threaded build, whose
+   readers must not write. */
+typedef struct{sp_int ndead;sp_int ohead;sp_int*opos;sp_int opos_cap;uint64_t*odead;uint32_t*oslot;sp_int oslot_cap;sp_int wp;}sp_HOrd;
+#define SP_HWALK_MIN_CAP 4096
 #ifdef SP_THREADS
 void sp_hord_shift_cursors(const void *owner, sp_int pos);
 /* Keep the order dense on deletion so concurrent readers never write to it. */
@@ -692,6 +704,7 @@ void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
     if (SP_UNLIKELY(_op == (h)->cap)) { SP_HDENSE(h); _op = (h)->len; } \
     (h)->order[_op] = (ent); \
     if ((h)->ho.opos_cap == (h)->cap) (h)->ho.opos[idx] = _op; \
+    if (SP_UNLIKELY((h)->ho.oslot_cap == (h)->cap)) (h)->ho.oslot[_op] = (uint32_t)(idx); \
     (h)->len++; \
   } while (0)
 /* The entry of slot idx (`ent` in the order) leaves h's order: its place
@@ -717,6 +730,29 @@ void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
 /* After a delete: the order drops its tombstones once they outnumber the
    entries, so a walk or a dead key's memory waits on at most as many. */
 #define SP_HORD_TRIM(h) do { if (SP_UNLIKELY((h)->ho.ndead > (h)->len)) SP_HDENSE(h); } while (0)
+#endif
+#ifndef SP_THREADS
+void sp_hord_oslot_build(void *owner, sp_HOrd *t, const char **keys, const char **order, sp_int olen, sp_int cap, sp_int mask);
+/* The slot of key k of a String-keyed Hash when k is the pointer the order
+   holds at the place a walk is at, else -1 (the caller probes). */
+static inline sp_int sp_hord_walk_slot(void *owner, sp_HOrd *t, const char **keys, const char **order, sp_int olen, sp_int cap, sp_int mask, const char *k) {
+  sp_int p = t->wp;
+  if (t->oslot_cap != cap) {
+    p = t->ohead;
+    if ((size_t)p >= (size_t)olen || order[p] != k || (uint64_t)cap > UINT32_MAX) return -1;
+    sp_hord_oslot_build(owner, t, keys, order, olen, cap, mask);
+  } else if ((size_t)p >= (size_t)olen || order[p] != k) {
+    p = t->ohead;
+    if ((size_t)p >= (size_t)olen || order[p] != k) return -1;
+  }
+  t->wp = p + 1;
+  sp_int idx = (sp_int)t->oslot[p];
+  return k && (size_t)idx < (size_t)cap && keys[idx] == k ? idx : -1;
+}
+#define SP_HWALK_SLOT(h, k) (SP_UNLIKELY((h)->cap >= SP_HWALK_MIN_CAP) ? \
+  sp_hord_walk_slot((h), &(h)->ho, (const char **)(h)->keys, (const char **)(h)->order, SP_HOLEN(h), (h)->cap, (h)->mask, (k)) : (sp_int)-1)
+#else
+#define SP_HWALK_SLOT(h, k) ((sp_int)-1)
 #endif
 #define SP_HLEN(h) (SP_HDENSE(h), (h)->len)
 /* The place of the i-th entry for a reader that takes the entries by their

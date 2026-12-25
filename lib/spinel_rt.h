@@ -7595,6 +7595,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_bxor(sp_RbVal a, sp_RbVal b) {
    plain handle with the same contents */
 static inline sp_String *sp_String_uplus(sp_String *h) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("+@"); if (!sp_String_is_frozen(h)) return h;
+  /* (an empty one is about to be appended to: sp_String_new_builder gives it room) */
+  if (h->len == 0) return sp_String_new_builder(sp_String_cstr(h));
   return sp_String_new_shared(sp_str_dup(sp_String_cstr(h)));
 }
 /* +s: s itself unless it is frozen, else a plain copy (CRuby) */
@@ -9045,8 +9047,8 @@ sp_StrPolyHash*sp_StrPolyHash_new_cap(sp_int n);
 sp_StrPolyHash*sp_StrPolyHash_new_with_default(sp_RbVal d);
 sp_StrPolyHash*sp_StrPolyHash_new_dproc(sp_strpoly_dproc_t fn,void*self);
 void sp_StrPolyHash_grow(sp_StrPolyHash*h);
-static inline sp_int sp_StrPolyHash_find_slot(sp_StrPolyHash*h,const char*k){if(!h)return -1;sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return idx;idx=(idx+1)&h->mask;}return -1;}
-static SP_O0_INLINE sp_RbVal sp_StrPolyHash_get(sp_StrPolyHash*h,const char*k){if(!h)return sp_box_nil();sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
+static inline sp_int sp_StrPolyHash_find_slot(sp_StrPolyHash*h,const char*k){if(!h)return -1;{sp_int _ws=SP_HWALK_SLOT(h,k);if(_ws>=0)return _ws;}sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return idx;idx=(idx+1)&h->mask;}return -1;}
+static SP_O0_INLINE sp_RbVal sp_StrPolyHash_get(sp_StrPolyHash*h,const char*k){if(!h)return sp_box_nil();{sp_int _ws=SP_HWALK_SLOT(h,k);if(_ws>=0)return h->vals[_ws];}sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
 void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v);
 /* Hash#slice's one-key copy: one probe of src, and the entry it matched --
    the stored key with its value -- goes into dst. A key that is a mutable
@@ -9459,7 +9461,14 @@ sp_RbVal sp_dyn_str_hash_dproc(sp_StrPolyHash *h, const char *key, void *self);
    key, while the compiled callback takes the table's key representation. */
 sp_RbVal sp_poly_hash_foreign_miss(sp_RbVal recv, sp_RbVal key);
 static sp_sym sp_thread_local_key(sp_RbVal k);
-sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
+sp_RbVal sp_poly_get_sym_slow(sp_RbVal v, sp_sym key);
+/* `v[:k]`: a Symbol-keyed Hash, what a boxed record is, is probed where the
+   read is written; every other receiver takes the call */
+static inline sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) {
+  if (SP_EXPECT(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH, 1))
+    return sp_SymPolyHash_get((sp_SymPolyHash *)v.v.p, key);
+  return sp_poly_get_sym_slow(v, key);
+}
 /* What a boxed `x.to_h { |k, v| }` maps over (analyze rewrites it onto
    `map { }.to_h`): a Struct or Data value's member Hash, whose map yields
    the [member, value] pairs Struct#to_h yields, where the value's own map
@@ -13774,6 +13783,7 @@ static SP_O0_INLINE const char *sp_file_join_vals(sp_RbVal *vals, int n) {
 }
 /* Issue #892: File.dirname / File.extname / Dir.pwd. */
 const char *sp_file_dirname(const char *path);
+const char *sp_file_dirname_level(const char *path, sp_int level);
 /* sp_file_extname: moved to lib/sp_cold.c */
 const char *sp_file_extname(const char *path);
 const char *sp_dir_pwd(void);

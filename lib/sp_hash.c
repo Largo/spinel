@@ -34,7 +34,31 @@ void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap) {
     sp_gc_payload_resize(owner, (size_t)t->opos_cap * sizeof(sp_int), 0);
     sp_pl_free(t->opos);
   }
+  if (t->oslot) {
+    sp_gc_payload_resize(owner, (size_t)t->oslot_cap * sizeof(uint32_t), 0);
+    sp_pl_free(t->oslot);
+  }
   *t = (sp_HOrd){0};
+}
+/* The slot of each live place of a String-keyed Hash's order, found by the
+   pointer the order and the table both hold (sp_types.h, sp_HOrd). Every
+   place is written, so a read of one is of a slot number or of 0. */
+void sp_hord_oslot_build(void *owner, sp_HOrd *t, const char **keys, const char **order, sp_int olen, sp_int cap, sp_int mask) {
+  size_t bytes = (size_t)cap * sizeof(uint32_t);
+  uint32_t *os = (uint32_t *)sp_pl_alloc(bytes);
+  if (!os) sp_oom_die();
+  memset(os, 0, bytes);
+  sp_gc_payload_resize(owner, (size_t)t->oslot_cap * sizeof(uint32_t), bytes);
+  sp_pl_free(t->oslot);
+  t->oslot = os;
+  t->oslot_cap = cap;
+  for (sp_int p = 0; p < olen; p++) {
+    if (t->odead && sp_nilbit_get(t->odead, p)) continue;
+    const char *k = order[p];
+    sp_int idx = (sp_int)(sp_str_hash(k) & (uint64_t)mask);
+    while (keys[idx] && keys[idx] != k) idx = (idx + 1) & mask;
+    if (keys[idx]) os[p] = (uint32_t)idx;
+  }
 }
 
 typedef struct { const sp_HOrd *order; sp_int olen; } sp_hord_move;
@@ -143,6 +167,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_STR_SLICE_SNAP(k) ((k) && !sp_str_slice_arg_frozen(k) ? sp_hash_key_from_str(k) : (k))
 #define SP_HK_INT_SLICE_SNAP(k) (k)
 #define SP_HK_STR_OCC(h, i)             ((h)->keys[i] != NULL)
+#define SP_HK_STR_WALK(h, k)            do { sp_int _ws = SP_HWALK_SLOT(h, k); if (_ws >= 0) return _ws; } while (0)
 #define SP_HK_STR_MARK_OCC(h, i)        ((void)0)
 #define SP_HK_STR_CLR_SLOT(h, i)        ((h)->keys[i] = NULL)
 #define SP_HK_STR_CLR_ALL(h)            memset((h)->keys, 0, (size_t)(h)->cap * sizeof(*(h)->keys))
@@ -175,6 +200,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_INT_IDX_FROM_VAL(mask, k, hv) _sp_istr_idx((mask), (k))
 #define SP_HK_INT_EQ(a, b)              ((a) == (b))
 #define SP_HK_INT_OCC(h, i)             ((h)->used[i])
+#define SP_HK_INT_WALK(h, k)            ((void)0)
 #define SP_HK_INT_MARK_OCC(h, i)        ((h)->used[i] = TRUE)
 #define SP_HK_INT_CLR_SLOT(h, i)        ((h)->used[i] = FALSE)
 #define SP_HK_INT_CLR_ALL(h)            memset((h)->used, 0, (size_t)(h)->cap * sizeof(*(h)->used))
@@ -207,6 +233,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HASH_DEFINE_PROBE(T, KK) \
   static sp_int T##_slot(T *h, SP_HK_##KK##_TYPE k) { \
     if (!h) return -1; \
+    SP_HK_##KK##_WALK(h, k); \
     sp_int idx = SP_HK_##KK##_HASH(h->mask, k); \
     while (SP_HK_##KK##_OCC(h, idx)) { \
       if (SP_HK_##KK##_EQ(h->keys[idx], k)) return idx; \
