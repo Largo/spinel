@@ -160,8 +160,15 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
     return 1;
   }
   if (s->hash) {
+    if (s->mark < 0) return 0;
     const sp_int slot = fx_hash_step(s->hash, s->mark);
-    if (slot < 0) return 0;
+    if (slot < 0) {
+      /* the walk is over: what runs after it (the fallback of find, the last
+         slice of each_slice) can add a key */
+      fx_hash_walked(&s->mark);
+      s->mark = -1;
+      return 0;
+    }
     *v = fx_pair(s->hash->keys[slot], s->hash->vals[slot]);
     return 1;
   }

@@ -1504,6 +1504,23 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
   /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
      write-only descriptor would fail to open */
   const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
+  SP_GC_ROOT_STR(mode);
+  /* path: is read before the descriptor is taken, so one that is no String
+     leaves the caller's descriptor alone, as in CRuby */
+  const int file = !strcmp(k->name, "File");
+  const char *path = NULL;
+  SP_GC_ROOT_STR(path);
+  if (file && kw.tag != SP_TAG_NIL) {
+    sp_bool found;
+    sp_RbVal pv = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("path")), &found);
+    if (found && pv.tag != SP_TAG_NIL) path = sp_str_dup(sp_poly_arg_str_chk(pv));
+  }
+  /* a mode the descriptor cannot serve is CRuby's Errno::EINVAL, and the
+     descriptor stays the caller's (fdopen would refuse it, and the
+     runtime's helper would close it) */
+  const int fl = fcntl(fd, F_GETFL), acc = fl < 0 ? O_RDWR : fl & O_ACCMODE;
+  const int wr = mode[0] != 'r' || strchr(mode, '+'), rd = mode[0] == 'r' || strchr(mode, '+');
+  if ((wr && acc == O_RDONLY) || (rd && acc == O_WRONLY)) sp_raise_cls("Errno::EINVAL", "Invalid argument");
   sp_File *f;
   if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
   else {
@@ -1511,18 +1528,12 @@ static int fx_io_on_fd(const FxClass *k, const char *name, int argc, sp_RbVal *a
     if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
   }
   SP_GC_ROOT(f);
-  const int file = !strcmp(k->name, "File");
   f->is_file = file;
-  if (kw.tag != SP_TAG_NIL) {
-    fx_io_encoding_kw(f, kw);
-    sp_bool found;
-    sp_RbVal path = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("path")), &found);
-    if (file && found && path.tag != SP_TAG_NIL) {
-      const char *text = sp_str_dup(sp_poly_arg_str_chk(path));
-      sp_gc_wb(f);
-      f->path = text;
-      if (!text[0]) f->is_file = 2;   /* (an empty path is one, and not none) */
-    }
+  if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
+  if (path) {
+    sp_gc_wb(f);
+    f->path = path;
+    if (!path[0]) f->is_file = 2;   /* (an empty path is one, and not none) */
   }
   /* a terminal sees each write at once, as CRuby's IO flushes a write to
      a tty and as the runtime keeps stdout: stdio would hold the bytes of
