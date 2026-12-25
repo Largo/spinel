@@ -512,7 +512,9 @@ static void an_note_written_names(Compiler *c) {
             if (!an_name_spelled(nt, nt_ref(nt, id, "receiver"))) by_value = 1;
             break;
           case AN_CALLS:
-            if (an > 0 && !an_name_spelled(nt, av[0])) by_value = 1;
+            /* (`base.send(:extend, m)` is the mixin it sends, AN_MIX) */
+            if (an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode && an_by_name_how(nt_str(nt, av[0], "value")) == AN_MIX) mixes = 1;
+            else if (an > 0 && !an_name_spelled(nt, av[0])) by_value = 1;
             break;
           case AN_GIVES:
             if (an > 0 && nt_kind(nt, av[0]) != NK_SymbolNode) by_value = 1;
@@ -57681,6 +57683,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* builtins/integer.rb, float.rb, comparable.rb: the same idea, one more
      container per file (analyze_desugar.c's sp_bx_* table) */
   AN_STEP_V("desugar_builtin_scalar_defs", desugar_builtin_scalar_defs(c));
+  desugar_dead_load_error_rescue(c);     /* (a file only such a clause requires is no file of the program) */
   prog_settle_files(c);                  /* (a file no live require reaches is dropped; one a nested require places is placed) */
   lower_run(c, &lc, LW_SINGLETON_CLASS_DEFINE_METHOD); /* singleton_class.define_method -> define_singleton_method */
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */

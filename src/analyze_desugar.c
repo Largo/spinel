@@ -51866,6 +51866,9 @@ typedef struct {
   const char **consts; int nconsts;
   int const_missing;
   unsigned char *file; int nfile;   /* per file: 0 not followed, 1 being followed, 2 runs nothing, 3 runs code */
+  int *mixhooks, nmixhooks;         /* the defs of a mixin's hooks (lerr_mixin_hook) */
+  int mixhooks_run;                 /* 0 not asked, 1 being asked, 2 their bodies run nothing, 3 they run code */
+  int in_cext;                      /* in the declarations of a C extension */
 } LerrCx;
 static int lerr_str_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static int lerr_has(const char *const *v, int n, const char *x) {
@@ -51916,6 +51919,48 @@ static int lerr_decl_word(LerrCx *cx, int id) {
   return 1;
 }
 static int lerr_runs_code(LerrCx *cx, int id);
+/* The hooks an include, an extend or a prepend calls */
+static int lerr_mixin_hook(const char *n) {
+  return n && (sp_streq(n, "included") || sp_streq(n, "extended") || sp_streq(n, "prepended") || sp_streq(n, "append_features") ||
+               sp_streq(n, "prepend_features") || sp_streq(n, "extend_object"));
+}
+static int lerr_mixin_name(const char *n) { return n && (is_include_name(n) || is_extend_name(n) || is_prepend_name(n)); }
+/* A mixin of modules named by constants or variables, `include M`, `base.extend(M)`, `base.send(:extend, base)`: what
+   it runs is the program's hooks of mixins, and those run nothing themselves (each a def the walk can read) */
+static int lerr_mixin(LerrCx *cx, int id) {
+  NodeTable *nt = cx->nt;
+  int recv = nt_ref(nt, id, "receiver"), an = 0, from = 0;
+  const char *nm = nt_str(nt, id, "name");
+  const int *av = nt_call_args(nt, id, &an);
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+  if (!nm || nt_ref(nt, id, "block") >= 0 || lerr_has(cx->names, cx->nnames, nm) ||
+      !(rk == NK_SelfNode || rk == NK_LocalVariableReadNode || nt_is_const_ref_kind(rk)))
+    return 0;
+  if (is_send_family(nm)) {
+    const char *word = an ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (!lerr_mixin_name(word) || lerr_has(cx->names, cx->nnames, word)) return 0;
+    from = 1;
+  } else if (!lerr_mixin_name(nm)) return 0;
+  for (int i = from; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k != NK_SelfNode && k != NK_LocalVariableReadNode && !nt_is_const_ref_kind(k)) return 0;
+  }
+  if (!cx->mixhooks_run) {
+    cx->mixhooks_run = 1;   /* (a mixin in a hook's own body asks for the hooks again) */
+    int run = 0;
+    for (int i = 0; i < cx->nmixhooks && !run; i++) run = lerr_runs_code(cx, nt_ref(nt, cx->mixhooks[i], "body"));
+    cx->mixhooks_run = run ? 3 : 2;
+  }
+  return cx->mixhooks_run != 3;
+}
+/* Is `root` the file of a C extension's declarations: definitions its Init_ made at build time, after which the calls
+   of the declarations load nothing? */
+static int lerr_cext_file(const NodeTable *nt, int root) {
+  int n = 0; const int *st = nt_arr(nt, nt_ref(nt, root, "statements"), "body", &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, st[i]) == NK_CallNode && nt_int(nt, st[i], "cext_synthetic", 0) && sp_streq(nt_str(nt, st[i], "name"), "__cext_init")) return 1;
+  return 0;
+}
 static int lerr_children_run(LerrCx *cx, int id) {
   NodeTable *nt = cx->nt;
   int nr = nt_num_refs(nt, id);
@@ -51931,15 +51976,17 @@ static int lerr_children_run(LerrCx *cx, int id) {
    word, lerr_decl_word), a super, a yield, a backtick; a conversion a node makes without a call (a splat, an
    interpolation, a block argument, a multiple assignment, a case, a pattern, a defined?, a range of other than
    literals); a def or alias a method_added hook sees; a class whose superclass the program's `inherited` may
-   answer; a read of a constant the program does not define where it defines const_missing; a require of no file
-   the build found, or of one whose top level does any of these (each file followed once) or requires itself in the
-   end */
+   answer; a read of a constant the program does not define where it defines const_missing; a mixin whose hooks run
+   any of these (lerr_mixin); a require of no file the build found, or of one whose top level does any of these (each
+   file followed once) or requires itself in the end */
 static int lerr_runs_code(LerrCx *cx, int id) {
   if (id < 0) return 0;
   NodeTable *nt = cx->nt;
   NodeKind k = nt_kind(nt, id);
   switch (k) {
     case NK_CallNode: {
+      if (cx->in_cext) return cx->nh != 0;
+      if (lerr_mixin(cx, id)) return 0;
       if (!lerr_decl_word(cx, id)) return 1;
       int an = 0; const int *av = nt_call_args(nt, id, &an);
       for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_DefNode && lerr_runs_code(cx, av[i])) return 1;
@@ -51997,11 +52044,17 @@ static int lerr_runs_code(LerrCx *cx, int id) {
       if (sp_streq(how, "file")) {
         int t = (int)nt_int(nt, id, "target_file", -1);
         if (t < 0 || t >= cx->nfile) return 1;
+        /* (a library of the compiler's own, which is all there) */
+        int tn = 0; const int *ts = nt_arr(nt, nt_ref(nt, nt_root(nt, t), "statements"), "body", &tn);
+        if (tn && nt_file_tier(nt, (int)nt_int(nt, ts[0], "node_file", -1)) >= SP_LIB_BUILTIN) break;
         /* (a file being followed: a require cycle, whose statements are not all read yet) */
         if (cx->file[t] == 1) return 1;
         if (cx->file[t] == 0) {
           cx->file[t] = 1;
+          int outer = cx->in_cext;
+          cx->in_cext = lerr_cext_file(nt, nt_root(nt, t));
           cx->file[t] = lerr_runs_code(cx, nt_root(nt, t)) ? 3 : 2;
+          cx->in_cext = outer;
         }
         if (cx->file[t] == 3) return 1;
       }
@@ -52063,7 +52116,7 @@ int desugar_dead_load_error_rescue(Compiler *c) {
   if (!any_begin) return 0;
   LerrCx cx = { 0 };
   cx.nt = nt;
-  int changed = 0, hc = 0, ncap = 0, ccap = 0, shadowed = 0, hook_named = c->names_by_value;
+  int changed = 0, hc = 0, mc = 0, ncap = 0, ccap = 0, shadowed = 0, hook_named = c->names_by_value;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode) {
@@ -52074,9 +52127,14 @@ int desugar_dead_load_error_rescue(Compiler *c) {
         cx.hooks[cx.nh++] = id;
       }
       if (dn && sp_streq(dn, "const_missing")) cx.const_missing = 1;
+      if (lerr_mixin_hook(dn)) {
+        if (cx.nmixhooks == mc) cx.mixhooks = sp_xrealloc(cx.mixhooks, sizeof(int) * (size_t)(mc = mc ? mc * 2 : 8));
+        cx.mixhooks[cx.nmixhooks++] = id;
+      }
     } else if (k == NK_SymbolNode || k == NK_StringNode) {
       const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
       if (v && (sp_streq(v, "method_added") || sp_streq(v, "singleton_method_added"))) hook_named = 1;
+      if (lerr_mixin_hook(v)) cx.mixhooks_run = 3;   /* (defined, or called, by its name's value) */
     } else if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
       lerr_push(&cx.names, &cx.nnames, &ncap, nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL);
@@ -52095,6 +52153,7 @@ int desugar_dead_load_error_rescue(Compiler *c) {
     }
   }
   if (hook_named) cx.nh = -1;
+  if (c->names_by_value) cx.mixhooks_run = 3;
   if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, lerr_str_cmp);
   if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, lerr_str_cmp);
   cx.nfile = nt_nroots(nt);
@@ -52115,7 +52174,7 @@ int desugar_dead_load_error_rescue(Compiler *c) {
       changed = 1;
     }
   }
-  free(cx.hooks); free(cx.names); free(cx.consts); free(cx.file);
+  free(cx.hooks); free(cx.mixhooks); free(cx.names); free(cx.consts); free(cx.file);
   return changed;
 }
 
