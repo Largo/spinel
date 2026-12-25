@@ -64,3 +64,4 @@ nil
 [2, true, true, true]
 "outer"
 ["ruby", "cleanup", "cleanup"]
+nil

@@ -53,11 +53,40 @@ typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
 
+/* The VALUE of what Ruby answered to C: sp_cext_value, with its usual cases in line. */
+static inline VALUE answer(sp_RbVal v) {
+#ifdef SP_CEXT_DIRECT
+    if (v.tag == SP_TAG_INT) {
+        if (SP_LIKELY(v.v.i >= RUBY_FIXNUM_MIN && v.v.i <= RUBY_FIXNUM_MAX)) return LONG2FIX(v.v.i);
+    } else if (v.tag == SP_TAG_OBJ) {
+        sp_cext_arena_blk *a = sp_cext_arena_cur;
+        if (SP_LIKELY(sp_cext_direct_obj_p(v)) && SP_LIKELY(a->n < a->cap) && sp_cext_arena_depth &&
+            SP_LIKELY((*sp_cext_stamp_word(v.v.p) & SP_CEXT_STAMP_MASK) == sp_cext_stamp_of(SP_CEXT_STAMP_OBJ, v.cls_id)))
+            return a->entries[a->n++] = (VALUE)(uintptr_t)v.v.p;
+    } else if (v.tag == SP_TAG_NIL) return Qnil;
+    else if (v.tag == SP_TAG_FLT) {
+        VALUE f;
+        if (SP_LIKELY(sp_cext_flonum_of((double)v.v.f, &f))) return f;
+    }
+#endif
+    return sp_cext_value(v);
+}
+
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
                                  int argc, const sp_RbVal *args, sp_Proc *block,
                                  sp_int *raw) {
+#ifndef SP_THREADS
+    /* No lock to take back: whatever leaves Ruby goes straight to the landing that catches it, over the C frames in
+     * between, as a raise of theirs does, and the landing puts the state of the call back (sp_cext_arena_back). */
+    if (!sp_cext_live) {
+        if (!raw) return sp_cext_dispatch_fn(kind, key, receiver, argc, args, block);
+        _sp_proc_poly_ret = sp_box_nil();
+        sp_proc_call(block, argc, raw);
+        return _sp_proc_poly_ret;
+    }
+#endif
     unsigned depth = sp_cext_lock_suspend();
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -1293,10 +1322,10 @@ VALUE rb_yield_values2(int argc,const VALUE *argv) {
     if(argc<0 || argc>SP_PROC_ARG_SLOTS)rb_raise(rb_eArgError,"too many block arguments");
     sp_int raw[SP_PROC_ARG_SLOTS];
     for(int i=0;i<argc;i++) {
-        sp_RbVal v=sp_cext_rbval(argv[i]);_sp_proc_poly_args[i]=v;
+        sp_RbVal v=sp_cext_rbval_fast(argv[i]);_sp_proc_poly_args[i]=v;
         raw[i]=v.v.i;
     }
-    return sp_cext_value(call_ruby_unlocked(0,NULL,sp_box_nil(),argc,NULL,current_block,raw));
+    return answer(call_ruby_unlocked(0,NULL,sp_box_nil(),argc,NULL,current_block,raw));
 }
 VALUE rb_yield(VALUE v) { return rb_yield_values2(1,&v); }
 VALUE rb_yield_values(int argc,...) {
@@ -1319,7 +1348,7 @@ static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const
     if (argc && !args) rb_raise(rb_eArgError, "missing C extension arguments");
     if (argc == 0) {
         SP_GC_ROOT(block);
-        return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), 0, NULL, block, NULL));
+        return answer(call_ruby_unlocked(kind, key, sp_cext_rbval_fast(receiver), 0, NULL, block, NULL));
     }
     if (argc <= 8) {
         SP_GC_SAVE();
@@ -1327,16 +1356,16 @@ static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const
         CextDispatchFrame sargs;
         sargs.h.nv = argc;
         sargs.h.np = 0;
-        for (int i = 0; i < argc; i++) sargs.v[i] = sp_cext_rbval(args[i]);
+        for (int i = 0; i < argc; i++) sargs.v[i] = sp_cext_rbval_fast(args[i]);
         SP_GC_ROOT_FRAME(sargs);
-        return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), argc, sargs.v, block, NULL));
+        return answer(call_ruby_unlocked(kind, key, sp_cext_rbval_fast(receiver), argc, sargs.v, block, NULL));
     }
     SP_GC_ROOT(block);
     sp_PolyArray *boxed = sp_PolyArray_new_cap((sp_int)argc);
     SP_GC_ROOT(boxed);
     for (int i = 0; i < argc; i++) boxed->data[i] = sp_cext_rbval(args[i]);
     boxed->len = (sp_int)argc;
-    return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), argc, boxed->data, block, NULL));
+    return answer(call_ruby_unlocked(kind, key, sp_cext_rbval_fast(receiver), argc, boxed->data, block, NULL));
 }
 /* weak: Fluxpinel has its own (fluxpinel/src/cext_api.c) */
 SP_WEAK VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) {
