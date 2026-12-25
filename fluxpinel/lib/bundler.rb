@@ -129,7 +129,6 @@ module Bundler
     # Gemfile.lock holds at a version that is not the newest one installed.
     def setup(*_groups)
       return self if @setup
-      @setup = true
       dirs = []
       definition.dependencies.each do |dep|
         next if BUILTIN_GEMS.include?(dep.name)
@@ -152,6 +151,7 @@ module Bundler
       dirs.uniq!
       $LOAD_PATH.reject! { |dir| dirs.include?(dir) }
       $LOAD_PATH.unshift(*dirs)
+      @setup = true
       self
     end
 

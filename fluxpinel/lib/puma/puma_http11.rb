@@ -148,9 +148,29 @@ module Puma
         request_uri({}, uri)
         invalid unless VERSION_START.match?(proto)
       else
-        # (a length or a byte past ASCII is an error once the URI has ended)
+        request_uri_start(uri) unless uri.empty? || URI_START.match?(uri)
+      end
+    end
+
+    # The start of a request URI. A length or a byte past ASCII is an
+    # error once the part it belongs to has ended: the path at "?", the
+    # query and the URI at "#", the fragment at the space.
+    def request_uri_start(uri)
+      hash = uri.index("#")
+      if hash
+        request_uri({}, uri.byteslice(0, hash))
+        invalid unless QUERY.match?(uri.byteslice(hash + 1, uri.bytesize - hash - 1))
+        return
+      end
+      q = uri.start_with?("/") ? uri.index("?") : nil
+      if q
+        path = uri.byteslice(0, q)
+        invalid unless PATH.match?(path)
+        too_long(path.bytesize, MAX_REQUEST_PATH_LENGTH, "REQUEST_PATH")
+        invalid unless QUERY.match?(uri.byteslice(q + 1, uri.bytesize - q - 1))
+      else
         begin
-          request_uri({}, uri) unless uri.empty? || URI_START.match?(uri)
+          request_uri({}, uri)
         rescue HttpParserError
           raise if @error
         end
@@ -235,6 +255,8 @@ module Puma
       too_long(name.bytesize, MAX_FIELD_NAME_LENGTH, "FIELD_NAME")
       value = line.byteslice(colon + 1, line.bytesize - colon - 1)
       invalid unless VALUE.match?(value)
+      # (the extension starts to count after the spaces, not after a tab)
+      value = value.sub(/\A +/n, "")
       too_long(value.bytesize, MAX_FIELD_VALUE_LENGTH, "FIELD_VALUE")
       value = value.sub(/\A[ \t]+/n, "").sub(/[ \t]+\z/n, "")
       key = field_name(name)

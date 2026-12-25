@@ -104,3 +104,28 @@ true
   .........ooooooooooooo
 "\u0016\u0003\u0001\u0002\u0000\u0001\u0000"
   xxxxxxx
+value after a space: 81943 true
+value after two spaces: 81944 true
+value after a tab: HTTP element FIELD_VALUE is longer than the 80 * 1024 allowed length (was 81921)
+value after space and tab: 81943 true
+value at the limit: 81942 true
+value past the limit: HTTP element FIELD_VALUE is longer than the 80 * 1024 allowed length (was 81921)
+value with spaces at the end: HTTP element FIELD_VALUE is longer than the 80 * 1024 allowed length (was 81921)
+long path, ?: HTTP element REQUEST_PATH is longer than the (8192) allowed length (was 8193)
+long path, #: HTTP element REQUEST_PATH is longer than the (8192) allowed length (was 8193)
+long path, open: 8197 false
+long path, space: HTTP element REQUEST_PATH is longer than the (8192) allowed length (was 8193)
+path past ASCII, #: Invalid HTTP format, non-ASCII byte in request URI
+path past ASCII, ?: 7 false
+path past ASCII, open: 6 false
+path past ASCII, space: Invalid HTTP format, non-ASCII byte in request URI
+long query, #: HTTP element QUERY_STRING is longer than the (1024 * 10) allowed length (was 10241)
+long query, open: 10247 false
+query past ASCII, #: Invalid HTTP format, non-ASCII byte in request URI
+long URI, open: 13006 false
+long URI, #: HTTP element REQUEST_URI is longer than the (1024 * 12) allowed length (was 13002)
+long fragment, open: 1031 false
+long fragment, space: HTTP element FRAGMENT is longer than the 1024 allowed length (was 1025)
+absolute past ASCII, #: Invalid HTTP format, non-ASCII byte in request URI
+long absolute, open: 13011 false
+long absolute, #: HTTP element REQUEST_URI is longer than the (1024 * 12) allowed length (was 13007)

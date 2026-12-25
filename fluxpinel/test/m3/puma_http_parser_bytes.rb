@@ -82,3 +82,41 @@ heads.each do |head|
   end
   puts "#{head.inspect}\n  #{marks.join}"
 end
+
+# The limits, at the place where each part ends.
+a = "a"
+{
+  "value after a space" => "GET / HTTP/1.1\r\nX: " + (a * 81920) + "\r\n\r\n",
+  "value after two spaces" => "GET / HTTP/1.1\r\nX:  " + (a * 81920) + "\r\n\r\n",
+  "value after a tab" => "GET / HTTP/1.1\r\nX:\t" + (a * 81920) + "\r\n\r\n",
+  "value after space and tab" => "GET / HTTP/1.1\r\nX: \t" + (a * 81919) + "\r\n\r\n",
+  "value at the limit" => "GET / HTTP/1.1\r\nX:" + (a * 81920) + "\r\n\r\n",
+  "value past the limit" => "GET / HTTP/1.1\r\nX:" + (a * 81921) + "\r\n\r\n",
+  "value with spaces at the end" => "GET / HTTP/1.1\r\nX: " + (a * 81919) + "  \r\n\r\n",
+  "long path, ?" => "GET /" + (a * 8192) + "?",
+  "long path, #" => "GET /" + (a * 8192) + "#",
+  "long path, open" => "GET /" + (a * 8192),
+  "long path, space" => "GET /" + (a * 8192) + " ",
+  "path past ASCII, #" => "GET /\xFF#".b,
+  "path past ASCII, ?" => "GET /\xFF?".b,
+  "path past ASCII, open" => "GET /\xFF".b,
+  "path past ASCII, space" => "GET /\xFF ".b,
+  "long query, #" => "GET /?" + (a * 10241) + "#",
+  "long query, open" => "GET /?" + (a * 10241),
+  "query past ASCII, #" => "GET /?\xFF#".b,
+  "long URI, open" => "GET /" + (a * 8000) + "?" + (a * 5000),
+  "long URI, #" => "GET /" + (a * 8000) + "?" + (a * 5000) + "#",
+  "long fragment, open" => "GET /#" + (a * 1025),
+  "long fragment, space" => "GET /#" + (a * 1025) + " ",
+  "absolute past ASCII, #" => "GET http://\xFF#".b,
+  "long absolute, open" => "GET http://" + (a * 13000),
+  "long absolute, #" => "GET http://" + (a * 13000) + "#",
+}.each do |name, head|
+  pr.reset
+  begin
+    n = pr.execute({}, head.b, 0)
+    puts "#{name}: #{n} #{pr.finished?}"
+  rescue Puma::HttpParserError => e
+    puts "#{name}: #{e.message}"
+  end
+end
