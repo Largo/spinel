@@ -88,12 +88,13 @@ frees the body of each def of 200 bytes or more. `fx_def_body(d)` answers
 the body, and at the first use parses the def alone again, in its place in
 the source text, so the locations stay the same. The nodes get new ids.
 The def keeps its body when it has no `end` on a line of its own (the text
-of a heredoc could be behind it) or holds a flip-flop, whose number counts
-those of the file. The main script, an `eval` and the prelude keep all.
+of a heredoc could be behind it), when its receiver is in parentheses (a
+`next` in there needs the block around the def), or when it holds a
+flip-flop, whose number counts those of the file, or a constant under
+`shareable_constant_value`. The main script, an `eval` and the prelude keep all.
 
-Discourse with its 48 plugins takes 806 MB after the boot; it took 986 to
-1031 MB before
-these two measures.
+Discourse with its 48 plugins takes 810 MB after the boot; it took 992 to
+1000 MB before these two measures.
 
 ## 3. The records
 

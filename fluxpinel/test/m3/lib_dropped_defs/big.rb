@@ -65,8 +65,7 @@ module Big
     end
 
     def match(s)
-      # padding padding padding padding padding padding padding padding padding
-      # padding padding padding padding padding padding padding padding padding
+      _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
       if /(?<year>\d+)-(?<mon>\d+)/ =~ s
         [year, mon, $~[0], $1, $']
       else
@@ -75,40 +74,35 @@ module Big
     end
 
     def flip(r)
-      # a flip-flop keeps its body: padding padding padding padding padding padding
-      # padding padding padding padding padding padding padding padding padding
+      # a flip-flop keeps its body
+      _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
       r.select { |x| true if (x == 2)..(x == 4) }
     end
 
     private def hidden(x)
-      # padding padding padding padding padding padding padding padding padding
-      # padding padding padding padding padding padding padding padding padding
+      _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
       x.then { |v| binding.local_variables.sort + [v] }
     end
 
     def self.build(...)
-      # padding padding padding padding padding padding padding padding padding
-      # padding padding padding padding padding padding padding padding padding
+      _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
       new(...)
     end
   end
 
   class Sub < Base
     def text
-      # padding padding padding padding padding padding padding padding padding
-      # padding padding padding padding padding padding padding padding padding
+      _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
       super.lines.size
     end
 
     def ünïcode(größe = "ß", *, **nil)
-      # padding padding padding padding padding padding padding padding padding
-      # ä ö ü padding padding padding padding padding padding padding padding
+      _pad = "pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding pädding "
       "#{größe}é".then { |s| [s, s.bytesize, s.frozen?, "é".frozen?] }
     end
 
     def pattern(h)
-      # padding padding padding padding padding padding padding padding padding
-      # padding padding padding padding padding padding padding padding padding
+      _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
       case h
       in { name: String => name, tags: [first, *rest] } if rest.any? then [name, first, rest]
       in [Integer | Float => n, *] then n
@@ -132,4 +126,23 @@ module Big
       # padding padding padding padding padding padding padding padding padding
       n
     end end
+
+  # a receiver with a jump of the block around it: the def alone does not parse
+  OBJ = Object.new
+  [1, 2].each do |x|
+    def (begin; next if x == 2; OBJ; end).jump
+      _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
+      [:jump, __LINE__]
+    end
+  end
+
+  # shareable_constant_value: literal
+  def self.constants_in_def
+    _pad = "padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding padding "
+    class << self
+      SHARED = ["a", "b"]
+    end
+    singleton_class::SHARED
+  end
+  # shareable_constant_value: none
 end

@@ -30,5 +30,6 @@ end
 p s.tail(2), s.method(:pattern).unbind.bind(s).call([1])
 ths = 4.times.map { |i| Thread.new { Big::Base.new(i).text.size } }
 p ths.map(&:value)
+p Big::OBJ.jump, Big.constants_in_def.frozen?
 class Object; def self.method_added(n) = (puts "added #{n}" if n == :ünïcode); end
 load File.join(__dir__, "lib_dropped_defs/big.rb")

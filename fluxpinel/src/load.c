@@ -481,8 +481,11 @@ static const char *fx_parse(const char *path, const char *real, char *buf, size_
 
 #define FX_DROP_MIN 200   /* the bytes of a body that is worth a second parse */
 
-static bool fx_flip_seen(const pm_node_t *n, void *data) {
-  if (PM_NODE_TYPE_P(n, PM_FLIP_FLOP_NODE)) *(int *)data = 1;
+/* What a parse of the def alone would not give back: a flip-flop has its place
+   among those of the file (fx_flip_bit), and the file sets
+   shareable_constant_value. */
+static bool fx_file_bound(const pm_node_t *n, void *data) {
+  if (PM_NODE_TYPE_P(n, PM_FLIP_FLOP_NODE) || PM_NODE_TYPE_P(n, PM_SHAREABLE_CONSTANT_NODE)) *(int *)data = 1;
   return !*(int *)data;
 }
 
@@ -498,10 +501,11 @@ static bool fx_defs_drop_visit(const pm_node_t *n, void *data) {
   if (!e) return false;
   while (e > s->start && (e[-1] == ' ' || e[-1] == '\t')) e--;
   if (e == s->start || e[-1] != '\n') return false;
-  /* a flip-flop has its place among those of the file (fx_flip_bit) */
-  int flip = 0;
-  pm_visit_node(d->body, fx_flip_seen, &flip);
-  if (flip) return false;
+  /* `def (begin; next; end).m`: the jump needs the block around the def */
+  if (d->receiver && PM_NODE_TYPE_P(d->receiver, PM_PARENTHESES_NODE)) return false;
+  int bound = 0;
+  pm_visit_node(d->body, fx_file_bound, &bound);
+  if (bound) return false;
   pm_node_destroy(&s->parser, d->body);
   d->body = NULL;
   d->base.flags |= FX_DEF_DROPPED;
