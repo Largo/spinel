@@ -1512,12 +1512,12 @@ static FxClass *fx_singleton_new(FxClass *base) {
 /* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
    have no such object, and this spares their values the search of fx_weak. */
 static uint64_t fx_singleton_ids[64];
+static uint64_t *fx_singleton_word(sp_int id) { return &fx_singleton_ids[(unsigned)id >> 6 & 63]; }
+static uint64_t fx_singleton_bit(sp_int id) { return (uint64_t)1 << ((unsigned)id & 63); }
 
 static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
-  uint64_t *ids = &fx_singleton_ids[(unsigned)v.cls_id >> 6 & 63];
-  const uint64_t bit = (uint64_t)1 << ((unsigned)v.cls_id & 63);
-  if (!create && !(*ids & bit)) return NULL;
+  if (!create && !(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) return NULL;
   const FxWeak *had = fx_weak_find(v.v.p);
   if (had && had->k) return had->k;
   if (!create) return NULL;
@@ -1539,7 +1539,10 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
     k->fast = 1;
   }
   fx_weak_at(v)->k = k;
-  *ids |= bit;
+  /* (a value of a subclass of String, Array or Hash comes with the id of the builtin class or with its own) */
+  *fx_singleton_word(v.cls_id) |= fx_singleton_bit(v.cls_id);
+  *fx_singleton_word(base->cls_id) |= fx_singleton_bit(base->cls_id);
+  *fx_singleton_word(base->inst_id) |= fx_singleton_bit(base->inst_id);
   return k;
 }
 
