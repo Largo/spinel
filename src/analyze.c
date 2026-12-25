@@ -45041,6 +45041,14 @@ static int splat_def_on_class_values(Compiler *c, const char *name) {
   }
   return 0;
 }
+/* The builtin whose class method the call `id` of `name` is on a constant (`File.basename(*a)`), NULL for a call no
+   constant makes or one a method of the program may answer */
+static const char *splat_class_recv(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver");
+  return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_name_is(nt, r, SYM_KERNEL) &&
+         !is_new_name(name) && !splat_def_on_class_values(c, name) ? const_recv_builtin_name(c, r) : NULL;
+}
 static int splat_find_name(const char *name) {
   return sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "rfind");
 }
@@ -45062,8 +45070,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      the name) */
   int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name);
   int r = nt_ref(nt, id, "receiver");
-  const char *on_class = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_name_is(nt, r, SYM_KERNEL) &&
-                         !is_new_name(name) && !splat_def_on_class_values(c, name) ? const_recv_builtin_name(c, r) : NULL;
+  const char *on_class = splat_class_recv(c, id, name);
   /* ...nor a reader it declares of the name */
   if (!kfn && !on_class && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
@@ -46334,13 +46341,19 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int blk = nt_ref(nt, id, "block");
   /* a dynamic send's arm (`public_send(*args)`) takes its counts from
      CRuby's tables, the block-carrying call's where there is a block */
-  int odyn = 0, spec = 0;
+  int odyn = 0, spec = 0, own_class = 0;
   int ctor_lo = 0;
   int ctor = range ? -1 : splat_constructor_arity(c, nt, id, cnm, &ctor_lo);
   if (range) { lo = range[0]; hi = range[1]; variadic = 0; spec = 1; }
   else if (ctor >= 0) { lo = ctor_lo; hi = ctor; variadic = 0; }
   else if (!splat_builtin_range(cnm, &lo, &hi, &variadic)) {
-    if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
+    /* (a builtin's class method, `File.basename(*a)` in the arm for the class of a send's receiver: its own counts,
+       which no instance method of the program's widens) */
+    if (blk < 0 && splat_class_recv(c, id, cnm) && splat_builtin_spec_range(c, id, cnm, &lo, &hi)) {
+      variadic = 0;
+      spec = own_class = 1;
+    }
+    else if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
     /* another builtin name the list above leaves out. A block-carrying
        call asks only where its block is a Method wrapper's `&__bam_b`
        (splat_bam_block), which each arm takes (fwd_blk below); another
@@ -46519,7 +46532,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      one argument, a C error, so the arms take each count, as they do for
      delete and count) */
   int str_any = variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  if (variadic != 2 && !kfn_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
+  if (variadic != 2 && !kfn_own && !own_class && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
       !splat_recv_is_builtin_subclass(c, id, cnm)) {
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
