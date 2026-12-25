@@ -38,3 +38,9 @@ end
 try { t = Encodings.conv("gr\xfc".b, "ISO-8859-1", "UTF-8"); [t, t.encoding] }
 try { t = Encodings.conv("abc".b, "ASCII-8BIT", "UTF-8"); [t, t.encoding] }
 try { t = Encodings.conv(latin, "ISO-8859-1", nil); [t, t.encoding, t.equal?(latin)] }
+
+[["gr\xfc", "ISO-8859-1"], ["a\0\xfc\0", "UTF-16LE"], ["\x93\xfa", "Shift_JIS"], ["\u00fc", "UTF-8"], ["\xff", "ASCII-8BIT"], ["", "UTF-16BE"]].each do |bytes, name|
+  try { Encodings.made(bytes, name).map { |t| [t, t.encoding, t.frozen?, t.encode("UTF-16BE").bytes] } }
+end
+(texts + ["\u{1f600}x".encode("UTF-16LE"), "\u{1f600}x".encode("UTF-32BE"), "a\u3042".encode("EUC-JP"), "\xff", "\x82".dup.force_encoding("Shift_JIS"),
+          "a".b.force_encoding("UTF-16LE"), "\x00\xd8a\x00".b.force_encoding("UTF-16LE")]).each { |s| try { Encodings.codepoints(s) } }

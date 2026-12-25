@@ -3,6 +3,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
+#include "sp_enc.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -925,8 +926,6 @@ void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
  * of the program answers UTF-8 (US-ASCII reads as UTF-8), ASCII-8BIT, or the
  * encoding its bytes carry the name of (sp_str_encoding_mode_of). */
 static sp_String *string(VALUE value);
-extern const char *sp_encoding_canon_name(const char *);
-extern int sp_enc_ascii_compat(const char *);
 extern const char *sp_str_encode(const char *,int,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal,sp_RbVal);
 static struct sp_cext_encoding encodings[]={
 #include "sp_encoding_list.h"
@@ -1010,19 +1009,17 @@ VALUE rb_enc_associate_index(VALUE value,int index) {
     return rb_enc_associate(value,encoding);
 }
 VALUE rb_utf8_str_new_cstr(const char *bytes) { return rb_utf8_str_new(bytes,(long)strlen(bytes)); }
-/* whether a new String of these bytes in this encoding (NULL is binary) is binary; raises for one it cannot hold */
-static int new_str_binary(const char *bytes,long length,rb_encoding *encoding) {
+/* the mode (SP_STR_*) of a new String of these bytes in this encoding (NULL is binary); raises for one it cannot hold */
+static int new_str_mode(const char *bytes,long length,rb_encoding *encoding) {
     /* not answered as UTF-8: a String carries no US-ASCII mark, and these bytes would then decode */
     if(encoding==usascii && bytes)
         for(long i=0;i<length;i++)
             if((unsigned char)bytes[i]>=0x80)rb_raise(rb_eArgError,"a US-ASCII String of non-ASCII bytes is not supported");
     if(length<0)rb_raise(rb_eArgError,"negative string size");
-    if(encoding && encoding!=ascii8bit && encoding!=utf8 && encoding!=usascii)
-        rb_raise(rb_eArgError,"unsupported C extension encoding");
-    return !encoding || encoding==ascii8bit;
+    return !encoding || encoding==ascii8bit ? SP_STR_BINARY : encoding==usascii ? SP_STR_UTF8 : sp_encoding_mode_of_name(encoding->name);
 }
-/* A String holds UTF-8 or bytes: text in UTF-16 or ISO-8859-1 becomes the same
- * text in UTF-8, which an encode to UTF-8 afterwards leaves as it is. A lone
+/* In an interpreter text in UTF-16 or ISO-8859-1 becomes the same text in
+ * UTF-8, which an encode to UTF-8 afterwards leaves as it is. A lone
  * surrogate becomes U+FFFD. */
 static size_t utf8_put(char *out,unsigned int cp) {
     if(cp<0x80) { out[0]=(char)cp;return 1; }
@@ -1055,8 +1052,8 @@ static VALUE str_new_transcoded(const char *bytes,long length,rb_encoding *encod
     return v;
 }
 VALUE rb_enc_str_new(const char *bytes,long length,rb_encoding *encoding) {
-    if(encoding==latin1 || encoding==utf16le || encoding==utf16be)return str_new_transcoded(bytes,length,encoding);
-    return cext_str_new(bytes,length,new_str_binary(bytes,length,encoding));
+    if(sp_cext_live && (encoding==latin1 || encoding==utf16le || encoding==utf16be))return str_new_transcoded(bytes,length,encoding);
+    return string_like(bytes,length,new_str_mode(bytes,length,encoding));
 }
 const char *rb_enc_name(rb_encoding *encoding) { return encoding->name; }
 int rb_enc_mbmaxlen(rb_encoding *encoding) {
@@ -1080,15 +1077,29 @@ static unsigned int utf8_codepoint(const unsigned char *p,const unsigned char *e
     if(cp<least[n] || cp>0x10ffff || (cp>=0xd800 && cp<=0xdfff))return 0xffffffffu;
     *length=n;return cp;
 }
+/* the same for the encodings past those: a Unicode one's character, the bytes of any other's as a number */
+static unsigned int wide_codepoint(const unsigned char *p,size_t size,int *length,rb_encoding *encoding) {
+    sp_enc_rd reader;
+    sp_tc_state state={0},from={0};
+    if(!sp_enc_reader(encoding->name,&reader))rb_raise(rb_eNotImpError,"%s codepoints are not supported",encoding->name);
+    int n=sp_enc_char_len(&reader,&state,p,size);
+    if(n<=0)return 0xffffffffu;
+    uint32_t cp=0;
+    if(reader.unicode) {
+        int el,ag;
+        if(reader.e.dec(&reader.e,&from,p,size,&cp,&el,&ag)<=0 || cp==SP_TC_NONE)return 0xffffffffu;
+    } else for(int i=0;i<n;i++)cp=cp<<8|p[i];
+    *length=n;return cp;
+}
 unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *length,rb_encoding *encoding) {
     if(e<=p)rb_raise(rb_eArgError,"empty string");
     const unsigned char *u=(const unsigned char *)p;
     unsigned int cp;
     int n=1;
     if(encoding==utf8)cp=utf8_codepoint(u,(const unsigned char *)e,&n);
-    else if(encoding==ascii8bit)cp=u[0];
     else if(encoding==usascii)cp=u[0]<0x80 ? u[0] : 0xffffffffu;
-    else rb_raise(rb_eArgError,"%s codepoints are not supported",encoding->name);
+    else if(rb_enc_mbmaxlen(encoding)==1)cp=u[0];
+    else cp=wide_codepoint(u,(size_t)(e-p),&n,encoding);
     if(cp==0xffffffffu)rb_raise(rb_eArgError,"invalid byte sequence in %s",encoding->name);
     if(length)*length=n;
     return cp;
@@ -1101,9 +1112,7 @@ VALUE rb_str_new_frozen(VALUE value) {
     return rb_str_freeze(string_like(src->data,(long)src->len,sp_str_encoding_mode_of(src->data)));
 }
 VALUE rb_enc_interned_str(const char *bytes,long len,rb_encoding *encoding) {
-    sp_String *str=cext_str_alloc(bytes,len,len,new_str_binary(bytes,len,encoding));
-    sp_String_freeze(str);
-    return sp_cext_value(sp_box_obj(str,SP_BUILTIN_STRBUF));
+    return rb_str_freeze(string_like(bytes,len,new_str_mode(bytes,len,encoding)));
 }
 VALUE rb_enc_interned_str_cstr(const char *bytes,rb_encoding *encoding) {
     return rb_enc_interned_str(bytes,(long)strlen(bytes),encoding);

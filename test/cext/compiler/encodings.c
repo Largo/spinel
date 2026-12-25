@@ -30,6 +30,21 @@ static VALUE conv(VALUE self, VALUE s, VALUE from, VALUE to) {
     return rb_str_conv_enc(s, NIL_P(from) ? NULL : rb_to_encoding(from), NIL_P(to) ? NULL : rb_to_encoding(to));
 }
 static VALUE export(VALUE self, VALUE s, VALUE to) { return rb_str_export_to_enc(s, rb_to_encoding(to)); }
+static VALUE made(VALUE self, VALUE bytes, VALUE name) {
+    rb_encoding *e = rb_to_encoding(name);
+    return rb_ary_new_from_args(3, rb_enc_str_new(RSTRING_PTR(bytes), RSTRING_LEN(bytes), e), rb_enc_interned_str(RSTRING_PTR(bytes), RSTRING_LEN(bytes), e),
+                                rb_external_str_new_with_enc(RSTRING_PTR(bytes), RSTRING_LEN(bytes), e));
+}
+static VALUE codepoints(VALUE self, VALUE s) {
+    VALUE out = rb_ary_new();
+    const char *p = RSTRING_PTR(s), *e = RSTRING_END(s);
+    while (p < e) {
+        int n = 0;
+        rb_ary_push(out, UINT2NUM(rb_enc_codepoint_len(p, e, &n, rb_enc_get(s))));
+        p += n;
+    }
+    return out;
+}
 
 void Init_encodings(void) {
     VALUE m = rb_define_module("Encodings");
@@ -43,4 +58,6 @@ void Init_encodings(void) {
     rb_define_module_function(m, "encode", encode, 2);
     rb_define_module_function(m, "conv", conv, 3);
     rb_define_module_function(m, "export", export, 2);
+    rb_define_module_function(m, "made", made, 2);
+    rb_define_module_function(m, "codepoints", codepoints, 1);
 }
