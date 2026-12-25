@@ -900,13 +900,17 @@ build/cext/sp_cext_thread.o: lib/sp_cext_thread.c lib/sp_cext.h $(CEXT_HDRS) $(R
 	@mkdir -p build/cext
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
 
+build/cext/sp_cext_io.o: lib/sp_cext_io.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
+
 build/cext/sp_cext_exc.o: lib/sp_cext_exc.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
 build/cext/sp_exc.o: lib/sp_exc.c $(RT_HDRS) $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) build/cext/sp_poly_cold.o build/cext/sp_gc.o build/cext/sp_exc.o build/cext/sp_cext.o build/cext/sp_cext_exc.o build/cext/sp_cext_bridge.o build/cext/sp_cext_api.o build/cext/sp_cext_thread.o $(PLATFORM_OBJ)
+lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) build/cext/sp_poly_cold.o build/cext/sp_gc.o build/cext/sp_exc.o build/cext/sp_cext.o build/cext/sp_cext_exc.o build/cext/sp_cext_bridge.o build/cext/sp_cext_api.o build/cext/sp_cext_thread.o build/cext/sp_cext_io.o $(PLATFORM_OBJ)
 	@rm -f $@
 	$(AR_DET) ar rcs $@ $^
 cext-gc-test: lib/libspinel_cext_rt.a
@@ -5286,7 +5290,7 @@ build/cext-mt/%.o: lib/%.c $(RT_HDRS) lib/sp_cext.h $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -DSP_CEXT -Iinclude -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
 
-CEXT_MT_MEMBERS = $(RT_MEMBERS) sp_cext sp_cext_exc sp_cext_bridge sp_cext_api sp_cext_thread
+CEXT_MT_MEMBERS = $(RT_MEMBERS) sp_cext sp_cext_exc sp_cext_bridge sp_cext_api sp_cext_thread sp_cext_io
 lib/libspinel_cext_rt_mt.a: $(RE_MT_OBJ) $(addprefix build/cext-mt/,$(addsuffix .o,$(CEXT_MT_MEMBERS))) $(PLATFORM_MT_OBJ)
 	$(AR_DET) ar rcs $@ $^
 
