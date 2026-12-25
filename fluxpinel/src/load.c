@@ -1553,6 +1553,19 @@ static int fx_gem_known(const char *name) {
   for (sp_int i = 0; n && lp && i < lp->len; i++)
     for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
+  /* a gem that is installed: ROOT/gems/NAME-VERSION in a directory of the
+     gems. A require finds its files there (fx_gem_lib_find). */
+  for (const char *r = n && fx_gems ? fx_gem_roots() : ""; *r;) {
+    size_t rn = strcspn(r, ":");
+    char dir[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/gems", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));)
+      found = !strncmp(e->d_name, name, n) && e->d_name[n] == '-' && isdigit((unsigned char)e->d_name[n + 1]);
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
   return 0;
 }
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */

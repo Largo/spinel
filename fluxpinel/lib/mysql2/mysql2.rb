@@ -13,8 +13,8 @@
 #   as #each asks for them.
 # - The collector does not close a connection or a statement that is never
 #   closed.
-# - A statement reads a column that is no number as text and casts it as a
-#   query does, so a DECIMAL of scale 0 is an Integer there too.
+# - A String is UTF-8 or binary in spinel, so a connection in another
+#   character set (`encoding: "latin1"`) answers binary Strings.
 # - Result#server_flags answers false for each flag.
 # - `LOAD DATA LOCAL INFILE` reads the file through the library's own
 #   handler, with no check of the path against the statement.
@@ -41,6 +41,7 @@ module Mysql2
     end
 
     # A pointer is a :long: the address, with 0 for NULL.
+    ffi_func :mysql_server_init, [:int, :long, :long], :int
     ffi_func :mysql_get_client_info, [], :str
     ffi_func :mysql_get_client_version, [], :long
     ffi_func :mysql_init, [:long], :long
@@ -103,6 +104,10 @@ module Mysql2
     ffi_func :mysql_stmt_sqlstate, [:long], :str
     ffi_func :mysql_stmt_insert_id, [:long], :uint64
     ffi_func :mysql_stmt_affected_rows, [:long], :uint64
+
+    # mysql_library_init of the C API: the character sets, which
+    # mysql_escape_string reads with no connection
+    mysql_server_init(0, 0, 0)
 
     # The kinds of get_int and put_int
     INT8 = 1
@@ -245,6 +250,11 @@ module Mysql2
         Encoding::BINARY
       end
 
+      # The name of the value in a TypeError of CRuby
+      def type_name(value)
+        value.nil? || value == true || value == false ? value.inspect : value.class.to_s
+      end
+
       # An unsigned 64-bit number that came back as a signed one
       def unsigned(number) = number < 0 ? number + (1 << 64) : number
 
@@ -297,7 +307,7 @@ module Mysql2
     class << self
       # The String with the characters that end a literal of SQL escaped
       def escape(string)
-        raise TypeError, "wrong argument type #{string.class} (expected String)" unless string.is_a?(String)
+        raise TypeError, "wrong argument type #{LibMySQL.type_name(string)} (expected String)" unless string.is_a?(String)
 
         escape_with(string) { |to, from, size| LibMySQL.mysql_escape_string(to, from, size) }
       end
@@ -340,7 +350,7 @@ module Mysql2
     end
 
     def escape(string)
-      raise TypeError, "wrong argument type #{string.class} (expected String)" unless string.is_a?(String)
+      raise TypeError, "wrong argument type #{LibMySQL.type_name(string)} (expected String)" unless string.is_a?(String)
 
       address = handle
       self.class.escape_with(string) { |to, from, size| LibMySQL.mysql_real_escape_string(address, to, from, size) }
@@ -612,7 +622,7 @@ module Mysql2
       lib = LibMySQL
       address = handle
       raise Mysql2::Error, "This connection is still waiting for a result, try again once you have the result" if @active
-      raise TypeError, "wrong argument type #{sql.class} (expected String)" unless sql.is_a?(String)
+      raise TypeError, "wrong argument type #{LibMySQL.type_name(sql)} (expected String)" unless sql.is_a?(String)
 
       @current_query_options = options
       sent = lib.with_cstrings(sql) { |text| lib.mysql_send_query(address, text, sql.bytesize) }
@@ -701,7 +711,7 @@ module Mysql2
       end
 
       def time_of_day(raw)
-        match = /\A-?(\d+):(\d+):(\d+)(?:\.(\d+))?/.match(raw) or return
+        match = /\A(\d+):(\d+):(\d+)(?:\.(\d+))?/.match(raw) or return
         localize(Time.public_send(@database_timezone, 2000, 1, 1, match[1].to_i, match[2].to_i, match[3].to_i,
                                   microseconds(match[4])))
       end
@@ -895,7 +905,7 @@ module Mysql2
 
   class Statement
     def initialize(client, sql) # :nodoc:
-      raise TypeError, "wrong argument type #{sql.class} (expected String)" unless sql.is_a?(String)
+      raise TypeError, "wrong argument type #{LibMySQL.type_name(sql)} (expected String)" unless sql.is_a?(String)
 
       lib = LibMySQL
       @client = client
@@ -1050,17 +1060,18 @@ module Mysql2
         lib.put_int(bind + lib::BIND_BUFFER_TYPE, lib::INT32, lib::TYPE_DOUBLE)
         lib.put_int(bind + lib::BIND_BUFFER, lib::INT64, buffer)
       when String then bind_string(bind, lib::TYPE_STRING, value, blocks)
-      when Symbol then bind_string(bind, lib::TYPE_STRING, value.to_s, blocks)
       when Time, DateTime then bind_time(bind, lib::TYPE_DATETIME, value, blocks, true)
       when Date then bind_time(bind, lib::TYPE_DATE, value, blocks, false)
       when BigDecimal then bind_string(bind, lib::TYPE_NEWDECIMAL, value.to_s, blocks)
       else
-        raise TypeError, "wrong argument type #{value.class} (expected a value that MySQL can bind)"
+        # the extension binds no value for any other class, and the server reads NULL
+        lib.put_int(bind + lib::BIND_BUFFER_TYPE, lib::INT32, lib::TYPE_NULL)
       end
     end
 
-    # The rows of the stored result: an Integer or a Float for a column of
-    # numbers, and the text of the value for every other one
+    # The rows of the stored result: an Integer, a Float or a BigDecimal for a
+    # column of numbers, and the text of the value for every other one, which
+    # Result casts as it casts the text of a query
     def fetch_rows(address, columns)
       lib = LibMySQL
       blocks = []
@@ -1077,6 +1088,8 @@ module Mysql2
             [column.flags & lib::UNSIGNED_FLAG != 0 ? :unsigned : :integer, lib::TYPE_LONGLONG, 8]
           when lib::TYPE_FLOAT then [:float, lib::TYPE_FLOAT, 8]
           when lib::TYPE_DOUBLE then [:double, lib::TYPE_DOUBLE, 8]
+          when lib::TYPE_DECIMAL, lib::TYPE_NEWDECIMAL then [:decimal, lib::TYPE_STRING, column.max_length + 1]
+          when lib::TYPE_TIME then [:time, lib::TYPE_STRING, column.max_length + 1]
           else [:text, lib::TYPE_STRING, column.max_length + 1]
           end
         buffer = allocate(blocks, size)
@@ -1105,6 +1118,8 @@ module Mysql2
           when :unsigned then lib.unsigned(lib.get_int(buffer, lib::INT64))
           when :float then lib.get_float(buffer, lib::FLOAT32)
           when :double then lib.get_float(buffer, lib::FLOAT64)
+          when :decimal then BigDecimal(lib.read_bytes(buffer, lib.get_int(state, lib::INT64)))
+          when :time then lib.read_bytes(buffer, lib.get_int(state, lib::INT64)).delete_prefix("-")
           else lib.read_bytes(buffer, lib.get_int(state, lib::INT64))
           end
         end
