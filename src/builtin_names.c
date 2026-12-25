@@ -3444,13 +3444,22 @@ static int encoding_group_bit(const char *canon) {
       if (sp_streq(g[k][i], canon)) return 2 << k;
   return 0;
 }
+/* bit 64: an encoding past UTF-8, BINARY and US-ASCII, or two of an open
+   mode: a File opened with it converts or carries its name */
+static int encoding_foreign_bit(const char *canon) {
+  return sp_streq(canon, "UTF-8") || sp_streq(canon, "ASCII-8BIT") || sp_streq(canon, "US-ASCII") ? 0 : 64;
+}
 int encoding_const_group(const char *nm) {
   const char *en = encoding_const_name(nm);
-  return en ? encoding_group_bit(en) : 0;
+  return en ? encoding_group_bit(en) | encoding_foreign_bit(en) : 0;
 }
 int encoding_text_groups(const char *s) {
   int bits = 0;
   if (!s) return 0;
+  const char *first = NULL, *whole = s;
+  /* (a text mode reads CRLF as "\n") */
+  if ((*s == 'r' || *s == 'w' || *s == 'a') && s[strspn(s, "rwa+bt")] <= ':' && memchr(s, 't', strspn(s, "rwa+bt"))
+      && (!s[strspn(s, "rwa+bt")] || s[strspn(s, "rwa+bt")] == ':')) bits |= 64;
   while (*s) {
     /* a name alone, or a part of an open mode ("r:Shift_JIS:UTF-8", "BOM|UTF-8") */
     size_t n = strcspn(s, ":|");
@@ -3466,9 +3475,16 @@ int encoding_text_groups(const char *s) {
           if (y == '-' || y == '.') y = '_';
           if (x != y) break;
         }
-        if (i == n && !a[i]) { bits |= encoding_group_bit(enc_const_names[k][1]); break; }
+        if (i == n && !a[i]) {
+          const char *canon = enc_const_names[k][1];
+          bits |= encoding_group_bit(canon) | encoding_foreign_bit(canon);
+          if (first && !sp_streq(first, canon)) bits |= 64;
+          first = canon;
+          break;
+        }
       }
     }
+    if (n == 3 && s[n] == '|' && (s == whole || s[-1] == ':') && !strncasecmp(s, "BOM", 3)) bits |= 64;
     s += n;
     if (*s) s++;
   }

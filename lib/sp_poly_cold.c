@@ -14369,6 +14369,7 @@ const char *sp_File_pread_or_nil(sp_File *f, sp_int len, sp_int off) {
 const char *sp_File_read(sp_File *f) {
   SP_GC_ROOT(f);   /* `IO.for_fd(fd).read` holds the handle nowhere else */
   sp_io_check_readable(f);
+  if (SP_IO_ENC(f)) return sp_io_enc_p->read(f);
   if (SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) return sp_File_read_timed(f, -1);
   if (!sp_io_wait_readable(f)) {   /* nothing came in the terminal's VTIME: "", as at the end */
     char *r = sp_str_alloc(0); r[0] = 0; sp_str_set_len(r, 0);
@@ -14395,6 +14396,7 @@ const char *sp_File_read_n(sp_File *f, sp_int n) {
   if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
   sp_io_check_readable(f);
   if (n == 0) return sp_str_empty_binary();
+  sp_io_check_bytes(f);
   if (SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) return sp_File_read_timed(f, n);
   if (!sp_io_wait_readable(f)) return NULL;
   char *r = sp_str_alloc((size_t)n);

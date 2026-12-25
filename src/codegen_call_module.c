@@ -396,12 +396,64 @@ static int kwh_read_encoding(const NodeTable *nt, int kwh) {
 /* File.open / File.new's operands, as the open arm reads them: the path,
    the mode node (mode: or the second positional), the mode spelled as a
    String (str_mode, -1 for "r"), the permission bits (-1 for none), how the
-   mode is decided (int_mode: a flag word; poly_mode: at run time), and the
-   encoding: a literal one (enc_lit, KWH_ENC_*) or the node read at run time
-   (enc_rt, -1 for none). */
+   mode is decided (int_mode: a flag word; poly_mode: at run time), the
+   literal encoding (enc_lit, KWH_ENC_*), and the options hash when it has
+   more to say than these (opts, -1 for none): the runtime reads it then
+   (lib/sp_io_enc.c), with the mode and the bits given beside it. */
 typedef struct {
-  int path, mode, str_mode, perm, int_mode, poly_mode, enc_lit, enc_rt;
+  int path, mode, str_mode, perm, int_mode, poly_mode, enc_lit, opts;
 } FileOpenSite;
+
+/* Whether an options hash names only what the plain open, read and write
+   below do: the keys in `known` (NULL-ended) and an encoding that converts
+   nothing, UTF-8 or BINARY by a literal. Every other hash -- another
+   encoding, one known at run time, newline:, invalid:, a `**` -- is read by
+   the runtime. */
+static int io_opts_plain(const NodeTable *nt, int kwh, const char *const *known) {
+  int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
+  int mode_enc = 0, named = 0;
+  for (int i = 0; i < en; i++) {
+    int k = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+    int v = k >= 0 ? nt_ref(nt, els[i], "value") : -1;
+    const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+    if (!kn || v < 0) return 0;
+    int listed = 0;
+    for (int j = 0; known[j]; j++) if (sp_streq(kn, known[j])) listed = 1;
+    if (listed) {
+      const char *ms = sp_streq(kn, "mode") && nt_kind(nt, v) == NK_StringNode ? nt_str(nt, v, "content") : NULL;
+      if (ms && strchr(ms, ':')) mode_enc = 1;
+      continue;
+    }
+    int in = sp_streq(kn, "internal_encoding");
+    if (!in && !sp_streq(kn, "encoding") && !sp_streq(kn, "external_encoding")) return 0;
+    int e = kwh_enc_value(nt, v);
+    if (e == KWH_ENC_NONE || (in && e == KWH_ENC_BINARY)) return 0;
+    named = 1;
+  }
+  return !(mode_enc && named);   /* (CRuby's "encoding specified twice") */
+}
+static const char *const io_opts_mode_perm[] = { "mode", "perm", NULL };
+
+/* `fn(path, ...)` with an options hash: the operands into rooted temporaries
+   in source order, the hash boxed. The path is _tN, the hash _tN_o. */
+static int emit_io_opts_head(Compiler *c, int path, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ const char *_t%d = ", t); emit_path_expr(c, path, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", t);
+  return t;
+}
+static void emit_io_opts_hash(Compiler *c, int kwh, int t, Buf *b) {
+  buf_printf(b, "sp_RbVal _t%d_o = ", t); emit_boxed(c, kwh, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_o); ", t);
+}
+/* an offset or a length, nil for none given: sp_oint _tN_<s> */
+static void emit_io_opts_int(Compiler *c, int n, int t, const char *s, Buf *b) {
+  buf_printf(b, "sp_oint _t%d_%s = ", t, s);
+  if (n < 0) buf_puts(b, "sp_oint_nil()");
+  else if (repr_as_ty(c, n) == TY_NIL) { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, n, b); buf_puts(b, "); sp_oint_nil(); })"); }
+  else emit_oint_expr(c, n, TY_INT, b);
+  buf_puts(b, "; ");
+}
 
 /* The permission bits, an sp_oint (nil is CRuby's default) */
 static void emit_perm_expr(Compiler *c, int n, Buf *b) {
@@ -442,14 +494,17 @@ static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
   }
 }
 
-/* The open with its encoding: one read at run time is read after the
-   open, which is rooted while boxing the value allocates. */
+/* The open with its encoding and options. */
 static void emit_file_open_enc(Compiler *c, const FileOpenSite *s, Buf *b) {
-  if (s->enc_rt >= 0) {
-    int te = ++g_tmp;
-    buf_printf(b, "({ sp_File *_t%d = ", te); emit_file_open(c, s, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_File_with_enc_val(_t%d, ", te, te);
-    emit_boxed(c, s->enc_rt, b); buf_puts(b, "); })");
+  if (s->opts >= 0) {
+    int t = emit_io_opts_head(c, s->path, b);
+    buf_printf(b, "sp_RbVal _t%d_m = ", t);
+    if (s->mode >= 0) emit_boxed(c, s->mode, b); else buf_puts(b, "sp_box_nil()");
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_m); sp_oint _t%d_p = ", t, t);
+    if (s->perm >= 0) emit_perm_expr(c, s->perm, b); else buf_puts(b, "sp_oint_nil()");
+    buf_puts(b, "; ");
+    emit_io_opts_hash(c, s->opts, t, b);
+    buf_printf(b, "sp_File_open_opts(_t%d, _t%d_m, _t%d_p, _t%d_o); })", t, t, t, t);
   }
   else {
     if (s->enc_lit) buf_puts(b, "sp_File_with_enc(");
@@ -524,9 +579,12 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (!is_bin && argc >= 2 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
           int enc = kwh_read_encoding(nt, argv[argc - 1]);
           if (enc == KWH_ENC_NONE) {
-            unsupported_feature(c, id, "File.read with options other than an "
-                                "encoding (UTF-8 or BINARY) is not supported");
-            buf_puts(b, "\"\"");
+            if (argc > 4) break;
+            int t = emit_io_opts_head(c, argv[0], b);
+            emit_io_opts_int(c, argc >= 3 ? argv[1] : -1, t, "l", b);
+            emit_io_opts_int(c, argc >= 4 ? argv[2] : -1, t, "a", b);
+            emit_io_opts_hash(c, argv[argc - 1], t, b);
+            buf_printf(b, "sp_file_read_opts(_t%d, _t%d_l, _t%d_a, _t%d_o); })", t, t, t, t);
             return 1;
           }
           read_bin = enc == KWH_ENC_BINARY;
@@ -702,6 +760,15 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
            mode and perm. */
         if ((argc == 3 || argc == 4) && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
           int kwh = argv[argc - 1];
+          if (!io_opts_plain(nt, kwh, io_opts_mode_perm)) {
+            int t = emit_io_opts_head(c, argv[0], b);
+            buf_printf(b, "const char *_t%d_s = ", t); emit_to_s_expr(c, argv[1], b);
+            buf_printf(b, "; SP_GC_ROOT_STR(_t%d_s); ", t);
+            emit_io_opts_int(c, argc == 4 ? argv[2] : -1, t, "a", b);
+            emit_io_opts_hash(c, kwh, t, b);
+            buf_printf(b, "sp_file_write_opts(_t%d, _t%d_s, _t%d_a, _t%d_o); })", t, t, t, t);
+            return 1;
+          }
           int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
           int mv = -1, pv = -1;
           for (int i = 0; i < en; i++) {
@@ -710,12 +777,6 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
             if (kn && sp_streq(kn, "mode")) mv = v;
             else if (kn && sp_streq(kn, "perm")) pv = v;
-            else if (!kn || !(sp_streq(kn, "encoding") || sp_streq(kn, "external_encoding") ||
-                              sp_streq(kn, "internal_encoding")) ||
-                     kwh_enc_value(nt, v) == KWH_ENC_NONE) {
-              unsupported_feature(c, id, "File.write with options other than mode:, perm: "
-                                  "and an encoding (UTF-8 or BINARY) is not supported");
-            }
           }
           /* a nil OFFSET is "no offset", as in the three-argument form: the
              options then apply to a plain write */
@@ -843,13 +904,27 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         /* File.readlines(path[, sep][, chomp: true]) (#2820) */
         int csep = -1, pos[2], np = 0;
         Buf chomp; memset(&chomp, 0, sizeof chomp);
+        int opts = -1;
         for (int ki = 1; ki < argc; ki++) {
           NodeKind kk = nt_kind(nt, argv[ki]);
           if (kk == NK_KeywordHashNode) {
+            static const char *const known[] = { "chomp", NULL };
+            if (!io_opts_plain(nt, argv[ki], known) || kwh_read_encoding(nt, argv[ki]) == KWH_ENC_BINARY) { opts = argv[ki]; continue; }
             int cv = struct_kwarg_value(c, argv[ki], "chomp");
             emit_kw_flag(c, cv, &chomp);
           }
           else { csep = argv[ki]; if (np < 2) pos[np++] = argv[ki]; }
+        }
+        if (opts >= 0) {
+          int t = emit_io_opts_head(c, argv[0], b);
+          for (int k = 0; k < 2; k++) {
+            buf_printf(b, "sp_RbVal _t%d_%d = ", t, k);
+            if (k < np) emit_boxed(c, pos[k], b); else buf_puts(b, "sp_box_nil()");
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_%d); ", t, k);
+          }
+          emit_io_opts_hash(c, opts, t, b);
+          buf_printf(b, "sp_file_readlines_opts(_t%d, %d, _t%d_0, _t%d_1, _t%d_o); })", t, np, t, t, t);
+          free(chomp.p); return 1;
         }
         /* a limit, a nil separator or a boxed argument is read as IO#readlines reads it */
         if (np == 2 || (np == 1 && (!ty_is_string(repr_as_ty(c, csep)) || repr_of(c, csep).kind == RK_BOXED))) {
@@ -901,19 +976,21 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       /* a literal `encoding:` or `external_encoding:` of UTF-8 or BINARY is
          the handle's, whatever Encoding.default_external is */
-      FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
+      FileOpenSite fo = { .path = argv[0], .enc_lit = KWH_ENC_NONE, .opts = -1 };
       if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0) {
         int ev = kwh_lookup(nt, argv[argc - 1], "external_encoding");
         if (ev < 0 && kwh_lookup(nt, argv[argc - 1], "internal_encoding") < 0) ev = kwh_lookup(nt, argv[argc - 1], "encoding");
         fo.enc_lit = kwh_enc_value(nt, ev);
-        /* a variable, a constant or another literal is read at run time
-           (sp_File_with_enc_val); reading one runs no code, so the order of
-           the open and the read does not show (a read that raises, an unset
-           class variable's, runs code, so the call's operand order raises
-           it before the open: operand_raises) */
-        NodeKind evk = ev >= 0 ? nt_kind(nt, ev) : NK_ProgramNode;
-        if (!fo.enc_lit && (repr_var_read_kind(evk) || evk == NK_StringNode)) fo.enc_rt = ev;
+        const char *pm = argc >= 3 && nt_kind(nt, argv[1]) == NK_StringNode ? nt_str(nt, argv[1], "content") : NULL;
+        if (!io_opts_plain(nt, argv[argc - 1], io_opts_mode_perm) ||
+            (pm && strchr(pm, ':') && (fo.enc_lit || kwh_lookup(nt, argv[argc - 1], "internal_encoding") >= 0)) ||
+            (argc >= 3 && kwh_lookup(nt, argv[argc - 1], "mode") >= 0)) {
+          fo.opts = argv[argc - 1];
+          fo.mode = argc >= 3 ? argv[1] : -1;
+          fo.perm = argc >= 4 ? argv[2] : -1;
+        }
       }
+      if (fo.opts < 0) {
       if (argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0)
         kw_mode = struct_kwarg_value(c, argv[argc - 1], "mode");
       /* the mode is the `mode:` keyword's value or the second positional;
@@ -941,6 +1018,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          sp_poly_arg_str_chk and raised "no implicit conversion of Integer
          into String" for the flag word CRuby accepts (#4596). */
       fo.poly_mode = mnode >= 0 && !fo.int_mode && repr_of(c, mnode).kind == RK_BOXED;
+      }
       if (block < 0) {
         emit_file_open_enc(c, &fo, b);
         return 1;

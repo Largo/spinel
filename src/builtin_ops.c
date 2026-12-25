@@ -2205,7 +2205,13 @@ static const BuiltinOp bop_rows[] = {
     BOP_K(TY_POLY) | BOP_K(TY_STRING) | BOP_K(TY_NIL), 0, BOPF_SELF },
   { TY_IO, "set_encoding",   2,   2, BF_NONE, TY_IO,      BOPE_TEMPLATE, "sp_File_set_encoding($r, $b0, $b1)",
     BOP_K(TY_POLY) | BOP_K(TY_STRING) | BOP_K(TY_NIL), BOP_K(TY_POLY) | BOP_K(TY_STRING) | BOP_K(TY_NIL), BOPF_SELF },
-  { TY_IO, "set_encoding",   1,   2, BF_NONE, TY_IO,      BOPE_NONE, NULL, 0, 0, BOPF_SELF },  /* options: not yet */
+  /* (options: the hash is the last operand) */
+  { TY_IO, "set_encoding",   2,   2, BF_NONE, TY_IO,      BOPE_TEMPLATE, "sp_File_set_encoding_opts($r, $b0, $b1, sp_box_nil())",
+    BOP_K(TY_POLY) | BOP_K(TY_STRING) | BOP_K(TY_NIL), 0, BOPF_SELF },
+  { TY_IO, "set_encoding",   3,   3, BF_NONE, TY_IO,      BOPE_TEMPLATE, "sp_File_set_encoding_opts($r, $b0, $b1, $b2)",
+    BOP_K(TY_POLY) | BOP_K(TY_STRING) | BOP_K(TY_NIL), 0, BOPF_SELF },
+  { TY_IO, "set_encoding",   1,   3, BF_NONE, TY_IO,      BOPE_NONE, NULL, 0, 0, BOPF_SELF },
+  { TY_IO, "set_encoding_by_bom", 0, 0, BF_ANY, TY_POLY,  BOPE_TEMPLATE, "sp_File_set_encoding_by_bom($r)", 0, 0, BOPF_MAY_NIL },
   { TY_IO, "autoclose?",     0,   0, BF_ANY, TY_BOOL,     BOPE_TEMPLATE, "sp_File_autoclose_p($r)", TY_UNKNOWN },
   { TY_IO, "autoclose?",     0, 127, BF_ANY, TY_BOOL,     BOPE_NONE },
   { TY_IO, "==",             0, 127, BF_ANY, TY_BOOL,     BOPE_NONE },
@@ -2275,6 +2281,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "reopen",         1, 127, BF_ANY, TY_IO,       BOPE_TEMPLATE, "sp_File_reopen_io($r, $e0)", BOP_K(TY_IO) },
   { TY_IO, "reopen",         0, 127, BF_ANY, TY_IO,       BOPE_NONE },
   { TY_IO, "external_encoding", 0, 0, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "sp_File_external_encoding($r)", 0, 0, BOPF_MAY_NIL },  /* an Encoding or nil */
+  { TY_IO, "internal_encoding", 0, 0, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "sp_File_internal_encoding($r)", 0, 0, BOPF_MAY_NIL },
   { TY_IO, "stat",           0,   0, BF_ANY, TY_IO,       BOPE_TEMPLATE, "sp_io_stat_handle($r)", TY_UNKNOWN },
   { TY_IO, "stat",           0, 127, BF_ANY, TY_IO,       BOPE_NONE },
   { TY_IO, "lstat",          0,   0, BF_ANY, TY_IO,       BOPE_TEMPLATE, "sp_file_lstat_handle(sp_File_path($r))", TY_UNKNOWN },

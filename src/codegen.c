@@ -29085,9 +29085,14 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
     if (enc_const_path(nt, i)) g_cgp.tc_groups |= encoding_const_group(nm);
     if (nm && sp_streq(nm, "Converter")) g_cgp.tc_converts = 1;
   }
+  else if (k == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && (sp_streq(nm, "File") || sp_streq(nm, "IO"))) g_cgp.tc_io = 1;
+  }
   else if (k == NK_CallNode) {
     const char *nm = nt_str(nt, i, "name");
     if (!nm) return;
+    if (sp_streq(nm, "set_encoding") || sp_streq(nm, "open") || sp_streq(nm, "reopen")) g_cgp.tc_io = 1;
     int conv = sp_streq(nm, "encode") || sp_streq(nm, "encode!") || sp_streq(nm, "chr");
     int names = conv || sp_streq(nm, "force_encoding") || sp_streq(nm, "set_encoding") || sp_streq(nm, "find");
     if (!names) return;
@@ -34639,6 +34644,8 @@ static void emit_entry_startup(Compiler *c, Buf *body) {
     for (int k = 0; k < 5; k++)
       if (g_cgp.tc_groups & (2 << k)) buf_printf(body, "    sp_tc_use_%s();\n", G[k]);
   }
+  /* a File in such an encoding, or one that converts (lib/sp_io_enc.c) */
+  if (g_cgp.tc_io && (g_cgp.tc_groups & 64)) buf_puts(body, "    sp_io_use_enc();\n");
   emit_load_path_seed(c, body);
   int threads = g_cgp.uses_threads || g_cgp.uses_thread_current;
   if (threads) buf_puts(body, "    sp_sched_init();\n");

@@ -147,6 +147,7 @@ static void sp_io_timeout_scan(void *p) {
    sp_mark_string reads as no heap String. */
 static void sp_io_mark_static_stream(sp_File *f) {
   sp_gc_mark(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE));
+  sp_gc_mark(SP_ATOMIC_LOAD(&f->conv, __ATOMIC_ACQUIRE));
   sp_mark_string(f->path);
   sp_mark_string(f->mode);
 }
@@ -166,6 +167,16 @@ static void sp_io_static_stream_rooted(sp_File *f) {
   if (((const unsigned char *)f)[-1] == 0xff)
     SP_ATOMIC_STORE(&sp_gc_mark_static_streams_hook, sp_io_mark_static_streams, __ATOMIC_RELEASE);
 }
+
+const sp_io_enc_ops *sp_io_enc_p;
+void sp_io_conv_set(sp_File *f, struct sp_io_conv *c) {
+  SP_GC_ROOT(f); SP_GC_ROOT(c);
+  sp_gc_wb(f);
+  sp_io_static_stream_rooted(f);
+  SP_ATOMIC_STORE(&f->conv, c, __ATOMIC_RELEASE);
+  f->ext_enc = SP_IO_ENC_OWN;
+}
+SP_NORETURN SP_COLD void sp_io_raise_byte_read(const char *msg) { sp_raise_cls("IOError", msg); }
 
 sp_RbVal sp_File_timeout(sp_File *f) {
   if (f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
@@ -221,7 +232,8 @@ static void sp_File_fin(void *p) {
   if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
 }
-static void sp_File_scan(void *p) { sp_File *f = (sp_File *)p; if (f->path) sp_mark_string(f->path); if (f->mode) sp_mark_string(f->mode); sp_io_timeout *timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE); if (timeout) sp_gc_mark(timeout); }
+static void sp_File_scan(void *p) { sp_File *f = (sp_File *)p; if (f->path) sp_mark_string(f->path); if (f->mode) sp_mark_string(f->mode); sp_io_timeout *timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE); if (timeout) sp_gc_mark(timeout);
+  struct sp_io_conv *conv = SP_ATOMIC_LOAD(&f->conv, __ATOMIC_ACQUIRE); if (conv) sp_gc_mark(conv); }
 
 /* The two-argument form is the permission form with CRuby's default bits:
    the same mode scan (which refuses "rx"), O_CLOEXEC, and the errno-named
@@ -1901,8 +1913,26 @@ static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
   return (sp_int)put;
 }
+void sp_io_write_raw_bytes(sp_File *f, const char *s, size_t n) { sp_File_write_len(f, s, n); }
+/* A handle with an encoding: the bytes the write of the String s puts into
+   the file (lib/sp_io_enc.c). `s` as it is where nothing converts. */
+static inline int sp_io_converts(sp_File *f) { return SP_UNLIKELY(f->ext_enc != 0); }
+static SP_NOINLINE const char *sp_io_out(sp_File *f, const char *s) {
+  if (sp_io_enc_p) return sp_io_enc_p->out(f, s);
+  /* "w:UTF-8": BINARY bytes past ASCII are no UTF-8 text (CRuby converts what it writes to a named encoding) */
+  if (f->ext_enc == 1 && sp_str_is_binary(s) && !sp_str_ascii_only(s)) {
+    while (!(*s & 0x80)) s++;
+    sp_raise_cls("Encoding::UndefinedConversionError", sp_sprintf("\"\\x%02X\" from ASCII-8BIT to UTF-8", (unsigned char)*s));
+  }
+  return s;
+}
+static SP_NOINLINE sp_int sp_File_write_enc(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  s = sp_io_out(f, s);
+  return sp_File_write_len(f, s, sp_str_byte_len(s));
+}
 /* Kernel#warn's line on $stderr's handle: the same write as IO#write */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_from_bytes(s, n)); return; }
   sp_File_write_len(f, s, n);
 }
 
@@ -1910,6 +1940,7 @@ sp_int sp_File_write(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s)
   /* an empty write is 0 on a closed handle too, as in CRuby */
   if (!s || !s[0]) return 0;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) return sp_File_write_enc(f, sp_str_from_bytes(s, strlen(s)));
   return sp_File_write_len(f, s, strlen(s));
 }
 
@@ -1925,6 +1956,7 @@ sp_int sp_File_write_bin(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_ST
   size_t n = sp_str_byte_len(s);
   if (n == 0) return 0;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) return sp_File_write_enc(f, s);
   return sp_File_write_len(f, s, n);
 }
 
@@ -1937,6 +1969,7 @@ sp_int sp_File_write_poly(sp_File *f, sp_RbVal v) {
   const char *text = sp_poly_to_s_bytes(v, &n);
   if (!n) return 0;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) return sp_File_write_enc(f, sp_str_byte_len(text) == n ? text : sp_str_from_bytes(text, n));
   return sp_File_write_len(f, text, n);
 }
 
@@ -2398,6 +2431,7 @@ sp_int sp_File_close(sp_File *f) {
      NULL. One inside a descriptor read holds a use, so the FILE and the
      number stay its own until it leaves (#4546). */
   FILE *fp = f ? SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED) : NULL;
+  if (fp && SP_IO_ENC(f) && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) { SP_GC_ROOT(f); sp_io_enc_p->finish(f); }
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
     return sp_io_close_handle(f);
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
@@ -6181,6 +6215,7 @@ sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc) {SP_GC_ROOT(f);
    on a quiet socket froze every other thread's allocation (#4528). */
 const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
   if (n == 0) return sp_str_empty_binary();
   if (!sp_io_wait_readable(f)) return NULL;
@@ -6278,6 +6313,7 @@ static const char *sp_rp_clear_buf(sp_String *buf) {
    NULL at the end of the stream, with buf emptied; else buf's bytes. */
 const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
   if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
   if (n == 0) return sp_rp_set_buf(buf, "", 0);
@@ -6987,8 +7023,25 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
 /* One puts line as one write: the text and its newline in one buffer, so the
    line of another thread's puts on the same unbuffered stream ($stderr) does
    not land between the text and the newline. */
-static void sp_File_puts_n(sp_File *f, const char *s, size_t n) {
+static void sp_File_puts_n(sp_File *f, const char *s, size_t n, int marked) {
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) {
+    SP_GC_ROOT(f);
+    const char *l = marked ? s : sp_str_from_bytes(s, n), *nl;
+    SP_GC_ROOT_STR(l);
+    int ended = n && s[n - 1] == '\n';
+    l = sp_io_out(f, l);
+    if (!ended) {
+      nl = sp_io_out(f, SPL("\n"));
+      size_t a = sp_str_byte_len(l), b = sp_str_byte_len(nl);
+      SP_GC_ROOT_STR(nl);
+      char *j = sp_str_alloc(a + b);
+      memcpy(j, l, a); memcpy(j + a, nl, b);
+      l = j;
+    }
+    sp_File_write_len(f, l, sp_str_byte_len(l));
+    return;
+  }
   /* (a zero in front of the stack buffer: the write roots it as a String,
      whose mark reads that byte) */
   char small[257], *line = (char *)s, *big = NULL;
@@ -7008,7 +7061,7 @@ static void sp_File_puts_n(sp_File *f, const char *s, size_t n) {
 }
 void sp_File_puts(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   if (!s) { SP_IO_OPEN(f); return; }
-  sp_File_puts_n(f, s, strlen(s));
+  sp_File_puts_n(f, s, strlen(s), 0);
 }
 /* Binary-safe puts, the pair of sp_File_write_bin: sizes the operand with the
    header length, so an embedded NUL reaches the descriptor and the trailing
@@ -7017,8 +7070,8 @@ void sp_File_puts(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
    the write arm picks sp_File_write_bin. */
 void sp_File_puts_bin(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   /* a nil String arrives as NULL and prints as `puts nil` does: a newline */
-  if (!s) { sp_File_puts_n(f, "", 0); return; }
-  sp_File_puts_n(f, s, sp_str_byte_len(s));
+  if (!s) { sp_File_puts_n(f, "", 0, 0); return; }
+  sp_File_puts_n(f, s, sp_str_byte_len(s), 1);
 }
 
 /* IO#putc's one byte, written as IO#write writes it: a full pipe or socket
@@ -7029,15 +7082,18 @@ void sp_File_put_byte(sp_File *f, int c) {SP_GC_ROOT(f);
   char b[2] = { 0, (char)c };
   /* (a handle open for reading alone is IOError, as IO#write's is, not the descriptor's EBADF) */
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_from_bytes(b + 1, 1)); return; }
   sp_File_write_len(f, b + 1, 1);
 }
 void sp_File_put_char(sp_File *f, const char *s, size_t len) {
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_sub_range(s, 0, 1)); return; }
   sp_File_write_len(f, s, sp_str_putc_len(s, len));
 }
 void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   if (!s || !s[0]) return;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_from_bytes(s, strlen(s))); return; }
   sp_File_write_len(f, s, strlen(s));
 }
 
@@ -7054,6 +7110,7 @@ sp_int sp_File_flush(sp_File *f) {
 
 sp_bool sp_File_eof_p(sp_File *f) {
   sp_io_check_readable(f);
+  if (SP_IO_ENC(f) && sp_io_enc_p->pending(f)) return FALSE;
   if (!sp_io_wait_readable(f)) return TRUE;
   int c = sp_io_getc(f);
   if (c == EOF) return TRUE;
@@ -7089,6 +7146,7 @@ sp_int sp_File_tell(sp_File *f) {
 sp_int sp_File_rewind(sp_File *f) {
   SP_IO_OPEN(f);
   rewind(f->fp);
+  if (SP_IO_ENC(f)) sp_io_enc_p->rewound(f);
   return 0;
 }
 
@@ -7544,6 +7602,7 @@ void sp_file_rename(const char *from, const char *to) {SP_GC_ROOT_STR(from);SP_G
 /* IO#readbyte: like #getbyte but EOFError at end of file. */
 sp_int sp_File_readbyte(sp_File *f) {
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   if (!sp_io_wait_readable(f)) sp_raise_cls("EOFError", "end of file reached");
   int ch = sp_io_getc(f);
   if (ch == EOF) sp_raise_cls("EOFError", "end of file reached");
@@ -7552,6 +7611,7 @@ sp_int sp_File_readbyte(sp_File *f) {
 /* IO#ungetbyte: push one byte back onto the read buffer; returns nil. */
 void sp_File_ungetbyte(sp_File *f, sp_int byte) {
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   sp_io_ungetc(f, (int)(unsigned char)byte);
 }
 /* IO#binmode?: true after #binmode, or for a handle opened in binary mode.
@@ -7559,7 +7619,7 @@ void sp_File_ungetbyte(sp_File *f, sp_int byte) {
 sp_bool sp_File_binmode_p(sp_File *f) {
   SP_IO_OPEN(f);
   if (f->bin_flag || f->is_sock) return 1;
-  return f->mode && strchr(f->mode, 'b') != NULL;
+  return f->mode && strchr(f->mode, 'b') != NULL;   /* (the mode has no encoding in it, sp_File_open_perm) */
 }
 /* binmode makes the external encoding ASCII-8BIT again, whatever an earlier
    #set_encoding chose */
@@ -7820,6 +7880,7 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   g->is_file = f->is_file;
   g->frozen = keep_frozen ? f->frozen : 0;
   g->timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE);
+  if (SP_IO_ENC(f)) sp_io_enc_p->copy(g, f);
   if (f->sync_on) sp_File_set_sync(g, 1);
   return g;
 }
@@ -8142,7 +8203,9 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* with no mode the handle keeps its own, as CRuby's does: a "w" handle
      reopens for writing (and truncates), an "rb" one stays binary. fopen
      takes the access part of it only: no encoding suffix, no "x" */
-  char km[8]; const char *om = mode && mode[0] ? mode : "r";
+  char km[8]; const char *om = mode && mode[0] ? mode : "r", *names = strchr(om, ':'), *given = mode;
+  SP_GC_ROOT_STR(given);   /* (`names` points into it) */
+  if (names) om = mode = sp_str_from_bytes(om, (size_t)(names - om));
   if (!(mode && mode[0]) && f->mode && (f->mode[0] == 'r' || f->mode[0] == 'w' || f->mode[0] == 'a')) {
     int n = 0;
     for (const char *q = f->mode; *q && *q != ':' && n < (int)sizeof km - 1; q++)
@@ -8245,6 +8308,8 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* a mode given replaces the handle's, as CRuby's does: an earlier
      #binmode or #set_encoding no longer decides what a read answers */
   if (mode && mode[0]) { f->bin_flag = 0; f->ext_enc = 0; }
+  else if (SP_IO_ENC(f)) sp_io_enc_p->copy(f, f);
+  if (names) sp_io_mode_names(f, names + 1);
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
