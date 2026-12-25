@@ -34537,7 +34537,7 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid) {
       const char *un = nt_str(nt, u, "name");
       if (!un || !sp_streq(un, "new")) continue;
       int rc = nt_ref(nt, u, "receiver");
-      if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode) continue;  /* pinned */
+      if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode && !const_node_class_unpinned(c, rc)) continue;  /* pinned */
       int selfowner = -1;
       if (rc < 0 && selfseen && selfany) {
         Scope *csc = comp_scope_of(c, u);
@@ -36512,7 +36512,8 @@ int new_recv_every_class(Compiler *c, int recv) {
      k.new(:x)` with k a Class value, holds what its writes hold) */
   if (((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && const_node_class_index(c, recv) >= 0) ||
       rk == NK_SelfNode) return 0;
-  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && infer_type(c, recv) != TY_POLY) return 0;
+  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && infer_type(c, recv) != TY_POLY &&
+      !const_node_class_unpinned(c, recv)) return 0;
   if (rk == NK_CallNode && class_def_is_record_call(c->nt, recv)) return 0;
   if (self_class_static_ci(c, recv) >= 0 || class_var_static_ci(c, recv) >= 0) return 0;
   TyKind rt = infer_type(c, recv);
@@ -62285,7 +62286,7 @@ static void an_phase_method_backstops(Compiler *c) {
             Scope *cs = comp_scope_of(c, id);
             int cid = -1;
             if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) cid = cs && cs->is_cmethod ? cs->class_id : -1;
-            else if (nt_is_const_ref_kind(nt_kind(nt, rv)))
+            else if (nt_is_const_ref_kind(nt_kind(nt, rv)) && !const_node_class_unpinned(c, rv))
               cid = const_node_class_index(c, rv);
             else {
               TyKind rt = infer_type(c, rv);

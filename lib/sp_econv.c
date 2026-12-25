@@ -12,9 +12,11 @@
    (the start of a character, or the bytes an error reads again), and
    `pend`, converted and not handed out yet.
 
-   A path of steps the program lists (new([[a, b], [b, c]])) is a chain:
-   each character goes through all of them before the next one is read, and
-   one an encoding between does not have is an error of its step. */
+   A path of steps the program lists (new([[a, b], "crlf_newline", [b, c]]))
+   is a chain: each character goes through all of them before the next one is
+   read, and one an encoding between does not have is an error of its step.
+   A decorator is a step of the chain too, over the bytes of the one before
+   it, in whichever encoding they are. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +40,8 @@ enum { EC_INVALID_REPLACE = 1, EC_UNDEF_REPLACE = 2, EC_UNDEF_HEX = 4 };        
 /* a conversion before the last one of a chain */
 typedef struct {
   sp_tc t;
-  int stuck;            /* the bytes are the start of a character of the next one */
+  int bytes;            /* a decorator, over bytes */
+  int stuck;            /* what it made is the start of a character of the next one */
   int n;
   uint8_t b[64];        /* converted, and not read by the next one yet */
 } ec_link;
@@ -50,8 +53,8 @@ typedef struct {
   int leg;              /* the conversion of the chain `err` is of */
   int result;
   int ended;            /* what ends the output is written */
-  int none;             /* no conversion, the bytes pass */
-  int plain;            /* ...and no decorator: it never ends */
+  int bytes;            /* `t` converts nothing, the bytes pass and at most a decorator is on them */
+  int plain;            /* ...and none is: it never ends */
   int again;            /* of the held bytes, the last ones, which an error reads again */
   size_t nheld, npend;  /* their bytes follow the chain, the held ones first */
 } sp_econv;
@@ -113,30 +116,33 @@ sp_RbVal sp_econv_path(const char *src, const char *dst) {
   for (int i = 0; i < t.npath; i++) sp_PolyArray_push(a, sp_box_str_new(sp_str_dup(ec_canon(t.path[i]))));
   return sp_box_poly_array(a);
 }
-/* A conversion at its start: `nl` and `xml` are the transcoder's decorators
-   (SP_TC_NL_*, SP_TC_XML_*). No names at all is the converter that converts
-   nothing and only decorates: the bytes, each a character. */
+/* `nl` and `xml` are the transcoder's decorators (SP_TC_NL_*, SP_TC_XML_*).
+   No names at all is the step that converts nothing and only decorates: the
+   bytes, each a character. */
+static int ec_open_step(sp_tc *t, const char *src, const char *dst, sp_int nl, sp_int xml) {
+  if (!*src && !*dst) sp_tc_open(t, "ISO-8859-1", "ISO-8859-1");
+  else if (!ec_open(t, src, dst)) return 0;
+  t->nl = (int)nl;
+  t->xml = (int)xml;
+  t->hold_cr = 1;
+  return 1;
+}
+/* A conversion at its start, nil where CRuby has no converter for the two */
 sp_RbVal sp_econv_open(const char *src, const char *dst, sp_int nl, sp_int xml) {
   sp_econv ec;
   SP_GC_ROOT_STR(src); SP_GC_ROOT_STR(dst);
   memset(&ec, 0, sizeof ec);
-  if (!*src && !*dst) {
-    sp_tc_open(&ec.t, "ISO-8859-1", "ISO-8859-1");
-    ec.none = 1;
-    ec.plain = !nl && !xml;
-  }
-  else if (!ec_open(&ec.t, src, dst)) return sp_box_nil();
-  ec.t.nl = (int)nl;
-  ec.t.xml = (int)xml;
-  ec.t.hold_cr = 1;
+  if (!ec_open_step(&ec.t, src, dst, nl, xml)) return sp_box_nil();
+  ec.bytes = !*src && !*dst;
+  ec.plain = ec.bytes && !nl && !xml;
   ec.result = EC_EMPTY;
   return sp_box_str_new(ec_store(&ec, NULL, NULL, NULL));
 }
-/* ...and one more conversion after it, which takes over the decorators */
-sp_RbVal sp_econv_then(const char *state, const char *src, const char *dst) {
+/* ...and one more step after it */
+sp_RbVal sp_econv_then(const char *state, const char *src, const char *dst, sp_int nl, sp_int xml) {
   SP_GC_ROOT_STR(state); SP_GC_ROOT_STR(src); SP_GC_ROOT_STR(dst);
   sp_tc next;
-  if (!ec_open(&next, src, dst)) return sp_box_nil();
+  if (!ec_open_step(&next, src, dst, nl, xml)) return sp_box_nil();
   sp_econv ec;
   ec_link *link;
   ec_load(state, &ec, &link);
@@ -145,12 +151,10 @@ sp_RbVal sp_econv_then(const char *state, const char *src, const char *dst) {
   ec_link *l = &more[ec.nlink++];
   memset(l, 0, sizeof *l);
   l->t = ec.t;
-  l->t.nl = l->t.xml = 0;
   l->t.lim = 1;   /* one character at a time */
-  next.nl = ec.t.nl;
-  next.xml = ec.t.xml;
-  next.hold_cr = 1;
+  l->bytes = ec.bytes;
   ec.t = next;
+  ec.bytes = !*src && !*dst;
   const char *r = ec_store(&ec, more, NULL, NULL);
   free(more);
   return sp_box_str_new(r);
@@ -162,9 +166,10 @@ static void ec_pass(ec_link *l, sp_tc_buf *b) {
   if (n) { memcpy(l->b + l->n, b->p, n); l->n += (int)n; l->stuck = 0; }
   sp_tc_buf_free(b);
 }
-/* sp_tc_run of the whole chain */
-static int ec_run(sp_econv *ec, ec_link *link, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, int partial) {
-  int k = ec->nlink;
+/* sp_tc_run of the whole chain; `once`: only until what the first step makes
+   next has gone through the others */
+static int ec_run(sp_econv *ec, ec_link *link, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, int partial, int once) {
+  int k = ec->nlink, made = 0;
   ec->leg = 0;
   if (!k) return sp_tc_run(&ec->t, pp, end, out, partial, &ec->err);
   for (;;) {
@@ -180,7 +185,9 @@ static int ec_run(sp_econv *ec, ec_link *link, const uint8_t **pp, const uint8_t
       continue;
     }
     if (!i) {
+      if (made && once) return SP_TC_FULL;
       int r = sp_tc_run(&link[0].t, pp, end, &b, partial, &ec->err);
+      made = b.len != 0;
       if (r == SP_TC_DONE && !partial) {
         sp_tc_finish(&link[0].t, &b);
         ec->closed = 1;
@@ -214,21 +221,33 @@ static const sp_tc *ec_failed(const sp_econv *ec, const ec_link *link) {
 static const char *ec_name(const sp_econv *ec, const ec_link *link, int i) {
   for (int l = 0; l <= ec->nlink; l++) {
     const sp_tc *t = l < ec->nlink ? &link[l].t : &ec->t;
+    if (l < ec->nlink ? link[l].bytes : ec->bytes) continue;
     if (i < t->npath) return t->path[i];
     i -= t->npath - 1;   /* (a step begins where the one before it ends) */
   }
   return NULL;
 }
-/* the characters of `s` onto `out`, past the decorators; 0 where one is not
-   in the destination */
+/* whether the bytes of a String that is in the destination's encoding can
+   stand in the output as they are: not where the last step writes an encoding
+   with a state or wide units */
+static int ec_raw(const sp_econv *ec) {
+  return ec->bytes || ec->t.dst.ascii || !strcmp(ec->t.dst.name, "UTF8-MAC");
+}
+/* `s` onto `out`, past the decorators; 0 where the destination does not have
+   a character of it */
 static int ec_put(sp_econv *ec, sp_tc_buf *out, const char *s) {
-  if (ec->none) { sp_tc_buf_put(out, (const uint8_t *)s, sp_str_byte_len(s)); return 1; }
-  size_t n = 0;
-  uint32_t *cp = sp_enc_cps(s, &n);
+  size_t n = 0, len = out->len;
+  sp_tc_state before = ec->t.ds;
+  uint32_t *cp = ec->bytes ? NULL : sp_enc_cps(s, &n);
   int ok = cp != NULL;
   for (size_t i = 0; ok && i < n; i++) ok = sp_tc_put(&ec->t, out, cp[i]);
   free(cp);
-  return ok;
+  if (ok || !ec_raw(ec)) return ok;
+  /* (a String that is broken, but the destination's) */
+  out->len = len;
+  ec->t.ds = before;
+  sp_tc_put_bytes(&ec->t, out, (const uint8_t *)s, sp_str_byte_len(s));
+  return 1;
 }
 /* One call of primitive_convert: converts `src` until the output has `size`
    bytes (-1 for no limit), with `on_error` (EC_*_REPLACE, EC_UNDEF_HEX) and
@@ -255,9 +274,9 @@ sp_RbVal sp_econv_step(const char *state, const char *src, sp_int size, sp_int f
     }
     start = p;
     end = p + nh + n;
-    ec.t.lim = after && (!lim || made + 1 < lim) ? made + 1 : lim;
+    ec.t.lim = after && !ec.nlink && (!lim || made + 1 < lim) ? made + 1 : lim;
     for (;;) {
-      int r = ec_run(&ec, link, &p, end, &out, partial);
+      int r = ec_run(&ec, link, &p, end, &out, partial, after);
       if (r == SP_TC_FULL) { ec.result = EC_AFTER; break; }
       if (r == SP_TC_DONE) {
         ec.result = partial ? EC_EMPTY : EC_FINISHED;
@@ -357,16 +376,9 @@ sp_RbVal sp_econv_insert(const char *state, const char *s) {
   sp_tc_state before = ec.t.ds;
   /* (into the step to an encoding with a state or wide units, it comes
      before the quote xml: :attr has yet to write) */
-  int raw = ec.none || ec.t.dst.ascii || !strcmp(ec.t.dst.name, "UTF8-MAC"), started = ec.t.started;
+  int raw = ec_raw(&ec), started = ec.t.started;
   if (!raw) ec.t.started = 1;
   int ok = ec_put(&ec, &out, s);
-  if (!ok && raw) {
-    /* a String that is broken, but the destination's: its bytes */
-    ok = 1;
-    out.len = ec.npend;
-    ec.t.ds = before;
-    sp_tc_put_bytes(&ec.t, &out, (const uint8_t *)s, sp_str_byte_len(s));
-  }
   if (!raw) ec.t.started = started;
   /* (after the end only what a last step without a state lets through) */
   if (ec.ended && (!raw || ec.t.xml & SP_TC_XML_ATTR_QUOTE)) { out.len = ec.npend; ec.t.ds = before; }
@@ -393,19 +405,32 @@ sp_RbVal sp_econv_putback(const char *state, sp_int n) {
   free(link);
   return sp_box_poly_array(a);
 }
+/* the steps of a conversion as text: the encodings and the decorators */
+static void ec_steps(const char *state, sp_tc_buf *b) {
+  sp_econv ec;
+  ec_link *link;
+  ec_load(state, &ec, &link);
+  const char *end = NULL;
+  for (int l = 0; l <= ec.nlink; l++) {
+    const sp_tc *t = l < ec.nlink ? &link[l].t : &ec.t;
+    if (!(l < ec.nlink ? link[l].bytes : ec.bytes))
+      for (int i = end && !strcmp(end, t->path[0]); i < t->npath; i++) {
+        end = t->path[i];
+        sp_tc_buf_put(b, (const uint8_t *)end, strlen(end));
+        sp_tc_buf_put(b, (const uint8_t *)",", 1);
+      }
+    uint8_t mark[2] = { (uint8_t)t->nl, (uint8_t)t->xml };
+    if (t->nl || t->xml) sp_tc_buf_put(b, mark, 2);
+  }
+  free(link);
+}
 /* Whether two conversions take the same steps the same way (Converter#==) */
 sp_bool sp_econv_same(const char *a, const char *b) {
-  sp_econv x, y;
-  ec_link *lx, *ly;
-  ec_load(a, &x, &lx);
-  ec_load(b, &y, &ly);
-  int same = x.t.nl == y.t.nl && x.t.xml == y.t.xml;
-  for (int i = 0; same; i++) {
-    const char *nx = ec_name(&x, lx, i), *ny = ec_name(&y, ly, i);
-    if (!nx || !ny) { same = nx == ny; break; }
-    same = !strcmp(nx, ny);
-  }
-  free(lx);
-  free(ly);
+  sp_tc_buf x = { 0 }, y = { 0 };
+  ec_steps(a, &x);
+  ec_steps(b, &y);
+  int same = x.len == y.len && (!x.len || !memcmp(x.p, y.p, x.len));
+  sp_tc_buf_free(&x);
+  sp_tc_buf_free(&y);
   return same;
 }

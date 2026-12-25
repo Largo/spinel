@@ -42,6 +42,11 @@ t("fallback") { c = C.new("UTF-8", "US-ASCII", fallback: { "\u3042" => "x" }); c
 t("repl utf16") { c = C.new("UTF-8", "UTF-16", invalid: :replace); [c.replacement, c.replacement.encoding, c.convert("\xffa").b] }
 t("repl= nil") { C.new("UTF-8", "ISO-2022-JP").replacement = nil }
 t("repl= none") { c = C.new("", ""); c.replacement = "\u3042"; [c.replacement, c.replacement.encoding] }
+# a replacement that is broken, but the destination's: its bytes
+t("repl= broken") { c = C.new("UTF-16BE", "UTF-8", invalid: :replace); c.replacement = "\xFF"; [c.replacement, c.convert("\xDC\x00\x00a".b)] }
+t("repl= broken undef") { c = C.new("UTF-8", "EUC-JP", undef: :replace); c.replacement = "\xFFx".dup.force_encoding("EUC-JP"); [c.replacement, c.convert("a\u{1F600}b\u{1F600}")] }
+t("repl= broken quote") { c = C.new("UTF-8", "EUC-JP", undef: :replace, xml: :attr); c.replacement = "\xFF".dup.force_encoding("EUC-JP"); [c.convert("a\u{1F600}b"), c.finish] }
+t("repl= broken other") { c = C.new("UTF-8", "EUC-JP", undef: :replace); c.replacement = "\xFF" }
 t("conv obj") { o = Object.new; def o.to_str = "\u3042"; C.new("UTF-8", "EUC-JP").convert(o) }
 class Latin < C
   def initialize(from) = super(from, "UTF-8")

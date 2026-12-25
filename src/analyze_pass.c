@@ -27265,7 +27265,7 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, NodeKind rk, c
     free(a.arm);
     if (a.n) return 1;
   }
-  if (nt_is_const_ref_kind(rk)) return 0;
+  if (nt_is_const_ref_kind(rk) && !(is_new_name(name) && const_node_class_unpinned(c, recv))) return 0;
   if (rk == NK_SelfNode) {
     int omi = class_body_self_cmethod(c, id, recv, name);
     if (omi >= 0) { *changed |= bind_call_params(c, id, omi); return 1; }

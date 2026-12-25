@@ -9,7 +9,7 @@ module Spinel__Econv
   native_func :str_of, [:any], :string, "sp_enc_str_arg"
   native_func :path, [:string, :string], :any, "sp_econv_path"
   native_func :open, [:string, :string, :int, :int], :any, "sp_econv_open"
-  native_func :chain, [:string, :string, :string], :any, "sp_econv_then"
+  native_func :chain, [:string, :string, :string, :int, :int], :any, "sp_econv_then"
   native_func :step, [:string, :string, :int, :int, :int, :string], :any, "sp_econv_step"
   native_func :errinfo, [:string], :any, "sp_econv_errinfo"
   native_func :raise_error, [:string], :void, "sp_econv_raise"
@@ -197,16 +197,25 @@ class Encoding::Converter
     Spinel__Econv.steps(names, flags)
   end
 
-  def source_encoding = @__sp_src.empty? ? nil : Encoding.find(@__sp_src)
-  def destination_encoding = @__sp_dst.empty? ? nil : Encoding.find(@__sp_dst)
+  def source_encoding
+    __sp_opened
+    @__sp_src.empty? ? nil : Encoding.find(@__sp_src)
+  end
+
+  def destination_encoding
+    __sp_opened
+    @__sp_dst.empty? ? nil : Encoding.find(@__sp_dst)
+  end
 
   def convpath
+    __sp_opened
     return @__sp_steps.map { |s| s.is_a?(Array) ? s.dup : s.dup } if @__sp_steps
     names = @__sp_src.empty? ? [] : Spinel__Econv.path(@__sp_src, @__sp_dst)
     Spinel__Econv.steps(names, @__sp_flags)
   end
 
   def replacement
+    __sp_opened
     return @__sp_repl.dup if @__sp_repl
     return "?".b if @__sp_dst.empty?
     __sp_insert_name == "UTF-8" ? +"\uFFFD" : "?".encode("US-ASCII")
@@ -214,9 +223,10 @@ class Encoding::Converter
 
   def replacement=(string)
     s = Spinel__Econv.str_of(string)
+    state = __sp_opened[0]
     begin
       @__sp_repl = __sp_own(s)
-      raise EncodingError if Spinel__Econv.insert(__sp_opened[0], @__sp_repl).nil?
+      raise EncodingError if Spinel__Econv.insert(state, @__sp_repl).nil?
     rescue EncodingError
       raise Encoding::UndefinedConversionError, "replacement character setup failed"
     end
@@ -286,8 +296,9 @@ class Encoding::Converter
   end
 
   def insert_output(string)
+    state = __sp_opened[0]
     s = __sp_own(Spinel__Econv.str_of(string))
-    state = Spinel__Econv.insert(__sp_opened[0], s)
+    state = Spinel__Econv.insert(state, s)
     s.encode(@__sp_dst) if state.nil?   # (raises what the character is missing from)
     @__sp_at[0] = state
     nil
@@ -320,13 +331,11 @@ class Encoding::Converter
       Spinel__Econv.same(state, __sp_opened[0])
   end
 
-  def __sp_open(marks, pairs = [])
+  def __sp_open(marks)
     newline = Spinel__Econv.newline_of(marks)
     xml = Spinel__Econv.xml_of(marks)
-    first = pairs.empty? ? @__sp_dst : pairs.first[1]
-    state = newline.nil? || xml.nil? ? nil : Spinel__Econv.open(@__sp_src, first, newline, xml)
+    state = newline.nil? || xml.nil? ? nil : Spinel__Econv.open(@__sp_src, @__sp_dst, newline, xml)
     Spinel__Econv.not_found(@__sp_src, @__sp_dst, @__sp_flags) if state.nil?
-    pairs.drop(1).each { |a, b| state = Spinel__Econv.chain(state, a, b) }
     @__sp_at = [state, 5]
   end
 
@@ -338,11 +347,11 @@ class Encoding::Converter
   def __sp_error? = __sp_opened[1].between?(1, 3)
 
   # new(convpath): each step converts what the one before it made, and a
-  # decorator is where the characters pass, wherever it stands
+  # decorator is one over its bytes
   def __sp_open_path(path)
     pairs = []
     steps = []
-    marks = 0
+    state = nil
     path.each do |step|
       if step.is_a?(Array)
         raise ArgumentError, "not a 2-element array in convpath" unless step.size == 2
@@ -352,22 +361,24 @@ class Encoding::Converter
         raise ArgumentError, "adding conversion failed: #{a} to #{b}" if hops.nil?
         pairs << [a, b]
         steps.concat(Spinel__Econv.steps(hops, 0))
+        marks = 0
       else
+        a = b = ""
         name = Spinel__Econv.str_of(step)
         mark = Spinel__Econv::DECORATORS.find { |d| d[1] == name }
         raise ArgumentError, "decoration failed: #{name}" if mark.nil?
-        if !pairs.empty? && Spinel__Econv::ASCII_COMPAT.key?(pairs.last[1])
-          raise NotImplementedError, "Encoding::Converter of a convpath with #{name} after #{pairs.last[1]}"
-        end
-        marks |= mark[0]
         steps << name
+        marks = mark[0]
       end
+      newline = Spinel__Econv.newline_of(marks)
+      xml = Spinel__Econv.xml_of(marks)
+      state = state.nil? ? Spinel__Econv.open(a, b, newline, xml) : Spinel__Econv.chain(state, a, b, newline, xml)
     end
     @__sp_flags = 0
     @__sp_src = pairs.empty? ? "" : pairs.first[0]
     @__sp_dst = pairs.empty? ? "" : pairs.last[1]
     @__sp_steps = steps
-    __sp_open(marks, pairs)
+    @__sp_at = [state || Spinel__Econv.open("", "", 0, 0), 5]
   end
 
   # one step of the conversion, whose state and result are kept
@@ -390,6 +401,9 @@ class Encoding::Converter
   def __sp_own(string)
     return string.dup if @__sp_dst.empty?
     name = __sp_insert_name
+    if name.start_with?("stateless") && @__sp_steps && @__sp_steps.last.is_a?(String) && !string.ascii_only?
+      raise NotImplementedError, "characters other than ASCII's put behind the #{@__sp_steps.last} of a converter to #{@__sp_dst}"
+    end
     # (the stateless forms of ISO-2022-JP have no converter of their own here)
     string.encode(name.start_with?("stateless") ? "UTF-8" : name)
   end

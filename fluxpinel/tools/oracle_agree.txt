@@ -2077,6 +2077,7 @@ class_hierarchy
 class_hierarchy_builtin
 class_hierarchy_module
 class_in_collection
+class_in_constant_new
 class_include_p_super
 class_include_p_super_one_type
 class_include_user_return
@@ -3531,6 +3532,8 @@ encoding_compatible
 encoding_constant_compare
 encoding_constant_names
 encoding_converter_convert
+encoding_converter_decorators
+encoding_converter_held
 encoding_converter_new
 encoding_converter_path
 encoding_converter_path_computed

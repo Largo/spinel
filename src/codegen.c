@@ -29146,8 +29146,7 @@ static int enc_arg_dynamic(const NodeTable *nt, int a, int path) {
 }
 static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
   const NodeTable *nt = c->nt;
-  int tier = k == NK_StringNode || k == NK_ConstantPathNode || k == NK_CallNode || k == NK_AssocNode ||
-             k == NK_ConstantWriteNode || k == NK_ClassNode
+  int tier = k == NK_StringNode || k == NK_ConstantPathNode || k == NK_CallNode || k == NK_AssocNode
              ? nt_file_tier(nt, (int)nt_int(nt, i, "node_file", 0)) : 0;
   int lib = tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN || tier == SP_LIB_LIB;
   int dflt = lib ? 0 : enc_default_set(nt, i, k);
@@ -29161,12 +29160,11 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
   else if (k == NK_ConstantPathNode) {
     const char *nm = nt_str(nt, i, "name");
     if (!lib && enc_const_path(nt, i)) g_cgp.tc_groups |= encoding_const_group(nm);
-    if (enc_converter_path(nt, i)) g_cgp.tc_converts = 1;
+    /* (a Converter that no call reads its class from is held somewhere, and
+       what its `new` names is out of sight: C = Encoding::Converter) */
+    if (enc_converter_path(nt, i)) { g_cgp.tc_converts = 1; g_cgp.tc_conv_held += !lib; }
+    if (enc_converter_path(nt, nt_ref(nt, i, "parent"))) g_cgp.tc_conv_held -= !lib;
     if (cgp_top_const(nt, i, "File") || cgp_top_const(nt, i, "IO")) g_cgp.tc_io = 1;
-  }
-  else if (k == NK_ConstantWriteNode || k == NK_ClassNode) {
-    /* (C = Encoding::Converter, class C < Encoding::Converter: what C.new names is out of sight) */
-    if (!lib && enc_converter_path(nt, nt_ref(nt, i, k == NK_ClassNode ? "superclass" : "value"))) g_cgp.tc_groups |= 1;
   }
   else if (k == NK_ConstantReadNode) {
     const char *nm = nt_str(nt, i, "name");
@@ -29187,6 +29185,7 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
     int conv = sp_streq(nm, "encode") || sp_streq(nm, "encode!") || sp_streq(nm, "chr");
     int cv = enc_converter_path(nt, nt_ref(nt, i, "receiver"));   /* Encoding::Converter.new(a, b, flags), new([[a, b]]) */
     conv |= cv;
+    if (cv) g_cgp.tc_conv_held -= !lib;
     int names = conv || sp_streq(nm, "force_encoding") || sp_streq(nm, "set_encoding") || sp_streq(nm, "find");
     if (!names) return;
     int args = nt_ref(nt, i, "arguments"), argc = 0;
@@ -34742,7 +34741,7 @@ static void emit_main_debug(Compiler *c, Buf *body) {
 static void emit_entry_startup(Compiler *c, Buf *body) {
   if (g_cgp.re_init_needed) buf_puts(body, "    sp_tu_init();\n");
   /* the conversion tables of the encodings the program names (East Asian ones and UTF8-MAC) */
-  if ((g_cgp.tc_groups & 1) || (g_cgp.tc_dyn_name && g_cgp.tc_converts)) buf_puts(body, "    sp_tc_use_all();\n");
+  if ((g_cgp.tc_groups & 1) || g_cgp.tc_conv_held > 0 || (g_cgp.tc_dyn_name && g_cgp.tc_converts)) buf_puts(body, "    sp_tc_use_all();\n");
   else {
     static const char *const G[] = { "ja", "ko", "zh_cn", "zh_tw", "mac" };
     for (int k = 0; k < 5; k++)

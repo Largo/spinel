@@ -688,6 +688,15 @@ LocalVar *comp_const_at(Compiler *c, int node) {
   const char *k = node >= 0 ? const_key_at(c, node) : NULL;
   return k ? comp_const(c, k) : NULL;
 }
+/* Is node the read of a constant whose value may be a class that only the
+   run knows (`K ||= Foo`, `Box::K = Foo`, `K, L = Foo, Bar`)? Its `new`
+   then builds what a variable's does. */
+int const_node_class_unpinned(Compiler *c, int node) {
+  if (node < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, node))) return 0;
+  LocalVar *lv = comp_const_at(c, node);
+  return lv && (lv->type == TY_POLY || lv->type == TY_CLASS) && const_node_class_index(c, node) < 0 &&
+         !const_node_builtin_name(c, node);
+}
 
 static int const_node_class_index_tree(Compiler *c, int id);
 static int hdr_cp_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
