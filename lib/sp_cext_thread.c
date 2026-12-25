@@ -95,7 +95,8 @@ static void io_signal_init(void) {
 static void io_unblock(void *data) { pthread_kill(*(pthread_t *)data,SIGVTALRM); }
 static pthread_once_t cxl_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t cxl;
-static SP_TLS unsigned cxl_depth;
+SP_TLS unsigned sp_cext_cxl_depth;   /* a checkpoint reads it (lib/sp_cext.c, sp_cext_call_enter) */
+#define cxl_depth sp_cext_cxl_depth
 static void cxl_init(void) {
     pthread_mutexattr_t attr;
     if (pthread_mutexattr_init(&attr) ||

@@ -13,6 +13,13 @@ typedef struct { VALUE child; } payload;
 static int data_freed, data_marked;
 static void mark_data(void *p) { ++data_marked; rb_gc_mark(((payload *)p)->child); }
 static void free_data(void *p) { ++data_freed; free(p); }
+/* In direct mode an object's VALUE is its own address: only the kinds with no
+   header to stamp (a class known by name, a foreign pointer) take a handle. */
+#ifdef SP_CEXT_DIRECT
+#define OBJECT_HANDLES(n) ((size_t)0)
+#else
+#define OBJECT_HANDLES(n) ((size_t)(n))
+#endif
 static const rb_data_type_t parent_type = {.wrap_struct_name = "Parent"};
 static const rb_data_type_t data_type = {
     .wrap_struct_name = "Child", .function = {.dmark = mark_data, .dfree = free_data},
@@ -29,7 +36,10 @@ int main(void) {
     early = sp_gc_alloc(sizeof(long), NULL, NULL); early_value.v.p = early;
     registered = sp_cext_value(early_value);
     sp_gc_collect();
-    assert(sp_cext_handle_count() == 1 && sp_cext_rbval(registered).v.p == early);
+    assert(sp_cext_handle_count() == OBJECT_HANDLES(1) && sp_cext_rbval(registered).v.p == early);
+#ifdef SP_CEXT_DIRECT
+    assert(registered == (VALUE)(uintptr_t)early && sp_cext_rbval(registered).cls_id == 123);
+#endif
     rb_gc_unregister_address(&registered);
     for (int i = 0; i < 256 && sp_cext_handle_count(); ++i) sp_gc_collect();
     assert(sp_cext_handle_count() == 0);
@@ -100,7 +110,7 @@ int main(void) {
     sp_gc_mark_gen = 0x7ffffffu;
     sp_gc_cycle = 0; /* Make the rollover collection full. */
     sp_gc_collect();
-    assert(sp_gc_mark_gen == 1 && sp_cext_handle_count() == 1);
+    assert(sp_gc_mark_gen == 1 && sp_cext_handle_count() == OBJECT_HANDLES(1));
     sp_cext_arena_mark inner = sp_cext_arena_enter();
     sp_RbVal number = {SP_TAG_FLT, 0, {.f = 1.5}};
     VALUE f = sp_cext_value(number);
@@ -112,7 +122,7 @@ int main(void) {
     sp_cext_arena_restore(outer);
     sp_gc_collect();
     assert(!finalized && sp_cext_value(box) == a);
-    assert(sp_cext_handle_count() == 1);
+    assert(sp_cext_handle_count() == OBJECT_HANDLES(1));
     rb_gc_unregister_address(&a);
     for (int i = 0; i < 256 && !finalized; ++i) sp_gc_collect();
     assert(finalized == 1 && sp_cext_handle_count() == 0);
@@ -163,7 +173,7 @@ int main(void) {
     size_t handles_before = sp_cext_handle_count();
     sp_gc_full_next = 1;
     sp_gc_collect();
-    assert(sp_cext_handle_count() < handles_before);
+    assert(OBJECT_HANDLES(1) ? sp_cext_handle_count() < handles_before : !sp_cext_handle_count());
     /* Unwind several C calls at once, including an empty inner arena. */
     outer = sp_cext_arena_enter();
     (void)sp_cext_arena_enter();
@@ -188,9 +198,69 @@ int main(void) {
     size_t grown = sp_cext_handle_capacity();
     sp_cext_arena_restore(outer);
     for (int i = 0; i < 256; ++i) sp_gc_collect();
-    assert(sp_cext_handle_count() == 1); /* the Ruby-rooted object above */
+    assert(sp_cext_handle_count() == OBJECT_HANDLES(1)); /* the Ruby-rooted object above */
     sp_gc_full_next = 1;
     sp_gc_collect();
-    assert(sp_cext_handle_capacity() < grown);
+    assert(!OBJECT_HANDLES(1) || sp_cext_handle_capacity() < grown);
+#ifdef SP_CEXT_DIRECT
+    {
+        /* Immediates: a class by its id, a Float in flonum range. */
+        sp_RbVal cls = {SP_TAG_CLASS, 7, {.i = 7}};
+        VALUE c = sp_cext_value(cls);
+        assert(SPECIAL_CONST_P(c) == 0 && sp_cext_rbval(c).tag == SP_TAG_CLASS && sp_cext_rbval(c).cls_id == 7);
+        sp_RbVal builtin = {SP_TAG_CLASS, SP_BUILTIN_STRBUF, {.i = SP_BUILTIN_STRBUF}};
+        c = sp_cext_value(builtin);
+        assert(sp_cext_rbval(c).cls_id == SP_BUILTIN_STRBUF && sp_cext_rbval(c).v.i == SP_BUILTIN_STRBUF);
+        static const double doubles[] = {0.0, 1.0, -1.0, 1.5, 3.141592653589793, 1e-300, 1e300, -0.0, 1e-320, 1.0 / 0.0};
+        for (size_t i = 0; i < sizeof(doubles) / sizeof(*doubles); ++i) {
+            sp_RbVal d = {SP_TAG_FLT, 0, {.f = doubles[i]}};
+            VALUE fv = sp_cext_value(d);
+            sp_RbVal back = sp_cext_rbval(fv);
+            assert(back.tag == SP_TAG_FLT && !memcmp(&back.v.f, &d.v.f, sizeof(d.v.f)));
+            assert(sp_cext_value(d) == fv);
+            assert(sp_cext_value_borrowed(d) == fv && sp_cext_rbval_fast(fv).tag == SP_TAG_FLT);
+        }
+        assert(FLONUM_P(sp_cext_value((sp_RbVal){SP_TAG_FLT, 0, {.f = 1.5}})));
+        assert(FLONUM_P(sp_cext_value((sp_RbVal){SP_TAG_FLT, 0, {.f = -0.0}})) == 0);
+        /* the doubles past the flonum range took handles, which nothing holds */
+        sp_gc_full_next = 1;
+        sp_gc_collect();
+        assert(!sp_cext_handle_count());
+        /* No header to stamp: a foreign pointer keeps its handle, and so
+           does an Integer past the fixnum range. */
+        outer = sp_cext_arena_enter();
+        static int target;
+        sp_RbVal foreign = {SP_TAG_OBJ, SP_BUILTIN_FOREIGN_PTR, {.p = &target}};
+        VALUE fp = sp_cext_value(foreign);
+        assert((intptr_t)fp < 0 && sp_cext_value(foreign) == fp && sp_cext_rbval(fp).v.p == &target);
+        assert(sp_cext_value_borrowed(foreign) == fp && sp_cext_rbval_fast(fp).v.p == &target);
+        sp_RbVal wide = {SP_TAG_INT, 0, {.i = INT64_MAX}};
+        VALUE wv = sp_cext_value(wide);
+        assert((intptr_t)wv < 0 && sp_cext_rbval(wv).v.i == INT64_MAX);
+        assert(sp_cext_handle_count() == 2);
+        /* A borrowed object takes neither a pin nor an arena entry, and its
+           header is stamped all the same. */
+        long *lent = sp_gc_alloc(sizeof(long), NULL, NULL);
+        SP_GC_ROOT(lent);
+        sp_RbVal lent_value = {SP_TAG_OBJ, 4242, {.p = lent}};
+        size_t held = sp_cext_arena_snapshot().handles;
+        VALUE lv = sp_cext_value_borrowed(lent_value);
+        assert(lv == (VALUE)(uintptr_t)lent && sp_cext_arena_snapshot().handles == held);
+        sp_RbVal seen = sp_cext_rbval_fast(lv);
+        assert(seen.tag == SP_TAG_OBJ && seen.cls_id == 4242 && seen.v.p == lent);
+        /* a builtin's class id is negative */
+        long *builtin_object = sp_gc_alloc(sizeof(long), NULL, NULL);
+        SP_GC_ROOT(builtin_object);
+        sp_RbVal negative = {SP_TAG_OBJ, SP_BUILTIN_STRBUF, {.p = builtin_object}};
+        seen = sp_cext_rbval(sp_cext_value_borrowed(negative));
+        assert(seen.cls_id == SP_BUILTIN_STRBUF && seen.v.p == negative.v.p);
+        sp_cext_arena_restore(outer);
+        sp_gc_full_next = 1;
+        sp_gc_collect();
+        sp_gc_full_next = 1;
+        sp_gc_collect();
+        assert(!sp_cext_handle_count());
+    }
+#endif
     puts("cext-gc-test: pass");
 }
