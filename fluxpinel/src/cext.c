@@ -482,7 +482,9 @@ static void fx_cext_setup(void) {
    for, so a thread of an extension that asks for the stack its code needs (V8 in mini_racer: 2 MiB, of
    which it takes 1 MiB for JavaScript) would have less. The binary has this function in its dynamic
    symbols, before the one of libc: a size that is asked for is the size without those variables. */
+#ifdef __linux__
 #include <link.h>
+#endif
 #ifdef __linux__
 static int fx_cext_tls_phdr(struct dl_phdr_info *info, size_t size, void *data) {
   (void)size;
