@@ -2015,6 +2015,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/table_empty_row_literal.rb -c --no-line-map -o "$$tmp/terl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_empty_row_literal: -c)"; ok=0; }; \
 	[ "$$(grep -oE '^ +sp_[A-Za-z]+Array \* lv_[xyfwzt] = NULL;' "$$tmp/terl.c" | tr '\n' ' ' | tr -s ' ')" = " sp_PolyArray * lv_x = NULL; sp_PolyArray * lv_y = NULL; sp_PolyArray * lv_f = NULL; sp_PtrArray * lv_w = NULL; sp_PtrArray * lv_z = NULL; sp_PtrArray * lv_t = NULL; " ] && awk '/^struct sp_Grid_s \{/,/^\}/' "$$tmp/terl.c" | grep -q 'sp_PolyArray \* iv_rows;' || { echo "infer-test: FAIL (a table whose empty row was built as a general Array narrowed, or one whose empty rows are built as rows stayed boxed)"; ok=0; }; \
 	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
+	$(SPINEL) test/rbs-seed/mixed_key_literal_arg_seeded_param.rb --rbs test/rbs-seed/sig -c --no-line-map -o "$$tmp/mkla.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (mixed_key_literal_arg_seeded_param: -c)"; ok=0; }; \
+	grep -Fq 'sp_Msg_s_make(sp_SymPolyHash * lv_attributes' "$$tmp/mkla.c" || { echo "infer-test: FAIL (a Hash literal a same-named method's String store reached dropped the signature of the parameter it is passed to)"; ok=0; }; \
 	$(SPINEL) test/rbs-seed/nested_array_literal_rows.rb --rbs test/rbs-seed/sig -c --no-line-map -o "$$tmp/nalr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (nested_array_literal_rows: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_Table_s \{/,/^\}/' "$$tmp/nalr.c" | grep -cE 'sp_PtrArray \* iv_(ints|floats);')" = 2 ] || { echo "infer-test: FAIL (a seeded table whose empty rows are pushed into stayed boxed)"; ok=0; }; \
 	else echo "infer-test: nested_array_literal_rows skipped (no rbs parser)"; fi; \

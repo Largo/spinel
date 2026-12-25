@@ -321,9 +321,10 @@ module MakeMakefile
     end
   end
 
+  # (as with CRuby's mkmf, the header may use what ruby.h declares)
   def have_header(header, preheaders = nil, opt = "", &b)
     checking_for(header) do
-      ok = try_compile("#{cpp_include(preheaders)}\n#include <#{header}>\nint main(void) { return 0; }", opt)
+      ok = try_compile("#include <ruby.h>\n#{cpp_include(preheaders)}\n#include <#{header}>\nint main(void) { return 0; }", opt)
       define("HAVE_#{define_name(header)}") if ok
       ok
     end
@@ -331,11 +332,11 @@ module MakeMakefile
 
   def find_header(header, *paths)
     checking_for(header) do
-      if try_compile("#include <#{header}>\nint main(void) { return 0; }")
+      if try_compile("#include <ruby.h>\n#include <#{header}>\nint main(void) { return 0; }")
         true
       else
         found = paths.flatten.find do |dir|
-          try_compile("#include <#{header}>\nint main(void) { return 0; }", "-I#{dir.shellescape}")
+          try_compile("#include <ruby.h>\n#include <#{header}>\nint main(void) { return 0; }", "-I#{dir.shellescape}")
         end
         $INCFLAGS << " -I#{found.shellescape}" if found
         define("HAVE_#{define_name(header)}") if found
