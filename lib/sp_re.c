@@ -2038,6 +2038,7 @@ static void sp_re_append_escaped_source(sp_String *b, void *vpat) {
   const char *src = sp_re_source(vpat);
   size_t n = sp_re_source_len(vpat);
   size_t run = 0;
+  int bin = sp_re_encoding_kind(vpat) == 2;
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)src[i];
     /* a literal `/` is escaped, unless it already is: by an ODD run of
@@ -2057,9 +2058,9 @@ static void sp_re_append_escaped_source(sp_String *b, void *vpat) {
     /* CRuby renders a byte that is neither printable nor one of the five
        whitespace controls as \xNN: measured, what it leaves raw is 0x09-0x0D,
        0x20-0x7E, and everything above ASCII (a multi-byte character stays
-       itself). A NUL rendered raw would also end any C string the text is
+       itself; a byte of a BINARY pattern is none). A NUL rendered raw would also end any C string the text is
        handed to. */
-    if (c < 0x09 || (c > 0x0D && c < 0x20) || c == 0x7F) {
+    if (c < 0x09 || (c > 0x0D && c < 0x20) || c == 0x7F || (bin && c >= 0x80)) {
       if (i > run) sp_fd_append_len(b, src + run, (int64_t)(i - run));
       char hex[8];
       snprintf(hex, sizeof hex, "\\x%02X", c);
