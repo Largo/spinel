@@ -21242,6 +21242,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      being spliced into this (inlined) method. */
   Buf fwd_pb; memset(&fwd_pb, 0, sizeof fwd_pb);
   const char *fwd_yield_proc = NULL;
+  char held_proc[24] = "";
   int explicit_block_arg = 0;
   if (block < 0) block = g_cg.yield.block_id;
   /* So does `super(&)` or `super(&blk)` naming this method's block; a
@@ -21252,6 +21253,11 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     if (block >= 0 && nt_kind(c->nt, block) == NK_BlockArgumentNode) {
       if (!block_arg_typed_nil(c, id)) emit_forwarded_proc_arg(c, block, &fwd_pb);
       if (fwd_pb.p && !sp_streq(fwd_pb.p, "NULL")) fwd_yield_proc = fwd_pb.p;
+      /* a proc made here (a Method's, a boxed value's, a lambda literal) is one for all the yields, and held while they run */
+      if (fwd_yield_proc && ctor_block_fresh(c, id)) {
+        snprintf(held_proc, sizeof held_proc, "_t%d", ++g_tmp);
+        fwd_yield_proc = held_proc;
+      }
       explicit_block_arg = 1;
       block = -1;
     }
@@ -21327,6 +21333,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (as_expr) buf_puts(b, "({\n");
   else { emit_indent(b, indent); buf_puts(b, "{\n"); }
   int din = indent + 1;
+  if (held_proc[0]) { emit_indent(b, din); buf_printf(b, "sp_Proc *%s = %s; SP_GC_ROOT(%s);\n", held_proc, fwd_pb.p, held_proc); }
 
   NodeKind k = nt_kind(c->nt, id);
   int is_forwarding = k == NK_ForwardingSuperNode;

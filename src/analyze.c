@@ -48567,7 +48567,11 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
        it read, so s is read in its turn */
     int lread = nt_kind(nt, be) == NK_LocalVariableReadNode;
     if (!seq && !lread && !bo_may_act(c, be)) continue;
-    if (is_super && (seq || !lread || bo_may_act(c, be))) continue;
+    /* (a method that yields is spliced in at a super and runs its block operand at each yield: one that acts is held
+       with nothing ahead of it too. A builtin's arm runs it once itself) */
+    Scope *in = is_super && (seq || bo_may_act(c, be)) ? comp_scope_of(c, id) : NULL;
+    const int once = in && cplan_super_target(c, id, in, NULL) >= 0;
+    if (is_super && !once && (seq || !lread || bo_may_act(c, be))) continue;
     int recv = nt_ref(nt, id, "receiver");
     int safe = recv >= 0 && nt_safe_nav(nt, id);
     int args = nt_ref(nt, id, "arguments");
@@ -48607,7 +48611,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     int lookup = !is_super && is_instance_method_name(nt_str(nt, id, "name"));
     /* An ordinary << can lower to a mutation that ignores the block.
        Evaluate its block operand even when the argument is inert. */
-    if (!plain || (!ahead && !seq && !rebound && !lookup && !push)) continue;
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !once)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
