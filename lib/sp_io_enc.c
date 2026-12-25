@@ -98,7 +98,7 @@ typedef struct {
   const char *repl;
 } spec_t;
 
-static void warn_unsupported(const char *n) { fprintf(stderr, "warning: Unsupported encoding %s ignored\n", n); }
+static void warn_unsupported(const char *n) { sp_enc_warn("Unsupported encoding %s ignored", n); }
 
 /* CRuby's rb_io_ext_int_to_encs. `none`: an internal encoding of nil or "-",
    which asks for no conversion whatever Encoding.default_internal is */
@@ -121,7 +121,7 @@ static void spec_names(spec_t *s, const char *e) {
   if (n >= 4 && !strncasecmp(e, "BOM|", 4)) {
     e += 4; n -= 4;
     if (!strncasecmp(e, "utf-", 4)) s->bom = 1;
-    else if (!s->quiet) fprintf(stderr, "warning: BOM with non-UTF encoding %s is nonsense\n", e);
+    else if (!s->quiet) sp_enc_warn("BOM with non-UTF encoding %s is nonsense", e);
   }
   char eb[64];
   const char *ext = NULL, *in = NULL;
@@ -161,7 +161,7 @@ static int spec_enc_opts(spec_t *s, sp_RbVal h) {
   SP_GC_ROOT_RBVAL(encoding); SP_GC_ROOT_RBVAL(extv); SP_GC_ROOT_RBVAL(intv);
   if ((fe || fi) && encoding.tag != SP_TAG_NIL) {
     const char *en = encoding.tag == SP_TAG_ENCODING ? encoding.v.s : sp_rbval_string_bytes(encoding);
-    fprintf(stderr, "warning: Ignoring encoding parameter '%s': %s_encoding is used\n", en ? en : "", fe ? "external" : "internal");
+    sp_enc_warn("Ignoring encoding parameter '%s': %s_encoding is used", en ? en : "", fe ? "external" : "internal");
     encoding = sp_box_nil();
   }
   const char *ext = fe && extv.tag != SP_TAG_NIL ? enc_of(extv) : NULL, *in = NULL;

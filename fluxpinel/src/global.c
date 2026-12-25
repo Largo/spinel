@@ -156,6 +156,11 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
   if (FX_IS("$~")) { fx_re_set_last(v); return; }
   if (FX_IS("$.")) { sp_last_lineno = sp_poly_arg_int_chk(v); return; }
+  if (FX_IS("$VERBOSE")) {   /* (the runtime reads whether it is nil) */
+    static sp_RbVal verbose;
+    verbose = v;
+    sp_verbose_p = &verbose;
+  }
   sp_sym s = sp_sym_intern(name);
   FxConst *g = fx_gvar_slot(s);
   if (g) { g->value = v; return; }

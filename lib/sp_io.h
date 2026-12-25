@@ -171,6 +171,8 @@ sp_File *sp_io_mode_names(sp_File *f, const char *names, int bom);   /* a mode's
 sp_File *sp_io_for_fd_enc(sp_File *f, const char *names);
 sp_int sp_File_close_written(sp_File *f, sp_int n);
 void sp_io_mode_check(const char *mode, const char *names);
+extern const sp_RbVal *sp_verbose_p;   /* the program's $VERBOSE */
+void sp_enc_warn(const char *fmt, ...);
 /* a default external encoding past the three, or a default internal one */
 extern unsigned char sp_enc_default_own;
 #define SP_IO_ENC(f) SP_UNLIKELY((f)->ext_enc == SP_IO_ENC_OWN)

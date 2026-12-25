@@ -4886,6 +4886,18 @@ sp_File *sp_File_open_flags(const char *path, sp_int fl) { sp_file_path_nil(path
    form. The mode is checked before the file is opened, so a bad one raises
    CRuby's ArgumentError and leaves no descriptor behind. A nil perm is
    CRuby's default, 0666. */
+/* $VERBOSE where the program assigns it, or NULL: nil silences the warnings
+   about an encoding, as it does Kernel#warn's */
+const sp_RbVal *sp_verbose_p;
+void sp_enc_warn(const char *fmt, ...) {
+  if (sp_verbose_p && sp_verbose_p->tag == SP_TAG_NIL) return;
+  va_list ap;
+  va_start(ap, fmt);
+  fputs("warning: ", stderr);
+  vfprintf(stderr, fmt, ap);
+  fputc('\n', stderr);
+  va_end(ap);
+}
 /* The encodings a mode names ("r:utf-8") as the handle's ext_enc, for a
    program lib/sp_io_enc.c is not linked into: one of the three, and nothing
    that converts. A name no encoding has is left out, with CRuby's warning. */
@@ -4896,13 +4908,13 @@ static int sp_io_mode_plain(const char *names, int quiet) {
   const char *e = sp_encoding_canon_name(eb), *in = names[n] ? names + n + 1 : NULL;
   if (in && strcmp(in, "-")) {
     const char *ic = sp_encoding_canon_name(in);
-    if (!ic) { if (!quiet) fprintf(stderr, "warning: Unsupported encoding %s ignored\n", in); }
+    if (!ic) { if (!quiet) sp_enc_warn("Unsupported encoding %s ignored", in); }
     else if (e && strcmp(e, "ASCII-8BIT") && strcmp(ic, e)) e = "";
   }
   if (!e) {
     if (!strncasecmp(eb, "BOM|", 4)) e = "";
     else {
-      if (!quiet) fprintf(stderr, "warning: Unsupported encoding %s ignored\n", eb);
+      if (!quiet) sp_enc_warn("Unsupported encoding %s ignored", eb);
       if (sp_enc_plain(sp_enc_default_ext) < 0) sp_io_enc_unlinked("a File", sp_enc_default_ext);   /* (the encoding it has then) */
       return 0;
     }
@@ -9738,15 +9750,15 @@ sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in) {
   }
   int e = sp_io_enc_side(ext, es, &en);
   if (e == 0 && !es && in.tag != SP_TAG_NIL) {
-    fprintf(stderr, "warning: Unsupported encoding %s ignored\n", en);
+    sp_enc_warn("Unsupported encoding %s ignored", en);
     ext = in; in = sp_box_nil();
     e = sp_io_enc_side(ext, NULL, &en);
   }
-  if (e == 0) { fprintf(stderr, "warning: Unsupported encoding %s ignored\n", en); e = 1; en = "UTF-8"; }
+  if (e == 0) { sp_enc_warn("Unsupported encoding %s ignored", en); e = 1; en = "UTF-8"; }
   if (e < 0) sp_io_enc_unlinked("IO#set_encoding", en);
   if (is || in.tag != SP_TAG_NIL) {
     int i = sp_io_enc_side(in, is, &inn);
-    if (i == 0) fprintf(stderr, "warning: Unsupported encoding %s ignored\n", inn);
+    if (i == 0) sp_enc_warn("Unsupported encoding %s ignored", inn);
     else if (e != 2 && strcmp(inn, en))
       sp_io_enc_unlinked("IO#set_encoding", inn);
   }

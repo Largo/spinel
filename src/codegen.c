@@ -34732,6 +34732,9 @@ static void emit_entry_startup(Compiler *c, Buf *body) {
   }
   /* a File in such an encoding, or one that converts (lib/sp_io_enc.c) */
   if (g_cgp.tc_io && (g_cgp.tc_groups & 64)) buf_puts(body, "    sp_io_use_enc();\n");
+  /* a nil $VERBOSE silences the warnings of an open, as it does warn */
+  HolderRef vh;
+  if (g_cgp.tc_io && holder_gvar(c, "VERBOSE", &vh) && vh.r.as_ty == TY_POLY) buf_puts(body, "    sp_verbose_p = &gv_VERBOSE;\n");
   emit_load_path_seed(c, body);
   int threads = g_cgp.uses_threads || g_cgp.uses_thread_current;
   if (threads) buf_puts(body, "    sp_sched_init();\n");
