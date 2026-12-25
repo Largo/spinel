@@ -318,12 +318,6 @@ static int fx_is_plain_time(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p && !fx_timesub_of(v);
 }
 
-/* Whether name is an operator or a method that Comparable answers from <=> */
-static int fx_time_cmp_name(const char *name, int argc) {
-  if (argc == 2) return !strcmp(name, "between?") || !strcmp(name, "clamp");
-  return argc == 1 && (name[0] == '<' || name[0] == '>' || name[0] == '=' || name[0] == '!') && strcmp(name, "<=>");
-}
-
 /* An instance method of Time that has no generated wrapper, with the
    function that emit_value_recv_call and the operators of codegen call.
    Answers 1 and sets *out when it handles the call. */
@@ -380,9 +374,44 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = sp_poly_sub(r, argv[0]);
     return 1;
   }
-  /* a subclass of Time, or a Time whose <=> the program wrote (ActiveSupport
-     does): the operators of Comparable, which ask that <=> */
-  if (fx_timesub_of(r) || (fx_time_cmp_name(name, argc) && fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>")))) {
+  /* Time itself once the program wrote its <=> (ActiveSupport does, to
+     compare a Time with a TimeWithZone): the methods of Comparable ask
+     that <=>, as CRuby's do (compar.c). The same object is == with no call. */
+  if (!fx_timesub_of(r) && argc && !FX_IS("<=>") && fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>"))) {
+    int eq = FX_IS("=="), ne = FX_IS("!=");
+    if (argc == 1 && (eq || ne)) {
+      sp_RbVal o = argv[0];
+      int same = o.tag == SP_TAG_OBJ && o.cls_id == SP_BUILTIN_TIME && o.v.p == r.v.p;
+      if (!same) {
+        sp_RbVal c = fx_send(r, "<=>", 1, &o);
+        same = c.tag != SP_TAG_NIL && fx_cmp_result(c, r, o) == 0;
+      }
+      *out = sp_box_bool(eq ? same : !same);
+      return 1;
+    }
+    if (argc == 1 && (FX_IS("<") || FX_IS("<=") || FX_IS(">") || FX_IS(">="))) {
+      sp_RbVal o = argv[0];
+      sp_int c = fx_cmp_result(fx_send(r, "<=>", 1, &o), r, o);
+      *out = sp_box_bool(name[0] == '<' ? (name[1] ? c <= 0 : c < 0) : (name[1] ? c >= 0 : c > 0));
+      return 1;
+    }
+    if (argc == 2 && (FX_IS("between?") || FX_IS("clamp"))) {
+      SP_GC_ROOT_RBVAL(r);
+      sp_RbVal lo = argv[0], hi = argv[1];
+      SP_GC_ROOT_RBVAL(lo);
+      SP_GC_ROOT_RBVAL(hi);
+      int between = name[0] == 'b';
+      if (!between && fx_cmp_result(fx_send(lo, "<=>", 1, &hi), lo, hi) > 0)
+        sp_raise_cls("ArgumentError", "min argument must be less than or equal to max argument");
+      sp_int c = fx_cmp_result(fx_send(r, "<=>", 1, &lo), r, lo);
+      if (c < 0 || (c == 0 && !between)) { *out = between ? sp_box_bool(0) : c < 0 ? lo : r; return 1; }
+      c = fx_cmp_result(fx_send(r, "<=>", 1, &hi), r, hi);
+      *out = between ? sp_box_bool(c <= 0) : c > 0 ? hi : r;
+      return 1;
+    }
+  }
+  /* a subclass of Time: the operators of Comparable, which ask its <=> */
+  if (fx_timesub_of(r)) {
     if (argc == 1 && (FX_IS("==") || FX_IS("<") || FX_IS("<=") || FX_IS(">") || FX_IS(">=")) && fx_comparable(name, r, argv[0], out))
       return 1;
     if (argc == 1 && FX_IS("!=")) {

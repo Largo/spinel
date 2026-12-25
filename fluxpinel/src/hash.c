@@ -846,9 +846,24 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (argc == 0 && (sel || rej || tv || tk)) {
     sp_PolyPolyHash *o = sp_PolyPolyHash_new();
     SP_GC_ROOT(o);
-    for (sp_int i = 0; i < SP_HLEN(h); i++) {
-      sp_RbVal k = h->keys[h->order[i]];
-      v = h->vals[h->order[i]];
+    /* transform_keys walks the receiver. The others walk a copy of it, as
+       CRuby's do, so their block can change the receiver freely. */
+    sp_PolyArray *ks = NULL, *vs = NULL;
+    SP_GC_ROOT(ks);
+    SP_GC_ROOT(vs);
+    if (!tk) {
+      ks = sp_PolyArray_new();
+      vs = sp_PolyArray_new();
+      for (sp_int i = 0; i < SP_HLEN(h); i++) {
+        sp_PolyArray_push(ks, h->keys[h->order[i]]);
+        sp_PolyArray_push(vs, h->vals[h->order[i]]);
+      }
+    }
+    FX_HASH_WALK(mark, tk ? h : NULL);
+    const sp_int len0 = h->len;
+    for (sp_int i, n = 0; ks ? n < ks->len : (i = fx_hash_walk_next(h, mark, len0)) >= 0; n++) {
+      sp_RbVal k = ks ? ks->data[n] : h->keys[h->order[i]];
+      v = ks ? vs->data[n] : h->vals[h->order[i]];
       y = tv ? fx_y1(blk, v) : tk ? fx_y1(blk, k) : fx_y2(blk, k, v);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       if (tv) sp_PolyPolyHash_set(o, k, y);
@@ -859,7 +874,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (argc == 0 && (FX_IS("each_key") || FX_IS("each_value"))) {
-    for (sp_int i = 0; i < SP_HLEN(h); i++) {
+    FX_HASH_WALK(mark, h);
+    const sp_int len0 = h->len;
+    for (sp_int i; (i = fx_hash_walk_next(h, mark, len0)) >= 0;) {
       fx_y1(blk, name[5] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     }
