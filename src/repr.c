@@ -439,6 +439,12 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
        (`class Symbol; def mark = ...`) */
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt))
       mi = comp_builtin_kind_reopen_mi(c, node, rt, nm);
+    /* (a Time, a Range and an exception call the reopening's method too) */
+    if (mi < 0 && !io_bi && r >= 0 && !cplan_builtin_call(c, node) &&
+        (rt == TY_TIME || rt == TY_RANGE || rt == TY_EXCEPTION)) {
+      int ci = comp_core_class(c, core_of_type(rt));
+      if (ci >= 0) mi = call_target(c, node, ci, nm, 0, NULL);
+    }
     /* ... or the one the plan binds to the call (a root class's, a poly
        receiver's included): its return form is the call's */
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
@@ -622,6 +628,8 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     if (sp_streq(nm, "getbyte") && r >= 0 && !oint_kind(rt)) return 1;
     if (sp_streq(nm, "exitstatus") || sp_streq(nm, "termsig") || sp_streq(nm, "stopsig") ||
         sp_streq(nm, "world_readable?") || sp_streq(nm, "world_writable?")) return 1;
+    /* (a boxed receiver's pid: an IO's, nil where no child runs on it) */
+    if (sp_streq(nm, "pid") && an2 == 0 && r >= 0 && rt == TY_POLY) return 1;
     if (r >= 0 && ty_is_array(rt) &&
         (sp_streq(nm, "index") || sp_streq(nm, "rindex") || sp_streq(nm, "find_index") || sp_streq(nm, "delete_at") || sp_streq(nm, "delete") ||
          ((sp_streq(nm, "pop") || sp_streq(nm, "shift")) && an2 == 0))) return 1;
