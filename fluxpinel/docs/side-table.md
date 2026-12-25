@@ -128,8 +128,8 @@ when only the larger defs were dropped, and 1000 MB before that.
   them, from the syntax. `FX_ARGS_DYN` takes the shape from the record.
   The other callers of `FX_ARGS` (super and yield) still call
   `fx_args_dynamic`.
-- **The method.** The record keeps the class id of the last receiver, the
-  generation (`fx_methods_gen`) and the `FxMethod*` (`fx_call_cached`):
+- **The method.** The record keeps the number of the class of the last receiver, the
+  generation (`fx_lookup_gen`) and the `FxMethod*` (`fx_call_cached`):
   - The cache serves only an object of the program, as the receiver or as
     self. For such an object, `fx_call_self` and `fx_send_v` also look up
     the method first, so the cache changes no order.
@@ -155,10 +155,21 @@ when only the larger defs were dropped, and 1000 MB before that.
 - **A call on a class.** With `on_class` set, the record keeps the
   singleton method of the class that is the receiver
   (`fx_call_on_class`). For a class of the program with no `new` of its
-  own, the class keeps that its `new` is the plain one, with the count of
-  arguments and the `initialize` (`FxClass.new_gen`, `new_init`). A class
+  own, the class keeps that its `new` is the plain one, with the counts of
+  arguments seen (`new_argcs`) and the `initialize` (`FxClass.new_gen`,
+  `new_init`). A class
   with no `===` of its own keeps that too (`eqq_gen`). All of them hold
-  until `fx_methods_gen` changes.
+  until `fx_lookup_gen` changes.
+
+- **A program method on a builtin value.** `fx_call_on_value` keeps the
+  method of the program that a String, an Array or nil answers with, such
+  as `blank?`. A method of `Object` counts only when no builtin method of
+  the class has the name (`fx_object_fallback_ok`).
+- **The methods of every object.** `fx_object_fast` answers `class`,
+  `itself`, `instance_of?`, `respond_to?`, `send` and their kin for an
+  object of the program whose class does not define them. The answers of
+  `respond_to?` are kept by (class, name), but not for a class with a
+  `respond_to_missing?`.
 
 ### 3.1.1 Local variables (`FxSide.local`)
 
@@ -231,7 +242,10 @@ section 6. Thus these measures stay on hold.
 
   Thus the caches need no root and no management of lifetimes.
 - **Invalidation.** A definition, an `include` or an `extend` increments
-  the generation `fx_methods_gen`, and thus makes every call cache old. A
+  the generation `fx_lookup_gen`, and thus makes every call cache old. On
+  the singleton class of an object, it gives only that class a new number.
+  `fx_methods_gen` is another count: the order of the changes, for `super`
+  (`FxEntry.born`). A
   change of visibility writes the method in place, and the call checks the
   visibility each time. An ivar cache never becomes old, because a slot
   never moves.

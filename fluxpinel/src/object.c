@@ -5175,7 +5175,11 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
   const int check = singleton == 1;
   singleton = singleton != 0;
   FxMethod *m = fx_table_get(singleton ? &k->smethods : &k->methods, name);
-  if (m) { m->vis = vis; return; }
+  if (m) {
+    if (m->vis != vis) fx_class_changed(singleton ? NULL : k);   /* a kept respond_to? goes */
+    m->vis = vis;
+    return;
+  }
   m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
   if (m) {
     /* the copy is at the entry of the method it copies, as an alias is: a
@@ -6361,7 +6365,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       fx_define_method(k, fx_module_copy(k, m), 1);
       /* the instance method turns private; an inherited one that is not
          private yet gets a private entry in the module */
-      if (m->owner == k) m->vis = FX_VIS_PRIVATE;
+      if (m->owner == k) {
+        m->vis = FX_VIS_PRIVATE;
+        fx_class_changed(k);
+      }
       else if (m->vis != FX_VIS_PRIVATE) {
         FxMethod *c = fx_method_copy(m, FX_VIS_PRIVATE);
         if (c->owner != k) c->home = k, c->home_single = 0;

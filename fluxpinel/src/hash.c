@@ -373,7 +373,15 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   sp_RbVal v = sp_box_nil(), y = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(y);
-  if (argc == 1 && FX_IS("[]")) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
+  if (argc == 1 && FX_IS("[]")) {
+    /* a missing key of a subclass of Hash with a default of its own */
+    if (fx_bsub_tail(r) && !sp_PolyPolyHash_has_key(h, argv[0])) {
+      const FxMethod *d = fx_find_method(fx_lookup_class(r), sp_sym_intern("default"));
+      if (d && d->owner != L.object) { *out = fx_invoke_b(d, r, 1, argv, NULL); return 1; }
+    }
+    *out = sp_PolyPolyHash_get(h, argv[0]);
+    return 1;
+  }
   /* default(key): the answer of the default proc for the key, with no
      store of its own; the default value when there is no proc */
   if (argc == 1 && FX_IS("default")) {
