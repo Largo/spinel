@@ -208,7 +208,9 @@ static inline const sp_RbVal *fx_local_hit(FxFrame *f, const pm_node_t *n) {
   FxFrame *g = f;
   for (uint32_t d = r->depth; d; d--)
     if (SP_UNLIKELY(!(g = g->parent))) return NULL;
-  const size_t i = (size_t)L.side[n->node_id >> FX_SIDE_BITS][n->node_id & (FX_SIDE_CHUNK - 1)].local - 1;
+  const FxSide *chunk = L.side[n->node_id >> FX_SIDE_BITS];
+  if (SP_UNLIKELY(!chunk)) return NULL;   /* no node of the chunk has a record yet (fx_side) */
+  const size_t i = (size_t)chunk[n->node_id & (FX_SIDE_CHUNK - 1)].local - 1;
   return SP_LIKELY(i < g->names->size && g->names->ids[i] == r->name) ? &g->locals[i] : NULL;
 }
 
