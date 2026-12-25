@@ -633,6 +633,8 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       *out = sp_box_obj(f, SP_BUILTIN_FIBER);
       return 1;
     }
+    /* (no scheduler can be set) */
+    if (argc == 0 && (FX_IS("scheduler") || FX_IS("current_scheduler"))) { *out = sp_box_nil(); return 1; }
     if (FX_IS("yield")) { FX_YIELD(*out = sp_Fiber_yield(fx_fiber_pack(argc, argv))); return 1; }
     if (FX_IS("current") && argc == 0) {
       const FxFiberData *d = sp_fiber_current->body == fx_fiber_body ? (const FxFiberData *)sp_fiber_current->user_data : NULL;
