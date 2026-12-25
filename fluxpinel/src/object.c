@@ -1967,7 +1967,7 @@ static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
     c->consts_cap = c->consts_cap ? c->consts_cap * 2 : 8;
     c->consts = realloc(c->consts, sizeof *c->consts * (size_t)c->consts_cap);
   }
-  c->consts[c->nconsts] = (FxConst){ name, v, NULL, 0, 0, fx_const_here() };
+  c->consts[c->nconsts] = (FxConst){ .name = name, .value = v, .at = fx_const_here() };
   return &c->consts[c->nconsts++];
 }
 
@@ -2170,6 +2170,51 @@ static void fx_autoloaded_add(const char *path) {
   fx_autoloaded[fx_nautoloaded++] = strdup(path);
 }
 
+/* The threads that wait for a file which another thread runs, each with that thread */
+typedef struct FxLoadWait { struct FxLoadWait *next; const sp_thread *waiter, *loader; } FxLoadWait;
+static FxLoadWait *fx_load_waits;
+
+static void fx_load_wait_end(void) {
+  for (FxLoadWait **p = &fx_load_waits; *p; p = &(*p)->next)
+    if ((*p)->waiter == sp_Thread_current()) {
+      FxLoadWait *gone = *p;
+      *p = gone->next;
+      free(gone);
+      return;
+    }
+}
+
+/* One turn of a wait for the file that loader runs. Answers 0, with no wait,
+   when the running thread is the loader itself (a circular require), and when
+   the loader waits for a file of the running thread in turn: CRuby ends such a
+   program with a deadlock, here the read goes on as in a circular require. */
+static int fx_loader_wait(const sp_thread *loader) {
+  const sp_thread *me = sp_Thread_current();
+  if (!loader || loader == me) return 0;
+  for (const sp_thread *t = loader; t; ) {
+    const FxLoadWait *w = fx_load_waits;
+    while (w && w->waiter != t) w = w->next;
+    t = w ? w->loader : NULL;
+    if (t == me) return 0;
+  }
+  FxLoadWait *w = malloc(sizeof *w);
+  *w = (FxLoadWait){ fx_load_waits, me, loader };
+  fx_load_waits = w;
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    FX_UNLOCKED(sp_sleep(0.0005));
+    sp_exc_top--;
+    fx_load_wait_end();
+  } else {
+    FX_TRY_LANDED(depth);
+    fx_load_wait_end();
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  return 1;
+}
+
 static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   if (!k->internal && fx_autoload_provided(k->autoload)) return NULL;
   /* a copy: the definition of the constant in the file frees k->autoload,
@@ -2177,6 +2222,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   char *path = strdup(k->autoload);
   const int internal = k->internal, priv = k->priv;
   k->loading = 1;
+  k->loader = sp_Thread_current();
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -2195,6 +2241,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     k = fx_const_own(c, name);
     if (k) {
       k->loading = 0;
+      k->loader = NULL;
       /* a file that raised leaves the autoload, also where it defined the constant first */
       if (!k->autoload)
         *k = (FxConst){ .name = name, .value = sp_box_nil(), .autoload = path, .internal = internal, .at = k->at,
@@ -2205,6 +2252,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     fx_reraise(fx_caught());
   }
   k = fx_const_own(c, name);   /* the file may have grown the table */
+  if (k) k->loader = NULL;
   /* the constant stays private whatever its file did to the visibility */
   if (k && priv) k->priv = 1;
   if (!k || !k->autoload) return k;
@@ -2220,12 +2268,25 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
    the file defines it. */
 static int fx_const_autoload_dead(const FxClass *c, sp_sym name) {
   const FxConst *k = fx_const_own(c, name);
-  return k && k->autoload && (k->loading || fx_autoload_provided(k->autoload));
+  if (!k || !k->autoload || (k->loading && k->loader != sp_Thread_current())) return 0;
+  return k->loading || fx_autoload_provided(k->autoload);
 }
 
 static FxConst *fx_const_find(const FxClass *c, sp_sym name, int load) {
   FxConst *k = fx_const_own(c, name);
+  /* the file runs in another thread: a read waits for its end, also after the
+     file defined the constant, as the class has only a part of its methods then */
+  while (load && k && k->loader && fx_loader_wait(k->loader)) k = fx_const_own(c, name);
   if (!k || !k->autoload) return k;
+  /* so it does when a require, or another constant of the file, runs it there */
+  if (load && !k->internal && !k->loading && fx_running_elsewhere()) {
+    char *path = strdup(k->autoload);
+    fx_loaded_wait(fx_autoload_provided, path);
+    free(path);
+    k = fx_const_own(c, name);
+    if (!k || !k->autoload) return k;
+  }
+  if (!load && k->loading && k->loader != sp_Thread_current()) return k;
   if (k->loading) return NULL;
   if (!load && fx_autoload_provided(k->autoload)) return NULL;
   return load ? fx_const_load((FxClass *)c, name, k) : k;
