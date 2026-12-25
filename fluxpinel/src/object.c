@@ -291,8 +291,13 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   FxMethodTable *t = singleton ? &k->smethods : &k->methods;
   int i = 0;
   while (i < t->n && (t->items[i]->name != name || t->items[i]->kind == FX_M_UNDEF)) i++;
-  if (i == t->n)
+  if (i == t->n) {
+    /* a function of Kernel that Fluxpinel has as a builtin (rubygems takes
+       warn out before it defines its own): there is no entry to take out,
+       and a method the program defines next is found first */
+    if (k == fx_builtin("Kernel") && fx_kernel_private(sp_sym_to_s(name)) && !fx_undef_in(k, name, singleton)) return;
     sp_raise_cls("NameError", sp_sprintf("method '%s' not defined in %s", sp_sym_to_s(name), k->name));
+  }
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];
   t->n--;
   fx_methods_gen++;
@@ -3548,6 +3553,7 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
   if (eq && (!fx_is_a(a, comparable) || fx_is_string_class(fx_lookup_class(a)))) return 0;
   FxMethod *cmp = fx_find_method(fx_lookup_class(a), sp_sym_intern("<=>"));
   if (!fx_is_a(a, comparable)) return 0;
+  if (eq && cmp && !tsub) { fx_comparable_eq(a, b, out); return 1; }
   /* no <=> in the program: Object#<=>, 0 for the same object or for an
      == of the program that answers true (Comparable#== would come back
      here), else nil */

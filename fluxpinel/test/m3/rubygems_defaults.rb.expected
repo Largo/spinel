@@ -1,0 +1,7 @@
+nil
+true
+true
+[Gem::Specification, "rack", ["/gems/rack/lib"], false, ["ext/extconf.rb"]]
+[Gem::Specification, "bigdecimal", [], false, ["ext/extconf.rb"]]
+[Gem::StubSpecification, "rack", ["/gems/rack/lib"], false, []]
+[Gem::StubSpecification, "bigdecimal", [], false, []]

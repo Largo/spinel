@@ -295,7 +295,7 @@ irb(main):001> Formula.value("6 * 7")
 - The option takes a program that spinel refuses. For a program that
   spinel compiles, the command fails: such a binary has no interpreter.
 
-Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
+Fluxpinel brings no RubyGems and no Bundler. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the
 native code.
 
@@ -305,6 +305,25 @@ itself, and `Bundler.require` reads the names and the groups of the
 Gemfile and requires each gem. It reads no `Gemfile.lock` and checks no
 version. So the `config/boot.rb` and `bin/rails` of a generated Rails app
 run as they are.
+
+The RubyGems and the Bundler of a Ruby installation run too, for a program
+that needs them: a `Gemfile.lock`, versions that are resolved, `Gem::Specification`.
+Copy or name the directory with `rubygems.rb` in it (`gem environment` of
+that Ruby shows it), and load the file before the program:
+
+```console
+$ cat boot_gems.rb
+load "/usr/lib/ruby/vendor_ruby/rubygems.rb"
+gem "bundler"   # the installed gem, not the small lib/bundler.rb
+require "bundler/setup"
+$ GEM_HOME=~/gems fluxpinel -I /usr/lib/ruby/vendor_ruby --disable-gems boot_gems.rb
+```
+
+Bundler must be an installed gem in `GEM_HOME` or `GEM_PATH`. RubyGems
+sees the packages of spinel as the default gems
+(`lib/rubygems/spinel/default`, one file for each), and a gem that spinel
+has as a package of its own, such as bigdecimal, adds no directory. Tested
+are RubyGems 3.5.22 with Bundler 2.5.22 and 4.1.4.
 
 Three gems of a Rails app get a stand-in for the part that Fluxpinel
 cannot load or that does not know it: `lib/puma/puma_http11.rb` is the
