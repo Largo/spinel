@@ -4941,7 +4941,7 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP
   const char *given = mode, *m = mode && mode[0] ? mode : "r", *names = strchr(m, ':');
   SP_GC_ROOT_STR(given);   /* (`names` points into it) */
   if (sp_io_enc_p && (names || memchr(m, 't', strlen(m))))
-    return sp_io_enc_p->open(path, sp_box_str_new(sp_str_from_bytes(m, strlen(m))), perm, sp_box_nil());
+    return sp_io_enc_p->open_file(path, sp_box_str_new(sp_str_from_bytes(m, strlen(m))), perm, sp_box_nil());
   int enc = 0;
   if (names) {
     m = mode = sp_str_from_bytes(m, (size_t)(names - m));

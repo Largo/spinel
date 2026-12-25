@@ -140,10 +140,12 @@ typedef struct {
    table that is NULL until a program names such an encoding (sp_io_use_enc,
    which the compiler emits then), so the others do not link it. */
 #define SP_IO_ENC_OWN 4
+/* (no field has the name of a call that lib/win32 makes a macro, as read and
+   open are: the call through the field would be the macro's) */
 typedef struct {
   const char *(*gets)(sp_File *f, const char *sep, sp_int limit, sp_bool chomp);
   const char *(*getc)(sp_File *f);
-  const char *(*read)(sp_File *f);                       /* to the end */
+  const char *(*read_all)(sp_File *f);                   /* to the end */
   int (*ungetc)(sp_File *f, const char *s, size_t n);    /* 0: the bytes are the file's to take back */
   const char *(*chr)(sp_File *f, sp_int code);           /* #ungetc(Integer)'s character, NULL for one of the three */
   int (*pending)(sp_File *f);                            /* converted text waits: no read of bytes */
@@ -153,7 +155,7 @@ typedef struct {
   const char *(*external)(sp_File *f);
   const char *(*internal)(sp_File *f);
   void (*copy)(sp_File *to, sp_File *from);
-  sp_File *(*open)(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts);
+  sp_File *(*open_file)(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts);
   void (*mode)(sp_File *f, const char *names, int bom);  /* a mode's part past the colon, NULL for the defaults; `bom`: a byte order mark that "BOM|" asks for is read */
   void (*set)(sp_File *f, sp_RbVal ext, sp_RbVal in, sp_RbVal opts);
   void (*apply)(sp_File *f, sp_RbVal opts, int bom);     /* the options of IO.new(fd) and IO.popen */
