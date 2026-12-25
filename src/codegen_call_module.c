@@ -441,7 +441,8 @@ static const char *const io_opts_mode_perm[] = { "mode", "perm", NULL };
    Tempfile.new): the program that gave it names the encoding, and that
    links the converter (cgp_note_encodings). */
 static int io_opts_convert(const NodeTable *nt, int kwh) {
-  if (nt_file_tier(nt, (int)nt_int(nt, kwh, "node_file", 0)) == SP_LIB_NONE) return 1;
+  int tier = nt_file_tier(nt, (int)nt_int(nt, kwh, "node_file", 0));
+  if (tier != SP_LIB_PACKAGE && tier != SP_LIB_BUILTIN && tier != SP_LIB_LIB) return 1;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   static const char *const conv[] = { "invalid", "undef", "replace", "xml", "newline", "universal_newline", "crlf_newline",
                                       "cr_newline", "textmode", NULL };

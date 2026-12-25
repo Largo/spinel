@@ -525,7 +525,10 @@ class Pathname
   # without one, an Enumerator over the lines. A separator, a limit, chomp:
   # and the open options as IO.foreach takes them.
   def each_line(*args, chomp: false, **opts)
-    return to_enum(:each_line, *args, chomp: chomp, **opts) unless block_given?
+    unless block_given?
+      return to_enum(:each_line, *args, chomp: chomp) if opts.empty?
+      return readlines(*args, chomp: chomp, **opts).each
+    end
     if args.empty? && opts.empty?
       File.foreach(@path, chomp: chomp) { |line| yield line }
     elsif args.empty?

@@ -869,7 +869,7 @@ static const char *enc_external(sp_File *f) {
   conv_t *c = f->conv;
   if (c->enc2) return c->enc2;
   if (c->enc) return c->enc;
-  return f->mode && (f->mode[0] != 'r' || strchr(f->mode, '+')) ? NULL : sp_enc_default_ext;
+  return f->mode && (f->mode[0] != 'r' || strchr(f->mode, '+')) && !sp_io_popen_both(f) ? NULL : sp_enc_default_ext;
 }
 static const char *enc_internal(sp_File *f) { return f->conv->enc2 ? read_name(f->conv) : NULL; }
 /* #dup and #reopen(io): the encodings, and none of the state */
