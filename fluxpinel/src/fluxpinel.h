@@ -519,6 +519,10 @@ typedef struct {
     uint8_t index_op;   /* the operator of x[i] op= v (fx_op_of) */
     uint8_t block;      /* a block node: 1 for one that fx_yield_plain takes,
                            2 for any other; 0 for not known yet */
+    struct {
+      sp_sym id;        /* a Symbol of the source, once known is set */
+      uint8_t known;
+    } symbol;
   };
 } FxSide;
 

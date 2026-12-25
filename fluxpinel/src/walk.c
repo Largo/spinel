@@ -4936,7 +4936,36 @@ static sp_RbVal fx_index_store(sp_RbVal recv, sp_RbVal *argv, sp_RbVal nv) {
   return nv;
 }
 
-static sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node_t *n) {
+/* a[i] op= v of a plain Array, where i is a local variable or an Integer of
+   the source and a[i] holds a number. Answers 0 with nothing done for any
+   other: fx_index_op_write then takes the node. */
+static int fx_index_op_plain(FxFrame *f, const pm_index_operator_write_node_t *n, sp_RbVal *out) {
+  if (n->block || !n->arguments || n->arguments->arguments.size != 1 || !PM_NODE_TYPE_P(n->receiver, PM_LOCAL_VARIABLE_READ_NODE) ||
+      !fx_eval_plain(n->arguments->arguments.nodes[0])) return 0;
+  sp_RbVal recv = fx_eval_leaf(f, n->receiver);
+  if (!fx_plain_array(recv)) return 0;
+  sp_RbVal argv[2] = { fx_eval_leaf(f, n->arguments->arguments.nodes[0]), sp_box_nil() }, nv, v;
+  if (argv[0].tag != SP_TAG_INT) return 0;
+  const sp_RbVal cur = sp_PolyArray_get((sp_PolyArray *)recv.v.p, argv[0].v.i);
+  if (cur.tag != SP_TAG_INT && cur.tag != SP_TAG_FLT) return 0;
+  *out = sp_box_nil();
+  SP_GC_ROOT_RBVAL(recv);   /* the value can assign the variable */
+  v = fx_eval(f, n->value);
+  if (L.ctl != FX_CTL_NONE) return 1;
+  if (!fx_num_op(fx_op_of(&fx_side((const pm_node_t *)n)->index_op, n->binary_operator), cur, v, &nv))
+    nv = fx_op(cur, n->binary_operator, v);
+  *out = fx_index_store(recv, argv, nv);
+  return 1;
+}
+
+static SP_NOINLINE sp_RbVal fx_index_op_slow(FxFrame *f, const pm_index_operator_write_node_t *n);
+
+static SP_NOINLINE sp_RbVal fx_index_op_write(FxFrame *f, const pm_index_operator_write_node_t *n) {
+  sp_RbVal v;
+  return fx_index_op_plain(f, n, &v) ? v : fx_index_op_slow(f, n);
+}
+
+static SP_NOINLINE sp_RbVal fx_index_op_slow(FxFrame *f, const pm_index_operator_write_node_t *n) {
   SP_GC_SAVE();
   if (n->block) fx_unsupported((const pm_node_t *)n, "block");
   sp_RbVal recv = fx_eval(f, n->receiver);
@@ -5881,10 +5910,6 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     return fx_send(s, "to_sym", 0, NULL);
   }
-  case PM_SYMBOL_NODE: {
-    const pm_string_t *s = &((const pm_symbol_node_t *)n)->unescaped;
-    return sp_box_sym(fx_sym_intern_n((const char *)pm_string_source(s), pm_string_length(s)));
-  }
   case PM_TRUE_NODE: return sp_box_bool(1);
   case PM_FALSE_NODE: return sp_box_bool(0);
   case PM_NIL_NODE: return sp_box_nil();
@@ -5893,18 +5918,6 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   case PM_LOCAL_VARIABLE_READ_NODE: {
     const pm_local_variable_read_node_t *r = (const pm_local_variable_read_node_t *)n;
     return *fx_local_c(f, n, r->name, r->depth, 0);
-  }
-  case PM_AND_NODE: {
-    const pm_and_node_t *a = (const pm_and_node_t *)n;
-    sp_RbVal l = fx_eval(f, a->left);
-    if (L.ctl != FX_CTL_NONE || !sp_poly_truthy(l)) return l;
-    return fx_eval(f, a->right);
-  }
-  case PM_OR_NODE: {
-    const pm_or_node_t *o = (const pm_or_node_t *)n;
-    sp_RbVal l = fx_eval(f, o->left);
-    if (L.ctl != FX_CTL_NONE || sp_poly_truthy(l)) return l;
-    return fx_eval(f, o->right);
   }
   case PM_IF_NODE: {
     const pm_if_node_t *i = (const pm_if_node_t *)n;
@@ -5999,8 +6012,6 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
     return fx_call(f, (const pm_call_node_t *)n);
   case PM_CALL_OPERATOR_WRITE_NODE:
     return fx_call_op_write(f, (const pm_call_operator_write_node_t *)n);
-  case PM_INDEX_OPERATOR_WRITE_NODE:
-    return fx_index_op_write(f, (const pm_index_operator_write_node_t *)n);
   case PM_MULTI_WRITE_NODE:
     return fx_multi_write(f, (const pm_multi_write_node_t *)n);
   case PM_SUPER_NODE: {
@@ -6106,27 +6117,6 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   }
   case PM_INSTANCE_VARIABLE_READ_NODE:
     return fx_ivar_get_c(f->self, fx_sym(((const pm_instance_variable_read_node_t *)n)->name), &fx_side(n)->ivar);
-  case PM_INSTANCE_VARIABLE_WRITE_NODE: {
-    const pm_instance_variable_write_node_t *w = (const pm_instance_variable_write_node_t *)n;
-    sp_RbVal v = fx_eval(f, w->value);
-    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    fx_ivar_set_c(f->self, fx_sym(w->name), v, &fx_side(n)->ivar);
-    return v;
-  }
-  case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE: {
-    const pm_instance_variable_operator_write_node_t *w = (const pm_instance_variable_operator_write_node_t *)n;
-    sp_sym name = fx_sym(w->name);
-    FxIvarCache *ic = &fx_side(n)->ivar;
-    /* @x OP= v reads @x before v runs, as CRuby does */
-    sp_RbVal cur = fx_ivar_get_c(f->self, name, ic);
-    SP_GC_ROOT_RBVAL(cur);
-    sp_RbVal v = fx_eval(f, w->value);
-    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    sp_RbVal nv;
-    if (!fx_num_op(fx_op_of(&fx_side(n)->ivar_op, w->binary_operator), cur, v, &nv)) nv = fx_op(cur, w->binary_operator, v);
-    fx_ivar_set_c(f->self, name, nv, ic);
-    return nv;
-  }
   case PM_INSTANCE_VARIABLE_OR_WRITE_NODE: {
     const pm_instance_variable_or_write_node_t *w = (const pm_instance_variable_or_write_node_t *)n;
     sp_sym name = fx_sym(w->name);
@@ -6272,6 +6262,57 @@ static SP_NOINLINE sp_RbVal fx_eval_ivar(FxFrame *f, const pm_node_t *n) {
   return fx_ivar_get_c(f->self, fx_sym(((const pm_instance_variable_read_node_t *)n)->name), &fx_side(n)->ivar);
 }
 
+static SP_NOINLINE sp_RbVal fx_eval_and(FxFrame *f, const pm_and_node_t *a) {
+  sp_RbVal l = fx_eval(f, a->left);
+  if (L.ctl != FX_CTL_NONE || !sp_poly_truthy(l)) return l;
+  return fx_eval(f, a->right);
+}
+
+static SP_NOINLINE sp_RbVal fx_eval_or(FxFrame *f, const pm_or_node_t *o) {
+  sp_RbVal l = fx_eval(f, o->left);
+  if (L.ctl != FX_CTL_NONE || sp_poly_truthy(l)) return l;
+  return fx_eval(f, o->right);
+}
+
+static SP_NOINLINE sp_RbVal fx_eval_ivar_write(FxFrame *f, const pm_node_t *n) {
+  const pm_instance_variable_write_node_t *w = (const pm_instance_variable_write_node_t *)n;
+  sp_RbVal v = fx_eval_leaf(f, w->value);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  fx_ivar_set_c(f->self, fx_sym(w->name), v, &fx_side(n)->ivar);
+  return v;
+}
+
+static SP_NOINLINE sp_RbVal fx_eval_ivar_op_write(FxFrame *f, const pm_node_t *n) {
+  const pm_instance_variable_operator_write_node_t *w = (const pm_instance_variable_operator_write_node_t *)n;
+  sp_sym name = fx_sym(w->name);
+  FxIvarCache *ic = &fx_side(n)->ivar;
+  /* @x OP= v reads @x before v runs, as CRuby does */
+  sp_RbVal cur = fx_ivar_get_c(f->self, name, ic), v, nv;
+  if (cur.tag != SP_TAG_INT && cur.tag != SP_TAG_FLT) {
+    SP_GC_ROOT_RBVAL(cur);
+    v = fx_eval(f, w->value);
+  } else {
+    v = fx_eval_leaf(f, w->value);   /* a number needs no root */
+  }
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  if (!fx_num_op(fx_op_of(&fx_side(n)->ivar_op, w->binary_operator), cur, v, &nv)) nv = fx_op(cur, w->binary_operator, v);
+  /* a result of fx_op can be a new object */
+  SP_GC_ROOT_RBVAL(nv);
+  fx_ivar_set_c(f->self, name, nv, ic);
+  return nv;
+}
+
+/* A Symbol of the source: the side record of the node keeps it. */
+static SP_NOINLINE sp_RbVal fx_eval_symbol(const pm_node_t *n) {
+  FxSide *side = fx_side(n);
+  if (SP_UNLIKELY(!side->symbol.known)) {
+    const pm_string_t *s = &((const pm_symbol_node_t *)n)->unescaped;
+    side->symbol.id = fx_sym_intern_n((const char *)pm_string_source(s), pm_string_length(s));
+    side->symbol.known = 1;
+  }
+  return sp_box_sym(side->symbol.id);
+}
+
 /* The commonest nodes. Each case is a value at hand or a call in tail
    position, so that this function saves no registers: a case that needs
    more is a function of its own. */
@@ -6310,6 +6351,18 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_eval_ivar(f, n);
   case PM_IF_NODE:
     return fx_eval_if(f, (const pm_if_node_t *)n);
+  case PM_AND_NODE:
+    return fx_eval_and(f, (const pm_and_node_t *)n);
+  case PM_OR_NODE:
+    return fx_eval_or(f, (const pm_or_node_t *)n);
+  case PM_INSTANCE_VARIABLE_WRITE_NODE:
+    return fx_eval_ivar_write(f, n);
+  case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE:
+    return fx_eval_ivar_op_write(f, n);
+  case PM_INDEX_OPERATOR_WRITE_NODE:
+    return fx_index_op_write(f, (const pm_index_operator_write_node_t *)n);
+  case PM_SYMBOL_NODE:
+    return fx_eval_symbol(n);
   default:
     return fx_eval_slow(f, n);
   }
