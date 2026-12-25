@@ -10371,6 +10371,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
     if (i >= ntime0) an_rewrite_array_subclass_new(c, arm);
+    /* (an arm the facts of a boxed value added for a class below a builtin, cvb_builtin_sub_takes: the value it
+       makes joins the call's own boxed answer, and is no evidence against a declared return, seed_ret_site) */
+    if (i >= ntime0 && !cls_typed) nt_node_set_int(nt, arm, "cvb_sub_arm", 1);
     /* (and the one that makes `Module.nesting` the lexical list, once the arm stands where the call did) */
     if (armk[i] < 0 && sp_streq(arms[i], "Module") && sp_streq(nm, "nesting") && nnest < 4) nest[nnest++] = arm;
     int test = fwd_new_call(nt, nt_clone_subtree(nt, recv), "equal?", kc);
