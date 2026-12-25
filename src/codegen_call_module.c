@@ -2022,7 +2022,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            stream form used to reach emit_str_expr, which handed the sp_File*
            over as though the handle itself were the bytes (#4112). */
         if (repr_as_ty(c, argv[0]) == TY_IO) {
-          buf_puts(b, "sp_File_read("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+          buf_puts(b, "sp_File_read_marshal("); emit_expr(c, argv[0], b); buf_puts(b, ")");
         }
         else emit_str_expr(c, argv[0], b);
         buf_printf(b, "; sp_marshal_load(_t%d, (sp_int)sp_str_byte_len(_t%d)); })", t, t);

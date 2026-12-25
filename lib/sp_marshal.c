@@ -1609,6 +1609,88 @@ void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst) {
   SP_MAR_UNLOCK();
   return dst;
 }
+/* sp_marshal_read_one: walks the records by their shape alone, and copies. */
+typedef struct { const sp_mar_source *src; void *ctx; sp_String *out; } sp_mar_one;
+static int sp_mar1_b(sp_mar_one *o) {
+  int c = o->src->byte(o->ctx);
+  if (c < 0) mar_raise("EOFError", "end of file reached");
+  char ch = (char)c;
+  sp_String_append_n(o->out, &ch, 1);
+  return (unsigned char)c;
+}
+static void sp_mar1_bytes(sp_mar_one *o, long n) {
+  if (n == 0) return;
+  if (n < 0) mar_raise("ArgumentError", "marshal data too short");
+  const char *s = o->src->bytes(o->ctx, (sp_int)n);
+  SP_GC_ROOT_STR(s);
+  if (!s || sp_str_byte_len(s) < (size_t)n) mar_raise("ArgumentError", "marshal data too short");
+  sp_String_append_n(o->out, s, (size_t)n);
+}
+static long sp_mar1_long(sp_mar_one *o) {
+  sp_mar_rd r;
+  memset(&r, 0, sizeof r);
+  char b[1 + 255];
+  int c = (signed char)sp_mar1_b(o);
+  int more = c >= -4 && c <= 4 ? (c < 0 ? -c : c) : 0;
+  b[0] = (char)c;
+  for (int i = 0; i < more; i++) b[1 + i] = (char)sp_mar1_b(o);
+  r.s = b;
+  r.len = (size_t)more + 1;
+  return sp_mar_rlong(&r);
+}
+static void sp_mar1_value(sp_mar_one *o) {
+  int t = sp_mar1_b(o);
+  long n;
+  switch (t) {
+    case 'i': case ';': case '@':
+      sp_mar1_long(o);
+      return;
+    case ':': case '"': case 'f': case 'c': case 'm': case 'M':
+      sp_mar1_bytes(o, sp_mar1_long(o));
+      return;
+    case '/':   /* the source, then a byte of options */
+      sp_mar1_bytes(o, sp_mar1_long(o));
+      sp_mar1_b(o);
+      return;
+    case 'l':   /* the sign, then the count of 16-bit words */
+      sp_mar1_b(o);
+      n = sp_mar1_long(o);
+      if (n > LONG_MAX / 2) mar_raise("ArgumentError", "marshal data too short");
+      sp_mar1_bytes(o, n * 2);
+      return;
+    case 'u':
+      sp_mar1_value(o);
+      sp_mar1_bytes(o, sp_mar1_long(o));
+      return;
+    case 'C': case 'e': case 'U': case 'd':
+      sp_mar1_value(o);
+      sp_mar1_value(o);
+      return;
+    case 'I': case 'o': case 'S': case '{': case '}':
+      if (t == 'I' || t == 'o' || t == 'S') sp_mar1_value(o);
+      n = sp_mar1_long(o);
+      for (long i = 0; i < n; i++) {
+        sp_mar1_value(o);
+        sp_mar1_value(o);
+      }
+      if (t == '}') sp_mar1_value(o);
+      return;
+    case '[':
+      n = sp_mar1_long(o);
+      for (long i = 0; i < n; i++) sp_mar1_value(o);
+      return;
+    default:    /* `0`, `T`, `F`; and what the loader refuses by its type */
+      return;
+  }
+}
+const char *sp_marshal_read_one(const sp_mar_source *src, void *ctx) {
+  sp_String *out = sp_String_new_len("", 0);
+  SP_GC_ROOT(out);
+  sp_mar_one o = { src, ctx, out };
+  int major = sp_mar1_b(&o), minor = sp_mar1_b(&o);
+  if (major == 4 && minor <= 8) sp_mar1_value(&o);   /* else the loader says so */
+  return sp_str_from_bytes(out->data, (size_t)out->len);
+}
 sp_RbVal sp_marshal_load(const char *s, sp_int len) { return sp_marshal_load_each(s, len, NULL, NULL); }
 sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx) {
   /* The whole parse reads out of this buffer, and every object it builds

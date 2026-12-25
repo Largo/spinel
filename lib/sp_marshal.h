@@ -115,6 +115,15 @@ sp_RbVal sp_marshal_load(const char *s, sp_int len);
    call leaves there is what a later link answers. */
 typedef sp_RbVal (*sp_mar_each_fn)(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
 sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx);
+/* The bytes of one dump, read from a stream: no byte past its end is asked
+   for, so what follows it stays there and an open pipe does not wait. Of ctx,
+   byte answers the next byte or -1 at the end, and bytes answers n bytes, or
+   fewer (or NULL) at the end. */
+typedef struct {
+  int         (*byte)(void *ctx);
+  const char *(*bytes)(void *ctx, sp_int n);
+} sp_mar_source;
+const char *sp_marshal_read_one(const sp_mar_source *src, void *ctx);
 /* the typed copy this load already made of loaded container v for ivar kind `kind`, or NULL */
 void *sp_mar_memo_get(sp_RbVal v, int kind);
 /* records dst as that copy, which bx boxes (from the address of a slot that
