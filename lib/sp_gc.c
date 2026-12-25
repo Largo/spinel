@@ -189,7 +189,7 @@ static int sp_gc_fulls_at_min = 0;
    retained-heavy array workload). Runtime state, in this file, so the header
    every generated TU includes does not change. */
 #define SP_GC_FULL_INTERVAL_MAX 128
-static int sp_gc_full_interval = SP_GC_FULL_INTERVAL;
+int sp_gc_full_interval = SP_GC_FULL_INTERVAL;   /* (read by the pacing, sp_gc_retune_object) */
 /* What the last full sweep found LIVE in the old generation, and the slack a
    heap may grow past it before a full is forced. The adaptive interval bounds
    the TIME between full sweeps and nothing bounded the SPACE: a phase that
@@ -1631,7 +1631,10 @@ static int sp_fd_nretired;   /* any list non-empty since the last full sweep */
    String grown and dropped once per request piled up to the next scheduled
    full cycle, gigabytes at a large live heap. The count is pushed past the
    trigger once, so the cycle comes where nothing else allocates too. */
-#define SP_FD_RETIRED_BUDGET ((size_t)16 << 20)
+/* (4 MB, where it was 16: a program of small live set that grows a buffer
+   per page held the whole budget in retired blocks, 16 of bm_template_render's
+   20 MB, and the full cycle that frees them marks almost nothing there) */
+#define SP_FD_RETIRED_BUDGET ((size_t)4 << 20)
 static size_t sp_fd_retired_bytes;
 static int sp_fd_retired_kicked;
 void sp_fd_retire(char *base, size_t bytes) {
