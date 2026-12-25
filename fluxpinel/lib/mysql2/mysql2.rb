@@ -13,8 +13,9 @@
 #   as #each asks for them.
 # - The collector does not close a connection or a statement that is never
 #   closed.
-# - A String is UTF-8 or binary in spinel, so a connection in another
-#   character set (`encoding: "latin1"`) answers binary Strings.
+# - The SQL text is sent as the bytes it has: a connection in another
+#   character set (`encoding: "latin1"`) needs it in that encoding, where the
+#   extension converts it. What the server answers carries the encoding.
 # - Result#server_flags answers false for each flag.
 # - `LOAD DATA LOCAL INFILE` reads the file through the library's own
 #   handler, with no check of the path against the statement.

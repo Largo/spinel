@@ -47,6 +47,7 @@
 #include "sp_str.h"
 #include "sp_string.h"
 #include "sp_transcode.h" /* String#encode between encodings */
+#include "sp_enc.h"
 #include "sp_system.h" /* sp_last_status for backtick */
 #include "sp_format.h" /* sp_float_to_rational for sp_float_denominator/numerator */
 #include <sys/select.h>  /* IO.select and the IO#wait_* readiness family */
@@ -1485,7 +1486,19 @@ static void sp_file_lines_done(FILE *fp, char *buf, const char *path) {
   if (e) sp_raise_cls(sp_errno_class_name(e), sp_sprintf("%s @ io_fillbuf - fd:%d %s", strerror(e), fd, path ? path : ""));
 }
 FILE *sp_fopen_waits(const char *path, const char *mode);   /* (below, beside File.open) */
+/* Encoding.default_external is past the three, or default_internal asks for
+   a conversion: the File does what the shortcuts below leave out */
+#define SP_ENC_DEFAULT_OWN SP_UNLIKELY(sp_enc_default_own && sp_io_enc_p)
+/* text read past a File, in the default external encoding (`conv`: and
+   converted to the internal one, as ARGF's lines are and a command's output
+   is not) */
+static const char *sp_text_external(char *r, int conv) {
+  if (sp_enc_default_ext_bin) sp_str_mark_binary(r);
+  else if (SP_ENC_DEFAULT_OWN) return sp_io_enc_p->text(r, conv);
+  return r;
+}
 sp_StrArray *sp_file_readlines(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  if (SP_ENC_DEFAULT_OWN) return sp_file_readlines_sep(path, sp_rs_set ? sp_rs : SPL("\n"), 0);
   if (sp_rs_set) return sp_file_readlines_sep(path, sp_rs, 0);   /* an assigned `$/` */
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
@@ -1509,6 +1522,7 @@ sp_StrArray *sp_file_readlines(const char *path) {SP_GC_ROOT_STR(path); sp_file_
 }
 
 sp_StrArray *sp_file_readlines_chomp(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+  if (SP_ENC_DEFAULT_OWN) return sp_file_readlines_sep(path, sp_rs_set ? sp_rs : SPL("\n"), 1);
   if (sp_rs_set) return sp_file_readlines_sep(path, sp_rs, 1);
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
@@ -1807,7 +1821,17 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
   return r;
 }
 
-const char *sp_file_read(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+const char *sp_File_read(sp_File *f);
+static const char *sp_file_read_own(const char *path, sp_int off) {
+  sp_File *f = sp_File_open_perm(path, SPL("r"), sp_oint_nil());
+  SP_GC_ROOT(f);
+  if (off) sp_File_seek(f, off, 0);
+  const char *r = sp_File_read(f);
+  SP_GC_ROOT_STR(r);
+  sp_File_close(f);
+  return r;
+}
+static const char *sp_file_slurp(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *f = sp_fopen_waits(path, "r");
   if (!f) {
     if (errno == EISDIR) {
@@ -1824,7 +1848,12 @@ const char *sp_file_read(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_n
     errno = e;
     sp_file_raise_errno("io_fread", path);
   }
+  return r;
+}
+const char *sp_file_read(const char *path) {
   /* a file's text has the default external encoding */
+  if (SP_ENC_DEFAULT_OWN) return sp_file_read_own(path, 0);
+  const char *r = sp_file_slurp(path);
   if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)r);
   return r;
 }
@@ -2934,13 +2963,13 @@ const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   if (len) memcpy(r, buf, len);
   r[len] = 0;
   sp_str_set_len(r, len);
-  if (sp_enc_default_ext_bin) sp_str_mark_binary(r);
   free(buf);
   /* the signals recorded in the wait run once the output is a String and
      the buffer is freed: a trap that raises leaves nothing behind */
-  SP_GC_ROOT_STR(r);
+  const char *text = sp_text_external(r, 0);
+  SP_GC_ROOT_STR(text);
   sp_sig_after_wait();
-  return r;
+  return text;
 }
 
 const char *sp_file_basename(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
@@ -3888,6 +3917,7 @@ void sp_file_read_offset_check(const char *path, sp_int off, int bin);
 sp_int sp_file_chmod(sp_int mode, const char *path);
 sp_int sp_file_truncate(const char *path, sp_int n);
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off);
+sp_int sp_file_write(const char *path, const char *data);
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode);
 sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, sp_oint perm);
 sp_File *sp_File_open_flags(const char *path, sp_int fl);
@@ -3975,6 +4005,7 @@ static inline void sp_gets_tls_return(char *buf, size_t bcap) {
 const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(f);SP_GC_ROOT_STR(sep);
   SP_IO_OPEN(f);
   sp_io_check_readable(f);
+  if (SP_IO_ENC(f)) return sp_io_enc_p->gets(f, sep, limit, chomp);
   if (!sp_io_wait_readable(f)) return NULL;
   SP_IO_OPEN(f);   /* the park can return after another thread closed the handle */
   /* an empty separator is paragraph mode, a nil one (NULL) reads to the end;
@@ -4266,6 +4297,7 @@ const char *sp_File_readline_sep(sp_File *f, const char *sep, sp_int limit, sp_b
 }
 const char *sp_File_getc(sp_File *f) {SP_GC_ROOT(f);
   sp_io_check_readable(f);
+  if (SP_IO_ENC(f)) return sp_io_enc_p->getc(f);
   if (!sp_io_wait_readable(f)) return NULL;
   int ch = sp_io_getc(f);
   if (ch == EOF) return NULL;
@@ -4296,6 +4328,7 @@ const char *sp_File_readchar(sp_File *f) {SP_GC_ROOT(f);
 }
 sp_oint sp_File_getbyte(sp_File *f) {
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   if (!sp_io_wait_readable(f)) return sp_oint_nil();
   int ch = sp_io_getc(f);
   return ch == EOF ? sp_oint_nil() : sp_oint_of((sp_int)ch);
@@ -4303,8 +4336,13 @@ sp_oint sp_File_getbyte(sp_File *f) {
 sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
   sp_io_check_readable(f);
   const char *bytes = sp_rbval_string_bytes(v);
-  if (bytes && bytes[0]) {
+  if (SP_IO_ENC(f) && v.tag == SP_TAG_INT && v.v.i >= 0) {   /* (a negative one has the messages below) */
+    SP_GC_ROOT(f);
+    bytes = sp_io_enc_p->chr(f, v.v.i);
+  }
+  if (bytes && sp_str_byte_len(bytes)) {
     size_t n = sp_str_byte_len(bytes);
+    if (SP_IO_ENC(f) && sp_io_enc_p->ungetc(f, bytes, n)) return sp_box_nil();
     for (size_t i = n; i > 0; i--) sp_io_ungetc(f, (unsigned char)bytes[i - 1]);
   }
   /* an Integer is a codepoint of the encoding a read answers, as CRuby's
@@ -4323,12 +4361,14 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
     if (cp > 0x10FFFF) sp_raise_cls("RangeError", sp_sprintf("%u out of char range", (unsigned)cp));
     char u[4];
     int n = bin || ascii ? (u[0] = (char)cp, 1) : sp_utf8_encode(cp, u);
+    if (SP_IO_ENC(f) && sp_io_enc_p->ungetc(f, u, (size_t)n)) return sp_box_nil();
     for (int k = n; k > 0; k--) sp_io_ungetc(f, (unsigned char)u[k - 1]);
   }
   return sp_box_nil();
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
   SP_IO_OPEN(f);
+  if (SP_IO_ENC(f) && sp_io_enc_p->pending(f)) sp_io_raise_byte_read("sysseek for buffered IO");
   fseek(f->fp, (long)off, whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET);
   return (sp_int)ftell(f->fp);
 }
@@ -4527,12 +4567,24 @@ const char *sp_file_read_at(const char *path, sp_int n, sp_int off) {SP_GC_ROOT_
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
   return r;
 }
-const char *sp_file_read_from(const char *path, sp_int off) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+static const char *sp_file_slurp_from(const char *path, sp_int off) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   FILE *fp = sp_file_open_at(path, off);
   sp_file_read_refuse_dir(fp, path);
   const char *r = sp_slurp_stream(fp);
   fclose(fp);
+  return r;
+}
+const char *sp_file_read_from(const char *path, sp_int off) {
+  if (SP_ENC_DEFAULT_OWN && off >= 0) return sp_file_read_own(path, off);
+  const char *r = sp_file_slurp_from(path, off);
   if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)r);
+  return r;
+}
+/* The rest of a file whatever the default encodings are: as bytes
+   (File.binread), or as UTF-8 text (encoding: "UTF-8") */
+const char *sp_file_read_as(const char *path, sp_oint off, int bin) {
+  const char *r = off.nil ? sp_file_slurp(path) : sp_file_slurp_from(path, off.v);
+  if (bin) sp_str_mark_binary((char *)r);
   return r;
 }
 const char *sp_file_read_o(const char *path, sp_oint n) { sp_file_path_nil(path);
@@ -4590,38 +4642,52 @@ sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_R
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   ssize_t w = pwrite(fd, data ? data : "", n, (off_t)off);
+  int e = errno;
   close(fd);
-  return w < 0 ? 0 : (sp_int)w;
+  if (w < 0) { errno = e; sp_file_raise_errno("fptr_finalize_flush", path ? path : ""); }
+  return (sp_int)w;
+}
+/* (an offset that is nil at run time is none: the file is made anew) */
+sp_int sp_file_write_from(const char *path, const char *data, sp_oint off) {
+  if (sp_enc_default_own) return sp_file_write_opts(path, data, off, sp_box_nil());
+  return off.nil ? sp_file_write(path, data) : sp_file_write_at(path, data, off.v);
 }
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
+  if (sp_io_enc_p && ((mode && strchr(mode, ':')) || sp_enc_default_own))
+    return sp_file_write_perm(path, data, mode && mode[0] ? mode : SPL("w"), sp_oint_nil());
   FILE *fp = sp_fopen_waits(path ? path : "", mode && mode[0] ? mode : "w");
   if (!fp)
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   size_t w = fwrite(data ? data : "", 1, n, fp);
   int err = (w < n || ferror(fp)) ? (errno ? errno : EIO) : 0;
+  const char *at = err ? "rb_sys_fail_on_write" : "fptr_finalize_flush";
   if (fclose(fp) != 0 && !err) err = errno ? errno : EIO;
-  if (err) {
-    errno = err;
-    sp_raise_cls(err == ENOSPC ? "Errno::ENOSPC" : "SystemCallError",
-                 sp_sprintf("%s @ rb_sys_fail_on_write - %s", strerror(err), path ? path : ""));
-    return 0;
-  }
+  if (err) { errno = err; sp_file_raise_errno(at, path ? path : ""); }
   return (sp_int)w;
+}
+/* The close at the end of File.write, whose last flush can fail; `n` is what
+   the call answers */
+sp_int sp_File_close_written(sp_File *f, sp_int n) {
+  SP_GC_ROOT(f);
+  errno = 0;
+  if (sp_File_close(f) != 0) {
+    if (!errno) errno = EIO;
+    sp_file_raise_errno("fptr_finalize_flush", f->path ? f->path : "");
+  }
+  return n;
 }
 sp_int sp_file_write_perm(const char *path, const char *data, const char *mode, sp_oint perm) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data);SP_GC_ROOT_STR(mode); sp_file_path_nil(path);
   sp_File *f = sp_File_open_perm(path, mode, perm);
   SP_GC_ROOT(f);
+  if (SP_IO_ENC(f)) return sp_File_close_written(f, sp_File_write_bin(f, data));
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   size_t w = fwrite(data ? data : "", 1, n, f->fp);
-  int err = (w < n || ferror(f->fp) || fflush(f->fp) != 0) ? (errno ? errno : EIO) : 0;
+  int err = (w < n || ferror(f->fp)) ? (errno ? errno : EIO) : 0;
+  const char *at = err ? "rb_sys_fail_on_write" : "fptr_finalize_flush";
+  if (!err && fflush(f->fp) != 0) err = errno ? errno : EIO;
   if (sp_File_close(f) != 0 && !err) err = errno ? errno : EIO;
-  if (err) {
-    errno = err;
-    sp_raise_cls(err == ENOSPC ? "Errno::ENOSPC" : "SystemCallError",
-                 sp_sprintf("%s @ rb_sys_fail_on_write - %s", strerror(err), path ? path : ""));
-    return 0;
-  }
+  if (err) { errno = err; sp_file_raise_errno(at, path ? path : ""); }
   return (sp_int)w;
 }
 extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
@@ -4788,6 +4854,7 @@ sp_File *sp_File_open_flags_perm(const char *path, sp_int fl, sp_oint perm) {SP_
   sp_File *f = sp_io_fdopen(fd, m);
   f->path = path;
   f->is_file = 1;
+  if (SP_ENC_DEFAULT_OWN) { SP_GC_ROOT(f); sp_io_enc_p->mode(f, NULL, 0); }
   return f;
 }
 sp_File *sp_File_open_flags(const char *path, sp_int fl) { sp_file_path_nil(path);
@@ -4799,11 +4866,62 @@ sp_File *sp_File_open_flags(const char *path, sp_int fl) { sp_file_path_nil(path
    form. The mode is checked before the file is opened, so a bad one raises
    CRuby's ArgumentError and leaves no descriptor behind. A nil perm is
    CRuby's default, 0666. */
-static int sp_io_mode_enc(const char *name);
-static int sp_io_mode_ext_enc(const char *name);
-sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_file_path_nil(path);
+/* The encodings a mode names ("r:utf-8") as the handle's ext_enc, for a
+   program lib/sp_io_enc.c is not linked into: one of the three, and nothing
+   that converts. A name no encoding has is left out, with CRuby's warning. */
+static int sp_io_mode_plain(const char *names, int quiet) {
+  char eb[64];
+  size_t n = strcspn(names, ":");
+  snprintf(eb, sizeof eb, "%.*s", (int)n, names);
+  const char *e = sp_encoding_canon_name(eb), *in = names[n] ? names + n + 1 : NULL;
+  if (in && strcmp(in, "-")) {
+    const char *ic = sp_encoding_canon_name(in);
+    if (!ic) { if (!quiet) fprintf(stderr, "warning: Unsupported encoding %s ignored\n", in); }
+    else if (e && strcmp(e, "ASCII-8BIT") && strcmp(ic, e)) e = "";
+  }
+  if (!e) {
+    if (!strncasecmp(eb, "BOM|", 4)) e = "";
+    else {
+      if (!quiet) fprintf(stderr, "warning: Unsupported encoding %s ignored\n", eb);
+      if (sp_enc_plain(sp_enc_default_ext) < 0) sp_io_enc_unlinked("a File", sp_enc_default_ext);   /* (the encoding it has then) */
+      return 0;
+    }
+  }
+  int r = sp_enc_plain(e);
+  if (r < 0)
+    sp_io_enc_unlinked("a File", names);
+  return r;
+}
+/* a mode whose name no encoding has ("rb:nosuch") is a mode with an encoding
+   all the same: a handle that reads has the default one, and not the BINARY
+   of "rb" */
+static void sp_io_mode_unnamed(sp_File *f) {
+  const char *m = f->mode && f->mode[0] ? f->mode : "r";
+  if (!f->ext_enc && (m[0] == 'r' || strchr(m, '+')) && sp_File_binmode_p(f))
+    f->ext_enc = (unsigned char)sp_enc_plain(sp_enc_default_ext);
+}
+/* Raises what sp_io_mode_names would for the encodings of `mode`, whose
+   names start at `names`: a mode is refused before it empties a file */
+void sp_io_mode_check(const char *mode, const char *names) {
+  size_t n = strcspn(mode, ":");
+  if (sp_io_enc_p) sp_io_enc_p->check(names, mode[0] == 'r' || memchr(mode, '+', n), memchr(mode, 'b', n) != NULL);
+  else sp_io_mode_plain(names, 1);
+}
+/* ...given to a handle that is open already (IO.new, #reopen) */
+sp_File *sp_io_mode_names(sp_File *f, const char *names, int bom) {
+  SP_GC_ROOT(f);
+  if (sp_io_enc_p) sp_io_enc_p->mode(f, names, bom);
+  else { f->ext_enc = (unsigned char)sp_io_mode_plain(names, 0); sp_io_mode_unnamed(f); }
+  return f;
+}
+/* the open itself: `m` is a mode with no encoding in it, `enc` the handle's */
+/* `what` in an encoding that converts, in a program whose code names none:
+   the converter (lib/sp_io_enc.c) is not linked */
+void sp_io_enc_unlinked(const char *what, const char *enc) {
+  sp_raise_cls("NotImplementedError", sp_sprintf("%s in the encoding %s, which this program names nowhere as a literal: name it (Encoding.find(\"ISO-8859-1\"), \"r:ISO-8859-1\") and the conversion is compiled in", what, enc));
+}
+sp_File *sp_File_open_plain(const char *path, const char *m, sp_oint perm, int enc) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(m);
   path = sp_str_keep(path);   /* (the File keeps its path: a copy of a live payload, sp_str_keep) */
-  const char *m = mode && mode[0] ? mode : "r";
   int fl = sp_io_mode_open_flags(m);   /* the grammar IO#reopen reads too (lib/sp_io.c) */
   if (fl < 0) { sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m)); return NULL; }
   int fd = sp_open_fifo_aware(path ? path : "", fl | O_CLOEXEC, (int)(perm.nil ? 0666 : perm.v));
@@ -4814,15 +4932,24 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP
   f->path = sp_str_retained(path);
   f->mode = m;
   f->is_file = 1;
-  /* "r:utf-8": an external encoding in the mode is the handle's, whatever
+  /* an external encoding in the mode is the handle's, whatever
      Encoding.default_external is */
-  const char *ext = strchr(m, ':');
-  if (ext) {
-    char eb[64];
-    snprintf(eb, sizeof eb, "%.*s", (int)strcspn(ext + 1, ":"), ext + 1);
-    int e = sp_io_mode_ext_enc(eb);
-    if (e >= 0) f->ext_enc = (unsigned char)e;
+  f->ext_enc = (unsigned char)enc;
+  return f;
+}
+sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_file_path_nil(path);
+  const char *given = mode, *m = mode && mode[0] ? mode : "r", *names = strchr(m, ':');
+  SP_GC_ROOT_STR(given);   /* (`names` points into it) */
+  if (sp_io_enc_p && (names || memchr(m, 't', strlen(m))))
+    return sp_io_enc_p->open(path, sp_box_str_new(sp_str_from_bytes(m, strlen(m))), perm, sp_box_nil());
+  int enc = 0;
+  if (names) {
+    m = mode = sp_str_from_bytes(m, (size_t)(names - m));
+    if (sp_io_mode_open_flags(m) >= 0) enc = sp_io_mode_plain(names + 1, 0);
   }
+  sp_File *f = sp_File_open_plain(path, m, perm, enc);
+  if (names) sp_io_mode_unnamed(f);
+  if (SP_ENC_DEFAULT_OWN && !enc && !strchr(m, 'b')) { SP_GC_ROOT(f); sp_io_enc_p->mode(f, NULL, 0); }
   return f;
 }
 sp_File *sp_File_with_enc(sp_File *f, int e) { f->ext_enc = (unsigned char)e; return f; }
@@ -8757,15 +8884,23 @@ static const char *sp_argf_gets_sep(const char *sep) {
       memcpy(r, buf, len); r[len] = '\0';
       free(buf);
       sp_str_set_len(r, len);
-      if (sp_enc_default_ext_bin) sp_str_mark_binary(r);
-      return r;
+      return sp_text_external(r, 1);
     }
     free(buf);
     if (sp_argf_obj.cur && sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
     sp_argf_obj.cur = NULL;  /* EOF on this stream; advance on next ensure */
   }
 }
+const char *sp_argf_gets_limit(const char *sep, sp_oint limit, sp_bool chomp);
+/* the end of the file that ARGF's handle reads: the next one from now on */
+static void sp_argf_next(void) {
+  if (sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
+  sp_argf_obj.cur = NULL;
+  sp_io_argf(NULL);
+}
 const char *sp_argf_gets(void) {
+  /* (where the default encodings convert, or have wide units, as an IO reads) */
+  if (SP_ENC_DEFAULT_OWN) return sp_argf_gets_limit(sp_rs_set ? sp_rs : SPL("\n"), sp_oint_nil(), 0);
   if (sp_rs_set) return sp_argf_gets_sep(sp_rs);   /* an assigned `$/` */
   /* getline answers the line whole, however long, with its byte count: a
      NUL inside the line neither ends it nor drops what follows (#4927) */
@@ -8779,14 +8914,23 @@ const char *sp_argf_gets(void) {
       char *r = sp_str_alloc_raw((size_t)n + 1);
       memcpy(r, line, (size_t)n); r[n] = '\0';
       sp_str_set_len(r, (size_t)n);
-      if (sp_enc_default_ext_bin) sp_str_mark_binary(r);
-      return r;
+      return sp_text_external(r, 1);
     }
     if (sp_argf_obj.cur && sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
     sp_argf_obj.cur = NULL;  /* EOF on this stream; advance on next ensure */
   }
 }
 const char *sp_argf_read(void) {
+  if (SP_ENC_DEFAULT_OWN) {
+    const char *all = sp_str_empty;
+    SP_GC_ROOT_STR(all);
+    while (sp_argf_ensure()) {
+      const char *r = sp_File_read(sp_io_argf(sp_argf_obj.cur));
+      all = sp_str_byte_len(all) ? sp_str_concat(all, r) : r;
+      sp_argf_next();
+    }
+    return all;
+  }
   sp_String *s = sp_String_new(""); SP_GC_ROOT(s);
   const char *line;
   while ((line = sp_argf_gets())) sp_String_append_n(s, line, sp_str_byte_len(line));
@@ -8808,9 +8952,7 @@ const char *sp_argf_gets_limit(const char *sep, sp_oint limit, sp_bool chomp) {S
     if (!sp_argf_ensure()) return NULL;
     const char *r = sp_File_gets_limit(sp_io_argf(sp_argf_obj.cur), sep, limit, chomp);
     if (r) return r;
-    if (sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
-    sp_argf_obj.cur = NULL;
-    sp_io_argf(NULL);
+    sp_argf_next();
   }
 }
 sp_StrArray *sp_argf_readlines_sep(const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT_STR(sep);
@@ -9292,8 +9434,19 @@ static const char *const sp_encoding_names[][2] = {
 #include "sp_encoding_names.h"
   { NULL, NULL } };
 /* Encoding.default_external and default_internal (NULL for nil), by name */
-static const char *sp_enc_default_ext = "UTF-8", *sp_enc_default_int;
-unsigned char sp_enc_default_ext_bin;
+const char *sp_enc_default_ext = "UTF-8", *sp_enc_default_int;
+unsigned char sp_enc_default_ext_bin, sp_enc_default_own;
+/* an encoding by name as sp_File.ext_enc has the three, -1 for another */
+int sp_enc_plain(const char *n) {
+  return !strcmp(n, "UTF-8") ? 1 : !strcmp(n, "ASCII-8BIT") ? 2 : !strcmp(n, "US-ASCII") ? 3 : -1;
+}
+static void sp_enc_defaults_changed(void) {
+  const char *e = sp_enc_default_ext, *i = sp_enc_default_int;
+  sp_enc_default_ext_bin = !strcmp(e, "ASCII-8BIT");
+  sp_enc_default_own = sp_enc_plain(e) < 0 || (i && !sp_enc_default_ext_bin && strcmp(i, e));
+  /* (STDIN is open already: no default internal encoding for it) */
+  if (sp_io_enc_p && sp_enc_plain(e) < 0 && !sp_io_stdin()->ext_enc) sp_io_enc_p->std(sp_io_stdin());
+}
 /* The encoding a name or alias names (case-insensitively, as CRuby), with
    "locale" UTF-8 and "external" / "filesystem" the default external; NULL
    for a name no encoding has */
@@ -9307,32 +9460,6 @@ static const char *sp_encoding_canon(const char *n) {
 /* sp_encoding_canon for the other runtime units (String#undump's
    force_encoding suffix) */
 const char *sp_encoding_canon_name(const char *n) { return n ? sp_encoding_canon(n) : NULL; }
-/* The encoding in a mode such as "r:utf-8": 1 for ASCII-8BIT, 0 for another
-   encoding (a read is UTF-8 here), -1 for a name no encoding has */
-static int sp_io_mode_enc(const char *name) {
-  const char *n = sp_encoding_canon(name);
-  if (!n) return -1;
-  return !strcmp(n, "ASCII-8BIT");
-}
-/* ...as the handle's ext_enc value: 2 ASCII-8BIT, 3 US-ASCII, 1 another; -1
-   for a name no encoding has */
-static int sp_io_mode_ext_enc(const char *name) {
-  const char *n = sp_encoding_canon(name);
-  if (!n) return -1;
-  return !strcmp(n, "ASCII-8BIT") ? 2 : !strcmp(n, "US-ASCII") ? 3 : 1;
-}
-/* File.open(path, encoding: v) with v known at run time: an Encoding or a
-   name ("ext:int" too); anything else leaves the handle as it is */
-sp_File *sp_File_with_enc_val(sp_File *f, sp_RbVal v) {
-  const char *s = v.tag == SP_TAG_ENCODING ? v.v.s : sp_rbval_string_bytes(v);
-  if (s) {
-    char eb[64];
-    snprintf(eb, sizeof eb, "%.*s", (int)strcspn(s, ":"), s);
-    int e = sp_io_mode_ext_enc(eb);
-    if (e >= 0) f->ext_enc = (unsigned char)e;
-  }
-  return f;
-}
 sp_RbVal sp_encoding_find(sp_RbVal v) {
   if (v.tag == SP_TAG_ENCODING) return v;
   if (!sp_rbval_is_string(v)) {
@@ -9353,15 +9480,25 @@ sp_RbVal sp_encoding_default_external(void) { return sp_box_encoding((sp_Encodin
    ASCII-8BIT, sp_File.ext_enc), else for a handle that reads, ASCII-8BIT in
    binmode and Encoding.default_external otherwise, and nil for one that
    only writes, as CRuby answers it (`$stdout.external_encoding` is nil). */
+sp_RbVal sp_File_internal_encoding(sp_File *f) {
+  const char *n = SP_IO_ENC(f) ? sp_io_enc_p->internal(f) : NULL;
+  return n ? sp_box_encoding((sp_Encoding){ n }) : sp_box_nil();
+}
 sp_RbVal sp_File_external_encoding(void *fp) {
   sp_File *f = (sp_File *)fp;
+  if (SP_IO_ENC(f)) {
+    const char *n = sp_io_enc_p->external(f);
+    return n ? sp_box_encoding((sp_Encoding){ n }) : sp_box_nil();
+  }
   /* what the handle was given stays, open or closed: set_encoding's choice,
      binmode, a "b" mode, a socket's kind (a socket reads binary; its mode
      names its kind, not an access mode) */
   if (f->ext_enc == 2) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   if (f->ext_enc == 3) return sp_box_encoding((sp_Encoding){ &("\xff" "US-ASCII")[1] });
   if (f->ext_enc) return sp_box_encoding((sp_Encoding){ &("\xff" "UTF-8")[1] });
-  if (f->is_sock || f->bin_flag) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
+  int both = sp_io_popen_both(f);
+  if ((f->is_sock && !both) || f->bin_flag) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
+  if (both) return sp_encoding_default_external();
   const char *m = f->mode && f->mode[0] ? f->mode : "r";
   if (strchr(m, 'b')) return sp_box_encoding((sp_Encoding){ &("\xff" "ASCII-8BIT")[1] });
   /* a closed handle given nothing answers the default external, as CRuby's
@@ -9384,13 +9521,14 @@ sp_RbVal sp_encoding_set_default_external(sp_RbVal v) {
   sp_RbVal e = sp_encoding_find(v);
   if (e.tag == SP_TAG_ENCODING && e.v.s) {
     sp_enc_default_ext = e.v.s;
-    sp_enc_default_ext_bin = !strcmp(e.v.s, "ASCII-8BIT");
+    sp_enc_defaults_changed();
   }
   return v;
 }
 sp_RbVal sp_encoding_set_default_internal(sp_RbVal v) {
   sp_RbVal e = v.tag == SP_TAG_NIL ? v : sp_encoding_find(v);
   sp_enc_default_int = e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
+  sp_enc_defaults_changed();
   return v;
 }
 /* Encoding.list: an Encoding for every name it may answer, in CRuby's order */
@@ -9552,16 +9690,16 @@ static int sp_io_enc_side(sp_RbVal v, const char *s, const char **nm) {
    one a read with no length and getc answer (sp_File_reads_binary); a write
    puts out the String's bytes as they are, which is CRuby's write too
    unless the encoding is a third one. So UTF-8, US-ASCII and ASCII-8BIT
-   work, and an internal encoding that asks for no conversion: nil, the
+   work here, and an internal encoding that asks for no conversion: nil, the
    external one, or any under ASCII-8BIT, which CRuby ignores. A third
-   encoding, a conversion or a "BOM|" one is NotImplementedError: spinel has
-   no third encoding to tag a read with or to transcode a write into, and
-   does not strip a byte order mark. A name no encoding has is CRuby's
+   encoding, a conversion or a "BOM|" one is lib/sp_io_enc.c's, where the
+   program links it. A name no encoding has is CRuby's
    warning, and stands for none, as in CRuby: an external one is then the
    default (UTF-8), or the internal one passed beside it, read as it is. */
 sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in) {
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(ext); SP_GC_ROOT_RBVAL(in);
   SP_IO_OPEN(f);
+  if (sp_io_enc_p) { sp_io_enc_p->set(f, ext, in, sp_box_nil()); return f; }
   char eb[64];
   const char *es = NULL, *is = NULL, *en, *inn;
   const char *ext_name = sp_rbval_string_bytes(ext);
@@ -9577,15 +9715,12 @@ sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in) {
     e = sp_io_enc_side(ext, NULL, &en);
   }
   if (e == 0) { fprintf(stderr, "warning: Unsupported encoding %s ignored\n", en); e = 1; en = "UTF-8"; }
-  if (e == -2)
-    sp_raise_cls("NotImplementedError", sp_sprintf("IO#set_encoding to %s: spinel does not strip a byte order mark", en));
-  if (e < 0)
-    sp_raise_cls("NotImplementedError", sp_sprintf("IO#set_encoding to %s: spinel's Strings are UTF-8 or ASCII-8BIT", en));
+  if (e < 0) sp_io_enc_unlinked("IO#set_encoding", en);
   if (is || in.tag != SP_TAG_NIL) {
     int i = sp_io_enc_side(in, is, &inn);
     if (i == 0) fprintf(stderr, "warning: Unsupported encoding %s ignored\n", inn);
     else if (e != 2 && strcmp(inn, en))
-      sp_raise_cls("NotImplementedError", sp_sprintf("IO#set_encoding converting reads from %s to %s: spinel does not transcode", en, inn));
+      sp_io_enc_unlinked("IO#set_encoding", inn);
   }
   f->ext_enc = (unsigned char)e;
   return f;
@@ -10188,6 +10323,13 @@ static int sp_fd_owned(int fd) {
 void sp_io_check_fd(int fd) {
   if (sp_fd_owned(fd)) sp_raise_cls("ArgumentError", "The given fd is not accessible because RubyVM reserves it");
 }
+/* the encodings of such a handle: the mode's, from its ':' on, or without one
+   the defaults */
+sp_File *sp_io_for_fd_enc(sp_File *f, const char *names) {
+  if (names) return sp_io_mode_names(f, names + 1, 1);
+  if (SP_ENC_DEFAULT_OWN) { SP_GC_ROOT(f); sp_io_enc_p->mode(f, NULL, 0); }
+  return f;
+}
 /* IO.for_fd(fd, mode): wrap a descriptor the program already owns. autoclose
    false leaves the fd open when the handle is collected, which is the point of
    the call -- the fd usually belongs to something else. */
@@ -10203,6 +10345,9 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
      as the handle lives, so a stack buffer here was a dangling pointer once
      this frame returned (seen as heap corruption under SPINEL_GC_MINOR=0). */
   if (!mode || !*mode) mode = sp_io_fd_mode((int)fd);
+  const char *given = mode, *names = strchr(mode, ':');
+  SP_GC_ROOT_STR(given);   /* (`names` points into it) */
+  if (names) mode = sp_str_from_bytes(mode, (size_t)(names - mode));
   /* autoclose:false wraps a dup(2) of the fd: close/fin then flush and
      close only the dup, and the caller's descriptor stays open -- the
      no_autoclose flag alone was set and never read, so io.close closed the
@@ -10213,11 +10358,11 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
     if (d < 0) sp_raise_cls("SystemCallError", sp_sprintf("dup(2) failed for fd %d", (int)fd));
     sp_File *f = sp_io_fdopen_ex(d, mode && *mode ? mode : SPL("r"), 1);  /* (the dup is ours: closed if fdopen fails) */
     if (f) { f->no_autoclose = 1; f->fno_plus1 = (int)fd + 1; sp_io_take_own_buf(f); }
-    return f;
+    return f ? sp_io_for_fd_enc(f, names) : f;
   }
   sp_File *f = sp_io_fdopen_ex((int)fd, mode && *mode ? mode : SPL("r"), 0);
   if (f) sp_io_take_own_buf(f);
-  return f;
+  return f ? sp_io_for_fd_enc(f, names) : f;
 }
 
 /* File.new(fd [, mode] [, path:, autoclose:]): IO.for_fd's handle, whose
@@ -11519,13 +11664,13 @@ const char *sp_str_newline_apply(const char *s, int mode) {
   sp_str_bin_like(s, (char *)r);
   return r;
 }
-static int sp_enc_kw_replace(sp_RbVal v) {   /* `invalid: :replace` / `undef: :replace` */
+int sp_enc_kw_replace(sp_RbVal v) {   /* `invalid: :replace` / `undef: :replace` */
   return v.tag == SP_TAG_SYM && sp_sym_name_fn && sp_sym_name_fn((sp_sym)v.v.i) &&
          !strcmp(sp_sym_name_fn((sp_sym)v.v.i), "replace");
 }
 /* A String argument as CRuby's StringValue takes it: a String, a shared
    String's bytes, or a user object's #to_str; anything else is the TypeError */
-static const char *sp_enc_str_arg(sp_RbVal v) {
+const char *sp_enc_str_arg(sp_RbVal v) {
   const char *bytes = sp_rbval_string_bytes(v);
   if (bytes) return bytes;
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn) {
@@ -11548,7 +11693,7 @@ static const char *sp_enc_arg(sp_RbVal v, int *known) {
   *known = cn || enc;
   return cn ? cn : n;
 }
-static void sp_enc_opt_check(sp_RbVal v, const char *what) {
+void sp_enc_opt_check(sp_RbVal v, const char *what) {
   if (v.tag != SP_TAG_NIL && !sp_enc_kw_replace(v))
     sp_raise_cls("ArgumentError", sp_sprintf("unknown value for %s character option", what));
 }
@@ -11651,7 +11796,7 @@ void sp_str_encode_more(sp_RbVal fallback, sp_enc_fallback_fn call, sp_RbVal xml
   sp_enc_more_fb = fallback; sp_enc_more_call = call; sp_enc_more_xml = xml;
   sp_enc_more_on = 1;
 }
-static int sp_enc_xml_mode(sp_RbVal v) {
+int sp_enc_xml_mode(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return 0;
   const char *sn = v.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)v.v.i) : NULL;
   if (!sn) sp_raise_cls("ArgumentError", "unexpected value for xml option");
@@ -11682,7 +11827,7 @@ static const char *sp_str_xml_escape_bytes(const char *s, int xml) {
   return sp_str_apply_encoding(r, sp_str_encoding_mode_of(s));
 }
 /* the encodings CRuby has no converter for at all */
-static int sp_enc_no_converter(const char *n) {
+int sp_enc_no_converter(const char *n) {
   static const char *const NONE[] = { "UTF-7", "Emacs-Mule", "EUC-TW", "Windows-1258", "GB1988", "macCentEuro",
                                       "macThai", "ISO-2022-JP-2", "MacJapanese", NULL };
   for (int i = 0; NONE[i]; i++) if (!strcmp(n, NONE[i])) return 1;
@@ -11690,14 +11835,14 @@ static int sp_enc_no_converter(const char *n) {
 }
 /* the destinations whose replacement character is U+FFFD (CRuby's
    get_replacement_character: these five and no other, not even UTF-16) */
-static int sp_enc_repl_fffd(const char *dn) {
+int sp_enc_repl_fffd(const char *dn) {
   return !strcmp(dn, "UTF-8") || !strcmp(dn, "UTF-16BE") || !strcmp(dn, "UTF-16LE") || !strcmp(dn, "UTF-32BE") ||
          !strcmp(dn, "UTF-32LE");
 }
 /* The characters of `r`, read in its own encoding, as code points
    (malloc'd, *n of them). NULL when a byte of it is no character or the
    encoding has no reader. */
-static uint32_t *sp_enc_cps(const char *r, size_t *n) {
+uint32_t *sp_enc_cps(const char *r, size_t *n) {
   sp_tc_enc e;
   size_t bl = sp_str_byte_len(r);
   *n = 0;
@@ -11722,9 +11867,10 @@ static uint32_t *sp_enc_cps(const char *r, size_t *n) {
    and the step's target with the whole path otherwise. The error's readers
    read the Array sp_enc_stage_info stages; error_char is in the encoding
    the failing step reads. */
-static void sp_tc_raise(const sp_tc *t, const sp_tc_err *err) {
+void sp_tc_raise(const sp_tc *t, const sp_tc_err *err) {
   const char *hs = t->path[err->hop], *hd = t->path[err->hop + 1];
   int bad = err->kind != SP_TC_UNDEF, u8 = !strcmp(hs, "UTF-8");
+  if (!strcmp(hs, "cp51932")) hs = "CP51932";   /* (CRuby spells it both ways, a step's end and its start) */
   const char *d = NULL, *msg = NULL, *again = NULL, *nx = NULL;
   SP_GC_ROOT_STR(d); SP_GC_ROOT_STR(msg); SP_GC_ROOT_STR(again); SP_GC_ROOT_STR(nx);
   if (bad) {
@@ -11776,7 +11922,7 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
   /* the replacement as the destination's characters. One the destination
      cannot hold is CRuby's ConverterNotFoundError, raised as the converter
      opens. */
-  uint32_t dflt = sp_enc_repl_fffd(dn) ? 0xFFFD : '?';
+  uint32_t dflt = sp_enc_repl_fffd(dn) && (strcmp(sn, "UTF8-MAC") || strcmp(dn, "UTF-8")) ? 0xFFFD : '?';
   uint32_t *rcp = &dflt;
   size_t rn = 1;
   if (repl) {
@@ -11810,7 +11956,7 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
     int r = sp_tc_run(&t, &p, end, &out, 0, &err);
     if (r == SP_TC_DONE) break;
     int bad = r != SP_TC_UNDEF, u8 = !strcmp(t.path[err.hop], "UTF-8");
-    if (!bad && xml && u8) {
+    if (!bad && xml && err.cp) {
       /* xml: writes a character the destination lacks as its reference */
       char ref[16];
       snprintf(ref, sizeof ref, "&#x%X;", (unsigned)err.cp);
@@ -11923,14 +12069,12 @@ static int sp_enc_shape_len(int shape, const uint8_t *p, size_t n) {
   }
   return !lead ? -1 : n < 2 ? 0 : trail ? 2 : -1;
 }
-/* What reads a String in the encoding `en`: its structure, and the
-   converter where one is linked (`conv`) */
-typedef struct { sp_tc_enc e; int shape, conv, unicode; } sp_enc_rd;
-static int sp_enc_reader(const char *en, sp_enc_rd *r) {
+int sp_enc_reader(const char *en, sp_enc_rd *r) {
   memset(r, 0, sizeof *r);
   r->shape = sp_enc_shape(en);
   int u8 = !strncmp(en, "UTF8-", 5);   /* UTF8-MAC and the carriers': UTF-8 to a reader */
   r->conv = sp_tc_lookup(u8 ? "UTF-8" : en, &r->e);
+  if (r->conv && r->e.fin) return 0;   /* escape sequences: CRuby reads these by their bytes */
   if (!r->conv) {
     if (!r->shape) return 0;
     r->e.unit = 1; r->e.ascii = 1;
@@ -11938,10 +12082,10 @@ static int sp_enc_reader(const char *en, sp_enc_rd *r) {
   r->unicode = u8 || r->e.unit > 1 || !strcmp(en, "CESU-8");
   return 1;
 }
-static int sp_enc_char_len(const sp_enc_rd *r, sp_tc_state *st, const uint8_t *p, size_t n) {
+int sp_enc_char_len(const sp_enc_rd *r, sp_tc_state *st, const uint8_t *p, size_t n) {
   return r->shape ? sp_enc_shape_len(r->shape, p, n) : sp_tc_char_len(&r->e, st, p, n);
 }
-static int sp_enc_dummy_wide(const char *en) { return !strcmp(en, "UTF-16") || !strcmp(en, "UTF-32"); }
+int sp_enc_dummy_wide(const char *en) { return !strcmp(en, "UTF-16") || !strcmp(en, "UTF-32"); }
 /* invalid: :replace with nothing to convert, in an encoding past the
    three: each run of bytes that is no character of it becomes the
    replacement (CRuby scrubs the String). */
@@ -12331,9 +12475,9 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
     sp_raise_cls("ArgumentError", sp_sprintf("replacement string is broken: %s as UTF-8", sp_str_dump(repl)));
   const char *own = sp_str_encoding_name(s);
   int dk = 1, sk = 1;
-  /* no destination is the default internal encoding, nil, which keeps the
+  /* no destination is the default internal encoding, or with none the
      String's own */
-  const char *dn = npos >= 1 ? sp_enc_arg(dst, &dk) : own;
+  const char *dn = npos >= 1 ? sp_enc_arg(dst, &dk) : sp_enc_default_int ? sp_enc_default_int : own;
   SP_GC_ROOT_STR(dn);
   const char *sn = npos >= 2 && src.tag != SP_TAG_NIL ? sp_enc_arg(src, &sk) : own;
   SP_GC_ROOT_STR(sn);
@@ -12358,6 +12502,7 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   size_t bl = sp_str_byte_len(s);
   int ascii = sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, bl);
   int same = !strcmp(sn, dn);
+  if (npos < 1 && !same) inv_rep = undef_rep = 1;   /* (into the default internal encoding nothing raises) */
   /* xml: with nothing to convert escapes the bytes as they are */
   if (xml && same) return sp_str_xml_escape_bytes(s, xml);
   if (!same && (from < 0 || to < 0 || xml || (fallback.tag != SP_TAG_NIL && fb_call))) {
@@ -12451,6 +12596,11 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   memcpy(res, out, o); res[o] = 0; sp_str_set_len(res, o);
   free(out);
   return sp_str_apply_encoding(res, to);
+}
+/* String#encode with nothing given: into the default internal encoding */
+const char *sp_str_encode_dflt(const char *s) {
+  if (!sp_enc_default_int) return sp_str_dup(s);
+  return sp_str_encode(s, 0, sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil());
 }
 /* String#encode! on `s`, given the String encode answered for it (`t`). The
    same bytes retag `s` in place, which every name for the String sees, and

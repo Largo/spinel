@@ -15,6 +15,7 @@
 #define __APPLE_USE_RFC_3542
 #endif
 #include "sp_io.h"
+#include "sp_enc.h"
 #include "sp_net.h"
 #include "sp_str.h"  /* sp_const_name_p */
 #include "sp_exc.h"  /* byte-counted exception messages */
@@ -147,15 +148,18 @@ static void sp_io_timeout_scan(void *p) {
    sp_mark_string reads as no heap String. */
 static void sp_io_mark_static_stream(sp_File *f) {
   sp_gc_mark(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE));
+  sp_gc_mark(SP_ATOMIC_LOAD(&f->conv, __ATOMIC_ACQUIRE));
   sp_mark_string(f->path);
   sp_mark_string(f->mode);
 }
 
+static sp_File *sp_io_argf_f;      /* ARGF's handle on a file (sp_io_argf), or NULL */
 static sp_File *sp_io_console_f;   /* IO.console's File (sp_io_console), or NULL */
 static void sp_io_mark_static_streams(void) {
   sp_io_mark_static_stream(sp_io_stdout());
   sp_io_mark_static_stream(sp_io_stderr());
   sp_io_mark_static_stream(sp_io_stdin());
+  if (sp_io_argf_f) sp_io_mark_static_stream(sp_io_argf_f);
   sp_File *con = SP_ATOMIC_LOAD(&sp_io_console_f, __ATOMIC_ACQUIRE);
   if (con) sp_gc_mark(con);
 }
@@ -166,6 +170,16 @@ static void sp_io_static_stream_rooted(sp_File *f) {
   if (((const unsigned char *)f)[-1] == 0xff)
     SP_ATOMIC_STORE(&sp_gc_mark_static_streams_hook, sp_io_mark_static_streams, __ATOMIC_RELEASE);
 }
+
+const sp_io_enc_ops *sp_io_enc_p;
+void sp_io_conv_set(sp_File *f, struct sp_io_conv *c) {
+  SP_GC_ROOT(f); SP_GC_ROOT(c);
+  sp_gc_wb(f);
+  sp_io_static_stream_rooted(f);
+  SP_ATOMIC_STORE(&f->conv, c, __ATOMIC_RELEASE);
+  f->ext_enc = SP_IO_ENC_OWN;
+}
+SP_NORETURN SP_COLD void sp_io_raise_byte_read(const char *msg) { sp_raise_cls("IOError", msg); }
 
 sp_RbVal sp_File_timeout(sp_File *f) {
   if (f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
@@ -221,7 +235,8 @@ static void sp_File_fin(void *p) {
   if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
 }
-static void sp_File_scan(void *p) { sp_File *f = (sp_File *)p; if (f->path) sp_mark_string(f->path); if (f->mode) sp_mark_string(f->mode); sp_io_timeout *timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE); if (timeout) sp_gc_mark(timeout); }
+static void sp_File_scan(void *p) { sp_File *f = (sp_File *)p; if (f->path) sp_mark_string(f->path); if (f->mode) sp_mark_string(f->mode); sp_io_timeout *timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE); if (timeout) sp_gc_mark(timeout);
+  struct sp_io_conv *conv = SP_ATOMIC_LOAD(&f->conv, __ATOMIC_ACQUIRE); if (conv) sp_gc_mark(conv); }
 
 /* The two-argument form is the permission form with CRuby's default bits:
    the same mode scan (which refuses "rx"), O_CLOEXEC, and the errno-named
@@ -522,9 +537,14 @@ void sp_io_take_own_buf(sp_File *f) {
 /* The write end of IO.pipe: sync in CRuby, so a write reaches the
    descriptor at once and a reader (or an IO.select on it) sees it without a
    flush (#4263). Its open file is the program's own (wown). */
+static void sp_io_default_enc(sp_File *f) {
+  if (SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) sp_io_enc_p->mode(f, NULL, 0);
+}
 sp_File *sp_io_pipe_writer(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("w"));
   if (f) {
+    SP_GC_ROOT(f);
+    sp_io_default_enc(f);
     f->sync_on = 1; setvbuf(f->fp, NULL, _IONBF, 0); f->wown = 1;
     f->wown_gen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);   /* made before any child had it */
     SP_ATOMIC_STORE(&f->wnb_gen, 0, __ATOMIC_RELAXED);
@@ -533,6 +553,8 @@ sp_File *sp_io_pipe_writer(int fd) {
 }
 sp_File *sp_io_pipe_reader(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("r"));
+  SP_GC_ROOT(f);
+  if (f) sp_io_default_enc(f);
   if (!f || sp_io_stdio_forced()) return f;
   unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
   int fl = fcntl(fd, F_GETFL);
@@ -749,7 +771,11 @@ static int sp_io_read_locks(sp_File *f) {
   return holds;
 }
 
-static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+/* what a wait that IO#timeout ends says: a read or a write, and an accept or
+   a recv, which CRuby has wait by IO#wait */
+#define SP_IO_TIMED_OUT "Blocking operation timed out!"
+#define SP_SOCK_TIMED_OUT "Timed out waiting for IO to become readable!"
+static void sp_io_wait_deadline_as(sp_File *f, short events, double deadline, const char *timed_out) {
   SP_GC_ROOT(f);
   int fd = fileno(sp_io_use(f));
   sp_io_unuse(f);
@@ -763,14 +789,14 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
       sp_file_raise_errno("poll", "");
     double remaining = deadline < 0.0 ? -1.0 : deadline - sp_io_monotonic();
     if (deadline >= 0.0 && remaining <= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #ifdef SP_THREADS
     extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
     ready = sp_sched_wait_io_timeout_unless(fd, events, remaining, &f->closed);
     if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
       sp_raise_cls("IOError", "stream closed in another thread");
     if (!ready && deadline >= 0.0)
-      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+      sp_raise_cls("IO::TimeoutError", timed_out);
 #else
     extern void sp_Thread_pass(void);
     p.revents = 0;
@@ -778,6 +804,9 @@ static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
     sp_Thread_pass();
 #endif
   }
+}
+static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
+  sp_io_wait_deadline_as(f, events, deadline, SP_IO_TIMED_OUT);
 }
 
 static void sp_io_write_wait(sp_File *f, double deadline) {
@@ -974,7 +1003,11 @@ static void sp_io_rbuf_grow(sp_File *f) {
 /* Park until the descriptor is readable. The park is the readable park of
    every other reader, without its zero-timeout poll first: this one comes
    after a read(2) that already answered EAGAIN. */
-static void sp_io_rbuf_park(sp_File *f, int fd) {
+static void sp_io_rbuf_park_as(sp_File *f, int fd, const char *timed_out) {   /* (NULL: IO#timeout does not end it) */
+  if (timed_out && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) {
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), timed_out);
+    return;
+  }
 #ifdef SP_THREADS
   extern int sp_sched_wait_io_unless(int fd, short events, const unsigned char *cancel);
   sp_sched_wait_io_unless(fd, POLLIN, &f->closed);
@@ -984,6 +1017,7 @@ static void sp_io_rbuf_park(sp_File *f, int fd) {
   /* woken by a close from another thread: as sp_io_wait_readable */
   if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
 }
+static void sp_io_rbuf_park(sp_File *f, int fd) { sp_io_rbuf_park_as(f, fd, SP_IO_TIMED_OUT); }
 
 /* One read of a handle with own_buf, which answers EAGAIN rather than
    sleep. A socket's recv(2) says MSG_DONTWAIT itself rather than trust the
@@ -1030,13 +1064,15 @@ SP_NORETURN static void sp_io_raise_read_errno(const char *sock_call) {
    buffer means more were waiting only when the read had the whole space. */
 static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {SP_GC_ROOT(f);
   int parked = 0;   /* this fill has parked */
+  /* (a limit without a call: readpartial, which IO#timeout does not end) */
+  const char *timed_out = sock_call ? SP_SOCK_TIMED_OUT : limit ? NULL : SP_IO_TIMED_OUT;
   for (;;) {
     FILE *fp = sp_io_use(f);
     int fd = fileno(fp);
     if (!parked && f->park_first && !sp_io_pending(f)) {
       if (++f->park_first_run < 16) {
         sp_io_unuse(f);
-        sp_io_rbuf_park(f, fd);
+        sp_io_rbuf_park_as(f, fd, timed_out);
         parked = 1;
         continue;
       }
@@ -1068,7 +1104,7 @@ static int sp_io_rbuf_fill_as(sp_File *f, const char *sock_call, size_t limit) {
     if (e == EINTR) continue;
     if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(sock_call); }
     f->park_first = 1;
-    sp_io_rbuf_park(f, fd);
+    sp_io_rbuf_park_as(f, fd, timed_out);
     parked = 1;
   }
 }
@@ -1503,7 +1539,7 @@ static int sp_io_tty_background(int fd) {
   return g > 0 && g != getpgrp();
 #endif
 }
-static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
+static int sp_io_wait_readable_as(sp_File *f, int probe, const char *timed_out) {SP_GC_ROOT(f);
   if (!f || !SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)) return 1;
   /* a handle with own_buf parks in its reads (sp_io_rbuf_fill) */
   if (f->own_buf) return 1;
@@ -1533,13 +1569,17 @@ static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
        found no byte is the read's answer (0): the caller does not read,
        which would have had the terminal wait VTIME a second time */
     if (vt > 0) return sp_io_wait_events(f, vt / 10.0, 0) != 0; }
+  if (timed_out && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) {
+    sp_io_wait_deadline_as(f, POLLIN, sp_io_deadline(f), timed_out);
+    return 1;
+  }
   sp_io_park_fd_readable(fd, &f->closed);
   /* woken by a close from another thread: the handle is gone, and a read
      would touch a descriptor that is closed or already someone else's */
   if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
   return 1;
 }
-int sp_io_wait_readable(sp_File *f) { return sp_io_wait_readable_probe(f, 1); }
+int sp_io_wait_readable(sp_File *f) { return sp_io_wait_readable_as(f, 1, SP_IO_TIMED_OUT); }
 
 void sp_io_nb_flags_cleared(void) {
   SP_ATOMIC_FETCH_ADD(&sp_io_nb_clear_gen, 1u, __ATOMIC_RELEASE);
@@ -1901,8 +1941,27 @@ static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
   return (sp_int)put;
 }
+void sp_io_write_raw_bytes(sp_File *f, const char *s, size_t n) { sp_File_write_len(f, s, n); }
+/* A handle with an encoding: the bytes the write of the String s puts into
+   the file (lib/sp_io_enc.c). `s` as it is where nothing converts. */
+static inline int sp_io_converts(sp_File *f) { return SP_UNLIKELY(f->ext_enc != 0); }
+static SP_NOINLINE const char *sp_io_out(sp_File *f, const char *s) {
+  if (sp_io_popen_both(f)) return s;
+  if (sp_io_enc_p) return sp_io_enc_p->out(f, s);
+  /* "w:UTF-8": BINARY bytes past ASCII are no UTF-8 text (CRuby converts what it writes to a named encoding) */
+  if (f->ext_enc == 1 && sp_str_is_binary(s) && !sp_str_ascii_only(s)) {
+    while (!(*s & 0x80)) s++;
+    sp_raise_cls("Encoding::UndefinedConversionError", sp_sprintf("\"\\x%02X\" from ASCII-8BIT to UTF-8", (unsigned char)*s));
+  }
+  return s;
+}
+static SP_NOINLINE sp_int sp_File_write_enc(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  s = sp_io_out(f, s);
+  return sp_File_write_len(f, s, sp_str_byte_len(s));
+}
 /* Kernel#warn's line on $stderr's handle: the same write as IO#write */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_from_bytes(s, n)); return; }
   sp_File_write_len(f, s, n);
 }
 
@@ -1910,6 +1969,7 @@ sp_int sp_File_write(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s)
   /* an empty write is 0 on a closed handle too, as in CRuby */
   if (!s || !s[0]) return 0;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) return sp_File_write_enc(f, sp_str_from_bytes(s, strlen(s)));
   return sp_File_write_len(f, s, strlen(s));
 }
 
@@ -1925,6 +1985,7 @@ sp_int sp_File_write_bin(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_ST
   size_t n = sp_str_byte_len(s);
   if (n == 0) return 0;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) return sp_File_write_enc(f, s);
   return sp_File_write_len(f, s, n);
 }
 
@@ -1937,6 +1998,7 @@ sp_int sp_File_write_poly(sp_File *f, sp_RbVal v) {
   const char *text = sp_poly_to_s_bytes(v, &n);
   if (!n) return 0;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) return sp_File_write_enc(f, sp_str_byte_len(text) == n ? text : sp_str_from_bytes(text, n));
   return sp_File_write_len(f, text, n);
 }
 
@@ -2272,12 +2334,19 @@ sp_File *sp_io_stdin(void) {
 
 /* ARGF's stream as a handle, for its reads that take a separator, a limit or
    chomp: (sp_argf_gets_limit). Another stream (NULL once one ends) starts it
-   afresh. */
+   afresh, in the default encodings as they are then; the standard input
+   keeps its own. */
 sp_File *sp_io_argf(FILE *fp) {
   static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("ARGF"), SPL("r") } };
+  if (fp == stdin && SP_IO_ENC(sp_io_stdin())) return sp_io_stdin();
   if (s.f.fp != fp) {
     sp_File z = { fp, SPL("ARGF"), SPL("r") };
     s.f = z;
+    sp_io_argf_f = &s.f;
+    if (fp && fp != stdin && SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) {
+      if (sp_enc_default_int && strcmp(sp_enc_default_int, sp_enc_default_ext)) sp_io_enc_p->mode(&s.f, NULL, 0);
+      else sp_io_enc_p->std(&s.f);
+    }
   }
   return &s.f;
 }
@@ -2372,6 +2441,8 @@ sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
     if (i == 0) close(fds[1]);
     sp_raise_cls("IOError", "fdopen failed");
   }
+  SP_GC_ROOT(f);
+  sp_io_default_enc(f);
   return f;
 }
 
@@ -2398,6 +2469,7 @@ sp_int sp_File_close(sp_File *f) {
      NULL. One inside a descriptor read holds a use, so the FILE and the
      number stay its own until it leaves (#4546). */
   FILE *fp = f ? SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED) : NULL;
+  if (fp && SP_IO_ENC(f) && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) { SP_GC_ROOT(f); sp_io_enc_p->finish(f); }
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
     return sp_io_close_handle(f);
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
@@ -5277,7 +5349,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
      then someone else's (#7555) */
   /* (a zero-length read still waits for the peer, as CRuby's does: a
      datagram it then takes is discarded, and a stream answers nil) */
-  sp_io_wait_readable(f);
+  sp_io_wait_readable_as(f, 1, SP_SOCK_TIMED_OUT);
   size_t cap = ilen > 0 ? (size_t)ilen : 1;
   char sbuf[1024];
   for (;;) {
@@ -5298,7 +5370,7 @@ const char *sp_sock_recv_flags(sp_File *f, sp_int len, sp_int flags) {SP_GC_ROOT
     if (n < 0 && f->own_buf && (e == EAGAIN || e == EWOULDBLOCK || e == EINTR)) {
       if (buf != sbuf) free(buf);
       sp_io_unuse(f);
-      if (e != EINTR) sp_io_rbuf_park(f, fd);
+      if (e != EINTR) sp_io_rbuf_park_as(f, fd, SP_SOCK_TIMED_OUT);
       continue;
     }
     /* a stream socket at EOF answers nil (Ruby 3.3 and later); an empty
@@ -5413,7 +5485,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
     }
   }
   /* (a zero-length read waits and takes a datagram too, as sp_sock_recv) */
-  sp_io_wait_readable(f);   /* as sp_sock_recv (#7555) */
+  sp_io_wait_readable_as(f, 1, SP_SOCK_TIMED_OUT);   /* as sp_sock_recv (#7555) */
   /* the collector's memory: the park below can raise, or a Thread#raise
      can land in it, and neither comes back to free a malloc'd buffer */
   char *buf = sp_str_alloc(len > 0 ? (size_t)len : 1);
@@ -5428,7 +5500,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
      park raises IOError for a close from another thread, before fd could be
      anyone else's. */
   while (n < 0 && f->own_buf && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-    if (errno != EINTR) sp_io_rbuf_park(f, fd);
+    if (errno != EINTR) sp_io_rbuf_park_as(f, fd, SP_SOCK_TIMED_OUT);
     fp = sp_io_try_use(f);
     if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     fd = fileno(fp);
@@ -6181,9 +6253,10 @@ sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc) {SP_GC_ROOT(f);
    on a quiet socket froze every other thread's allocation (#4528). */
 const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
   if (n == 0) return sp_str_empty_binary();
-  if (!sp_io_wait_readable(f)) return NULL;
+  if (!sp_io_wait_readable_as(f, 1, NULL)) return NULL;   /* (no IO#timeout here, as in CRuby) */
   /* a handle with its own buffer: what it holds, or what one fill brings,
      read before the String exists (the fill can park) */
   if (f->own_buf) return sp_io_rbuf_partial(f, (size_t)n, 0);
@@ -6278,6 +6351,7 @@ static const char *sp_rp_clear_buf(sp_String *buf) {
    NULL at the end of the stream, with buf emptied; else buf's bytes. */
 const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_GC_ROOT(f); SP_GC_ROOT(buf);
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   if (n < 0) sp_raise_cls("EOFError", "end of file reached");
   if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
   if (n == 0) return sp_rp_set_buf(buf, "", 0);
@@ -6328,13 +6402,13 @@ const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_G
       if (e == EINTR) continue;
       if (e != EAGAIN && e != EWOULDBLOCK) { errno = e; sp_io_raise_read_errno(NULL); }
       f->park_first = 1;
-      sp_io_rbuf_park(f, fd);
+      sp_io_rbuf_park_as(f, fd, NULL);   /* (nor in CRuby does the timeout end readpartial) */
       parked = 1;
     }
   }
   /* !f->own_buf (regular files, stdio streams): park before touching scratch
      or buf, then drain pending stdio bytes or read(2) into tmp. */
-  if (!sp_io_wait_readable(f)) return sp_rp_clear_buf(buf);
+  if (!sp_io_wait_readable_as(f, 1, NULL)) return sp_rp_clear_buf(buf);
   if (sp_String_is_immutable(buf)) sp_raise_frozen_str(buf->data);
   char *tmp = (size_t)n <= sizeof sb ? sb : sp_rp_tls_get((size_t)n);
   ssize_t got;
@@ -6432,6 +6506,7 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
      as CRuby's read_nonblock and recv do (read and readpartial raise) */
   else if (f && f->is_sock) SP_IO_OPEN(f);
   else sp_io_check_readable(f);
+  if (!is_recv) sp_io_check_bytes(f);
   /* the bytes read are BINARY, as CRuby's read_nonblock and recv answer them */
   if (len <= 0) { char *e = (char *)sp_str_from_bytes("", 0); sp_str_mark_binary(e); return e; }
   if ((size_t)len > SP_IO_STR_MAX_LEN)
@@ -6938,7 +7013,7 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
   }
-  sp_io_wait_readable_probe(f, 0);
+  sp_io_wait_readable_as(f, 0, SP_SOCK_TIMED_OUT);
   /* the one use that spans a park: another acceptor can take the pending
      connection first, and the accept then waits for the next one, a wait
      the close cancels */
@@ -6987,8 +7062,25 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
 /* One puts line as one write: the text and its newline in one buffer, so the
    line of another thread's puts on the same unbuffered stream ($stderr) does
    not land between the text and the newline. */
-static void sp_File_puts_n(sp_File *f, const char *s, size_t n) {
+static void sp_File_puts_n(sp_File *f, const char *s, size_t n, int marked) {
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) {
+    SP_GC_ROOT(f);
+    const char *l = marked ? s : sp_str_from_bytes(s, n), *nl;
+    SP_GC_ROOT_STR(l);
+    int ended = n && s[n - 1] == '\n';
+    l = sp_io_out(f, l);
+    if (!ended) {
+      nl = sp_io_out(f, SPL("\n"));
+      size_t a = sp_str_byte_len(l), b = sp_str_byte_len(nl);
+      SP_GC_ROOT_STR(nl);
+      char *j = sp_str_alloc(a + b);
+      memcpy(j, l, a); memcpy(j + a, nl, b);
+      l = j;
+    }
+    sp_File_write_len(f, l, sp_str_byte_len(l));
+    return;
+  }
   /* (a zero in front of the stack buffer: the write roots it as a String,
      whose mark reads that byte) */
   char small[257], *line = (char *)s, *big = NULL;
@@ -7008,7 +7100,7 @@ static void sp_File_puts_n(sp_File *f, const char *s, size_t n) {
 }
 void sp_File_puts(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   if (!s) { SP_IO_OPEN(f); return; }
-  sp_File_puts_n(f, s, strlen(s));
+  sp_File_puts_n(f, s, strlen(s), 0);
 }
 /* Binary-safe puts, the pair of sp_File_write_bin: sizes the operand with the
    header length, so an embedded NUL reaches the descriptor and the trailing
@@ -7017,8 +7109,8 @@ void sp_File_puts(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
    the write arm picks sp_File_write_bin. */
 void sp_File_puts_bin(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   /* a nil String arrives as NULL and prints as `puts nil` does: a newline */
-  if (!s) { sp_File_puts_n(f, "", 0); return; }
-  sp_File_puts_n(f, s, sp_str_byte_len(s));
+  if (!s) { sp_File_puts_n(f, "", 0, 0); return; }
+  sp_File_puts_n(f, s, sp_str_byte_len(s), 1);
 }
 
 /* IO#putc's one byte, written as IO#write writes it: a full pipe or socket
@@ -7029,15 +7121,18 @@ void sp_File_put_byte(sp_File *f, int c) {SP_GC_ROOT(f);
   char b[2] = { 0, (char)c };
   /* (a handle open for reading alone is IOError, as IO#write's is, not the descriptor's EBADF) */
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_from_bytes(b + 1, 1)); return; }
   sp_File_write_len(f, b + 1, 1);
 }
 void sp_File_put_char(sp_File *f, const char *s, size_t len) {
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_sub_range(s, 0, 1)); return; }
   sp_File_write_len(f, s, sp_str_putc_len(s, len));
 }
 void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   if (!s || !s[0]) return;
   sp_io_check_writable(f);
+  if (sp_io_converts(f)) { sp_File_write_enc(f, sp_str_from_bytes(s, strlen(s))); return; }
   sp_File_write_len(f, s, strlen(s));
 }
 
@@ -7054,6 +7149,7 @@ sp_int sp_File_flush(sp_File *f) {
 
 sp_bool sp_File_eof_p(sp_File *f) {
   sp_io_check_readable(f);
+  if (SP_IO_ENC(f) && sp_io_enc_p->pending(f)) return FALSE;
   if (!sp_io_wait_readable(f)) return TRUE;
   int c = sp_io_getc(f);
   if (c == EOF) return TRUE;
@@ -7089,6 +7185,7 @@ sp_int sp_File_tell(sp_File *f) {
 sp_int sp_File_rewind(sp_File *f) {
   SP_IO_OPEN(f);
   rewind(f->fp);
+  if (SP_IO_ENC(f)) sp_io_enc_p->rewound(f);
   return 0;
 }
 
@@ -7413,6 +7510,7 @@ const char *sp_io_copy_read(sp_File *f, size_t max) {
 void sp_pread_check(sp_File *f, sp_int len, sp_bool outbuf) {
   if (len == 0 && f && !outbuf) return;
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   sp_io_flush_pending(f);
 }
 
@@ -7544,6 +7642,7 @@ void sp_file_rename(const char *from, const char *to) {SP_GC_ROOT_STR(from);SP_G
 /* IO#readbyte: like #getbyte but EOFError at end of file. */
 sp_int sp_File_readbyte(sp_File *f) {
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   if (!sp_io_wait_readable(f)) sp_raise_cls("EOFError", "end of file reached");
   int ch = sp_io_getc(f);
   if (ch == EOF) sp_raise_cls("EOFError", "end of file reached");
@@ -7552,14 +7651,19 @@ sp_int sp_File_readbyte(sp_File *f) {
 /* IO#ungetbyte: push one byte back onto the read buffer; returns nil. */
 void sp_File_ungetbyte(sp_File *f, sp_int byte) {
   sp_io_check_readable(f);
+  sp_io_check_bytes(f);
   sp_io_ungetc(f, (int)(unsigned char)byte);
 }
 /* IO#binmode?: true after #binmode, or for a handle opened in binary mode.
    A socket is binary too, as CRuby's is (its encoding is BINARY). */
+static sp_bool sock_binmode(sp_File *f) { return !sp_io_popen_both(f); }
 sp_bool sp_File_binmode_p(sp_File *f) {
   SP_IO_OPEN(f);
-  if (f->bin_flag || f->is_sock) return 1;
-  return f->mode && strchr(f->mode, 'b') != NULL;
+  if (f->bin_flag) return 1;
+  if (f->is_sock) return sock_binmode(f);
+  /* (each_char asks this for each character; the mode has no encoding in it, sp_File_open_perm) */
+  if (f->mode) for (const char *m = f->mode; *m; m++) if (*m == 'b') return 1;
+  return 0;
 }
 /* binmode makes the external encoding ASCII-8BIT again, whatever an earlier
    #set_encoding chose */
@@ -7820,6 +7924,7 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   g->is_file = f->is_file;
   g->frozen = keep_frozen ? f->frozen : 0;
   g->timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE);
+  if (SP_IO_ENC(f)) sp_io_enc_p->copy(g, f);
   if (f->sync_on) sp_File_set_sync(g, 1);
   return g;
 }
@@ -7943,7 +8048,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
      #close_write do, ahead of the duplex check; a closed socket raises, as
      BasicSocket's do */
   if (f && f->closed) {
-    if (f->is_sock && !(f->mode && strcmp(f->mode, "popen") == 0)) sp_io_raise_closed();
+    if (f->is_sock && !sp_io_popen_both(f)) sp_io_raise_closed();
     return;
   }
   /* A socket shuts that direction down and keeps the other; once both are
@@ -8142,7 +8247,10 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* with no mode the handle keeps its own, as CRuby's does: a "w" handle
      reopens for writing (and truncates), an "rb" one stays binary. fopen
      takes the access part of it only: no encoding suffix, no "x" */
-  char km[8]; const char *om = mode && mode[0] ? mode : "r";
+  char km[8]; const char *om = mode && mode[0] ? mode : "r", *names = strchr(om, ':'), *given = mode;
+  SP_GC_ROOT_STR(given);   /* (`names` points into it) */
+  if (names) sp_io_mode_check(om, names + 1);
+  if (names) om = mode = sp_str_from_bytes(om, (size_t)(names - om));
   if (!(mode && mode[0]) && f->mode && (f->mode[0] == 'r' || f->mode[0] == 'w' || f->mode[0] == 'a')) {
     int n = 0;
     for (const char *q = f->mode; *q && *q != ':' && n < (int)sizeof km - 1; q++)
@@ -8245,9 +8353,11 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* a mode given replaces the handle's, as CRuby's does: an earlier
      #binmode or #set_encoding no longer decides what a read answers */
   if (mode && mode[0]) { f->bin_flag = 0; f->ext_enc = 0; }
+  else if (SP_IO_ENC(f)) sp_io_enc_p->copy(f, f);
   /* and the sync too: the new mode carries none */
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
+  if (names) sp_io_mode_names(f, names + 1, 0);
   f->lineno = 0;
   return f;
 }

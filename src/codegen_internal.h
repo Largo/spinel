@@ -1241,7 +1241,7 @@ typedef struct {
      bits; bit 0: all of them, for an encoding named only at run time), and
      what decides bit 0: a conversion with a computed name, or a computed
      name anywhere in a program that converts */
-  int tc_groups, tc_dyn_name, tc_converts;
+  int tc_groups, tc_dyn_name, tc_converts, tc_io;
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
@@ -2774,6 +2774,7 @@ int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val);
 /* Value node for keyword `name` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
+void emit_io_opts_hash(Compiler *c, int kwh, int t, Buf *b);   /* codegen_call_module.c: an options hash into the rooted _tN_o */
 /* named_captures(kwh) with String keys: a literal false/nil symbolize_names:
    and no ** splat beside it (codegen_fold.c) */
 int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
