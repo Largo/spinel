@@ -1990,6 +1990,12 @@ sp_int sp_File_write_bin(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_ST
   return sp_File_write_len(f, s, n);
 }
 
+sp_int sp_io_copy_stream_write(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  size_t n = s ? sp_str_byte_len(s) : 0;
+  sp_io_check_writable(f);
+  return n ? sp_File_write_len(f, s, n) : 0;
+}
+
 /* Keep the file alive while the argument's to_s runs. A String returned
    by to_s carries its full byte count, including any embedded NUL. */
 sp_int sp_File_write_poly(sp_File *f, sp_RbVal v) {

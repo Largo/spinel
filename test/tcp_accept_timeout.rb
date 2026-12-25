@@ -8,10 +8,13 @@ begin
 rescue IO::TimeoutError => e
   p e.message
 end
+server.timeout = 1.5
+ready = Queue.new
 seen = Queue.new
 threads = 3.times.map do
   Thread.new do
     begin
+      ready << true
       s = server.accept
       seen << "accepted"
       s.close
@@ -20,6 +23,7 @@ threads = 3.times.map do
     end
   end
 end
+3.times { ready.pop }
 sleep 0.05
 c = TCPSocket.new("127.0.0.1", server.addr[1])
 threads.each(&:join)

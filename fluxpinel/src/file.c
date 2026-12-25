@@ -1367,6 +1367,18 @@ static void fx_popen_mode_apply(sp_File *f, const char *enc, int bin, int text, 
   else if (!enc) sp_io_popen_mode(f, sp_box_nil(), sp_box_nil());   /* the default encodings */
 }
 
+/* textmode: and binmode: beside a mode that says either */
+static void fx_popen_mode_check(int bin, int text, sp_RbVal opts) {
+  if (opts.tag == SP_TAG_NIL) return;
+  sp_RbVal tv = sp_PolyPolyHash_get((sp_PolyPolyHash *)opts.v.p, sp_box_sym(sp_sym_intern("textmode")));
+  sp_RbVal bv = sp_PolyPolyHash_get((sp_PolyPolyHash *)opts.v.p, sp_box_sym(sp_sym_intern("binmode")));
+  int t = tv.tag != SP_TAG_NIL, b = bv.tag != SP_TAG_NIL;
+  if (t && text) sp_raise_cls("ArgumentError", "textmode specified twice");
+  if ((t && bin) || (b && text) || (sp_poly_truthy(tv) && sp_poly_truthy(bv)))
+    sp_raise_cls("ArgumentError", "both textmode and binmode specified");
+  if (b && bin) sp_raise_cls("ArgumentError", "binmode specified twice");
+}
+
 /* The keywords of IO.popen that are the handle's, taken out of the options
    of the spawn; nil for none */
 static sp_RbVal fx_popen_io_opts(sp_RbVal opts, sp_RbVal *rest) {
@@ -1419,6 +1431,7 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   SP_GC_ROOT_STR(mode);
   int write, bin, plus, text;
   const char *enc = fx_popen_mode(mode, &write, &bin, &plus, &text);
+  fx_popen_mode_check(bin, text, io_opts);
   if (fx_is_string(cmd) && !strcmp(sp_poly_recv_s(cmd, "popen"), "-")) fx_gap("IO.popen(\"-\"), a fork");
   /* the options of spawn, plus the child's stream on the pipe. The pipe
      opens after the checks of the options, so an ArgumentError of theirs

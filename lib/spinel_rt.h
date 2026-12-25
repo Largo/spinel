@@ -13842,6 +13842,7 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
    by (#4596). A nil mode is CRuby's default "r". A nil perm is 0666, which
    both callees read it as. */
 static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
+  SP_GC_ROOT_STR(path); SP_GC_ROOT_RBVAL(mode);   /* (a mode's #to_str runs the program's code) */
   if (mode.tag == SP_TAG_INT || mode.tag == SP_TAG_BIGINT)
     return sp_File_open_flags_perm(path, sp_poly_to_i(mode), perm);
   if (mode.tag == SP_TAG_NIL) return sp_File_open_perm(path, "r", perm);

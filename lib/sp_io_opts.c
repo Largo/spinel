@@ -52,7 +52,7 @@ static int plain_or_refuse(sp_RbVal v) {
 }
 /* the options that convert without an encoding of their own */
 static void conv_refuse(sp_RbVal opts, int reads) {
-  static const char *const CONV[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "xml", "textmode", NULL };
+  static const char *const CONV[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline", "xml", "textmode", NULL };
   for (int i = 0; CONV[i]; i++)
     if (truthy(opt_get(opts, CONV[i])) && (CONV[i][0] != 't' || reads))   /* (textmode: is a read's) */
       sp_raise_cls("NotImplementedError", sp_sprintf("%s: of an IO, given where the compiler does not see it; name an encoding as a literal (Encoding.find(\"ISO-8859-1\")) and it is compiled in", CONV[i]));
@@ -163,7 +163,8 @@ sp_File *sp_File_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts) {
   const char *path = pv.tag == SP_TAG_NIL ? NULL : sp_str_keep(sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : sp_poly_arg_str_chk_slow(pv));
   SP_GC_ROOT_STR(path);
   sp_File *f = sp_io_for_fd_opts(fd, mode, opts);
-  if (path) { sp_gc_wb(f); f->path = path; f->is_file = 1; }
+  if (path) { sp_gc_wb(f); f->path = path; }
+  f->is_file = path && !path[0] ? 2 : 1;
   return f;
 }
 /* File.read(path[, length[, offset]], **opts) */

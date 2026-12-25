@@ -9,6 +9,7 @@ module Spinel__Econv
   native_func :str_of, [:any], :string, "sp_enc_str_arg"
   native_func :path, [:string, :string], :any, "sp_econv_path"
   native_func :open, [:string, :string, :int, :int], :any, "sp_econv_open"
+  native_func :chain, [:string, :string, :string], :any, "sp_econv_then"
   native_func :step, [:string, :string, :int, :int, :int, :string], :any, "sp_econv_step"
   native_func :errinfo, [:string], :any, "sp_econv_errinfo"
   native_func :raise_error, [:string], :void, "sp_econv_raise"
@@ -247,8 +248,9 @@ class Encoding::Converter
       f = (given & PARTIAL_INPUT == 0 ? 0 : 1) | (given & AFTER_OUTPUT == 0 ? 0 : 2)
     end
     size = destination_bytesize.nil? ? -1 : Spinel__Econv.int_of(destination_bytesize)
-    raise ArgumentError, "negative output_bytesize" if size < 0 && !destination_bytesize.nil?
     raise TypeError, "no implicit conversion of nil into String" if destination_buffer.nil?
+    raise ArgumentError, "cannot convert into the source string" if source_buffer.equal?(destination_buffer) && !source_buffer.frozen?
+    raise ArgumentError, "negative output_bytesize" if size < 0 && !destination_bytesize.nil?
     encoding = destination_buffer.encoding
     held = destination_buffer.bytesize
     offset = destination_byteoffset.nil? ? held : Spinel__Econv.int_of(destination_byteoffset)
@@ -318,11 +320,13 @@ class Encoding::Converter
       Spinel__Econv.same(state, __sp_opened[0])
   end
 
-  def __sp_open(marks)
+  def __sp_open(marks, pairs = [])
     newline = Spinel__Econv.newline_of(marks)
     xml = Spinel__Econv.xml_of(marks)
-    state = newline.nil? || xml.nil? ? nil : Spinel__Econv.open(@__sp_src, @__sp_dst, newline, xml)
+    first = pairs.empty? ? @__sp_dst : pairs.first[1]
+    state = newline.nil? || xml.nil? ? nil : Spinel__Econv.open(@__sp_src, first, newline, xml)
     Spinel__Econv.not_found(@__sp_src, @__sp_dst, @__sp_flags) if state.nil?
+    pairs.drop(1).each { |a, b| state = Spinel__Econv.chain(state, a, b) }
     @__sp_at = [state, 5]
   end
 
@@ -333,10 +337,10 @@ class Encoding::Converter
 
   def __sp_error? = __sp_opened[1].between?(1, 3)
 
-  # new(convpath): conversions that follow one another are one conversion,
-  # and a decorator is where the characters pass, wherever it stands
+  # new(convpath): each step converts what the one before it made, and a
+  # decorator is where the characters pass, wherever it stands
   def __sp_open_path(path)
-    names = []
+    pairs = []
     steps = []
     marks = 0
     path.each do |step|
@@ -346,29 +350,24 @@ class Encoding::Converter
         b = Spinel__Econv.name_of(step[1])
         hops = Spinel__Econv.path(a, b)
         raise ArgumentError, "adding conversion failed: #{a} to #{b}" if hops.nil?
-        if names.empty?
-          names << a
-        elsif names.last != a
-          raise NotImplementedError, "Encoding::Converter of a convpath whose steps do not follow one another (#{names.last}, then #{a} to #{b})"
-        end
-        names << b
+        pairs << [a, b]
         steps.concat(Spinel__Econv.steps(hops, 0))
       else
         name = Spinel__Econv.str_of(step)
         mark = Spinel__Econv::DECORATORS.find { |d| d[1] == name }
         raise ArgumentError, "decoration failed: #{name}" if mark.nil?
-        if !names.empty? && Spinel__Econv::ASCII_COMPAT.key?(names.last)
-          raise NotImplementedError, "Encoding::Converter of a convpath with #{name} after #{names.last}"
+        if !pairs.empty? && Spinel__Econv::ASCII_COMPAT.key?(pairs.last[1])
+          raise NotImplementedError, "Encoding::Converter of a convpath with #{name} after #{pairs.last[1]}"
         end
         marks |= mark[0]
         steps << name
       end
     end
     @__sp_flags = 0
-    @__sp_src = names.empty? ? "" : names.first
-    @__sp_dst = names.empty? ? "" : names.last
+    @__sp_src = pairs.empty? ? "" : pairs.first[0]
+    @__sp_dst = pairs.empty? ? "" : pairs.last[1]
     @__sp_steps = steps
-    __sp_open(marks)
+    __sp_open(marks, pairs)
   end
 
   # one step of the conversion, whose state and result are kept

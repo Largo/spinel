@@ -3532,6 +3532,8 @@ encoding_constant_compare
 encoding_constant_names
 encoding_converter_convert
 encoding_converter_new
+encoding_converter_path
+encoding_converter_path_computed
 encoding_converter_primitive
 encoding_converter_tables
 encoding_default_argf_files

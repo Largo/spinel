@@ -176,7 +176,11 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
 /* One code point through the destination's encoder, with no decorator. 0
    when the destination does not have it. */
 int sp_tc_put(sp_tc *t, sp_tc_buf *out, uint32_t cp);
-const char *sp_tc_step_from(const sp_tc *t, const sp_tc_err *err);
+/* ...and bytes that are the destination's already */
+void sp_tc_put_bytes(sp_tc *t, sp_tc_buf *out, const uint8_t *p, size_t n);
+const char *sp_tc_step_from(const char *n);
+/* the line feed of a CR held back (hold_cr), before what stands for an error */
+void sp_tc_flush_cr(sp_tc *t, sp_tc_buf *out);
 /* What ends the output. */
 void sp_tc_finish(sp_tc *t, sp_tc_buf *out);
 

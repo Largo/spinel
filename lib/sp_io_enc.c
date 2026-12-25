@@ -181,6 +181,14 @@ static int spec_enc_opts(spec_t *s, sp_RbVal h) {
   if (ext || fi) { spec_pair(s, ext, in, none); return 1; }
   return 0;
 }
+static const char *const NL[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline" };
+/* a text mode reads every line end as "\n", unless an option of the line
+   ends is given, false too */
+static void spec_text(spec_t *s, sp_RbVal h) {
+  sp_bool f;
+  for (int i = 0; h.tag != SP_TAG_NIL && i < 5; i++) if (opt_get(h, NL[i], &f).tag != SP_TAG_NIL) return;
+  s->nl = SP_TC_NL_UNIVERSAL;
+}
 /* the options of the conversion: invalid:, undef:, replace:, xml:, newline: */
 static void spec_conv_opts(spec_t *s, sp_RbVal h) {
   SP_GC_ROOT_RBVAL(h);
@@ -198,7 +206,6 @@ static void spec_conv_opts(spec_t *s, sp_RbVal h) {
   SP_GC_ROOT_STR(repl);
   s->xml = sp_enc_xml_mode(opt_get(h, "xml", &f));
   sp_RbVal nl[5];
-  static const char *const NL[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline" };
   for (int i = 0; i < 5; i++) nl[i] = opt_get(h, NL[i], &f);
   int m = sp_enc_newline_mode(nl[0], nl[1], nl[2], nl[3], nl[4]);
   if (m) s->nl = m;
@@ -337,7 +344,7 @@ static sp_File *open_with(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVa
     }
     if (spec_enc_opts(&s, opts) && named) sp_raise_cls("ArgumentError", "encoding specified twice");
   }
-  if (s.text && readable) s.nl = SP_TC_NL_UNIVERSAL;
+  if (s.text && readable) spec_text(&s, opts);
   if (opts.tag != SP_TAG_NIL) spec_conv_opts(&s, opts);
   const char *repl = s.repl;
   SP_GC_ROOT_STR(repl);
@@ -390,7 +397,7 @@ static void enc_apply(sp_File *f, sp_RbVal opts, int bom) {
     else if (f->ext_enc || bin) s.enc = f->ext_enc == 1 ? "UTF-8" : f->ext_enc == 3 ? "US-ASCII" : "ASCII-8BIT";
     else spec_pair(&s, NULL, NULL, 0);
   }
-  if (text && f_readable(f)) s.nl = SP_TC_NL_UNIVERSAL;
+  if (text && f_readable(f)) spec_text(&s, opts);
   spec_conv_opts(&s, opts);
   const char *repl = s.repl;
   SP_GC_ROOT_STR(repl);

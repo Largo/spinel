@@ -109,6 +109,24 @@ File.binwrite(PATH, "a\nb\n")
 show("readlines") { File.readlines(PATH, encoding: "UTF-8") }
 show("foreach") { File.foreach(PATH, encoding: "UTF-8").to_a }
 
+# IO.copy_stream copies the bytes, whatever the encodings of its ends
+Encoding.default_internal = nil
+Encoding.default_external = "UTF-8"
+File.binwrite(PATH, "\xC3\xA9\n")
+def copied(**opts, &b) = [File.open(OTHER, "w", **opts, &b), File.binread(OTHER)]
+def any(io) = [io, OTHER, nil].first
+show("copy") { copied(encoding: "ISO-8859-1") { |f| IO.copy_stream(PATH, f) } }
+show("copy any") { copied(encoding: "ISO-8859-1") { |f| IO.copy_stream(PATH, any(f)) } }
+show("copy some") { copied(encoding: "ISO-8859-1") { |f| IO.copy_stream(PATH, f, 1) } }
+show("copy after") { copied(encoding: "UTF-16LE:UTF-8") { |f| f.write("a"); IO.copy_stream(PATH, f) } }
+show("copy crlf") { copied(crlf_newline: true) { |f| IO.copy_stream(PATH, f) } }
+show("copy from io") { File.open(PATH, "r:ISO-8859-1:UTF-8") { |s| copied(encoding: "ISO-8859-1") { |f| IO.copy_stream(s, f) } } }
+show("copy to path") { File.open(PATH, "r:ISO-8859-1:UTF-8") { |s| [IO.copy_stream(s, OTHER), File.binread(OTHER)] } }
+
+# an option of the line ends takes the place of what the text mode does, false too
+File.binwrite(PATH, "a\r\nb\n")
+show("text") { [{}, { newline: nil }, { newline: :lf }, { crlf_newline: nil }, { crlf_newline: false }, { universal_newline: false }].map { |o| File.open(PATH, "rt", **o, &:read) } }
+
 # ARGF.read joins its files
 Encoding.default_external = "ISO-8859-1"
 Encoding.default_internal = "UTF-8"

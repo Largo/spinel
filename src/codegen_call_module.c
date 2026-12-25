@@ -460,7 +460,7 @@ static int io_opts_convert(const NodeTable *nt, int kwh) {
   if (tier != SP_LIB_PACKAGE && tier != SP_LIB_BUILTIN && tier != SP_LIB_LIB) return 1;
   int en = 0; const int *els = nt_arr(nt, kwh, "elements", &en);
   static const char *const conv[] = { "invalid", "undef", "replace", "xml", "newline", "universal_newline", "crlf_newline",
-                                      "cr_newline", "textmode", NULL };
+                                      "cr_newline", "lf_newline", "textmode", NULL };
   for (int i = 0; i < en; i++) {
     int k = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
     const char *kn = k >= 0 && nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;

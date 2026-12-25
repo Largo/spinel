@@ -10418,7 +10418,9 @@ sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, con
   if (path) path = sp_str_keep(path);   /* (a copy of a live payload, as File.open's) */
   SP_GC_ROOT_STR(path);
   sp_File *f = sp_io_for_fd(fd, mode, autoclose);
-  if (f && path) { f->path = path; f->is_file = 1; }
+  if (!f) return f;
+  if (path) { sp_gc_wb(f); f->path = path; }
+  f->is_file = path && !path[0] ? 2 : 1;   /* (an empty path is one, and not none) */
   return f;
 }
 
@@ -11923,10 +11925,17 @@ uint32_t *sp_enc_cps(const char *r, size_t *n) {
    read the Array sp_enc_stage_info stages; error_char is in the encoding
    the failing step reads. */
 void sp_tc_raise(const sp_tc *t, const sp_tc_err *err) {
-  const char *hs = sp_tc_step_from(t, err), *hd = t->path[err->hop + 1];
+  const char *all = NULL;
+  SP_GC_ROOT_STR(all);
+  for (int i = 1; t->npath > 2 && i < t->npath; i++) all = sp_sprintf("%s to %s", all ? all : t->path[0], t->path[i]);
+  sp_tc_raise_step(sp_tc_step_from(t->path[err->hop]), t->path[err->hop + 1], all, err);
+}
+/* ...of the step from `hs` to `hd` of a conversion through the encodings
+   `all` ("A to B to C"), NULL for one of a single step */
+void sp_tc_raise_step(const char *hs, const char *hd, const char *all, const sp_tc_err *err) {
   int bad = err->kind != SP_TC_UNDEF, u8 = !strcmp(hs, "UTF-8");
   const char *d = NULL, *msg = NULL, *again = NULL, *nx = NULL;
-  SP_GC_ROOT_STR(d); SP_GC_ROOT_STR(msg); SP_GC_ROOT_STR(again); SP_GC_ROOT_STR(nx);
+  SP_GC_ROOT_STR(all); SP_GC_ROOT_STR(d); SP_GC_ROOT_STR(msg); SP_GC_ROOT_STR(again); SP_GC_ROOT_STR(nx);
   if (bad) {
     d = sp_enc_bytes_desc((const char *)err->bytes, (size_t)err->nbytes);
     if (err->kind == SP_TC_INCOMPLETE) msg = sp_sprintf("incomplete %s on %s", d, hs);
@@ -11938,11 +11947,7 @@ void sp_tc_raise(const sp_tc *t, const sp_tc_err *err) {
     else msg = sp_sprintf("%s on %s", d, hs);
   } else {
     d = u8 ? sp_sprintf("U+%04X", (unsigned)err->cp) : sp_enc_bytes_desc((const char *)err->bytes, (size_t)err->nbytes);
-    if (t->npath == 2) msg = sp_sprintf("%s from %s to %s", d, hs, hd);
-    else {
-      msg = sp_sprintf("%s to %s in conversion from %s", d, hd, t->path[0]);
-      for (int i = 1; i < t->npath; i++) msg = sp_sprintf("%s to %s", msg, t->path[i]);
-    }
+    msg = all ? sp_sprintf("%s to %s in conversion from %s", d, hd, all) : sp_sprintf("%s from %s to %s", d, hs, hd);
   }
   /* (sp_enc_stage_info's Array, with the character named in the encoding
      it was read in) */

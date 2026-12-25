@@ -466,12 +466,13 @@ int sp_tc_put(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
   sp_tc_emit(t, out, cp, &ok);
   return ok;
 }
-/* the name of the encoding the step that failed reads (CRuby spells
-   CP51932 both ways: as a step's end, and as its start) */
-const char *sp_tc_step_from(const sp_tc *t, const sp_tc_err *err) {
-  const char *n = t->path[err->hop];
-  return strcmp(n, "cp51932") ? n : "CP51932";
+void sp_tc_put_bytes(sp_tc *t, sp_tc_buf *out, const uint8_t *p, size_t n) {
+  sp_tc_open_quote(t, out);
+  sp_tc_buf_put(out, p, n);
 }
+/* the name of the encoding a step that failed reads, from its place in the
+   path (CRuby spells CP51932 both ways: as a step's end, and as its start) */
+const char *sp_tc_step_from(const char *n) { return strcmp(n, "cp51932") ? n : "CP51932"; }
 /* one code point through the decorators and the encoder; 0 when the
    destination has no such character */
 static int sp_tc_out(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
@@ -574,9 +575,12 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
   *pp = p;
   return SP_TC_DONE;
 }
-void sp_tc_finish(sp_tc *t, sp_tc_buf *out) {
+void sp_tc_flush_cr(sp_tc *t, sp_tc_buf *out) {
   if (t->cr && t->hold_cr) sp_tc_out(t, out, '\n');
   t->cr = 0;
+}
+void sp_tc_finish(sp_tc *t, sp_tc_buf *out) {
+  sp_tc_flush_cr(t, out);
   sp_tc_open_quote(t, out);
   if (t->dst.fin) {
     uint8_t b[SP_TC_MAXOUT];

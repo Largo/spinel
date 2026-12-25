@@ -29135,6 +29135,15 @@ static int enc_default_set(const NodeTable *nt, int i, NodeKind k) {
   else if (!call) v = nt_ref(nt, i, "value");
   return v < 0 || !enc_arg_literal(nt, v) ? 2 : 1;
 }
+/* An argument whose encodings only the run knows; `path`: of a converter,
+   whose steps are pairs in an Array */
+static int enc_arg_dynamic(const NodeTable *nt, int a, int path) {
+  if (!path || nt_kind(nt, a) != NK_ArrayNode) return !enc_arg_literal(nt, a);
+  int n = 0;
+  const int *els = nt_arr(nt, a, "elements", &n);
+  for (int i = 0; i < n; i++) if (enc_arg_dynamic(nt, els[i], 1)) return 1;
+  return 0;
+}
 static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
   const NodeTable *nt = c->nt;
   int tier = k == NK_StringNode || k == NK_ConstantPathNode || k == NK_CallNode || k == NK_AssocNode ||
@@ -29169,7 +29178,7 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
     int key = nt_ref(nt, i, "key");
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     if (kn && !lib && (sp_streq(kn, "textmode") || sp_streq(kn, "newline") || sp_streq(kn, "universal_newline") ||
-                       sp_streq(kn, "crlf_newline") || sp_streq(kn, "cr_newline") || sp_streq(kn, "xml"))) g_cgp.tc_groups |= 64;
+                       sp_streq(kn, "crlf_newline") || sp_streq(kn, "cr_newline") || sp_streq(kn, "lf_newline") || sp_streq(kn, "xml"))) g_cgp.tc_groups |= 64;
   }
   else if (k == NK_CallNode) {
     const char *nm = nt_str(nt, i, "name");
@@ -29185,7 +29194,7 @@ static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
     /* (set_encoding with options converts: undef:, newline:) */
     if (sp_streq(nm, "set_encoding") && nt_argv_kwh(nt, argv, argc) >= 0 && !lib) g_cgp.tc_groups |= 64;
     for (int a = 0; a < argc && a < (cv ? 2 : argc) && !lib; a++)
-      if (!enc_arg_literal(nt, argv[a]) && !(cv && nt_kind(nt, argv[a]) == NK_ArrayNode)) {
+      if (enc_arg_dynamic(nt, argv[a], cv)) {
         if (conv) g_cgp.tc_groups |= 1; else g_cgp.tc_dyn_name = 1;
         /* (a StringIO converts what is written to it) */
         if (sp_streq(nm, "set_encoding")) g_cgp.tc_converts = 1;

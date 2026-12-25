@@ -522,6 +522,7 @@ static inline size_t sp_io_output(FILE *fp, const char **base) {
 const char *sp_slurp_stream_parked(sp_File *f);
 sp_int sp_File_write(sp_File *f, const char *s);
 sp_int sp_File_write_bin(sp_File *f, const char *s);
+sp_int sp_io_copy_stream_write(sp_File *f, const char *s);   /* IO.copy_stream(src, io): the bytes, whatever io's encoding is */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n);   /* one write, parking as IO#write does */
 sp_int sp_File_syswrite(sp_File *f, const char *s, size_t n);
 sp_int sp_File_write_poly(sp_File *f, sp_RbVal v);

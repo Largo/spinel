@@ -20,6 +20,7 @@ int sp_enc_xml_mode(sp_RbVal v);
 const char *sp_enc_str_arg(sp_RbVal v);
 uint32_t *sp_enc_cps(const char *r, size_t *n);   /* a String's characters (malloc'd), NULL when one is none */
 SP_NORETURN void sp_tc_raise(const sp_tc *t, const sp_tc_err *err);
+SP_NORETURN void sp_tc_raise_step(const char *hs, const char *hd, const char *all, const sp_tc_err *err);
 
 /* What reads a String in the encoding `en`: its structure, and the
    converter where one is linked (`conv`) */

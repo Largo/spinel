@@ -53,4 +53,12 @@ binwrite at: "\xC3\xC3\xA9\xA9"
 binwrite enc: "\xC3\xA9"
 readlines: ["a\n", "b\n"]
 foreach: ["a\n", "b\n"]
+copy: [3, "\xC3\xA9\n"]
+copy any: [3, "\xC3\xA9\n"]
+copy some: [1, "\xC3"]
+copy after: [3, "a\x00\xC3\xA9\n"]
+copy crlf: [3, "\xC3\xA9\n"]
+copy from io: [3, "\xC3\xA9\n"]
+copy to path: [3, "\xC3\xA9\n"]
+text: ["a\nb\n", "a\nb\n", "a\r\nb\n", "a\nb\n", "a\r\nb\n", "a\r\nb\n"]
 argf: [#<Encoding:UTF-8>, 10000, 5000, true]

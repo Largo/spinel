@@ -20,6 +20,13 @@ path encoding: "café\n"
 path perm: 1
 path write: 1
 written: "\xE9"
+class: [File, "#<File:fd N>", true, 1, "#<File:(closed)>"]
+class mode: [File, "#<File:fd N>", true, 1, "#<File:(closed)>"]
+class encoding: [File, "#<File:fd N>", true, 1, "#<File:(closed)>"]
+class path:: [File, "#<File:x>", true, 1, "#<File:x (closed)>"]
+class no path: [File, "#<File:>", true, 1, "#<File: (closed)>"]
+class open: [File, "#<File:fd N>", true, 1, "#<File:(closed)>"]
+class mixed: [File, "#<File:fd N>", true, 1, "#<File:(closed)>"]
 closed: Errno::EBADF: Bad file descriptor
 word: TypeError: no implicit conversion of Symbol into String
 nil: TypeError: no implicit conversion of nil into String

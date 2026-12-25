@@ -44,7 +44,7 @@ class IO
     # the encodings and what converts, as File.open takes them
     conv = {}
     %i[encoding external_encoding internal_encoding invalid undef replace xml
-       newline universal_newline crlf_newline cr_newline].each do |k|
+       newline universal_newline crlf_newline cr_newline lf_newline].each do |k|
       conv[k] = opts.delete(k) if opts.key?(k)
     end
     unless %w[r w rb wb rt wt r+ w+ rb+ wb+ r+b w+b rt+ wt+ r+t w+t].include?(access)
@@ -52,10 +52,13 @@ class IO
     end
     both = access.include?("+")
     writes = access.start_with?("w") && !both
+    raise ArgumentError, "textmode specified twice" if access.include?("t") && !text.nil?
     text = true if access.include?("t")
-    raise ArgumentError, "both textmode and binmode specified" if text && (bin || access.include?("b"))
-    # (a text mode reads CRLF as "\n")
-    conv[:universal_newline] = true if text && !writes
+    raise ArgumentError, "both textmode and binmode specified" if access.include?("b") ? !text.nil? : text && (bin || access.include?("t") && !bin.nil?)
+    raise ArgumentError, "binmode specified twice" if access.include?("b") && !bin.nil?
+    # (a text mode reads CRLF as "\n", where no option says what else)
+    lines = %i[newline universal_newline crlf_newline cr_newline lf_newline].any? { |k| !conv[k].nil? }
+    conv[:universal_newline] = true if text && !writes && !lines
     # an Array command may lead with an env Hash and end with an options Hash
     args = cmd.is_a?(Array) ? cmd.dup : [cmd]
     env = args.first.is_a?(Hash) ? args.shift : nil
