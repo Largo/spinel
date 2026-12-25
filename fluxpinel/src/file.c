@@ -1496,26 +1496,38 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     /* with no mode, the descriptor's own (fx_fd_mode), as CRuby: "r" on a
        write-only descriptor would fail to open */
     const char *mode = n == 2 ? sp_poly_arg_str_chk(argv[1]) : fx_fd_mode(fd);
+    SP_GC_ROOT_STR(mode);
+    /* File.new(fd, path: name): the name that path answers, as the
+       runtime's sp_File_for_fd_path keeps it. It is read before the
+       descriptor is taken, so a path that is no String leaves the
+       caller's descriptor alone, as in CRuby. */
+    int is_file = k->name[0] == 'F';
+    const char *path = NULL;
+    SP_GC_ROOT_STR(path);
+    if (is_file && kw.tag != SP_TAG_NIL) {
+      sp_bool found = 0;
+      sp_RbVal pv = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("path")), &found);
+      if (found && pv.tag != SP_TAG_NIL) path = sp_str_keep(sp_poly_arg_str_chk(pv));
+    }
+    /* a mode the descriptor cannot serve is CRuby's Errno::EINVAL, and the
+       descriptor stays the caller's (fdopen would refuse it, and the
+       runtime's helper would close it) */
+    {
+      int fl = fcntl(fd, F_GETFL), acc = fl < 0 ? O_RDWR : fl & O_ACCMODE;
+      int wr = mode[0] != 'r' || strchr(mode, '+'), rd = mode[0] == 'r' || strchr(mode, '+');
+      if ((wr && acc == O_RDONLY) || (rd && acc == O_WRONLY)) sp_raise_cls("Errno::EINVAL", "Invalid argument");
+    }
     sp_File *f;
     if (!autoclose) f = sp_io_for_fd(fd, mode, 0);
     else {
-      f = sp_io_fdopen_ex(fd, mode, fd > 2);
+      f = sp_io_fdopen_ex(fd, mode, 0);
       if (fd <= 2) f->no_autoclose = 1;   /* a close, or the collector, flushes and leaves the descriptor */
     }
+    SP_GC_ROOT(f);
     if (kw.tag != SP_TAG_NIL) fx_io_encoding_kw(f, kw);
-    /* File.new(fd, path: name): the name that path answers, as the
-       runtime's sp_File_for_fd_path keeps it */
-    if (k->name[0] == 'F' && kw.tag != SP_TAG_NIL) {
-      SP_GC_ROOT(f);
-      sp_bool found = 0;
-      sp_RbVal pv = sp_poly_hash_get_pair_val(kw, sp_box_sym(sp_sym_intern("path")), &found);
-      if (found && pv.tag != SP_TAG_NIL) {
-        const char *path = sp_str_keep(sp_poly_arg_str_chk(pv));
-        sp_gc_wb(f);
-        f->path = path;
-        f->is_file = 1;
-      }
-    }
+    /* File.new(fd) is a File for the File-only methods with or without path: */
+    if (is_file) f->is_file = 1;
+    if (path) { sp_gc_wb(f); f->path = path; }
     /* a terminal sees each write at once, as CRuby's IO flushes a write to
        a tty and as the runtime keeps stdout: stdio would hold the bytes of
        a line until its newline (Reline's rendering of IRB has none) */
