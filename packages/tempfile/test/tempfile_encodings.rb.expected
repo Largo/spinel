@@ -1,0 +1,6 @@
+tf: [#<Encoding:ISO-8859-1>, nil, "\xE9", "\xE9"]
+tf conv: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, "é"]
+tf create: ["\xE9?", #<Encoding:ISO-8859-1>]
+tf ext: #<Encoding:ISO-8859-1>
+tf set: [#<Encoding:BINARY (ASCII-8BIT)>, nil]
+tf binmode: [#<Encoding:BINARY (ASCII-8BIT)>, 1]

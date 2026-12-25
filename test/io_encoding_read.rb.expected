@@ -1,0 +1,57 @@
+read ext: "caf\xE9\nna\xEFve\r\nlast" ISO-8859-1
+read ext int: "café\nnaïve\r\nlast" UTF-8
+gets ext: "caf\xE9\n" ISO-8859-1
+gets int: ["café\n", "naïve\r\n", "last", nil, 3, true]
+pos after: 5
+read n after: "na" ASCII-8BIT
+read n first: ["caf\xE9", #<Encoding:BINARY (ASCII-8BIT)>, "ve\r\n"]
+getbyte after: 110
+readbyte after: 110
+readpartial after: "na\xEF" ASCII-8BIT
+read_nonblock after: "na\xEF" ASCII-8BIT
+each_byte after: [110, 97, 239, 118, 101, 13, 10, 108, 97, 115, 116]
+ungetbyte after: "Anaïve\r\nlast" UTF-8
+pread after: "caf" ASCII-8BIT
+seek after: "café\n" UTF-8
+pos= after: "fé\n" UTF-8
+rewind after: "café\n" UTF-8
+getc: ["c", "a", "f", "é", "\n"]
+getc enc: ["c", "a", "f", "\xE9", "\n"]
+getc encs: #<Encoding:ISO-8859-1>
+ungetc: ["é", "afé\n"]
+ungetc first: ["é", "café\n"]
+ungetc ext: "\xC3\xA9caf\xE9\n" ISO-8859-1
+ungetc int: "écafé\n" UTF-8
+ungetc int ext: "\xE9caf\xE9\n" ISO-8859-1
+ungetc int big: RangeError: invalid codepoint 0x3042 in ISO-8859-1
+each_char: "c|a|f|é|\n|n|a|ï|v|e|\r|\n|l|a|s|t" UTF-8
+each_line: ["café\n", "naïve\r\n", "last"]
+each_line chomp: ["café", "naïve", "last"]
+readlines: ["café", "naïve", "last"]
+readline: EOFError: end of file reached
+readchar: EOFError: end of file reached
+limit: ["café", "\n", "naï", "v", "e\r\nlast"]
+limit ext: ["caf\xE9", "\n", "na\xEF", "v", "e\r\nlast"]
+sep: ["café", "\nnaï"]
+sep ext: ArgumentError: encoding mismatch: ISO-8859-1 IO with UTF-8 RS
+sep ext ok: "caf\xE9" ISO-8859-1
+eof: [false, false, true]
+read end: ["", #<Encoding:UTF-8>, nil, nil, nil]
+read end ext: ["", #<Encoding:ISO-8859-1>]
+readbuf: ["café\nnaïve\r\nlast", #<Encoding:UTF-8>]
+readbuf ext: ["caf\xE9\nna\xEFve\r\nlast", #<Encoding:ISO-8859-1>]
+encs: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+encs ext: [#<Encoding:ISO-8859-1>, nil]
+encs same: [#<Encoding:ISO-8859-1>, nil]
+encs bin: [#<Encoding:BINARY (ASCII-8BIT)>, nil, "caf\xE9\n"]
+encs int bin: Encoding::UndefinedConversionError: U+00E9 to ASCII-8BIT in conversion from ISO-8859-1 to UTF-8 to ASCII-8BIT
+encs w: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+encs w ext: [#<Encoding:ISO-8859-1>, nil]
+encs bad: [#<Encoding:UTF-8>, nil]
+encs bad int: [#<Encoding:ISO-8859-1>, nil, "caf\xE9\n"]
+encs dash: [#<Encoding:ISO-8859-1>, nil, "caf\xE9\n"]
+encs closed: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>]
+r+: "café\nnaïve\r\nlastü" UTF-8
+raw: "caf\xE9\nna\xEFve\r\nlast\xFC" ASCII-8BIT
+no converter: Encoding::ConverterNotFoundError: code converter not found (UTF-7 to UTF-8)
+no converter2: Encoding::ConverterNotFoundError: code converter not found (IBM037 to Emacs-Mule)

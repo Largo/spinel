@@ -52,7 +52,7 @@ int sp_tc_utf8_put(uint32_t cp, uint8_t *out) {
 /* CRuby's reader of UTF-8: a lead byte, then each following byte in the
    range the lead allows. A byte out of range ends the error at the bytes
    before it and is read again. */
-static int sp_tc_dec_utf8(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n,
+int sp_tc_dec_utf8(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n,
                           uint32_t *cp, int *elen, int *again) {
   (void)e; (void)st;
   uint8_t b = p[0];
@@ -266,7 +266,7 @@ static int sp_tc_enc_sb(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8_
 }
 
 /* ---- the multi-byte tables (the table files call sp_tc_mb_lookup) ---- */
-static int sp_tc_dec_mb(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n,
+int sp_tc_dec_mb(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, size_t n,
                         uint32_t *cp, int *elen, int *again) {
   (void)st;
   const sp_tc_mb *t = (const sp_tc_mb *)e->tab;
@@ -302,7 +302,7 @@ static int sp_tc_dec_mb(const sp_tc_enc *e, sp_tc_state *st, const uint8_t *p, s
     u = (b < r->lo || b > r->hi) ? SP_TC_U_INVALID : t->units[r->off + (uint32_t)(b - r->lo)];
   }
 }
-static int sp_tc_enc_mb(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8_t *out) {
+int sp_tc_enc_mb(const sp_tc_enc *e, sp_tc_state *st, uint32_t cp, uint8_t *out) {
   (void)st;
   const sp_tc_mb *t = (const sp_tc_mb *)e->tab;
   if (cp < 0x80) { out[0] = (uint8_t)cp; return 1; }
@@ -375,8 +375,9 @@ int sp_tc_group_of(const char *name) {
     { "EUC-KR", "CP949" },
     { "GB2312", "GB12345", "GBK", "GB18030" },
     { "Big5", "Big5-HKSCS", "Big5-UAO", "CP950", "CP951" },
+    { "UTF8-MAC" },
   };
-  for (int k = 0; k < 4; k++)
+  for (int k = 0; k < 5; k++)
     for (int i = 0; i < 10 && g[k][i]; i++)
       if (!strcmp(g[k][i], name)) return k + 1;
   return 0;
@@ -425,6 +426,7 @@ int sp_tc_open(sp_tc *t, const char *src, const char *dst) {
   if (!sp_tc_lookup(src, &t->src) || !sp_tc_lookup(dst, &t->dst)) return 0;
   /* the transcoders' names, as CRuby's path search lists them: to UTF-8
      and from it, each side through what it goes through */
+  if (t->src.link && t->dst.link && t->src.link(t)) return 1;
   int n = 0;
   int su = !strcmp(t->src.name, "UTF-8"), du = !strcmp(t->dst.name, "UTF-8");
   if (!su) {
@@ -434,16 +436,19 @@ int sp_tc_open(sp_tc *t, const char *src, const char *dst) {
   t->src_hops = n;
   t->path[n++] = "UTF-8";
   if (!du) {
-    for (int i = 1; i >= 0; i--) if (t->dst.via[i]) t->path[n++] = t->dst.via[i];
+    for (int i = 1; i >= 0; i--)
+      if (t->dst.via[i]) t->path[n++] = t->dst.evia[i] ? t->dst.evia[i] : t->dst.via[i];
     t->path[n++] = t->dst.tname;
   }
   t->npath = n;
+  t->hub = t->src_hops + 1;
   return 1;
 }
 static void sp_tc_emit(sp_tc *t, sp_tc_buf *out, uint32_t cp, int *ok) {
   uint8_t b[SP_TC_MAXOUT];
   int n = t->dst.enc(&t->dst, &t->ds, cp, b);
   if (!n) { *ok = 0; return; }
+  if (n == SP_TC_HELD) return;
   sp_tc_buf_put(out, b, (size_t)n);
 }
 int sp_tc_put(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
@@ -482,6 +487,7 @@ static int sp_tc_out(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
 int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, int partial, sp_tc_err *err) {
   const uint8_t *p = *pp;
   int universal = t->nl == SP_TC_NL_UNIVERSAL || t->nl == SP_TC_NL_LF;
+  t->ss.partial = (uint8_t)partial;
   int plain = t->src.ascii && t->dst.ascii && !t->xml && !t->nl;
   while (p < end) {
     if (plain && *p < 0x80) {
@@ -506,17 +512,28 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
       if (!sp_tc_out(t, out, cp)) {
         memset(err, 0, sizeof *err);
         err->kind = SP_TC_UNDEF;
-        err->hop = t->src_hops;
-        err->cp = cp;
-        err->nbytes = sp_tc_utf8_put(cp, err->bytes);
         err->skip = (size_t)n;
+        if (t->ds.hop) {   /* a later step has no such character */
+          err->hop = t->hub;
+          err->nbytes = t->ds.nb;
+          memcpy(err->bytes, t->ds.b, t->ds.nb);
+          err->cp = t->src.link && cp >= 0x110000 ? t->src.to_unicode(t->ds.b, t->ds.nb) : cp;
+          t->ds.hop = 0;
+        } else {
+          err->hop = t->src_hops;
+          err->cp = cp;
+          err->nbytes = sp_tc_utf8_put(cp, err->bytes);
+        }
         *pp = p;
         return SP_TC_UNDEF;
       }
       p += n;
       continue;
     }
-    if (partial && (n == SP_TC_MORE || (n == SP_TC_BAD && (size_t)(end - p) < t->src.unit))) break;
+    if (partial && (n == SP_TC_MORE || (n == SP_TC_BAD && (size_t)(end - p) < t->src.unit))) {
+      t->ss.hop = 0;
+      break;
+    }
     memset(err, 0, sizeof *err);
     err->hop = 0;
     if (n == SP_TC_MORE) {
@@ -533,6 +550,12 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
       err->nagain = again;
     }
     err->skip = (size_t)elen;
+    if (t->ss.hop) {   /* read, and undefined in a later step */
+      err->hop = t->ss.hop;
+      err->nbytes = t->ss.nb;
+      memcpy(err->bytes, t->ss.b, t->ss.nb);
+      t->ss.hop = 0;
+    }
     *pp = p;
     return err->kind;
   }

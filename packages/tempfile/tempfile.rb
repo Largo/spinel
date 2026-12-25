@@ -30,16 +30,14 @@
 #
 # OPTIONS. `mode:` is CRuby's extra integer open flags, ORed with
 # RDWR|CREAT|EXCL as CRuby does (so a String mode is a NoMethodError
-# there too); `encoding:` is passed to File.open; `binmode:` is applied
-# with #binmode once the file is open. `external_encoding:` is `encoding:`'s
-# other name and `flags:` joins `mode:`, as File.open reads them. Any other
-# option is ignored, as File.open ignores the ones it does not know (a
-# `textmode:` changes nothing on POSIX). `create(anonymous: true)` is the
+# there too); `binmode:` is applied with #binmode once the file is open, and
+# `flags:` joins `mode:`, as File.open reads them. The other options
+# (`encoding:`, `internal_encoding:`, `newline:` ...) are passed to
+# File.open, which ignores the ones it does not know.
+# `create(anonymous: true)` is the
 # create-then-unlink CRuby falls back to where O_TMPFILE is missing; the
 # descriptor is rewrapped as `File.new(fd, path: "#{tmpdir}/")`, as CRuby
-# does. An `encoding:` other than UTF-8 or
-# ASCII-8BIT is not kept (spinel's Strings are one or the other):
-# #external_encoding answers UTF-8 for it.
+# does.
 #
 # ONE MORE DIVERGENCE WORTH NAMING. CRuby's block form asks
 # `File.identical?(file, file.path)` before it unlinks, so a block that
@@ -102,9 +100,9 @@ class Tempfile
   # answer differently from CRuby for the same program.
   def self.create(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0,
                   encoding: nil, anonymous: false, **options, &block)
-    encoding ||= options[:external_encoding]
-    mode |= options[:flags] || 0
-    file = create_file(basename, tmpdir, max_try, binmode, mode, encoding)
+    mode |= options.delete(:flags) || 0
+    options[:encoding] = encoding unless encoding.nil?
+    file = create_file(basename, tmpdir, max_try, binmode, mode, options)
     if anonymous
       # Gone from the directory before anyone sees it: only this
       # descriptor reaches the data, and closing it is the cleanup. A
@@ -152,7 +150,7 @@ class Tempfile
 
   # The open File for a new, unique, owner-only file: what create and new
   # both start from.
-  def self.create_file(basename, tmpdir, max_try, binmode, mode = 0, encoding = nil)
+  def self.create_file(basename, tmpdir, max_try, binmode, mode, options)
     prefix, suffix = split_basename(basename)
     parent = tmpdir ? File.path(tmpdir) : Dir.tmpdir
     raise ArgumentError, "empty parent path" if parent.empty?
@@ -177,7 +175,7 @@ class Tempfile
       path = File.join(parent, "#{prefix}#{date}-#{Process.pid}-" \
                                "#{rand(0x100000000).to_s(36)}#{counter}#{suffix}")
       begin
-        file = encoding ? File.open(path, flags, 0600, encoding: encoding) : File.open(path, flags, 0600)
+        file = options.empty? ? File.open(path, flags, 0600) : File.open(path, flags, 0600, **options)
         break
       rescue Errno::EEXIST
         i += 1
@@ -214,15 +212,15 @@ class Tempfile
 
   # `perm:` is accepted and ignored, as create's is.
   def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil, **options)
-    encoding ||= options[:external_encoding]
-    mode |= options[:flags] || 0
-    @tmpfile = Tempfile.create_file(basename, tmpdir, max_try, binmode, mode, encoding)
+    mode |= options.delete(:flags) || 0
+    options[:encoding] = encoding unless encoding.nil?
+    @tmpfile = Tempfile.create_file(basename, tmpdir, max_try, binmode, mode, options)
     @binmode = binmode
     # what #open reopens with: the caller's flags and RDWR, without the
     # CREAT|EXCL that only the first open needs (CRuby keeps @mode and
     # @opts the same way)
     @mode = mode | File::RDWR
-    @encoding = encoding
+    @options = options
     @unlinked = false
     @@pending[@tmpfile.path] = Process.pid
   end
@@ -264,11 +262,11 @@ class Tempfile
   # Reopen the closed file for reading and writing, from the start, and
   # answer it. Its content is kept: CRuby drops the create and exclusive
   # flags here, and keeps the rest of the mode: flags (an APPEND file
-  # still appends), encoding: and binmode.
+  # still appends), its options and binmode.
   def open
     @tmpfile.close unless @tmpfile.closed?
     path = @tmpfile.path
-    @tmpfile = @encoding ? File.open(path, @mode, encoding: @encoding) : File.open(path, @mode)
+    @tmpfile = @options.empty? ? File.open(path, @mode) : File.open(path, @mode, **@options)
     @tmpfile.binmode if @binmode
     @tmpfile
   end
@@ -366,8 +364,7 @@ class Tempfile
   def isatty = @tmpfile.isatty
   def to_i = @tmpfile.to_i
   def pid = @tmpfile.pid
-  # no transcoding on read here, so the default's nil
-  def internal_encoding = nil
+  def internal_encoding = @tmpfile.internal_encoding
   def set_encoding(external, internal = nil)
     internal.nil? ? @tmpfile.set_encoding(external) : @tmpfile.set_encoding(external, internal)
   end

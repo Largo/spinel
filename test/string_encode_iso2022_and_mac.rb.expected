@@ -1,0 +1,52 @@
+ISO-2022-JP bytes: "\e$BF|K\\\e(B abc \e$B%F%-\e(B"
+ISO-2022-JP back: true
+ISO-2022-JP enc: #<Encoding:ISO-2022-JP (dummy)>
+ISO-2022-JP half width: Encoding::UndefinedConversionError: "\x8E\xB6" to stateless-ISO-2022-JP in conversion from UTF-8 to EUC-JP to stateless-ISO-2022-JP to ISO-2022-JP
+ISO-2022-JP accent: Encoding::UndefinedConversionError: "\x8F\xAB\xB1" to stateless-ISO-2022-JP in conversion from UTF-8 to EUC-JP to stateless-ISO-2022-JP to ISO-2022-JP
+ISO-2022-JP accent out: "a?\e$BF|\e(B"
+ISO-2022-JP xml: "a&#xE9;&lt;\e$BF|\e(B"
+ISO-2022-JP newline: "\e$BF|\e(B\r\n\e$BK\\\e(B\r\n"
+CP50220 bytes: "\e$BF|K\\\e(B abc \e$B%F%-\e(B"
+CP50220 back: true
+CP50220 enc: #<Encoding:CP50220 (dummy)>
+CP50220 half width: "\e$B%,%Q%\"\e(B"
+CP50220 accent: Encoding::UndefinedConversionError: U+00E9 to CP51932 in conversion from UTF-8 to CP51932 to CP50220
+CP50220 accent out: "a?\e$BF|\e(B"
+CP50220 xml: "a&#xE9;&lt;\e$BF|\e(B"
+CP50220 newline: "\e$BF|\e(B\r\n\e$BK\\\e(B\r\n"
+CP50221 bytes: "\e$BF|K\\\e(B abc \e$B%F%-\e(B"
+CP50221 back: true
+CP50221 enc: #<Encoding:CP50221 (dummy)>
+CP50221 half width: "\e(I6^J_1\e(B"
+CP50221 accent: Encoding::UndefinedConversionError: U+00E9 to CP51932 in conversion from UTF-8 to CP51932 to CP50221
+CP50221 accent out: "a?\e$BF|\e(B"
+CP50221 xml: "a&#xE9;&lt;\e$BF|\e(B"
+CP50221 newline: "\e$BF|\e(B\r\n\e$BK\\\e(B\r\n"
+stateless-ISO-2022-JP bytes: "\x92\xC6\xFC\x92\xCB\xDC abc \x92\xA5\xC6\x92\xA5\xAD"
+stateless-ISO-2022-JP back: true
+stateless-ISO-2022-JP enc: #<Encoding:stateless-ISO-2022-JP>
+stateless-ISO-2022-JP half width: Encoding::UndefinedConversionError: "\x8E\xB6" to stateless-ISO-2022-JP in conversion from UTF-8 to EUC-JP to stateless-ISO-2022-JP
+stateless-ISO-2022-JP accent: Encoding::UndefinedConversionError: "\x8F\xAB\xB1" to stateless-ISO-2022-JP in conversion from UTF-8 to EUC-JP to stateless-ISO-2022-JP
+stateless-ISO-2022-JP accent out: "a?\x92\xC6\xFC"
+stateless-ISO-2022-JP xml: "a&#xE9;&lt;\x92\xC6\xFC"
+stateless-ISO-2022-JP newline: "\x92\xC6\xFC\r\n\x92\xCB\xDC\r\n"
+mail: "日本 abc x"
+mail sjis: "\x93\xFA\x96{ abc x"
+mail euc: "\xC6\xFC\xCB\xDC abc x"
+mail cut: Encoding::InvalidByteSequenceError: incomplete "K" on ISO-2022-JP
+mail cut out: "日�"
+mail 1978: "日本"
+mail escape: Encoding::InvalidByteSequenceError: "\e$" followed by "Z" on ISO-2022-JP
+mail high: "a�b"
+kana: "ｶｱ"
+kana mail: Encoding::InvalidByteSequenceError: "\e(" followed by "I" on ISO-2022-JP
+sjis euc: "\xC6\xFC\xCB\xDC\x8E\xB1"
+euc sjis: true
+euc three bytes: Encoding::UndefinedConversionError: "\x8F\xB0\xA1" from EUC-JP to Shift_JIS
+sjis broken: Encoding::InvalidByteSequenceError: incomplete "\x93" on Shift_JIS
+dummy: true
+mac: [233, 228, 803, 32, 12497, 32, 54620]
+mac latin1: "\xE9"
+mac cut: Encoding::InvalidByteSequenceError: incomplete "\xCC" on UTF8-MAC
+mac cut out: "?e"
+to mac: "e\u0301"

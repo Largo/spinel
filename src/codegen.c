@@ -29081,38 +29081,84 @@ static int cstr_ptr_cmp(const void *a, const void *b) {
 }
 
 /* The conversion tables of the East Asian encodings (lib/sp_transcode.h)
-   are a megabyte, and a program links the groups it can reach: the ones a
-   literal names anywhere (a String, alone or as part of an open mode, or an
-   Encoding constant), and all four once an encoding is named only at run
+   are a megabyte (UTF8-MAC has a small one), and a program links the groups it
+   can reach: the ones a literal names anywhere (a String, alone or as part of
+   an open mode, or an Encoding constant), and all of them once an encoding is named only at run
    time: by a conversion's own argument, or by any other encoding argument
-   in a program that converts, or asks whether a String is valid. */
+   in a program that converts. (Reading the characters of a String takes no
+   table.) The encoding of another String (`encode(s.encoding)`) was named
+   where that String got it.
+   Nor do the names in a library's files count, which are encodings the
+   program may never see (uri's table of the web's, optparse's /re/e), or the
+   ones a library is given (CGI.unescape(s, enc)): the program names those. */
 static int enc_arg_literal(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);
+  if (k == NK_CallNode && nt_ref(nt, a, "receiver") >= 0 && nt_ref(nt, a, "arguments") < 0) {
+    const char *nm = nt_str(nt, a, "name");
+    if (nm && (sp_streq(nm, "encoding") || sp_streq(nm, "default_external") || sp_streq(nm, "default_internal"))) return 1;
+  }
+  if (k == NK_CallNode && nt_str(nt, a, "name") && sp_streq(nt_str(nt, a, "name"), "find")) {   /* Encoding.find("Shift_JIS") */
+    int ac; const int *av = nt_call_args(nt, a, &ac);
+    return ac == 1 && nt_kind(nt, av[0]) == NK_StringNode;
+  }
   return k == NK_StringNode || k == NK_NilNode || k == NK_KeywordHashNode || k == NK_HashNode || k == NK_SymbolNode ||
          enc_const_path(nt, a);
 }
+/* Encoding.default_external = or default_internal =: 1, and 2 for an encoding
+   that only the run knows: every read and write can convert then, and to or
+   from any encoding */
+static int enc_default_set(const NodeTable *nt, int i, NodeKind k) {
+  int call = k == NK_CallNode || k == NK_CallTargetNode;
+  if (!call && k != NK_CallOrWriteNode && k != NK_CallAndWriteNode) return 0;
+  const char *nm = nt_str(nt, i, call ? "name" : "write_name");
+  if (!nm || (!sp_streq(nm, "default_external=") && !sp_streq(nm, "default_internal="))) return 0;
+  int ac = 0, v = -1;
+  if (k == NK_CallNode) { const int *av = nt_call_args(nt, i, &ac); if (ac == 1) v = av[0]; }
+  else if (!call) v = nt_ref(nt, i, "value");
+  return v < 0 || !enc_arg_literal(nt, v) ? 2 : 1;
+}
 static void cgp_note_encodings(Compiler *c, int i, NodeKind k) {
   const NodeTable *nt = c->nt;
+  int tier = k == NK_StringNode || k == NK_ConstantPathNode || k == NK_CallNode || k == NK_AssocNode
+             ? nt_file_tier(nt, (int)nt_int(nt, i, "node_file", 0)) : 0;
+  int lib = tier == SP_LIB_PACKAGE || tier == SP_LIB_BUILTIN || tier == SP_LIB_LIB;
+  int dflt = lib ? 0 : enc_default_set(nt, i, k);
+  if (dflt) g_cgp.tc_io = 1;   /* (gets, ARGF and STDIN convert too, with no File in sight) */
+  if (dflt == 2) g_cgp.tc_groups |= 1 | 64;
   if (k == NK_StringNode) {
     const char *s = nt_str(nt, i, "unescaped");
     if (!s) s = nt_str(nt, i, "content");
-    g_cgp.tc_groups |= encoding_text_groups(s);
+    if (!lib) g_cgp.tc_groups |= encoding_text_groups(s);
   }
   else if (k == NK_ConstantPathNode) {
     const char *nm = nt_str(nt, i, "name");
-    if (enc_const_path(nt, i)) g_cgp.tc_groups |= encoding_const_group(nm);
+    if (!lib && enc_const_path(nt, i)) g_cgp.tc_groups |= encoding_const_group(nm);
     if (nm && sp_streq(nm, "Converter")) g_cgp.tc_converts = 1;
+  }
+  else if (k == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && (sp_streq(nm, "File") || sp_streq(nm, "IO"))) g_cgp.tc_io = 1;
+  }
+  else if (k == NK_AssocNode) {
+    /* an option of an open that converts the line ends, whichever library
+       takes it to the File (Tempfile, Pathname, CSV) */
+    int key = nt_ref(nt, i, "key");
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (kn && !lib && (sp_streq(kn, "textmode") || sp_streq(kn, "newline") || sp_streq(kn, "universal_newline") ||
+                       sp_streq(kn, "crlf_newline") || sp_streq(kn, "cr_newline"))) g_cgp.tc_groups |= 64;
   }
   else if (k == NK_CallNode) {
     const char *nm = nt_str(nt, i, "name");
     if (!nm) return;
+    if (sp_streq(nm, "set_encoding") || sp_streq(nm, "open") || sp_streq(nm, "reopen")) g_cgp.tc_io = 1;
     int conv = sp_streq(nm, "encode") || sp_streq(nm, "encode!") || sp_streq(nm, "chr");
-    if (sp_streq(nm, "valid_encoding?") || sp_streq(nm, "scrub") || sp_streq(nm, "scrub!")) g_cgp.tc_converts = 1;
     int names = conv || sp_streq(nm, "force_encoding") || sp_streq(nm, "set_encoding") || sp_streq(nm, "find");
     if (!names) return;
     int args = nt_ref(nt, i, "arguments"), argc = 0;
     const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-    for (int a = 0; a < argc; a++)
+    /* (set_encoding with options converts: undef:, newline:) */
+    if (sp_streq(nm, "set_encoding") && nt_argv_kwh(nt, argv, argc) >= 0 && !lib) g_cgp.tc_groups |= 64;
+    for (int a = 0; a < argc && !lib; a++)
       if (!enc_arg_literal(nt, argv[a])) {
         if (conv) g_cgp.tc_groups |= 1; else g_cgp.tc_dyn_name = 1;
         /* (a StringIO converts what is written to it) */
@@ -34660,13 +34706,15 @@ static void emit_main_debug(Compiler *c, Buf *body) {
    Signal handlers, argv and debug frames belong to the executable. */
 static void emit_entry_startup(Compiler *c, Buf *body) {
   if (g_cgp.re_init_needed) buf_puts(body, "    sp_tu_init();\n");
-  /* the conversion tables of the East Asian encodings the program names */
+  /* the conversion tables of the encodings the program names (East Asian ones and UTF8-MAC) */
   if ((g_cgp.tc_groups & 1) || (g_cgp.tc_dyn_name && g_cgp.tc_converts)) buf_puts(body, "    sp_tc_use_all();\n");
   else {
-    static const char *const G[] = { "ja", "ko", "zh_cn", "zh_tw" };
-    for (int k = 0; k < 4; k++)
+    static const char *const G[] = { "ja", "ko", "zh_cn", "zh_tw", "mac" };
+    for (int k = 0; k < 5; k++)
       if (g_cgp.tc_groups & (2 << k)) buf_printf(body, "    sp_tc_use_%s();\n", G[k]);
   }
+  /* a File in such an encoding, or one that converts (lib/sp_io_enc.c) */
+  if (g_cgp.tc_io && (g_cgp.tc_groups & 64)) buf_puts(body, "    sp_io_use_enc();\n");
   emit_load_path_seed(c, body);
   int threads = g_cgp.uses_threads || g_cgp.uses_thread_current;
   if (threads) buf_puts(body, "    sp_sched_init();\n");

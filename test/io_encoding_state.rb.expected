@@ -1,0 +1,98 @@
+pending getbyte: IOError: byte oriented read for character buffered IO
+pending readbyte: IOError: byte oriented read for character buffered IO
+pending each_byte: IOError: byte oriented read for character buffered IO
+pending readpartial: IOError: byte oriented read for character buffered IO
+pending sysread: IOError: byte oriented read for character buffered IO
+pending read_nonblock: IOError: byte oriented read for character buffered IO
+pending read: IOError: byte oriented read for character buffered IO
+pending eof?: false
+pending pos: 0
+pending seek: [2, "äöfé\nnaïve\r\nlast"]
+pending pos=: [2, "äöfé\nnaïve\r\nlast"]
+pending rewind: "café\nnaïve\r\nlast" UTF-8
+pending ungetbyte: IOError: byte oriented read for character buffered IO
+pending gets: "äöcafé\n" UTF-8
+pending getc: "ä" UTF-8
+pending read_all: "äöcafé\nnaïve\r\nlast" UTF-8
+pending readlines: ["äöcafé\n", "naïve\r\n", "last"]
+pending pread: IOError: byte oriented read for character buffered IO
+pending sysseek: IOError: sysseek for buffered IO
+pos pending: [1, false]
+set_enc clears: "caf\xE9\nna\xEFve\r\nlast" ISO-8859-1
+set_enc: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, "café\n"]
+set_enc2: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, "café\n"]
+set_enc consts: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, "café\n"]
+set_enc ext: [#<Encoding:ISO-8859-1>, nil, "caf\xE9\n"]
+set_enc nil: [#<Encoding:UTF-8>, nil]
+set_enc nil nil: [#<Encoding:UTF-8>, nil]
+set_enc nil int: TypeError: no implicit conversion of nil into String
+set_enc bad: [#<Encoding:UTF-8>, nil]
+set_enc bad int: [#<Encoding:ISO-8859-1>, nil]
+set_enc opts: ["caf?\n", "na?ve\r\n"]
+set_enc utf16: ArgumentError: ASCII incompatible encoding needs binmode
+set_enc utf16 int: #<Encoding:UTF-16LE>
+set_enc ret: true
+set_enc w: 2
+raw: "\xE9\xC3\xA9\xC3\xA9" ASCII-8BIT
+binmode: [#<Encoding:BINARY (ASCII-8BIT)>, nil, "caf\xE9\n", true]
+dup: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, "café\n"]
+reopen: [#<Encoding:ISO-8859-1>, nil, "caf\xE9\n"]
+reopen keep: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, "café\n"]
+bom utf8: [#<Encoding:UTF-8>, nil, 3, "aé"]
+bom latin utf8: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "ï»¿aÃ©"]
+bom utf16le: ArgumentError: ASCII incompatible encoding needs binmode
+bom latin utf16le: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "ÿþa\u0000é\u0000"]
+bom utf16be: ArgumentError: ASCII incompatible encoding needs binmode
+bom latin utf16be: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "þÿ\u0000a\u0000é"]
+bom utf32le: ArgumentError: ASCII incompatible encoding needs binmode
+bom latin utf32le: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "ÿþ\u0000\u0000a\u0000\u0000\u0000"]
+bom utf32be: ArgumentError: ASCII incompatible encoding needs binmode
+bom latin utf32be: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "\u0000\u0000þÿ\u0000\u0000\u0000a"]
+bom none: [#<Encoding:UTF-8>, nil, 0, "aé"]
+bom latin none: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "aÃ©"]
+bom short: [#<Encoding:UTF-8>, nil, 0, "\xEF"]
+bom latin short: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "ï"]
+bom short2: [#<Encoding:UTF-8>, nil, 0, "\xEF\xBBa"]
+bom latin short2: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "ï»a"]
+bom fe: [#<Encoding:UTF-8>, nil, 0, "\xFEa"]
+bom latin fe: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, "þa"]
+bom empty: [#<Encoding:UTF-8>, nil, 0, ""]
+bom latin empty: [#<Encoding:ISO-8859-1>, #<Encoding:UTF-8>, 0, ""]
+bom low: [#<Encoding:UTF-8>, "aé\n"]
+bom utf16 ext: [#<Encoding:UTF-8>, "aé\n"]
+bom read: "aé\nb" UTF-8
+bom readlines: ["aé\n", "b"]
+bom foreach: ["aé\n", "b"]
+bom mode: "aé\nb" UTF-8
+bom w: #<Encoding:UTF-8>
+bom w raw: "a" ASCII-8BIT
+bom a+: [#<Encoding:UTF-8>, 3]
+bom setenc: [#<Encoding:UTF-8>, 0]
+setbybom: [#<Encoding:UTF-8>, #<Encoding:UTF-8>, "aé\nb"]
+setbybom r: ArgumentError: ASCII incompatible encoding needs binmode
+setbybom enc: ArgumentError: encoding is set to UTF-8 already
+setbybom int: ArgumentError: encoding conversion is set
+setbybom none: [nil, #<Encoding:BINARY (ASCII-8BIT)>]
+bad gets: ["\"\\xFF\" on UTF-8", 3, "cd\n", 6, "\"\\xC3\" followed by \"\\n\" on UTF-8", "\n", "gh"]
+bad read: ["\"\\xFF\" on UTF-8", 3, "\"\\xC3\" followed by \"\\n\" on UTF-8", 9, "\ngh"]
+bad getc: ["a", "b", "\"\\xFF\" on UTF-8", "c", "d", "\n", "e", "f"]
+bad repl: ["ab?cd\n", "ef?\n", "gh"]
+undef repl: ["a*b\n", "c"]
+u16 gets: ["aé\r\n", 8, "b一\n", 14, "\n", 16, "c😀d", 24]
+u16 gets ext: ["a\u00E9\r\n", 8, "b\u4E00\n", 14, "\n", 16, "c\u{1F600}d", 24]
+u16 chomp ext: ["a\u00E9\r", "b\u4E00", "", "c\u{1F600}d"]
+u16 getc ext: ["a", "\u00E9", "\r", "\n", "b", "\u4E00", "\n", "\n", "c", "\u{1F600}", "d"]
+u16 para ext: ["a\u00E9\r\nb\u4E00\n\n", "c\u{1F600}d"]
+u16 limit ext: ["a\u00E9", "\r\n"]
+u16 sep ext: ArgumentError: encoding mismatch: UTF-16LE IO with UTF-8 RS
+u16 read: "aé\r\nb一\n\nc😀d" UTF-8
+u16 para: ["aé\r\nb一\n\n", "c😀d"]
+u16 limit: ["aé", "\r\n", "b"]
+u16 dummy: "\xFE\xFF\x00\x61\x00\xE9\x00\n" UTF-16
+u16 dummy read: "\xFE\xFF\x00\x61\x00\xE9\x00\n\x00\x62" UTF-16
+jis: ["a日本\n", 12, "b日", nil]
+sjis: ["日本表n\n", 8, "b日", nil]
+sjis ext: ["\x{93FA}", "\x{967B}\x{955C}n\n", 8, "b\x{93FA}", nil]
+sjis ext sep: ["\x{93FA}\x{967B}\x{955C}n\nb\x{93FA}", nil]
+sjis ext lim: ["\x{93FA}", "\x{967B}\x{955C}"]
+sjis ungetc: "\x{955C}" Shift_JIS
