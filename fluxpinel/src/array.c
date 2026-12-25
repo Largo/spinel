@@ -114,11 +114,12 @@ static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc == 0) return 1;
   sp_int n = sp_poly_arg_int_chk(argv[0]);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  FX_LOOP(lp);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal v = argc == 2 ? argv[1] : sp_box_nil();
     if (blk) {
       sp_RbVal iv = sp_box_int(i);
-      v = fx_yield(blk, 1, &iv);
+      v = fx_loop_yield(&lp, blk, 1, &iv);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     }
     sp_PolyArray_push(a, v);
