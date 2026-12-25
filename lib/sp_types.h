@@ -476,9 +476,41 @@ _Static_assert(SP_ARRAY_INIT_CAP >= 1, "SP_ARRAY_INIT_CAP: at least 1");
    (sp_typed_fwd_get, lib/sp_array.c), and the mark of an array that
    forwards is its GC scanner, sp_typed_fwd_scan, which no other object
    has. */
-/* frozen is a flag (32 bits); nil_lo shares its word: the lowest physical
-   slot that can hold a nil while nilbits is set (SP_NILBITS_NEW_A, sp_array.h) */
-typedef struct{sp_int*data;sp_int start;sp_int len;sp_int cap;int32_t frozen;uint32_t nil_lo;uint64_t*nilbits;}sp_IntArray;
+/* Four words, so that the block with its header is the slab's 64-byte class
+   and not the 80-byte one: a program that holds many small arrays pays the
+   header and this struct once per array (optcarrot's tile table is 262,144
+   arrays of eight Integers).
+
+   The capacity is a 31-bit field (capq), and `frozen` is the top bit of its
+   word. A capacity of SP_TCAP_BIG or more does not go in the field: the
+   field then holds SP_TCAP_ESC and the capacity is the word in front of the
+   element buffer, which such an array's buffer is allocated with
+   (sp_tarr_buf_realloc, lib/sp_array.c). Read it with SP_TCAP(a) and set it
+   with SP_TCAP_SET(a, n), never through the field.
+
+   `start` is 32 bits: a shift that would step it past INT32_MAX moves the
+   elements down first (sp_IntArray_shift_o). The lowest slot that can hold
+   a nil is in the word in front of the bitmap (SP_NIL_LO, sp_array.h). */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define SP_TARR_CAP_WORD uint32_t frozen:1;uint32_t capq:31;
+#else
+/* frozen is the sign of the word the capacity is in (capf): a push tests
+   "full or frozen" with one signed compare (SP_TARR_FULL). An array whose
+   capacity is in front of its buffer reads as full there once it holds
+   INT32_MAX elements, and the slow path looks at the capacity itself. */
+#define SP_TARR_CAP_WORD union{struct{uint32_t capq:31;uint32_t frozen:1;};int32_t capf;};
+#define SP_TARR_FULL(a, used) (SP_UNLIKELY((sp_int)(used) >= (sp_int)(a)->capf))
+#endif
+#define SP_TCAP_ESC 0x7fffffffu
+#ifdef SP_TCAP_BIG   /* (a test build sets it low, so that small arrays take the big form) */
+#undef SP_TARR_FULL
+#else
+#define SP_TCAP_BIG ((sp_int)SP_TCAP_ESC)
+#endif
+#ifndef SP_TARR_FULL
+#define SP_TARR_FULL(a, used) (SP_UNLIKELY((a)->frozen || (sp_int)(used) >= SP_TCAP(a)))
+#endif
+typedef struct{sp_int*data;int32_t start;SP_TARR_CAP_WORD sp_int len;uint64_t*nilbits;}sp_IntArray;
 /* A shift on a Poly, Ptr, Str or Float array steps `data` past the first
    element instead of moving the rest down, and counts the slots it stepped
    past in `head` (sp_PtrArray_shift, sp_array.h). The element buffer then
@@ -491,11 +523,31 @@ typedef struct{sp_int*data;sp_int start;sp_int len;sp_int cap;int32_t frozen;uin
 #define SP_ARR_BUF_CAP(a) ((a)->cap + (a)->head)
 #define SP_ARR_REBASE(a)  do { memmove(SP_ARR_BUF(a), (a)->data, sizeof *(a)->data * (size_t)(a)->len); \
                                (a)->data = SP_ARR_BUF(a); (a)->cap = SP_ARR_BUF_CAP(a); (a)->head = 0; } while (0)
-/* FloatArray's head (SP_ARR_BUF): its word is full, and a FloatArray block
-   is in the same slab class at 48 bytes as at 40. nilbits count from data,
-   not from the buffer. */
-typedef struct{sp_float*data;sp_int len;sp_int cap;int32_t frozen;uint32_t nil_lo;uint64_t*nilbits;int32_t head;}sp_FloatArray;
-_Static_assert(sizeof(void *) != 8 || (sizeof(sp_IntArray) == 48 && sizeof(sp_FloatArray) == 48),
+/* FloatArray's head (SP_ARR_BUF) shares a word with cap and frozen (as
+   sp_IntArray's start does). nilbits count from data, not from the buffer. */
+typedef struct{sp_float*data;sp_int len;SP_TARR_CAP_WORD int32_t head;uint64_t*nilbits;}sp_FloatArray;
+/* the capacity (in slots from `data`), wherever it is */
+#define SP_TCAP_FRONT(buf) (((sp_int *)(void *)(buf))[-1])
+static inline sp_int sp_IntArray_cap(const sp_IntArray *a) { return SP_LIKELY(a->capq != SP_TCAP_ESC) ? (sp_int)a->capq : SP_TCAP_FRONT(a->data); }
+static inline sp_int sp_FloatArray_cap(const sp_FloatArray *a) { return SP_LIKELY(a->capq != SP_TCAP_ESC) ? (sp_int)a->capq : SP_TCAP_FRONT(a->data - a->head); }
+/* (the buffer has its front word already when n is SP_TCAP_BIG or more) */
+static inline void sp_IntArray_cap_set(sp_IntArray *a, sp_int n) { if (SP_LIKELY(n < SP_TCAP_BIG)) a->capq = (uint32_t)n; else { a->capq = SP_TCAP_ESC; SP_TCAP_FRONT(a->data) = n; } }
+/* (a Float array's buffer holds cap + head slots, SP_ARR_BUF: that sum says which form it has) */
+static inline void sp_FloatArray_cap_set(sp_FloatArray *a, sp_int n) { if (SP_LIKELY(n < SP_TCAP_BIG)) a->capq = (uint32_t)n; else { a->capq = SP_TCAP_ESC; SP_TCAP_FRONT(a->data - a->head) = n; } }
+#define SP_TCAP(a) _Generic((a), sp_IntArray *: sp_IntArray_cap, const sp_IntArray *: sp_IntArray_cap, \
+                                 sp_FloatArray *: sp_FloatArray_cap, const sp_FloatArray *: sp_FloatArray_cap)(a)
+#define SP_TCAP_SET(a, n) _Generic((a), sp_IntArray *: sp_IntArray_cap_set, sp_FloatArray *: sp_FloatArray_cap_set)((a), (n))
+/* SP_ARR_BUF_CAP and SP_ARR_REBASE for a Float array, and the step of
+   `data` by n slots (a shift's, or back for an unshift): head follows and
+   the buffer stays where it is. The buffer has its front word when
+   SP_FA_BUF_CAP is SP_TCAP_BIG or more; the field goes by the capacity
+   left behind `data` alone, so that SP_TARR_FULL never reads a buffer
+   with a head as roomier than it is. */
+#define SP_FA_BUF_CAP(a) (SP_TCAP(a) + (a)->head)
+#define SP_FA_REBASE(a) do { sp_int _fa_c = SP_FA_BUF_CAP(a); memmove(SP_ARR_BUF(a), (a)->data, sizeof *(a)->data * (size_t)(a)->len); \
+                             (a)->data = SP_ARR_BUF(a); (a)->head = 0; SP_TCAP_SET((a), _fa_c); } while (0)
+static inline void sp_FloatArray_step(sp_FloatArray *a, sp_int n) { sp_int c = sp_FloatArray_cap(a); a->data += n; a->head += (int32_t)n; sp_FloatArray_cap_set(a, c - n); }
+_Static_assert(sizeof(void *) != 8 || (sizeof(sp_IntArray) == 32 && sizeof(sp_FloatArray) == 32),
                "the Int / Float array blocks keep their slab class");
 /* A push reads `len` once, as one load of that field alone, and stores
    l + 1 without reading it back (sp_IntArray_push, sp_FloatArray_push,
