@@ -405,7 +405,8 @@ static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
         sc.blk_param = ps->block->name;
       }
     }
-    if (m->def->body) pm_visit_child_nodes(m->def->body, fx_re_visit, &sc);
+    const pm_node_t *body = fx_def_body(m->def);
+    if (body) pm_visit_child_nodes(body, fx_re_visit, &sc);
     if (m->def->parameters) pm_visit_child_nodes((const pm_node_t *)m->def->parameters, fx_re_visit, &sc);
     w->gvar_gen = fx_gvar_alias_gen;
     w->matches = sc.hit || (sc.search && !sc.yields) ? 2 : 1;

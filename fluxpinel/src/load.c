@@ -222,14 +222,23 @@ static void fx_side_broken(uint32_t id) {
   _exit(2);
 }
 
-/* Grows the side table to hold the node ids up to last. A new chunk is
-   all zero: no record keeps a field yet. */
+/* Grows the side table to hold the node ids up to last. */
 static void fx_side_grow(uint32_t last) {
   uint32_t need = (last >> FX_SIDE_BITS) + 1;
   if (need <= L.side_chunks) return;
-  L.side = realloc(L.side, sizeof *L.side * need);
-  for (uint32_t i = L.side_chunks; i < need; i++) L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
-  L.side_chunks = need;
+  uint32_t cap = L.side_chunks + L.side_chunks / 4;
+  if (cap < need) cap = need;
+  L.side = realloc(L.side, sizeof *L.side * cap);
+  if (!L.side) sp_oom_die();
+  memset(L.side + L.side_chunks, 0, sizeof *L.side * (cap - L.side_chunks));
+  L.side_chunks = cap;
+}
+
+/* Makes the chunk i. It is all zero: no record keeps a field yet. */
+static __attribute__((noinline)) FxSide *fx_side_chunk(uint32_t i) {
+  L.side[i] = calloc(FX_SIDE_CHUNK, sizeof(FxSide));
+  if (!L.side[i]) sp_oom_die();
+  return L.side[i];
 }
 
 /* ---- the message of a SyntaxError, as prism's formatter writes it for CRuby
@@ -444,6 +453,12 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   L.node_ids = s->parser.node_id;
   fx_side_grow(L.node_ids);
   L.pool = s->parser.constant_pool;
+  /* the list of the lines starts with room for a guess */
+  pm_newline_list_t *nl = &s->parser.newline_list;
+  if (nl->size && nl->size < nl->capacity) {
+    size_t *fit = realloc(nl->offsets, nl->size * sizeof *fit);
+    if (fit) { nl->offsets = fit; nl->capacity = nl->size; }
+  }
   if (L.nsources == L.sources_cap) {
     L.sources_cap = L.sources_cap ? L.sources_cap * 2 : 8;
     L.sources = realloc(L.sources, sizeof *L.sources * (size_t)L.sources_cap);
@@ -458,6 +473,86 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
 
 static const char *fx_parse(const char *path, const char *real, char *buf, size_t len, FxSource **out) {
   return fx_parse_in(path, real, buf, len, 1, NULL, 0, out);
+}
+
+/* ---- defs as source text ----
+   Most methods that a large program loads never run (a Rails app calls a small
+   part of its gems), and their trees are most of its memory. */
+
+#define FX_DROP_MIN 200   /* the bytes of a body that is worth a second parse */
+
+static bool fx_flip_seen(const pm_node_t *n, void *data) {
+  if (PM_NODE_TYPE_P(n, PM_FLIP_FLOP_NODE)) *(int *)data = 1;
+  return !*(int *)data;
+}
+
+static bool fx_defs_drop_visit(const pm_node_t *n, void *data) {
+  if (!PM_NODE_TYPE_P(n, PM_DEF_NODE)) return true;
+  FxSource *s = (FxSource *)data;
+  pm_def_node_t *d = (pm_def_node_t *)n;
+  if (!d->body || d->body->location.end - d->body->location.start < FX_DROP_MIN) return false;
+  /* The text of the def is parsed alone later, so nothing of it may be behind
+     its `end`, as the text of a heredoc that starts on the line of the `end`
+     is: only blanks are before the `end`. */
+  const uint8_t *e = d->end_keyword_loc.start;
+  if (!e) return false;
+  while (e > s->start && (e[-1] == ' ' || e[-1] == '\t')) e--;
+  if (e == s->start || e[-1] != '\n') return false;
+  /* a flip-flop has its place among those of the file (fx_flip_bit) */
+  int flip = 0;
+  pm_visit_node(d->body, fx_flip_seen, &flip);
+  if (flip) return false;
+  pm_node_destroy(&s->parser, d->body);
+  d->body = NULL;
+  d->base.flags |= FX_DEF_DROPPED;
+  return false;
+}
+
+/* Frees the bodies of the defs of s, before anything of it runs or keeps a
+   node of it. */
+static void fx_defs_drop(FxSource *s) {
+  if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) return;
+  pm_visit_node(s->root, fx_defs_drop_visit, s);
+}
+
+/* Parses a dropped body: the def alone, in its place in the source, so the
+   locations are those of the first parse. */
+static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def_node_t *d) {
+  FxSource *s = fx_source_of(&d->base);
+  const uint8_t *from = d->base.location.start;
+  pm_options_t o;
+  memset(&o, 0, sizeof o);
+  pm_options_filepath_set(&o, s->path);
+  pm_options_line_set(&o, fx_line(&d->base));
+  if (s->parser.frozen_string_literal != PM_OPTIONS_FROZEN_STRING_LITERAL_UNSET)
+    pm_options_frozen_string_literal_set(&o, s->parser.frozen_string_literal == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED);
+  pm_parser_t p;
+  pm_parser_init(&p, from, (size_t)(d->base.location.end - from), &o);
+  pm_constant_pool_free(&p.constant_pool);
+  p.constant_pool = L.pool;
+  p.node_id = L.node_ids;
+  pm_node_t *root = pm_parse(&p);
+  L.node_ids = p.node_id;
+  L.pool = p.constant_pool;
+  fx_side_grow(L.node_ids);
+  memset(&p.constant_pool, 0, sizeof p.constant_pool);
+  const pm_statements_node_t *st = ((const pm_program_node_t *)root)->statements;
+  pm_def_node_t *again = st && st->body.size == 1 && PM_NODE_TYPE_P(st->body.nodes[0], PM_DEF_NODE)
+                           ? (pm_def_node_t *)st->body.nodes[0] : NULL;
+  if (!again || !again->body || p.error_list.size || again->locals.size != d->locals.size ||
+      memcmp(again->locals.ids, d->locals.ids, sizeof *d->locals.ids * d->locals.size)) {
+    fprintf(stderr, "fluxpinel: internal error: the def at %s:%d has another second parse\n", s->path, fx_line(&d->base));
+    fflush(stdout);
+    _exit(2);
+  }
+  pm_def_node_t *def = (pm_def_node_t *)d;
+  def->body = again->body;
+  def->base.flags &= (pm_node_flags_t)~FX_DEF_DROPPED;
+  again->body = NULL;
+  pm_node_destroy(&p, root);
+  pm_parser_free(&p);
+  pm_options_free(&o);
+  return def->body;
 }
 
 /* Gives the new frame top the context of the frame ctx: the lexical
@@ -675,7 +770,7 @@ static bool fx_class_yield(const pm_node_t *n, void *data) {
   if (!in) {
     const pm_def_node_t *d = (const pm_def_node_t *)n;
     if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_class_yield, y);
-    body = d->body;
+    body = fx_def_body(d);
   }
   if (body) pm_visit_node(body, fx_class_yield, y);
   y->in_class = was;
@@ -1292,6 +1387,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   FxSource *s;
   const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
   if (err) fx_raise_syntax(err, feature ? feature : real);
+  fx_defs_drop(s);
   s->file = 1;
   s->loaded = 1;
   fx_running_add(s);
