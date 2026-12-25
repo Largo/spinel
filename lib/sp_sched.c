@@ -3535,10 +3535,32 @@ static void sp_safepoint_preempt(void) {
 #ifdef SP_THREADS
 static sp_thread *sched_pass_stranded(void);
 #endif
+#ifdef SP_THREADS
+/* A default SIGINT or SIGTERM recorded while main waits here. A program that
+   spinel compiles hands it over from its trap thread; a standalone Fluxpinel
+   has none (it would stop the deadlock check of #join), and sets this: the
+   exception of the signal, made on main. */
+void (*sp_sched_sig_exc_fn)(int no, const char **cls, const char **msg, void **obj);
+extern volatile int sp_sig_default_pending[2];
+int sp_sig_default_claim(void);   /* lib/sp_cold.c */
+static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *obj);
+static void sched_sig_to_main_locked(void) {
+  SCHED_UNLOCK();
+  int no = sp_sig_default_claim();
+  const char *cls = NULL, *msg = NULL;
+  void *obj = NULL;
+  SP_GC_ROOT(obj);
+  if (no) sp_sched_sig_exc_fn(no, &cls, &msg, &obj);
+  SCHED_LOCK();
+  if (cls) sp_thread_raise_main_locked(cls, msg, obj);
+}
+#endif
 static void sp_sched_pump(sp_thread *target, int may_wait) {
   for (;;) {
 #ifdef SP_THREADS
     if (g_stw_active) { sp_stw_park_locked(); continue; }   /* park main through STW too */
+    if (sp_sched_sig_exc_fn && may_wait == 1 && (sp_sig_default_pending[0] | sp_sig_default_pending[1]))
+      sched_sig_to_main_locked();
 #endif
     if (target && SP_TH_STATE(target) == SP_TH_DEAD) return;
     /* main joining a thread: a #raise aimed at main ends the join (main is on
@@ -3626,9 +3648,11 @@ static void sp_sched_pump(sp_thread *target, int may_wait) {
       if (g_wslot[0].evfd > 0) { sp_ev_worker_wait(0, spin ? 1 : SP_EV_BACKSTOP_MS); continue; }
 #endif
       sp_out_enter_locked(0, SP_OUT_IDLE);
-      if (spin) {
+      /* (a signal does not end the wait, so one taken here is looked for) */
+      int sig_look = sp_sched_sig_exc_fn && may_wait == 1;
+      if (spin || sig_look) {
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+        ts.tv_nsec += spin ? 1000000 : 50 * 1000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
         pthread_cond_timedwait(&g_sched_work, &g_sched_lock, &ts);
       }
       else pthread_cond_wait(&g_sched_work, &g_sched_lock);
