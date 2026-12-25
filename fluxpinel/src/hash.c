@@ -781,6 +781,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (!blk) return 0;
+  FX_LOOP(lp);
   /* the methods with a block that answer a Hash */
   int sel = FX_IS("select") || FX_IS("filter"), rej = FX_IS("reject");
   int msel = FX_IS("select!") || FX_IS("filter!") || FX_IS("keep_if");
@@ -809,7 +810,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       sp_int s = ss->data[i];
       int in = fx_hash_in_slot(m, s, k);
       if (!in && !sp_PolyPolyHash_has_key(m, k)) continue;
-      y = fx_y1(blk, in ? m->vals[s] : sp_PolyPolyHash_get(m, k));
+      y = fx_ly1(&lp, blk, in ? m->vals[s] : sp_PolyPolyHash_get(m, k));
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       /* the block can freeze the receiver */
       fx_hash_mut(r, name);
@@ -845,7 +846,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     sp_RbVal nk = sp_box_nil();
     SP_GC_ROOT_RBVAL(nk);
     for (sp_int i = 0; i < ks->len; i++) {
-      nk = fx_y1(blk, ks->data[i]);
+      nk = fx_ly1(&lp, blk, ks->data[i]);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       if (!sp_PolyPolyHash_has_key(fresh, ks->data[i])) sp_PolyPolyHash_delete(m, ks->data[i]);
       /* the block can freeze the receiver: CRuby deletes the old key, then
@@ -874,7 +875,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       sp_bool found = 0;
       v = sp_poly_hash_probe(r, k, &found);
       if (!found) continue;
-      y = fx_y2(blk, k, v);
+      y = fx_ly2(&lp, blk, k, v);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       if (sp_poly_truthy(y) == msel) continue;
       sp_PolyPolyHash *m = fx_hash_mut(r, name);
@@ -895,7 +896,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       sp_RbVal k = w->keys[s];
       SP_GC_ROOT_RBVAL(k);
       v = w->vals[s];
-      y = tv ? fx_y1(blk, v) : tk ? fx_y1(blk, k) : fx_y2(blk, k, v);
+      y = tv ? fx_ly1(&lp, blk, v) : tk ? fx_ly1(&lp, blk, k) : fx_ly2(&lp, blk, k, v);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       if (tv) sp_PolyPolyHash_set(o, k, y);
       else if (tk) sp_PolyPolyHash_set(o, y, v);
@@ -907,7 +908,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (argc == 0 && (FX_IS("each_key") || FX_IS("each_value"))) {
     FX_HASH_WALK(mark, h);
     for (sp_int s; (s = fx_hash_step(h, mark)) >= 0;) {
-      fx_y1(blk, name[5] == 'k' ? h->keys[s] : h->vals[s]);
+      fx_ly1(&lp, blk, name[5] == 'k' ? h->keys[s] : h->vals[s]);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     }
     *out = r;
