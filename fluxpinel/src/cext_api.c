@@ -51,7 +51,7 @@ static int fx_cext_pass_kw(int kw) { return kw == RB_PASS_CALLED_KEYWORDS ? rb_k
 
 /* a new instance takes the block of the running method, as in CRuby */
 FX_API VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw);
-FX_API VALUE (rb_class_new_instance)(int argc, const VALUE *argv, VALUE klass) {
+FX_API VALUE rb_class_new_instance(int argc, const VALUE *argv, VALUE klass) {
   return rb_class_new_instance_kw(argc, argv, klass, RB_NO_KEYWORDS);
 }
 FX_API VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) {

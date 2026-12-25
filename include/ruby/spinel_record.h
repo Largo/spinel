@@ -52,7 +52,7 @@ VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 VALUE rb_apply(VALUE, ID, VALUE);
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
-#define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))
+VALUE rb_class_new_instance(int, const VALUE *, VALUE);
 /* StringValue: a String as it is, anything else through its to_str */
 VALUE sp_cext_to_str(VALUE, VALUE);
 VALUE sp_cext_string_value(volatile VALUE *);

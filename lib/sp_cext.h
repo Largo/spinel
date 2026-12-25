@@ -95,6 +95,7 @@ VALUE sp_cext_send(VALUE, const char *, int, const VALUE *, sp_Proc *);
 VALUE sp_cext_send_kw(VALUE, const char *, int, const VALUE *);
 VALUE sp_cext_code(const char *, VALUE, int, const VALUE *);
 int sp_cext_const_defined_in_init(VALUE, const char *);
+int sp_cext_init_running(void);
 sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);

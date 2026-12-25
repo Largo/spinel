@@ -289,6 +289,7 @@ static const char *const recorder_builtins[] = {"BasicObject","Object","Class","
     SP_CEXT_CLASSES(NAME)
 #undef NAME
     NULL};
+int sp_cext_init_running(void) { return binding!=NULL; }
 int sp_cext_const_defined_in_init(VALUE outer,const char *name) {
     if(sp_cext_live)return sp_cext_live->const_defined(outer,name);
     if(!binding)return -1;

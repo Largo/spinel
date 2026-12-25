@@ -37,6 +37,9 @@ module CextRecord
             bcmp bzero stpcpy __stpcpy_chk],
           *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
           *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
+  # Data an Init may name: the C library's own, which decides nothing it
+  # declares. environ is replaced by an empty one while Init runs.
+  LIBC_DATA = %w[stdin stdout stderr __stdinp __stdoutp __stderrp __cpu_model environ __environ].freeze
   OUTLINE_ATOMICS = /\A__aarch64_(?:cas|swp|ld(?:add|clr|eor|set))(?:1|2|4|8|16)_(?:relax|acq|rel|acq_rel|sync)\z/
   # A C source is compiled twice. The recorder's object runs Init at build
   # time and is thrown away; the object that is archived for the program is
@@ -124,11 +127,11 @@ module CextRecord
            "rb_block_call" => [2, true, 6], "rb_funcall_with_block" => [2, nil, 5],
            "rb_funcall_passing_block" => [2, nil, 4]}.freeze
   # Those that send a method of a fixed name: the name, where the count
-  # stands, and the argument that is the block.
-  NAMED_SENDS = {"rb_proc_call_with_block" => ["call", 1, 3], "rb_obj_call_init" => ["initialize", 1, nil],
+  # stands, and the argument that is the block (nil: one it hands on, false: none).
+  NAMED_SENDS = {"rb_class_new_instance" => ["new", 0, false], "rb_proc_call_with_block" => ["call", 1, 3], "rb_obj_call_init" => ["initialize", 1, nil],
                  "rb_obj_call_init_kw" => ["initialize", 1, nil]}.freeze
   SCANNED = ["rb_class_new_instance_kw", "rb_intern", "rb_intern2", *SENDS.keys,
-             *%w[rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string]].freeze
+             *%w[rb_gv_get rb_gv_set rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string]].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
@@ -293,7 +296,7 @@ module CextRecord
       return if args[count].to_a.length > 1 && args[count][0] == "int"
       form = count_form(args[count])
       @sends << [name, form]
-      @sends << [name, form + "&"] unless block && none?(args[block])
+      @sends << [name, form + "&"] unless block == false || (block && none?(args[block]))
     end
 
     def instance(tokens, i)
@@ -331,7 +334,7 @@ module CextRecord
     tokens = source_only(text).scan(TOKEN)
     sends&.read(tokens)
     names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
-    ivar_ids = false; ivar_defined = false; constructors = []
+    ivar_ids = false; ivar_defined = false; constructors = []; globals = []
     tokens.each_with_index do |t, i|
       if %w[asm __asm __asm__].include?(t)
         position = i + 1
@@ -393,6 +396,10 @@ module CextRecord
         name = interned(args[1])
         ivar_ids = true unless name
         ivar_defined = true if t == "rb_ivar_defined" && !name.to_s.match?(HIDDEN_IVAR)
+      when "rb_gv_get", "rb_gv_set"
+        raise Refusal, "#{t}: expected a literal name" unless args[0].all? { |word| word.start_with?('"') }
+        name = "$" + c_string(args[0], t).delete_prefix("$")
+        globals << (t == "rb_gv_get" ? [name, 0] : ["#{name} = a0", 1])
       when "rb_eval_string"
         raise Refusal, "rb_eval_string: expected a literal string" unless args.length == 1
         evals << c_string(args[0], t)
@@ -409,6 +416,7 @@ module CextRecord
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
       "ivar_ids" => ivar_ids, "ivar_defined" => ivar_defined, "spread_sends" => spread,
+      "globals" => (globals.uniq.sort unless globals.empty?),
       "constructors" => (constructors unless constructors.empty?)}.compact]
   end
 
@@ -546,7 +554,7 @@ module CextRecord
   end
 
   def validate_flags(flags)
-    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|9x|99|1x|11|17|18|2x|23)|-O(?:[0-3sg]|fast)?|-m(?:arch|tune|cpu|fpu|float-abi)=[A-Za-z0-9_.+-]+|-m(?:no-)?(?:sse|sse2|sse3|ssse3|sse4|sse4\.1|sse4\.2|avx|avx2|aes|pclmul|popcnt|bmi|bmi2|f16c|fma|crc32|sha|neon|mmx|lzcnt)|-m64|-g(?:gdb)?[0-3]?|-pipe|-pthread|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|(?:no-)?strict-aliasing|(?:no-)?strict-overflow|wrapv|(?:no-)?omit-frame-pointer|(?:no-)?unroll-loops|(?:no-)?inline-functions|inline-limit=[0-9]+|(?:no-)?tree-vectorize|(?:no-)?stack-protector|no-plt|no-semantic-interposition|(?:un)?signed-char|exceptions|(?:no-)?asynchronous-unwind-tables|(?:function|data)-sections|diagnostics-[A-Za-z0-9_=-]+|gnu89-inline|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
+    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|9x|99|1x|11|17|18|2x|23)|-O(?:[0-3sg]|fast)?|-m(?:arch|tune|cpu|fpu|float-abi)=[A-Za-z0-9_.+-]+|-m(?:no-)?(?:sse|sse2|sse3|ssse3|sse4|sse4\.1|sse4\.2|avx|avx2|aes|pclmul|popcnt|bmi|bmi2|f16c|fma|crc32|sha|neon|mmx|lzcnt)|-m64|-g(?:gdb)?[0-3]?|-pipe|-pthread|-pedantic|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|(?:no-)?strict-aliasing|(?:no-)?strict-overflow|wrapv|(?:no-)?omit-frame-pointer|(?:no-)?unroll-loops|(?:no-)?inline-functions|inline-limit=[0-9]+|(?:no-)?tree-vectorize|(?:no-)?stack-protector|no-plt|no-semantic-interposition|(?:un)?signed-char|exceptions|(?:no-)?asynchronous-unwind-tables|(?:function|data)-sections|diagnostics-[A-Za-z0-9_=-]+|gnu89-inline|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
     unknown = flags.reject { |flag| flag.match?(safe) }
     raise Refusal, "unsupported C extension compiler flag #{unknown.first}" unless unknown.empty?
     flags
@@ -702,7 +710,7 @@ module CextRecord
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
-      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; callable = []; uses = Sends.new
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; callable = []; uses = Sends.new
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -732,6 +740,7 @@ module CextRecord
           ivar_ids ||= bridge["ivar_ids"]
           ivar_defined ||= bridge["ivar_defined"]
           constructors.concat(bridge.fetch("constructors", []))
+          globals.concat(bridge.fetch("globals", []))
           spread_sends ||= bridge["spread_sends"]
           if pass == 0
             recorded = File.join(dir, "recorded#{i}.o")
@@ -777,18 +786,22 @@ module CextRecord
       end
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
-        invalid=unknown-callable
+        # (a fortified call, __strncat_chk for strncat, stands in no source)
+        invalid=(unknown-callable-LIBC_DATA).reject { |sym| callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) }
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
         link_native(compiler,dir,unknown,links)
+        data=unknown&LIBC_DATA
+        unknown-=data
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
+        environment=data&%w[environ __environ]
         record_objects=objects.each_with_index.map do |object,index|
           copy=File.join(dir,"record-extension#{index}.o")
-          redirect_imports(object,copy,replacements);copy
+          redirect_imports(object,copy,replacements.merge(environment.to_h { |symbol| [symbol,"sp_cext_record_environ"] }));copy
         end
-        File.write(stub,"#include \"recorder.h\"\n"+replacements.map { |symbol,replacement| "void #{replacement}(void){sp_cext_record_external(\"#{symbol}\");}" }.join("\n"))
+        File.write(stub,"#include \"recorder.h\"\n"+replacements.map { |symbol,replacement| "void #{replacement}(void){sp_cext_record_external(\"#{symbol}\");}" }.join("\n")+"\nstatic char *none[1];char **sp_cext_record_environ=none;\n")
         object=File.join(dir,'imports.o')
         command(*compiler,'-I'+ROOT+'/tools/cext','-c',stub,'-o',object)
         imports << object
@@ -816,7 +829,7 @@ module CextRecord
       provided = (api + INLINE_IMPORTS + runtime.grep(API_NAMES)).select { |sym| runtime.include?(sym) } + runtime.select { |sym| sym.match?(DIRECT_ABI) }
       foreign = (ship_undefined.uniq - ship_defined - provided - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS) - unknown
       unless foreign.empty?
-        refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }
+        refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }.reject { |sym| LIBC_DATA.include?(sym) || callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) }
         raise Refusal, "#{refused.sort.join(', ')}: imported by the archived object, which the extension runtime does not provide to it" unless refused.empty?
         link_native(compiler, dir, foreign, libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib })
       end
@@ -850,6 +863,7 @@ module CextRecord
       events = File.readlines(out_path).map { |line| JSON.parse(line) }
       sends, open_ids, open_sends = uses.table
       own_sends, snippets = api_sends((undefined + ship_undefined).uniq)
+      snippets = (snippets + globals).uniq.sort
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
@@ -924,8 +938,10 @@ module CextRecord
   def render(manifest)
     lines = ["# spinel: defer-refusals",
              "# Generated C extension declarations (compiler bridge required).",
+             *manifest["definitions"].select { |d| d["kind"] == "require" }.map { |d| "require #{d['name'].dump}" },
              "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1)"]
     manifest["definitions"].each do |d|
+      next if d["kind"] == "require"
       args = case d["kind"]
              when "class" then [d["path"], d["superclass"]]
              when "module" then [d["path"]]
@@ -933,10 +949,10 @@ module CextRecord
              when "reference" then [d["path"]]
              when "method" then d.values_at("owner", "name", "scope", "visibility", "arity", "function")
              when "allocator" then d.values_at("owner", "function")
-             when "alias" then d.values_at("owner", "name", "original")
-             when "attribute" then d.values_at("owner", "name", "read", "write")
+             when "alias", "singleton_alias" then d.values_at("owner", "name", "original")
+             when "attribute", "singleton_attribute" then d.values_at("owner", "name", "read", "write")
              when "include", "extend" then d.values_at("owner", "module")
-             when "undef_method" then d.values_at("owner", "name")
+             when "undef_method", "singleton_undef_method" then d.values_at("owner", "name")
              when "undef_allocator" then [d["owner"]]
              when "constant"
                v = d.fetch("value")

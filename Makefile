@@ -236,7 +236,7 @@ ifeq ($(SQLITE3_AVAILABLE),yes)
 BUNDLED_CEXT_PKGS += sqlite3
 endif
 # The headers an extension sees (include/ruby.h and what it includes).
-CEXT_HDRS := include/ruby.h $(wildcard include/ruby/*.h)
+CEXT_HDRS := $(wildcard include/*.h include/ruby/*.h)
 BUNDLED_CEXT_STAMPS := $(foreach p,$(BUNDLED_CEXT_PKGS),packages/$(p)/build/cext/complete)
 BUNDLED_CEXT_LOADERS := packages/racc/racc/cparse.rb packages/sqlite3/sqlite3/sqlite3_native.rb
 define BUNDLED_CEXT_RULE
@@ -5185,7 +5185,7 @@ install: all bin/spin noexc-runtimes
 	@# (the recorder reads what the functions of the C API send)
 	install -m 644 lib/sp_cext_api.c $(SPNLDIR)/lib/
 	install -d $(SPNLDIR)/include/ruby $(SPNLDIR)/tools/cext $(SPNLDIR)/tools/spin
-	install -m 644 include/ruby.h $(SPNLDIR)/include/
+	for h in include/*.h; do install -m 644 $$h $(SPNLDIR)/include/; done
 	for h in include/ruby/*.h; do install -m 644 $$h $(SPNLDIR)/include/ruby/; done
 	install -m 644 tools/cext/recorder.c tools/cext/recorder.h tools/cext/extconf-spinel.rb $(SPNLDIR)/tools/cext/
 	install -m 644 tools/cext-record.rb tools/cext-build.rb tools/cext-extconf.rb $(SPNLDIR)/tools/

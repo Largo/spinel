@@ -276,8 +276,6 @@ void desugar_cext_decls(Compiler *c) {
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
         if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
-        if (sp_streq(vis, "private") && sp_streq(scope, "singleton"))
-          unsupported_feature(c, site, "private C extension singleton methods are unsupported");
         owner_open(c, site, &b, cn);
         if (sp_streq(vis, "private") && sp_streq(scope, "instance")) buf_puts(&b, "private ");
         buf_printf(&b, "def %s__cext_method(", sp_streq(scope, "singleton") ? "self." : "");
@@ -293,7 +291,11 @@ void desugar_cext_decls(Compiler *c) {
           for (int j = 0; j < arity; j++) buf_printf(&b, "%s_cext_a%d", j ? ", " : "", j);
           buf_puts(&b, "]");
         }
-        buf_puts(&b, ", __cext_block)\nend\nend\n");
+        buf_puts(&b, ", __cext_block)\nend\n");
+        if (sp_streq(vis, "private") && sp_streq(scope, "singleton")) {
+          buf_puts(&b, "private_class_method "); symbol(&b, text(c, site, av[1])); buf_puts(&b, "\n");
+        }
+        buf_puts(&b, "end\n");
       } else if (sp_streq(name, "__cext_allocator")) {
         need(c, site, ac, 2); const char *cn = text(c, site, av[0]);
         int alloc = (int)integer(c, site, av[1]);
@@ -320,26 +322,36 @@ void desugar_cext_decls(Compiler *c) {
                        "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
                        "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
       } else if (sp_streq(name, "__cext_undef_method")) {
-        /* Only initialize / initialize_copy of a class without an allocator:
-         * new, allocate, dup and clone raise before either could run, so
-         * their absence is not observable. Any other undef is refused, as
-         * Module#undef_method is. */
+        /* initialize / initialize_copy of a class without an allocator: new,
+         * allocate, dup and clone raise before either could run, so their
+         * absence is not observable. */
         need(c, site, ac, 2);
         const char *cn = text(c, site, av[0]), *mn = text(c, site, av[1]);
         int undefined_allocator = 0;
         for (int q = 0; q < c->n_cext_classes; q++)
           if (sp_streq(c->cext_classes[q].path, cn) && c->cext_classes[q].allocator == -2) undefined_allocator = 1;
-        if (!undefined_allocator || (!sp_streq(mn, "initialize") && !sp_streq(mn, "initialize_copy")))
-          unsupported_feature(c, site, "rb_undef_method is supported only for initialize and initialize_copy of a class whose allocator is undefined");
-        buf_puts(&b, "nil");
+        if (undefined_allocator && (sp_streq(mn, "initialize") || sp_streq(mn, "initialize_copy"))) buf_puts(&b, "nil");
+        else {
+          owner_open(c, site, &b, cn);
+          buf_puts(&b, "undef "); symbol(&b, mn); buf_puts(&b, "\nend\n");
+        }
+      } else if (sp_streq(name, "__cext_singleton_undef_method")) {
+        need(c, site, ac, 2); owner_open(c, site, &b, text(c, site, av[0]));
+        buf_puts(&b, "class << self\nundef "); symbol(&b, text(c, site, av[1])); buf_puts(&b, "\nend\nend\n");
+      } else if (sp_streq(name, "__cext_singleton_alias")) {
+        need(c, site, ac, 3); owner_open(c, site, &b, text(c, site, av[0]));
+        buf_puts(&b, "class << self\nalias_method "); symbol(&b, text(c, site, av[1])); buf_puts(&b, ", "); symbol(&b, text(c, site, av[2]));
+        buf_puts(&b, "\nend\nend\n");
       } else if (sp_streq(name, "__cext_alias")) {
         need(c, site, ac, 3); owner_open(c, site, &b, text(c, site, av[0]));
         buf_puts(&b, "alias_method "); symbol(&b, text(c, site, av[1])); buf_puts(&b, ", "); symbol(&b, text(c, site, av[2])); buf_puts(&b, "\nend\n");
-      } else if (sp_streq(name, "__cext_attribute")) {
+      } else if (sp_streq(name, "__cext_attribute") || sp_streq(name, "__cext_singleton_attribute")) {
+        const int own = sp_streq(name, "__cext_singleton_attribute");
         need(c, site, ac, 4); owner_open(c, site, &b, text(c, site, av[0]));
+        if (own) buf_puts(&b, "class << self\n");
         int r = boolean(c, site, av[2]), w = boolean(c, site, av[3]);
         if (r || w) { buf_printf(&b, "attr_%s ", r && w ? "accessor" : r ? "reader" : "writer"); symbol(&b, text(c, site, av[1])); }
-        buf_puts(&b, "\nend\n");
+        buf_puts(&b, own ? "\nend\nend\n" : "\nend\n");
       } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_extend")) {
         need(c, site, ac, 2); owner_open(c, site, &b, text(c, site, av[0]));
         const char *mod = text(c, site, av[1]); path(c, site, mod);

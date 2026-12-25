@@ -171,7 +171,7 @@ module CextExtconf
         raise Refusal, 'extconf preincluded headers require an explicit [cext.*] recipe' unless words[index] == 'stdbool.h'
       elsif spinel.include?(word)
         # (the recorder and the archive's compile give their own)
-      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f', '-m') || word == '-pipe' || word == '-pthread'
+      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f', '-m') || word == '-pipe' || word == '-pthread' || word == '-pedantic'
         flags << word
       elsif word.match?(/\A-l[A-Za-z0-9_.+-]+\z/)
         # mkmf links with CFLAGS too, so CRuby links a library named there (blurhash's `$CFLAGS += ' -lm'`).

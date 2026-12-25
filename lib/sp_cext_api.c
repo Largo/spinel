@@ -119,6 +119,7 @@ SP_WEAK VALUE rb_proc_call_kw(VALUE proc, VALUE args, int kw) {
   return rb_proc_call(proc, args);
 }
 /* (tools/cext-record.rb NAMED_SENDS: the scan knows the count and the block of each call) */
+SP_WEAK VALUE rb_class_new_instance(int argc, const VALUE *argv, VALUE klass) { return CALLV(klass, "new", argc, argv); }
 VALUE rb_proc_call_with_block(VALUE proc, int argc, const VALUE *argv, VALUE block) {
   return CALLVB(proc, "call", argc, argv, block_arg(block));
 }
@@ -165,6 +166,16 @@ void rb_cvar_set(VALUE k, ID id, VALUE v) { CALL2(k, "class_variable_set", ID2SY
 VALUE rb_cvar_defined(VALUE k, ID id) { return CALL1(k, "class_variable_defined?", ID2SYM(id)); }
 VALUE rb_cv_get(VALUE k, const char *name) { return rb_cvar_get(k, rb_intern(name)); }
 void rb_cv_set(VALUE k, const char *name, VALUE v) { rb_cvar_set(k, rb_intern(name), v); }
+/* What Init requires, the declarations require ahead of it (tools/cext/recorder.c) */
+SP_WEAK VALUE rb_require(const char *name) {
+  if (!sp_cext_init_running()) rb_raise(rb_eNotImpError, "rb_require(\"%s\") outside Init", name);
+  return Qfalse;
+}
+/* In Init only the order of the definitions counts, and the recorder kept which are a singleton class's. */
+SP_WEAK VALUE rb_singleton_class(VALUE v) {
+  if (!sp_cext_init_running()) rb_raise(rb_eNotImpError, "rb_singleton_class outside Init");
+  return v;
+}
 VALUE rb_class_superclass(VALUE k) { return CALL0(k, "superclass"); }
 VALUE rb_mod_name(VALUE k) { return CALL0(k, "name"); }
 VALUE rb_class_path(VALUE k) { return CALL0(k, "to_s"); }
@@ -698,6 +709,17 @@ VALUE rb_mutex_unlock(VALUE m) { return CALL0(m, "unlock"); }
 VALUE rb_mutex_synchronize(VALUE m, VALUE (*fn)(VALUE), VALUE arg) {
   rb_mutex_lock(m);
   return rb_ensure(fn, arg, rb_mutex_unlock, m);
+}
+/* (tools/cext-record.rb scan: the name is a literal, and there is a stub for each) */
+SP_WEAK VALUE rb_gv_get(const char *name) {
+  char code[128];
+  snprintf(code, sizeof code, "$%s", name + (*name == '$'));
+  return sp_cext_code(code, Qnil, 0, NULL);
+}
+SP_WEAK VALUE rb_gv_set(const char *name, VALUE v) {
+  char code[128];
+  snprintf(code, sizeof code, "$%s = a0", name + (*name == '$'));
+  return sp_cext_code(code, Qnil, 1, &v);
 }
 VALUE sp_cext_stdio(int fd) { return fd == 0 ? RUBY0("$stdin") : fd == 1 ? RUBY0("$stdout") : RUBY0("$stderr"); }
 VALUE rb_io_write(VALUE io, VALUE s) { return CALL1(io, "write", s); }

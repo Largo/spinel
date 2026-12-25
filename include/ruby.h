@@ -53,6 +53,45 @@ typedef pid_t rb_pid_t;
    RACC_INFO_VERSION) */
 #define STRINGIZE(expr) STRINGIZE0(expr)
 #define STRINGIZE0(expr) #expr
+/* and the widths of the C types, which its preprocessor tests need as numbers */
+#define SIZEOF_SHORT __SIZEOF_SHORT__
+#define SIZEOF_INT __SIZEOF_INT__
+#define SIZEOF_LONG __SIZEOF_LONG__
+#define SIZEOF_LONG_LONG __SIZEOF_LONG_LONG__
+#define SIZEOF_VOIDP __SIZEOF_POINTER__
+#define SIZEOF_VALUE __SIZEOF_POINTER__
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+#define SIZEOF_PTRDIFF_T __SIZEOF_PTRDIFF_T__
+#define SIZEOF_TIME_T __SIZEOF_LONG__
+#define SIZEOF_FLOAT __SIZEOF_FLOAT__
+#define SIZEOF_DOUBLE __SIZEOF_DOUBLE__
+#define SIZEOF_INT8_T 1
+#define SIZEOF_INT16_T 2
+#define SIZEOF_INT32_T 4
+#define SIZEOF_INT64_T 8
+#define HAVE_LONG_LONG 1
+/* the headers there are, which ruby/ruby.h says of CRuby's */
+#define HAVE_RUBY_DEFINES_H 1
+#define HAVE_RUBY_ENCODING_H 1
+#define HAVE_RUBY_INTERN_H 1
+#define HAVE_RUBY_IO_H 1
+#define HAVE_RUBY_RE_H 1
+#define HAVE_RUBY_RUBY_H 1
+#define HAVE_RUBY_ST_H 1
+#define HAVE_RUBY_THREAD_H 1
+#define HAVE_RUBY_UTIL_H 1
+#define HAVE_RUBY_VERSION_H 1
+/* Integer is one class (2.4), and no Fixnum and Bignum beside it */
+#define RUBY_INTEGER_UNIFICATION 1
+#define UNREACHABLE __builtin_unreachable()
+#define UNREACHABLE_RETURN(value) return __builtin_unreachable(), (value)
+/* the suffix of a loadable library, as RbConfig says it */
+#ifdef __APPLE__
+#define DLEXT ".bundle"
+#else
+#define DLEXT ".so"
+#endif
+#define DLEXT_MAXLEN (sizeof(DLEXT) - 1)
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
@@ -308,6 +347,7 @@ VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
+#define rb_str_cat2 rb_str_cat_cstr
 /* a String filled in place through RSTRING_PTR: grown or cut to a length,
    checked writable, or set to the length the extension wrote */
 VALUE rb_str_resize(VALUE, long);

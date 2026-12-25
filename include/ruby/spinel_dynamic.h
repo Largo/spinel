@@ -24,8 +24,6 @@ struct sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 #endif
 
 /* calls */
-#undef rb_class_new_instance
-VALUE rb_class_new_instance(int, const VALUE *, VALUE);
 #undef rb_respond_to
 #undef rb_obj_respond_to
 #undef rb_intern3
