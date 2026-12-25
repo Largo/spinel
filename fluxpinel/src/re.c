@@ -70,37 +70,6 @@ static const char *fx_re_subject(sp_RbVal r, const char *name) {
 
 /* ---- literals ---- */
 
-/* The patterns of the literals, by node, in a table with open addressing. */
-typedef struct {
-  const pm_node_t *node;
-  mrb_regexp_pattern *pat;
-} FxReLit;
-
-static FxReLit *fx_re_lits;
-static size_t fx_re_cap, fx_re_n;
-
-static FxReLit *fx_re_find(FxReLit *t, size_t cap, const pm_node_t *n) {
-  size_t i = ((uintptr_t)n >> 3) & (cap - 1);
-  while (t[i].node && t[i].node != n) i = (i + 1) & (cap - 1);
-  return &t[i];
-}
-
-static void fx_re_cache(const pm_node_t *n, mrb_regexp_pattern *p) {
-  if (2 * (fx_re_n + 1) > fx_re_cap) {
-    size_t cap = fx_re_cap ? fx_re_cap * 2 : 64;
-    FxReLit *t = calloc(cap, sizeof *t);
-    for (size_t i = 0; i < fx_re_cap; i++)
-      if (fx_re_lits[i].node) *fx_re_find(t, cap, fx_re_lits[i].node) = fx_re_lits[i];
-    free(fx_re_lits);
-    fx_re_lits = t;
-    fx_re_cap = cap;
-  }
-  FxReLit *e = fx_re_find(fx_re_lits, fx_re_cap, n);
-  e->node = n;
-  e->pat = p;
-  fx_re_n++;
-}
-
 /* `\X`, a grapheme cluster. The engine of spinel refuses it: spinel carries
    no grapheme-break tables (docs/limitations.md of spinel). Fluxpinel reads
    it as this spelling, from the tables that the engine has (the general
@@ -202,16 +171,13 @@ static uint32_t fx_re_flags(const pm_node_t *n) {
 /* /re/ and /#{x}/. An interpolated literal compiles at each evaluation,
    but once with /o. */
 static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n) {
-  if (fx_re_cap) {
-    mrb_regexp_pattern *p = fx_re_find(fx_re_lits, fx_re_cap, n)->pat;
-    if (p) return fx_re_box(p);
-  }
-  mrb_regexp_pattern *p;
+  mrb_regexp_pattern *p = fx_side(n)->re;
+  if (p) return fx_re_box(p);
   /* (the node of a literal in a condition has the same fields) */
   if (PM_NODE_TYPE_P(n, PM_REGULAR_EXPRESSION_NODE) || PM_NODE_TYPE_P(n, PM_MATCH_LAST_LINE_NODE)) {
     const pm_string_t *s = &((const pm_regular_expression_node_t *)n)->unescaped;
     p = fx_re_compile((const char *)pm_string_source(s), (int64_t)pm_string_length(s), fx_re_flags(n));
-    fx_re_cache(n, p);
+    fx_side(n)->re = p;
     return fx_re_box(p);
   }
   sp_RbVal src = fx_interpolate(f, &((const pm_interpolated_regular_expression_node_t *)n)->parts);
@@ -219,7 +185,7 @@ static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n) {
   SP_GC_ROOT_RBVAL(src);
   const char *s = sp_poly_recv_s(src, "Regexp");
   p = fx_re_compile(s, (int64_t)sp_str_byte_len(s), fx_re_flags(n));
-  if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) fx_re_cache(n, p);
+  if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) fx_side(n)->re = p;
   return fx_re_box(p);
 }
 

@@ -758,6 +758,14 @@ static const char *fx_gem_roots_read(void);   /* load.c */
 
 /* The FxClass of a builtin class name, made on first use, or NULL. */
 static FxClass *fx_builtin(const char *name) {
+  /* the class of each value is found here by its name: the last class of
+     each hash comes before the walk of all (no class has the name of an
+     alias below, so that one never matches here) */
+  static FxClass *last[256];
+  unsigned h = 0;
+  for (const char *p = name; *p; p++) h = h * 31 + (unsigned char)*p;
+  FxClass **slot = &last[(h ^ h >> 8) & 255], *hit = *slot;
+  if (hit && !strcmp(hit->name, name)) return hit;
   /* the top-level names of the thread classes */
   static const char *const alias[][2] = { { "Queue", "Thread::Queue" }, { "SizedQueue", "Thread::SizedQueue" },
                                           { "Mutex", "Thread::Mutex" },
@@ -771,13 +779,6 @@ static FxClass *fx_builtin(const char *name) {
 #endif
   if (!fx_ostruct_loaded && !strcmp(name, "OpenStruct")) return NULL;
   if (!fx_fcntl_loaded && !strcmp(name, "Fcntl")) return NULL;
-  /* the class of each value is found here by its name: the last class of
-     each hash comes before the walk of all */
-  static FxClass *last[256];
-  unsigned h = 0;
-  for (const char *p = name; *p; p++) h = h * 31 + (unsigned char)*p;
-  FxClass **slot = &last[(h ^ h >> 8) & 255], *hit = *slot;
-  if (hit && !strcmp(hit->name, name)) return hit;
   for (int i = 0; i < L.nbuiltins; i++)
     if (!strcmp(L.builtins[i]->name, name)) return *slot = L.builtins[i];
   sp_int id = fx_builtin_id(name);
@@ -2198,9 +2199,10 @@ static FxConst *fx_const_own(const FxClass *c, sp_sym name) {
 
 /* The statement or the call that runs now (the frame tag of the walker);
    none at the start of the program, when the builtin constants are made */
-static const pm_node_t *fx_const_here(void) {
+static const uint8_t *fx_const_here(void) {
   const FxFrameStack *s = L.nsources > 0 ? fx_fs() : NULL;
-  return s && s->depth ? s->tr[s->depth - 1].at : NULL;
+  const pm_node_t *at = s && s->depth ? s->tr[s->depth - 1].at : NULL;
+  return at ? at->location.start : NULL;
 }
 
 static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
@@ -6332,8 +6334,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     if (found && found->at) {
-      sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_of(found->at)->path)));
-      sp_PolyArray_push(a, sp_box_int(fx_line(found->at)));
+      sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_at(found->at)->path)));
+      sp_PolyArray_push(a, sp_box_int(fx_line_at(found->at)));
     }
     *out = sp_box_poly_array(a);
     return 1;

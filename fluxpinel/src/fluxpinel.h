@@ -127,7 +127,7 @@ typedef struct {
   sp_thread *loader;      /* the thread whose read runs the file, until the file ends */
   int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
                              and stays marked once its file defines it */
-  const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
+  const uint8_t *at;      /* the start of the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
   int priv;               /* private_constant */
   int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
@@ -380,6 +380,7 @@ typedef struct {
 /* The local variables and the context of one scope: the program, a class
    body, a method call or a block call. locals[i] holds the variable
    names->ids[i]; each slot is a GC root. */
+/* (fx_frame_init sets every field: a new one goes there too) */
 typedef struct FxFrame {
   sp_RbVal *locals;
   const pm_constant_id_list_t *names;
@@ -456,6 +457,10 @@ typedef struct {
   pm_options_t options;      /* the parser reads its filepath from here */
   pm_parser_t parser;
   pm_node_t *root;
+  uint32_t first_id;         /* the node ids of its parse: after first_id, up to last_id */
+  uint32_t last_id;
+  uint8_t kept;              /* something holds a node outside the defs and the blocks that Procs carry:
+                                the tree stays (fx_ran_drop) */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
@@ -484,11 +489,17 @@ typedef struct FxSrcLink {
    makes sure of the kind. */
 /* The record of a call node: the shape of its arguments, and the method
    that the last call on an object of the program found. */
+/* The operators that the walker computes for two numbers itself (fx_num_op),
+   and Array#[]. FX_OP_OTHER is any other name. */
+#define FX_LEAN_ARGS 3
+enum { FX_OP_NONE, FX_OP_ADD, FX_OP_SUB, FX_OP_MUL, FX_OP_DIV, FX_OP_MOD, FX_OP_LT, FX_OP_LE, FX_OP_GT, FX_OP_GE,
+       FX_OP_EQ, FX_OP_NE, FX_OP_AND, FX_OP_OR, FX_OP_XOR, FX_OP_SHL, FX_OP_SHR, FX_OP_AREF, FX_OP_OTHER };
+
 typedef struct {
   uint8_t ready : 1;    /* the bits after it are set, but on_class */
   uint8_t dyn : 1;      /* fx_args_dynamic of the arguments */
   uint8_t fwd : 1;      /* fx_has_forwarding of the arguments */
-  uint8_t lean : 1;     /* the call takes fx_call_lean: a fixed count of at most 3
+  uint8_t lean : 1;     /* the call takes fx_call_lean: a fixed count of at most FX_LEAN_ARGS
                            arguments, with no keywords, no block and no `&.`,
                            and a name that is not special */
   uint8_t special : 1;  /* the name is one that fx_call answers from the frame of
@@ -496,6 +507,9 @@ typedef struct {
                            those arms */
   uint8_t on_class : 1; /* cls_id is the class that is the receiver itself, and
                            m its singleton method (fx_call_on_class) */
+  uint8_t read : 1;     /* a lean call with a receiver and no argument (fx_call_read) */
+  uint8_t op;       /* the operator of a lean call with a receiver and one
+                       argument (FX_OP_*), or 0 */
   int cls_id;       /* the class id of the last object of the program that
                        the call took as its receiver or self */
   int no_using;     /* L.nusing when no refinement was active at the call:
@@ -507,13 +521,27 @@ typedef struct {
 
 typedef struct {
   union {
-    FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
+    struct {
+      FxIvarCache ivar; /* a node of @x: read, write, op-write, target */
+      uint8_t ivar_op;  /* the operator of an op-write (fx_op_of) */
+    };
     FxCallCache call;   /* a call node */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
-    uint32_t local;     /* a read, a write or an operator write of a local
+    struct mrb_regexp_pattern *re;   /* a Regexp literal: its pattern (fx_re_literal); NULL for none yet */
+    struct {
+      uint32_t local;   /* a read, a write or an operator write of a local
                            variable, or a required parameter: the index of
                            its slot plus 1 (fx_local_c); 0 for none yet */
+      uint8_t local_op; /* the operator of an operator write (fx_op_of) */
+    };
+    uint8_t index_op;   /* the operator of x[i] op= v (fx_op_of) */
+    uint8_t block;      /* a block node: 1 for one that fx_yield_plain takes,
+                           2 for any other; 0 for not known yet */
+    struct {
+      sp_sym id;        /* a Symbol of the source, once known is set */
+      uint8_t known;
+    } symbol;
   };
 } FxSide;
 
@@ -692,9 +720,13 @@ static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbV
 static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVal *out);
 static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out);
 static int fx_fast_kind_on(sp_RbVal r);
+static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                        sp_RbVal *out);
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
+static FxSource *fx_source_at(const uint8_t *at);
+static int fx_line_at(const uint8_t *at);
 
 /* The body of a def, or NULL. A required file keeps the bodies of its larger
    defs as source text only (fx_defs_drop, load.c), and the first use of one
@@ -705,6 +737,8 @@ static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
   if (__builtin_expect(d->base.flags & FX_DEF_DROPPED, 0)) return fx_def_body_parse(d);
   return d->body;
 }
+/* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
+#define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
 static int fx_library_class(const FxClass *k);        /* load.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
