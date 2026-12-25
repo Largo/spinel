@@ -5152,6 +5152,9 @@ TyKind infer_call(Compiler *c, int id) {
      builtin's answer alone (an_builtin_answer), which the dispatch's builtin
      arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
      a Symbol was read as the box and assigned its Boolean to the slot. */
+  /* (the Module arm of that test, enum_cls_own: whichever class method of
+     the name the value has, or CRuby's NoMethodError) */
+  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) return TY_POLY;
   if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
