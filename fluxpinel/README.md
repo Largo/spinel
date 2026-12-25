@@ -538,8 +538,12 @@ with no TLS.
 
 With `sqlite3`, these are the three databases of ActiveRecord: the
 adapters `sqlite3`, `postgresql`, `mysql2` and `trilogy` of Rails 8.1
-connect, and run their statements as they do in CRuby. `test/db/README.md` tells how to
-check them against a server.
+connect, and run their statements as they do in CRuby. `test/db/README.md`
+tells how to check them against a server.
+
+The gem `bcrypt` runs where the `crypt(3)` of the platform makes bcrypt
+hashes (libxcrypt does): `bcrypt_ext`, the C extension that it requires, is
+a file of Fluxpinel over `String#crypt` (`lib/bcrypt_ext.rb`).
 
 A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
