@@ -172,15 +172,6 @@ compiles the rest. Such a build needs a call from the compiled part to
 a method of a class of the interpreter, which is a change of the
 runtime (`lib/`).
 
-Open problem: with the rouge gem on the machine, a document with
-syntax highlighting stops in the `interp` form and the `select` form.
-
-- kramdown loads rouge when the machine has it. The script names no
-  syntax highlighter, so its output is the same on each machine.
-- Cause: `lib/rouge/lexers/apple_script.rb` (line 316) makes a regexp
-  with more than 32 capture groups. The regexp engine of Spinel has a
-  limit of 32 groups (`RE_MAX_CAPTURES`, `lib/regexp/re_internal.h`).
-
 ## 5. The tests of Spinel
 
 `make regress` runs the tests of Spinel with the interpreter alone. The

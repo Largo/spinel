@@ -1529,6 +1529,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	printf 'require "optparse"\np require "rbconfig"\np require "rubygems"\nputs RbConfig::CONFIG["host_os"].empty?\n' > "$$tmp/rbc.rb"; \
 	$(SPINEL) --strict-require "$$tmp/rbc.rb" -o "$$tmp/rbc" >"$$tmp/rbc.out" 2>&1 && [ "$$("$$tmp/rbc" | tr '\n' ' ')" = "false false false " ] || \
 	  { echo "cli-opts-test: FAIL (--strict-require refused rbconfig or rubygems, which the parser splices; optparse requires rbconfig, #9441)"; sed -n 1,3p "$$tmp/rbc.out"; ok=0; }; \
+	printf 'require "fileutils"\np FileUtils.chown(Process.uid.to_s, nil, ARGV[0])\nbegin\n  FileUtils.chown("no-such-user-xyz", nil, ARGV[0])\nrescue ArgumentError => e\n  puts e.message\nend\n' > "$$tmp/fuo.rb"; \
+	$(SPINEL) --strict-require "$$tmp/fuo.rb" -o "$$tmp/fuo" >"$$tmp/fuo.out" 2>&1 && [ "$$("$$tmp/fuo" "$$tmp/fuo.rb" | tail -1)" = "can't find user for no-such-user-xyz" ] || \
+	  { echo "cli-opts-test: FAIL (--strict-require refused fileutils' own binding of the user database: its native_lib named etc, which the program does not require)"; sed -n 1,3p "$$tmp/fuo.out"; ok=0; }; \
 	incs=""; i=0; while [ $$i -lt 70 ]; do mkdir -p "$$tmp/roots/r$$i"; incs="$$incs -I $$tmp/roots/r$$i"; i=$$((i + 1)); done; \
 	echo 'puts "deep root"' > "$$tmp/roots/r69/deep_root.rb"; echo 'require "deep_root"' > "$$tmp/dr.rb"; \
 	$(SPINEL) $$incs "$$tmp/dr.rb" -o "$$tmp/dr" >"$$tmp/dr.out" 2>&1 && [ "$$("$$tmp/dr")" = "deep root" ] || \

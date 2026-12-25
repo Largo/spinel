@@ -524,6 +524,10 @@ Fluxpinel does not load: the require of the extension is a LoadError.
 `require "racc/parser"` then runs the parser of racc in Ruby, and
 `require "sqlite3"` fails.
 
+The gem `bcrypt` runs where the `crypt(3)` of the platform makes bcrypt
+hashes (libxcrypt does): `bcrypt_ext`, the C extension that it requires, is
+a file of Fluxpinel over `String#crypt` (`lib/bcrypt_ext.rb`).
+
 A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
 neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the
