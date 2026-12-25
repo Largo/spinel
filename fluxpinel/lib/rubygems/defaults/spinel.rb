@@ -6,6 +6,11 @@ require "fluxpinel/builtin_gems"
 # (rbconfig.rb of CRuby has this constant, and Bundler reads it)
 CROSS_COMPILING = nil unless defined?(CROSS_COMPILING)
 
+# The program loads rubygems.rb with `load`. It is a loaded feature from then
+# on, as in CRuby: a gem that requires "rubygems" does not run it again.
+file = $LOAD_PATH.map { |dir| File.join(File.expand_path(dir), "rubygems.rb") }.find { |path| File.file?(path) }
+$LOADED_FEATURES << file if file && !$LOADED_FEATURES.include?(file)
+
 module Gem
   # The default gems are the packages of spinel, one file for each.
   def self.default_specifications_dir = File.expand_path("../spinel/default", __dir__)

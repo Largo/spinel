@@ -982,6 +982,28 @@ int scalar_op_over_numbers(Compiler *c, int id) {
     if (repr_as_ty(c, av[i]) != TY_INT && repr_as_ty(c, av[i]) != TY_FLOAT) return 0;
   return 1;
 }
+/* Is `id` arithmetic on Integers and Floats whose leaves are literals and plain variable reads (`@hclk % 8`)? It
+   may raise, but allocates nothing that outlives it and runs no code, so an operand beside it that only reads a
+   variable needs no root and no order. (`**` may build a Rational or a big Integer on the way, and
+   --int-overflow=promote a big Integer in any operator.) */
+static int number_math_on_reads(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  id = nt_paren_single(nt, id);
+  TyKind t = repr_as_ty(c, id);
+  if (t != TY_INT && t != TY_FLOAT) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_IntegerNode || k == NK_FloatNode || k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode) return 1;
+  if (k != NK_CallNode || !scalar_op_over_numbers(c, id) || is_pow_op(nt_str(nt, id, "name"))) return 0;
+  int r = nt_ref(nt, id, "receiver"), ac = 0;
+  const int *av = call_args(nt, id, &ac);
+  return ac == 1 && comp_builtin_kind_reopen_mi(c, id, repr_as_ty(c, r), nt_str(nt, id, "name")) < 0 &&
+         number_math_on_reads(c, r) && number_math_on_reads(c, av[0]);
+}
+int index_needs_recv_held(Compiler *c, int recv, int idx) {
+  NodeKind k = nt_kind(c->nt, recv);
+  if ((k == NK_InstanceVariableReadNode || k == NK_LocalVariableReadNode) && !g_promote_mode && number_math_on_reads(c, idx)) return 0;
+  return operand_may_allocate(c, idx);
+}
 /* ...whose operand reaches no method of the program's: `1 << obj` runs
    obj.to_int and `1 | obj` obj.coerce, the calls the implicit-call table
    names, when the program defines one and the operand may be its object

@@ -295,6 +295,8 @@ void emit_strbuf_node_read(Compiler *c, int id, const char *sref, Buf *b);
    taken: the write, valued as that handle (codegen_expr.c) */
 int emit_strbuf_write_handle(Compiler *c, int v, Buf *b);
 int operand_may_allocate(Compiler *c, int id);
+/* must recv be held (rooted) across idx, the index of its element read? */
+int index_needs_recv_held(Compiler *c, int recv, int idx);
 /* Does boxing a value of type t make a new object (a Range of any kind,
    whose sp_box_* allocates)? */
 int range_boxes_new(TyKind t);

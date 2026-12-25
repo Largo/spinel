@@ -1,0 +1,23 @@
+20 mx2.example.test 300
+10 mx1.example.test 300
+["192.0.2.7", "192.0.2.8"]
+["2001:db8::1"]
+["192.0.2.7"]
+["hello", " world"]
+hello world
+ns.example.test root.example.test 1 2 3 4 5
+1 2 5060 sip.example.test
+a200 b200 c200 d200 e200 f200 g200 h200 i200 j200 k200 l200
+host.example.test
+0
+0
+1
+["192.0.2.7"]
+192.0.2.7
+DNS result has no information for nowhere.test
+DNS result has no information for nowhere.test
+["192.0.2.7", "192.0.2.8"]
+host.example.test
+0
+Resolv::ResolvError DNS resolv timeout: example.test
+timeout=-1 must be positive

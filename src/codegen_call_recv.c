@@ -1864,7 +1864,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (recv_never_nil(c, recv)) {
       /* (as [] below: an index that allocates beside a receiver the read makes) */
       Buf rb = {0};
-      if (operand_may_allocate(c, argv[0])) held = hold_recv_open(c, recv, rt, b, &rb);
+      if (index_needs_recv_held(c, recv, argv[0])) held = hold_recv_open(c, recv, rt, b, &rb);
       else rb = expr_buf(c, recv);
       buf_puts(b, "sp_PolyArray_get("); buf_puts(b, rb.p ? rb.p : "");
       free(rb.p);
@@ -1893,7 +1893,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          a narrowed boxed Array's copy: C leaves the operands' order to the
          compiler, and clang runs them left to right) */
       Buf rb = {0};
-      if (operand_may_allocate(c, argv[0])) held = hold_recv_open(c, recv, rt, b, &rb);
+      if (index_needs_recv_held(c, recv, argv[0])) held = hold_recv_open(c, recv, rt, b, &rb);
       else rb = expr_buf(c, recv);
       buf_printf(b, "sp_PolyArray_get%s(", recv_never_nil(c, recv) ? "" : "_m");
       buf_puts(b, rb.p ? rb.p : "");

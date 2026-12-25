@@ -785,6 +785,16 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
         return 1;
       }
     }
+    /* a String and an object with no to_str: the <=> of the object, turned round */
+    int lt = !strcmp(name, "<"), le = !strcmp(name, "<="), gt = !strcmp(name, ">"), ge = !strcmp(name, ">=");
+    if ((lt || le || gt || ge || !strcmp(name, "<=>")) && fx_is_string(r) && fx_is_fx_object(a) &&
+        !fx_is_string(sp_poly_check_str_box(a))) {
+      sp_RbVal c = fx_invcmp(r, a);
+      if (!(lt || le || gt || ge)) { *out = c; return 1; }
+      if (c.tag == SP_TAG_NIL) sp_poly_cmp_fail(r, a);
+      *out = sp_box_bool(lt ? c.v.i < 0 : le ? c.v.i <= 0 : gt ? c.v.i > 0 : c.v.i >= 0);
+      return 1;
+    }
     if (!strcmp(name, "<=>")) {
       /* a number asks the #coerce of an object, as its other operators do */
       sp_RbVal u;
