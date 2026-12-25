@@ -504,8 +504,10 @@ typedef struct {
 } FxSide;
 
 /* The side table is a list of chunks of FX_SIDE_CHUNK records, so that a
-   record never moves when the table grows. */
-#define FX_SIDE_BITS 16
+   record never moves when the table grows. A chunk is made at the first use of
+   one of its records: most methods of a large program never run, and their
+   nodes take no memory here. */
+#define FX_SIDE_BITS 5
 #define FX_SIDE_CHUNK ((uint32_t)1 << FX_SIDE_BITS)
 
 typedef struct {
@@ -524,8 +526,8 @@ typedef struct {
   uint32_t node_ids;     /* the last node id of all parses: each parse
                             continues the count of the one before */
   FxSide **side;         /* the side table: chunk i holds the records of the
-                            node ids from i << FX_SIDE_BITS */
-  uint32_t side_chunks;
+                            node ids from i << FX_SIDE_BITS, or is NULL */
+  uint32_t side_chunks;  /* the length of side */
   FxClass **classes;   /* Fluxpinel classes; classes[i] has cls_id FX_CLS_BASE + i */
   int nclasses, classes_cap;
   FxClass **builtins;  /* builtin classes made so far */
@@ -620,12 +622,15 @@ static void fx_park_restore(const FxPark *p) {
 }
 
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
+static FxSide *fx_side_chunk(uint32_t i);
 
 /* The record of the node n in the side table. */
 static inline FxSide *fx_side(const pm_node_t *n) {
   uint32_t id = n->node_id;
   if (__builtin_expect(id == 0 || id > L.node_ids, 0)) fx_side_broken(id);
-  return &L.side[id >> FX_SIDE_BITS][id & (FX_SIDE_CHUNK - 1)];
+  FxSide *chunk = L.side[id >> FX_SIDE_BITS];
+  if (__builtin_expect(!chunk, 0)) chunk = fx_side_chunk(id >> FX_SIDE_BITS);
+  return &chunk[id & (FX_SIDE_CHUNK - 1)];
 }
 
 /* The names that the fast calls answer, as Symbols (fx_ops_init, builtin.c) */
@@ -676,6 +681,16 @@ static int fx_fast_kind_on(sp_RbVal r);
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
+
+/* The body of a def, or NULL. A required file keeps the bodies of its larger
+   defs as source text only (fx_defs_drop, load.c), and the first use of one
+   parses it. Read the body here, and not from the node. */
+#define FX_DEF_DROPPED ((pm_node_flags_t)0x4000)   /* prism has no flag of a def node */
+static const pm_node_t *fx_def_body_parse(const pm_def_node_t *d);
+static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
+  if (__builtin_expect(d->base.flags & FX_DEF_DROPPED, 0)) return fx_def_body_parse(d);
+  return d->body;
+}
 static int fx_library_class(const FxClass *k);        /* load.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);

@@ -3983,11 +3983,14 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD sp_int sp_unbox_big_i(sp_RbVal v) {
   if (b && sp_bigint_fits_int(b)) return (sp_int)sp_bigint_to_int(b);
   sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
 }
-static SP_O0_INLINE sp_oint sp_unbox_oint(sp_RbVal v) {
+static SP_O0_INLINE sp_oint sp_unbox_oint_other(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return sp_oint_nil();
-  if (v.tag == SP_TAG_INT) return sp_oint_of(v.v.i);
   if (SP_UNLIKELY(v.tag == SP_TAG_BIGINT)) return sp_oint_of(sp_unbox_big_i(v));
   return sp_oint_of(sp_poly_to_i(v));
+}
+/* (the Integer inline: in a loop that reads one per element, the call was a good part of the read) */
+static SP_INLINE sp_oint sp_unbox_oint(sp_RbVal v) {
+  return SP_LIKELY(v.tag == SP_TAG_INT) ? sp_oint_of(v.v.i) : sp_unbox_oint_other(v);
 }
 static SP_O0_INLINE sp_ofloat sp_unbox_ofloat(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return sp_ofloat_nil();

@@ -346,7 +346,13 @@ static inline void sp_PolyArray_write_src(sp_RbVal *dst, int src_kind, sp_RbVal 
       if (use_memmove) memmove(dst, ((sp_PolyArray *)src.v.p)->data, sizeof(sp_RbVal) * (size_t)srcn);
       else memcpy(dst, ((sp_PolyArray *)src.v.p)->data, sizeof(sp_RbVal) * (size_t)srcn);
       break;
-    case SP_BUILTIN_INT_ARRAY:  { sp_IntArray *x = (sp_IntArray *)src.v.p; for (sp_int i = 0; i < srcn; i++) dst[i] = sp_IntArray_box_elem(x, i); break; }
+    case SP_BUILTIN_INT_ARRAY: {
+      sp_IntArray *x = (sp_IntArray *)src.v.p;
+      if (x->nilbits) { for (sp_int i = 0; i < srcn; i++) dst[i] = sp_IntArray_box_elem(x, i); break; }
+      const sp_int *restrict d = x->data + x->start;
+      for (sp_int i = 0; i < srcn; i++) dst[i] = sp_box_int(d[i]);
+      break;
+    }
     case SP_BUILTIN_SYM_ARRAY:  { sp_IntArray *x = (sp_IntArray *)src.v.p; for (sp_int i = 0; i < srcn; i++) dst[i] = sp_IntArray_elem_nil(x, i) ? sp_box_nil() : sp_box_sym((sp_sym)x->data[x->start + i]); break; }
     case SP_BUILTIN_FLT_ARRAY:  { sp_FloatArray *x = (sp_FloatArray *)src.v.p; for (sp_int i = 0; i < srcn; i++) dst[i] = sp_FloatArray_box_elem(x, i); break; }
     case SP_BUILTIN_STR_ARRAY:  { sp_StrArray *x = (sp_StrArray *)src.v.p; for (sp_int i = 0; i < srcn; i++) dst[i] = SP_SEBOX(x->data[i]); break; }
@@ -354,7 +360,18 @@ static inline void sp_PolyArray_write_src(sp_RbVal *dst, int src_kind, sp_RbVal 
     default: dst[0] = src; break;
   }
 }
+/* Equal-length replacement by an Array of Integers inside a: optcarrot's `@bg_pixels[x, 8] = row`, once per tile */
+static inline int sp_PolyArray_splice_ints(sp_PolyArray *a, sp_int start, sp_int len, sp_RbVal src) {
+  if (src.tag != SP_TAG_OBJ || src.cls_id != SP_BUILTIN_INT_ARRAY || !src.v.p || !a || a->frozen) return 0;
+  const sp_IntArray *x = (const sp_IntArray *)src.v.p;
+  if (x->nilbits || len != x->len || len <= 0 || start < 0 || start > a->len - len) return 0;
+  const sp_int *restrict s = x->data + x->start;
+  sp_RbVal *restrict d = a->data + start;
+  for (sp_int i = 0; i < len; i++) d[i] = sp_box_int(s[i]);
+  return 1;
+}
 void sp_PolyArray_splice(sp_PolyArray*a,sp_int start,sp_int len,sp_RbVal src){ src = sp_arr_res(src);
+  if (sp_PolyArray_splice_ints(a, start, len, src)) return;
   if (SP_UNLIKELY(!a)) sp_nil_recv("[]=");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;}
   sp_int alen=a->len,s=start;
