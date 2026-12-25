@@ -4,5 +4,7 @@ true
 loaded fx_one
 loaded fx/two
 loaded fx_other
+locked 1.0.0
 loaded fx_dev
+:gem
 unbundled

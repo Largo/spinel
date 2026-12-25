@@ -11,6 +11,8 @@ Dir.mktmpdir do |dir|
     gem "fx_named", require: "fx_other"
     gem "fx_mri", platforms: %i[ mri windows ]
     gem "fx_missing"
+    gem "csv"
+    gem "fx_locked"
     group :development, :test do
       gem "fx_dev"
     end
@@ -24,10 +26,24 @@ Dir.mktmpdir do |dir|
     File.write("#{dir}/lib/#{f}.rb", "puts 'loaded #{f}'\n")
   end
   $LOAD_PATH.unshift("#{dir}/lib")
+  # a gem directory: csv, which spinel has a package for, and two versions
+  # of fx_locked, the older one in Gemfile.lock
+  { "csv-9.9.9" => "module CSV; FX = :gem; end", "fx_locked-1.0.0" => "puts 'locked 1.0.0'",
+    "fx_locked-2.0.0" => "puts 'locked 2.0.0'" }.each do |gem, src|
+    Dir.mkdir("#{dir}/gems") unless File.directory?("#{dir}/gems")
+    Dir.mkdir("#{dir}/gems/#{gem}")
+    Dir.mkdir("#{dir}/gems/#{gem}/lib")
+    File.write("#{dir}/gems/#{gem}/lib/#{gem[/\A[a-z_]+/]}.rb", src + "\n")
+  end
+  File.write("#{dir}/Gemfile.lock", "GEM\n  remote: https://rubygems.org/\n  specs:\n    csv (9.9.9)\n    fx_locked (1.0.0)\n      fx_one (>= 1)\n\nPLATFORMS\n  ruby\n")
+  ENV["GEM_HOME"] = dir
+  ENV["GEM_PATH"] = dir
   ENV["BUNDLE_GEMFILE"] = "#{dir}/Gemfile"
   p require("bundler/setup")
   p Bundler.root.to_s == dir
   p Bundler::ORIGINAL_ENV.is_a?(Hash)
   Bundler.require(:default, :development)
+  require "csv"
+  p CSV::FX
   Bundler.with_unbundled_env { puts "unbundled" }
 end

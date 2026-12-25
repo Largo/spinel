@@ -2,8 +2,10 @@
 # finds the newest version of a gem in GEM_HOME and GEM_PATH by itself.
 # So `require "bundler/setup"` has nothing to set up, and
 # `Bundler.require` reads the Gemfile only for the names of the gems and
-# their groups, and requires each one. It does not read Gemfile.lock and
-# does not check a version.
+# their groups, and requires each one. `Bundler.setup` puts a gem before a
+# package of spinel of the same name, and takes the version of
+# Gemfile.lock where two are installed. It resolves nothing and reports
+# no missing gem.
 module Bundler
   class GemfileNotFound < StandardError; end
   class GemNotFound < StandardError; end
@@ -106,14 +108,76 @@ module Bundler
       @definition ||= Dsl.new.eval_gemfile(default_gemfile)
     end
 
+    # Gems whose C part spinel has itself: the package of spinel stays
+    # the one a require finds, whatever the Gemfile says.
+    BUILTIN_GEMS = %w[
+      bigdecimal cgi date digest erb etc fcntl ffi fiddle io-console json nokogiri openssl pathname
+      prism psych pty racc sqlite3 stringio strscan syslog zlib
+    ].freeze
+
+    # `require` finds a gem by itself, in its newest version and after
+    # the packages of spinel. Two cases need a lib directory at the front
+    # of $LOAD_PATH: a gem the Gemfile names that spinel has a package for
+    # (csv), so that the gem wins as under Bundler, and a gem that
+    # Gemfile.lock holds at a version that is not the newest one installed.
     def setup(*_groups)
+      return self if @setup
+      @setup = true
+      dirs = []
+      definition.dependencies.each do |dep|
+        next if BUILTIN_GEMS.include?(dep.name)
+        next unless dep.platforms.empty? || !(dep.platforms & RUBY_PLATFORMS).empty?
+        versions = installed(dep.name)
+        next if versions.empty?
+        dir = versions.find { |v| v[0] == locked_versions[dep.name] } || versions.first
+        dirs << dir[1] unless dir[2]
+      end
+      locked_versions.each do |name, version|
+        next if BUILTIN_GEMS.include?(name)
+        versions = installed(name)
+        next if versions.empty? || versions.first[0] == version
+        dir = versions.find { |v| v[0] == version }
+        dirs << dir[1] if dir
+      end
+      dirs = dirs.uniq - $LOAD_PATH
+      $LOAD_PATH.unshift(*dirs)
       self
+    end
+
+    # The versions of Gemfile.lock by the name of the gem, or none with
+    # no such file.
+    def locked_versions
+      @locked_versions ||= begin
+        lock = "#{default_gemfile}.lock"
+        versions = {}
+        if File.file?(lock)
+          File.foreach(lock) do |line|
+            versions[$1] = $2 if line =~ /\A {4}(\S+) \(([^-)\s]+)[^)]*\)\s*\z/
+          end
+        end
+        versions
+      end
+    end
+
+    # The installed versions of a gem, the newest first: the version, the
+    # lib directory, and whether the gem has a C extension.
+    def installed(name)
+      found = []
+      Gem.path.each do |root|
+        Dir.glob("#{root}/gems/#{name}-[0-9]*").each do |dir|
+          version = File.basename(dir)[(name.length + 1)..][/\A[0-9][0-9A-Za-z.]*/]
+          next unless File.directory?("#{dir}/lib")
+          found << [version, "#{dir}/lib", File.directory?("#{dir}/ext")]
+        end
+      end
+      found.sort { |a, b| Gem::Version.new(b[0]) <=> Gem::Version.new(a[0]) }
     end
 
     def require(*groups)
       groups = groups.map(&:to_sym)
       groups = [:default] if groups.empty?
       groups |= [:default]
+      setup
       definition.dependencies.each do |dep|
         next if (dep.groups & groups).empty?
         next unless dep.platforms.empty? || !(dep.platforms & RUBY_PLATFORMS).empty?
