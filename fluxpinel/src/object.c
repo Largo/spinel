@@ -1193,7 +1193,8 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   fx_class_set_name(k, fx_name_dup(sp_sprintf("#<Class:#<%s:0x%016llx>>", base->name,
                                             (unsigned long long)(uintptr_t)v.v.p)));
   k->singleton = 1;
-  if (sp_poly_is_array_kind(v.cls_id) || v.cls_id == SP_BUILTIN_POLY_POLY_HASH) fx_fast_singletons++;
+  if (sp_poly_is_array_kind(v.cls_id) || v.cls_id == SP_BUILTIN_POLY_POLY_HASH || v.cls_id == SP_BUILTIN_STRBUF)
+    fx_fast_singletons++;
   if (!fx_singletons) fx_singletons = sp_PolyArray_new();
   sp_PolyArray_push(fx_singletons, v);
   sp_PolyArray_push(fx_singletons, fx_class_box(k));
@@ -5699,6 +5700,14 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     SP_GC_ROOT_RBVAL(obj);
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
+      /* every test before this line let the call go: the next one with as many arguments starts here (fx_new_plain) */
+      const sp_sym snew = sp_sym_intern("new");
+      if (!blk && !lazy && !k->native && k->cls_id >= FX_CLS_BASE &&
+          !fx_find_smethod(k, snew) && !fx_undef_hides(r, snew) && !fx_undef_in(fx_class_of(r), snew, 0)) {
+        k->new_gen = fx_methods_gen;
+        k->new_argc = argc;
+        k->new_init = init;
+      }
       if (init) {
         fx_invoke_b(init, obj, argc, argv, blk);
         if (L.ctl == FX_CTL_NONE && fx_queue_kind(k) == 9) fx_queue_inner(obj);   /* raises when no super ran */
@@ -5999,7 +6008,14 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = r;
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "===")) { *out = sp_box_bool(fx_is_a(argv[0], k)); return 1; }
+  if (argc == 1 && !strcmp(name, "===")) {
+    /* no test before this line took the call: the next one is answered by fx_fast_call */
+    const sp_sym eqq = sp_sym_intern("===");
+    if (k == fx_class_value(r) && !fx_find_smethod(k, eqq) && !fx_undef_hides(r, eqq) && !fx_undef_in(fx_class_of(r), eqq, 0))
+      k->eqq_gen = fx_methods_gen;
+    *out = sp_box_bool(fx_is_a(argv[0], k));
+    return 1;
+  }
   if (argc == 1 && (!strcmp(name, "==") || !strcmp(name, "equal?"))) {
     *out = sp_box_bool(fx_class_value(argv[0]) == k);
     return 1;
