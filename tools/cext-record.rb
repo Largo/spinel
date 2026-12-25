@@ -45,6 +45,10 @@ module CextRecord
   # recorder's define: a source that tests it registers the same methods in
   # the same order in both, which is what binds a method to its function.
   RECORD_DEFINES = ["-DSP_CEXT_RECORDER"].freeze
+  # CRuby's own headers make an extension use GNU C (strncasecmp, M_PI). Not
+  # the compiler's default: in C23 `VALUE (*)()` takes no arguments. A -std of
+  # the extension's own comes later and wins.
+  C_STD = "-std=gnu17"
   # The runtime names the layout its inline accessors read by this symbol.
   DIRECT_ABI = /\Asp_cext_direct_abi_[0-9]+\z/
   # What the inline accessors read of the runtime besides the API's functions.
@@ -542,8 +546,9 @@ module CextRecord
   end
 
   def validate_flags(flags)
-    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|99|11|17|18|23)|-O[0-3sg]|-g(?:gdb)?[0-3]?|-pipe|-pthread|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|no-strict-aliasing|no-strict-overflow|wrapv|no-omit-frame-pointer|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
-    raise Refusal, "unsupported C extension compiler flag" unless flags.all? { |flag| flag.match?(safe) }
+    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|9x|99|1x|11|17|18|2x|23)|-O(?:[0-3sg]|fast)?|-m(?:arch|tune|cpu|fpu|float-abi)=[A-Za-z0-9_.+-]+|-m(?:no-)?(?:sse|sse2|sse3|ssse3|sse4|sse4\.1|sse4\.2|avx|avx2|aes|pclmul|popcnt|bmi|bmi2|f16c|fma|crc32|sha|neon|mmx|lzcnt)|-m64|-g(?:gdb)?[0-3]?|-pipe|-pthread|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|(?:no-)?strict-aliasing|(?:no-)?strict-overflow|wrapv|(?:no-)?omit-frame-pointer|(?:no-)?unroll-loops|(?:no-)?inline-functions|inline-limit=[0-9]+|(?:no-)?tree-vectorize|(?:no-)?stack-protector|no-plt|no-semantic-interposition|(?:un)?signed-char|exceptions|(?:no-)?asynchronous-unwind-tables|(?:function|data)-sections|diagnostics-[A-Za-z0-9_=-]+|gnu89-inline|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
+    unknown = flags.reject { |flag| flag.match?(safe) }
+    raise Refusal, "unsupported C extension compiler flag #{unknown.first}" unless unknown.empty?
     flags
   end
 
@@ -690,8 +695,8 @@ module CextRecord
     raise Refusal,'native initializer imports require explicit libraries' if !init_imports.empty? && (libs.nil? || libs.empty?)
     Dir.mktmpdir("spinel-cext-record-") do |dir|
       runtime = runtime_symbols(threaded)
-      flags = ["-std=c11", "-O2", *RECORD_DEFINES, "-I#{ROOT}/include", *cflags]
-      ship = ["-std=c11", "-O2", *ship_defines(runtime), "-I#{ROOT}/include", *cflags]
+      flags = [C_STD, "-O2", *RECORD_DEFINES, "-I#{ROOT}/include", *cflags]
+      ship = [C_STD, "-O2", *ship_defines(runtime), "-I#{ROOT}/include", *cflags]
       if threaded
         flags += ["-DSP_THREADS", "-ftls-model=initial-exec"]
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]

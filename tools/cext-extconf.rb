@@ -1,4 +1,5 @@
-# Read mkmf's flags; the host CRuby configures, Spinel compiles the extension.
+# Read mkmf's flags; the host CRuby configures (tools/cext/extconf-spinel.rb),
+# Spinel compiles the extension.
 require 'fileutils'
 require 'digest'
 require 'open3'
@@ -9,6 +10,25 @@ require 'json'
 module CextExtconf
   class Refusal < StandardError; end
   module_function
+
+  PRELOAD = 'tools/cext/extconf-spinel.rb'
+
+  # What mkmf's tests compile and link with: Spinel's headers, and a library
+  # with the names of the runtime's part of the API. (The runtime itself links
+  # only into a program the compiler made.)
+  def environment(dir, cc)
+    runtime = CextRecord.runtime_symbols(false)
+    functions = CextRecord.runtime_symbols(false, functions: true).grep(CextRecord::API_NAMES)
+    source = File.join(dir, 'spinel-api.c')
+    data = runtime.grep(CextRecord::API_NAMES) - functions
+    File.write(source, functions.sort.map { |name| "void #{name}(void) {}\n" }.join + data.sort.map { |name| "void *#{name}[4];\n" }.join)
+    object = File.join(dir, 'spinel-api.o')
+    library = File.join(dir, 'libspinel-api.a')
+    CextRecord.command(*Shellwords.split(cc), '-w', '-fno-builtin', '-c', source, '-o', object)
+    CextRecord.command('ar', 'rcs', library, object)
+    {'CC' => cc, 'SPINEL_CEXT_INCLUDE' => File.join(CextRecord::ROOT, 'include'), 'SPINEL_CEXT_LIBRARY' => library,
+     'SPINEL_CEXT_DEFINES' => CextRecord.ship_defines(runtime).join(' ')}
+  end
 
   def configure(root, cache:, cc:)
     scripts = Dir.glob(File.join(root, 'ext/**/extconf.rb')).sort
@@ -21,6 +41,9 @@ module CextExtconf
       File.file?(path) && !relative.split('/').any? { |part| %w[.git build .spin].include?(part) } && !path.start_with?(File.expand_path(cache) + '/')
     end.sort
     bytes = out.b + cc.b
+    sdk = [PRELOAD, 'include/ruby.h', 'lib/sp_cext_api.c', 'lib/sp_cext_bridge.c'].map { |path| File.join(CextRecord::ROOT, path) }
+    sdk.concat(Dir.glob(File.join(CextRecord::ROOT, 'include/ruby/*.h')).sort)
+    sdk.each { |path| bytes << File.binread(path) << "\0" if File.file?(path) }
     files.each { |path| bytes << path.delete_prefix(root).b << "\0" << File.binread(path) << "\0" }
     key = Digest::SHA256.hexdigest(bytes)
     FileUtils.mkdir_p(cache)
@@ -40,7 +63,9 @@ module CextExtconf
       end
       unless complete
         scratch = Dir.mktmpdir('extconf-', cache)
+        api = Dir.mktmpdir('extconf-api-')
         begin
+          env = environment(api, cc)
           files.each do |path|
             destination = File.join(scratch, path.delete_prefix(root + '/'))
             FileUtils.mkdir_p(File.dirname(destination))
@@ -48,7 +73,7 @@ module CextExtconf
           end
           scripts.each do |script|
             copied = File.join(scratch, script.delete_prefix(root + '/'))
-            output, errors, configured = Open3.capture3({'CC' => cc}, ruby, File.basename(copied), '--use-system-libraries', chdir: File.dirname(copied))
+            output, errors, configured = Open3.capture3(env, ruby, '-r', File.join(CextRecord::ROOT, PRELOAD), File.basename(copied), '--use-system-libraries', chdir: File.dirname(copied))
             raise Refusal, "extconf failed: #{output}#{errors}; provide [cext.*] in spin.toml" unless configured.success?
             recipe(File.join(File.dirname(copied), 'Makefile'))
           end
@@ -64,6 +89,7 @@ module CextExtconf
           FileUtils.rm_rf(target) if File.exist?(target)
           File.rename(scratch, target)
         ensure
+          FileUtils.rm_rf(api)
           FileUtils.rm_rf(scratch) if File.exist?(scratch)
         end
       end
@@ -120,6 +146,7 @@ module CextExtconf
       end
     end.uniq
     raise Refusal, 'extconf did not name its C sources' if sources.empty? || sources.any? { |path| !CextRecord.source?(path) }
+    spinel = CextRecord.ship_defines(CextRecord.runtime_symbols(false))
     ruby_dirs = %w[hdrdir rubyhdrdir arch_hdrdir rubyarchhdrdir].map { |key| File.expand_path(get.call(key), dir) }.uniq
     words = Shellwords.split(%w[INCFLAGS CPPFLAGS CFLAGS].map { |key| get.call(key) }.join(' '))
     flags = []
@@ -142,7 +169,9 @@ module CextExtconf
         index += 1
         # mkmf's stdbool preinclude is redundant with the restricted ruby.h.
         raise Refusal, 'extconf preincluded headers require an explicit [cext.*] recipe' unless words[index] == 'stdbool.h'
-      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f') || word == '-pipe' || word == '-pthread'
+      elsif spinel.include?(word)
+        # (the recorder and the archive's compile give their own)
+      elsif word.start_with?('-D', '-U', '-std=', '-O', '-W', '-g', '-f', '-m') || word == '-pipe' || word == '-pthread'
         flags << word
       elsif word.match?(/\A-l[A-Za-z0-9_.+-]+\z/)
         # mkmf links with CFLAGS too, so CRuby links a library named there (blurhash's `$CFLAGS += ' -lm'`).

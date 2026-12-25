@@ -46170,11 +46170,21 @@ static void kwb_drop_orphan(Compiler *c, LowerCtx *lc, int orphan) {
   if (lc->check) lower_check_unreachable(c, lc, "desugar_builtin_kwsplat", orphan);
   nt_subtree_blank((NodeTable *)c->nt, orphan);
 }
+/* Is `nm` the new name of an alias or alias_method of the program? */
+static int kwb_aliased(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) if (lit_name_is(nt, nt_ref(nt, a, "new_name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    int an;
+    const int *av = nt_call_args(nt, call, &an);
+    if (an == 2 && kwb_is(nt_str(nt, call, "name"), "alias_method") && lit_name_is(nt, av[0], nm)) return 1;
+  }
+  return 0;
+}
 int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int orow = nt_kind(nt, id) == NK_CallNode ? kwo_row(nt_str(nt, id, "name")) : -1;
   for (int i = 0; orow >= 0 && i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), kwo_rows[orow][0])) orow = -1;
-  if (orow >= 0 && kwo_leaves(nt, id)) kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwo_rows[orow], NULL, NULL));
+  if (orow >= 0 && kwo_leaves(nt, id) && !kwb_aliased(nt, kwo_rows[orow][0])) kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwo_rows[orow], NULL, NULL));
   int trow = nt_kind(nt, id) == NK_CallNode ? kwt_row(c, lc, id) : -1;
   if (trow >= 0) {
     kwb_drop_orphan(c, lc, kwb_optional_split(c, id, kwt_rows[trow], &kwt_arity[trow], NULL));
@@ -46184,7 +46194,7 @@ int desugar_builtin_kwsplat_at(Compiler *c, LowerCtx *lc, int id) {
   for (int i = 0; row >= 0 && i < lc->nids; i++) if (kwb_is(nt_str(nt, lc->ids[i], "name"), kwb_rows[row][0])) row = -1;
   int an = row >= 0 ? nt_ref(nt, id, "arguments") : -1, n = 0, en = 0, args[16];
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
-  if (n < 1 || n > 16 || nt_argv_kwh(nt, av, n) < 0) return 0;
+  if (n < 1 || n > 16 || nt_argv_kwh(nt, av, n) < 0 || kwb_aliased(nt, kwb_rows[row][0])) return 0;
   for (int i = 0; i < n; i++) args[i] = av[i];
   const int *el = nt_arr(nt, args[n - 1], "elements", &en);
   int lit = -1;

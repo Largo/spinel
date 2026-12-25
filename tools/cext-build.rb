@@ -78,14 +78,14 @@ module CextBuild
       defines << shipped
       [CextRecord::RECORD_DEFINES, shipped].each do |define|
         recipe.fetch('sources').each do |source|
-          deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, ['-std=c11', *define, "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
+          deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, [CextRecord::C_STD, *define, "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
           # a continuation ends in CRLF on Windows (the C compiler's output is
           # read as bytes there), and a backslash-CR would split as a file "\r"
           inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
         end
       end
     end
-    inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*')].select { |p| File.file?(p) })
+    inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*.{c,h}')].select { |p| File.file?(p) })
     inputs << File.join(CextRecord::ROOT, 'lib/sp_cext_api.c')
     inputs.concat(%w[cext-build.rb cext-record.rb cext-extconf.rb].map { |name| File.join(CextRecord::ROOT, 'tools', name) })
     inputs.concat(recipe.fetch('libs').select { |p| File.file?(p) })
