@@ -1,0 +1,18 @@
+18:0.123456e3
+ASCII-8BIT
+true
+9:-0.12e-3
+9:0.1e31
+9:0.0
+36:0.123456789012345678905e20
+9:Infinity
+-Infinity
+true
+0.1e1
+18:0.123456e3
+load failed: invalid character in the marshaled string
+invalid value for BigDecimal(): ""
+invalid value for BigDecimal(): ""
+invalid value for BigDecimal(): ""
+0.1e1
+no implicit conversion of Integer into String

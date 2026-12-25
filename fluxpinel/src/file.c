@@ -401,7 +401,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
                                      "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
                                      "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?",
-                                     NULL };
+                                     "split", NULL };
   int is_one = 0;
   for (int i = 0; argc == 1 && one[i]; i++)
     if (FX_IS(one[i])) is_one = 1;
@@ -442,6 +442,15 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     if (FX_IS("basename")) { *out = sp_box_str_new(sp_file_basename(path)); return 1; }
     if (FX_IS("dirname")) { *out = sp_box_str_new(sp_file_dirname(path)); return 1; }
     if (FX_IS("extname")) { *out = sp_box_str_new(sp_file_extname(path)); return 1; }
+    /* File.split: the dirname and the basename */
+    if (FX_IS("split")) {
+      sp_PolyArray *pair = sp_PolyArray_new();
+      SP_GC_ROOT(pair);
+      sp_PolyArray_push(pair, sp_box_str_new(sp_file_dirname(path)));
+      sp_PolyArray_push(pair, sp_box_str_new(sp_file_basename(path)));
+      *out = sp_box_poly_array(pair);
+      return 1;
+    }
     /* File.path: the path of a String or of a value with to_path, as a new String */
     if (FX_IS("path")) { *out = sp_box_str_new(sp_str_dup(path)); return 1; }
     /* the times of a stat of the path (Errno::ENOENT for no file) */
@@ -1636,7 +1645,7 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
                                        "absolute_path?", "pipe", "select", "copy_stream", "setuid?", "setgid?", "sticky?", "owned?",
                                        "grpowned?", "readable_real?", "writable_real?", "executable_real?",
-                                       "world_readable?", "world_writable?", NULL };
+                                       "world_readable?", "world_writable?", "split", NULL };
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0) return 0;
   const char *const *list = !strcmp(k->name, "File") ? names : !strcmp(k->name, "Dir") ? fx_dir_names : NULL;

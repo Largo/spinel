@@ -66,8 +66,9 @@ class Delegator
     __getobj__ <=> other
   end
 
-  def hash
-    __getobj__.hash
+  # (CRuby's Delegator has no hash of its own: the call goes on with its arguments)
+  def hash(*args, &block)
+    __getobj__.hash(*args, &block)
   end
 
   def ==(obj)

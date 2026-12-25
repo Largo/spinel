@@ -12,7 +12,7 @@
 /* A builtin method is found by its name, in tests one after the other. Most
    of them fail at the first letter, so the test of it is here, before the
    call. */
-static inline int fx_strcmp(const char *a, const char *b) {
+static inline __attribute__((always_inline)) int fx_strcmp(const char *a, const char *b) {
   const int d = (int)(unsigned char)a[0] - (int)(unsigned char)b[0];
   return d ? d : (strcmp)(a, b);
 }
@@ -94,6 +94,8 @@ typedef struct {
                                  (Method#original_name); FX_NO_SYM for a method of its own name */
   unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
                                  definition (an alias, a module_function copy); NULL for another kind */
+  unsigned char plain_params; /* FX_M_DEF: 1 when the parameters are required ones with plain names and
+                                 nothing more, 2 when they are not; 0 not known yet (fx_invoke_at) */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
@@ -184,6 +186,12 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  unsigned new_gen;                 /* fx_methods_gen when `new` with new_argc arguments and no
+                                       block was found to be the plain one: fx_cext_allocate, then
+                                       new_init (fx_new_plain); 0 never hits */
+  int new_argc;
+  unsigned eqq_gen;                 /* fx_methods_gen when k === x was found to be the plain one: fx_is_a */
+  FxMethod *new_init;               /* the initialize of the program, or NULL */
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
                                        the kind of a subclass of one (fx_queue_kind) */
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
@@ -462,9 +470,17 @@ typedef struct FxSrcLink {
 /* The record of a call node: the shape of its arguments, and the method
    that the last call on an object of the program found. */
 typedef struct {
-  uint8_t ready;    /* dyn and fwd are set */
-  uint8_t dyn;      /* fx_args_dynamic of the arguments */
-  uint8_t fwd;      /* fx_has_forwarding of the arguments */
+  uint8_t ready : 1;    /* the bits after it are set, but on_class */
+  uint8_t dyn : 1;      /* fx_args_dynamic of the arguments */
+  uint8_t fwd : 1;      /* fx_has_forwarding of the arguments */
+  uint8_t lean : 1;     /* the call takes fx_call_lean: a fixed count of at most 3
+                           arguments, with no keywords, no block and no `&.`,
+                           and a name that is not special */
+  uint8_t special : 1;  /* the name is one that fx_call answers from the frame of
+                           the call (fx_call_special): any other name skips
+                           those arms */
+  uint8_t on_class : 1; /* cls_id is the class that is the receiver itself, and
+                           m its singleton method (fx_call_on_class) */
   int cls_id;       /* the class id of the last object of the program that
                        the call took as its receiver or self */
   int no_using;     /* L.nusing when no refinement was active at the call:
@@ -480,6 +496,9 @@ typedef struct {
     FxCallCache call;   /* a call node */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
+    uint32_t local;     /* a read, a write or an operator write of a local
+                           variable, or a required parameter: the index of
+                           its slot plus 1 (fx_local_c); 0 for none yet */
   };
 } FxSide;
 
@@ -608,6 +627,14 @@ static inline FxSide *fx_side(const pm_node_t *n) {
   return &L.side[id >> FX_SIDE_BITS][id & (FX_SIDE_CHUNK - 1)];
 }
 
+/* The names that the fast calls answer, as Symbols (fx_ops_init, builtin.c) */
+static struct {
+  int ready;
+  sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
+    length, bang, nilp, emptyp, first, last, keyp, pushw,
+    newm, isap, kindp, equalp, has_keyp, includep, memberp, del, bytesize, getbyte, setbyte, startp, endp, cmp,
+    succ, pred, pos, pow, each, each_wi, map, select, reject, times, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift;
+} fx_ops;
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
 static sp_RbVal fx_send_b(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -644,6 +671,8 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
 static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVal *out);
 static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out);
+static int fx_fast_kind_on(sp_RbVal r);
+static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static int fx_library_class(const FxClass *k);        /* load.c */
@@ -743,6 +772,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   do {                                                                                 \
     if (fx_lock_depth()) { stmt; } else FX_LOCKED(stmt);                               \
   } while (0)
+/* time.c: whether v responds to name, private methods too */
+static int fx_responds(sp_RbVal v, const char *name);
 /* iter.c: Method values */
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);
