@@ -14356,9 +14356,10 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
         (repr_as_ty(c, argv[0]) == TY_RANGE ||
          (nt_kind(nt, argv[0]) == NK_RangeNode))) {
       /* md[range]: the groups over that index range (#2532) */
-      int t = ++g_tmp;
-      buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
-      buf_printf(b, "; sp_MatchData_aref_range(%s, _t%d.first, _t%d.last, (int)_t%d.excl); })", r, t, t, t);
+      /* the receiver first: an endpoint that matches replaces `$~` */
+      int t = ++g_tmp, tm = ++g_tmp;
+      buf_printf(b, "({ sp_MatchData *_t%d = %s; SP_GC_ROOT(_t%d); sp_Range _t%d = sp_range_ix(", tm, r, tm, t); emit_expr(c, argv[0], b); buf_puts(b, ")");
+      buf_printf(b, "; sp_MatchData_aref_range(_t%d, _t%d.first, _t%d.last, (int)_t%d.excl); })", tm, t, t, t);
     }
     else if (sp_streq(name, "[]") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && nt_ref(nt, argv[0], "expression") >= 0 &&
              repr_of(c, id).kind == RK_BOXED) {

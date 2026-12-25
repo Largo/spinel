@@ -38,6 +38,9 @@ typedef struct {
 #define FX_SEQ_WALK(s) \
   FX_HASH_WALK(fx_walk_mark_, (s).hash); \
   if ((s).hash) { (s).mark = fx_walk_mark_; (s).len0 = (s).hash->len; }
+/* The walk is over, or the method reads a copy of the elements: what runs
+   after (the fallback of find, the block of a sort) can add a key. */
+#define FX_SEQ_WALK_END(s) do { if ((s).mark >= 0) { sp_poly_recur_pop((s).mark); (s).mark = -1; } } while (0)
 
 /* The place of the next entry of the walk m of h, or -1 at its end. len0 is
    the size of h when the walk began: a block that adds a key is an error. */
@@ -164,7 +167,12 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
   if (s->hash) {
     if (s->mark >= 0) {
       s->i = fx_hash_walk_next(s->hash, s->mark, s->len0);
-      if (s->i < 0) { s->i = INT64_MAX - 1; return 0; }
+      if (s->i < 0) {
+        /* the end of the walk ends its frame */
+        FX_SEQ_WALK_END(*s);
+        s->i = INT64_MAX - 1;
+        return 0;
+      }
     } else if (s->i >= SP_HLEN(s->hash)) return 0;
     sp_int slot = s->hash->order[s->i++];
     *v = fx_pair(s->hash->keys[slot], s->hash->vals[slot]);
@@ -709,6 +717,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && FX_IS("reverse_each")) {
+    FX_SEQ_WALK_END(s);
     acc = fx_seq_array(r);
     for (sp_int i = acc->len - 1; i >= 0; i--) {
       fx_y1(blk, acc->data[i]);
@@ -843,6 +852,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (FX_IS("sort_by") || FX_IS("sort"))) {
+    FX_SEQ_WALK_END(s);
     acc = fx_seq_array(r);
     sp_PolyArray *keys = NULL;
     SP_GC_ROOT(keys);

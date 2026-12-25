@@ -31,3 +31,4 @@ puts Doc.new("abba").upcase_all(/b/), Doc.new("abba").swap
 p "ab\u00e9_1".scan(/\p{XID_Start}/), "a1_\u00b7-".scan(/\p{XIDC}/)
 p "_1\u2118".scan(/\p{XIDS}/), "a b".scan(/\P{XID_Continue}/)
 p "a\u200bb\u00adc\ufe0f".gsub(/\p{Default_Ignorable_Code_Point}/, ""), "a\u200b".match?(/\p{DI}/), "a".match?(/\p{DI}/)
+/(a)(b)/ =~ "ab"; p $~[((/(x)(y)/ =~ "xy"); 1)..2]

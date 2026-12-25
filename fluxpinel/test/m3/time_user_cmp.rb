@@ -19,3 +19,20 @@ p t.between?(t,w)
 p w>t
 p [w,t].min.equal?(t), [w,t].sort.first.equal?(t)
 begin; t < 3; rescue => e; p e.class, e.message; end
+# between? and clamp go by <=> alone, stop at the lower bound, and take a
+# <=> that answers a Float; the same object is == with no call
+class Time
+  def <(o); false; end
+  def cmp3(o)
+    raise "upper asked" if W === o ? false : (to_i == 0 && o.to_i == 2)
+    $nil_cmp ? nil : cmp2(o)&.to_f
+  end
+  alias_method :<=>, :cmp3
+end
+a, lo, hi = Time.at(0), Time.at(1), Time.at(2)
+p a.between?(lo, hi), a.clamp(lo, hi) == lo, lo.between?(a, hi), hi.clamp(a, lo) == lo, lo.clamp(lo, hi).equal?(lo)
+p lo <= hi, hi > lo, lo >= hi, lo == Time.at(1), lo != Time.at(1), lo == hi
+begin; lo.clamp(hi, lo); rescue ArgumentError => e; puts e.message; end
+$nil_cmp = true
+p lo == lo, lo != lo, lo == Time.at(1)
+begin; lo > hi; rescue ArgumentError => e; puts e.message; end
