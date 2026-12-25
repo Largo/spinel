@@ -452,7 +452,7 @@ VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
     return sent(v,id);
 }
 VALUE rb_apply(VALUE v, ID id, VALUE args) { (void)v;(void)id;(void)args;DENIED("rb_apply"); }
-VALUE rb_const_get(VALUE value,ID id) {
+static VALUE constant_in(VALUE value,ID id) {
     const char *name=rb_id2name(id);constant_name(name);
     Binding *existing=binding(value,name);
     if(existing)return existing->value;
@@ -466,7 +466,9 @@ VALUE rb_const_get(VALUE value,ID id) {
     event("reference",value);field("path",full);end();
     return (VALUE)reference;
 }
-VALUE rb_const_get_at(VALUE value,ID id) { return rb_const_get(value,id); }
+/* a module's lookup goes on in Object, and Kernel has no constant of its own */
+VALUE rb_const_get(VALUE value,ID id) { return constant_in(value==rb_mKernel ? rb_cObject : value,id); }
+VALUE rb_const_get_at(VALUE value,ID id) { return constant_in(value,id); }
 /* From the extension's own definitions and the builtins it knows, never from
  * the program's Ruby: the run-time bridge answers from the same facts, so
  * both runs of Init take the same path and define the same things. */
