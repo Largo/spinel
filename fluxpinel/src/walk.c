@@ -2645,7 +2645,7 @@ static SP_NOINLINE sp_RbVal fx_call_read(FxFrame *f, const pm_call_node_t *c, Fx
   const sp_RbVal r = fx_eval(f, c->receiver);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   if (cc->m && cc->m->kind == FX_M_READER && cc->m->vis == FX_VIS_PUBLIC && !cc->on_class && fx_is_fx_object(r) &&
-      cc->cls_id == r.cls_id && cc->gen == fx_methods_gen && !(fx_singletons && fx_singleton_of(r, 0)) &&
+      cc->cls_id == r.cls_id && cc->gen == fx_methods_gen && !(fx_nweak && fx_singleton_of(r, 0)) &&
       (!L.nusing || cc->no_using == L.nusing)) {
     L.kwhash = NULL;
     f->fs->tr[f->depth].at = (const pm_node_t *)c;
