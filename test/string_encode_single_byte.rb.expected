@@ -1,0 +1,71 @@
+l1 enc: #<Encoding:ISO-8859-1>
+l1 bytes: [104, 233, 108, 108, 111, 32, 119, 246, 114, 108, 100]
+l1 bytesize: 11
+l1 back: "héllo wörld"
+l1 back enc: #<Encoding:UTF-8>
+l1 eq: true
+force: "héllo"
+force const: "héllo"
+cp1252: "€“quoted”"
+cp1252 name: #<Encoding:Windows-1252>
+euro to latin1: Encoding::UndefinedConversionError: U+20AC from UTF-8 to ISO-8859-1
+euro to latin15: [164]
+undef replace: [97, 63, 98]
+undef replace str: [97, 69, 85, 82, 98]
+replace alone: [97, 42, 98]
+invalid: Encoding::InvalidByteSequenceError: "\xFF" on UTF-8
+invalid replace: [97, 63, 98]
+utf16le: [104, 0, 233, 0, 61, 216, 0, 222]
+utf16be: [0, 104, 0, 233, 216, 61, 222, 0]
+utf16: [254, 255, 0, 104, 0, 233]
+utf32le: [104, 0, 0, 0, 233, 0, 0, 0]
+utf16 back: "hé😀"
+utf16 bom back: "hé"
+utf16 enc: #<Encoding:UTF-16LE>
+2 arg: "hé"
+2 arg rev: [104, 233]
+latin1 to cp1252: [104, 233]
+latin1 to ascii: Encoding::UndefinedConversionError: U+00E9 to US-ASCII in conversion from ISO-8859-1 to UTF-8 to US-ASCII
+ascii src: Encoding::InvalidByteSequenceError: "\xE9" on US-ASCII
+binary src: Encoding::UndefinedConversionError: "\xE9" to UTF-8 in conversion from ASCII-8BIT to UTF-8 to ISO-8859-1
+to binary: Encoding::UndefinedConversionError: U+00E9 to ASCII-8BIT in conversion from ISO-8859-1 to UTF-8 to ASCII-8BIT
+utf7: Encoding::ConverterNotFoundError: code converter not found (UTF-8 to UTF-7)
+unknown: Encoding::ConverterNotFoundError: code converter not found (UTF-8 to NOPE-1)
+force unknown: ArgumentError: unknown encoding name - NOPE-1
+same: [104, 233, 108, 108, 111, 32, 119, 246, 114, 108, 100]
+same enc: #<Encoding:ISO-8859-1>
+xml text: [97, 38, 108, 116, 59, 98, 38, 103, 116, 59, 38, 97, 109, 112, 59, 34, 99, 233]
+xml attr: "\"a&lt;b&gt;&amp;&quot;c\""
+xml undef: "a&#x20AC;&#x1F600;"
+xml same: "a&lt;b&gt;"
+xml bad: ArgumentError: unexpected value for xml option: foo
+fallback hash: "aEURb"
+fallback proc: "a[8364]b"
+fallback nil: Encoding::UndefinedConversionError: U+20AC from UTF-8 to ISO-8859-1
+crlf: [97, 0, 13, 0, 10, 0, 98, 0]
+universal: [97, 10, 98, 10, 99]
+inspect l1: "h\xE9llo w\xF6rld"
+dump l1: "\"h\\xE9llo w\\xF6rld\""
+valid: true
+ascii_only: [false, true]
+concat: #<Encoding:ISO-8859-1>
+concat ascii: #<Encoding:ISO-8859-1>
+slice: #<Encoding:ISO-8859-1>
+byteslice: #<Encoding:ISO-8859-1>
+dup: #<Encoding:ISO-8859-1>
+upcase: #<Encoding:ISO-8859-1>
+strip: #<Encoding:ISO-8859-1>
+interp: #<Encoding:ISO-8859-1>
+b: #<Encoding:BINARY (ASCII-8BIT)>
+force utf8: #<Encoding:UTF-8>
+force utf8 valid: false
+compat: #<Encoding:ISO-8859-1>
+compat2: nil
+eq enc: true
+enc name: "ISO-8859-1"
+enc to_s: "ISO-8859-1"
+unicode_normalize: [195, 169]
+err: UTF-8 ISO-8859-1 "€" UTF-8 UTF-8 ISO-8859-1
+err: UTF-8 UTF-16LE "\xE3\x81" "b" false
+err: Encoding::UndefinedConversionError "\x81" to UTF-8 in conversion from WINDOWS-1252 to UTF-8 to ISO-8859-2
+err: WINDOWS-1252 UTF-8 "\x81" Windows-1252

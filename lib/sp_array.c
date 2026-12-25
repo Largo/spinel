@@ -1541,7 +1541,13 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
     }
   }
   char *r = sp_str_alloc(total);
-  int st = -1;
+  int st = -1, name = 0;
+  /* the encoding name BINARY parts carry (sp_String.enc), and its errors */
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL))
+    for (sp_int i = 0; i < n; i++) {
+      if (i > 0) name = sp_str_tag_step(name, sep);
+      name = sp_str_tag_step(name, SP_SEB(a->data[i]));
+    }
   size_t off = 0;
   int sb = sep ? sp_str_is_binary(sep) : 0;
   for (sp_int i = 0; i < n; i++) {
@@ -1560,7 +1566,10 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
       }
     }
   }
-  if (st == 1) sp_str_mark_binary(r);
+  if (st == 1) {
+    sp_str_mark_binary(r);
+    sp_str_tag_end(r, name);
+  }
   return r;
 }
 /* An element is rooted as one (SP_GC_ROOT): it is the handle,

@@ -341,7 +341,14 @@ static const char *sp_str_inspect_x(const char *s, int xctl) {
   if (ascii) sp_str_mark_ascii7(r);
   return r;
 }
-const char*sp_str_inspect(const char*s){return sp_str_inspect_x(s,s&&sp_str_is_binary(s));}
+const char*sp_str_inspect(const char*s){
+  if(s&&sp_str_is_binary(s)){
+    /* bytes in an encoding past the two are written by its characters */
+    if(SP_UNLIKELY(sp_enc_ops_p!=NULL)&&sp_str_enc_tag(s)){const char*r=sp_enc_ops_p->inspect(s);if(r)return r;}
+    return sp_str_inspect_x(s,1);
+  }
+  return sp_str_inspect_x(s,0);
+}
 /* A Symbol with an ASCII name is US-ASCII in CRuby: :"a\x00" */
 static const char*sp_sym_name_quote(const char*n){return sp_str_inspect_x(n,n&&(sp_str_is_binary(n)||sp_str_ascii_only(n)));}
 static int sp_ident_continue(unsigned char c) {
@@ -467,7 +474,7 @@ const char *sp_sym_inspect_key(const char *name) {SP_GC_ROOT_STR(name);
 /* byte_len, not strlen: an embedded NUL is a byte of the string, and mapping
    only up to it silently truncated the result (the opportunistic NUL policy --
    fix what is met). U+0000 maps to itself and encodes as the one byte. */
-static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l+1);for(size_t i=0;i<l;i++){unsigned char c=(unsigned char)s[i];int lo=c>=0x61&&c<=0x7A,up=c>=0x41&&c<=0x5A;int toup=mode==0||(mode==3&&i==0);int todn=mode==1||(mode==3&&i>0);if(mode==2)c=lo?c-32:up?c+32:c;else if(toup&&lo)c-=32;else if(todn&&up)c+=32;r[i]=(char)c;}r[l]=0;sp_str_set_len(r,l);sp_str_mark_binary(r);return r;}
+static const char*sp_str_case_bin(const char*s,int mode){SP_GC_ROOT_STR(s);if(SP_UNLIKELY(sp_enc_ops_p!=NULL)&&sp_str_enc_tag(s)){const char*m=sp_enc_ops_p->case_map(s,mode);if(m)return m;}size_t l=sp_str_byte_len(s);char*r=sp_str_alloc_raw(l+1);for(size_t i=0;i<l;i++){unsigned char c=(unsigned char)s[i];int lo=c>=0x61&&c<=0x7A,up=c>=0x41&&c<=0x5A;int toup=mode==0||(mode==3&&i==0);int todn=mode==1||(mode==3&&i>0);if(mode==2)c=lo?c-32:up?c+32:c;else if(toup&&lo)c-=32;else if(todn&&up)c+=32;r[i]=(char)c;}r[l]=0;sp_str_set_len(r,l);sp_str_mark_binary(r);sp_str_bin_like(s,r);return r;}
 /* The Unicode case mappings read characters: a UTF-8 String with bytes that
    are none is CRuby's ArgumentError (its :ascii option reads bytes) */
 static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}
@@ -815,7 +822,7 @@ const char *sp_str_dump(const char *s) {
     if (n) memcpy(r + 1, s, n);
     r[n + 1] = '"';
     sp_str_mark_ascii7(r);
-    if (bin) sp_str_mark_binary(r);
+    if (bin) sp_str_bin_like(s, r);
     return r;
   }
   char sb[1024];
@@ -872,11 +879,11 @@ const char *sp_str_dump(const char *s) {
   char *r = sp_str_alloc(out.len);
   memcpy(r, out.buf, out.len);
   sp_str_mark_ascii7(r);
-  if (bin) sp_str_mark_binary(r);
+  if (bin) sp_str_bin_like(s, r);
   return r;
 }
 const char*sp_str_delete_prefix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_prefix");if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,pl,sl)&&memcmp(s,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s+pl,sl-pl+1);sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
-const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,sl-pl,sl)&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(p);if(!s)sp_nil_recv("delete_suffix");if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(sp_str_mb(s)&&!sp_str_end_with(s,p))return sp_str_dup(s);size_t sl=sp_str_byte_len(s),pl=sp_str_byte_len(p);if(pl<=sl&&sp_str_split_at_char(s,sl-pl,sl)&&memcmp(s+sl-pl,p,pl)==0){char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,sl-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);if(sl-pl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}char*r=sp_str_alloc_raw(sl+1);memcpy(r,s,sl+1);sp_str_set_len(r,sl);if(sl==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* strip / lstrip / rstrip. CRuby strips the set "\0\t\n\v\f\r " from the
    ends -- i.e. isspace() plus the NUL byte. Use sp_str_byte_len (not
    strlen) so a heap string carrying an embedded NUL (e.g. from pack /
@@ -884,9 +891,9 @@ const char*sp_str_delete_suffix(const char*s,const char*p){SP_GC_ROOT_STR(s);SP_
    length-tracked heap string so any interior NUL survives. (A frozen
    literal with an embedded NUL is still truncated at the C level -- that
    needs length-tracked literals, out of scope.) */
-const char*sp_str_strip(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("strip");size_t len=sp_str_byte_len(s);size_t a=0;while(a<len&&(isspace((unsigned char)s[a])||s[a]=='\0'))a++;sp_str_lstrip_check(s,a,len);sp_str_rstrip_check(s);size_t b=len;while(b>a&&(isspace((unsigned char)s[b-1])||s[b-1]=='\0'))b--;size_t n=b-a;char*r=sp_str_alloc(n);memcpy(r,s+a,n);r[n]=0;if(n==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_strip(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("strip");if(sp_str_mb(s))return SP_MB(strip)(s,3);size_t len=sp_str_byte_len(s);size_t a=0;while(a<len&&(isspace((unsigned char)s[a])||s[a]=='\0'))a++;sp_str_lstrip_check(s,a,len);sp_str_rstrip_check(s);size_t b=len;while(b>a&&(isspace((unsigned char)s[b-1])||s[b-1]=='\0'))b--;size_t n=b-a;char*r=sp_str_alloc(n);memcpy(r,s+a,n);r[n]=0;if(n==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* chomp of the "\n" separator: a trailing "\r\n", "\n" or "\r" */
-static const char*sp_str_chomp_nl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chomp");size_t l=sp_str_byte_len(s);if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else if(l>0&&s[l-1]=='\n')l--;else if(l>0&&s[l-1]=='\r')l--;char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);if(l==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+static const char*sp_str_chomp_nl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chomp");if(sp_str_mb(s))return SP_MB(chomp)(s);size_t l=sp_str_byte_len(s);if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else if(l>0&&s[l-1]=='\n')l--;else if(l>0&&s[l-1]=='\r')l--;char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);if(l==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* chomp with no argument takes `$/`, "\n" until a program assigns another */
 const char*sp_str_chomp(const char*s){return sp_rs_set?sp_str_chomp_sep(s,sp_rs):sp_str_chomp_nl(s);}
 /* Issue #881: `"hello!".chomp("!")` strips the explicit separator.
@@ -921,14 +928,14 @@ else {
   if (l == 0 || sp_str_is_ascii7(s)) sp_str_mark_ascii7(r);
   return sp_str_bin_like(s,r);
 }
-const char*sp_str_chop(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chop");size_t l=sp_str_byte_len(s);if(l>0){if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else{l--;/* back up over any UTF-8 continuation bytes to the char boundary (#3085); a BINARY String's bytes are its characters */if(!sp_str_is_binary(s))while(l>0&&((unsigned char)s[l]&0xC0)==0x80)l--;}}char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);if(l==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
+const char*sp_str_chop(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("chop");if(sp_str_mb(s))return SP_MB(chop)(s);size_t l=sp_str_byte_len(s);if(l>0){if(l>=2&&s[l-2]=='\r'&&s[l-1]=='\n')l-=2;else{l--;/* back up over any UTF-8 continuation bytes to the char boundary (#3085); a BINARY String's bytes are its characters */if(!sp_str_is_binary(s))while(l>0&&((unsigned char)s[l]&0xC0)==0x80)l--;}}char*r=sp_str_alloc_raw(l+1);memcpy(r,s,l);r[l]=0;sp_str_set_len(r,l);if(l==0||sp_str_is_ascii7(s))sp_str_mark_ascii7(r);return sp_str_bin_like(s,r);}
 /* byte-exact search and lengths: strstr/strlen stop at an embedded NUL, so a
    pattern or subject holding one matched the wrong place or not at all (the
    opportunistic NUL policy -- fix what is met). */
 /* slice!(str): s without the first occurrence of pat, or s itself when there
    is none. Unlike sub it sets no `$~`, as CRuby's slice! sets none. */
 const char*sp_str_remove_first(const char*s,const char*pat){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);if(!s||!pat)return sp_str_one_answer(s);size_t pl=sp_str_byte_len(pat),sl=sp_str_byte_len(s);const char*f=sp_bytestr(s,sl,pat,pl);if(!f)return sp_str_one_answer(s);size_t n=(size_t)(f-s);char*r=sp_str_alloc_raw(sl-pl+1);memcpy(r,s,n);memcpy(r+n,f+pl,sl-n-pl);r[sl-pl]=0;sp_str_set_len(r,sl-pl);return r;}
-const char*sp_str_sub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);SP_GC_ROOT_STR(rep);if(!s)sp_nil_recv("sub");if(!pat||!rep)return sp_str_one_answer(s);if(sp_str_rep_has_context(rep))return sp_str_sub_context(s,pat,rep,1);size_t pl0=sp_str_byte_len(pat),sl0=sp_str_byte_len(s);const char*f=sp_bytestr(s,sl0,pat,pl0);if(!f){if(sp_re_track_last)sp_re_clear_last_match();return sp_str_dup(s);}sp_re_sub_matched=1;if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)(f-s),(sp_int)(f-s+pl0));size_t el=0;char*rep_exp=sp_str_rep_expand(rep,pat,pl0,&el);const char*rp=rep_exp?rep_exp:rep;size_t pl=pl0,rl=rep_exp?el:sp_str_byte_len(rp),sl=sl0;char*r=sp_str_alloc_raw(sl-pl+rl+1);size_t n=f-s;memcpy(r,s,n);memcpy(r+n,rp,rl);memcpy(r+n+rl,f+pl,sl-n-pl);r[sl-pl+rl]=0;sp_str_set_len(r,sl-pl+rl);if(rep_exp)free(rep_exp);return sp_str_bin_cat_like(s,rep,r);}
+const char*sp_str_sub(const char*s,const char*pat,const char*rep){SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);SP_GC_ROOT_STR(rep);if(!s)sp_nil_recv("sub");if(!pat||!rep)return sp_str_one_answer(s);if(sp_str_mb2(s,pat)||sp_str_mb(rep))return SP_MB(sub)(s,pat,rep,0);if(sp_str_rep_has_context(rep))return sp_str_sub_context(s,pat,rep,1);size_t pl0=sp_str_byte_len(pat),sl0=sp_str_byte_len(s);const char*f=sp_bytestr(s,sl0,pat,pl0);if(!f){if(sp_re_track_last)sp_re_clear_last_match();return sp_str_dup(s);}sp_re_sub_matched=1;if(sp_re_track_last)sp_re_set_lit_match(s,(sp_int)(f-s),(sp_int)(f-s+pl0));size_t el=0;char*rep_exp=sp_str_rep_expand(rep,pat,pl0,&el);const char*rp=rep_exp?rep_exp:rep;size_t pl=pl0,rl=rep_exp?el:sp_str_byte_len(rp),sl=sl0;char*r=sp_str_alloc_raw(sl-pl+rl+1);size_t n=f-s;memcpy(r,s,n);memcpy(r+n,rp,rl);memcpy(r+n+rl,f+pl,sl-n-pl);r[sl-pl+rl]=0;sp_str_set_len(r,sl-pl+rl);if(rep_exp)free(rep_exp);return sp_str_bin_cat_like(s,rep,r);}
 /* (CRuby's capitalize answers the receiver itself for an empty String, in
    every encoding and option: the bytes come back as they are, so the box of
    the answer is the receiver's String) */
@@ -1384,6 +1391,7 @@ const char *sp_str_gsub(const char *s, const char *pat, const char *rep) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(pat); SP_GC_ROOT_STR(rep);
   if (!s) sp_nil_recv("gsub");
   if (!pat || !rep) return sp_str_one_answer(s);
+  if (sp_str_mb2(s, pat) || sp_str_mb(rep)) return SP_MB(sub)(s, pat, rep, 1);
   if (sp_str_rep_has_context(rep)) return sp_str_sub_context(s, pat, rep, 0);
   /* byte lengths and a byte-exact search throughout: strlen/strstr stop at an
      embedded NUL, so a subject or pattern holding one was cut short (the

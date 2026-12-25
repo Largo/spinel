@@ -193,6 +193,16 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
 static inline sp_String *sp_String_from_cstr(const char *s) {
   return s ? sp_String_new_inline_len(s, (int64_t)strlen(s)) : NULL;
 }
+/* A BINARY piece h of the String s: in the encoding s names, too */
+static inline sp_String *sp_String_name_like(sp_String *h, const char *s) {
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) h->enc = sp_str_enc_tag(s);
+  return h;
+}
+/* An empty String h that takes pieces of s: in the encoding of s */
+static inline sp_String *sp_String_begin_like(sp_String *h, const char *s) {
+  h->binary = sp_str_is_binary(s);
+  return h->binary ? sp_String_name_like(h, s) : h;
+}
 static inline sp_String *sp_String_from_cbinstr(const char *s, int len) {
   int64_t n = s && len > 0 ? len : 0;
   sp_String *value = sp_String_new_inline_len(s ? s : "", n);
@@ -214,7 +224,9 @@ static inline void sp_fd_append_encoded(sp_String*s,const char*t,int64_t tl,int 
      leaves both the existing bytes and their encoding unchanged. */
   if(binary>=0){
     s->ascii_name=0;
-    s->binary=(unsigned)binary;
+    /* (above the BINARY bit, the name t's bytes carry: sp_String_append_enc_str) */
+    s->binary=(unsigned)binary&1u;
+    s->enc=(unsigned)binary>>1;
     if(!binary)sp_str_as_text(s->data);
   }
   memmove(s->data+s->len,t,(size_t)tl);s->len+=tl;s->data[s->len]=0;sp_fd_publish(s);
@@ -243,7 +255,7 @@ static inline void sp_String_set_read_bytes(sp_String*s,const char*t){
   if(!s||!t)return;
   sp_String_set_bin(s,t);
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  s->binary=1;sp_fd_publish(s);
+  s->binary=1;s->enc=0;sp_fd_publish(s);
   if(a7)sp_fd_mark_ascii7(s);
 }
 /* sp_String_set_bin taking t's encoding as well: a splice whose result
@@ -252,8 +264,8 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
   if(!s||!t)return;
   sp_String_set_bin(s,t);
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  if(sp_str_is_binary(t)){s->binary=1;sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
-  else if(s->binary){s->binary=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  if(sp_str_is_binary(t)){s->binary=1;s->enc=sp_str_enc_tag(t);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  else if(s->binary){s->binary=0;s->enc=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
 }
 /* The encoding `s << t` leaves s in, read before t's tl bytes go in, as
    CRuby's compatibility rule picks it (sp_str_cat_binary): an ASCII-only
@@ -263,16 +275,24 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
    before s changes. US-ASCII names also take the operand encoding
    when the first non-ASCII byte arrives. */
 void sp_str_enc_incompatible(int recv_bin);
+void sp_str_enc_incompatible_recv(const char *recv, int other_bin);
+int sp_String_append_enc_named(sp_String *s, const char *t);
 /* -1 preserves the receiver's encoding, otherwise take t's binary tag. */
 static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
   int tb=sp_str_is_binary(t);
   if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return -1;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
-      if(s->len>0&&!sp_fd_is_ascii7(s)&&!sp_str_ascii_only(s->data))sp_str_enc_incompatible((int)s->binary);
+      if(s->len>0&&!sp_fd_is_ascii7(s)&&!sp_str_ascii_only(s->data))sp_str_enc_incompatible_recv(s->data,tb);
       return tb;
     }
   return -1;
+}
+/* The same for a t that is a String of its own, whose header can be read:
+   one in an encoding past the two brings its name. */
+static inline int sp_String_append_enc_str(sp_String*s,const char*t,size_t tl){
+  if(SP_UNLIKELY(sp_enc_ops_p!=NULL)&&sp_str_is_binary(t))return sp_String_append_enc_named(s,t);
+  return sp_String_append_enc(s,t,tl);
 }
 /* the first tl bytes of t: the append form of an interpolation (emit_interp_append).
    Callers such as gsub tails and rb_str_cat may pass interior or raw C pointers
@@ -287,6 +307,15 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
   int enc=keep_a7?-1:sp_String_append_enc(s,t,tl);
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
+}
+/* ...and a part of an interpolation, a String of its own, of the length it
+   had when it was evaluated */
+static inline void sp_String_append_part(sp_String*s,const char*t,size_t tl){
+  if(SP_UNLIKELY(sp_enc_ops_p!=NULL)&&s&&t&&tl&&sp_str_enc_tag(t)&&!sp_String_is_immutable(s)){
+    sp_fd_append_encoded(s,t,(int64_t)tl,sp_String_append_enc_named(s,t));
+    return;
+  }
+  sp_String_append_n(s,t,tl);
 }
 static inline void sp_String_append_bin(sp_String*s,const char*t){
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
@@ -303,7 +332,7 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
     if(k7)sp_fd_mark_ascii7(s);
     return;
   }
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
+  int enc=t_a7?-1:sp_String_append_enc_str(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
@@ -326,6 +355,9 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
+/* The name of the encoding past the two that s.concat(*a) leaves s in, or 0
+   (sp_str_tag_step: arguments that cannot join raise) */
+unsigned sp_String_concat_name(const sp_String *s, int n, sp_String *const *a);
 /* concat(a, b, ...) with the arguments already taken (CRuby's
    rb_str_concat_multi: every argument is a value before the first change, so
    `s.concat(s, s)` appends the String as it was, and an argument an earlier
@@ -344,7 +376,9 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   int64_t orig_len = s->len;
   int orig_a7 = (orig_len == 0) || sp_fd_is_ascii7(s);
   int bin = (int)s->binary, high = 0;   /* high: an argument before brought high bytes */
+  unsigned etag = 0;                    /* the name BINARY bytes carry */
   int all_a7 = 1, has_self = 0;
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) etag = sp_String_concat_name(s, n, a);
   size_t total_len = 0;
   for (int i = 0; i < n; i++) {
     sp_String *ai = a[i];
@@ -398,6 +432,7 @@ static inline void sp_String_concat_multi(sp_String *s, int n, sp_String *const 
   s->len = (int64_t)new_len;
   s->data[s->len] = 0;
   if (high) s->ascii_name = 0;
+  s->enc = etag;
   if (bin != (int)s->binary) {
     s->binary = (unsigned)bin;
     if (!bin) sp_str_as_text(s->data);
@@ -511,8 +546,10 @@ static inline sp_String*sp_String_new_fresh(const char*s){
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
   int ascii_name=sp_str_ascii_name(s);
+  unsigned enc=bin?sp_str_enc_tag(s):0;
   sp_String*r=sp_String_new_inline_len(s,len);
   r->ascii_name=ascii_name;
+  r->enc=enc;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
   if(frozen){sp_gc_hdr*h=(sp_gc_hdr*)((char*)r-sizeof(sp_gc_hdr));h->frozen=1;}
@@ -525,8 +562,10 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
   int64_t len=(int64_t)sp_str_byte_len(s);
   int a7=(len==0)||sp_str_is_ascii7(s);
   int ascii_name=sp_str_ascii_name(s);
+  unsigned enc=bin?sp_str_enc_tag(s):0;
   sp_String*r=sp_String_new_inline_len(s,len);
   r->ascii_name=ascii_name;
+  r->enc=enc;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
   return r;
@@ -535,9 +574,10 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
 static inline sp_String*sp_String_new_builder(const char*s){
   int bin=sp_str_is_binary(s);
   int ascii_name=sp_str_ascii_name(s);
+  unsigned enc=bin?sp_str_enc_tag(s):0;
   sp_String*r=sp_String_new_inline_cap("",0,SP_FD_BUILDER_CAP);
   r->ascii_name=ascii_name;
-  if(bin){r->binary=1;sp_fd_publish(r);}
+  if(bin){r->binary=1;r->enc=enc;sp_fd_publish(r);}
   sp_fd_mark_ascii7(r);
   return r;
 }
@@ -546,21 +586,36 @@ static inline sp_String*sp_String_new_builder(const char*s){
    into the bytes now. The two text modes differ for interning.
    A negative mode leaves the tags alone. A frozen String refuses
    either way, as CRuby does (#3334). */
-enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2 };
+enum { SP_STR_UTF8 = 0, SP_STR_BINARY = 1, SP_STR_US_ASCII = 2,
+       /* another encoding: SP_STR_FOREIGN + its place in Encoding.list. The
+          String is bytes that carry the name (sp_String.enc) */
+       SP_STR_FOREIGN = 16 };
 static inline int sp_str_encoding_mode_of(const char *s) {
-  return sp_str_is_binary(s) ? SP_STR_BINARY : sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
+  if (sp_str_is_binary(s)) {
+    unsigned tag = sp_str_enc_tag(s);
+    return tag ? SP_STR_FOREIGN + (int)tag - 1 : SP_STR_BINARY;
+  }
+  return sp_str_ascii_name(s) ? SP_STR_US_ASCII : SP_STR_UTF8;
 }
 static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return s;}
   if(mode<0)return s;
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
   s->ascii_name=mode==SP_STR_US_ASCII;
-  s->binary=mode==SP_STR_BINARY;
+  s->enc=mode>=SP_STR_FOREIGN?(unsigned)(mode-SP_STR_FOREIGN+1):0;
+  s->binary=mode==SP_STR_BINARY||mode>=SP_STR_FOREIGN;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
+  /* the bytes of UTF-16 and its like are no ASCII, whatever their values */
+  if(SP_UNLIKELY(mode>=SP_STR_FOREIGN)&&a7&&!sp_enc_ops_p->ascii_compat(s->enc)){a7=0;sp_str_hdr_size_and(h,~SP_STR_SIZE_ASCII7);}
   if(s->binary)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);
   sp_str_hash_word_store(h,0);  /* the BINARY tag feeds the hash of a non-ASCII String; no generation bump: CRuby's gsub does not raise for a force_encoding in its block */
   sp_str_lcache_drop_only(s->data);
   if(a7)sp_fd_mark_ascii7(s);
+  return s;
+}
+/* A result built from the String src, in the encoding src names */
+static inline sp_String *sp_str_as_encoding_of(sp_String *s, const char *src) {
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_enc_tag(src)) sp_String_force_encoding(s, sp_str_encoding_mode_of(src));
   return s;
 }
 /* A mutable byte result can be retagged before a slot adopts its
@@ -575,8 +630,9 @@ static inline const char *sp_str_apply_encoding(const char *s, int mode) {
   if (sp_str_marker_load(s) == SP_STR_MARKER_HEAP) {
     owner = sp_str_born_owner(s);
     if (owner) owner->ascii_name = mode == SP_STR_US_ASCII;
+    sp_str_enc_set((char *)s, mode >= SP_STR_FOREIGN ? (unsigned)(mode - SP_STR_FOREIGN + 1) : 0);
   }
-  return mode == SP_STR_BINARY ? sp_str_as_binary(s) : sp_str_as_text(s);
+  return mode == SP_STR_BINARY || mode >= SP_STR_FOREIGN ? sp_str_as_binary(s) : sp_str_as_text(s);
 }
 static inline const char*sp_String_cstr(sp_String*s){return s->data;}
 /* Borrow the current bytes of a nullable handle (NULL for nil). */

@@ -845,9 +845,9 @@ ahead-of-time model:
 | Feature | Behaviour | Decision |
 |---|---|---|
 | A seeded `Random.new(n)` or `srand(n)` | the same seed gives the same sequence on every run, but not the sequence CRuby's Mersenne Twister (MT19937) gives: `Random.new(42).rand(1000)` is `996` where CRuby answers `102` | a design decision (matz, 2026-12-14): the generator is PCG, and reproducing CRuby's random algorithm is not a goal. A program that only needs seeded draws to repeat gets that; one that prints them differs from CRuby |
-| Mixed / non-UTF-8 encodings | UTF-8 / ASCII-8BIT only. `IO#set_encoding` picks between the two (US-ASCII counts as UTF-8) for what a read with no length and `getc` answer; a third encoding, an internal encoding that would convert reads, or `BOM\|` raises `NotImplementedError` at run time, and options (`invalid: :replace`, ...) are refused. `String#encode` / `encode!` convert between UTF-8, ASCII-8BIT and US-ASCII with `invalid:`, `undef:` and `replace:` as CRuby's; with another encoding they answer ASCII text unchanged where both encodings hold it as ASCII (and an empty String as empty) and raise `NotImplementedError` otherwise, as they do for non-ASCII text from US-ASCII to itself without `invalid: :replace`, and a call that names `xml:`, `fallback:` or a newline option, or computes an option's key, is refused (a `**` hash holding one of those options raises `NotImplementedError`). `encode!` that replaces characters works on a variable or a String shared by reference, where it reaches every name for the String, and raises `NotImplementedError` elsewhere; `s = s.encode(...)` works everywhere | a design decision (matz, 2026-11-15, #11891): one internal representation; transcoding tables are out of scope |
+| Mixed / non-UTF-8 encodings | `String#encode` / `encode!` convert between UTF-8, ASCII-8BIT, US-ASCII and every other encoding CRuby has a converter for (ISO-8859-*, the Windows and IBM code pages, KOI8, the Mac ones, UTF-16 and UTF-32, Shift_JIS, EUC-JP, GBK, GB18030, Big5, EUC-KR and their kin) with tables read off CRuby, and with `invalid:`, `undef:`, `replace:`, `fallback:`, `xml:` and the newline options; the errors and their readers are CRuby's. The answer, like that of `force_encoding`, carries the encoding's name (see the next rows). Not there: the converters of ISO-2022-JP and its kin (CP50220, CP50221, the KDDI and stateless ones), of UTF8-MAC and of the Japanese carriers' variants (`UTF8-DoCoMo`, `SJIS-KDDI`, ...), which raise `NotImplementedError` (the ASCII-compatible ones for more than ASCII), `Encoding::Converter`, and transcoding IO: `IO#set_encoding` picks between UTF-8 and ASCII-8BIT (US-ASCII counts as UTF-8) for what a read with no length and `getc` answer; a third encoding, an internal encoding that would convert reads, or `BOM\|` raises `NotImplementedError` at run time. Read the bytes and convert them: `File.binread(f).force_encoding("ISO-8859-1").encode("UTF-8")`. The East Asian tables are large (about 1 MB together), so a compiled program links a group of them only when it names an encoding of the group as a literal or a constant, and all of them when it computes a name. An encoding whose name reaches a compiled program only as data, where no call computes one (`Marshal.load`), can be held, read and copied, but not converted | additive: the IO layer and the stateful encodings are open work |
 | `Encoding.default_external=` / `Encoding.default_internal=` | The getters and `Encoding.find("external")`, `find("filesystem")` and `find("internal")` return what the program assigned. A read follows the external default between UTF-8 and ASCII-8BIT (US-ASCII counts as UTF-8): `File.read`, `File.readlines`, `File.foreach`, `IO#read` with no length, `gets`, `getc`, `readline`, a pipe, STDIN, ARGF, `IO.popen`, a backtick command, `Dir.pwd`, `Dir.home`, `File.readlink` and the entry names from `Dir`. A handle or call given UTF-8 or BINARY (a mode such as `"r:utf-8"`, `encoding:` on `File.open` or `File.read`, `set_encoding`, `binmode`) has that encoding, except `File.read` with a length (`File.read(path, 2)`, with or without an offset), which returns ASCII-8BIT as in CRuby. With another external default (EUC-JP, ...) a read returns a UTF-8 String. `default_internal` converts nothing: a read returns the file's bytes as the UTF-8 or ASCII-8BIT String the external default gives, where CRuby converts a read to the internal encoding and gives that encoding to `ENV` values, `Dir.glob` results and `String#encode` with no argument. `File.readlines`, `File.foreach` and `IO.popen` with an `encoding:` keyword follow the external default, and so does `File.open` with an `encoding:` value that a call computes (a variable, a constant or a literal is read). A C extension's `rb_default_internal_encoding` returns NULL | a design decision (matz, 2026-11-15, #11891): one internal representation; transcoding tables are out of scope |
-| Multi-encoding strings | Strings are UTF-8 or ASCII-8BIT, and one rule says which: a string is ASCII-8BIT when the program ASKED FOR BYTES (`pack`, `String#b`, `Marshal.dump`, `Marshal.load` of a String dumped as ASCII-8BIT, `Random#bytes`, `Integer#chr` naming it, `binread`, `unpack`'s byte directives, the `Base64` decoders, `force_encoding`, `encode` or `encode!` naming it). Everything else is UTF-8, including what CRuby calls US-ASCII (see below). A string carries one bit, not an encoding object; `#length`, `#[]`, `#inspect`, `#encoding` and the comparisons read it. A compiled binary's string paths (indexing, regexp, hashing) assume the two share a byte representation, and that assumption is load-bearing for their performance | a design decision (matz, 2026-11-15, #11891); write UTF-8 and transcode at the boundary before the data enters the program |
+| Multi-encoding strings | Text is UTF-8, everything else is bytes. A string is ASCII-8BIT when the program ASKED FOR BYTES (`pack`, `String#b`, `Marshal.dump`, `Marshal.load` of a String dumped as ASCII-8BIT, `Random#bytes`, `Integer#chr` naming it, `binread`, `unpack`'s byte directives, the `Base64` decoders, `force_encoding`, `encode` or `encode!` naming it), and UTF-8 otherwise, including what CRuby calls US-ASCII (see below). A string in any other encoding is ASCII-8BIT bytes plus the encoding's name on its handle: slices, copies, joins, `sub`/`gsub`, `split`, `format`, Hash keys and `Marshal` keep the name; `encoding`, `inspect`, `valid_encoding?`, `scrub`, `upcase` and its kin, and the methods that count or cut characters (`length`, `[]`, `[]=`, `chars`, `index`, `reverse`, `tr`, `split`, `ljust`, ...) read the characters of that encoding; joining two strings that cannot be joined raises `Encoding::CompatibilityError`. What still differs in such a string: a regexp and `lines` read its bytes, `succ` counts in bytes, `==` and a Hash hold a string equal to one with the same bytes in ASCII-8BIT or in another of these encodings, a Symbol made of it is UTF-8, and appending an ASCII literal to a UTF-16 or UTF-32 string (`s << "x"`) appends its bytes where CRuby raises. The name is read only where a string is ASCII-8BIT, so the string paths of a compiled binary (indexing, regexp, hashing) still assume that there are two representations, and a program that converts nothing pays nothing | one internal representation (matz, 2026-11-15, #11891) stays; the other encodings are data at the boundary. Convert to UTF-8 where the data enters the program |
 
 - **Integer overflow** -- pick one mode at compile time: `raise` (default,
   `RangeError` on overflow), `wrap`, or `--int-overflow=promote` (auto-bignum).
@@ -2551,11 +2551,11 @@ explicit boolean state variable instead.
 
 #### No `US-ASCII`
 
-CRuby has three encodings where spinel has two. A string CRuby generated from
+CRuby has three encodings for text and bytes where spinel has two. A string CRuby generated from
 nothing -- `1.to_s`, `nil.to_s`, `:sym.to_s`, `1.chr`, `[1, 2].inspect`,
 `Time#to_s` -- is US-ASCII; one derived from source text inherits the source's
-encoding. Spinel calls both UTF-8: a String is UTF-8 or ASCII-8BIT, a design
-decision (matz, 2026-11-15, #11891).
+encoding. Spinel calls both UTF-8: a String is text in UTF-8 or bytes (which may
+carry the name of another encoding), a design decision (matz, 2026-11-15, #11891).
 
 The reason this costs nothing is that US-ASCII carries exactly one fact, "these
 bytes are 7-bit", and nothing else. It is not needed for compatibility:
@@ -2588,7 +2588,7 @@ Normalization can also affect object identity. A boxed `Symbol#name` can
 share an object with an equal-byte deduplicated UTF-8 String where CRuby
 keeps separate objects for their encodings.
 CRuby needs the name because encodings are first-class objects and every string
-must report one; a program cannot name an encoding in spinel, so there is
+must report one; no operation of spinel's tells the two apart, so there is
 nothing for the third name to distinguish. The 7-bit fact itself is not lost --
 spinel keeps it as a bit in the string header, where it makes indexing O(1)
 rather than naming anything.
@@ -2617,11 +2617,12 @@ The search and replace methods (`include?`, `index`, `start_with?`, `sub`,
 
 The error guards against a byte match that is not a character match, which is
 a real hazard when the two operands are, say, Shift_JIS and UTF-8: the same
-bytes mean different characters. Spinel has two encodings, UTF-8 and
-ASCII-8BIT, and they share one byte representation -- ASCII-8BIT is bytes with
+bytes mean different characters. There Spinel raises as CRuby does: a search in
+a string that carries the name of a third encoding, or for one, checks the two.
+UTF-8 and ASCII-8BIT share one byte representation -- ASCII-8BIT is bytes with
 no character interpretation at all, so there is no second interpretation for
-the first one to disagree with. So the search methods return a byte result
-where CRuby raises. Please note one case: a byte search can match a byte inside
+the first one to disagree with. So between these two the search methods return
+a byte result where CRuby raises. Please note one case: a byte search can match a byte inside
 a UTF-8 character: `"é".include?("\xA9".b)` returns true and
 `"é".index("\xA9".b)` returns 1; CRuby raises `Encoding::CompatibilityError`
 for both.

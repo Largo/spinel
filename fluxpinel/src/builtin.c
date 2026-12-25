@@ -483,7 +483,8 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     const char *en = sp_poly_arg_str_chk(fx_send(enc, "to_s", 0, NULL));
     SP_GC_ROOT_STR(en);
     int bin = !strcmp(en, "ASCII-8BIT"), ascii = !strcmp(en, "US-ASCII"), utf8 = !strcmp(en, "UTF-8");
-    if (!bin && !ascii && !utf8) fx_gap(sp_sprintf("Integer#chr with the encoding %s", en));
+    /* another encoding: the runtime's (its character by code, or its error) */
+    if (!bin && !ascii && !utf8) { *out = sp_box_str_new(sp_int_chr_enc(r.v.i, enc)); return 1; }
     sp_int cp = r.v.i;
     if (cp < 0 || cp > 0xFFFFFFFFLL || (utf8 && cp > 0x10FFFF))
       sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)cp));

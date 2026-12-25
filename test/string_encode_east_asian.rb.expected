@@ -1,0 +1,178 @@
+Shift_JIS bytes: [147, 250, 150, 123, 140, 234, 131, 101, 131, 76, 131, 88, 131, 103, 32, 97, 98, 99]
+Shift_JIS enc: #<Encoding:Shift_JIS>
+Shift_JIS back: true
+Shift_JIS valid: true
+Shift_JIS inspect: "\x{93FA}\x{967B}\x{8CEA}\x{8365}\x{834C}\x{8358}\x{8367} abc"
+Shift_JIS length: 11
+Shift_JIS bytesize: 18
+EUC-JP bytes: [198, 252, 203, 220, 184, 236, 165, 198, 165, 173, 165, 185, 165, 200, 32, 97, 98, 99]
+EUC-JP enc: #<Encoding:EUC-JP>
+EUC-JP back: true
+EUC-JP valid: true
+EUC-JP inspect: "\x{C6FC}\x{CBDC}\x{B8EC}\x{A5C6}\x{A5AD}\x{A5B9}\x{A5C8} abc"
+EUC-JP length: 11
+EUC-JP bytesize: 18
+Windows-31J bytes: [147, 250, 150, 123, 140, 234, 131, 101, 131, 76, 131, 88, 131, 103, 32, 97, 98, 99]
+Windows-31J enc: #<Encoding:Windows-31J>
+Windows-31J back: true
+Windows-31J valid: true
+Windows-31J inspect: "\x{93FA}\x{967B}\x{8CEA}\x{8365}\x{834C}\x{8358}\x{8367} abc"
+Windows-31J length: 11
+Windows-31J bytesize: 18
+CP932 bytes: [147, 250, 150, 123, 140, 234, 131, 101, 131, 76, 131, 88, 131, 103, 32, 97, 98, 99]
+CP932 enc: #<Encoding:Windows-31J>
+CP932 back: true
+CP932 valid: true
+CP932 inspect: "\x{93FA}\x{967B}\x{8CEA}\x{8365}\x{834C}\x{8358}\x{8367} abc"
+CP932 length: 11
+CP932 bytesize: 18
+eucJP-ms bytes: [198, 252, 203, 220, 184, 236, 165, 198, 165, 173, 165, 185, 165, 200, 32, 97, 98, 99]
+eucJP-ms enc: #<Encoding:eucJP-ms>
+eucJP-ms back: true
+eucJP-ms valid: true
+eucJP-ms inspect: "\x{C6FC}\x{CBDC}\x{B8EC}\x{A5C6}\x{A5AD}\x{A5B9}\x{A5C8} abc"
+eucJP-ms length: 11
+eucJP-ms bytesize: 18
+CP51932 bytes: [198, 252, 203, 220, 184, 236, 165, 198, 165, 173, 165, 185, 165, 200, 32, 97, 98, 99]
+CP51932 enc: #<Encoding:CP51932>
+CP51932 back: true
+CP51932 valid: true
+CP51932 inspect: "\x{C6FC}\x{CBDC}\x{B8EC}\x{A5C6}\x{A5AD}\x{A5B9}\x{A5C8} abc"
+CP51932 length: 11
+CP51932 bytesize: 18
+EUC-KR bytes: [199, 209, 177, 185, 190, 238, 32, 97, 98, 99]
+EUC-KR enc: #<Encoding:EUC-KR>
+EUC-KR back: true
+EUC-KR valid: true
+EUC-KR inspect: "\x{C7D1}\x{B1B9}\x{BEEE} abc"
+EUC-KR length: 7
+EUC-KR bytesize: 10
+CP949 bytes: [199, 209, 177, 185, 190, 238, 32, 97, 98, 99]
+CP949 enc: #<Encoding:CP949>
+CP949 back: true
+CP949 valid: true
+CP949 inspect: "\x{C7D1}\x{B1B9}\x{BEEE} abc"
+CP949 length: 7
+CP949 bytesize: 10
+GBK bytes: [214, 208, 206, 196, 32, 97, 98, 99]
+GBK enc: #<Encoding:GBK>
+GBK back: true
+GBK valid: true
+GBK inspect: "\x{D6D0}\x{CEC4} abc"
+GBK length: 6
+GBK bytesize: 8
+GB2312 bytes: [214, 208, 206, 196, 32, 97, 98, 99]
+GB2312 enc: #<Encoding:GB2312>
+GB2312 back: true
+GB2312 valid: true
+GB2312 inspect: "\x{D6D0}\x{CEC4} abc"
+GB2312 length: 6
+GB2312 bytesize: 8
+GB18030 bytes: [214, 208, 206, 196, 32, 97, 98, 99]
+GB18030 enc: #<Encoding:GB18030>
+GB18030 back: true
+GB18030 valid: true
+GB18030 inspect: "\x{D6D0}\x{CEC4} abc"
+GB18030 length: 6
+GB18030 bytesize: 8
+Big5 bytes: [164, 164, 164, 229, 32, 97, 98, 99]
+Big5 enc: #<Encoding:Big5>
+Big5 back: true
+Big5 valid: true
+Big5 inspect: "\x{A4A4}\x{A4E5} abc"
+Big5 length: 6
+Big5 bytesize: 8
+Big5-HKSCS bytes: [164, 164, 164, 229, 32, 97, 98, 99]
+Big5-HKSCS enc: #<Encoding:Big5-HKSCS>
+Big5-HKSCS back: true
+Big5-HKSCS valid: true
+Big5-HKSCS inspect: "\x{A4A4}\x{A4E5} abc"
+Big5-HKSCS length: 6
+Big5-HKSCS bytesize: 8
+CP950 bytes: [164, 164, 164, 229, 32, 97, 98, 99]
+CP950 enc: #<Encoding:CP950>
+CP950 back: true
+CP950 valid: true
+CP950 inspect: "\x{A4A4}\x{A4E5} abc"
+CP950 length: 6
+CP950 bytesize: 8
+UTF-16 bytes: [254, 255, 101, 229, 103, 44, 138, 158, 48, 198, 48, 173, 48, 185, 48, 200, 0, 32, 0, 97, 0, 98, 0, 99]
+UTF-16 enc: #<Encoding:UTF-16 (dummy)>
+UTF-16 back: true
+UTF-16 valid: true
+UTF-16 inspect: "\xFE\xFF\x65\xE5\x67\x2C\x8A\x9E\x30\xC6\x30\xAD\x30\xB9\x30\xC8\x00\x20\x00\x61\x00\x62\x00\x63"
+UTF-16 length: 24
+UTF-16 bytesize: 24
+UTF-16LE bytes: [229, 101, 44, 103, 158, 138, 198, 48, 173, 48, 185, 48, 200, 48, 32, 0, 97, 0, 98, 0, 99, 0]
+UTF-16LE enc: #<Encoding:UTF-16LE>
+UTF-16LE back: true
+UTF-16LE valid: true
+UTF-16LE inspect: "\u65E5\u672C\u8A9E\u30C6\u30AD\u30B9\u30C8 abc"
+UTF-16LE length: 11
+UTF-16LE bytesize: 22
+UTF-32BE bytes: [0, 0, 101, 229, 0, 0, 103, 44, 0, 0, 138, 158, 0, 0, 48, 198, 0, 0, 48, 173, 0, 0, 48, 185, 0, 0, 48, 200, 0, 0, 0, 32, 0, 0, 0, 97, 0, 0, 0, 98, 0, 0, 0, 99]
+UTF-32BE enc: #<Encoding:UTF-32BE>
+UTF-32BE back: true
+UTF-32BE valid: true
+UTF-32BE inspect: "\u65E5\u672C\u8A9E\u30C6\u30AD\u30B9\u30C8 abc"
+UTF-32BE length: 11
+UTF-32BE bytesize: 44
+sjis invalid valid?: false
+sjis invalid encode: Encoding::InvalidByteSequenceError: incomplete "\x82" on Shift_JIS
+sjis invalid mid: Encoding::InvalidByteSequenceError: "\x82" followed by " " on Shift_JIS
+sjis replace: "a� b"
+sjis scrub: [97, 63, 32, 98]
+utf16 valid?: false
+utf16 odd valid?: false
+latin1 scrub: [97, 233]
+ascii valid: false
+sjis to eucjp: [164, 162]
+gb18030 4byte: [148, 57, 252, 54, 168, 166]
+gb18030 back: "😀é"
+big5 undef: Encoding::UndefinedConversionError: U+3042 from UTF-8 to Big5
+euc-kr undef: [63]
+ibm037: [200, 133, 147, 147, 150]
+ibm037 back: "Hello"
+koi8: [208, 210, 201, 215, 197, 212]
+cp1251: [208, 210, 201, 215, 197, 212]
+macroman: [99, 97, 102, 142]
+cp437: [176, 130]
+tis620: [161]
+find: #<Encoding:Windows-31J>
+list has: true
+dummy: true
+ascii compat: [true, false]
+eq: true
+eq2: false
+eq3: true
+hash eq: true
+b eq: true
+unpack: [12354]
+pack U: [66, 48]
+each_byte: [233]
+chars latin1: [[104], [233]]
+length latin1: 2
+reverse latin1: [233, 104]
+index latin1: 2
+split latin1: [#<Encoding:ISO-8859-1>, #<Encoding:ISO-8859-1>]
+sub latin1: #<Encoding:ISO-8859-1>
+gsub re latin1: #<Encoding:ISO-8859-1>
+ljust: #<Encoding:ISO-8859-1>
+mul: #<Encoding:ISO-8859-1>
+freeze dup: #<Encoding:ISO-8859-1>
+frozen: #<Encoding:ISO-8859-1>
+-@: #<Encoding:ISO-8859-1>
+to_sym: :abc
+array join: #<Encoding:ISO-8859-1>
+marshal: #<Encoding:ISO-8859-1>
+encode!: [[104, 233], #<Encoding:ISO-8859-1>]
+force!: ["hé", #<Encoding:UTF-8>]
+String.new enc: #<Encoding:ISO-8859-1>
+String.new enc2: #<Encoding:Shift_JIS>
+default: #<Encoding:UTF-8>
+unicode esc: "\"\\u00E9\""
+ord: 233
+chr: [233]
+chr enc: #<Encoding:ISO-8859-1>
+chr utf8: "é"
+int chr sjis: [130, 160]

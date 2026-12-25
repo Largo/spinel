@@ -886,7 +886,23 @@ void emit_interp(Compiler *c, int id, Buf *b) {
   buf_printf(b, "char *_t%d = _t%d; ", wpid, rid);
   int eid = interp_emit_parts(b, &pl, tail_id >= 0 ? &tail : NULL, rid, wpid);
   buf_printf(b, "*_t%d = 0; sp_str_set_len(_t%d, (size_t)(_t%d - _t%d)); ", wpid, rid, wpid, rid);
-  if (eid >= 0) buf_printf(b, "if (_e%d == 1) sp_str_mark_binary(_t%d); ", eid, rid);
+  if (eid >= 0) {
+    /* a BINARY result keeps the encoding name its parts' rule picks
+       (sp_str_cat_tagn: bytes in an encoding past the two) */
+    int nd = 0;
+    buf_printf(b, "if (_e%d == 1) { sp_str_mark_binary(_t%d); ", eid, rid);
+    for (int s = 0; s < 2; s++) {
+      const InterpPlan *q = s ? &tail : &pl;
+      for (int k = 0; (!s || tail_id >= 0) && k < q->nwp; k++)
+        if (q->wp[k].kind == WK_DYN) {
+          if (nd++) buf_puts(b, ", ");
+          else buf_printf(b, "sp_str_cat_tagn(_t%d, (const char *const[]){ ", rid);
+          buf_printf(b, "_t%d", q->wp[k].tmp);
+        }
+    }
+    if (nd) buf_printf(b, " }, %d); ", nd);
+    buf_puts(b, "} ");
+  }
   buf_printf(b, "(const char *)_t%d; })", rid);
   interp_plan_free(&pl);
   interp_plan_free(&tail);
@@ -904,9 +920,10 @@ void emit_interp(Compiler *c, int id, Buf *b) {
    earlier append growing `s` in place cannot change what it contributes.
    `open`/`close` bracket each part's append statement: open(receiver text)
    ... part ... close; a NULL length-taking variant is spelled by the caller
-   through `open_n`/`close_n` when it has one. Answers 0 when the plan has no
+   through `open_n`/`close_n` when it has one, and `open_part` is that for a
+   String of its own, whose encoding name counts. Answers 0 when the plan has no
    dynamic part (a literal fold, left to the plain path). */
-int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent) {
+int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, const char *open_part, Buf *b, int indent) {
   if (interp_has_segments(c->nt, id)) return 0;
   InterpPlan pl; memset(&pl, 0, sizeof pl);
   interp_plan(c, id, &pl, -1, 0);
@@ -939,7 +956,7 @@ int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n
         buf_printf(b, "%s_t%d ? SPL(\"true\") : SPL(\"false\"));\n", open, w->tmp);
         break;
       default:
-        buf_printf(b, "%s_t%d, _l%d);\n", open_n, w->tmp, w->tmp);
+        buf_printf(b, "%s_t%d, _l%d);\n", open_part, w->tmp, w->tmp);
         break;
     }
   }
