@@ -11416,8 +11416,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   const char **arms = NULL;
   int *armk = NULL;
   int na = 0, cap = 0, time_arm = 0;
-  int lit_blk = nt_ref(nt, id, "block");
-  lit_blk = lit_blk >= 0 && nt_kind(nt, lit_blk) == NK_BlockNode;
+  int has_blk = nt_ref(nt, id, "block") >= 0;
   const ClsSet *rs0 = cls_typed ? NULL : cls_fact_node(c, recv);
   if (rs0 && rs0->all) rs0 = NULL;
   for (int i = 0; i < nb; i++) {
@@ -11439,9 +11438,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        call on what is no such builtin is far more likely -- IO.write with
        one argument beside an IO's write -- but CRuby's ArgumentError for
        `@m.kill` on Process) */
-    /* (nor, for a call with a literal block and no argument, a class method of no arity row whose name is one of
+    /* (nor, for a call with a block, `&b` too, and no argument, a class method of no arity row whose name is one of
        Enumerable's: `x.find { ... }` is Enumerable#find, and an arm of Encoding.find with no name was refused) */
-    if (bn && lit_blk && argc == 0 && !reflect && !carg && !builtin_cmethod_known(bn, nm) &&
+    if (bn && has_blk && argc == 0 && !reflect && !carg && !builtin_cmethod_known(bn, nm) &&
         builtin_instance_method_known("Array", nm)) continue;
     if (bn && (splat ? cvb_builtin_takes(bn, nm) && !cvb_builtin_class_side_reopened(c, bn) :
                reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
