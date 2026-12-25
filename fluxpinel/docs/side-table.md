@@ -128,7 +128,7 @@ when only the larger defs were dropped, and 1000 MB before that.
   them, from the syntax. `FX_ARGS_DYN` takes the shape from the record.
   The other callers of `FX_ARGS` (super and yield) still call
   `fx_args_dynamic`.
-- **The method.** The record keeps the number of the class of the last receiver, the
+- **The method.** The record keeps the class id of the last receiver, the
   generation (`fx_lookup_gen`) and the `FxMethod*` (`fx_call_cached`):
   - The cache serves only an object of the program, as the receiver or as
     self. For such an object, `fx_call_self` and `fx_send_v` also look up
