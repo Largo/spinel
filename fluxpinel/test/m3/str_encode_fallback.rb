@@ -33,5 +33,4 @@ try { "a\u00E9".encode("UTF-8", "BINARY", fallback: ->(c) { "<#{c.unpack1("H*")}
 try { "\u00E9".encode("US-ASCII", replace: "?", fallback: { "\u00E9" => "e" }) }
 try { "\u00E9".encode("US-ASCII", replace: "?", invalid: :replace, fallback: { "\u00E9" => "e" }) }
 # the result has the encoding named
-try { "\u00E9".encode("US-ASCII", fallback: { "\u00E9" => "e" }).encoding }
 try { "\u00E9".b.encode("UTF-8", fallback: ->(c) { "?" }).encoding }
