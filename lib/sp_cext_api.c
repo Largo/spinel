@@ -244,7 +244,10 @@ VALUE rb_inspect(VALUE v) { return (rb_obj_as_string)(CALL0(v, "inspect")); }
 VALUE rb_any_to_s(VALUE v) { return rb_sprintf("#<%s:%p>", rb_obj_classname(v), (void *)v); }
 VALUE rb_hash(VALUE v) { return CALL0(v, "hash"); }
 int rb_cmpint(VALUE v, VALUE a, VALUE b) {
-  if (NIL_P(v)) rb_raise(rb_eArgError, "comparison of %s with %s failed", rb_obj_classname(a), rb_obj_classname(b));
+  if (NIL_P(v)) {
+    VALUE other = SPECIAL_CONST_P(b) || RB_FLOAT_TYPE_P(b) ? rb_inspect(b) : rb_obj_class(b);
+    rb_raise(rb_eArgError, "comparison of %"PRIsVALUE" with %"PRIsVALUE" failed", rb_obj_class(a), other);
+  }
   if (FIXNUM_P(v)) return FIX2LONG(v) > 0 ? 1 : FIX2LONG(v) < 0 ? -1 : 0;
   return RTEST(CALL1(v, ">", INT2FIX(0))) ? 1 : RTEST(CALL1(v, "<", INT2FIX(0))) ? -1 : 0;
 }
@@ -411,7 +414,7 @@ VALUE rb_locale_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_filesystem_str_new(const char *s, long n) { return rb_utf8_str_new(s, n); }
 VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_enc_str_new_cstr(const char *s, rb_encoding *enc) { return string_in(s, (long)strlen(s), enc); }
-VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { (void)enc; return rb_str_cat(v, s, n); }
+VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { return rb_str_append(v, string_in(s, n, enc)); }
 /* v itself when there is nothing to convert, or no way to, as in CRuby */
 VALUE rb_str_conv_enc(VALUE v, rb_encoding *from, rb_encoding *to) {
   (void)from;

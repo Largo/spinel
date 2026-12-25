@@ -1127,8 +1127,6 @@ long sp_cext_string_len(VALUE v) {
     if(sp_rbval_is_string(r))return (long)sp_str_byte_len(sp_rbval_string_bytes(r));
     return (long)string(v)->len;
 }
-VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
-VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 static sp_String *writable_string(VALUE v) {
     sp_String *s=string(v);
     if(sp_String_is_immutable(s))sp_raise_frozen_str(s->data);
@@ -1138,6 +1136,17 @@ static void string_room(sp_String *s,long len) {
     if(len>INT64_MAX/2-64)rb_raise(rb_eArgError,"string size too big");
     if(!sp_fd_grow(s,len))rb_raise(rb_eNoMemError,"string allocation failed");
 }
+/* bytes of no encoding: the String keeps its own, whatever they are */
+VALUE rb_str_cat(VALUE v,const char *s,long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    sp_String *to=writable_string(v);
+    if(len==0)return v;
+    int ascii=(to->len==0||sp_fd_is_ascii7(to))&&len<=64&&sp_bytes_all_ascii7_small(s,(size_t)len);
+    sp_fd_append_len(to,s,len);
+    if(ascii)sp_fd_mark_ascii7(to);
+    return v;
+}
+VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 /* the bytes past the old length are zero, where CRuby leaves them unset */
 VALUE rb_str_resize(VALUE v,long len) {
     if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
