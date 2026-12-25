@@ -1972,6 +1972,10 @@ SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
+#ifdef SP_CEXT
+SP_TLS sp_cext_arena_mark sp_catch_cextmark[SP_CATCH_STACK_MAX];
+SP_TLS sp_cext_arena_mark *sp_brk_cextmark;
+#endif
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
 SP_TLS sp_RbVal *sp_brk_val;
@@ -2034,6 +2038,9 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     f->tag = sp_catch_tag[i]; f->tag_kind = sp_catch_tag_kind[i];
     f->val = sp_catch_val[i]; f->exc_top = sp_catch_exc_top[i];
     f->recur_mark = sp_catch_recur_mark[i]; f->root_mark = sp_catch_rootmark[i];
+#ifdef SP_CEXT
+    f->cext_mark = sp_catch_cextmark[i];
+#endif
   }
   x->cn = m;
   int bn = sp_brk_top;
@@ -2044,6 +2051,9 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     f->val = sp_brk_val[i]; f->serial = sp_brk_serial[i];
     f->exc_top = sp_brk_exc_top[i]; f->recur_mark = sp_brk_recur_mark[i];
     f->re_top = sp_brk_re_top[i];
+#ifdef SP_CEXT
+    f->cext_mark = sp_brk_cextmark[i];
+#endif
   }
   x->bn = bn;
   x->prhead = sp_proc_ret_head;
@@ -2066,6 +2076,15 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   x->rrn = rrn;
   for (int i = 0; i < rrn; i++)
     if (x->rrf[i].kind == SP_POLY_RECUR_HASH_ITER) { hash_context_add(x); break; }
+}
+/* A fiber that ends after a transfer (every thread's main fiber) saves nothing
+   else, but its C extension arena is its context's to release. */
+void sp_exc_ctx_keep_cext(void *p) {
+#ifdef SP_CEXT
+  sp_cext_arena_context_save(&((sp_exc_ctx_t *)p)->cext_arena);
+#else
+  (void)p;
+#endif
 }
 void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
@@ -2094,6 +2113,9 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     sp_catch_tag[i] = f->tag; sp_catch_tag_kind[i] = f->tag_kind;
     sp_catch_val[i] = f->val; sp_catch_exc_top[i] = f->exc_top;
     sp_catch_recur_mark[i] = f->recur_mark; sp_catch_rootmark[i] = f->root_mark;
+#ifdef SP_CEXT
+    sp_catch_cextmark[i] = f->cext_mark;
+#endif
   }
   sp_catch_top = x->cn;
   for (int i = 0; i < x->bn; i++) {
@@ -2102,6 +2124,9 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     sp_brk_val[i] = f->val; sp_brk_serial[i] = f->serial;
     sp_brk_exc_top[i] = f->exc_top; sp_brk_recur_mark[i] = f->recur_mark;
     sp_brk_re_top[i] = f->re_top;
+#ifdef SP_CEXT
+    sp_brk_cextmark[i] = f->cext_mark;
+#endif
   }
   sp_brk_top = x->bn;
   sp_proc_ret_head = x->prhead;
@@ -2183,6 +2208,11 @@ void (*sp_exc_kill_threads_fn)(void) = NULL;
    the threads still alive are killed and their ensure clauses run, as
    CRuby's are when the program ends by an exit or an uncaught raise */
 static int sp_exc_at_exit(int status) {
+#ifdef SP_CEXT
+  /* No C frame below is returned to. One of them may hold the extension lock,
+     which the threads the hooks join and the kill waits for need. */
+  { sp_cext_arena_mark none = {0, 0, NULL, 0}; sp_cext_arena_back(none); }
+#endif
   int st = sp_at_exit_run_fn ? sp_at_exit_run_fn(status) : status;
   if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
   return st;
@@ -2907,18 +2937,28 @@ void sp_unwind_resume(void) {
   /* the ensures are done; deliver, giving the walk path back the depth the
      target arm recorded (the intervening exception frames restored their own on
      the way here) */
+  /* and the C extension calls the unwind leaves behind: none ran its exit */
   if (kind == SP_UNWIND_PROCRET) {
+#ifdef SP_CEXT
+    sp_cext_arena_back(sp_unwind_home->cext_mark);
+#endif
     sp_poly_recur_pop(sp_unwind_home->recur_mark);
     sp_re_unwind_to(sp_unwind_home->re_top);
     longjmp(sp_unwind_home->jb, 1);
   }
   if (kind == SP_UNWIND_BREAK) {
     sp_brk_top = sp_unwind_target + 1;
+#ifdef SP_CEXT
+    sp_cext_arena_back(sp_brk_cextmark[sp_unwind_target]);
+#endif
     sp_poly_recur_pop(sp_brk_recur_mark[sp_unwind_target]);
     sp_re_unwind_to(sp_brk_re_top[sp_unwind_target]);
     longjmp(sp_brk_stack[sp_unwind_target], 1);
   }
   sp_catch_top = sp_unwind_target + 1;
+#ifdef SP_CEXT
+  sp_cext_arena_back(sp_catch_cextmark[sp_unwind_target]);
+#endif
   sp_poly_recur_pop(sp_catch_recur_mark[sp_unwind_target]);
   if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
   longjmp(sp_catch_stack[sp_unwind_target], 1);

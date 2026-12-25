@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include "sp_setjmp.h"
+#include "sp_exc_ctx.h"
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
 const char *sp_exc_cur_cls(void);
@@ -1367,15 +1368,16 @@ ID rb_intern2(const char *s, long len) {
 #ifdef SP_CEXT
 typedef struct {
     rb_block_call_func_t callback;
-    sp_RbVal data;
-    VALUE raw; /* the data as C gave it, when it is no value (a pointer of C) */
-    int data_is_value;
+    VALUE data;       /* as C gave it: a VALUE, or a pointer of its own */
+    int foreign;      /* the latter, a struct the callback fills */
+    sp_RbVal held;    /* what data names when it is a handle, else nil */
     sp_Proc *outer;
 } CextCallback;
 static void callback_scan(void *p) {
     sp_gc_mark(p);
     CextCallback *cap = p;
-    sp_mark_rbval(cap->data);
+    sp_mark_rbval(cap->held);
+    sp_cext_mark_maybe(cap->data);
     sp_gc_mark(cap->outer);
 }
 static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
@@ -1402,10 +1404,13 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
-    VALUE result = cap->callback(yielded, cap->data_is_value ? sp_cext_value(cap->data) : cap->raw, (int)argc, argv, Qnil);
+    VALUE data = cap->held.tag == SP_TAG_NIL ? cap->data : sp_cext_value(cap->held);
+    VALUE result = cap->callback(yielded, data, (int)argc, argv, Qnil);
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
     sp_cext_current_block = saved;
+    /* a value the callback put in the struct is read after the iteration */
+    if (cap->foreign && mark.depth) mark.handles = SP_CEXT_KEEP_PINS;
     sp_cext_arena_restore(mark);
     sp_cext_unlock();
     _sp_proc_poly_ret = boxed;
@@ -1413,12 +1418,17 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
 }
 sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
 void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
-/* A C body run under a Ruby catch: its handles are released when it returns
- * and when a throw or a raise leaves it. */
+/* A C body run under a Ruby catch. What it took stays pinned when it returns
+ * and when a throw or a raise leaves it: `data` may point to a struct the body
+ * filled, which the caller reads next (rb_protect). */
+extern SP_TLS sp_cext_arena_mark sp_catch_cextmark[];
+extern SP_TLS volatile int sp_catch_top;
 typedef struct { rb_block_call_func_t fn; VALUE tag, data; } CatchBody;
 static sp_RbVal catch_body(void *p) {
     CatchBody *body = p;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
+    mark.handles = SP_CEXT_KEEP_PINS;
+    sp_catch_cextmark[sp_catch_top - 1].handles = SP_CEXT_KEEP_PINS;
     const int roots = sp_gc_nroots;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
@@ -1427,6 +1437,7 @@ static sp_RbVal catch_body(void *p) {
         cext_exit_resume(left);
     }
     sp_exc_arm(frame);
+    sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
     VALUE result = body->fn(body->tag, body->data, 0, NULL, Qnil);
     sp_RbVal value = sp_cext_rbval(result);
     sp_exc_disarm(); sp_cext_arena_restore(mark);
@@ -1451,9 +1462,8 @@ sp_Proc *sp_cext_callback_proc(rb_block_call_func_t fn, VALUE data) {
     CextCallback *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
     SP_GC_ROOT(cap);
     cap->callback = fn; cap->outer = current_block;
-    cap->raw = data;
-    cap->data_is_value = SPECIAL_CONST_P(data) || sp_cext_handle_p(data);
-    cap->data = cap->data_is_value ? sp_cext_rbval(data) : sp_box_nil();
+    cap->data = data; cap->foreign = sp_cext_foreign_p(data);
+    cap->held = sp_cext_handle_p(data) ? sp_cext_rbval(data) : sp_box_nil();
     return sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, -1, FALSE, 0, NULL, NULL);
 }
 /* rb_block_call runs its call under a catch whose tag is the block call
@@ -1529,17 +1539,12 @@ void sp_cext_init(sp_cext_extension *extension) {
 #endif
 
 #ifdef SP_CEXT
+/* Neither entry arms a frame of its own: the handler a raise or an unwind
+ * lands in puts the arena, the current block and the lock's depth back to its
+ * checkpoint before the jump (sp_poly_recur_unwind), and restores its roots. */
 void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
     sp_cext_lock();
-    const int roots = sp_gc_nroots;
     sp_cext_arena_mark mark = sp_cext_arena_enter();
-    jmp_buf frame;
-    if (setjmp(frame) != 0) {
-        CextExit left = cext_exit_take();
-        sp_exc_disarm(); sp_cext_arena_restore(mark); sp_gc_nroots = roots; sp_cext_unlock();
-        cext_exit_resume(left);
-    }
-    sp_exc_arm(frame);
     /* rb_undef_alloc_func: no slot, as CRuby's allocator-undefined class */
     if (slot < 0) rb_raise(rb_eTypeError, "allocator undefined for %s", sp_obj_cls_name_fn ? sp_obj_cls_name_fn(cls) : "class");
     if (SP_UNLIKELY(!ext->initialized)) sp_cext_init_locked(ext);
@@ -1548,7 +1553,7 @@ void *sp_cext_allocate(sp_cext_extension *ext,int slot,int cls) {
     sp_RbVal r = sp_cext_rbval(obj);
     if (r.tag != SP_TAG_OBJ || !r.v.p || r.cls_id != cls) rb_raise(rb_eTypeError, "allocator returned the wrong class");
     void *result = r.v.p;
-    sp_exc_disarm(); sp_cext_arena_restore(mark); sp_cext_unlock();
+    sp_cext_arena_restore(mark); sp_cext_unlock();
     return result;
 }
 #endif
@@ -1578,29 +1583,12 @@ VALUE sp_cext_apply(VALUE (*fn)(ANYARGS), int arity, VALUE recv, int argc, VALUE
     }
 }
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
-    const int entry_roots = sp_gc_nroots;
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
-    sp_cext_lock();
-    /* no exception is in flight where Ruby calls a C method: rb_errinfo()
-       answers nil, as CRuby's does once a rescue is done, rather than the
-       exception a C raise left (sqlite3's step() re-raised the last one) */
-    if (SP_UNLIKELY(sp_cext_errinfo != Qnil)) sp_cext_set_errinfo(Qnil);
     const int body_roots = sp_gc_nroots;
-    sp_cext_arena_mark mark = sp_cext_arena_enter();
-    sp_Proc *saved = current_block;
-    jmp_buf frame;
-    if (setjmp(frame) != 0) {
-        CextExit left = cext_exit_take();
-        sp_exc_disarm();
-        sp_cext_current_block = saved;
-        sp_cext_arena_restore(mark);
-        sp_gc_nroots = entry_roots;
-        sp_cext_unlock();
-        cext_exit_resume(left);
-    }
-    sp_exc_arm(frame);
-    if (SP_UNLIKELY(!ext->initialized)) sp_cext_init_locked(ext);
-    sp_cext_current_block = block;
+    /* takes the lock, forgets a finished rescue's rb_errinfo() (sqlite3's
+       step() re-raised the last one), opens the arena, sets the block */
+    sp_cext_call call;
+    sp_cext_call_enter(ext, &call, block);
     int argc = args ? (int)args->len : 0;
     if (arity >= 0 && argc != arity) {
         rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, arity);
@@ -1617,17 +1605,15 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
         } else {
             argv = sargv;
         }
-        for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(args->data[i]);
+        /* the rooted Array holds them, the caller holds the receiver */
+        for (int i = 0; i < argc; i++) argv[i] = sp_cext_value_borrowed(args->data[i]);
     }
-    VALUE recv = sp_cext_value(self), result = Qnil;
+    VALUE recv = sp_cext_value_borrowed(self), result = Qnil;
     VALUE (*fn)(ANYARGS) = ext->functions[slot];
-    result = sp_cext_apply(fn, arity, recv, argc, argv, arity == -2 ? sp_cext_value(sp_box_poly_array(args)) : Qnil);
-    sp_exc_disarm();
-    sp_cext_current_block = saved;
-    sp_RbVal value = sp_cext_rbval(result);
-    sp_cext_arena_restore(mark);
+    result = sp_cext_apply(fn, arity, recv, argc, argv, arity == -2 ? sp_cext_value_borrowed(sp_box_poly_array(args)) : Qnil);
+    sp_RbVal value = sp_cext_rbval_fast(result);
+    sp_cext_call_leave(&call);
     sp_gc_nroots = body_roots;
-    sp_cext_unlock();
     return value;
 }
 #endif

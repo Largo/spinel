@@ -1,0 +1,15 @@
+1
+2
+3
+1
+[:custom, 2]
+3
+"soon"
+"soon"
+nil
+nil
+2.5
+2.5
+[24, 80]
+[24, 80]
+undefined method 'timeout=' for an instance of Integer

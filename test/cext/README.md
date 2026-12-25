@@ -29,8 +29,18 @@ The second stage adds `lib/sp_cext.h` and `make cext-runtime`, an explicitly
 selected `lib/libspinel_cext_rt.a`. Only this archive compiles the collector
 with `SP_CEXT`; the regular runtime contains neither extension hooks nor their
 branches. A C caller enters an arena before converting values, then restores
-its checkpoint on return or exceptional unwind. Checkpoints include the arena
+its checkpoint on return. An unwind that leaves C calls behind runs none of
+their exits, so every landing restores the checkpoint taken where it was armed:
+a rescue or ensure frame, a `catch`, a break scope, a proc's home method.
+Checkpoints include the arena depth, the current block and the extension lock's
 depth, so jumping through several nested C calls discards all skipped pins.
+
+On a 64-bit little-endian target an object's `VALUE` is its address, a Float
+that fits is CRuby's flonum and a class is an immediate; none of them takes a
+handle (`docs/internals/cext-values.md`). What has no such form keeps one: a
+Regexp, an extension's own pointer, a class known by name only, an Integer or
+Float out of range. `-DSP_CEXT_NO_DIRECT`, and every other target, keeps a
+handle for every object.
 
 The open-addressed table is weak. Arenas, registered `VALUE *` addresses and
 `TypedData` mark callbacks root handles. A live Ruby object preserves its
