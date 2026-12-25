@@ -1,7 +1,7 @@
 # A pattern wider than the match registers hold is refused rather than
-# truncated. It used to compile and lose everything past the thirty-first
-# group: `m.size` answered 32 where CRuby answers 41, and m[32] onward were
-# nil, with nothing said about it. The ceiling and the registers agree now.
+# truncated. It used to compile and lose everything past the registers'
+# last group: `m.size` answered 32 where CRuby answers 41, and m[32] onward
+# were nil, with nothing said about it. The ceiling and the registers agree now.
 #
 # CRuby has no such ceiling, so the refusals below are a deliberate divergence
 # and this file does not read the same there; see docs/limitations.md. What is
@@ -21,6 +21,8 @@ show(30)
 show(31)
 show(32)
 show(40)
+show(63)
+show(64)
 show(200)
 
 # a literal past the ceiling is refused when the program is compiled, not when
@@ -32,10 +34,10 @@ m = Regexp.new(big).match("a" * 101)
 p [m.size, m[1]]
 
 # and a named group counts the same way
-named = (1..31).map { |i| "(?<g#{i}>a)" }.join
-p Regexp.new(named).match("a" * 31).size
+named = (1..63).map { |i| "(?<g#{i}>a)" }.join
+p Regexp.new(named).match("a" * 63).size
 begin
-  Regexp.new((1..32).map { |i| "(?<h#{i}>a)" }.join)
+  Regexp.new((1..64).map { |i| "(?<h#{i}>a)" }.join)
   puts "accepted"
 rescue RegexpError => e
   puts e.message[0, 40]
