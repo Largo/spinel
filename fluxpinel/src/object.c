@@ -232,17 +232,6 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   c->single = single;
 }
 
-/* The private hooks of Class and Module that do nothing by default, on the
-   class or module k. inherited is a hook of Class, which a module does not
-   have. const_added has a lookup of its own (fx_const_added_hook). */
-static int fx_class_hook_name(const FxClass *k, const char *name) {
-  static const char *const names[] = { "included", "extended", "prepended", "method_added", "method_removed",
-                                       "method_undefined", NULL };
-  if (!strcmp(name, "inherited")) return !k->is_module;
-  for (int i = 0; names[i]; i++) if (!strcmp(name, names[i])) return 1;
-  return 0;
-}
-
 static int fx_builtin_anc_has(const FxClass *k, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton);
 static int fx_basic_private(const char *name);
@@ -287,13 +276,7 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   if (!m && singleton && !strcmp(n, "const_added")) fx_const_added_hook(k, &hidden);
   /* a module has no Object among its ancestors, so only its own ancestors answer for a name */
   /* a name that the module or an ancestor already undefines is missing too, as CRuby finds the undef entry */
-  /* (every class has the methods of Class as singleton methods too: its hooks, such as inherited, and new) */
-  int hook = singleton && !m && !fx_undef_in(k, name, 1);
-  if (hook && !fx_class_hook_name(k, n)) {
-    sp_RbVal args[2] = { sp_box_sym(name), sp_box_bool(1) };
-    hook = strcmp(n, "const_added") && sp_poly_truthy(fx_send(fx_class_box(k), "respond_to?", 2, args));
-  }
-  const int missing = hook ? 0 : k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
+  const int missing = k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
                     : !m && (fx_undef_in(k, name, singleton) ||
                              ((singleton ? hidden || (strcmp(n, "const_added") && !fx_builtin_smethod(k, n)) : fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
   if (missing)
