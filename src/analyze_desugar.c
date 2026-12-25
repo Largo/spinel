@@ -13468,6 +13468,7 @@ typedef struct {
   int n_opaque_mix, cap_opaque_mix;
   ANameIndex const_set_names;
   int has_dyn_const_set;
+  int removes;              /* 1: the program names no remove_const, 2: it does (0: not asked yet) */
 } EngineAbsIx;
 
 static void engine_abs_ix_free(EngineAbsIx *ix) {
@@ -14136,6 +14137,40 @@ static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const cha
   return 0;
 }
 
+/* Does the top-level question e (`defined?(A::B)`) ask for a module or class that a statement at the top of a file,
+   run ahead of the guard `in`, opened? Then `module A::B ... end if defined?(A::B)`, the form a library patches
+   another in, is a reopening like one without a guard. */
+static int engine_opened_before(Compiler *c, int e, int in, EngineAbsIx *ix) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  const char *seg[8];
+  int n = 0, q = nt_ref(nt, e, "value");
+  for (; q >= 0 && nt_is_const_ref_kind(nt_kind(nt, q)) && n < 8; q = nt_kind(nt, q) == NK_ConstantPathNode ? nt_ref(nt, q, "parent") : -1)
+    if (!(seg[n++] = nt_str(nt, q, "name"))) return 0;
+  if (q >= 0 || !n || engine_lexically_nested(nt, e)) return 0;
+  if (!ix->removes) {
+    ix->removes = 1;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) if (is_remove_const_name(nt_str(nt, id, "name"))) ix->removes = 2;
+    NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (is_remove_const_name(nt_str(nt, id, "value"))) ix->removes = 2;
+  }
+  if (ix->removes == 2) return 0;
+  for (int i = ani_first(&ix->written_leaf, seg[0]); i < ix->written_leaf.n && sp_streq(ix->written_leaf.e[i].name, seg[0]); i++) {
+    int id = ix->written_leaf.e[i].v, cur = id, at = 0;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, id)) || engine_inside(nt, in, id, 0)) continue;
+    /* its own path and those of the bodies around it, from the last name to the first */
+    while (cur >= 0) {
+      int p = nt_ref(nt, cur, "constant_path");
+      for (; p >= 0 && at < n && nt_is_const_ref_kind(nt_kind(nt, p)) && sp_streq(nt_str(nt, p, "name"), seg[at]); at++)
+        p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_ref(nt, p, "parent") : -1;
+      if (p >= 0 || at == n) break;
+      int body = par[cur], own = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
+      cur = own >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, own)) ? own : -1;
+    }
+    if (cur >= 0 && at == n && me_top_stmt(nt, cur) && elab_order(c, id, in) == PROG_BEFORE) return 1;
+  }
+  return 0;
+}
+
 static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *x = NULL;
@@ -14283,6 +14318,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   if (!x || comp_is_wellknown_const(x) || is_builtin_class_name(x) || is_builtin_module_name(x) ||
       is_builtin_exception_name(x)) return -1;
   engine_abs_ix_ensure(c, ix);
+  if (nt_kind(nt, e) == NK_DefinedNode && engine_opened_before(c, e, in, ix)) return 0;
   /* A top-level `defined?(X)` looks X up in Object alone, so a same-named
      constant some module or class owns (ffi-yajl's FFI_Yajl::FFI beside the
      `require "ffi" unless defined?(FFI)` guard) is not the one it asks about. */
