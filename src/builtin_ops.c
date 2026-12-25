@@ -2764,7 +2764,7 @@ static const BuiltinOp bop_rows[] = {
      sp_nil_recv_named, as bytesize and valid_encoding? raise in their own
      functions, for the slot nothing tests ahead of the call (an ivar only
      other writes fill, ivar_nil_recv_guard) */
-  { TY_STRING, "encoding",        0,   0, BF_ANY,      TY_POLY,       BOPE_TEMPLATE, "sp_box_encoding(sp_str_is_binary(sp_nil_recv_named($r, \"encoding\")) ? sp_encoding_binary() : sp_encoding_utf8())", 0 },  /* an Encoding value */
+  { TY_STRING, "encoding",        0,   0, BF_ANY,      TY_POLY,       BOPE_TEMPLATE, "sp_str_encoding_box(sp_nil_recv_named($r, \"encoding\"))", 0 },  /* an Encoding value */
   { TY_STRING, "upcase",          0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
   { TY_STRING, "downcase",        0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },
   { TY_STRING, "capitalize",      0, 127, BF_ANY,      TY_STRING,     BOPE_NONE, NULL, 0, 0, BOPF_WALKS_RECV },

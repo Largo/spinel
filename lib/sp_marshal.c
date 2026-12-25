@@ -503,11 +503,23 @@ static void sp_mar_w_int(sp_mar_buf *b, sp_int n) {
   sp_mar_b(b, 'l'); sp_mar_b(b, w < 0 ? '-' : '+'); sp_mar_long(b, (long)nwords);
   for (size_t i = 0; i < nwords * 2; i++) sp_mar_b(b, (unsigned char)(i < 8 ? m >> (8 * i) : 0));
 }
+/* The ivar of a String in an encoding past the three: :encoding and its
+   name, a String of its own that a later String in the encoding links to,
+   as CRuby's w_encoding writes it. `tag` is sp_String.enc. */
+static void sp_mar_w_enc_name(sp_mar_buf *b, unsigned tag) {
+  const char *en = sp_encoding_mode_name(SP_STR_FOREIGN + (int)tag - 1);
+  sp_mar_sym(b, "encoding");
+  sp_mar_w_string(b, en, strlen(en), 1, (void *)en);
+}
+/* `binary`: 0 for text, 1 for ASCII-8BIT, 1 + the tag for another encoding
+   (sp_mar_bin) */
+#define sp_mar_bin(bin, tag) ((bin) ? 1 + (int)(tag) : 0)
 static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int binary, void *identity) {
   if (sp_mar_seen(b, identity)) return;
-  if (!binary) sp_mar_b(b, 'I');
+  if (binary != 1) sp_mar_b(b, 'I');
   sp_mar_b(b, '"'); sp_mar_bytes(b, bytes, len);
   if (!binary) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
+  else if (binary > 1) { sp_mar_long(b, 1); sp_mar_w_enc_name(b, (unsigned)binary - 1); }
 }
 /* An exception, as CRuby writes one: `o`, its class, then `mesg` (the
    message, nil when none was given) and `bt` (the backtrace set on it, else
@@ -518,7 +530,7 @@ void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar) {
   const char *m = sp_exc_msg_text(e);
   sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, 2 + nivar);
   sp_mar_sym(b, "mesg");
-  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : m == e->msg ? (void *)m : NULL);
+  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_mar_bin(sp_str_is_binary(m), sp_str_enc_tag(m)), e->msg_h ? e->msg_h : m == e->msg ? (void *)m : NULL);
   else sp_mar_b(b, '0');
   sp_mar_sym(b, "bt"); { sp_StrArray *bt = sp_exc_backtrace(e); sp_mar_w(b, bt ? sp_box_str_array(bt) : mk_nil()); }
 }
@@ -526,10 +538,12 @@ void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str) {
   if (str.tag != SP_TAG_OBJ || str.cls_id != SP_BUILTIN_STRBUF) mar_raise("TypeError", "_dump() must return string");
   sp_String *h = (sp_String *)str.v.p;
   int bin = h && h->binary;
-  if (!bin) sp_mar_b(b, 'I');
+  unsigned tag = bin ? h->enc : 0;
+  if (!bin || tag) sp_mar_b(b, 'I');
   sp_mar_b(b, 'u'); sp_mar_sym(b, cls);
   sp_mar_bytes(b, h ? h->data : "", h ? (size_t)h->len : 0);
   if (!bin) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, h && h->ascii_name ? 'F' : 'T'); }
+  else if (tag) { sp_mar_long(b, 1); sp_mar_w_enc_name(b, tag); }
 }
 void sp_mar_w_link(sp_mar_buf *b, void *p) {
   if (!sp_mar_written(b, p)) sp_mar_seen(b, p);
@@ -563,12 +577,14 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF) {
     sp_String *h = (sp_String *)v.v.p;
     int bin = h && h->binary;
-    long tot = niv + (bin ? 0 : 1);
+    unsigned tag = bin ? h->enc : 0;
+    long tot = niv + (bin && !tag ? 0 : 1);
     if (tot) sp_mar_b(b, 'I');
     sp_mar_b(b, 'C'); sp_mar_sym(b, nm);
     sp_mar_b(b, '"'); sp_mar_bytes(b, h ? h->data : "", h ? (size_t)h->len : 0);
     if (tot) sp_mar_long(b, tot);
     if (!bin) { sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
+    else if (tag) sp_mar_w_enc_name(b, tag);
     return;
   }
   /* (the flag is one more ivar, ahead of those the caller writes, under the one `I`) */
@@ -627,7 +643,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       if (v.cls_id == SP_BUILTIN_STRBUF) {
         sp_String *h = (sp_String *)v.v.p;
         if (h) sp_mar_keep(b, v);
-        sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
+        sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h ? sp_mar_bin(h->binary, h->enc) : 0, h);
       }
       else if (v.cls_id == SP_BUILTIN_COMPLEX) {
         if (sp_mar_seen_obj(b, v)) break;
@@ -952,9 +968,8 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
     /* (a String's encoding is no ivar: :E, or :encoding with its name) */
     if (kn && (!strcmp(kn, "E") || !strcmp(kn, "encoding"))) {
       const char *enc = !strcmp(kn, "encoding") ? sp_rbval_string_bytes(val) : NULL;
-      int text = enc ? !(strcasecmp(enc, "ASCII-8BIT") == 0 || strcasecmp(enc, "BINARY") == 0)
-                     : (val.tag == SP_TAG_BOOL && val.v.b);
-      if (text) sp_String_force_encoding((sp_String *)v.v.p, 0);
+      if (enc) sp_String_force_encoding((sp_String *)v.v.p, sp_encoding_mode_of_name(enc));
+      else if (val.tag == SP_TAG_BOOL && val.v.b) sp_String_force_encoding((sp_String *)v.v.p, 0);
       continue;
     }
     sp_marshal_v.arr_push(iv, k);     /* ivar symbol */
@@ -989,7 +1004,7 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
       if (!strcmp(kn, "E")) enc = val.tag == SP_TAG_BOOL && !val.v.b ? SP_STR_US_ASCII : SP_STR_UTF8;
       else if (!strcmp(kn, "encoding")) {
         const char *en = sp_rbval_string_bytes(val);
-        enc = en && (!strcasecmp(en, "ASCII-8BIT") || !strcasecmp(en, "BINARY")) ? SP_STR_BINARY : SP_STR_UTF8;
+        enc = en ? sp_encoding_mode_of_name(en) : SP_STR_UTF8;
       }
     }
     sp_String_force_encoding(s, enc);
@@ -1258,13 +1273,14 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         }
         /* The encoding ivar is :E for text or :encoding with a name. */
         const char *kn = sp_sym_name_fn((sp_sym)k.v.i);
+        int mode = SP_STR_UTF8;
         if (strcmp(kn, "E")) {
           if (strcmp(kn, "encoding")) continue;
           const char *enc = sp_rbval_string_bytes(val);
-          if (enc && (!strcasecmp(enc, "ASCII-8BIT") || !strcasecmp(enc, "BINARY"))) continue;
+          if (enc) mode = sp_encoding_mode_of_name(enc);
         }
-        if (inner.tag == SP_TAG_OBJ) sp_String_force_encoding((sp_String *)inner.v.p, 0);
-        else sp_str_as_text(sp_rbval_string_bytes(inner));
+        if (inner.tag == SP_TAG_OBJ) sp_String_force_encoding((sp_String *)inner.v.p, mode);
+        else sp_str_apply_encoding(sp_rbval_string_bytes(inner), mode);
       }
       return inner;
     }
@@ -1645,6 +1661,88 @@ void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst) {
   }
   SP_MAR_UNLOCK();
   return dst;
+}
+/* sp_marshal_read_one: walks the records by their shape alone, and copies. */
+typedef struct { const sp_mar_source *src; void *ctx; sp_String *out; } sp_mar_one;
+static int sp_mar1_b(sp_mar_one *o) {
+  int c = o->src->byte(o->ctx);
+  if (c < 0) mar_raise("EOFError", "end of file reached");
+  char ch = (char)c;
+  sp_String_append_n(o->out, &ch, 1);
+  return (unsigned char)c;
+}
+static void sp_mar1_bytes(sp_mar_one *o, long n) {
+  if (n == 0) return;
+  if (n < 0) mar_raise("ArgumentError", "marshal data too short");
+  const char *s = o->src->bytes(o->ctx, (sp_int)n);
+  SP_GC_ROOT_STR(s);
+  if (!s || sp_str_byte_len(s) < (size_t)n) mar_raise("ArgumentError", "marshal data too short");
+  sp_String_append_n(o->out, s, (size_t)n);
+}
+static long sp_mar1_long(sp_mar_one *o) {
+  sp_mar_rd r;
+  memset(&r, 0, sizeof r);
+  char b[1 + 255];
+  int c = (signed char)sp_mar1_b(o);
+  int more = c >= -4 && c <= 4 ? (c < 0 ? -c : c) : 0;
+  b[0] = (char)c;
+  for (int i = 0; i < more; i++) b[1 + i] = (char)sp_mar1_b(o);
+  r.s = b;
+  r.len = (size_t)more + 1;
+  return sp_mar_rlong(&r);
+}
+static void sp_mar1_value(sp_mar_one *o) {
+  int t = sp_mar1_b(o);
+  long n;
+  switch (t) {
+    case 'i': case ';': case '@':
+      sp_mar1_long(o);
+      return;
+    case ':': case '"': case 'f': case 'c': case 'm': case 'M':
+      sp_mar1_bytes(o, sp_mar1_long(o));
+      return;
+    case '/':   /* the source, then a byte of options */
+      sp_mar1_bytes(o, sp_mar1_long(o));
+      sp_mar1_b(o);
+      return;
+    case 'l':   /* the sign, then the count of 16-bit words */
+      sp_mar1_b(o);
+      n = sp_mar1_long(o);
+      if (n > LONG_MAX / 2) mar_raise("ArgumentError", "marshal data too short");
+      sp_mar1_bytes(o, n * 2);
+      return;
+    case 'u':
+      sp_mar1_value(o);
+      sp_mar1_bytes(o, sp_mar1_long(o));
+      return;
+    case 'C': case 'e': case 'U': case 'd':
+      sp_mar1_value(o);
+      sp_mar1_value(o);
+      return;
+    case 'I': case 'o': case 'S': case '{': case '}':
+      if (t == 'I' || t == 'o' || t == 'S') sp_mar1_value(o);
+      n = sp_mar1_long(o);
+      for (long i = 0; i < n; i++) {
+        sp_mar1_value(o);
+        sp_mar1_value(o);
+      }
+      if (t == '}') sp_mar1_value(o);
+      return;
+    case '[':
+      n = sp_mar1_long(o);
+      for (long i = 0; i < n; i++) sp_mar1_value(o);
+      return;
+    default:    /* `0`, `T`, `F`; and what the loader refuses by its type */
+      return;
+  }
+}
+const char *sp_marshal_read_one(const sp_mar_source *src, void *ctx) {
+  sp_String *out = sp_String_new_len("", 0);
+  SP_GC_ROOT(out);
+  sp_mar_one o = { src, ctx, out };
+  int major = sp_mar1_b(&o), minor = sp_mar1_b(&o);
+  if (major == 4 && minor <= 8) sp_mar1_value(&o);   /* else the loader says so */
+  return sp_str_from_bytes(out->data, (size_t)out->len);
 }
 sp_RbVal sp_marshal_load(const char *s, sp_int len) { return sp_marshal_load_each(s, len, NULL, NULL); }
 sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx) {

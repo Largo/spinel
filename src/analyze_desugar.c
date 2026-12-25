@@ -63833,7 +63833,7 @@ int desugar_missing_method_calls(Compiler *c) {
     int r = nt_ref(nt, id, "receiver");
     /* (a call of the compiler's own, __mm_why_set's among them, is never missing: a desugared
        `k.exception` in a class with a method_missing became `method_missing(:__exc_class, k)`) */
-    if (!nm || is_method_missing_method(nm) || (r < 0 && (bop_kernel_internal(nm) || is_codegen_intrinsic_name(nm)))) continue;
+    if (!nm || is_method_missing_method(nm) || (r < 0 && (bop_kernel_internal(nm) || is_codegen_intrinsic_name(nm) || nt_int(nt, id, "cext_synthetic", 0)))) continue;
     /* (nor is a Ruby-defined builtin's copy, `__enum_minmax__0(x)` for `x.minmax`: a private helper at the top
        level, which a bare call in a blank slate's method does not reach by Object's chain, so a class below
        BasicObject took it to its method_missing) */

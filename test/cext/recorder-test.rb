@@ -179,6 +179,16 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     check(CextRecord.record(**options.merge(sources: [a], libs: [library]))["definitions"].any? { |d| d["name"] == "fill" }, "a compatibility library's helper")
   end
 
+  # The two compiles of a source may name different functions of a library: gcc makes a sincos of a sin and a cos where it
+  # sees one number, which an inline accessor can hide or show. The recipe's libraries answer for both.
+  head = '#include "ruby.h"' + "\n#include <math.h>\n"
+  tail = " void Init_sample(void) { rb_define_method(rb_cInteger, \"both\", both, 0); }\n"
+  { "one double" => "static VALUE both(VALUE x) { double d = NUM2DBL(x); return rb_ary_new_from_args(2, DBL2NUM(sin(d)), DBL2NUM(cos(d))); }",
+    "two conversions" => "static VALUE both(VALUE x) { if (!FLONUM_P(x)) return Qnil; double r = sin(NUM2DBL(x)); return DBL2NUM(r + cos(NUM2DBL(x))); }" }.each do |form, source|
+    File.write(a, head + source + tail)
+    check(CextRecord.record(**options.merge(sources: [a], libs: ["m"]))["definitions"].any? { |d| d["name"] == "both" }, "sin and cos of #{form}")
+  end
+
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")
   prologue = "#if defined(__APPLE__)\n#define SYMBOL(name) _##name\n#else\n#define SYMBOL(name) name\n#endif\n"

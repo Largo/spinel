@@ -103,8 +103,9 @@ def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
     exe = File.join(tmp, 'program')
     command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), *options, '-o', exe)
     actual = command(exe)
-    stressed = command(exe, env: {'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
-    raise "GC stress changed the #{name} output" unless stressed == actual
+    [{'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'}, {'SPINEL_GC_STRESS' => '2'}].each do |env|
+      raise "#{env} changed the #{name} output" unless command(exe, env: env) == actual
+    end
     native = File.join(tmp, 'cruby')
     FileUtils.mkdir_p(native)
     FileUtils.cp(source, File.join(native, "#{name}.c"))
@@ -186,4 +187,37 @@ cruby_oracle('integer_conversions', program: 'numeric_subclass_to_int')
 cruby_oracle('integer_conversions', program: 'numeric_undef_to_int')
 cruby_oracle('string_constants')
 cruby_oracle('opened_consts')
+cruby_oracle('inline_accessors')
+cruby_oracle('argument_lifetime')
+cruby_oracle('stub_roots')
+cruby_oracle('stub_roots', program: 'stub_finalizers')
+cruby_oracle('unwinds')
+cruby_oracle('copied')
+cruby_oracle('copied', program: 'missing_methods')
+# Methods are bound to C functions by the order of registration: an Init that registers another number of them in the
+# program than it did for the recorder raises, and calls no wrong function
+Dir.mktmpdir do |tmp|
+  source = File.join(tmp, 'shifted.c')
+  File.write(source, <<~'C')
+    #include <ruby.h>
+    static VALUE one(VALUE self) { return INT2FIX(1); }
+    static VALUE two(VALUE self) { return INT2FIX(2); }
+    void Init_shifted(void) {
+      VALUE m = rb_define_module("Shifted");
+    #ifndef SP_CEXT_INLINE
+      rb_define_singleton_method(m, "one", one, 0);
+    #endif
+      rb_define_singleton_method(m, "two", two, 0);
+    }
+  C
+  archive = File.join(tmp, 'shifted.a')
+  CextRecord.record(name: 'shifted', init: 'Init_shifted', sources: [source], output: File.join(tmp, 'shifted.json'),
+    declarations: File.join(tmp, 'shifted.rb'), object_archive: archive)
+  File.write(File.join(tmp, 'program.rb'), "require_relative 'shifted'\np Shifted.two\n")
+  command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, '-o', File.join(tmp, 'program'))
+  out, err, status = Open3.capture3(File.join(tmp, 'program'))
+  inline = CextRecord.ship_defines(CextRecord.runtime_symbols(false)).include?('-DSP_CEXT_INLINE')
+  refused = !status.success? && out.empty? && err.include?('C extension Init defined 1 methods and 0 constants, its recorder saw 2 and 0')
+  raise "an Init that registers less than its recorder saw: #{out}#{err}" unless inline ? refused : out == "2\n"
+end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

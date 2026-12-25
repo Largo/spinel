@@ -197,6 +197,44 @@ int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,
 int sp_str_ascii_only(const char*s);
 int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
 char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a substitution's result, as s + rep */
+/* lib/sp_str_mb.c: the methods on a String in a multibyte encoding
+   (sp_str_mb), reached through the hook that makes such Strings, so that a
+   program without them does not link them */
+struct sp_mb_ops_s {
+  size_t (*char_width)(const char *s, size_t blen, size_t at);
+  sp_int (*length)(const char *s, size_t blen);
+  sp_IntArray *(*codepoints)(const char *s);
+  sp_int (*ord)(const char *s);
+  const char *(*sub_range)(const char *s, sp_int start, sp_int len);
+  const char *(*splice_at)(const char *s, sp_int from, sp_int n, const char *val, int range_form);
+  sp_StrArray *(*chars)(const char *s);
+  const char *(*reverse)(const char *s);
+  const char *(*chop)(const char *s);
+  sp_bool (*include)(const char *s, const char *a);
+  sp_bool (*start_with)(const char *s, const char *a);
+  sp_bool (*end_with)(const char *s, const char *a);
+  sp_int (*index_from)(const char *s, const char *a, sp_int start);
+  sp_int (*rindex)(const char *s, const char *a);
+  sp_oint (*rindex_from)(const char *s, const char *a, sp_int pos);
+  sp_StrArray *(*partition)(const char *s, const char *a, int last);
+  sp_StrArray *(*split_limit)(const char *s, const char *a, sp_int n);
+  sp_int (*count_n)(const char *s, const char **a, sp_int n);
+  const char *(*delete_n)(const char *s, const char **a, sp_int n);
+  const char *(*squeeze_n)(const char *s, const char **a, sp_int n);
+  const char *(*tr)(const char *s, const char *from, const char *to, int squeeze);
+  const char *(*justify)(const char *s, sp_int width, const char *pad, int placement);
+  const char *(*strip)(const char *s, int ends);
+  const char *(*chomp)(const char *s);
+  const char *(*sub)(const char *s, const char *pat, const char *rep, int all);
+};
+#define SP_MB(method) sp_enc_ops_p->mb->method
+void sp_str_search_check(const char *s, const char *sub);   /* rb_enc_check of a method's argument */
+int sp_str_tag_step(int st, const char *part);   /* the encoding name of a BINARY result built in pieces, a part at a time */
+void sp_str_tag_end(char *r, int st);            /* ...given to the result */
+int sp_str_format_tag0(const char *fmt);                   /* the steps over a format and its arguments */
+void sp_str_format_tag(char *r, const char *fmt, int st);
+void sp_str_enc_incompatible_modes(int a, int b);   /* the CompatibilityError of two encoding modes */
+void sp_str_cat_tagn(char *r, const char *const *parts, int n);   /* ...and one joined of n parts, the name CRuby's rule picks */
 /* the common step inline: a part in the encoding so far keeps it */
 static inline int sp_str_enc_step_i(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
   if (state == part_bin) return state;
@@ -311,8 +349,28 @@ const char*sp_str_squeeze_n(const char*s,const char**chars,sp_int n);
 const char *sp_str_scrub(const char *s, const char *repl);
 const char *sp_str_scrub_utf8(const char *s, const char *repl);
 sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);
+/* the same for a String in any encoding: how is sp_str_scrub_how's answer
+   for it, -1 for BINARY, where no byte is bad */
+int sp_str_scrub_how(const char *s);
+sp_int sp_str_scrub_bad_in(int how, const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
+/* the options a caller passes beside sp_str_encode's arguments, right
+   before the call: fallback: (with the call that asks it for one
+   character's replacement) and xml: */
+typedef sp_RbVal (*sp_enc_fallback_fn)(sp_RbVal fallback, sp_RbVal ch);
+void sp_str_encode_more(sp_RbVal fallback, sp_enc_fallback_fn call, sp_RbVal xml);
+/* a String's encoding, and its name: UTF-8, ASCII-8BIT, or the one its bytes carry */
+sp_RbVal sp_str_encoding_box(const char *s);
+const char *sp_str_encoding_name(const char *s);
+int sp_force_encoding_mode_named(const char *name);
+/* the conversion tables of the East Asian encodings, linked by the program
+   that calls these (sp_transcode.h) */
+void sp_tc_use_ja(void);
+void sp_tc_use_ko(void);
+void sp_tc_use_zh_cn(void);
+void sp_tc_use_zh_tw(void);
+void sp_tc_use_all(void);
 int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf);
 const char *sp_str_newline_apply(const char *s, int mode);
 const char *sp_str_encode_into(const char *s, const char *t);

@@ -2032,6 +2032,13 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   TypeError. A depth limit, a proc and `freeze: true` are gaps. The
   runtime writes a Complex with Float parts, so `Complex(1.0, 2.0)` loads
   as `(1+2i)`.
+- **YAML.** The psych package is a parser in Ruby. `src/yaml.c` reads the
+  plain documents ahead of it, in the loads of one document: block mappings
+  and sequences, plain, quoted and block scalars, flow sequences. It has no
+  error of its own: for anything else (an anchor, a tag, a flow mapping, a
+  tab) and for each error it answers nil, and the parser in Ruby reads the
+  document from its start. When a rule of the parser changes, the reader has
+  to follow it or answer nil.
 - **Singleton class.** `def obj.m`, `class << obj`, `extend` and
   `define_singleton_method` on a heap value give it a singleton class: an
   anonymous class under its class, in a table keyed by the heap pointer

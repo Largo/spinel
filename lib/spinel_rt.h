@@ -1323,6 +1323,17 @@ const char *sp_File_read(sp_File *f);
    naming "ODES" with a nonsense size, and the renderer then drew 1496 pixels
    out of 76800. */
 const char *sp_File_read_n(sp_File *f, sp_int n);
+/* the bytes of the one dump at the stream's place, for Marshal.load(io) */
+static inline int sp_File_mar_byte(void *f) {
+  sp_oint c = sp_File_getbyte((sp_File *)f);
+  return c.nil ? -1 : (int)c.v;
+}
+static inline const char *sp_File_mar_bytes(void *f, sp_int n) { return sp_File_read_n((sp_File *)f, n); }
+static inline const char *sp_File_read_marshal(sp_File *f) {
+  static const sp_mar_source src = { sp_File_mar_byte, sp_File_mar_bytes };
+  SP_GC_ROOT(f);
+  return sp_marshal_read_one(&src, f);
+}
 /* A socket has no path of its own; a UNIX socket's is its bound one */
 const char *sp_sock_unix_path_of(sp_File *f);
 static inline const char *sp_File_path(sp_File *f) {
@@ -5324,7 +5335,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)
     return sp_re_encoding_box(v.v.p);
-  return sp_box_encoding(sp_str_is_binary(sp_poly_recv_s(v, "encoding")) ? sp_encoding_binary() : sp_encoding_utf8());
+  return sp_str_encoding_box(sp_poly_recv_s(v, "encoding"));
 }
 
 /* Encoding.compatible?(a, b): the encoding a concatenation of the two would
@@ -5352,7 +5363,12 @@ static SP_O0_INLINE const char *sp_enc_compat_name(sp_RbVal v, int *isstr) {
   *isstr = 0;
   if (v.tag == SP_TAG_ENCODING) return v.v.s;
   if (v.tag == SP_TAG_SYM) return sp_sym_name_encoding((sp_sym)v.v.i);
-  if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_is_binary(s ? s : sp_str_empty) ? sp_encoding_binary().name : sp_encoding_utf8().name; }
+  if (sp_rbval_is_string(v)) {
+    *isstr = 1;
+    const char *s = sp_rbval_string_bytes(v);
+    if (s && sp_str_is_binary(s) && sp_str_enc_tag(s)) return sp_str_encoding_name(s);
+    return sp_str_is_binary(s ? s : sp_str_empty) ? sp_encoding_binary().name : sp_encoding_utf8().name;
+  }
   if (v.tag == SP_TAG_SYM || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)) {
     sp_RbVal e = sp_poly_encoding(v);
     return e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
@@ -13564,6 +13580,18 @@ SP_CONSTRUCTOR static void sp_install_safepoint_publish(void) {
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_unwinding(void) { return sp_unwind_kind != SP_UNWIND_NONE; }
 void sp_cext_resume_unwind(void) { sp_unwind_resume(); }
+/* The unwind in flight, set aside while C code runs that may raise or throw for itself (rb_ensure's cleanup), and put
+   back to go on with it. */
+sp_cext_unwind sp_cext_unwind_take(void) {
+  sp_cext_unwind u = {sp_unwind_kind, sp_unwind_target, sp_unwind_exc_top, sp_unwind_home};
+  sp_unwind_kind = SP_UNWIND_NONE;
+  return u;
+}
+void sp_cext_unwind_go_on(sp_cext_unwind u) {
+  sp_unwind_kind = u.kind; sp_unwind_target = u.target; sp_unwind_exc_top = u.exc_top;
+  sp_unwind_home = (struct sp_proc_home *)u.home;
+  sp_unwind_resume();
+}
 #endif
 
 

@@ -482,6 +482,13 @@ int cext_scope(const Compiler *c, int mi) {
   return c->n_cext_extensions && mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
     nt_int(c->nt, c->scopes[mi].def_node, "cext_extension", 0) != 0;
 }
+/* The stub of a C method of fixed arity. Its body is the call and nothing
+   else, and the call roots the arguments and the block for itself
+   (emit_cext_call), so the stub's frame does not. */
+int cext_fixed_call(const Compiler *c, int mi) {
+  return cext_scope(c, mi) && nt_int(c->nt, c->scopes[mi].def_node, "cext_function", -1) >= 0 &&
+    nt_int(c->nt, c->scopes[mi].def_node, "cext_arity", -1) >= 0;
+}
 static int constant_owned_in_chain(Compiler *c, int owner, const char *key) {
   if (owner == CG_NONE) return 0;
   if (const_owned_by_class(c, owner, key)) return 1;

@@ -604,7 +604,8 @@ gets in the way of a POSIX change it may be removed. See
 - **No dynamic metaprogramming**: `method_missing`, `define_method` /
   `send` with a runtime-computed name (a literal `send(:name)` and
   literal `define_method` do work)
-- **No encoding**: assumes UTF-8/ASCII
+- **Encodings**: text is UTF-8. `String#encode` converts to and from the other
+  encodings, whose strings are bytes with a name; IO does not transcode
 - **No general lambda calculus**: deeply nested `-> x { }` with `[]` calls
 
 A few cases deliberately diverge from CRuby because the CRuby behavior needs a

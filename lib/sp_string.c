@@ -17,7 +17,8 @@ static int sp_bytes_ascii(const char *p, size_t n) {
    where s lives. The tail moves and nothing else is copied; a splice into a
    new String written back (sp_String_set_bin) copied the whole receiver
    twice, so a loop of splices was quadratic in its length. `bin` is the
-   encoding the result takes: 1 BINARY, 0 text, -1 the receiver's own. The
+   encoding the result takes: 1 BINARY (with the name such bytes carry above
+   that bit, sp_str_splice_encoding), 0 text, -1 the receiver's own. The
    caller has made every check but this one: FrozenError, after them, where
    sp_String_set_bin raised it after the splice it was handed. v may be a
    view of s's own bytes (`s[0] = s`), and is copied first.
@@ -45,8 +46,8 @@ static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v,
   memcpy(d + b, v, vl);
   s->len = (int64_t)nl; d[nl] = 0;
   free(own);
-  if (bin == 1) s->binary = 1;
-  else if (bin == 0 && s->binary) { s->binary = 0; sp_str_as_text(d); }
+  if (bin > 0) { s->binary = 1; s->enc = (unsigned)bin >> 1; }
+  else if (bin == 0 && s->binary) { s->binary = 0; s->enc = 0; sp_str_as_text(d); }
   sp_fd_publish(s);
   if (ascii7) sp_str_mark_ascii7(d);
 }
@@ -81,7 +82,13 @@ void sp_String_splice_chars(sp_String *s, sp_int from, sp_int n, const char *val
   }
   if (n > len - from) n = len - from;
   size_t bl = sp_str_byte_len(d), b, e, fb;
-  if (single_byte || sp_str_fixed_width(d, &fb) || sp_str_is_binary(d)) { b = (size_t)from; e = b + (size_t)n; }
+  if (sp_str_mb(d)) {
+    b = 0;
+    for (sp_int k = from; k > 0 && b < bl; k--) b += SP_MB(char_width)(d, bl, b);
+    e = b;
+    for (sp_int k = n; k > 0 && e < bl; k--) e += SP_MB(char_width)(d, bl, e);
+  }
+  else if (single_byte || sp_str_fixed_width(d, &fb) || sp_str_is_binary(d)) { b = (size_t)from; e = b + (size_t)n; }
   else {
     b = sp_utf8_byte_offset(d, from);
     e = b;
@@ -271,7 +278,7 @@ const char *sp_hash_key_from_str(const char *data) {
     }
   }
   sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
-  if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
+  if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); sp_String_name_like(h, data); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
       sp_str_is_binary(data) == bin && (m != SP_STR_MARKER_PAYLOAD || sp_str_fd_gen(sh) == gen1)) {
@@ -317,7 +324,7 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   int64_t len = (int64_t)sp_str_byte_len(s);
   int a7 = (len == 0) || sp_str_is_ascii7(s);
   sp_String *r = sp_String_new_inline_len(s, len);
-  if (bin) { r->binary = 1; sp_fd_publish(r); }
+  if (bin) { r->binary = 1; r->enc = sp_str_enc_tag(s); sp_fd_publish(r); }
   if (a7) sp_fd_mark_ascii7(r);
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;
@@ -339,7 +346,7 @@ static const char *sp_fstr_lookup_as(sp_fstr_table *t, const char *s, int ascii_
     /* keyed by the encoding too, as CRuby's fstring table is: a BINARY
        String's -@ is no UTF-8 one of the same bytes */
     if (sp_str_eq(t->tab[idx], s) && sp_str_is_binary(t->tab[idx]) == sp_str_is_binary(s) &&
-        sp_str_ascii_name(t->tab[idx]) == ascii_name)
+        sp_str_ascii_name(t->tab[idx]) == ascii_name && sp_str_enc_tag(t->tab[idx]) == sp_str_enc_tag(s))
       return t->tab[idx];
     idx = (idx + 1) & mask;
   }
