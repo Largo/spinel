@@ -1057,7 +1057,11 @@ static inline int fx_fast_obj(sp_RbVal r, int bit) {
    receiver whose names the program answers (fx_fast_off). */
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
   /* an instance of a subclass of Array or Hash can have its own [], << or size */
-  if (argc > 2 || fx_bsub_tail(r)) return 0;
+  if (argc > 2) return 0;
+  if (r.tag == SP_TAG_OBJ) {
+    /* an object of the program has none of the calls below */
+    if (r.cls_id >= FX_CLS_BASE || fx_bsub_tail(r)) return 0;
+  }
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (argc == 0) {

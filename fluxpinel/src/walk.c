@@ -175,6 +175,27 @@ static sp_RbVal *fx_local(FxFrame *f, const pm_node_t *n, pm_constant_id_t name,
   fx_unsupported(n, "local variable with no slot");
 }
 
+/* fx_local for a node that keeps the index of its slot in its record
+   (FxSide.local). The record is right while the scope of the node has the
+   name at that index, which the frame tells: a node that runs under
+   another list of names (an eval with the locals of a binding) looks the
+   name up again. A read takes no write barrier. */
+static inline sp_RbVal *fx_local_c(FxFrame *f, const pm_node_t *n, pm_constant_id_t name, uint32_t depth, int write) {
+  FxFrame *g = f;
+  for (uint32_t d = 0; d < depth; d++)
+    if (SP_UNLIKELY(!(g = g->parent))) return fx_local(f, n, name, depth);
+  uint32_t *rec = &fx_side(n)->local;
+  size_t i = (size_t)*rec - 1;
+  if (SP_UNLIKELY(i >= g->names->size || g->names->ids[i] != name)) {
+    for (i = 0; i < g->names->size; i++)
+      if (g->names->ids[i] == name) break;
+    if (i == g->names->size) return fx_local(f, n, name, depth);
+    *rec = (uint32_t)i + 1;
+  }
+  if (write && SP_UNLIKELY(g->heap || g->env)) fx_frame_wb(g);
+  return &g->locals[i];
+}
+
 /* Declares the slots of a frame on the C stack, and sets the self and the
    lexical class of the scope. Three slots follow the locals: `it`, the
    anonymous *rest and the anonymous **kwrest. The slots are one root
@@ -754,7 +775,7 @@ static void fx_bind_target(FxFrame *f, const pm_node_t *p, sp_RbVal v) {
   if (PM_NODE_TYPE_P(p, PM_REQUIRED_PARAMETER_NODE)) {
     /* a repeated `_x` takes its argument, but the name reads the first one */
     if (PM_NODE_FLAG_P(p, PM_PARAMETER_FLAGS_REPEATED_PARAMETER)) return;
-    *fx_local(f, p, ((const pm_required_parameter_node_t *)p)->name, 0) = v;
+    *fx_local_c(f, p, ((const pm_required_parameter_node_t *)p)->name, 0, 1) = v;
     return;
   }
   if (!PM_NODE_TYPE_P(p, PM_MULTI_TARGET_NODE)) fx_unsupported(p, "parameter pattern");
@@ -914,6 +935,18 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   }
 }
 
+/* Whether the parameters ps are required ones with plain names and
+   nothing more (none at all too). */
+static int fx_plain_params(const pm_parameters_node_t *ps) {
+  if (!ps) return 1;
+  if (ps->optionals.size || ps->rest || ps->posts.size || ps->keywords.size || ps->keyword_rest || ps->block) return 0;
+  for (size_t i = 0; i < ps->requireds.size; i++)
+    if (!PM_NODE_TYPE_P(ps->requireds.nodes[i], PM_REQUIRED_PARAMETER_NODE) ||
+        PM_NODE_FLAG_P(ps->requireds.nodes[i], PM_PARAMETER_FLAGS_REPEATED_PARAMETER))
+      return 0;
+  return 1;
+}
+
 static void fx_bind_params(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int r2k) {
   fx_bind_list(f, ps, argc, argv, 0, r2k, f->block);
 }
@@ -1003,23 +1036,10 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
   return fx_invoke_at(m, NULL, self, argc, argv, blk);
 }
 
-/* Calls the method m. at is the entry of the ancestors where a super found
-   m, and NULL for a call: a super in m goes on after that entry
-   (fx_find_super). */
-static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
-                               const FxBlock *blk) {
-  self = fx_bsub_unview(self);
-  /* an accessor keeps the slot of its ivar in the method, which is heap
-     memory that the callers see as const */
-  if (m->kind == FX_M_READER) {
-    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
-    return fx_ivar_get_c(self, m->ivar, (FxIvarCache *)&m->ic);
-  }
-  if (m->kind == FX_M_WRITER) {
-    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
-    fx_ivar_set_c(self, m->ivar, argv[0], (FxIvarCache *)&m->ic);
-    return argv[0];
-  }
+/* fx_invoke_at for a method that is no def, no accessor and no
+   define_method: one of the kernel or of FFI, or a builtin one under a
+   name of the program (an alias). */
+static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv, blk);
   if (m->kind == FX_M_ENTRY) return fx_entry_invoke(m->entry, argc, argv);
   if (m->kind == FX_M_EXTM) return fx_extm_invoke(m, self, argc, argv, blk);
@@ -1072,6 +1092,26 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     }
     fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   }
+}
+
+/* Calls the method m. at is the entry of the ancestors where a super found
+   m, and NULL for a call: a super in m goes on after that entry
+   (fx_find_super). */
+static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                               const FxBlock *blk) {
+  self = fx_bsub_unview(self);
+  /* an accessor keeps the slot of its ivar in the method, which is heap
+     memory that the callers see as const */
+  if (m->kind == FX_M_READER) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    return fx_ivar_get_c(self, m->ivar, (FxIvarCache *)&m->ic);
+  }
+  if (m->kind == FX_M_WRITER) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    fx_ivar_set_c(self, m->ivar, argv[0], (FxIvarCache *)&m->ic);
+    return argv[0];
+  }
+  if (SP_UNLIKELY(m->kind != FX_M_DEF && m->kind != FX_M_PROC)) return fx_invoke_other(m, self, argc, argv, blk);
   /* the generation of the lookup that found m: fx_poll can run another
      thread, whose include or prepend is after that lookup */
   unsigned gen = fx_methods_gen;
@@ -1096,7 +1136,18 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.gen = gen;
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
-  fx_bind_params(&f, def->parameters, argc, argv, m->r2k && *m->r2k);
+  /* required parameters with plain names and nothing more, and a call
+     with that count: each argument goes to its slot, as fx_bind_list
+     binds it */
+  const pm_parameters_node_t *ps = def->parameters;
+  if (SP_UNLIKELY(!m->plain_params)) ((FxMethod *)m)->plain_params = fx_plain_params(ps) ? 1 : 2;
+  if (m->plain_params == 1 && (size_t)argc == (ps ? ps->requireds.size : 0)) {
+    L.kwhash = NULL;
+    for (int i = 0; i < argc; i++)
+      *fx_local_c(&f, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
+  } else {
+    fx_bind_params(&f, ps, argc, argv, m->r2k && *m->r2k);
+  }
   sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
@@ -2048,7 +2099,87 @@ static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const cha
   return !vf->method || (vf->parent && vf->method == vf->parent->method);
 }
 
-static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
+/* Whether fx_call answers a call of the name from the frame of the call,
+   before the methods: the names of fx_eval_string_call, fx_load_call,
+   fx_binding_call and fx_using_call. A call node keeps the answer in its
+   record. */
+static int fx_call_special(const char *name) {
+  static const char *const names[] = { "instance_eval", "class_eval", "module_eval", "send", "__send__", "public_send",
+                                       "__dir__", "require_relative", "require", "load", "nesting", "binding", "using" };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
+/* The call of the node c, once the receiver, the arguments and the block
+   are there: the arms of a call in their order. tried_fast is set when
+   fx_fast_call turned the call away already. */
+static sp_RbVal fx_call_dispatch(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name,
+                                 sp_RbVal recv, int argc, sp_RbVal *argv, const void *kw, const FxBlock *blk,
+                                 int tried_fast) {
+  sp_RbVal v;
+  /* require_relative and __dir__ answer from the file of the call, unless
+     the program defines its own */
+  if (L.nusing && cc->no_using != L.nusing &&
+      fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
+  } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
+  } else if (cc->special && !blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
+  } else if (cc->special && (!c->receiver || fx_is_kernel(recv)) && !blk &&
+             fx_load_call((const pm_node_t *)c, f->self, c->receiver != NULL, name, argc, argv, &v)) {
+  } else if (cc->special && fx_binding_call(f, (const pm_node_t *)c, c->receiver != NULL, recv, name, argc, blk, &v)) {
+  } else if (c->receiver && !blk && recv.tag == SP_TAG_CLASS && fx_is_kernel(recv) &&
+             !fx_find_smethod(fx_class_value(recv), sym) && fx_kernel_frame_call(f, name, argc, argv, &v)) {
+  } else if (cc->special && fx_using_call(f, (const pm_node_t *)c, c->receiver != NULL, name, argc, argv, blk, &v)) {
+  } else if (fx_call_cached(f, c, cc, sym, recv, argc, argv, blk, &v)) {
+  } else {
+    L.vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
+    /* a receiver other than `self.` sees the public methods, and the
+       protected ones of a class of self */
+    if (!c->receiver || fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
+    else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
+  }
+  return v;
+}
+
+/* A call whose record says lean: the receiver and the arguments go into
+   one root frame, and no block, keyword Hash or break is there to care
+   for. The same as fx_call_full for such a node. */
+static sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc) {
+  SP_GC_SAVE();
+  const sp_sym sym = fx_sym(c->name);
+  const int argc = c->arguments ? (int)c->arguments->arguments.size : 0;
+  /* slot 0 is the receiver, and the arguments follow (FX_FRAME has the layout) */
+  sp_RbVal buf[argc + 2];
+  sp_RbVal *slots = &buf[1];
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));
+  hdr->nv = argc + 1;
+  hdr->np = 0;
+  for (int i = 0; i <= argc; i++) slots[i] = sp_box_nil();
+  SP_GC_ROOT_FRAME(*hdr);
+  if (c->receiver) {
+    slots[0] = fx_eval(f, c->receiver);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  }
+  sp_RbVal *argv = slots + 1;
+  for (int i = 0; i < argc; i++) {
+    argv[i] = fx_eval(f, c->arguments->arguments.nodes[i]);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  }
+  L.kwhash = NULL;
+  f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
+  sp_RbVal v;
+  int tried = 0;
+  if (SP_UNLIKELY(L.nusing && cc->no_using != L.nusing) || !c->receiver ||
+      !(tried = 1, fx_fast_call(slots[0], sym, argc, argv, &v)))
+    v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), slots[0], argc, argv, NULL, NULL, tried);
+  L.kwhash = NULL;
+  /* `obj.x = v` answers v, whatever x= returns */
+  if (c->receiver && PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && argc > 0)
+    return argv[argc - 1];
+  return v;
+}
+
+static SP_NOINLINE sp_RbVal fx_call_full(FxFrame *f, const pm_call_node_t *c) {
   SP_GC_SAVE();
   const sp_sym sym = fx_sym(c->name);
   const char *name = sp_sym_to_s(sym);
@@ -2056,6 +2187,11 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   if (!cc->ready) {
     cc->dyn = (uint8_t)fx_args_dynamic(c->arguments);
     cc->fwd = (uint8_t)fx_has_forwarding(c->arguments);
+    cc->special = (uint8_t)fx_call_special(name);
+    const size_t nargs = c->arguments ? c->arguments->arguments.size : 0;
+    cc->lean = !cc->dyn && !cc->fwd && !cc->special && !c->block && nargs <= 3 &&
+               !(nargs && PM_NODE_TYPE_P(c->arguments->arguments.nodes[nargs - 1], PM_KEYWORD_HASH_NODE)) &&
+               !PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION);
     cc->ready = 1;
   }
   sp_RbVal recv = sp_box_nil();
@@ -2079,33 +2215,19 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
      it is cleared after the call, before its address can be reused */
   L.kwhash = kw;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;   /* the line of this frame in a backtrace */
-  sp_RbVal v;
-  /* require_relative and __dir__ answer from the file of the call, unless
-     the program defines its own */
-  if (L.nusing && cc->no_using != L.nusing &&
-      fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
-  } else if (c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
-  } else if (!blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
-  } else if ((!c->receiver || fx_is_kernel(recv)) && !blk &&
-             fx_load_call((const pm_node_t *)c, f->self, c->receiver != NULL, name, argc, argv, &v)) {
-  } else if (fx_binding_call(f, (const pm_node_t *)c, c->receiver != NULL, recv, name, argc, blk, &v)) {
-  } else if (c->receiver && !blk && fx_is_kernel(recv) && !fx_find_smethod(fx_class_value(recv), sym) &&
-             fx_kernel_frame_call(f, name, argc, argv, &v)) {
-  } else if (fx_using_call(f, (const pm_node_t *)c, c->receiver != NULL, name, argc, argv, blk, &v)) {
-  } else if (fx_call_cached(f, c, cc, sym, recv, argc, argv, blk, &v)) {
-  } else {
-    L.vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
-    /* a receiver other than `self.` sees the public methods, and the
-       protected ones of a class of self */
-    if (!c->receiver || fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
-    else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
-  }
+  sp_RbVal v = fx_call_dispatch(f, c, cc, sym, name, recv, argc, argv, kw, blk, 0);
   L.kwhash = NULL;
   v = fx_catch_break(f, outer, &lit, v);
   if (!c->receiver) return v;
   /* `obj.x = v` answers v, whatever x= returns */
   if (PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && argc > 0) return argv[argc - 1];
   return v;
+}
+
+static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
+  FxCallCache *cc = &fx_side((const pm_node_t *)c)->call;
+  if (SP_LIKELY(cc->lean)) return fx_call_lean(f, c, cc);
+  return fx_call_full(f, c);
 }
 
 static sp_RbVal fx_loop(const FxBlock *blk);   /* the exceptions section */
@@ -5190,7 +5312,10 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
 
 /* ---- the evaluator ---- */
 
-static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
+/* Every node kind. fx_eval answers the commonest kinds itself and sends
+   the others here: this function has a large stack frame and saves every
+   register, which a read of a local variable has no use for. */
+static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   switch (PM_NODE_TYPE(n)) {
   case PM_STATEMENTS_NODE:
     return fx_eval_stmts(f, (const pm_statements_node_t *)n);
@@ -5281,25 +5406,25 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_array(f, (const pm_array_node_t *)n);
   case PM_LOCAL_VARIABLE_READ_NODE: {
     const pm_local_variable_read_node_t *r = (const pm_local_variable_read_node_t *)n;
-    return *fx_local(f, n, r->name, r->depth);
+    return *fx_local_c(f, n, r->name, r->depth, 0);
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE: {
     const pm_local_variable_write_node_t *w = (const pm_local_variable_write_node_t *)n;
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    *fx_local(f, n, w->name, w->depth) = v;
+    *fx_local_c(f, n, w->name, w->depth, 1) = v;
     return v;
   }
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: {
     const pm_local_variable_operator_write_node_t *w = (const pm_local_variable_operator_write_node_t *)n;
     /* x OP= v reads x before v runs, as CRuby does. The operand can make
        a Proc, which moves the slots: the write looks the slot up again. */
-    sp_RbVal cur = *fx_local(f, n, w->name, w->depth);
+    sp_RbVal cur = *fx_local_c(f, n, w->name, w->depth, 0);
     SP_GC_ROOT_RBVAL(cur);
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     sp_RbVal r = fx_op(cur, w->binary_operator, v);
-    return *fx_local(f, n, w->name, w->depth) = r;
+    return *fx_local_c(f, n, w->name, w->depth, 1) = r;
   }
   case PM_AND_NODE: {
     const pm_and_node_t *a = (const pm_and_node_t *)n;
@@ -5619,5 +5744,41 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return fx_end_block(f, n);
   default:
     fx_unsupported(n, "node");
+  }
+}
+
+/* Evaluates a node. The kinds that most runs meet are here, each the same
+   as its case in fx_eval_slow, which takes every other kind. */
+static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+  case PM_CALL_NODE:
+    return fx_call(f, (const pm_call_node_t *)n);
+  case PM_LOCAL_VARIABLE_READ_NODE: {
+    const pm_local_variable_read_node_t *r = (const pm_local_variable_read_node_t *)n;
+    return *fx_local_c(f, n, r->name, r->depth, 0);
+  }
+  case PM_INTEGER_NODE: {
+    const pm_integer_t *iv = &((const pm_integer_node_t *)n)->value;
+    if (!iv->values) return sp_box_int(iv->negative ? -(sp_int)iv->value : (sp_int)iv->value);
+    return fx_integer(iv);
+  }
+  case PM_STATEMENTS_NODE:
+    return fx_eval_stmts(f, (const pm_statements_node_t *)n);
+  case PM_SELF_NODE:
+    return f->self;
+  case PM_TRUE_NODE: return sp_box_bool(1);
+  case PM_FALSE_NODE: return sp_box_bool(0);
+  case PM_NIL_NODE: return sp_box_nil();
+  case PM_INSTANCE_VARIABLE_READ_NODE:
+    return fx_ivar_get_c(f->self, fx_sym(((const pm_instance_variable_read_node_t *)n)->name), &fx_side(n)->ivar);
+  case PM_IF_NODE: {
+    const pm_if_node_t *i = (const pm_if_node_t *)n;
+    sp_RbVal c = fx_eval(f, i->predicate);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (sp_poly_truthy(c)) return fx_eval_stmts(f, i->statements);
+    return i->subsequent ? fx_eval(f, i->subsequent) : sp_box_nil();
+  }
+  default:
+    return fx_eval_slow(f, n);
   }
 }

@@ -88,6 +88,8 @@ typedef struct {
                                  (Method#original_name); FX_NO_SYM for a method of its own name */
   unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
                                  definition (an alias, a module_function copy); NULL for another kind */
+  unsigned char plain_params; /* FX_M_DEF: 1 when the parameters are required ones with plain names and
+                                 nothing more, 2 when they are not; 0 not known yet (fx_invoke_at) */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
@@ -427,6 +429,12 @@ typedef struct {
   uint8_t ready;    /* dyn and fwd are set */
   uint8_t dyn;      /* fx_args_dynamic of the arguments */
   uint8_t fwd;      /* fx_has_forwarding of the arguments */
+  uint8_t lean;     /* the call takes fx_call_lean: a fixed count of at most 3
+                       arguments, with no keywords, no block and no `&.`,
+                       and a name that is not special */
+  uint8_t special;  /* the name is one that fx_call answers from the frame of
+                       the call (fx_call_special): any other name skips
+                       those arms */
   int cls_id;       /* the class id of the last object of the program that
                        the call took as its receiver or self */
   int no_using;     /* L.nusing when no refinement was active at the call:
@@ -442,6 +450,9 @@ typedef struct {
     FxCallCache call;   /* a call node */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
+    uint32_t local;     /* a read, a write or an operator write of a local
+                           variable, or a required parameter: the index of
+                           its slot plus 1 (fx_local_c); 0 for none yet */
   };
 } FxSide;
 
