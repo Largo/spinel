@@ -81,3 +81,10 @@ s = Safe.new(src)
 src << "!"
 p s, s.safe, s.class, s.encoding.name, Safe.new("\xff".b).encoding.name, Safe.new(Safe.new("a")), Safe.new
 begin; Safe.new(1); rescue TypeError => e; puts e.message; end
+puts "-- eql? of one instance"
+class Odd < String; def eql?(o) = false; end
+a = Odd.new("k")
+b = Odd.new("k")
+def a.eql?(o) = true
+def b.eql?(o) = true
+p({ a => 1 }.key?(b), [a, b].uniq.size, ([a] & [b]).size)
