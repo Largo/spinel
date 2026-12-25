@@ -249,9 +249,19 @@ void desugar_cext_decls(Compiler *c) {
         int q = c->n_cext_classes++;
         c->cext_classes = sp_xrealloc(c->cext_classes, sizeof(CextClass) * (size_t)c->n_cext_classes);
         c->cext_classes[q] = (CextClass){sp_xstrdup(cn), mod, ext, -1, site};
+        const int io_subclass = parent && io_family_name(parent);
         buf_printf(&b, "%s %s", mod ? "module" : "class", cn);
         if (parent) buf_printf(&b, " < %s", parent);
-        buf_puts(&b, "\nend\n");
+        buf_puts(&b, "\n");
+        if (io_subclass) {
+          /* the runtime has no IO of another class: the class stands, with what C defines on it, and what would make an
+             instance raises (unicorn's Waiter, raindrops' InetDiagSocket) */
+          static const char *const makers[] = { "new", "allocate", "open", "for_fd", "popen", "pipe", "pair", "socketpair", NULL };
+          for (int m = 0; makers[m]; m++)
+            buf_printf(&b, "def self.%s(*)\nraise NotImplementedError, \"%s.%s: a C extension's subclass of %s has no instances yet\"\nend\n",
+                       makers[m], cn, makers[m], parent);
+        }
+        buf_puts(&b, "end\n");
       } else if (sp_streq(name, "__cext_struct")) {
         if (ac < 3) need(c, site, ac, 3);
         const char *cn = text(c, site, av[0]), *anonymous = text(c, site, av[1]);
@@ -476,6 +486,7 @@ void desugar_cext_decls(Compiler *c) {
     }
     int imported = nt->count;
     graft(c, site, &b, ext, slot, arity);
+    if (sp_streq(name, "__cext_class")) nt_node_set_int(nt, site, "cext_class", 1);
     if (sp_streq(name, "__cext_stub")) {
       nt_node_set_int(nt, site, "cext_extension", ext + 1);
       nt_node_set_int(nt, site, "cext_stub", c->n_cext_stubs);
