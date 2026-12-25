@@ -35,6 +35,11 @@ A `require` that finds no Ruby file looks for such a library
 no library without it: a library for CRuby in the same place is a
 LoadError that names `xpin ext`.
 
+For some gems Fluxpinel has the extension as a Ruby file of its own
+(`lib/msgpack/msgpack.rb`, `lib/fast_blank.rb` and others), so that they
+run with nothing built. Once `xpin ext GEM` has built the extension, the
+`require` takes the library, not that file.
+
 The binary links the runtime of spinel for C extensions
 (`libspinel_cext_rt_mt.a`) and has the C API in its dynamic symbols.
 `make CEXT=0` builds a Fluxpinel with no C extension; a host build and a

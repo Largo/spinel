@@ -1,0 +1,6 @@
+class Params
+  def to_attrs: () -> Hash[Symbol, untyped]
+end
+class Msg
+  def self.make: (Hash[Symbol, untyped] attributes, Hash[Symbol, untyped] scope) -> Hash[Symbol, untyped]
+end

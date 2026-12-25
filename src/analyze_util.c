@@ -7983,7 +7983,13 @@ TyKind proc_node_ret(Compiler *c, int create) {
     return ty_unify(tail_ty, ir);
   return tail_ty;
 }
+static TyKind proc_ret_read(Compiler *c, int node);
+/* (a Bignum a proc answers may be nil, which a Bignum slot reads back as a number: the call is boxed) */
 TyKind proc_ret_of(Compiler *c, int node) {
+  TyKind t = proc_ret_read(c, node);
+  return t == TY_BIGINT ? TY_POLY : t;
+}
+static TyKind proc_ret_read(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NONE) return TY_UNKNOWN;
@@ -8195,8 +8201,9 @@ int name_is_synth_method(Compiler *c, const char *m) {
   }
   /* the class method a run-time site's block statements move to
      (cn_rt_body), known by the mark on its DefNode */
-  for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
-    if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
+  if (sp_streq(m, RT_BODY_METHOD_NAME))
+    for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
+      if (c->scopes[si].def_node >= 0 && nt_int(c->nt, c->scopes[si].def_node, "rt_body_def", 0)) return 1;
   /* the method a hook block's def moves to (desugar_hook_defs), known by the
      mark on its DefNode */
   if (strncmp(m, "__spinel_hd_", 12) == 0)

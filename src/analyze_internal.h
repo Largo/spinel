@@ -858,6 +858,10 @@ int infer_param_hash_value(Compiler *c);
 int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
                                  int (*visit)(Compiler *, int, int));
 int bind_call_params(Compiler *c, int call_id, int mi);
+/* Does NilClass's method mi leave what its calls pass as it is, so that its parameters can be boxed without a store the
+   caller's object misses: it only reads them, and an Array or a Hash does not leave by its answer? *given (NULL at
+   first, the caller frees it) holds what the calls pass, read once for the methods asked about. */
+int nil_method_reads_params(Compiler *c, int mi, unsigned char **given);
 int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv,
                       const ArgLayout *L);
 void call_layout(Compiler *c, Scope *m, const int *argv, int argc, ArgLayout *L);
@@ -1231,6 +1235,7 @@ int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
 int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
+int desugar_object_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
@@ -1767,6 +1772,7 @@ int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
+int desugar_const_op_write_value(Compiler *c);
 int desugar_array_at(Compiler *c);
 void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
 int builtin_name_under_scope(Compiler *c, const char *nm);

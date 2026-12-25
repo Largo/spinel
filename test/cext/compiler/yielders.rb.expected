@@ -1,0 +1,7 @@
+false
+true
+["Enumerator::Yielder", "Fiber"]
+["Fiber", "Enumerator::Yielder"]
+[true, true, ["Fiber", "Enumerator::Yielder"], ["Enumerator::Yielder", "Fiber"]]
+7
+7
