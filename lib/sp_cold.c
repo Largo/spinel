@@ -5255,6 +5255,19 @@ const char *sp_file_dirname(const char *path) {SP_GC_ROOT_STR(path); sp_file_pat
   memcpy(buf, path, n); buf[n] = 0;
   return buf;
 }
+/* File.dirname(path, level): the parent `level` times. The parent of "/" and
+   of "." is itself, so the walk ends there however high the level is. */
+const char *sp_file_dirname_level(const char *path, sp_int level) {
+  if (level < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level: %lld", (long long)level));
+  SP_GC_ROOT_STR(path);
+  sp_file_path_nil(path);
+  for (sp_int i = 0; i < level; i++) {
+    const char *up = sp_file_dirname(path);
+    if (!strcmp(up, path)) break;
+    path = up;
+  }
+  return path;
+}
 const char *sp_dir_pwd(void) {
   char *tmp = sp_file_getcwd();
   if (!tmp[0]) { free(tmp); return sp_str_empty; }

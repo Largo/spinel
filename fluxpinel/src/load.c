@@ -976,14 +976,79 @@ static const char *fx_path_clean(const char *path) {
    not loaded, as in CRuby: the next require parses and runs it again, and
    $LOADED_FEATURES does not name it. The landing goes on with the jump
    first, as the other landings do. */
-/* Whether a require of real runs nothing: the file runs now (a require of
-   it from inside it), or it ran and $LOADED_FEATURES names it. A path that
-   a program deletes from $LOADED_FEATURES loads again, as in CRuby. */
-static int fx_feature_listed(sp_StrArray *feats, const char *real) {
-  for (sp_int j = 0; feats && j < feats->len; j++) {
-    const char *f = sp_StrArray_get(feats, j);
-    if (f && !strcmp(f, real)) return 1;
+/* An index of paths: the numbers of the entries by the hash of their path.
+   A program with thousands of files asks for each entry of $LOAD_PATH in each
+   require, so a walk over the files is most of the time of its start. */
+typedef struct { int *head, *next; int cap, n; } FxPathIndex;
+
+static uint32_t fx_path_hash(const char *s) {
+  uint32_t h = 2166136261u;
+  for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+  return h ^ (h >> 15);
+}
+
+static void fx_path_index_clear(FxPathIndex *ix) {
+  free(ix->head);
+  free(ix->next);
+  *ix = (FxPathIndex){ 0 };
+}
+
+/* Adds the entry ix->n. path is the answer of name(j) for each entry j. */
+static void fx_path_index_add(FxPathIndex *ix, const char *(*name)(int)) {
+  if (ix->n * 2 >= ix->cap) {
+    ix->cap = ix->cap ? ix->cap * 2 : 256;
+    ix->head = realloc(ix->head, sizeof *ix->head * (size_t)ix->cap);
+    ix->next = realloc(ix->next, sizeof *ix->next * (size_t)ix->cap);
+    for (int i = 0; i < ix->cap; i++) ix->head[i] = -1;
+    for (int j = 0; j < ix->n; j++) {
+      uint32_t b = fx_path_hash(name(j)) & (uint32_t)(ix->cap - 1);
+      ix->next[j] = ix->head[b];
+      ix->head[b] = j;
+    }
   }
+  uint32_t b = fx_path_hash(name(ix->n)) & (uint32_t)(ix->cap - 1);
+  ix->next[ix->n] = ix->head[b];
+  ix->head[b] = ix->n++;
+}
+
+/* The first entry of the bucket of path; the others are ix->next[j], -1 ends them. */
+static int fx_path_index_first(const FxPathIndex *ix, const char *path) {
+  return ix->n ? ix->head[fx_path_hash(path) & (uint32_t)(ix->cap - 1)] : -1;
+}
+
+/* $LOADED_FEATURES as the index read it. The copy keeps each String alive, so
+   an element at the same address is the same String. As in CRuby, an entry
+   that the program changes in place after that is not read again. */
+static sp_StrArray *fx_feats_held;
+static FxPathIndex fx_feats_index;
+static const char *fx_feats_name(int j) {
+  const char *f = sp_StrArray_get(fx_feats_held, j);
+  return f ? f : "";
+}
+
+static void fx_feats_mark(void) {
+  if (fx_feats_held) sp_gc_mark(fx_feats_held);
+}
+
+static void fx_feats_sync(sp_StrArray *feats) {
+  const sp_int n = fx_feats_held ? fx_feats_held->len : 0;
+  if (n == feats->len && (!n || !memcmp(fx_feats_held->data, feats->data, sizeof *feats->data * (size_t)n))) return;
+  /* a list that only grew keeps its entries */
+  if (!n || n > feats->len || memcmp(fx_feats_held->data, feats->data, sizeof *feats->data * (size_t)n))
+    fx_path_index_clear(&fx_feats_index);
+  SP_GC_SAVE();
+  SP_GC_ROOT(feats);
+  fx_feats_held = sp_StrArray_dup(feats);
+  while (fx_feats_index.n < fx_feats_held->len) fx_path_index_add(&fx_feats_index, fx_feats_name);
+}
+
+/* Whether $LOADED_FEATURES names real. A path that a program deletes from
+   $LOADED_FEATURES loads again, as in CRuby. */
+static int fx_feature_listed(sp_StrArray *feats, const char *real) {
+  if (!feats) return 0;
+  fx_feats_sync(feats);
+  for (int j = fx_path_index_first(&fx_feats_index, real); j >= 0; j = fx_feats_index.next[j])
+    if (!strcmp(fx_feats_name(j), real)) return 1;
   return 0;
 }
 /* The list as the last lookup read it: its length and its elements. CRuby
@@ -1003,10 +1068,34 @@ static void fx_feats_seen(sp_StrArray *feats) {
   fx_feats_seen_len = feats->len;
   fx_feats_seen_sum = fx_feats_sum(feats);
 }
+/* The sources by their real path; a source stays in L.sources */
+static FxPathIndex fx_sources_index;
+static const char *fx_source_real(int i) { return L.sources[i]->real ? L.sources[i]->real : ""; }
+
+/* The sources whose file runs now */
+static FxSource **fx_running;
+static int fx_nrunning, fx_crunning;
+static void fx_running_add(FxSource *s) {
+  if (fx_nrunning == fx_crunning)
+    fx_running = realloc(fx_running, sizeof *fx_running * (size_t)(fx_crunning = fx_crunning ? fx_crunning * 2 : 16));
+  fx_running[fx_nrunning++] = s;
+}
+/* (by the source: another thread can start a file after it) */
+static void fx_running_remove(const FxSource *s) {
+  for (int i = fx_nrunning - 1; i >= 0; i--)
+    if (fx_running[i] == s) {
+      memmove(fx_running + i, fx_running + i + 1, sizeof *fx_running * (size_t)(--fx_nrunning - i));
+      return;
+    }
+}
+
+/* Whether a require of real runs nothing: the file runs now (a require of
+   it from inside it), or it ran and $LOADED_FEATURES names it. */
 static int fx_source_held(const char *real) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (feats) fx_feats_seen(feats);
-  for (int i = 0; i < L.nsources; i++) {
+  while (fx_sources_index.n < L.nsources) fx_path_index_add(&fx_sources_index, fx_source_real);
+  for (int i = fx_path_index_first(&fx_sources_index, real); i >= 0; i = fx_sources_index.next[i]) {
     const FxSource *s = L.sources[i];
     if (!s->loaded || strcmp(s->real, real)) continue;
     if (s->loaded != 2 || fx_feature_listed(feats, s->path)) return 1;
@@ -1039,7 +1128,39 @@ static SP_NORETURN void fx_raise_cext(char *real, char *buf, const char *require
   sp_raise_cls("LoadError", msg);
 }
 
+static int fx_load_once(char *real, const char *extra);
+
 /* required: the name of the require that runs the file, or NULL */
+static int fx_load_once(char *real, const char *extra);
+/* A file of a gem that asks which Ruby runs it and has no answer for
+   Fluxpinel, or that does not work on it, gets a file of
+   lib/fluxpinel/patches after it, at the same path under that directory
+   as the end of its own path. The patch runs once, right after the file,
+   so the rest of the gem reads the answer. The file is one of the gem
+   named, at its place under a directory NAME-VERSION: a file of a
+   program at the same path gets none. */
+static void fx_gem_patch(const char *real) {
+  static const struct { const char *gem, *lib, *file; } patched[] = {
+    { "concurrent-ruby-", "lib/concurrent-ruby/", "concurrent/utility/engine.rb" },
+    { "nio4r-", "lib/", "nio/selector.rb" },
+  };
+  if (!real) return;
+  const size_t n = strlen(real);
+  for (size_t i = 0; i < sizeof patched / sizeof *patched; i++) {
+    const char *file = patched[i].file;
+    const size_t k = strlen(file), l = strlen(patched[i].lib), g = strlen(patched[i].gem);
+    if (n <= k + l + 1 || strcmp(real + n - k, file) || strncmp(real + n - k - l, patched[i].lib, l)) continue;
+    /* the directory above is NAME-VERSION, as a gem is installed */
+    const char *end = real + n - k - l - 1, *dir = end;
+    if (*end != '/') continue;
+    while (dir > real && dir[-1] != '/') dir--;
+    if ((size_t)(end - dir) <= g || strncmp(dir, patched[i].gem, g) || dir[g] < '0' || dir[g] > '9') continue;
+    char *patch = fx_real_path(sp_sprintf("%s/fluxpinel/patches/%s", FX_LIB_DIR, file));
+    if (patch) fx_load_once(patch, NULL);
+    return;
+  }
+}
+
 static int fx_load_once_as(char *real, char *feature, const char *extra, const char *required) {
   const int preloaded = fx_load_preloaded;   /* (a require inside the file is its own) */
   fx_load_preloaded = 0;
@@ -1085,13 +1206,16 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   if (err) sp_raise_cls("SyntaxError", err);
   s->file = 1;
   s->loaded = 1;
+  fx_running_add(s);
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
     fx_run_source(s);
     sp_exc_top--;
+    fx_running_remove(s);
   } else {
     FX_TRY_LANDED(depth);
+    fx_running_remove(s);
     s->loaded = 0;
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
@@ -1115,6 +1239,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
+  fx_gem_patch(s->real);
   /* the feature path now names this file: an earlier file that the same
      path named (a link pointed elsewhere then) is no longer held by it */
   for (int i = 0; i < L.nsources; i++) {
@@ -1453,6 +1578,19 @@ static int fx_gem_known(const char *name) {
   for (sp_int i = 0; n && lp && i < lp->len; i++)
     for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
+  /* a gem that is installed: ROOT/gems/NAME-VERSION in a directory of the
+     gems. A require finds its files there (fx_gem_lib_find). */
+  for (const char *r = n && fx_gems ? fx_gem_roots() : ""; *r;) {
+    size_t rn = strcspn(r, ":");
+    char dir[PATH_MAX];
+    DIR *d = rn && (size_t)snprintf(dir, sizeof dir, "%.*s/gems", (int)rn, r) < sizeof dir ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && !found && (e = readdir(d));)
+      found = !strncmp(e->d_name, name, n) && e->d_name[n] == '-' && isdigit((unsigned char)e->d_name[n + 1]);
+    if (d) closedir(d);
+    if (found) return 1;
+    r += rn + (r[rn] ? 1 : 0);
+  }
   return 0;
 }
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
@@ -1497,9 +1635,10 @@ static sp_RbVal fx_require_lib(const char *name) {
 static sp_RbVal fx_require_lib_run(const char *name) {
   static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
-                                         "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
+                                         "io/wait", "rbconfig", "rubygems", "rubygems/version", "rubygems/requirement",
+                                         "rubygems/platform", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
-  if (fx_autoload_provided(name)) return sp_box_bool(0);
+  if (fx_feature_in_path(name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1562,7 +1701,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
        CRuby requires rbconfig, so a later require of either answers false.
        RbConfig.ruby is this binary after the load, as after the autoload
        (fx_autoload_ran, which fx_const_load calls). */
-    if (!fx_gems && (!strcmp(name, "rbconfig") || !strcmp(name, "rubygems"))) {
+    if (!fx_gems && (!strcmp(name, "rbconfig") || !strncmp(name, "rubygems", 8))) {
       char *real = fx_real_path(FX_BUILTINS_DIR "/rbconfig.rb");
       if (!real) sp_raise_load_error(name);
       int ran = fx_load_once(real, NULL);
@@ -1601,10 +1740,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
 
 /* Whether a require runs the file of the feature now. */
 static int fx_feature_running(const char *feat) {
-  for (int i = 0; i < L.nsources; i++) {
-    const FxSource *s = L.sources[i];
-    if (s->loaded == 1 && (!strcmp(s->path, feat) || !strcmp(s->real, feat))) return 1;
-  }
+  for (int i = fx_nrunning - 1; i >= 0; i--)
+    if (!strcmp(fx_running[i]->path, feat) || !strcmp(fx_running[i]->real, feat)) return 1;
   return 0;
 }
 
@@ -1628,10 +1765,10 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
   return kept[i].real = fx_real_path(dir);
 }
 
-/* Whether the file that an autoload names has run, or runs now: its source is loaded.
+/* Whether the file of the feature path has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
-static int fx_autoload_provided(const char *path) {
+static int fx_feature_in_path(const char *path) {
   sp_StrArray *feats = sp_get_loaded_features();
   if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
     size_t n = strlen(path);
@@ -1655,6 +1792,30 @@ static int fx_autoload_provided(const char *path) {
     if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
   }
   return 0;
+}
+
+/* Whether the file that an autoload names has run, or runs now. A name that no
+   directory of $LOAD_PATH has is a library that comes with Fluxpinel or with
+   spinel (fx_require_lib_run), so a require of openssl that runs now provides
+   the file of `autoload :OpenSSL, "openssl"`. */
+static int fx_autoload_provided(const char *path) {
+  if (fx_feature_in_path(path)) return 1;
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return 0;
+  size_t n = strlen(path), first = strcspn(path, "/");
+  if (n > 3 && !strcmp(path + n - 3, ".rb")) n -= 3;
+  if (first > n) first = n;
+  char *found = fx_load_path_find(path);
+  if (found) {
+    free(found);
+    return 0;
+  }
+  char *real = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)n, path));
+  if (!real) real = fx_real_path(sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)first, path, (int)n, path));
+  if (!real) return 0;
+  sp_StrArray *feats = sp_get_loaded_features();
+  const int provided = (feats && fx_feature_listed(feats, real)) || fx_feature_running(real);
+  free(real);
+  return provided;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
@@ -1710,6 +1871,24 @@ static void fx_autoload_ran(const char *path) {
   fx_run_source(s);
 }
 
+/* The path that load reads: the file of that name in $LOAD_PATH, with no
+   extension added, else the path as given */
+static const char *fx_load_file_path(const char *path) {
+  if (path[0] == '/' || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  SP_GC_ROOT_STR(path);
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    if (!dir) continue;
+    const char *cand = sp_sprintf("%s/%s", dir, path);
+    SP_GC_ROOT_STR(cand);
+    struct stat st;
+    if (fx_path_embedded(cand) ? fx_embed_find(cand) >= 0 : !stat(cand, &st) && S_ISREG(st.st_mode))
+      return sp_file_expand_path(cand, NULL);
+  }
+  return path;
+}
+
 /* require_relative, require of a path, and __dir__: the calls that answer
    from the file of the call node n, unless the program defines a method of
    the name for self. on_kernel is set for `Kernel.load(path)` and its kin,
@@ -1723,13 +1902,18 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   const FxClass *k = on_kernel ? NULL : fx_class_value(self);   /* (a class has its own methods first) */
   if (k && fx_find_smethod(k, sp_sym_intern(name))) return 0;
   if (!on_kernel && fx_find_method(fx_lookup_class(self), sp_sym_intern(name))) return 0;
+  /* a method of the name on the module or class self, one that `extend self` gives too */
+  if (!on_kernel && self.tag == SP_TAG_CLASS && fx_class_value(self) &&
+      fx_find_smethod(fx_class_value(self), sp_sym_intern(name)))
+    return 0;
   /* the file runs under a frame of the call, as in a backtrace of CRuby
      ("in 'Kernel#load'" above "in '<top (required)>'") */
   int bt __attribute__((cleanup(fx_bt_builtin_exit))) = FX_IS("__dir__") ? -1 : fx_bt_builtin_enter("Kernel", name, 0);
-  /* load(path): the file runs at each call, from the path as given, which
-     is relative to the current directory. */
+  /* load(path): the file runs at each call. A path that is not absolute and
+     does not start at . or .. is the one of a directory of $LOAD_PATH first,
+     then relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_file_path(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1748,7 +1932,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_file_path(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);

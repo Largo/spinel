@@ -1,0 +1,22 @@
+true
+true
+true
+loaded fx_one
+loaded fx/two
+loaded fx_other
+locked 1.0.0
+ver 1.0.0
+loaded fx_dev
+:gem
+loaded fx_prod
+cannot load such file -- fx_not_there
+loaded fx_more
+[["1.0.0", ["/gems/fx_paths-1.0.0/lib/deep"]]]
+nil
+nil
+unbundled
+true
+"1"
+nil
+true
+false

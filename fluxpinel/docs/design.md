@@ -2993,8 +2993,11 @@ that it meets come first in the parts 9.2 to 9.5.
    them. The known ones:
    - rexml stops at its first read (a `StringIO` under its source).
    - `ObjectSpace::WeakMap` is missing (connection_pool).
-   - tzinfo and concurrent-ruby stop after a warning of their engine
-     check; the cause is not known.
+   - tzinfo stops after a warning of its engine check; the cause is not
+     known. (concurrent-ruby took a `Concurrent::Map` that locks one
+     Mutex twice. It now takes its classes for CRuby:
+     `lib/fluxpinel/patches/concurrent/utility/engine.rb` answers
+     `Concurrent.on_cruby?`.)
    - A character property (`\p{Han}`) and a pattern with many capture
      groups stop in the regexp engine of spinel (kramdown, addressable,
      rouge). They are issues of spinel.

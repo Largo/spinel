@@ -71,7 +71,13 @@ static inline void sp_fd_publish(sp_String *s){
   /* The length cache holds no String whose bytes are all 7-bit
      (sp_str_measure stores none), and the bit read here is the one the bytes
      had before this change: a payload that had it has no entry to drop. */
+#ifdef SP_THREADS
+  /* (the cache is per worker: another worker may have set the bit over an
+     entry this one still holds, so here the drop is always made) */
+  int had_a7 = 0;
+#else
   int had_a7 = (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) != 0;
+#endif
   h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
   sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
   if (SP_UNLIKELY(!had_a7)) sp_str_lcache_drop_only(s->data);
@@ -160,8 +166,7 @@ static inline void sp_String_init_embedded(sp_String*r){
    bytes are read into a stack copy first, for the reason sp_String_new_len
    copies before it allocates. */
 #define SP_FD_INLINE_MAX 192
-static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
-  int64_t cap=(len*2)+16;
+static inline sp_String*sp_String_new_inline_cap(const char*s,int64_t len,int64_t cap){
   size_t sz=sizeof(sp_String)+SP_FD_OVH+(size_t)cap;
   if(sz>SP_FD_INLINE_MAX)return sp_String_new_len(s,len);
   char tmp[SP_FD_INLINE_MAX];
@@ -174,6 +179,15 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
 }
+static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
+  return sp_String_new_inline_cap(s,len,(len*2)+16);
+}
+/* The room of an empty String made to be appended to (`+""`, String.new):
+   with the two headers it fills a 144-byte slot. A line or a field built in
+   it stays inside the object, where it costs no malloc'd block, no finalizer
+   and no retired block per growth (sp_fd_retire); one that outgrows it
+   leaves these bytes unused beside a payload several times their size. */
+#define SP_FD_BUILDER_CAP 54
 /* Foreign code can lend static bytes or a pointer into a managed String.
    The inline constructor copies the bytes before allocating in either case. */
 static inline sp_String *sp_String_from_cstr(const char *s) {
@@ -280,6 +294,15 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
   size_t tl=sp_str_byte_len(t);
   if(tl==0){sp_fd_sync_binary(s);return;}
   int t_a7=sp_str_is_ascii7(t);
+  /* 7-bit bytes into room the payload has: no growth and no change of
+     encoding, so the bytes go in here, not through sp_fd_append_encoded's
+     call (memmove: t may be this very payload, which does not move) */
+  if(SP_EXPECT(t_a7&&s->len+(int64_t)tl<s->cap,1)){
+    int k7=s->len==0||sp_fd_is_ascii7(s);
+    memmove(s->data+s->len,t,tl);s->len+=(int64_t)tl;s->data[s->len]=0;sp_fd_publish(s);
+    if(k7)sp_fd_mark_ascii7(s);
+    return;
+  }
   int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
@@ -291,6 +314,13 @@ static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t
   if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   if(tl==0){sp_fd_sync_binary(s);return;}
+  /* as in sp_String_append_bin; a literal's bytes are never this payload */
+  if(SP_EXPECT(t_a7&&s->len+(int64_t)tl<s->cap,1)){
+    int k7=s->len==0||sp_fd_is_ascii7(s);
+    memcpy(s->data+s->len,t,tl);s->len+=(int64_t)tl;s->data[s->len]=0;sp_fd_publish(s);
+    if(k7)sp_fd_mark_ascii7(s);
+    return;
+  }
   int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
   int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
@@ -499,6 +529,16 @@ static inline sp_String*sp_String_new_unfrozen(const char*s){
   r->ascii_name=ascii_name;
   if(bin){r->binary=1;sp_fd_publish(r);}
   if(a7)sp_fd_mark_ascii7(r);
+  return r;
+}
+/* ...and of an empty one (`+""`), with the room of SP_FD_BUILDER_CAP */
+static inline sp_String*sp_String_new_builder(const char*s){
+  int bin=sp_str_is_binary(s);
+  int ascii_name=sp_str_ascii_name(s);
+  sp_String*r=sp_String_new_inline_cap("",0,SP_FD_BUILDER_CAP);
+  r->ascii_name=ascii_name;
+  if(bin){r->binary=1;sp_fd_publish(r);}
+  sp_fd_mark_ascii7(r);
   return r;
 }
 /* force_encoding / encode! on a handle: the ASCII-8BIT tag goes on the
