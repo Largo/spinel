@@ -417,6 +417,19 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     *out = sp_box_bool(by_path[i].fn(sp_poly_arg_path(argv[0])));
     return 1;
   }
+  /* the questions that CRuby puts to the descriptor of an open IO */
+  static const char *const by_fd[] = { "size", "size?", "zero?", "empty?", "exist?", "file?", "directory?", "pipe?", "socket?",
+                                       "chardev?", "blockdev?", "world_readable?", "world_writable?", "owned?", "grpowned?",
+                                       "setuid?", "setgid?", "sticky?", "mtime", "atime", "ctime", "stat", NULL };
+  for (int i = 0; argc == 1 && by_fd[i] && fx_is_io(argv[0]) && !fx_is_stat(argv[0]); i++) {
+    if (!FX_IS(by_fd[i])) continue;
+    int size = !strncmp(name, "size", 4) || FX_IS("zero?") || FX_IS("empty?");
+    if (size && !sp_File_closed_p((sp_File *)argv[0].v.p)) fx_send(argv[0], "flush", 0, NULL);
+    sp_RbVal st = fx_send(argv[0], "stat", 0, NULL);
+    SP_GC_ROOT_RBVAL(st);
+    *out = FX_IS("stat") ? st : FX_IS("exist?") ? sp_box_bool(1) : fx_send(st, FX_IS("empty?") ? "zero?" : name, 0, NULL);
+    return 1;
+  }
   if (argc == 1 && (FX_IS("world_readable?") || FX_IS("world_writable?"))) {
     const char *path = sp_poly_arg_path(argv[0]);
     sp_oint bits = FX_IS("world_readable?") ? sp_file_world_readable(path) : sp_file_world_writable(path);

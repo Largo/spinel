@@ -3694,6 +3694,11 @@ static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
     if (r) return r;
   }
+  /* an open File is its path (File#to_path) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && !strcmp(sp_io_kind_name((sp_File *)v.v.p), "File")) {
+    const char *r = sp_IO_path((sp_File *)v.v.p);
+    if (r) return r;
+  }
   sp_RbVal pr;
   if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS && sp_root_conv(v, 2, &pr))
     return sp_poly_arg_str_chk(pr);

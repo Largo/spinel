@@ -444,13 +444,13 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   /* the nodes continue the count of the parses before, so that a node id
      selects one record of the side table. pm_parser_init sets the count
      to 0, so the start goes in after it */
-  s->parser.node_id = L.node_ids;
+  s->parser.node_id = s->first_id = L.node_ids;
   s->root = pm_parse(&s->parser);
   if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
   /* the start depends on a field of the parser of prism: stop if a new
      prism counts in another way */
   if (s->root->node_id <= L.node_ids || s->root->node_id > s->parser.node_id) fx_side_broken(s->root->node_id);
-  L.node_ids = s->parser.node_id;
+  L.node_ids = s->last_id = s->parser.node_id;
   fx_side_grow(L.node_ids);
   L.pool = s->parser.constant_pool;
   /* the list of the lines starts with room for a guess */
@@ -479,7 +479,12 @@ static const char *fx_parse(const char *path, const char *real, char *buf, size_
    Most methods that a large program loads never run (a Rails app calls a small
    part of its gems), and their trees are most of its memory. */
 
-#define FX_DROP_MIN 200   /* the bytes of a body that is worth a second parse */
+/* Whether the def can hold a heredoc: `<<` is in its text. */
+static bool fx_shift_seen(const pm_node_t *n) {
+  for (const uint8_t *p = n->location.start; p + 1 < n->location.end; p++)
+    if (p[0] == '<' && p[1] == '<') return true;
+  return false;
+}
 
 /* What a parse of the def alone would not give back: a flip-flop has its place
    among those of the file (fx_flip_bit), and the file sets
@@ -493,14 +498,14 @@ static bool fx_defs_drop_visit(const pm_node_t *n, void *data) {
   if (!PM_NODE_TYPE_P(n, PM_DEF_NODE)) return true;
   FxSource *s = (FxSource *)data;
   pm_def_node_t *d = (pm_def_node_t *)n;
-  if (!d->body || d->body->location.end - d->body->location.start < FX_DROP_MIN) return false;
+  if (!d->body) return false;
   /* The text of the def is parsed alone later, so nothing of it may be behind
      its `end`, as the text of a heredoc that starts on the line of the `end`
-     is: only blanks are before the `end`. */
+     is: only blanks are before the `end`, or no `<<` is in the def. */
   const uint8_t *e = d->end_keyword_loc.start;
   if (!e) return false;
   while (e > s->start && (e[-1] == ' ' || e[-1] == '\t')) e--;
-  if (e == s->start || e[-1] != '\n') return false;
+  if ((e == s->start || e[-1] != '\n') && fx_shift_seen(n)) return false;
   /* `def (begin; next; end).m`: the jump needs the block around the def */
   if (d->receiver && PM_NODE_TYPE_P(d->receiver, PM_PARENTHESES_NODE)) return false;
   int bound = 0;
@@ -557,6 +562,182 @@ static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def
   pm_parser_free(&p);
   pm_options_free(&o);
   return def->body;
+}
+
+/* ---- the code of a file that ran ----
+   The top level of a required file and its class bodies run once. What can run
+   again is a def and a block that a Proc has (FX_BLOCK_KEPT); the rest of the
+   tree goes when the file has run. The nodes with a list of local variables
+   stay, as a frame that a Proc or a Binding keeps names it. */
+
+typedef struct {
+  uint32_t first;      /* the first chunk of the side table that has only nodes of this file */
+  uint32_t n;          /* and the count of them */
+  uint8_t *stays;      /* a node of the chunk stays */
+} FxRan;
+
+static void fx_ran_stays(FxRan *r, const pm_node_t *n) {
+  const uint32_t c = n->node_id >> FX_SIDE_BITS;
+  if (c >= r->first && c - r->first < r->n) r->stays[c - r->first] = 1;
+}
+
+static bool fx_ran_stays_all(const pm_node_t *n, void *data) {
+  fx_ran_stays((FxRan *)data, n);
+  return true;
+}
+
+/* Frees one node, whose children are gone. */
+static void fx_ran_free(pm_node_t *n) {
+#define LIST(type, field) pm_node_list_free(&((type *)n)->field)
+  switch (PM_NODE_TYPE(n)) {
+    case PM_ARGUMENTS_NODE: LIST(pm_arguments_node_t, arguments); break;
+    case PM_ARRAY_NODE: LIST(pm_array_node_t, elements); break;
+    case PM_ARRAY_PATTERN_NODE: LIST(pm_array_pattern_node_t, requireds); LIST(pm_array_pattern_node_t, posts); break;
+    case PM_BLOCK_PARAMETERS_NODE: LIST(pm_block_parameters_node_t, locals); break;
+    case PM_CASE_MATCH_NODE: LIST(pm_case_match_node_t, conditions); break;
+    case PM_CASE_NODE: LIST(pm_case_node_t, conditions); break;
+    case PM_FIND_PATTERN_NODE: LIST(pm_find_pattern_node_t, requireds); break;
+    case PM_HASH_NODE: LIST(pm_hash_node_t, elements); break;
+    case PM_HASH_PATTERN_NODE: LIST(pm_hash_pattern_node_t, elements); break;
+    case PM_INTEGER_NODE: pm_integer_free(&((pm_integer_node_t *)n)->value); break;
+    case PM_INTERPOLATED_MATCH_LAST_LINE_NODE: LIST(pm_interpolated_match_last_line_node_t, parts); break;
+    case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE: LIST(pm_interpolated_regular_expression_node_t, parts); break;
+    case PM_INTERPOLATED_STRING_NODE: LIST(pm_interpolated_string_node_t, parts); break;
+    case PM_INTERPOLATED_SYMBOL_NODE: LIST(pm_interpolated_symbol_node_t, parts); break;
+    case PM_INTERPOLATED_X_STRING_NODE: LIST(pm_interpolated_x_string_node_t, parts); break;
+    case PM_KEYWORD_HASH_NODE: LIST(pm_keyword_hash_node_t, elements); break;
+    case PM_MATCH_LAST_LINE_NODE: pm_string_free(&((pm_match_last_line_node_t *)n)->unescaped); break;
+    case PM_MATCH_WRITE_NODE: LIST(pm_match_write_node_t, targets); break;
+    case PM_MULTI_TARGET_NODE: LIST(pm_multi_target_node_t, lefts); LIST(pm_multi_target_node_t, rights); break;
+    case PM_MULTI_WRITE_NODE: LIST(pm_multi_write_node_t, lefts); LIST(pm_multi_write_node_t, rights); break;
+    case PM_PARAMETERS_NODE:
+      LIST(pm_parameters_node_t, requireds);
+      LIST(pm_parameters_node_t, optionals);
+      LIST(pm_parameters_node_t, posts);
+      LIST(pm_parameters_node_t, keywords);
+      break;
+    case PM_RATIONAL_NODE:
+      pm_integer_free(&((pm_rational_node_t *)n)->numerator);
+      pm_integer_free(&((pm_rational_node_t *)n)->denominator);
+      break;
+    case PM_REGULAR_EXPRESSION_NODE: pm_string_free(&((pm_regular_expression_node_t *)n)->unescaped); break;
+    case PM_RESCUE_NODE: LIST(pm_rescue_node_t, exceptions); break;
+    case PM_SOURCE_FILE_NODE: pm_string_free(&((pm_source_file_node_t *)n)->filepath); break;
+    case PM_STATEMENTS_NODE: LIST(pm_statements_node_t, body); break;
+    case PM_STRING_NODE: pm_string_free(&((pm_string_node_t *)n)->unescaped); break;
+    case PM_SYMBOL_NODE: pm_string_free(&((pm_symbol_node_t *)n)->unescaped); break;
+    case PM_UNDEF_NODE: LIST(pm_undef_node_t, names); break;
+    case PM_WHEN_NODE: LIST(pm_when_node_t, conditions); break;
+    case PM_X_STRING_NODE: pm_string_free(&((pm_x_string_node_t *)n)->unescaped); break;
+    default: break;
+  }
+#undef LIST
+  free(n);
+}
+
+static bool fx_ran_visit(const pm_node_t *n, void *data);
+
+/* The body of a class: the frame of the class keeps the node for its place. */
+static void fx_ran_body(pm_node_t *b, FxRan *r) {
+  if (!b) return;
+  fx_ran_stays(r, b);
+  if (PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) {
+    pm_node_list_t *l = &((pm_statements_node_t *)b)->body;
+    pm_visit_child_nodes(b, fx_ran_visit, r);
+    pm_node_list_free(l);
+    memset(l, 0, sizeof *l);
+  } else if (PM_NODE_TYPE_P(b, PM_BEGIN_NODE)) {
+    pm_begin_node_t *g = (pm_begin_node_t *)b;
+    pm_visit_child_nodes(b, fx_ran_visit, r);
+    g->statements = NULL;
+    g->rescue_clause = NULL;
+    g->else_clause = NULL;
+    g->ensure_clause = NULL;
+  } else {
+    pm_visit_node(b, fx_ran_stays_all, r);
+  }
+}
+
+static bool fx_ran_visit(const pm_node_t *cn, void *data) {
+  FxRan *r = (FxRan *)data;
+  pm_node_t *n = (pm_node_t *)cn;
+  switch (PM_NODE_TYPE(n)) {
+    case PM_DEF_NODE:
+    case PM_POST_EXECUTION_NODE:
+      pm_visit_node(n, fx_ran_stays_all, r);
+      return false;
+    case PM_BLOCK_NODE: {
+      pm_block_node_t *b = (pm_block_node_t *)n;
+      if (n->flags & FX_BLOCK_KEPT) { pm_visit_node(n, fx_ran_stays_all, r); return false; }
+      fx_ran_stays(r, n);
+      pm_visit_child_nodes(n, fx_ran_visit, r);
+      b->parameters = b->body = NULL;
+      return false;
+    }
+    case PM_LAMBDA_NODE: {
+      pm_lambda_node_t *b = (pm_lambda_node_t *)n;
+      if (n->flags & FX_BLOCK_KEPT) { pm_visit_node(n, fx_ran_stays_all, r); return false; }
+      fx_ran_stays(r, n);
+      pm_visit_child_nodes(n, fx_ran_visit, r);
+      b->parameters = b->body = NULL;
+      return false;
+    }
+    case PM_CLASS_NODE: {
+      pm_class_node_t *c = (pm_class_node_t *)n;
+      fx_ran_stays(r, n);
+      pm_visit_node(c->constant_path, fx_ran_visit, r);
+      if (c->superclass) pm_visit_node(c->superclass, fx_ran_visit, r);
+      fx_ran_body(c->body, r);
+      c->constant_path = c->superclass = NULL;
+      return false;
+    }
+    case PM_MODULE_NODE: {
+      pm_module_node_t *c = (pm_module_node_t *)n;
+      fx_ran_stays(r, n);
+      pm_visit_node(c->constant_path, fx_ran_visit, r);
+      fx_ran_body(c->body, r);
+      c->constant_path = NULL;
+      return false;
+    }
+    case PM_SINGLETON_CLASS_NODE: {
+      pm_singleton_class_node_t *c = (pm_singleton_class_node_t *)n;
+      fx_ran_stays(r, n);
+      pm_visit_node(c->expression, fx_ran_visit, r);
+      fx_ran_body(c->body, r);
+      c->expression = NULL;
+      return false;
+    }
+    default:
+      pm_visit_child_nodes(n, fx_ran_visit, r);
+      fx_ran_free(n);
+      return false;
+  }
+}
+
+static bool fx_ran_flip(const pm_node_t *n, void *data) {
+  if (PM_NODE_TYPE_P(n, PM_FLIP_FLOP_NODE)) *(int *)data = 1;
+  return !*(int *)data;
+}
+
+/* The file s ran to its end: frees what no code can reach again. */
+static void fx_ran_drop(FxSource *s) {
+  /* the mark of a NameError reads the statement that raised (fx_mark_note) */
+  if (s->kept || (L.bt_node && fx_source_of(L.bt_node) == s)) return;
+  /* a flip-flop counts those before it in the file (fx_flip_bit) */
+  int flip = 0;
+  pm_visit_node(s->root, fx_ran_flip, &flip);
+  if (flip) return;
+  const uint32_t from = (s->first_id >> FX_SIDE_BITS) + 1, to = s->last_id >> FX_SIDE_BITS;
+  FxRan r = { .first = from, .n = to > from ? to - from : 0 };
+  r.stays = calloc(r.n + 1, 1);
+  if (!r.stays) sp_oom_die();
+  fx_ran_body((pm_node_t *)((pm_program_node_t *)s->root)->statements, &r);
+  for (uint32_t i = 0; i < r.n; i++)
+    if (!r.stays[i]) {
+      free(L.side[r.first + i]);
+      L.side[r.first + i] = NULL;
+    }
+  free(r.stays);
 }
 
 /* Gives the new frame top the context of the frame ctx: the lexical
@@ -1453,6 +1634,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_strs_push(feats, sp_str_dup_external(s->path));
   fx_feats_seen(feats);
   s->loaded = 2;
+  fx_ran_drop(s);
   fx_gem_patch(s->real);
   /* the feature path now names this file: an earlier file that the same
      path named (a link pointed elsewhere then) is no longer held by it */
