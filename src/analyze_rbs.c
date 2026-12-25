@@ -2478,16 +2478,22 @@ static int seed_kwarg_value(const NodeTable *nt, int kwh, const char *name) {
 typedef struct {
   int *sites, *n, cap;
   unsigned *reach;
+  const NodeTable *nt;
 } SeedSites;
 static int seed_ret_site(const VpLeaf *leaf, void *ud) {
   SeedSites *s = ud;
   if (leaf->kind == VPK_NIL) return 0;
+  /* An arm cvb_split added to a call on a boxed value, for a class below a builtin whose Class object the value
+     may be (`@env[k]`, `Page[k]` where the facts let @env hold Page): the call as written answers a boxed value,
+     which the return converts and checks as it runs, and the arm's value is one more value of that box. Judged
+     by its own type it refused a method whose declaration the program keeps (`-> String?`). */
+  if (leaf->node >= 0 && nt_int(s->nt, leaf->node, "cvb_sub_arm", 0)) return 0;
   s->reach[*s->n] = leaf->reach;
   s->sites[(*s->n)++] = leaf->node;
   return *s->n >= s->cap;
 }
 static void seed_ret_branch_sites(const NodeTable *nt, int v, int *sites, unsigned *reach, int *n, int cap) {
-  SeedSites s = { sites, n, cap, reach };
+  SeedSites s = { sites, n, cap, reach, nt };
   if (v < 0 || *n >= cap) return;
   for_each_value_position(nt, v, VP_AND_LEFT | VP_LOGIC_NODES | VPS_ALL, seed_ret_site, &s);
 }
