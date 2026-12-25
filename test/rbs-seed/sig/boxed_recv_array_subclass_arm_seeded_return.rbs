@@ -1,0 +1,6 @@
+class SeedArmHeaders
+  @env: Hash[String, untyped]
+  def initialize: (untyped env) -> void
+  def []: (String | Symbol key) -> String?
+  def self.env_name: (String | Symbol key) -> String
+end
