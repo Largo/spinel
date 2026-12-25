@@ -4224,7 +4224,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
       Repr selftyr = repr_of(c, id);
       TyKind selfty = selftyr.as_ty;
       int has_init = rac >= 1 && rav &&
-                     nt_kind(nt, rav[0]) != NK_SymbolNode;
+                     (nt_kind(nt, rav[0]) != NK_SymbolNode || nt_ref(nt, id, "block") >= 0);
       if (has_init) {
         /* an empty {} / [] seed defaults to StrPolyHash / a poly array, but the
            reduce RESULT may have inferred a different concrete variant (e.g.
@@ -4820,8 +4820,16 @@ void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb) {
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   if (bn == 0) { buf_puts(cb, "0"); return; }
   int arm = step_arm_begin();
+  TyKind tt = repr_as_ty(c, bb[bn - 1]);
+  /* (a tail of no value, nil, or a call that always raises and so has no type, `v.sum` on an Integer: false, after
+     it runs) */
+  if (ty_is_nil_or_void(tt) || tt == TY_UNKNOWN) {
+    buf_puts(cb, "((void)(");
+    emit_expr(c, bb[bn - 1], cb);
+    buf_puts(cb, "), 0)");
+  }
   /* (a boxed value is tested by Ruby's truth rules even where the caller would read it raw) */
-  if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
+  else if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
   else emit_cond(c, bb[bn - 1], cb);
   step_arm_end(c, arm);
 }
@@ -6032,7 +6040,8 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
   g_cg.loop.next_ty = TY_UNKNOWN; g_cg.loop.next_handle = 0;
   if (!want_poly && bn > 0) {
     TyKind dt = dest_ty != TY_UNKNOWN ? dest_ty : repr_as_ty(c, bb[bn - 1]);
-    if (ty_is_array(dt) || ty_is_hash(dt)) g_cg.loop.next_ty = dt;
+    if (ty_is_array(dt) || ty_is_hash(dt) || dt == TY_BOOL ||
+        ((dt == TY_SYMBOL || dt == TY_NIL) && next_value_emitted_boxed(c, body))) g_cg.loop.next_ty = dt;
     /* (one representation: a `next` into a handle slot adopts its value, and
        one into a slot its caller declared as the bytes face stores the bytes) */
     else if (ty_is_string(dt)) { g_cg.loop.next_ty = dt; g_cg.loop.next_handle = dest_h; }
@@ -7614,7 +7623,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "sp_exc_check_depth();\n");
   emit_indent(g_pre, g_indent);
-  buf_puts(g_pre, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  buf_puts(g_pre, "sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
   emit_indent(g_pre, g_indent + 1);
@@ -7667,7 +7676,13 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     }
   }
   { int sv_in = g_indent; g_indent = din;
-    emit_iter_step_lead(c, body, bn - 1, g_pre, din);
+    /* a body with a `next` or a `redo` of its own runs in the step's frame,
+       its answer (a next's too) in the step's slot: run as the loop's own
+       statements, the next was a `continue` that skipped the test */
+    IterStep st;
+    int framed = !noblk && iter_step_needs_frame(c, block);
+    if (framed) emit_iter_step_open(c, block, 1, din, &st);
+    else emit_iter_step_lead(c, body, bn - 1, g_pre, din);
     if (bn > 0 || pblk >= 0) {
       int tt = ++g_tmp;
       if (pblk >= 0) {
@@ -7683,7 +7698,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
       }
       else {
         Buf tb; memset(&tb, 0, sizeof tb);
-        emit_boxed(c, bb[bn - 1], &tb);
+        if (framed) emit_iter_step_tail(c, &st, &tb);
+        else emit_boxed(c, bb[bn - 1], &tb);
         emit_indent(g_pre, din);
         buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tt, tb.p ? tb.p : "sp_box_nil()");
         free(tb.p);
@@ -7711,7 +7727,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "sp_exc_top--;\n");
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_gc_nroots = _t%d;\n", tg);
+  buf_printf(g_pre, "sp_gc_nroots = _t%d; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n", tg);
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
   emit_indent(g_pre, g_indent + 1);
@@ -15246,6 +15262,11 @@ static int arm_self_class(Compiler *c, int kd, int kmi) {
   if (own >= 0 && own != kd && is_descendant(c, kd, own) && !comp_class_is_module(c, &c->classes[own])) return own;
   return kd;
 }
+/* The C struct an arm's self is cast to: a reopened builtin exception's
+   methods take the sp_Exception. */
+static const char *arm_self_cname(Compiler *c, int k) {
+  return class_is_exc_reopen(c, k) ? "Exception" : c->classes[k].c_name;
+}
 static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *selfptr,
                                    int argsNode, int blk_tmp, Buf *apre, Buf *call) {
   Scope *s = &c->scopes[kmi];
@@ -15265,7 +15286,7 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     buf_puts(call, ")");
     return;
   }
-  const char *cn = c->classes[arm_self_class(c, kd, kmi)].c_name;
+  const char *cn = arm_self_cname(c, arm_self_class(c, kd, kmi));
   char arm_self[SP_NAMES_BUF];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
   CgPre sv_pre = cg_pre_enter(apre, 0);
@@ -15383,7 +15404,8 @@ static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const 
 
 /* See codegen_internal.h. */
 void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b) {
-  if (cid >= 0 && class_is_exc_subclass(c, cid)) buf_printf(b, "sp_box_obj((void *)(%s), SP_BUILTIN_EXCEPTION)", selfptr);
+  if (cid >= 0 && (class_is_exc_subclass(c, cid) || class_is_exc_reopen(c, cid)))
+    buf_printf(b, "sp_box_obj((void *)(%s), SP_BUILTIN_EXCEPTION)", selfptr);
   else buf_printf(b, "sp_box_obj((void *)(%s), (%s)->cls_id)", selfptr, selfptr);
 }
 
@@ -15391,7 +15413,7 @@ void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b) {
    sp_Exception, whose header carries no cls_id, so it keys by its class
    name through sp_exc_user_cls_id. */
 void emit_obj_dispatch_key(Compiler *c, int cid, const char *selfptr, Buf *b) {
-  if (cid >= 0 && class_is_exc_subclass(c, cid)) {
+  if (cid >= 0 && (class_is_exc_subclass(c, cid) || class_is_exc_reopen(c, cid))) {
     buf_puts(b, "sp_exc_user_cls_id(");
     emit_obj_self_box(c, cid, selfptr, b);
     buf_puts(b, ")");
@@ -15881,7 +15903,7 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
     if (!scope_has_callable_symbol(c, kmi)) continue;
     nd_callee(c, g_nd.call_id, kmi, ml.def_class, 1);
     Buf _ac; memset(&_ac, 0, sizeof _ac);
-    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), c->classes[arm_self_class(c, ml.def_class, kmi)].c_name, selfptr);
+    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), arm_self_cname(c, arm_self_class(c, ml.def_class, kmi)), selfptr);
     for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
     buf_puts(&_ac, ")");
     *at = arm_text_next(*at, nat, cat, k);
@@ -15919,7 +15941,7 @@ static void disp_uniform_default(Compiler *c, int cid, int miss_id, const char *
     return;
   }
   Buf _dc; memset(&_dc, 0, sizeof _dc);
-  buf_printf(&_dc, "%s((sp_%s *)%s", mc_method(c, m), c->classes[defcls].c_name, selfptr);
+  buf_printf(&_dc, "%s((sp_%s *)%s", mc_method(c, m), arm_self_cname(c, defcls), selfptr);
   for (int a = 0; a < np; a++) buf_printf(&_dc, ", _t%d", atmp[a]);
   buf_puts(&_dc, ")");
   buf_puts(b, " default: { ");
@@ -16562,7 +16584,7 @@ else {
       else buf_printf(b, vptr ? "%s((*%s)" : "%s(%s", mc_method(c, callee), selfptr);
     }
     else
-      buf_printf(b, "%s((sp_%s *)%s", mc_method(c, callee), c->classes[defcls].c_name, selfptr);
+      buf_printf(b, "%s((sp_%s *)%s", mc_method(c, callee), arm_self_cname(c, defcls), selfptr);
     for (int k = 0; k < np; k++) {
       /* a temp the call ran first keeps its own form: the parameter's */
       if (pf_d >= 0) emit_arm_arg(c, callee, k, atmp[k], atmp_ty[k], atmp_h[k], atmp_o[k], b);
@@ -16619,7 +16641,7 @@ else {
        switch too small to be worth a call, a value object's or an
        exception's (whose receiver is no plain pointer to its class) stays
        in place. */
-    if (pass && nat && !comp_ty_value_obj(c, ty_object(cid)) && !class_is_exc_subclass(c, cid)) {
+    if (pass && nat && !comp_ty_value_obj(c, ty_object(cid)) && !class_is_exc_subclass(c, cid) && !class_is_exc_reopen(c, cid)) {
       int sv_tmp = g_tmp;
       int stmp = ++g_tmp, ctmp = ++g_tmp;
       char sname[32]; snprintf(sname, sizeof sname, "_t%d", stmp);
