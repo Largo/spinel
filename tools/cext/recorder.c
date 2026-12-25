@@ -38,6 +38,9 @@ VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError;
 VALUE rb_cSymbol, rb_cNumeric, rb_eEOFError, rb_eFrozenError;
+#define CLASS(variable, name, module) VALUE variable;
+SP_CEXT_CLASSES(CLASS)
+#undef CLASS
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
 static void refuse(const char *api, const char *why) {
@@ -146,8 +149,17 @@ void sp_cext_record_begin(const char *name) {
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
     BUILTIN(rb_cSymbol, "Symbol", 0); BUILTIN(rb_cNumeric, "Numeric", 0);
     BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
+#define CLASS(variable, name, module) BUILTIN(variable, name, module);
+    Node *core = nodes;
+    SP_CEXT_CLASSES(CLASS)
+#undef CLASS
 #undef BUILTIN
-    for (Node *n=nodes; n; n=n->next) { n->builtin=1; bind(rb_cObject,n->name,(VALUE)n); }
+    int open = 1;   /* rb_define_class("Range", rb_cObject) reopens one of the list */
+    for (Node *n=nodes; n; n=n->next) {
+        if (n == core) open = 0;
+        n->builtin = 1 + open;
+        bind(rb_cObject,n->name,(VALUE)n);
+    }
 }
 void sp_cext_record_finish(void) {
     if (fflush(events) || fseek(events, 0, SEEK_SET)) refuse("recorder", "event spool failed");
@@ -177,7 +189,7 @@ static VALUE define(VALUE outer, const char *name, VALUE super, int module) {
     Binding *existing = binding(outer,name);
     if (existing) {
         Node *n=owner(existing->value,"rb_define_class/module");
-        if (n->builtin) refuse("rb_define_class/module","reopening builtin definitions is outside the recorder subset");
+        if (n->builtin == 1) refuse("rb_define_class/module","reopening builtin definitions is outside the recorder subset");
         if (strcmp(n->name,full)) refuse("rb_define_class/module","definitions through constant aliases are outside the recorder subset");
     }
     VALUE v = named(full, module); free(full);
@@ -279,6 +291,8 @@ VALUE rb_class_new(VALUE super) {
     return define(rb_cObject, name, super, 0);
 }
 #define DENIED(api) refuse(api,"Ruby execution or runtime state is not allowed during Init")
+/* the functions of the API without an answer here (tools/cext-record.rb) */
+void sp_cext_record_denied(const char *api) { DENIED(api); }
 /* rb_struct_define(NULL, members..., NULL): a class under a generated name, as Class.new's, and its members */
 VALUE rb_struct_define(const char *name, ...) {
     if (name) refuse("rb_struct_define","a named Struct under Struct:: is not supported");

@@ -192,7 +192,8 @@ SP_WEAK VALUE rb_sprintf(const char *fmt, ...) {
     const char *s = sp_cext_format(fmt, args, &bytes);
     va_end(args);
     SP_GC_ROOT_STR(s);
-    return rb_str_new(s, (long)bytes);
+    /* bytes, as CRuby's are, unless a VALUE's text goes in */
+    return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_utf8_str_new(s, (long)bytes) : rb_str_new(s, (long)bytes);
 }
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);

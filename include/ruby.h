@@ -21,7 +21,10 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <time.h>
+#include <math.h>
+#include <assert.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -273,12 +276,14 @@ typedef struct rb_data_type_struct {
 VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
 void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
 void *rb_check_typeddata(VALUE, const rb_data_type_t *);
+void **sp_cext_data_slot(VALUE);
 void *sp_cext_data_ptr(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);
 #define TypedData_Wrap_Struct(k,t,p) rb_data_typed_object_wrap((k),(p),(t))
 #define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
 #define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)rb_check_typeddata((v),(t)))
-#define DATA_PTR(v) sp_cext_data_ptr(v)
+/* an lvalue, as in CRuby: extensions assign it */
+#define DATA_PTR(v) (*sp_cext_data_slot((VALUE)(v)))
 #define RTYPEDDATA_DATA(v) DATA_PTR(v)
 #define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
 char *sp_cext_string_ptr(VALUE);
@@ -406,6 +411,9 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 #endif
 /* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */
 #include "ruby/st.h"
+#if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
+#include "ruby/spinel_api.h"
+#endif
 #ifdef SP_CEXT_DYNAMIC
 #include "ruby/spinel_dynamic.h"
 #endif

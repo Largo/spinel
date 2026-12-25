@@ -110,71 +110,285 @@ module CextRecord
     raise Refusal, "scanner: unterminated API call"
   end
 
-  SCANNED = %w[rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
-               rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string].freeze
+  # The functions of the API that send a method by its ID: where the argument
+  # count stands (none for rb_apply and its kin, whose Array holds the
+  # arguments), whether the call hands on a block (nil: when there is one),
+  # and how many arguments the function takes itself (rb_funcall as many
+  # more as it sends).
+  SENDS = {"rb_funcall" => [2, false, nil], "rb_funcallv" => [2, false, 4], "rb_funcallv_public" => [2, false, 4],
+           "rb_funcallv_kw" => [2, false, 5], "rb_check_funcall" => [2, false, 4], "rb_apply" => [nil, false, 3],
+           "rb_block_call" => [2, true, 6], "rb_funcall_with_block" => [2, nil, 5],
+           "rb_funcall_passing_block" => [2, nil, 4]}.freeze
+  # Those that send a method of a fixed name: the name, where the count
+  # stands, and the argument that is the block.
+  NAMED_SENDS = {"rb_proc_call_with_block" => ["call", 1, 3], "rb_obj_call_init" => ["initialize", 1, nil],
+                 "rb_obj_call_init_kw" => ["initialize", 1, nil]}.freeze
+  SCANNED = ["rb_class_new_instance_kw", "rb_intern", "rb_intern2", *SENDS.keys,
+             *%w[rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string]].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
-  DYNAMIC_IDS = %w[rb_to_id rb_check_id rb_sym2id].freeze
-  # SYM2ID of a Symbol the program made: a call through that ID is sent as
-  # Ruby sends a computed name, over the methods the program defines.
-  SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id].freeze
+  # An ID of a name the program makes while it runs, SYM2ID of a Symbol among
+  # them: a call through that ID is sent as Ruby sends a computed name, over
+  # the methods the program defines.
+  COMPUTED_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_to_id rb_check_id rb_sym2id rb_intern_str rb_intern_enc_].freeze
+  IDENTIFIER = /\A[A-Za-z_][A-Za-z_0-9]*\z/
 
-  def scan(text)
+  # The name when this is the call rb_intern("name") or rb_intern2("name", length), and nothing else
+  def interned(tokens)
+    return nil unless tokens.length > 3 && %w[rb_intern rb_intern2].include?(tokens[0]) && tokens[1] == "(" && tokens[-1] == ")"
+    strings = tokens[2...-1]
+    size = nil
+    if tokens[0] == "rb_intern2"
+      return nil unless strings.length > 2 && strings[-2] == "," && strings[-1].match?(/\A[0-9]+\z/)
+      size = strings[-1].to_i
+      strings = strings[0...-2]
+    end
+    return nil unless strings.all? { |t| t.start_with?('"') }
+    name = c_string(strings)
+    size ? name.byteslice(0, size) : name
+  end
+
+  # The names C sends, and how: each send as [name, form], the form the count
+  # of its arguments or "*" (known only when it runs), with "&" for a block
+  # and "k" for keywords in the last argument.
+  #
+  # An ID mostly stands in a variable that rb_intern("name") alone fills and
+  # that calls alone read. Such a variable's names go with its own calls'
+  # forms. What else happens to an ID (it is passed on, compared, kept in a
+  # struct) makes its names open: they go with the forms of all calls whose
+  # ID this cannot follow. The variables are told by their name over all of
+  # an extension's sources: two of one name count as one.
+  class Sends
+    def initialize
+      @sends = []; @open_names = []; @open_forms = []
+      @names = {}; @forms = {}; @open = {}
+    end
+
+    def read(tokens)
+      settled = {}
+      tokens.each_with_index { |t, i| declaration(tokens, i, settled) if t == "ID" }
+      tokens.each_with_index do |t, i|
+        next unless tokens[i + 1] == "("
+        call(tokens, i, settled) if CextRecord::SENDS.key?(t)
+        named(tokens, i) if CextRecord::NAMED_SENDS.key?(t)
+        instance(tokens, i) if t == "rb_class_new_instance_kw"
+      end
+      tokens.each_with_index do |t, i|
+        next if settled[i]
+        if %w[rb_intern rb_intern2].include?(t) && tokens[i + 1] == "("
+          args, close = CextRecord.arguments(tokens, i + 2)
+          name = CextRecord.interned(tokens[i..close])
+          @open_names << name if name && !symbol?(tokens, i - 1, close + 1)
+        elsif @names.key?(t)
+          occurrence(tokens, i, settled)
+        end
+      end
+    end
+
+    # [sends, names, forms]: the last two are the open ones
+    def table
+      sends = @sends.dup; names = @open_names.dup; forms = @open_forms.dup
+      @names.each do |variable, own|
+        if @open[variable] || own.empty?
+          names.concat(own); forms.concat(@forms[variable])
+        else
+          own.uniq.each { |name| @forms[variable].uniq.each { |form| sends << [name, form] } }
+        end
+      end
+      [sends.uniq.sort, names.uniq.sort, forms.uniq.sort]
+    end
+
+    private
+
+    def variable(name)
+      return if @names.key?(name)
+      @names[name] = []; @forms[name] = []
+    end
+
+    # ID2SYM of the ID between the two places: a Symbol sends nothing
+    def symbol?(tokens, before, after)
+      tokens[before] == "(" && tokens[after] == ")" && tokens[after + 1] == "<" && tokens[after + 2] == "<" && tokens[after + 3] == "8"
+    end
+
+    # `ID a, b = rb_intern("b");` declares variables; `ID name` in a parameter list, a pointer and an array are open
+    def declaration(tokens, i, settled)
+      parameter = i > 0 && ["(", ","].include?(tokens[i - 1])
+      at = i + 1
+      loop do
+        at += 1 while %w[const volatile].include?(tokens[at])
+        unless tokens[at].to_s.match?(CextRecord::IDENTIFIER)
+          @open[tokens[at + 1]] = true if tokens[at] == "*"
+          return
+        end
+        name = tokens[at]
+        variable(name)
+        settled[at] = true
+        following = tokens[at + 1]
+        if parameter || !["=", ",", ";"].include?(following)
+          @open[name] = true
+          return
+        end
+        at = following == "=" ? value(tokens, at + 2, name, settled) : at + 1
+        return unless tokens[at] == ","
+        at += 1
+      end
+    end
+
+    # what is assigned from here on; answers where it ends
+    def value(tokens, from, name, settled)
+      depth = 0; at = from
+      while at < tokens.length
+        t = tokens[at]
+        break if depth == 0 && [";", ",", ")", "}"].include?(t)
+        depth += 1 if ["(", "[", "{"].include?(t)
+        depth -= 1 if [")", "]", "}"].include?(t)
+        at += 1
+      end
+      literal = CextRecord.interned(tokens[from...at])
+      if literal
+        @names[name] << literal
+        settled[from] = true
+      elsif !["0", "NULL"].include?(tokens[from...at].join)
+        @open[name] = true
+      end
+      at
+    end
+
+    def occurrence(tokens, i, settled)
+      name = tokens[i]
+      return if symbol?(tokens, i - 1, i + 1)
+      member = i > 0 && (tokens[i - 1] == "." || (tokens[i - 1] == ">" && tokens[i - 2] == "-"))
+      if !member && tokens[i + 1] == "=" && tokens[i + 2] != "="
+        value(tokens, i + 2, name, settled)
+      else
+        @open[name] = true
+      end
+    end
+
+    def count_form(argument)
+      count = argument.to_a.join
+      count.match?(/\A[0-9]+\z/) ? count.to_i.to_s : "*"
+    end
+
+    # rb_funcallv_kw and its kin: the forms without and with keywords, by the flag
+    def keyword_forms(form, flag)
+      return [form] if flag == ["0"] || form == "0"
+      [form, form + "k"]
+    end
+
+    # Qnil as the headers spell it
+    def none?(argument)
+      argument.to_a.join.delete("()") == "VALUE0x08"
+    end
+
+    def named(tokens, i)
+      name, count, block = CextRecord::NAMED_SENDS[tokens[i]]
+      args, = CextRecord.arguments(tokens, i + 2)
+      # a declaration has no count
+      return if args[count].to_a.length > 1 && args[count][0] == "int"
+      form = count_form(args[count])
+      @sends << [name, form]
+      @sends << [name, form + "&"] unless block && none?(args[block])
+    end
+
+    def instance(tokens, i)
+      args, = CextRecord.arguments(tokens, i + 2)
+      return if args[0].to_a.length > 1 && args[0][0] == "int"
+      form = count_form(args[0])
+      keyword_forms(form, args[3]).each { |f| @sends << ["new", f] } if form == "*"
+    end
+
+    def call(tokens, i, settled)
+      count, block, = CextRecord::SENDS[tokens[i]]
+      args, = CextRecord.arguments(tokens, i + 2)
+      id = args[1]
+      return unless id
+      form = count ? count_form(args[count]) : "*"
+      forms = block ? [form + "&"] : [form]
+      forms << form + "&" if block.nil? && !none?(args[4])
+      forms = keyword_forms(form, args[4]) if tokens[i] == "rb_funcallv_kw"
+      at = i + 2 + args[0].length + 1
+      literal = CextRecord.interned(id)
+      if literal
+        forms.each { |f| @sends << [literal, f] }
+        settled[at] = true
+      elsif id.length == 1 && id[0].match?(CextRecord::IDENTIFIER)
+        variable(id[0])
+        @forms[id[0]].concat(forms)
+        settled[at] = true
+      else
+        @open_forms.concat(forms)
+      end
+    end
+  end
+
+  def scan(text, sends = nil)
     tokens = source_only(text).scan(TOKEN)
+    sends&.read(tokens)
     names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
-    constructors = []
+    ivar_ids = false; ivar_defined = false; constructors = []
     tokens.each_with_index do |t, i|
-      raise Refusal, "scanner: inline assembly is outside the recorder subset" if %w[asm __asm __asm__].include?(t)
-      raise Refusal, "#{t}: runtime-computed method IDs are unsupported" if DYNAMIC_IDS.include?(t)
-      computed = true if SYMBOL_IDS.include?(t)
+      if %w[asm __asm __asm__].include?(t)
+        position = i + 1
+        position += 1 while %w[volatile __volatile__ __volatile goto inline __inline__].include?(tokens[position])
+        code, = tokens[position] == "(" ? arguments(tokens, position + 1) : [[]]
+        hidden = code.flatten.select { |word| word.start_with?('"') }.join.scan(/[A-Za-z_][A-Za-z_0-9]*/).grep(RUBY_API)
+        raise Refusal, "scanner: inline assembly naming #{hidden.first} is outside the recorder subset" unless hidden.empty?
+      end
+      computed = true if COMPUTED_IDS.include?(t)
       next unless SCANNED.include?(t)
       raise Refusal, "#{t}: taking an API function address is outside the literal scanner subset" unless tokens[i+1] == "("
       args, = arguments(tokens, i+2)
+      if SENDS.key?(t)
+        count, block, expected = SENDS[t]
+        if count
+          literal = args[count].to_a.join
+          exact = literal.match?(/\A[0-9]+\z/)
+          expected = 3 + Integer(literal, 10) if exact && t == "rb_funcall"
+          raise Refusal, "#{t}: argument count does not match literal arity" if exact && args.length != expected
+          raise Refusal, "#{t}: invalid argument count" if !exact && (t == "rb_funcall" ? args.length < 3 : args.length != expected)
+          exact ? arities << Integer(literal, 10) : spread = true
+        else
+          raise Refusal, "#{t}: invalid argument count" unless args.length == expected
+          spread = true
+        end
+        next
+      end
       case t
       when "rb_class_new_instance_kw"
-        raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
+        raise Refusal, "#{t}: invalid argument count" unless args.size == 4
+        next unless args[0].join.match?(/\A[0-9]+\z/)   # (Sends has those)
         count = Integer(args[0].join, 10)
         raise Refusal, "#{t}: too many arguments" if count > 15
         constructors << count
       when "rb_intern", "rb_intern2"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_intern2" ? 2 : 1)
+        size = t == "rb_intern2" ? args[1] : ["0"]
+        unless !args[0].empty? && args[0].all? { |word| word.start_with?('"') } && size.length == 1 && size[0] =~ /\A[0-9]+\z/
+          computed = true
+          next
+        end
         value = c_string(args[0], t)
         if t == "rb_intern2"
-          size = args[1]
-          raise Refusal, "rb_intern2: length must be a nonnegative integer literal" unless size.length == 1 && size[0] =~ /\A[0-9]+\z/
           len = Integer(size[0], 10)
           raise Refusal, "rb_intern2: length exceeds string literal" if len > value.bytesize
           value = value.byteslice(0, len)
         end
         names << value
-      when "rb_funcall", "rb_funcallv", "rb_block_call"
-        a = args[2]
-        # rb_funcallv with a count it computes (sqlite3's aggregator hands on
-        # what SQLite gave it) is a spread send: the stub takes the arguments
-        # as one Array, as rb_apply's does
-        if t == "rb_funcallv" && args.length == 4 && !(a && a.length == 1 && a[0] =~ /\A[0-9]+\z/)
-          spread = true
-          next
-        end
-        raise Refusal, "#{t}: arity must be a nonnegative integer literal" unless a && a.length == 1 && a[0] =~ /\A[0-9]+\z/
-        arity = Integer(a[0], 10)
-        expected = t == "rb_funcall" ? 3 + arity : t == "rb_funcallv" ? 4 : 6
-        raise Refusal, "#{t}: argument count does not match literal arity" unless args.length == expected
-        arities << arity
-      when "rb_apply"
-        raise Refusal, "rb_apply: invalid argument count" unless args.length == 3
-        spread = true
       when "rb_iv_get", "rb_iv_set"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_iv_get" ? 2 : 3)
+        unless args[1].all? { |word| word.start_with?('"') }
+          computed = ivar_ids = true
+          next
+        end
         name = c_string(args[1], t)
         ivars << name unless name.match?(HIDDEN_IVAR)
-      when "rb_ivar_defined"
-        raise Refusal, "rb_ivar_defined: invalid argument count" unless args.length == 2
-        id = args[1]
-        unless id.length == 4 && id[0] == "rb_intern" && id[1] == "(" && id[3] == ")" && c_string([id[2]], t).match?(HIDDEN_IVAR)
-          raise Refusal, "rb_ivar_defined: only a literal hidden instance variable (rb_intern(\"-name\")) is supported"
-        end
+      when "rb_ivar_get", "rb_ivar_set", "rb_ivar_defined"
+        raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_ivar_set" ? 3 : 2)
+        name = interned(args[1])
+        ivar_ids = true unless name
+        ivar_defined = true if t == "rb_ivar_defined" && !name.to_s.match?(HIDDEN_IVAR)
       when "rb_eval_string"
         raise Refusal, "rb_eval_string: expected a literal string" unless args.length == 1
         evals << c_string(args[0], t)
@@ -184,13 +398,14 @@ module CextRecord
     end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
     # include every @name; their receiver is intentionally boxed and polymorphic.
-    ivars.concat(names.select { |n| n.start_with?("@") })
+    ivars.concat(names.select { |n| n.start_with?("@") && !n.start_with?("@@") })
     ivars.each do |name|
       raise Refusal, "invalid literal instance variable #{name.inspect}" unless name =~ /\A@[A-Za-z_][A-Za-z_0-9]*\z/
     end
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
-      "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?)}.compact]
+      "ivar_ids" => ivar_ids, "ivar_defined" => ivar_defined, "spread_sends" => spread,
+      "constructors" => (constructors unless constructors.empty?)}.compact]
   end
 
   def write_atomic(path, bytes)
@@ -218,9 +433,13 @@ module CextRecord
     assembly?(path) ? flags.reject { |flag| flag.start_with?('-std=') } : flags
   end
 
+  # The names the headers give an extension of the runtime's extension layer.
+  API_NAMES = /\A(?:rb_|ruby_|st_|onig|sp_cext_)/
+
   # The symbols the runtime's extension layer defines (the sp_cext* members
   # of its archive): what an archived extension object can import of it.
-  def runtime_symbols(threaded)
+  # With functions, those of functions alone.
+  def runtime_symbols(threaded, functions: false)
     archive = File.join(ROOT, "lib", threaded ? "libspinel_cext_rt_mt.a" : "libspinel_cext_rt.a")
     raise Refusal, "#{archive} is missing: build the extension runtime before an extension" unless File.file?(archive)
     darwin = RUBY_PLATFORM.include?("darwin")
@@ -237,10 +456,81 @@ module CextRecord
       sym, type, = text.split
       next unless sym && type
       next if type == "U" || type == "w" || type == "v"
+      next if functions && type != "T" && type != "W"
       sym = sym.delete_prefix("_") if darwin
       symbols << sym
     end
     symbols.uniq
+  end
+
+  # where the bracket ends whose content starts here
+  def closing(tokens, start)
+    depth = 0; at = start
+    while at < tokens.length
+      depth += 1 if ["(", "[", "{"].include?(tokens[at])
+      depth -= 1 if [")", "]", "}"].include?(tokens[at])
+      return at if depth < 0
+      at += 1
+    end
+    raise Refusal, "scanner: unterminated bracket"
+  end
+
+  # What the functions of lib/sp_cext_api.c send: that file implements the
+  # part of the API that calls Ruby's own methods, by CALL0(value, "name")
+  # to CALL3, CALLV with an argument vector, their B forms with a block, and
+  # RUBY0("r.code") to RUBY3 for code of the receiver r and the arguments
+  # a0 to a2. An extension that uses such a function needs the stubs, and
+  # those of the functions it calls in turn.
+  def api_functions
+    path = File.join(ROOT, "lib/sp_cext_api.c")
+    raise Refusal, "#{path} is missing" unless File.file?(path)
+    tokens = File.read(path).gsub(%r{/\*.*?\*/}m, " ").gsub(/^#.*?(?<!\\)$/m, " ").scan(TOKEN)
+    functions = {}
+    at = 0
+    while at < tokens.length
+      if tokens[at + 1] == "(" && tokens[at].match?(IDENTIFIER)
+        # `VALUE (rb_inspect)(VALUE v) {` names a function that is a macro as well
+        at += 2 if tokens[at + 3] == ")" && tokens[at + 4] == "("
+        name = tokens[at]
+        start = tokens[at + 1] == ")" ? at + 3 : at + 2
+        close = closing(tokens, start)
+        if tokens[close + 1] == "{"
+          last = closing(tokens, close + 2)
+          functions[name] = tokens[close + 2...last]
+          at = last
+        else
+          at = close
+        end
+      end
+      at += 1
+    end
+    functions
+  end
+
+  # [sends, snippets] of the API functions an object imports
+  def api_sends(symbols)
+    @api_functions ||= api_functions
+    sends = []; snippets = []
+    # the scan of the source knows what those of a fixed name are called with
+    pending = symbols.select { |name| @api_functions.key?(name) && !NAMED_SENDS.key?(name) }
+    seen = pending.dup
+    until pending.empty?
+      tokens = @api_functions[pending.shift]
+      tokens.each_with_index do |t, i|
+        if @api_functions.key?(t) && !seen.include?(t) && !SENDS.key?(t)
+          seen << t
+          pending << t
+        end
+        next unless tokens[i + 1] == "(" && (form = t[/\ACALL([0-9]|V)B?\z/, 1] || t[/\ARUBY([0-9])\z/, 1])
+        args, = arguments(tokens, i + 2)
+        if t.start_with?("RUBY")
+          snippets << [c_string(args[0], t), form.to_i]
+        elsif args[1].all? { |word| word.start_with?('"') }
+          sends << [c_string(args[1], t), (form == "V" ? "*" : form) + (t.end_with?("B") ? "&" : "")]
+        end
+      end
+    end
+    [sends.uniq.sort, snippets.uniq.sort]
   end
 
   # What the archived object is compiled with: the inline accessors too,
@@ -407,7 +697,7 @@ module CextRecord
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
-      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; callable = []; uses = Sends.new
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -429,11 +719,13 @@ module CextRecord
           preprocessed=command(*compiler,*use,"-E",source)
           tokens=preprocessed.scan(TOKEN)
           callable.concat(callable_symbols(tokens))
-          ids, argc, bridge = scan(preprocessed)
+          ids, argc, bridge = scan(preprocessed, uses)
           names.concat(ids); arities.concat(argc)
           ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
           constant_reads ||= bridge["constant_reads"]
           computed_ids ||= bridge["computed_ids"]
+          ivar_ids ||= bridge["ivar_ids"]
+          ivar_defined ||= bridge["ivar_defined"]
           constructors.concat(bridge.fetch("constructors", []))
           spread_sends ||= bridge["spread_sends"]
           if pass == 0
@@ -469,6 +761,15 @@ module CextRecord
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
       imports=[]; links=[]; record_objects=objects
+      # A function of the API that the recorder has no answer for: Init may
+      # not call it, and the methods it defines may.
+      denied = unknown.grep(API_NAMES) & runtime_symbols(threaded, functions: true)
+      unless denied.empty?
+        File.write(File.join(dir, "denied.c"), "#include \"recorder.h\"\n" + denied.map { |sym| "void #{sym}(void) { sp_cext_record_denied(\"#{sym}\"); }" }.join("\n") + "\n")
+        imports << File.join(dir, "denied.o")
+        command(*compiler, "-I#{ROOT}/tools/cext", "-c", File.join(dir, "denied.c"), "-o", imports[0])
+        unknown -= denied
+      end
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
         invalid=unknown-callable
@@ -507,7 +808,7 @@ module CextRecord
           end
         end
       end
-      provided = (api + INLINE_IMPORTS).select { |sym| runtime.include?(sym) } + runtime.select { |sym| sym.match?(DIRECT_ABI) }
+      provided = (api + INLINE_IMPORTS + runtime.grep(API_NAMES)).select { |sym| runtime.include?(sym) } + runtime.select { |sym| sym.match?(DIRECT_ABI) }
       foreign = (ship_undefined.uniq - ship_defined - provided - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS) - unknown
       unless foreign.empty?
         refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }
@@ -542,9 +843,12 @@ module CextRecord
         raise Refusal, message
       end
       events = File.readlines(out_path).map { |line| JSON.parse(line) }
+      sends, open_ids, open_sends = uses.table
+      own_sends, snippets = api_sends((undefined + ship_undefined).uniq)
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
+                  "sends" => (sends | own_sends).sort, "open_ids" => open_ids, "open_sends" => open_sends,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
@@ -552,10 +856,14 @@ module CextRecord
         manifest["definitions"] = name_structs(events)
         manifest["literal_ids"] |= ["new", "[]"]
         manifest["funcall_arities"] |= [1, *structs.map { _1["members"].size }]
+        manifest["sends"] |= [["[]", "1"], *structs.map { ["new", _1["members"].size.to_s] }]
       end
       manifest["constructors"] = constructors.uniq.sort unless constructors.empty?
       manifest["computed_ids"] = true if computed_ids
+      manifest["computed_ivars"] = true if computed_ids && ivar_ids
+      manifest["ivar_defined"] = true if ivar_defined
       manifest["spread_sends"] = true if spread_sends
+      manifest["snippets"] = snippets unless snippets.empty?
       ruby = render(manifest)
       if object_archive
         extension_archive = File.join(dir, "extension.a")
@@ -588,8 +896,29 @@ module CextRecord
     definitions
   end
 
+  # The stub of a send that hands on a block is another one than the plain
+  # send's (src/analyze_cext.c CEXT_BLOCK): few builtins take a block.
+  BLOCK = 16
+  # An Array of arguments goes to the stub of its length up to this many,
+  # and past it to one that spreads it, which no builtin of a fixed number
+  # of arguments has.
+  SPREAD_ARITIES = (0..4)
+
+  def stubs_of(name, form)
+    if form.end_with?("k")
+      return [[8, name, form.to_i]] unless form.start_with?("*")
+      return SPREAD_ARITIES.drop(1).map { |arity| [8, name, arity] }
+    end
+    block = form.end_with?("&") ? BLOCK : 0
+    return [[block, name, form.to_i]] unless form.start_with?("*")
+    SPREAD_ARITIES.map { |arity| [block, name, arity] } << [6 + block, name, 1]
+  end
+
+  # `# spinel: defer-refusals`: a stub of a method the compiler has no code
+  # for raises where C calls it, and the program builds.
   def render(manifest)
-    lines = ["# Generated C extension declarations (compiler bridge required).",
+    lines = ["# spinel: defer-refusals",
+             "# Generated C extension declarations (compiler bridge required).",
              "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1)"]
     manifest["definitions"].each do |d|
       args = case d["kind"]
@@ -617,34 +946,35 @@ module CextRecord
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }
     manifest.fetch("evals", []).each { |code| lines << "__cext_eval(#{code.dump})" }
     lines << "__cext_constant_reads()" if manifest["constant_reads"]
-    manifest["literal_ids"].each do |name|
+    stubs = manifest["sends"].flat_map { |name, form| stubs_of(name, form) }
+    # an ID the scan cannot follow is any of the names left open, with any of the calls' forms
+    manifest["open_ids"].each do |name|
       next if name.start_with?("@") || name.match?(HIDDEN_IVAR)
-      manifest["funcall_arities"].each { |arity| lines << "__cext_stub(0, #{name.dump}, #{arity})" }
-      if manifest["constant_reads"] && name =~ /\A[A-Z][A-Za-z_0-9]*\z/
-        lines << "__cext_stub(3, #{name.dump}, 0)"
-      end
+      manifest["open_sends"].each { |form| stubs.concat(stubs_of(name, form)) }
+    end
+    if manifest["constant_reads"]
+      manifest["literal_ids"].each { |name| stubs << [3, name, 0] if name.match?(/\A[A-Z][A-Za-z_0-9]*\z/) }
+      stubs << [13, "", 0] if manifest["computed_ids"]
     end
     # Keep the class-value allocation path reachable even for a class only C builds.
-    lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
-    manifest.fetch("ivars", []).each do |name|
-      lines << "__cext_stub(1, #{name.dump}, 0)"
-      lines << "__cext_stub(2, #{name.dump}, 1)"
-    end
-    manifest.fetch("evals", []).each { |code| lines << "__cext_stub(4, #{code.dump}, 0)" }
+    stubs << [9, "allocate", 0] if manifest["object_allocation"]
+    manifest.fetch("ivars", []).each { |name| stubs << [1, name, 0] << [2, name, 1] }
+    stubs << [11, "", 0] << [12, "", 1] if manifest["computed_ivars"]
+    stubs << [14, "", 0] if manifest["ivar_defined"]
+    manifest.fetch("evals", []).each { |code| stubs << [4, code, 0] }
     manifest.fetch("constructors", []).each do |arity|
-      lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
-      lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
-    end
-    if manifest["spread_sends"]
-      manifest["literal_ids"].each do |name|
-        next if name.start_with?("@") || name.match?(HIDDEN_IVAR)
-        lines << "__cext_stub(6, #{name.dump}, 1)"
-      end
+      stubs << [8, "new", arity] if arity.positive?
+      stubs << [0, "new", arity]
     end
     if manifest["computed_ids"]
-      manifest["funcall_arities"].each { |arity| lines << "__cext_stub(5, \"\", #{arity})" }
-      lines << "__cext_stub(7, \"\", 1)" if manifest["spread_sends"]
+      (manifest["open_sends"] | ["0", "1"]).each do |form|
+        next if form.end_with?("k")   # (no stub takes a computed name and keywords)
+        kind = form.start_with?("*") ? 7 : 5
+        stubs << [kind + (form.end_with?("&") ? BLOCK : 0), "", kind == 7 ? 1 : form.to_i]
+      end
     end
+    manifest.fetch("snippets", []).each { |code, arity| stubs << [10, code, arity] }
+    stubs.uniq.each { |kind, name, arity| lines << "__cext_stub(#{kind}, #{name.dump}, #{arity})" }
     lines.join("\n") + "\n"
   end
 

@@ -3,6 +3,9 @@
 #include <ruby.h>
 /* Encoding operations arrive with the runtime API; no CRuby layout leaks. */
 typedef struct sp_cext_encoding rb_encoding;
+/* an encoding by its fields, as CRuby's OnigEncodingType starts with its name
+ * elsewhere: here only the name is for an extension to read */
+struct sp_cext_encoding { int binary; int index; const char *name; };
 enum { ENC_CODERANGE_UNKNOWN = 0, ENC_CODERANGE_7BIT = 1,
        ENC_CODERANGE_VALID = 2, ENC_CODERANGE_BROKEN = 3 };
 rb_encoding *rb_ascii8bit_encoding(void);

@@ -37,6 +37,8 @@ void rb_undef_alloc_func(VALUE);
 ID rb_intern(const char *);
 ID rb_intern2(const char *, long);
 #define rb_intern_const rb_intern
+#define CONST_ID(var, str) ((var) = rb_intern(str))
+#define CONST_ID_CACHE(result, str) result rb_intern(str)
 const char *rb_id2name(ID);
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);
@@ -53,8 +55,13 @@ VALUE rb_class_new(VALUE);
 #define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))
 /* StringValue: a String as it is, anything else through its to_str */
 VALUE sp_cext_to_str(VALUE, VALUE);
-#define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : \
-  sp_cext_to_str((v), rb_respond_to((v), rb_intern("to_str")) ? rb_funcall((v), rb_intern("to_str"), 0) : Qundef)))
+VALUE sp_cext_string_value(volatile VALUE *);
+char *sp_cext_string_value_cstr(volatile VALUE *);
+#define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : sp_cext_string_value(&(v))))
+#undef StringValuePtr
+#undef StringValueCStr
+#define StringValuePtr(v) RSTRING_PTR(StringValue(v))
+#define StringValueCStr(v) sp_cext_string_value_cstr(&(v))
 #define RB_BLOCK_CALL_FUNC_ARGLIST(yielded, data) VALUE yielded, VALUE data, int argc, const VALUE *argv, VALUE blockarg
 typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
 typedef rb_block_call_func *rb_block_call_func_t;
@@ -89,6 +96,9 @@ VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
   rb_type(sp_cc_v_) == sp_cc_t_ && sp_cc_t_ != T_DATA ? sp_cc_v_ : sp_cext_check_convert(sp_cc_v_, sp_cc_t_, (tname), (method), \
     rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
 #define rb_check_string_type(v) rb_check_convert_type((v), T_STRING, "String", "to_str")
+VALUE sp_cext_convert_must(VALUE, const char *, const char *, VALUE);
+#define rb_convert_type(v, t, tname, method) ({ VALUE sp_cm_v_ = (v); \
+  sp_cext_convert_must(sp_cm_v_, (tname), (method), rb_check_convert_type(sp_cm_v_, (t), (tname), method)); })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 /* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */

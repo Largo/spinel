@@ -86,6 +86,7 @@ module CextBuild
       end
     end
     inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*')].select { |p| File.file?(p) })
+    inputs << File.join(CextRecord::ROOT, 'lib/sp_cext_api.c')
     inputs.concat(%w[cext-build.rb cext-record.rb cext-extconf.rb].map { |name| File.join(CextRecord::ROOT, 'tools', name) })
     inputs.concat(recipe.fetch('libs').select { |p| File.file?(p) })
     bytes = JSON.generate(recipe).b
@@ -127,11 +128,12 @@ module CextBuild
               raise Refusal, "#{recipe['name']}: threaded and plain extension declarations differ"
             end
             if plain
-              %w[literal_ids funcall_arities ivars evals].each do |field|
+              %w[literal_ids funcall_arities sends open_ids open_sends ivars evals].each do |field|
                 plain[field] = (plain.fetch(field) + manifest.fetch(field)).uniq.sort
               end
               plain['constant_reads'] ||= manifest['constant_reads']
-              plain['spread_sends'] = true if manifest['spread_sends']
+              plain['snippets'] = (plain.fetch('snippets', []) + manifest['snippets']).uniq.sort if manifest['snippets']
+              %w[spread_sends computed_ids computed_ivars ivar_defined].each { |field| plain[field] = true if manifest[field] }
             else
               plain = manifest
             end

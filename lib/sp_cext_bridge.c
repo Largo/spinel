@@ -42,6 +42,9 @@ VALUE rb_mKernel;
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_cSymbol, rb_cNumeric;
+#define CLASS(variable,name,module) VALUE variable;
+SP_CEXT_CLASSES(CLASS)
+#undef CLASS
 sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 void *(*sp_cext_object_alloc_fn)(int);
 void *(*sp_cext_class_alloc_fn)(int);
@@ -161,6 +164,10 @@ const char *rb_class2name(VALUE klass) {
     }
     return class_name(klass);
 }
+/* what a TypeError calls the value */
+static const char *type_word(VALUE value) {
+    return value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+}
 static VALUE lookup(const char *name) {
     if (!sp_cext_class_lookup_fn) sp_raise_cls("RuntimeError", "C extension class hook is missing");
     return sp_cext_value(sp_cext_class_lookup_fn(name));
@@ -259,6 +266,7 @@ static void define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int 
 }
 void rb_define_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PUBLIC); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PRIVATE); }
+void rb_define_protected_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PROTECTED); }
 void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,1,SP_CEXT_PUBLIC); }
 void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_private_method(o,n,f,a);rb_define_singleton_method(o,n,f,a); }
 void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) {
@@ -272,15 +280,18 @@ void rb_include_module(VALUE o,VALUE m) { if(sp_cext_live)sp_cext_live->include_
 void rb_extend_object(VALUE o,VALUE m) { if(sp_cext_live)sp_cext_live->include_module(o,m,1); }
 void rb_undef_method(VALUE o,const char *n) { if(sp_cext_live)sp_cext_live->undef_method(o,n); }
 void rb_undef_alloc_func(VALUE o) { if(sp_cext_live)sp_cext_live->define_alloc(o,NULL); }
-static const char *const recorder_builtins[] = {"BasicObject","Object","Class","Module","String","Array","Hash",
+/* (the recorder's builtins, tools/cext/recorder.c) */
+static const char *const recorder_builtins[] = {"BasicObject","Object","Class","Module","Kernel","String","Array","Hash",
     "Integer","Float","IO","Exception","StandardError","RuntimeError","TypeError","ArgumentError","RangeError",
     "NoMemoryError","SystemCallError","NotImplementedError","Symbol","Numeric","EOFError",
-    "FrozenError",NULL};
-int rb_const_defined(VALUE outer,ID id) {
-    const char *name=rb_id2name(id);
-    if(!name)rb_raise(rb_eArgError,"unknown constant ID");
+    "FrozenError",
+#define NAME(variable,name,module) name,
+    SP_CEXT_CLASSES(NAME)
+#undef NAME
+    NULL};
+int sp_cext_const_defined_in_init(VALUE outer,const char *name) {
     if(sp_cext_live)return sp_cext_live->const_defined(outer,name);
-    if(!binding)rb_raise(rb_eRuntimeError,"rb_const_defined outside Init is unsupported");
+    if(!binding)return -1;
     for(int i=0;recorder_builtins[i];i++)if(!strcmp(recorder_builtins[i],name))return 1;
     char *full=qualified(outer,name);int found=0;
     for(size_t i=0;i<init_path_count && !found;i++)found=!strcmp(init_paths[i].path,full);
@@ -304,6 +315,9 @@ void sp_cext_builtins_init(void) {
     BUILTIN(rb_cHash,"Hash");BUILTIN(rb_cInteger,"Integer");
     BUILTIN(rb_cFloat,"Float");BUILTIN(rb_cIO,"IO");
     BUILTIN(rb_cSymbol,"Symbol");BUILTIN(rb_cNumeric,"Numeric");
+#define CLASS(variable,name,module) BUILTIN(variable,name);
+    SP_CEXT_CLASSES(CLASS)
+#undef CLASS
 #undef BUILTIN
 }
 static void sp_cext_init_locked(sp_cext_extension *extension) {
@@ -343,20 +357,21 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     extension->initialized=1;
     sp_cext_arena_restore(mark);
 }
-static sp_cext_data *data_object(VALUE object) {
+sp_cext_data *sp_cext_data_of(VALUE object) {
+    if(SPECIAL_CONST_P(object))return NULL;
     sp_RbVal r=sp_cext_rbval(object);
-    if(sp_cext_live) {
-        sp_cext_data *data=sp_cext_live->data(r);
-        if(!data)rb_raise(rb_eTypeError,"wrong argument type %s (expected TypedData)",rb_obj_classname(object));
-        return data;
-    }
-    if(r.tag!=SP_TAG_OBJ || r.cls_id<0 || !r.v.p || !sp_cext_data_class_fn || !sp_cext_data_class_fn(r.cls_id))
-        rb_raise(rb_eTypeError,"expected TypedData object");
+    if(sp_cext_live)return sp_cext_live->data(r);
+    if(r.tag!=SP_TAG_OBJ || r.cls_id<0 || !r.v.p || !sp_cext_data_class_fn || !sp_cext_data_class_fn(r.cls_id))return NULL;
 #ifdef SP_CEXT_DIRECT
     /* an inline DATA_PTR or TypedData_Get_Struct reads the next object of this class in place */
     sp_cext_data_classes[(uint32_t)r.cls_id % SP_CEXT_DATA_CLASS_SLOTS] = (uint32_t)r.cls_id + 1;
 #endif
     return r.v.p;
+}
+static sp_cext_data *data_object(VALUE object) {
+    sp_cext_data *data=sp_cext_data_of(object);
+    if(!data)rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",type_word(object),"TypedData");
+    return data;
 }
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {
@@ -366,7 +381,7 @@ VALUE rb_obj_alloc(VALUE klass) {
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
         return sp_cext_value(sp_box_obj(sp_cext_class_alloc_fn(value.cls_id),value.cls_id));
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0)
-        return dispatch(9,"allocate",klass,0,NULL,NULL);
+        return dispatch(CEXT_ALLOCATE,"allocate",klass,0,NULL,NULL);
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {
@@ -397,6 +412,7 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
     return o->cext_data;
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
+void **sp_cext_data_slot(VALUE value) { return &data_object(value)->cext_data; }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
 /* CRuby's float_out_of_range */
 static void float_out_of_range(double d,const char *type) {
@@ -763,7 +779,7 @@ VALUE sp_cext_obj_as_string(VALUE value,VALUE converted) {
     return rb_utf8_str_new_cstr(text);
 }
 VALUE sp_cext_to_str(VALUE value,VALUE converted) {
-    const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+    const char *name=type_word(value);
     if(converted==Qundef)rb_raise(rb_eTypeError,"no implicit conversion of %s into String",name);
     if(rb_type(converted)!=T_STRING)
         rb_raise(rb_eTypeError,"can't convert %s to String (%s#to_str gives %s)",name,name,rb_class2name(rb_obj_class(converted)));
@@ -829,7 +845,7 @@ void rb_check_type(VALUE value,int type) {
     /* a String or Array subclass: C could not use it as one */
     if(actual==type && (type==T_STRING || type==T_ARRAY))rb_raise(rb_eTypeError,"unexpected C extension argument type");
     if(actual==type)return;
-    const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+    const char *name=type_word(value);
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",name,type_name(type));
 }
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
@@ -909,9 +925,6 @@ void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
  * answers with, so a test for it is false. The UTF-16 pair exists only so
  * that rb_enc_find_index names them: no String has either. */
 static sp_String *string(VALUE value);
-#ifndef SP_CEXT_DYNAMIC
-struct sp_cext_encoding { int binary; int index; const char *name; };
-#endif
 static struct sp_cext_encoding ascii8bit={1,0,"ASCII-8BIT"}, utf8={0,1,"UTF-8"}, usascii={0,2,"US-ASCII"},
     utf16le={0,100,"UTF-16LE"}, utf16be={0,101,"UTF-16BE"}, latin1={0,102,"ISO-8859-1"};
 static rb_encoding *const encodings[]={&ascii8bit,&utf8,&usascii,&utf16le,&utf16be,&latin1,NULL};
@@ -1398,7 +1411,16 @@ static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const
 }
 /* weak: Fluxpinel has its own (fluxpinel/src/cext_api.c) */
 SP_WEAK VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) {
-    return dispatch(kw && argc > 0 ? 8 : 0, "new", klass, argc, argv, NULL);
+    return dispatch(kw && argc > 0 ? CEXT_SEND_KW : CEXT_SEND, "new", klass, argc, argv, NULL);
+}
+VALUE sp_cext_send(VALUE receiver, const char *name, int argc, const VALUE *args, sp_Proc *block) {
+    return dispatch(CEXT_SEND, name, receiver, argc, args, block);
+}
+VALUE sp_cext_send_kw(VALUE receiver, const char *name, int argc, const VALUE *args) {
+    return dispatch(CEXT_SEND_KW, name, receiver, argc, args, NULL);
+}
+VALUE sp_cext_code(const char *code, VALUE receiver, int argc, const VALUE *args) {
+    return dispatch(CEXT_CODE, code, receiver, argc, args, NULL);
 }
 VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     const char *name = rb_id2name(id);
@@ -1406,15 +1428,13 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     /* Class.new in Init: the class the recorder declared for it */
     if (binding && argc <= 1 && receiver == rb_cClass && !strcmp(name, "new"))
         return rb_class_new(argc ? args[0] : rb_cObject);
-    return dispatch(0, name, receiver, argc, args, NULL);
+    return dispatch(CEXT_SEND, name, receiver, argc, args, NULL);
 }
-/* rb_apply: a send of the Array's elements, through the spread stub of
- * the name (a call with as many arguments as the Array holds) */
+/* rb_apply: a send of the Array's elements */
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
-    const char *name = rb_id2name(id);
-    if (!name) rb_raise(rb_eArgError, "unknown method ID");
-    (void)RARRAY_LEN(list);   /* or TypeError */
-    return dispatch(6, name, receiver, 1, &list, NULL);
+    const long n = RARRAY_LEN(list);   /* or TypeError */
+    if (n > INT_MAX) rb_raise(rb_eArgError, "too many arguments");
+    return rb_funcallv(receiver, id, (int)n, sp_cext_array_const_ptr(list));
 }
 VALUE rb_funcall(VALUE receiver, ID id, int argc, ...) {
     if (argc < 0) rb_raise(rb_eArgError, "negative C extension call arity");
@@ -1438,22 +1458,21 @@ VALUE rb_funcall(VALUE receiver, ID id, int argc, ...) {
 static int hidden_ivar(const char *name) { return name && name[0] && name[0] != '@'; }
 VALUE rb_iv_get(VALUE receiver, const char *name) {
     if (hidden_ivar(name)) return sp_cext_value(sp_cext_hidden_get(sp_cext_rbval(receiver), (sp_sym)rb_intern(name)));
-    return dispatch(1, name, receiver, 0, NULL, NULL);
+    return dispatch(CEXT_IVAR_GET, name, receiver, 0, NULL, NULL);
 }
 VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     if (hidden_ivar(name)) {
         sp_cext_hidden_set(sp_cext_rbval(receiver), (sp_sym)rb_intern(name), sp_cext_rbval(value));
         return value;
     }
-    return dispatch(2, name, receiver, 1, &value, NULL);
+    return dispatch(CEXT_IVAR_SET, name, receiver, 1, &value, NULL);
 }
 VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, rb_id2name(id)); }
 VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, rb_id2name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {
     const char *name = rb_id2name(id);
     if (!hidden_ivar(name) && sp_cext_live) return sp_cext_live->ivar_defined(sp_cext_rbval(receiver), name) ? Qtrue : Qfalse;
-    if (!hidden_ivar(name))
-        rb_raise(rb_eNotImpError, "rb_ivar_defined of a Ruby instance variable (%s) is not supported", name ? name : "?");
+    if (!hidden_ivar(name)) return RTEST(dispatch(CEXT_IVAR_DEFINED, name, receiver, 0, NULL, NULL)) ? Qtrue : Qfalse;
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
 }
 VALUE rb_const_get(VALUE receiver, ID id) {
@@ -1465,10 +1484,10 @@ VALUE rb_const_get(VALUE receiver, ID id) {
         free(full);
         if (slot >= 0) return binding->constants[slot];
     }
-    return dispatch(3, rb_id2name(id), receiver, 0, NULL, NULL);
+    return dispatch(CEXT_CONST_GET, rb_id2name(id), receiver, 0, NULL, NULL);
 }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return rb_const_get(receiver, id); }
-VALUE rb_eval_string(const char *code) { return dispatch(4, code, Qnil, 0, NULL, NULL); }
+VALUE rb_eval_string(const char *code) { return dispatch(CEXT_EVAL, code, Qnil, 0, NULL, NULL); }
 ID rb_intern2(const char *s, long len) {
     if (len < 0) rb_raise(rb_eArgError, "negative symbol length");
     if (len > 0 && !s) rb_raise(rb_eArgError, "missing symbol name");

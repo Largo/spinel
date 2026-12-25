@@ -208,10 +208,6 @@ static inline long sp_cext_fast_string_len(VALUE v) {
 #undef RSTRING_LEN
 #define RSTRING_PTR(v) sp_cext_fast_string_ptr((VALUE)(v))
 #define RSTRING_LEN(v) sp_cext_fast_string_len((VALUE)(v))
-#ifndef SP_CEXT_DYNAMIC /* (there it converts through to_str, ruby/spinel_dynamic.h) */
-#undef StringValuePtr
-#define StringValuePtr(v) sp_cext_fast_string_ptr((VALUE)(v))
-#endif
 
 /* RARRAY_LEN, and rb_ary_entry of an element that is an immediate. An
  * element that is an object goes to the function: C may take the element
@@ -296,19 +292,19 @@ static inline VALUE sp_cext_fast_obj_class(VALUE v) {
 /* DATA_PTR, RTYPEDDATA_TYPE and TypedData_Get_Struct of an object whose class
  * the bridge has found to be a data class; the type check passes here when
  * the object's type is the one asked for, and its parents are the function's */
-static inline const struct sp_cext_data_layout *sp_cext_known_data(VALUE v) {
+static inline struct sp_cext_data_layout *sp_cext_known_data(VALUE v) {
     if (RB_LIKELY(sp_cext_direct_value_p(v))) {
         uint32_t stamp = SP_CEXT_STAMP_AT(v) & SP_CEXT_STAMP_MASK;
         uint32_t cls = (uint32_t)sp_cext_stamp_cls(stamp);
         if (RB_LIKELY((stamp & 15) == SP_CEXT_STAMP_OBJ && (int32_t)cls >= 0 &&
                       sp_cext_data_classes[cls % SP_CEXT_DATA_CLASS_SLOTS] == cls + 1))
-            return (const struct sp_cext_data_layout *)(uintptr_t)v;
+            return (struct sp_cext_data_layout *)(uintptr_t)v;
     }
     return NULL;
 }
-static inline void *sp_cext_fast_data_ptr(VALUE v) {
-    const struct sp_cext_data_layout *o = sp_cext_known_data(v);
-    return RB_LIKELY(o != NULL) ? o->cext_data : sp_cext_data_ptr(v);
+static inline void **sp_cext_fast_data_slot(VALUE v) {
+    struct sp_cext_data_layout *o = sp_cext_known_data(v);
+    return RB_LIKELY(o != NULL) ? &o->cext_data : sp_cext_data_slot(v);
 }
 static inline const rb_data_type_t *sp_cext_fast_data_type(VALUE v) {
     const struct sp_cext_data_layout *o = sp_cext_known_data(v);
@@ -321,7 +317,7 @@ static inline void *sp_cext_fast_check_typeddata(VALUE v, const rb_data_type_t *
 }
 #undef DATA_PTR
 #undef RTYPEDDATA_TYPE
-#define DATA_PTR(v) sp_cext_fast_data_ptr((VALUE)(v))
+#define DATA_PTR(v) (*sp_cext_fast_data_slot((VALUE)(v)))
 #define RTYPEDDATA_TYPE(v) sp_cext_fast_data_type((VALUE)(v))
 #define rb_check_typeddata sp_cext_fast_check_typeddata
 #endif /* !SP_CEXT_DYNAMIC */

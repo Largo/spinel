@@ -5,6 +5,7 @@
 #include "sp_gc.h"
 #include "sp_alloc.h"
 #include "sp_proc.h"
+#include "sp_cext_kinds.h"
 /* Direct mode: a VALUE that is not an immediate is the address of the Spinel
  * object itself, whose GC header carries a stamp naming its tag and class
  * (the low three bytes of sp_gc_hdr.guard, which only a 64-bit little-endian
@@ -87,6 +88,14 @@ extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
 extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);
+/* what the API functions of lib/sp_cext_api.c ask the bridge for: a send by a literal name, one whose last argument is
+   the keywords, Ruby code over r and a0..., the C pointer of an object (NULL: it has none), what the running Init knows
+   of a constant (-1: none runs), and the Proc of a C callback and its data */
+VALUE sp_cext_send(VALUE, const char *, int, const VALUE *, sp_Proc *);
+VALUE sp_cext_send_kw(VALUE, const char *, int, const VALUE *);
+VALUE sp_cext_code(const char *, VALUE, int, const VALUE *);
+int sp_cext_const_defined_in_init(VALUE, const char *);
+sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
@@ -130,6 +139,7 @@ typedef struct {
     sp_RbVal (*yield)(sp_Proc *block, int argc, const sp_RbVal *argv);
 } sp_cext_host;
 extern const sp_cext_host *sp_cext_live;
+sp_cext_data *sp_cext_data_of(VALUE);
 enum { SP_CEXT_PUBLIC, SP_CEXT_PRIVATE, SP_CEXT_PROTECTED };
 /* the classes of rb_c* and rb_e*, once */
 void sp_cext_builtins_init(void);

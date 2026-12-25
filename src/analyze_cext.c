@@ -395,47 +395,57 @@ void desugar_cext_decls(Compiler *c) {
         buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_stub")) {
         need(c, site, ac, 3);
-        int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]);
+        /* CEXT_BLOCK beside the kind: the send hands on a block. The plain send
+         * is a stub of its own, as few builtins take one. */
+        int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]), takes_block = (kind & CEXT_BLOCK) != 0;
         const char *key = text(c, site, av[1]);
-        if (kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
+        kind &= ~CEXT_BLOCK;
+        const int named = cext_stub_named(kind), fixed = cext_stub_argc(kind);
+        if (kind < 0 || kind > CEXT_IVAR_DEFINED || argc < 0 || (fixed >= 0 && argc != fixed) || (kind == CEXT_SEND_KW && !argc) ||
+            (takes_block && kind != CEXT_SEND && kind != CEXT_SEND_ID && kind != CEXT_SPREAD && kind != CEXT_SPREAD_ID))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
         c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
-        c->cext_stubs[idx] = (CextStub){sp_xstrdup(key), kind, argc, site};
+        c->cext_stubs[idx] = (CextStub){sp_xstrdup(key), kind, argc, takes_block, site};
         buf_printf(&b, "def __cext_dispatch_%d(r", idx);
-        if (kind == 5 || kind == 7) buf_puts(&b, ", name");
+        if (named) buf_puts(&b, ", name");
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
-        buf_puts(&b, ", &block)\n__cext_box(block)\n__cext_box(");
-        if (kind == 9) {
+        buf_puts(&b, takes_block ? ", &block)\n__cext_box(block)\n__cext_box(" : ")\n__cext_box(");
+        const char *const blk = takes_block ? ", &block" : "";
+        if (kind == CEXT_ALLOCATE) {
           /* A blank instance, with no arguments or forwarded block. */
           buf_puts(&b, "r.allocate");
-        } else if (kind == 5) {
+        } else if (kind == CEXT_SEND_ID) {
           /* An ID the extension computed from a Symbol: sent as Ruby sends a
            * computed name, over the methods the program defines. */
           buf_puts(&b, "r.__send__(name");
           for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
-          buf_puts(&b, ", &block)");
-        } else if (kind == 8) {
-          buf_puts(&b, "r.new(");
+          buf_printf(&b, "%s)", blk);
+        } else if (kind == CEXT_SEND_KW) {
+          buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
-        } else if (kind == 0) {
+        } else if (kind == CEXT_SEND) {
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
-          buf_puts(&b, argc ? ", &block)" : "&block)");
-        } else if (kind == 6) {
+          buf_printf(&b, "%s)", takes_block && !argc ? "&block" : blk);
+        } else if (kind == CEXT_SPREAD) {
           /* a spread send: the arguments as one Array (rb_apply, and a
            * rb_funcallv whose count the extension computes) */
-          buf_puts(&b, "r.__cext_target(*a0, &block)");
-        } else if (kind == 7) {
+          buf_printf(&b, "r.__cext_target(*a0%s)", blk);
+        } else if (kind == CEXT_SPREAD_ID) {
           /* ...of a name the extension computed as well */
-          buf_puts(&b, "r.__send__(name, *a0, &block)");
-        } else if (kind == 1 || kind == 2) {
-          buf_printf(&b, "r.instance_variable_%s(", kind == 1 ? "get" : "set"); symbol(&b, key);
-          buf_puts(&b, kind == 1 ? ")" : ", a0)");
-        } else if (kind == 3) {
+          buf_printf(&b, "r.__send__(name, *a0%s)", blk);
+        } else if (kind == CEXT_IVAR_GET || kind == CEXT_IVAR_SET) {
+          buf_printf(&b, "r.instance_variable_%s(", kind == CEXT_IVAR_GET ? "get" : "set"); symbol(&b, key);
+          buf_puts(&b, kind == CEXT_IVAR_GET ? ")" : ", a0)");
+        } else if (kind == CEXT_CONST_GET) {
           path(c, site, key); buf_printf(&b, "r.const_get("); symbol(&b, key); buf_puts(&b, ")");
-        } else buf_printf(&b, "begin\n%s\nend", key);
+        } else if (kind == CEXT_IVAR_GET_ID) buf_puts(&b, "r.instance_variable_get(name)");
+        else if (kind == CEXT_IVAR_SET_ID) buf_puts(&b, "r.instance_variable_set(name, a0)");
+        else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
+        else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
+        else buf_printf(&b, "begin\n%s\nend", key);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
         buf_puts(&b, ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
@@ -542,7 +552,7 @@ void cext_resolve_constant(Compiler *c, int call) {
 static void lower_constant_stub(Compiler *c, int mi) {
   Scope *sc = &c->scopes[mi];
   int index = nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1;
-  if (index < 0 || c->cext_stubs[index].kind != 3 ||
+  if (index < 0 || c->cext_stubs[index].kind != CEXT_CONST_GET ||
       nt_int(c->nt, sc->def_node, "cext_const_lowered", 0)) return;
   const char *key = c->cext_stubs[index].key;
   Buf body = {0};
@@ -561,7 +571,7 @@ static void lower_constant_stub(Compiler *c, int mi) {
   }
   for (int i = 0; i < c->n_cext_stubs; i++) {
     const char *cn = c->cext_stubs[i].key;
-    if (c->cext_stubs[i].kind != 3 || (!builtin_class_id(cn) && !is_builtin_module_const_name(cn))) continue;
+    if (c->cext_stubs[i].kind != CEXT_CONST_GET || (!builtin_class_id(cn) && !is_builtin_module_const_name(cn))) continue;
     buf_printf(&body, "elsif r == %s\n__cext_box(%s.const_get(", cn, cn);
     symbol(&body, key); buf_puts(&body, "))\n");
   }
@@ -667,7 +677,7 @@ void register_cext_layouts(Compiler *c) {
    * only methods named by the literal send table cross this boundary. */
   for (int q = 0; q < c->n_cext_stubs; q++) {
     CextStub *stub = &c->cext_stubs[q];
-    if (stub->kind != 0) continue;
+    if (stub->kind != CEXT_SEND && stub->kind != CEXT_SPREAD) continue;
     for (int mi = 1; mi < c->nscopes; mi++) {
       Scope *s = &c->scopes[mi];
       if (s->class_id < 0 || !s->name || !sp_streq(s->name, stub->key)) continue;
@@ -768,40 +778,64 @@ static CextStub *scope_stub(Compiler *c, int mi) {
   int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
   return idx < 0 ? NULL : &c->cext_stubs[idx];
 }
-/* spread: the sends of a literal name with a count no stub has, through the
- * stub that takes an Array; otherwise each stub for its own kind and count */
-static void emit_literal_stubs(Compiler *c, Buf *b, int spread) {
+/* `return stub(r[, name], argv...[, block]);` spread: the arguments as one Array */
+static void emit_stub_call(Compiler *c, Buf *b, int mi, int spread) {
+  const CextStub *stub = scope_stub(c, mi);
+  const char *method = mc_method(c, &c->scopes[mi]);
+  if (spread) buf_puts(b, "{ sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
+                          "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\n");
+  buf_printf(b, "return %s(r%s", method, cext_stub_named(stub->kind) ? ", sp_box_sym(sp_sym_intern(key))" : "");
+  if (spread) buf_puts(b, ", sp_box_poly_array(spread)");
+  else for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
+  buf_printf(b, "%s);%s\n", stub->block ? ", block" : "", spread ? " }" : "");
+}
+/* The stubs of a literal name, with or without a block. spread: the sends
+ * with a count no stub has, through the stub that takes an Array; otherwise
+ * each stub for its own kind and count */
+static void emit_literal_stubs(Compiler *c, Buf *b, int block, int spread) {
   DispatchCase *cases = sp_xmalloc(sizeof *cases * (size_t)(c->nscopes + 1));
   int n = 0;
   for (int mi = 1; mi < c->nscopes; mi++) {
-    CextStub *stub = scope_stub(c, mi);
-    if (!stub || (spread ? stub->kind != 6 : stub->kind == 9 || stub->kind == 7 || stub->kind == 5)) continue;
+    const CextStub *stub = scope_stub(c, mi);
+    if (!stub || stub->block != block || (stub->kind == CEXT_SPREAD) != spread ||
+        cext_stub_named(stub->kind) || stub->kind == CEXT_ALLOCATE) continue;
     cases[n++] = (DispatchCase){mi, dispatch_name_hash(stub->key)};
   }
   if (n) {
     qsort(cases, (size_t)n, sizeof *cases, by_hash);
-    buf_puts(b, spread ? "if (kind == 0) switch (hash) {\n" : "switch (hash) {\n");
+    buf_printf(b, "%sswitch (hash) {\n", spread ? "if (kind == 0) " : "");
     for (int i = 0; i < n; i++) {
-      CextStub *stub = scope_stub(c, cases[i].mi);
+      const CextStub *stub = scope_stub(c, cases[i].mi);
       if (!i || cases[i].hash != cases[i - 1].hash) buf_printf(b, "%scase %u:\n", i ? "break;\n" : "", cases[i].hash);
       if (spread) buf_puts(b, "if (!strcmp(key, ");
       else buf_printf(b, "if (kind == %d && argc == %d && !strcmp(key, ", stub->kind, stub->argc);
       emit_str_literal(b, stub->key);
-      if (spread)
-        buf_puts(b, ")) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
-                    "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
-      else buf_puts(b, ")) return ");
-      buf_puts(b, mc_method(c, &c->scopes[cases[i].mi]));
-      if (spread) buf_puts(b, "(r, sp_box_poly_array(spread), block); }\n");
-      else {
-        buf_puts(b, "(r");
-        for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
-        buf_puts(b, ", block);\n");
-      }
+      buf_puts(b, ")) ");
+      emit_stub_call(c, b, cases[i].mi, spread);
     }
     buf_puts(b, "break;\ndefault: break; }\n");
   }
   free(cases);
+}
+/* The stubs of a name the extension computes, one kind of them: a name no
+ * literal stub holds comes here. */
+static void emit_named_stubs(Compiler *c, Buf *b, int block, int stub_kind, int from_kind) {
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    const CextStub *stub = scope_stub(c, mi);
+    if (!stub || stub->kind != stub_kind || stub->block != block) continue;
+    const int spread = stub_kind == CEXT_SPREAD_ID;
+    if (spread) buf_printf(b, "if (kind == %d) ", from_kind);
+    else buf_printf(b, "if (kind == %d && argc == %d) ", from_kind, stub->argc);
+    emit_stub_call(c, b, mi, spread);
+  }
+}
+/* the sends with, and without, a block: a literal name and count, a computed
+ * name, and either with a count that has no stub, through a spread */
+static void emit_sends(Compiler *c, Buf *b, int block) {
+  emit_literal_stubs(c, b, block, 0);
+  emit_named_stubs(c, b, block, CEXT_SEND_ID, CEXT_SEND);
+  emit_literal_stubs(c, b, block, 1);
+  emit_named_stubs(c, b, block, CEXT_SPREAD_ID, CEXT_SEND);
 }
 /* Stubs have ordinary call plans and representations; this table only adapts
  * the boxed external ABI to their permanently boxed parameters. */
@@ -809,35 +843,27 @@ void emit_cext_dispatch(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
   /* rb_obj_alloc uses the Class allocation primitive even when the class
      overrides .allocate. The stub above keeps the possible layouts live. */
-  int alloc = 0;
-  for (int i = 0; i < c->n_cext_stubs; i++)
-    if (c->cext_stubs[i].kind == 9) { alloc = 1; break; }
+  int alloc = 0, blocks = 0;
+  for (int i = 0; i < c->n_cext_stubs; i++) {
+    alloc |= c->cext_stubs[i].kind == CEXT_ALLOCATE;
+    blocks |= c->cext_stubs[i].block;
+  }
   if (alloc) buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal);\n");
   buf_puts(b, "static sp_RbVal _sp_cext_dispatch(int kind, const char *key, sp_RbVal r, int argc, const sp_RbVal *argv, sp_Proc *block) {\n");
-  if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
+  if (alloc) buf_printf(b, "if (kind == %d) return sp_cls_allocate(r);\n", CEXT_ALLOCATE);
   buf_puts(b, "const size_t len = key ? strlen(key) : 0; const unsigned char *const name = (const unsigned char *)key;\n"
               "const unsigned hash = len ? (name[0] * 7u + name[len / 2] * 5u + name[len - 1] * 3u + (unsigned)len) & 255 : 0;\n(void)hash;\n");
-  /* Literal names first; a computed name the literal table does not hold
-   * then goes to the send of its arity. */
-  emit_literal_stubs(c, b, 0);
-  for (int mi = 1; mi < c->nscopes; mi++) {
-    CextStub *stub = scope_stub(c, mi);
-    if (!stub || stub->kind != 5) continue;
-    buf_printf(b, "if (kind == 0 && argc == %d) return %s(r, sp_box_sym(sp_sym_intern(key))", stub->argc, mc_method(c, &c->scopes[mi]));
-    for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
-    buf_puts(b, ", block);\n");
+  if (blocks) {
+    buf_puts(b, "if (block) {\n");
+    emit_sends(c, b, 1);
+    buf_puts(b, "}\nelse {\n");
   }
-  /* then the sends with a count no stub has: of a literal name, and of a
-   * computed one, sent or applied, through the computed spread stub */
-  emit_literal_stubs(c, b, 1);
-  for (int mi = 1; mi < c->nscopes; mi++) {
-    CextStub *stub = scope_stub(c, mi);
-    if (!stub || stub->kind != 7) continue;
-    buf_printf(b, "if (kind == 6 && argc == 1) return %s(r, sp_box_sym(sp_sym_intern(key)), argv[0], block);\n", mc_method(c, &c->scopes[mi]));
-    buf_puts(b, "if (kind == 0) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
-                "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
-    buf_printf(b, "%s(r, sp_box_sym(sp_sym_intern(key)), sp_box_poly_array(spread), block); }\n", mc_method(c, &c->scopes[mi]));
-  }
+  emit_sends(c, b, 0);
+  if (blocks) buf_puts(b, "}\n");
+  emit_named_stubs(c, b, 0, CEXT_IVAR_GET_ID, CEXT_IVAR_GET);
+  emit_named_stubs(c, b, 0, CEXT_IVAR_SET_ID, CEXT_IVAR_SET);
+  emit_named_stubs(c, b, 0, CEXT_IVAR_DEFINED, CEXT_IVAR_DEFINED);
+  emit_named_stubs(c, b, 0, CEXT_CONST_GET_ID, CEXT_CONST_GET);
   emit_missing_cext_send(c, b);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"C extension dispatch has no compiled stub\");\n}\n");
 }

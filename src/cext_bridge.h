@@ -1,6 +1,7 @@
 #ifndef SPINEL_CEXT_BRIDGE_H
 #define SPINEL_CEXT_BRIDGE_H
 #include "compiler.h"
+#include "../lib/sp_cext_kinds.h"
 void desugar_cext_decls(Compiler *c);
 void inherit_cext_layouts(Compiler *c);
 void register_cext_layouts(Compiler *c);

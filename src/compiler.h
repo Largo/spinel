@@ -1442,7 +1442,7 @@ typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags,
 typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
 
 typedef struct { char *name, *init; int slots, constants; } CextExtension;
-typedef struct { char *key; int kind, argc, node; } CextStub;
+typedef struct { char *key; int kind, argc, block, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
 
 /* One `native_func` declaration (typed static binding to carried C). Unlike
