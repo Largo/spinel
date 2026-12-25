@@ -7895,7 +7895,11 @@ int desugar_reduce_proc_arg(Compiler *c) {
        spliced into that method's body naming the caller's `b` from a frame
        that no longer has it (`'lv_b' undeclared`). */
     { TyKind rt0 = infer_type(c, nt_ref(nt, id, "receiver"));
-      if (ty_is_object(rt0) && !srec) continue; }
+      if (ty_is_object(rt0) && !srec) continue;
+      /* (nor where a boxed one, one not typed yet or an exception may be an object of such a class: its method says how
+         many values the block gets. The arms of a boxed builtin's sort and inject take the block form only) */
+      if ((rt0 == TY_EXCEPTION || ((rt0 == TY_POLY || rt0 == TY_UNKNOWN) && is_extrema_family(nm))) && !fallback && !conflict &&
+          !xform && !iterp && !matcher && !srec && an_user_defines_or_reads(c, nm)) continue; }
     int ex = nt_ref(nt, blk, "expression");
     if (ex < 0) continue;
     const char *exty = nt_type(nt, ex);
