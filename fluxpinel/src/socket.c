@@ -9,6 +9,8 @@
    runtime calls, from a boxed receiver. A wait of the runtime (accept)
    gives the walker lock up for its time, as a read does. */
 
+#include <netdb.h>
+
 #define FX_IS(s) (!strcmp(name, (s)))
 
 /* The kind of sp_sock_for_fd for a class name: 0 for Socket. */
@@ -55,11 +57,45 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
   return 1;
 }
 
+/* The limit of Socket.tcp in seconds, from its keywords, or -1 for none.
+   connect_timeout bounds each address and open_timeout the whole call; the
+   lookup of the name takes no part in a limit here, so resolv_timeout has no
+   effect. fast_fallback chooses an order of the tries, not the answer. */
+static sp_float fx_sock_tcp_timeout(sp_RbVal kw) {
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
+  static const char *const known[] = { "connect_timeout", "open_timeout", "resolv_timeout", "fast_fallback" };
+  sp_int seen = 0;
+  int limits = 0;
+  sp_float secs = -SP_FLT(1.0);
+  for (int i = 0; i < 4; i++) {
+    sp_RbVal key = sp_box_sym(sp_sym_intern(known[i]));
+    if (!sp_PolyPolyHash_has_key(h, key)) continue;
+    seen++;
+    sp_RbVal v = sp_PolyPolyHash_get(h, key);
+    if (i < 3 && v.tag != SP_TAG_NIL) limits |= 1 << i;
+    if (i > 1 || v.tag == SP_TAG_NIL) continue;
+    sp_float s = sp_io_wait_interval(v);
+    if (secs < 0 || s < secs) secs = s;
+  }
+  if ((limits & 2) && limits != 2)
+    sp_raise_cls("ArgumentError", "Cannot specify open_timeout along with connect_timeout or resolv_timeout");
+  if (seen != sp_PolyPolyHash_length(h)) fx_gap("a keyword of Socket.tcp other than the timeouts");
+  return secs;
+}
+
 /* The class methods: new and open of each class, for_fd, and the class
    methods of Socket. */
 static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
-  if (k->cls_id >= 0 || blk) return 0;
+  if (k->cls_id >= 0) return 0;
+  /* the block form of Socket.tcp and Socket.unix closes the socket after the block */
+  if (blk && !strcmp(k->name, "Socket") && (FX_IS("tcp") || FX_IS("unix"))) {
+    sp_RbVal s;
+    if (!fx_sock_class(k, name, argc, argv, NULL, &s)) return 0;
+    *out = fx_file_with((sp_File *)s.v.p, blk);
+    return 1;
+  }
+  if (blk) return 0;
   if (!strcmp(k->name, "Addrinfo")) return fx_addrinfo_class(name, argc, argv, out);
   if (!fx_is_sock_class(k->name)) return 0;
   const char *cn = k->name;
@@ -87,6 +123,21 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     *out = sp_box_poly_array(pa);
     return 1;
   }
+  /* BasicSocket.do_not_reverse_lookup, one flag for every socket class,
+     true from the start as in CRuby. The runtime never looks a name up
+     for an address, so the flag is kept and read back and changes nothing. */
+  {
+    static int no_reverse = 1;
+    if (FX_IS("do_not_reverse_lookup") && argc == 0) {
+      *out = sp_box_bool(no_reverse);
+      return 1;
+    }
+    if (FX_IS("do_not_reverse_lookup=") && argc == 1) {
+      no_reverse = sp_poly_truthy(argv[0]);
+      *out = argv[0];
+      return 1;
+    }
+  }
   /* IPSocket.getaddress(host), on IPSocket and the classes below it: the
      first address of the name; the lookup can wait */
   if (FX_IS("getaddress") && argc == 1 && (!strcmp(cn, "IPSocket") || !strcmp(cn, "TCPSocket") || !strcmp(cn, "UDPSocket"))) {
@@ -99,14 +150,41 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (!strcmp(cn, "Socket")) {
     /* Socket.getaddrinfo(host, port[, family[, socktype]]): the family and
        the socket type as an Integer, a String or a Symbol, or nil for any */
-    if (FX_IS("getaddrinfo") && argc >= 2 && argc <= 4) {
+    if (FX_IS("getaddrinfo") && argc >= 2 && argc <= 7) {
       const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);
       SP_GC_ROOT_STR(host);
       sp_int port = argv[1].tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(argv[1]);
       sp_int fam = argc > 2 && argv[2].tag != SP_TAG_NIL ? sp_sock_addrinfo_hint(argv[2], 1) : 0;
       sp_int st = argc > 3 && argv[3].tag != SP_TAG_NIL ? sp_sock_addrinfo_hint(argv[3], 0) : 0;
       sp_PolyArray *a;
-      FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st, -1), SP_GC_ROOT(a));
+      /* AI_PASSIVE with no host: the wildcard addresses, not the loopback ones */
+      sp_int flags = argc > 5 && argv[5].tag != SP_TAG_NIL ? sp_poly_arg_int_chk(argv[5]) : 0;
+      /* CRuby takes an Integer or nil for the protocol */
+      if (argc > 4 && argv[4].tag != SP_TAG_NIL) (void)sp_poly_arg_int_chk(argv[4]);
+      int rl = argc > 6 ? sp_sock_rl_flag(argv[6]) : -1;
+      /* the platform may refuse a canonical name of no host */
+      if (!host && (flags & sp_sock_const("AI_CANONNAME"))) {
+        struct addrinfo hints = { .ai_family = (int)fam, .ai_socktype = (int)st, .ai_flags = (int)flags };
+        struct addrinfo *res = NULL;
+        char service[24];
+        snprintf(service, sizeof service, "%lld", (long long)port);
+        int rc = getaddrinfo(NULL, service, &hints, &res);
+        if (rc != 0) sp_raise_resolution_error(rc, sp_sprintf("getaddrinfo: %s", gai_strerror(rc)));
+        freeaddrinfo(res);
+      }
+      if (!host && (flags & sp_sock_const("AI_PASSIVE"))) {
+        sp_int v6 = sp_sock_const("AF_INET6");
+        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(fam == v6 ? "::" : "0.0.0.0", port, fam, st, rl), SP_GC_ROOT(a));
+        if (fam == 0) {
+          SP_GC_ROOT(a);
+          sp_PolyArray *b;
+          FX_UNLOCKED_ROOT(b = sp_sock_getaddrinfo("::", port, v6, st, rl), SP_GC_ROOT(b));
+          SP_GC_ROOT(b);
+          for (sp_int i = 0; i < b->len; i++) sp_PolyArray_push(a, sp_PolyArray_get(b, i));
+        }
+      } else {
+        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st, rl), SP_GC_ROOT(a));
+      }
       *out = sp_box_poly_array(a);
       return 1;
     }
@@ -166,14 +244,20 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && !strcmp(cn, "Socket") && argc >= 2 && argc <= 3) {
     f = sp_sock_new(sp_sock_family_arg(argv[0], 1), sp_sock_family_arg(argv[1], 0),
                     argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0);
-  } else if (!strcmp(cn, "Socket") && FX_IS("tcp") && argc == 2) {
+  } else if (!strcmp(cn, "Socket") && FX_IS("tcp") && (argc == 2 || (argc == 3 && fx_is_kwhash(argv[2])))) {
     const char *host = sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(host);
     sp_int port = sp_poly_arg_int_chk(argv[1]);
-    FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket(host, port), SP_GC_ROOT(f));
+    sp_float secs = argc == 3 ? fx_sock_tcp_timeout(argv[2]) : -SP_FLT(1.0);
+    if (secs < 0) FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket(host, port), SP_GC_ROOT(f));
+    else FX_UNLOCKED_ROOT(f = sp_sock_tcp_socket_timeout(host, port, secs), SP_GC_ROOT(f));
   } else if (!strcmp(cn, "Socket") && FX_IS("unix") && argc == 1) {
     FX_UNLOCKED_ROOT(f = sp_sock_unix_socket(sp_poly_arg_str_chk(argv[0])), SP_GC_ROOT(f));
   } else if (!strcmp(cn, "Socket") && FX_IS("gethostname") && argc == 0) {
     *out = sp_box_str_new(sp_sock_gethostname());
+    return 1;
+  } else if (!strcmp(cn, "Socket") && FX_IS("ip_address_list") && argc == 0) {
+    *out = sp_box_poly_array(sp_sock_ip_address_list());
     return 1;
   } else if (!strcmp(cn, "Socket") && FX_IS("tcp_server_sockets") && argc == 2) {
     const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);
@@ -343,7 +427,8 @@ static void fx_sock_init(void) {
     "SO_DONTROUTE", "SO_ACCEPTCONN",
     "TCP_NODELAY", "TCP_KEEPIDLE", "TCP_KEEPALIVE", "TCP_KEEPINTVL", "TCP_KEEPCNT", "TCP_MAXSEG",
     "MSG_PEEK", "MSG_WAITALL", "MSG_DONTROUTE", "MSG_OOB", "SOMAXCONN",
-    "SHUT_RD", "SHUT_WR", "SHUT_RDWR", NULL };
+    "SHUT_RD", "SHUT_WR", "SHUT_RDWR",
+    "AI_PASSIVE", "AI_CANONNAME", "AI_NUMERICHOST", "AI_NUMERICSERV", NULL };
   FxClass *sock = fx_builtin("Socket");
   for (int i = 0; names[i]; i++) {
     sp_int v = sp_sock_const(names[i]);

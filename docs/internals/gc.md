@@ -201,6 +201,11 @@ Otherwise it takes twice the surviving bytes, with the initial floor.
 Either way the room added is at most what the last full cycle found live, or
 8 MB (`SP_GC_ROOM_MIN`): what a minor cycle calls live includes the garbage it
 promoted, and doubling that let the heap grow to several times the live set.
+The room is also at most 192 bytes for each object a cycle marks
+(`SP_GC_ROOM_PER_MARK`), or 12 MB where that is less: a heap of large objects,
+a line or a page fragment per String, pays little per collection, and room
+for the whole live set again left it at twice its live size for no time
+saved. A heap of small nodes marks more than that and keeps the room above.
 `SPINEL_GC_HEADROOM_KB` caps what the doubling adds: the threshold is then the
 surviving bytes plus at most that many KB per worker, still with the floor.
 Object handles and their String payloads contribute to the same count.
@@ -235,6 +240,8 @@ tidiness:
 GC.start     # collect now
 GC.stat      # a Hash of counters
 GC.compact   # accepted, but see below
+GC.disable   # no collection but GC.start's; false, or true if it was disabled already
+GC.enable    # collect again; true if it was disabled
 ```
 
 `GC.stat` reports `bytes`, `old_bytes`, `threshold`, `cycle`, `full_runs`,
@@ -244,6 +251,10 @@ their collected payloads contribute to the object heap's counters.
 `GC.compact` is accepted and collects. **Nothing moves** -- the collector is
 non-moving, and the method exists so that code written for CRuby does not have
 to be edited.
+
+After `GC.disable` an allocation collects only when the system has no memory
+left for it, so the heap grows until `GC.enable`, and `SPINEL_MAX_HEAP_MB` is
+checked only at a `GC.start`.
 
 Environment variables:
 

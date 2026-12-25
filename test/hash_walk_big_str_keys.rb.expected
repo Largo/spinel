@@ -1,0 +1,28 @@
+int values: 5000 5000 42780 true true ["k0", 0] k4999
+after deletes: 3333 3333 28521 true true ["k1", 1] k4999
+stored again: 4333 4333 37038 true true ["k1", 1] k2997
+head and tail: 4332 4332 37029 true true ["k2", 2] k1
+grown: 24332 24332 234809 true true ["k2", 2] n19999
+1950
+delete_if: 5332 5332 43809 true true ["k2", 2] n999
+{"k3" => -1, "k6" => -2, "k9" => -3}
+8332666
+8332666
+["k2994", -998]
+2666
+8332666
+string values: 6000 6000 40890 true true ["a0", "v0"] a5999
+string values 2: 3001 3001 20451 true true ["a1", "v1"] a0
+[["a1", "v1"], ["a3", "v3"]]
+["a0", "back"]
+8
+8
+mixed values: 6000 6000 46149 true true ["p0", 0] p5999
+mixed values 2: 3999 3999 36515 true true ["p1", "s1"] p5998
+3999
+["p1", "p3", "p4"]
+[5997, "s5998"]
+["p4", "s4"]
+copy: 4000 4000 36518 true true ["p1", "s1"] zz
+original: 3999 3999 36515 true true ["p1", "s1"] p5998
+cleared: 1 1 5 true true ["only", 1] only

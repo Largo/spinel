@@ -274,6 +274,8 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   that the interpreter runs a small part of it.
 - [docs/targets.md](docs/targets.md) has the results and the numbers
   of the target apps.
+- [docs/work_items.md](docs/work_items.md) has the work items and the
+  points to decide later.
 
 `--with-irb` puts IRB in the binary with the interpreter. The binary runs
 the program as before. With `--irb` as its first argument, it loads the
@@ -298,6 +300,21 @@ irb(main):001> Formula.value("6 * 7")
 Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the
 native code.
+
+A program that asks for Bundler gets a small one (`lib/bundler.rb`):
+`require "bundler/setup"` sets nothing up, as `require` finds the gems by
+itself, and `Bundler.require` reads the names and the groups of the
+Gemfile and requires each gem. It reads no `Gemfile.lock` and checks no
+version. So the `config/boot.rb` and `bin/rails` of a generated Rails app
+run as they are.
+
+Three gems of a Rails app get a stand-in for the part that Fluxpinel
+cannot load or that does not know it: `lib/puma/puma_http11.rb` is the
+HTTP parser of Puma in Ruby (no TLS in Puma itself), `lib/nio4r_ext.rb`
+loads the Ruby selector of nio4r, and `lib/fluxpinel/patches` holds a file
+that runs right after a file of a gem at the same path (concurrent-ruby
+takes the classes it has for CRuby). `bin/rails server` then serves a new
+Rails 8 app with Puma.
 
 ## What you get
 
@@ -523,6 +540,23 @@ The packages `racc` and `sqlite3` of spinel compile a C extension, which
 Fluxpinel does not load: the require of the extension is a LoadError.
 `require "racc/parser"` then runs the parser of racc in Ruby, and
 `require "sqlite3"` fails.
+
+For the C extension of some gems, Fluxpinel has a file of Ruby that calls
+the C library of the gem through FFI. The Ruby files of the gem run
+unchanged on it:
+
+- `pg` (`lib/pg_ext.rb`), over libpq
+- `mysql2` (`lib/mysql2/mysql2.rb`), over libmariadb, or libmysqlclient
+  where there is no libmariadb
+
+The extension of `trilogy` is the protocol of MySQL in C, with no library
+under it. `lib/trilogy/cext.rb` has that protocol in Ruby over a socket,
+with no TLS.
+
+With `sqlite3`, these are the three databases of ActiveRecord: the
+adapters `sqlite3`, `postgresql`, `mysql2` and `trilogy` of Rails 8.1
+connect, and run their statements as they do in CRuby. `test/db/README.md`
+tells how to check them against a server.
 
 The gem `bcrypt` runs where the `crypt(3)` of the platform makes bcrypt
 hashes (libxcrypt does): `bcrypt_ext`, the C extension that it requires, is
