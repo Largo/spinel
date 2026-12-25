@@ -5,6 +5,9 @@ Gem::Specification.new do |s|
   s.name = "abbrev"
   s.version = "0.1.2"
   s.require_paths = ["lib"]
+  s.files = [
+    "lib/abbrev.rb",
+  ]
   s.authors = ["spinel"]
   s.summary = "The abbrev that comes with spinel"
 end

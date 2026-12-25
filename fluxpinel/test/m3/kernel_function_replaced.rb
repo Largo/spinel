@@ -19,3 +19,22 @@ begin
 rescue NameError => e
   puts e.class
 end
+
+# with no new definition the function is gone, and a Method of it stays
+kept = method(:sprintf)
+module Kernel; remove_method :sprintf; end
+begin
+  sprintf("%d", 1)
+rescue NoMethodError => e
+  puts "#{e.class} #{e.name}"
+end
+begin
+  module Kernel; remove_method :sprintf; end
+rescue NameError => e
+  puts e.class
+end
+puts kept.call("%d", 2)
+module Kernel
+  def sprintf(*) = "again"
+end
+puts sprintf("%d", 3)

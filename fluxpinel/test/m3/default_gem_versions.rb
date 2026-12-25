@@ -6,6 +6,9 @@ specs = Dir.children(dir).sort.to_h do |f|
   name, version = text[/s\.name = "([^"]+)"/, 1], text[/s\.version = "([^"]+)"/, 1]
   puts "#{f}: the file name is not #{name}-#{version}" unless f == "#{name}-#{version}.gemspec"
   puts "#{f}: no stub line" unless text.include?("# stub: #{name} #{version} ruby lib")
+  # RubyGems finds a default gem by the files that a program can require
+  files = text[/s\.files = \[(.*?)\]/m, 1].to_s.scan(/"lib\/([^"]+)\.rb"/).flatten
+  puts "#{f}: no files" if files.empty?
   [name, version]
 end
 

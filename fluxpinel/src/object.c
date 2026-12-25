@@ -317,9 +317,14 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   while (i < t->n && (t->items[i]->name != name || t->items[i]->kind == FX_M_UNDEF)) i++;
   if (i == t->n) {
     /* a function of Kernel that Fluxpinel has as a builtin (rubygems takes
-       warn out before it defines its own): there is no entry to take out,
-       and a method the program defines next is found first */
-    if (k == fx_builtin("Kernel") && fx_kernel_private(sp_sym_to_s(name)) && !fx_undef_in(k, name, singleton)) return;
+       warn out before it defines its own): an undef entry hides it, until the
+       program defines the name again. No class after Kernel has the name. */
+    if (k == fx_builtin("Kernel") && fx_kernel_private(sp_sym_to_s(name)) && !fx_undef_in(k, name, singleton)) {
+      fx_table_put(t, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
+      fx_undef_mark(name);
+      if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
+      return;
+    }
     sp_raise_cls("NameError", sp_sprintf("method '%s' not defined in %s", sp_sym_to_s(name), k->name));
   }
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];
