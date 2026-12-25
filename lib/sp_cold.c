@@ -4886,11 +4886,19 @@ static int sp_io_mode_plain(const char *names) {
     sp_io_enc_unlinked("a File", names);
   return r;
 }
+/* a mode whose name no encoding has ("rb:nosuch") is a mode with an encoding
+   all the same: a handle that reads has the default one, and not the BINARY
+   of "rb" */
+static void sp_io_mode_unnamed(sp_File *f) {
+  const char *m = f->mode && f->mode[0] ? f->mode : "r";
+  if (!f->ext_enc && (m[0] == 'r' || strchr(m, '+')) && sp_File_binmode_p(f))
+    f->ext_enc = (unsigned char)sp_enc_plain(sp_enc_default_ext);
+}
 /* ...given to a handle that is open already (IO.new, #reopen) */
 sp_File *sp_io_mode_names(sp_File *f, const char *names) {
   SP_GC_ROOT(f);
   if (sp_io_enc_p) sp_io_enc_p->mode(f, names);
-  else f->ext_enc = (unsigned char)sp_io_mode_plain(names);
+  else { f->ext_enc = (unsigned char)sp_io_mode_plain(names); sp_io_mode_unnamed(f); }
   return f;
 }
 /* the open itself: `m` is a mode with no encoding in it, `enc` the handle's */
@@ -4927,6 +4935,7 @@ sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm) {SP
     if (sp_io_mode_open_flags(m) >= 0) enc = sp_io_mode_plain(names + 1);
   }
   sp_File *f = sp_File_open_plain(path, m, perm, enc);
+  if (names) sp_io_mode_unnamed(f);
   if (SP_ENC_DEFAULT_OWN && !enc && !strchr(m, 'b')) { SP_GC_ROOT(f); sp_io_enc_p->mode(f, NULL); }
   return f;
 }
