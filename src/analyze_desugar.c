@@ -42712,9 +42712,12 @@ static int rd_call_name_is(const LowerCtx *lc, const char *nm, const char *want)
    for each `X.new` of each pair of defaults was most of the pass. They are
    kept by name, sorted by name and then id, so the bodies of one name are a
    run found by a binary search, in program order. */
-typedef struct { const char *name; int id; } RdClass;
+typedef struct { const char *name; int id; unsigned seen; } RdClass;
 static RdClass *rd_classes;
 static int rd_nclasses;
+/* the number of the question rd_new_reaches answers now, in the `seen` of
+   the first class of each name it has looked at */
+static unsigned rd_query;
 static int rd_class_cmp(const void *a, const void *b) {
   const RdClass *x = a, *y = b;
   int c = strcmp(x->name, y->name);
@@ -42732,11 +42735,20 @@ static int rd_class_first(const char *x) {
 
 /* Does `X.new` run the initialize of class `cls`: X is cls, or a subclass
    that inherits cls's initialize without defining its own? Classes are
-   matched by their last name segment, before any scope exists. */
+   matched by their last name segment, before any scope exists. A name is
+   looked at once per question: `class Document < XML::Document`, reopened
+   in a dozen files, has itself as its superclass by that match, and
+   following each of those again made the walk take hours. */
 static int rd_new_reaches(const NodeTable *nt, const char *x, const char *cls, int depth) {
   if (!x || !cls || depth > 16) return 0;
   if (sp_streq(x, cls)) return 1;
-  for (int q = rd_class_first(x); q < rd_nclasses && sp_streq(rd_classes[q].name, x); q++) {
+  if (!depth) rd_query++;
+  int first = rd_class_first(x);
+  if (first < rd_nclasses && sp_streq(rd_classes[first].name, x)) {
+    if (rd_classes[first].seen == rd_query) return 0;
+    rd_classes[first].seen = rd_query;
+  }
+  for (int q = first; q < rd_nclasses && sp_streq(rd_classes[q].name, x); q++) {
     int id = rd_classes[q].id;
     int bn = 0; const int *bv = nt_arr(nt, class_def_body(nt, id), "body", &bn);
     for (int k = 0; k < bn; k++)
