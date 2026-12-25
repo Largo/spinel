@@ -881,7 +881,16 @@ void emit_interp(Compiler *c, int id, Buf *b) {
   buf_printf(b, "char *_t%d = _t%d; ", wpid, rid);
   int eid = interp_emit_parts(b, &pl, tail_id >= 0 ? &tail : NULL, rid, wpid);
   buf_printf(b, "*_t%d = 0; sp_str_set_len(_t%d, (size_t)(_t%d - _t%d)); ", wpid, rid, wpid, rid);
-  if (eid >= 0) buf_printf(b, "if (_e%d == 1) sp_str_mark_binary(_t%d); ", eid, rid);
+  if (eid >= 0) {
+    /* a BINARY result keeps the encoding name its first BINARY part
+       carries (sp_str_interp_tag: bytes in an encoding past the two) */
+    buf_printf(b, "if (_e%d == 1) { sp_str_mark_binary(_t%d); ", eid, rid);
+    for (int k = 0; k < nwp; k++)
+      if (wp[k].kind == WK_DYN) buf_printf(b, "sp_str_interp_tag(_t%d, _t%d); ", rid, wp[k].tmp);
+    for (int k = 0; tail_id >= 0 && k < tail.nwp; k++)
+      if (tail.wp[k].kind == WK_DYN) buf_printf(b, "sp_str_interp_tag(_t%d, _t%d); ", rid, tail.wp[k].tmp);
+    buf_puts(b, "} ");
+  }
   buf_printf(b, "(const char *)_t%d; })", rid);
   interp_plan_free(&pl);
   interp_plan_free(&tail);

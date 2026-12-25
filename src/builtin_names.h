@@ -941,6 +941,12 @@ enum { BITER_NONE, BITER_ARRAY, BITER_INTEGER, BITER_STRING };
    that spelling is no constant name, -1 past the last */
 int encoding_const_spelling_at(int k, int up, char *out, size_t n);
 const char *encoding_const_name(const char *nm);  /* Encoding::NM's encoding name, or NULL */
+/* The groups of East Asian conversion tables (lib/sp_transcode.h) an
+   encoding is in, as bits (2 ja, 4 ko, 8 zh_cn, 16 zh_tw; 0 for an encoding
+   whose tables every program has): of the constant Encoding::NM, and of
+   every encoding a String literal names, alone or in an open mode. */
+int encoding_const_group(const char *nm);
+int encoding_text_groups(const char *s);
 const char *builtin_operator_delegate(const char *name);
 /* what CRuby answers before it calls the delegate `gone` of operator `name` (BCUT_*) */
 enum { BCUT_NONE, BCUT_SAME_TRUE, BCUT_SAME_FALSE, BCUT_CLAMP };

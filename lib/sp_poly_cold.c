@@ -175,7 +175,7 @@ void sp_strbuf_concat_list(sp_String *s, sp_int argc, const sp_RbVal *args, int 
   SP_GC_ROOT(s);
   sp_String *parts = sp_String_new_len("", 0);
   SP_GC_ROOT(parts);
-  if (s->binary) { parts->binary = 1; sp_fd_publish(parts); }
+  if (s->binary) { parts->binary = 1; parts->enc = s->enc; sp_fd_publish(parts); }
   for (sp_int i = 0; i < argc; i++) {
     sp_RbVal arg = args[i];
     if (!prepend && arg.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum out of char range");
@@ -4229,8 +4229,13 @@ sp_RbVal sp_exc_enc_acc(sp_Exception *e, int which) {SP_GC_ROOT(e);
   sp_RbVal name = a->data[which & 1];
   if (which < 2) return name;
   const char *n = sp_rbval_string_bytes(name);
-  return sp_box_encoding(!strcmp(n, "ASCII-8BIT") ? sp_encoding_binary()
-                         : !strcmp(n, "US-ASCII") ? sp_encoding_us_ascii() : sp_encoding_utf8());
+  if (!strcmp(n, "ASCII-8BIT")) return sp_box_encoding(sp_encoding_binary());
+  if (!strcmp(n, "US-ASCII")) return sp_box_encoding(sp_encoding_us_ascii());
+  if (!strcmp(n, "UTF-8")) return sp_box_encoding(sp_encoding_utf8());
+  /* a conversion step's name ("WINDOWS-1252") is its encoding's, in any case */
+  extern const char *sp_encoding_canon_name(const char *n);   /* lib/sp_cold.c */
+  const char *cn = sp_encoding_canon_name(n);
+  return cn ? sp_box_encoding((sp_Encoding){ cn }) : sp_box_nil();
 }
 sp_RbVal sp_exc_enc_src_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 0); }
 sp_RbVal sp_exc_enc_dst_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 1); }
@@ -10504,6 +10509,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   sp_int plen = ps ? (sp_int)sp_str_byte_len(ps) : 0;
   sp_String *out = sp_String_new(""); SP_GC_ROOT(out);
   out->binary = sp_str_is_binary(s);
+  if (out->binary) out->enc = sp_str_enc_tag(s);
   sp_int pos = 0; int matched = 0;
   /* (a miss leaves the registers at the last match, which `$~` reads once the call returns: nil for no match) */
   sp_re_clear_last_match();
@@ -10575,6 +10581,7 @@ void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   const char *s = sp_str_keep(cur); SP_GC_ROOT_STR(s);
   sp_String *out = sp_String_new("");
   out->binary = sp_str_is_binary(s);
+  if (out->binary) out->enc = sp_str_enc_tag(s);
   w->pat = pat; w->re = re; w->bang = e->meth[4] == '!';
   w->live = sp_rbval_is_string(e->source);
   w->ob = cur; w->s = s; w->len = (sp_int)sp_str_byte_len(s); w->out = out;
@@ -10608,8 +10615,8 @@ static void sp_enum_gsub_walk_sub(sp_GsubWalk *w, const char *s, sp_int off, sp_
     for (sp_int i = 0; i < n; i++)
       if ((unsigned char)s[off + i] >= 0x80) {
         if (!sp_str_ascii_only(o->data)) sp_str_enc_incompatible((int)o->binary);
-        if (tb) o->binary = 1;
-        else { o->binary = 0; sp_str_as_text(o->data); }
+        if (tb) { o->binary = 1; o->enc = 0; }
+        else { o->binary = 0; o->enc = 0; sp_str_as_text(o->data); }
         break;
       }
   sp_fd_append_len(o, s + off, (int64_t)n);
@@ -18134,8 +18141,9 @@ sp_RbVal sp_poly_slot_set_key(sp_RbVal outer, sp_int oidx, sp_RbVal key, sp_RbVa
 
 void sp_str_encode_kw_splat(sp_RbVal h, sp_RbVal *invalid, sp_RbVal *undef, sp_RbVal *replace) {
   if (h.tag == SP_TAG_NIL) return;
-  static const char *const unread[] = { "xml", "fallback", "newline", "universal_newline", "crlf_newline",
+  static const char *const unread[] = { "newline", "universal_newline", "crlf_newline",
                                         "cr_newline", "lf_newline", NULL };
+  sp_RbVal fallback = sp_box_nil(), xml = sp_box_nil();
   sp_int n = sp_poly_length(h);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal k, v;
@@ -18145,11 +18153,15 @@ void sp_str_encode_kw_splat(sp_RbVal h, sp_RbVal *invalid, sp_RbVal *undef, sp_R
     if (!strcmp(nm, "invalid")) *invalid = v;
     else if (!strcmp(nm, "undef")) *undef = v;
     else if (!strcmp(nm, "replace")) *replace = v;
+    else if (!strcmp(nm, "fallback")) fallback = v;
+    else if (!strcmp(nm, "xml")) xml = v;
     else if (v.tag != SP_TAG_NIL)
       for (int u = 0; unread[u]; u++)
         if (!strcmp(nm, unread[u]))
           sp_raise_cls("NotImplementedError", sp_sprintf("String#encode with the %s: option", unread[u]));
   }
+  /* (they wait beside the arguments for the call that follows) */
+  if (fallback.tag != SP_TAG_NIL || xml.tag != SP_TAG_NIL) sp_str_encode_more(fallback, sp_poly_index_poly, xml);
 }
 
 sp_RbVal sp_poly_iter_elem(sp_RbVal recv, sp_int i) { recv = sp_arr_res(recv);

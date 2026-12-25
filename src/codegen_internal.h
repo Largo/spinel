@@ -1231,6 +1231,11 @@ typedef struct {
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
   int records_re_home;   /* a proc's $~ frame is asked for (rehome_of): blocks record it */
+  /* the East Asian conversion tables the program links (encoding_text_groups'
+     bits; bit 0: all of them, for an encoding named only at run time), and
+     what decides bit 0: a conversion with a computed name, or a computed
+     name anywhere in a program that converts */
+  int tc_groups, tc_dyn_name, tc_converts;
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;

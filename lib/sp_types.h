@@ -535,6 +535,11 @@ struct sp_String_s {
   unsigned temporarily_locked : 1;
   unsigned copy_on_intern : 1; /* the frozen Symbol conversion keeps its own identity */
   unsigned ascii_name : 1; /* US-ASCII name in the frozen String table */
+  /* A String in an encoding other than UTF-8, ASCII-8BIT and US-ASCII is
+     bytes (binary is set) that carry the encoding: 1 + its place in
+     Encoding.list, 0 for none. Only the conversions and #encoding read it
+     (sp_str_enc_tag); every other path sees an ASCII-8BIT String. */
+  unsigned enc : 8;
 };
 /* A frozen literal is one static String object: a GC header and the handle,
    beside its static bytes ([sp_str_hdr][0xf1][bytes][NUL]), whose header

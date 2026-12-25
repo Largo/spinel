@@ -368,9 +368,6 @@ void sp_tc_family_add(sp_tc_family_fn fn) {
     if (!sp_tc_families[i]) { sp_tc_families[i] = fn; return; }
   }
 }
-void sp_tc_use_all(void) {
-  sp_tc_use_ja(); sp_tc_use_ko(); sp_tc_use_zh_cn(); sp_tc_use_zh_tw();
-}
 int sp_tc_group_of(const char *name) {
   static const char *const g[][10] = {
     { "EUC-JP", "Shift_JIS", "Windows-31J", "eucJP-ms", "CP51932", "EUC-JIS-2004", "ISO-2022-JP", "CP50220", "CP50221",

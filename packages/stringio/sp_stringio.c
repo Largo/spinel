@@ -206,7 +206,7 @@ static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int lin
   sio_sh(sio)->pos += total;
   if (sio_sh(sio)->pos > sio->len) sio->len = sio_sh(sio)->pos;
   sio->buf[sio->len] = '\0';
-  if (retag) sio_sh(sio)->str->binary = 1;
+  if (retag) { sio_sh(sio)->str->binary = 1; sio_sh(sio)->str->enc = 0; }
   sio_publish(sio);
   sio_unlock(sio);
   free(copy);
@@ -1205,6 +1205,7 @@ sp_StringIO *sp_StringIO_set_enc(sp_StringIO *s, sp_int e) {
     /* the tag is the handle's, stamped into the payload header by
        sp_fd_publish, which only ever sets it: a UTF-8 String clears it */
     sio_sh(s)->str->binary = e != SIO_ENC_UTF8;
+    sio_sh(s)->str->enc = 0;
     if (!sio_sh(s)->str->binary) ((sp_str_hdr *)sp_fd_base(sio_sh(s)->str->data))->size &= ~SP_STR_SIZE_BINARY;
     sp_fd_publish(sio_sh(s)->str);
   }

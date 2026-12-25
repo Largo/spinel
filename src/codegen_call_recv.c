@@ -13766,6 +13766,27 @@ static const char *str_force_encoding_mode(Compiler *c, const int *argv, int arg
   }
   return "-1";
 }
+/* ...and written out. Any other encoding a literal names is one whose
+   bytes the String then carries the name of: the runtime finds its mode
+   (an unknown name is its ArgumentError). `frozen_h`: the handle whose
+   frozen check comes first, or NULL. */
+static void emit_force_encoding_mode_lit(Compiler *c, const int *argv, int argc, const char *frozen_h, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *m = str_force_encoding_mode(c, argv, argc);
+  const char *nm = NULL;
+  if (sp_streq(m, "-1") && argc >= 1) {
+    if (enc_const_path(nt, argv[0])) nm = encoding_const_name(nt_str(nt, argv[0], "name"));
+    else if (nt_kind(nt, argv[0]) == NK_StringNode) {
+      nm = nt_str(nt, argv[0], "unescaped");
+      if (!nm) nm = nt_str(nt, argv[0], "content");
+    }
+  }
+  if (!nm || strlen(nm) > 64) { buf_puts(b, m); return; }
+  if (frozen_h) buf_printf(b, "sp_String_is_frozen(%s) ? -1 : ", frozen_h);
+  buf_puts(b, "sp_force_encoding_mode_named(\"");
+  emit_c_escaped_n(b, nm, strlen(nm));
+  buf_puts(b, "\")");
+}
 /* force_encoding(enc) with an enc that is no literal (a local, a default
    parameter): the runtime picks the tag from the Encoding or name. */
 static int str_force_encoding_computed(Compiler *c, const char *name, const int *argv, int argc) {
@@ -13788,7 +13809,7 @@ static int force_encoding_arg_hold(Compiler *c, const char *name, const int *arg
    argument held in _a<ta>. A frozen handle raises before the argument is
    converted, as in CRuby. */
 static void emit_strbuf_force_encoding_mode(Compiler *c, const char *h, const int *argv, int argc, int ta, Buf *b) {
-  if (!ta) buf_puts(b, str_force_encoding_mode(c, argv, argc));
+  if (!ta) emit_force_encoding_mode_lit(c, argv, argc, h, b);
   else buf_printf(b, "sp_String_is_frozen(%s) ? -1 : sp_force_encoding_mode(_a%d)", h, ta);
 }
 /* ta: the held argument, or -1 to evaluate it here */
@@ -13805,7 +13826,7 @@ static void emit_str_force_encoding_held(Compiler *c, const char *name, const ch
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"%s\"); sp_str_check_mutable(_t%d); ", trc, name, trc);
   buf_printf(b, "sp_str_apply_encoding(_t%d, ", trc);
   if (ta) buf_printf(b, "sp_force_encoding_mode(_a%d)", ta);
-  else buf_puts(b, str_force_encoding_mode(c, argv, argc));
+  else emit_force_encoding_mode_lit(c, argv, argc, NULL, b);
   buf_puts(b, "); })");
 }
 void emit_str_force_encoding(Compiler *c, const char *name, const char *r, const int *argv, int argc, Buf *b) {
@@ -13848,6 +13869,8 @@ static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode
                      ? nt_str(nt, key, "value") : NULL;
     if (newline_read && encode_newline_key(kn) >= 0) continue;
+    /* (and xml: and fallback:, which go beside the arguments: sp_str_encode_more) */
+    if (newline_read && kn && (sp_streq(kn, "xml") || sp_streq(kn, "fallback"))) continue;
     for (int k = 0; kn && CHANGES[k]; k++)
       if (sp_streq(kn, CHANGES[k])) return kn;
   }
@@ -13949,7 +13972,7 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     char tv[40]; snprintf(tv, sizeof tv, "_a%d_%s%d", ta, nm, k);
     buf_puts(b, ";"); encode_arg_root(c, k < pos ? argv[k] : -1, tv, b);
   }
-  int kwk[64], nlk[5] = { -1, -1, -1, -1, -1 }, any_nl = 0;
+  int kwk[64], nlk[5] = { -1, -1, -1, -1, -1 }, any_nl = 0, more[2] = { -1, -1 };
   for (int e = 0; e < en && e < 64; e++) {
     kwk[e] = -1;
     buf_printf(b, " sp_RbVal _a%d_v%d = ", ta, e);
@@ -13968,6 +13991,8 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
       if (sp_streq(kn, KW[k])) { opt[k] = e; kwk[e] = k; }
     int nk = encode_newline_key(kn);
     if (nk >= 0) { nlk[nk] = e; any_nl = 1; }
+    if (kn && sp_streq(kn, "fallback")) more[0] = e;
+    if (kn && sp_streq(kn, "xml")) more[1] = e;
   }
   if (en > 64) unsupported_feature(c, kwh, "String#encode with more than 64 options");
   if (kw_splat) {
@@ -13997,6 +14022,13 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
     }
     buf_puts(b, ");");
     g_encode_nl_ta = ta;
+  }
+  /* fallback: and xml: wait beside the arguments for the call that follows
+     (every argument has run by now); a fallback is asked through `[]` */
+  if (more[0] >= 0 || more[1] >= 0) {
+    buf_puts(b, " sp_str_encode_more(");
+    if (more[0] >= 0) buf_printf(b, "_a%d_v%d, sp_poly_index_poly, ", ta, more[0]); else buf_puts(b, "sp_box_nil(), NULL, ");
+    if (more[1] >= 0) buf_printf(b, "_a%d_v%d);", ta, more[1]); else buf_puts(b, "sp_box_nil());");
   }
   /* (-1: the count is _a<N>_n's, emit_encode_args) */
   *npos = spl ? -1 : pos;

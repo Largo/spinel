@@ -570,7 +570,7 @@ static int fx_re_subst_done(sp_RbVal r, int bang, int matched, const char *res, 
   if (!bang) {
     /* a copy, with the encoding of the result (fx_new_string copies the bytes alone) */
     *out = fx_re_str(res);
-    if (bin && fx_is_string(*out)) { sp_String *ns = (sp_String *)out->v.p; ns->binary = 1; sp_fd_publish(ns); }
+    if (bin && fx_is_string(*out)) { sp_String *ns = (sp_String *)out->v.p; ns->binary = 1; ns->enc = sp_str_enc_tag(res); sp_fd_publish(ns); }
     return 1;
   }
   if (!matched) { *out = sp_box_nil(); return 1; }
@@ -663,7 +663,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   char *res = sp_str_alloc(rl);
   if (rl) memcpy(res, sp_String_cstr(acc), rl);
   res[rl] = 0;
-  if (st == 1) sp_str_mark_binary(res);
+  if (st == 1) { sp_str_mark_binary(res); if (sbin) sp_str_bin_like(s, res); }
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 

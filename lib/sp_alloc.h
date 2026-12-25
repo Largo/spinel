@@ -231,7 +231,7 @@ static SP_ALWAYS_INLINE inline char *sp_str_alloc_born(size_t len, int nogc) {
   body[0] = (char)SP_STR_MARKER_HEAP;
   body[1 + len] = 0;
   r->data = body + 1; r->len = (int64_t)len; r->cap = (int64_t)len; r->binary = 0;
-  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0;
+  r->temporarily_locked = 0; r->copy_on_intern = 0; r->ascii_name = 0; r->enc = 0;
   if (sp_alloc_report_on) sp_alloc_report_str(len);
   return body + 1;
 }
@@ -498,8 +498,15 @@ static inline void sp_str_set_len(char *s, size_t len) {
    `io.read(0)` the binary encoding, and the shared empty string cannot carry
    it -- marking that would tag it for every other holder of the same pointer.
    So these allocate, and only on that path. */
+static inline unsigned sp_str_enc_tag(const char *s);   /* below, with the handle's readers */
+static inline void sp_str_enc_set(char *r, unsigned tag);
 static inline char *sp_str_bin_like(const char *s, char *r) {
-  if (sp_str_is_binary(s)) sp_str_mark_binary(r);
+  if (sp_str_is_binary(s)) {
+    sp_str_mark_binary(r);
+    /* bytes in an encoding past the two keep its name (sp_String.enc) */
+    unsigned tag = sp_str_enc_tag(s);
+    if (SP_UNLIKELY(tag)) sp_str_enc_set(r, tag);
+  }
   return r;
 }
 static inline char *sp_str_empty_binary(void) {
@@ -1108,6 +1115,31 @@ static inline struct sp_String_s *sp_str_fd_owner(const char *s) {
   if (!s || ((const unsigned char *)s)[-1] != SP_STR_MARKER_PAYLOAD) return NULL;
   return (struct sp_String_s *)(void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
 }
+/* The handle that carries a String's encoding tag: the one its bytes are
+   the payload of, or the one they were born in (also when the runtime keeps
+   them, sp_str_retained). NULL for bytes with neither (a static). */
+static inline struct sp_String_s *sp_str_enc_owner(const char *s) {
+  unsigned char mk = ((const unsigned char *)s)[-1];
+  if (mk == SP_STR_MARKER_PAYLOAD) return sp_str_fd_owner(s);
+  if (mk == SP_STR_MARKER_HEAP || mk == SP_STR_MARKER_HEAP_FROZEN || mk == SP_STR_MARKER_FROZEN) {
+    const sp_str_hdr *h = ((const sp_str_hdr *)(const void *)(s - 1)) - 1;
+    char *o = (char *)SP_STR_BORN_LINK(h);
+    return o && o + sizeof(struct sp_String_s) == (const char *)h ? (struct sp_String_s *)(void *)o : NULL;
+  }
+  return NULL;
+}
+/* The tag of the encoding a String carries beyond UTF-8 and BINARY
+   (sp_String.enc: 1 + the encoding's place in Encoding.list), 0 for none.
+   Such a String is BINARY to every reader that does not ask. */
+static inline unsigned sp_str_enc_tag(const char *s) {
+  if (!s) return 0;
+  const struct sp_String_s *o = sp_str_enc_owner(s);
+  return o ? o->enc : 0;
+}
+static inline void sp_str_enc_set(char *r, unsigned tag) {
+  struct sp_String_s *o = r ? sp_str_enc_owner(r) : NULL;
+  if (o) o->enc = tag;
+}
 /* 0xf1 = heap string frozen by an explicit .freeze call.
    Unlike 0xff (rodata literal) this marker lives in a malloc'd buffer
    so sp_str_freeze_val can set it.  The frozen? predicate and mutation
@@ -1342,7 +1374,8 @@ static inline const char*sp_encoding_name(sp_Encoding e){return e.name?e.name:sp
 /* (CRuby marks an encoding not yet loaded "#<Encoding:Shift_JIS (autoload)>"
    until it is used; every encoding here is one table row, none loaded later,
    so no inspect carries the mark) */
-static inline const char*sp_encoding_inspect_name(const char*n){return !strcmp(n,"ASCII-8BIT")?sp_sprintf("#<Encoding:BINARY (ASCII-8BIT)>"):sp_sprintf("#<Encoding:%s>",n);}
+int sp_enc_dummy(const char *n);   /* lib/sp_cold.c */
+static inline const char*sp_encoding_inspect_name(const char*n){return !strcmp(n,"ASCII-8BIT")?sp_sprintf("#<Encoding:BINARY (ASCII-8BIT)>"):sp_sprintf(sp_enc_dummy(n)?"#<Encoding:%s (dummy)>":"#<Encoding:%s>",n);}
 static inline const char*sp_encoding_inspect(sp_Encoding e){return sp_encoding_inspect_name(sp_encoding_name(e));}
 static inline sp_bool sp_encoding_eq(sp_Encoding a,sp_Encoding b){const char*an=sp_encoding_name(a);const char*bn=sp_encoding_name(b);return strcmp(an,bn)==0;}
 

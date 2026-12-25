@@ -45,8 +45,8 @@ static void sp_String_splice_in(sp_String *s, size_t b, size_t e, const char *v,
   memcpy(d + b, v, vl);
   s->len = (int64_t)nl; d[nl] = 0;
   free(own);
-  if (bin == 1) s->binary = 1;
-  else if (bin == 0 && s->binary) { s->binary = 0; sp_str_as_text(d); }
+  if (bin == 1) { if (!s->binary) s->enc = 0; s->binary = 1; }
+  else if (bin == 0 && s->binary) { s->binary = 0; s->enc = 0; sp_str_as_text(d); }
   sp_fd_publish(s);
   if (ascii7) sp_str_mark_ascii7(d);
 }
@@ -311,7 +311,7 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
   int64_t len = (int64_t)sp_str_byte_len(s);
   int a7 = (len == 0) || sp_str_is_ascii7(s);
   sp_String *r = sp_String_new_inline_len(s, len);
-  if (bin) { r->binary = 1; sp_fd_publish(r); }
+  if (bin) { r->binary = 1; r->enc = sp_str_enc_tag(s); sp_fd_publish(r); }
   if (a7) sp_fd_mark_ascii7(r);
   if (frozen) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)r - sizeof(sp_gc_hdr)); h->frozen = 1; }
   return r;

@@ -3323,6 +3323,51 @@ int encoding_const_spelling_at(int k, int up, char *out, size_t n) {
   out[i] = 0;
   return !s[i] && out[0] >= 'A' && out[0] <= 'Z';
 }
+/* See builtin_names.h. The groups are lib/sp_transcode.c's
+   (sp_tc_group_of): one bit each, 2 ja, 4 ko, 8 zh_cn, 16 zh_tw. */
+static int encoding_group_bit(const char *canon) {
+  static const char *const g[][11] = {
+    { "EUC-JP", "Shift_JIS", "Windows-31J", "eucJP-ms", "CP51932", "EUC-JIS-2004", "ISO-2022-JP", "CP50220", "CP50221",
+      "stateless-ISO-2022-JP", NULL },
+    { "EUC-KR", "CP949", NULL },
+    { "GB2312", "GB12345", "GBK", "GB18030", NULL },
+    { "Big5", "Big5-HKSCS", "Big5-UAO", "CP950", "CP951", NULL },
+  };
+  for (int k = 0; k < 4; k++)
+    for (int i = 0; g[k][i]; i++)
+      if (sp_streq(g[k][i], canon)) return 2 << k;
+  return 0;
+}
+int encoding_const_group(const char *nm) {
+  const char *en = encoding_const_name(nm);
+  return en ? encoding_group_bit(en) : 0;
+}
+int encoding_text_groups(const char *s) {
+  int bits = 0;
+  if (!s) return 0;
+  while (*s) {
+    /* a name alone, or a part of an open mode ("r:Shift_JIS:UTF-8", "BOM|UTF-8") */
+    size_t n = strcspn(s, ":|");
+    if (n >= 3 && n < 40) {
+      for (int k = 0; enc_const_names[k][0]; k++) {
+        const char *a = enc_const_names[k][0];
+        size_t i = 0;
+        for (; i < n && a[i]; i++) {
+          char x = a[i], y = s[i];
+          if (x >= 'a' && x <= 'z') x = (char)(x - 'a' + 'A');
+          if (y >= 'a' && y <= 'z') y = (char)(y - 'a' + 'A');
+          if (x == '-' || x == '.') x = '_';
+          if (y == '-' || y == '.') y = '_';
+          if (x != y) break;
+        }
+        if (i == n && !a[i]) { bits |= encoding_group_bit(enc_const_names[k][1]); break; }
+      }
+    }
+    s += n;
+    if (*s) s++;
+  }
+  return bits;
+}
 const char *encoding_const_name(const char *nm) {
   if (!nm || !*nm) return NULL;
   for (int k = 0; enc_const_names[k][0]; k++)

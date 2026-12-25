@@ -190,6 +190,7 @@ int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,
 int sp_str_ascii_only(const char*s);
 int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
 char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a substitution's result, as s + rep */
+void sp_str_interp_tag(char *r, const char *part);   /* an interpolation's BINARY result keeps a part's encoding name */
 /* the common step inline: a part in the encoding so far keeps it */
 static inline int sp_str_enc_step_i(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
   if (state == part_bin) return state;
@@ -306,6 +307,34 @@ const char *sp_str_scrub_utf8(const char *s, const char *repl);
 sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len);
 const char *sp_str_scrub_repl(const char *r);
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src, sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace);
+/* the options a caller passes beside sp_str_encode's arguments, right
+   before the call: fallback: (with the call that asks it for one
+   character's replacement) and xml: */
+typedef sp_RbVal (*sp_enc_fallback_fn)(sp_RbVal fallback, sp_RbVal ch);
+void sp_str_encode_more(sp_RbVal fallback, sp_enc_fallback_fn call, sp_RbVal xml);
+/* What reads a String in an encoding past the three by its characters
+   (lib/sp_cold.c over lib/sp_transcode.c). Set by whatever can first give a
+   String such an encoding (sp_encoding_mode_full), so a program that makes
+   none links neither the readers nor their tables: valid_encoding?, scrub
+   and inspect ask through it, and take the String as bytes while it is
+   NULL. */
+typedef struct {
+  int (*valid)(const char *s);                          /* valid_encoding? */
+  const char *(*scrub)(const char *s, const char *repl); /* scrub, NULL for an encoding with no reader */
+  const char *(*inspect)(const char *s);                 /* inspect, NULL likewise */
+} sp_enc_ops;
+extern const sp_enc_ops *sp_enc_ops_p;
+/* a String's encoding, and its name: UTF-8, ASCII-8BIT, or the one its bytes carry */
+sp_RbVal sp_str_encoding_box(const char *s);
+const char *sp_str_encoding_name(const char *s);
+int sp_force_encoding_mode_named(const char *name);
+/* the conversion tables of the East Asian encodings, linked by the program
+   that calls these (sp_transcode.h) */
+void sp_tc_use_ja(void);
+void sp_tc_use_ko(void);
+void sp_tc_use_zh_cn(void);
+void sp_tc_use_zh_tw(void);
+void sp_tc_use_all(void);
 int sp_enc_newline_mode(sp_RbVal nl, sp_RbVal univ, sp_RbVal crlf, sp_RbVal cr, sp_RbVal lf);
 const char *sp_str_newline_apply(const char *s, int mode);
 const char *sp_str_encode_into(const char *s, const char *t);
