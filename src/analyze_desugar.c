@@ -1017,10 +1017,17 @@ static int json_program_defines_parse(Compiler *c, const NodeTable *nt) {
       continue;
     }
     if (rk != NK_SelfNode) continue;
-    /* the nearest class or module around the def */
+    /* the nearest class or module around the def, or the class_eval it stands in */
     const int *par = comp_parent_map(c);
-    int q = par[at];
-    while (q >= 0 && nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_ClassNode) q = par[q];
+    int q = par[at], on = -1;
+    while (q >= 0 && on < 0 && nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_ClassNode) {
+      if (nt_kind(nt, q) == NK_CallNode && is_class_eval_family(nt_str(nt, q, "name"))) on = nt_ref(nt, q, "receiver");
+      if (on < 0) q = par[q];
+    }
+    if (on >= 0) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, on)) || sp_streq(nt_str(nt, on, "name"), "JSON")) return 1;
+      continue;
+    }
     int cp = q >= 0 && nt_kind(nt, q) == NK_ModuleNode ? nt_ref(nt, q, "constant_path") : -1;
     const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     if (mn && sp_streq(mn, "JSON")) return 1;
