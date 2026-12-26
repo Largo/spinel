@@ -490,6 +490,16 @@ static int sp_tc_out(sp_tc *t, sp_tc_buf *out, uint32_t cp) {
   }
   return sp_tc_emit1(t, out, cp);
 }
+sp_tc_mark sp_tc_marked(const sp_tc *t, const sp_tc_buf *out) {
+  sp_tc_mark m = { t->ds, out->len, t->started, t->cr };
+  return m;
+}
+void sp_tc_back_to(sp_tc *t, sp_tc_buf *out, const sp_tc_mark *m) {
+  t->ds = m->ds;
+  out->len = m->len;
+  t->started = m->started;
+  t->cr = m->cr;
+}
 int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, int partial, sp_tc_err *err) {
   const uint8_t *p = *pp;
   int universal = t->nl == SP_TC_NL_UNIVERSAL || t->nl == SP_TC_NL_LF;
@@ -511,9 +521,12 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
     int n = t->src.dec(&t->src, &t->ss, p, (size_t)(end - p), &cp, &elen, &again);
     if (n > 0) {
       if (cp == SP_TC_NONE) { p += n; continue; }
+      sp_tc_mark held;
+      int was_held = 0;
       if (universal) {
         /* CR LF and a lone CR read as LF */
         if (t->cr && (cp == '\n' || t->hold_cr)) {
+          if (t->hold_cr) { held = sp_tc_marked(t, out); was_held = 1; }
           t->cr = 0;
           if (t->hold_cr) sp_tc_out(t, out, '\n');
           if (cp == '\n') { p += n; continue; }
@@ -537,6 +550,7 @@ int sp_tc_run(sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_tc_buf *out, 
           err->cp = cp;
           err->nbytes = sp_tc_utf8_put(cp, err->bytes);
         }
+        if (was_held) sp_tc_back_to(t, out, &held);   /* (what comes behind the error can be the LF of the CR) */
         *pp = p;
         return SP_TC_UNDEF;
       }

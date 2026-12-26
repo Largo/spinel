@@ -482,6 +482,7 @@ static inline const char *const_key_at(Compiler *c, int node) {
    or NULL for none registered: the analysis readers ask by node (#10787
    PR 3a), so a slot can later be the entity's instead of a name's */
 LocalVar *comp_const_at(Compiler *c, int node);
+int        const_node_class_unpinned(Compiler *c, int node);  /* a constant whose class only the run knows */
 /* A constant can hold an ordinary receiver, even one named like a
    builtin class. Its new is a method call. Keep class aliases on the
    constructor path and missing constants on the lookup-error path. */

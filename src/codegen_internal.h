@@ -1240,8 +1240,9 @@ typedef struct {
   /* the East Asian conversion tables the program links (encoding_text_groups'
      bits; bit 0: all of them, for an encoding named only at run time), and
      what decides bit 0: a conversion with a computed name, or a computed
-     name anywhere in a program that converts */
-  int tc_groups, tc_dyn_name, tc_converts, tc_io;
+     name anywhere in a program that converts, or an Encoding::Converter that
+     is held rather than called (tc_conv_held of them) */
+  int tc_groups, tc_dyn_name, tc_converts, tc_conv_held, tc_io;
   int enc_default;       /* the program sets Encoding.default_external or default_internal */
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;

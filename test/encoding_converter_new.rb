@@ -83,6 +83,19 @@ t("dup") { c = C.new("UTF-8", "EUC-JP"); c.dup.convert("a") }
 t("clone") { c = C.new("UTF-8", "EUC-JP"); c.clone.convert("a") }
 t("alloc") { C.allocate.convert("a") }
 t("alloc2") { C.allocate.inspect }
+# (a copy and an allocated one are open to no reader either)
+[C.new("UTF-8", "EUC-JP").dup, C.new("UTF-8", "EUC-JP", undef: :replace, replace: "x").clone, C.allocate].each_with_index do |c, i|
+  t("unopened #{i} source") { c.source_encoding }
+  t("unopened #{i} destination") { c.destination_encoding }
+  t("unopened #{i} convpath") { c.convpath }
+  t("unopened #{i} replacement") { c.replacement }
+  t("unopened #{i} replacement=") { c.replacement = "?" }
+  t("unopened #{i} last_error") { c.last_error }
+  t("unopened #{i} errinfo") { c.primitive_errinfo }
+  t("unopened #{i} insert") { c.insert_output("a") }
+  t("unopened #{i} putback") { c.putback }
+  t("unopened #{i} inspect") { c.inspect }
+end
 t("eql") { a = C.new("UTF-8", "EUC-JP"); [a.eql?(C.new("UTF-8", "EUC-JP")), a == C.new("UTF-8", "EUC-JP", undef: :replace)] }
 t("asciicompat nil") { C.asciicompat_encoding(nil) }
 t("asciicompat arg") { C.asciicompat_encoding }

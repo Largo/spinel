@@ -179,6 +179,14 @@ int sp_tc_put(sp_tc *t, sp_tc_buf *out, uint32_t cp);
 /* ...and bytes that are the destination's already */
 void sp_tc_put_bytes(sp_tc *t, sp_tc_buf *out, const uint8_t *p, size_t n);
 const char *sp_tc_step_from(const char *n);
+/* What a conversion has written, to take back what it writes after it */
+typedef struct {
+  sp_tc_state ds;
+  size_t len;
+  int started, cr;
+} sp_tc_mark;
+sp_tc_mark sp_tc_marked(const sp_tc *t, const sp_tc_buf *out);
+void sp_tc_back_to(sp_tc *t, sp_tc_buf *out, const sp_tc_mark *m);
 /* the line feed of a CR held back (hold_cr), before what stands for an error */
 void sp_tc_flush_cr(sp_tc *t, sp_tc_buf *out);
 /* What ends the output. */
