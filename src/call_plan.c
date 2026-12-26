@@ -28238,6 +28238,26 @@ int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *o
   return n;
 }
 /* See call_plan.h. */
+int cplan_object_method_undefs(Compiler *c, int id, const char *name, int *out, int cap) {
+  int recv = nt_ref(c->nt, id, "receiver"), n = 0;
+  if (recv < 0 || !name || !((name[0] >= 'a' && name[0] <= 'z') || name[0] == '_')) return 0;
+  if (!elab_name_has_undef(c, name) || !builtin_method_owner("Object", name) || kernel_private_method(name)) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  int base = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  if (base < 0 && rt != TY_POLY) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k]) || (base >= 0 ? k != base && !is_descendant(c, k, base) : cls_fact_excludes(c, recv, k))) continue;
+    int h = k;   /* (the class that holds the undef: a call ahead of it still runs the builtin's) */
+    while (h >= 0 && !name_list_has(c->classes[h].undefs, c->classes[h].nundefs, name)) h = c->classes[h].parent;
+    int u = h >= 0 ? cplan_undef_at(c, id, h, name) : 0;
+    if (u == 0 || !cplan_undef_stops(c, id, k, name)) continue;
+    if (cplan_has_method_missing(c, id, k, 0)) continue;
+    if (n == cap) return 0;
+    out[n++] = k;
+  }
+  return n;
+}
+/* See call_plan.h. */
 int cplan_send_kernel_io_split(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;

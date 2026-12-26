@@ -28819,8 +28819,46 @@ static int emit_try_convert_test(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; sp_pd_%s(%s); })%s", fn, class_value_key(c, recv, val, key, sizeof key), boxed ? ")" : "");
   return 1;
 }
+/* A call of Object's public method that a class of the receiver's undefines (`undef_method :dup`,
+   cplan_object_method_undefs): the receiver is held ahead of the call, its class tested there, and the call goes on
+   as the builtin's for the rest. (Arguments CRuby runs before the raise are plain ones, whose order shows nowhere.) */
+static int emit_call_object_method_undefs(Compiler *c, int id, Buf *b) {
+  static int held = -1;
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), lack[32], argc;
+  if (held == id || recv < 0 || !g_pre || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
+  int n = cplan_object_method_undefs(c, id, name, lack, 32);
+  if (n == 0) return 0;
+  const int *argv = call_args(nt, id, &argc);
+  for (int i = 0; i < argc; i++) {
+    int ne = 0;
+    const int *el = nt_kind(nt, argv[i]) == NK_KeywordHashNode ? nt_arr(nt, argv[i], "elements", &ne) : NULL;
+    for (int k = 0; k < ne; k++)
+      if (nt_kind(nt, el[k]) != NK_AssocNode || !face_arg_plain(c, nt_ref(nt, el[k], "value"))) return 0;
+    if (!el && !face_arg_plain(c, argv[i])) return 0;
+  }
+  TyKind rt = comp_recv_type(c, recv);
+  int t = hold_operand_pre(c, recv, rt, 0, ++g_tmp, 1);
+  Buf box = {0};
+  char tn[24]; snprintf(tn, sizeof tn, "_t%d", t);
+  emit_boxed_text(c, rt, tn, &box);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "{ sp_RbVal _u = %s; if (_u.tag == SP_TAG_OBJ && (", box.p);
+  for (int i = 0; i < n; i++) buf_printf(g_pre, "%s_u.cls_id == %d", i ? " || " : "", lack[i]);
+  buf_printf(g_pre, ")) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _u)); }\n", name);
+  free(box.p);
+  view_bind_temp(recv, t);
+  int saved = held;
+  held = id;
+  emit_call(c, id, b);
+  held = saved;
+  view_unbind(g_argov.n - 1);
+  return 1;
+}
 static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
+  if (emit_call_object_method_undefs(c, id, b)) return;
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
   if (emit_timesub_compare(c, id, b)) return;
