@@ -334,6 +334,26 @@ void desugar_cext_late_decls(Compiler *c) {
   }
   if (n_cext_late) comp_grow_node_arrays(c);
 }
+/* Is name a function every object has as a private method: Kernel's (`Rational`, `format`), or a def at the top level of
+   the program or a library (`BigDecimal`)? A call with a receiver does not name it; a send does, as rb_funcall. */
+static int cext_function_name(const NodeTable *nt, const char *name) {
+  if (is_kernel_module_function(name)) return 1;
+  int n = 0;
+  const int *files = nt_nodes_of_kind(nt, NK_ProgramNode, &n);
+  for (int i = 0; i < n; i++) {
+    int body = nt_ref(nt, files[i], "statements"), count = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &count) : NULL;
+    for (int j = 0; j < count; j++)
+      if (nt_kind(nt, st[j]) == NK_DefNode && nt_ref(nt, st[j], "receiver") < 0 &&
+          sp_streq(nt_str(nt, st[j], "name"), name)) return 1;
+  }
+  return 0;
+}
+/* The receiver and name of a stub's call, up to its arguments: a node renamed after the parse (__cext_target) or a send */
+static void stub_target(const NodeTable *nt, Buf *b, const char *key) {
+  if (!cext_function_name(nt, key)) { buf_puts(b, "r.__cext_target("); return; }
+  buf_puts(b, "r.__send__("); symbol(b, key); buf_puts(b, ", ");
+}
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
@@ -568,17 +588,17 @@ void desugar_cext_decls(Compiler *c) {
           for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
           buf_printf(&b, "%s)", blk);
         } else if (kind == CEXT_SEND_KW) {
-          buf_puts(&b, "r.__cext_target(");
+          stub_target(nt, &b, key);
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
         } else if (kind == CEXT_SEND) {
-          buf_puts(&b, "r.__cext_target(");
+          stub_target(nt, &b, key);
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
           buf_printf(&b, "%s)", takes_block && !argc ? "&block" : blk);
         } else if (kind == CEXT_SPREAD) {
           /* a spread send: the arguments as one Array (rb_apply, and a
            * rb_funcallv whose count the extension computes) */
-          buf_printf(&b, "r.__cext_target(*a0%s)", blk);
+          stub_target(nt, &b, key); buf_printf(&b, "*a0%s)", blk);
         } else if (kind == CEXT_SPREAD_ID) {
           /* ...of a name the extension computed as well */
           buf_printf(&b, "r.__send__(name, *a0%s)", blk);
