@@ -491,6 +491,12 @@ module CextRecord
     assembly?(path) ? flags.reject { |flag| flag.start_with?('-std=') } : flags
   end
 
+  # A source and its headers by the names mkmf's Makefile compiles them under in their own directory (__FILE__ in
+  # an extension's error messages).
+  def local_names(source)
+    "-fmacro-prefix-map=#{File.dirname(source)}/="
+  end
+
   # The names the headers give an extension of the runtime's extension layer.
   API_NAMES = /\A(?:rb_|ruby_|st_|onig|sp_cext_)/
 
@@ -878,7 +884,7 @@ module CextRecord
       passes = [["recorded", flags], ["extension", ship]]
       preprocessed = ->(pass, i) { File.join(dir, "#{pass}#{i}.i") }
       scanned = sources.each_index.reject { |i| assembly?(sources[i]) }
-      commands(scanned.flat_map { |i| passes.map { |pass, use| [*compiler, *use, "-E", sources[i], "-o", preprocessed.call(pass, i)] } }, dir)
+      commands(scanned.flat_map { |i| passes.map { |pass, use| [*compiler, *use, local_names(sources[i]), "-E", sources[i], "-o", preprocessed.call(pass, i)] } }, dir)
       compiles = []; made = []
       sources.each_with_index do |source, i|
         if assembly?(source)
@@ -917,7 +923,7 @@ module CextRecord
           if kept.key?(key)
             File.binwrite(obj, kept[key])
           else
-            compiles << [*compiler, *use, "-c", source, "-o", obj]
+            compiles << [*compiler, *use, local_names(source), "-c", source, "-o", obj]
             made << [key, obj]
           end
         end
