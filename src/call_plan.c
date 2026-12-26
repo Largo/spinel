@@ -1428,6 +1428,14 @@ struct RootAhead {
   int *cls;
   unsigned char *listed;
 };
+/* json's own #to_json of a builtin class, which the tables of CRuby's classes do not hold: it answers ahead of an
+   Object#to_json of the program's. */
+static int json_answers_ahead(const char *cls, const char *name) {
+  static const char *const with[] = { "Array", "Hash", "String", "Integer", "Float", "NilClass", "TrueClass", "FalseClass" };
+  if (!sp_streq(name, "to_json") || !sp_feature_required("json")) return 0;
+  for (size_t i = 0; i < sizeof with / sizeof *with; i++) if (sp_streq(cls, with[i])) return 1;
+  return 0;
+}
 static const struct RootAhead *cplan_root_ahead(Compiler *c, int id, const char *name) {
   struct RootAhead *e = NULL;
   for (int i = 0; i < c->nroot_ahead && !e; i++) if (!strcmp(c->root_ahead[i].name, name)) e = &c->root_ahead[i];
@@ -1445,7 +1453,7 @@ static const struct RootAhead *cplan_root_ahead(Compiler *c, int id, const char 
   e->any_below = builtin_answers_ahead_of(obj, name, NULL);
   const BuiltinClass *r;
   for (int i = 0; (r = builtin_class_at(i)); i++)
-    if ((r->flags & BC_CLASS) && builtin_answers_first_ahead_of(r->name, name, obj)) {
+    if ((r->flags & BC_CLASS) && (builtin_answers_first_ahead_of(r->name, name, obj) || json_answers_ahead(r->name, name))) {
       e->bi = sp_xrealloc(e->bi, sizeof *e->bi * (size_t)(e->nbi + 1));
       e->bi[e->nbi++] = r->name;
     }
@@ -15065,6 +15073,10 @@ int cplan_class_builtin_arm(Compiler *c, int id, const char *name) {
 TyKind cplan_class_arm_result(Compiler *c, int id) {
   const BuiltinResult *r = arm_results_for(c, id, view_call_name(c, id));
   if (!r || comp_ntype(c, r->recv) != TY_CLASS || nt_ref(c->nt, id, "block") >= 0) return TY_UNKNOWN;
+  /* (json's #to_json is typed a String; where Object has one of the program's, the call takes that one, with the class
+     methods of the name, in the dispatch's boxed form) */
+  if (r->results.class_value == TY_STRING && sp_streq(view_call_name(c, id), "to_json") && sp_feature_required("json") &&
+      cls_side_program_answers(c, id, "to_json", CT_METHODS)) return TY_POLY;
   return r->results.class_value;
 }
 

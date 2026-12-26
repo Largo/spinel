@@ -70555,6 +70555,10 @@ static void both_walk(NodeTable *nt, int id, SpStrSet *side, SpStrSet *both, int
       if (ak == NK_SymbolNode || ak == NK_StringNode) both_note(side, both, k, yic_literal_name(nt, av[i]));
     }
   }
+  /* (the defs of a `Struct.new(...) do` or a `Class.new do` are the new class's) */
+  int recv = nk == NK_CallNode && nt_ref(nt, id, "block") >= 0 ? nt_ref(nt, id, "receiver") : -1;
+  const char *maker = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? nt_str(nt, recv, "name") : NULL;
+  if (maker && (sp_streq(maker, "Struct") || sp_streq(maker, "Class") || sp_streq(maker, "Data"))) return;
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) both_walk(nt, ch, side, both, k);
 }
