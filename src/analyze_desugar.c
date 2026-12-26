@@ -14830,6 +14830,7 @@ typedef struct {
 } PreNtCtx;
 static int fixed_def_answer(const PreNtCtx *ctx, int id, const char *name, Mv *out);
 static int fixed_words_kept(const PreNtCtx *ctx);
+static int fixed_method_there(const PreNtCtx *ctx, int call);
 
 static int pre_nt_is_core_op_owner(const char *nm) {
   return nm && sp_pre_is_core_op_owner(nm, strlen(nm));
@@ -15070,6 +15071,11 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
     }
     case NK_DefinedNode: {
       const char *nm = pre_nt_const_name(nt, nt_ref(nt, id, "value"), allow_bare);
+      if (!nm && ctx->fixed && fixed_method_there(ctx, nt_ref(nt, id, "value"))) {
+        *used_const = 1;
+        *out = (Mv){ .k = MV_STR, .s = (char *)"method", .slen = 6 };
+        return 1;
+      }
       if (!nm) return 0;
       size_t nlen = strlen(nm);
       if (ctx->cli_defined_only && sp_pre_define_index(nm, nlen) < 0) return 0;
@@ -16772,6 +16778,45 @@ static int fixed_def_answer(const PreNtCtx *ctx, int id, const char *name, Mv *o
   }
   free(path);
   return hit;
+}
+
+/* `defined?(Native.scan)` where `def self.scan` is a statement of the program's Native loaded ahead of it, as an
+   extension's method is where a gem asks for it behind the require: it is there, unless the program takes it away */
+static int fixed_method_there(const PreNtCtx *ctx, int call) {
+  FixedDefs *fx = ctx->fixed;
+  NodeTable *nt = (NodeTable *)fx->c->nt;
+  const int *par = nt_parents(nt);
+  int r = nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1, there = 0, d, sg, mod;
+  const char *m = nt_str(nt, call, "name");
+  if (ctx->has_remove_const || r < 0 || !m || !nt_is_const_ref_kind(nt_kind(nt, r)) || nt_ref(nt, call, "arguments") >= 0 || nt_ref(nt, call, "block") >= 0) return 0;
+  char *path = NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    int dr = nt_ref(nt, id, "receiver"), up = id < nt->par_cap ? par[id] : -1;
+    if (there || dr < 0 || nt_kind(nt, dr) != NK_SelfNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), m)) continue;
+    while (up >= 0 && nt_kind(nt, up) != NK_ProgramNode && (nt_kind(nt, up) == NK_StatementsNode || nt_is_class_or_mod_kind(nt_kind(nt, up)))) up = par[up];
+    if (up < 0 || nt_kind(nt, up) != NK_ProgramNode) continue;   /* (under a condition) */
+    if (!path) path = fixed_const_path(nt, r, fx->ix);
+    char *p = path ? fixed_frame_path(nt, id, &d, &sg, &mod) : NULL;
+    there = p && sp_streq(p, path) && elab_order(fx->c, id, call) == PROG_BEFORE;
+    free(p);
+  }
+  free(path);
+  if (!there) return 0;
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int n = 0; const int *un = nt_arr(nt, id, "names", &n);
+    for (int i = 0; i < n; i++) if (nt_kind(nt, un[i]) != NK_SymbolNode || !nt_str(nt, un[i], "value") || sp_streq(nt_str(nt, un[i], "value"), m)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int via = 0, ac = 0;
+    const char *cn = call_sent_name(nt, id, &via);
+    if (!cn || !(sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method") || sp_streq(cn, "private_class_method") || sp_streq(cn, "private"))) continue;
+    const int *av = call_args(nt, id, &ac);
+    for (int i = via; i < ac; i++) {
+      const char *an = vis_arg_name(nt, av[i]);
+      if (an ? sp_streq(an, m) : nt_kind(nt, av[i]) != NK_DefNode) return 0;
+    }
+  }
+  return 1;
 }
 
 /* The methods, those that ask another one included */
