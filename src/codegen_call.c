@@ -27874,7 +27874,12 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
      call as it was, writing back where it always did. A receiver that is a
      plain read is read in each arm; one that runs code is held first. */
   Buf rb; memset(&rb, 0, sizeof rb);
+  /* (its setup waits in rpre: where the call as it was is emitted alone, it
+     brings its own, and the receiver ran twice) */
+  Buf rpre = {0};
+  Buf *sv_rpre = cg_pre_capture(&rpre);
   emit_expr(c, rv, &rb);
+  cg_pre_restore(sv_rpre);
   NodeKind rk = nt_kind(c->nt, nt_paren_single(c->nt, rv));
   int plain = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_ClassVariableReadNode ||
               rk == NK_GlobalVariableReadNode || rk == NK_ConstantReadNode || rk == NK_SelfNode;
@@ -27902,12 +27907,14 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
     if (raise_only) {
       if (held) emit_call(c, id, b);
       else buf_puts(b, ob.p);
-      free(ob.p); free(opre.p); free(rb.p);
+      free(ob.p); free(opre.p); free(rb.p); free(rpre.p);
       g_env_read_skip = sv;
       return 1;
     }
     free(ob.p); free(opre.p);
   }
+  if (rpre.p) buf_puts(g_pre, rpre.p);
+  free(rpre.p);
   int tr = plain ? 0 : ++g_tmp, te = ++g_tmp;
   char rtext[64], etext[48];
   if (plain) snprintf(rtext, sizeof rtext, "%s", "");
