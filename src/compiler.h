@@ -2174,6 +2174,7 @@ typedef struct {
      under, as of the node table it was made for (analyze_util.c,
      program_writes_const_in; NULL before the first ask) */
   struct ConstPairs *const_pairs;
+  unsigned char tree_written;   /* the analysis is over: an edit from here on is the emission's own (codegen_program) */
   /* the inline hint's call counts (codegen.c, mih_count_calls): the first
      scope of each name, hashed (mih_head, mih_cap slots), and each scope's
      first scope of its name (mih_first) */

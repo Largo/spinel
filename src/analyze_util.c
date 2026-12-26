@@ -116,7 +116,7 @@ int is_builtin_exception_name(const char *n) {
    walk of the class bodies, the path writes and the nils a desugaring
    dropped. Each question walked all of them, once for each pair, and N
    scoped reads of N names asked N pairs. */
-struct ConstPairs { const NodeTable *nt; unsigned ver; unsigned long edits; int count; ANameHash keys, heads; };
+struct ConstPairs { const NodeTable *nt; unsigned ver, cver; unsigned long edits; int count, ndropped, written; ANameHash keys, heads; };
 static void const_pairs_clear(struct ConstPairs *p) {
   for (int i = 0; i < p->keys.n; i++) free((char *)p->keys.key[i]);
   for (int i = 0; i < p->heads.n; i++) free((char *)p->heads.key[i]);
@@ -169,6 +169,10 @@ static const ANameHash *const_pairs_of(Compiler *c) {
   if (!c->const_pairs) c->const_pairs = sp_xcalloc(1, sizeof *c->const_pairs);
   struct ConstPairs *p = c->const_pairs;
   if (p->nt == nt && p->ver == nt->version && p->edits == nt->edits && p->count == nt->count) return &p->keys;
+  /* The emission takes calls and operands apart and puts them back, and makes nodes of its own: no constant write
+     leaves the body it is in, so the pairs hold until a write, a header or a constant's name is made or edited. Asked
+     anew after each such edit, they were a third of a large program's emission. */
+  if (p->nt == nt && p->written && p->cver == nt->const_ver && p->ndropped == nt->ndropped_targets) return &p->keys;
   const_pairs_clear(p);
   int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
   for (int dh = 0; dh < ndk; dh++)
@@ -187,6 +191,7 @@ static const ANameHash *const_pairs_of(Compiler *c) {
   /* a self-alias write the desugaring dropped (desugar_constant_path_self_alias) */
   for (int i = 0; i < nt->ndropped_targets; i++) path_const_write(c, nt, nt->dropped_targets[i], &p->keys);
   p->nt = nt; p->ver = nt->version; p->edits = nt->edits; p->count = nt->count;
+  p->cver = nt->const_ver; p->ndropped = nt->ndropped_targets; p->written = c->tree_written;
   return &p->keys;
 }
 /* Does the program make a handle of class Socket? A call on the constant

@@ -9420,6 +9420,9 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
   ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
+  /* the names a caller naming its method by a value may ask, of those the table is for: the same at each such call */
+  const char **asked = NULL;
+  int nasked = -1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!method_defined_vis_mask(nm ? nm : "")) continue;
@@ -9427,10 +9430,18 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
     if (an < 1 || !av) continue;
     /* (a caller naming its method by a value may ask any of the table's names) */
     int lit = nt_kind(nt, av[0]) == NK_SymbolNode;
-    for (int ni = 0; ni < (lit ? 1 : nn + c->nscopes); ni++) {
-    const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
-                     c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
-    if (!qm || refl_names_has(&off, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) continue;
+    if (!lit && nasked < 0) {
+      nasked = 0;
+      asked = sp_xmalloc(sizeof *asked * (size_t)(nn + c->nscopes + 1));
+      for (int ni = 0; ni < nn + c->nscopes; ni++) {
+        const char *qm = ni < nn ? names[ni] :
+                         c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
+        if (qm && !cplan_kernel_def(c, qm) == !kernel && refl_md_main_has(c, qm)) asked[nasked++] = qm;
+      }
+    }
+    for (int ni = 0; ni < (lit ? 1 : nasked); ni++) {
+    const char *qm = lit ? nt_str(nt, av[0], "value") : asked[ni];
+    if (!qm || refl_names_has(&off, qm) || (lit && (!cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)))) continue;
     int v = -1;
     if (!kernel) v = elab_main_method_vis_at(c, id, qm);
     else {
@@ -9449,6 +9460,7 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
     }
   }
   refl_free(&off);
+  free(asked);
 }
 /* ...their rows: where yes, each inherited at its visibility (the tail every class below Object reaches); else
    each false (a module's case, a blank slate's). The count of rows. */
