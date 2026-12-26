@@ -817,6 +817,20 @@ void cext_resolve_constant(Compiler *c, int call) {
   Scope *scope = comp_scope_of(c, call);
   if (scope) builtin_constant_read(c, call, (int)(scope - c->scopes));
 }
+/* `r == Outer` for the builtin class or module `name` that is Outer::key */
+static void nested_constant_arm(Buf *body, const char *name, const char *key, const char *const *listed) {
+  const char *leaf = strrchr(name, ':');
+  if (!leaf || !sp_streq(leaf + 1, key)) return;
+  char *outer = sp_xstrdup(name);
+  outer[leaf - name - 1] = '\0';
+  int done = 0;
+  for (int i = 0; listed[i]; i++) done |= sp_streq(listed[i], outer);
+  if (!done && builtin_class_known(outer)) {
+    buf_printf(body, "elsif r == %s\n__cext_box(%s.const_get(", outer, outer);
+    symbol(body, key); buf_puts(body, "))\n");
+  }
+  free(outer);
+}
 /* `CN.const_get(:KEY)`, or for a name C computes (a constant receiver has an arm for each constant it reaches,
    desugar_dynamic_const_get_arms) `CN.const_get(name)` and the tests of rb_const_defined and rb_const_defined_at */
 static void constant_stub_read(Buf *b, const CextStub *stub, const char *cn) {
@@ -911,6 +925,10 @@ static void constant_stub_body(Compiler *c, Buf *b, const CextStub *stub) {
     buf_printf(b, "elsif r == %s\n", of);
     constant_stub_read(b, stub, of);
   }
+  /* (a class of a builtin's: Encoding's CompatibilityError) */
+#define NESTED_ARM(ID, NAME, NUM, FLAGS) if (literal) nested_constant_arm(b, NAME, stub->key, core);
+  SP_BUILTIN_CLASSES(NESTED_ARM)
+#undef NESTED_ARM
   if (opened) buf_puts(b, "else\n");
   if (literal) constant_stub_read(b, stub, "Object");
   else buf_printf(b, "__cext_box(r.%s(name))\n", stub->kind == CEXT_CONST_GET_ID ? "const_get" : "const_defined?");
@@ -1057,6 +1075,8 @@ void register_cext_layouts(Compiler *c) {
     if (cid < 0 && cc->extension < 0 && value_constant(c, cc->path)) continue;
     /* (a builtin socket class C reads, Socket: a constant the emitter answers without a class of the program's) */
     if (cid < 0 && cc->extension < 0 && io_family_name(cc->path)) continue;
+    /* (a builtin that Init only names: rb_const_get(rb_cEncoding, "CompatibilityError")) */
+    if (cid < 0 && cc->extension < 0 && builtin_class_known(cc->path)) continue;
     if (cid < 0) {
       char msg[400]; snprintf(msg, sizeof msg, "C extension class was not registered: %s", cc->path);
       unsupported_feature(c, cc->site, msg);

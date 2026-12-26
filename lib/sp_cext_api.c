@@ -264,9 +264,28 @@ VALUE rb_data_object_zalloc(VALUE klass, size_t size, RUBY_DATA_FUNC mark, RUBY_
   DATA_PTR(v) = ruby_xcalloc(1, size);
   return v;
 }
+/* The object leaves the type it shares for one of its own, which its
+ * finalizer frees, so that a function assigned here is for this object alone. */
+struct RData *sp_cext_rdata(VALUE v) {
+  sp_cext_data *d = sp_cext_data_of(v);
+  if (!d || !d->cext_type || sp_cext_typeddata_p(v))
+    rb_raise(rb_eTypeError, "RDATA of %s, which Data_Wrap_Struct did not make", rb_obj_classname(v));
+  _Static_assert(offsetof(struct RData, dfree) == offsetof(rb_data_type_t, function.dfree) &&
+                 offsetof(struct RData, dmark) == offsetof(rb_data_type_t, function.dmark) &&
+                 offsetof(struct RData, data) == offsetof(rb_data_type_t, data), "struct RData is a view of an rb_data_type_t");
+  if (!(d->cext_type->flags & SP_CEXT_TYPE_OWN)) {
+    rb_data_type_t *own = malloc(sizeof *own);
+    if (!own) rb_memerror();
+    *own = *d->cext_type;
+    own->flags |= SP_CEXT_TYPE_OWN;
+    d->cext_type = own;
+  }
+  ((rb_data_type_t *)(uintptr_t)d->cext_type)->data = d->cext_data;
+  return (struct RData *)(uintptr_t)d->cext_type;
+}
 int sp_cext_typeddata_p(VALUE v) {
   const sp_cext_data *d = sp_cext_data_of(v);
-  if (!d || !d->cext_type) return 0;
+  if (!d || !d->cext_type || (d->cext_type->flags & SP_CEXT_TYPE_OWN)) return 0;
   for (const Untyped *t = untyped; t; t = t->next)
     if (d->cext_type == &t->type) return 0;
   return 1;
@@ -489,14 +508,25 @@ VALUE rb_filesystem_str_new(const char *s, long n) { return rb_utf8_str_new(s, n
 VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_enc_str_new_cstr(const char *s, rb_encoding *enc) { return string_in(s, (long)strlen(s), enc); }
 VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { return enc ? rb_str_append(v, rb_enc_str_new(s, n, enc)) : rb_str_cat(v, s, n); }
+static VALUE encode_from(VALUE args) {
+  const VALUE *a = (const VALUE *)args;
+  return sp_cext_str_encode(a[0], (rb_encoding *)a[1], (rb_encoding *)a[2]);
+}
 /* v itself when there is nothing to convert, or no way to, as in CRuby */
 VALUE rb_str_conv_enc(VALUE v, rb_encoding *from, rb_encoding *to) {
-  (void)from;
-  if (!to || rb_enc_get(v) == to) return v;
-  if (to == rb_ascii8bit_encoding() || (to == rb_utf8_encoding() && rb_enc_str_asciionly_p(v)))
-    return rb_enc_associate(rb_str_dup(v), to);
+  if (!to) return v;
+  if (!from) from = rb_enc_get(v);
+  if (from == to) return v;
+  const bool ascii = rb_enc_asciicompat(to) && rb_enc_asciicompat(from) && rb_enc_str_asciionly_p(v);
+  if (ascii || to == rb_ascii8bit_encoding()) return rb_enc_get(v) == to ? v : rb_enc_associate(rb_str_dup(v), to);
+  int state = 0;
+  const VALUE args[] = { v, (VALUE)from, (VALUE)to };
+  const VALUE out = rb_protect(encode_from, (VALUE)args, &state);
+  if (!state) return out;
+  rb_set_errinfo(Qnil);
   return v;
 }
+VALUE rb_str_export_to_enc(VALUE v, rb_encoding *to) { return rb_str_conv_enc(v, rb_enc_get(v), to); }
 rb_encoding *rb_enc_find(const char *name) {
   const int i = rb_enc_find_index(name);
   return i < 0 ? NULL : rb_enc_from_index(i);
@@ -515,20 +545,29 @@ rb_encoding *rb_locale_encoding(void) { return rb_utf8_encoding(); }
 rb_encoding *rb_filesystem_encoding(void) { return rb_utf8_encoding(); }
 VALUE rb_enc_default_external(void) { return rb_enc_from_encoding(rb_utf8_encoding()); }
 VALUE rb_enc_default_internal(void) { return CALL0(rb_cEncoding, "default_internal"); }
-int rb_enc_str_asciionly_p(VALUE v) { return rb_enc_str_coderange(v) == ENC_CODERANGE_7BIT; }
-int rb_enc_str_asciicompat_p(VALUE v) { (void)v; return 1; }
-int rb_enc_mbminlen(rb_encoding *enc) { return strncmp(rb_enc_name(enc), "UTF-16", 6) ? 1 : 2; }
+int rb_enc_str_asciionly_p(VALUE v) { return rb_enc_str_asciicompat_p(v) && rb_enc_str_coderange(v) == ENC_CODERANGE_7BIT; }
+int rb_enc_str_asciicompat_p(VALUE v) { return rb_enc_asciicompat(rb_enc_get(v)); }
+int rb_enc_mbminlen(rb_encoding *enc) {
+  const char *name = rb_enc_name(enc);
+  const size_t n = strlen(name);
+  if (strncmp(name, "UTF-", 4) || n != 8) return 1; /* the ones with a byte order: UTF-16LE */
+  return name[4] == '1' ? 2 : 4;
+}
+/* of two Strings, as rb_enc_compatible chooses */
 rb_encoding *rb_enc_compatible(VALUE a, VALUE b) {
   rb_encoding *ea = rb_enc_get(a), *eb = rb_enc_get(b);
-  if (!ea || !eb) return NULL;
-  if (ea == eb || rb_enc_str_asciionly_p(b)) return ea;
+  if (!ea || !eb || ea == eb) return ea == eb ? ea : NULL;
+  if (RB_TYPE_P(b, T_STRING) && RSTRING_LEN(b) == 0) return ea;
+  if (RB_TYPE_P(a, T_STRING) && RSTRING_LEN(a) == 0) return rb_enc_asciicompat(ea) && rb_enc_str_asciionly_p(b) ? ea : eb;
+  if (!rb_enc_asciicompat(ea) || !rb_enc_asciicompat(eb)) return NULL;
+  if (rb_enc_str_asciionly_p(b)) return ea;
   return rb_enc_str_asciionly_p(a) ? eb : NULL;
 }
+extern void sp_str_enc_incompatible_modes(int, int);
 rb_encoding *rb_enc_check(VALUE a, VALUE b) {
   rb_encoding *enc = rb_enc_compatible(a, b);
   if (!rb_enc_get(a) || !rb_enc_get(b)) rb_raise(rb_eTypeError, "expected a String");
-  if (!enc)
-    rb_raise(rb_eEncCompatError, "incompatible character encodings: %s and %s", rb_enc_name(rb_enc_get(a)), rb_enc_name(rb_enc_get(b)));
+  if (!enc) sp_str_enc_incompatible_modes(sp_encoding_mode_of_name(rb_enc_name(rb_enc_get(a))), sp_encoding_mode_of_name(rb_enc_name(rb_enc_get(b))));
   return enc;
 }
 void rb_enc_copy(VALUE to, VALUE from) { rb_enc_associate(to, rb_enc_get(from)); }

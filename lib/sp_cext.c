@@ -644,11 +644,14 @@ void sp_cext_data_scan(void *object) {
 }
 void sp_cext_data_finalize(void *object) {
     sp_cext_data *wrapper = object;
-    if (!wrapper->cext_data || !wrapper->cext_type) return;
-    RUBY_DATA_FUNC fn = wrapper->cext_type->function.dfree;
-    if (fn == RUBY_TYPED_DEFAULT_FREE) free(wrapper->cext_data);
+    const rb_data_type_t *type = wrapper->cext_type;
+    if (!type) return;
+    RUBY_DATA_FUNC fn = type->function.dfree;
+    if (!wrapper->cext_data) ;
+    else if (fn == RUBY_TYPED_DEFAULT_FREE) free(wrapper->cext_data);
     else if (fn) fn(wrapper->cext_data);
     wrapper->cext_data = NULL;
+    if (type->flags & SP_CEXT_TYPE_OWN) { wrapper->cext_type = NULL; free((void *)(uintptr_t)type); }
 }
 sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *type) {
     /* No GC allocation is permitted between allocation and publication into

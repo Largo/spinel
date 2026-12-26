@@ -28,6 +28,17 @@ VALUE rb_data_object_zalloc(VALUE, size_t, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
     VALUE sp_dm_ = rb_data_object_zalloc((klass), sizeof(type), (RUBY_DATA_FUNC)(mark), (RUBY_DATA_FUNC)(free)); \
     (ptr) = (type *)DATA_PTR(sp_dm_); sp_dm_; })
 #define Data_Get_Struct(object, type, ptr) ((ptr) = (type *)DATA_PTR(object))
+/* RDATA(object)->dmark and ->dfree, read or assigned: this object's own from
+ * then on. ->data is as of the RDATA(); it is changed through DATA_PTR. (The
+ * members up to dfree and data stand where rb_data_type_t has them.) */
+struct RData {
+    const char *sp_name;
+    RUBY_DATA_FUNC dmark, dfree;
+    void *sp_reserved[4];
+    void *const data;
+};
+struct RData *sp_cext_rdata(VALUE);
+#define RDATA(v) sp_cext_rdata((VALUE)(v))
 
 #define ALLOCA_N(type, n) ((type *)__builtin_alloca(sizeof(type) * (size_t)(n)))
 #define ALLOCV_N RB_ALLOCV_N
@@ -242,7 +253,9 @@ rb_encoding *rb_enc_check(VALUE, VALUE);
 void rb_enc_copy(VALUE, VALUE);
 int rb_enc_str_asciionly_p(VALUE);
 int rb_enc_str_asciicompat_p(VALUE);
-#define rb_enc_asciicompat(enc) (rb_enc_mbminlen(enc) == 1)
+int sp_cext_enc_asciicompat(rb_encoding *);
+VALUE sp_cext_str_encode(VALUE, rb_encoding *, rb_encoding *);
+#define rb_enc_asciicompat(enc) sp_cext_enc_asciicompat(enc)
 int rb_enc_mbminlen(rb_encoding *);
 VALUE rb_obj_encoding(VALUE);
 VALUE rb_enc_symname_p(const char *, rb_encoding *);
