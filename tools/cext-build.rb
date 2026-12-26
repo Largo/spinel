@@ -113,7 +113,9 @@ module CextBuild
     File.open(target + '.lock', 'w') do |lock|
       lock.flock(File::LOCK_EX)
       artifacts = %w[complete extension.a extension_mt.a manifest.json manifest_mt.json]
-      artifacts << File.join('load', recipe.fetch('require') + '.rb')
+      # `require "x"` prefers a Ruby file x.rb of any root over the extension,
+      # and `require "x.so"` is the extension only, as with CRuby's own x.so.
+      artifacts << File.join('load', recipe.fetch('require') + '.so.rb')
       complete = artifacts.all? { |name| File.file?(File.join(target, name)) }
       complete &&= File.read(File.join(target, 'complete')).strip == key
       unless complete
@@ -145,7 +147,7 @@ module CextBuild
           end
           File.write(File.join(scratch, 'manifest.json'), JSON.pretty_generate(plain) + "\n")
           File.write(File.join(scratch, 'declarations.rb'), CextRecord.render(plain))
-          loader = File.join(scratch, 'load', recipe.fetch('require') + '.rb')
+          loader = File.join(scratch, 'load', recipe.fetch('require') + '.so.rb')
           FileUtils.mkdir_p(File.dirname(loader))
           FileUtils.cp(File.join(scratch, 'declarations.rb'), loader)
           File.write(File.join(scratch, 'complete'), key + "\n")
@@ -180,7 +182,7 @@ module CextBuild
       FileUtils.mkdir_p(File.dirname(loader))
       archive = Pathname.new(File.join(out, name + '.a')).relative_path_from(Pathname.new(File.dirname(loader))).to_s
       libs = recipe.fetch('libs').select { |l| l.start_with?('-l') }.map { |l| l.delete_prefix('-l') }.join(';')
-      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.rb'))
+      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.so.rb'))
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)
     end

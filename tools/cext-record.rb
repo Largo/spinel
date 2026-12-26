@@ -912,9 +912,12 @@ module CextRecord
       exe = File.join(dir, "record")
       archive = File.join(dir, "libspinel_cext_rec.a")
       command("ar", "rcs", archive, rec)
+      # From an archive, as the program links them: a source with a main of its own (rdiscount's mktags.c) stays out of both.
+      extension = File.join(dir, "libextension.a")
+      command("ar", "rcs", extension, *record_objects)
       # (main in C, linked by the C++ driver where a source is C++: that one adds the runtime)
       command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", main, "-o", File.join(dir, "main.o"))
-      command(*(cxx ? cxx_compiler(compiler) : compiler), File.join(dir, "main.o"), *record_objects, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      command(*(cxx ? cxx_compiler(compiler) : compiler), File.join(dir, "main.o"), extension, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
