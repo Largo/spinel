@@ -19,6 +19,8 @@ const char *sp_exc_cur_cls(void);
 const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *, const char *, void *);
+sp_RbVal sp_raise_nomethod(const char *);
+const char *sp_nomethod_msg_args(const char *, sp_RbVal, sp_int, sp_RbVal *);
 /* The nonlocal exit that reached a C frame's sp_exc_arm: taken before the
  * frame is disarmed, and passed on once the frame has put its state back. A
  * throw or break unwinding through C resumes; a raise is raised again. */
@@ -1732,7 +1734,13 @@ VALUE sp_cext_apply(VALUE (*fn)(ANYARGS), int arity, VALUE recv, int argc, VALUE
     default: rb_raise(rb_eArgError, "unsupported C method arity");
     }
 }
+void sp_cext_undefined(const sp_cext_extension *ext,int slot,sp_RbVal self,int argc,sp_RbVal *args) {
+    const char *name="method";
+    for(size_t i=0;i<ext->late_count;i++)if(ext->late[i].slot==slot)name=ext->late[i].name;
+    sp_raise_nomethod(sp_nomethod_msg_args(name,self,argc,args));
+}
 sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
+    if (SP_UNLIKELY(!ext->functions[slot])) sp_cext_undefined(ext, slot, self, args ? (int)args->len : 0, args ? args->data : NULL);
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
     const int body_roots = sp_gc_nroots;
     /* takes the lock, forgets a finished rescue's rb_errinfo() (sqlite3's
@@ -1760,8 +1768,6 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     }
     VALUE recv = sp_cext_value_borrowed(self), result = Qnil;
     VALUE (*fn)(ANYARGS) = ext->functions[slot];
-    /* (one C defines later on, define_late, reached by a call the program does not hold back until then) */
-    if (SP_UNLIKELY(!fn)) rb_raise(rb_eNoMethodError, "undefined method: the C extension has not defined it yet");
     result = sp_cext_apply(fn, arity, recv, argc, argv, arity == -2 ? sp_cext_value_borrowed(sp_box_poly_array(args)) : Qnil);
     sp_RbVal value = sp_cext_rbval_fast(result);
     sp_cext_call_leave(&call);

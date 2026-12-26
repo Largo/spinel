@@ -11,6 +11,8 @@ static VALUE label(int argc, VALUE *argv, VALUE self) {
 }
 static VALUE fail(VALUE self) { (void)self; rb_raise(error_class, "from %s", "the layer"); return Qnil; }
 static VALUE block(VALUE self) { return rb_yield(self); }
+static VALUE none(VALUE self) { return rb_funcall(self, rb_intern("name"), 0); }
+static VALUE pair(VALUE self, VALUE a, VALUE b) { (void)self; return rb_ary_new_from_args(2, b, a); }
 static void on_objects(VALUE klass) { rb_define_method(klass, "late_label", label, -1); }
 static VALUE layer(VALUE self) {
     (void)self;
@@ -24,6 +26,12 @@ static VALUE layer(VALUE self) {
     on_objects(rb_cString);
     on_objects(rb_cNilClass);
     rb_define_method(rb_cSymbol, "late_block", block, 0);
+    /* (on a module that is there from the start) */
+    mod = rb_const_get(rb_cObject, rb_intern("LateDefinitions"));
+    rb_define_singleton_method(mod, "none", none, 0);
+    rb_define_singleton_method(mod, "pair", pair, 2);
+    rb_define_singleton_method(mod, "any", label, -1);
+    mod = rb_const_get(rb_cObject, rb_intern("LateLayer"));
     return mod;
 }
 /* its definitions are never made: the program does not call it */

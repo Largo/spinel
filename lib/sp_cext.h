@@ -105,6 +105,8 @@ int sp_cext_const_defined_in_init(VALUE, const char *);
 int sp_cext_init_running(void);
 sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
+/* the NoMethodError of a call of a method the extension defines later on, reached before it did */
+void sp_cext_undefined(const sp_cext_extension *, int, sp_RbVal, int, sp_RbVal *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
 extern void *(*sp_cext_class_alloc_fn)(int);

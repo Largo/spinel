@@ -14,6 +14,7 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+#include "cext_bridge.h"
 #include <ctype.h>
 /* the `&.` proc call currently being emitted inside its own nil guard */
 /* g_sn_proc_node lives in g_cg.arm (codegen_internal.h) */
@@ -34303,7 +34304,16 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, " _cl%d.v[%d] = sp_cext_traced(", t, j + 1); emit_boxed(c, ev[j], b); buf_puts(b, ");");
         }
         if (held) buf_printf(b, " _cl%d.v[%d] = sp_cext_traced(_cs%d);", t, arity + 1, t);
-        buf_printf(b, " SP_GC_ROOT_FRAME(_cl%d); } sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, t, ext, t);
+        buf_printf(b, " SP_GC_ROOT_FRAME(_cl%d); } ", t);
+        /* (one C defines later on may be reached before it did, by a call the program does not hold back) */
+        if (cext_late_slot(ext, slot)) {
+          buf_printf(b, "if (SP_UNLIKELY(!_sp_cext_fns_%d[%d])) sp_cext_undefined(&_sp_cext_%d, %d, ", ext, slot, ext, slot);
+          if (held) buf_printf(b, "_cs%d", t); else emit_boxed(c, argv[2], b);
+          buf_printf(b, ", %d, ", arity);
+          for (int j = 0; j < arity; j++) { buf_puts(b, j ? ", " : "(sp_RbVal[]){"); emit_boxed(c, ev[j], b); }
+          buf_puts(b, arity ? "}); " : "NULL); ");
+        }
+        buf_printf(b, "sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, ext, t);
         emit_expr(c, argv[4], b);
         buf_printf(b, "); VALUE _cr%d = ((VALUE (*)(VALUE", t);
         for (int j = 0; j < arity; j++) buf_puts(b, ", VALUE");

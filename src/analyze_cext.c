@@ -124,6 +124,10 @@ int cext_late_count(int extension) {
   for (int i = 0; i < n_cext_late; i++) n += cext_late[i].extension == extension;
   return n;
 }
+int cext_late_slot(int extension, int slot) {
+  for (int i = 0; i < n_cext_late; i++) if (cext_late[i].extension == extension && cext_late[i].slot == slot) return 1;
+  return 0;
+}
 void emit_cext_late(int extension, Buf *b) {
   buf_printf(b, "static const sp_cext_late _sp_cext_late_%d[] = {", extension);
   for (int i = 0; i < n_cext_late; i++) {

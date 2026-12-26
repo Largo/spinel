@@ -11,6 +11,7 @@ int *cext_ivar_container_stores(Compiler *c, const char *name, int cls, int *cou
 int cext_scope(const Compiler *c, int mi);
 int cext_stub_call(Compiler *c, int id);
 int cext_late_count(int extension);
+int cext_late_slot(int extension, int slot);
 int cext_names_constant(const char *name);
 int cext_declares_class(const Compiler *c, const char *name);
 int cext_fixed_call(const Compiler *c, int mi);

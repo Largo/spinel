@@ -15,10 +15,25 @@ def labels
   attempt('Symbol') { :s.late_block { |s| [s] } }
 end
 
+module Asks
+  def self.none = LateDefinitions.none
+  def self.pair(a, b) = LateDefinitions.pair(a, b)
+  def self.any(*args) = LateDefinitions.any(*args)
+end
+
+def asks
+  attempt('none') { [Asks.none, LateDefinitions.none] }
+  attempt('pair') { [Asks.pair(1, 'x'), LateDefinitions.pair(:a, nil)] }
+  attempt('any') { [Asks.any, LateDefinitions.any(1, 2)] }
+  attempt('name of the error') { Asks.pair(1, 2) rescue [$!.name, $!.args] }
+end
+
 p LateDefinitions.early
 labels
+asks
 p LateDefinitions.layer
 labels
+asks
 attempt('twice') { [LateLayer.twice(4), LateLayer.twice("ab")] }
 attempt('fail') { LateLayer.fail }
 begin
