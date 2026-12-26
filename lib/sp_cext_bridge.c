@@ -251,10 +251,6 @@ VALUE rb_struct_new(VALUE klass, ...) {
     }
     rb_raise(rb_eNotImpError, "rb_struct_new of a class rb_struct_define did not make, or of over 15 members");
 }
-VALUE sp_cext_struct_get(VALUE value, int index) {
-    VALUE at = INT2FIX(index);
-    return rb_funcallv(value, rb_intern("[]"), 1, &at);
-}
 static void bind_function(VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");

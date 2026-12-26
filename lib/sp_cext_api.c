@@ -597,12 +597,21 @@ out:
   if (err & 1) rb_raise(rb_eRangeError, "%ld..%s%ld out of range", beg0, excl ? "." : "", end0);
   return Qnil;
 }
-VALUE rb_struct_aref(VALUE s, VALUE i) { return CALL1(s, "[]", i); }
+/* A Range is a Struct of three to C alone: its two ends and whether it leaves out the last. */
+VALUE rb_struct_aref(VALUE s, VALUE i) {
+  if (!FIXNUM_P(i) || !RTEST(rb_obj_is_kind_of(s, rb_cRange))) return CALL1(s, "[]", i);
+  long at = FIX2LONG(i);
+  if (at < -3 || at > 2)
+    rb_raise(rb_eIndexError, "offset %ld too %s for struct(size:3)", at, at < 0 ? "small" : "large");
+  if (at < 0) at += 3;
+  return at == 0 ? CALL0(s, "begin") : at == 1 ? CALL0(s, "end") : CALL0(s, "exclude_end?");
+}
+VALUE sp_cext_struct_get(VALUE s, int i) { return rb_struct_aref(s, INT2FIX(i)); }
 VALUE rb_struct_aset(VALUE s, VALUE i, VALUE v) { return CALL2(s, "[]=", i, v); }
 VALUE rb_struct_getmember(VALUE s, ID id) { return CALL1(s, "[]", ID2SYM(id)); }
 VALUE rb_struct_s_members(VALUE klass) { return CALL0(klass, "members"); }
 VALUE rb_struct_members(VALUE s) { return CALL0(s, "members"); }
-VALUE rb_struct_size(VALUE s) { return CALL0(s, "size"); }
+VALUE rb_struct_size(VALUE s) { return RTEST(rb_obj_is_kind_of(s, rb_cRange)) ? INT2FIX(3) : CALL0(s, "size"); }
 VALUE rb_reg_new_str(VALUE s, int opts) { return CALL2(rb_cRegexp, "new", s, INT2FIX(opts)); }
 VALUE rb_reg_regcomp(VALUE s) { return rb_reg_new_str(s, 0); }
 VALUE rb_reg_match(VALUE re, VALUE s) { return CALL1(re, "=~", s); }
