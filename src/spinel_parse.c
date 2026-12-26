@@ -4417,11 +4417,17 @@ static int sp_lib_lookup(const char *lib_dir, const char *lib_name, char *out, s
   /* `-I <dir>` feature roots: <root>/X.rb, else <root>/X/<last>.rb. They
      come before the pre-installed packages, so a project's package of the
      same name as a bundled one is the one a require reaches (#7207). Every
-     root is asked for X.rb first: CRuby has no other form. */
+     root is asked for X.rb first, then for a C extension X, whose
+     declarations are in X.so.rb (tools/cext-build.rb): CRuby has no other
+     form, and takes them in this order. */
   const char *last = strrchr(lib_name, '/');
   last = last ? last + 1 : lib_name;
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
     snprintf(out, n, "%s/%s.rb", sp_feature_roots[ri], lib_name);
+    if (sp_lib_file(out)) return SP_LIB_ROOT;
+  }
+  for (int ri = 0; ri < sp_feature_roots_n; ri++) {
+    snprintf(out, n, "%s/%s.so.rb", sp_feature_roots[ri], lib_name);
     if (sp_lib_file(out)) return SP_LIB_ROOT;
   }
   for (int ri = 0; ri < sp_feature_roots_n; ri++) {
