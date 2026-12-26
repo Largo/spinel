@@ -10100,6 +10100,7 @@ const char *const *object_private_method_names(void);   /* codegen_call.c */
    one in the reopened Class or Module, whose instances are classes, unless
    classes count as values too (classes). */
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+int desugar_class_eval_undefined_guards(Compiler *c);   /* analyze_desugar.c */
 static int bam_def_may_reach_builtin(Compiler *c, const char *sym, int classes) {
   for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
     const Scope *sc = &c->scopes[s];
@@ -57467,6 +57468,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_eval_block_self_param", desugar_eval_block_self_param(c));
   AN_STEP_V("desugar_const_recv_vis_words", desugar_const_recv_vis_words(c));
   AN_STEP_V("desugar_math_runtime_vis", desugar_math_runtime_vis(c));
+  AN_STEP_V("desugar_class_eval_undefined_guards", desugar_class_eval_undefined_guards(c));   /* X.class_eval do unless defined?(self.m); def m */
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));
   AN_STEP_V("desugar_class_eval_block_stmts", desugar_class_eval_block_stmts(c));   /* K.class_eval do $g = 1 end -> class K; class_eval do $g = 1 end; end */
   /* `m(&nil)` is the blockless call */
