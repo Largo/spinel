@@ -21699,7 +21699,13 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
            Thread and joins anything else */
         const char *jfn = repr_of(c, id).kind == RK_BOXED ? "sp_poly_join_v" : "sp_poly_join";
         buf_printf(b, "%s(sp_poly_ary_chk(", jfn); emit_expr(c, recv, b);
-        buf_puts(b, ", \"join\", 0), "); if (argc >= 1) emit_str_expr_nilable(c, argv[0], b); else buf_puts(b, "sp_str_empty");
+        buf_puts(b, ", \"join\", 0), ");
+        /* (a boxed separator is converted as emit_op_array_join's; where the receiver may be a Thread it may be a
+           limit, which stays as it is) */
+        if (argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED) {
+          buf_puts(b, "sp_poly_arg_str_or_null("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+        }
+        else if (argc >= 1) emit_str_expr_nilable(c, argv[0], b); else buf_puts(b, "sp_str_empty");
         buf_puts(b, ")"); return 1;
       }
       break;
