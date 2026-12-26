@@ -14201,6 +14201,89 @@ static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const cha
   return 0;
 }
 
+/* Does the load of the program run statement `id` before node `at`, whatever the run decides: is it one of a file's own or
+   of a class or module body there, no condition or method around it, and the file main's or one such a statement loads? A
+   method body stands where its def does (elab_order), a file where each of its loads does. */
+static int engine_order_before(Compiler *c, int id, int at, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int o = elab_order(c, id, at), root = at, sites = 0;
+  if (o != PROG_UNKNOWN || depth > 8) return o == PROG_BEFORE;
+  const int *par = nt_parents(nt);
+  while (par[root] >= 0) root = par[root];
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int f = nt_int(nt, ld, "target_file", -1);
+    if (f < 0 || f >= nt_nroots(nt) || nt_root(nt, f) != root) continue;
+    if (!engine_order_before(c, id, ld, depth + 1)) return 0;
+    sites++;
+  }
+  return sites > 0;
+}
+static int engine_surely_ran(Compiler *c, int id, int at, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  int root = id;
+  for (int p = par[id]; p >= 0; root = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_StatementsNode && k != NK_ProgramNode && !nt_is_class_or_mod_kind(k) &&
+        !(nt_kind(nt, root) == NK_LoadNode && k == NK_CallNode)) return 0;
+  }
+  if (depth > 8 || nt_kind(nt, root) != NK_ProgramNode || elab_order(c, id, at) == PROG_AFTER) return 0;
+  if (nt_root(nt, 0) == root) return engine_order_before(c, id, at, 0);
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int f = nt_int(nt, ld, "target_file", -1);
+    if (f > 0 && f < nt_nroots(nt) && nt_root(nt, f) == root && engine_surely_ran(c, ld, at, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* May the program take constant `leaf` away: a remove_const, called or sent, of that name or of one only the run knows? */
+static int engine_const_may_go(NodeTable *nt, const char *leaf) {
+  const int *par = nt_parents(nt);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!is_remove_const_name(nt_str(nt, id, "name"))) continue;
+    int n = 0; const int *av = nt_call_args(nt, id, &n);
+    const char *k = n == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (!k || sp_streq(k, leaf)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
+    if (!is_remove_const_name(nt_str(nt, id, "value"))) continue;
+    int call = par[id] >= 0 ? par[par[id]] : -1, n = 0;
+    const int *av = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_call_args(nt, call, &n) : NULL;
+    const char *k = n == 2 && av[0] == id ? sym_or_str_literal(nt, av[1]) : NULL;
+    if (!k || sp_streq(k, leaf)) return 1;
+  }
+  return 0;
+}
+/* Is every constant of the name one at the top level, so that a bare read of it in a module's body finds that one? */
+static int engine_only_top(NodeTable *nt, const char *name, const EngineAbsIx *ix) {
+  for (int i = ani_first(&ix->written, name); i < ix->written.n && sp_streq(ix->written.e[i].name, name); i++)
+    if (engine_lexically_nested(nt, ix->written.e[i].v)) return 0;
+  return 1;
+}
+/* `K = other unless defined?(::A::K)` (or a class there) after a class, module or constant K that A's own body gives it in
+   every run: the constant is there, and the guarded one would be a second K nothing makes. */
+static int engine_const_there(Compiler *c, int e, int path, int in, const EngineAbsIx *ix) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *leaf = nt_str(nt, path, "name");
+  const int *par = nt_parents(nt);
+  for (int i = ani_first(&ix->written, leaf); i < ix->written.n && sp_streq(ix->written.e[i].name, leaf); i++) {
+    int q = ix->written.e[i].v, v = path;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, q)) && nt_kind(nt, q) != NK_ConstantWriteNode) continue;
+    for (int own = q; v >= 0; own = par[par[own]]) {
+      int cp = nt_kind(nt, own) == NK_ConstantWriteNode ? own : nt_is_class_or_mod_kind(nt_kind(nt, own)) ? nt_ref(nt, own, "constant_path") : -1;
+      int named = cp >= 0 && nt_kind(nt, cp) != NK_ConstantPathNode && sp_streq(nt_str(nt, cp, "name"), nt_str(nt, v, "name"));
+      if (!named || par[own] < 0 || nt_kind(nt, par[own]) != NK_StatementsNode || par[par[own]] < 0) break;
+      int top = nt_kind(nt, par[par[own]]) == NK_ProgramNode, pathed = nt_kind(nt, v) == NK_ConstantPathNode;
+      int anchored = pathed || nt_int(nt, v, "root_anchored", 0);
+      v = pathed ? nt_ref(nt, v, "parent") : -1;
+      if (top != (v < 0) || (top && !anchored && engine_lexically_nested(nt, e) && !engine_only_top(nt, nt_str(nt, cp, "name"), ix))) break;
+      if (top) v = -2;
+    }
+    if (v != -2 || !engine_surely_ran(c, q, in, 0)) continue;
+    return !engine_const_may_go(nt, leaf);
+  }
+  return 0;
+}
+
 static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *x = NULL;
@@ -14329,7 +14412,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
         !is_builtin_module_name(leaf) && !is_builtin_exception_name(leaf)) {
       engine_abs_ix_ensure(c, ix);
       int inside = 0, outside = 0;
-      for (int i = ani_first(&ix->written, leaf); !outside && i < ix->written.n && sp_streq(ix->written.e[i].name, leaf); i++) {
+      for (int i = ani_first(&ix->written, leaf); i < ix->written.n && sp_streq(ix->written.e[i].name, leaf); i++) {
         int id = ix->written.e[i].v;
         const char *w = engine_written(nt, id);
         if (!w || !sp_streq(w, leaf)) continue;
@@ -14337,6 +14420,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
         else if (!engine_exclusive_arms(nt, in, id)) outside = 1;
       }
       if (inside && !outside) return 1;
+      if (inside && engine_const_there(c, e, val, in, ix)) return 0;
     }
   }
   else if (en && sp_streq(en, "const_defined?") && (nt_kind(nt, nt_ref(nt, e, "receiver")) == NK_ConstantReadNode ||
