@@ -66553,7 +66553,7 @@ static void an_private_ivar_names(Compiler *c) {
 /* `alias_method :m, :m` or `alias m m` below m's own def in one body, by which
    a gem says that something else gives m a body later on purpose: the method
    stays as it is, and the statement is dropped. Not in a program with a
-   method_added hook, which sees the alias. */
+   method_added hook, which sees the alias, or an alias_method of its own. */
 static const char *an_alias_word(const NodeTable *nt, int id) {
   NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NONE;
   return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
@@ -66583,7 +66583,7 @@ static void an_drop_self_aliases(Compiler *c) {
         hook = 0;
         NT_FOREACH_KIND(nt, NK_DefNode, d) {
           const char *dn = nt_str(nt, d, "name");
-          if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added"))) hook = 1;
+          if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added") || is_alias_method_name(dn))) hook = 1;
         }
       }
       if (hook) return;
