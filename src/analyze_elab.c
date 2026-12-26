@@ -3312,6 +3312,30 @@ static int lr_write_off_path(Compiler *c, int w, int pc) {
   }
   else if (wk == NK_ConstantWriteNode) own = elab_const_write_owner(c, w);
   else return 0;
+  /* (the record does not know the write's owner yet: the class or module whose body the write stands in, or Object) */
+  if (own < -1) {
+    const int *par = nt_parents((NodeTable *)nt);
+    int h = par[w];
+    for (; h >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, h)); h = par[h]) {
+      NodeKind k = nt_kind(nt, h);
+      if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_SingletonClassNode) return 0;
+    }
+    if (h < 0) return 1;
+    own = elab_header_class(c, h, NULL, NULL);
+    /* (a header the walk has not reached opens a class or module of its own unless its name is one of pc's chain) */
+    if (own < 0) {
+      int cp = class_def_path(nt, h);
+      const char *leaf = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      size_t ll = leaf ? strlen(leaf) : 0;
+      LoadPoint none = { -1, -1, -1 };
+      for (int k = 0; k < c->nclasses; k++) {
+        const char *kn = c->classes[k].name;
+        size_t kl = kn ? strlen(kn) : 0;
+        if ((!ll || !kl || (kl >= ll && !strcmp(kn + kl - ll, leaf))) && (k == pc || lr_in_ancestry(c, pc, 0, k, none))) return 0;
+      }
+      return 1;
+    }
+  }
   if (own == -1 || own == comp_core_class(c, CORE_OBJECT) || own == lr_core(c->lrec, CORE_OBJECT)) return 1;
   if (own < 0 || own >= c->nclasses || own == pc) return 0;
   LoadPoint none = { -1, -1, -1 };
