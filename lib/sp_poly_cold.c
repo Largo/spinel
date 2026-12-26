@@ -5857,10 +5857,11 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
 }
 
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
-  /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
-     the index, where the read answered nil (here, out of the hot path, as the
-     emitter's guard ahead of each read cost optcarrot's pixel loops) */
-  if (sp_poly_plain_obj_misses(a, "[]")) {
+  /* a bare Object.new or BasicObject.new has no #[], and a Class value that
+     came here has none of its own: the NoMethodError naming the index, where
+     the read answered nil (here, out of the hot path, as the emitter's guard
+     ahead of each read cost optcarrot's pixel loops) */
+  if (a.tag == SP_TAG_CLASS || sp_poly_plain_obj_misses(a, "[]")) {
     sp_RbVal x = sp_box_int(i);
     sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 1, &x));
   }
@@ -11480,9 +11481,10 @@ sp_int sp_poly_to_i_meth(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) sp_raise_nomethod(sp_nomethod_msg("to_i", v));
   /* IO#to_i is its file descriptor, as the typed call answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_File_fileno((sp_File *)v.v.p);
-  /* true, false, a Symbol, an Array, a Hash and a Range have no #to_i: the
-     conversion below answered 1, 0 or the Symbol's id where CRuby raises */
-  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM ||
+  /* true, false, a Symbol, a Class, an Array, a Hash and a Range have no
+     #to_i: the conversion below answered 1, 0 or the Symbol's id where CRuby
+     raises */
+  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_SYM || v.tag == SP_TAG_CLASS ||
       (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
                                v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE ||
                                v.cls_id == SP_BUILTIN_STR_RANGE)))
