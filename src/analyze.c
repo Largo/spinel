@@ -66549,6 +66549,53 @@ static void an_private_ivar_names(Compiler *c) {
     nt_node_set_str(nt, id, "name", buf);
   }
 }
+/* `alias_method :m, :m` or `alias m m` below m's own def in one body, by which
+   a gem says that something else gives m a body later on purpose: the method
+   stays as it is, and the statement is dropped. Not in a program with a
+   method_added hook, which sees the alias. */
+static const char *an_alias_word(const NodeTable *nt, int id) {
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NONE;
+  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+static void an_drop_self_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int hook = -1;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    int n = 0;
+    const int *v = nt_arr(nt, st, "body", &n);
+    for (int i = 1; i < n; i++) {
+      const char *to = NULL, *from = NULL;
+      if (nt_kind(nt, v[i]) == NK_AliasMethodNode) {
+        to = an_alias_word(nt, nt_ref(nt, v[i], "new_name"));
+        from = an_alias_word(nt, nt_ref(nt, v[i], "old_name"));
+      } else if (nt_kind(nt, v[i]) == NK_CallNode && is_alias_method_name(nt_str(nt, v[i], "name")) && nt_ref(nt, v[i], "receiver") < 0) {
+        int an = 0;
+        const int *av = nt_call_args(nt, v[i], &an);
+        if (an == 2) { to = an_alias_word(nt, av[0]); from = an_alias_word(nt, av[1]); }
+      }
+      if (!to || !from || !sp_streq(to, from)) continue;
+      int own = 0;
+      for (int k = 0; k < i && !own; k++)
+        own = nt_kind(nt, v[k]) == NK_DefNode && nt_ref(nt, v[k], "receiver") < 0 && sp_streq(nt_str(nt, v[k], "name"), to);
+      if (!own) continue;
+      if (hook < 0) {
+        hook = 0;
+        NT_FOREACH_KIND(nt, NK_DefNode, d) {
+          const char *dn = nt_str(nt, d, "name");
+          if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added"))) hook = 1;
+        }
+      }
+      if (hook) return;
+      /* (what the statement answers: alias nil, alias_method the name) */
+      const int id = v[i], called = nt_kind(nt, id) == NK_CallNode;
+      char *name = sp_xstrdup(to);
+      nt_node_reset_keep_loc(nt, id, called ? "SymbolNode" : "NilNode");
+      if (called) nt_node_set_str(nt, id, "value", name);
+      free(name);
+      v = nt_arr(nt, st, "body", &n);
+    }
+  }
+}
 void analyze_program(Compiler *c) {
   g_join_c = c;
   /* Capture source IDs before a Symbol block becomes a named call. */
@@ -66556,6 +66603,7 @@ void analyze_program(Compiler *c) {
   an_note_sent_names(c);
   exc_order_note(c);   /* (the class bodies and the queries as written) */
   an_private_ivar_names(c);
+  an_drop_self_aliases(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   (void)rt_declares_plainly(c);   /* (kept from here: the program as written) */
