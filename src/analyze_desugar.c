@@ -37511,25 +37511,38 @@ static int cdef_chain_branches(const NodeTable *nt, int top, int *out, int cap, 
   }
   return n;
 }
-/* Does every branch of one if / unless chain, the else included, hold
-   exactly one of the group's defs as a statement of its own? Then the name
-   is defined whichever way the condition goes once the body has run. */
-static int cdef_group_exhaustive(const NodeTable *nt, const CondDef *g, int ng) {
+/* Does every branch of the if / unless chain statement `top` heads, the else included, hold exactly one of the group's
+   defs as a statement of its own, or one such chain? *used: the defs found so. */
+static int cdef_chain_exhaustive(const NodeTable *nt, int top, const CondDef *g, int ng, int *used) {
   int closed = 0;
-  if (ng < 2 || g[0].top < 0) return 0;
-  for (int k = 0; k < ng; k++)
-    if (g[k].top != g[0].top || g[k].br < 0 || g[k].st != g[k].br) return 0;
   /* (as many branches as the group has defs, and one more to tell a longer chain: no fixed ceiling, which would
      read a long complete chain as an incomplete one) */
   int *br = sp_xmalloc(sizeof(int) * (size_t)(ng + 1));
-  int n = cdef_chain_branches(nt, g[0].top, br, ng + 1, &closed), ok = closed && n == ng;
+  int n = cdef_chain_branches(nt, top, br, ng + 1, &closed), ok = closed && n <= ng;
   for (int i = 0; ok && i < n; i++) {
-    int hits = 0;
+    int hits = 0, bn = 0;
     for (int k = 0; k < ng; k++) hits += g[k].br == br[i];
-    ok = hits == 1;
+    *used += hits;
+    const int *b = !hits && br[i] >= 0 ? nt_arr(nt, br[i], "body", &bn) : NULL;
+    for (int j = 0; ok && j < bn; j++) {
+      int before = *used;
+      if (!nt_is_cond_kind(nt_kind(nt, b[j]))) continue;
+      if (cdef_chain_exhaustive(nt, b[j], g, ng, used)) hits++;
+      else ok = *used == before;
+    }
+    ok = ok && hits == 1;
   }
   free(br);
   return ok;
+}
+/* Is the name defined whichever way the conditions go once the body has run: the group's defs are those of one such
+   chain? */
+static int cdef_group_exhaustive(const NodeTable *nt, const CondDef *g, int ng) {
+  int used = 0;
+  if (ng < 2 || g[0].top < 0) return 0;
+  for (int k = 0; k < ng; k++)
+    if (g[k].top != g[0].top || g[k].br < 0 || g[k].st != g[k].br) return 0;
+  return cdef_chain_exhaustive(nt, g[0].top, g, ng, &used) && used == ng;
 }
 
 /* Does class body cls reopen a builtin class (a top-level `class Array`)
