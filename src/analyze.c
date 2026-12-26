@@ -43833,7 +43833,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
                                            int **cm_cls_p, int *cm_cap_p) {
   const NodeTable *nt = c->nt;
   int *cm_cls = *cm_cls_p, cm_cap = *cm_cap_p;
-  int *caps = NULL, ncaps = -1;
+  int *caps = NULL, *cap_mi = NULL, ncaps = -1;   /* cap_mi: the method each of caps names, -1 for one that shifts its arguments */
   int changed = 0;
   /* A PARAMETER bound from such a value carries nil into the callee,
      where boxing it (`other.inspect`, `x == other`) has the same problem the
@@ -44014,18 +44014,27 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         for (int i = 0; i < n && !nilable; i++)
           nilable = nt_kind(nt, args[i]) == NK_KeywordHashNode || nullable_int_value(c, args[i]);
         if (!nilable) continue;
-        if (ncaps < 0) caps = method_caps_boxed(c, &ncaps);
-        nmn = ncaps;
+        /* (each capture's method is looked up once: asked for every such call, the lookups were minutes of a program
+           with many captures and many boxed calls) */
+        if (ncaps < 0) {
+          caps = method_caps_boxed(c, &ncaps);
+          cap_mi = sp_xmalloc(sizeof(int) * (size_t)(ncaps > 0 ? ncaps : 1));
+          for (int j = 0; j < ncaps; j++) {
+            cap_mi[j] = method_obj_target_mi(c, caps[j]);
+            if (cap_mi[j] >= 0 && method_call_param_shift(c, caps[j], cap_mi[j])) cap_mi[j] = -1;
+          }
+        }
+        for (int j = 0; j < ncaps; j++)
+          if (cap_mi[j] >= 0 && method_takes_call_args(c, &c->scopes[cap_mi[j]], id))
+            changed |= mark_nullable_params_of_call(c, id, cap_mi[j]);
+        continue;
       }
       for (int j = 0; j < nmn; j++) {
-        int mn = boxed ? caps[j] : mns[j];
+        int mn = mns[j];
         int tmi = method_obj_target_mi(c, mn);
         if (tmi < 0) continue;
-        if (!method_call_param_shift(c, mn, tmi)) {
-          if (!boxed || method_takes_call_args(c, &c->scopes[tmi], id))
-            changed |= mark_nullable_params_of_call(c, id, tmi);
-        }
-        else if (!boxed && nt_ref(nt, mn, "receiver") >= 0) {
+        if (!method_call_param_shift(c, mn, tmi)) changed |= mark_nullable_params_of_call(c, id, tmi);
+        else if (nt_ref(nt, mn, "receiver") >= 0) {
           /* a builtin's wrapper takes the Method's receiver first, then what
              the call passes (`floats.method(:push).call(nil_or_float)`) */
           int n; const int *args = nt_call_args(nt, id, &n);
@@ -44039,7 +44048,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
       free(mns);
     }
   }
-  free(caps);
+  free(caps); free(cap_mi);
   /* ... and a Thread.new block's Integer or Float parameter takes the nil
      its argument can be */
   changed |= mark_nullable_thread_params(c);

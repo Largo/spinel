@@ -11986,6 +11986,9 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
   int ncalls = cvb_cache.ncalls, ndef = cvb_cache.ndef;
   const int *calls = cvb_cache.calls, *defv = cvb_cache.defv;
   elab_hold(c, 1);
+  /* (nor is the index of the variables' sites built again for each split, as in desugar_missing_method_calls) */
+  c->an.vsite_hold = 1;
+  c->an.vsite_hold_ready = 0;
   for (int ci = 0; ci < ncalls; ci++) {
     int id = calls[ci];
     int sp = (int)nt_int(nt, id, "cvb_split", 0);
@@ -12006,6 +12009,8 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     if (is_def) continue;
     if (cvb_split(c, id, nm, cvb_cache.bval, cnb)) changed = 1;
   }
+  c->an.vsite_hold = 0;
+  c->an.vsite_hold_ready = 0;
   elab_hold(c, 0);
   return changed;
 }
