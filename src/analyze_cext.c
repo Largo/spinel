@@ -460,7 +460,11 @@ void desugar_cext_decls(Compiler *c) {
         buf_printf(&b, "def __cext_dispatch_%d(r", idx);
         if (named) buf_puts(&b, ", name");
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
-        buf_puts(&b, takes_block ? ", &block)\n__cext_box(block)\n__cext_box(" : ")\n__cext_box(");
+        /* an `initialize` of the program is compiled to return nothing: sent
+         * for its effect, as rb_obj_call_init asks for it, it answers nil */
+        const int effect = sp_streq(key, "initialize") && (kind == CEXT_SEND || kind == CEXT_SEND_KW || kind == CEXT_SPREAD);
+        buf_puts(&b, takes_block ? ", &block)\n__cext_box(block)\n" : ")\n");
+        if (!effect) buf_puts(&b, "__cext_box(");
         const char *const blk = takes_block ? ", &block" : "";
         if (kind == CEXT_ALLOCATE) {
           /* A blank instance, with no arguments or forwarded block. */
@@ -496,7 +500,7 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
         else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
         else buf_printf(&b, "begin\n%s\nend", key);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
-        buf_puts(&b, ")\nend\n");
+        buf_puts(&b, effect ? "\n__cext_box(nil)\nend\n" : ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
       } else if (sp_streq(name, "__cext_funcall_arity")) {
@@ -716,7 +720,11 @@ void register_cext_layouts(Compiler *c) {
   if (!c->n_cext_extensions) return;
   for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) {
     Scope *s = &c->scopes[mi];
-    if (nt_int(c->nt, s->def_node, "cext_stub", 0)) { s->is_ext_entry = 1; lower_constant_stub(c, mi); }
+    if (nt_int(c->nt, s->def_node, "cext_stub", 0)) {
+      s->is_ext_entry = 1; lower_constant_stub(c, mi);
+      /* (one whose send is refused, and raises where it runs, returns no less) */
+      scope_set_ret(s, TY_POLY); s->ret_rbs_seeded = 1;
+    }
     for (int p = 0; p < s->nparams; p++) {
       LocalVar *lv = scope_local(s, s->pnames[p]);
       if (lv) lv_set_type(lv, p == s->rest_idx ? TY_POLY_ARRAY : TY_POLY);
