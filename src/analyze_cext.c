@@ -77,6 +77,23 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
   free(b->p);
   memset(b, 0, sizeof(*b));
 }
+/* The builtin constants an extension's C may look up by a name it holds (__cext_constant_names) */
+static char **cext_const_names;
+static int n_cext_const_names;
+int cext_names_constant(const char *name) {
+  for (int i = 0; i < n_cext_const_names; i++) if (sp_streq(cext_const_names[i], name)) return 1;
+  return 0;
+}
+/* Does an extension define a class or module of this name, at the top level or in another? */
+int cext_declares_class(const Compiler *c, const char *name) {
+  for (int q = 0; q < c->n_cext_classes; q++) {
+    const char *path = c->cext_classes[q].path, *last = NULL;
+    if (c->cext_classes[q].extension < 0) continue;
+    for (const char *p = path; (p = strstr(p, "::")); p += 2) last = p + 2;
+    if (sp_streq(last ? last : path, name)) return 1;
+  }
+  return 0;
+}
 /* The methods an extension defines when the program calls one of its own (Oj.mimic_JSON), tools/cext-record.rb
    late_definitions: each has a def in a method that C runs at that moment, so it is there from then on. */
 typedef struct { char *owner, *name, *define; int extension, singleton, arity, slot, used; } CextLate;
@@ -360,16 +377,17 @@ void desugar_cext_decls(Compiler *c) {
         buf_printf(&b, "::%s\n", cn);
       } else if (sp_streq(name, "__cext_constant_names")) {
         /* C's strings that may name a constant: a const_get of a computed name reads the builtins the program writes
-           (cg_builtin_name_written), so those are written here */
-        buf_puts(&b, "[nil");
+           (cg_builtin_name_written), and these count as written */
+        buf_puts(&b, "nil");
         for (int m = 0; m < ac; m++) {
           char segs[256]; snprintf(segs, sizeof segs, "%s", text(c, site, av[m]));
           for (char *s = segs, *next; s; s = next) {
             if ((next = strstr(s, "::"))) { *next = 0; next += 2; }
-            if (is_builtin_toplevel_const(s)) buf_printf(&b, ", \"%s\"", s);
+            if (!is_builtin_toplevel_const(s) || cext_names_constant(s)) continue;
+            cext_const_names = sp_xrealloc(cext_const_names, sizeof(char *) * (size_t)(n_cext_const_names + 1));
+            cext_const_names[n_cext_const_names++] = sp_xstrdup(s);
           }
         }
-        buf_puts(&b, "]");
       } else if (sp_streq(name, "__cext_class") || sp_streq(name, "__cext_module")) {
         int mod = sp_streq(name, "__cext_module"); need(c, site, ac, mod ? 1 : 2);
         const char *cn = text(c, site, av[0]); path(c, site, cn);
@@ -594,8 +612,6 @@ void desugar_cext_decls(Compiler *c) {
     }
     int imported = nt->count;
     graft(c, site, &b, ext, slot, arity);
-    if (sp_streq(name, "__cext_constant_names"))
-      for (int j = imported; j < nt->count; j++) if (nt_kind(nt, j) == NK_StringNode) nt_node_set_int(nt, j, "cext_const_name", 1);
     if (sp_streq(name, "__cext_stub")) {
       nt_node_set_int(nt, site, "cext_extension", ext + 1);
       nt_node_set_int(nt, site, "cext_stub", c->n_cext_stubs);

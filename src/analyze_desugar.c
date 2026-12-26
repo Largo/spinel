@@ -6143,9 +6143,7 @@ static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
                     : k == NK_SymbolNode ? nt_str(nt, id, "value")
                     : (k == NK_ConstantReadNode || k == NK_ConstantPathNode) ? nt_str(nt, id, "name") : NULL;
       if (!t || !(t[0] >= 'A' && t[0] <= 'Z' || strstr(t, "::")) || arm_arg[id]) continue;
-      /* (and the names an extension's C holds, `__cext_constant_names`) */
-      if ((nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE) &&
-          !nt_int(nt, id, "cext_const_name", 0)) continue;
+      if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE) continue;
       for (const char *sg = t; *sg; ) {
         const char *e = strstr(sg, "::");
         size_t len = e ? (size_t)(e - sg) : strlen(sg);
@@ -6172,7 +6170,7 @@ static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
     free(arm_arg);
   }
   for (int i = 0; i < nmemo; i++) if (sp_streq(memo[i], wn)) return memo_read[i] || !is_threading_name(wn);
-  return 0;
+  return cext_names_constant(wn) && !is_threading_name(wn);
 }
 
 /* A constant a Class value's lookup does not find, `v::NAME` or
@@ -64196,6 +64194,10 @@ int desugar_missing_method_calls(Compiler *c) {
       while (d >= 0 && d < n0 && (nt_kind(nt, d) == NK_StatementsNode || nt_kind(nt, d) == NK_ParenthesesNode)) d = parent[d];
       if (d >= 0 && d < n0 && nt_kind(nt, d) == NK_DefinedNode) continue; }
     { int arm0; if (nt_int(nt, id, "dyn_arm", 0) && parent && dsend_arm_owner(c, parent, pmax, id, &arm0) == -2) continue; }
+    /* (an arm of a const_get or const_defined? of a run-time name: that call is split, and its default finds the arm by
+       the arm's own argument) */
+    if (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "dyn_name") &&
+        (sp_streq(nm, "const_defined?") || sp_streq(nm, "const_get"))) continue;
     /* a name every object answers: no class the receiver can be misses it,
        so there is nothing to split. Asked once here: asked of each class in
        turn below (mm_answers), after that class's own lookup, it was a fifth
