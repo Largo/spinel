@@ -46321,6 +46321,41 @@ static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, int r
   return bx_copy_self_free(c, copy) ? cls : NULL;
 }
 
+/* Give call `id`, rewritten onto a method's copy, its receiver, name and
+   arguments back. */
+static void bx_put_back(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int rn; const int *rv = nt_call_args(nt, id, &rn);
+  int recv = rv[0], args = (int)nt_int(nt, id, "bx_args", -1), wn = 0;
+  const int *wv = args >= 0 ? nt_arr(nt, args, "arguments", &wn) : NULL;
+  /* (a clone of the rewritten call names its original's argument list: it goes back onto one of its own) */
+  if (wn > 0 && (rn < 2 || wv[0] != rv[1])) {
+    int base = nt->count;
+    int *own = sp_xmalloc(sizeof *own * (size_t)rn);
+    memcpy(own, rv + 1, sizeof *own * (size_t)(rn - 1));
+    args = nt_new_node(nt, "ArgumentsNode");
+    nt_node_set_arr(nt, args, "arguments", own, rn - 1);
+    free(own);
+    comp_stamp_new_scope(c, base, c->nscope[id]);
+  }
+  nt_node_set_ref(nt, id, "receiver", recv);
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_node_set_str(nt, id, "name", nt_str(nt, id, "bx_name"));
+  nt_pass_flag_clear(nt, id, NT_PF_BX_DONE);
+}
+static int bx_rewritten(const NodeTable *nt, int id) {
+  int rn;
+  return nt_pass_flag(nt, id, NT_PF_BX_DONE) && nt_call_args(nt, id, &rn) && rn >= 1;
+}
+/* The calls of a body cloned as the nodes from `base` on, whose parameters
+   are of other types than the original's: each is judged anew. Left as it
+   was, a call on a receiver that is boxed in the clone gave the copy a
+   boxed self, and the original's own calls of it were put back for good. */
+void unrewrite_cloned_scalar_calls(Compiler *c, int base) {
+  for (int id = base, n = c->nt->count; id < n; id++)
+    if (nt_kind(c->nt, id) == NK_CallNode && bx_rewritten(c->nt, id)) bx_put_back(c, id);
+}
+
 /* Call `id`, rewritten in an earlier round while its receiver was
    concrete. A parameter is typed by the calls the rounds have reached so
    far, so it can widen after (`def f(m) = m.bit_length` called with 255,
@@ -46330,20 +46365,16 @@ static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, int r
    for good. */
 static int bx_revert_widened(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!nt_pass_flag(nt, id, NT_PF_BX_DONE)) return 0;
+  if (!bx_rewritten(nt, id)) return 0;
   int bx = (int)nt_int(nt, id, "bx_container", -1);
   int rn; const int *rv = nt_call_args(nt, id, &rn);
-  if (!rv || rn < 1) return 0;
   int copy = (int)nt_int(nt, id, "bx_copy", -1);
   TyKind rt = infer_type(c, rv[0]);
   const char *bname = nt_str(nt, id, "bx_name");
   if ((bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, bname, rn - 1, copy)) ||
       bx_cmp_own_class(c, id, bx, copy, rv[0], rt, bname))
     return 0;
-  nt_node_set_ref(nt, id, "receiver", rv[0]);
-  nt_node_set_ref(nt, id, "arguments", (int)nt_int(nt, id, "bx_args", -1));
-  nt_node_set_str(nt, id, "name", nt_str(nt, id, "bx_name"));
-  nt_pass_flag_clear(nt, id, NT_PF_BX_DONE);
+  bx_put_back(c, id);
   if (copy >= 0) nt_node_set_int(nt, copy, "bx_self_rat", 0);
   nt_node_set_int(nt, id, "bx_copy", -1);
   return 1;
@@ -46367,7 +46398,10 @@ int revert_widened_builtin_scalar_calls(Compiler *c) {
 
 /* Do the arguments av[0..an) of a call fit the parameters of copy, which
    takes the receiver ahead of them? */
-static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an) {
+static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an, TyKind rt) {
+  /* a big Integer has no path but the copy of a method the program gives
+     Integer: the call of it judges its arguments, as any call does */
+  if (nt_int(nt, copy, "bx_own", 0) && (rt == TY_BIGINT || (rt == TY_POLY && nt_int(nt, copy, "bx_orig_def", 0) > 0))) return 1;
   int cpn = nt_ref(nt, copy, "parameters");
   int crn = 0; if (cpn >= 0) nt_arr(nt, cpn, "requireds", &crn);
   int con = 0; if (cpn >= 0) nt_arr(nt, cpn, "optionals", &con);
@@ -46398,16 +46432,17 @@ static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an
    emits it over the box's Bignum (emit_poly_bigint_prearm). */
 static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (bx != SP_BX_INTEGER || rt != TY_POLY || (int)nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
+  if (bx != SP_BX_INTEGER || rt != TY_POLY || nt_big_call(nt, id) >= 0) return 0;
   int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
-  if (od < 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  int block = nt_ref(nt, id, "block");
+  if (od < 0 || (block >= 0 && !nt_int(nt, copy, "bx_own", 0))) return 0;
   const char *gn = nt_str(nt, copy, "name");
   if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
   /* (ahead of the def the builtin's method answers, as in CRuby) */
   if (cplan_runs_before_def_node(c, id, od)) return 0;
   int args = nt_ref(nt, id, "arguments");
   int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  if (!bx_args_fit_copy(nt, copy, av, an)) return 0;
+  if (!bx_args_fit_copy(nt, copy, av, an, rt)) return 0;
   int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
   if (!na) return 0;
   int base = nt->count;
@@ -46424,6 +46459,9 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   nt_node_set_str(nt, call, "name", gn);
   nt_node_set_ref(nt, call, "arguments", nargs);
   nt_node_set_int(nt, call, "node_line", nt_int(nt, id, "node_line", 0));
+  /* (the dispatch's block is one proc for every arm, which this one passes on) */
+  nt_node_set_int(nt, call, "bx_big_block", block >= 0);
+  nt_node_set_int(nt, call, "bx_big_of", id);
   nt_node_set_int(nt, id, "bx_big_call", call);
   comp_stamp_new_scope(c, base, c->nscope[id]);
   return 1;
@@ -46451,7 +46489,7 @@ static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const cha
     if (od >= 0 && cplan_runs_before_def_node(c, id, od)) return 0; }
   int args = nt_ref(nt, id, "arguments");
   int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  if (!bx_args_fit_copy(nt, copy, av, an)) return 0;
+  if (!bx_args_fit_copy(nt, copy, av, an, TY_UNKNOWN)) return 0;
   static const struct { const char *cls; TyKind t; } rows[] = {
     { "Integer", TY_INT }, { "Float", TY_FLOAT }, { "String", TY_STRING }, { "Symbol", TY_SYMBOL },
     { "Time", TY_TIME }, { "Rational", TY_RATIONAL }, { "Complex", TY_COMPLEX } };
@@ -46788,7 +46826,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       TyKind at = infer_type(c, av[0]);
       if (ty_is_object(at) || ty_is_untyped(at)) continue;
     }
-    if (!bx_args_fit_copy(nt, copy, av, an)) continue;
+    if (!bx_args_fit_copy(nt, copy, av, an, rt)) continue;
     int encl = c->nscope[id];
     int base = nt->count;
     int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));

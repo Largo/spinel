@@ -1168,6 +1168,7 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
 int revert_widened_builtin_scalar_calls(Compiler *c);
+void unrewrite_cloned_scalar_calls(Compiler *c, int base);
 /* Block iterator the nested-table narrow pass keeps. each / map / zip stay
    on the typed emitter. each_with_index / reduce / inject are rewritten
    onto builtins/enumerable.rb; the copy's own each is what walks the table. */

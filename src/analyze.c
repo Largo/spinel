@@ -35591,7 +35591,14 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
+    if (!name) continue;
+    /* (the arm of a boxed receiver's dispatch that runs a method the program gives Integer on a Bignum) */
+    if (recv < 0 && nt_int(nt, id, "bx_big_block", 0)) {
+      int cm = call_target(c, id, -1, name, CT_TOP, NULL);
+      if (cm >= 0 && cm < n0 && c->scopes[cm].yields) mark[cm] = 1;
+      continue;
+    }
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
     int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
     if (tm < 0 || !c->scopes[tm].name || !anh_has(&yielding, c->scopes[tm].name)) continue;
     const CallPlan p = cplan_user_fresh(c, id);
@@ -36294,7 +36301,7 @@ int make_yield_proc_forms(Compiler *c) {
       if (keep_clone) c->scopes[src->pf_clone - 1].pf_blk_cell_only = 0;
       continue;
     }
-    int nb = cplan_clone_proc_body(c, src->body);
+    int nb_from = nt->count, nb = cplan_clone_proc_body(c, src->body);
     if (nb < 0) continue;
     comp_scope_new(c, pfname, src->def_node);
     int di = c->nscopes - 1;
@@ -36326,6 +36333,7 @@ int make_yield_proc_forms(Compiler *c) {
     src->pf_clone = di + 1;
     int ns0 = c->nscopes;
     walk_scope(c, nb, di, dst->class_id);
+    unrewrite_cloned_scalar_calls(c, nb_from);
     /* A def in the body is the source's: its version is the source def's, which the record knows and the cell writes
        the clone copies tell. The clone's copy of it is no method of the name, or it would be the class's last
        definition and stand in front of the source's whether or not either has run. */
