@@ -20,11 +20,12 @@ static VALUE keep(VALUE self, VALUE obj) {
     rb_ary_push(kept, rb_str_new_cstr("kept"));
     rb_ary_push(kept, rb_str_new_cstr("alive"));
     rb_iv_set(obj, "-kept", kept);
+    rb_iv_set(obj, "kept", rb_str_new_cstr("under another name"));
     return Qnil;
 }
 static VALUE fetch_kept(VALUE self, VALUE obj) {
     (void)self;
-    return rb_iv_get(obj, "-kept");
+    return rb_ary_new_from_args(2, rb_iv_get(obj, "-kept"), rb_iv_get(obj, "kept"));
 }
 void Init_hidden_ivars(void) {
     VALUE mod = rb_define_module("CextHidden");

@@ -488,6 +488,10 @@ VALUE rb_ary_clear(VALUE v) { return CALL0(v, "clear"); }
 VALUE rb_ary_concat(VALUE v, VALUE w) { return CALL1(v, "concat", w); }
 VALUE rb_ary_plus(VALUE v, VALUE w) { return CALL1(v, "+", w); }
 VALUE rb_ary_delete_at(VALUE v, long i) { return CALL1(v, "delete_at", LONG2NUM(i)); }
+VALUE rb_ary_aref(int argc, const VALUE *argv, VALUE v) {
+  rb_check_arity(argc, 1, 2);
+  return CALLV(v, "[]", argc, argv);
+}
 VALUE rb_ary_dup(VALUE v) { return rb_ary_subseq(v, 0, RARRAY_LEN(v)); }
 VALUE rb_ary_each(VALUE v) {
   for (long i = 0; i < RARRAY_LEN(v); i++) rb_yield(rb_ary_entry(v, i));

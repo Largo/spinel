@@ -133,8 +133,9 @@ module CextRecord
                  "rb_obj_call_init_kw" => ["initialize", 1, nil]}.freeze
   SCANNED = ["rb_class_new_instance_kw", "rb_intern", "rb_intern2", *SENDS.keys,
              *%w[rb_gv_get rb_gv_set rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string]].freeze
-  # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
-  # no Ruby code reads it, so it needs no stub.
+  # A name without the @ is a hidden ivar ("status", sqlite3's "-instances"):
+  # kept where no Ruby code reads it, so it needs no stub. As an ID, only the
+  # one that cannot name a method is known to be meant so.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
   # An ID of a name the program makes while it runs, SYM2ID of a Symbol among
   # them: a call through that ID is sent as Ruby sends a computed name, over
@@ -391,7 +392,7 @@ module CextRecord
           next
         end
         name = c_string(args[1], t)
-        ivars << name unless name.match?(HIDDEN_IVAR)
+        ivars << name if name.start_with?("@") || !name.match?(/\A-?[A-Za-z_][A-Za-z_0-9]*\z/)
       when "rb_ivar_get", "rb_ivar_set", "rb_ivar_defined"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_ivar_set" ? 3 : 2)
         name = interned(args[1])

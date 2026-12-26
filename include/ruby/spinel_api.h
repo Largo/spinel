@@ -267,6 +267,7 @@ VALUE rb_ary_clear(VALUE);
 VALUE rb_ary_concat(VALUE, VALUE);
 VALUE rb_ary_plus(VALUE, VALUE);
 VALUE rb_ary_delete_at(VALUE, long);
+VALUE rb_ary_aref(int, const VALUE *, VALUE);
 VALUE rb_ary_dup(VALUE);
 VALUE rb_ary_each(VALUE);
 VALUE rb_ary_freeze(VALUE);
@@ -342,6 +343,25 @@ VALUE sp_cext_stdio(int);
 #define rb_stdout sp_cext_stdio(1)
 #define rb_stderr sp_cext_stdio(2)
 #endif
+/* A set of file descriptors of any size: maxfd is one past the highest. */
+typedef struct { int maxfd; fd_set *fdset; } rb_fdset_t;
+void rb_fd_init(rb_fdset_t *);
+void rb_fd_term(rb_fdset_t *);
+void rb_fd_zero(rb_fdset_t *);
+void rb_fd_set(int, rb_fdset_t *);
+void rb_fd_clr(int, rb_fdset_t *);
+int rb_fd_isset(int, const rb_fdset_t *);
+void rb_fd_copy(rb_fdset_t *, const fd_set *, int);
+void rb_fd_dup(rb_fdset_t *, const rb_fdset_t *);
+int rb_fd_select(int, rb_fdset_t *, rb_fdset_t *, rb_fdset_t *, struct timeval *);
+int rb_thread_fd_select(int, rb_fdset_t *, rb_fdset_t *, rb_fdset_t *, struct timeval *);
+static inline fd_set *rb_fd_ptr(const rb_fdset_t *f) { return f->fdset; }
+static inline int rb_fd_max(const rb_fdset_t *f) { return f->maxfd; }
+#define rb_fd_ptr rb_fd_ptr
+#define rb_fd_max rb_fd_max
+int rb_wait_for_single_fd(int, int, struct timeval *);
+int rb_thread_wait_fd(int);
+int rb_thread_fd_writable(int);
 VALUE rb_thread_current(void);
 VALUE rb_thread_local_aref(VALUE, ID);
 VALUE rb_thread_local_aset(VALUE, ID, VALUE);

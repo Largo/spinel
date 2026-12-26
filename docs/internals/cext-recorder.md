@@ -129,7 +129,7 @@ aliases, attributes, include/extend and shared string identity.
 Added for sqlite3 and racc/cparse (#7210's closing conditions):
 
 - **Hidden instance variables.** `rb_iv_get` / `rb_iv_set` of a literal name
-  without the `@` (`"-instances"`, CRuby's convention for an ivar no Ruby
+  without the `@` (`"status"`, or `"-instances"` for an ivar no Ruby
   code reaches), and `rb_ivar_defined(obj, rb_intern("-name"))`, are
   accepted by the scanner and need no stub: the bridge keeps the value in a
   table of the object's own beside its Ruby ivars (sp_ivtbl_hidden_put),
