@@ -2,6 +2,7 @@
 #include "ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/thread.h"
+#include "ruby/util.h"
 #include "recorder.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -611,3 +612,5 @@ void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
     (void)fn; (void)data; (void)ubf; (void)ubf_data;
     DENIED("rb_thread_call_without_gvl");
 }
+const char ruby_hexdigits[]=SP_CEXT_HEXDIGITS;
+const signed char ruby_digit36_to_number_table[]=SP_CEXT_DIGITS;

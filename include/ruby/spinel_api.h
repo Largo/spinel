@@ -36,6 +36,15 @@ VALUE rb_data_object_zalloc(VALUE, size_t, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
 #define MEMZERO(p, type, n) memset((p), 0, sizeof(type) * (size_t)(n))
 #define MEMCMP(a, b, type, n) memcmp((a), (b), sizeof(type) * (size_t)(n))
 char *ruby_strdup(const char *);
+void ruby_malloc_size_overflow(size_t, size_t) __attribute__((noreturn));
+#define rb_strlen_lit(str) (sizeof(str "") - 1)
+#define RUBY_EXTERN extern
+/* an extension's own Init in two halves, one per VM in CRuby */
+#define InitVM(ext) do { void InitVM_##ext(void); InitVM_##ext(); } while (0)
+/* checked by CRuby built with RUBY_DEBUG alone */
+#ifndef RUBY_ASSERT
+#define RUBY_ASSERT(...) ((void)0)
+#endif
 void rb_gc(void);
 void rb_gc_mark_maybe(VALUE);
 void rb_gc_adjust_memory_usage(ssize_t);
@@ -243,6 +252,7 @@ static inline int rb_tolower(int c) { return rb_isupper(c) ? c + 32 : c; }
 static inline int rb_toupper(int c) { return rb_islower(c) ? c - 32 : c; }
 #define ISSPACE(c) rb_isspace((unsigned char)(c))
 #define ISALPHA(c) rb_isalpha((unsigned char)(c))
+static inline int rb_isxdigit(int c) { return rb_isdigit(c) || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'); }
 #define ISDIGIT(c) rb_isdigit((unsigned char)(c))
 #define ISALNUM(c) rb_isalnum((unsigned char)(c))
 #define ISUPPER(c) rb_isupper((unsigned char)(c))
@@ -250,6 +260,7 @@ static inline int rb_toupper(int c) { return rb_islower(c) ? c - 32 : c; }
 #define TOLOWER(c) rb_tolower((unsigned char)(c))
 #define TOUPPER(c) rb_toupper((unsigned char)(c))
 #define STRCASECMP strcasecmp
+#define ISXDIGIT(c) rb_isxdigit((unsigned char)(c))
 #define STRNCASECMP strncasecmp
 
 /* Arrays, Hashes and Ranges */

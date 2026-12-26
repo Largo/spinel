@@ -12,8 +12,12 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
+#include "sp_fiber.h"
+#include "sp_core.h"
 #include <ruby/thread.h>
+#include <ruby/util.h>
 #include <limits.h>
+sp_Bigint *sp_bigint_new_str(const char *, int);
 
 #define CALLV(v, name, argc, argv) sp_cext_send((v), (name), (argc), (argv), NULL)
 #define CALLVB(v, name, argc, argv, block) sp_cext_send((v), (name), (argc), (argv), (block))
@@ -329,7 +333,23 @@ ID rb_intern_str(VALUE v) { return SYM2ID(rb_str_intern(v)); }
 ID rb_check_id(volatile VALUE *v) { return rb_to_id(*v); }
 VALUE rb_uint2inum(uintptr_t n) { return ULL2NUM(n); }
 VALUE rb_int2inum(intptr_t n) { return LL2NUM(n); }
+/* An Integer of any size, where to_i and Integer() of a program without promotion raise past 64 bits: here the value is a
+   boxed one in any case. */
 VALUE rb_int2big(intptr_t n) { return LL2NUM(n); }
+  const char *s = sp_cext_string_cstr(v), *end;
+  intptr_t radix = base < 0 ? -base : base;
+  if (sp_str_int_overflows(s, radix)) {
+    char *digits = sp_int_digits_dup(s, &radix, &end);
+    if (!digits) rb_raise(rb_eNoMemError, "failed to allocate memory");
+    while (*end && strchr(" \t\n\v\f\r", *end)) end++;
+    if (strict && end != s + RSTRING_LEN(v)) {
+      free(digits);
+      rb_raise(rb_eArgError, "invalid value for Integer(): %" PRIsVALUE, rb_inspect(v));
+    }
+    sp_Bigint *big = sp_bigint_new_str(digits, (int)radix);
+    free(digits);
+    return sp_cext_value(sp_box_bigint(big));
+  }
 VALUE rb_uint2big(uintptr_t n) { return ULL2NUM(n); }
 VALUE rb_big_norm(VALUE v) { return v; }
 VALUE rb_str_to_inum(VALUE v, int base, int strict) {
@@ -903,29 +923,138 @@ st_index_t rb_memhash(const void *p, long len) {
   for (long i = 0; i < len; i++) h = (h ^ ((const unsigned char *)p)[i]) * 1099511628211ull;
   return (st_index_t)h;
 }
-/* words of wordsize bytes; INTEGER_PACK_NEGATIVE gives the sign of a
-   magnitude, INTEGER_PACK_2COMP reads a two's complement */
-VALUE rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
-  if (nails) rb_raise(rb_eNotImpError, "rb_integer_unpack does not support nail bits");
-  const unsigned char *in = words;
-  const size_t total = numwords * wordsize;
+void ruby_malloc_size_overflow(size_t count, size_t elsize) {
+  rb_raise(rb_eArgError, "malloc: possible integer overflow (%zu*%zu)", count, elsize);
+}
+
+/* whether a recursion of the extension's own is about to run out of stack */
+int ruby_stack_check(void) { return sp_stack_headroom_low(); }
+
+/* ---- ruby/util.h: digits ---- */
+
+const char ruby_hexdigits[] = SP_CEXT_HEXDIGITS;
+const signed char ruby_digit36_to_number_table[] = SP_CEXT_DIGITS;
+_Static_assert(sizeof ruby_digit36_to_number_table == 256, "one entry for each byte");
+unsigned long ruby_scan_digits(const char *p, ssize_t len, int base, size_t *retlen, int *overflow) {
+  const char *const start = p;
+  unsigned long n = 0;
+  *overflow = 0;
+  for (; len; p++) {
+    const int d = ruby_digit36_to_number_table[(unsigned char)*p];
+    if (d < 0 || d >= base) break;
+    if (__builtin_mul_overflow(n, (unsigned long)base, &n)) *overflow = 1;
+    if (__builtin_add_overflow(n, (unsigned long)d, &n)) *overflow = 1;
+    if (len > 0) len--;
+  }
+  *retlen = (size_t)(p - start);
+  return n;
+}
+static unsigned long scan_bits(const char *p, size_t len, int bits, size_t *retlen) {
+  const char *const start = p;
+  unsigned long n = 0;
+  for (; len; p++, len--) {
+    const int d = ruby_digit36_to_number_table[(unsigned char)*p];
+    if (d < 0 || d >= 1 << bits) break;
+    n = n << bits | (unsigned long)d;
+  }
+  *retlen = (size_t)(p - start);
+  return n;
+}
+unsigned long ruby_scan_oct(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 3, retlen); }
+unsigned long ruby_scan_hex(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 4, retlen); }
+double ruby_strtod(const char *p, char **end) { return strtod(p, end); }
+
+static void check_word_format(size_t numwords, size_t wordsize, size_t nails, int flags) {
+  const int words = flags & (INTEGER_PACK_MSWORD_FIRST | INTEGER_PACK_LSWORD_FIRST);
+  const int bytes = flags & (INTEGER_PACK_MSBYTE_FIRST | INTEGER_PACK_LSBYTE_FIRST | INTEGER_PACK_NATIVE_BYTE_ORDER);
+  if (nails) rb_raise(rb_eNotImpError, "nail bits are not supported");
+  if (!words && numwords > 1) rb_raise(rb_eArgError, "word order not specified");
+  if (words & (words - 1)) rb_raise(rb_eArgError, "unexpected word order");
+  if (!bytes && wordsize > 1) rb_raise(rb_eArgError, "byte order not specified");
+  if (bytes & (bytes - 1)) rb_raise(rb_eArgError, "unexpected byte order");
+  if (!wordsize) rb_raise(rb_eArgError, "invalid wordsize 0");
+}
+/* where the byte of this place (the lowest 0) stands among the words */
+static size_t word_byte(size_t place, size_t numwords, size_t wordsize, int flags) {
+  const size_t word = place / wordsize, byte = place % wordsize;
   const int low_word = !(flags & INTEGER_PACK_MSWORD_FIRST), native = (flags & INTEGER_PACK_NATIVE_BYTE_ORDER) != 0;
   const int low_byte = native ? *(const char *)&(const int){ 1 } : !(flags & INTEGER_PACK_MSBYTE_FIRST);
-  VALUE v = INT2FIX(0);
-  const VALUE shift = INT2FIX(8);
-  unsigned char top = 0;
-  for (size_t i = total; i-- > 0;) {   /* i: the place of the byte, the lowest 0 */
-    const size_t word = i / wordsize, byte = i % wordsize;
-    const unsigned char b = in[(low_word ? word : numwords - 1 - word) * wordsize + (low_byte ? byte : wordsize - 1 - byte)];
-    if (i == total - 1) top = b;
-    if (FIXNUM_P(v) && FIX2LONG(v) <= RUBY_FIXNUM_MAX >> 8) v = INT2FIX(FIX2LONG(v) << 8 | b);
-    else v = CALL1(CALL1(v, "<<", shift), "|", INT2FIX(b));
+  return (low_word ? word : numwords - 1 - word) * wordsize + (low_byte ? byte : wordsize - 1 - byte);
+}
+/* The magnitude, or the two's complement, in numwords words. The answer is the sign, and twice it when the magnitude does
+   not fit; a negative number in two's complement fits down to minus two to the bits, as CRuby counts. */
+int rb_integer_pack(VALUE v, void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
+  v = rb_to_int(v);
+  check_word_format(numwords, wordsize, nails, flags);
+  const size_t total = numwords * wordsize;
+  unsigned char *const out = words;
+  char small[2 * sizeof(long) + 1];
+  const char *digits = small;
+  int negative;
+  if (FIXNUM_P(v)) {
+    negative = FIX2LONG(v) < 0;
+    snprintf(small, sizeof small, "%lx", negative ? 0ul - (unsigned long)FIX2LONG(v) : (unsigned long)FIX2LONG(v));
   }
-  if ((flags & INTEGER_PACK_2COMP) && (top & 0x80)) return CALL1(v, "-", CALL1(INT2FIX(1), "<<", SIZET2NUM(total * 8)));
-  return flags & INTEGER_PACK_NEGATIVE ? CALL0(v, "-@") : v;
+  else {
+    v = CALL1(v, "to_s", INT2FIX(16));
+    digits = sp_cext_string_cstr(v);
+    negative = *digits == '-';
+    digits += negative;
+  }
+  if (!strcmp(digits, "0")) { memset(out, 0, total); return 0; }
+  /* carry: the 1 of the two's complement, past the last byte where the bytes are all zeros */
+  const int complement = negative && (flags & INTEGER_PACK_2COMP);
+  int carry = complement;
+  size_t left = strlen(digits);
+#define DIGIT() (left ? ruby_digit36_to_number_table[(unsigned char)digits[--left]] : 0)
+  for (size_t i = 0; i < total; i++) {
+    int b = DIGIT();
+    b |= DIGIT() << 4;
+    if (complement) { b = (b ^ 0xff) + carry; carry = b >> 8; b &= 0xff; }
+    out[word_byte(i, numwords, wordsize, flags)] = (unsigned char)b;
+  }
+#undef DIGIT
+  const int fits = !left || (carry && left == 1 && *digits == '1');
+  RB_GC_GUARD(v);
+  return (negative ? -1 : 1) * (fits ? 1 : 2);
+}
+/* Read as INTEGER_PACK_2COMP's two's complement, whose top bit, or INTEGER_PACK_NEGATIVE, says that the bits above are
+   ones; else as a magnitude, with INTEGER_PACK_NEGATIVE for its sign. */
+VALUE rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
+  check_word_format(numwords, wordsize, nails, flags);
+  const unsigned char *const in = words;
+  const size_t total = numwords * wordsize;
+#define BYTE(place) in[word_byte((place), numwords, wordsize, flags)]
+  const int two = (flags & INTEGER_PACK_2COMP) != 0;
+  const int negative = (flags & INTEGER_PACK_NEGATIVE) || (two && total && BYTE(total - 1) & 0x80);
+  int carry = two && negative;
+  char *const text = malloc(2 * total + 3);   /* a sign, the 1 of a carry, the digits */
+  if (!text) rb_raise(rb_eNoMemError, "failed to allocate memory");
+  char *p = text + 2 * total + 2;
+  *p = 0;
+  for (size_t i = 0; i < total; i++) {
+    int b = BYTE(i);
+    if (two && negative) { b = (b ^ 0xff) + carry; carry = b >> 8; }
+    *--p = ruby_hexdigits[b & 15];
+    *--p = ruby_hexdigits[b >> 4 & 15];
+  }
+#undef BYTE
+  if (carry) *--p = '1';
+  while (*p == '0') p++;
+  VALUE v;
+  const unsigned long long low = strlen(p) <= 16 ? strtoull(p, NULL, 16) : 0;
+  if (strlen(p) <= 16 && !negative) v = ULL2NUM(low);
+  else if (strlen(p) <= 16 && low <= 1ull << 63) v = LL2NUM((long long)(0 - low));
+  else {
+    if (negative) *--p = '-';
+    v = sp_cext_value(sp_box_bigint(sp_bigint_new_str(p, 16)));
+  }
+  free(text);
+  return v;
 }
 size_t rb_absint_numwords(VALUE v, size_t word_numbits, size_t *nlz_bits_ret) {
-  const size_t bits = NUM2SIZET(CALL0(CALL0(v, "abs"), "bit_length"));
+  int top;   /* the leading zeros of the first byte */
+  const size_t size = rb_absint_size(v, &top), bits = size * 8 - (size_t)top;
   const size_t n = (bits + word_numbits - 1) / word_numbits;
   if (nlz_bits_ret) *nlz_bits_ret = n * word_numbits - bits;
   return n;

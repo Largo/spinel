@@ -642,37 +642,6 @@ VALUE rb_ull2inum(unsigned long long number) {
     return sp_cext_value(sp_box_bigint(sp_bigint_add(twice,bit)));
 }
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
-/* The magnitude of an Integer as bytes, the low one first, for a pack with
- * no two's complement: the sign of the Integer, and twice that when the
- * magnitude does not fit, as CRuby answers. */
-static int integer_pack_abs(VALUE value,void *words,size_t numwords,size_t wordsize,int flags) {
-    if((flags & (INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_MSBYTE_FIRST)))
-        rb_raise(rb_eNotImpError,"rb_integer_pack supports the little endian order only");
-    (void)wordsize;
-    VALUE zero=INT2FIX(0),mask=LL2NUM(0xffffffffLL),shift=INT2FIX(32);
-    int sign=RTEST(rb_funcall(value,rb_intern("<"),1,zero)) ? -1 : RTEST(rb_funcall(value,rb_intern("=="),1,zero)) ? 0 : 1;
-    VALUE rest=rb_funcall(value,rb_intern("abs"),0);
-    unsigned char *out=words;
-    size_t total=numwords*wordsize;
-    memset(out,0,total);
-    for(size_t i=0;i<total;i+=4) {
-        unsigned long long chunk=rb_num2ull(rb_funcall(rest,rb_intern("&"),1,mask));
-        for(size_t j=0;j<4 && i+j<total;j++)out[i+j]=(unsigned char)(chunk>>(8*j));
-        if(total-i<4 && (chunk>>(8*(total-i))))return sign*2;
-        rest=rb_funcall(rest,rb_intern(">>"),1,shift);
-    }
-    return RTEST(rb_funcall(rest,rb_intern("=="),1,zero)) ? sign : sign*2;
-}
-int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
-    if(sp_cext_live && !nails && !(flags & INTEGER_PACK_2COMP))return integer_pack_abs(value,words,numwords,wordsize,flags);
-    if(nails || (flags & ~(INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_LSWORD_FIRST)) ||
-       !(flags & INTEGER_PACK_2COMP) || ((flags & INTEGER_PACK_NATIVE_BYTE_ORDER)!=INTEGER_PACK_NATIVE_BYTE_ORDER) ||
-       (numwords>1 && !(flags & INTEGER_PACK_LSWORD_FIRST)))
-        rb_raise(rb_eNotImpError,"rb_integer_pack supports two's complement in the native byte order only");
-    sp_RbVal number=sp_cext_rbval(value);
-    if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));
-    return sp_cext_integer_pack(number,words,numwords,wordsize);
-}
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {
