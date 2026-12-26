@@ -25,6 +25,9 @@ int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
 void sp_cext_hash_empty(sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
+sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void (*scan)(void *));
+void *sp_cext_plain_object_tail(void *object);
+void sp_Object_scan(void *object);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
@@ -184,6 +187,9 @@ void sp_cext_sweep_handles(int full);
 void sp_cext_data_scan(void *object);
 void sp_cext_data_finalize(void *object);
 sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *type);
+/* TypedData of class Object, which has no layout of its own: a plain Object that ends in an sp_cext_data */
+sp_RbVal sp_cext_object_data_new(void);
+sp_cext_data *sp_cext_object_data(sp_RbVal object);   /* NULL: another object */
 int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *type);
 
 void sp_cext_exceptions_init(void);
