@@ -9840,6 +9840,60 @@ int desugar_called_class_lambda(Compiler *c) {
   }
   return changed;
 }
+/* ---- a def on a BasicObject.new ----
+   `NONE = BasicObject.new; def NONE.inspect = "none"`: a singleton def needs a class of the program under the object
+   (sg_single_new_write), and BasicObject is none, so the object is made of an empty class below it. The object answers
+   as before: such a class adds no method, and a BasicObject does not know its class. */
+static int bob_is_new(const NodeTable *nt, int v) {
+  int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+  if (r < 0 || !nt_str(nt, v, "name") || !sp_streq(nt_str(nt, v, "name"), "new") || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
+  return (nt_kind(nt, r) == NK_ConstantReadNode || (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) &&
+         nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "BasicObject");
+}
+int desugar_basic_object_defs(Compiler *c) {
+  static const char blank[] = "BasicObject__blank";
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, made = 0, any = 0;
+  for (int id = 0; id < n0 && !any; id++) any = bob_is_new(nt, id);
+  if (!any) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) if (class_def_name(nt, id) && sp_streq(class_def_name(nt, id), "BasicObject")) return 0;
+  for (int id = 0; id < n0; id++) {
+    static const NodeKind WK[] = { NK_ConstantWriteNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode };
+    int w = 0, defs = 0, to_a = 0;
+    for (int k = 0; k < 4 && !w; k++) w = nt_kind(nt, id) == WK[k];
+    if (!w || !bob_is_new(nt, nt_ref(nt, id, "value"))) continue;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      int r = nt_ref(nt, d, "receiver");
+      if (r < 0 || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), nt_str(nt, id, "name"))) continue;
+      defs = 1;
+      to_a |= nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "to_a");   /* (a splat's, sg_basic_to_a) */
+    }
+    if (!defs || to_a) continue;
+    int r = nt_ref(nt, nt_ref(nt, id, "value"), "receiver");
+    nt_node_reset(nt, r, "ConstantPathNode");
+    nt_node_set_str(nt, r, "name", blank);
+    nt_node_set_ref(nt, r, "parent", -1);
+    made = 1;
+  }
+  int top = made ? nt_ref(nt, nt_root(nt, 0), "statements") : -1, n = 0;
+  if (top < 0) return 0;
+  const int *st = nt_arr(nt, top, "body", &n);
+  int *nb = sp_xmalloc(sizeof(int) * ((size_t)n + 1)), first = n ? st[0] : -1, at = nt->count;
+  memcpy(nb + 1, st, sizeof(int) * (size_t)n);
+  int cls = nt_new_node(nt, "ClassNode"), cp = nt_new_node(nt, "ConstantReadNode"), sup = nt_new_node(nt, "ConstantReadNode");
+  nt_node_set_int(nt, cls, "node_line", nt_int(nt, first, "node_line", 0));
+  nt_node_set_int(nt, cls, "node_file", nt_int(nt, first, "node_file", 0));
+  nt_node_set_str(nt, cp, "name", blank);
+  nt_node_set_str(nt, sup, "name", "BasicObject");
+  nt_node_set_ref(nt, cls, "constant_path", cp);
+  nt_node_set_ref(nt, cls, "superclass", sup);
+  nt_node_set_ref(nt, cls, "body", -1);
+  nb[0] = cls;
+  nt_node_set_arr(nt, top, "body", nb, n + 1);
+  for (int j = at; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+  free(nb);
+  return 1;
+}
 /* Does n hold a def anywhere? */
 static int cvb_has_def(const NodeTable *nt, int n) {
   if (n < 0) return 0;
