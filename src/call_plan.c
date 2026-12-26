@@ -17934,11 +17934,11 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
 }
 
 static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
-  if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
-      ct_accessor_class(c, k, sym) >= 0)
-    return 0;
+  if (k < 0 || !sym) return 0;
+  /* (the hooks first: most classes have none, and every class is asked for each capture on a boxed receiver) */
   for (int i = 0; i < 2; i++)
     if (call_target(c, -1, k, hooks[i], CT_METHODS | CT_SHARED, NULL) < 0) return 0;
+  if (capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) || ct_accessor_class(c, k, sym) >= 0) return 0;
   /* (a method of the name, but for the stand-in a later include or
      prepend puts in front of none, cplan_capture_arm) */
   mtab_enter(c);   /* (the plan's own read: the captured name, on k's chain and under it) */
