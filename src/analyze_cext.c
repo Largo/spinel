@@ -275,9 +275,10 @@ void desugar_cext_decls(Compiler *c) {
         if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots++)
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
-        if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
+        int prot = sp_streq(vis, "protected") && sp_streq(scope, "instance");
+        if (!sp_streq(vis, "private") && !sp_streq(vis, "public") && !prot) unsupported_feature(c, site, "invalid C extension visibility");
         owner_open(c, site, &b, cn);
-        if (sp_streq(vis, "private") && sp_streq(scope, "instance")) buf_puts(&b, "private ");
+        if ((sp_streq(vis, "private") && sp_streq(scope, "instance")) || prot) buf_printf(&b, "%s ", vis);
         buf_printf(&b, "def %s__cext_method(", sp_streq(scope, "singleton") ? "self." : "");
         /* Fixed arguments must use ordinary arity validation; the double-underscore
          * convention exempts compiler forwarding slots from those checks. */
@@ -470,7 +471,9 @@ void desugar_cext_decls(Compiler *c) {
         if (strstr(key, "::")) unsupported_feature(c, site, "C extension constant key must be a single name");
         int idx = c->cext_extensions[ext].constants++;
         if (!sp_streq(cn, "Object")) owner_open(c, site, &b, cn);
-        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", key, ext, idx);
+        /* (END and BEGIN are words of the grammar where an assignment starts: written after it, below) */
+        const char *word = sp_streq(key, "END") || sp_streq(key, "BEGIN") ? "Cext_constant" : key;
+        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", word, ext, idx);
         if (!sp_streq(cn, "Object")) buf_puts(&b, "end\n");
       } else unsupported_feature(c, site, "unknown C extension declaration");
     }
@@ -491,6 +494,9 @@ void desugar_cext_decls(Compiler *c) {
         nt_node_set_int(nt, j, "cext_stub", c->n_cext_stubs);
       }
     }
+    if (sp_streq(name, "__cext_constant"))
+      for (int j = imported; j < nt->count; j++)
+        if (nt_kind(nt, j) == NK_ConstantWriteNode) nt_node_set_str(nt, j, "name", text(c, site, av[1]));
     if (slot >= 0) {
       const char *mn = text(c, site, av[1]);
       for (int j = imported; j < nt->count; j++)

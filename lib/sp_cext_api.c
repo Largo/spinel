@@ -726,7 +726,59 @@ SP_WEAK VALUE rb_gv_set(const char *name, VALUE v) {
 }
 VALUE sp_cext_stdio(int fd) { return fd == 0 ? RUBY0("$stdin") : fd == 1 ? RUBY0("$stdout") : RUBY0("$stderr"); }
 VALUE rb_io_write(VALUE io, VALUE s) { return CALL1(io, "write", s); }
-VALUE rb_io_puts(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "puts", argc, argv); }
+/* What an extension gives a class of its own that has a write (zstd-ruby's
+ * StreamingCompress), as well as calls: they write to any object. */
+static void io_writev(VALUE io, int argc, const VALUE *argv) {
+  if (argc > 1 && rb_obj_method_arity(io, rb_intern("write")) == 1) {
+    for (int i = 0; i < argc; i++) rb_io_write(io, argv[i]);
+    return;
+  }
+  CALLV(io, "write", argc, argv);
+}
+struct puts_outer { VALUE list; const struct puts_outer *next; };
+static void puts_each(int argc, const VALUE *argv, VALUE io, const struct puts_outer *outer) {
+  for (int i = 0; i < argc; i++) {
+    const VALUE list = RB_TYPE_P(argv[i], T_STRING) ? Qnil : rb_check_array_type(argv[i]);
+    VALUE line[2] = {argv[i], rb_str_new_cstr("\n")};
+    if (!NIL_P(list)) {
+      const struct puts_outer *at = outer;
+      while (at && !RTEST(CALL1(at->list, "equal?", list))) at = at->next;
+      if (!at) {
+        const struct puts_outer here = {list, outer};
+        for (long k = 0; k < RARRAY_LEN(list); k++) {
+          const VALUE each = rb_ary_entry(list, k);
+          puts_each(1, &each, io, &here);
+        }
+        continue;
+      }
+      line[0] = rb_str_new_cstr("[...]");
+    } else line[0] = (rb_obj_as_string)(argv[i]);
+    const long n = RSTRING_LEN(line[0]);
+    if (n == 0) rb_io_write(io, line[1]);
+    else io_writev(io, RSTRING_PTR(line[0])[n - 1] == '\n' ? 1 : 2, line);
+  }
+}
+VALUE rb_io_puts(int argc, const VALUE *argv, VALUE io) {
+  if (argc == 0) rb_io_write(io, rb_str_new_cstr("\n"));
+  puts_each(argc, argv, io, NULL);
+  return Qnil;
+}
+VALUE rb_io_addstr(VALUE io, VALUE s) { rb_io_write(io, s); return io; }
+VALUE rb_io_print(int argc, const VALUE *argv, VALUE io) {
+  if (argc == 0) rb_raise(rb_eNotImpError, "rb_io_print: $_ of the caller is not known to C");
+  const VALUE between = RUBY0("$,"), after = RUBY0("$\\");
+  for (int i = 0; i < argc; i++) {
+    if (i && !NIL_P(between)) rb_io_write(io, between);
+    rb_io_write(io, argv[i]);
+  }
+  if (!NIL_P(after)) rb_io_write(io, after);
+  return Qnil;
+}
+VALUE rb_io_printf(int argc, const VALUE *argv, VALUE io) {
+  if (argc == 0) rb_raise(rb_eArgError, "too few arguments");
+  rb_io_write(io, rb_str_format(argc - 1, argv + 1, argv[0]));
+  return Qnil;
+}
 VALUE rb_io_flush(VALUE io) { return CALL0(io, "flush"); }
 void rb_p(VALUE v) { CALL1(rb_mKernel, "p", v); }
 VALUE rb_gc_enable(void) { return CALL0(rb_mGC, "enable"); }
