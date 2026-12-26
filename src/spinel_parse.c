@@ -5758,7 +5758,7 @@ static SpGraphFile *sp_graph_rec(SpLoadGraph *g, int f) {
    is read: it escapes or is changed (sp_local_scan), or its write is not a
    plain statement of its scope */
 typedef struct { char *v[SP_REQ_MAX]; int n, open, unsure, per_word; } SpPaths;   /* per_word: a path for each word of the loop the innermost scope is (sp_req_paths, sp_req_beside) */
-typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; } SpReqCtx;
+typedef struct { const pm_parser_t *pp; const pm_node_t *const *stack; int depth; const char *dir; const SpPreFileCtx *pre; int in_bo; } SpReqCtx;
 
 static void sp_paths_free(SpPaths *k) {
   for (int i = 0; i < k->n; i++) free(k->v[i]);
@@ -5986,6 +5986,10 @@ static void sp_req_paths(const SpReqCtx *x, const pm_node_t *arg, SpPaths *out) 
   ev.loc = loc_buf;
   ev.loc_cap = 64;
   ev.dir = x->dir;
+  /* (`"numo/narray.#{RUBY_PLATFORM.include?("darwin") ? "bundle" : "so"}"`: the constants the target fixes) */
+  static const PevHooks constants = { sp_pre_pev_node, NULL };
+  SpPrePev st = { x->pp, x->pre, !x->in_bo, 0 };
+  if (x->pre && !x->pre->core_ops_reopened) { ev.hooks = &constants; ev.user = &st; }
   SpReads rs = { { NULL }, 0, 0 };
   pm_visit_node(arg, sp_reads_visit, &rs);
   const pm_node_list_t *words = NULL;
@@ -6756,7 +6760,7 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
   char *dir = strdup(g->file[w->f]), *sl = dir ? strrchr(dir, '/') : NULL;
   if (!dir) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   if (sl) *sl = 0;
-  SpReqCtx x = { g_parser, w->stack, w->depth, dir };
+  SpReqCtx x = { g_parser, w->stack, w->depth, dir, w->pre, w->in_bo };
   int auto_load = sp_pm_name_is(g_parser, n->name, "autoload");
   const pm_node_t *arg = n->arguments->arguments.nodes[auto_load ? 1 : 0];
   SpPaths kv = { { NULL }, 0, 0 };
