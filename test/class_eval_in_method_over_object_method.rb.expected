@@ -1,0 +1,34 @@
+"object"
+"top"
+"object"
+["object", "top"]
+["object", "top"]
+["object", "top"]
+["object", "top"]
+["object", "top"]
+"foo"
+"foo label"
+"range 1"
+["range 1", "top"]
+["foo", "foo label"]
+["foo", "foo label"]
+["object", "top"]
+["object", "top"]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[true, true, "range 1"]
+[true, true, "int"]
+[true, true, "rational"]
+[true, true, "exception"]
+[true, true, "regexp"]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]
+[false, false, NoMethodError]

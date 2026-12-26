@@ -6513,9 +6513,13 @@ int cplan_pin_scope(const Compiler *c, int id) {
 }
 /* Is version vi a top-level method (Object's) that a call asked on a
    class's chain reaches past the class's own versions? The class's table
-   holds no such method: the call's top-level ask (CT_TOP) binds it. */
-static int ct_top_version(const Compiler *c, int vi, unsigned flags) {
-  return !(flags & CT_TOP) && c->scopes[vi].class_id < 0;
+   holds no such method: the call's top-level ask (CT_TOP) binds it. So for
+   one of a `class Object` body, asked of another class. */
+static int ct_top_version(Compiler *c, int cls, int vi, unsigned flags) {
+  if (flags & CT_TOP) return 0;
+  int k = c->scopes[vi].class_id;
+  return k < 0 || (cls >= 0 && k != cls && !c->scopes[vi].is_cmethod && k == comp_core_class(c, CORE_OBJECT) &&
+                   !is_descendant(c, cls, k));
 }
 /* Does Object's chain hold versions of `name` behind main's own (a module
    Object includes)? */
@@ -9565,7 +9569,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   }
   /* (a capture on Object's chain takes it: `Object.instance_method(:m)`
      names the one entry, Object's, whichever history defined it) */
-  if (ct_top_version(c, vi, flags) && !(flags & CT_CAPTURE)) {
+  if (ct_top_version(c, rcls, vi, flags) && !(flags & CT_CAPTURE)) {
     ml->kind = ML_NONE;
     return -1;
   }
@@ -10709,6 +10713,7 @@ static int ver_entry_vis(const Compiler *c, int scope) {
    history alone), as cplan_cmethod_presence gives them: finds, what a call
    runs where none is live (VER_FINDS_*); vis_kept, whether a version's
    visibility only the run knows has its cell written for the readers */
+static int guard_list_admits(const char *g, const char *bcls);
 enum { PRES_CHAIN, PRES_OWN, PRES_COPY };  /* PRES_COPY reads one history for an inherited or projected query */
 static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int mask, int own, int finds, int vis_kept, CplanCells *out) {
   ElabVersion vs[VER_MAX_ARMS];
@@ -10718,6 +10723,9 @@ static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->kind == LR_REMOVE) continue;
     int gone = vs[i].v->kind == LR_UNDEF;   /* (a live undef answers 0, a live def 1) */
+    /* (Object's method moved from a guard class's reopening is none of cls's, root_guard_admits) */
+    const char *mg = !sg && !gone && vs[i].v->node >= 0 ? nt_str(c->nt, vs[i].v->node, "mo_guard") : NULL;
+    if (mg && !guard_list_admits(mg, refl_builtin_root(c, cls))) gone = 1;
     int local = -1;
     if (own == PRES_OWN && !sg && cls == comp_core_class(c, CORE_OBJECT) &&
         nt_int(c->nt, vs[i].v->node, "kernel_def", 0)) {
@@ -11201,7 +11209,10 @@ int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
   int mi = call_target(c, -1, k, qm, CT_METHODS, NULL);
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *g = d >= 0 ? nt_str(c->nt, d, "mo_guard") : NULL;
-  if (!g) return 1;
+  return !g || guard_list_admits(g, bcls);
+}
+/* ...by the classes the mark lists */
+static int guard_list_admits(const char *g, const char *bcls) {
   if (!bcls) return 0;
   const char *anc = core_class_ancestors(bcls);
   for (const char *e = g; *e;) {
@@ -13137,7 +13148,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
            may hold, finds that class's own method. A call on main takes
            main's singleton versions and Object's alike.) */
         (pin < 0 || (flags & CT_TOP) || !c->scopes[pin].is_cmethod == !(flags & CT_CMETHOD))) {   /* (an entry's arm: its method's own class) */
-      if (pin == CT_PIN_BUILTIN || ct_top_version(c, pin, flags)) {
+      if (pin == CT_PIN_BUILTIN || ct_top_version(c, cls, pin, flags)) {
         ml->kind = ML_NONE;
         r = -1;
       }
