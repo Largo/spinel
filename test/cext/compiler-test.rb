@@ -251,23 +251,45 @@ Dir.mktmpdir do |tmp|
     static VALUE two(VALUE self) { return INT2FIX(2); }
     void Init_shifted(void) {
       VALUE m = rb_define_module("Shifted");
-    #ifndef SP_CEXT_INLINE
       rb_define_singleton_method(m, "one", one, 0);
-    #endif
+    #ifndef SP_CEXT_INLINE
       rb_define_singleton_method(m, "two", two, 0);
+    #endif
     }
   C
   archive = File.join(tmp, 'shifted.a')
   CextRecord.record(name: 'shifted', init: 'Init_shifted', sources: [source], output: File.join(tmp, 'shifted.json'),
     declarations: File.join(tmp, 'shifted.rb'), object_archive: archive)
-  File.write(File.join(tmp, 'program.rb'), "require_relative 'shifted'\np Shifted.two\n")
+  File.write(File.join(tmp, 'program.rb'), "require_relative 'shifted'\np Shifted.one\n")
   command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, '-o', File.join(tmp, 'program'))
   out, err, status = Open3.capture3(File.join(tmp, 'program'))
   inline = CextRecord.ship_defines(CextRecord.runtime_symbols(false)).include?('-DSP_CEXT_INLINE')
-  refused = !status.success? && out.empty? && err.include?('C extension Init defined 1 methods and 0 constants, its recorder saw 2 and 0')
-  raise "an Init that registers less than its recorder saw: #{out}#{err}" unless inline ? refused : out == "2\n"
+  refused = !status.success? && out.empty? && err.include?('C extension Init defined the method two where its recorder saw one')
+  raise "an Init that registers less than its recorder saw: #{out}#{err}" unless inline ? refused : out == "1\n"
 end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'
+cruby_oracle('warnings') do |tmp, archive|
+  # A gem's choice between its extension and a stand-in: RUBY_ENGINE is "ruby" where the extension is one of the
+  # program's, and a `rescue LoadError` around it takes the stand-in's methods in neither where nothing raises.
+  File.write(File.join(tmp, 'stand_in.rb'), "module CextWarnings\n  TABLE = Hash.new { |h, k| h[k] = Hash.new(&h.default_proc) }\n" \
+                                            "  def self.verbose = :stand_in\nend\n")
+  extension = "begin\n  require 'warnings'\nrescue LoadError\n  require 'stand_in'\nend\n"
+  {
+    "if RUBY_ENGINE == 'ruby'\n#{extension}else\n  require 'stand_in'\nend\n" => "true",
+    "case RUBY_ENGINE\nwhen 'ruby' then require 'warnings'\nwhen 'truffleruby' then require 'other'\nelse raise NotImplementedError\nend\n" => "true",
+    "unless RUBY_ENGINE == 'ruby'\n  require 'stand_in'\nelse\n#{extension}end\n" => "true",
+    extension => "true",
+    "if RUBY_ENGINE == 'spinel'\n  require 'stand_in'\nelsif RUBY_ENGINE == 'ruby'\n#{extension}end\n" => ":stand_in",
+    "if RUBY_ENGINE == 'ruby'\n  require 'no_such_extension'\nelse\n  require 'stand_in'\nend\n" => ":stand_in"
+  }.each_with_index do |(text, answer), i|
+    File.write(File.join(tmp, "choice#{i}.rb"), text)
+    File.write(File.join(tmp, "chooses#{i}.rb"), "require 'choice#{i}'\np CextWarnings.verbose\n")
+    exe = File.join(tmp, "chooses#{i}")
+    command(File.join(ROOT, 'bin/spinel'), exe + '.rb', '-I', tmp, '--link', archive, '-o', exe)
+    got = command(exe).chomp
+    raise "a gem's choice #{i} of its extension: #{got}, not #{answer}\n#{text}" unless got == answer
+  end
+end
 cruby_oracle('init_values')
 cruby_oracle('class_sends')
 cruby_oracle('const_names')
@@ -281,3 +303,22 @@ cruby_oracle('encodings')
 cruby_oracle('operator_ids')
 cruby_oracle('kernel_sends')
 cruby_oracle('marshal_hooks')
+# A name that Init takes from the program's own String is none the recorder saw
+cruby_oracle('init_reads') do |tmp, archive|
+  program = File.join(tmp, 'renamed')
+  File.write(program + '.rb', File.read(File.join(tmp, 'program.rb')).sub('NAME = "init"', 'NAME = "renamed"'))
+  command(File.join(ROOT, 'bin/spinel'), program + '.rb', '--link', archive, '-o', program)
+  _, err, status = Open3.capture3(program)
+  message = 'C extension Init defined the method named where its recorder saw short'
+  raise "a method the recorder did not see: #{err}" if status.success? || !err.include?(message)
+end
+cruby_oracle('program_modules')
+# The API's functions, called from C one by one: the ones no other extension here names.
+cruby_oracle('api_strings')
+cruby_oracle('api_lists')
+cruby_oracle('api_numbers', options: ['--int-overflow=promote'])
+cruby_oracle('api_objects')
+cruby_oracle('api_errors', libs: [])
+cruby_oracle('api_system', libs: [])
+cruby_oracle('st_tables')
+cruby_oracle('own_api_function', libs: [])

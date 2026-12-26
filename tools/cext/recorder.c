@@ -494,6 +494,38 @@ static VALUE sent(VALUE v,ID id,int argc,const VALUE *argv) {
     for (int i=0;defines[i];i++) if (!strcmp(name,defines[i])) refuse(name,"a send that defines something is not supported during Init");
     return opaque();
 }
+/* A String constant of the program: its text is known only where the program
+ * runs, and Init reads an empty String here. What Init defines may not depend
+ * on the text; the bridge compares every name it binds with the recorded one. */
+static int program_constant(VALUE v) { return !SPECIAL_CONST_P(v) && node(v,"rb_const_get")->module==-1; }
+static Node *string_node(VALUE v,const char *api) {
+    Node *n=SPECIAL_CONST_P(v) ? NULL : node(v,api);
+    if (!n || (!program_constant(v) && (n->name || n->opaque || !n->bytes))) DENIED(api);
+    return n;
+}
+/* (of a String that Init made, before it is a constant: the declaration has the text of that moment) */
+char *sp_cext_string_ptr(VALUE v) {
+    Node *n=string_node(v,"RSTRING_PTR");
+    if (program_constant(v)) return n->bytes ? n->bytes : (n->bytes=alloc(1));
+    if (n->exported) DENIED("RSTRING_PTR");
+    n->exposed=1; return n->bytes;
+}
+long sp_cext_string_len(VALUE v) { return (long)string_node(v,"RSTRING_LEN")->length; }
+VALUE sp_cext_string_value(volatile VALUE *v) { string_node(*v,"StringValue"); return *v; }
+char *sp_cext_string_value_cstr(volatile VALUE *v) { string_node(*v,"StringValueCStr"); return sp_cext_string_ptr(*v); }
+char *sp_cext_string_cstr(VALUE v) { return sp_cext_string_value_cstr(&v); }
+/* A class or module Init names; one it only found by its name (a library's Ruby class) counts as a class, until Init reads
+ * it as a String. */
+int rb_type(VALUE v) {
+    if (FIXNUM_P(v)) return T_FIXNUM;
+    if (SPECIAL_CONST_P(v) || !v) DENIED("rb_type");
+    const Node *n=node(v,"rb_type");
+    if (probing && n->opaque) return T_NONE;
+    if (!n->opaque && n->bytes) return T_STRING;
+    if (!n->name) DENIED("rb_type");
+    return n->module==1 ? T_MODULE : T_CLASS;
+}
+void rb_check_type(VALUE v,int t) { if (t!=T_STRING) DENIED("Check_Type"); string_node(v,"Check_Type"); }
 /* require: a line of the declarations, so the program has the library before Init runs in it */
 VALUE rb_require(const char *name) { if (probing) return Qtrue; event("require",rb_cObject); field("name",name); end(); return Qtrue; }
 VALUE rb_singleton_class(VALUE v) {
@@ -553,7 +585,7 @@ VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
     return sent(v,id,argc,&first);
 }
 VALUE rb_apply(VALUE v, ID id, VALUE args) { (void)v;(void)id;(void)args;DENIED("rb_apply"); }
-VALUE rb_const_get(VALUE value,ID id) {
+static VALUE constant_in(VALUE value,ID id) {
     const char *name=rb_id2name(id);constant_name(name);
     Binding *existing=binding(value,name);
     if(existing)return existing->value;
@@ -567,7 +599,9 @@ VALUE rb_const_get(VALUE value,ID id) {
     if(!probing) { event("reference",value);field("path",full);end(); }
     return (VALUE)reference;
 }
-VALUE rb_const_get_at(VALUE value,ID id) { return rb_const_get(value,id); }
+/* a module's lookup goes on in Object, and Kernel has no constant of its own */
+VALUE rb_const_get(VALUE value,ID id) { return constant_in(value==rb_mKernel ? rb_cObject : value,id); }
+VALUE rb_const_get_at(VALUE value,ID id) { return constant_in(value,id); }
 /* From the extension's own definitions and the builtins it knows, never from
  * the program's Ruby: the run-time bridge answers from the same facts, so
  * both runs of Init take the same path and define the same things. */
@@ -605,17 +639,6 @@ VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
 void *rb_check_typeddata(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENIED("TypedData_Get_Struct"); }
 void *sp_cext_data_ptr(VALUE v) { (void)v;DENIED("DATA_PTR"); }
 const rb_data_type_t *sp_cext_data_type(VALUE v) { (void)v;DENIED("RTYPEDDATA_TYPE"); }
-/* the bytes of a String that Init made and has not made a constant of */
-char *sp_cext_string_ptr(VALUE v) {
-    Node *n=node(v,"RSTRING_PTR");
-    if (n->opaque || !n->bytes || n->exported) DENIED("RSTRING_PTR");
-    n->exposed=1; return n->bytes;
-}
-long sp_cext_string_len(VALUE v) {
-    Node *n=node(v,"RSTRING_LEN");
-    if (n->opaque || !n->bytes) DENIED("RSTRING_LEN");
-    return (long)n->length;
-}
 VALUE rb_str_cat(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_str_cat"); }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_str_cat_cstr"); }
 VALUE rb_str_resize(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_resize"); }
@@ -632,7 +655,6 @@ unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *n,rb_encoding
 VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_check_convert_type"); }
 VALUE sp_cext_obj_as_string(VALUE v,VALUE c) { (void)v;(void)c;DENIED("rb_obj_as_string"); }
 void rb_error_arity(int a,int mn,int mx) { (void)a;(void)mn;(void)mx;DENIED("rb_error_arity"); }
-char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
 void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }
@@ -644,13 +666,6 @@ int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
 int rb_num2int(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2INT"); return (int)FIX2LONG(v); }
 long rb_num2long(VALUE v) { return (long)signed_of(v,"NUM2LONG"); }
 const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
-void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
-/* of a class or module Init names. One it only found by its name (a library's Ruby class) counts as a class. */
-int rb_type(VALUE v) {
-    if (probing && !SPECIAL_CONST_P(v) && v && node(v,"rb_type")->opaque) return T_NONE;
-    if (SPECIAL_CONST_P(v) || !v || !node(v,"rb_type")->name) DENIED("rb_type");
-    return ((Node *)v)->module==1 ? T_MODULE : T_CLASS;
-}
 st_index_t rb_memhash(const void *p,long len) {
     st_index_t h=5381;
     for (long i=0;i<len;i++) h=h*33^((const unsigned char *)p)[i];

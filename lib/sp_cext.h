@@ -23,6 +23,7 @@ sp_int sp_cext_hash_len(sp_RbVal);
 void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
 int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
 void sp_cext_hash_empty(sp_RbVal);
+void sp_cext_hash_drop(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
 sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void (*scan)(void *));
@@ -53,6 +54,8 @@ void sp_cext_ary_push(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_ary_pop(sp_RbVal);
 void sp_cext_yield_last(sp_Proc *, int);
 double sp_cext_num2dbl(sp_RbVal);
+int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
+void sp_cext_pack_check(size_t, size_t, size_t, int, int);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);
@@ -71,6 +74,7 @@ typedef struct sp_cext_extension {
     VALUE *constants;
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
+    const char *const *function_names, *const *constant_names;   /* as recorded; NULL for an allocator, or for the whole list where none was recorded */
     const sp_cext_late *late;
     size_t late_count;
     struct sp_cext_extension *next_late;

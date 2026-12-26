@@ -33840,7 +33840,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
 #undef CEXT_BUILTIN
     for (int i = 0; cbuiltin[i]; i++)
       buf_printf(b, "  if (!strcmp(name, \"%s\")) return sp_box_class_name((&(\"\\xff\" \"%s\")[1]));\n", cbuiltin[i], cbuiltin[i]);
-    buf_puts(b, "  sp_raise_cls(\"NameError\", \"unknown C extension class\");\n}\n"
+    buf_puts(b, "  sp_raise_cls(\"ArgumentError\", sp_sprintf(\"undefined class/module %s\", name));\n}\n"
                  "static int _sp_cext_data_class(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return 1;\n", k);
@@ -34897,6 +34897,17 @@ static void emit_program_defines(Compiler *c, Buf *b, ProgramHeader *header) {
 }
 
 void emit_cext_late(int extension, Buf *b);   /* analyze_cext.c */
+/* What the recorder saw an extension's Init bind, in order: the runtime's Init has to bind the same. */
+static void emit_cext_names(Buf *b, const char *what, int ext, char **names, int count) {
+  buf_printf(b, "static const char *const _sp_cext_%s_names_%d[] = {", what, ext);
+  for (int k = 0; k < count; k++) {
+    if (names[k]) emit_str_literal(b, names[k]);
+    else buf_puts(b, "NULL");
+    buf_puts(b, ", ");
+  }
+  buf_puts(b, "NULL};\n");
+}
+
 static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   emit_runtime_include(c, b, 0);
   if (g_gc_none) buf_puts(b, "void (*sp_gc_collect_fn)(void) = NULL;   /* --gc=none */\n");
@@ -34904,6 +34915,8 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
+      emit_cext_names(b, "fn", x, ext->slot_names, ext->slots);
+      emit_cext_names(b, "const", x, ext->constant_names, ext->constants);
       const int late = cext_late_count(x);
       if (late) emit_cext_late(x, b);
       buf_printf(b, "extern void %s(void);\nstatic VALUE (*_sp_cext_fns_%d[%d])(ANYARGS);\n"
@@ -34912,6 +34925,7 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
                  ext->init, x, ext->slots + late ? ext->slots + late : 1, x, ext->constants ? ext->constants : 1,
                  x, ext->init, x, ext->slots, x, ext->constants);
       emit_str_literal(b, ext->name);
+      buf_printf(b, ", _sp_cext_fn_names_%d, _sp_cext_const_names_%d", x, x);
       if (late) buf_printf(b, ", _sp_cext_late_%d, %d", x, late);
       buf_puts(b, "};\n");
     }

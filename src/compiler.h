@@ -545,6 +545,8 @@ typedef struct {
                        round: a round that re-derives the slot and joins it
                        to the same kind again is no change */
   int gets_default_proc;  /* the program writes default_proc= on this local (demr_note_default_procs) */
+  unsigned char frame_own; /* a frame's $_ (desugar_lastline_frame_local): the frame's
+                       own, also where only a proc in it names it */
 } LocalVar;
 
 /* Record a binding's type. */
@@ -1444,6 +1446,7 @@ typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C tran
 typedef struct {
   char *name, *init; int slots, constants;
   int asks_name;   /* C asks the running method's name: each call brings it (sp_cext_named) */
+  char **slot_names, **constant_names;   /* in the order Init binds them; NULL for an allocator */
 } CextExtension;
 typedef struct { char *key; int kind, argc, block, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */

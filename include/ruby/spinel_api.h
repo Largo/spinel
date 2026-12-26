@@ -137,12 +137,15 @@ VALUE rb_obj_id(VALUE);
 VALUE rb_obj_is_instance_of(VALUE, VALUE);
 VALUE rb_obj_instance_variables(VALUE);
 VALUE rb_obj_init_copy(VALUE, VALUE);
+#define RB_OBJ_INIT_COPY(obj, orig) ((obj) != (orig) && (rb_obj_init_copy((obj), (orig)), 1))
+#define OBJ_INIT_COPY(obj, orig) RB_OBJ_INIT_COPY(obj, orig)
 VALUE rb_inspect(VALUE);
 VALUE rb_any_to_s(VALUE);
 VALUE rb_hash(VALUE);
 int rb_cmpint(VALUE, VALUE, VALUE);
 void rb_check_frozen(VALUE);
 void rb_error_frozen_object(VALUE) SP_CEXT_NORETURN;
+void rb_error_frozen(const char *) SP_CEXT_NORETURN;
 void rb_check_arity(int, int, int);
 #define BUILTIN_TYPE(v) rb_type((VALUE)(v))
 #define RB_BUILTIN_TYPE BUILTIN_TYPE
@@ -199,8 +202,20 @@ double rb_float_value(VALUE);
 #define FIXNUM_MIN RUBY_FIXNUM_MIN
 #define OFFT2NUM(v) LL2NUM(v)
 #define NUM2OFFT(v) ((off_t)NUM2LL(v))
-#define PIDT2NUM(v) LONG2NUM(v)
-#define NUM2PIDT(v) ((pid_t)NUM2LONG(v))
+#define PIDT2NUM(v) INT2NUM(v)
+#define NUM2PIDT(v) ((pid_t)NUM2INT(v))
+#define UIDT2NUM(v) UINT2NUM(v)
+#define NUM2UIDT(v) ((uid_t)NUM2UINT(v))
+#define GIDT2NUM(v) UINT2NUM(v)
+#define NUM2GIDT(v) ((gid_t)NUM2UINT(v))
+#define MODET2NUM(v) UINT2NUM(v)
+#define NUM2MODET(v) ((mode_t)NUM2UINT(v))
+#define DEVT2NUM(v) ULONG2NUM(v)
+#define NUM2DEVT(v) ((dev_t)NUM2ULONG(v))
+#define TIMET2NUM(v) LONG2NUM(v)
+#define NUM2TIMET(v) ((time_t)NUM2LONG(v))
+#define CLOCKID2NUM(v) INT2NUM(v)
+#define NUM2CLOCKID(v) ((clockid_t)NUM2INT(v))
 #define SSIZET2NUM(v) LONG2NUM(v)
 #define NUM2SSIZET(v) ((ssize_t)NUM2LONG(v))
 #define RBOOL(v) ((v) ? Qtrue : Qfalse)
@@ -357,12 +372,21 @@ VALUE rb_reg_new_str(VALUE, int);
 VALUE rb_reg_regcomp(VALUE);
 VALUE rb_reg_match(VALUE, VALUE);
 VALUE rb_reg_nth_match(int, VALUE);
+VALUE rb_reg_last_match(VALUE);
+VALUE rb_reg_match_pre(VALUE);
+VALUE rb_reg_match_post(VALUE);
+VALUE rb_reg_match_last(VALUE);
+VALUE rb_reg_quote(VALUE);
+int rb_reg_options(VALUE);
 VALUE rb_time_new(time_t, long);
 VALUE rb_time_nano_new(time_t, long);
 VALUE rb_time_num_new(VALUE, VALUE);
 struct timeval rb_time_timeval(VALUE);
 struct timespec rb_time_timespec(VALUE);
+struct timespec rb_time_timespec_interval(VALUE);
 struct timeval rb_time_interval(VALUE);
+VALUE rb_time_utc_offset(VALUE);
+void rb_timespec_now(struct timespec *);
 VALUE rb_Rational(VALUE, VALUE);
 #define rb_rational_new rb_Rational
 #define rb_rational_new2(a, b) rb_Rational((a), (b))
@@ -379,7 +403,10 @@ VALUE rb_f_notimplement(int, const VALUE *, VALUE, VALUE);
 void rb_name_error(ID, const char *, ...) SP_CEXT_NORETURN;
 void rb_loaderror(const char *, ...) SP_CEXT_NORETURN;
 void rb_syserr_fail(int, const char *) SP_CEXT_NORETURN;
+void rb_syserr_fail_str(int, VALUE) SP_CEXT_NORETURN;
+void rb_sys_fail_str(VALUE) SP_CEXT_NORETURN;
 VALUE rb_syserr_new(int, const char *);
+VALUE rb_syserr_new_str(int, VALUE);
 void rb_eof_error(void) SP_CEXT_NORETURN;
 void rb_exit(int) SP_CEXT_NORETURN;
 VALUE rb_make_exception(int, const VALUE *);
@@ -424,6 +451,9 @@ void rb_thread_check_ints(void);
 void rb_thread_schedule(void);
 int rb_during_gc(void);
 VALUE rb_mutex_new(void);
+VALUE rb_mutex_locked_p(VALUE);
+VALUE rb_mutex_trylock(VALUE);
+VALUE rb_mutex_sleep(VALUE, VALUE);
 VALUE rb_mutex_lock(VALUE);
 VALUE rb_mutex_unlock(VALUE);
 VALUE rb_mutex_synchronize(VALUE, VALUE (*)(VALUE), VALUE);
@@ -512,6 +542,10 @@ VALUE rb_gc_enable(void);
 VALUE rb_gc_disable(void);
 VALUE rb_check_symbol_cstr(const char *, long, rb_encoding *);
 VALUE rb_big2str(VALUE, int);
+VALUE rb_big_cmp(VALUE, VALUE);
+void rb_cmperr(VALUE, VALUE) SP_CEXT_NORETURN;
+VALUE rb_check_to_int(VALUE);
+VALUE rb_check_to_float(VALUE);
 st_index_t rb_memhash(const void *, long);
 double rb_cstr_to_dbl(const char *, int);
 VALUE rb_complex_new(VALUE, VALUE);
@@ -568,6 +602,10 @@ int st_foreach_safe(st_table *, st_foreach_callback_func *, st_data_t);
 void st_clear(st_table *);
 void st_free_table(st_table *);
 size_t st_memsize(const st_table *);
+int st_strcasecmp(const char *, const char *);
+int st_strncasecmp(const char *, const char *, size_t);
+#define st_locale_insensitive_strcasecmp st_strcasecmp
+#define st_locale_insensitive_strncasecmp st_strncasecmp
 st_table *st_copy(st_table *);
 int st_numcmp(st_data_t, st_data_t);
 st_index_t st_numhash(st_data_t);

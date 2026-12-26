@@ -2402,6 +2402,11 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Buf ub; memset(&ub, 0, sizeof ub); emit_expr(c, recv, &ub);
         const char *ut = ub.p ? ub.p : "";
         if (name[0] == '-' && rt == TY_INT) buf_printf(b, boxneg ? "sp_poly_neg(sp_box_int(%s))" : "sp_int_neg(%s)", ut);
+        /* (a receiver that raises, a call of a method nothing has, has no value to take the sign of) */
+        else if (ty_is_nil_void_or_unknown(rt) && !strncmp(ut, "sp_raise_", 9)) {
+          TyKind ret = repr_as_ty(c, id);
+          buf_printf(b, "(%s, %s)", ut, ty_is_nil_void_or_unknown(ret) ? "sp_box_nil()" : default_value_from_compiler(c, ret));
+        }
         else buf_printf(b, "(%c%s%s)", name[0], ut[0] == name[0] ? " " : "", ut);
         free(ub.p);
       } }

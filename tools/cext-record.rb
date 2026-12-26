@@ -30,13 +30,17 @@ module CextRecord
   # (clang's bcmp for a memcmp tested against zero, gcc's stpcpy for a strcpy
   # whose end is used, Darwin's bzero and memset_pattern for a fill loop); one
   # only some C libraries have is a library's own elsewhere (`libs:`).
+  # What an Init asks of its own process (geteuid and the like) is a number it
+  # keeps: the program asks again, and refuses definitions other than these.
   LIBC = [*%w[malloc calloc realloc free memcpy memmove memset memcmp strlen
             strcmp strncmp strcpy strncpy strcat strchr strrchr strstr
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
             __chkstk_darwin
             pthread_mutex_init pthread_mutex_lock pthread_mutex_unlock pthread_mutex_destroy
-            bcmp bzero stpcpy __stpcpy_chk],
+            bcmp bzero stpcpy __stpcpy_chk
+            snprintf __snprintf_chk
+            getuid geteuid getgid getegid getpagesize sysconf umask],
           *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
           *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
   # Data an Init may name: the C library's own, which decides nothing it
@@ -357,7 +361,8 @@ module CextRecord
       # a declaration has no count
       return if args[count].to_a.length > 1 && args[count][0] == "int"
       form = count_form(args[count])
-      @sends << [name, form]
+      forms = tokens[i] == "rb_obj_call_init_kw" ? keyword_forms(form, args[3]) : [form]
+      forms.each { |f| @sends << [name, f] }
       @sends << [name, form + "&"] unless block == false || (block && none?(args[block]))
     end
 
@@ -669,6 +674,19 @@ module CextRecord
     symbols.uniq
   end
 
+  # The global symbols objects define
+  def defined_symbols(objects)
+    symbols = []
+    objects.each do |obj|
+      command("nm", "-g", "-P", obj).lines.each do |line|
+        sym, type, = line.split
+        next if sym.nil? || type.nil? || type == "U" || type == "w" || type == "v"
+        symbols << (RUBY_PLATFORM.include?("darwin") ? sym.delete_prefix("_") : sym)
+      end
+    end
+    symbols
+  end
+
   # where the bracket ends whose content starts here
   def closing(tokens, start)
     depth = 0; at = start
@@ -800,7 +818,10 @@ module CextRecord
     functions
   end
 
-  # [sends, snippets, the class variables a send goes to] of the API functions an object imports
+  # The builtin modules whose class methods C reaches by their names (rb_path2class("Marshal"))
+  NAMED_MODULE = /"(Dir|Encoding|File|GC|IO|Kernel|Marshal|Math|ObjectSpace|Process|Random|Regexp|Signal|Thread|Time|Warning)"/
+
+  # [sends, snippets, the class variables and modules a send goes to] of the API functions an object imports
   def api_sends(symbols)
     @api_functions ||= api_functions
     sends = []; snippets = []; classes = []
@@ -809,18 +830,19 @@ module CextRecord
     seen = pending.dup
     until pending.empty?
       tokens = @api_functions[pending.shift]
+      classes.concat(tokens.filter_map { |token| token[NAMED_MODULE, 1] })
       tokens.each_with_index do |t, i|
         if @api_functions.key?(t) && !seen.include?(t) && !SENDS.key?(t)
           seen << t
           pending << t
         end
-        next unless tokens[i + 1] == "(" && (form = t[/\ACALL([0-9]|V)B?\z/, 1] || t[/\ARUBY([0-9])\z/, 1])
+        next unless tokens[i + 1] == "(" && (form = t[/\ACALL([0-9]|V)[BK]?\z/, 1] || t[/\ARUBY([0-9])\z/, 1])
         args, = arguments(tokens, i + 2)
         if t.start_with?("RUBY")
           snippets << [c_string(args[0], t), form.to_i]
         elsif args[1].all? { |word| word.start_with?('"') }
           classes << args[0][0] if args[0].size == 1 && args[0][0].match?(/\Arb_[cm](?!Thread)[A-Z]/)   # (a program that names Thread is a threaded one)
-          sends << [c_string(args[1], t), (form == "V" ? "*" : form) + (t.end_with?("B") ? "&" : "")]
+          sends << [c_string(args[1], t), (form == "V" ? "*" : form) + (t.end_with?("B") ? "&" : t.end_with?("K") ? "k" : "")]
         end
       end
     end
@@ -1028,7 +1050,7 @@ module CextRecord
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
-      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; const_defined = false; constructors = []; globals = []; constant_names = []; uses = Sends.new
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; const_defined = false; constructors = []; globals = []; constant_names = []; modules = []; uses = Sends.new
       functions = {}; registered = []
       sources = sources.map { |source| File.expand_path(source) }
       sources.each { |source| raise Refusal, "missing C source #{source}" unless File.file?(source) }
@@ -1059,6 +1081,7 @@ module CextRecord
             File.write(preprocessed.call(pass, i), text)
           end
           ids, argc, bridge = scan(text, uses)
+          modules |= source_only(text).scan(NAMED_MODULE).flatten if pass == "extension"
           names.concat(ids); arities.concat(argc)
           ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
           constant_reads ||= bridge["constant_reads"]
@@ -1088,6 +1111,16 @@ module CextRecord
       end
       commands(compiles, dir)
       made.each { |key, obj| kept[key] = File.binread(obj) }
+      # A function of the API that the extension defines itself (a stand-in for
+      # an older Ruby's lack of it): the program would have two of the name, so
+      # the extension's gets another.
+      own = defined_symbols(shipped) & runtime
+      unless own.empty?
+        renames = own.map { |sym| "-D#{sym}=#{name}_own_#{sym}" }
+        raise Refusal, "#{own.sort.join(', ')}: defined by the extension and by the extension runtime" unless (renames & cflags).empty?
+        return record(name: name, init: init, sources: sources, output: output, declarations: declarations, object_archive: object_archive,
+                      cflags: cflags + renames, cxxflags: cxxflags && cxxflags + renames, cc: cc, threaded: threaded, libs: libs, init_imports: init_imports, kept: kept)
+      end
       texts = scanned.flat_map { |i| passes.map { |pass, _| preprocessed.call(pass, i) } }
       rec = File.join(dir, "recorder.o")
       command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
@@ -1227,7 +1260,7 @@ module CextRecord
         manifest["method_names"] = true
         manifest["sends"] = (manifest["sends"] | enumerated(events, uses.enumerators)).sort
       end
-      values = class_values((undefined + ship_undefined + sent_classes).uniq)
+      values = (class_values((undefined + ship_undefined + sent_classes).uniq) | sent_classes.grep(/\A[A-Z]/) | modules).sort
       manifest["class_values"] = values unless values.empty?
       wraps = %w[rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_data_object_wrap rb_data_object_zalloc]
       manifest["data_classes"] = data_classes(events) if (undefined | ship_undefined).any? { |symbol| wraps.include?(symbol) }
@@ -1320,7 +1353,7 @@ module CextRecord
   end
 
   # The builtin classes and modules (not the exceptions) whose rb_c*/rb_m* variable an object, or an API function it calls,
-  # reads: a class method of theirs that C sends (rb_funcall(rb_cRandom, ...)) needs them named in the program.
+  # reads: a stub's receiver can be one, whose class methods it then answers (rb_funcall(rb_cRandom, ...)).
   def class_values(symbols)
     rows = File.read("#{ROOT}/include/ruby/spinel_classes.h").scan(/X\((rb_[cm]\w+), "([^"]+)"/) << ["rb_mKernel", "Kernel"]
     rows.select { |symbol, _| symbols.include?(symbol) }.map { |_, name| name }.sort

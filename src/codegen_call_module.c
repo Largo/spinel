@@ -2930,6 +2930,13 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           }
           int n_args = extra - (last_is_opts ? 1 : 0);
           int has_splat = nt_argv_has_splat(nt, argv, n_args + 1);
+          /* (the last value of a spread list is, where it is a Hash) */
+          int spread_opts = 0;
+          if (nt_kind(nt, argv[argc - 1]) == NK_SplatNode) {
+            int se = nt_ref(nt, argv[argc - 1], "expression");
+            TyKind st = se >= 0 ? repr_as_ty(c, se) : TY_NIL;
+            spread_opts = st == TY_POLY_ARRAY || ty_is_untyped(st);
+          }
           if (has_splat) {
             /* `spawn(*args)`: the command and its arguments are spread at run
                time, then split, as the literal list is (#7192) */
@@ -2985,6 +2992,13 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
               buf_printf(b, " if (sp_json_kind(_t%d) != 2) { sp_PolyArray_push(_t%d, _t%d);"
                             " _t%d = sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH); }",
                          tlast, targs, tlast, tlast);
+          }
+          else if (spread_opts) {
+            last_is_opts = 1;
+            tlast = ++g_tmp;
+            buf_puts(b, " "); emit_root_rbvalf(b, tlast, "", "sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH)");
+            buf_printf(b, " if (_t%d->len > 0 && sp_json_kind(_t%d->data[_t%d->len - 1]) == 2) _t%d = sp_PolyArray_pop(_t%d);",
+                       targs, targs, targs, tlast, targs);
           }
           /* a leading Hash is the child's environment and the command follows
              it; through a splat or a boxed value it is told apart only at run

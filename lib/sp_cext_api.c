@@ -24,6 +24,7 @@ sp_Bigint *sp_bigint_new_str(const char *, int);
 
 #define CALLV(v, name, argc, argv) sp_cext_send((v), (name), (argc), (argv), NULL)
 #define CALLVB(v, name, argc, argv, block) sp_cext_send((v), (name), (argc), (argv), (block))
+#define CALLVK(v, name, argc, argv) sp_cext_send_kw((v), (name), (argc), (argv))   /* the last is a Hash of keywords */
 #define CALL0(v, name) sp_cext_send((v), (name), 0, NULL, NULL)
 #define CALL1(v, name, a) sp_cext_send((v), (name), 1, (const VALUE[]){ (a) }, NULL)
 #define CALL2(v, name, a, b) sp_cext_send((v), (name), 2, (const VALUE[]){ (a), (b) }, NULL)
@@ -70,8 +71,9 @@ VALUE rb_check_funcall(VALUE v, ID id, int argc, const VALUE *argv) {
 }
 SP_WEAK void rb_obj_call_init(VALUE v, int argc, const VALUE *argv) { CALLVB(v, "initialize", argc, argv, current_block()); }
 SP_WEAK void rb_obj_call_init_kw(VALUE v, int argc, const VALUE *argv, int kw) {
-  (void)kw;
-  rb_obj_call_init(v, argc, argv);
+  if (!kw || argc < 1) { rb_obj_call_init(v, argc, argv); return; }
+  if (current_block()) rb_raise(rb_eNotImpError, "initialize with keywords and a block is not supported");
+  CALLVK(v, "initialize", argc, argv);
 }
 int rb_get_kwargs(VALUE hash, const ID *table, int required, int optional, VALUE *values) {
   const int rest = optional < 0;
@@ -113,7 +115,7 @@ VALUE rb_extract_keywords(VALUE *hash) {
     rb_hash_aset(SYMBOL_P(k) ? syms : rest, k, rb_hash_aref(all, k));
   }
   *hash = RHASH_SIZE(rest) ? rest : 0;
-  return RHASH_SIZE(syms) ? syms : 0;
+  return RHASH_SIZE(syms) || !RHASH_SIZE(all) ? syms : 0;
 }
 
 SP_WEAK VALUE rb_proc_new(rb_block_call_func_t fn, VALUE data) {
@@ -124,8 +126,9 @@ VALUE rb_proc_call(VALUE proc, VALUE args) {
   return CALLV(proc, "call", (int)n, sp_cext_array_const_ptr(args));
 }
 SP_WEAK VALUE rb_proc_call_kw(VALUE proc, VALUE args, int kw) {
-  (void)kw;
-  return rb_proc_call(proc, args);
+  const long n = RARRAY_LEN(args);
+  if (!kw || !n || rb_type(rb_ary_entry(args, n - 1)) != T_HASH) return rb_proc_call(proc, args);
+  return CALLVK(proc, "call", (int)n, sp_cext_array_const_ptr(args));
 }
 /* (tools/cext-record.rb NAMED_SENDS: the scan knows the count and the block of each call) */
 SP_WEAK VALUE rb_class_new_instance(int argc, const VALUE *argv, VALUE klass) { return CALLV(klass, "new", argc, argv); }
@@ -140,7 +143,7 @@ VALUE rb_yield_block(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg)) {
   return rb_yield_values2(argc, argv);
 }
 void rb_need_block(void) {
-  if (!rb_block_given_p()) rb_raise(rb_eLocalJumpError, "no block given (yield)");
+  if (!rb_block_given_p()) rb_raise(rb_eLocalJumpError, "no block given");
 }
 VALUE rb_each(VALUE v) { return CALL0B(v, "each", current_block()); }
 int (rb_obj_respond_to)(VALUE v, ID id, int priv) { return RTEST(CALL2(v, "respond_to?", ID2SYM(id), RBOOL(priv))); }
@@ -262,7 +265,7 @@ VALUE rb_data_object_wrap(VALUE klass, void *data, RUBY_DATA_FUNC mark, RUBY_DAT
   if (!t) {
     t = calloc(1, sizeof *t);
     if (!t) rb_memerror();
-    t->type.wrap_struct_name = "Data";
+    t->type.wrap_struct_name = NULL;   /* rb_check_typeddata names the class */
     t->type.function.dmark = mark;
     t->type.function.dfree = dfree;
     t->next = untyped;
@@ -326,11 +329,12 @@ VALUE rb_obj_init_copy(VALUE v, VALUE orig) {
 VALUE rb_inspect(VALUE v) { return (rb_obj_as_string)(CALL0(v, "inspect")); }
 VALUE rb_any_to_s(VALUE v) { return rb_sprintf("#<%s:%p>", rb_obj_classname(v), (void *)v); }
 VALUE rb_hash(VALUE v) { return CALL0(v, "hash"); }
+void rb_cmperr(VALUE a, VALUE b) {
+  const int shown = SPECIAL_CONST_P(b) || rb_type(b) == T_FLOAT;
+  rb_raise(rb_eArgError, "comparison of %s with %" PRIsVALUE " failed", rb_obj_classname(a), shown ? rb_inspect(b) : rb_obj_class(b));
+}
 int rb_cmpint(VALUE v, VALUE a, VALUE b) {
-  if (NIL_P(v)) {
-    VALUE other = SPECIAL_CONST_P(b) || RB_FLOAT_TYPE_P(b) ? rb_inspect(b) : rb_obj_class(b);
-    rb_raise(rb_eArgError, "comparison of %"PRIsVALUE" with %"PRIsVALUE" failed", rb_obj_class(a), other);
-  }
+  if (NIL_P(v)) rb_cmperr(a, b);
   if (FIXNUM_P(v)) return FIX2LONG(v) > 0 ? 1 : FIX2LONG(v) < 0 ? -1 : 0;
   return RTEST(CALL1(v, ">", INT2FIX(0))) ? 1 : RTEST(CALL1(v, "<", INT2FIX(0))) ? -1 : 0;
 }
@@ -381,6 +385,7 @@ char *sp_cext_string_value_cstr(volatile VALUE *v) { return sp_cext_string_cstr(
 void rb_error_frozen_object(VALUE v) {
   rb_raise(rb_eFrozenError, "can't modify frozen %s: %" PRIsVALUE, rb_obj_classname(v), rb_inspect(v));
 }
+void rb_error_frozen(const char *what) { rb_raise(rb_eFrozenError, "can't modify frozen %s", what); }
 void rb_check_frozen(VALUE v) {
   if (OBJ_FROZEN(v)) rb_error_frozen_object(v);
 }
@@ -400,7 +405,20 @@ VALUE rb_to_int(VALUE v) {
     rb_raise(rb_eTypeError, "can't convert %s to Integer (%s#to_int gives %s)", what(v), what(v), rb_obj_classname(n));
   return n;
 }
-VALUE rb_to_float(VALUE v) { return rb_float_new(rb_num2dbl(v)); }
+/* nil for what has no such conversion, where rb_to_int and rb_to_float raise */
+VALUE rb_check_to_int(VALUE v) {
+  if (RB_INTEGER_TYPE_P(v)) return v;
+  const VALUE n = (rb_obj_respond_to)(v, rb_intern("to_int"), 1) ? CALL0(v, "to_int") : Qnil;
+  return RB_INTEGER_TYPE_P(n) ? n : Qnil;
+}
+VALUE rb_check_to_float(VALUE v) {
+  if (rb_type(v) == T_FLOAT) return v;
+  return RTEST(rb_obj_is_kind_of(v, rb_cNumeric)) ? CALL0(v, "to_f") : Qnil;
+}
+VALUE rb_to_float(VALUE v) {
+  if (!RTEST(rb_obj_is_kind_of(v, rb_cNumeric))) rb_raise(rb_eTypeError, "can't convert %s into Float", what(v));
+  return rb_check_to_float(v);
+}
 VALUE rb_to_symbol(VALUE v) {
   if (SYMBOL_P(v)) return v;
   const VALUE s = (rb_check_string_type)(v);
@@ -449,7 +467,8 @@ VALUE rb_big_norm(VALUE v) { return v; }
    boxed one in any case. */
 VALUE rb_str_to_inum(VALUE v, int base, int strict) {
   if (!sp_cext_live) return sp_cext_value(sp_cext_str_to_inum(sp_cext_rbval(rb_str_to_str(v)), base, strict));
-  if (!strict) return CALL1(v, "to_i", INT2FIX(base < 0 ? -base : base));
+  if (base < 0) base = base == -10 ? 0 : -base;   /* (which reads a prefix as to_i(0) does) */
+  if (!strict) return CALL1(v, "to_i", INT2FIX(base));
   return CALL2(rb_mKernel, "Integer", v, INT2FIX(base));
 }
 /* (with a base of 0 or less CRuby, which has no length here, reads no prefix: 0x1f is 0, and 010 is 10) */
@@ -470,6 +489,7 @@ VALUE rb_cstr_to_inum(const char *s, int base, int strict) {
 VALUE rb_cstr2inum(const char *s, int base) { return rb_cstr_to_inum(s, base, base == 2); }
 VALUE rb_dbl2big(double d) { return CALL0(DBL2NUM(d), "to_i"); }
 VALUE rb_big2str(VALUE v, int base) { return CALL1(v, "to_s", INT2NUM(base)); }
+VALUE rb_big_cmp(VALUE a, VALUE b) { return CALL1(a, "<=>", b); }
 double rb_big2dbl(VALUE v) { return rb_num2dbl(v); }
 double rb_float_value(VALUE v) { return rb_num2dbl(v); }
 
@@ -525,7 +545,8 @@ VALUE rb_str_scrub(VALUE v, VALUE repl) {
 VALUE rb_str_to_str(VALUE v) { return sp_cext_string_value(&v); }
 VALUE rb_str_to_interned_str(VALUE v) { return rb_str_new_frozen(v); }
 VALUE rb_interned_str(const char *s, long n) { return rb_enc_interned_str(s, n, rb_usascii_encoding()); }
-VALUE rb_interned_str_cstr(const char *s) { return rb_interned_str(s, (long)strlen(s)); }
+static long cstr_len(const char *s) { if (!s) rb_raise(rb_eArgError, "NULL pointer given"); return (long)strlen(s); }
+VALUE rb_interned_str_cstr(const char *s) { return rb_interned_str(s, cstr_len(s)); }
 
 /* a String of an encoding that a String of spinel can lack: US-ASCII is
    UTF-8 when the bytes are ASCII, and binary when they are not */
@@ -536,7 +557,7 @@ static VALUE string_in(const char *s, long n, rb_encoding *enc) {
   return rb_enc_str_new(s, n, enc);
 }
 VALUE rb_usascii_str_new(const char *s, long n) { return string_in(s, n, rb_usascii_encoding()); }
-VALUE rb_usascii_str_new_cstr(const char *s) { return rb_usascii_str_new(s, (long)strlen(s)); }
+VALUE rb_usascii_str_new_cstr(const char *s) { return rb_usascii_str_new(s, cstr_len(s)); }
 VALUE rb_external_str_new_with_enc(const char *s, long n, rb_encoding *enc) { return string_in(s, n, enc); }
 VALUE rb_external_str_new(const char *s, long n) { return rb_utf8_str_new(s, n); }
 VALUE rb_external_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
@@ -544,7 +565,7 @@ VALUE rb_locale_str_new(const char *s, long n) { return rb_utf8_str_new(s, n); }
 VALUE rb_locale_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_filesystem_str_new(const char *s, long n) { return rb_utf8_str_new(s, n); }
 VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
-VALUE rb_enc_str_new_cstr(const char *s, rb_encoding *enc) { return string_in(s, (long)strlen(s), enc); }
+VALUE rb_enc_str_new_cstr(const char *s, rb_encoding *enc) { return string_in(s, cstr_len(s), enc); }
 VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { return enc ? rb_str_append(v, rb_enc_str_new(s, n, enc)) : rb_str_cat(v, s, n); }
 static VALUE encode_from(VALUE args) {
   const VALUE *a = (const VALUE *)args;
@@ -570,12 +591,15 @@ rb_encoding *rb_enc_find(const char *name) {
   return i < 0 ? NULL : rb_enc_from_index(i);
 }
 /* an Encoding prints its name; anything else is the name */
-static VALUE encoding_name(VALUE v) { return rb_type(v) == T_STRING ? v : CALL0(v, "to_s"); }
+static VALUE encoding_name(VALUE v) {
+  if (rb_type(v) == T_STRING) return v;
+  return RTEST(rb_obj_is_kind_of(v, rb_cEncoding)) ? CALL0(v, "to_s") : sp_cext_string_value(&v);
+}
 int rb_to_encoding_index(VALUE v) { return rb_enc_find_index(sp_cext_string_cstr(encoding_name(v))); }
 rb_encoding *rb_to_encoding(VALUE v) {
   const VALUE name = encoding_name(v);
   rb_encoding *enc = rb_enc_find(sp_cext_string_cstr(name));
-  if (!enc) rb_raise(rb_eArgError, "unknown encoding name - %" PRIsVALUE, name);
+  if (!enc) rb_raise(rb_eArgError, "unknown encoding name - %" PRIsVALUE, v);
   return enc;
 }
 rb_encoding *rb_default_external_encoding(void) { return rb_utf8_encoding(); }
@@ -593,6 +617,8 @@ int rb_enc_mbminlen(rb_encoding *enc) {
 }
 /* of two Strings, as rb_enc_compatible chooses */
 rb_encoding *rb_enc_compatible(VALUE a, VALUE b) {
+  if (SYMBOL_P(a)) a = rb_sym2str(a);
+  if (SYMBOL_P(b)) b = rb_sym2str(b);
   rb_encoding *ea = rb_enc_get(a), *eb = rb_enc_get(b);
   if (!ea || !eb || ea == eb) return ea == eb ? ea : NULL;
   if (RB_TYPE_P(b, T_STRING) && RSTRING_LEN(b) == 0) return ea;
@@ -609,7 +635,7 @@ rb_encoding *rb_enc_check(VALUE a, VALUE b) {
   return enc;
 }
 void rb_enc_copy(VALUE to, VALUE from) { rb_enc_associate(to, rb_enc_get(from)); }
-VALUE rb_obj_encoding(VALUE v) { return CALL0(v, "encoding"); }
+VALUE rb_obj_encoding(VALUE v) { return RTEST(rb_obj_is_kind_of(v, rb_cEncoding)) ? v : CALL0(v, "encoding"); }
 VALUE rb_enc_symname_p(const char *s, rb_encoding *enc) {
   (void)enc;
   const VALUE text = rb_inspect(ID2SYM(rb_intern(s)));
@@ -619,7 +645,9 @@ ID rb_intern_enc_(const char *s, long n, rb_encoding *enc) { (void)enc; return r
 VALUE rb_check_symbol_cstr(const char *p, long len, rb_encoding *enc) { return ID2SYM(rb_intern_enc_(p, len, enc)); }
 VALUE rb_get_path(VALUE v) {
   if (rb_type(v) != T_STRING && (rb_respond_to)(v, rb_intern("to_path"))) v = CALL0(v, "to_path");
-  return sp_cext_string_value(&v);
+  v = sp_cext_string_value(&v);
+  if (memchr(RSTRING_PTR(v), 0, (size_t)RSTRING_LEN(v))) rb_raise(rb_eArgError, "path name contains null byte");
+  return v;
 }
 VALUE rb_str_encode_ospath(VALUE path) { return path; }   /* a path as the system takes it: the String itself here */
 
@@ -652,7 +680,7 @@ VALUE rb_ary_each(VALUE v) {
 }
 VALUE rb_ary_freeze(VALUE v) { return rb_obj_freeze(v); }
 VALUE rb_ary_includes(VALUE v, VALUE x) { return CALL1(v, "include?", x); }
-VALUE rb_ary_join(VALUE v, VALUE sep) { return CALL1(v, "join", sep); }
+VALUE rb_ary_join(VALUE v, VALUE sep) { return CALL1(v, "join", NIL_P(sep) ? sep : sp_cext_string_value(&sep)); }
 VALUE rb_ary_reverse(VALUE v) { return CALL0(v, "reverse!"); }
 VALUE rb_ary_shift(VALUE v) { return CALL0(v, "shift"); }
 VALUE rb_ary_unshift(VALUE v, VALUE x) { return CALL1(v, "unshift", x); }
@@ -725,7 +753,6 @@ VALUE rb_range_beg_len(VALUE r, long *begp, long *lenp, long len, int err) {
   if (!rb_range_values(r, &b, &e, &excl)) return Qfalse;
   long beg = NIL_P(b) ? 0 : NUM2LONG(b), end = NIL_P(e) ? -1 : NUM2LONG(e);
   if (NIL_P(e)) excl = 0;
-  const long beg0 = beg, end0 = end;
   if (beg < 0 && (beg += len) < 0) goto out;
   if (end < 0) end += len;
   if (!excl) end++;
@@ -737,7 +764,7 @@ VALUE rb_range_beg_len(VALUE r, long *begp, long *lenp, long len, int err) {
   *lenp = end > beg ? end - beg : 0;
   return Qtrue;
 out:
-  if (err & 1) rb_raise(rb_eRangeError, "%ld..%s%ld out of range", beg0, excl ? "." : "", end0);
+  if (err) rb_raise(rb_eRangeError, "%+" PRIsVALUE " out of range", r);
   return Qnil;
 }
 /* A Range is a Struct of three to C alone: its two ends and whether it leaves out the last. */
@@ -760,6 +787,17 @@ VALUE rb_reg_new_str(VALUE s, int opts) { return CALL2(rb_cRegexp, "new", s, INT
 VALUE rb_reg_regcomp(VALUE s) { return rb_reg_new_str(s, 0); }
 VALUE rb_reg_match(VALUE re, VALUE s) { return CALL1(re, "=~", s); }
 VALUE rb_reg_nth_match(int n, VALUE m) { return NIL_P(m) ? Qnil : CALL1(m, "[]", INT2FIX(n)); }
+VALUE rb_reg_last_match(VALUE m) { return rb_reg_nth_match(0, m); }
+VALUE rb_reg_match_pre(VALUE m) { return NIL_P(m) ? Qnil : CALL0(m, "pre_match"); }
+VALUE rb_reg_match_post(VALUE m) { return NIL_P(m) ? Qnil : CALL0(m, "post_match"); }
+VALUE rb_reg_match_last(VALUE m) {   /* the last group that took part */
+  const VALUE groups = NIL_P(m) ? rb_ary_new() : CALL0(m, "captures");
+  for (long i = RARRAY_LEN(groups); i-- > 0;)
+    if (!NIL_P(rb_ary_entry(groups, i))) return rb_ary_entry(groups, i);
+  return Qnil;
+}
+VALUE rb_reg_quote(VALUE s) { return CALL1(rb_cRegexp, "escape", s); }
+int rb_reg_options(VALUE re) { return NUM2INT(CALL0(re, "options")); }
 VALUE rb_time_new(time_t sec, long usec) { return CALL2(rb_cTime, "at", LL2NUM(sec), LONG2NUM(usec)); }
 VALUE rb_time_nano_new(time_t sec, long nsec) {
   return CALL3(rb_cTime, "at", LL2NUM(sec), LONG2NUM(nsec), ID2SYM(rb_intern("nsec")));
@@ -772,34 +810,45 @@ VALUE rb_time_num_new(VALUE v, VALUE off) {
 VALUE rb_time_timespec_new(const struct timespec *ts, int offset) {
   const VALUE t = rb_time_nano_new(ts->tv_sec, ts->tv_nsec);
   if (offset == INT_MAX - 1) return CALL0(t, "utc");
-  if (-86400 < offset && offset < 86400) return CALL1(t, "localtime", INT2NUM(offset));
-  return t;
+  if (offset == INT_MAX) return t;
+  if (offset <= -86400 || offset >= 86400) rb_raise(rb_eArgError, "utc_offset out of range");
+  return CALL1(t, "localtime", INT2NUM(offset));
 }
-struct timespec rb_time_timespec(VALUE v) {
-  struct timespec t;
-  if (RTEST(rb_obj_is_kind_of(v, rb_cTime))) {
-    t.tv_sec = (time_t)NUM2LL(CALL0(v, "to_i"));
-    t.tv_nsec = NUM2LONG(CALL0(v, "nsec"));
+static struct timespec time_timespec(VALUE v, int interval) {
+  struct timespec t = {0};
+  if (!FIXNUM_P(v) && rb_type(v) == T_FLOAT) {
+    const double d = RFLOAT_VALUE(v);
+    double sec, part = modf(d, &sec);
+    if (interval && d < 0) rb_raise(rb_eArgError, "time interval must not be negative");
+    if (part >= 0) {
+      if ((t.tv_nsec = (long)(part * 1e9 + 0.5)) >= 1000000000) { t.tv_nsec -= 1000000000; sec += 1; }
+    } else if ((t.tv_nsec = (long)(-part * 1e9 + 0.5)) > 0) { t.tv_nsec = 1000000000 - t.tv_nsec; sec -= 1; }
+    if (!(sec >= -9223372036854775808.0 && sec < 9223372036854775808.0)) rb_raise(rb_eRangeError, "%f out of Time range", d);
+    t.tv_sec = (time_t)sec;
+  } else if (RB_INTEGER_TYPE_P(v)) {
+    t.tv_sec = (time_t)NUM2LONG(v);
   } else {
-    const double d = NUM2DBL(v);
-    if (d < 0) rb_raise(rb_eArgError, "time interval must not be negative");
-    t.tv_sec = (time_t)d;
-    t.tv_nsec = (long)((d - (double)t.tv_sec) * 1e9);
+    if (NIL_P(v) || !RTEST(rb_obj_is_kind_of(v, rb_cNumeric)))
+      rb_raise(rb_eTypeError, "can't convert %s into %s", rb_obj_classname(v), interval ? "time interval" : "time");
+    const VALUE parts = CALL1(v, "divmod", INT2FIX(1));
+    t.tv_sec = (time_t)NUM2LONG(rb_ary_entry(parts, 0));
+    t.tv_nsec = NUM2LONG(CALL1(rb_ary_entry(parts, 1), "*", INT2FIX(1000000000)));
   }
+  if (interval && t.tv_sec < 0) rb_raise(rb_eArgError, "time interval must not be negative");
   return t;
 }
-struct timeval rb_time_interval(VALUE v) {
-  if (!RB_INTEGER_TYPE_P(v) && !RB_FLOAT_TYPE_P(v) && rb_type(v) != T_RATIONAL)
-    rb_raise(rb_eTypeError, "can't convert %s into time interval", rb_obj_classname(v));
-  const double t = rb_num2dbl(v);
-  if (t < 0) rb_raise(rb_eArgError, "time interval must not be negative");
-  if (!(t < 9.2e18)) rb_raise(rb_eRangeError, "%f out of Time range", t);
-  return (struct timeval){ .tv_sec = (time_t)t, .tv_usec = (suseconds_t)((t - (double)(time_t)t) * 1e6) };
-}
-struct timeval rb_time_timeval(VALUE v) {
-  const struct timespec t = rb_time_timespec(v);
+static struct timeval as_timeval(struct timespec t) {
   return (struct timeval){ .tv_sec = t.tv_sec, .tv_usec = t.tv_nsec / 1000 };
 }
+struct timespec rb_time_timespec(VALUE v) {
+  if (!RTEST(rb_obj_is_kind_of(v, rb_cTime))) return time_timespec(v, 0);
+  return (struct timespec){ .tv_sec = (time_t)NUM2LL(CALL0(v, "to_i")), .tv_nsec = NUM2LONG(CALL0(v, "nsec")) };
+}
+struct timespec rb_time_timespec_interval(VALUE v) { return time_timespec(v, 1); }
+struct timeval rb_time_timeval(VALUE v) { return as_timeval(rb_time_timespec(v)); }
+struct timeval rb_time_interval(VALUE v) { return as_timeval(time_timespec(v, 1)); }
+VALUE rb_time_utc_offset(VALUE v) { return CALL0(v, "utc_offset"); }
+void rb_timespec_now(struct timespec *ts) { if (clock_gettime(CLOCK_REALTIME, ts)) rb_sys_fail("clock_gettime"); }
 VALUE rb_Rational(VALUE a, VALUE b) { return CALL2(rb_mKernel, "Rational", a, b); }
 VALUE rb_rational_num(VALUE v) { return CALL0(v, "numerator"); }
 VALUE rb_rational_den(VALUE v) { return CALL0(v, "denominator"); }
@@ -807,8 +856,12 @@ VALUE rb_complex_new(VALUE r, VALUE i) { return CALL2(rb_mKernel, "Complex", r, 
 VALUE rb_complex_real(VALUE c) { return CALL0(c, "real"); }
 VALUE rb_complex_imag(VALUE c) { return CALL0(c, "imaginary"); }
 VALUE rb_marshal_dump(VALUE v, VALUE io) {
-  const VALUE m = CLASS("Marshal");
-  return NIL_P(io) ? CALL1(m, "dump", v) : CALL2(m, "dump", v, io);
+  const VALUE bytes = CALL1(CLASS("Marshal"), "dump", v);
+  if (NIL_P(io)) return bytes;
+  if (!(rb_respond_to)(io, rb_intern("write"))) rb_raise(rb_eTypeError, "instance of IO needed");
+  if ((rb_respond_to)(io, rb_intern("binmode"))) CALL0(io, "binmode");
+  CALL1(io, "write", bytes);
+  return io;
 }
 VALUE rb_marshal_load(VALUE v) { return CALL1(CLASS("Marshal"), "load", v); }
 
@@ -816,7 +869,10 @@ VALUE rb_marshal_load(VALUE v) { return CALL1(CLASS("Marshal"), "load", v); }
 
 VALUE rb_exc_new_str(VALUE k, VALUE s) { return CALL1(k, "new", sp_cext_string_value(&s)); }
 #define RAISE(klass, fmt) do { FORMAT(s_, fmt); rb_exc_raise(rb_exc_new_str((klass), s_)); } while (0)
-void rb_enc_raise(rb_encoding *enc, VALUE k, const char *fmt, ...) { (void)enc; RAISE(k, fmt); }
+void rb_enc_raise(rb_encoding *enc, VALUE k, const char *fmt, ...) {
+  FORMAT(s, fmt);
+  rb_exc_raise(rb_exc_new_str(k, enc ? rb_enc_associate(s, enc) : s));
+}
 void rb_memerror(void) { rb_raise(rb_eNoMemError, "failed to allocate memory"); }
 SP_WEAK void rb_notimplement(void) { rb_raise(rb_eNotImpError, "function is unimplemented on this machine"); }
 VALUE rb_f_notimplement(int argc, const VALUE *argv, VALUE self, VALUE marker) {
@@ -833,21 +889,34 @@ void rb_syserr_fail(int e, const char *msg) {
   errno = e;
   rb_sys_fail(msg);
 }
-VALUE rb_syserr_new(int e, const char *msg) {
-  return msg ? CALL2(rb_eSystemCallError, "new", rb_utf8_str_new_cstr(msg), INT2FIX(e)) : CALL2(rb_eSystemCallError, "new", Qnil, INT2FIX(e));
-}
+VALUE rb_syserr_new_str(int e, VALUE msg) { return CALL2(rb_eSystemCallError, "new", msg, INT2FIX(e)); }
+VALUE rb_syserr_new(int e, const char *msg) { return rb_syserr_new_str(e, msg ? rb_utf8_str_new_cstr(msg) : Qnil); }
+void rb_syserr_fail_str(int e, VALUE msg) { rb_exc_raise(rb_syserr_new_str(e, msg)); }
+void rb_sys_fail_str(VALUE msg) { rb_syserr_fail_str(errno, msg); }
 void rb_exit(int status) {
   CALL1(rb_mKernel, "exit", INT2FIX(status));
   abort();
 }
 VALUE rb_make_exception(int argc, const VALUE *argv) {
-  if (!argc || NIL_P(argv[0])) return Qnil;
-  if (rb_type(argv[0]) == T_STRING) return rb_exc_new_str(rb_eRuntimeError, argv[0]);
+  rb_check_arity(argc, 0, 3);
+  if (!argc) return Qnil;
+  if (argc == 1 && rb_type(argv[0]) == T_STRING) return rb_exc_new_str(rb_eRuntimeError, argv[0]);
+  if (!(rb_obj_respond_to)(argv[0], rb_intern("exception"), 1)) rb_raise(rb_eTypeError, "exception class/object expected");
   const VALUE e = argc > 1 ? CALL1(argv[0], "exception", argv[1]) : CALL0(argv[0], "exception");
+  if (!RTEST(rb_obj_is_kind_of(e, rb_eException))) rb_raise(rb_eTypeError, "exception object expected");
   if (argc > 2) CALL1(e, "set_backtrace", argv[2]);
   return e;
 }
 VALUE rb_make_backtrace(void) { return CALL1(rb_mKernel, "caller", INT2FIX(0)); }
+/* As Kernel#warn: to $stderr whatever it is, and not while $VERBOSE is nil.
+   Without CRuby's "file:line: " prefix: the Ruby frame that called the
+   extension is not known here. */
+void rb_warn(const char *fmt, ...) {
+  FORMAT(s, fmt);
+  VALUE text = rb_utf8_str_new_cstr("warning: ");
+  rb_str_cat(text, RSTRING_PTR(s), RSTRING_LEN(s));
+  CALL1(rb_mKernel, "warn", text);
+}
 int rb_warning_category_enabled_p(rb_warning_category_t c) {
   const char *name = c == RB_WARN_CATEGORY_DEPRECATED ? "deprecated" : c == RB_WARN_CATEGORY_EXPERIMENTAL ? "experimental"
                      : c == RB_WARN_CATEGORY_PERFORMANCE ? "performance" : NULL;
@@ -886,6 +955,9 @@ void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
 SP_WEAK void rb_thread_check_ints(void) { }
 void rb_thread_schedule(void) { CALL0(rb_cThread, "pass"); }
 VALUE rb_mutex_new(void) { return CALL0(CLASS("Thread::Mutex"), "new"); }
+VALUE rb_mutex_locked_p(VALUE m) { return CALL0(m, "locked?"); }
+VALUE rb_mutex_trylock(VALUE m) { return CALL0(m, "try_lock"); }
+VALUE rb_mutex_sleep(VALUE m, VALUE timeout) { return CALL1(m, "sleep", timeout); }
 VALUE rb_mutex_lock(VALUE m) { return CALL0(m, "lock"); }
 VALUE rb_mutex_unlock(VALUE m) { return CALL0(m, "unlock"); }
 VALUE rb_mutex_synchronize(VALUE m, VALUE (*fn)(VALUE), VALUE arg) {
@@ -958,7 +1030,10 @@ VALUE rb_io_printf(int argc, const VALUE *argv, VALUE io) {
   rb_io_write(io, rb_str_format(argc - 1, argv + 1, argv[0]));
   return Qnil;
 }
-VALUE rb_io_flush(VALUE io) { return CALL0(io, "flush"); }
+VALUE rb_io_flush(VALUE io) {
+  CALL0(io, "flush");
+  return io;
+}
 VALUE rb_io_close(VALUE io) { return CALL0(io, "close"); }
 VALUE rb_io_gets(VALUE io) { return CALL0(io, "gets"); }
 VALUE rb_io_getbyte(VALUE io) { return CALL0(io, "getbyte"); }
@@ -1152,10 +1227,8 @@ void rb_ivar_foreach(VALUE obj, int (*fn)(ID, VALUE, st_data_t), st_data_t arg) 
 }
 st_index_t rb_ivar_count(VALUE obj) { return (st_index_t)RARRAY_LEN(rb_obj_instance_variables(obj)); }
 double rb_cstr_to_dbl(const char *p, int badcheck) {
-  char *end;
-  const double d = strtod(p, &end);
-  if (badcheck && (end == p || *end)) rb_raise(rb_eArgError, "invalid value for Float(): \"%s\"", p);
-  return d;
+  const VALUE s = rb_utf8_str_new_cstr(p);
+  return RFLOAT_VALUE(badcheck ? rb_Float(s) : CALL0(s, "to_f"));
 }
 st_index_t rb_memhash(const void *p, long len) {
   uint64_t h = 14695981039346656037ull;
@@ -1203,16 +1276,6 @@ unsigned long ruby_scan_oct(const char *p, size_t len, size_t *retlen) { return 
 unsigned long ruby_scan_hex(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 4, retlen); }
 double ruby_strtod(const char *p, char **end) { return strtod(p, end); }
 
-static void check_word_format(size_t numwords, size_t wordsize, size_t nails, int flags) {
-  const int words = flags & (INTEGER_PACK_MSWORD_FIRST | INTEGER_PACK_LSWORD_FIRST);
-  const int bytes = flags & (INTEGER_PACK_MSBYTE_FIRST | INTEGER_PACK_LSBYTE_FIRST | INTEGER_PACK_NATIVE_BYTE_ORDER);
-  if (nails) rb_raise(rb_eNotImpError, "nail bits are not supported");
-  if (!words && numwords > 1) rb_raise(rb_eArgError, "word order not specified");
-  if (words & (words - 1)) rb_raise(rb_eArgError, "unexpected word order");
-  if (!bytes && wordsize > 1) rb_raise(rb_eArgError, "byte order not specified");
-  if (bytes & (bytes - 1)) rb_raise(rb_eArgError, "unexpected byte order");
-  if (!wordsize) rb_raise(rb_eArgError, "invalid wordsize 0");
-}
 /* where the byte of this place (the lowest 0) stands among the words */
 static size_t word_byte(size_t place, size_t numwords, size_t wordsize, int flags) {
   const size_t word = place / wordsize, byte = place % wordsize;
@@ -1220,47 +1283,11 @@ static size_t word_byte(size_t place, size_t numwords, size_t wordsize, int flag
   const int low_byte = native ? *(const char *)&(const int){ 1 } : !(flags & INTEGER_PACK_MSBYTE_FIRST);
   return (low_word ? word : numwords - 1 - word) * wordsize + (low_byte ? byte : wordsize - 1 - byte);
 }
-/* The magnitude, or the two's complement, in numwords words. The answer is the sign, and twice it when the magnitude does
-   not fit; a negative number in two's complement fits down to minus two to the bits, as CRuby counts. */
-int rb_integer_pack(VALUE v, void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
-  v = rb_to_int(v);
-  check_word_format(numwords, wordsize, nails, flags);
-  const size_t total = numwords * wordsize;
-  unsigned char *const out = words;
-  char small[2 * sizeof(long) + 1];
-  const char *digits = small;
-  int negative;
-  if (FIXNUM_P(v)) {
-    negative = FIX2LONG(v) < 0;
-    snprintf(small, sizeof small, "%lx", negative ? 0ul - (unsigned long)FIX2LONG(v) : (unsigned long)FIX2LONG(v));
-  }
-  else {
-    v = CALL1(v, "to_s", INT2FIX(16));
-    digits = sp_cext_string_cstr(v);
-    negative = *digits == '-';
-    digits += negative;
-  }
-  if (!strcmp(digits, "0")) { memset(out, 0, total); return 0; }
-  /* carry: the 1 of the two's complement, past the last byte where the bytes are all zeros */
-  const int complement = negative && (flags & INTEGER_PACK_2COMP);
-  int carry = complement;
-  size_t left = strlen(digits);
-#define DIGIT() (left ? ruby_digit36_to_number_table[(unsigned char)digits[--left]] : 0)
-  for (size_t i = 0; i < total; i++) {
-    int b = DIGIT();
-    b |= DIGIT() << 4;
-    if (complement) { b = (b ^ 0xff) + carry; carry = b >> 8; b &= 0xff; }
-    out[word_byte(i, numwords, wordsize, flags)] = (unsigned char)b;
-  }
-#undef DIGIT
-  const int fits = !left || (carry && left == 1 && *digits == '1');
-  RB_GC_GUARD(v);
-  return (negative ? -1 : 1) * (fits ? 1 : 2);
-}
 /* Read as INTEGER_PACK_2COMP's two's complement, whose top bit, or INTEGER_PACK_NEGATIVE, says that the bits above are
    ones; else as a magnitude, with INTEGER_PACK_NEGATIVE for its sign. */
 VALUE rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
-  check_word_format(numwords, wordsize, nails, flags);
+  sp_cext_pack_check(numwords, wordsize, nails, flags, 0x7f3);
+  if (nails) rb_raise(rb_eNotImpError, "rb_integer_unpack does not support nail bits");
   const unsigned char *const in = words;
   const size_t total = numwords * wordsize;
 #define BYTE(place) in[word_byte((place), numwords, wordsize, flags)]

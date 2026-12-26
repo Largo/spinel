@@ -7,6 +7,14 @@
 #include <ctype.h>
 #include "builtin_ops.h"
 
+/* The builtin classes and modules the extensions' C names (__cext_class_value): a value their stubs can be sent to */
+static const char **class_values;
+static int n_class_values, c_class_values;
+int cext_class_values(const char *const **names) {
+  *names = class_values;
+  return n_class_values;
+}
+
 static const char *text(Compiler *c, int site, int n) {
   if (nt_kind(c->nt, n) != NK_StringNode)
     unsupported_feature(c, site, "C extension declarations require literal strings");
@@ -45,6 +53,10 @@ static void symbol(Buf *b, const char *s) {
     buf_putn(b, p, 1);
   }
   buf_puts(b, "'");
+}
+static void name_add(char ***names, int *count, const char *name) {
+  *names = sp_xrealloc(*names, sizeof(char *) * (size_t)(*count + 1));
+  (*names)[(*count)++] = name ? sp_xstrdup(name) : NULL;
 }
 static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -174,6 +186,34 @@ void emit_cext_late(int extension, Buf *b) {
     buf_printf(b, ", %d, %d, %d}, ", l->singleton, l->arity, l->slot);
   }
   buf_puts(b, "};\n");
+/* Does module or class header `id` of the program open the constant path `want`? */
+static int header_opens(Compiler *c, int id, const char *want) {
+  const NodeTable *nt = c->nt;
+  const int *parent = comp_parent_map(c);
+  size_t end = strlen(want);   /* what is not matched yet, read from the leaf outwards */
+  for (int q = id; q >= 0; q = parent[q]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, q))) continue;
+    for (int cp = nt_ref(nt, q, "constant_path"); cp >= 0; cp = nt_ref(nt, cp, "parent")) {
+      const char *leaf = nt_str(nt, cp, "name");
+      size_t n = leaf ? strlen(leaf) : 0;
+      if (!n || n > end || memcmp(want + end - n, leaf, n) || (n < end && (end < n + 3 || want[end - n - 1] != ':'))) return 0;
+      if (n == end) end = 0;
+      else end -= n + 2;
+      if (nt_kind(nt, cp) == NK_ConstantReadNode) break;
+      if (nt_ref(nt, cp, "parent") < 0) return end == 0;   /* (`module ::A`) */
+      if (!end) return 0;
+    }
+    if (!end) {
+      for (int up = parent[q]; up >= 0; up = parent[up])
+        if (nt_is_class_or_mod_kind(nt_kind(nt, up))) return 0;
+      return 1;
+    }
+  }
+  return 0;
+}
+static int program_module(Compiler *c, const char *name) {
+  NT_FOREACH_KIND(c->nt, NK_ModuleNode, id) if (header_opens(c, id, name)) return 1;
+  return 0;
 }
 static int owner_module(const Compiler *c, const char *name) {
   for (int i = c->n_cext_classes - 1; i >= 0; i--)
@@ -401,21 +441,6 @@ static void stub_target(const NodeTable *nt, Buf *b, const char *key) {
   if (!cext_function_name(nt, key)) { buf_puts(b, "r.__cext_target("); return; }
   buf_puts(b, "r.__send__("); symbol(b, key); buf_puts(b, ", ");
 }
-/* Does a stub send a name that builtin class or module cn has as a class method, and its instances lack? */
-static int cext_class_method_sent(Compiler *c, const char *cn) {
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *name = nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
-    if (!name || !sp_streq(name, "__cext_stub")) continue;
-    int n = 0; const int *av = nt_call_args(nt, id, &n);
-    if (n != 3 || nt_kind(nt, av[0]) != NK_IntegerNode || nt_kind(nt, av[1]) != NK_StringNode) continue;
-    const int kind = (int)nt_int(nt, av[0], "value", -1) & ~CEXT_BLOCK;
-    const char *key = nt_str(nt, av[1], "content");
-    if (key && (kind == CEXT_SEND || kind == CEXT_SEND_KW || kind == CEXT_SPREAD) && builtin_cmethod_known(cn, key) &&
-        (is_builtin_module_name(cn) || !builtin_instance_method_known(cn, key))) return 1;
-  }
-  return 0;
-}
 /* Does Init, from site on, give a subclass of cn an allocator? */
 static int subclass_allocates(Compiler *c, int site, const char *cn, int depth) {
   const NodeTable *nt = c->nt;
@@ -470,7 +495,7 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn=text(c,site,av[0]);path(c,site,cn);
         int q=c->n_cext_classes++;
         c->cext_classes=sp_xrealloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
-        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),0,-1,-1,site};
+        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),program_module(c,cn),-1,-1,site};
         buf_printf(&b,"%s\n",cn);
       } else if (sp_streq(name, "__cext_constant_names")) {
         /* C's strings that may name a constant: a const_get of a computed name reads the builtins the program writes
@@ -519,7 +544,10 @@ void desugar_cext_decls(Compiler *c) {
         }
         buf_puts(&b, ")\n");
         /* the bridge keeps the value of the constant Init bound it to, which this line defines */
-        if (boolean(c, site, av[2])) c->cext_extensions[ext].constants++;
+        if (boolean(c, site, av[2])) {
+          const char *key = strrchr(cn, ':');
+          name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key ? key + 1 : cn);
+        }
       } else if (sp_streq(name, "__cext_late")) {
         buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_method")) {
@@ -527,8 +555,9 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn = text(c, site, av[0]); (void)text(c, site, av[1]);
         const char *scope = text(c, site, av[2]), *vis = text(c, site, av[3]);
         arity = (int)integer(c, site, av[4]); slot = (int)integer(c, site, av[5]);
-        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots++)
+        if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots)
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, text(c, site, av[1]));
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
         int prot = sp_streq(vis, "protected") && sp_streq(scope, "instance");
         if (!sp_streq(vis, "private") && !sp_streq(vis, "public") && !prot) unsupported_feature(c, site, "invalid C extension visibility");
@@ -541,7 +570,8 @@ void desugar_cext_decls(Compiler *c) {
       } else if (sp_streq(name, "__cext_allocator")) {
         need(c, site, ac, 2); const char *cn = text(c, site, av[0]);
         int alloc = (int)integer(c, site, av[1]);
-        if (alloc != c->cext_extensions[ext].slots++) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        if (alloc != c->cext_extensions[ext].slots) unsupported_feature(c, site, "invalid C extension allocator registration order");
+        name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, NULL);
         int found = 0;
         for (int q = 0; q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn)) {
           c->cext_classes[q].allocator = alloc; c->cext_classes[q].extension = ext; found = 1;
@@ -621,11 +651,15 @@ void desugar_cext_decls(Compiler *c) {
         c->cext_extensions[ext].asks_name = 1;
         buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_class_value")) {
-        /* A builtin class whose variable the C reads: named as a value where a send of the C may be of a class method of
-           it, which a boxed receiver's call reaches only for a class the program names. */
         need(c, site, ac, 1);
-        const char *cn = text(c, site, av[0]); path(c, site, cn);
-        buf_puts(&b, cext_class_method_sent(c, cn) ? cn : "nil");
+        const char *cn = text(c, site, av[0]);
+        int seen = 0;
+        for (int k = 0; k < n_class_values; k++) seen |= sp_streq(class_values[k], cn);
+        if (!seen) {
+          class_values = ffi_grow(class_values, n_class_values, &c_class_values, 16, sizeof *class_values);
+          class_values[n_class_values++] = sp_xstrdup(cn);
+        }
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_link")) {
         /* A bundled package's extension, built by make (packages/<pkg>/
            build/cext): the archive to link, relative to the declaration
@@ -689,11 +723,12 @@ void desugar_cext_decls(Compiler *c) {
         buf_printf(&b, "def __cext_dispatch_%d(r", idx);
         if (named) buf_puts(&b, ", name");
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
-        buf_puts(&b, takes_block ? ", &block)\n__cext_box(block)\n__cext_box(" : ")\n__cext_box(");
+        /* an `initialize` of the program is compiled to return nothing: sent
+         * for its effect, as rb_obj_call_init asks for it, it answers nil */
+        const int effect = sp_streq(key, "initialize") && (kind == CEXT_SEND || kind == CEXT_SEND_KW || kind == CEXT_SPREAD);
+        buf_puts(&b, takes_block ? ", &block)\n__cext_box(block)\n" : ")\n");
+        if (!effect) buf_puts(&b, "__cext_box(");
         const char *const blk = takes_block ? ", &block" : "";
-        /* (the value of initialize is no one's: it is compiled to return nothing) */
-        const int void_send = (kind == CEXT_SEND || kind == CEXT_SPREAD) && sp_streq(key, "initialize");
-        if (void_send) buf_puts(&b, "(");
         if (kind == CEXT_ALLOCATE) {
           /* A blank instance, with no arguments or forwarded block. */
           buf_puts(&b, "r.allocate");
@@ -731,7 +766,7 @@ void desugar_cext_decls(Compiler *c) {
         else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
           buf_puts(&b, "begin\nraise NotImplementedError, \"C extension method definitions the program does not name\"\nr\nend");
         else buf_printf(&b, "begin\n%s\nend", key);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
-        buf_puts(&b, void_send ? "; nil))\nend\n" : ")\nend\n");
+        buf_puts(&b, effect ? "\n__cext_box(nil)\nend\n" : ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
       } else if (sp_streq(name, "__cext_funcall_arity")) {
@@ -741,7 +776,8 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn = text(c, site, av[0]), *key = text(c, site, av[1]);
         path(c, site, cn); path(c, site, key);
         if (strstr(key, "::")) unsupported_feature(c, site, "C extension constant key must be a single name");
-        int idx = c->cext_extensions[ext].constants++;
+        int idx = c->cext_extensions[ext].constants;
+        name_add(&c->cext_extensions[ext].constant_names, &c->cext_extensions[ext].constants, key);
         if (!sp_streq(cn, "Object")) owner_open(c, site, &b, cn);
         /* (END and BEGIN are words of the grammar where an assignment starts: written after it, below) */
         const char *word = sp_streq(key, "END") || sp_streq(key, "BEGIN") ? "Cext_constant" : key;
@@ -1066,6 +1102,10 @@ static int value_constant(Compiler *c, const char *path) {
   const char *name = strrchr(path, ':');
   name = name ? name + 1 : path;
   NT_FOREACH_KIND(c->nt, NK_ConstantWriteNode, id) if (sp_streq(nt_str(c->nt, id, "name"), name)) return 1;
+  NT_FOREACH_KIND(c->nt, NK_ConstantPathWriteNode, id) {
+    int target = nt_ref(c->nt, id, "target");
+    if (target >= 0 && sp_streq(nt_str(c->nt, target, "name"), name)) return 1;
+  }
   char of[80];
   return value_constant_of(path, of, sizeof of);
 }
@@ -1073,7 +1113,11 @@ void register_cext_layouts(Compiler *c) {
   if (!c->n_cext_extensions) return;
   for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) {
     Scope *s = &c->scopes[mi];
-    if (nt_int(c->nt, s->def_node, "cext_stub", 0)) { s->is_ext_entry = 1; lower_constant_stub(c, mi, 0); }
+    if (nt_int(c->nt, s->def_node, "cext_stub", 0)) {
+      s->is_ext_entry = 1; lower_constant_stub(c, mi, 0);
+      /* (one whose send is refused, and raises where it runs, returns no less) */
+      scope_set_ret(s, TY_POLY); s->ret_rbs_seeded = 1;
+    }
     for (int p = 0; p < s->nparams; p++) {
       LocalVar *lv = scope_local(s, s->pnames[p]);
       if (lv) lv_set_type(lv, p == s->rest_idx ? TY_POLY_ARRAY : TY_POLY);

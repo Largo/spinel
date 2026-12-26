@@ -9219,6 +9219,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     }
     /* (each_line's, which an IO answers as well: desugar_lines_wait) */
     int el = sp_streq(rn, "each_line");
+    if (el || sp_streq(rn, "each_char")) nt_node_set_str(nt, recv, "written_name", el ? "each_line" : "each_char");   /* (a nil receiver's NoMethodError names it) */
     nt_node_set_str(nt, recv, "name",
                     sp_streq(rn, "each_char") ? "chars" :
                     el ? "lines" :
@@ -9268,6 +9269,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
             sp_streq(nm, "sum") || sp_streq(nm, "each_with_index") ||
             sp_streq(nm, "partition") || sp_streq(nm, "group_by"))) {
     int el = sp_streq(rn, "each_line");
+    nt_node_set_str(nt, recv, "written_name", el ? "each_line" : "each_char");
     nt_node_set_str(nt, recv, "name", el ? "lines" : "chars");
     if (el) nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
   }
@@ -57534,6 +57536,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_enum_method_aliases", desugar_enum_method_aliases(c));   /* module Enumerable; alias m2 map; end; a.m2 { } -> a.map { } */
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
   AN_STEP_V("desugar_called_class_lambda", desugar_called_class_lambda(c));   /* -> { class String ... end }.call -> tap { class String ... end } */
+  AN_STEP_V("desugar_basic_object_defs", desugar_basic_object_defs(c));   /* N = BasicObject.new; def N.m -> N = BasicObject__blank.new, a class below it */
   AN_STEP_V("desugar_local_class_eval_recv", desugar_local_class_eval_recv(c));   /* t = [1, self][1]; t.module_eval { alias a b } -> self.module_eval { alias a b } */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
   AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
@@ -66641,6 +66644,53 @@ static void an_private_ivar_names(Compiler *c) {
     nt_node_set_str(nt, id, "name", buf);
   }
 }
+/* `alias_method :m, :m` or `alias m m` below m's own def in one body, by which
+   a gem says that something else gives m a body later on purpose: the method
+   stays as it is, and the statement is dropped. Not in a program with a
+   method_added hook, which sees the alias, or an alias_method of its own. */
+static const char *an_alias_word(const NodeTable *nt, int id) {
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NONE;
+  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+static void an_drop_self_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int hook = -1;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, st) {
+    int n = 0;
+    const int *v = nt_arr(nt, st, "body", &n);
+    for (int i = 1; i < n; i++) {
+      const char *to = NULL, *from = NULL;
+      if (nt_kind(nt, v[i]) == NK_AliasMethodNode) {
+        to = an_alias_word(nt, nt_ref(nt, v[i], "new_name"));
+        from = an_alias_word(nt, nt_ref(nt, v[i], "old_name"));
+      } else if (nt_kind(nt, v[i]) == NK_CallNode && is_alias_method_name(nt_str(nt, v[i], "name")) && nt_ref(nt, v[i], "receiver") < 0) {
+        int an = 0;
+        const int *av = nt_call_args(nt, v[i], &an);
+        if (an == 2) { to = an_alias_word(nt, av[0]); from = an_alias_word(nt, av[1]); }
+      }
+      if (!to || !from || !sp_streq(to, from)) continue;
+      int own = 0;
+      for (int k = 0; k < i && !own; k++)
+        own = nt_kind(nt, v[k]) == NK_DefNode && nt_ref(nt, v[k], "receiver") < 0 && sp_streq(nt_str(nt, v[k], "name"), to);
+      if (!own) continue;
+      if (hook < 0) {
+        hook = 0;
+        NT_FOREACH_KIND(nt, NK_DefNode, d) {
+          const char *dn = nt_str(nt, d, "name");
+          if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added") || is_alias_method_name(dn))) hook = 1;
+        }
+      }
+      if (hook) return;
+      /* (what the statement answers: alias nil, alias_method the name) */
+      const int id = v[i], called = nt_kind(nt, id) == NK_CallNode;
+      char *name = sp_xstrdup(to);
+      nt_node_reset_keep_loc(nt, id, called ? "SymbolNode" : "NilNode");
+      if (called) nt_node_set_str(nt, id, "value", name);
+      free(name);
+      v = nt_arr(nt, st, "body", &n);
+    }
+  }
+}
 void analyze_program(Compiler *c) {
   g_join_c = c;
   /* Capture source IDs before a Symbol block becomes a named call. */
@@ -66648,6 +66698,7 @@ void analyze_program(Compiler *c) {
   an_note_sent_names(c);
   exc_order_note(c);   /* (the class bodies and the queries as written) */
   an_private_ivar_names(c);
+  an_drop_self_aliases(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   (void)rt_declares_plainly(c);   /* (kept from here: the program as written) */
