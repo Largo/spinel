@@ -33797,6 +33797,16 @@ static void bigl_intern_program(Compiler *c) {
   }
 }
 
+/* Is class k, or a class above it, one a bundled package writes in Ruby and CRuby in C, whose instances rb_type
+   calls T_DATA? */
+static int cext_c_class(Compiler *c, int k) {
+  static const char *const names[] = { "BigDecimal", "Date", "Digest::Base", "Monitor", "StringIO", "StringScanner",
+                                       "Zlib::GzipFile", "Zlib::ZStream", NULL };
+  for (; k >= 0; k = c->classes[k].parent) {
+    if (str_in(class_ruby_name(c, k), names) && node_in_library(c->nt, c->classes[k].def_node)) return 1;
+  }
+  return 0;
+}
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
     buf_puts(b, "static sp_RbVal _sp_cext_class_lookup(const char *name) {\n");
@@ -33822,6 +33832,9 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "static int _sp_cext_data_class(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return 1;\n", k);
+    buf_puts(b, "default: return 0; } }\n"
+                 "static int _sp_cext_c_class(int cls) { switch (cls) {\n");
+    for (int k = 0; k < c->nclasses; k++) if (cext_c_class(c, k)) buf_printf(b, "case %d: return 1;\n", k);
     buf_puts(b, "default: return 0; } }\n"
                  "static void *_sp_cext_object_alloc(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) {
@@ -33884,6 +33897,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_class_lookup_fn = _sp_cext_class_lookup;\n"
                  "sp_cext_object_alloc_fn = _sp_cext_object_alloc;\n"
                  "sp_cext_data_class_fn = _sp_cext_data_class;\n"
+                 "sp_cext_c_class_fn = _sp_cext_c_class;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");

@@ -842,7 +842,14 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     va_end(ap);
     return argc;
 }
-int rb_type(VALUE value) { return value==Qundef ? T_UNDEF : sp_cext_type(sp_cext_rbval(value),sp_cext_data_class_fn); }
+int rb_type(VALUE value) {
+    if(value==Qundef)return T_UNDEF;
+    sp_RbVal r=sp_cext_rbval(value);
+    int type=sp_cext_type(r,sp_cext_data_class_fn);
+    /* an instance of a class a bundled package writes in Ruby and CRuby in C, a BigDecimal or a Date */
+    if(type==T_OBJECT && r.tag==SP_TAG_OBJ && r.cls_id>=0 && sp_cext_c_class_fn && sp_cext_c_class_fn(r.cls_id))return T_DATA;
+    return type;
+}
 /* CRuby's builtin_types names for Check_Type's message */
 static const char *type_name(int type) {
     switch(type) {
@@ -1362,7 +1369,9 @@ ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);
 }
-const char *rb_id2name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
+static const char *id_name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
+/* (NULL for what is no ID, as CRuby has it: its printf writes "(null)" for one) */
+const char *rb_id2name(ID id) { const char *name = id_name(id);return name==sp_str_empty?NULL:name; }
 void rb_gc_start(void) { if (sp_gc_collect_fn) sp_gc_collect_fn(); }
 int rb_block_given_p(void) { return current_block!=NULL; }
 VALUE rb_block_proc(void) {
@@ -1486,10 +1495,10 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     }
     return dispatch(CEXT_IVAR_SET, name, receiver, 1, &value, NULL);
 }
-VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, rb_id2name(id)); }
-VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, rb_id2name(id), value); }
+VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, id_name(id)); }
+VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, id_name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {
-    const char *name = rb_id2name(id);
+    const char *name = id_name(id);
     if (!hidden_ivar(name) && sp_cext_live) return sp_cext_live->ivar_defined(sp_cext_rbval(receiver), name) ? Qtrue : Qfalse;
     if (!hidden_ivar(name)) return RTEST(dispatch(CEXT_IVAR_DEFINED, name, receiver, 0, NULL, NULL)) ? Qtrue : Qfalse;
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
@@ -1498,12 +1507,12 @@ VALUE rb_const_get(VALUE receiver, ID id) {
     (void)class_name(receiver);
     /* Not dispatched for a constant this extension's Init defined: the recorder answers it from its binding, so no stub exists. */
     if (binding) {
-        char *full = qualified(receiver, rb_id2name(id)); long slot = -1;
+        char *full = qualified(receiver, id_name(id)); long slot = -1;
         for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i].path, full)) slot = init_paths[i].slot >= 0 && init_paths[i].owner == binding ? init_paths[i].slot : -2;
         free(full);
         if (slot >= 0) return binding->constants[slot];
     }
-    return dispatch(CEXT_CONST_GET, rb_id2name(id), receiver, 0, NULL, NULL);
+    return dispatch(CEXT_CONST_GET, id_name(id), receiver, 0, NULL, NULL);
 }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return rb_const_get(receiver, id); }
 VALUE rb_eval_string(const char *code) { return dispatch(CEXT_EVAL, code, Qnil, 0, NULL, NULL); }
@@ -1635,7 +1644,7 @@ VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block
     sp_Proc *block = sp_cext_callback_proc(fn, data);
     SP_GC_ROOT(block);
     sp_RbVal tag = sp_box_obj(block->cap, SP_BUILTIN_OBJECT);
-    IterCall call = {receiver, rb_id2name(id), argc, argv, block, tag, iteration};
+    IterCall call = {receiver, id_name(id), argc, argv, block, tag, iteration};
     IterCall *volatile outer = iteration;
     const int roots = sp_gc_nroots;
     jmp_buf frame;

@@ -4983,6 +4983,8 @@ static int time_program_node(const NodeTable *nt, int n) {
   }
   return 1;
 }
+/* See codegen_internal.h. */
+int node_in_library(const NodeTable *nt, int n) { return n >= 0 && !time_program_node(nt, n); }
 /* Can the receiver of an `at` or `new` be Time or Range? Any but a constant that names another class: a
    local, a parameter or an alias the compiler does not follow may hold either. */
 static int time_or_range_recv(Compiler *c, int recv) {

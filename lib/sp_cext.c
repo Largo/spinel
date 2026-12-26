@@ -162,6 +162,7 @@ void sp_cext_set_errinfo(VALUE value) {
     errinfo_root(value);
 }
 int (*sp_cext_data_class_fn)(int);
+int (*sp_cext_c_class_fn)(int);
 const sp_cext_host *sp_cext_live;
 /* set by an interpreter: `rescue Exception` takes a fatal (lib/sp_exc.c) */
 int sp_cext_fatal_rescued;

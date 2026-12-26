@@ -1405,6 +1405,8 @@ int exc_has_user_inspect(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
+/* Does node n stand in a file of a bundled package, or of the builtins (analyze_infer.c)? */
+int node_in_library(const NodeTable *nt, int n);
 /* codegen_call.c: is arg of call id an object whose class has no #coerce? */
 int num_arg_cannot_coerce(Compiler *c, int id, int arg);
 int visible_cls_id(Compiler *c, int k);
