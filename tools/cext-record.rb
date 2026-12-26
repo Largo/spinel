@@ -39,7 +39,7 @@ module CextRecord
           *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
   # Data an Init may name: the C library's own, which decides nothing it
   # declares. environ is replaced by an empty one while Init runs.
-  LIBC_DATA = %w[stdin stdout stderr __stdinp __stdoutp __stderrp __cpu_model environ __environ].freeze
+  LIBC_DATA = %w[stdin stdout stderr __stdinp __stdoutp __stderrp __cpu_model in6addr_any in6addr_loopback environ __environ].freeze
   # A library's functions that Init may run: they answer which version the
   # library is and change nothing (OpenSSL_version, zlibVersion, sqlite3_libversion).
   LIBRARY_VERSION = /(?:\A|_|[a-z])[vV]ersion(?:_(?:num|number|text|string|str|major|minor|patch))?\z/
