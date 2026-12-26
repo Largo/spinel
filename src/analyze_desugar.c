@@ -23206,7 +23206,7 @@ int desugar_lastline_frame_local(Compiler *c) {
        write left to the global would type the global for nothing) */
     if (!fr) continue;
     char loc[64]; snprintf(loc, sizeof loc, "__ll_%s", comp_node_tag(c, d));
-    scope_local_intern(fr, loc);
+    scope_local_intern(fr, loc)->frame_own = 1;
     int mark = nt->count, with;
     if (nt_kind(nt, g) == NK_CallNode) {
       /* ~re -> re =~ __ll */

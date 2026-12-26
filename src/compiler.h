@@ -545,6 +545,8 @@ typedef struct {
                        round: a round that re-derives the slot and joins it
                        to the same kind again is no change */
   int gets_default_proc;  /* the program writes default_proc= on this local (demr_note_default_procs) */
+  unsigned char frame_own; /* a frame's $_ (desugar_lastline_frame_local): the frame's
+                       own, also where only a proc in it names it */
 } LocalVar;
 
 /* Record a binding's type. */
