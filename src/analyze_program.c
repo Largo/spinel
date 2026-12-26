@@ -417,6 +417,32 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   free(key);
 }
 
+/* Does every load of node b's file run after a? A file loaded at several
+   places, or in a method's body, has a region of its own, whose nodes no point
+   orders with a's; but nothing of it runs ahead of the first of its loads, and
+   a `require` in a method's body has the point of the def, which it follows.
+   A load by a file under question already is not the first. */
+static int prog_loads_after(Compiler *c, int a, int b, unsigned char *asked) {
+  const NodeTable *nt = c->nt;
+  int f, fa, rank, found = 0;
+  elab_top_place(c, b, &f, &rank);
+  elab_top_place(c, a, &fa, &rank);
+  if (f <= 0 || f == fa) return 0;
+  asked[f] = 1;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int hit = prog_load_open(nt, ld) || nt_int(nt, ld, "target_file", -1) == f, by;
+    for (int i = 0, n = prog_load_ncand(nt, ld); i < n && !hit; i++) hit = prog_load_cand(nt, ld, i) == f;
+    if (!hit) continue;
+    elab_top_place(c, ld, &by, &rank);
+    if (by < 0) return 0;
+    if (by < nt_nroots(nt) && asked[by]) continue;
+    int o = elab_order(c, a, ld);
+    if (o != PROG_BEFORE && (o != PROG_UNKNOWN || !prog_loads_after(c, a, ld, asked))) return 0;
+    found = 1;
+  }
+  return found;
+}
+
 /* Statement order in the order the load phase runs statements, read from the
    record's points (elab_order) rather than from top-level ranks and node
    ids: a file's BEGIN blocks run ahead of its other statements, and the
@@ -427,6 +453,15 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
    naming the reader. */
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader) {
   int o = elab_order(c, a, b);
+  if (o == PROG_UNKNOWN) {
+    unsigned char *asked = sp_xcalloc((size_t)nt_nroots(c->nt) + 1, 1);
+    if (prog_loads_after(c, a, b, asked)) o = PROG_BEFORE;
+    else {
+      memset(asked, 0, (size_t)nt_nroots(c->nt) + 1);
+      if (prog_loads_after(c, b, a, asked)) o = PROG_AFTER;
+    }
+    free(asked);
+  }
   if (o == PROG_UNKNOWN) {
     char msg[256];
     snprintf(msg, sizeof msg, "load model: %s reads the order of two files, one of them loaded at no fixed point, for now", reader);
