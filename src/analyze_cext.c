@@ -135,6 +135,26 @@ static int late_named(const NodeTable *nt, const char *method) {
   }
   return 0;
 }
+static int late_in_body_of(const NodeTable *nt, const int *par, int id, const char *leaf) {
+  int q = par[id];
+  while (q >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, q)) && nt_kind(nt, q) != NK_DefNode) q = par[q];
+  int path = q >= 0 && nt_kind(nt, q) != NK_DefNode ? nt_ref(nt, q, "constant_path") : -1;
+  return path >= 0 && nt_str(nt, path, "name") && sp_streq(nt_str(nt, path, "name"), leaf);
+}
+/* Is a def the program does not need, of method name in owner, one that would change what its calls of the name mean:
+   owner a builtin class, or one the program or a library gives the name in a body of its own (JSON.generate beside the
+   json library)? Any other def stays where it is, never made: a call of the name is then a method not defined yet. */
+static int late_replaces(const NodeTable *nt, const char *owner, const char *name) {
+  const char *leaf = owner, *part;
+  while ((part = strstr(leaf, "::"))) leaf = part + 2;
+  if (leaf == owner && is_builtin_reopen(owner)) return 1;
+  const int *par = nt_parents(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, id)
+    if (nt_int(nt, id, "cext_function", -1) < 0 && sp_streq(nt_str(nt, id, "name"), name) && late_in_body_of(nt, par, id, leaf)) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id)   /* (`attr_accessor :name`, `alias name other`) */
+    if (nt_str(nt, id, "value") && sp_streq(nt_str(nt, id, "value"), name) && late_in_body_of(nt, par, id, leaf)) return 1;
+  return 0;
+}
 int cext_late_count(int extension) {
   int n = 0;
   for (int i = 0; i < n_cext_late; i++) n += cext_late[i].extension == extension;
@@ -332,7 +352,7 @@ void desugar_cext_late_decls(Compiler *c) {
       cext_late = sp_xrealloc(cext_late, sizeof(CextLate) * (size_t)(n_cext_late + 1));
       cext_late[n_cext_late++] = (CextLate){sp_xstrdup(text(c, site, av[0])), sp_xstrdup(text(c, site, av[1])), sp_xstrdup(define),
                                             ext, singleton, arity, slot, used};
-      if (!used) {   /* (a def of the owner's would change what the program's calls of the name mean) */
+      if (!used && late_replaces(nt, cext_late[n_cext_late - 1].owner, cext_late[n_cext_late - 1].name)) {
         int eval = nt_parents(nt)[site];
         while (eval >= 0 && nt_kind(nt, eval) != NK_CallNode) eval = nt_parents(nt)[eval];
         nt_node_reset_keep_loc(nt, site, "NilNode");

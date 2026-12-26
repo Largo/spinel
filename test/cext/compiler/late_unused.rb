@@ -9,3 +9,11 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# A module and its function that only those definitions give: the program compiles, and the call finds none.
+def codec(late) = late ? LateUnusedCodec : LateUnused
+begin
+  codec(true).encode(1)
+rescue NameError
+  puts "no codec"
+end

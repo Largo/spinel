@@ -6,6 +6,7 @@ static VALUE parse(VALUE self, VALUE text) { (void)self; return text; }
 static VALUE extend_core(VALUE self) {
     rb_define_method(rb_cObject, "late_label", label, 0);
     rb_define_singleton_method(rb_define_module("JSON"), "parse", parse, 1);
+    rb_define_singleton_method(rb_define_module("LateUnusedCodec"), "encode", parse, 1);
     return self;
 }
 static VALUE early(VALUE self) { (void)self; return ID2SYM(rb_intern("early")); }
