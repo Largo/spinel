@@ -19858,6 +19858,9 @@ static int sg_has_own_method(Compiler *c, int i) {
  * before generic ivar dumping so an upcast cannot discard native data. */
 static void emit_cext_marshal_check(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
+  int layouts = 0;
+  for (int i = 0; i < c->nclasses; i++) layouts += c->classes[i].cext_layout != 0;
+  if (!layouts) { buf_puts(b, "static void _sp_cext_marshal_check(int cls_id, void *p) { (void)cls_id; (void)p; }\n"); return; }
   buf_puts(b, "static void _sp_cext_marshal_check(int cls_id, void *p) { switch (cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++)
     if (c->classes[i].cext_layout) buf_printf(b, "case %d:\n", i);
