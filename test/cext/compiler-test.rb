@@ -12,6 +12,11 @@ def command(*args, env: {}, chdir: ROOT)
   raise "#{args.join(' ')}\n#{out}#{err}" unless status.success?
   out
 end
+# (a program whose types did not settle is compiled with a warning)
+def compile(*args)
+  out, err, status = Open3.capture3(File.join(ROOT, 'bin/spinel'), *args, chdir: ROOT)
+  raise "spinel #{args.join(' ')}\n#{out}#{err}" if !status.success? || err.include?('did not converge')
+end
 Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
   CextRecord.record(name: 'sample', init: 'Init_sample',
     sources: [File.join(ROOT, 'test/cext/compiler/sample.c')],
@@ -103,7 +108,7 @@ def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name, libs: 
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
     libs = cxx ? CextRecord.link_libs([source], []).flat_map { |lib| ['--link', lib] } : []
-    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *libs, *("--cc=#{cc}" if cc), *options, '-o', exe)
+    compile(File.join(tmp, 'program.rb'), '--link', archive, *libs, *("--cc=#{cc}" if cc), *options, '-o', exe)
     actual = command(exe)
     [{'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'}, {'SPINEL_GC_STRESS' => '2'}].each do |env|
       raise "#{env} changed the #{name} output" unless command(exe, env: env) == actual
@@ -130,6 +135,8 @@ cruby_oracle('object_class')
 cruby_oracle('numbers')
 cruby_oracle('types')
 cruby_oracle('arrays')
+# (Base.cast is no method, and its call never runs: the program is about how its types settle)
+cruby_oracle('joined_arrays', options: ['--defer-refusals'])
 cruby_oracle('catch_throw')
 cruby_oracle('block_exits')
 cruby_oracle('yielders')
