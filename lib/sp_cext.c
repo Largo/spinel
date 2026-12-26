@@ -162,6 +162,7 @@ void sp_cext_set_errinfo(VALUE value) {
     errinfo_root(value);
 }
 int (*sp_cext_data_class_fn)(int);
+int (*sp_cext_library_data_fn)(int);
 const sp_cext_host *sp_cext_live;
 /* set by an interpreter: `rescue Exception` takes a fatal (lib/sp_exc.c) */
 int sp_cext_fatal_rescued;
@@ -656,6 +657,18 @@ sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *typ
     wrapper->cls_id = cls_id; wrapper->cext_data = data; wrapper->cext_type = type;
     if (!type || !(type->flags & RUBY_TYPED_WB_PROTECTED)) sp_gc_pin_remembered(wrapper);
     return wrapper;
+}
+static void object_data_scan(void *object) {
+    sp_Object_scan(object);
+    sp_cext_data_scan(sp_cext_plain_object_tail(object));
+}
+static void object_data_finalize(void *object) { sp_cext_data_finalize(sp_cext_plain_object_tail(object)); }
+sp_RbVal sp_cext_object_data_new(void) {
+    return sp_cext_plain_object_sized(sizeof(sp_cext_data), object_data_finalize, object_data_scan);
+}
+sp_cext_data *sp_cext_object_data(sp_RbVal v) {
+    if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_OBJECT || !v.v.p) return NULL;
+    return ((sp_gc_hdr *)v.v.p - 1)->finalize == object_data_finalize ? sp_cext_plain_object_tail(v.v.p) : NULL;
 }
 int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *type) {
     for (const rb_data_type_t *t = object->cext_type; t; t = t->parent)

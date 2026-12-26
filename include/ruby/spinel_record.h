@@ -32,6 +32,11 @@ void rb_define_alias(VALUE, const char *, const char *);
 void rb_define_attr(VALUE, const char *, int, int);
 void rb_include_module(VALUE, VALUE);
 void rb_extend_object(VALUE, VALUE);
+/* functions of these names are the interpreter's own (ruby/spinel_dynamic.h) */
+#define rb_prepend_module sp_cext_prepend_module
+void sp_cext_prepend_module(VALUE, VALUE);
+#define rb_call_super sp_cext_call_super
+VALUE sp_cext_call_super(int, const VALUE *);
 void rb_undef_method(VALUE, const char *);
 void rb_undef_alloc_func(VALUE);
 ID rb_intern(const char *);
@@ -77,6 +82,8 @@ int rb_const_defined(VALUE, ID);
 VALUE rb_eval_string(const char *);
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
+VALUE rb_catch_obj(VALUE, rb_block_call_func_t, VALUE);
+void rb_throw_obj(VALUE, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;
 void rb_iter_break_value(VALUE) SP_CEXT_NORETURN;
 

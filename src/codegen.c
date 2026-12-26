@@ -19861,7 +19861,7 @@ static void emit_cext_marshal_check(Compiler *c, Buf *b) {
   buf_puts(b, "static void _sp_cext_marshal_check(int cls_id, void *p) { switch (cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++)
     if (c->classes[i].cext_layout) buf_printf(b, "case %d:\n", i);
-  buf_puts(b, "  if (p && sp_cext_data_class_fn && sp_cext_data_class_fn((int)*(sp_int *)p))\n"
+  buf_puts(b, "  if (p && sp_cext_data_class_fn && sp_cext_data_class_fn((int)*(sp_int *)p) && ((sp_cext_data *)p)->cext_type)\n"
               "    rb_raise(rb_eTypeError, \"no _dump_data is defined for class %s\", sp_obj_cls_name_fn((int)*(sp_int *)p));\n"
               "  break; default: break; } }\n");
 }
@@ -33818,6 +33818,21 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return 1;\n", k);
     buf_puts(b, "default: return 0; } }\n"
+                 "static int _sp_cext_library_data(int cls) { switch (cls) {\n");
+    /* Date and its kin, Ruby classes of a package here, are C structs in CRuby: rb_type says T_DATA of them */
+    static const char *const library_data[] = {"Date", "BigDecimal", "StringIO", "StringScanner"};
+    int in_package[4] = {0};   /* (any body of it: a package's require_relative is told from the program's by none) */
+    NT_FOREACH_KIND(c->nt, NK_ClassNode, id)
+      for (int i = 0; i < 4; i++)
+        in_package[i] |= nt_file_tier(c->nt, (int)nt_int(c->nt, id, "node_file", -1)) == SP_LIB_PACKAGE &&
+                         sp_streq(nt_str(c->nt, nt_ref(c->nt, id, "constant_path"), "name"), library_data[i]);
+    for (int k = 0; k < c->nclasses; k++) {
+      int data = 0;
+      for (int p = k, n = 0; p >= 0 && n < c->nclasses; p = c->classes[p].parent, n++)
+        for (int i = 0; i < 4; i++) data |= in_package[i] && sp_streq(class_ruby_name(c, p), library_data[i]);
+      if (data) buf_printf(b, "case %d: return 1;\n", k);
+    }
+    buf_puts(b, "default: return 0; } }\n"
                  "static void *_sp_cext_object_alloc(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) {
       ClassInfo *ci = &c->classes[k]; if (!ci->cext_extension) continue;
@@ -33828,7 +33843,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     }
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");
     buf_puts(b, "static void *_sp_cext_class_alloc(int cls) { switch (cls) {\n");
-    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension && c->classes[k].cext_allocator >= 0)
+    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension && c->classes[k].cext_allocator != -1)
       buf_printf(b, "case %d: return sp_cext_allocate(&_sp_cext_%d, %d, %d);\n", k,
                  c->classes[k].cext_extension - 1, c->classes[k].cext_allocator, k);
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");
@@ -33879,6 +33894,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_class_lookup_fn = _sp_cext_class_lookup;\n"
                  "sp_cext_object_alloc_fn = _sp_cext_object_alloc;\n"
                  "sp_cext_data_class_fn = _sp_cext_data_class;\n"
+                 "sp_cext_library_data_fn = _sp_cext_library_data;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");

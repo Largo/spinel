@@ -2,7 +2,7 @@
  * argument of sp_cext_dispatch_fn, and of the `__cext_stub(kind, name, argc)`
  * declarations that name the stubs which answer (tools/cext-record.rb,
  * src/analyze_cext.c). The runtime asks with the kinds up to CEXT_ALLOCATE,
- * CEXT_CODE and CEXT_IVAR_DEFINED; the rest name stubs that answer them for a
+ * CEXT_CODE, CEXT_IVAR_DEFINED and CEXT_CONST_DEFINED; the rest name stubs that answer them for a
  * name or a count no stub of its own holds. */
 #ifndef SP_CEXT_KINDS_H
 #define SP_CEXT_KINDS_H
@@ -22,19 +22,22 @@ enum {
   CEXT_IVAR_SET_ID = 12,
   CEXT_CONST_GET_ID = 13,
   CEXT_IVAR_DEFINED = 14,
+  CEXT_CONST_DEFINED = 15,  /* the argument: whether the ancestors count */
   CEXT_BLOCK = 16       /* in a declaration, beside one of the four sends: with a block */
 };
 /* does the stub take the name as an argument? */
 static inline int cext_stub_named(int kind) {
-  return kind == CEXT_SEND_ID || kind == CEXT_SPREAD_ID || (kind >= CEXT_IVAR_GET_ID && kind <= CEXT_IVAR_DEFINED);
+  return kind == CEXT_SEND_ID || kind == CEXT_SPREAD_ID || (kind >= CEXT_IVAR_GET_ID && kind <= CEXT_CONST_DEFINED);
 }
 /* the number of arguments of a stub whose kind has only one, else -1 */
 static inline int cext_stub_argc(int kind) {
   switch (kind) {
-  case CEXT_SPREAD: case CEXT_SPREAD_ID: case CEXT_IVAR_SET: case CEXT_IVAR_SET_ID: return 1;
+  case CEXT_SPREAD: case CEXT_SPREAD_ID: case CEXT_IVAR_SET: case CEXT_IVAR_SET_ID: case CEXT_CONST_DEFINED: return 1;
   case CEXT_IVAR_GET: case CEXT_CONST_GET: case CEXT_EVAL: case CEXT_ALLOCATE:
   case CEXT_IVAR_GET_ID: case CEXT_CONST_GET_ID: case CEXT_IVAR_DEFINED: return 0;
   default: return -1;
   }
 }
+/* the allocator slot of a class whose instances Ruby allocates, and C may wrap data in (rb_data_typed_object_wrap) */
+#define CEXT_PLAIN_ALLOCATOR (-2)
 #endif

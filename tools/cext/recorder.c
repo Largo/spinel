@@ -13,6 +13,8 @@ typedef struct Node {
     char *name, *bytes;
     size_t length;
     int module, frozen, exported, opaque, structure;
+    int number; /* an opaque value that is an Integer, `value`: 1, a long long; 2, above those */
+    unsigned long long value;
     char *superclass;
     unsigned index;
     struct Node *next;
@@ -125,11 +127,14 @@ static int singleton(VALUE *v) {
     if (SPECIAL_CONST_P(*v) || !*v || !((Node *)*v)->attached) return 0;
     *v = (VALUE)((Node *)*v)->attached; return 1;
 }
-/* The declarations make a class from rb_struct_define as `Struct.new(...)`, where nothing else Init defines on
- * it, under it or from it would land. */
+/* The declarations make a class from rb_struct_define as `Struct.new(...)` in the place of the first constant that holds
+ * it (structure 2): what Init defines before that on it, under it or from it would not land. */
 static void plain(VALUE v, const char *api) {
     (void)singleton(&v);
-    if (owner(v, api)->structure) refuse(api, "a class from rb_struct_define takes no definitions, constants or subclasses");
+    if (owner(v, api)->structure == 1) refuse(api, "a class from rb_struct_define takes no definitions, constants or subclasses before a constant holds it");
+}
+static void allocates(VALUE v, const char *api) {
+    if (owner(v, api)->structure) refuse(api, "a class from rb_struct_define takes no allocator");
 }
 static void event(const char *kind, VALUE v) {
     fputs("{\"kind\":", events); quoted(events, kind);
@@ -232,7 +237,7 @@ void rb_define_module_function(VALUE o, const char *n, VALUE (*f)(ANYARGS), int 
     method(o,n,f,a,"instance","private"); method(o,n,f,a,"singleton","public");
 }
 void rb_define_alloc_func(VALUE o, VALUE (*f)(VALUE)) {
-    plain(o,"rb_define_alloc_func");
+    allocates(o,"rb_define_alloc_func");
     if (!f) refuse("rb_define_alloc_func", "null allocator");
     event("allocator",o); fprintf(events, ",\"function\":%u", function_index++); end();
 }
@@ -249,12 +254,15 @@ void rb_include_module(VALUE o, VALUE m) {
     const char *kind = singleton(&o) ? "extend" : "include";
     plain(o,"rb_include_module"); event(kind,o); field("module",owner(m,"rb_include_module")->name); end();
 }
+void sp_cext_prepend_module(VALUE o, VALUE m) {
+    plain(o,"rb_prepend_module"); event("prepend",o); field("module",owner(m,"rb_prepend_module")->name); end();
+}
 void rb_undef_method(VALUE o, const char *n) {
     const char *kind = singleton(&o) ? "singleton_undef_method" : "undef_method";
     plain(o,"rb_undef_method"); event(kind,o); field("name",n); end();
 }
 void rb_undef_alloc_func(VALUE o) {
-    plain(o,"rb_undef_alloc_func");
+    allocates(o,"rb_undef_alloc_func");
     if (owner(o,"rb_undef_alloc_func")->module == 1) refuse("rb_undef_alloc_func","expected a class");
     event("undef_allocator",o); end();
 }
@@ -291,6 +299,12 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
         else { quoted(events,"string"); fputs(",\"hex\":\"",events); for(size_t i=0;i<x->length;i++) fprintf(events,"%02x",(unsigned char)x->bytes[i]); fputc('"',events); fprintf(events, ",\"object\":%u,\"frozen\":%s", x->index, x->frozen ? "true" : "false"); }
     }
     fputc('}',events); end();
+    if (!SPECIAL_CONST_P(v) && ((Node *)v)->structure == 1) {   /* the name it has from here on */
+        Node *x = (Node *)v; const char *outer = owner(o,"rb_define_const")->name; size_t size = strlen(outer) + strlen(n) + 3;
+        free(x->name); x->name = alloc(size); x->structure = 2;
+        if (o == rb_cObject) strcpy(x->name, n);
+        else snprintf(x->name, size, "%s::%s", outer, n);
+    }
 }
 void rb_gc_register_address(VALUE *v) { (void)v; }
 void rb_gc_unregister_address(VALUE *v) { (void)v; }
@@ -310,6 +324,7 @@ VALUE rb_class_new(VALUE super) {
  * again where the program runs it. Here such a value only has to be one that
  * Init can hand on: no function answers what is in it. */
 static VALUE opaque(void) { Node *n=new_node(); n->opaque=1; return (VALUE)n; }
+static VALUE number(unsigned long long value,int kind) { VALUE v=opaque(); ((Node *)v)->number=kind; ((Node *)v)->value=value; return v; }
 VALUE rb_obj_alloc(VALUE klass) { (void)klass; return opaque(); }
 VALUE rb_ary_new(void) { return opaque(); }
 VALUE rb_ary_new_capa(long n) { (void)n; return opaque(); }
@@ -322,8 +337,18 @@ VALUE rb_hash_new(void) { return opaque(); }
 VALUE rb_hash_new_capa(long n) { (void)n; return opaque(); }
 VALUE rb_hash_aset(VALUE h,VALUE k,VALUE v) { (void)h;(void)k; return v; }
 VALUE rb_hash_freeze(VALUE h) { return h; }
-VALUE rb_ll2inum(long long n) { return n>=RUBY_FIXNUM_MIN && n<=RUBY_FIXNUM_MAX ? INT2FIX(n) : opaque(); }
-VALUE rb_ull2inum(unsigned long long n) { return n<=(unsigned long long)RUBY_FIXNUM_MAX ? INT2FIX((SIGNED_VALUE)n) : opaque(); }
+VALUE rb_ll2inum(long long n) { return n>=RUBY_FIXNUM_MIN && n<=RUBY_FIXNUM_MAX ? INT2FIX(n) : number((unsigned long long)n,1); }
+VALUE rb_ull2inum(unsigned long long n) { return n<=(unsigned long long)RUBY_FIXNUM_MAX ? INT2FIX((SIGNED_VALUE)n) : number(n,n>LLONG_MAX ? 2 : 1); }
+static int number_p(VALUE v) { return FIXNUM_P(v) || (!SPECIAL_CONST_P(v) && v && node(v,"Integer")->number); }
+static unsigned long long number_of(VALUE v,const char *api) {
+    if (!number_p(v)) DENIED(api);
+    return FIXNUM_P(v) ? (unsigned long long)FIX2LONG(v) : ((Node *)v)->value;
+}
+static long long signed_of(VALUE v,const char *api) {
+    if (!FIXNUM_P(v) && number_p(v) && ((Node *)v)->number==2) DENIED(api);
+    return (long long)number_of(v,api);
+}
+static int natural_p(VALUE v) { return number_p(v) && ((!FIXNUM_P(v) && ((Node *)v)->number==2) || (long long)number_of(v,"Integer")>=0); }
 VALUE rb_float_new(double n) { (void)n; return opaque(); }
 VALUE rb_data_typed_object_wrap(VALUE k,void *p,const rb_data_type_t *t) { (void)k;(void)p;(void)t; return opaque(); }
 void *rb_data_typed_object_zalloc(VALUE k,size_t n,const rb_data_type_t *t,VALUE *v) { (void)k;(void)t; *v=opaque(); return alloc(n ? n : 1); }
@@ -387,13 +412,21 @@ void rb_gc_mark(VALUE v) { (void)v; }
 void rb_set_end_proc(void (*f)(VALUE),VALUE v) { (void)f;(void)v; }
 /* A send in Init runs where the program does. One that defines something
  * would leave the declarations without it. */
-static VALUE sent(VALUE v,ID id) {
+static VALUE sent(VALUE v,ID id,int argc,const VALUE *argv) {
     static const char *const defines[]={"alias_method","append_features","attr","attr_accessor","attr_reader","attr_writer","autoload",
         "class_eval","class_exec","const_missing","const_set","define_method","define_singleton_method","eval","extend","include","instance_eval",
         "instance_exec","load","module_eval","module_exec","module_function","prepend","private","private_class_method","private_constant",
         "protected","public","public_class_method","refine","remove_const","remove_method","require","require_relative","undef_method",NULL};
     const char *name=rb_id2name(id);
-    (void)v;
+    /* A seed for a hash is another number in each run; this is one of them. */
+    if (v==rb_cRandom && !strcmp(name,"new_seed")) return number(0x9e3779b97f4a7c15ull,2);
+    if (argc==1 && natural_p(v) && natural_p(argv[0])) {
+        const unsigned long long a=number_of(v,name), b=number_of(argv[0],name);
+        if (!strcmp(name,"&")) return rb_ull2inum(a&b);
+        if (!strcmp(name,"|")) return rb_ull2inum(a|b);
+        if (!strcmp(name,"^")) return rb_ull2inum(a^b);
+        if (!strcmp(name,">>")) return rb_ull2inum(b<64 ? a>>b : 0);
+    }
     for (int i=0;defines[i];i++) if (!strcmp(name,defines[i])) refuse(name,"a send that defines something is not supported during Init");
     return opaque();
 }
@@ -411,6 +444,7 @@ VALUE rb_obj_class(VALUE v) {
     if (SPECIAL_CONST_P(v)) DENIED("rb_obj_class");
     return node(v,"rb_obj_class")->name ? rb_singleton_class(v) : opaque();
 }
+VALUE sp_cext_class_of(VALUE v) { return rb_obj_class(v); }
 VALUE rb_path2class(const char *path) {
     VALUE v=rb_cObject;
     char *names=copy(path);
@@ -450,7 +484,9 @@ VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
         if (argc == 1) { va_list ap; va_start(ap, argc); super = va_arg(ap, VALUE); va_end(ap); }
         return rb_class_new(super);
     }
-    return sent(v,id);
+    VALUE first = Qnil;
+    if (argc > 0) { va_list ap; va_start(ap, argc); first = va_arg(ap, VALUE); va_end(ap); }
+    return sent(v,id,argc,&first);
 }
 VALUE rb_apply(VALUE v, ID id, VALUE args) { (void)v;(void)id;(void)args;DENIED("rb_apply"); }
 VALUE rb_const_get(VALUE value,ID id) {
@@ -529,10 +565,15 @@ int rb_thread_fd_select(int n,rb_fdset_t *r,rb_fdset_t *w,rb_fdset_t *e,struct t
 void *sp_cext_allocv(VALUE *v,size_t s,size_t n) { (void)v;(void)s;(void)n;DENIED("RB_ALLOCV_N"); }
 int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
 int rb_num2int(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2INT"); return (int)FIX2LONG(v); }
-long rb_num2long(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2LONG"); return (long)FIX2LONG(v); }
+long rb_num2long(VALUE v) { return (long)signed_of(v,"NUM2LONG"); }
 const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
 void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
 int rb_type(VALUE v) { (void)v;DENIED("rb_type"); }
+st_index_t rb_memhash(const void *p,long len) {
+    st_index_t h=5381;
+    for (long i=0;i<len;i++) h=h*33^((const unsigned char *)p)[i];
+    return h;
+}
 VALUE rb_ary_pop(VALUE v) { (void)v;DENIED("rb_ary_pop"); }
 VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }
@@ -560,7 +601,7 @@ ID rb_intern2(const char *s, long len) {
 }
 VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(rb_id2name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
-    return sent(v,id);
+    return sent(v,id,argc,args);
 }
 
 VALUE rb_block_call(VALUE v, ID id, int n, const VALUE *a, rb_block_call_func_t f, VALUE d) { (void)v;(void)id;(void)n;(void)a;(void)f;(void)d;DENIED("rb_block_call"); }
@@ -571,18 +612,20 @@ void rb_iter_break_value(VALUE v) { (void)v;DENIED("rb_iter_break_value"); }
 
 ID sp_cext_scanned_sym2id(VALUE v) { return (ID)(v >> RUBY_SPECIAL_SHIFT); }
 VALUE rb_str_intern(VALUE v) { (void)v;DENIED("rb_str_intern"); }
-long long rb_num2ll(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2LL"); return (long long)FIX2LONG(v); }
-unsigned long rb_num2ulong(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2ULONG"); return (unsigned long)FIX2LONG(v); }
+long long rb_num2ll(VALUE v) { return signed_of(v,"NUM2LL"); }
+unsigned long rb_num2ulong(VALUE v) { return (unsigned long)number_of(v,"NUM2ULONG"); }
 unsigned int rb_num2uint(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2UINT"); return (unsigned int)FIX2LONG(v); }
 short rb_num2short(VALUE v) { (void)v;DENIED("NUM2SHORT"); }
 unsigned short rb_num2ushort(VALUE v) { (void)v;DENIED("NUM2USHORT"); }
 char rb_num2chr(VALUE v) { (void)v;DENIED("NUM2CHR"); }
-unsigned long long rb_num2ull(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2ULL"); return (unsigned long long)FIX2LONG(v); }
+unsigned long long rb_num2ull(VALUE v) { return number_of(v,"NUM2ULL"); }
 int sp_cext_integer_sign(VALUE v) { (void)v;DENIED("RBIGNUM_POSITIVE_P"); }
 size_t rb_absint_size(VALUE v,int *z) { (void)v;(void)z;DENIED("rb_absint_size"); }
 long long rb_big2ll(VALUE v) { (void)v;DENIED("rb_big2ll"); }
 unsigned long long rb_big2ull(VALUE v) { (void)v;DENIED("rb_big2ull"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
+const char ruby_hexdigits[]=SP_CEXT_HEXDIGITS;
+const signed char ruby_digit36_to_number_table[]=SP_CEXT_DIGITS;
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
 VALUE rb_ary_delete(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_delete"); }
 VALUE sp_cext_obj_write(VALUE o,VALUE *s,VALUE v) { (void)o;(void)s;(void)v;DENIED("RB_OBJ_WRITE"); }
@@ -612,5 +655,3 @@ void *rb_thread_call_without_gvl(void *(*fn)(void *), void *data,
     (void)fn; (void)data; (void)ubf; (void)ubf_data;
     DENIED("rb_thread_call_without_gvl");
 }
-const char ruby_hexdigits[]=SP_CEXT_HEXDIGITS;
-const signed char ruby_digit36_to_number_table[]=SP_CEXT_DIGITS;

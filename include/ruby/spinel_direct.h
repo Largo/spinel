@@ -278,7 +278,7 @@ static inline void sp_cext_fast_check_type(VALUE v, int type) {
  * by object which carry data, so the bridge finds nothing out for the two
  * tables below there: its extensions call the functions. */
 #ifndef SP_CEXT_DYNAMIC
-/* rb_obj_class (CLASS_OF, rb_class_of) of a Fixnum, a flonum or a Symbol:
+/* rb_obj_class of a Fixnum, a flonum or a Symbol:
  * what the function answered the last time it was asked */
 static inline VALUE sp_cext_fast_obj_class(VALUE v) {
     VALUE klass = Qfalse;
@@ -288,6 +288,10 @@ static inline VALUE sp_cext_fast_obj_class(VALUE v) {
     return RB_LIKELY(klass != Qfalse) ? klass : rb_obj_class(v);
 }
 #define rb_obj_class sp_cext_fast_obj_class
+static inline VALUE sp_cext_fast_class_of(VALUE v) {
+    return RB_UNLIKELY((v & 0xff) == SP_CEXT_CLASS_FLAG) ? sp_cext_class_of(v) : rb_obj_class(v);
+}
+#define sp_cext_class_of sp_cext_fast_class_of
 
 /* DATA_PTR, RTYPEDDATA_TYPE and TypedData_Get_Struct of an object whose class
  * the bridge has found to be a data class; the type check passes here when

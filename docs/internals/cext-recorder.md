@@ -152,3 +152,23 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   class `rb_path2class` found) count as instantiated, so their ivars have
   their slots; `rb_errinfo()` answers nil where Ruby calls a C method, as
   CRuby's does once a rescue is done.
+- **Integers Init computes with** keep their value in the recorder; the
+  answer of `Random.new_seed` there is one fixed seed, which goes into C's
+  own state alone.
+- **Values and data C reads.** `__cext_class_value(name)` names a builtin
+  class whose class methods the extension sends (a program that never writes
+  the name has no arm for it), `__cext_data_class(path)` a class of plain
+  `rb_define_class` whose instances Init or a method wraps a C pointer in.
+- **Constants and class variables of a computed name or class.**
+  `rb_const_defined(_at)` has a stub of kind 15 (`r.const_defined?(name)`);
+  it, `rb_const_get` and `rb_cvar_get` / `_set` / `_defined` are lowered to
+  a branch per class of the program (lower_constant_stub), as the compiler
+  answers these for a class it knows. `CLASS_OF(klass)` is the singleton
+  class, whose class variables are its class's.
+- **`prepend`.** `rb_prepend_module` during Init is `__cext_prepend(owner,
+  module)`; outside Init it raises.
+- **`require 'x.so'`** names an extension's declarations alone, and a
+  `require 'x'` takes a Ruby file of any `-I` root ahead of them.
+- **`rb_require`** in Init is a `require` line ahead of the extension, whose
+  Init may read what the file defines; one with no definition after it is
+  the last line, as its file may replace methods the C defined.

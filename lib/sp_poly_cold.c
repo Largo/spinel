@@ -459,6 +459,11 @@ int sp_cext_frozen(sp_RbVal v) { return sp_poly_frozen(v); }
 sp_RbVal sp_cext_plain_object_new(void) {
   return sp_box_obj(sp_Object_new(),SP_BUILTIN_OBJECT);
 }
+/* An Object with `extra` bytes of the extension layer's own behind it, whose scan starts with sp_Object_scan. */
+sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void (*scan)(void *)) {
+  return sp_box_obj(sp_gc_alloc(sizeof(sp_Object) + extra, finalize, scan), SP_BUILTIN_OBJECT);
+}
+void *sp_cext_plain_object_tail(void *object) { return (sp_Object *)object + 1; }
 sp_RbVal sp_cext_hash_new(void) {
   return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
 }
@@ -525,7 +530,8 @@ int sp_cext_type(sp_RbVal v, int (*data_class)(int)) { v = sp_arr_res(v);
     if (v.cls_id >= 0) return data_class && data_class(v.cls_id) ? T_DATA : sp_cext_class_type(v.cls_id);
     switch (v.cls_id) {
     case SP_BUILTIN_REGEX: return T_REGEXP;
-    case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE: return T_STRUCT;
+    case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
+    case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE: return T_STRUCT;
     case SP_BUILTIN_IO: return T_FILE;
     case SP_BUILTIN_MATCHDATA: return T_MATCH;
     case SP_BUILTIN_COMPLEX: return T_COMPLEX;

@@ -69,7 +69,29 @@ typedef pid_t rb_pid_t;
 #define SIZEOF_INT16_T 2
 #define SIZEOF_INT32_T 4
 #define SIZEOF_INT64_T 8
+#define SIZEOF_UINT8_T 1
+#define SIZEOF_UINT16_T 2
+#define SIZEOF_UINT32_T 4
+#define SIZEOF_UINT64_T 8
+#define SIZEOF_INTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_UINTPTR_T __SIZEOF_POINTER__
 #define HAVE_LONG_LONG 1
+/* what config.h says of the C library: what every hosted one has, and POSIX's */
+#define HAVE_INTTYPES_H 1
+#define HAVE_LIMITS_H 1
+#define HAVE_STDBOOL_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDIO_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_TIME_H 1
+#ifndef _WIN32
+#define HAVE_FCNTL_H 1
+#define HAVE_GMTIME_R 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_UNISTD_H 1
+#endif
 /* the headers there are, which ruby/ruby.h says of CRuby's */
 #define HAVE_RUBY_DEFINES_H 1
 #define HAVE_RUBY_ENCODING_H 1
@@ -97,6 +119,13 @@ typedef pid_t rb_pid_t;
 #define PRI_VALUE_PREFIX "l"
 #define RUBY_PRI_VALUE_MARK "\v"
 #define PRIsVALUE PRIiPTR RUBY_PRI_VALUE_MARK
+#define PRIdVALUE PRIdPTR
+#define PRIuVALUE PRIuPTR
+#define PRIxVALUE PRIxPTR
+#define PRI_SIZE_PREFIX "z"
+#define PRIdSIZE "zd"
+#define PRIuSIZE "zu"
+#define PRIxSIZE "zx"
 
 #define Qfalse ((VALUE)0x00)
 #define Qnil   ((VALUE)0x08)
@@ -134,6 +163,7 @@ static inline int sp_cext_special_const_p(VALUE v) {
 #define RB_TEST RTEST
 #define RB_FIXNUM_P FIXNUM_P
 #define RB_SYMBOL_P SYMBOL_P
+#define RB_STATIC_SYM_P SYMBOL_P
 #define RB_FLONUM_P FLONUM_P
 #define RB_SPECIAL_CONST_P SPECIAL_CONST_P
 
@@ -260,7 +290,9 @@ VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
-#define CLASS_OF(v) rb_obj_class((VALUE)(v))
+/* a class's own class is its singleton class, which rb_obj_class skips */
+VALUE sp_cext_class_of(VALUE);
+#define CLASS_OF(v) sp_cext_class_of((VALUE)(v))
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_sprintf(const char *, ...);
@@ -269,8 +301,8 @@ VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
 #define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
-/* the class of the value; a singleton class is not told apart */
-#define rb_class_of(v) rb_obj_class((VALUE)(v))
+/* (an object's singleton class is not told apart) */
+#define rb_class_of(v) CLASS_OF(v)
 const char *rb_obj_classname(VALUE);
 VALUE rb_obj_is_kind_of(VALUE, VALUE);
 VALUE rb_class_inherited_p(VALUE, VALUE);
@@ -279,6 +311,10 @@ VALUE rb_class_inherited_p(VALUE, VALUE);
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
+#define RB_SCAN_ARGS_PASS_CALLED_KEYWORDS 0
+#define RB_SCAN_ARGS_KEYWORDS 1
+#define RB_SCAN_ARGS_LAST_HASH_KEYWORDS 3
+int rb_scan_args_kw(int, int, const VALUE *, const char *, ...);
 
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
@@ -307,8 +343,10 @@ typedef struct rb_data_type_struct {
     void *data;
     VALUE flags;
 } rb_data_type_t;
-#define RUBY_TYPED_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
-#define RUBY_TYPED_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
+#define RUBY_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_TYPED_DEFAULT_FREE RUBY_DEFAULT_FREE
+#define RUBY_TYPED_NEVER_FREE RUBY_NEVER_FREE
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
 

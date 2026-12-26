@@ -9,3 +9,19 @@ true
 [1, "bytes"]
 [:a, [2]]
 [1, "other"]
+#<struct Loud a=nil, b="set">
+#<struct StructValues::Pair type=nil, payload="set">
+#<struct StructValues::Pair type=3, payload="x">
+"struct size differs"
+"3=4/0"
+"3=4/2"
+#<struct StructValues::Point x=0, y=0>
+2
+true
+true
+"StructValues::Point"
+["3=4/1", "string 1", "0=0/1"]
+#<struct StructValues::Point3 x=1, y=2>
+"1=2/0"
+5
+true

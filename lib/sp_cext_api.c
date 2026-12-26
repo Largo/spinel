@@ -157,17 +157,10 @@ SP_WEAK VALUE rb_enumeratorize(VALUE obj, VALUE meth, int argc, const VALUE *arg
 
 /* ---- classes and constants ---- */
 
-int rb_const_defined(VALUE outer, ID id) {
-  const int known = sp_cext_const_defined_in_init(outer, name_of(id));
-  return known >= 0 ? known : RTEST(CALL1(outer, "const_defined?", ID2SYM(id)));
-}
-int rb_const_defined_at(VALUE outer, ID id) {
-  const int known = sp_cext_live ? -1 : sp_cext_const_defined_in_init(outer, name_of(id));
-  return known >= 0 ? known : RTEST(CALL2(outer, "const_defined?", ID2SYM(id), Qfalse));
-}
-VALUE rb_cvar_get(VALUE k, ID id) { return CALL1(k, "class_variable_get", ID2SYM(id)); }
-void rb_cvar_set(VALUE k, ID id, VALUE v) { CALL2(k, "class_variable_set", ID2SYM(id), v); }
-VALUE rb_cvar_defined(VALUE k, ID id) { return CALL1(k, "class_variable_defined?", ID2SYM(id)); }
+/* (a singleton class answers with the variables of the class it belongs to: rb_cvar_get(CLASS_OF(self), id)) */
+VALUE rb_cvar_get(VALUE k, ID id) { return CALL1(sp_cext_attached(k), "class_variable_get", ID2SYM(id)); }
+void rb_cvar_set(VALUE k, ID id, VALUE v) { CALL2(sp_cext_attached(k), "class_variable_set", ID2SYM(id), v); }
+VALUE rb_cvar_defined(VALUE k, ID id) { return CALL1(sp_cext_attached(k), "class_variable_defined?", ID2SYM(id)); }
 VALUE rb_cv_get(VALUE k, const char *name) { return rb_cvar_get(k, rb_intern(name)); }
 void rb_cv_set(VALUE k, const char *name, VALUE v) { rb_cvar_set(k, rb_intern(name), v); }
 /* What Init requires, the declarations require ahead of it (tools/cext/recorder.c) */
@@ -183,7 +176,11 @@ SP_WEAK VALUE rb_singleton_class(VALUE v) {
 VALUE rb_class_superclass(VALUE k) { return CALL0(k, "superclass"); }
 VALUE rb_mod_name(VALUE k) { return CALL0(k, "name"); }
 VALUE rb_class_path(VALUE k) { return CALL0(k, "to_s"); }
-VALUE rb_class_name(VALUE k) { return rb_class_path(k); }
+VALUE rb_class_real(VALUE k) {
+  const VALUE of = sp_cext_attached(k);
+  return of == k ? k : rb_obj_class(of);
+}
+VALUE rb_class_name(VALUE k) { return rb_class_path(rb_class_real(k)); }
 VALUE rb_mod_ancestors(VALUE k) { return CALL0(k, "ancestors"); }
 VALUE rb_path_to_class(VALUE path) { return rb_path2class(sp_cext_string_value_cstr(&path)); }
 
@@ -333,9 +330,12 @@ ID rb_intern_str(VALUE v) { return SYM2ID(rb_str_intern(v)); }
 ID rb_check_id(volatile VALUE *v) { return rb_to_id(*v); }
 VALUE rb_uint2inum(uintptr_t n) { return ULL2NUM(n); }
 VALUE rb_int2inum(intptr_t n) { return LL2NUM(n); }
+VALUE rb_int2big(intptr_t n) { return LL2NUM(n); }
+VALUE rb_uint2big(uintptr_t n) { return ULL2NUM(n); }
+VALUE rb_big_norm(VALUE v) { return v; }
 /* An Integer of any size, where to_i and Integer() of a program without promotion raise past 64 bits: here the value is a
    boxed one in any case. */
-VALUE rb_int2big(intptr_t n) { return LL2NUM(n); }
+VALUE rb_str_to_inum(VALUE v, int base, int strict) {
   const char *s = sp_cext_string_cstr(v), *end;
   intptr_t radix = base < 0 ? -base : base;
   if (sp_str_int_overflows(s, radix)) {
@@ -350,9 +350,6 @@ VALUE rb_int2big(intptr_t n) { return LL2NUM(n); }
     free(digits);
     return sp_cext_value(sp_box_bigint(big));
   }
-VALUE rb_uint2big(uintptr_t n) { return ULL2NUM(n); }
-VALUE rb_big_norm(VALUE v) { return v; }
-VALUE rb_str_to_inum(VALUE v, int base, int strict) {
   if (!strict) return CALL1(v, "to_i", INT2FIX(base < 0 ? -base : base));
   return CALL2(rb_mKernel, "Integer", v, INT2FIX(base));
 }
@@ -463,11 +460,13 @@ int rb_enc_str_asciicompat_p(VALUE v) { (void)v; return 1; }
 int rb_enc_mbminlen(rb_encoding *enc) { return strncmp(rb_enc_name(enc), "UTF-16", 6) ? 1 : 2; }
 rb_encoding *rb_enc_compatible(VALUE a, VALUE b) {
   rb_encoding *ea = rb_enc_get(a), *eb = rb_enc_get(b);
+  if (!ea || !eb) return NULL;
   if (ea == eb || rb_enc_str_asciionly_p(b)) return ea;
   return rb_enc_str_asciionly_p(a) ? eb : NULL;
 }
 rb_encoding *rb_enc_check(VALUE a, VALUE b) {
   rb_encoding *enc = rb_enc_compatible(a, b);
+  if (!rb_enc_get(a) || !rb_enc_get(b)) rb_raise(rb_eTypeError, "expected a String");
   if (!enc)
     rb_raise(rb_eEncCompatError, "incompatible character encodings: %s and %s", rb_enc_name(rb_enc_get(a)), rb_enc_name(rb_enc_get(b)));
   return enc;
@@ -602,6 +601,7 @@ VALUE rb_struct_getmember(VALUE s, ID id) { return CALL1(s, "[]", ID2SYM(id)); }
 VALUE rb_struct_s_members(VALUE klass) { return CALL0(klass, "members"); }
 VALUE rb_struct_members(VALUE s) { return CALL0(s, "members"); }
 VALUE rb_struct_size(VALUE s) { return CALL0(s, "size"); }
+VALUE rb_struct_alloc(VALUE klass, VALUE values) { return CALLV(klass, "new", (int)RARRAY_LEN(values), sp_cext_array_const_ptr(values)); }
 VALUE rb_reg_new_str(VALUE s, int opts) { return CALL2(rb_cRegexp, "new", s, INT2FIX(opts)); }
 VALUE rb_reg_regcomp(VALUE s) { return rb_reg_new_str(s, 0); }
 VALUE rb_reg_match(VALUE re, VALUE s) { return CALL1(re, "=~", s); }
@@ -746,8 +746,8 @@ VALUE rb_io_write(VALUE io, VALUE s) { return CALL1(io, "write", s); }
 VALUE rb_io_puts(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "puts", argc, argv); }
 VALUE rb_io_flush(VALUE io) { return CALL0(io, "flush"); }
 void rb_p(VALUE v) { CALL1(rb_mKernel, "p", v); }
-VALUE rb_gc_enable(void) { return CALL0(rb_mGC, "enable"); }
-VALUE rb_gc_disable(void) { return CALL0(rb_mGC, "disable"); }
+VALUE rb_gc_enable(void) { return RBOOL(sp_gc_set_disabled(0)); }
+VALUE rb_gc_disable(void) { return RBOOL(sp_gc_set_disabled(1)); }
 void *rb_nogvl(void *(*fn)(void *), void *data, rb_unblock_function_t *ubf, void *ubf_data, int flags) {
   (void)flags;
   return rb_thread_call_without_gvl(fn, data, ubf, ubf_data);

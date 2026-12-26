@@ -41,6 +41,8 @@ VALUE rb_convert_type(VALUE, int, const char *, const char *);
 #define StringValuePtr(v) sp_cext_string_value_ptr(&(v))
 #define StringValueCStr(v) sp_cext_string_value_cstr(&(v))
 VALUE rb_module_new(void);
+#undef rb_prepend_module
+#undef rb_call_super
 void rb_prepend_module(VALUE, VALUE);
 VALUE rb_eval_string_protect(const char *, int *);
 VALUE rb_call_super(int, const VALUE *);
