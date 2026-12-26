@@ -3200,6 +3200,9 @@ void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) __attribute__((for
    for a class value that is no record class (Object's, Kernel's)? Then the sp_cls_* answer is asked of
    a record class alone (sp_cls_record_p), and another class value takes that method. Asked at call id, or
    with id -1 for the program, by the dispatch that defines sp_cls_record_p (codegen.c) */
+/* ` || (the boxed value in _t<tv> is a class of the program's with a class method of the name)`: nothing where no class
+   has one. */
+void emit_cls_candidates_test(Compiler *c, const char *name, int tv, Buf *b);
 int  cls_record_obj_fallback(Compiler *c, int id, const char *name);
 /* The C test that boxed value _t<tv> is a class value the generated sp_cls_* answer of record-class
    name `name` (members, keyword_init?) answers: any class value, or with cls_record_obj_fallback a

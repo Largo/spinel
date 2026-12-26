@@ -486,7 +486,7 @@ VALUE rb_cstr_to_inum(const char *s, int base, int strict) {
   }
   return rb_str_to_inum(rb_utf8_str_new_cstr(s), base, strict);
 }
-VALUE rb_cstr2inum(const char *s, int base) { return rb_cstr_to_inum(s, base, base == 2); }
+VALUE rb_cstr2inum(const char *s, int base) { return rb_cstr_to_inum(s, base, base == 0); }
 VALUE rb_dbl2big(double d) { return CALL0(DBL2NUM(d), "to_i"); }
 VALUE rb_big2str(VALUE v, int base) { return CALL1(v, "to_s", INT2NUM(base)); }
 VALUE rb_big_cmp(VALUE a, VALUE b) { return CALL1(a, "<=>", b); }
@@ -980,7 +980,7 @@ VALUE rb_io_write(VALUE io, VALUE s) { return CALL1(io, "write", s); }
 /* What an extension gives a class of its own that has a write (zstd-ruby's
  * StreamingCompress), as well as calls: they write to any object. */
 static void io_writev(VALUE io, int argc, const VALUE *argv) {
-  if (argc > 1 && rb_obj_method_arity(io, rb_intern("write")) == 1) {
+  if (argc > 1 && RUBY1("r.method(:write).arity", io, Qnil) == INT2FIX(1)) {
     for (int i = 0; i < argc; i++) rb_io_write(io, argv[i]);
     return;
   }
@@ -1216,8 +1216,9 @@ st_table *st_copy(st_table *t) {
 
 /* ---- instance variables, arities and numbers ---- */
 
-int rb_obj_method_arity(VALUE obj, ID id) { return NUM2INT(CALL0(rb_obj_method(obj, ID2SYM(id)), "arity")); }
-int rb_mod_method_arity(VALUE mod, ID id) { return NUM2INT(CALL0(CALL1(mod, "instance_method", ID2SYM(id)), "arity")); }
+/* (the recorder names the methods the C asks about where it can: ARITY in tools/cext-record.rb) */
+int rb_obj_method_arity(VALUE obj, ID id) { return NUM2INT(RUBY1("r.method(a0).arity", obj, ID2SYM(id))); }
+int rb_mod_method_arity(VALUE mod, ID id) { return NUM2INT(RUBY1("r.instance_method(a0).arity", mod, ID2SYM(id))); }
 void rb_ivar_foreach(VALUE obj, int (*fn)(ID, VALUE, st_data_t), st_data_t arg) {
   const VALUE names = rb_obj_instance_variables(obj);
   for (long i = 0; i < RARRAY_LEN(names); i++) {

@@ -4805,15 +4805,16 @@ static int sp_file_is_extension(const char *path) {
    gem's extensions beside its Ruby files, so one built into a root of its
    own is found there, by the same path from that root. */
 static int sp_load_find_extension(char *found, size_t cap) {
-  size_t rl = 0;
-  for (int i = 0; i < sp_feature_roots_n; i++) {
-    size_t n = strlen(sp_feature_roots[i]);
-    if (n > rl && strncmp(found, sp_feature_roots[i], n) == 0 && found[n] == '/') rl = n;
-  }
-  for (int i = 0; rl && i < sp_feature_roots_n; i++) {
-    char at[1024];
-    if ((size_t)snprintf(at, sizeof at, "%s%s", sp_feature_roots[i], found + rl) >= sizeof at || strlen(at) >= cap) continue;
-    if (sp_file_is_extension(at)) { strcpy(found, at); return 1; }
+  /* (each root the file is under: a gem may name lib/x beside lib) */
+  for (int r = 0; r < sp_feature_roots_n; r++) {
+    size_t rl = strlen(sp_feature_roots[r]);
+    if (strncmp(found, sp_feature_roots[r], rl) != 0 || found[rl] != '/') continue;
+    for (int i = 0; i < sp_feature_roots_n; i++) {
+      char at[1024];
+      size_t pl = strlen(found) - rl - 3;  /* (without .rb: the declarations are in X.so.rb) */
+      if ((size_t)snprintf(at, sizeof at, "%s%.*s.so.rb", sp_feature_roots[i], (int)pl, found + rl) >= sizeof at || strlen(at) >= cap) continue;
+      if (sp_file_is_extension(at)) { strcpy(found, at); return 1; }
+    }
   }
   return 0;
 }

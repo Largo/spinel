@@ -90,10 +90,10 @@ def spinel_flags(name, version, src)
   flags.concat(load_path(name, version, src))
 end
 
-def difference(expected, actual)
-  File.write(File.join(WORK, "expected"), expected)
-  File.write(File.join(WORK, "actual"), actual)
-  Open3.capture2e("diff", File.join(WORK, "actual"), File.join(WORK, "expected")).first.lines.first(LINES).join
+def difference(dir, expected, actual)
+  File.write(File.join(dir, "expected"), expected)
+  File.write(File.join(dir, "actual"), actual)
+  Open3.capture2e("diff", File.join(dir, "actual"), File.join(dir, "expected")).first.lines.first(LINES).join
 end
 def answer(*command, env: {}, chdir:)
   out, status = Open3.capture2e(UTF8.merge(env), "timeout", "600", *command, chdir: chdir)
@@ -124,7 +124,7 @@ programs.each do |program|
   run!("#{name}: spinel", File.join(ROOT, "bin/spinel"), "program.rb", *flags, *options, "-o", exe, chdir: dir)
   modes.each do |mode|
     actual = answer(exe, env: MODES.fetch(mode), chdir: dir)
-    raise Failed, "#{name} (#{mode}) differs from CRuby (< Spinel, > CRuby)\n#{difference(expected, actual)}" unless actual == expected
+    raise Failed, "#{name} (#{mode}) differs from CRuby (< Spinel, > CRuby)\n#{difference(dir, expected, actual)}" unless actual == expected
   end
   puts "#{name}: ok (#{modes.join(', ')})"
 rescue Failed => error

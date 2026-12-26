@@ -708,12 +708,14 @@ void desugar_cext_decls(Compiler *c) {
         }
         buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_stub")) {
-        need(c, site, ac, 3);
+        need(c, site, ac == 4 ? 3 : ac, 3);
         /* CEXT_BLOCK beside the kind: the send hands on a block. The plain send
          * is a stub of its own, as few builtins take one. */
         int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]), takes_block = (kind & CEXT_BLOCK) != 0;
         const char *key = text(c, site, av[1]);
         kind &= ~CEXT_BLOCK;
+        /* (the code of a CEXT_CODE stub where it is not the key itself: the recorder's ARITY) */
+        const char *code = ac > 3 && kind == CEXT_CODE ? text(c, site, av[3]) : key;
         const int named = cext_stub_named(kind), fixed = cext_stub_argc(kind);
         if (kind < 0 || kind > CEXT_CONST_DEFINED || argc < 0 || (fixed >= 0 && argc != fixed) || (kind == CEXT_SEND_KW && !argc) ||
             (takes_block && kind != CEXT_SEND && kind != CEXT_SEND_ID && kind != CEXT_SPREAD && kind != CEXT_SPREAD_ID))
@@ -766,7 +768,7 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "r.const_defined?(name)");
         else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
           buf_puts(&b, "begin\nraise NotImplementedError, \"C extension method definitions the program does not name\"\nr\nend");
-        else buf_printf(&b, "begin\n%s\nend", key);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
+        else buf_printf(&b, "begin\n%s\nend", code);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
         buf_puts(&b, effect ? "\n__cext_box(nil)\nend\n" : ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
@@ -904,6 +906,8 @@ static void constant_stub_read(Buf *b, const CextStub *stub, const char *cn) {
   if (stub->kind == CEXT_CONST_GET) { buf_printf(b, "__cext_box(%s.const_get(", cn); symbol(b, stub->key); buf_puts(b, "))\n"); }
   else if (stub->kind == CEXT_CONST_GET_ID) buf_printf(b, "__cext_box(%s.const_get(name))\n", cn);
   else if (sp_streq(cn, "Object")) buf_puts(b, "__cext_box(Object.const_defined?(name))\n");
+  /* (its constants are the runtime's, which `constants` does not list) */
+  else if (sp_streq(cn, "Encoding")) buf_puts(b, "__cext_box(Encoding.const_defined?(name) && (a0 || !Object.const_defined?(name)))\n");
   else buf_printf(b, "__cext_box(a0 ? %s.const_defined?(name) : %s.constants(false).include?(name))\n", cn, cn);
 }
 /* The stubs of rb_cvar_get, rb_cvar_defined and rb_cvar_set: the class variables of a class the run time gives are asked

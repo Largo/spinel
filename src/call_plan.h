@@ -244,6 +244,12 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls);
    or a block, a top-level def (no class's table holds it), a visibility that refuses the call or that only the run
    tells, or a def the record does not place before the call. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead);
+/* The method of the name that Object answers call id's boxed receiver with where nothing ahead of Object does: a reopened
+   Object's or Kernel's, or a top-level def. Its scope, or -1. An instance of a blank slate reaches none, a class does. */
+int cplan_boxed_root_method(Compiler *c, int id, const char *name);
+/* Does a class value that has no class method of the name reach a method of Object's, or the top level's, by call id: one
+   Module and Class leave to it? */
+int cplan_class_reaches_object(Compiler *c, int id, const char *name);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);

@@ -264,7 +264,7 @@ Dir.mktmpdir do |tmp|
   command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, '-o', File.join(tmp, 'program'))
   out, err, status = Open3.capture3(File.join(tmp, 'program'))
   inline = CextRecord.ship_defines(CextRecord.runtime_symbols(false)).include?('-DSP_CEXT_INLINE')
-  refused = !status.success? && out.empty? && err.include?('C extension Init defined the method two where its recorder saw one')
+  refused = !status.success? && out.empty? && err.include?('C extension Init defined 1 methods and 0 constants, its recorder saw 2 and 0')
   raise "an Init that registers less than its recorder saw: #{out}#{err}" unless inline ? refused : out == "1\n"
 end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

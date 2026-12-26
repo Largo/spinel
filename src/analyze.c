@@ -45044,6 +45044,12 @@ static int splat_constructor_arity(Compiler *c, const NodeTable *nt, int id, con
   if (sh == BSH_NEW_DEFAULT) return 1;
   /* A fill constructor consumes size and fill separately. */
   if (sh == BSH_NEW_FILL) return 2;
+  /* (a socket's: an address and a port are taken one by one too) */
+  const SpAritySpec *row = cn && is_socket_class_name(cn) ? builtin_cmethod_row(cn, name) : NULL;
+  if (row) {
+    if (lo) *lo = row->min;
+    return row->max;
+  }
   return -1;
 }
 /* Is scope s a class method `new` of a class other than the constructor

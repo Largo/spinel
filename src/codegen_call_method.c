@@ -6927,6 +6927,7 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
           buf_puts(b, "); })");
         }
         else buf_puts(b, "(((0)");
+        emit_cls_candidates_test(c, nt_str(c->nt, id, "name"), tv, b);
         /* a builtin value whose class below Object answers the name
            (Integer#to_s) takes the dispatch too: its method comes before
            the top-level def */

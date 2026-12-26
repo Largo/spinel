@@ -11787,8 +11787,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     int kc2 = nt_clone_subtree(nt, kc);
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc2, kref);
     int arm;
+    char count[64] = "";
     if (kernel_count && armk[i] < 0 && sp_streq(arms[i], "Kernel"))
       arm = arm_after_args(c, nt_ref(nt, id, "arguments"), cvb_argument_error(c, argc, kernel_count));
+    /* (and beside a block, a builtin's: `Marshal.dump(&b)`, the arm for no arguments of a splat, was refused) */
+    else if (!splat && kwh < 0 && has_blk && armk[i] < 0 && builtin_arity_spec_row(arms[i], nm, 1, 1, argc, count, sizeof count) && count[0])
+      arm = arm_after_args(c, nt_ref(nt, id, "arguments"), cvb_argument_error(c, argc, count));
     /* (Kernel.load of a path only the run gives, which no emitter runs: a program's own `parser.load(io)` was refused
        for it) */
     else if (armk[i] < 0 && sp_streq(arms[i], "Kernel") && is_load_name(nm) && argc >= 1 &&

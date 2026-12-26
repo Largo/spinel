@@ -114,14 +114,14 @@ int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *e
     return result;
 }
 /* The events of a descriptor that are ready, as CRuby reads poll's answer (RB_WAITFD_IN is POLLIN): an
- * error or a hangup makes it readable, and an error writable. */
+ * error or a hangup makes it readable, and an error writable. It leaves `timeout` as it was, where
+ * rb_thread_fd_select takes the time waited off it. */
 int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
     if(fd<0) { errno=EBADF;return -1; }
     struct pollfd entry={.fd=fd,.events=(short)events};
     sp_cext_select args={.fds=&entry,.count=1,.deadline=select_deadline(timeout)};
     rb_thread_call_without_gvl(select_native,&args,select_unblock,&args);
     if(args.result<0) { errno=args.error;return -1; }
-    select_remaining(&args,timeout);
     if(entry.revents&POLLNVAL) { errno=EBADF;return -1; }
     int ready=0;
     if(entry.revents&(POLLRDNORM|POLLRDBAND|POLLIN|POLLHUP|POLLERR))ready|=POLLIN;
@@ -130,7 +130,7 @@ int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
     return ready;
 }
 int rb_thread_wait_fd(int fd) { return rb_wait_for_single_fd(fd,POLLIN,NULL); }
-int rb_thread_fd_writable(int fd) { rb_wait_for_single_fd(fd,POLLOUT,NULL);return 1; }
+int rb_thread_fd_writable(int fd) { return rb_wait_for_single_fd(fd,POLLOUT,NULL); }
 void rb_thread_fd_close(int fd) { (void)fd; }
 #ifdef SP_THREADS
 #include <pthread.h>

@@ -2945,13 +2945,26 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
 }
 
 /* The test a class-tag arm keys class k on: its index, or its name for a
-   Class value boxed by its name, followed by ` ? `. */
-static void emit_cls_value_test(Compiler *c, int k, int tv, Buf *b) {
+   Class value boxed by its name. */
+static void emit_cls_value_is(Compiler *c, int k, int tv, Buf *b) {
   const char *crn = class_ruby_name(c, k);
   if (!crn) crn = c->classes[k].name;
   char tvn[24], key[64]; snprintf(tvn, sizeof tvn, "_t%d", tv);
   buf_printf(b, "(%s == %d || (_t%d.cls_id == SP_CLASS_BY_NAME && _t%d.v.s && "
-                "strcmp(_t%d.v.s, \"%s\") == 0)) ? ", class_value_key(c, -1, tvn, key, sizeof key), k, tv, tv, tv, crn);
+                "strcmp(_t%d.v.s, \"%s\") == 0))", class_value_key(c, -1, tvn, key, sizeof key), k, tv, tv, tv, crn);
+}
+static void emit_cls_value_test(Compiler *c, int k, int tv, Buf *b) { emit_cls_value_is(c, k, tv, b); buf_puts(b, " ? "); }
+/* See codegen_internal.h. */
+void emit_cls_candidates_test(Compiler *c, const char *name, int tv, Buf *b) {
+  int n = 0, shown = 0;
+  const PolyCand *cands = comp_cmethod_candidates(c, name, &n);
+  for (int i = 0; i < n; i++) {
+    if (!comp_cv_arm_class(c, cands[i].cls)) continue;
+    if (!shown++) buf_printf(b, " || (_t%d.tag == SP_TAG_CLASS && (", tv);
+    else buf_puts(b, " || ");
+    emit_cls_value_is(c, cands[i].cls, tv, b);
+  }
+  if (shown) buf_puts(b, "))");
 }
 /* One class value's arm of a class-tag switch (a class-value trial arm of
    cplan_poly_cmeth): the call re-entered on the receiver read as the
@@ -3178,7 +3191,14 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   TyKind sg_kw_ty8 = TY_POLY;
   unsigned char sg_kw_h8 = 0;
   char tvn8[24]; snprintf(tvn8, sizeof tvn8, "_t%d", tv);
-  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+  /* Object's own method of the name, or the top level's (a send reaches it where it is private): every class but the
+     candidates answers it, `Object.__send__(:BigDecimal, "1")` beside a def Kernel.BigDecimal, so the test names the
+     candidates and the rest of the dispatch, whose default the method is, takes the others */
+  Buf held8 = {0}, *out8 = b;
+  int objects8 = cplan_class_reaches_object(c, id, name);
+  for (int i = 0; i < nc8 && objects8; i++) objects8 = !reopen_arm_answers(c, cmi8[i], name);
+  if (objects8) b = &held8;
+  else buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) { ", tv);
   if (nsg8 > 0 && sg_is_set8 && sg_given8 == 1 && sg_has_kw8) {
     sg_kw_tmp8 = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = ", sg_kw_tmp8);
@@ -3326,7 +3346,6 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
                               sg_kw_tmp8 >= 0 ? &sg_kw_ty8 : atmp_ty,
                               sg_kw_tmp8 >= 0 ? &sg_kw_h8 : atmp_h,
                               blk_tmp, tr, ret, slot_o8, b);
-  free(csg8);
   /* a Struct or Data class with no `self.members` of its own answers its
      member names (the generated sp_cls_members), as emit_poly_call's arm
      answers a class value when no class method takes the name */
@@ -3381,6 +3400,16 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     buf_printf(b, " default: _t%d = %s; break;", tr, ret == TY_POLY ? "sp_box_bool(0)" : "0");
   else if (!rdef8) buf_printf(b, " default: %s; break;", rraise8);
   buf_puts(b, " } }\nelse ");
+  if (objects8) {
+    Buf key8 = {0};
+    emit_class_value_key(c, nt_ref(nt, id, "receiver"), tvn8, &key8);
+    buf_printf(out8, "if (_t%d.tag == SP_TAG_CLASS && (", tv);
+    for (int i = 0; i < nc8 + nsg8; i++)
+      buf_printf(out8, "%s%s == %d", i ? " || " : "", key8.p, i < nc8 ? ccls8[i] : csg8[i - nc8]);
+    buf_printf(out8, ")) { %s", held8.p);
+    free(key8.p); free(held8.p);
+  }
+  free(csg8);
   free(ccls8); free(cmi8); free(cexp8);
   /* what the dispatch emits from here on is the else of the tag test: no
      Class value reaches it, as none reaches the re-entry of the builtin
@@ -24331,6 +24360,9 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
             (argc == 0 && nt_ref(nt, id, "block") < 0 && g_cgp.gen_cls_answers &&
              is_record_block_self_cmethod(nm))))
     cls_raise = NULL;
+  /* (and one Object's own method answers, or the top level's: emit_poly_cls_value_prearm) */
+  else if (other.len && cplan_class_reaches_object(c, id, nm))
+    cls_raise = NULL;
   char *hcall = NULL;
   if (blk_tmp < 0 && !setter_val && cls_raise && cls_dispatch_can_share(nt, id, argc, argv))
     hcall = share_cls_dispatch(c, id, nm, b->p + arms_at, cls_raise, tv, targ0, targ1, arms_lm);
@@ -34621,6 +34653,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      NoMethodError */
   if (g_cg.fn.cls_tag_skip != id && !g_arm.builtin_arm && !(nt_safe_nav(c->nt, id) && g_cg.arm.sn_skip != id) &&
       cplan_cls_value_arm(c, id)) {
+    /* (a send that reaches a top-level def for every other value: the split between the two is ahead) */
+    if (g_arm.send_split != id && cplan_user(c, id).send_fallback >= 0 && emit_send_blind(c, id, b)) return;
     if (emit_poly_method_dispatch(c, id, b)) { nd_stamp(id, ND_SWITCH); return; }
     if (cls_value_owns_name(c, id, nt_str(c->nt, id, "name")) && emit_unresolved_call(c, id, b)) return;
   }

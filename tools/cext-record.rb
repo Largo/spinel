@@ -173,8 +173,11 @@ module CextRecord
   # Those that take an ID for a name and call no method by it: where it stands.
   NAMING = {"rb_const_get" => 1, "rb_const_get_at" => 1, "rb_const_defined" => 1, "rb_const_defined_at" => 1, "rb_ivar_get" => 1,
             "rb_ivar_set" => 1, "rb_ivar_defined" => 1, "rb_cvar_get" => 1, "rb_cvar_set" => 1, "rb_method_boundp" => 1,
-            "rb_obj_method_arity" => 1, "rb_mod_method_arity" => 1, "rb_struct_getmember" => 1, "rb_thread_local_aref" => 1,
+            "rb_obj_method_arity" => 1, "rb_mod_method_arity" => 1, "rb_respond_to" => 1, "rb_obj_respond_to" => 1, "rb_struct_getmember" => 1, "rb_thread_local_aref" => 1,
             "rb_thread_local_aset" => 1, "rb_id2name" => 0, "rb_id2str" => 0, "rb_id2sym" => 0, "rb_name_error" => 0}.freeze
+  # How many arguments a method takes is read off a Method of it. Of any name the program can make that is one of each
+  # of its methods, so the names the scan ties to these calls, in the form "a", are named to the compiler.
+  ARITY = {"rb_obj_method_arity" => "r.method(a0).arity", "rb_mod_method_arity" => "r.instance_method(a0).arity"}.freeze
   SCANNED = ["rb_class_new_instance_kw", "rb_intern", "rb_intern2", *SENDS.keys,
              *%w[rb_gv_get rb_gv_set rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_const_defined
                  rb_const_defined_at rb_eval_string]].freeze
@@ -220,12 +223,16 @@ module CextRecord
   # that calls alone read. Such a variable's names go with its own calls'
   # forms. What else happens to an ID (it is passed on, compared, kept in a
   # struct) makes its names open: they go with the forms of all calls whose
-  # ID this cannot follow. The variables are told by their name over all of
-  # an extension's sources: two of one name count as one.
+  # ID this cannot follow, and so do the forms of a variable that other code
+  # may fill (a parameter, one whose address is taken). The variables are told
+  # by their name over all of an extension's sources: two of one name count as
+  # one.
   class Sends
     def initialize
       @sends = []; @open_names = []; @open_forms = []
-      @names = {}; @forms = {}; @open = {}
+      @names = {}; @forms = {}
+      @open = {}     # those that may hold other names than the ones seen here
+      @passed = {}   # those whose names go on to calls through another variable
       @enumerators = []; @methods = {}
     end
 
@@ -267,6 +274,7 @@ module CextRecord
           names.concat(own); forms.concat(@forms[variable])
         else
           own.uniq.each { |name| @forms[variable].uniq.each { |form| sends << [name, form] } }
+          names.concat(own) if @passed[variable]
         end
       end
       [sends.uniq.sort, names.uniq.sort, forms.uniq.sort]
@@ -334,8 +342,10 @@ module CextRecord
       member = i > 0 && (tokens[i - 1] == "." || (tokens[i - 1] == ">" && tokens[i - 2] == "-"))
       if !member && tokens[i + 1] == "=" && tokens[i + 2] != "="
         value(tokens, i + 2, name, settled)
-      else
+      elsif member || tokens[i - 1] == "&"
         @open[name] = true
+      else
+        @passed[name] = true
       end
     end
 
@@ -434,7 +444,17 @@ module CextRecord
       id = args[position]
       return unless id
       variable = id.length == 1 && id[0].match?(CextRecord::IDENTIFIER)
-      settled[i + 2 + args.first(position).sum { |arg| arg.length + 1 }] = true if variable || CextRecord.interned(id)
+      literal = CextRecord.interned(id)
+      settled[i + 2 + args.first(position).sum { |arg| arg.length + 1 }] = true if variable || literal
+      return unless CextRecord::ARITY.key?(tokens[i])
+      if literal
+        @sends << [literal, "a"]
+      elsif variable
+        variable(id[0])
+        @forms[id[0]] << "a"
+      else
+        @open_forms << "a"
+      end
     end
 
     def call(tokens, i, settled)
@@ -1247,6 +1267,12 @@ module CextRecord
       end
       events, late = late_definitions(File.readlines(out_path).map { |line| JSON.parse(line) }, late)
       sends, open_ids, open_sends = uses.table
+      arity_names = sends.filter_map { |sent, form| sent if form == "a" }
+      if open_sends.include?("a")
+        arity_names = computed_ids ? nil : arity_names | open_ids
+      end
+      sends = sends.reject { |_, form| form == "a" }
+      open_sends -= ["a"]
       own_sends, snippets, sent_classes = api_sends((undefined + ship_undefined).uniq)
       snippets = (snippets + globals).uniq.sort
       manifest = {"version" => 1, "extension" => name, "init" => init,
@@ -1278,6 +1304,7 @@ module CextRecord
       manifest["const_defined"] = true if const_defined
       manifest["spread_sends"] = true if spread_sends
       manifest["snippets"] = snippets unless snippets.empty?
+      manifest["arity_names"] = arity_names.uniq.sort if arity_names && snippets.any? { |code, _| ARITY.value?(code) }
       # an ID made from a table of names reads the constants of those names
       manifest["constant_names"] = constant_names.map { |text| c_string([text]) }.sort if constant_reads && computed_ids && !constant_names.empty?
       ruby = render(manifest)
@@ -1340,6 +1367,13 @@ module CextRecord
     SPREAD_ARITIES.map { |arity| [block, name, arity] } << [6 + block, name, 1]
   end
 
+  # The code of ARITY for these names alone
+  def arity_code(code, names)
+    arms = names.map { |name| "when #{name.to_sym.inspect} then #{code.sub("a0", name.to_sym.inspect)}" }
+    missing = "raise NotImplementedError, \"a method's arity by a name the C extension's source does not tell\""
+    arms.empty? ? missing : ["case a0", *arms, "else #{missing}", "end"].join("\n")
+  end
+
   # The extension's own classes below Object whose allocator Init leaves alone: Ruby allocates their instances, and C may
   # wrap data in one all the same (yajl's Parser).
   def data_classes(events)
@@ -1355,7 +1389,8 @@ module CextRecord
   # The builtin classes and modules (not the exceptions) whose rb_c*/rb_m* variable an object, or an API function it calls,
   # reads: a stub's receiver can be one, whose class methods it then answers (rb_funcall(rb_cRandom, ...)).
   def class_values(symbols)
-    rows = File.read("#{ROOT}/include/ruby/spinel_classes.h").scan(/X\((rb_[cm]\w+), "([^"]+)"/) << ["rb_mKernel", "Kernel"]
+    rows = File.read("#{ROOT}/include/ruby/spinel_classes.h").scan(/X\((rb_[cm]\w+), "([^"]+)"/)
+    rows += %w[String Array Hash Integer Float IO Symbol].map { |name| ["rb_c#{name}", name] } << ["rb_mKernel", "Kernel"]
     rows.select { |symbol, _| symbols.include?(symbol) }.map { |_, name| name }.sort
   end
 
@@ -1445,9 +1480,11 @@ module CextRecord
         stubs << [kind + (form.end_with?("&") ? BLOCK : 0), "", kind == 7 ? 1 : form.to_i]
       end
     end
-    manifest.fetch("snippets", []).each { |code, arity| stubs << [10, code, arity] }
+    manifest.fetch("snippets", []).each do |code, arity|
+      stubs << [10, code, arity, *(arity_code(code, manifest["arity_names"]) if manifest["arity_names"] && ARITY.value?(code))]
+    end
     late["methods"].each { |d| stubs << [10, late_def(manifest, d), 0] } if late
-    stubs.uniq.each { |kind, name, arity| lines << "__cext_stub(#{kind}, #{name.dump}, #{arity})" }
+    stubs.uniq.each { |kind, name, arity, code| lines << "__cext_stub(#{kind}, #{name.dump}, #{arity}#{", " + code.dump if code})" }
     lines.join("\n") + "\n"
   end
 
