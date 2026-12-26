@@ -18214,6 +18214,7 @@ static int dsend_sg_accessor(Compiler *c, int cls, const char *name) {
   }
   return 0;
 }
+static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef);
 static int dsend_class_names(Compiler *c, int cls, char ***out) {
   char **names = NULL; int n = 0, cap = 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
@@ -18263,6 +18264,36 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
   n = w;
   *out = names;
   return n;
+}
+
+/* The class methods a class value only the run knows may answer, `k.method(name)` on a parameter: those of every
+   class and module of the program, the ones the program spells as a literal where the name is not computed. */
+static void dsend_any_class_names(Compiler *c, int id, int arg, char ***names, int *n, int *cap, ANameHash *seen) {
+  int computed = an_send_computes_name(c, id, arg), ncand = 0, ndef = 0;
+  /* (its spelled names fill c->dsn.lits, which holds the candidates' own strings) */
+  char **cand = computed ? NULL : dsend_candidates_ex(c, &ncand, &ndef);
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sc->is_cmethod || sc->class_id < 0 || name_is_synth_method(c, sc->name) ||
+        !dsend_method_name_shaped(sc->name) || (!computed && !anh_has(&c->dsn.lits, sc->name))) continue;
+    dsend_add_name(names, n, cap, seen, sc->name);
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    for (int a = 0; a < ki->nsg_readers; a++)
+      if (computed || anh_has(&c->dsn.lits, ki->sg_readers[a])) dsend_add_name(names, n, cap, seen, ki->sg_readers[a]);
+    for (int a = 0; a < ki->nsg_writers; a++) {
+      char wn[256];
+      snprintf(wn, sizeof wn, "%s=", ki->sg_writers[a]);
+      if (computed || anh_has(&c->dsn.lits, wn)) dsend_add_name(names, n, cap, seen, wn);
+    }
+    for (int a = 0; a < ki->naliases; a++)
+      if (ki->alias_sg && ki->alias_sg[a] && ki->alias_new[a] && (computed || anh_has(&c->dsn.lits, ki->alias_new[a])))
+        dsend_add_name(names, n, cap, seen, ki->alias_new[a]);
+  }
+  if (computed || anh_has(&c->dsn.lits, "new")) dsend_add_name(names, n, cap, seen, "new");
+  for (int k = 0; k < ncand; k++) free(cand[k]);
+  free(cand);
 }
 
 /* May a send of the name node `source` to a class with no class method of its own take Class's methods as its
@@ -20832,9 +20863,19 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     /* (true or false: TrueClass and FalseClass answer the same names) */
     const char *tbcls = cls < 0 && rt != TY_POLY && class_recv < 0 && !ty_is_untyped(rt) ?
                         (rt == TY_BOOL ? "TrueClass" : builtin_class_of_type(rt)) : NULL;
-    if ((cls < 0 && rt != TY_POLY && class_recv < 0 && !tbcls) || (own_method && !bonly)) continue;
+    /* (a class only the run knows: any class's own class methods) */
+    int any_class = rt == TY_CLASS && class_recv < 0;
+    if ((cls < 0 && rt != TY_POLY && class_recv < 0 && !tbcls && !any_class) || (own_method && !bonly)) continue;
     char **own = NULL;
-    int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
+    int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : any_class ? 0 : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
+    if (any_class || (rt == TY_POLY && dsend_may_hold_class(c, recv))) {
+      int cap = nown, ac; const int *av = nt_call_args(nt, id, &ac);
+      ANameHash seen; memset(&seen, 0, sizeof seen);
+      for (int k = 0; k < nown; k++) anh_add(&seen, own[k]);
+      dsend_any_class_names(c, id, av[0], &own, &nown, &cap, &seen);
+      anh_free(&seen);
+      if (any_class && nown == 0) { free(own); continue; }
+    }
     /* a boxed receiver may be a String or an Array as well as an object of the program: a builtin's method the
        program spells as a literal is an arm too (`r.method(:center)` with the name in a variable), as a send's
        candidates are. Not every builtin method, whose arms ran past what a site can hold. */

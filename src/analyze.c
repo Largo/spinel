@@ -9570,15 +9570,31 @@ static void bam_tab_free(void) {
    names only a Method of a written name, so the site is chained under the `method` call the local is written from,
    as one called on it directly is. Counted as called by no site, the wrappers of its arms took no argument, and the
    call raised ArgumentError. */
+static int bam_dyn_capture(const NodeTable *nt, int val) {
+  int n = 0;
+  return val >= 0 && nt_kind(nt, val) == NK_CallNode && is_bound_method_maker(nt_str(nt, val, "name")) &&
+         nt_arr(nt, val, "dyn_send_arms", &n) && n > 0;
+}
 static void bam_tab_add_dyn(Compiler *c, int recv, int site) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return;
   const char *vn = nt_str(nt, recv, "name");
   const Scope *sc = comp_scope_of(c, recv);
   for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
-    int val = comp_scope_of(c, w) == sc ? nt_ref(nt, w, "value") : -1, n = 0;
-    if (val >= 0 && nt_kind(nt, val) == NK_CallNode && is_bound_method_maker(nt_str(nt, val, "name")) &&
-        nt_arr(nt, val, "dyn_send_arms", &n) && n > 0) bam_tab_add(val, site);
+    int val = comp_scope_of(c, w) == sc ? nt_ref(nt, w, "value") : -1;
+    if (bam_dyn_capture(nt, val)) bam_tab_add(val, site);
+  }
+}
+/* ...and one passed as a block, or made a Proc, from the call that makes it or from such a local: `how` as `passed` */
+static void bam_tab_pass_dyn(Compiler *c, int ex, int how) {
+  const NodeTable *nt = c->nt;
+  char *passed = (char *)bam_tab.passed;
+  if (bam_dyn_capture(nt, ex) && ex < bam_tab.nodes && !passed[ex]) passed[ex] = (char)how;
+  if (nt_kind(nt, ex) != NK_LocalVariableReadNode) return;
+  const Scope *sc = comp_scope_of(c, ex);
+  for (int w = an_local_writes_named_first(c, nt_str(nt, ex, "name")); w >= 0; w = an_local_writes_named_next(w)) {
+    int val = comp_scope_of(c, w) == sc ? nt_ref(nt, w, "value") : -1;
+    if (bam_dyn_capture(nt, val) && val < bam_tab.nodes && !passed[val]) passed[val] = (char)how;
   }
 }
 static void bam_tab_build(Compiler *c) {
@@ -9609,6 +9625,7 @@ static void bam_tab_build(Compiler *c) {
     if (ex < nn) ((char *)bam_tab.passed)[ex] = 1;
     for (int j = 0; j < nmn; j++) if (mns[j] >= 0 && mns[j] < nn) ((char *)bam_tab.passed)[mns[j]] = 1;
     free(mns);
+    bam_tab_pass_dyn(c, ex, 1);
   }
   /* A Method made a Proc (to_proc, curry, a composition) is called through
      the Proc, whose calls no site below counts (2: the wrapper of a method
@@ -9625,6 +9642,7 @@ static void bam_tab_build(Compiler *c) {
     for (int j = 0; j < nmn; j++)
       if (mns[j] >= 0 && mns[j] < nn && !((char *)bam_tab.passed)[mns[j]]) ((char *)bam_tab.passed)[mns[j]] = 2;
     free(mns);
+    bam_tab_pass_dyn(c, recv, 2);
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
@@ -9756,11 +9774,12 @@ static int bam_call_argc(Compiler *c, int mnode, int *passed) {
   int n = -1, vary = 0;
   bam_sites_kw = 0;
   if (bam_tab.nodes < 0) bam_tab_build(c);
-  if (passed) *passed = mnode >= 0 && mnode < bam_tab.nodes ? ((char *)bam_tab.passed)[mnode] : 0;
   /* the sites whose receiver can hold this Method, and those whose receiver
      is the runtime-name call it is an arm of (a site under both is counted
      twice, which agrees with itself) */
   int keys[2] = { mnode, nt_int(nt, mnode, "dyn_of", -1) };
+  if (passed) *passed = mnode >= 0 && mnode < bam_tab.nodes ? ((char *)bam_tab.passed)[mnode] : 0;
+  if (passed && !*passed && keys[1] >= 0 && keys[1] < bam_tab.nodes) *passed = ((char *)bam_tab.passed)[keys[1]];
   for (int q = 0; q < 2; q++)
   for (int e = keys[q] >= 0 && keys[q] < bam_tab.nodes ? bam_tab.head[keys[q]] : -1; e >= 0; e = bam_tab.next_e[e]) {
     int id = bam_tab.site[e], subj = id < -1 ? -2 - id : -1;
@@ -10309,6 +10328,12 @@ static void bam_split_reflect(Compiler *c, int id, int nvk, const char *sel, cha
     comp_stamp_scope_from(c, base, q);
   }
   free(rs);
+}
+/* Does the Method a run-time name's capture `id` makes reach a call no site shows: its value is neither called nor asked
+   about where it stands, nor held by a local whose every read is? */
+static int bam_dyn_escapes(Compiler *c, int id) {
+  const int *par = comp_parent_map(c);
+  return !bam_use_calls(c->nt, par, id) && !bam_value_only_called(c, id);
 }
 static int bam_program_prepends(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, id)
@@ -11742,6 +11767,32 @@ static int bam_class_value_reflects(Compiler *c, int id, int recv) {
   return 0;
 }
 
+/* `k.method(:build)` on a class only the run knows, a parameter's: a class method of the program's, or the class's
+   `new`, which the wrapper's call finds on the class the value is, as `k.build` does. A receiver the capture resolves
+   binds its own def. */
+static int bam_class_value_cmethod(Compiler *c, int id, int recv) {
+  const char *sym = method_sym_arg(c, id);
+  if (!sym || nt_is_const_ref_kind(nt_kind(c->nt, recv)) || nt_kind(c->nt, recv) == NK_SelfNode ||
+      class_recv_static_ci(c, recv) >= 0 || method_obj_target_mi(c, id) >= 0) return 0;
+  if (is_new_name(sym) || cplan_any_cmethod_at(c, -1, sym)) return 1;
+  for (int k = 0; k < c->nclasses; k++) {   /* (a `class << self` attr_accessor's, which has no scope) */
+    char *base = setter_base_of(sym, NULL, 0);
+    int hit = base ? comp_is_sg_writer(&c->classes[k], base) : comp_is_sg_reader(&c->classes[k], sym);
+    free(base);
+    if (hit) return 1;
+  }
+  return 0;
+}
+
+/* Is sym only the reader of a `class << self` attr_accessor, which no splat reaches: no def of the program's has the
+   name, nor a builtin? */
+static int bam_sg_reader_only(Compiler *c, const char *sym) {
+  if (an_scopes_named_first(c, sym) >= 0 || core_method_name_any(sym)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_is_sg_reader(&c->classes[k], sym)) return 1;
+  return 0;
+}
+
 /* Does native class k bind instance method sym, and with arity its Method#arity: the fixed count where every binding
    of the name takes the same one and no rest, -1 otherwise */
 static int bam_native_arity(Compiler *c, int k, const char *sym, int *arity) {
@@ -11851,7 +11902,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       rt_of[q] = TY_POLY;
     /* (and one of Object's own methods every class and module answers, `M.method(:equal?)`, where the program
        defines no method of the name: the boxed receiver's wrapper, which takes the sites' arguments) */
-    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") && bam_class_value_object_method(c, id))
+    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
+             (bam_class_value_object_method(c, id) || bam_class_value_cmethod(c, id, r)))
       rt_of[q] = TY_POLY;
     /* (an empty `[]` literal, `[].method(:push)`, has no type yet, and its
        Method would bind no function at all. Nothing but the Method holds
@@ -12420,6 +12472,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       const Scope *bs = &c->scopes[reopen_scope];
       if (bs->rest_idx < 0 && bs->nrequired == bs->nparams && sites > bs->nparams) continue;
     }
+    int made_proc = passed == 2;
     if (passed == 2 && !reopen_def) passed = 0;
     /* an Array or a String, or an instance of a subclass of either, whose [] takes a start and a length too */
     int slice_recv = ty_is_array(rt) || rt == TY_STRING || (sub_bcls && (sp_streq(sub_bcls, "Array") || sp_streq(sub_bcls, "String")));
@@ -12439,8 +12492,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
       int f = have_arity && sym_arity >= 0 ? sym_arity : reader_of[q] ? 0 : BAM_VARIADIC;
       nfwd = nfwd == -1 || nfwd == f ? f : BAM_VARIADIC;
     }
-    /* (a runtime name's arm is sized by its call's sites, but an instance_method's, which no direct call sizes) */
-    int own_size = imcap || nt_int(nt, id, "dyn_of", -1) < 0;
+    /* (a runtime name's arm is sized by its call's sites, but an instance_method's, which no direct call sizes, and
+       one whose Method leaves the sites that name it: returned, stored, handed on, made a Proc) */
+    int dyn_of = (int)nt_int(nt, id, "dyn_of", -1);
+    int own_size = imcap || dyn_of < 0 || made_proc || bam_dyn_escapes(c, dyn_of);
     /* An Array's or a String's [] takes an index or a start and a length
        (arity -1): passed as a block, it takes the two values a yield like
        each_with_index's hands it, where the operand wrapper dropped the
@@ -12462,12 +12517,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
        any count, and the builtin takes the rest by its length. (A runtime
        name's arm, dyn_of, is sized as before.) */
     if (poly_self && !binop && !passed && sites == -1 && own_size) {
-      nfwd = BAM_VARIADIC;
+      nfwd = name_is_plain_setter(sym) ? 1 : bam_sg_reader_only(c, sym) ? 0 : BAM_VARIADIC;
       /* (a program method of the name that takes keywords, which a call through the thunk, a to_proc's, hands
-         on as keywords) */
-      for (int s2 = 0; s2 < c->nscopes && !sites_kw; s2++) {
+         on as keywords; a class's `new` hands them to its initialize) */
+      const char *ksym = is_new_name(sym) ? "initialize" : sym;
+      for (int s2 = 0; s2 < c->nscopes && !sites_kw && nfwd == BAM_VARIADIC; s2++) {
         const Scope *ks = &c->scopes[s2];
-        if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
+        if (!ks->name || ks->class_id < 0 || !(sp_streq(ks->name, sym) || (!ks->is_cmethod && sp_streq(ks->name, ksym)))) continue;
         if (c->classes[ks->class_id].name && builtin_table_known(c->classes[ks->class_id].name)) continue;   /* (a reopened builtin's: as before) */
         int kpn = ks->def_node >= 0 ? nt_ref(nt, ks->def_node, "parameters") : -1, kkn = 0;
         if (kpn >= 0) nt_arr(nt, kpn, "keywords", &kkn);
