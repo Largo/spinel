@@ -1163,7 +1163,7 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
     { "gets",              PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_GETS },
     { "readline",          PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
     { "close",             PIO_CLOSE,         PIOG_ANY,            NULL,                        "sp_Dir_close",     TY_UNKNOWN, PIO_ALT_Q_CLOSE },
-    { "flush",             PIO_UNARY,         PIOG_ANY,            "sp_File_flush",             NULL,               TY_UNKNOWN, 0 },
+    { "flush",             PIO_UNARY,         PIOG_ANY,            "sp_File_flush",             NULL,               TY_IO,      0 },
     { "fileno",            PIO_UNARY,         PIOG_ANY,            "sp_File_fileno",            "sp_Dir_fileno",    TY_UNKNOWN, 0 },
     { "puts",              PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_PUTS },
     { "print",             PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
@@ -1666,6 +1666,12 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           break;
         }
         if ((pa->flags & PIO_F_ARGC0_INNER) && argc != 0) goto fallback_fileno;
+        if (pa->ret_ty == TY_IO) {   /* (answers the IO itself) */
+          buf_printf(b, "%s(_t%d); ", pa->fn, tio2);
+          if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_IO, tio, b); else buf_puts(b, tio);
+          buf_puts(b, "; })");
+          break;
+        }
         buf_printf(b, "%s(_t%d); })", pa->fn, tio2);
         break;
       case PIO_WRITE:
