@@ -44950,12 +44950,26 @@ static int splat_ctor_other_cnew(Compiler *c, const Scope *s, int recv) {
    module itself named Random, whose bare read the load record leaves at
    Object's Random), never reaches? Every class or module of the program
    is another than that builtin, so only Object's and BasicObject's own
-   `def self.new` could answer it. The receiver is compared by its class
-   index, not by name: a nested module's name is its mangled path. */
+   `def self.new` could answer it. Nor does it reach an instance method
+   `new` of a class or module that is no ancestor of a class value
+   (Digest::Instance's; a module extended onto a builtin is refused). The
+   receiver is compared by its class index, not by name: a nested module's
+   name is its mangled path. */
+static int splat_class_value_ancestor(Compiler *c, int k) {
+  static const char *const own[] = { "Module", "Class", "Object", "Kernel" };
+  for (int i = 0; i < 4; i++) {
+    if (sp_streq(c->classes[k].name, own[i])) return 1;
+    int r = comp_builtin_class_named(c, own[i]), n = 0;
+    /* (one that mixes any module in may bring this one, by itself or through another) */
+    if (r >= 0 && comp_class_is_module(c, &c->classes[k])) { elab_class_mixins(c, r, &n); if (n) return 1; }
+  }
+  return 0;
+}
 static int splat_builtin_ctor_other_cnew(Compiler *c, const Scope *s, int id) {
   const NodeTable *nt = c->nt;
   const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
-  if (!s->is_cmethod || !kn || is_object_root(kn) || !nt_name_is(nt, id, SYM_NEW)) return 0;
+  if (!kn || is_object_root(kn) || !nt_name_is(nt, id, SYM_NEW)) return 0;
+  if (!s->is_cmethod && splat_class_value_ancestor(c, s->class_id)) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
   const char *cn = nt_str(nt, r, "name");
