@@ -198,10 +198,10 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     File.write(a, '#include "ruby.h"' + "\nvoid memset_pattern4(void *, const void *, size_t); static VALUE fill(VALUE self) { char b[8]; memset_pattern4(b, \"abcd\", 8); return rb_str_new(b, 8); } void Init_sample(void) { rb_define_method(rb_cString, \"fill\", fill, 0); }\n")
     check(CextRecord.record(**options.merge(sources: [a], libs: [library]))["definitions"].any? { |d| d["name"] == "fill" }, "a compatibility library's helper")
 
-    # Init may ask a library which version it is (puma's Init calls OpenSSL_version), not run its other functions.
-    File.write(compat, "const char *compat_version(int w) { (void)w; return \"1.2\"; }\nvoid compat_start(void) { }\n")
+    # Init may ask a library which version it is (puma's Init calls OpenSSL_version) and start it, not run its other functions.
+    File.write(compat, "const char *compat_version(int w) { (void)w; return \"1.2\"; }\nvoid compat_start(void) { }\nint compatInitTables(void) { return 7; }\n")
     check(system(*Shellwords.split(ENV.fetch("CC", "cc")), "-c", compat, "-o", File.join(dir, "compat.o")) && system("ar", "rcs", library, File.join(dir, "compat.o")), "building a versioned library")
-    File.write(a, '#include "ruby.h"' + "\nconst char *compat_version(int); void Init_sample(void) { rb_define_const(rb_define_module(\"Compat\"), \"VERSION\", rb_str_new2(compat_version(0))); }\n")
+    File.write(a, '#include "ruby.h"' + "\nconst char *compat_version(int); int compatInitTables(void); void Init_sample(void) { if (compatInitTables() == 7) rb_define_const(rb_define_module(\"Compat\"), \"VERSION\", rb_str_new2(compat_version(0))); }\n")
     check(CextRecord.record(**options.merge(sources: [a], libs: [library]))["definitions"].any? { |d| d["name"] == "VERSION" }, "a library's version in Init")
     File.write(a, '#include "ruby.h"' + "\nvoid compat_start(void); void Init_sample(void) { compat_start(); rb_define_module(\"Compat\"); }\n")
     begin

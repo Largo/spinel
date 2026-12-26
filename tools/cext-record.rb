@@ -43,6 +43,8 @@ module CextRecord
   # A library's functions that Init may run: they answer which version the
   # library is and change nothing (OpenSSL_version, zlibVersion, sqlite3_libversion).
   LIBRARY_VERSION = /(?:\A|_|[a-z])[vV]ersion(?:_(?:num|number|text|string|str|major|minor|patch))?\z/
+  # ...or start it, which only this process sees (curl_global_init, redisInitOpenSSL).
+  LIBRARY_INIT = /(?:\A|_|[a-z])(?:init|Init|initialize|Initialize)(?:_|[A-Z]|\z)/
   # The C library's functions that Init may run: they answer from their arguments alone.
   LIBC_INIT = %w[snprintf __snprintf_chk gmtime_r].freeze
   # What the recorder answers for Init instead of the C library: a clock that stands still, and what the machine is. A
@@ -799,7 +801,7 @@ module CextRecord
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
         links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
         link_native(compiler,dir,unknown,links)
-        init_imports|=unknown.grep(LIBRARY_VERSION) unless libs.empty?
+        init_imports|=unknown.grep(LIBRARY_VERSION)|unknown.grep(LIBRARY_INIT) unless libs.empty?
         init_imports|=unknown&LIBC_INIT
         data=unknown&LIBC_DATA
         unknown-=data
