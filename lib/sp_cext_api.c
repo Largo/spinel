@@ -178,13 +178,13 @@ SP_WEAK VALUE rb_singleton_class(VALUE v) {
 }
 /* What changes a class while the program runs: a compiled program's are fixed, so it raises where it is reached. */
 VALUE rb_define_class_id(ID id, VALUE superclass) { (void)id; return rb_class_new(superclass); }
-VALUE rb_mod_remove_const(VALUE k, VALUE name) {
+SP_WEAK VALUE rb_mod_remove_const(VALUE k, VALUE name) {
   (void)k; rb_raise(rb_eNotImpError, "rb_mod_remove_const(%+"PRIsVALUE") is not supported in a compiled program", name);
 }
-VALUE rb_mod_module_eval(int argc, const VALUE *argv, VALUE k) {
+SP_WEAK VALUE rb_mod_module_eval(int argc, const VALUE *argv, VALUE k) {
   (void)argc; (void)argv; rb_raise(rb_eNotImpError, "rb_mod_module_eval on %+"PRIsVALUE" is not supported in a compiled program", k);
 }
-VALUE rb_call_super(int argc, const VALUE *argv) {
+SP_WEAK VALUE rb_call_super(int argc, const VALUE *argv) {
   (void)argc; (void)argv; rb_raise(rb_eNotImpError, "rb_call_super: the method a C method overrides is not known here");
 }
 VALUE rb_class_superclass(VALUE k) { return CALL0(k, "superclass"); }
