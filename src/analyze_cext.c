@@ -354,10 +354,10 @@ void desugar_cext_decls(Compiler *c) {
                        "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
       } else if (sp_streq(name, "__cext_data_class")) {
         /* A class of the extension with no word about its allocator, where the extension wraps data: the layout, and
-         * Ruby's own allocation. */
+         * Ruby's own allocation. (rb_define_class("Range", ...) reopens the builtin class, whose layout is its own.) */
         need(c, site, ac, 1); const char *cn = text(c, site, av[0]);
-        int found = 0;
-        for (int q = 0; q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn) && !c->cext_classes[q].module) {
+        int found = builtin_class_id(cn) != 0;
+        for (int q = 0; !found && q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn) && !c->cext_classes[q].module) {
           c->cext_classes[q].allocator = -3; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension data layout needs a manifest class");
