@@ -54,7 +54,7 @@ static size_t next_function, next_constant, next_anonymous;
  * newly registered constant addresses, not the process-wide root registry. */
 typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
-#define current_block ((sp_Proc *)sp_cext_current_block)
+#define current_block sp_cext_block()
 
 /* The VALUE of what Ruby answered to C: sp_cext_value, with its usual cases in line. */
 static inline VALUE answer(sp_RbVal v) {
@@ -1127,7 +1127,17 @@ long sp_cext_string_len(VALUE v) {
     if(sp_rbval_is_string(r))return (long)sp_str_byte_len(sp_rbval_string_bytes(r));
     return (long)string(v)->len;
 }
-VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
+/* The String keeps its encoding whatever the bytes, which are C's memory and have no header to ask */
+VALUE rb_str_cat(VALUE v,const char *s,long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    sp_String *to=string(v);
+    if(sp_String_is_immutable(to))sp_raise_frozen_str(to->data);
+    if(!len || !s) { sp_fd_sync_binary(to);return v; }
+    const int ascii=(to->len==0 || sp_fd_is_ascii7(to)) && len<=64 && sp_bytes_all_ascii7_small(s,(size_t)len);
+    sp_fd_append_len(to,s,len);
+    if(ascii)sp_fd_mark_ascii7(to);
+    return v;
+}
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 static sp_String *writable_string(VALUE v) {
     sp_String *s=string(v);
@@ -1521,7 +1531,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     _sp_proc_kwpos = 0;   /* C gets the keywords as a Hash either way */
     sp_cext_lock();
     sp_cext_arena_mark mark = sp_cext_arena_enter();
-    sp_Proc *saved = current_block;
+    void *saved = sp_cext_current_block;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
         CextExit left = cext_exit_take();
@@ -1716,13 +1726,14 @@ VALUE sp_cext_apply(VALUE (*fn)(ANYARGS), int arity, VALUE recv, int argc, VALUE
     default: rb_raise(rb_eArgError, "unsupported C method arity");
     }
 }
-sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
+sp_RbVal sp_cext_invoke_named(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block,const char *name) {
+    const sp_cext_named named = {name, block};
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
     const int body_roots = sp_gc_nroots;
     /* takes the lock, forgets a finished rescue's rb_errinfo() (sqlite3's
        step() re-raised the last one), opens the arena, sets the block */
     sp_cext_call call;
-    sp_cext_call_enter(ext, &call, block);
+    sp_cext_call_enter(ext, &call, name ? SP_CEXT_NAMED(&named) : block);
     int argc = args ? (int)args->len : 0;
     if (arity >= 0 && argc != arity) {
         rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, arity);
@@ -1749,5 +1760,8 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     sp_cext_call_leave(&call);
     sp_gc_nroots = body_roots;
     return value;
+}
+sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block) {
+    return sp_cext_invoke_named(ext, slot, arity, self, args, block, NULL);
 }
 #endif

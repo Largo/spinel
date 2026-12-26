@@ -35290,6 +35290,8 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            with g_infer_optimistic cleared, and a receiver still UNKNOWN
            there is genuinely untypable. */
         if (rt0 == TY_UNKNOWN && g_infer_optimistic) return changed | 2;
+        /* (a Bignum's arm runs a copy of the method, which yields big Integers where the method yields machine ones) */
+        if (nt_big_call(nt, id) >= 0) return changed | block_params_box(c, block) | 2;
         int found = -1, ndef = 0, nans = 0;
         /* (the classes whose chain answers the name, or every class while
            the chain memo cannot be trusted) */
@@ -39475,7 +39477,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
     /* a boxed receiver's call keeps its Bignum arm's call of the method's
        copy beside it, out of the tree (bx_big_call): the arm calls it */
     if (nt_kind(nt, it.id) == NK_CallNode) {
-      int bc = (int)nt_int(nt, it.id, "bx_big_call", -1);
+      int bc = nt_big_call(nt, it.id);
       if (bc >= 0) CR_KID(bc);
     }
     while (m > 0) CR_PUSH(kids[--m], inner_self);

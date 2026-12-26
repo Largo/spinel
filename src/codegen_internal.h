@@ -1582,6 +1582,7 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P);
 int kw_plan_error(const KwPlan *P, char *msg, size_t n);
 /* A callee's positional count, keywords apart: required, and all of them. */
 void positional_arity(Compiler *c, Scope *m, int *required, int *total);
+int arity_recv_slot(Compiler *c, const Scope *m);
 void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc, int pos_argc,
                                 const KwPlan *P);
 /* Every argument of a call run ahead of it, in source order, each `**`

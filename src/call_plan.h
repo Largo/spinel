@@ -2664,6 +2664,10 @@ int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
    (not one that reads the calling frame): inference types it as the bare call, and Kernel's emitters render it so
    (emit_kernel_fn), the receiver run first for its effect. */
 int cplan_send_kernel_fn(Compiler *c, int id);
+/* The classes of the program the receiver of call id may be an instance of where an undef on the chain has taken
+   Object's public method `name` when the call runs, into out (their count): the builtin's emission would answer for
+   them where CRuby raises NoMethodError. Not one whose method_missing answers. More than cap: 0, as no plan. */
+int cplan_object_method_undefs(Compiler *c, int id, const char *name, int *out, int cap);
 /* Is send call id of a Kernel function that IO has a method of too (`v.send(:puts, x)`), on a boxed receiver that
    no class of the program answers? Then an IO takes IO's method and every other value Kernel's function: the IO arms
    of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,

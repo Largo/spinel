@@ -1,0 +1,35 @@
+3
+4
+"tool 3"
+NameError: undefined method 'build' for class '#<Class:None>'
+NameError: undefined method 'build' for class '#<Class:None>'
+10
+ArgumentError: wrong number of arguments (given 2, expected 1)
+2
+9
+7
+"Money[1]"
+[-2, :build, 0]
+[:done, [0, 1, 2]]
+[[:m, Money], [:t, String]]
+NameError: undefined method 'nope' for class '#<Class:Money>'
+["tool 1", "tool 2"]
+[1, 2]
+[true, "tool 5", "tool 6", "tool 7"]
+12
+"tool 3"
+true
+NameError: undefined method 'nope' for class '#<Class:Money>'
+3
+15
+[1, 2]
+8
+3
+None
+[5, [1, 2], 3, :blk]
+[5, [1], 0, nil]
+[3, 1]
+"***abc***"
+11
+[2, "tool 2", 3]
+[2, "tool 2", 3]

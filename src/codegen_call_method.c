@@ -5228,7 +5228,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
          receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
          too, as the wrapper's plan says it may lack the name; left untested, `o.method(:foo)` of a foo nothing
          defines answered a Method) */
-      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || ty_is_object(repr_as_ty(c, recv))))
+      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || repr_as_ty(c, recv) == TY_CLASS ||
+                   ty_is_object(repr_as_ty(c, recv))))
         emit_capture_guard(c, id, mi, bsym, tbr, b);
       emit_int_nil_capture_guard(c, id, mi, bsym, tbr, b);
       desc = hold_method_desc(c, id, mi, bsym, tbr, b);

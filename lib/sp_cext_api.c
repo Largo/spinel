@@ -12,6 +12,7 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
+#include "sp_enum.h"
 #include <ruby/thread.h>
 #include <limits.h>
 
@@ -25,7 +26,7 @@
 #define RUBY0(code) sp_cext_code((code), Qnil, 0, NULL)
 #define CLASS(name) rb_path2class(name)
 
-static sp_Proc *current_block(void) { return (sp_Proc *)sp_cext_current_block; }
+static sp_Proc *current_block(void) { return sp_cext_block(); }
 static sp_Proc *proc_of(VALUE v) {
   sp_RbVal r = sp_cext_rbval(v);
   return r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_PROC ? (sp_Proc *)r.v.p : NULL;
@@ -143,12 +144,59 @@ int rb_method_boundp(VALUE klass, ID id, int ex) {
 SP_WEAK VALUE rb_obj_instance_eval(int argc, const VALUE *argv, VALUE self) {
   return CALLVB(self, "instance_eval", argc, argv, current_block());
 }
+/* The name the running method was defined with, which the calls of an extension that asks for it bring along. */
+SP_WEAK ID rb_frame_this_func(void) {
+  const sp_cext_named *call = sp_cext_named_call();
+  if (!call) rb_raise(rb_eNotImpError, "the name of the running C method is not known here");
+  return rb_intern(call->name);
+}
+/* An Enumerator of a method the extension names: its generator calls the
+ * method with the yielder's own Proc for a block. The scan declares those
+ * calls (tools/cext-record.rb, Sends#enumerator). */
+typedef struct { sp_RbVal obj; const char *name; sp_PolyArray *args; } CextEnum;
+static void cext_enum_scan(void *p) {
+  CextEnum *call = p;
+  sp_mark_rbval(call->obj);
+  sp_gc_mark(call->args);
+}
+sp_RbVal sp_yielder_to_proc(sp_RbVal y);   /* lib/sp_poly_cold.c */
+sp_Enumerator *sp_enum_mark_pair(sp_Enumerator *e);
+sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);   /* lib/sp_cold.c */
+sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg);
+static void cext_enum_run(sp_Fiber *f) {
+  CextEnum *call = f->user_data;
+  SP_GC_ROOT(call);
+  sp_Proc *block = (sp_Proc *)sp_yielder_to_proc(sp_box_obj(f, SP_BUILTIN_YIELDER)).v.p;
+  SP_GC_ROOT(block);
+  const sp_RbVal value = sp_cext_dispatch_fn(CEXT_SEND, call->name, call->obj, (int)call->args->len, call->args->data, block);
+  f->yielded_value = value;
+}
+/* Enumerator#size: the extension's function over the receiver, the arguments (0: there are none) and the Enumerator */
+static VALUE cext_enum_size(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, call)) {
+  (void)yielded_arg; (void)argc; (void)argv; (void)blockarg;
+  rb_enumerator_size_func *size = (rb_enumerator_size_func *)(uintptr_t)NUM2ULL(rb_ary_entry(call, 3));
+  return size(rb_ary_entry(call, 0), rb_ary_entry(call, 1), rb_ary_entry(call, 2));
+}
+SP_WEAK VALUE rb_enumeratorize_with_size(VALUE obj, VALUE meth, int argc, const VALUE *argv, rb_enumerator_size_func *size) {
+  if (sp_cext_live) return rb_enumeratorize(obj, meth, argc, argv);   /* (Fluxpinel's own) */
+  const ID id = NIL_P(meth) ? rb_frame_this_func() : rb_to_id(meth);
+  CextEnum *call = sp_gc_alloc(sizeof *call, NULL, cext_enum_scan); SP_GC_ROOT(call);
+  call->obj = sp_cext_rbval(obj); call->name = rb_id2name(id); call->args = NULL;
+  sp_PolyArray *args = sp_PolyArray_new(); SP_GC_ROOT(args);
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(args, sp_cext_rbval(argv[i]));
+  sp_gc_wb(call); call->args = args;
+  sp_Enumerator *e = sp_enum_mark_pair(sp_Enumerator_new_gen(cext_enum_run, call, sp_box_nil())); SP_GC_ROOT(e);
+  sp_enum_set_insp(e, call->obj, call->name, argc, argc == 1 ? args->data[0] : argc ? sp_box_poly_array(args) : sp_box_nil());
+  const VALUE made = sp_cext_value(sp_box_obj(e, SP_BUILTIN_ENUMERATOR));
+  if (size) {
+    const VALUE given = rb_ary_new3(4, obj, argc ? rb_ary_new_from_values(argc, argv) : (VALUE)0, made, ULL2NUM((uintptr_t)size));
+    sp_Proc *count = sp_cext_callback_proc(cext_enum_size, given);
+    sp_gc_wb(e); e->size = sp_box_obj(count, SP_BUILTIN_PROC);
+  }
+  return made;
+}
 SP_WEAK VALUE rb_enumeratorize(VALUE obj, VALUE meth, int argc, const VALUE *argv) {
-  if (NIL_P(meth)) rb_raise(rb_eNotImpError, "an Enumerator of a C method whose name is not known here");
-  VALUE hold, *av = (VALUE *)sp_cext_allocv(&hold, sizeof *av, (size_t)argc + 1);
-  av[0] = meth;
-  if (argc) memcpy(av + 1, argv, sizeof *av * (size_t)argc);
-  return CALLV(obj, "enum_for", argc + 1, av);
+  return rb_enumeratorize_with_size(obj, meth, argc, argv, NULL);
 }
 
 /* ---- classes and constants ---- */
@@ -354,8 +402,12 @@ SP_WEAK VALUE rb_vsprintf(const char *fmt, va_list ap) {
   return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_utf8_str_new(s, n) : rb_str_new(s, n);
 }
 #define FORMAT(var, fmt) va_list ap; va_start(ap, fmt); VALUE var = rb_vsprintf(fmt, ap); va_end(ap)
-VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { return rb_str_append(v, rb_vsprintf(fmt, ap)); }
-VALUE rb_str_catf(VALUE v, const char *fmt, ...) { FORMAT(s, fmt); return rb_str_append(v, s); }
+/* the text's bytes go in as they are, but for a VALUE's, whose encoding counts */
+static VALUE cat_formatted(VALUE v, VALUE s, const char *fmt) {
+  return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_str_append(v, s) : rb_str_cat(v, RSTRING_PTR(s), RSTRING_LEN(s));
+}
+VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { return cat_formatted(v, rb_vsprintf(fmt, ap), fmt); }
+VALUE rb_str_catf(VALUE v, const char *fmt, ...) { FORMAT(s, fmt); return cat_formatted(v, s, fmt); }
 VALUE rb_enc_sprintf(rb_encoding *enc, const char *fmt, ...) { FORMAT(s, fmt); return enc ? rb_enc_associate(s, enc) : s; }
 VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) { return CALL1(fmt, "%", rb_ary_new_from_values(argc, argv)); }
 VALUE rb_str_append(VALUE v, VALUE s) {
@@ -411,7 +463,7 @@ VALUE rb_locale_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_filesystem_str_new(const char *s, long n) { return rb_utf8_str_new(s, n); }
 VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_enc_str_new_cstr(const char *s, rb_encoding *enc) { return string_in(s, (long)strlen(s), enc); }
-VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { (void)enc; return rb_str_cat(v, s, n); }
+VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { return enc ? rb_str_append(v, rb_enc_str_new(s, n, enc)) : rb_str_cat(v, s, n); }
 /* v itself when there is nothing to convert, or no way to, as in CRuby */
 VALUE rb_str_conv_enc(VALUE v, rb_encoding *from, rb_encoding *to) {
   (void)from;

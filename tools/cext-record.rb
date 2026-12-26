@@ -139,6 +139,9 @@ module CextRecord
   # them: a call through that ID is sent as Ruby sends a computed name, over
   # the methods the program defines.
   COMPUTED_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_to_id rb_check_id rb_sym2id rb_intern_str rb_intern_enc_].freeze
+  ENUMERATORS = %w[rb_enumeratorize rb_enumeratorize_with_size].freeze
+  DEFINERS = %w[rb_define_method rb_define_private_method rb_define_protected_method rb_define_singleton_method
+                rb_define_module_function].freeze
   IDENTIFIER = /\A[A-Za-z_][A-Za-z_0-9]*\z/
 
   # The name when this is the call rb_intern("name") or rb_intern2("name", length), and nothing else
@@ -170,6 +173,13 @@ module CextRecord
     def initialize
       @sends = []; @open_names = []; @open_forms = []
       @names = {}; @forms = {}; @open = {}
+      @enumerators = []; @methods = {}
+    end
+
+    # [names, form] for each Enumerator of the method that runs: the names the C function that makes it is
+    # defined by (none for a helper of such functions), and the form of the call that walks it
+    def enumerators
+      @enumerators.uniq.map { |function, form| [@methods.fetch(function.to_s, []).uniq, form] }
     end
 
     def read(tokens)
@@ -180,6 +190,8 @@ module CextRecord
         call(tokens, i, settled) if CextRecord::SENDS.key?(t)
         named(tokens, i) if CextRecord::NAMED_SENDS.key?(t)
         instance(tokens, i) if t == "rb_class_new_instance_kw"
+        enumerator(tokens, i) if CextRecord::ENUMERATORS.include?(t)
+        method(tokens, i) if CextRecord::DEFINERS.include?(t)
       end
       tokens.each_with_index do |t, i|
         next if settled[i]
@@ -304,6 +316,60 @@ module CextRecord
       return if args[0].to_a.length > 1 && args[0][0] == "int"
       form = count_form(args[0])
       keyword_forms(form, args[3]).each { |f| @sends << ["new", f] } if form == "*"
+    end
+
+    # rb_define_method(class, "name", function, arity)
+    def method(tokens, i)
+      args, = CextRecord.arguments(tokens, i + 2)
+      return unless args.length == 4 && !args[1].empty? && args[1].all? { |t| t.start_with?('"') }
+      function = args[2].reverse.find { |t| t.match?(CextRecord::IDENTIFIER) }
+      (@methods[function] ||= []) << CextRecord.c_string(args[1]) if function
+    end
+
+    # An Enumerator calls the method it is made of when it is walked, with a block: a method by a literal name,
+    # the running one (Qnil, rb_frame_this_func), or one of a variable's.
+    def enumerator(tokens, i)
+      args, = CextRecord.arguments(tokens, i + 2)
+      return if args[2].to_a.length > 1 && args[2][0] == "int"
+      form = count_form(args[2]) + "&"
+      method = args[1]
+      at = method.index { |t| %w[rb_intern rb_intern2].include?(t) }
+      name = at && CextRecord.interned(method[at..CextRecord.closing(method, at + 2)])
+      variables = method.select { |t| t.match?(CextRecord::IDENTIFIER) && @names.key?(t) }
+      if name
+        @sends << [name, form]
+      elsif none?(method) || method.include?("rb_frame_this_func")
+        @enumerators << [function_around(tokens, i), form]
+      elsif !variables.empty?
+        variables.each { |v| @forms[v] << form }
+      else
+        @open_forms << form
+      end
+    end
+
+    # The name of the function whose body holds the place: of `name(...) {`, the outermost brace after a parameter
+    # list. nil for a head of another form.
+    def function_around(tokens, i)
+      depth = 0; opening = nil
+      (i - 1).downto(1) do |at|
+        case tokens[at]
+        when "}" then depth += 1
+        when "{"
+          if depth > 0
+            depth -= 1
+          elsif tokens[at - 1] == ")"
+            opening = at
+          end
+        end
+      end
+      return nil unless opening
+      nested = 0
+      head = (opening - 1).downto(1).find do |at|
+        nested += 1 if tokens[at] == ")"
+        nested -= 1 if tokens[at] == "("
+        nested.zero?
+      end
+      tokens[head - 1] if head
     end
 
     def call(tokens, i, settled)
@@ -870,6 +936,10 @@ module CextRecord
                   "sends" => (sends | own_sends).sort, "open_ids" => open_ids, "open_sends" => open_sends,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
+      if %w[rb_enumeratorize rb_enumeratorize_with_size rb_frame_this_func].any? { |f| (undefined + ship_undefined).include?(f) }
+        manifest["method_names"] = true
+        manifest["sends"] = (manifest["sends"] | enumerated(events, uses.enumerators)).sort
+      end
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -893,6 +963,16 @@ module CextRecord
       write_atomic(output, JSON.pretty_generate(manifest) + "\n")
       manifest
     end
+  end
+
+  # The sends of the Enumerators that methods make of themselves: of the methods the function is defined as, and of
+  # every one but the constructor for a function that is none (a helper of theirs).
+  def enumerated(definitions, enumerators)
+    methods = definitions.select { |d| d["kind"] == "method" && d["name"] != "initialize" }
+    enumerators.flat_map do |names, form|
+      own = names.empty? ? methods : methods.select { |d| names.include?(d["name"]) }
+      own.map { |d| [d["name"], d["arity"] < 0 ? form : "#{d["arity"]}&"] }
+    end.uniq
   end
 
   # These internal declarations are artifacts for step 5, not runnable Ruby.
@@ -967,6 +1047,7 @@ module CextRecord
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }
     manifest.fetch("evals", []).each { |code| lines << "__cext_eval(#{code.dump})" }
     lines << "__cext_constant_reads()" if manifest["constant_reads"]
+    lines << "__cext_method_names()" if manifest["method_names"]
     stubs = manifest["sends"].flat_map { |name, form| stubs_of(name, form) }
     # an ID the scan cannot follow is any of the names left open, with any of the calls' forms
     manifest["open_ids"].each do |name|

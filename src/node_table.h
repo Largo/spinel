@@ -1144,6 +1144,13 @@ static inline int nt_safe_nav(const NodeTable *nt, int id) {
 static inline void nt_set_safe_nav(NodeTable *nt, int id, int on) {
   if (on || nt_safe_nav(nt, id)) nt_node_set_int(nt, id, "safe_nav", on ? 1 : 0);
 }
+/* The call a boxed receiver's call `id` keeps beside it for a Bignum
+   (bx_bignum_arm_call), or -1. A clone of a call carries the field of its
+   original, whose arguments are another method's: it gets one of its own. */
+static inline int nt_big_call(const NodeTable *nt, int id) {
+  int call = (int)nt_int(nt, id, "bx_big_call", -1);
+  return call >= 0 && nt_int(nt, call, "bx_big_of", -1) == id ? call : -1;
+}
 /* PM_CALL_NODE_FLAGS_VARIABLE_CALL: the call is a bare identifier (`foo`,
    no receiver, no parentheses, no arguments), which Ruby resolves as a local
    variable first and only then as a method. The parser exports it as the

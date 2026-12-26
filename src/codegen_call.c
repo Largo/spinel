@@ -10489,28 +10489,32 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
    call of its copy typed for a Bignum self (bx_big_call,
    desugar_builtin_scalar_calls): emitted with the box's Bignum in the
    receiver's place and the arguments' temps, it is the Bignum's arm. */
-static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
-                                   const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
+static int emit_poly_bigint_prearm_call(Compiler *c, int id, int bc, int argc, const int *argv, const int *atmp,
+                                        const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
-  int bc = (int)nt_int(nt, id, "bx_big_call", -1);
-  if (bc < 0 || g_arm.pd_skip == id) return 0;
+  if (nt_int(nt, bc, "bx_big_block", 0)) return 0;
   int ban = 0; const int *bav = nt_call_args(nt, bc, &ban);
   if (!bav || ban != argc + 1 || g_argov.n + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
   /* (the arguments are read from the temps the dispatch evaluated them
      into, as the String pre-arm reads them) */
-  for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
-        (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
-        !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
+  for (int a = 0; a < argc; a++) {
+    if (nt_kind(nt, argv[a]) == NK_SplatNode) {
+      if (repr_as_ty(c, nt_ref(nt, argv[a], "expression")) != TY_POLY_ARRAY || atmp_ty[a] != TY_POLY_ARRAY) return 0;
+    }
+    else if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
+             (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
+             !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
+  }
   TyKind bt = repr_as_ty(c, bc);
   int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
   if (bt == TY_UNKNOWN || (ret != TY_POLY && (bt != ret || slot_o))) return 0;
   int slot = g_argov.n;
   view_bind(bav[0], "((sp_Bigint *)_t%d.v.p)", tv);
   for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+    if (nt_kind(nt, argv[a]) == NK_SplatNode) view_bind(nt_ref(nt, argv[a], "expression"), "_t%d", atmp[a]);
+    else if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
   size_t sv_pre = g_pre ? g_pre->len : 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_expr(c, bc, &nb);
@@ -10521,6 +10525,64 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
   else buf_puts(&ib, nb.p ? nb.p : "0");
   buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
   free(nb.p); free(ib.p); free(arm_pre);
+  return 1;
+}
+/* The same arm for a call its expression cannot read back from the temps --
+   a block (blk_tmp, the dispatch's proc), a splat or a `**` whose temp has
+   another form, a count or a keyword the method refuses: laid out as the
+   user arms are, over the copy with the Bignum ahead of the arguments (A). */
+static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp, TyKind ret, int tv, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int bc = nt_big_call(nt, id);
+  if (bc < 0 || g_arm.pd_skip == id) return 0;
+  int kwh = A->kw ? A->kw->kwh : -1, splat = -1;
+  int ban = 0; const int *bav = nt_call_args(nt, bc, &ban);
+  int mi = call_target(c, bc, -1, nt_str(nt, bc, "name"), CT_TOP, NULL);
+  if (mi < 0 || !bav || ban != argc + 1 || tr < 0) return 0;
+  for (int a = 0; a < A->pos_argc; a++) if (nt_kind(nt, A->argv[a]) == NK_SplatNode) splat = a;
+  char exp[600] = "";
+  int fit = poly_arm_count(c, &c->scopes[mi], kwh, A->pos_argc + 1, splat, exp, sizeof exp);
+  if (fit > 0 && emit_poly_bigint_prearm_call(c, id, bc, argc, A->argv, A->atmp, A->atmp_ty, A->atmp_h, ret, tv, tr, b)) return 1;
+  if (fit == 0) return 0;
+  if (fit < 0) {
+    buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { ", tv);
+    emit_poly_arity_raise(b, exp);
+    buf_puts(b, " }\nelse ");
+    return 1;
+  }
+  if (c->scopes[mi].yields && (mi = scope_proc_form_of(c, mi)) < 0) return 0;
+  Scope *ks = &c->scopes[mi];
+  TyKind kr = repr_method_ret_ty(ks);
+  int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
+  if (!method_is_void(ks) && ret != TY_POLY && (kr != ret || slot_o || method_ret_is_oint(ks))) return 0;
+  int n = A->pos_argc + 1;
+  int *tmps = sp_xcalloc((size_t)n * 2, sizeof *tmps), *htmps = tmps + n;
+  TyKind *tys = sp_xmalloc(sizeof *tys * (size_t)n);
+  unsigned char *hs = sp_xcalloc((size_t)n, 1);
+  tmps[0] = ++g_tmp; tys[0] = TY_BIGINT;
+  for (int a = 1; a < n; a++) {
+    tmps[a] = A->atmp[a - 1]; tys[a] = A->atmp_ty[a - 1];
+    hs[a] = A->atmp_h && A->atmp_h[a - 1]; htmps[a] = A->htmp ? A->htmp[a - 1] : 0;
+  }
+  PolyArgs args = { bav, n, tmps, tys, hs, A->kw, htmps };
+  Buf cb = {0}, pre = {0};
+  buf_puts(&cb, mc_method(c, ks));
+  buf_puts(&cb, "(");
+  ArgLayout L;
+  poly_arm_layout(c, ks, &args, &L);
+  emit_poly_arm_args(c, ks, ks, &L, &args, NULL, "", &pre, &cb);
+  arg_layout_free(&L);
+  emit_cmethod_block_arg(c, id, ks, blk_tmp, &cb);
+  buf_puts(&cb, ")");
+  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { sp_Bigint *_t%d = (sp_Bigint *)_t%d.v.p; %s ", tv, tmps[0], tv, pre.p ? pre.p : "");
+  if (method_is_void(ks)) buf_puts(b, cb.p);
+  else {
+    buf_printf(b, "_t%d = ", tr);
+    if (ret == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, ks, cb.p, b);
+    else buf_puts(b, cb.p);
+  }
+  buf_puts(b, "; }\nelse ");
+  free(cb.p); free(pre.p); free(tmps); free(tys); free(hs);
   return 1;
 }
 
@@ -12254,7 +12316,8 @@ void emit_poly_arity_raise(Buf *b, const char *msg) {
 int poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat,
                    char *exp, size_t n) {
   int judged = !m->cs_synth, need = m->nrequired;
-  for (int i = 0; i < m->nparams; i++) {
+  const int rs = arity_recv_slot(c, m);   /* (counted, and left out of what CRuby reports) */
+  for (int i = rs; i < m->nparams; i++) {
     const char *pn = m->pnames ? m->pnames[i] : NULL;
     int dflt = m->pdefault && m->pdefault[i] >= 0;
     int slot = i == m->rest_idx || i == m->kwrest_idx;
@@ -12283,7 +12346,7 @@ int poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat,
     if (given < req || (m->rest_idx < 0 && given > tot)) {
       char kw[256];
       scope_arity_kw_suffix(c, m, kw, sizeof kw);
-      arity_message(exp, n, given, req, m->rest_idx >= 0 ? -1 : tot, kw);
+      arity_message(exp, n, given - rs, req - rs, m->rest_idx >= 0 ? -1 : tot - rs, kw);
       return -1;
     }
   }
@@ -13455,7 +13518,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       /* a genuine String in a slot whose name a user class owns (#4816) */
       emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
       /* a Bignum, where the program's Integer reopening has the method */
-      emit_poly_bigint_prearm(c, id, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
+      emit_poly_bigint_prearm(c, id, 0, &(PolyArgs){0}, blk_tmp0, ret, tv, tr, b);
       buf_puts(b, "switch (");
       emit_poly_plan_key(c, id, form, tv, name, b);
       buf_puts(b, ") {");
@@ -13976,7 +14039,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           emit_poly_str_prearm(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
       }
       /* a Bignum, where the program's Integer reopening has the method */
-      if (!has_splat_arg) emit_poly_bigint_prearm(c, id, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
+      emit_poly_bigint_prearm(c, id, argc, &(PolyArgs){ argv, pos_argc, atmp, atmp_ty, atmp_h, &kw, htmp }, blk_tmp2, ret, tv, tr, b);
       buf_puts(b, "switch (");
       /* where this switch starts, so its end can tell whether any arm below
          wrote the `default:` label (see the builtin default at the close) */
@@ -28814,8 +28877,46 @@ static int emit_try_convert_test(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; sp_pd_%s(%s); })%s", fn, class_value_key(c, recv, val, key, sizeof key), boxed ? ")" : "");
   return 1;
 }
+/* A call of Object's public method that a class of the receiver's undefines (`undef_method :dup`,
+   cplan_object_method_undefs): the receiver is held ahead of the call, its class tested there, and the call goes on
+   as the builtin's for the rest. (Arguments CRuby runs before the raise are plain ones, whose order shows nowhere.) */
+static int emit_call_object_method_undefs(Compiler *c, int id, Buf *b) {
+  static int held = -1;
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), lack[32], argc;
+  if (held == id || recv < 0 || !g_pre || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
+  int n = cplan_object_method_undefs(c, id, name, lack, 32);
+  if (n == 0) return 0;
+  const int *argv = call_args(nt, id, &argc);
+  for (int i = 0; i < argc; i++) {
+    int ne = 0;
+    const int *el = nt_kind(nt, argv[i]) == NK_KeywordHashNode ? nt_arr(nt, argv[i], "elements", &ne) : NULL;
+    for (int k = 0; k < ne; k++)
+      if (nt_kind(nt, el[k]) != NK_AssocNode || !face_arg_plain(c, nt_ref(nt, el[k], "value"))) return 0;
+    if (!el && !face_arg_plain(c, argv[i])) return 0;
+  }
+  TyKind rt = comp_recv_type(c, recv);
+  int t = hold_operand_pre(c, recv, rt, 0, ++g_tmp, 1);
+  Buf box = {0};
+  char tn[24]; snprintf(tn, sizeof tn, "_t%d", t);
+  emit_boxed_text(c, rt, tn, &box);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "{ sp_RbVal _u = %s; if (_u.tag == SP_TAG_OBJ && (", box.p);
+  for (int i = 0; i < n; i++) buf_printf(g_pre, "%s_u.cls_id == %d", i ? " || " : "", lack[i]);
+  buf_printf(g_pre, ")) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _u)); }\n", name);
+  free(box.p);
+  view_bind_temp(recv, t);
+  int saved = held;
+  held = id;
+  emit_call(c, id, b);
+  held = saved;
+  view_unbind(g_argov.n - 1);
+  return 1;
+}
 static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
+  if (emit_call_object_method_undefs(c, id, b)) return;
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
   if (emit_timesub_compare(c, id, b)) return;
@@ -34271,6 +34372,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       int slot = def >= 0 ? nt_int(c->nt, def, "cext_function", -1) : -1;
       int arity = def >= 0 ? nt_int(c->nt, def, "cext_arity", 0) : 0;
       if (argc != 5 || ext < 0 || slot < 0) unsupported_feature(c, id, "C extension invoke requires a recorder method");
+      const char *method = c->cext_extensions[ext].asks_name ? nt_str(c->nt, def, "name") : NULL;
       /* A fixed arity is called where it stands: the C function by its slot,
          and no Array, no exception frame and no runtime call around it
          (sp_cext_call_enter, lib/sp_cext.h). The receiver and each argument
@@ -34293,6 +34395,10 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
         int held = !sc->is_cmethod, kept = arity + 1 + held;
         buf_puts(b, "({ SP_GC_SAVE(); ");
         if (held) { buf_printf(b, "sp_RbVal _cs%d = ", t); emit_boxed(c, argv[2], b); buf_puts(b, "; "); }
+        if (method) {
+          buf_printf(b, "const sp_cext_named _cm%d = {", t); emit_str_literal(b, method); buf_puts(b, ", ");
+          emit_expr(c, argv[4], b); buf_puts(b, "}; ");
+        }
         buf_printf(b, "struct { sp_gc_frame_hdr h; sp_RbVal v[%d]; } _cl%d; if (", kept, t);
         emit_expr(c, argv[4], b);
         if (held) buf_printf(b, " || sp_cext_traced_p(_cs%d)", t);
@@ -34304,7 +34410,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
         }
         if (held) buf_printf(b, " _cl%d.v[%d] = sp_cext_traced(_cs%d);", t, arity + 1, t);
         buf_printf(b, " SP_GC_ROOT_FRAME(_cl%d); } sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, t, ext, t);
-        emit_expr(c, argv[4], b);
+        if (method) buf_printf(b, "SP_CEXT_NAMED(&_cm%d)", t); else emit_expr(c, argv[4], b);
         buf_printf(b, "); VALUE _cr%d = ((VALUE (*)(VALUE", t);
         for (int j = 0; j < arity; j++) buf_puts(b, ", VALUE");
         buf_printf(b, "))_sp_cext_fns_%d[%d])(sp_cext_value_borrowed(", ext, slot);
@@ -34316,10 +34422,12 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "); sp_RbVal _cv%d = sp_cext_rbval_fast(_cr%d); sp_cext_call_leave(&_cx%d); _cv%d; })", t, t, t, t);
         return 1;
       }
-      buf_printf(b, "sp_cext_invoke(&_sp_cext_%d, %d, %d, ", ext, slot, arity);
+      buf_printf(b, "sp_cext_invoke%s(&_sp_cext_%d, %d, %d, ", method ? "_named" : "", ext, slot, arity);
       emit_boxed(c, argv[2], b); buf_puts(b, ", ");
       emit_expr(c, argv[3], b); buf_puts(b, ", ");
-      emit_expr(c, argv[4], b); buf_puts(b, ")");
+      emit_expr(c, argv[4], b);
+      if (method) { buf_puts(b, ", "); emit_str_literal(b, method); }
+      buf_puts(b, ")");
       return 1;
     }
   }
