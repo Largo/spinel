@@ -142,9 +142,12 @@ module CextRecord
   # the methods the program defines.
   COMPUTED_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_to_id rb_check_id rb_sym2id rb_intern_str rb_intern_enc_].freeze
   IDENTIFIER = /\A[A-Za-z_][A-Za-z_0-9]*\z/
+  # The ID of a one-character operator, which C may spell as the character
+  OPERATOR_ID = /\A'[-+*\/%<>!~^&|`]'\z/
 
-  # The name when this is the call rb_intern("name") or rb_intern2("name", length), and nothing else
+  # The name when this is the call rb_intern("name") or rb_intern2("name", length), or an operator's character, and nothing else
   def interned(tokens)
+    return tokens[0][1] if tokens.length == 1 && tokens[0].match?(OPERATOR_ID)
     return nil unless tokens.length > 3 && %w[rb_intern rb_intern2].include?(tokens[0]) && tokens[1] == "(" && tokens[-1] == ")"
     strings = tokens[2...-1]
     size = nil
@@ -328,6 +331,7 @@ module CextRecord
         settled[at] = true
       else
         @open_forms.concat(forms)
+        @open_names.concat(id.grep(CextRecord::OPERATOR_ID).map { |t| t[1] })
       end
     end
   end

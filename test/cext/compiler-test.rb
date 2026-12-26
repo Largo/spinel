@@ -88,7 +88,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
+def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name, libs: nil)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     source += 'c' unless File.file?(source)
@@ -99,7 +99,7 @@ def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
     machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
     CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
       output: File.join(tmp, "#{name}.json"), declarations: File.join(tmp, "#{name}.rb"),
-      object_archive: archive, libs: (CextRecord.link_libs([source], []) if cxx))
+      object_archive: archive, libs: libs || (CextRecord.link_libs([source], []) if cxx))
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
     libs = cxx ? CextRecord.link_libs([source], []).flat_map { |lib| ['--link', lib] } : []
@@ -238,3 +238,4 @@ Dir.mktmpdir do |tmp|
 end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'
 cruby_oracle('init_values')
+cruby_oracle('operator_ids')

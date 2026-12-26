@@ -916,3 +916,23 @@ void emit_cext_dispatch(Compiler *c, Buf *b) {
   emit_missing_cext_send(c, b);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"C extension dispatch has no compiled stub\");\n}\n");
 }
+
+/* C spells the ID of a one-character operator as the character
+   (rb_funcall(a, '+', 1, b)), so those Symbols stand at that place of the
+   table, the rest of its start filled with names no program writes. Before
+   any place has been read: the analysis only adds names. */
+void cext_place_operator_symbols(Compiler *c) {
+  char **names = c->symbols;
+  size_t *lens = c->symbol_lens;
+  const int n = c->nsymbols;
+  c->symbols = NULL; c->symbol_lens = NULL;
+  c->nsymbols = c->csymbols = 0;
+  for (int i = 0; i < 127; i++) {
+    char name[8];
+    if (i && strchr("+-*/%<>!~^&|`", i)) snprintf(name, sizeof name, "%c", i);
+    else snprintf(name, sizeof name, "\001%d", i);
+    comp_sym_intern(c, name);
+  }
+  for (int i = 0; i < n; i++) { comp_sym_intern_n(c, names[i], lens[i]); free(names[i]); }
+  free(names); free(lens);
+}

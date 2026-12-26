@@ -9,5 +9,7 @@ void cext_resolve_constant(Compiler *c, int call);
 int *cext_container_stores(Compiler *c, const char *name, Scope *scope, int *count);
 int *cext_ivar_container_stores(Compiler *c, const char *name, int cls, int *count);
 int cext_scope(const Compiler *c, int mi);
+int cext_class_values(const char *const **names);
+void cext_place_operator_symbols(Compiler *c);
 int cext_fixed_call(const Compiler *c, int mi);
 #endif
