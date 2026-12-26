@@ -10489,8 +10489,8 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
    call of its copy typed for a Bignum self (bx_big_call,
    desugar_builtin_scalar_calls): emitted with the box's Bignum in the
    receiver's place and the arguments' temps, it is the Bignum's arm. */
-static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
-                                   const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
+static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
+                                     const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int bc = (int)nt_int(nt, id, "bx_big_call", -1);
   if (bc < 0 || g_arm.pd_skip == id) return 0;
@@ -10521,6 +10521,31 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
   else buf_puts(&ib, nb.p ? nb.p : "0");
   buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { %s _t%d = %s; }\nelse ", tv, arm_pre ? arm_pre : "", tr, ib.p);
   free(nb.p); free(ib.p); free(arm_pre);
+  return 1;
+}
+/* ...and where no copy serves it, the method a C extension defines on Integer: its C takes the box as it is */
+static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
+                                   const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (emit_poly_bigint_copy_arm(c, id, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b)) return 1;
+  int k = c->n_cext_extensions ? comp_core_class(c, CORE_INTEGER) : -1;
+  int mi = k >= 0 ? call_target(c, id, k, nt_str(nt, id, "name"), CT_METHODS, NULL) : -1;
+  int def = mi >= 0 ? c->scopes[mi].def_node : -1;
+  int slot = def >= 0 ? (int)nt_int(nt, def, "cext_function", -1) : -1, arity = slot >= 0 ? (int)nt_int(nt, def, "cext_arity", 0) : 0;
+  if (slot < 0 || ret != TY_POLY || g_arm.pd_skip == id || nt_ref(nt, id, "block") >= 0 ||
+      (argc > 0 && (!atmp || !atmp_ty)) || g_argov.n + argc > MAX_ARG_OVERRIDE) return 0;
+  for (int a = 0; a < argc; a++)
+    if (nt_kind(nt, argv[a]) == NK_KeywordHashNode || (poly_arm_reads_arg_temp(c, id, argv[a]) &&
+        (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) && !poly_arg_held_oint(c, argv[a], atmp_ty[a])))
+      return 0;
+  const int over = g_argov.n, ta = ++g_tmp;
+  for (int a = 0; a < argc; a++)
+    if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { SP_GC_SAVE(); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tv, ta, ta);
+  for (int a = 0; a < argc; a++) { buf_printf(b, " sp_PolyArray_push(_t%d, ", ta); emit_boxed(c, argv[a], b); buf_puts(b, ");"); }
+  buf_printf(b, " _t%d = sp_cext_invoke(&_sp_cext_%d, %d, %d, _t%d, _t%d, NULL); }\nelse ", tr,
+             (int)nt_int(nt, def, "cext_extension", 1) - 1, slot, arity, tv, ta);
+  view_unbind(over);
   return 1;
 }
 
