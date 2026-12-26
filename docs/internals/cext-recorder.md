@@ -59,8 +59,9 @@ API boundary, not a proof about arbitrary C or undefined behavior. The compiler
 bridge must use the archive and the registration order the recorder left: the
 two compiles take the same sources and flags, and differ only in the define
 that selects the header's accessors (`SP_CEXT_INLINE`), which a source must
-not test. An `Init_*` that registers another number of functions in the program
-than it did for the recorder raises. Ordinary builds never invoke this tool.
+not test. An `Init_*` that registers other functions or constants in the program
+than it did for the recorder, by number or by name, raises. Ordinary builds
+never invoke this tool.
 
 ## Manifest version 1
 
@@ -137,6 +138,21 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   recorder records each as a class named `SpinelCextAnonymous_<ext>_<n>`,
   in the order of the calls, and the bridge names them the same way;
   `rb_gc_register_mark_object` is a registered root.
+- **String constants of the program in Init.** `Check_Type(v, T_STRING)`,
+  `RSTRING_PTR`, `RSTRING_LEN` and `StringValue` of what `rb_const_get`
+  answered are allowed: the recorder does not know the text and gives an empty
+  String, the program's Init reads the real one, and the names it binds are
+  compared with the recorded ones. The user and group IDs, `umask`, `sysconf`
+  and `snprintf` are allowed beside the memory and string helpers.
+- **Builtin classes C names.** `__cext_class_value("Time")`: the extension's
+  own C, or an API function it calls, names the class, so a send from C can
+  have it as its receiver. The stubs' calls are split over those classes too.
+- **Operators by their character.** `rb_funcall(a, '+', 1, b)`: CRuby's ID of a
+  one-character operator is the character, so a program with an extension keeps
+  those places of its Symbol table for them.
+- **Functions the extension shares a name with.** An extension that defines a
+  function of the API itself (a stand-in for an older Ruby) is compiled with
+  `-DNAME=<extension>_own_NAME`.
 - **`_GLOBAL_OFFSET_TABLE_`** is the linker's, named by PIE code for a
   global another unit of the extension defines; the import check ignores it.
 - **A bundled package's extension.** `packages/<p>/spin.toml` with a
