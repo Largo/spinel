@@ -54,3 +54,17 @@ end
 attempt('arguments') { LateLayer.twice }
 p LateDefinitions.layer.equal?(LateLayer)
 labels
+
+# A module function that defines methods, called without a receiver where its module is mixed in
+module Names
+  def self.mixed = "of its own"
+end
+module Mixes
+  extend LateDefinitions
+  def self.go = mixed
+end
+def arrays = attempt('Array') { [1].late_mixed(2) }
+p Names.mixed
+arrays
+p Mixes.go
+arrays

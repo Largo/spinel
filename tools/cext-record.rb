@@ -620,8 +620,10 @@ module CextRecord
         slot += 1
       end
     end
-    called = definitions.select { |d| d["kind"] == "method" && names.include?(d["name"]) }
-                        .map { |d| "#{d["owner"]}#{d["scope"] == "singleton" ? "." : "#"}#{d["name"]}" }
+    # (a private one, a module function's instance method, is called without a receiver)
+    called = definitions.select { |d| d["kind"] == "method" && names.include?(d["name"]) }.map do |d|
+      "#{"private " if d["visibility"] == "private"}#{d["owner"]}#{d["scope"] == "singleton" ? "." : "#"}#{d["name"]}"
+    end
     [definitions, methods.empty? ? nil : {"calls" => called.uniq, "methods" => methods}]
   end
 

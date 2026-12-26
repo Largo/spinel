@@ -103,18 +103,34 @@ static int late_used(const char *define) {
   for (int i = 0; i < n_cext_late; i++) if (sp_streq(cext_late[i].define, define)) return cext_late[i].used;
   return 0;
 }
-/* Does the program name a method that makes them, `Oj.mimic_JSON` or, of an instance, `Oj::Encoder#optimize`? One that
+/* Does the program name a method that makes them, `Oj.mimic_JSON` or, of an instance, `Oj::Encoder#optimize`? A private
+   one, a module function's (`private Oj#mimic_JSON`), is called without a receiver where the module is mixed in. One that
    does not has no use of the defs: they are kept out of what C can reach. */
+static int late_mixes_in(const NodeTable *nt, const char *leaf, size_t len) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *word = nt_str(nt, id, "name");
+    if (!word || !(sp_streq(word, "include") || sp_streq(word, "extend") || sp_streq(word, "prepend"))) continue;
+    int n = 0; const int *av = nt_call_args(nt, id, &n);
+    for (int i = 0; i < n; i++) {
+      const char *mod = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? nt_str(nt, av[i], "name") : NULL;
+      if (mod && strlen(mod) == len && !strncmp(mod, leaf, len)) return 1;
+    }
+  }
+  return 0;
+}
 static int late_named(const NodeTable *nt, const char *method) {
+  const int bare = !strncmp(method, "private ", 8);
+  if (bare) method += 8;
   const char *dot = strrchr(method, '.'), *at = dot ? dot : strchr(method, '#');
   if (!at) return 0;
   const char *leaf = at;
   while (leaf > method && leaf[-1] != ':') leaf--;
+  if (bare && !late_mixes_in(nt, leaf, (size_t)(at - leaf))) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || !sp_streq(nt_str(nt, id, "name"), at + 1)) continue;
+    if ((r < 0 || (bare && nt_kind(nt, r) == NK_SelfNode)) != bare || !sp_streq(nt_str(nt, id, "name"), at + 1)) continue;
     if (!dot) return 1;
-    const char *rn = nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    const char *rn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
     if (rn && strlen(rn) == (size_t)(at - leaf) && !strncmp(rn, leaf, strlen(rn))) return 1;
   }
   return 0;
@@ -316,6 +332,13 @@ void desugar_cext_late_decls(Compiler *c) {
       cext_late = sp_xrealloc(cext_late, sizeof(CextLate) * (size_t)(n_cext_late + 1));
       cext_late[n_cext_late++] = (CextLate){sp_xstrdup(text(c, site, av[0])), sp_xstrdup(text(c, site, av[1])), sp_xstrdup(define),
                                             ext, singleton, arity, slot, used};
+      if (!used) {   /* (a def of the owner's would change what the program's calls of the name mean) */
+        int eval = nt_parents(nt)[site];
+        while (eval >= 0 && nt_kind(nt, eval) != NK_CallNode) eval = nt_parents(nt)[eval];
+        nt_node_reset_keep_loc(nt, site, "NilNode");
+        if (eval >= 0) nt_node_reset_keep_loc(nt, eval, "NilNode");
+        continue;
+      }
       Buf b = {0};
       method_def(&b, singleton, private_def, arity, ext, slot);
       const int imported = nt->count;
@@ -616,7 +639,7 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
         else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
         else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
-          buf_puts(&b, "raise NotImplementedError, \"C extension method definitions the program does not name\"");
+          buf_puts(&b, "begin\nraise NotImplementedError, \"C extension method definitions the program does not name\"\nr\nend");
         else buf_printf(&b, "begin\n%s\nend", key);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
         buf_puts(&b, ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {

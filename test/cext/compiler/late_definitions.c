@@ -48,6 +48,8 @@ static VALUE asked(VALUE self, VALUE list) {
 }
 /* its definitions are never made: the program does not call it */
 static VALUE unused(VALUE self) { (void)self; rb_define_method(rb_cFloat, "late_unused", label, -1); return Qnil; }
+/* a module function, called on the module, or without a receiver where it is mixed in */
+static VALUE mixed(VALUE self) { (void)self; rb_define_method(rb_cArray, "late_mixed", label, -1); return Qtrue; }
 static VALUE early(VALUE self) { (void)self; return ID2SYM(rb_intern("early")); }
 void Init_late_definitions(void) {
     VALUE mod = rb_define_module("LateDefinitions");
@@ -55,4 +57,5 @@ void Init_late_definitions(void) {
     rb_define_singleton_method(mod, "unused", unused, 0);
     rb_define_singleton_method(mod, "early", early, 0);
     rb_define_singleton_method(mod, "asked", asked, 1);
+    rb_define_module_function(mod, "mixed", mixed, 0);
 }
