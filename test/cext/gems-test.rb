@@ -7,7 +7,8 @@
 #   ruby test/cext/gems-test.rb [PROGRAM...]     # a name in gems/, or a path
 #
 # A program names its gems in comments, `# gem: msgpack 1.8.8`, the first the
-# one it tests; those after it are what that one requires.
+# one it tests; those after it are what that one requires. `# flags: ...` are
+# options for bin/spinel.
 #
 #   CEXT_GEMS     where the gems are kept (build/cext/gems)
 #   CEXT_MODES    "plain stress2 stress1 slab0 minor" (all)
@@ -101,7 +102,8 @@ programs.each do |program|
   gems = File.readlines(program, encoding: "UTF-8").filter_map { |line| line[/\A# gem: (\S+ \S+)/, 1]&.split }
   dir = File.join(WORK, name)
   FileUtils.mkdir_p(dir)
-  libs = []; flags = []
+  libs = []
+  flags = File.readlines(program, encoding: "UTF-8").filter_map { |line| line[/\A# flags: (.+)/, 1]&.split }.flatten
   gems.each do |gem, version|
     src = gem_source(gem, version)
     libs.push("-I", cruby_lib(gem, version, src))
