@@ -547,6 +547,8 @@ static void builtin_constant_read(Compiler *c, int call, int mi) {
   }
   if (source) {
     value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", source);
+  } else if (cls >= 0 && !sp_streq(class_ruby_name(c, cls), key)) {
+    return;   /* (a class of the program's own under the name of a builtin one, Trilogy::EOFError) */
   } else if (
       (builtin_class_id(key) || is_builtin_module_const_name(key) || is_builtin_exception_name(key))) {
     value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", key);

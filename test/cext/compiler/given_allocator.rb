@@ -1,4 +1,6 @@
 class Ledger
+  class EOFError < StandardError; end
+
   attr_reader :name
 
   def initialize(name, *amounts)
@@ -21,6 +23,11 @@ begin
   Ledger.new("bad", "x")
 rescue TypeError => e
   puts e.message
+end
+[5, 100, -1].each do |amount|
+  p book.take(amount)
+rescue Ledger::EOFError, EOFError => e
+  puts "#{e.class}: #{e.message}"
 end
 books = Array.new(200) { |i| Ledger.new("b#{i}", i, 1) }
 p books.sum(&:total), books.last.line, books.first.last
