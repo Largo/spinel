@@ -18,6 +18,7 @@
 #include "sp_core.h"
 #include <ruby/thread.h>
 #include <ruby/util.h>
+#include <ruby/io.h>
 #include <limits.h>
 sp_Bigint *sp_bigint_new_str(const char *, int);
 
@@ -30,6 +31,7 @@ sp_Bigint *sp_bigint_new_str(const char *, int);
 #define CALL0B(v, name, block) sp_cext_send((v), (name), 0, NULL, (block))
 #define RUBY0(code) sp_cext_code((code), Qnil, 0, NULL)
 #define RUBY1(code, r, a0) sp_cext_code((code), (r), 1, (const VALUE[]){ (a0) })
+#define RUBY2(code, a, b) sp_cext_code((code), Qnil, 2, (const VALUE[]){ (a), (b) })
 #define CLASS(name) rb_path2class(name)
 
 static sp_Proc *current_block(void) { return sp_cext_block(); }
@@ -373,7 +375,10 @@ VALUE rb_to_symbol(VALUE v) {
   return rb_str_intern(s);
 }
 ID rb_to_id(VALUE v) { return SYM2ID(rb_to_symbol(v)); }
-ID rb_sym2id(VALUE v) { return SYM2ID(v); }
+ID rb_sym2id(VALUE v) {
+  Check_Type(v, T_SYMBOL);
+  return SYM2ID(v);
+}
 VALUE rb_id2sym(ID id) { return ID2SYM(id); }
 VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
 ID rb_intern_str(VALUE v) { return SYM2ID(rb_str_intern(v)); }
@@ -698,6 +703,14 @@ struct timespec rb_time_timespec(VALUE v) {
   }
   return t;
 }
+struct timeval rb_time_interval(VALUE v) {
+  if (!RB_INTEGER_TYPE_P(v) && !RB_FLOAT_TYPE_P(v) && rb_type(v) != T_RATIONAL)
+    rb_raise(rb_eTypeError, "can't convert %s into time interval", rb_obj_classname(v));
+  const double t = rb_num2dbl(v);
+  if (t < 0) rb_raise(rb_eArgError, "time interval must not be negative");
+  if (!(t < 9.2e18)) rb_raise(rb_eRangeError, "%f out of Time range", t);
+  return (struct timeval){ .tv_sec = (time_t)t, .tv_usec = (suseconds_t)((t - (double)(time_t)t) * 1e6) };
+}
 struct timeval rb_time_timeval(VALUE v) {
   const struct timespec t = rb_time_timespec(v);
   return (struct timeval){ .tv_sec = t.tv_sec, .tv_usec = t.tv_nsec / 1000 };
@@ -809,6 +822,34 @@ VALUE sp_cext_stdio(int fd) { return fd == 0 ? RUBY0("$stdin") : fd == 1 ? RUBY0
 VALUE rb_io_write(VALUE io, VALUE s) { return CALL1(io, "write", s); }
 VALUE rb_io_puts(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "puts", argc, argv); }
 VALUE rb_io_flush(VALUE io) { return CALL0(io, "flush"); }
+VALUE rb_io_close(VALUE io) { return CALL0(io, "close"); }
+VALUE rb_io_gets(VALUE io) { return CALL0(io, "gets"); }
+VALUE rb_io_getbyte(VALUE io) { return CALL0(io, "getbyte"); }
+VALUE rb_io_ungetc(VALUE io, VALUE c) { return CALL1(io, "ungetc", c); }
+VALUE rb_io_ungetbyte(VALUE io, VALUE b) { return CALL1(io, "ungetbyte", b); }
+VALUE rb_io_eof(VALUE io) { return CALL0(io, "eof?"); }
+VALUE rb_io_binmode(VALUE io) { return CALL0(io, "binmode"); }
+VALUE rb_io_ascii8bit_binmode(VALUE io) { return CALL0(io, "binmode"); }
+VALUE rb_io_addstr(VALUE io, VALUE s) { CALL1(io, "write", s); return io; }
+VALUE rb_io_print(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "print", argc, argv); }
+VALUE rb_io_printf(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "printf", argc, argv); }
+VALUE rb_file_open_str(VALUE path, const char *mode) { return RUBY2("File.open(a0, a1)", path, rb_utf8_str_new_cstr(mode)); }
+VALUE rb_file_open(const char *path, const char *mode) { return rb_file_open_str(rb_utf8_str_new_cstr(path), mode); }
+VALUE rb_io_check_io(VALUE v) {
+  if (rb_type(v) == T_FILE) return v;
+  return converted(v, T_FILE, "IO", "to_io", (rb_obj_respond_to)(v, rb_intern("to_io"), 1) ? CALL0(v, "to_io") : Qnil);
+}
+VALUE rb_io_get_io(VALUE v) { return sp_cext_convert_must(v, "IO", "to_io", rb_io_check_io(v)); }
+VALUE rb_io_set_timeout(VALUE io, VALUE timeout) { CALL1(io, "timeout=", timeout); return io; }
+int rb_io_descriptor(VALUE io) {
+  if (rb_type(io) == T_FILE) {
+    rb_io_t *file = sp_cext_open_file(io);
+    rb_io_check_closed(file);
+    return file->fd;
+  }
+  if (!(rb_obj_respond_to)(io, rb_intern("fileno"), 1)) rb_raise(rb_eTypeError, "expected IO or #fileno, %s given", rb_obj_classname(io));
+  return NUM2INT(CALL0(io, "fileno"));
+}
 void rb_p(VALUE v) { CALL1(rb_mKernel, "p", v); }
 VALUE rb_gc_enable(void) { return RBOOL(sp_gc_set_disabled(0)); }
 VALUE rb_gc_disable(void) { return RBOOL(sp_gc_set_disabled(1)); }

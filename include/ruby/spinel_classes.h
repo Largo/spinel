@@ -22,5 +22,5 @@
   X(rb_eEncCompatError, "Encoding::CompatibilityError", 0) X(rb_eStopIteration, "StopIteration", 0)    \
   X(rb_eRegexpError, "RegexpError", 0) X(rb_eSyntaxError, "SyntaxError", 0)                            \
   X(rb_eLocalJumpError, "LocalJumpError", 0) X(rb_eSysStackError, "SystemStackError", 0)               \
-  X(rb_eMathDomainError, "Math::DomainError", 0)
+  X(rb_eMathDomainError, "Math::DomainError", 0) X(rb_eIOTimeoutError, "IO::TimeoutError", 0)
 #endif

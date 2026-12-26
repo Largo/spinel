@@ -3321,6 +3321,30 @@ static int lr_write_off_path(Compiler *c, int w, int pc) {
   }
   else if (wk == NK_ConstantWriteNode) own = elab_const_write_owner(c, w);
   else return 0;
+  /* (the record does not know the write's owner yet: the class or module whose body the write stands in, or Object) */
+  if (own < -1) {
+    const int *par = nt_parents((NodeTable *)nt);
+    int h = par[w];
+    for (; h >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, h)); h = par[h]) {
+      NodeKind k = nt_kind(nt, h);
+      if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_SingletonClassNode) return 0;
+    }
+    if (h < 0) return 1;
+    own = elab_header_class(c, h, NULL, NULL);
+    /* (a header the walk has not reached opens a class or module of its own unless its name is one of pc's chain) */
+    if (own < 0) {
+      int cp = class_def_path(nt, h);
+      const char *leaf = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      size_t ll = leaf ? strlen(leaf) : 0;
+      LoadPoint none = { -1, -1, -1 };
+      for (int k = 0; k < c->nclasses; k++) {
+        const char *kn = c->classes[k].name;
+        size_t kl = kn ? strlen(kn) : 0;
+        if ((!ll || !kl || (kl >= ll && !strcmp(kn + kl - ll, leaf))) && (k == pc || lr_in_ancestry(c, pc, 0, k, none))) return 0;
+      }
+      return 1;
+    }
+  }
   if (own == -1 || own == comp_core_class(c, CORE_OBJECT) || own == lr_core(c->lrec, CORE_OBJECT)) return 1;
   if (own < 0 || own >= c->nclasses || own == pc) return 0;
   LoadPoint none = { -1, -1, -1 };
@@ -3597,6 +3621,20 @@ int elab_class_ref_at(Compiler *c, int node, int *core) {
   return ci;
 }
 
+/* Does node stand in a file no load of the program runs (one a method nothing calls requires)? What it reads there is
+   settled by nothing: every write of a sibling file counts as one that never runs (lr_version_order), the ones the
+   file's own load would have run ahead of it too. */
+static void lr_run_points(Compiler *c);
+static int lr_in_unloaded_file(Compiler *c, int node) {
+  LoadPoint p = elab_point_of(c, node);
+  LoadRecord *r = c->lrec;
+  if (p.region <= 0 || p.seq < 0 || !r->recorded || r->walk || r->ext_building) return 0;
+  lr_run_points(c);
+  r = c->lrec;
+  p = elab_point_of(c, node);
+  int f = p.region > 0 && p.seq >= 0 ? r->st[p.seq].file : -1, root = f > 0 && f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
+  return root > 0 && root < r->cextix && r->extix[root] && r->ext[r->extix[root] - 1].from == LR_NEVER;
+}
 static int lr_path_names_none(Compiler *c, int node, int *scope) {
   const NodeTable *nt = c->nt;
   const LrDef *d = NULL;
@@ -3609,7 +3647,7 @@ static int lr_path_names_none(Compiler *c, int node, int *scope) {
   const char *nm = lr_written_name(nt, node);
   if (!nm) return 0;
   LoadPoint p = elab_point_of(c, lr_anchor(c, node));
-  if (lr_const_in(c, pc, nm, p, 1, 0, &d, 0, LR_KEY_CONST) != ELAB_NO) return 0;
+  if (lr_const_in(c, pc, nm, p, 1, 0, &d, 0, LR_KEY_CONST) != ELAB_NO || lr_in_unloaded_file(c, lr_anchor(c, node))) return 0;
   /* a class's ancestors go on past Object to the modules Object includes
      (Kernel, a top-level include), whose constants a scoped read finds:
      settled only where Object's whole lookup, Kernel's among it, lacks

@@ -473,9 +473,19 @@ void desugar_cext_decls(Compiler *c) {
         int q = c->n_cext_classes++;
         c->cext_classes = sp_xrealloc(c->cext_classes, sizeof(CextClass) * (size_t)c->n_cext_classes);
         c->cext_classes[q] = (CextClass){sp_xstrdup(cn), mod, ext, -1, site};
+        const int io_subclass = parent && io_family_name(parent);
         buf_printf(&b, "%s %s", mod ? "module" : "class", cn);
         if (parent) buf_printf(&b, " < %s", parent);
-        buf_puts(&b, "\nend\n");
+        buf_puts(&b, "\n");
+        if (io_subclass) {
+          /* the runtime has no IO of another class: the class stands, with what C defines on it, and what would make an
+             instance raises (unicorn's Waiter, raindrops' InetDiagSocket) */
+          static const char *const makers[] = { "new", "allocate", "open", "for_fd", "popen", "pipe", "pair", "socketpair", NULL };
+          for (int m = 0; makers[m]; m++)
+            buf_printf(&b, "def self.%s(*)\nraise NotImplementedError, \"%s.%s: a C extension's subclass of %s has no instances yet\"\nend\n",
+                       makers[m], cn, makers[m], parent);
+        }
+        buf_puts(&b, "end\n");
       } else if (sp_streq(name, "__cext_struct")) {
         if (ac < 3) need(c, site, ac, 3);
         const char *cn = text(c, site, av[0]), *anonymous = text(c, site, av[1]);
@@ -514,7 +524,7 @@ void desugar_cext_decls(Compiler *c) {
         if (alloc != c->cext_extensions[ext].slots++) unsupported_feature(c, site, "invalid C extension allocator registration order");
         int found = 0;
         for (int q = 0; q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn)) {
-          c->cext_classes[q].allocator = alloc; found = 1;
+          c->cext_classes[q].allocator = alloc; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
         buf_puts(&b, "nil");
@@ -714,6 +724,7 @@ void desugar_cext_decls(Compiler *c) {
     }
     int imported = nt->count;
     graft(c, site, &b, ext, slot, arity);
+    if (sp_streq(name, "__cext_class")) nt_node_set_int(nt, site, "cext_class", 1);
     if (sp_streq(name, "__cext_stub")) {
       nt_node_set_int(nt, site, "cext_extension", ext + 1);
       nt_node_set_int(nt, site, "cext_stub", c->n_cext_stubs);
@@ -779,8 +790,10 @@ static void builtin_constant_read(Compiler *c, int call, int mi) {
   }
   if (source) {
     value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", source);
-  } else if ((cls < 0 || sp_streq(class_ruby_name(c, cls), key)) &&   /* (else a class under the owner, which the plain read finds) */
-             (builtin_class_id(key) || is_builtin_module_const_name(key) || is_builtin_exception_name(key))) {
+  } else if (cls >= 0 && !sp_streq(class_ruby_name(c, cls), key)) {
+    return;   /* (a class of the program's own under the name of a builtin one, Trilogy::EOFError) */
+  } else if (
+      (builtin_class_id(key) || is_builtin_module_const_name(key) || is_builtin_exception_name(key))) {
     value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", key);
   } else if (oname && (builtin_class_id(oname) || is_builtin_module_const_name(oname))) {
     value = nt_new_node(nt, "ConstantPathNode"); nt_node_set_str(nt, value, "name", key);
@@ -1042,6 +1055,8 @@ void register_cext_layouts(Compiler *c) {
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
     if (cid < 0 && cc->extension < 0 && value_constant(c, cc->path)) continue;
+    /* (a builtin socket class C reads, Socket: a constant the emitter answers without a class of the program's) */
+    if (cid < 0 && cc->extension < 0 && io_family_name(cc->path)) continue;
     if (cid < 0) {
       char msg[400]; snprintf(msg, sizeof msg, "C extension class was not registered: %s", cc->path);
       unsupported_feature(c, cc->site, msg);

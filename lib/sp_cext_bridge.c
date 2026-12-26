@@ -461,9 +461,11 @@ void *rb_data_typed_object_zalloc(VALUE klass,size_t size,const rb_data_type_t *
     *value=object;return data;
 }
 void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
-    sp_cext_data *o=data_object(value);
-    if(!sp_cext_data_is_kind_of(o,type))rb_raise(rb_eTypeError,"wrong TypedData type");
-    return o->cext_data;
+    sp_cext_data *o=sp_cext_data_of(value);
+    if(o && sp_cext_data_is_kind_of(o,type))return o->cext_data;
+    /* (an object of another type is named by that type, any other value by its class) */
+    const char *actual=o && o->cext_type ? o->cext_type->wrap_struct_name : type_word(value);
+    rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",actual,type->wrap_struct_name);
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 void **sp_cext_data_slot(VALUE value) { return &data_object(value)->cext_data; }
@@ -1734,7 +1736,7 @@ VALUE rb_str_intern(VALUE v) {
     return ID2SYM(rb_intern2(s->data, (long)s->len));
 }
 /* SYM2ID in the retained objects, compiled for the recorder's scan */
-ID sp_cext_scanned_sym2id(VALUE v) { return SYM2ID(v); }
+ID sp_cext_scanned_sym2id(VALUE v) { return rb_sym2id(v); }
 #endif
 
 #ifdef SP_CEXT

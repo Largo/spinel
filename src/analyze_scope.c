@@ -11351,6 +11351,8 @@ static void check_builtin_subclasses(Compiler *c) {
     if (par && cn && io_family_name(cn) && io_super_name(cn) && sp_streq(io_super_name(cn), par) &&
         class_def_builder(nt, id) < 0)
       continue;
+    /* one a C extension declares has no instances (desugar_cext_decls) */
+    if (par && io_family_name(par) && nt_int(nt, id, "cext_class", 0)) continue;
     /* an Array or Hash subclass is supported (mark_array_subclasses), beside
        a reopen of its builtin too: the reopen's methods are the builtin's
        (comp_arysub_reopen) */

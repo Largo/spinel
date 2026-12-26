@@ -15,6 +15,10 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE 1
 #endif
+/* what mkmf's create_header wrote, its have_func answers among it */
+#ifdef RUBY_EXTCONF_H
+#include RUBY_EXTCONF_H
+#endif
 #include <stdint.h>
 #include <inttypes.h>
 #include <stddef.h>
@@ -63,6 +67,11 @@ typedef pid_t rb_pid_t;
 #define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
 #define SIZEOF_PTRDIFF_T __SIZEOF_PTRDIFF_T__
 #define SIZEOF_TIME_T __SIZEOF_LONG__
+#if __SIZEOF_LONG__ == 8 || defined(__APPLE__) || _FILE_OFFSET_BITS + 0 == 64
+#define SIZEOF_OFF_T 8
+#else
+#define SIZEOF_OFF_T 4
+#endif
 #define SIZEOF_FLOAT __SIZEOF_FLOAT__
 #define SIZEOF_DOUBLE __SIZEOF_DOUBLE__
 #define SIZEOF_INT8_T 1

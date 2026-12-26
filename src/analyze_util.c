@@ -9723,6 +9723,25 @@ static int read_makes_string(Compiler *c, int n) {
   if (at == TY_UNKNOWN && g_infer_optimistic) c->send_name_waits++;
   return 0;
 }
+/* Is v a frozen Hash or Array literal that holds plain values alone (`{ String => :dump_string }.freeze`)? Nothing
+   stores a name into it, nor into what it holds. */
+static int frozen_plain_table(const NodeTable *nt, int v) {
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !sp_streq(nt_str(nt, v, "name"), "freeze") || nt_ref(nt, v, "arguments") >= 0) return 0;
+  int lit = nt_ref(nt, v, "receiver"), n = 0;
+  NodeKind lk = lit >= 0 ? nt_kind(nt, lit) : NK_NONE;
+  if (lk != NK_HashNode && lk != NK_ArrayNode) return 0;
+  const int *ev = nt_arr(nt, lit, "elements", &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind ek = nt_kind(nt, ev[i]);
+    if (lk == NK_HashNode) {
+      if (ek != NK_AssocNode) return 0;
+      ek = nt_kind(nt, nt_ref(nt, ev[i], "value"));
+    }
+    if (ek != NK_SymbolNode && ek != NK_StringNode && ek != NK_IntegerNode && ek != NK_NilNode && ek != NK_TrueNode && ek != NK_FalseNode)
+      return 0;
+  }
+  return 1;
+}
 static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, arg, "receiver");
@@ -9749,7 +9768,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
   int w = rk == NK_LocalVariableReadNode ? an_local_writes_named_first(c, nt_str(nt, r, "name")) : -1;
   int wk = rk == NK_LocalVariableReadNode ? NK_LocalVariableWriteNode
          : rk == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode : NK_ConstantWriteNode;
-  int wi = 0, nw = 0; const int *ws = NULL;
+  int wi = 0, nw = 0, nwrites = 0, frozen = 1; const int *ws = NULL;
   if (rk != NK_LocalVariableReadNode) ws = nt_nodes_of_kind(nt, (NodeKind)wk, &nw);
   for (;;) {
     int wn;
@@ -9757,6 +9776,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
     else { if (wi >= nw) break; wn = ws[wi++]; }
     if (container_same(c, r, wn)) {
       int wv = nt_ref(nt, wn, "value");
+      if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) frozen = frozen && frozen_plain_table(nt, wv), nwrites++;
       if (subtree_builds_name(nt, wv, 0)) return 1;
       /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = tbl(key)`,
          `pr = [M.tbl(key)].first`): the names are whatever that method's tables hold, built where this walk does
@@ -9772,6 +9792,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
           container_read_holds_computed_at(c, wv, depth + 1)) return 1;
     }
   }
+  if (nwrites && frozen) return 0;
   /* ... and the elements stored into it (`X[k] = v`, `X << v`, `X.push(v)`) */
   static const char *const stores[] = { "[]=", "<<", "push", "unshift" };
   for (int si = 0; si < 4; si++)
@@ -9780,6 +9801,9 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
       const char *cn = nt_str(nt, sc, "name");
       if (!cn || !sp_streq(cn, stores[si])) continue;
       int wr = nt_ref(nt, sc, "receiver");
+      /* (`buf << a << b` stores into what buf is, as an Array's and a String's own `<<` answers its receiver) */
+      while (wr >= 0 && nt_kind(nt, wr) == NK_CallNode && sp_streq(nt_str(nt, wr, "name"), "<<") && !program_has_def_named(nt, "<<"))
+        wr = nt_ref(nt, wr, "receiver");
       /* (a store into a method's result, `Box.new(@tab).v[t] = n`, may be into
          this container, handed out where this walk does not follow it) */
       if (wr < 0 || (!container_same(c, r, wr) && nt_kind(nt, wr) != NK_CallNode)) continue;

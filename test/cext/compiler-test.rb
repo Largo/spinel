@@ -88,7 +88,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
+def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name, libs: nil)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     recorded = File.join(ROOT, "test/cext/compiler/#{program}.rb.expected")
@@ -97,7 +97,7 @@ def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
     machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
     CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
       output: File.join(tmp, "#{name}.json"), declarations: File.join(tmp, "#{name}.rb"),
-      object_archive: archive)
+      object_archive: archive, libs: libs)
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
     command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), *options, '-o', exe)
@@ -203,6 +203,22 @@ cruby_oracle('sends')
 cruby_oracle('copied')
 cruby_oracle('copied', program: 'missing_methods')
 cruby_oracle('typed_containers')
+cruby_oracle('typed_errors')
+cruby_oracle('io_api', libs: [])
+cruby_oracle('given_allocator')
+cruby_oracle('hidden_data')
+# An extension's class below IO has no instances: making one raises
+cruby_oracle('init_machine', libs: []) do |tmp, archive|
+  file = File.join(tmp, 'instances.rb')
+  File.write(file, "require_relative 'init_machine'\n[:new, :open, :over].each do |name|\n" \
+                   "  InitMachine::Waiter.public_send(name, 1)\nrescue NotImplementedError => e\n  puts e.message\nend\n" \
+                   "begin\n  InitMachine::Raw.new\nrescue NotImplementedError => e\n  puts e.message\nend\n")
+  command(File.join(ROOT, 'bin/spinel'), file, '--link', archive, '-o', File.join(tmp, 'instances'))
+  want = %w[new open for_fd].map { |name| "InitMachine::Waiter.#{name}: a C extension's subclass of IO has no instances yet\n" }.join
+  want << "rb_call_super is not supported in a compiled program\n"
+  got = command(File.join(tmp, 'instances'))
+  raise "instances of an extension's IO: #{got}" unless got == want
+end
 cruby_oracle('block_values')
 cruby_oracle('symbol_blocks')
 cruby_oracle('method_objects')

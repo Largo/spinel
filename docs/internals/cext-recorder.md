@@ -40,6 +40,9 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    the same list and the extension runtime, which must be built first.
    Environment, files, clocks, dynamic loading, unknown Ruby/native APIs and
    inline assembly refuse.
+   With `libs:` (a gem's build) Init may ask the clock and the machine
+   (`LIBC_ANSWERED`: a clock that stands still, `sysconf`), and a constant made
+   after that is declared with the type `object`, without its value.
    This conservative check also applies to unexecuted method bodies. Additional
    APIs/native dependencies must be deliberately integrated in later steps.
 3. Link the recorder's objects with `libspinel_cext_rec.a` and a generated

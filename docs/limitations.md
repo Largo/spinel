@@ -2514,6 +2514,11 @@ ways:
   adds to other classes) run at the place above, not at the constant's
   first reference inside a statement, and they run even when the program
   never references the constant.
+  A file that only `autoload`s of constants no file of the program names
+  load does not keep the program from building or running: what the
+  compiler refuses in it raises when it runs, and an error its load raises
+  (a ScriptError or a StandardError) ends that load alone, so the constant
+  may be undefined afterwards.
 - A file that the registering file requires, and that uses `X` at its own
   top level before the registering file reaches the load, finds `X`
   undefined (NameError); in CRuby the reference loads it. Require such a

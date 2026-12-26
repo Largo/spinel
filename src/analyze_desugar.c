@@ -16532,6 +16532,133 @@ static int pick_branch(NodeTable *nt, const PickTree *t, int v, const PreNtCtx *
   return live < 0 ? -2 : live;
 }
 
+static void pick_make(NodeTable *nt, PickTree *t) {
+  t->n = nt->count;
+  t->ord = sp_xcalloc((size_t)t->n, sizeof *t->ord);
+  t->par = sp_xmalloc(sizeof *t->par * (size_t)t->n);
+  for (int i = 0; i < t->n; i++) t->par[i] = -1;
+  int next = 0;
+  pick_walk(nt, t, nt_root(nt, 0), -1, &next);
+  t->ran = next;
+  for (int f = 1; f < nt_nroots(nt); f++) pick_walk(nt, t, nt_root(nt, f), -1, &next);
+  pick_index(nt, t);
+}
+
+/* `IS_JRUBY = Object.const_defined?(:JRUBY_VERSION)`, then in a class body `if IS_JRUBY; attr_reader :store; else ...
+   end` (puma's MiniSSL::Context): a constant that a test this compiler fixes fills decides which definitions a body
+   has, as the test itself would there. */
+
+/* The one write of the constant the read `id` finds, run ahead of node `use` with the bodies it stands in; else -1 */
+static int pick_const_write(NodeTable *nt, const PickTree *t, const EngineAbsIx *ix, int id, int use) {
+  const char *nm = nt_str(nt, id, "name");
+  int at = nm ? pick_first(t, nm, PICK_CWRITE, "", -1) : -1;
+  if (at < 0 || (at + 1 < t->nent && t->ent[at + 1].kind == PICK_CWRITE && sp_streq(t->ent[at + 1].name, nm)) ||
+      pick_has(t, nm, PICK_PWRITE) || pick_has(t, nm, PICK_SCOPE) || ix->has_dyn_const_set || comp_is_wellknown_const(nm)) return -1;
+  int set = ani_first(&ix->const_set_names, nm);
+  if (set < ix->const_set_names.n && sp_streq(ix->const_set_names.e[set].name, nm)) return -1;
+  int w = t->ent[at].node, owner = -1;
+  if (!t->ord[w] || t->ord[w] > t->ran || t->ord[w] > t->ord[use]) return -1;
+  for (int at2 = w; t->par[at2] >= 0;) {
+    int list = t->par[at2], body = nt_kind(nt, list) == NK_StatementsNode ? t->par[list] : -1;
+    NodeKind k = body >= 0 ? nt_kind(nt, body) : NK_NONE;
+    if (k != NK_ProgramNode && k != NK_ModuleNode && k != NK_ClassNode) return -1;
+    if (owner < 0) owner = body;
+    at2 = body;
+  }
+  char full[256], text[256], want[600];
+  if (owner < 0 || !pick_const_text(nt, id, text, sizeof text)) return -1;
+  if (nt_kind(nt, owner) == NK_ProgramNode) return sp_streq(text, nm) ? w : -1;
+  if (!pick_full_name(nt, t, owner, full, sizeof full)) return -1;
+  size_t fl = strlen(full);
+  if (!strncmp(text, full, fl) && !strncmp(text + fl, "::", 2) && sp_streq(text + fl + 2, nm)) return w;
+  for (int up = t->par[id]; up >= 0; up = t->par[up]) {
+    if (nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_ClassNode) continue;
+    char scope[256];
+    if (!pick_full_name(nt, t, up, scope, sizeof scope)) return -1;
+    snprintf(want, sizeof want, "%s::%s", scope, text);
+    if (!strncmp(want, full, fl) && !strncmp(want + fl, "::", 2) && sp_streq(want + fl + 2, nm)) return w;
+  }
+  return -1;
+}
+/* 1 / 0 for a condition that such constants and fixed tests decide, -1 otherwise; *read: a constant was read */
+static int pick_guard_truth(Compiler *c, const PickTree *t, EngineAbsIx *ix, const PreNtCtx *ctx, int id, int use, int *read, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (id < 0 || depth > 16) return -1;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_logical_op_kind(k)) {
+    int l = pick_guard_truth(c, t, ix, ctx, nt_ref(nt, id, "left"), use, read, depth + 1);
+    if (l < 0 || l == (k == NK_OrNode)) return l;
+    return pick_guard_truth(c, t, ix, ctx, nt_ref(nt, id, "right"), use, read, depth + 1);
+  }
+  if (k == NK_ParenthesesNode) {
+    int body = nt_ref(nt, id, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    return n == 1 ? pick_guard_truth(c, t, ix, ctx, st[0], use, read, depth + 1) : -1;
+  }
+  if (k == NK_CallNode && nt_name_is(nt, id, SYM_NOT_OP) && nt_ref(nt, id, "arguments") < 0) {
+    int in = pick_guard_truth(c, t, ix, ctx, nt_ref(nt, id, "receiver"), use, read, depth + 1);
+    return in < 0 ? -1 : !in;
+  }
+  int used = 0; Mv v;
+  if (pre_nt_eval(nt, id, ctx, 1, &v, &used, 0)) return mv_truthy(v);
+  if (nt_is_const_ref_kind(k)) {
+    int w = pick_const_write(nt, t, ix, id, use);
+    if (w < 0) return -1;
+    *read = 1;
+    return pick_guard_truth(c, t, ix, ctx, nt_ref(nt, w, "value"), w, read, depth + 1);
+  }
+  int asks = k == NK_DefinedNode ? nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "value")))
+           : k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_defined?");
+  int absent = asks ? engine_absent(c, id, use, ix) : -1;
+  return absent < 0 ? -1 : !absent;
+}
+/* Does a statement of `id` (a condition's arms) define something of the body around it? */
+static int pick_arms_define(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  if (nt_is_module_body_kind(k) || k == NK_LambdaNode || k == NK_BlockNode) return 0;
+  const char *cn = k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+  if (cn && (is_attr_name(cn) || is_alias_method_name(cn) || is_define_method_name(cn) || is_include_name(cn) || is_prepend_name(cn))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) if (pick_arms_define(nt, ch)) return 1;
+  return 0;
+}
+static int desugar_const_guards(Compiler *c, const PreNtCtx *ctx, const unsigned char *in_pat, const unsigned char *in_bo, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  PickTree t = {0};
+  EngineAbsIx ix = {0};
+  int changed = 0;
+  if (ctx->has_remove_const) return 0;
+  for (int id = 0; id < n0; id++) {
+    if (!nt_is_cond_kind(nt_kind(nt, id)) || in_pat[id] || in_bo[id]) continue;
+    int pred = nt_ref(nt, id, "predicate"), e = pred;
+    while (e >= 0 && (nt_is_logical_op_kind(nt_kind(nt, e)) || (nt_kind(nt, e) == NK_CallNode && nt_name_is(nt, e, SYM_NOT_OP))))
+      e = nt_ref(nt, e, nt_kind(nt, e) == NK_CallNode ? "receiver" : "left");
+    if (e < 0 || !nt_is_const_ref_kind(nt_kind(nt, e)) || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
+    if (!pick_arms_define(nt, nt_ref(nt, id, "statements")) &&
+        !pick_arms_define(nt, nt_ref(nt, id, nt_kind(nt, id) == NK_IfNode ? "subsequent" : "else_clause"))) continue;
+    if (!t.ord) { pick_make(nt, &t); engine_abs_ix_ensure(c, &ix); }
+    if (id >= t.n || !t.ord[id]) continue;
+    int up = t.par[id];
+    while (up >= 0 && (nt_kind(nt, up) == NK_StatementsNode || nt_kind(nt, up) == NK_ElseNode || nt_is_cond_kind(nt_kind(nt, up)))) up = t.par[up];
+    if (up < 0 || (nt_kind(nt, up) != NK_ProgramNode && !nt_is_class_or_mod_kind(nt_kind(nt, up)))) continue;
+    int read = 0, truth = pick_guard_truth(c, &t, &ix, ctx, pred, id, &read, 0);
+    if (truth < 0 || !read) continue;
+    pre_nt_record_dead_locals(nt, id, pred);
+    int nr = nt_num_refs(nt, pred);
+    for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
+    nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
+    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
+    changed = 1;
+  }
+  engine_abs_ix_free(&ix);
+  free(t.ord);
+  free(t.par);
+  free(t.ent);
+  return changed;
+}
+
 static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigned char *in_bo, int n0) {
   int changed = 0;
   PickTree t = {0};
@@ -16551,17 +16678,7 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
       int has_locals = dl_len > 0;
       free(dl);
       if (has_locals) continue;
-      if (!t.ord) {
-        t.n = nt->count;
-        t.ord = sp_xcalloc((size_t)t.n, sizeof *t.ord);
-        t.par = sp_xmalloc(sizeof *t.par * (size_t)t.n);
-        for (int i = 0; i < t.n; i++) t.par[i] = -1;
-        int next = 0;
-        pick_walk(nt, &t, nt_root(nt, 0), -1, &next);
-        t.ran = next;
-        for (int f = 1; f < nt_nroots(nt); f++) pick_walk(nt, &t, nt_root(nt, f), -1, &next);
-        pick_index(nt, &t);
-      }
+      if (!t.ord) pick_make(nt, &t);
       /* follow the branches to the constant, keeping what each runs ahead of it */
       int lists[16], nlists = 0, cur = v, value = -1;
       while (nlists < 16) {
@@ -16700,6 +16817,7 @@ int desugar_engine_branches(Compiler *c) {
     nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
+  changed |= desugar_const_guards(c, &pctx, in_pat, in_bo, n0);
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
@@ -52158,6 +52276,89 @@ static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, 
   return 1;
 }
 
+/* Does a package bind od as an instance method of its native class `root`, one a program may subclass
+   (`native_struct "StringIO"`, native_subclass, `native_method :write, [:text], ..`)? *ar: the one count of arguments
+   its bindings take, -1 where they take several. */
+static int alias_native_binds(const NodeTable *nt, const char *root, const char *od, int n0, int *ar) {
+  int cur = 0, sub = 0, found = 0;
+  *ar = -1;
+  for (int id = 0; id < n0; id++) {
+    const char *nm = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+    if (!nm || strncmp(nm, "native_", 7)) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (sp_streq(nm, "native_struct")) {
+      const char *v = ac > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+      cur = v && sp_streq(v, root);
+    }
+    else if (cur && sp_streq(nm, "native_subclass")) sub = 1;
+    else if (cur && sp_streq(nm, "native_method") && ac > 1 && nt_kind(nt, av[1]) == NK_ArrayNode) {
+      const char *v = sym_or_str_literal(nt, av[0]);
+      int en = 0;
+      const int *el = nt_arr(nt, av[1], "elements", &en);
+      if (!v || !sp_streq(v, od)) continue;
+      const char *last = en > 0 ? sym_or_str_literal(nt, el[en - 1]) : NULL;
+      if (last && sp_streq(last, "rest")) en = -1;
+      *ar = found && *ar != en ? -1 : en;
+      found = 1;
+    }
+  }
+  return sub && found;
+}
+/* `alias_method :append, :write` in a subclass of a package's native class (StringIO), of the native class's own
+   method: nothing defines it for the alias to name. It becomes `def append(*a) = super(*a)`, whose super looks up the
+   name the alias took (super_target), as exc_alias_forwarder's does. m: the class node, whose body holds s at k. */
+static int native_alias_forwarder(NodeTable *nt, int m, int body, int k, int s, int n0, int *repl) {
+  const char *nw = NULL, *od = NULL, *cls = class_def_name(nt, m), *sup = NULL;
+  alias_pair_names(nt, s, &nw, &od);
+  if (!nw || !od || !cls || strchr(nw, '#') || sp_streq(nw, od)) return 0;
+  int ar = -1;
+  for (int hop = 0, at = m; at >= 0 && hop < 16; hop++) {
+    int sc = class_def_super(nt, at);
+    sup = sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+    /* (a method of the program's above is bound at registration, with its own parameters) */
+    if (!sup || alias_class_defines(nt, sup, od, n0)) return 0;
+    if (alias_native_binds(nt, sup, od, n0, &ar)) break;
+    at = -1;
+    for (int j = 0; j < n0 && at < 0; j++)
+      if (class_def_is_class(nt, j) && class_def_super(nt, j) >= 0 && class_def_name(nt, j) && sp_streq(class_def_name(nt, j), sup)) at = j;
+    sup = NULL;
+  }
+  if (!sup || alias_class_defines_upto(nt, cls, od, n0, body, k) || alias_exc_mixes(nt, cls, od, n0)) return 0;
+  const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
+  int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
+  int call = fwd_new_node_like(nt, s, "SuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
+  if (ar != 0) {
+    int args = fwd_new_node_like(nt, s, "ArgumentsNode"), av[8], pv[8], n = ar < 0 ? 1 : ar < 8 ? ar : 8;
+    for (int i = 0; i < n; i++) {
+      char pn[32];
+      snprintf(pn, sizeof pn, "spinel_alias_p%d__", i);
+      pv[i] = fwd_new_node_like(nt, s, ar < 0 ? "RestParameterNode" : "RequiredParameterNode");
+      nt_node_set_str(nt, pv[i], "name", pn);
+      av[i] = local_read_like(nt, s, pn);
+      if (ar < 0) {
+        int sp = fwd_new_node_like(nt, s, "SplatNode");
+        nt_node_set_ref(nt, sp, "expression", av[i]);
+        av[i] = sp;
+      }
+    }
+    if (ar < 0) nt_node_set_ref(nt, ps, "rest", pv[0]);
+    else nt_node_set_arr(nt, ps, "requireds", pv, n);
+    nt_node_set_arr(nt, args, "arguments", av, n);
+    nt_node_set_ref(nt, call, "arguments", args);
+  }
+  nt_node_set_arr(nt, bd, "body", &call, 1);
+  nt_node_set_str(nt, fd, "name", nwc);
+  nt_node_set_str(nt, fd, "super_target", odc);
+  nt_node_set_str(nt, fd, "fwd_orig_name", odc);   /* (the native class's: no source location) */
+  nt_node_set_ref(nt, fd, "parameters", ps);
+  nt_node_set_ref(nt, fd, "body", bd);
+  nt_node_set_ref(nt, fd, "receiver", -1);
+  nt_node_set_int(nt, fd, "alias_forwarder", 1);
+  *repl = fd;
+  return 1;
+}
+
 /* The row: alias_rewrite_stmt / prim_alias_rewrite_stmt at one statement of
    a subclass's or reopened primitive's body. Rewrites both aliases written in
    the body and aliases the walk splices into a body later (e.g. a hook's
@@ -52199,6 +52400,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   }
   int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
          : exc_alias_forwarder(nt, cls, lc->body, k, id, nt->count, &repl) ? 1
+         : !exc && native_alias_forwarder(nt, m, lc->body, k, id, nt->count, &repl) ? 1
          : exc ? 0 : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
   int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);
