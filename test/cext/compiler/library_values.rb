@@ -16,3 +16,7 @@ class Day < Date; end
 p CextLibraryValues.decimal("12.50") == BigDecimal("12.5"), CextLibraryValues.decimal("3").class
 n = Named.new("one")
 p CextLibraryValues.again(n, "two").name, n.name
+backwards = Class.new do
+  def compare(a, b) = b <=> a
+end
+p CextLibraryValues.order(backwards.new, 1, 2)

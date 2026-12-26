@@ -15,9 +15,13 @@ static VALUE again(VALUE self, VALUE object, VALUE value) {
     rb_funcall(object, rb_intern("initialize"), 1, value);
     return object;
 }
+/* a name that only a class of a block's body defines is no method of the top level */
+static VALUE order(VALUE self, VALUE by, VALUE a, VALUE b) { return rb_funcall(by, rb_intern("compare"), 2, a, b); }
+
 void Init_library_values(void) {
     VALUE mod = rb_define_module("CextLibraryValues");
     rb_define_module_function(mod, "type_of", type_of, 1);
     rb_define_module_function(mod, "decimal", decimal, 1);
     rb_define_module_function(mod, "again", again, 2);
+    rb_define_module_function(mod, "order", order, 3);
 }

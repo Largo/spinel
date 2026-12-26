@@ -215,7 +215,8 @@ static int top_level_def(Compiler *c, const char *name) {
     if (!par) par = nt_parents((NodeTable *)c->nt);
     int p = par[id];
     while (p >= 0 && nt_kind(c->nt, p) != NK_ClassNode && nt_kind(c->nt, p) != NK_ModuleNode &&
-           nt_kind(c->nt, p) != NK_SingletonClassNode && nt_kind(c->nt, p) != NK_DefNode) p = par[p];
+           nt_kind(c->nt, p) != NK_SingletonClassNode && nt_kind(c->nt, p) != NK_DefNode &&
+           nt_kind(c->nt, p) != NK_BlockNode) p = par[p];   /* (a block may be Class.new's) */
     if (p < 0) return 1;
   }
   return 0;
