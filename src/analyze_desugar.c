@@ -14162,6 +14162,7 @@ static int engine_opened_before(Compiler *c, int e, int in, EngineAbsIx *ix) {
       int p = nt_ref(nt, cur, "constant_path");
       for (; p >= 0 && at < n && nt_is_const_ref_kind(nt_kind(nt, p)) && sp_streq(nt_str(nt, p, "name"), seg[at]); at++)
         p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_ref(nt, p, "parent") : -1;
+      if (p >= 0) cur = -1;   /* (another module's: `class Other::B` for B) */
       if (p >= 0 || at == n) break;
       int body = par[cur], own = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
       cur = own >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, own)) ? own : -1;

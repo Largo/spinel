@@ -61,6 +61,14 @@ module Tools
   def self.x = "top"
 end if defined?(Tools)
 p Other::Tools.x
+class Other::Mark
+  def self.x = "other"
+end
+class Compat
+  def self.x = "compat"
+end
+Mark = Compat unless defined?(Mark)
+p Mark, Mark.x, Other::Mark.x
 
 class View
   include Rack::Utils
