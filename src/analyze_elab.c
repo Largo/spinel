@@ -18761,6 +18761,16 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
   return 0;
 }
 
+/* Does a call on cls from p on find `name` in cls's own table, whatever unseen code does to the classes behind it: its own
+   history holds one from p on (lr_own_holds_from), and nothing is prepended to cls? */
+int elab_own_table_holds(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
+  const LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < 0 || p.region < 0) return 0;
+  const LrClass *k = lr_class(r, cls);
+  for (int i = 0; k && i < k->nmix; i++) if (k->mix[i].kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) return 0;
+  return lr_own_holds_from(c, cls, sg, name, p);
+}
+
 static void lr_run_points(Compiler *c);
 int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
   LoadRecord *r = c->lrec;

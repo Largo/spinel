@@ -9506,6 +9506,15 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     ml->kind = ML_ENTRY;
     return c->ver_entries[ix].scope;
   }
+  /* (where code the record cannot follow may change the chain, but the class's own table holds the name: one of its
+     versions, which the entry's cells tell, where the table would answer with the last one. Or none yet, in a window
+     that opens ahead of the first) */
+  int own_table = 0;
+  if (vi < 0 && n != 0 && n != 1 && at == ELAB_UNKNOWN && m.win == ELAB_YES) {
+    own_table = elab_own_table_holds(c, rcls, sg, name, w.from);
+    if (!own_table && n == -1 && late && elab_own_table_holds(c, rcls, sg, name, w.to)) own_table = none = 1;
+    if (own_table && n == -1) n = ELAB_SPAN_ANY, met = 1;
+  }
   if (vi < 0 && (n >= 2 || n == ELAB_SPAN_ANY || none)) {
     /* the entry, where the chain holds still over the window: asked of
        an entry that was made, or by the entries' build (span); for a
@@ -9528,7 +9537,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     int ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, face), own = ix;
     if (ix < 0 && face) ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, VF_NONE);   /* (no face entry made: the entry every arm of which runs) */
     int many = n >= 2 || n == ELAB_SPAN_ANY;
-    int settled = at == ELAB_NO || elab_chain_settled(c, rcls, sg, name, w.from);
+    int settled = at == ELAB_NO || own_table || elab_chain_settled(c, rcls, sg, name, w.from);
     const Scope *in = comp_scope_of(c, wat);
     /* (an entry only where the call takes it, in a body that may run; a
        Symbol conversion callback can also look up a late history. A body
