@@ -16038,6 +16038,10 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
        transfer bypasses the restore and replaces the pending unwind. */
     emit_indent(b, indent);
     buf_printf(b, "sp_unwind_state _uw%d = sp_unwind_pause(); SP_GC_ROOT_RBVAL(_uw%d.value);\n", eid, eid);
+    /* the message is the raise's own copy, not the String of the object it
+       carries, and the handler slot that held it is taken by the first frame
+       the body opens */
+    emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT_STR(_excmsg%d);\n", eid);
     /* an exception raised from inside this ensure takes the one unwinding
        through it as its cause (#3745) */
     emit_indent(b, indent);
