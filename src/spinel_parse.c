@@ -4274,7 +4274,7 @@ typedef struct {
 /* a require of a file's tree: its edge, the call node it
    was found at, and how many LoadNodes flatten made of that call (one). */
 typedef struct { int kind; char *name; } SpAuSelf;   /* what self is where an autoload call stands (AU_SELF_*) */
-typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsigned char is_autoload; unsigned char au, au_bare, au_out, au_place; SpAuSelf au_self; char *au_name; const pm_node_t **au_stack; int au_depth, au_stmt, au_flag; char *guard; } SpGraphSite;   /* deferred: sp_req_always_runs says no; is_autoload: the call stays a CallNode (au_out, sp_autoload_settle) */
+typedef struct { int edge; const pm_node_t *call; int taken; int deferred; unsigned char is_autoload; unsigned char au, au_bare, au_out, au_place; SpAuSelf au_self; char *au_name; const pm_node_t **au_stack; int au_depth, au_stmt, au_flag; unsigned char au_tried; char *guard; } SpGraphSite;   /* deferred: sp_req_always_runs says no; au_tried: the program names no constant of it, so its load may fail (sp_load_fallbacks); is_autoload: the call stays a CallNode (au_out, sp_autoload_settle) */
 
 /* one file of the graph, read and parsed before any file
    is flattened, and its sites, in the order its tree has them. */
@@ -9004,15 +9004,43 @@ static void sp_au_place_reset(void) {
 }
 
 /* The load placed at g_aur.place[q], a statement of list node `list_id`:
-   the LoadNode, or under the registration's flag `if $flag; require; end`. */
+   the LoadNode, or under the registration's flag `if $flag; require; end`.
+   A failure of one CRuby never runs (au_tried) leaves its constants
+   undefined. */
 static int sp_flatten_placed(int q, int list_id) {
   SpGraphSite *st = &g_flat_sites.r->site[g_aur.place[q].site];
   pm_call_node_t *n = (pm_call_node_t *)st->call;
-  int lid = node_counter++, ids[4], nids = 0, top = lid;
+  int lid = node_counter++, ids[9], nids = 0, top = lid;
   long long bi = nt_int(out_nt, list_id, "node_bi", -1);
   int line = (int)pm_newline_list_line(&g_parser->newline_list, st->call->location.start, g_parser->start_line);
   ids[nids++] = lid;
   sp_flatten_load(lid, n, 1);
+  if (st->au_tried) {   /* `begin; require; rescue ScriptError, StandardError; end` */
+    static const char *const caught[] = { "ScriptError", "StandardError" };
+    int tid = node_counter++, sid = node_counter++, rid = node_counter++;
+    int *body = malloc(sizeof(int)), *exc = malloc(sizeof(int) * 2);
+    if (!body || !exc) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+    nt_put_kind(out_nt, tid, NK_BeginNode);
+    nt_put_kind(out_nt, sid, NK_StatementsNode);
+    nt_put_kind(out_nt, rid, NK_RescueNode);
+    body[0] = lid;
+    nt_put_arr(out_nt, sid, "body", body, 1);
+    for (int k = 0; k < 2; k++) {
+      ids[nids++] = exc[k] = node_counter++;
+      nt_put_kind(out_nt, exc[k], NK_ConstantReadNode);
+      emit_str(exc[k], "name", caught[k]);
+    }
+    nt_put_arr(out_nt, rid, "exceptions", exc, 2);
+    nt_put_ref(out_nt, rid, "reference", -1);
+    nt_put_ref(out_nt, rid, "statements", -1);
+    nt_put_ref(out_nt, rid, "subsequent", -1);
+    nt_put_ref(out_nt, tid, "statements", sid);
+    nt_put_ref(out_nt, tid, "rescue_clause", rid);
+    nt_put_ref(out_nt, tid, "ensure_clause", -1);
+    nt_put_ref(out_nt, tid, "else_clause", -1);
+    ids[nids++] = tid; ids[nids++] = sid; ids[nids++] = rid;
+    top = tid;
+  }
   if (st->au_place == 2) {
     char flag[48];
     int iid = node_counter++, gid = node_counter++, sid = node_counter++;
@@ -9023,7 +9051,7 @@ static int sp_flatten_placed(int q, int list_id) {
     nt_put_kind(out_nt, gid, NK_GlobalVariableReadNode);
     emit_str(gid, "name", flag);
     nt_put_kind(out_nt, sid, NK_StatementsNode);
-    body[0] = lid;
+    body[0] = top;
     nt_put_arr(out_nt, sid, "body", body, 1);
     nt_put_ref(out_nt, iid, "predicate", gid);
     nt_put_ref(out_nt, iid, "statements", sid);
@@ -9200,11 +9228,131 @@ static int sp_load_may_fail(const SpLoadGraph *g, int e, unsigned char *seen) {
     if (g->edge[r->site[i].edge].instead_to <= g->edge[r->site[i].edge].instead_of && sp_load_may_fail(g, r->site[i].edge, seen)) return 1;
   return 0;
 }
+/* The constants the program's autoloads register by a literal name, and where each file names them: 0 nowhere, the end of
+   the last place, or SIZE_MAX in code that runs later (a def, a block). in: the module that gets it, for a constant with
+   the name of a builtin class, which elsewhere is that class (Raindrops::Struct). reg: by edge, the constant (-1: no such
+   autoload) and where the registration stands. */
+typedef struct { char *name, *in; } SpAuNamedConst;
+typedef struct { SpAuNamedConst *c; int n; size_t *at; int *reg; size_t *reg_at; } SpAuNamed;
+typedef struct { SpAuNamed *a; size_t *at; const pm_parser_t *p; int later; const pm_node_t *open[32]; int depth; } SpAuNamedWalk;
+/* Is n a class, a module or a path whose last name is `name`? */
+static int sp_au_named_is(const pm_parser_t *p, const pm_node_t *n, const char *name) {
+  if (n && PM_NODE_TYPE(n) == PM_CLASS_NODE) n = ((const pm_class_node_t *)n)->constant_path;
+  else if (n && PM_NODE_TYPE(n) == PM_MODULE_NODE) n = ((const pm_module_node_t *)n)->constant_path;
+  pm_constant_id_t id = n && PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)n)->name
+                      : n && PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE ? ((const pm_constant_path_node_t *)n)->name : 0;
+  return id && sp_pm_name_is(p, id, name);
+}
+static void sp_au_named_note(SpAuNamedWalk *w, const char *b, size_t n, const pm_node_t *at) {
+  for (size_t i = n; i >= 2; i--) if (b[i - 1] == ':' && b[i - 2] == ':') { b += i; n -= i; break; }   /* ("A::B" names B) */
+  for (int t = 0; t < w->a->n; t++) {
+    const char *in = w->a->c[t].in;
+    if (strlen(w->a->c[t].name) != n || memcmp(w->a->c[t].name, b, n) != 0) continue;
+    if (in && PM_NODE_TYPE(at) == PM_CONSTANT_PATH_NODE && !sp_au_named_is(w->p, ((const pm_constant_path_node_t *)at)->parent, in)) continue;
+    if (in && PM_NODE_TYPE(at) == PM_CONSTANT_READ_NODE) {
+      int d = 0;
+      while (d < w->depth && !sp_au_named_is(w->p, w->open[d], in)) d++;
+      if (d == w->depth) continue;
+    }
+    size_t o = w->later ? SIZE_MAX : (size_t)(at->location.end - w->p->start);
+    if (o > w->at[t]) w->at[t] = o;
+  }
+}
+static bool sp_au_named_visit(const pm_node_t *n, void *data) {
+  SpAuNamedWalk *w = data;
+  pm_constant_id_t id = 0;
+  const pm_string_t *u = NULL;
+  switch (PM_NODE_TYPE(n)) {
+    case PM_CONSTANT_READ_NODE: id = ((const pm_constant_read_node_t *)n)->name; break;
+    case PM_CONSTANT_PATH_NODE: id = ((const pm_constant_path_node_t *)n)->name; break;
+    case PM_CONSTANT_WRITE_NODE: id = ((const pm_constant_write_node_t *)n)->name; break;
+    case PM_SYMBOL_NODE: u = &((const pm_symbol_node_t *)n)->unescaped; break;
+    case PM_STRING_NODE: u = &((const pm_string_node_t *)n)->unescaped; break;
+    case PM_CALL_NODE:
+      if (sp_pm_name_is(w->p, ((const pm_call_node_t *)n)->name, "autoload")) return false;   /* (a registration names no use) */
+      break;
+    case PM_DEF_NODE: case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
+      w->later++;
+      pm_visit_child_nodes(n, sp_au_named_visit, w);
+      w->later--;
+      return false;
+    case PM_CLASS_NODE: case PM_MODULE_NODE:
+      if (w->depth == 32) break;
+      w->open[w->depth++] = n;
+      pm_visit_child_nodes(n, sp_au_named_visit, w);
+      w->depth--;
+      return false;
+    default: break;
+  }
+  if (id) {
+    const pm_constant_t *k = pm_constant_pool_id_to_constant(&w->p->constant_pool, id);
+    sp_au_named_note(w, (const char *)k->start, k->length, n);
+  }
+  if (u) sp_au_named_note(w, (const char *)pm_string_source(u), pm_string_length(u), n);
+  return true;
+}
+/* ...asked of the files read; 0 where the program has no such autoload */
+static int sp_au_named_of(SpLoadGraph *g, SpAuNamed *a) {
+  memset(a, 0, sizeof *a);
+  int cap = 0;
+  a->reg = sp_xmalloc(sizeof(int) * (size_t)(g->nedge + 1));
+  a->reg_at = sp_xcalloc((size_t)g->nedge + 1, sizeof(size_t));
+  for (int e = 0; e < g->nedge; e++) a->reg[e] = -1;
+  for (int f = 0; f < g->nfile; f++) {
+    const SpGraphFile *r = g->gf[f];
+    for (int i = 0; r && i < r->nsite; i++) {
+      const SpGraphSite *st = &r->site[i];
+      if (!st->au || st->is_autoload || !st->au_name || g->edge[st->edge].how != SP_LOAD_FILE) continue;
+      char *in = NULL;
+      if (is_native_class_name(st->au_name)) {
+        const pm_parser_t *held = g_parser;
+        g_parser = &r->src.parser;
+        for (int k = st->au_depth - 1; k > 0 && !in; k--) {
+          const pm_node_t *o = st->au_stack[k];
+          if (PM_NODE_TYPE(o) == PM_CLASS_NODE) in = sp_au_leaf(((const pm_class_node_t *)o)->constant_path);
+          else if (PM_NODE_TYPE(o) == PM_MODULE_NODE) in = sp_au_leaf(((const pm_module_node_t *)o)->constant_path);
+        }
+        g_parser = held;
+      }
+      int t = 0;
+      while (t < a->n && (strcmp(a->c[t].name, st->au_name) != 0 || strcmp(a->c[t].in ? a->c[t].in : "", in ? in : "") != 0)) t++;
+      if (t == a->n) { SP_VEC_ENSURE(a->c, cap, a->n + 1, 8); a->c[a->n++] = (SpAuNamedConst){ sp_xstrdup(st->au_name), in }; }
+      else free(in);
+      a->reg[st->edge] = t;
+      a->reg_at[st->edge] = (size_t)(st->call->location.start - r->src.parser.start);
+    }
+  }
+  if (!a->n) return 0;
+  a->at = sp_xcalloc((size_t)g->nfile * (size_t)a->n, sizeof(size_t));
+  for (int f = 0; f < g->nfile; f++) {
+    const SpGraphFile *r = g->gf[f];
+    if (!r || !r->read) continue;
+    SpAuNamedWalk w = { .a = a, .at = a->at + (size_t)f * (size_t)a->n, .p = &r->src.parser };
+    pm_visit_node(r->src.root, sp_au_named_visit, &w);
+  }
+  return 1;
+}
+static void sp_au_named_free(SpAuNamed *a) {
+  for (int t = 0; t < a->n; t++) { free(a->c[t].name); free(a->c[t].in); }
+  free(a->c); free(a->at); free(a->reg); free(a->reg_at);
+}
+/* Is edge e an autoload of a constant no file that runs names, the registering file after the call? CRuby loads no such file. */
+static int sp_au_unnamed(const SpLoadGraph *g, const SpAuNamed *a, int e, const unsigned char *run) {
+  int t = a->reg[e];
+  if (t < 0) return 0;
+  for (int f = 0; f < g->nfile; f++) {
+    size_t at = run[f] ? a->at[(size_t)f * (size_t)a->n + (size_t)t] : 0;
+    if (at && (f != g->edge[e].from || at > a->reg_at[e])) return 0;
+  }
+  return 1;
+}
 /* A library's `rescue LoadError` loads its pure Ruby stand-in where its extension is missing. Where the program has the
    extension, a file that only such a rescue loads defers its refusals, as the magic comment has it (sp_src_file_note_defers):
-   what Spinel does not compile there raises if it ever runs. */
+   what Spinel does not compile there raises if it ever runs. So does a file only autoloads load, of constants the program
+   does not name (sp_au_unnamed), and a failure of its load is none of the program's. */
 static void sp_load_fallbacks(SpLoadGraph *g) {
-  int any = 0;
+  SpAuNamed au;
+  int any = sp_au_named_of(g, &au);
   for (int e = 0; e < g->nedge; e++) {
     SpLoadEdge *x = &g->edge[e];
     if (x->instead_to <= x->instead_of) continue;
@@ -9215,7 +9363,7 @@ static void sp_load_fallbacks(SpLoadGraph *g) {
     if (fails) x->instead_to = x->instead_of;
     else any = 1;
   }
-  if (!any) return;
+  if (!any) { sp_au_named_free(&au); return; }
   unsigned char *run = sp_xcalloc((size_t)g->nfile + 1, 1);   /* the files loaded another way */
   run[0] = 1;
   for (int b = 0; b < g->nboot; b++) if (g->edge[g->boot[b]].to >= 0) run[g->edge[g->boot[b]].to] = 1;
@@ -9223,21 +9371,21 @@ static void sp_load_fallbacks(SpLoadGraph *g) {
     changed = 0;
     for (int e = 0; e < g->nedge; e++) {
       const SpLoadEdge *x = &g->edge[e];
-      if (x->instead_to > x->instead_of || (x->from >= 0 && !run[x->from])) continue;
-      if (x->how == SP_LOAD_SET && x->open) { free(run); return; }   /* (any file) */
+      if (x->instead_to > x->instead_of || (x->from >= 0 && !run[x->from]) || sp_au_unnamed(g, &au, e, run)) continue;
+      if (x->how == SP_LOAD_SET && x->open) { free(run); sp_au_named_free(&au); return; }   /* (any file) */
       if (x->how == SP_LOAD_FILE && x->to >= 0 && !run[x->to]) run[x->to] = changed = 1;
       for (int k = 0; k < x->ncand; k++) if (!run[x->cand[k]]) run[x->cand[k]] = changed = 1;
       for (int k = 0; k < x->nauto; k++) if (x->auto_file[k] >= 0 && !run[x->auto_file[k]]) run[x->auto_file[k]] = changed = 1;
     }
   }
-  /* (one with no load of a rescue's behind it stays as it is) */
+  /* (one with no load of a rescue's or such an autoload behind it stays as it is) */
   unsigned char *only = sp_xcalloc((size_t)g->nfile + 1, 1);
   for (int changed = 1; changed; ) {
     changed = 0;
     for (int e = 0; e < g->nedge; e++) {
       const SpLoadEdge *x = &g->edge[e];
       if (x->how != SP_LOAD_FILE || x->to < 0 || run[x->to] || only[x->to]) continue;
-      if (x->instead_to > x->instead_of || only[x->from]) only[x->to] = changed = 1;
+      if (x->instead_to > x->instead_of || au.reg[e] >= 0 || only[x->from]) only[x->to] = changed = 1;
     }
   }
   for (int f = 1; f < g->nfile; f++) {
@@ -9246,7 +9394,17 @@ static void sp_load_fallbacks(SpLoadGraph *g) {
     SP_VEC_ENSURE(sp_defer_paths, sp_defer_cappaths, sp_defer_npaths + 1, 8);
     sp_defer_paths[sp_defer_npaths++] = sp_xstrdup(r->src.shown ? r->src.shown : g->file[f]);
   }
-  free(only); free(run);
+  for (int f = 0; f < g->nfile; f++) {
+    SpGraphFile *r = run[f] ? g->gf[f] : NULL;
+    for (int i = 0; r && i < r->nsite; i++) {
+      SpGraphSite *st = &r->site[i];
+      SpLoadEdge *x = &g->edge[st->edge];
+      if (!st->au_place || x->how != SP_LOAD_FILE || x->to < 0 || run[x->to] || !sp_au_unnamed(g, &au, st->edge, run)) continue;
+      st->au_tried = 1;
+      x->top = 0;
+    }
+  }
+  free(only); free(run); sp_au_named_free(&au);
 }
 
 static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
