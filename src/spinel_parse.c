@@ -4267,6 +4267,8 @@ typedef struct {
                              `each` or `each_with_index` block over a literal Array of
                              Strings the call stands in directly, every word naming one
                              (SpPaths.per_word) */
+  int instead_of, instead_to;   /* the load of a `rescue LoadError`, which runs when one of the edges [instead_of, instead_to) of
+                             the `begin` fails (sp_load_fallbacks); an empty range for another load */
 } SpLoadEdge;
 
 /* a require of a file's tree: its edge, the call node it
@@ -6852,6 +6854,29 @@ static void sp_site_walk_push(SpSiteWalk *w, const pm_node_t *node) {
   w->stack[w->depth++] = node;
 }
 
+/* `begin; require "x/ext"; rescue LoadError; require "x/pure"; end`: edge e of the rescue's require names the edges of
+   the begin's own loads, which stand in the file's sites already. */
+static void sp_load_instead(const SpSiteWalk *w, const SpGraphFile *r, SpLoadEdge *e) {
+  int k = w->depth;
+  while (k-- > 0 && PM_NODE_TYPE(w->stack[k]) != PM_RESCUE_NODE)
+    if (PM_NODE_TYPE(w->stack[k]) == PM_DEF_NODE || PM_NODE_TYPE(w->stack[k]) == PM_BLOCK_NODE) return;
+  if (k < 0) return;
+  const pm_rescue_node_t *q = (const pm_rescue_node_t *)w->stack[k];
+  if (q->exceptions.size != 1 || PM_NODE_TYPE(q->exceptions.nodes[0]) != PM_CONSTANT_READ_NODE ||
+      !sp_pm_name_is(g_parser, ((const pm_constant_read_node_t *)q->exceptions.nodes[0])->name, "LoadError")) return;
+  while (k-- > 0 && PM_NODE_TYPE(w->stack[k]) == PM_RESCUE_NODE) { }
+  if (k < 0 || PM_NODE_TYPE(w->stack[k]) != PM_BEGIN_NODE) return;
+  const pm_node_t *body = (const pm_node_t *)((const pm_begin_node_t *)w->stack[k])->statements;
+  int lo = -1, hi = -1;
+  for (int i = 0; body && i < r->nsite; i++) {
+    const pm_location_t *at = &r->site[i].call->location;
+    if (at->start < body->location.start || at->end > body->location.end) continue;
+    if (lo < 0 || r->site[i].edge < lo) lo = r->site[i].edge;
+    if (r->site[i].edge >= hi) hi = r->site[i].edge + 1;
+  }
+  e->instead_of = lo; e->instead_to = lo < 0 ? lo : hi;
+}
+
 static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   SpSiteWalk *w = data;
   if (!w->builtin) sp_au_note(w->f, w->stack, w->depth, node);
@@ -6911,6 +6936,7 @@ static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
                   (PM_NODE_TYPE(n->arguments->arguments.nodes[0]) == PM_SYMBOL_NODE || PM_NODE_TYPE(n->arguments->arguments.nodes[0]) == PM_STRING_NODE);
     w->g->edge[e].top = node == w->top && (!auto_load || au_bare);
     w->g->edge[e].begin_block = PM_NODE_TYPE(w->top) == PM_PRE_EXECUTION_NODE;
+    if (!auto_load) sp_load_instead(w, sp_graph_rec(w->g, w->f), &w->g->edge[e]);
     SpGraphFile *r = sp_graph_rec(w->g, w->f);
     SP_VEC_ENSURE(r->site, r->sitecap, r->nsite + 1, 8);
     r->site[r->nsite++] = (SpGraphSite){ e, node, 0, !sp_req_always_runs(w->stack, w->depth, node, &w->ret), 0 };
@@ -9156,6 +9182,67 @@ static void sp_autoload_settle(SpLoadGraph *g) {
   sp_au_place_sites(g);
 }
 
+/* Can loading by edge e fail: a feature no file gives, or a file that loads one? seen[f]: file f was asked */
+static int sp_load_may_fail(const SpLoadGraph *g, int e, unsigned char *seen) {
+  const SpLoadEdge *x = &g->edge[e];
+  if (x->how == SP_LOAD_NATIVE || x->how == SP_LOAD_CORE || x->nauto) return 0;
+  if (x->how != SP_LOAD_FILE || x->to < 0) return 1;
+  if (seen[x->to]) return 0;
+  seen[x->to] = 1;
+  const SpGraphFile *r = g->gf[x->to];
+  for (int i = 0; r && i < r->nsite; i++)
+    if (g->edge[r->site[i].edge].instead_to <= g->edge[r->site[i].edge].instead_of && sp_load_may_fail(g, r->site[i].edge, seen)) return 1;
+  return 0;
+}
+/* A library's `rescue LoadError` loads its pure Ruby stand-in where its extension is missing. Where the program has the
+   extension, a file that only such a rescue loads defers its refusals, as the magic comment has it (sp_src_file_note_defers):
+   what Spinel does not compile there raises if it ever runs. */
+static void sp_load_fallbacks(SpLoadGraph *g) {
+  int any = 0;
+  for (int e = 0; e < g->nedge; e++) {
+    SpLoadEdge *x = &g->edge[e];
+    if (x->instead_to <= x->instead_of) continue;
+    unsigned char *seen = sp_xcalloc((size_t)g->nfile + 1, 1);
+    int fails = 0;
+    for (int k = x->instead_of; k < x->instead_to && !fails; k++) fails = sp_load_may_fail(g, k, seen);
+    free(seen);
+    if (fails) x->instead_to = x->instead_of;
+    else any = 1;
+  }
+  if (!any) return;
+  unsigned char *run = sp_xcalloc((size_t)g->nfile + 1, 1);   /* the files loaded another way */
+  run[0] = 1;
+  for (int b = 0; b < g->nboot; b++) if (g->edge[g->boot[b]].to >= 0) run[g->edge[g->boot[b]].to] = 1;
+  for (int changed = 1; changed; ) {
+    changed = 0;
+    for (int e = 0; e < g->nedge; e++) {
+      const SpLoadEdge *x = &g->edge[e];
+      if (x->instead_to > x->instead_of || (x->from >= 0 && !run[x->from])) continue;
+      if (x->how == SP_LOAD_SET && x->open) { free(run); return; }   /* (any file) */
+      if (x->how == SP_LOAD_FILE && x->to >= 0 && !run[x->to]) run[x->to] = changed = 1;
+      for (int k = 0; k < x->ncand; k++) if (!run[x->cand[k]]) run[x->cand[k]] = changed = 1;
+      for (int k = 0; k < x->nauto; k++) if (x->auto_file[k] >= 0 && !run[x->auto_file[k]]) run[x->auto_file[k]] = changed = 1;
+    }
+  }
+  /* (one with no load of a rescue's behind it stays as it is) */
+  unsigned char *only = sp_xcalloc((size_t)g->nfile + 1, 1);
+  for (int changed = 1; changed; ) {
+    changed = 0;
+    for (int e = 0; e < g->nedge; e++) {
+      const SpLoadEdge *x = &g->edge[e];
+      if (x->how != SP_LOAD_FILE || x->to < 0 || run[x->to] || only[x->to]) continue;
+      if (x->instead_to > x->instead_of || only[x->from]) only[x->to] = changed = 1;
+    }
+  }
+  for (int f = 1; f < g->nfile; f++) {
+    const SpGraphFile *r = g->gf[f];
+    if (!only[f] || !r || !r->read) continue;
+    SP_VEC_ENSURE(sp_defer_paths, sp_defer_cappaths, sp_defer_npaths + 1, 8);
+    sp_defer_paths[sp_defer_npaths++] = sp_xstrdup(r->src.shown ? r->src.shown : g->file[f]);
+  }
+  free(only); free(run);
+}
+
 static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   SpLoadGraph g;
   memset(&g, 0, sizeof g);
@@ -9201,6 +9288,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   }
   sp_names_free(&facts);
   if (ok) sp_autoload_settle(&g);
+  if (ok) sp_load_fallbacks(&g);
   if (ok) sp_load_order_build(&g);
   /* inline RBS resolves a type name against every declaration of the
      program, as RBS does, whichever file declares it: each file's classes
