@@ -387,7 +387,7 @@ struct LoadRecord {
   LrSlot *slot; int nslot, cslot, *slot_head, slot_builds;
   LrSlotPoint *slotp; int nslotp, cslotp; long slot_entries;
   /* lr_const_seen's and lr_const_final's facts of every written name (lr_final_index), and what they are of */
-  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed; } *fin; int nfin, cfin, *fin_head;
+  struct LrFinal { const char *name; int writes, headers, next; unsigned char unseen, removed, hdr; } *fin; int nfin, cfin, *fin_head;
   struct { int builds, nst; long entries; const int *at; unsigned ver; unsigned long edits; } fin_of;
   unsigned char fin_calls;   /* ...1 when a remove_const names no name the record reads: no name is final */
   unsigned char fin_dyn;     /* ...1 when a send names no name the record reads (left out of fin_calls: elab_dsend_guards_consts) */
@@ -6791,8 +6791,12 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       if (a0) anh_add(&x->cw, a0);
       else x->copen = 1;
     }
-    if ((is_send_family(cn) || is_method_object_maker(cn)) && (!a0 || is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0)))
-      x->copen = 1;
+    if ((is_send_family(cn) || is_method_object_maker(cn)) && (!a0 || is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0))) {
+      /* (`send(:remove_const, :K)` names the constant) */
+      const char *a1 = a0 && ac >= 2 && is_send_family(cn) ? vis_arg_name(nt, av[1]) : NULL;
+      if (a1) anh_add(&x->cw, a1);
+      else x->copen = 1;
+    }
     if (is_code_eval_name(cn) && ac > 0) x->copen = 1;
     /* (the readers that read no class-side version) */
     int q = is_method_presence_query(cn);
@@ -9421,7 +9425,8 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
      the record does not follow, may define) */
   int blk = nt_ref(nt, node, "block");
   if (sent) lr_follow(c->lrec, cls);
-  if (sent && !def && !o) return LR_OPAQUE_DEFINES;   /* (a builtin's; an accessor's writes, as its call does) */
+  /* (a builtin's; an accessor's writes, as its call does, and a constant's writer defines no method, as called) */
+  if (sent && !def && !o) return is_const_set_name(nm) || is_remove_const_name(nm) ? 0 : LR_OPAQUE_DEFINES;
   if (o != LR_OPAQUE_DEFINES && def && blk >= 0)
     o = nt_kind(nt, blk) == NK_BlockNode ? lr_most(o, lr_node_defines(c, blk, 0, 0)) : LR_OPAQUE_DEFINES;
   return o;
@@ -30655,6 +30660,9 @@ static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
   return hit;
 }
 
+/* LrFinal.hdr: a class or module header in a file no statement of region 0 has entered, one it has at a file's top level,
+   and one in another's body or under a path */
+enum { LR_HDR_LATE = 1, LR_HDR_SEEN = 2, LR_HDR_NESTED = 4 };
 static struct LrFinal *lr_final(LoadRecord *r, const char *name, int make) {
   unsigned b = lr_hash(0, 1, name);
   for (int k = r->fin_head[b]; k >= 0; k = r->fin[k].next)
@@ -30706,13 +30714,20 @@ static void lr_final_index(Compiler *c) {
       if (kinds[k] != NK_ConstantWriteNode && kinds[k] != NK_ConstantOrWriteNode &&
           !nt_is_class_or_mod_kind(kinds[k])) { f->unseen = 1; continue; }
       if (nt_int(nt, v[i], "const_path_write", 0)) f->unseen = 1;   /* (`Object::N = v`: desugar_top_const_path_write) */
-      int top = v[i];
+      int top = v[i], header = nt_is_class_or_mod_kind(kinds[k]), nested = !header;
+      if (header) {
+        int cp = nt_ref(nt, v[i], "constant_path");
+        nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
+      }
       for (int a = par[v[i]]; a >= 0; top = a, a = par[a]) {
         NodeKind ak = nt_kind(nt, a);
         if (nt_is_callable_kind(ak)) f->unseen = 1;
+        nested |= nt_is_class_or_mod_kind(ak);
       }
       int e = top < r->n ? r->at[top] : -1;   /* the file's root's statement */
-      if (e < 0 || r->st[e].region != 0) f->unseen = 1;
+      int late = e < 0 || r->st[e].region != 0;
+      if (late && !header) f->unseen = 1;
+      if (header) f->hdr |= (late ? LR_HDR_LATE : nested ? 0 : LR_HDR_SEEN) | (nested ? LR_HDR_NESTED : 0);
     }
   }
   /* a remove_const, and a literal const_set/autoload (not ordered by the
@@ -30741,6 +30756,9 @@ static void lr_final_index(Compiler *c) {
     if (k) lr_final(r, k, 1)->removed = 1;
     else r->fin_calls = 1;
   }
+  /* (every header of the name one at a file's top level, and one of them ordered: the late ones reopen what is there) */
+  for (int i = 0; i < r->nfin; i++)
+    if ((r->fin[i].hdr & LR_HDR_LATE) && r->fin[i].hdr != (LR_HDR_LATE | LR_HDR_SEEN) && !r->fin[i].unseen) r->fin[i].unseen = 1;
   r->fin_of.builds = r->builds; r->fin_of.entries = r->nentries; r->fin_of.nst = r->nst;
   r->fin_of.at = r->at; r->fin_of.ver = nt->version; r->fin_of.edits = nt->edits;
 }
@@ -30764,7 +30782,8 @@ static const struct LrFinal *lr_final_of(Compiler *c, const char *name) {
    such write, as it raises NotImplementedError here, nor is a computed send
    where the source spells no method that makes one (const_set, a
    class_eval): its dispatch has no arm for a name the program does not
-   spell. */
+   spell; nor a `class X` or `module X` at the top level of a file entered
+   later, where region 0 has one too: it reopens that one. */
 static int lr_const_seen(Compiler *c, const char *name, int raises) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -30772,7 +30791,7 @@ static int lr_const_seen(Compiler *c, const char *name, int raises) {
     r->consts = elab_runs_unseen(c) ? 2 : !elab_consts_by_value(c, 1) ? 1 : lr_consts_by_value(c, 1, LR_NO_RAISES) ? 2 : 3;
   if (r->consts == 2 || (r->consts == 3 && !raises) || (nt->has_cext_decls && cext_declares_class(c, name))) return 0;
   const struct LrFinal *f = lr_final_of(c, name);
-  return !(f && f->unseen);
+  return !(f && (f->unseen || (!raises && (f->hdr & LR_HDR_LATE))));
 }
 
 /* May the constants of class cls (LR_MAIN: Object's) or of an ancestor
