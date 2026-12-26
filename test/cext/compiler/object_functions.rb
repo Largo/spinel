@@ -30,3 +30,5 @@ end
     try { [text, base, ObjectFunctions.strict_cstr(text, base)] }
   end
 end
+[ObjectFunctionsOwn, Object].each { |c| try { ObjectFunctions.allocated(c).class } }
+[Kernel, ObjectFunctions, 5, nil, "Object"].each { |c| try { ObjectFunctions.allocated(c) } }
