@@ -1004,7 +1004,14 @@ static int flag_split_root_only(Compiler *c, const char *qm) {
    run-time include_all, 0 for none */
 static void emit_nil_side_answer(Compiler *c, int id, const char *qm, int argc, const int *argv, int ia, Buf *b) {
   int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-  if (ia && nil_too == 2) buf_printf(b, "_ia%d", ia);
+  /* (Object's method, where only the run tells whether it was made yet: its cells) */
+  int nk = comp_core_class(c, CORE_NILCLASS), oc = comp_core_class(c, CORE_OBJECT);
+  CplanCells cs;
+  if (nil_prog && nil_too == 1 && oc >= 0 && (nk < 0 || call_target(c, id, nk, qm, CT_OWN, NULL) < 0) &&
+      !builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), qm, core_class_name(CORE_OBJECT)) &&
+      cplan_presence_cells(c, id, oc, CT_REACH, qm, argc == 2 && nt_kind(c->nt, argv[1]) == NK_TrueNode ? 7 : 1, &cs) &&
+      emit_cells_answer(c, &cs, NULL)) emit_cells_answer(c, &cs, b);
+  else if (ia && nil_too == 2) buf_printf(b, "_ia%d", ia);
   else if (nil_prog) buf_printf(b, "%d", nil_too);
   else {
     buf_puts(b, "sp_poly_responds_builtin(sp_box_nil(), ");
@@ -9501,6 +9508,9 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     int nrows = 0;
     unsigned init_emitted = 0;
     md_chain_class(c, &mc, k);
+    /* (the builtin class at the root of k's chain, whose own methods and those above it below Object follow k's rows) */
+    const char *broot = refl_builtin_root(c, k);
+    if (broot && (!*broot || sp_streq(broot, "Object") || !core_class_ancestors(broot))) broot = NULL;
     for (int i = 0; i < nn; i++) {
       const char *qm = names[i];
       if (!md_chain_has(c, &mc, k, i)) continue;
@@ -9600,6 +9610,18 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       if (!inc) continue;
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
                         "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
+      nrows++;
+    }
+    if (broot) {
+      for (int u = k; u >= 0; u = c->classes[u].parent)
+        for (int j = 0; j < c->classes[u].nundefs; j++) {
+          if (!cplan_undefined(c, k, 0, c->classes[u].undefs[j])) continue;
+          buf_puts(&rows, "      if (!strcmp(name, \"");
+          emit_c_escaped(&rows, c->classes[u].undefs[j]);
+          buf_puts(&rows, "\")) return 0;\n");
+        }
+      buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
+                        "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", broot);
       nrows++;
     }
     if (nrows) {
