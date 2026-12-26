@@ -28147,6 +28147,7 @@ static int user_defines_beside_main(Compiler *c, const char *name) {
   free(top);
   return other || !main;
 }
+static int blank_slate_guard_takes(Compiler *c, int id, int recv, const char *name);
 static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -28174,7 +28175,8 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
      Kernel) */
   if (rt == TY_POLY)
     return !builtin_some_class_answers_ahead_of(name, "Object") && (dflt || !user_defines_beside_main(c, name)) &&
-           !recv_may_lack_kernel(c, recv, name) && !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
+           (!recv_may_lack_kernel(c, recv, name) || (!dflt && blank_slate_guard_takes(c, id, recv, name))) &&
+           !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
   /* (a class or module of the program's named by its constant, `K.send(:format, ...)`: its class side, a singleton
      def, an extended module's or an ancestor's, has no method of the name nor an undef of it (class_side_undef), and Class's chain, or
      Module's, has none by CRuby's tables and the program's methods. Not one below a builtin class, whose singleton
@@ -28227,6 +28229,19 @@ static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm) {
   }
   return 0;
 }
+/* Is every value of the boxed receiver that lacks Kernel's `name` one the emitter raises NoMethodError for before
+   the call (emit_boxed_blank_slate_guard): an instance of BasicObject or of a class below it without a method of the
+   name, an undef of a class with Kernel, or a method_missing? */
+static int blank_slate_guard_takes(Compiler *c, int id, int recv, const char *name) {
+  /* (the guard asks for the send the call was written as) */
+  const char *sent = nt_str(c->nt, id, "sent_by"), *asked = sent && *sent ? sent : name;
+  if (basicobject_own_method(asked) || !is_object_method_name(asked)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if ((class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, name)) && !cls_fact_excludes(c, recv, k) &&
+        !comp_class_is_module(c, &c->classes[k]) && !cplan_blank_slate_lacks(c, id, k, asked, NULL)) return 0;
+  int bk = comp_core_class(c, CORE_BASIC_OBJECT);
+  return bk < 0 || cplan_blank_slate_lacks(c, id, bk, asked, NULL);
+}
 /* See call_plan.h. */
 int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap) {
   int n = 0;
@@ -28271,7 +28286,7 @@ int cplan_send_kernel_io_split(Compiler *c, int id) {
      raises for their instances, cplan_kernel_lacking_classes) */
   int lack[16];
   return (g_kernel_send_default == id || !an_user_defines_method(c, name)) &&
-         cplan_kernel_lacking_classes(c, recv, name, lack, 16) >= 0 &&
+         (cplan_kernel_lacking_classes(c, recv, name, lack, 16) >= 0 || blank_slate_guard_takes(c, id, recv, name)) &&
          !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
 }
 
