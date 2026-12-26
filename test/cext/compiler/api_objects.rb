@@ -24,6 +24,13 @@ class Taker
   def each = (yield 1; yield 2; :done)
 end
 class Other; end
+class Keyed
+  attr_reader :all
+  def initialize(a, b = nil, k: 0) = @all = [a, b, k]
+end
+class Yielder
+  def each = (yield 1, 2; yield 3; yield; :end)
+end
 class Three
   def initialize = (@x = 1; @y = 2; @z = 3)
 end
@@ -86,7 +93,15 @@ class Blocky
 end
 try("call_init") { [O.call_init(Thing, [7]), O.call_init(Thing, []).a, O.call_init(Blocky, [1, 2]).got, O.call_init(Blocky, []) { :block }.got] }
 try("call_init arity") { O.call_init(Thing, [1, 2, 3]) }
+try("call_init_kw") { [O.call_init_kw(Keyed, [5, {k: 7}], true).all, O.call_init_kw(Keyed, [5, {k: 7}], false).all, O.call_init_kw(Keyed, [5, {}], true).all, O.call_init_kw(Keyed, [5], false).all] }
+try("call_init_kw unknown") { O.call_init_kw(Keyed, [5, {z: 7}], true) }
 try("yield_splat") { O.yield_splat([1, 2]) { |a, b| [a, b] } }
+try("yield_block") { out = []; r = O.yield_block([1, 2], :each, []) { |x| out << x }; [out, r] }
+try("yield_block map") { O.yield_block([1, 2], :map, []) { |x| x * 3 } }
+try("yield_block values") { out = []; r = O.yield_block(Yielder.new, :each, []) { |*x| out << x }; [out, r] }
+try("yield_block two") { out = []; O.yield_block(Yielder.new, :each, []) { |x, y| out << [x, y] }; out }
+try("yield_block slices") { out = []; O.yield_block([1, 2, 3], :each_slice, [2]) { |x, y| out << [y, x] }; out }
+try("yield_block pairs") { O.yield_block({a: 1}, :map, []) { |k, v| [v, k] } }
 try("need_block") { O.need_block { |x| x * 2 } }
 begin
   O.need_block

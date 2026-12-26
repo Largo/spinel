@@ -63,8 +63,9 @@ VALUE rb_check_funcall(VALUE v, ID id, int argc, const VALUE *argv) {
 }
 SP_WEAK void rb_obj_call_init(VALUE v, int argc, const VALUE *argv) { CALLVB(v, "initialize", argc, argv, current_block()); }
 SP_WEAK void rb_obj_call_init_kw(VALUE v, int argc, const VALUE *argv, int kw) {
-  (void)kw;
-  rb_obj_call_init(v, argc, argv);
+  if (!kw || argc < 1) { rb_obj_call_init(v, argc, argv); return; }
+  if (current_block()) rb_raise(rb_eNotImpError, "initialize with keywords and a block is not supported");
+  CALLVK(v, "initialize", argc, argv);
 }
 int rb_get_kwargs(VALUE hash, const ID *table, int required, int optional, VALUE *values) {
   const int rest = optional < 0;

@@ -302,7 +302,8 @@ module CextRecord
       # a declaration has no count
       return if args[count].to_a.length > 1 && args[count][0] == "int"
       form = count_form(args[count])
-      @sends << [name, form]
+      forms = tokens[i] == "rb_obj_call_init_kw" ? keyword_forms(form, args[3]) : [form]
+      forms.each { |f| @sends << [name, f] }
       @sends << [name, form + "&"] unless block == false || (block && none?(args[block]))
     end
 

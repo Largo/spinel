@@ -44,6 +44,14 @@ static VALUE t_arity(VALUE self, VALUE obj, VALUE name) {
     return INT2FIX(rb_obj_method_arity(obj, SYM2ID(name)));
 }
 /* new, as a class with an allocator of its own does it */
+static VALUE t_call_init_kw(VALUE self, VALUE klass, VALUE args, VALUE kw) {
+    VALUE v = rb_obj_alloc(klass);
+    rb_obj_call_init_kw(v, (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), RTEST(kw) ? RB_PASS_KEYWORDS : RB_NO_KEYWORDS);
+    return v;
+}
+static VALUE t_yield_block(VALUE self, VALUE v, VALUE name, VALUE args) {
+    return rb_block_call(v, rb_sym2id(name), (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args), rb_yield_block, Qfalse);
+}
 static VALUE t_call_init(VALUE self, VALUE klass, VALUE args) {
     VALUE v = rb_obj_alloc(klass);
     rb_obj_call_init(v, (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args));
@@ -116,7 +124,7 @@ void Init_api_objects(void) {
     DEF(obj_id, 1); DEF(any_to_s, 1); DEF(check_frozen, 1); DEF(error_frozen_object, 1); DEF(error_frozen, 0); DEF(check_arity, 3);
     DEF(to_id, 1); DEF(id2str, 1); DEF(intern_str, 1); DEF(check_id, 1); DEF(check_symbol_cstr, 1);
     DEF(check_funcall, 3); DEF(funcallv_public, 1); DEF(funcallv_private, 1); DEF(funcall_with_block, 2); DEF(funcall_passing_block, 1); DEF(funcallv_kw, 4);
-    DEF(method_boundp, 2); DEF(arity, 2); DEF(need_block, 0); DEF(call_init, 2);
+    DEF(method_boundp, 2); DEF(arity, 2); DEF(need_block, 0); DEF(call_init, 2); DEF(call_init_kw, 3); DEF(yield_block, 3);
     DEF(proc_new, 1); DEF(proc_call_kw, 2); DEF(proc_call_with_block, 3); DEF(get_kwargs, 2); DEF(extract_keywords, 1);
     DEF(const_defined, 2); DEF(ivar_foreach, 1); DEF(kinds, 1); DEF(get_other, 1);
     cCounter = rb_define_class_under(m, "Counter", rb_cObject);
