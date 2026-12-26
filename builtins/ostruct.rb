@@ -3,7 +3,8 @@
 # Spinel__OpenStruct between that class and its builtin (lr_super_at), as it
 # does for Queue (builtins/queue.rb). An instance is an object of the
 # program's with its members in a Hash; #superclass and #ancestors show the
-# builtin.
+# builtin. A program that reopens OpenStruct has this class under that name
+# instead of the builtin (desugar_reopened_ostruct).
 #
 # CRuby gives each member a singleton method, which stands over a method of
 # OpenStruct or Object with the name (`x.method` for a member :method). Here
@@ -95,13 +96,14 @@ class Spinel__OpenStruct
 
   attr_reader :table
 
+  # (an OpenStruct of no subclass is the runtime's own, unless the class has its name)
   def ==(other)
-    return ::OpenStruct.new(@table) == other if other.instance_of?(::OpenStruct)
+    return ::OpenStruct.new(@table) == other if defined?(::Spinel__OpenStruct) && other.instance_of?(::OpenStruct)
     other.is_a?(::OpenStruct) && @table == other.table
   end
 
   def eql?(other)
-    return ::OpenStruct.new(@table).eql?(other) if other.instance_of?(::OpenStruct)
+    return ::OpenStruct.new(@table).eql?(other) if defined?(::Spinel__OpenStruct) && other.instance_of?(::OpenStruct)
     other.is_a?(::OpenStruct) && @table.eql?(other.table)
   end
 

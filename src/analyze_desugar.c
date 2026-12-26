@@ -50675,6 +50675,38 @@ int desugar_class_eval_undefined_guards(Compiler *c) {
   return changed;
 }
 
+/* A program that reopens OpenStruct gets the class of builtins/ostruct.rb for it, which the parser has loaded then
+   (sp_names_reopened), under its name: a class like the program's own, where the runtime's could take no methods. */
+int desugar_reopened_ostruct(Compiler *c) {
+  extern void sp_feature_replace(const char *name, const char *with);   /* spinel_parse.c */
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!sp_feature_required("ostruct")) return 0;
+  const int *par = nt_parents(nt);
+  int n0 = nt->count, reopened = 0, nested = 0, own = -1;
+  /* (a bare name in a class or module, where the program has another OpenStruct nested, may be that one) */
+  for (int pass = 0; pass < 2; pass++) for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int cr = k == NK_ClassNode || k == NK_ModuleNode ? nt_ref(nt, id, "constant_path") : k == NK_DefNode ? nt_ref(nt, id, "receiver")
+           : k == NK_SingletonClassNode ? nt_ref(nt, id, "expression")
+           : nm && is_class_eval_family(nm) && nt_ref(nt, id, "block") >= 0 ? nt_ref(nt, id, "receiver") : -1;
+    if (cr < 0 || !nt_is_const_ref_kind(nt_kind(nt, cr))) continue;
+    const char *cn = nt_str(nt, cr, "name");
+    if (k == NK_ClassNode && sp_streq(cn, "Spinel__OpenStruct")) own = id;
+    if (!sp_streq(cn, "OpenStruct")) continue;
+    int path = nt_kind(nt, cr) == NK_ConstantPathNode, in = 0;
+    if (path && nt_ref(nt, cr, "parent") >= 0) { nested |= pass == 0 && k == NK_ClassNode; continue; }
+    for (int p = par[id]; p >= 0 && !path && !in; p = par[p]) in = nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode;
+    if (pass == 0) nested |= in && (k == NK_ClassNode || k == NK_ModuleNode);
+    else reopened |= !in || !(nested || k == NK_ClassNode || k == NK_ModuleNode);
+  }
+  if (!reopened || own < 0) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id)
+    if (sp_streq(nt_str(nt, id, "name"), "Spinel__OpenStruct")) nt_node_set_str(nt, id, "name", "OpenStruct");
+  sp_feature_replace("ostruct", "ostruct (reopened)");
+  return 1;
+}
+
 /* --ext-class: the table of a class holds methods of fixed positional
    parameters only (ext_method_shape). A method with optional or rest
    parameters gets forwarders of that shape beside it, one for each count

@@ -10101,6 +10101,7 @@ const char *const *object_private_method_names(void);   /* codegen_call.c */
    classes count as values too (classes). */
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int desugar_class_eval_undefined_guards(Compiler *c);   /* analyze_desugar.c */
+int desugar_reopened_ostruct(Compiler *c);   /* analyze_desugar.c */
 static int bam_def_may_reach_builtin(Compiler *c, const char *sym, int classes) {
   for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
     const Scope *sc = &c->scopes[s];
@@ -57438,6 +57439,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
+  AN_STEP_V("desugar_reopened_ostruct", desugar_reopened_ostruct(c));   /* class OpenStruct; def m -> the class of builtins/ostruct.rb, reopened */
   HostStep hs;
   /* class_eval "<text known now>" -> that code, grafted into the body. First,
      so every pass below reads the grafted code as it reads the program's */

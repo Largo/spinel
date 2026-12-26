@@ -833,6 +833,12 @@ way. Spinel does not read the member:
   `to_enum`, which answer as the receiver's other values do (NoMethodError
   where none of them has the method).
 
+A program that reopens OpenStruct (`class OpenStruct`, `class << OpenStruct`,
+`def OpenStruct.m`, `OpenStruct.class_eval`) has the class of
+builtins/ostruct.rb under that name, as a subclass of it does: a member named
+like a method of Object or OpenStruct raises NotImplementedError where it is
+set.
+
 `row[:count]` and `row["class"]` read any member.
 
 ---
