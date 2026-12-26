@@ -1160,8 +1160,8 @@ or an `extend` in the module's body, ahead of the constant. It is not read
 where another module, class or constant shares the module's last name, or where
 a `define_method`, `alias_method`, `remove_method` or `undef_method` with a
 computed name may reach the module's singleton. A file that a branch requires is left out
-when the condition is a `RUBY_ENGINE` or `RUBY_VERSION` comparison; a file that
-a branch guarded by a method call requires is still loaded. A superclass whose
+when the condition is a `RUBY_ENGINE` or `RUBY_VERSION` comparison, or a call
+of a method such a comparison fixes the answer of (below). A superclass whose
 condition is not fixed is refused.
 
 #### A `RUBY_ENGINE` or `RUBY_VERSION` comparison is decided at compile time
@@ -1172,6 +1172,13 @@ A comparison of `RUBY_ENGINE` or `RUBY_VERSION` with a String literal
 when the program is compiled, and the branch a guard rules out is left out of
 the binary. `RUBY_ENGINE` is `"spinel"`. CRuby calls the String method each
 time the comparison runs.
+
+So is a guard that asks a class method whose body is one expression of such
+comparisons (`def self.supported? = RUBY_ENGINE == "ruby"`, also with
+`%w[ruby truffleruby].include?(RUBY_ENGINE)`, `RUBY_PLATFORM.match?`, an `if` or
+a `case`), called without arguments on the constant or on self. It stays a
+run-time call where the program may give the name another method: a second `def`
+of it, an `alias`, a definer or a `prepend` that reaches it.
 
 A gem compares `RUBY_ENGINE` with `"ruby"` to choose between its C extension
 and a stand-in. Where a branch of such an `if`, `unless` or `case` requires an
@@ -1190,8 +1197,9 @@ is an operator), and
 `alias_method(:==, ...)` with the literal name on a receiver that may be
 String. `private :==` or `protected :==` in a reopened core class is such a
 change too: the comparison raises NoMethodError, as in CRuby. Beside a module mixed into a core class by `include` or `extend`
-(`Object.include(M)`), `==` between two Strings is the one comparison replaced:
-the module is behind String in the ancestors.
+(`Object.include(M)`), the operations that are String's own (`==`, `=~`,
+`match?`, `include?`, `start_with?`, `end_with?`, `empty?`) are the ones
+replaced: the module is behind String in the ancestors.
 
 Beside such a module, a call that may write `==` under a name the compiler
 reads later also makes the comparison a run-time call: `define_method`,

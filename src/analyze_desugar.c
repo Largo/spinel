@@ -14823,10 +14823,13 @@ typedef struct {
   unsigned char *def_shadowed;
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
-  int core_mixed;   /* a module is mixed into a core class: String#== is still String's own, every other fold stops */
+  int core_mixed;   /* a module is mixed into a core class: String#== and the other methods of String's own fold, no other one */
   int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
   signed char *class_name_kept;   /* 0 unasked, 1 `class` and `name` are Ruby's own for a literal, -1 not; NULL: not asked here */
+  struct FixedDefs *fixed;   /* the class methods whose answer these constants fix (fixed_defs_find), or NULL */
 } PreNtCtx;
+static int fixed_def_answer(const PreNtCtx *ctx, int id, const char *name, Mv *out);
+static int fixed_words_kept(const PreNtCtx *ctx);
 
 static int pre_nt_is_core_op_owner(const char *nm) {
   return nm && sp_pre_is_core_op_owner(nm, strlen(nm));
@@ -15004,6 +15007,26 @@ static const char *pre_nt_literal_class(NodeTable *nt, int id) {
   }
 }
 
+/* A folded operation that is String's own, ahead of any module mixed in behind it */
+static int pre_nt_string_own_op(const char *op) {
+  return op && (sp_streq(op, "==") || sp_streq(op, "=~") || sp_streq(op, "match?") || sp_streq(op, "include?") ||
+                sp_streq(op, "start_with?") || sp_streq(op, "end_with?") || sp_streq(op, "empty?"));
+}
+
+/* `%w[ruby truffleruby].include?(RUBY_ENGINE)`, `when "ruby", "truffleruby"`: is s among the plain Strings of the
+   list; -1 where it holds another value */
+static int pre_nt_words_include(NodeTable *nt, int node, const char *list, const Mv *s) {
+  int n = 0, hit = 0;
+  const int *el = nt_arr(nt, node, list, &n);
+  if (s->k != MV_STR) return -1;
+  for (int i = 0; i < n; i++) {
+    const char *w = nt_kind(nt, el[i]) == NK_StringNode ? nt_str(nt, el[i], "content") : NULL;
+    if (!w) return -1;
+    hit |= strlen(w) == s->slen && memcmp(w, s->s, s->slen) == 0;
+  }
+  return hit;
+}
+
 static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, Mv *out, int *used_const, int depth) {
   if (id < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -15057,6 +15080,36 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       }
       return 0;
     }
+    /* (the body of a method that is one `if` or `case`: fixed_defs_find. The parser leaves an `if false` of a
+       condition it folded, a `case RUBY_ENGINE`'s too, but folds none where a file may reopen a core method.) */
+    case NK_IfNode: case NK_UnlessNode: {
+      int pred = nt_ref(nt, id, "predicate"), pc = 0; Mv pv;
+      if (!pre_nt_eval(nt, pred, ctx, allow_bare, &pv, &pc, depth + 1)) return 0;
+      pc |= nt_kind(nt, pred) == NK_TrueNode || nt_kind(nt, pred) == NK_FalseNode;
+      int arm = nt_ref(nt, id, mv_truthy(pv) == (k == NK_IfNode) ? "statements" : k == NK_IfNode ? "subsequent" : "else_clause");
+      *used_const |= pc;
+      if (arm < 0) { *out = mv_nil(); return 1; }
+      return pre_nt_eval(nt, arm, ctx, allow_bare, out, used_const, depth + 1);
+    }
+    case NK_ElseNode: {
+      int body = nt_ref(nt, id, "statements");
+      if (body < 0) { *out = mv_nil(); return 1; }
+      return pre_nt_eval(nt, body, ctx, allow_bare, out, used_const, depth + 1);
+    }
+    case NK_CaseNode: {
+      int pred = nt_ref(nt, id, "predicate"), arm = nt_ref(nt, id, "else_clause"), pc = 0, cn = 0; Mv pv;
+      if (ctx->core_ops_reopened) return 0;   /* (String#===) */
+      if (pred < 0 || !pre_nt_eval(nt, pred, ctx, allow_bare, &pv, &pc, depth + 1) || pv.k != MV_STR) return 0;
+      const int *cc = nt_arr(nt, id, "conditions", &cn);
+      for (int i = 0, met = 0; i < cn && !met; i++) {
+        met = nt_kind(nt, cc[i]) == NK_WhenNode ? pre_nt_words_include(nt, cc[i], "conditions", &pv) : -1;
+        if (met < 0) return 0;
+        if (met) arm = nt_ref(nt, cc[i], "statements");
+      }
+      *used_const |= pc;
+      if (arm < 0) { *out = mv_nil(); return 1; }
+      return pre_nt_eval(nt, arm, ctx, allow_bare, out, used_const, depth + 1);
+    }
     case NK_AndNode: case NK_OrNode: {
       int lc = 0; Mv lv;
       if (!pre_nt_eval(nt, nt_ref(nt, id, "left"), ctx, allow_bare, &lv, &lc, depth + 1)) return 0;
@@ -15093,11 +15146,21 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
           return 1;
         }
       }
-      if (ctx->core_mixed && !(op && sp_streq(op, "=="))) return 0;
+      if (op && ctx->fixed && nac == 0 && !nt_safe_nav(nt, id) && fixed_def_answer(ctx, id, op, out)) { *used_const = 1; return 1; }
+      if (ctx->core_mixed && !pre_nt_string_own_op(op)) return 0;
       int recv = nt_ref(nt, id, "receiver");
       int ac = 0; const int *av = call_args(nt, id, &ac);
       int snav = nt_safe_nav(nt, id);
       if (!op || recv < 0) return 0;
+      if (!snav && ac == 1 && ctx->fixed && sp_streq(op, "include?") && nt_kind(nt, recv) == NK_ArrayNode) {
+        int rc = 0; Mv sv;
+        if (!pre_nt_eval(nt, av[0], ctx, allow_bare, &sv, &rc, depth + 1)) return 0;
+        int hit = fixed_words_kept(ctx) ? pre_nt_words_include(nt, recv, "elements", &sv) : -1;
+        if (hit < 0) return 0;
+        *used_const |= rc;
+        *out = (Mv){ .k = hit ? MV_TRUE : MV_FALSE };
+        return 1;
+      }
       /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
       if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
           pre_nt_is_rbconfig_config(nt, recv, allow_bare)) {
@@ -15115,6 +15178,7 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
         if (re < 0) return 0;
         if (!sp_streq(op, "match?") && (!ctx->match_hot || ctx->match_hot[id])) return 0;
         int rc = 0; Mv sv;
+        if (ctx->core_mixed && re == recv) return 0;   /* (Regexp's) */
         if (!pre_nt_eval(nt, re == av[0] ? recv : av[0], ctx, allow_bare, &sv, &rc, depth + 1)) return 0;
         const char *src = nt_str(nt, re, "unescaped");
         if (!src || !sp_pre_eval_regexp_match(&sv, src, strlen(src), (nt_int(nt, re, "flags", 0) & NT_RE_IGNORE_CASE) != 0, op, out))
@@ -15141,6 +15205,7 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       int rc = 0; Mv rv;
       if (!pre_nt_eval(nt, recv, ctx, allow_bare, &rv, &rc, depth + 1)) return 0;
       if (snav && rv.k == MV_NIL) return 0;
+      if (ctx->core_mixed && rv.k != MV_STR) return 0;
       if (ac == 0) {
         if (!sp_pre_is_folded_op(op) || !mv_call(op, rv, 0, mv_undef(), out)) return 0;
         *used_const |= rc;
@@ -16500,6 +16565,239 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
   return changed;
 }
 
+/* ---- a condition that asks a class method ----
+   `if Fast.supported?` with `def self.supported? = RUBY_ENGINE == "ruby"`: a gem asks the question in one place and
+   guards with its answer, so the method's fixed answer folds the guards as the question written there would. Only a
+   class method without parameters whose body is one expression these constants fix (pre_nt_eval), and which has no other
+   version on the class it is called on. */
+typedef struct { const char *name; char *path; int def, sound; Mv v; } FixedDef;   /* sound: 0 not asked, 1 yes, -1 no */
+typedef struct FixedDefs {
+  Compiler *c;
+  EngineAbsIx *ix;
+  FixedDef *e; int n, cap;
+  signed char words;   /* fixed_words_kept: 0 not asked, 1 yes, -1 no */
+} FixedDefs;
+
+/* Is Array#include? the builtin one? */
+static int fixed_words_kept(const PreNtCtx *ctx) {
+  FixedDefs *fx = ctx->fixed;
+  NodeTable *nt = (NodeTable *)fx->c->nt;
+  if (fx->words) return fx->words > 0;
+  int kept = 1;
+  for (int id = 0; id < nt->count && kept; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (nt_is_class_or_mod_kind(k)) {
+      const char *cn = class_def_name(nt, id);
+      if (!cn || (!sp_streq(cn, "Array") && !sp_streq(cn, "Enumerable"))) continue;
+      int n = 0; const int *st = nt_arr(nt, nt_ref(nt, id, "body"), "body", &n);
+      for (int i = 0; i < n && kept; i++)
+        kept = !pre_nt_body_redefines_op(nt, st[i], 0) &&
+               !(nt_kind(nt, st[i]) == NK_CallNode && nt_str(nt, st[i], "name") && sp_streq(nt_str(nt, st[i], "name"), "prepend"));
+    }
+    else if (k == NK_CallNode) {
+      /* (`Array.prepend(M)`, `Array.class_eval { def include? }`, `refine Array do`) */
+      const char *cn = nt_str(nt, id, "name"), *rn = pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1);
+      int ac = 0; const int *av = call_args(nt, id, &ac);
+      if (cn && sp_streq(cn, "refine") && ac == 1) rn = pre_nt_const_name(nt, av[0], 1);
+      else if (!cn || !(sp_streq(cn, "prepend") || sp_streq(cn, "class_eval") || sp_streq(cn, "class_exec") || sp_streq(cn, "module_eval") ||
+                        is_send_family(cn) || is_define_method_name(cn) || sp_streq(cn, "alias_method") || sp_streq(cn, "undef_method") ||
+                        sp_streq(cn, "remove_method"))) continue;
+      kept = !(rn && (sp_streq(rn, "Array") || sp_streq(rn, "Enumerable")));
+    }
+  }
+  fx->words = kept ? 1 : -1;
+  return kept;
+}
+
+/* Puts the names of constant reference x ahead of the path in buf: 2 for one from the root (`::A::B`), 0 where the
+   text does not spell it or there is no room */
+static int fixed_path_put(NodeTable *nt, int x, char *buf, size_t cap) {
+  for (; x >= 0; x = nt_ref(nt, x, "parent")) {
+    const char *w = nt_is_const_ref_kind(nt_kind(nt, x)) ? nt_str(nt, x, "name") : NULL;
+    size_t wl = w ? strlen(w) : 0, bl = strlen(buf);
+    if (!w || wl + bl + 3 > cap) return 0;
+    memmove(buf + wl + (bl ? 2 : 0), buf, bl + 1);
+    memcpy(buf, w, wl);
+    if (bl) memcpy(buf + wl, "::", 2);
+    if (nt_kind(nt, x) == NK_ConstantReadNode) return 1;
+  }
+  return 2;
+}
+/* The Ruby path of the body node id stands in ("" at the top level), malloc'd; NULL where the text does not tell (in a
+   block, in a class of another object). *def: the def around it, -1 for none; *sg: is that def, or id itself, in a
+   `class << self`; *mod: is the body a module's. */
+static char *fixed_frame_path(NodeTable *nt, int id, int *def, int *sg, int *mod) {
+  const int *par = nt_parents(nt);
+  char buf[512] = "";
+  int d = -1, inside = 0, s = 0, m = 0;
+  for (int p = id < nt->par_cap ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return NULL;
+    if (k == NK_DefNode) {
+      if (d >= 0 || inside || s) return NULL;
+      d = p;
+    }
+    else if (k == NK_SingletonClassNode) {
+      int x = nt_ref(nt, p, "expression");
+      if (s || inside || x < 0 || nt_kind(nt, x) != NK_SelfNode) return NULL;
+      s = 1;
+    }
+    else if (nt_is_class_or_mod_kind(k)) {
+      int put = fixed_path_put(nt, nt_ref(nt, p, "constant_path"), buf, sizeof buf);
+      if (!put) return NULL;
+      if (!inside) m = k == NK_ModuleNode;
+      inside = 1;
+      if (put == 2) break;
+    }
+  }
+  *def = d; *sg = s; *mod = m;
+  return sp_xstrdup(buf);
+}
+/* ...and the class or module of the program that constant reference ref names, by the text: the innermost body around it
+   that opens one of the name; NULL where a value may hold it, or a class's ancestors be asked first */
+static char *fixed_const_path(NodeTable *nt, int ref, EngineAbsIx *ix) {
+  char want[512] = "", got[1024];
+  int d, sg, mod, put = fixed_path_put(nt, ref, want, sizeof want), root = put == 2;
+  if (!put) return NULL;
+  for (int x = ref; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
+    if (engine_const_may_alias(nt, nt_str(nt, x, "name"), ix)) return NULL;
+  char *in = root ? sp_xstrdup("") : fixed_frame_path(nt, ref, &d, &sg, &mod);
+  if (!in) return NULL;
+  size_t first = strcspn(want, ":");
+  for (size_t n = strlen(in); ; ) {
+    snprintf(got, sizeof got, "%.*s%s%s", (int)n, in, n ? "::" : "", want);
+    size_t fl = n + (n ? 2 : 0) + first;   /* (the first name decides the scope) */
+    int hit = 0, other = 0, whole = 0;
+    static const NodeKind HK[] = { NK_ClassNode, NK_ModuleNode };
+    for (int k = 0; k < 2; k++)
+      NT_FOREACH_KIND(nt, HK[k], h) {
+        int cp = nt_ref(nt, h, "constant_path");
+        char *hp = cp >= 0 ? fixed_frame_path(nt, cp, &d, &sg, &mod) : NULL;
+        if (!hp) continue;
+        int is_first = strncmp(hp, got, fl) == 0 && !hp[fl];
+        hit |= is_first;
+        whole |= sp_streq(hp, got);
+        const char *l = strrchr(hp, ':');
+        other |= !is_first && strlen(l ? l + 1 : hp) == first && strncmp(l ? l + 1 : hp, want, first) == 0;
+        free(hp);
+      }
+    if (hit) { free(in); return whole && (n || root || !other) ? sp_xstrdup(got) : NULL; }
+    if (!n) { free(in); return NULL; }
+    while (n && in[n - 1] != ':') n--;
+    if (n) n -= 2;
+  }
+}
+/* Is def f the one method of its name its class object answers with: no other def, alias or definer in reach of it? */
+static int fixed_def_sound(NodeTable *nt, const FixedDef *f, EngineAbsIx *ix) {
+  const int *par = nt_parents(nt);
+  int d, sg, mod, inst = 0;
+  /* (a statement of the body, under no condition) */
+  int st = par[f->def], top = st >= 0 ? par[st] : -1;
+  if (top >= 0 && nt_kind(nt, top) == NK_SingletonClassNode) { st = par[top]; top = st >= 0 ? par[st] : -1; }
+  if (top < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, top))) return 0;
+  for (int i = ani_first(&ix->defs, f->name); i < ix->defs.n && sp_streq(ix->defs.e[i].name, f->name); i++) {
+    if (ix->defs.e[i].v == f->def) continue;
+    char *p = fixed_frame_path(nt, ix->defs.e[i].v, &d, &sg, &mod);
+    int same = !p || sp_streq(p, f->path);
+    free(p);
+    if (same) return 0;
+    inst |= !sg;
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || id == f->def || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), f->name)) continue;
+    char *p = nt_kind(nt, r) == NK_SelfNode ? fixed_frame_path(nt, id, &d, &sg, &mod) :
+              nt_is_const_ref_kind(nt_kind(nt, r)) ? fixed_const_path(nt, r, ix) : NULL;
+    int same = !p || sp_streq(p, f->path);
+    free(p);
+    if (same) return 0;
+  }
+  /* (undef, alias, private_class_method, define_singleton_method, ...) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (nt_str(nt, id, "value") && sp_streq(nt_str(nt, id, "value"), f->name)) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, id) if (nt_str(nt, id, "content") && sp_streq(nt_str(nt, id, "content"), f->name)) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int via = 0, ac = 0;
+    const char *cn = call_sent_name(nt, id, &via);
+    /* (a prepend to a singleton class puts the instance methods of a module ahead) */
+    int one = cn && sp_streq(cn, "define_singleton_method"), any = cn && is_define_method_name(cn), pre = inst && cn && sp_streq(cn, "prepend");
+    if (!one && !any && !pre) continue;
+    const int *av = call_args(nt, id, &ac);
+    if (!pre && ac > via && vis_arg_name(nt, av[via])) continue;   /* (a literal name, asked above) */
+    /* the object whose singleton class it is on: `x.define_singleton_method`, `x.singleton_class.define_method`,
+       `class << x; define_method`; self for none */
+    int r = nt_ref(nt, id, "receiver"), on = one;
+    if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "singleton_class")) {
+      on = 1;
+      r = nt_ref(nt, r, "receiver");
+    }
+    for (int p = par[id]; p >= 0 && !on; p = par[p])
+      if (nt_kind(nt, p) == NK_SingletonClassNode) { on = 1; r = nt_ref(nt, p, "expression"); }
+    if (!on) continue;
+    if (pre) return 0;
+    NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_SelfNode;
+    char *p = rk == NK_SelfNode ? fixed_frame_path(nt, id, &d, &sg, &mod) : nt_is_const_ref_kind(rk) ? fixed_const_path(nt, r, ix) : NULL;
+    int same = p ? sp_streq(p, f->path)
+             /* (another object's method, under a name from a list: no list holds this one, which no literal and no
+                instance method spells) */
+             : rk == NK_SelfNode || nt_is_const_ref_kind(rk) || inst || ac <= via || nt_kind(nt, av[via]) != NK_LocalVariableReadNode;
+    free(p);
+    if (same) return 0;
+  }
+  return 1;
+}
+
+static int fixed_def_answer(const PreNtCtx *ctx, int id, const char *name, Mv *out) {
+  FixedDefs *fx = ctx->fixed;
+  NodeTable *nt = (NodeTable *)fx->c->nt;
+  char *path = NULL;
+  int asked = 0, hit = 0;
+  for (int i = 0; i < fx->n && !hit; i++) {
+    FixedDef *f = &fx->e[i];
+    if (!sp_streq(f->name, name)) continue;
+    if (!asked) {
+      int r = nt_ref(nt, id, "receiver"), d = -1, sg = 0, mod = 0;
+      asked = 1;
+      if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) path = fixed_const_path(nt, r, fx->ix);
+      else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+        path = fixed_frame_path(nt, id, &d, &sg, &mod);
+        /* (self is the module in its body and in its own methods; a class's may run on a class below it) */
+        int dr = d >= 0 ? nt_ref(nt, d, "receiver") : -1;
+        if (path && !(mod && (d < 0 ? !sg : sg ? dr < 0 : dr >= 0 && nt_kind(nt, dr) == NK_SelfNode))) { free(path); path = NULL; }
+      }
+    }
+    if (!path || !sp_streq(path, f->path)) continue;
+    if (!f->sound) f->sound = fixed_def_sound(nt, f, fx->ix) ? 1 : -1;
+    /* (a method's body runs after the load has made both, in a program that gets there) */
+    if (f->sound > 0 && (elab_in_method_body(fx->c, id) || elab_order(fx->c, f->def, id) != PROG_AFTER)) { *out = f->v; hit = 1; }
+  }
+  free(path);
+  return hit;
+}
+
+/* The methods, those that ask another one included */
+static void fixed_defs_find(NodeTable *nt, int n0, PreNtCtx *ctx, const unsigned char *in_bo) {
+  FixedDefs *fx = ctx->fixed;
+  for (int round = 0, more = 1; more && round < 4; round++) {
+    more = 0;
+    for (int id = 0; id < n0; id++) {
+      if (nt_kind(nt, id) != NK_DefNode || in_bo[id] || nt_ref(nt, id, "parameters") >= 0) continue;
+      int body = nt_ref(nt, id, "body"), used = 0, known = 0;
+      const char *nm = nt_str(nt, id, "name");
+      Mv v;
+      if (!nm || body < 0 || nt_kind(nt, body) != NK_StatementsNode || !pre_nt_eval(nt, body, ctx, 1, &v, &used, 0) || !used) continue;
+      for (int i = 0; i < fx->n && !known; i++) known = fx->e[i].def == id;
+      if (known) continue;
+      int d, sg, mod, r = nt_ref(nt, id, "receiver");
+      char *path = fixed_frame_path(nt, id, &d, &sg, &mod);
+      if (!path || !*path || d >= 0 || (r < 0 ? !sg : sg || nt_kind(nt, r) != NK_SelfNode)) { free(path); continue; }
+      engine_abs_ix_ensure(fx->c, fx->ix);
+      SP_VEC_ENSURE(fx->e, fx->cap, fx->n + 1, 8);
+      fx->e[fx->n++] = (FixedDef){ nm, path, id, 0, v };
+      more = 1;
+    }
+  }
+}
+
 int desugar_engine_branches(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -16538,7 +16836,6 @@ int desugar_engine_branches(Compiler *c) {
   for (int id = 0; id < n0; id++)
     if ((nt_is_cond_kind(nt_kind(nt, id))) && !in_pat[id])
       changed |= engine_absent_fold(c, nt_ref(nt, id, "predicate"), id, &abs_ix);
-  engine_abs_ix_free(&abs_ix);
   elab_hold(c, 0);
   /* `if false; def m ... end; end`: a condition its literals fix defines
      the method only on its live branch, as CRuby runs the body */
@@ -16580,6 +16877,10 @@ int desugar_engine_branches(Compiler *c) {
     nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
+  FixedDefs fixed = { c, &abs_ix, NULL, 0, 0, 0 };
+  pctx.fixed = &fixed;
+  elab_hold(c, 1);
+  fixed_defs_find(nt, n0, &pctx, in_bo);
   /* Evaluate composite constant predicates in if/unless/ternary/modifier guards
      (RUBY_PLATFORM, RUBY_ENGINE, RUBY_VERSION, -D NAME, defined?, !, &&, ||,
      include?, start_with?, end_with?, ==, !=, <, <=, >, >=). */
@@ -16598,6 +16899,11 @@ int desugar_engine_branches(Compiler *c) {
     nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
+  elab_hold(c, 0);
+  for (int i = 0; i < fixed.n; i++) free(fixed.e[i].path);
+  free(fixed.e);
+  engine_abs_ix_free(&abs_ix);
+  pctx.fixed = NULL;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
