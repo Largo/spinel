@@ -9217,6 +9217,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     }
     /* (each_line's, which an IO answers as well: desugar_lines_wait) */
     int el = sp_streq(rn, "each_line");
+    if (el || sp_streq(rn, "each_char")) nt_node_set_str(nt, recv, "written_name", el ? "each_line" : "each_char");   /* (a nil receiver's NoMethodError names it) */
     nt_node_set_str(nt, recv, "name",
                     sp_streq(rn, "each_char") ? "chars" :
                     el ? "lines" :
@@ -9266,6 +9267,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
             sp_streq(nm, "sum") || sp_streq(nm, "each_with_index") ||
             sp_streq(nm, "partition") || sp_streq(nm, "group_by"))) {
     int el = sp_streq(rn, "each_line");
+    nt_node_set_str(nt, recv, "written_name", el ? "each_line" : "each_char");
     nt_node_set_str(nt, recv, "name", el ? "lines" : "chars");
     if (el) nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
   }

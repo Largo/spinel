@@ -17262,7 +17262,8 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
 static void emit_poly_str_array_call(Compiler *c, int id, int recv, const char *fn, const char *name,
                                      TyKind at, Buf *b) {
   Buf eb; memset(&eb, 0, sizeof eb);
-  buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", name);
+  const char *wn = nt_str(c->nt, id, "written_name");   /* (each_char and each_line read as the array) */
+  buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", wn ? wn : name);
   if (repr_as_ty(c, id) == TY_POLY) emit_boxed_text(c, at, eb.p, b);
   else buf_puts(b, eb.p);
   free(eb.p);
