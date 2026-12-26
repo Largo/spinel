@@ -396,6 +396,27 @@ static VALUE sent(VALUE v,ID id) {
     for (int i=0;defines[i];i++) if (!strcmp(name,defines[i])) refuse(name,"a send that defines something is not supported during Init");
     return opaque();
 }
+/* A String constant of the program: its text is known only where the program
+ * runs, and Init reads an empty String here. What Init defines may not depend
+ * on the text; the bridge compares every name it binds with the recorded one. */
+static int program_constant(VALUE v) { return !SPECIAL_CONST_P(v) && node(v,"rb_const_get")->module==-1; }
+static Node *string_node(VALUE v,const char *api) {
+    Node *n=SPECIAL_CONST_P(v) ? NULL : node(v,api);
+    if (!n || (!program_constant(v) && (n->name || n->opaque || !n->bytes))) DENIED(api);
+    return n;
+}
+char *sp_cext_string_ptr(VALUE v) { Node *n=string_node(v,"RSTRING_PTR"); return n->bytes ? n->bytes : (n->bytes=alloc(1)); }
+long sp_cext_string_len(VALUE v) { return (long)string_node(v,"RSTRING_LEN")->length; }
+VALUE sp_cext_string_value(volatile VALUE *v) { string_node(*v,"StringValue"); return *v; }
+char *sp_cext_string_value_cstr(volatile VALUE *v) { string_node(*v,"StringValueCStr"); return sp_cext_string_ptr(*v); }
+char *sp_cext_string_cstr(VALUE v) { return sp_cext_string_value_cstr(&v); }
+int rb_type(VALUE v) {
+    if (FIXNUM_P(v)) return T_FIXNUM;
+    if (SPECIAL_CONST_P(v)) DENIED("rb_type");
+    string_node(v,"rb_type");
+    return T_STRING;
+}
+void rb_check_type(VALUE v,int t) { if (t!=T_STRING) DENIED("Check_Type"); string_node(v,"Check_Type"); }
 /* require: a line of the declarations, so the program has the library before Init runs in it */
 VALUE rb_require(const char *name) { event("require",rb_cObject); field("name",name); end(); return Qtrue; }
 VALUE rb_singleton_class(VALUE v) {
@@ -502,8 +523,6 @@ VALUE rb_gc_location(VALUE v) { (void)v;DENIED("rb_gc_location"); }
 void *rb_check_typeddata(VALUE v,const rb_data_type_t *t) { (void)v;(void)t;DENIED("TypedData_Get_Struct"); }
 void *sp_cext_data_ptr(VALUE v) { (void)v;DENIED("DATA_PTR"); }
 const rb_data_type_t *sp_cext_data_type(VALUE v) { (void)v;DENIED("RTYPEDDATA_TYPE"); }
-char *sp_cext_string_ptr(VALUE v) { (void)v;DENIED("RSTRING_PTR"); }
-long sp_cext_string_len(VALUE v) { (void)v;DENIED("RSTRING_LEN"); }
 VALUE rb_str_cat(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED("rb_str_cat"); }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_str_cat_cstr"); }
 VALUE rb_str_resize(VALUE v,long n) { (void)v;(void)n;DENIED("rb_str_resize"); }
@@ -520,7 +539,6 @@ unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *n,rb_encoding
 VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_check_convert_type"); }
 VALUE sp_cext_obj_as_string(VALUE v,VALUE c) { (void)v;(void)c;DENIED("rb_obj_as_string"); }
 void rb_error_arity(int a,int mn,int mx) { (void)a;(void)mn;(void)mx;DENIED("rb_error_arity"); }
-char *sp_cext_string_cstr(VALUE v) { (void)v;DENIED("StringValueCStr"); }
 void ruby_xfree(void *p) { free(p); }
 void rb_fd_init(rb_fdset_t *s) { (void)s;DENIED("rb_fd_init"); }
 void rb_fd_term(rb_fdset_t *s) { (void)s;DENIED("rb_fd_term"); }
@@ -532,8 +550,6 @@ int rb_enc_str_coderange(VALUE v) { (void)v;DENIED("rb_enc_str_coderange"); }
 int rb_num2int(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2INT"); return (int)FIX2LONG(v); }
 long rb_num2long(VALUE v) { if (!FIXNUM_P(v)) DENIED("NUM2LONG"); return (long)FIX2LONG(v); }
 const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
-void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
-int rb_type(VALUE v) { (void)v;DENIED("rb_type"); }
 VALUE rb_ary_pop(VALUE v) { (void)v;DENIED("rb_ary_pop"); }
 VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }

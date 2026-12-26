@@ -29,12 +29,16 @@ module CextRecord
   # (clang's bcmp for a memcmp tested against zero, gcc's stpcpy for a strcpy
   # whose end is used, Darwin's bzero and memset_pattern for a fill loop); one
   # only some C libraries have is a library's own elsewhere (`libs:`).
+  # What an Init asks of its own process (geteuid and the like) is a number it
+  # keeps: the program asks again, and refuses definitions other than these.
   LIBC = [*%w[malloc calloc realloc free memcpy memmove memset memcmp strlen
             strcmp strncmp strcpy strncpy strcat strchr strrchr strstr
             __stack_chk_fail __stack_chk_guard __memcpy_chk __memmove_chk
             __memset_chk __strcpy_chk __strncpy_chk __strcat_chk
             __chkstk_darwin
-            bcmp bzero stpcpy __stpcpy_chk],
+            bcmp bzero stpcpy __stpcpy_chk
+            snprintf __snprintf_chk
+            getuid geteuid getgid getegid getpagesize sysconf umask],
           *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
           *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
   # Data an Init may name: the C library's own, which decides nothing it

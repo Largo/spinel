@@ -255,14 +255,22 @@ VALUE sp_cext_struct_get(VALUE value, int index) {
     VALUE at = INT2FIX(index);
     return rb_funcallv(value, rb_intern("[]"), 1, &at);
 }
-static void bind_function(VALUE (*fn)(ANYARGS)) {
+/* A method and a constant get their value by the order Init binds them in,
+ * so Init has to take the path it took in the recorder. */
+static void check_recorded(const char *what,const char *name,const char *const *names,size_t at) {
+    const char *recorded=names ? names[at] : name;
+    if(name==recorded || (name && recorded && !strcmp(name,recorded)))return;
+    rb_raise(rb_eRuntimeError,"C extension Init defined the %s %s where its recorder saw %s",what,name ? name : "allocator",recorded ? recorded : "allocator");
+}
+static void bind_function(const char *name,VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");
+    check_recorded("method", name, binding->function_names, next_function);
     binding->functions[next_function++] = fn;
 }
 static void define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity,int singleton,int visibility) {
     if(sp_cext_live)sp_cext_live->define_method(owner,name,fn,arity,singleton,visibility);
-    else bind_function(fn);
+    else bind_function(name,fn);
 }
 void rb_define_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PUBLIC); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PRIVATE); }
@@ -271,7 +279,7 @@ void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a)
 void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_private_method(o,n,f,a);rb_define_singleton_method(o,n,f,a); }
 void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) {
     if(sp_cext_live)sp_cext_live->define_alloc(o,fn);
-    else bind_function((VALUE (*)(ANYARGS))fn);
+    else bind_function(NULL,(VALUE (*)(ANYARGS))fn);
 }
 /* in a compiled program the recorder's declarations made these already */
 void rb_define_alias(VALUE o,const char *n,const char *old) { if(sp_cext_live)sp_cext_live->define_alias(o,n,old); }
@@ -301,6 +309,7 @@ int sp_cext_const_defined_in_init(VALUE outer,const char *name) {
 void rb_define_const(VALUE o,const char *n,VALUE v) {
     if(sp_cext_live) { sp_cext_live->const_set(o,n,v);return; }
     if(!binding || next_constant>=binding->constant_count)sp_raise_cls("RuntimeError","C constant definitions outside Init are unsupported");
+    check_recorded("constant",n,binding->constant_names,next_constant);
     char *full=qualified(o,n);init_path(full,(long)next_constant);free(full);
     binding->constants[next_constant]=v;
     VALUE *address=&binding->constants[next_constant++];

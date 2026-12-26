@@ -208,21 +208,21 @@ Dir.mktmpdir do |tmp|
     static VALUE two(VALUE self) { return INT2FIX(2); }
     void Init_shifted(void) {
       VALUE m = rb_define_module("Shifted");
-    #ifndef SP_CEXT_INLINE
       rb_define_singleton_method(m, "one", one, 0);
-    #endif
+    #ifndef SP_CEXT_INLINE
       rb_define_singleton_method(m, "two", two, 0);
+    #endif
     }
   C
   archive = File.join(tmp, 'shifted.a')
   CextRecord.record(name: 'shifted', init: 'Init_shifted', sources: [source], output: File.join(tmp, 'shifted.json'),
     declarations: File.join(tmp, 'shifted.rb'), object_archive: archive)
-  File.write(File.join(tmp, 'program.rb'), "require_relative 'shifted'\np Shifted.two\n")
+  File.write(File.join(tmp, 'program.rb'), "require_relative 'shifted'\np Shifted.one\n")
   command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, '-o', File.join(tmp, 'program'))
   out, err, status = Open3.capture3(File.join(tmp, 'program'))
   inline = CextRecord.ship_defines(CextRecord.runtime_symbols(false)).include?('-DSP_CEXT_INLINE')
   refused = !status.success? && out.empty? && err.include?('C extension Init defined 1 methods and 0 constants, its recorder saw 2 and 0')
-  raise "an Init that registers less than its recorder saw: #{out}#{err}" unless inline ? refused : out == "2\n"
+  raise "an Init that registers less than its recorder saw: #{out}#{err}" unless inline ? refused : out == "1\n"
 end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'
 cruby_oracle('warnings') do |tmp, archive|
@@ -248,4 +248,13 @@ cruby_oracle('warnings') do |tmp, archive|
   end
 end
 cruby_oracle('init_values')
+# A name that Init takes from the program's own String is none the recorder saw
+cruby_oracle('init_reads') do |tmp, archive|
+  program = File.join(tmp, 'renamed')
+  File.write(program + '.rb', File.read(File.join(tmp, 'program.rb')).sub('NAME = "init"', 'NAME = "renamed"'))
+  command(File.join(ROOT, 'bin/spinel'), program + '.rb', '--link', archive, '-o', program)
+  _, err, status = Open3.capture3(program)
+  message = 'C extension Init defined the method named where its recorder saw short'
+  raise "a method the recorder did not see: #{err}" if status.success? || !err.include?(message)
+end
 cruby_oracle('program_modules')
