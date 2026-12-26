@@ -58843,6 +58843,7 @@ int an_def_value_used(const NodeTable *nt, const int *par, int v) {
 /* Ahead of the fixpoint: intern the symbol literals and Proc#parameters names, apply the --rbs seeds, freeze the method-lookup index, compute the reachable and instantiated classes (analyze_program's steps, in their order) */
 static void an_phase_pre_fixpoint(Compiler *c) {
   const int *par = comp_parent_map(c);
+  if (c->n_cext_extensions) cext_place_operator_symbols(c);
   /* intern every symbol literal so codegen can emit the id table */
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);

@@ -88,7 +88,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
+def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name, libs: nil)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     recorded = File.join(ROOT, "test/cext/compiler/#{program}.rb.expected")
@@ -97,7 +97,7 @@ def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
     machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
     CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
       output: File.join(tmp, "#{name}.json"), declarations: File.join(tmp, "#{name}.rb"),
-      object_archive: archive)
+      object_archive: archive, libs: libs)
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
     command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), *options, '-o', exe)
@@ -258,3 +258,4 @@ cruby_oracle('init_reads') do |tmp, archive|
   raise "a method the recorder did not see: #{err}" if status.success? || !err.include?(message)
 end
 cruby_oracle('program_modules')
+cruby_oracle('operator_ids')
