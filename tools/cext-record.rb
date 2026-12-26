@@ -57,7 +57,8 @@ module CextRecord
   # What the inline accessors read of the runtime besides the API's functions.
   INLINE_IMPORTS = %w[sp_cext_data_classes sp_cext_immediate_class].freeze
   # Match C tokens after preprocessing, not source-text strings/comments.
-  TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*|[^\s]/m
+  # (1'000 is one number of C++)
+  TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9]*|(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:'[0-9a-fA-F]+)*[uUlL]*|[^\s]/m
   module_function
 
   def command(*args)
@@ -429,6 +430,11 @@ module CextRecord
   end
 
   ASSEMBLY = %w[.S .s].freeze
+  CXX = %w[.cc .cxx .cpp].freeze
+  # The C++ runtime, which an Init in C++ calls for real in the recorder: its containers, exceptions and the language's
+  # own support, and not what reads a file, a clock or a random source or starts a thread.
+  CXX_RUNTIME = /\A(?:_ZN?K?S[tabsiod]|_ZNK?St|_ZT[VTIS](?:S|N?St|N10__cxxabiv1|[a-zPK]+\z)|_Zn[aw]|_Zd[al]|__cxa_|__gxx_|__dynamic_cast\z|_Unwind_|__dso_handle\z|__once_proxy\z)/
+  CXX_WORLD = /filebuf|[io]?fstream|random_device|chrono|filesystem|thread/
   # Ruby's C API and the bridge's: an assembly source calling these would hide the call from the scanner.
   RUBY_API = /\A(?:rb_|ruby_|sp_|onig)/
 
@@ -436,13 +442,61 @@ module CextRecord
     ASSEMBLY.include?(File.extname(path))
   end
 
-  def source?(path)
-    File.file?(path) && (File.extname(path) == '.c' || assembly?(path))
+  def cxx?(path)
+    CXX.include?(File.extname(path))
   end
 
-  # Not C's -std for an assembly source: the assembler-with-cpp driver rejects it.
-  def source_flags(path, flags)
-    assembly?(path) ? flags.reject { |flag| flag.start_with?('-std=') } : flags
+  def source?(path)
+    File.file?(path) && (File.extname(path) == '.c' || cxx?(path) || assembly?(path))
+  end
+
+  # The C++ compiler that comes with a C compiler: g++-13 of gcc-13, zig c++ of zig cc. CXX names another.
+  def cxx_compiler(compiler)
+    named = Shellwords.split(ENV.fetch('CXX', ''))
+    return named unless named.empty?
+    words = compiler.dup
+    at = words.length - 1
+    at -= 1 while at > 0 && !words[at].match?(/(?:gcc|clang|cc)(?:-[0-9.]+)?(?:\.exe)?\z/)
+    words[at] = words[at].sub(/(?:gcc|clang|cc)(?=(?:-[0-9.]+)?(?:\.exe)?\z)/) { |name| {'gcc' => 'g++', 'clang' => 'clang++'}.fetch(name, 'c++') }
+    words
+  end
+
+  # What compiles a source, up to its -c and -o. C's -std is for a C source alone: the assembler-with-cpp driver
+  # rejects it.
+  def compile_with(compiler, path, flags, cflags, cxxflags)
+    return [*cxx_compiler(compiler), *flags, *(cxxflags || c_std_less(cflags))] if cxx?(path)
+    return [*compiler, *flags, *c_std_less(cflags)] if assembly?(path)
+    [*compiler, C_STD, *flags, *cflags]
+  end
+
+  def c_std_less(flags)
+    flags.reject { |flag| flag.start_with?('-std=') }
+  end
+
+  # The libraries a program links an extension's objects with: C++ ones need the C++ runtime, which cc does not add.
+  def link_libs(sources, libs)
+    return libs unless sources.any? { |path| cxx?(path) }
+    libs | [RUBY_PLATFORM.match?(/darwin|bsd/) ? '-lc++' : '-lstdc++']
+  end
+
+  # C++'s raw string literals as plain ones, which TOKEN reads
+  def plain_strings(text)
+    text.gsub(/(?<![A-Za-z0-9_"])(?:u8|[uUL])?R"([^()\\\s]*)\((.*?)\)\1"/m) { '"' + $2.gsub(/["\\]/) { |c| "\\" + c }.gsub("\n", "\\n") + '"' }
+  end
+
+  # A mangled name of data: a vtable, type information, a guard, or a name with no parameter list after it
+  def mangled_data?(symbol)
+    return true if symbol.match?(/\A_Z(?:T[VTIS]|G)/)
+    return false unless symbol.start_with?('_ZN')
+    rest = symbol[3..]
+    while (length = rest[/\A[0-9]+/])
+      rest = rest[(length.length + length.to_i)..].to_s
+    end
+    rest == 'E'
+  end
+
+  def mangled_function?(symbol)
+    symbol.start_with?('_Z') && !mangled_data?(symbol)
   end
 
   # The names the headers give an extension of the runtime's extension layer.
@@ -554,7 +608,7 @@ module CextRecord
   end
 
   def validate_flags(flags)
-    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|9x|99|1x|11|17|18|2x|23)|-O(?:[0-3sg]|fast)?|-m(?:arch|tune|cpu|fpu|float-abi)=[A-Za-z0-9_.+-]+|-m(?:no-)?(?:sse|sse2|sse3|ssse3|sse4|sse4\.1|sse4\.2|avx|avx2|aes|pclmul|popcnt|bmi|bmi2|f16c|fma|crc32|sha|neon|mmx|lzcnt)|-m64|-g(?:gdb)?[0-3]?|-pipe|-pthread|-pedantic|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|(?:no-)?strict-aliasing|(?:no-)?strict-overflow|wrapv|(?:no-)?omit-frame-pointer|(?:no-)?unroll-loops|(?:no-)?inline-functions|inline-limit=[0-9]+|(?:no-)?tree-vectorize|(?:no-)?stack-protector|no-plt|no-semantic-interposition|(?:un)?signed-char|exceptions|(?:no-)?asynchronous-unwind-tables|(?:function|data)-sections|diagnostics-[A-Za-z0-9_=-]+|gnu89-inline|visibility=(?:hidden|default))|-W[A-Za-z0-9_=,.-]+)\z/
+    safe = /\A(?:-(?:I|D|U).+|-std=(?:c|gnu)(?:89|90|9x|99|1x|11|17|18|2x|23)|-std=(?:c|gnu)\+\+(?:98|03|0x|11|1y|14|1z|17|2a|20|2b|23)|-stdlib=lib(?:std)?c\+\+|-O(?:[0-3sg]|fast)?|-m(?:arch|tune|cpu|fpu|float-abi)=[A-Za-z0-9_.+-]+|-m(?:no-)?(?:sse|sse2|sse3|ssse3|sse4|sse4\.1|sse4\.2|avx|avx2|aes|pclmul|popcnt|bmi|bmi2|f16c|fma|crc32|sha|neon|mmx|lzcnt)|-m64|-g(?:gdb)?[0-3]?|-pipe|-pthread|-pedantic|-f(?:PIC|pic|no-common|no-fast-math|declspec|stack-protector-strong|stack-clash-protection|cf-protection(?:=(?:full|branch|return|none))?|(?:file|debug|macro)-prefix-map=.+|(?:no-)?strict-aliasing|(?:no-)?strict-overflow|wrapv|(?:no-)?omit-frame-pointer|(?:no-)?unroll-loops|(?:no-)?inline-functions|inline-limit=[0-9]+|(?:no-)?tree-vectorize|(?:no-)?stack-protector|no-plt|no-semantic-interposition|(?:un)?signed-char|exceptions|(?:no-)?asynchronous-unwind-tables|(?:function|data)-sections|diagnostics-[A-Za-z0-9_=-]+|gnu89-inline|visibility=(?:hidden|default)|visibility-inlines-hidden|no-exceptions|(?:no-)?rtti|(?:no-)?threadsafe-statics|permissive)|-W[A-Za-z0-9_=,.-]+)\z/
     unknown = flags.reject { |flag| flag.match?(safe) }
     raise Refusal, "unsupported C extension compiler flag #{unknown.first}" unless unknown.empty?
     flags
@@ -566,6 +620,17 @@ module CextRecord
     declarations = symbols.map { |symbol| "extern void #{symbol}(void);" }.join("\n")
     File.write(probe, declarations + "\nvoid (*volatile imports[])(void)={" + symbols.join(",") + "};\nint main(void){return imports[0]==0;}\n")
     command(*compiler, probe, *links, "-o", File.join(dir, "import-probe"))
+  end
+
+  # Those of the weak imports that no library defines (zstd's trace hooks): the program links without them, and the
+  # extension finds their address 0.
+  def absent(compiler, dir, weak, links)
+    weak.select do |symbol|
+      link_native(compiler, dir, [symbol], links)
+      false
+    rescue Refusal
+      true
+    end
   end
 
   # Rename undefined symbols in a recorder-only copy. The recorder's own
@@ -688,7 +753,7 @@ module CextRecord
     names
   end
 
-  def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
+  def record(name:, init:, sources:, output:, declarations: nil, object_archive: nil, cflags: [], cxxflags: nil, cc: ENV.fetch("CC", "cc"), threaded: false, libs: nil, init_imports: [])
     raise Refusal, "invalid extension name" unless name =~ /\A[A-Za-z_][A-Za-z_0-9]*\z/
     raise Refusal, "invalid Init symbol" unless init =~ /\AInit_[A-Za-z_0-9]+\z/
     raise Refusal, "at least one C source is required" if sources.empty?
@@ -698,13 +763,14 @@ module CextRecord
     raise Refusal, "empty C compiler command" if compiler.empty?
     # Instrumentation/LTO obscure the import check; build the recorder from
     # ordinary objects. User flags cannot replace its header or compiler action.
-    validate_flags(cflags)
+    validate_flags(cflags + (cxxflags || []))
+    cxx = sources.any? { |source| cxx?(source) }
     raise Refusal,'invalid native initializer import' unless init_imports.all? { |symbol| symbol.match?(/\A[A-Za-z_][A-Za-z_0-9]*\z/) }
     raise Refusal,'native initializer imports require explicit libraries' if !init_imports.empty? && (libs.nil? || libs.empty?)
     Dir.mktmpdir("spinel-cext-record-") do |dir|
       runtime = runtime_symbols(threaded)
-      flags = [C_STD, "-O2", *RECORD_DEFINES, "-I#{ROOT}/include", *cflags]
-      ship = [C_STD, "-O2", *ship_defines(runtime), "-I#{ROOT}/include", *cflags]
+      flags = ["-O2", *RECORD_DEFINES, "-I#{ROOT}/include"]
+      ship = ["-O2", *ship_defines(runtime), "-I#{ROOT}/include"]
       if threaded
         flags += ["-DSP_THREADS", "-ftls-model=initial-exec"]
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
@@ -717,7 +783,7 @@ module CextRecord
         obj = File.join(dir, "extension#{i}.o")
         if assembly?(source)
           # Not scanned: machine code names no Ruby method, and nm below refuses one that calls Ruby's C API.
-          command(*compiler, *source_flags(source, flags), "-c", source, "-o", obj)
+          command(*compile_with(compiler, source, flags, cflags, cxxflags), "-c", source, "-o", obj)
           called = command("nm", "-u", "-P", obj).lines.map { |line| line.split.first.to_s }
           called = called.map { |sym| sym.delete_prefix("_") } if RUBY_PLATFORM.include?("darwin")
           ruby = called.grep(RUBY_API)
@@ -729,7 +795,9 @@ module CextRecord
         # Both compiles are scanned: a source may read differently under
         # either define, and what the program links is the second one.
         [flags, ship].each_with_index do |use, pass|
-          preprocessed=command(*compiler,*use,"-E",source)
+          compile = compile_with(compiler, source, use, cflags, cxxflags)
+          preprocessed = command(*compile, "-E", source)
+          preprocessed = plain_strings(preprocessed) if cxx?(source)
           tokens=preprocessed.scan(TOKEN)
           callable.concat(callable_symbols(tokens))
           ids, argc, bridge = scan(preprocessed, uses)
@@ -744,21 +812,21 @@ module CextRecord
           spread_sends ||= bridge["spread_sends"]
           if pass == 0
             recorded = File.join(dir, "recorded#{i}.o")
-            command(*compiler, *use, "-c", source, "-o", recorded)
+            command(*compile, "-c", source, "-o", recorded)
             objects << recorded
           else
-            command(*compiler, *use, "-c", source, "-o", obj)
+            command(*compile, "-c", source, "-o", obj)
             shipped << obj
           end
         end
       end
       rec = File.join(dir, "recorder.o")
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
+      command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
       # Cross-TU helpers are definitions of this extension, not imports. Parse
       # nm's portable format on Darwin and GNU binutils, stripping Darwin's
       # single ABI underscore only (not the C identifier's own underscore).
       darwin = RUBY_PLATFORM.include?("darwin")
-      defined = []; undefined = []; api = []
+      defined = []; undefined = []; required = []; api = []
       [rec, *objects].each do |obj|
         command("nm", "-g", "-P", obj).lines.each do |line|
           sym, type, = line.split
@@ -766,6 +834,7 @@ module CextRecord
           sym = sym.delete_prefix("_") if darwin
           if type == "U" || type == "w" || type == "v"
             undefined << sym unless obj == rec
+            required << sym if type == "U"
           else
             defined << sym
             api << sym if obj == rec
@@ -774,7 +843,8 @@ module CextRecord
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
-      imports=[]; links=[]; record_objects=objects
+      imports=[]; record_objects=objects
+      links=libs.to_a.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
       # A function of the API that the recorder has no answer for: Init may
       # not call it, and the methods it defines may.
       denied = unknown.grep(API_NAMES) & runtime_symbols(threaded, functions: true)
@@ -787,12 +857,13 @@ module CextRecord
       unless unknown.empty?
         raise Refusal, "#{unknown.sort.join(', ')}: external API is outside the deterministic recorder subset" if libs.nil?
         # (a fortified call, __strncat_chk for strncat, stands in no source)
-        invalid=(unknown-callable-LIBC_DATA).reject { |sym| callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) }
+        invalid=(unknown-callable-LIBC_DATA).reject { |sym| callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) || (cxx && (sym.match?(CXX_RUNTIME) || mangled_function?(sym))) }
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
-        links=libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
+        unknown-=absent(compiler,dir,unknown-required,links)
         link_native(compiler,dir,unknown,links)
         data=unknown&LIBC_DATA
         unknown-=data
+        unknown-=unknown.grep(CXX_RUNTIME).select { |sym| mangled_data?(sym) || !sym.match?(CXX_WORLD) } if cxx
         stub=File.join(dir,'imports.c')
         replacements={}
         (unknown-init_imports).each_with_index { |symbol,index| replacements[symbol]="sp_cext_native_import_#{index}" }
@@ -813,7 +884,7 @@ module CextRecord
       # native function of the recipe's libraries. Those need not be the ones
       # the recorded objects import: the C compiler may join a sin and a cos
       # into a sincos in one of the two compiles alone.
-      ship_defined = []; ship_undefined = []
+      ship_defined = []; ship_undefined = []; ship_required = []
       shipped.each do |obj|
         command("nm", "-g", "-P", obj).lines.each do |line|
           sym, type, = line.split
@@ -821,6 +892,7 @@ module CextRecord
           sym = sym.delete_prefix("_") if darwin
           if type == "U" || type == "w" || type == "v"
             ship_undefined << sym
+            ship_required << sym if type == "U"
           else
             ship_defined << sym
           end
@@ -828,17 +900,20 @@ module CextRecord
       end
       provided = (api + INLINE_IMPORTS + runtime.grep(API_NAMES)).select { |sym| runtime.include?(sym) } + runtime.select { |sym| sym.match?(DIRECT_ABI) }
       foreign = (ship_undefined.uniq - ship_defined - provided - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS) - unknown
+      foreign -= absent(compiler, dir, foreign - ship_required, links) unless libs.nil?
       unless foreign.empty?
-        refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }.reject { |sym| LIBC_DATA.include?(sym) || callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) }
+        refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }.reject { |sym| LIBC_DATA.include?(sym) || callable.include?(sym[/\A__(\w+)_chk\z/, 1].to_s) || (cxx && (sym.match?(CXX_RUNTIME) || mangled_function?(sym))) }
         raise Refusal, "#{refused.sort.join(', ')}: imported by the archived object, which the extension runtime does not provide to it" unless refused.empty?
-        link_native(compiler, dir, foreign, libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib })
+        link_native(compiler, dir, foreign, links)
       end
       main = File.join(dir, "main.c")
       File.write(main, "#include \"recorder.h\"\nvoid #{init}(void);\nint main(void) { sp_cext_record_begin(\"#{name}\"); #{init}(); sp_cext_record_finish(); return 0; }\n")
       exe = File.join(dir, "record")
       archive = File.join(dir, "libspinel_cext_rec.a")
       command("ar", "rcs", archive, rec)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, *record_objects, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      # (main in C, linked by the C++ driver where a source is C++: that one adds the runtime)
+      command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", main, "-o", File.join(dir, "main.o"))
+      command(*(cxx ? cxx_compiler(compiler) : compiler), File.join(dir, "main.o"), *record_objects, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")

@@ -53,6 +53,15 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    recorder's objects, its archive and the launcher are removed on either
    outcome.
 
+A source is C (`.c`), C++ (`.cc`, `.cxx`, `.cpp`) or assembly (`.S`, `.s`).
+C++ is compiled by the C++ compiler of the C one (`g++-13` of `gcc-13`; `CXX`
+names another) with the recipe's `cxxflags`, and its extension links the C++
+runtime. `include/ruby/spinel_cxx.h` takes the callbacks C++ does not convert
+to `VALUE (*)(...)`. The C++ runtime works in the recorder (static
+constructors, containers, exceptions), except files, clocks, threads and
+random sources. An extconf's sources are what its Makefile links (`OBJS`),
+found on `VPATH` as make finds them.
+
 This executes opted-in native source, as building native source already does;
 it is not a security sandbox for untrusted C. The import check is a restricted
 API boundary, not a proof about arbitrary C or undefined behavior. The compiler
@@ -77,7 +86,7 @@ Supported events:
 | --- | --- |
 | class | `name`, `path`, `superclass` |
 | module | `name`, `path` |
-| method | `name`, `scope`, `visibility`, `arity`, `function` |
+| method | `name`, `scope`, `visibility` (public, private, protected), `arity`, `function` |
 | allocator | `function` |
 | constant | `name`, `value` |
 | alias | `name`, `original` |

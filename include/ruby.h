@@ -466,5 +466,6 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 
 #ifdef __cplusplus
 }
+#include "ruby/spinel_cxx.h"
 #endif
 #endif

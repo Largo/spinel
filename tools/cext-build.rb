@@ -59,7 +59,7 @@ module CextBuild
       feature = doc.get(table, 'require')
       feature = name if feature.empty?
       raise Refusal, "#{table}: require must be a relative feature path" if feature.start_with?('/') || feature.split('/').any? { |p| p.empty? || p == '.' || p == '..' } || feature.include?("\n")
-      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => libs, 'require' => feature, 'init_imports' => init_imports}
+      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => CextRecord.link_libs(sources, libs), 'require' => feature, 'init_imports' => init_imports}
     end
   end
 
@@ -67,7 +67,8 @@ module CextBuild
     compiler = Shellwords.split(cc)
     raise Refusal, 'empty C compiler command' if compiler.empty?
     flags = recipe.fetch('cflags')
-    CextRecord.validate_flags(flags)
+    cxxflags = recipe['cxxflags']
+    CextRecord.validate_flags(flags + (cxxflags || []))
     inputs = recipe.fetch('sources').dup
     # each source is compiled for the recorder and for the archive, plain and
     # threaded (CextRecord.record): the headers of all four
@@ -78,7 +79,8 @@ module CextBuild
       defines << shipped
       [CextRecord::RECORD_DEFINES, shipped].each do |define|
         recipe.fetch('sources').each do |source|
-          deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, [CextRecord::C_STD, *define, "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
+          compile = CextRecord.compile_with(compiler, source, [*define, "-I#{CextRecord::ROOT}/include", *variant], flags, cxxflags)
+          deps = CextRecord.command(*compile, '-M', '-MT', 'spinel_cext', source)
           # a continuation ends in CRLF on Windows (the C compiler's output is
           # read as bytes there), and a backslash-CR would split as a file "\r"
           inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
@@ -94,6 +96,9 @@ module CextBuild
     # (what the runtime is decides how the archived objects are compiled)
     bytes << JSON.generate(defines).b
     bytes << CextRecord.command(*compiler, '--version').b
+    if recipe.fetch('sources').any? { |source| CextRecord.cxx?(source) }
+      bytes << JSON.generate(CextRecord.cxx_compiler(compiler)).b << CextRecord.command(*CextRecord.cxx_compiler(compiler), '--version').b
+    end
     inputs.uniq.sort.each do |path|
       bytes << path.b << "\0".b << File.binread(path) << "\0".b
     end
@@ -118,7 +123,7 @@ module CextBuild
           [false, true].each do |threaded|
             suffix = threaded ? '_mt' : ''
             manifest = CextRecord.record(name: recipe.fetch('name'), init: recipe.fetch('init'),
-              sources: recipe.fetch('sources'), cflags: recipe.fetch('cflags'), cc: cc, threaded: threaded,
+              sources: recipe.fetch('sources'), cflags: recipe.fetch('cflags'), cxxflags: recipe['cxxflags'], cc: cc, threaded: threaded,
               libs: recipe.fetch('libs'),
               init_imports: recipe.fetch('init_imports', []),
               output: File.join(scratch, "manifest#{suffix}.json"),

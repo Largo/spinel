@@ -223,6 +223,41 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     check(e.message.include?("rb_str_new") && e.message.include?("assembly"), "assembly calling Ruby's C API")
   end
 
+  # A weak import that nothing defines (zstd's trace hooks) is address 0 in the program, and in the recorder.
+  File.write(a, '#include "ruby.h"' + "\n__attribute__((weak)) void hook(void); static VALUE hooked(VALUE self) { if (hook) hook(); return hook ? Qtrue : Qfalse; } void Init_sample(void) { if (hook) hook(); rb_define_method(rb_cString, \"hooked\", hooked, 0); }\n")
+  check(CextRecord.record(**options.merge(sources: [a], libs: []))["definitions"].any? { |d| d["name"] == "hooked" }, "an undefined weak import")
+
+  # C++: its runtime works while Init runs, but for what reads the world; the library an extension links with stays out.
+  wide = File.join(dir, "wide.cc")
+  libs = CextRecord.link_libs([wide], [])
+  cxx = ->(source, more = []) { File.write(wide, "#include <ruby.h>\n" + source); CextRecord.record(**options.merge(sources: [a, wide], libs: more + libs)) }
+  refused = lambda do |what, message, source, more = []|
+    cxx.call(source, more)
+    raise "#{what} accepted"
+  rescue CextRecord::Refusal => e
+    check(e.message.include?(message), "#{what}: #{e.message}")
+  end
+  File.write(a, "int plain_c(void) { return 1; }\n")
+  init = "extern \"C\" void Init_sample() "
+  made = cxx.call("#include <string>\n#include <vector>\n#include <stdexcept>\nstatic std::vector<std::string> names = {\"Wide\", std::string(40, 'x')};\n" +
+                  init + "{ try { throw std::runtime_error(names.at(0)); } catch (const std::exception &e) { rb_define_module(e.what()); } }\n")
+  check(made["definitions"].first["path"] == "Wide", "an Init in C++")
+  refused.call("a random source in Init", "random_device", "#include <random>\n" + init + "{ std::random_device r; if (r()) rb_define_module(\"Odd\"); }\n")
+  refused.call("a file in Init", "native library calls", "#include <fstream>\n" + init + "{ std::ifstream f(\"/etc/hostname\"); if (f.good()) rb_define_module(\"Named\"); }\n")
+  library = File.join(dir, "libdeep.a")
+  File.write(File.join(dir, "deep.cc"), "namespace deep { int level = 3; int twice(int n) { return 2 * n; } }\n")
+  driver = CextRecord.cxx_compiler(Shellwords.split(ENV.fetch("CC", "cc")))
+  check(system(*driver, "-c", File.join(dir, "deep.cc"), "-o", File.join(dir, "deep.o")) && system("ar", "rcs", library, File.join(dir, "deep.o")), "building a C++ library")
+  twice = "namespace deep { extern int level; int twice(int); } static VALUE doubled(VALUE self, VALUE n) { return INT2NUM(deep::twice(NUM2INT(n))); }\n"
+  define = "rb_define_method(rb_cObject, \"doubled\", doubled, 1);"
+  check(cxx.call(twice + init + "{ #{define} }\n", [library])["definitions"].any? { |d| d["name"] == "doubled" }, "a C++ library's function in a method")
+  refused.call("a C++ library's function in Init", "twice", twice + init + "{ if (deep::twice(2) == 4) #{define} }\n", [library])
+  refused.call("a C++ library's data", "native data", twice + init + "{ if (deep::level == 3) #{define} }\n", [library])
+  read = CextRecord.scan(CextRecord.plain_strings("int n = 1'000; char c = 'a'; const char *s = R\"x(\"quoted\" rb_intern(\"not\"))x\"; rb_intern(\"after\"); rb_intern(R\"(raw)\");"))
+  check(read[0] == %w[after raw], "C++'s numbers and raw strings: #{read[0]}")
+  check(%w[_ZN4deep5levelE _ZTV4Base _ZTIN1a1bE _ZGVZ1fvE1x].all? { |name| CextRecord.mangled_data?(name) } &&
+        %w[_ZN4deep5twiceEi _Z1fv _ZNSt6vectorIiSaIiEE4dataEv _ZTh8_N1A1fEv].all? { |name| CextRecord.mangled_function?(name) }, "mangled names of data")
+
   # A macro-produced literal survives preprocessing; comments do not create IDs.
   text = "# 1 \"fixture.c\"\nrb_intern(\"str\" \"ip\"); rb_funcall(v, id, 1, (a,b));"
   check(CextRecord.scan(text).first(2) == [["strip"], [1]], "nested argument tokenization")

@@ -91,28 +91,32 @@ end
 def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
+    source += 'c' unless File.file?(source)
+    cxx = CextRecord.cxx?(source)
     recorded = File.join(ROOT, "test/cext/compiler/#{program}.rb.expected")
     program = File.join(ROOT, "test/cext/compiler/#{program}.rb")
     archive = File.join(tmp, "#{name}.a")
     machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
     CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
       output: File.join(tmp, "#{name}.json"), declarations: File.join(tmp, "#{name}.rb"),
-      object_archive: archive)
+      object_archive: archive, libs: (CextRecord.link_libs([source], []) if cxx))
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
-    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), *options, '-o', exe)
+    libs = cxx ? CextRecord.link_libs([source], []).flat_map { |lib| ['--link', lib] } : []
+    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *libs, *("--cc=#{cc}" if cc), *options, '-o', exe)
     actual = command(exe)
     [{'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'}, {'SPINEL_GC_STRESS' => '2'}].each do |env|
       raise "#{env} changed the #{name} output" unless command(exe, env: env) == actual
     end
     native = File.join(tmp, 'cruby')
     FileUtils.mkdir_p(native)
-    FileUtils.cp(source, File.join(native, "#{name}.c"))
+    FileUtils.cp(source, native)
     machine.each { |file| FileUtils.cp(file, native) }
     FileUtils.cp(program, File.join(native, 'program.rb'))
     # Not mkmf's own source list: it takes no .S, so the objects are named as bcrypt's extconf names them.
     objects = ["#{name}.o", *assembly.map { |file| File.basename(file, '.*') + '.o' }]
-    command(RbConfig.ruby, '-rmkmf', '-e', "$objs = #{objects.inspect}; create_makefile(#{name.dump})", chdir: native)
+    # (mkmf links with the C++ driver where it finds the C++ source itself)
+    command(RbConfig.ruby, '-rmkmf', '-e', "#{"$objs = #{objects.inspect}; " unless cxx}create_makefile(#{name.dump})", chdir: native)
     command('make', "CC=#{ENV.fetch('CC', RbConfig::CONFIG['CC'])}", env: CextRecord::MAKE_ENV, chdir: native)
     expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
     raise "stale #{name} CRuby expectation" if File.file?(recorded) && File.read(recorded) != expected
@@ -160,6 +164,8 @@ cruby_oracle('string_returns')
 cruby_oracle('yield_next_result')
 cruby_oracle('string_buffers')
 cruby_oracle('string_copies')
+cruby_oracle('cxx_api')
+cruby_oracle('written')
 cruby_oracle('object_queries')
 cruby_oracle('text_scan')
 cruby_oracle('private_sends')
