@@ -8,3 +8,4 @@ p date.equal?(InitMachine.fill(0))
 
 p InitMachine::Waiter, InitMachine::Waiter.superclass, InitMachine::Waiter.instance_methods(false)
 p InitMachine::Waiter < IO, InitMachine::Waiter.respond_to?(:over), $stdout.is_a?(InitMachine::Waiter)
+p InitMachine::Raw, InitMachine::Raw.superclass, InitMachine::Raw < BasicSocket

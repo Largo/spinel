@@ -32,6 +32,12 @@ static VALUE twice(VALUE self) {
     return INT2NUM(rb_io_descriptor(self) * 2);
 }
 
+static VALUE raw_new(VALUE klass) {
+    VALUE argv[3];
+    argv[0] = argv[1] = argv[2] = INT2FIX(1);
+    return rb_call_super(3, argv);
+}
+
 void Init_init_machine(void) {
     VALUE module = rb_define_module("InitMachine"), klass;
     struct timespec now;
@@ -52,4 +58,7 @@ void Init_init_machine(void) {
     klass = rb_define_class_under(module, "Waiter", rb_cIO);
     rb_define_singleton_method(klass, "over", over, 1);
     rb_define_method(klass, "twice", twice, 0);
+    rb_require("socket");
+    klass = rb_define_class_under(module, "Raw", rb_const_get(rb_cObject, rb_intern("Socket")));
+    rb_define_singleton_method(klass, "new", raw_new, 0);
 }

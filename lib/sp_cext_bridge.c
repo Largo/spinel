@@ -278,6 +278,10 @@ void rb_define_alias(VALUE o,const char *n,const char *old) { if(sp_cext_live)sp
 void rb_define_attr(VALUE o,const char *n,int r,int w) { if(sp_cext_live)sp_cext_live->define_attr(o,n,r,w); }
 void rb_include_module(VALUE o,VALUE m) { if(sp_cext_live)sp_cext_live->include_module(o,m,0); }
 void rb_extend_object(VALUE o,VALUE m) { if(sp_cext_live)sp_cext_live->include_module(o,m,1); }
+VALUE sp_cext_call_super(int argc,const VALUE *argv) {
+    (void)argc;(void)argv;
+    rb_raise(rb_eNotImpError,"rb_call_super is not supported in a compiled program");
+}
 void rb_undef_method(VALUE o,const char *n) { if(sp_cext_live)sp_cext_live->undef_method(o,n); }
 void rb_undef_alloc_func(VALUE o) { if(sp_cext_live)sp_cext_live->define_alloc(o,NULL); }
 /* (the recorder's builtins, tools/cext/recorder.c) */
