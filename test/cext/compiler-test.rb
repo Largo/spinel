@@ -228,3 +228,10 @@ Dir.mktmpdir do |tmp|
 end
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'
 cruby_oracle('init_values')
+cruby_oracle('class_sends')
+cruby_oracle('const_names')
+cruby_oracle('late_definitions')
+cruby_oracle('late_beside_library')
+cruby_oracle('late_unused')
+cruby_oracle('late_beside_missing')
+cruby_oracle('object_functions')

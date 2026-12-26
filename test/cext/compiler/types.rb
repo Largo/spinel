@@ -1,4 +1,8 @@
 # frozen_string_literal: true
+require 'date'
+require 'monitor'
+require 'stringio'
+require 'strscan'
 require_relative 'types'
 
 class TypesPlain; end
@@ -13,6 +17,10 @@ values = [nil, true, false, 7, -3, 1.5, :symbol, "text", "text".dup, [1, 2], [1,
 values.each do |value|
   p [value.class, CextTypes.type_of(value), CextTypes.hash?(value)]
 end
+# classes CRuby writes in C: a Ruby object of one is a C data object, and so is one of a class below it
+class TypesScanner < StringScanner; end
+[Date.new(2024, 2, 29), DateTime.new(2024, 2, 29), StringIO.new("a"), StringScanner.new("a"), TypesScanner.new("b"),
+ Monitor.new, Date::Infinity.new].each { |value| p [value.class, CextTypes.type_of(value)] }
 p CextTypes.check_hash({"a" => 1})
 p CextTypes.check_array([3])
 [nil, true, 1, "s", [1], :s, 1.5, TypesPlain.new].each do |value|

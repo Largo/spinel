@@ -1,0 +1,38 @@
+undefined method 'as_doc'
+undefined method 'from_doc'
+undefined method 'as_doc'
+undefined method 'from_doc'
+undefined method 'as_doc'
+undefined method 'from_doc'
+undefined method 'exc_doc'
+undefined method 'from_doc'
+undefined method 'twice'
+undefined method 'doc'
+undefined method 'as_doc'
+[false, false, false, false]
+{"n" => 3, "d" => 1}
+(1/2)
+{"r" => 0, "i" => 2}
+(1+2i)
+{"s" => "ab"}
+/x+/
+{"c" => "RuntimeError", "m" => "no"}
+#<Exception: bad>
+undefined method 'twice'
+undefined method 'doc'
+[{"n" => 3, "d" => 1}, {"r" => 0, "i" => 2}, {"s" => "c"}]
+[true, true, false, true]
+:as_doc
+{"n" => 3, "d" => 1}
+(1/2)
+{"r" => 0, "i" => 2}
+(1+2i)
+{"s" => "ab"}
+/x+/
+{"c" => "RuntimeError", "m" => "no"}
+#<Exception: bad>
+[1, 1]
+[Object, [1]]
+[{"n" => 3, "d" => 1}, {"r" => 0, "i" => 2}, {"s" => "c"}]
+[true, true, false, true]
+private method 'doc'

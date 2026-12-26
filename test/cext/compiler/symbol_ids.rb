@@ -33,6 +33,7 @@ p CextSymbolIds.call0(shape, "ar#{"ea"}".to_sym)
 p CextSymbolIds.iterate(shape, :each)
 p CextSymbolIds.literal(shape)
 p CextSymbolIds.name_of(:_reduce_2)
+p CextSymbolIds.no_name(:_reduce_2)
 reducer = SymbolReducer.new
 [:_reduce_1, :_reduce_2].each do |action|
   p CextSymbolIds.call2(reducer, action, [4, 9, 1], [])

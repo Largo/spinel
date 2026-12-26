@@ -1390,6 +1390,13 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   }
   return 0;
 }
+/* The nanoseconds of one of Time.at's units, by its name; 0 for any other */
+static long time_unit_nsec(const char *un) {
+  if (!un) return 0;
+  if (sp_streq(un, "millisecond")) return 1000000;
+  if (sp_streq(un, "usec") || sp_streq(un, "microsecond")) return 1000;
+  return sp_streq(un, "nsec") || sp_streq(un, "nanosecond") ? 1 : 0;
+}
 
 /* Time class constructors */
 static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int argc, const int *argv) {
@@ -1514,16 +1521,31 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
           emit_time_at_sec(c, argv[0], b);
           buf_puts(b, ";");
-          /* a second positional argument is microseconds */
-          if (argc >= 3 && time_num_boxed(c, argv[1])) {
+          /* a second positional argument is microseconds, or of the unit a third names (sp_time_unit_nsec raises
+             CRuby's ArgumentError for any other) */
+          char mult[64] = "1000LL";
+          if (argc >= 4) {
+            const char *un = nt_kind(nt, argv[2]) == NK_SymbolNode ? nt_str(nt, argv[2], "value") : NULL;
+            long ns = time_unit_nsec(un);
+            if (ns) snprintf(mult, sizeof mult, "%ldLL", ns);
+            else {
+              int tm = ++g_tmp;
+              buf_printf(b, " int64_t _t%d = sp_time_unit_nsec(", tm);
+              emit_boxed(c, argv[2], b);
+              buf_puts(b, ");");
+              snprintf(mult, sizeof mult, "_t%d", tm);
+            }
+          }
+          TyKind nt1 = argc >= 3 ? repr_as_ty(c, argv[1]) : TY_UNKNOWN;
+          if (argc >= 3 && (nt1 == TY_FLOAT || nt1 == TY_RATIONAL || time_num_boxed(c, argv[1]))) {
             buf_printf(b, " _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
             emit_time_num_boxed(c, argv[1], b);
-            buf_puts(b, ", 1000000LL);");
+            buf_printf(b, ", 1000000000LL / %s);", mult);
           }
           else if (argc >= 3) {
             buf_printf(b, " _t%d = sp_time_add_nsec(_t%d, (int64_t)((", ts, ts);
             emit_int_expr(c, argv[1], b);
-            buf_puts(b, ")) * 1000);");
+            buf_printf(b, ")) * %s);", mult);
           }
           emit_time_in_zone(c, ts, inv, b);
           return 1;
@@ -1534,13 +1556,10 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
            scale at compile time; anything else falls through. (#2714) */
         if (argc == 3 && nt_kind(nt, argv[2]) == NK_SymbolNode) {
           const char *un = nt_str(nt, argv[2], "value");
-          long mult = 0;
           /* CRuby's exact unit set -- no plurals; an unknown symbol is its
              runtime ArgumentError */
-          if (un && sp_streq(un, "millisecond")) mult = 1000000;
-          else if (un && (sp_streq(un, "usec") || sp_streq(un, "microsecond"))) mult = 1000;
-          else if (un && (sp_streq(un, "nsec") || sp_streq(un, "nanosecond"))) mult = 1;
-          else if (un) {
+          long mult = time_unit_nsec(un);
+          if (un && !mult) {
             buf_printf(b, "({ sp_raise_cls(\"ArgumentError\", \"unexpected unit: %s\"); (sp_Time *)NULL; })", un);
             return 1;
           }
@@ -2105,6 +2124,16 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       {"dump", MOD_BOXED1, 1, 1, "sp_marshal_dump", 0}, {"dump", MAROP_DUMP2, 2, 2, NULL, 0},
       {"load", MAROP_LOAD, 1, 1, NULL, 0},
     };
+    extern int marshal_boxed_args(Compiler *c, const char *name, int argc, const int *argv);   /* analyze_infer.c */
+    if (marshal_boxed_args(c, name, argc, argv)) {
+      int t[3];
+      buf_puts(b, "({ ");
+      for (int i = 0; i < argc; i++) { t[i] = ++g_tmp; emit_root_boxed_node(c, argv[i], t[i], " ", b); }
+      if (sp_streq(name, "load")) buf_printf(b, "sp_marshal_load_with(_t%d, _t%d); })", t[0], t[1]);
+      else if (argc == 2) buf_printf(b, "sp_marshal_dump_with(_t%d, _t%d, sp_box_nil()); })", t[0], t[1]);
+      else buf_printf(b, "sp_marshal_dump_with(_t%d, _t%d, _t%d); })", t[0], t[1], t[2]);
+      return 1;
+    }
     const ModArm *arm = MOD_ARM_FIND(k_marshal_arms, name, argc);
     if (arm) {
       if (emit_mod_simple_arm(c, arm, argv, b)) return 1;

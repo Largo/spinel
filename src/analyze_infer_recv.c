@@ -13,6 +13,7 @@
 #include "call_plan.h"
 #include "value_pos.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* infer_type through fold_seed_kind, which owns the rule (see types.c). */
@@ -2120,6 +2121,18 @@ int an_main_singleton_only(Compiler *c, const char *name) {
   return mi;
 }
 
+/* Does a #to_json of the program's, an object's or a class's own, answer what is no String? A boxed receiver's call may
+   run it. */
+static int an_to_json_answers_other(Compiler *c) {
+  int n = 0, *named = comp_scopes_user_named(c, "to_json", &n), other = 0;
+  for (int i = 0; i < n && !other; i++) {
+    TyKind r = (TyKind)c->scopes[named[i]].ret;
+    other = r != TY_STRING && r != TY_UNKNOWN;
+  }
+  free(named);
+  return other;
+}
+
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   { const char *nm0 = nt_str(c->nt, id, "name");
     if (nm0 && (sp_streq(nm0, "__to_h_subject") || sp_streq(nm0, "__to_h_key_subject") || sp_streq(nm0, "__to_h_blk"))) { *out = TY_POLY; return 1; } }
@@ -2580,7 +2593,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&
         call_target(c, id, ty_object_class(rt), "to_json", CT_METHODS, NULL) < 0)))
-    { *out = TY_STRING; return 1; }
+    { *out = rt == TY_POLY && !an_builtin_only_p() && !cplan_builtin_call(c, id) && an_to_json_answers_other(c) ? TY_POLY : TY_STRING; return 1; }
 
   /* poly.scan(re): a String read out of a container. Same shape as the
      rt==TY_STRING rule -- captures give an array of arrays (#3368). */

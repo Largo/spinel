@@ -21,7 +21,7 @@ C
 check(ids == %w[@other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
 check(arities == [1, 2], "vector/block-call arities")
-check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "ivar_ids" => false, "ivar_defined" => false, "spread_sends" => false}, "bridge scan operations")
+check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "ivar_ids" => false, "ivar_defined" => false, "spread_sends" => false, "constant_names" => ["\"Error\""]}, "bridge scan operations")
 check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["computed_ids"], "SYM2ID marks computed IDs")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")
@@ -36,6 +36,20 @@ check(CextRecord.scan('rb_ivar_defined(obj, rb_intern("@x"));')[2]["ivar_defined
 check(!CextRecord.scan('rb_ivar_defined(obj, rb_intern("-x"));')[2]["ivar_defined"], "a hidden instance variable needs no stub")
 check(CextRecord.scan("rb_funcall(obj, id, argc);")[2]["spread_sends"], "a computed rb_funcall count marks spread sends")
 
+# the methods whose function defines methods in its turn, itself or by a function it calls
+late = CextRecord.scan(<<~C)[2]
+  static VALUE one(VALUE self) { rb_define_method(rb_cObject, "x", two, 0); return self; }
+  static void more(VALUE k) { rb_define_module_function(k, "y", two, 0); }
+  static VALUE two(VALUE self) { more(self); return self; }
+  static VALUE three(VALUE self) { return rb_funcall(self, rb_intern("one"), 0); }
+  void Init_x(void) {
+    rb_define_method(k, "one", one, 0); rb_define_module_function(k, "two", RUBY_METHOD_FUNC(two), 0);
+    rb_define_method(k, "three", three, 0); rb_define_method(k, name, one, 0);
+  }
+C
+check(late["registered"] == [%w[x two], %w[y two], %w[one one], %w[two two], %w[three three]], "registered functions: #{late["registered"]}")
+check(CextRecord.late_names(late["functions"], late["registered"]) == %w[one two x y], "methods that define methods")
+
 # Which names go with which calls: [sends, open names, open forms]
 def table(source)
   sends = CextRecord::Sends.new
@@ -46,6 +60,7 @@ none = "((VALUE)0x08)"
 {
   'rb_funcall(o, rb_intern("a"), 1, x); rb_apply(o, rb_intern("b"), list);' => [[%w[a 1], %w[b *]], [], []],
   'static ID a, b; void f(void) { a = rb_intern("a"); b = rb_intern("b"); rb_funcall(o, a, 0); rb_funcallv(o, b, 2, v); }' => [[%w[a 0], %w[b 2]], [], []],
+  'ID a = rb_intern("a"); rb_funcall(o, a, 0); rb_ivar_get(o, a); rb_obj_method_arity(o, a); rb_const_get(o, rb_intern("B"));' => [[%w[a 0]], [], []],
   'ID a = rb_intern("a"); rb_funcall(o, a, 0); g(a);' => [[], %w[a], %w[0]],
   'static ID ids[2]; ids[0] = rb_intern("a"); rb_funcall(o, ids[0], 1, x);' => [[], %w[a], %w[1]],
   'ID a = rb_intern2("abc", 2); rb_funcall(o, a, 0);' => [[%w[ab 0]], [], []],
@@ -101,7 +116,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     "class of nil during Init" => ['rb_obj_class(Qnil);', "rb_obj_class"],
     "class name during Init" => ['rb_class2name(rb_cObject);', "rb_class2name"],
     "number conversion during Init" => ['NUM2LONG(rb_funcall(rb_cObject, rb_intern("name"), 0));', "NUM2LONG"],
-    "value type during Init" => ['TYPE(rb_cObject);', "rb_type"],
+    "value type during Init" => ['TYPE(rb_ary_new());', "rb_type"],
     "hash read during Init" => ['rb_hash_aref(rb_cObject, Qnil);', "rb_hash_aref"],
     "a send that defines" => ['rb_funcall(rb_cObject, rb_intern("define_method"), 0);', "define_method"],
     "invalid constant lookup" => ['rb_const_get(rb_cObject, rb_intern("lower"));', "ASCII constant names"],

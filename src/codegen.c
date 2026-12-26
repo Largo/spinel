@@ -859,7 +859,8 @@ static void poll_pure_split(Compiler *c, int si, Buf *body, size_t at) {
       int hit = 0;
       if (e < end && *e == '(' && e - r > 3 && strncmp(r, "sp_", 3) == 0) {
         for (int t = 0; t < g_pure_n && !hit; t++) {
-          if (!g_pure_cand[t] || !poll_pure_wrapped(c, t)) continue;
+          /* (a replaced version no call keeps has no function and so no call here) */
+          if (!g_pure_cand[t] || mc_version_unkept(&c->scopes[t]) || !poll_pure_wrapped(c, t)) continue;
           const char *tn = mc_method(c, &c->scopes[t]);
           if (strlen(tn) == (size_t)(e - r) && strncmp(tn, r, (size_t)(e - r)) == 0) hit = 1;
         }
@@ -15083,7 +15084,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
   if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
   /* builtins/queue.rb's classes show as the builtin each stands under */
   const char *qb = comp_queue_wrapper(c, ci);
-  if (qb) return sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
+  if (qb) return sp_streq(qb, "OpenStruct") ? qb : sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
   /* collect ancestry. An encloser that carries its name (a class under a
      builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
      whole path above it. */
@@ -31795,6 +31796,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       if (par >= 0 && !comp_queue_wrapper(c, par)) {
         buf_printf(b, "  case %d: return ((sp_Class){%d});\n", i, par);
       }
+      else if (par >= 0 && sp_streq(comp_queue_wrapper(c, par), "OpenStruct"))   /* (a class known by its name) */
+        buf_printf(b, "  case %d: return ((sp_Class){-1,\"OpenStruct\"});\n", i);
       else if (class_builtin_superclass_name(c, i)) {
         buf_printf(b, "  case %d: return ", i);
         emit_builtin_class_value(c, class_builtin_superclass_name(c, i), b);
@@ -32195,8 +32198,10 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       "      if (_ec.cls_id >= 0 && sp_class_le(_ec, klass)) return 1;\n"
       "    }\n"
       "    return sp_poly_kind_of_builtin(obj, sp_class_to_s(klass));\n"
-      "  }\n"
-      "  if (klass.name) return sp_poly_is_a_named(obj, sp_class_val_display(sp_box_class(klass)), 0);\n");
+      "  }\n");
+    if (comp_queue_base(c, "OpenStruct") >= 0)   /* (the program's own subclass too, builtins/ostruct.rb) */
+      buf_puts(b, "  if (klass.name && !strcmp(klass.name, \"OpenStruct\")) return sp_poly_kind_of_builtin(obj, klass.name);\n");
+    buf_puts(b, "  if (klass.name) return sp_poly_is_a_named(obj, sp_class_val_display(sp_box_class(klass)), 0);\n");
     /* a class value is also an instance of the modules it (or a superclass)
        extends, its singleton's ancestors: one arm per such class. The arms
        are spliced in here at the end, and only when the program calls
@@ -33798,6 +33803,16 @@ static void bigl_intern_program(Compiler *c) {
   }
 }
 
+/* Is class k, or a class above it, one a bundled package writes in Ruby and CRuby in C, whose instances rb_type
+   calls T_DATA? */
+static int cext_c_class(Compiler *c, int k) {
+  static const char *const names[] = { "BigDecimal", "Date", "Digest::Base", "Monitor", "StringIO", "StringScanner",
+                                       "Zlib::GzipFile", "Zlib::ZStream", NULL };
+  for (; k >= 0; k = c->classes[k].parent) {
+    if (str_in(class_ruby_name(c, k), names) && node_in_library(c->nt, c->classes[k].def_node)) return 1;
+  }
+  return 0;
+}
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
     buf_puts(b, "static sp_RbVal _sp_cext_class_lookup(const char *name) {\n");
@@ -33823,6 +33838,9 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "static int _sp_cext_data_class(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return 1;\n", k);
+    buf_puts(b, "default: return 0; } }\n"
+                 "static int _sp_cext_c_class(int cls) { switch (cls) {\n");
+    for (int k = 0; k < c->nclasses; k++) if (cext_c_class(c, k)) buf_printf(b, "case %d: return 1;\n", k);
     buf_puts(b, "default: return 0; } }\n"
                  "static void *_sp_cext_object_alloc(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) {
@@ -33885,6 +33903,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_class_lookup_fn = _sp_cext_class_lookup;\n"
                  "sp_cext_object_alloc_fn = _sp_cext_object_alloc;\n"
                  "sp_cext_data_class_fn = _sp_cext_data_class;\n"
+                 "sp_cext_c_class_fn = _sp_cext_c_class;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");
@@ -34871,6 +34890,7 @@ static void emit_program_defines(Compiler *c, Buf *b, ProgramHeader *header) {
   if (c->n_cext_extensions) buf_puts(b, "#define SP_CEXT 1\n/* SPINEL_USES_CEXT */\n");
 }
 
+void emit_cext_late(int extension, Buf *b);   /* analyze_cext.c */
 static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   emit_runtime_include(c, b, 0);
   if (g_gc_none) buf_puts(b, "void (*sp_gc_collect_fn)(void) = NULL;   /* --gc=none */\n");
@@ -34878,12 +34898,15 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
+      const int late = cext_late_count(x);
+      if (late) emit_cext_late(x, b);
       buf_printf(b, "extern void %s(void);\nstatic VALUE (*_sp_cext_fns_%d[%d])(ANYARGS);\n"
                  "static VALUE _sp_cext_consts_%d[%d];\n"
                  "static sp_cext_extension _sp_cext_%d = {%s, _sp_cext_fns_%d, %d, 0, _sp_cext_consts_%d, %d, ",
-                 ext->init, x, ext->slots ? ext->slots : 1, x, ext->constants ? ext->constants : 1,
+                 ext->init, x, ext->slots + late ? ext->slots + late : 1, x, ext->constants ? ext->constants : 1,
                  x, ext->init, x, ext->slots, x, ext->constants);
       emit_str_literal(b, ext->name);
+      if (late) buf_printf(b, ", _sp_cext_late_%d, %d", x, late);
       buf_puts(b, "};\n");
     }
   }

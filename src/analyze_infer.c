@@ -4983,6 +4983,8 @@ static int time_program_node(const NodeTable *nt, int n) {
   }
   return 1;
 }
+/* See codegen_internal.h. */
+int node_in_library(const NodeTable *nt, int n) { return n >= 0 && !time_program_node(nt, n); }
 /* Can the receiver of an `at` or `new` be Time or Range? Any but a constant that names another class: a
    local, a parameter or an alias the compiler does not follow may hold either. */
 static int time_or_range_recv(Compiler *c, int recv) {
@@ -8171,6 +8173,13 @@ static TyKind an_named_cmethod_lookup(const NodeTable *nt, const AnNamedCMethodR
   return TY_UNKNOWN;
 }
 
+/* Marshal.load or dump with optional arguments the run time decides (the arms of a `Marshal.dump(*args)`): a nil or a
+   stream is told apart where the call runs (sp_marshal_load_with, sp_marshal_dump_with) */
+int marshal_boxed_args(Compiler *c, const char *name, int argc, const int *argv) {
+  int dump = sp_streq(name, "dump");
+  if (dump ? argc < 2 || argc > 3 : argc != 2 || !sp_streq(name, "load")) return 0;
+  return !nt_argv_has_splat(c->nt, argv, argc) && nt_argv_kwh(c->nt, argv, argc) < 0 && infer_type(c, argv[1]) == TY_POLY;
+}
 static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* StringIO: a native-bound class (packages/stringio); no arms here. .new
      resolves through the class table, .open is Ruby in the package, and
@@ -8292,6 +8301,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       };
 #undef CM0
 #undef CMF
+      if (bcore == CORE_MARSHAL && marshal_boxed_args(c, name, argc, argv)) { *out = TY_POLY; return 1; }
       TyKind cr = an_core_cmethod_lookup(nt, AN_CORE_CMETHODS, bcore, name, argc, argv, has_blk);
       if (cr != TY_UNKNOWN) { *out = cr; return 1; }
       if (bcore == CORE_MATH && bop_math_lookup(name, -1) != BMATH_NONE) { *out = TY_FLOAT; return 1; }
@@ -10756,6 +10766,12 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       if (mi >= 0 && iec >= 0 && iec < c->nclasses && call_target(c, id, iec, name, 0, NULL) >= 0) mi = -1; }
     if (mi < 0) { mi = call_target(c, id, -1, name, CT_INCLUDED, NULL); fvia = UC_INCLUDED; }
     if (mi >= 0) { *out = an_user_call(c, id, mi, fvia, fvia == UC_TOP ? -1 : c->scopes[mi].class_id); return 1; }
+    /* (in such a block, Object's own method where main's table holds none of the name: the plan binds it for the
+       receiver, cplan_root_reopen) */
+    if (ie_class_of(c, id) >= 0) {
+      const CallPlan p = cplan_user_fresh(c, id);
+      if (p.mi >= 0 && p.via == UC_REOPEN) { *out = an_user_call(c, id, p.mi, p.via, p.owner_ci); return 1; }
+    }
     if (infer_kernel_bare(c, id, nt, name, argc, argv, out)) return 1;
   }
   return 0;

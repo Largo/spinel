@@ -28,6 +28,7 @@ sp_RbVal sp_cext_plain_object_new(void);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
+sp_RbVal sp_cext_str_to_inum(sp_RbVal, sp_int, int);
 /* How NUM2LONG and its kin convert a Rational and a Complex: by the builtin's to_int, by the program's own, sent through
    its stub, not at all where the program undefines it (a TypeError), or, where the compiler cannot send the program's, with
    a NotImplementedError. The generated setup sets it. */
@@ -56,7 +57,10 @@ sp_RbVal sp_cext_widen_array(sp_RbVal);
 
 /* Internal bridge. The compiler/recorder will use this only for opted-in
  * extensions; an ordinary generated translation unit never includes it. */
-typedef struct {
+/* a method C defines when the program calls one of the extension's: `define` names the program's method that makes the
+ * def, whose function is in `slot` */
+typedef struct { const char *owner, *name, *define; int singleton, arity, slot; } sp_cext_late;
+typedef struct sp_cext_extension {
     void (*init)(void);
     VALUE (**functions)(ANYARGS);
     size_t count;
@@ -64,6 +68,9 @@ typedef struct {
     VALUE *constants;
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
+    const sp_cext_late *late;
+    size_t late_count;
+    struct sp_cext_extension *next_late;
 } sp_cext_extension;
 void sp_cext_init(sp_cext_extension *);
 void sp_cext_lock(void);
@@ -111,12 +118,16 @@ int sp_cext_init_running(void);
 sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 sp_RbVal sp_cext_invoke_named(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *, const char *);
+/* the NoMethodError of a call of a method the extension defines later on, reached before it did */
+void sp_cext_undefined(const sp_cext_extension *, int, sp_RbVal, int, sp_RbVal *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
 extern void *(*sp_cext_class_alloc_fn)(int);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+/* is class id a class of a bundled package's Ruby whose instances are T_DATA in CRuby? */
+extern int (*sp_cext_c_class_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */
 extern sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);

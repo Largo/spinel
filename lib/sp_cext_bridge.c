@@ -19,6 +19,8 @@ const char *sp_exc_cur_cls(void);
 const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *, const char *, void *);
+sp_RbVal sp_raise_nomethod(const char *);
+const char *sp_nomethod_msg_args(const char *, sp_RbVal, sp_int, sp_RbVal *);
 /* The nonlocal exit that reached a C frame's sp_exc_arm: taken before the
  * frame is disarmed, and passed on once the frame has put its state back. A
  * throw or break unwinding through C resumes; a raise is raised again. */
@@ -251,24 +253,39 @@ VALUE rb_struct_new(VALUE klass, ...) {
     }
     rb_raise(rb_eNotImpError, "rb_struct_new of a class rb_struct_define did not make, or of over 15 members");
 }
-VALUE sp_cext_struct_get(VALUE value, int index) {
-    VALUE at = INT2FIX(index);
-    return rb_funcallv(value, rb_intern("[]"), 1, &at);
-}
 static void bind_function(VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");
     binding->functions[next_function++] = fn;
 }
+/* A definition outside Init, which a method of the extension makes when the program calls it: where the recorder saw it
+ * (tools/cext-record.rb late_definitions), the function goes to the def the program has for it, and that def is made. */
+static sp_cext_extension *late_extensions;
+static int define_late(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity,int singleton) {
+    if(binding || !late_extensions)return 0;
+    const char *path=class_name(owner);
+    for(sp_cext_extension *e=late_extensions;e;e=e->next_late)for(size_t i=0;i<e->late_count;i++) {
+        const sp_cext_late *l=&e->late[i];
+        if(l->singleton!=singleton || l->arity!=arity || strcmp(l->name,name) || strcmp(l->owner,path))continue;
+        e->functions[l->slot]=fn;
+        sp_cext_code(l->define,Qnil,0,NULL);
+        return 1;
+    }
+    return 0;
+}
 static void define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity,int singleton,int visibility) {
     if(sp_cext_live)sp_cext_live->define_method(owner,name,fn,arity,singleton,visibility);
-    else bind_function(fn);
+    else if(!define_late(owner,name,fn,arity,singleton))bind_function(fn);
 }
 void rb_define_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PUBLIC); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PRIVATE); }
 void rb_define_protected_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PROTECTED); }
 void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,1,SP_CEXT_PUBLIC); }
-void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_private_method(o,n,f,a);rb_define_singleton_method(o,n,f,a); }
+void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) {
+    /* (outside Init one of the two is declared) */
+    if(!sp_cext_live && (define_late(o,n,f,a,1) || define_late(o,n,f,a,0)))return;
+    rb_define_private_method(o,n,f,a);rb_define_singleton_method(o,n,f,a);
+}
 void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) {
     if(sp_cext_live)sp_cext_live->define_alloc(o,fn);
     else bind_function((VALUE (*)(ANYARGS))fn);
@@ -356,6 +373,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
     next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
     extension->initialized=1;
+    if(extension->late_count) { extension->next_late=late_extensions;late_extensions=extension; }
     sp_cext_arena_restore(mark);
 }
 sp_cext_data *sp_cext_data_of(VALUE object) {
@@ -377,6 +395,7 @@ static sp_cext_data *data_object(VALUE object) {
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {
     if(sp_cext_live)return sp_cext_live->obj_alloc(klass);
+    rb_check_type(klass,T_CLASS);
     if(!strcmp(class_name(klass),"Object"))return sp_cext_value(sp_cext_plain_object_new());
     sp_RbVal value=sp_cext_rbval(klass);
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
@@ -824,7 +843,14 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     va_end(ap);
     return argc;
 }
-int rb_type(VALUE value) { return value==Qundef ? T_UNDEF : sp_cext_type(sp_cext_rbval(value),sp_cext_data_class_fn); }
+int rb_type(VALUE value) {
+    if(value==Qundef)return T_UNDEF;
+    sp_RbVal r=sp_cext_rbval(value);
+    int type=sp_cext_type(r,sp_cext_data_class_fn);
+    /* an instance of a class a bundled package writes in Ruby and CRuby in C, a BigDecimal or a Date */
+    if(type==T_OBJECT && r.tag==SP_TAG_OBJ && r.cls_id>=0 && sp_cext_c_class_fn && sp_cext_c_class_fn(r.cls_id))return T_DATA;
+    return type;
+}
 /* CRuby's builtin_types names for Check_Type's message */
 static const char *type_name(int type) {
     switch(type) {
@@ -1354,7 +1380,9 @@ ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);
 }
-const char *rb_id2name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
+static const char *id_name(ID id) { return sp_sym_name_fn?sp_sym_name_fn((sp_sym)id):NULL; }
+/* (NULL for what is no ID, as CRuby has it: its printf writes "(null)" for one) */
+const char *rb_id2name(ID id) { const char *name = id_name(id);return name==sp_str_empty?NULL:name; }
 void rb_gc_start(void) { if (sp_gc_collect_fn) sp_gc_collect_fn(); }
 int rb_block_given_p(void) { return current_block!=NULL; }
 VALUE rb_block_proc(void) {
@@ -1478,10 +1506,10 @@ VALUE rb_iv_set(VALUE receiver, const char *name, VALUE value) {
     }
     return dispatch(CEXT_IVAR_SET, name, receiver, 1, &value, NULL);
 }
-VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, rb_id2name(id)); }
-VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, rb_id2name(id), value); }
+VALUE rb_ivar_get(VALUE receiver, ID id) { return rb_iv_get(receiver, id_name(id)); }
+VALUE rb_ivar_set(VALUE receiver, ID id, VALUE value) { return rb_iv_set(receiver, id_name(id), value); }
 VALUE rb_ivar_defined(VALUE receiver, ID id) {
-    const char *name = rb_id2name(id);
+    const char *name = id_name(id);
     if (!hidden_ivar(name) && sp_cext_live) return sp_cext_live->ivar_defined(sp_cext_rbval(receiver), name) ? Qtrue : Qfalse;
     if (!hidden_ivar(name)) return RTEST(dispatch(CEXT_IVAR_DEFINED, name, receiver, 0, NULL, NULL)) ? Qtrue : Qfalse;
     return sp_cext_hidden_defined(sp_cext_rbval(receiver), (sp_sym)id) ? Qtrue : Qfalse;
@@ -1490,12 +1518,12 @@ VALUE rb_const_get(VALUE receiver, ID id) {
     (void)class_name(receiver);
     /* Not dispatched for a constant this extension's Init defined: the recorder answers it from its binding, so no stub exists. */
     if (binding) {
-        char *full = qualified(receiver, rb_id2name(id)); long slot = -1;
+        char *full = qualified(receiver, id_name(id)); long slot = -1;
         for (size_t i = init_path_count; i-- > 0 && slot < 0;) if (!strcmp(init_paths[i].path, full)) slot = init_paths[i].slot >= 0 && init_paths[i].owner == binding ? init_paths[i].slot : -2;
         free(full);
         if (slot >= 0) return binding->constants[slot];
     }
-    return dispatch(CEXT_CONST_GET, rb_id2name(id), receiver, 0, NULL, NULL);
+    return dispatch(CEXT_CONST_GET, id_name(id), receiver, 0, NULL, NULL);
 }
 VALUE rb_const_get_at(VALUE receiver, ID id) { return rb_const_get(receiver, id); }
 VALUE rb_eval_string(const char *code) { return dispatch(CEXT_EVAL, code, Qnil, 0, NULL, NULL); }
@@ -1627,7 +1655,7 @@ VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block
     sp_Proc *block = sp_cext_callback_proc(fn, data);
     SP_GC_ROOT(block);
     sp_RbVal tag = sp_box_obj(block->cap, SP_BUILTIN_OBJECT);
-    IterCall call = {receiver, rb_id2name(id), argc, argv, block, tag, iteration};
+    IterCall call = {receiver, id_name(id), argc, argv, block, tag, iteration};
     IterCall *volatile outer = iteration;
     const int roots = sp_gc_nroots;
     jmp_buf frame;
@@ -1726,8 +1754,14 @@ VALUE sp_cext_apply(VALUE (*fn)(ANYARGS), int arity, VALUE recv, int argc, VALUE
     default: rb_raise(rb_eArgError, "unsupported C method arity");
     }
 }
+void sp_cext_undefined(const sp_cext_extension *ext,int slot,sp_RbVal self,int argc,sp_RbVal *args) {
+    const char *name="method";
+    for(size_t i=0;i<ext->late_count;i++)if(ext->late[i].slot==slot)name=ext->late[i].name;
+    sp_raise_nomethod(sp_nomethod_msg_args(name,self,argc,args));
+}
 sp_RbVal sp_cext_invoke_named(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,sp_PolyArray *args,sp_Proc *block,const char *name) {
     const sp_cext_named named = {name, block};
+    if (SP_UNLIKELY(!ext->functions[slot])) sp_cext_undefined(ext, slot, self, args ? (int)args->len : 0, args ? args->data : NULL);
     SP_GC_ROOT_RBVAL(self); SP_GC_ROOT(args); SP_GC_ROOT(block);
     const int body_roots = sp_gc_nroots;
     /* takes the lock, forgets a finished rescue's rb_errinfo() (sqlite3's

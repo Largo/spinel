@@ -3735,6 +3735,14 @@ int sp_feature_enabled(const char *name) {
 int sp_feature_required(const char *name) {
   return name && sp_req_find(name) >= 0;
 }
+/* Take a required library's name back: a class it brings is one of the program's here (desugar_reopened_ostruct). The
+   count moves, for the answers made from the set. */
+void sp_feature_replace(const char *name, const char *with) {
+  int k = sp_req_find(name);
+  if (k < 0) return;
+  sp_req_feats[k][0] = '\0';
+  sp_feature_mark(with);
+}
 /* How many features the program has required: a set that only grows, so
    an answer made from them holds while the count stays (bmt_loaded). */
 int sp_features_required_count(void) {
@@ -5276,6 +5284,15 @@ static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   sp_names_add(w->s, "u:", nm, strlen(nm));
 }
 
+/* What reopens OpenStruct, `class OpenStruct`, `class << OpenStruct`, `def OpenStruct.m` or `OpenStruct.class_eval`,
+   asks for builtins/ostruct.rb as a subclass does: the class is that file's then (desugar_reopened_ostruct) */
+static void sp_names_reopened(SpNamesWalk *w, const pm_node_t *cls) {
+  pm_constant_id_t id = !cls ? 0 : PM_NODE_TYPE(cls) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)cls)->name
+                      : PM_NODE_TYPE(cls) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)cls)->parent
+                        ? ((const pm_constant_path_node_t *)cls)->name : 0;
+  if (id && sp_pm_name_is(w->p, id, "OpenStruct")) sp_names_add(w->s, "u:", "OpenStruct", strlen("OpenStruct"));
+}
+
 /* A constant whose value names Queue or SizedQueue (`Impl = ::Queue`, or in
    an arm of an `if`) is a q: fact, and a superclass's last name a k: one: a
    name that is both loads builtins/queue.rb as a header that names Queue does */
@@ -5400,6 +5417,9 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       const pm_constant_t *nm = sp_pm_constant(w->p, cn->name);
       sp_names_ruby_const_set(w, cn);
       sp_names_detailed_message_call(w, cn);
+      if (cn->block && (sp_pm_name_is(w->p, cn->name, "class_eval") || sp_pm_name_is(w->p, cn->name, "module_eval") ||
+                        sp_pm_name_is(w->p, cn->name, "class_exec") || sp_pm_name_is(w->p, cn->name, "module_exec")))
+        sp_names_reopened(w, cn->receiver);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
@@ -5430,6 +5450,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         for (size_t i = 0; i < cn->arguments->arguments.size; i++) sp_names_taken(w, cn->arguments->arguments.nodes[i]);
       break;
     }
+    case PM_SINGLETON_CLASS_NODE: sp_names_reopened(w, ((const pm_singleton_class_node_t *)n)->expression); break;
     case PM_UNDEF_NODE: {
       const pm_undef_node_t *u = (const pm_undef_node_t *)n;
       for (size_t i = 0; i < u->names.size; i++) sp_names_taken(w, u->names.nodes[i]);
@@ -5527,6 +5548,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         pm_visit_node(sup, sp_names_visit, w);
         sp_names_subclassed(w, sup);
       }
+      if (is_class) sp_names_reopened(w, cpath);
       const pm_node_t *body = is_class ? ((const pm_class_node_t *)n)->body : ((const pm_module_node_t *)n)->body;
       int was = w->nested;
       int is_bo = sp_pm_enters_basic_object(w->p, n);
@@ -5543,6 +5565,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       /* Kernel#fork calls Process._fork even when an override omits super. */
       if (sp_pm_name_is(w->p, w->def, "_fork")) sp_names_const(w, "m:", w->def);
       if (sp_pm_name_is(w->p, w->def, "detailed_message")) sp_names_detailed_message(w);
+      sp_names_reopened(w, ((const pm_def_node_t *)n)->receiver);
       pm_visit_child_nodes(n, sp_names_visit, w);
       w->def = was;
       return false;
@@ -5600,13 +5623,14 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       snprintf(full, sizeof full, "%s%s%s", w->ns, w->ns[0] ? "::" : "", own);
       if (!is_native_class_name(full)) {
         /* builtins/queue.rb's classes stand above a program's own subclass of
-           Queue or SizedQueue: they are reached by the u: fact of its header */
+           Queue or SizedQueue: they are reached by the u: fact of its header
+           (builtins/ostruct.rb's above one of OpenStruct) */
         const char *qb = queue_base_builtin(full);
         if (qb) {
           char thr[64];
           snprintf(thr, sizeof thr, "Thread::%s", qb);
           sp_names_add(w->s, "u:", qb, strlen(qb));
-          sp_names_add(w->s, "u:", thr, strlen(thr));
+          if (strcmp(qb, "OpenStruct")) sp_names_add(w->s, "u:", thr, strlen(thr));
           return false;
         }
         sp_names_add(w->s, "c:", full, strlen(full));   /* created: reached by its constant */
@@ -7386,8 +7410,11 @@ static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
   sp_feature_mark(b->lib);
   int to = sp_load_file(g, b->path);
   *sp_load_flags(g, to) |= SP_FILE_BOOT;
-  if (b->tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
-  sp_load_set_tier(g, to, b->tier);
+  /* (builtins/ostruct.rb's class is Ruby as a library's: its method_missing answers calls on the program's objects,
+     which the analysis does not ask a builtin's) */
+  int tier = b->tier == SP_LIB_BUILTIN && !strcmp(b->lib, "builtins/ostruct") ? SP_LIB_LIB : b->tier;
+  if (tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
+  sp_load_set_tier(g, to, tier);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, 0, 0, 1, b->lib, SP_LOAD_FILE, to);
   g->edge[g->nedge - 1].top = 1;
   return g->nedge - 1;

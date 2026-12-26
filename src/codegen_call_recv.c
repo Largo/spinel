@@ -13102,6 +13102,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       int cid = ty_object_class(rt);
       /* (the class the constant names: an alias's is the class it holds) */
       int target = const_node_class_index(c, argv[0]);
+      if (target < 0 && sp_streq(cn, "OpenStruct")) target = comp_queue_base(c, cn);   /* (above a program's subclass: builtins/ostruct.rb) */
       /* an exception-subclass instance walks its carried cls_name chain --
          the class-index fold below answers 0 for builtin targets like
          StandardError, which have no user class index. Exception class names

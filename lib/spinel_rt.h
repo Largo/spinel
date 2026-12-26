@@ -3494,6 +3494,26 @@ static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_chk_slow(v);
 }
+/* Marshal.load(from, proc) and Marshal.dump(value, io, limit) of arguments the run time decides, as `Marshal.load(*args)`
+   gives them. A proc, a depth limit and a stream that is no IO are not supported there. */
+static inline sp_RbVal sp_marshal_load_with(sp_RbVal from, sp_RbVal proc) {
+  SP_GC_ROOT_RBVAL(from);
+  if (proc.tag != SP_TAG_NIL) sp_raise_cls("NotImplementedError", "spinel: Marshal.load with a proc the program passes in a splat");
+  const char *s = from.tag == SP_TAG_OBJ && from.cls_id == SP_BUILTIN_IO ? sp_File_read_marshal((sp_File *)from.v.p) : sp_poly_arg_str_chk(from);
+  SP_GC_ROOT(s);
+  return sp_marshal_load(s, (sp_int)sp_str_byte_len(s));
+}
+static inline sp_RbVal sp_marshal_dump_with(sp_RbVal v, sp_RbVal io, sp_RbVal limit) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(io);
+  const int stream = io.tag == SP_TAG_OBJ && io.cls_id == SP_BUILTIN_IO;
+  if (io.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "instance of IO needed");
+  if (limit.tag != SP_TAG_NIL || !(stream || (io.tag == SP_TAG_INT && io.v.i < 0)))
+    sp_raise_cls("NotImplementedError", "spinel: Marshal.dump to other than an IO, or with a depth limit, the program passes in a splat");
+  const char *s = sp_marshal_dump(v);
+  if (!stream) return sp_box_str_new(s);
+  sp_File_write_bin((sp_File *)io.v.p, s);
+  return io;
+}
 /* the strict form at a slot CRuby takes nil in with a meaning of its own
    (chomp's separator): a boxed nil stays nil (NULL) */
 static SP_INLINE const char *sp_poly_arg_str_chk_nil(sp_RbVal v) {
@@ -5599,8 +5619,9 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
      CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
   if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
-  /* (a BasicObject has no Kernel: its names are undefined there) */
-  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  /* (a BasicObject, or an instance of a class below it, has no Kernel: its names are undefined there) */
+  int basic = v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_BASIC_OBJECT ||
+                                      (v.cls_id >= 0 && sp_blank_slate_fn && sp_blank_slate_fn(v.cls_id, m)));
   if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }

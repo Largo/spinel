@@ -10119,6 +10119,9 @@ const char *const *object_private_method_names(void);   /* codegen_call.c */
    one in the reopened Class or Module, whose instances are classes, unless
    classes count as values too (classes). */
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+int desugar_class_eval_undefined_guards(Compiler *c);   /* analyze_desugar.c */
+int desugar_reopened_ostruct(Compiler *c);   /* analyze_desugar.c */
+void desugar_cext_late_decls(Compiler *c);   /* analyze_cext.c */
 static int bam_def_may_reach_builtin(Compiler *c, const char *sym, int classes) {
   for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
     const Scope *sc = &c->scopes[s];
@@ -12936,7 +12939,7 @@ static int missing_cmethod_obj(Compiler *c, int id) {
   nt_node_set_ref(nt, ifn, "predicate", ask);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
   nt_node_set_ref(nt, ifn, "subsequent", el);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
@@ -13029,7 +13032,8 @@ static int missing_poly_method_obj(Compiler *c, int id, int recv, const char *sy
     nt_node_set_ref(nt, cap, "arguments", ca); }
   nt_node_set_int(nt, orig, "mm_poly", 1);
   int qa = nt_new_node(nt, "ArgumentsNode");
-  int qv = te_const(nt, c->classes[k].name);
+  int qv = te_class_test(nt, c->classes[k].name);
+  comp_node_set_class(c, qv, k);
   nt_node_set_arr(nt, qa, "arguments", &qv, 1);
   int ask = te_call(nt, nt_clone_subtree(nt, recv), "instance_of?", qa, -1);
   int el = nt_new_node(nt, "ElseNode");
@@ -13038,7 +13042,7 @@ static int missing_poly_method_obj(Compiler *c, int id, int recv, const char *sy
   nt_node_set_ref(nt, ifn, "predicate", ask);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
   nt_node_set_ref(nt, ifn, "subsequent", el);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
@@ -45012,12 +45016,16 @@ static int splat_ctor_other_cnew(Compiler *c, const Scope *s, int recv) {
    module itself named Random, whose bare read the load record leaves at
    Object's Random), never reaches? Every class or module of the program
    is another than that builtin, so only Object's and BasicObject's own
-   `def self.new` could answer it. The receiver is compared by its class
+   `def self.new` could answer it. Nor does it reach an instance method
+   named `new` of a program class (`Maker.new.new(1)`, the private half of a
+   module_function of a class): only one of Class, Module or what those
+   include answers a class. The receiver is compared by its class
    index, not by name: a nested module's name is its mangled path. */
 static int splat_builtin_ctor_other_cnew(Compiler *c, const Scope *s, int id) {
   const NodeTable *nt = c->nt;
   const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
-  if (!s->is_cmethod || !kn || is_object_root(kn) || !nt_name_is(nt, id, SYM_NEW)) return 0;
+  if (!kn || is_object_root(kn) || !nt_name_is(nt, id, SYM_NEW)) return 0;
+  if (!s->is_cmethod && (is_class_const_name(kn) || sp_streq(kn, "Module") || comp_class_is_module(c, &c->classes[s->class_id]))) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
   const char *cn = nt_str(nt, r, "name");
@@ -46490,6 +46498,8 @@ static int splat_class_blk(Compiler *c, int id, const char *name) {
   int r = nt_ref(c->nt, id, "receiver"), nw = is_new_name(name);
   const char *cls = !nw ? splat_class_recv(c, id, name) : r >= 0 ? cplan_const_builtin(c, id, r) : NULL;
   BlockUse u = cls ? builtin_cmethod_block_use(cls, name, NULL, NULL) : BU_UNPROVED;
+  /* (load takes a proc as an argument, and no block: the table's probe could not tell) */
+  if (u == BU_UNPROVED && cls && sp_streq(cls, "Marshal")) u = BU_IGNORES;
   int blk = nt_ref(c->nt, id, "block");
   return (u == BU_IGNORES || (nw ? u == BU_IGNORES_WARNS : u == BU_RUNS)) && blk >= 0 &&
          (nt_kind(c->nt, blk) == NK_BlockNode || an_call_blk_is_own_param(c, id));
@@ -57497,6 +57507,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SYM_PROC_BLOCK);
   lower_run(c, &lc, LW_FWD_SUPER_TO_REST);
   lower_run(c, &lc, LW_FORWARDABLE_DELEGATORS);
+  AN_STEP_V("desugar_cext_late_decls", desugar_cext_late_decls(c));   /* Owner.module_eval do __cext_late_method(...) end -> the def */
+  AN_STEP_V("desugar_reopened_ostruct", desugar_reopened_ostruct(c));   /* class OpenStruct; def m -> the class of builtins/ostruct.rb, reopened */
   HostStep hs;
   /* class_eval "<text known now>" -> that code, grafted into the body. First,
      so every pass below reads the grafted code as it reads the program's */
@@ -57527,6 +57539,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_eval_block_self_param", desugar_eval_block_self_param(c));
   AN_STEP_V("desugar_const_recv_vis_words", desugar_const_recv_vis_words(c));
   AN_STEP_V("desugar_math_runtime_vis", desugar_math_runtime_vis(c));
+  AN_STEP_V("desugar_class_eval_undefined_guards", desugar_class_eval_undefined_guards(c));   /* X.class_eval do unless defined?(self.m); def m */
   AN_STEP_V("desugar_builtin_class_eval", desugar_builtin_class_eval(c));
   AN_STEP_V("desugar_class_eval_block_stmts", desugar_class_eval_block_stmts(c));   /* K.class_eval do $g = 1 end -> class K; class_eval do $g = 1 end; end */
   /* `m(&nil)` is the blockless call */
@@ -57612,6 +57625,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_builtin_reopen_self_cmethods", desugar_builtin_reopen_self_cmethods(c)); /* self.sqrt in an Integer class method -> Integer.sqrt */
   AN_STEP_V("desugar_vis_section_words", desugar_vis_section_words(c));   /* send(:private) -> private; a constant condition of a bare word -> its arm */
   AN_STEP_V("desugar_engine_branches", desugar_engine_branches(c));
+  AN_STEP_V("desugar_const_later_alias", desugar_const_later_alias(c));   /* K = Other in a file a method loads, beside a class K -> K_later = Other */
   AN_STEP_V("desugar_not_equal", desugar_not_equal(c));   /* a != b -> !(a == b), where a builtin class's == is the program's */
   AN_STEP_V("desugar_socket_constants", desugar_socket_constants(c));           /* Socket::Constants::X -> Socket::X */
   AN_STEP_V("desugar_file_constants", desugar_file_constants(c));               /* File::Constants::X, IO::X -> File::X */

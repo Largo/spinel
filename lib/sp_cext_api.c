@@ -8,7 +8,8 @@
  * and those of the functions it calls. So each send stands here as CALL0 to
  * CALL3 (value, "name", arguments), as CALLV with a count and a vector, or
  * with a B after it when it hands on a block, always with a literal name;
- * and code of Ruby's own as RUBY0("code"). */
+ * and code of Ruby's own as RUBY0("code"), or RUBY1 over a receiver r and an
+ * argument a0. */
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_string.h"
@@ -24,6 +25,7 @@
 #define CALL3(v, name, a, b, c) sp_cext_send((v), (name), 3, (const VALUE[]){ (a), (b), (c) }, NULL)
 #define CALL0B(v, name, block) sp_cext_send((v), (name), 0, NULL, (block))
 #define RUBY0(code) sp_cext_code((code), Qnil, 0, NULL)
+#define RUBY1(code, r, a0) sp_cext_code((code), (r), 1, (const VALUE[]){ (a0) })
 #define CLASS(name) rb_path2class(name)
 
 static sp_Proc *current_block(void) { return sp_cext_block(); }
@@ -205,9 +207,13 @@ int rb_const_defined(VALUE outer, ID id) {
   const int known = sp_cext_const_defined_in_init(outer, name_of(id));
   return known >= 0 ? known : RTEST(CALL1(outer, "const_defined?", ID2SYM(id)));
 }
+/* The constants of `outer` alone: a name that is known only here has no compiled own-only const_defined?. */
 int rb_const_defined_at(VALUE outer, ID id) {
   const int known = sp_cext_live ? -1 : sp_cext_const_defined_in_init(outer, name_of(id));
-  return known >= 0 ? known : RTEST(CALL2(outer, "const_defined?", ID2SYM(id), Qfalse));
+  if (known >= 0) return known;
+  const VALUE name = ID2SYM(id);
+  if (outer == rb_cObject || !RTEST(CALL1(outer, "const_defined?", name))) return RTEST(CALL1(outer, "const_defined?", name));
+  return RTEST(RUBY1("r.constants(false).include?(a0)", outer, name));
 }
 VALUE rb_cvar_get(VALUE k, ID id) { return CALL1(k, "class_variable_get", ID2SYM(id)); }
 void rb_cvar_set(VALUE k, ID id, VALUE v) { CALL2(k, "class_variable_set", ID2SYM(id), v); }
@@ -381,10 +387,25 @@ VALUE rb_int2big(intptr_t n) { return LL2NUM(n); }
 VALUE rb_uint2big(uintptr_t n) { return ULL2NUM(n); }
 VALUE rb_big_norm(VALUE v) { return v; }
 VALUE rb_str_to_inum(VALUE v, int base, int strict) {
+  if (!sp_cext_live) return sp_cext_value(sp_cext_str_to_inum(sp_cext_rbval(rb_str_to_str(v)), base, strict));
   if (!strict) return CALL1(v, "to_i", INT2FIX(base < 0 ? -base : base));
   return CALL2(rb_mKernel, "Integer", v, INT2FIX(base));
 }
-VALUE rb_cstr_to_inum(const char *s, int base, int strict) { return rb_str_to_inum(rb_utf8_str_new_cstr(s), base, strict); }
+/* (with a base of 0 or less CRuby, which has no length here, reads no prefix: 0x1f is 0, and 010 is 10) */
+VALUE rb_cstr_to_inum(const char *s, int base, int strict) {
+  if (base <= 0) {
+    base = base < -1 ? -base : 10;
+    const char *p = s;
+    while (ISSPACE((unsigned char)*p)) p++;
+    if (*p == '+' || *p == '-') p++;
+    const char mark = base == 16 ? 'x' : base == 10 ? 'd' : base == 8 ? 'o' : base == 2 ? 'b' : 0;
+    if (mark && *p == '0' && (p[1] | 0x20) == mark) {
+      if (strict) rb_raise(rb_eArgError, "invalid value for Integer(): %+"PRIsVALUE, rb_utf8_str_new_cstr(s));
+      return INT2FIX(0);
+    }
+  }
+  return rb_str_to_inum(rb_utf8_str_new_cstr(s), base, strict);
+}
 VALUE rb_cstr2inum(const char *s, int base) { return rb_cstr_to_inum(s, base, base == 2); }
 VALUE rb_dbl2big(double d) { return CALL0(DBL2NUM(d), "to_i"); }
 VALUE rb_big2str(VALUE v, int base) { return CALL1(v, "to_s", INT2NUM(base)); }
@@ -628,12 +649,21 @@ out:
   if (err & 1) rb_raise(rb_eRangeError, "%ld..%s%ld out of range", beg0, excl ? "." : "", end0);
   return Qnil;
 }
-VALUE rb_struct_aref(VALUE s, VALUE i) { return CALL1(s, "[]", i); }
+/* A Range is a Struct of three to C alone: its two ends and whether it leaves out the last. */
+VALUE rb_struct_aref(VALUE s, VALUE i) {
+  if (!FIXNUM_P(i) || !RTEST(rb_obj_is_kind_of(s, rb_cRange))) return CALL1(s, "[]", i);
+  long at = FIX2LONG(i);
+  if (at < -3 || at > 2)
+    rb_raise(rb_eIndexError, "offset %ld too %s for struct(size:3)", at, at < 0 ? "small" : "large");
+  if (at < 0) at += 3;
+  return at == 0 ? CALL0(s, "begin") : at == 1 ? CALL0(s, "end") : CALL0(s, "exclude_end?");
+}
+VALUE sp_cext_struct_get(VALUE s, int i) { return rb_struct_aref(s, INT2FIX(i)); }
 VALUE rb_struct_aset(VALUE s, VALUE i, VALUE v) { return CALL2(s, "[]=", i, v); }
 VALUE rb_struct_getmember(VALUE s, ID id) { return CALL1(s, "[]", ID2SYM(id)); }
 VALUE rb_struct_s_members(VALUE klass) { return CALL0(klass, "members"); }
 VALUE rb_struct_members(VALUE s) { return CALL0(s, "members"); }
-VALUE rb_struct_size(VALUE s) { return CALL0(s, "size"); }
+VALUE rb_struct_size(VALUE s) { return RTEST(rb_obj_is_kind_of(s, rb_cRange)) ? INT2FIX(3) : CALL0(s, "size"); }
 VALUE rb_reg_new_str(VALUE s, int opts) { return CALL2(rb_cRegexp, "new", s, INT2FIX(opts)); }
 VALUE rb_reg_regcomp(VALUE s) { return rb_reg_new_str(s, 0); }
 VALUE rb_reg_match(VALUE re, VALUE s) { return CALL1(re, "=~", s); }

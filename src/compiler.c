@@ -2551,7 +2551,9 @@ int comp_core_class(const Compiler *c, int k) {
 const char *comp_queue_wrapper(const Compiler *c, int ci) {
   const char *b = ci >= 0 && ci < c->nclasses ? queue_base_builtin(c->classes[ci].name) : NULL;
   int def = b ? c->classes[ci].def_node : -1;
-  return def >= 0 && nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0)) == SP_LIB_BUILTIN ? b : NULL;
+  if (def < 0) return NULL;
+  int tier = nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0));
+  return tier == (sp_streq(b, "OpenStruct") ? SP_LIB_LIB : SP_LIB_BUILTIN) ? b : NULL;
 }
 /* See compiler.h */
 int comp_queue_base(const Compiler *c, const char *builtin) {
@@ -3773,6 +3775,11 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
   /* an instance chain ends at Object, whose methods the top level defines */
   if (mi < 0 && class_id >= 0 && !is_cm && (mi = sm_version(c, -1, name, 0, def_node)) < 0)
     mi = sm_version_renamed(c, -1, 0, def_node);
+  /* ...and those of a `class Object` body, which is no class's parent in the tables */
+  if (mi < 0 && class_id >= 0 && !is_cm && !class_below_object(c, class_id)) {
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && oc != class_id && (mi = sm_version(c, oc, name, 0, def_node)) >= 0) dc = oc;
+  }
   if (mi >= 0) { IMEMO_DEP_SCOPE(mi); if (def_class) *def_class = dc; }
   return mi;
 }

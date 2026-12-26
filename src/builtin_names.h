@@ -611,9 +611,10 @@ static inline int is_range_class_name(const char *n) { return n && sp_streq(n, "
 static inline int is_range_or_time_class(const char *n) { return n && (sp_streq(n, "Time") || sp_streq(n, "Range")); } /* Range Time */
 static inline int is_numeric_class_name(const char *n) { return n && (sp_streq(n, "Integer") || sp_streq(n, "Float")); } /* Float Integer */
 static inline int is_queue_class_name(const char *n) { return n && (sp_streq(n, "Queue") || sp_streq(n, "SizedQueue")); } /* Queue SizedQueue */
-/* The builtin a class of builtins/queue.rb stands under, for a program's subclass of it; NULL for another class */
+/* The builtin a class of builtins/queue.rb or builtins/ostruct.rb stands under, for a program's subclass of it; NULL for another class */
 static inline const char *queue_base_builtin(const char *n) {
-  return !n ? NULL : sp_streq(n, "Spinel__Queue") ? "Queue" : sp_streq(n, "Spinel__SizedQueue") ? "SizedQueue" : NULL;
+  return !n ? NULL : sp_streq(n, "Spinel__Queue") ? "Queue" : sp_streq(n, "Spinel__SizedQueue") ? "SizedQueue"
+             : sp_streq(n, "Spinel__OpenStruct") ? "OpenStruct" : NULL;
 }
 static inline int is_thread_class_name(const char *n) { return is_queue_class_name(n) || sp_streq(n, "Mutex") || sp_streq(n, "ConditionVariable"); } /* Queue SizedQueue Mutex ConditionVariable */
 static inline int is_thread_const_name(const char *n) { return n && sp_streq(n, "Thread"); } /* Thread */
@@ -864,6 +865,8 @@ int builtin_method_answers(const char *cls, const char *name, int certain);
    it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
    check) */
 int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+/* m, a name only json or csv gives the builtin classes, in a program that requires neither? */
+int builtin_name_unloaded(const char *m);
 
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */

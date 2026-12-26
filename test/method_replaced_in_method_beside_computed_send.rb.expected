@@ -1,0 +1,23 @@
+"[1]"
+map: ["1", "NaN"]
+rescue: JSON::ParserError
+3
+"[1,null]"
+[1]
+"box 3"
+"box 4"
+["box 5"]
+1
+"json_class"
+Made
+Hash
+"patched 2"
+"patched parse"
+"BOX 6"
+"BOX 8"
+["BOX 5"]
+2
+"made"
+String
+String
+map: ["[1, NaN]", "patched"]
