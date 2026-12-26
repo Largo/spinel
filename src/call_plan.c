@@ -9507,12 +9507,13 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     return c->ver_entries[ix].scope;
   }
   /* (where code the record cannot follow may change the chain, but the class's own table holds the name: one of its
-     versions, which the entry's cells tell, where the table would answer with the last one. Or none yet, in a window
-     that opens ahead of the first) */
+     versions, which the entry's cells tell, where the table would answer with the last one. A history of one is that
+     one. Or none yet, in a window that opens ahead of the first) */
   int own_table = 0;
   if (vi < 0 && n != 0 && n != 1 && at == ELAB_UNKNOWN && m.win == ELAB_YES) {
-    own_table = elab_own_table_holds(c, rcls, sg, name, w.from);
-    if (!own_table && n == -1 && late && elab_own_table_holds(c, rcls, sg, name, w.to)) own_table = none = 1;
+    ElabVersion hv[2];
+    if (elab_own_table_holds(c, rcls, sg, name, w.from)) own_table = elab_history_versions(c, rcls, sg, name, hv, 2) != 1;
+    else if (n == -1 && late && elab_own_table_holds(c, rcls, sg, name, w.to)) own_table = none = 1;
     if (own_table && n == -1) n = ELAB_SPAN_ANY, met = 1;
   }
   if (vi < 0 && (n >= 2 || n == ELAB_SPAN_ANY || none)) {

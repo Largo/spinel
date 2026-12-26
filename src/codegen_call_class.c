@@ -2141,16 +2141,18 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
       /* The site's cells and load-point facts describe the unedited
          method table. The runtime log has precedence over either. */
       buf_printf(b, "sp_refl_method_defined(_c%d, _md_name, %d, _md_inherit, ", t, mask);
+      int table = nt_int(nt, id, "md_table", 0);   /* (the table's answer, whichever defs have run: sa_defined) */
       CplanPresList pl;
       char cn[24];
       snprintf(cn, sizeof cn, "_c%d", t);
       char key[96], ck[64];
       snprintf(key, sizeof key, "!sp_class_sclass_p(_c%d) && %s == ", t, class_value_key(c, -1, cn, ck, sizeof ck));
-      if (cplan_presence_list(c, id, rt, &pl)) {
+      if (table) {}
+      else if (cplan_presence_list(c, id, rt, &pl)) {
         emit_presence_arms(c, &pl, key, b);
         cplan_presence_list_free(&pl);
       } else md_site_vis_arms(c, id, recv, md_inherit, mask, cn, b);
-      md_later_word_arms(c, id, recv, mask, key, b);
+      if (!table) md_later_word_arms(c, id, recv, mask, key, b);
       buf_puts(b, "-1); })");
       if (boxed) buf_puts(b, ")");
       return 1;
