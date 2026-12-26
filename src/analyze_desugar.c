@@ -19933,6 +19933,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           for (int k = 0; k < nrn; k++) { if (!anh_has(&answers, rn[k])) anh_add(&answers, rn[k]); else free(rn[k]); }
           free(rn);
         }
+      /* (a receiver that may be a class answers the class methods of the program) */
+      if (ty_is_untyped(rt) && dsend_may_hold_class(c, recv))
+        for (int k = 0; k < nlit; k++)
+          if (!anh_has(&answers, lits[k]) && dsend_cmethod_named(c, id, lits[k])) anh_add(&answers, sp_xstrdup(lits[k]));
       for (int k = 0; k < nlit; k++)
         if (anh_has(&answers, lits[k]) || (all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];
       for (int k = 0; k < nlit && npick < 256; k++)
@@ -19996,7 +20000,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
            builtin answers: its arm would raise NoMethodError, as the
            dispatch's default does) */
         int rbound = !cls_fact_unbounded(c, recv);
-        for (int k = 0; k < ncand && k < 256; k++) {
+        int may_class = ncand > 256 && dsend_may_hold_class(c, recv);
+        for (int k = 0; k < ncand; k++) {
+          /* (past the cap, the class methods of the program a class value answers) */
+          if (k >= 256 && !(may_class && dsend_cmethod_named(c, id, cand[k]))) continue;
           if (rbound && !anh_has(&seen, cand[k]) && dsend_name_only_outside(c, id, recv, cand[k])) continue;
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
         }
