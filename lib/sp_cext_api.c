@@ -225,6 +225,17 @@ SP_WEAK VALUE rb_singleton_class(VALUE v) {
   if (!sp_cext_init_running()) rb_raise(rb_eNotImpError, "rb_singleton_class outside Init");
   return v;
 }
+/* What changes a class while the program runs: a compiled program's are fixed, so it raises where it is reached. */
+VALUE rb_define_class_id(ID id, VALUE superclass) { (void)id; return rb_class_new(superclass); }
+SP_WEAK VALUE rb_mod_remove_const(VALUE k, VALUE name) {
+  (void)k; rb_raise(rb_eNotImpError, "rb_mod_remove_const(%+"PRIsVALUE") is not supported in a compiled program", name);
+}
+SP_WEAK VALUE rb_mod_module_eval(int argc, const VALUE *argv, VALUE k) {
+  (void)argc; (void)argv; rb_raise(rb_eNotImpError, "rb_mod_module_eval on %+"PRIsVALUE" is not supported in a compiled program", k);
+}
+SP_WEAK VALUE rb_call_super(int argc, const VALUE *argv) {
+  (void)argc; (void)argv; rb_raise(rb_eNotImpError, "rb_call_super: the method a C method overrides is not known here");
+}
 VALUE rb_class_superclass(VALUE k) { return CALL0(k, "superclass"); }
 VALUE rb_mod_name(VALUE k) { return CALL0(k, "name"); }
 VALUE rb_class_path(VALUE k) { return CALL0(k, "to_s"); }
@@ -316,7 +327,10 @@ VALUE rb_inspect(VALUE v) { return (rb_obj_as_string)(CALL0(v, "inspect")); }
 VALUE rb_any_to_s(VALUE v) { return rb_sprintf("#<%s:%p>", rb_obj_classname(v), (void *)v); }
 VALUE rb_hash(VALUE v) { return CALL0(v, "hash"); }
 int rb_cmpint(VALUE v, VALUE a, VALUE b) {
-  if (NIL_P(v)) rb_raise(rb_eArgError, "comparison of %s with %s failed", rb_obj_classname(a), rb_obj_classname(b));
+  if (NIL_P(v)) {
+    VALUE other = SPECIAL_CONST_P(b) || RB_FLOAT_TYPE_P(b) ? rb_inspect(b) : rb_obj_class(b);
+    rb_raise(rb_eArgError, "comparison of %"PRIsVALUE" with %"PRIsVALUE" failed", rb_obj_class(a), other);
+  }
   if (FIXNUM_P(v)) return FIX2LONG(v) > 0 ? 1 : FIX2LONG(v) < 0 ? -1 : 0;
   return RTEST(CALL1(v, ">", INT2FIX(0))) ? 1 : RTEST(CALL1(v, "<", INT2FIX(0))) ? -1 : 0;
 }
@@ -400,6 +414,30 @@ ID rb_sym2id(VALUE v) {
 }
 VALUE rb_id2sym(ID id) { return ID2SYM(id); }
 VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
+VALUE rb_sym_to_s(VALUE symbol) { return rb_str_dup(CALL0(symbol, "to_s")); }
+/* What a name is the name of, as Ruby's parser tells: 0 for an operator and for `empty?` */
+enum { NAME_OTHER, NAME_LOCAL, NAME_CONST, NAME_IVAR, NAME_CVAR, NAME_GVAR, NAME_ATTRSET };
+static int name_kind(ID id) {
+  const char *name = rb_id2name(id);
+  if (!name) return NAME_OTHER;
+  if (!strcmp(name, "[]=")) return NAME_ATTRSET;
+  const int sigil = name[0] == '$' ? NAME_GVAR : name[0] == '@' ? (name[1] == '@' ? NAME_CVAR : NAME_IVAR) : 0;
+  const char *p = name + (sigil == NAME_CVAR ? 2 : sigil ? 1 : 0), *start = p;
+  while (*p == '_' || (*p & 0x80) || isalnum((unsigned char)*p)) p++;
+  if (sigil == NAME_GVAR && *start == '-') return start[1] && !start[2] ? NAME_GVAR : NAME_OTHER;
+  if (sigil == NAME_GVAR) return p[0] ? (p == start && !p[1] ? NAME_GVAR : NAME_OTHER) : p > start ? NAME_GVAR : NAME_OTHER;
+  if (p == start || isdigit((unsigned char)*start)) return NAME_OTHER;
+  if (sigil) return *p ? NAME_OTHER : sigil;
+  if (*p == '=' && !p[1]) return NAME_ATTRSET;
+  if (*p) return NAME_OTHER;
+  return isupper((unsigned char)*start) ? NAME_CONST : NAME_LOCAL;
+}
+int rb_is_const_id(ID id) { return name_kind(id) == NAME_CONST; }
+int rb_is_global_id(ID id) { return name_kind(id) == NAME_GVAR; }
+int rb_is_instance_id(ID id) { return name_kind(id) == NAME_IVAR; }
+int rb_is_class_id(ID id) { return name_kind(id) == NAME_CVAR; }
+int rb_is_local_id(ID id) { return name_kind(id) == NAME_LOCAL; }
+int rb_is_attrset_id(ID id) { return name_kind(id) == NAME_ATTRSET; }
 ID rb_intern_str(VALUE v) { return SYM2ID(rb_str_intern(v)); }
 ID rb_check_id(volatile VALUE *v) { return rb_to_id(*v); }
 VALUE rb_uint2inum(uintptr_t n) { return ULL2NUM(n); }
@@ -603,6 +641,10 @@ VALUE rb_ary_clear(VALUE v) { return CALL0(v, "clear"); }
 VALUE rb_ary_concat(VALUE v, VALUE w) { return CALL1(v, "concat", w); }
 VALUE rb_ary_plus(VALUE v, VALUE w) { return CALL1(v, "+", w); }
 VALUE rb_ary_delete_at(VALUE v, long i) { return CALL1(v, "delete_at", LONG2NUM(i)); }
+VALUE rb_ary_aref(int argc, const VALUE *argv, VALUE v) {
+  rb_check_arity(argc, 1, 2);
+  return CALLV(v, "[]", argc, argv);
+}
 VALUE rb_ary_dup(VALUE v) { return rb_ary_subseq(v, 0, RARRAY_LEN(v)); }
 VALUE rb_ary_each(VALUE v) {
   for (long i = 0; i < RARRAY_LEN(v); i++) rb_yield(rb_ary_entry(v, i));
@@ -671,6 +713,10 @@ int rb_range_values(VALUE r, VALUE *beg, VALUE *end, int *excl) {
   *end = CALL0(r, "end");
   *excl = RTEST(CALL0(r, "exclude_end?"));
   return 1;
+}
+int rb_arithmetic_sequence_extract(VALUE value, rb_arithmetic_sequence_components_t *parts) {
+  parts->step = INT2FIX(1);
+  return rb_range_values(value, &parts->begin, &parts->end, &parts->exclude_end) || sp_cext_sequence_parts(value, parts);
 }
 /* CRuby's: err 0 or 2 lets the end pass len, and 1 or 2 raises */
 VALUE rb_range_beg_len(VALUE r, long *begp, long *lenp, long len, int err) {
@@ -859,7 +905,59 @@ SP_WEAK VALUE rb_gv_set(const char *name, VALUE v) {
 }
 VALUE sp_cext_stdio(int fd) { return fd == 0 ? RUBY0("$stdin") : fd == 1 ? RUBY0("$stdout") : RUBY0("$stderr"); }
 VALUE rb_io_write(VALUE io, VALUE s) { return CALL1(io, "write", s); }
-VALUE rb_io_puts(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "puts", argc, argv); }
+/* What an extension gives a class of its own that has a write (zstd-ruby's
+ * StreamingCompress), as well as calls: they write to any object. */
+static void io_writev(VALUE io, int argc, const VALUE *argv) {
+  if (argc > 1 && rb_obj_method_arity(io, rb_intern("write")) == 1) {
+    for (int i = 0; i < argc; i++) rb_io_write(io, argv[i]);
+    return;
+  }
+  CALLV(io, "write", argc, argv);
+}
+struct puts_outer { VALUE list; const struct puts_outer *next; };
+static void puts_each(int argc, const VALUE *argv, VALUE io, const struct puts_outer *outer) {
+  for (int i = 0; i < argc; i++) {
+    const VALUE list = RB_TYPE_P(argv[i], T_STRING) ? Qnil : rb_check_array_type(argv[i]);
+    VALUE line[2] = {argv[i], rb_str_new_cstr("\n")};
+    if (!NIL_P(list)) {
+      const struct puts_outer *at = outer;
+      while (at && !RTEST(CALL1(at->list, "equal?", list))) at = at->next;
+      if (!at) {
+        const struct puts_outer here = {list, outer};
+        for (long k = 0; k < RARRAY_LEN(list); k++) {
+          const VALUE each = rb_ary_entry(list, k);
+          puts_each(1, &each, io, &here);
+        }
+        continue;
+      }
+      line[0] = rb_str_new_cstr("[...]");
+    } else line[0] = (rb_obj_as_string)(argv[i]);
+    const long n = RSTRING_LEN(line[0]);
+    if (n == 0) rb_io_write(io, line[1]);
+    else io_writev(io, RSTRING_PTR(line[0])[n - 1] == '\n' ? 1 : 2, line);
+  }
+}
+VALUE rb_io_puts(int argc, const VALUE *argv, VALUE io) {
+  if (argc == 0) rb_io_write(io, rb_str_new_cstr("\n"));
+  puts_each(argc, argv, io, NULL);
+  return Qnil;
+}
+VALUE rb_io_addstr(VALUE io, VALUE s) { rb_io_write(io, s); return io; }
+VALUE rb_io_print(int argc, const VALUE *argv, VALUE io) {
+  if (argc == 0) rb_raise(rb_eNotImpError, "rb_io_print: $_ of the caller is not known to C");
+  const VALUE between = RUBY0("$,"), after = RUBY0("$\\");
+  for (int i = 0; i < argc; i++) {
+    if (i && !NIL_P(between)) rb_io_write(io, between);
+    rb_io_write(io, argv[i]);
+  }
+  if (!NIL_P(after)) rb_io_write(io, after);
+  return Qnil;
+}
+VALUE rb_io_printf(int argc, const VALUE *argv, VALUE io) {
+  if (argc == 0) rb_raise(rb_eArgError, "too few arguments");
+  rb_io_write(io, rb_str_format(argc - 1, argv + 1, argv[0]));
+  return Qnil;
+}
 VALUE rb_io_flush(VALUE io) { return CALL0(io, "flush"); }
 VALUE rb_io_close(VALUE io) { return CALL0(io, "close"); }
 VALUE rb_io_gets(VALUE io) { return CALL0(io, "gets"); }
@@ -869,9 +967,6 @@ VALUE rb_io_ungetbyte(VALUE io, VALUE b) { return CALL1(io, "ungetbyte", b); }
 VALUE rb_io_eof(VALUE io) { return CALL0(io, "eof?"); }
 VALUE rb_io_binmode(VALUE io) { return CALL0(io, "binmode"); }
 VALUE rb_io_ascii8bit_binmode(VALUE io) { return CALL0(io, "binmode"); }
-VALUE rb_io_addstr(VALUE io, VALUE s) { CALL1(io, "write", s); return io; }
-VALUE rb_io_print(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "print", argc, argv); }
-VALUE rb_io_printf(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "printf", argc, argv); }
 VALUE rb_file_open_str(VALUE path, const char *mode) { return RUBY2("File.open(a0, a1)", path, rb_utf8_str_new_cstr(mode)); }
 VALUE rb_file_open(const char *path, const char *mode) { return rb_file_open_str(rb_utf8_str_new_cstr(path), mode); }
 VALUE rb_io_check_io(VALUE v) {

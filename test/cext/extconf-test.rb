@@ -55,6 +55,23 @@ Dir.mktmpdir('spinel-extconf-test-') do |dir|
   assembled = CextExtconf.recipe(makefile)
   raise "OBJS's sources were not taken" unless assembled.fetch('sources') == [File.join(dir, 'sample.c'), File.join(dir, 'x86.S')]
   File.write(makefile, File.read(makefile).sub("SRCS = sample.c unlisted.c sample.c x86.c\nOBJS = sample.o x86.o", 'SRCS = sample.c'))
+  # $srcs and $VPATH (zstd-ruby): sources in subdirectories, whose objects stand beside the Makefile; and C++ sources
+  # with flags of their own.
+  FileUtils.mkdir_p(File.join(dir, 'vendor/deep'))
+  File.write(File.join(dir, 'vendor/deep/packed.c'), 'int packed(void) { return 0; }')
+  File.write(File.join(dir, 'vendor/wide.cpp'), 'int wide() { return 0; }')
+  File.write(makefile, File.read(makefile).sub('SRCS = sample.c', "SRCS = sample.c\nOBJS = sample.o packed.o\nVPATH = $(srcdir):$(arch_hdrdir)/ruby:$(srcdir)/vendor:$(srcdir)/vendor/deep\nCXXFLAGS = -std=c++17 -fno-rtti -DWIDE"))
+  placed = CextExtconf.recipe(makefile)
+  raise "VPATH's source was not found" unless placed.fetch('sources') == [File.join(dir, 'sample.c'), File.join(dir, 'vendor/deep/packed.c')]
+  raise 'C++ flags of a C extension' if placed.key?('cxxflags') || placed.fetch('libs').any? { |lib| lib.end_with?('c++') }
+  File.write(makefile, File.read(makefile).sub('packed.o', 'packed.o wide.o'))
+  mixed = CextExtconf.recipe(makefile)
+  raise 'the C++ source was not found' unless mixed.fetch('sources').last == File.join(dir, 'vendor/wide.cpp')
+  raise 'wrong C++ flags' unless mixed.fetch('cxxflags').include?('-fno-rtti') && mixed.fetch('cxxflags').include?('-DEXAMPLE=7') && !mixed.fetch('cxxflags').include?('-O3')
+  raise 'C++ flags given to C' if mixed.fetch('cflags').include?('-DWIDE') || !mixed.fetch('cflags').include?('-O3')
+  raise 'the C++ runtime is not linked' unless mixed.fetch('libs').last.match?(/\A-l(?:std)?c\+\+\z/)
+  CextRecord.validate_flags(mixed.fetch('cxxflags'))
+  File.write(makefile, File.read(makefile).sub(/OBJS = .*\nVPATH.*\nCXXFLAGS.*/, '').gsub(/\n\n+/, "\n"))
   # A Makefile written on Windows ends its lines in CRLF: a backslash-CRLF
   # continues the line, and a newline after an even run of backslashes ends
   # it (ESCAPED's value is `a\\`), so OBJS stays an assignment of its own.
@@ -110,4 +127,37 @@ Dir.mktmpdir('spinel-extconf-configure-') do |dir|
     previous ? ENV['SPIN_CEXT_RUBY'] = previous : ENV.delete('SPIN_CEXT_RUBY')
   end
 end
+# Sources that rules of the extension's own write (numo-narray's, in depend) are made while configuring.
+Dir.mktmpdir('spinel-extconf-generate-') do |dir|
+  root = File.join(dir, 'gem')
+  ext = File.join(root, 'ext/made')
+  FileUtils.mkdir_p(ext)
+  File.write(File.join(ext, 'extconf.rb'), "require 'mkmf'\n$objs = %w[made.o part.o]\ncreate_makefile('made')\n")
+  File.write(File.join(ext, 'made.c'), 'void Init_made(void) {}')
+  File.write(File.join(ext, 'part.rb'), "puts 'int part(void) { return 7; }'\n")
+  File.write(File.join(ext, 'depend'), "part.c: part.rb\n\truby $(srcdir)/part.rb > $@\n")
+  sources = CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc').fetch(0).fetch('sources')
+  raise 'a generated source was not made' unless sources.map { |path| File.basename(path) } == %w[made.c part.c] && File.read(sources[1]).include?('return 7')
+  File.write(File.join(ext, 'part.rb'), "abort 'no template'\n")
+  begin
+    CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc')
+    raise 'a failed rule was accepted'
+  rescue CextExtconf::Refusal => error
+    raise unless error.message.start_with?('make part.c failed') && error.message.include?('no template')
+  end
+end
+# A gem with ext/ in its load path requires the extension where make leaves it (digest-crc).
+Dir.mktmpdir('spinel-extconf-place-') do |root|
+  FileUtils.mkdir_p(File.join(root, 'lib'))
+  made = {'name' => 'crc_ext', 'require' => 'crc_ext'}
+  raise 'moved with no require of the place' unless CextExtconf.in_place(root, 'digest/crc', made).fetch('require') == 'crc_ext'
+  File.write(File.join(root, 'lib/crc.rb'), "require 'digest/crc/crc_ext'\n")
+  raise 'the required place was not taken' unless CextExtconf.in_place(root, 'digest/crc', made).fetch('require') == 'digest/crc/crc_ext'
+  File.write(File.join(root, 'lib/both.rb'), "require \"crc_ext\"\n")
+  raise 'moved from the feature the gem requires' unless CextExtconf.in_place(root, 'digest/crc', made).fetch('require') == 'crc_ext'
+end
+{'gcc' => 'g++', '/usr/bin/gcc-13' => '/usr/bin/g++-13', 'clang-18' => 'clang++-18', 'cc' => 'c++', 'aarch64-linux-gnu-gcc' => 'aarch64-linux-gnu-g++'}.each do |c, cxx|
+  raise "#{c}'s C++ compiler" unless CextRecord.cxx_compiler([c]) == [cxx]
+end
+raise "a wrapped compiler's" unless CextRecord.cxx_compiler(%w[ccache gcc -m64]) == %w[ccache g++ -m64] && CextRecord.cxx_compiler(%w[zig cc]) == %w[zig c++]
 puts 'extconf Makefile flags: OK'

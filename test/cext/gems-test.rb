@@ -8,7 +8,8 @@
 #
 # A program names its gems in comments, `# gem: msgpack 1.8.8`, the first the
 # one it tests; those after it are what that one requires. `# options: ...`
-# are options of bin/spinel that the program needs.
+# are options of bin/spinel that the program needs, as `--int-overflow=promote`
+# for one whose gem counts past 64 bits.
 #
 #   CEXT_GEMS     where the gems are kept (build/cext/gems)
 #   CEXT_MODES    "plain stress2 stress1 slab0 minor" (all)
@@ -18,6 +19,7 @@
 require "fileutils"
 require "open3"
 require "rbconfig"
+require "rubygems/package"
 
 ROOT = File.expand_path("../..", __dir__)
 STORE = File.expand_path(ENV.fetch("CEXT_GEMS", File.join(ROOT, "build/cext/gems")))
@@ -47,8 +49,13 @@ def gem_source(name, version)
   end
   src
 end
-def cruby_lib(name, version, src)
-  return File.join(src, "lib") if extconfs(src).empty?
+# what the gem asks RubyGems to put into the load path; its extensions are installed into lib here
+def load_path(name, version, dir)
+  paths = Gem::Package.new(File.join(STORE, "#{name}-#{version}.gem")).spec.require_paths
+  (["lib"] | paths).select { |path| File.directory?(File.join(dir, path)) }.flat_map { |path| ["-I", File.join(dir, path)] }
+end
+def cruby_dir(name, version, src)
+  return src if extconfs(src).empty?
   built = File.join(STORE, "cruby-#{RUBY_VERSION}", "#{name}-#{version}")
   unless File.file?(File.join(built, "complete"))
     FileUtils.rm_rf(built)
@@ -63,7 +70,7 @@ def cruby_lib(name, version, src)
     end
     File.write(File.join(built, "complete"), "")
   end
-  File.join(built, "lib")
+  built
 end
 def spinel_flags(name, version, src)
   flags = []
@@ -80,7 +87,7 @@ def spinel_flags(name, version, src)
       flags.push(kind == "include" ? "-I" : "--link", value)
     end
   end
-  flags.push("-I", File.join(src, "lib"))
+  flags.concat(load_path(name, version, src))
 end
 
 def difference(expected, actual)
@@ -99,21 +106,22 @@ modes = ENV.fetch("CEXT_MODES", MODES.keys.join(" ")).split
 failures = 0
 programs.each do |program|
   name = File.basename(program, ".rb")
-  gems = File.readlines(program, encoding: "UTF-8").filter_map { |line| line[/\A# gem: (\S+ \S+)/, 1]&.split }
-  options = File.foreach(program, encoding: "UTF-8").filter_map { |line| line[/\A# options: (.+)/, 1]&.split }.flatten
+  lines = File.readlines(program, encoding: "UTF-8")
+  gems = lines.filter_map { |line| line[/\A# gem: (\S+ \S+)/, 1]&.split }
+  options = lines.filter_map { |line| line[/\A# options: (.+)/, 1]&.split }.flatten
   dir = File.join(WORK, name)
   FileUtils.mkdir_p(dir)
   libs = []; flags = options
   gems.each do |gem, version|
     src = gem_source(gem, version)
-    libs.push("-I", cruby_lib(gem, version, src))
+    libs.concat(load_path(gem, version, cruby_dir(gem, version, src)))
     flags.concat(spinel_flags(gem, version, src))
   end
   FileUtils.cp(program, File.join(dir, "program.rb"))
   expected = answer(RbConfig.ruby, "-EUTF-8", *libs, "program.rb", chdir: dir)
   exe = File.join(dir, "program")
   FileUtils.rm_f(exe)
-  run!("#{name}: spinel", File.join(ROOT, "bin/spinel"), "program.rb", *flags, "-o", exe, chdir: dir)
+  run!("#{name}: spinel", File.join(ROOT, "bin/spinel"), "program.rb", *flags, *options, "-o", exe, chdir: dir)
   modes.each do |mode|
     actual = answer(exe, env: MODES.fetch(mode), chdir: dir)
     raise Failed, "#{name} (#{mode}) differs from CRuby (< Spinel, > CRuby)\n#{difference(expected, actual)}" unless actual == expected

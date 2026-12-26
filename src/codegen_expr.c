@@ -7597,6 +7597,12 @@ static void emit_yield_value(Compiler *c, int id, Buf *b) {
     vp_climb(c->nt, codegen_node_parents(c, id), id, VPS_ALL & ~VP_WRITES, &up);
     if (up.kind == VPU_ENDED && up.parent >= 0 && vp_is_value_edge(c->nt, up.parent, up.node, VP_WRITES))
       r = repr_of(c, up.parent);
+    else {
+      /* ... and the other operand of an && or ||, which is what the operator is typed by where no call gives a
+         block (`block_given? and yield x` ending a method) */
+      int op = codegen_node_parents(c, id)[id];
+      if (op >= 0 && (nt_kind(c->nt, op) == NK_AndNode || nt_kind(c->nt, op) == NK_OrNode)) r = repr_of(c, op);
+    }
   }
   if (r.kind == RK_BOXED || ty_is_nil_void_or_unknown(r.as_ty)) buf_puts(b, "sp_box_nil()");
   else if (oint_kind(r.as_ty) && repr_opt_producer(c, id)) buf_puts(b, oint_nil(r.as_ty));

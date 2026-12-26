@@ -10624,6 +10624,10 @@ static int pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, i
   return rfe;
 }
 
+/* The type t of lv as the end of the pass keeps it */
+static TyKind pinned_array_ty(const LocalVar *lv, TyKind t) {
+  return lv->poly_array_pin && (ty_is_untyped(t) || ty_is_array(t)) ? TY_POLY_ARRAY : t;
+}
 /* The joins are over, infer_write_reads_widened's too, which read a pinned
    table as the poly array it re-derives and re-boxed its rows' locals. The
    rest of the round reads each slot as its writes derived it, as before, and
@@ -10658,10 +10662,9 @@ static int iwt_local_take(Compiler *c, PinShadow *pins, LocalVar *lv, TyKind new
   /* A pinned poly array (poly_array_pin, a C extension's array producer
      among them) joins a typed array's write as the plain poly scalar, and
      lv_keep_decisions puts the pin back as the pass ends: the slot is where
-     it was, and reporting the join as a change ran the fixpoint to its cap. */
-  TyKind kept = lv->poly_array_pin && (ty_is_untyped(lv->type) || ty_is_array(lv->type))
-              ? TY_POLY_ARRAY : lv->type;
-  return rfe || kept != old;
+     it was, and reporting the join as a change ran the fixpoint to its cap.
+     The write before this one may have left it joined so already. */
+  return rfe || pinned_array_ty(lv, lv->type) != pinned_array_ty(lv, old);
 }
 
 static void pin_shadow_lift(PinShadow *ps) {

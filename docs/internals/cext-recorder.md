@@ -56,6 +56,16 @@ Neither archive nor recorder sources enter the regular Spinel runtime.
    recorder's objects, its archive and the launcher are removed on either
    outcome.
 
+A source is C (`.c`), C++ (`.cc`, `.cxx`, `.cpp`) or assembly (`.S`, `.s`).
+C++ is compiled by the C++ compiler of the C one (`g++-13` of `gcc-13`; `CXX`
+names another) with the recipe's `cxxflags`, and its extension links the C++
+runtime. `include/ruby/spinel_cxx.h` takes the callbacks C++ does not convert
+to `VALUE (*)(...)`. The C++ runtime works in the recorder (static
+constructors, containers, exceptions), except files, clocks, threads and
+random sources. An extconf's sources are what its Makefile links (`OBJS`),
+found on `VPATH` as make finds them. One that is missing and that the Makefile
+has a rule for (`depend`) is made while configuring.
+
 This executes opted-in native source, as building native source already does;
 it is not a security sandbox for untrusted C. The import check is a restricted
 API boundary, not a proof about arbitrary C or undefined behavior. The compiler
@@ -80,7 +90,7 @@ Supported events:
 | --- | --- |
 | class | `name`, `path`, `superclass` |
 | module | `name`, `path` |
-| method | `name`, `scope`, `visibility`, `arity`, `function` |
+| method | `name`, `scope`, `visibility` (public, private, protected), `arity`, `function` |
 | allocator | `function` |
 | constant | `name`, `value` |
 | alias | `name`, `original` |
@@ -123,7 +133,7 @@ aliases, attributes, include/extend and shared string identity.
 Added for sqlite3 and racc/cparse (#7210's closing conditions):
 
 - **Hidden instance variables.** `rb_iv_get` / `rb_iv_set` of a literal name
-  without the `@` (`"-instances"`, CRuby's convention for an ivar no Ruby
+  without the `@` (`"status"`, or `"-instances"` for an ivar no Ruby
   code reaches), and `rb_ivar_defined(obj, rb_intern("-name"))`, are
   accepted by the scanner and need no stub: the bridge keeps the value in a
   table of the object's own beside its Ruby ivars (sp_ivtbl_hidden_put),

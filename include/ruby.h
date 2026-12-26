@@ -101,6 +101,12 @@ typedef pid_t rb_pid_t;
 #define HAVE_SYS_TYPES_H 1
 #define HAVE_UNISTD_H 1
 #endif
+#define HAVE_PROTOTYPES 1
+#define HAVE_STDARG_PROTOTYPES 1
+#define TOKEN_PASTE(x, y) x##y
+/* prototypes as K&R-aware sources write them, `int f _((int));` */
+#define _(args) args
+#define __(args) args
 /* the headers there are, which ruby/ruby.h says of CRuby's */
 #define HAVE_RUBY_DEFINES_H 1
 #define HAVE_RUBY_ENCODING_H 1
@@ -131,10 +137,19 @@ typedef pid_t rb_pid_t;
 #define PRIdVALUE PRIdPTR
 #define PRIuVALUE PRIuPTR
 #define PRIxVALUE PRIxPTR
+#define PRI_LL_PREFIX "ll"
 #define PRI_SIZE_PREFIX "z"
-#define PRIdSIZE "zd"
-#define PRIuSIZE "zu"
-#define PRIxSIZE "zx"
+#define PRIdSIZE PRI_SIZE_PREFIX "d"
+#define PRIiSIZE PRI_SIZE_PREFIX "i"
+#define PRIoSIZE PRI_SIZE_PREFIX "o"
+#define PRIuSIZE PRI_SIZE_PREFIX "u"
+#define PRIxSIZE PRI_SIZE_PREFIX "x"
+#define PRIXSIZE PRI_SIZE_PREFIX "X"
+#define PRI_PTRDIFF_PREFIX "t"
+#define PRIdPTRDIFF PRI_PTRDIFF_PREFIX "d"
+#define PRIiPTRDIFF PRI_PTRDIFF_PREFIX "i"
+#define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
+#define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
 
 #define Qfalse ((VALUE)0x00)
 #define Qnil   ((VALUE)0x08)
@@ -194,7 +209,12 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
         : (SIGNED_VALUE)magnitude;
 #endif
 }
+/* (a constant expression for a constant, `case INT2FIX(0):`) */
+#if defined(__GNUC__) && !defined(__cplusplus)
+#define INT2FIX(n) __builtin_choose_expr(__builtin_constant_p(n), (VALUE)(SIGNED_VALUE)(n) << 1 | RUBY_FIXNUM_FLAG, sp_cext_int2fix((SIGNED_VALUE)(n)))
+#else
 #define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
+#endif
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
@@ -488,7 +508,50 @@ void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
 #define SP_CEXT_REFUSED(reason)
 #endif
 void *sp_cext_no_layout(VALUE) SP_CEXT_REFUSED("CRuby object layout is not provided by Spinel's C extension layer");
-#define RBASIC(v) sp_cext_no_layout(v)
+/* The flags an extension keeps on an object, FL_USER*, stay with it; its type and FL_FREEZE are filled in at each use. */
+struct RBasic { VALUE flags; const VALUE klass; };
+struct RBasic *sp_cext_basic(VALUE);
+#define RBASIC(v) sp_cext_basic((VALUE)(v))
+#define T_MASK 0x1f
+#define RUBY_T_MASK T_MASK
+#define FL_FREEZE ((VALUE)1 << 11)
+#define FL_USHIFT 12
+#define FL_USER_MASK ((VALUE)0xfffff << FL_USHIFT)
+#define FL_USER0 ((VALUE)1 << FL_USHIFT)
+#define FL_USER1 (FL_USER0 << 1)
+#define FL_USER2 (FL_USER0 << 2)
+#define FL_USER3 (FL_USER0 << 3)
+#define FL_USER4 (FL_USER0 << 4)
+#define FL_USER5 (FL_USER0 << 5)
+#define FL_USER6 (FL_USER0 << 6)
+#define FL_USER7 (FL_USER0 << 7)
+#define FL_USER8 (FL_USER0 << 8)
+#define FL_USER9 (FL_USER0 << 9)
+#define FL_USER10 (FL_USER0 << 10)
+#define FL_USER11 (FL_USER0 << 11)
+#define FL_USER12 (FL_USER0 << 12)
+#define FL_USER13 (FL_USER0 << 13)
+#define FL_USER14 (FL_USER0 << 14)
+#define FL_USER15 (FL_USER0 << 15)
+#define FL_USER16 (FL_USER0 << 16)
+#define FL_USER17 (FL_USER0 << 17)
+#define FL_USER18 (FL_USER0 << 18)
+#define FL_USER19 (FL_USER0 << 19)
+void sp_cext_flags_change(VALUE, VALUE, VALUE);
+#define FL_ABLE(v) (!RB_SPECIAL_CONST_P((VALUE)(v)))
+#define FL_TEST_RAW(v, f) (RBASIC(v)->flags & (f))
+#define FL_TEST(v, f) (FL_ABLE(v) ? FL_TEST_RAW((v), (f)) : (VALUE)0)
+#define FL_ANY(v, f) (FL_TEST((v), (f)) != 0)
+#define FL_ALL(v, f) (FL_TEST((v), (f)) == (f))
+#define FL_SET(v, f) sp_cext_flags_change((VALUE)(v), (f), 0)
+#define FL_UNSET(v, f) sp_cext_flags_change((VALUE)(v), 0, (f))
+#define RB_FL_ABLE FL_ABLE
+#define RB_FL_TEST_RAW FL_TEST_RAW
+#define RB_FL_TEST FL_TEST
+#define RB_FL_ANY FL_ANY
+#define RB_FL_ALL FL_ALL
+#define RB_FL_SET FL_SET
+#define RB_FL_UNSET FL_UNSET
 #define ROBJECT(v) sp_cext_no_layout(v)
 #define RSTRUCT(v) sp_cext_no_layout(v)
 #if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
@@ -513,5 +576,6 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 
 #ifdef __cplusplus
 }
+#include "ruby/spinel_cxx.h"
 #endif
 #endif

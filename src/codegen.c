@@ -19867,6 +19867,9 @@ static int sg_has_own_method(Compiler *c, int i) {
  * before generic ivar dumping so an upcast cannot discard native data. */
 static void emit_cext_marshal_check(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
+  int layouts = 0;
+  for (int i = 0; i < c->nclasses; i++) layouts += c->classes[i].cext_layout != 0;
+  if (!layouts) { buf_puts(b, "static void _sp_cext_marshal_check(int cls_id, void *p) { (void)cls_id; (void)p; }\n"); return; }
   buf_puts(b, "static void _sp_cext_marshal_check(int cls_id, void *p) { switch (cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++)
     if (c->classes[i].cext_layout) buf_printf(b, "case %d:\n", i);
@@ -20238,7 +20241,7 @@ static void emit_marshal_class_hooks(Compiler *c, Buf *b) {
    takes the `o` record's anonymous-class error), nor has a value type. */
 static int marshal_user_class(Compiler *c, int i) {
   return class_has_obj_arm(c, i) && !comp_class_anonymous(c, i) && !comp_ty_value_obj(c, ty_object(i)) &&
-         !c->classes[i].is_native_class && !c->classes[i].cext_extension && !marshal_sg_raises(c, i);
+         !c->classes[i].is_native_class && !marshal_sg_raises(c, i);
 }
 /* self of method mi of class def's, on the object pointer p of class id k */
 static void marshal_user_self(Compiler *c, int mi, int def, int k, char *out, size_t n) {

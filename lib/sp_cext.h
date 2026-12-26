@@ -42,6 +42,7 @@ sp_RbVal sp_cext_hash_get(sp_RbVal, sp_RbVal);
 int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
 void sp_cext_hidden_set(sp_RbVal, sp_sym, sp_RbVal);
+void sp_cext_hidden_put(sp_RbVal, sp_sym, sp_RbVal);
 sp_RbVal sp_cext_freeze(sp_RbVal);
 int sp_cext_ary_delete(sp_RbVal, sp_RbVal *);
 /* an Array whose elements are of one kind, by its box (lib/sp_poly_cold.c) */
@@ -112,6 +113,7 @@ extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const s
 /* what the API functions of lib/sp_cext_api.c ask the bridge for: a send by a literal name, one whose last argument is
    the keywords, Ruby code over r and a0..., the C pointer of an object (NULL: it has none), what the running Init knows
    of a constant (-1: none runs), and the Proc of a C callback and its data */
+int sp_cext_sequence_parts(VALUE, rb_arithmetic_sequence_components_t *);
 VALUE sp_cext_send(VALUE, const char *, int, const VALUE *, sp_Proc *);
 VALUE sp_cext_send_kw(VALUE, const char *, int, const VALUE *);
 VALUE sp_cext_code(const char *, VALUE, int, const VALUE *);

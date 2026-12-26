@@ -8,6 +8,12 @@ sp_int sp_builtin_id_of_name(const char *name) { (void)name; return SP_CLASS_NIL
 void sp_raise_cls(const char *cls, const char *message) {
     fprintf(stderr, "%s: %s\n", cls, message); abort();
 }
+/* (what TypedData of class Object takes from the runtime's boxed side, which this test links none of) */
+void sp_Object_scan(void *object) { (void)object; abort(); }
+void *sp_cext_plain_object_tail(void *object) { (void)object; abort(); }
+sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalizer)(void *), void (*scan)(void *)) {
+    (void)extra; (void)finalizer; (void)scan; abort();
+}
 static int finalized;
 static void finalize(void *p) { (void)p; ++finalized; }
 typedef struct { VALUE child; } payload;

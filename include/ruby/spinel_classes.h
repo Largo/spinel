@@ -22,5 +22,11 @@
   X(rb_eEncCompatError, "Encoding::CompatibilityError", 0) X(rb_eStopIteration, "StopIteration", 0)    \
   X(rb_eRegexpError, "RegexpError", 0) X(rb_eSyntaxError, "SyntaxError", 0)                            \
   X(rb_eLocalJumpError, "LocalJumpError", 0) X(rb_eSysStackError, "SystemStackError", 0)               \
-  X(rb_eMathDomainError, "Math::DomainError", 0) X(rb_eIOTimeoutError, "IO::TimeoutError", 0)
+  X(rb_eMathDomainError, "Math::DomainError", 0) X(rb_cEnumerator, "Enumerator", 0)                    \
+  X(rb_cUnboundMethod, "UnboundMethod", 0) X(rb_cMatch, "MatchData", 0) X(rb_cStat, "File::Stat", 0)   \
+  X(rb_mWaitReadable, "IO::WaitReadable", 1) X(rb_mWaitWritable, "IO::WaitWritable", 1)                \
+  X(rb_mErrno, "Errno", 1) X(rb_mFileTest, "FileTest", 1) X(rb_eSystemExit, "SystemExit", 0)           \
+  X(rb_eIOTimeoutError, "IO::TimeoutError", 0)                                                         \
+  X(rb_eNoMatchingPatternError, "NoMatchingPatternError", 0)                                           \
+  X(rb_eNoMatchingPatternKeyError, "NoMatchingPatternKeyError", 0)
 #endif

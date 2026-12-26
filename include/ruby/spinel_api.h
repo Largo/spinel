@@ -161,6 +161,21 @@ ID rb_to_id(VALUE);
 ID rb_sym2id(VALUE);
 VALUE rb_id2sym(ID);
 VALUE rb_id2str(ID);
+VALUE rb_sym_to_s(VALUE);
+int rb_is_const_id(ID);
+int rb_is_global_id(ID);
+int rb_is_instance_id(ID);
+int rb_is_class_id(ID);
+int rb_is_local_id(ID);
+int rb_is_attrset_id(ID);
+VALUE rb_define_class_id(ID, VALUE);
+VALUE rb_mod_remove_const(VALUE, VALUE);
+VALUE rb_mod_module_eval(int, const VALUE *, VALUE);
+VALUE rb_call_super(int, const VALUE *);
+void *rb_alloc_tmp_buffer(volatile VALUE *, long);
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *, size_t, size_t);
+void rb_free_tmp_buffer(volatile VALUE *);
+#define Check_TypedStruct(v, t) rb_check_typeddata((VALUE)(v), (t))
 ID rb_intern_str(VALUE);
 ID rb_check_id(volatile VALUE *);
 VALUE rb_uint2inum(uintptr_t);
@@ -303,6 +318,7 @@ VALUE rb_ary_clear(VALUE);
 VALUE rb_ary_concat(VALUE, VALUE);
 VALUE rb_ary_plus(VALUE, VALUE);
 VALUE rb_ary_delete_at(VALUE, long);
+VALUE rb_ary_aref(int, const VALUE *, VALUE);
 VALUE rb_ary_dup(VALUE);
 VALUE rb_ary_each(VALUE);
 VALUE rb_ary_freeze(VALUE);
@@ -331,6 +347,8 @@ VALUE rb_ident_hash_new(void);
 #define RHASH_EMPTY_P(h) (RHASH_SIZE(h) == 0)
 VALUE rb_range_new(VALUE, VALUE, int);
 int rb_range_values(VALUE, VALUE *, VALUE *, int *);
+typedef struct { VALUE begin, end, step; int exclude_end; } rb_arithmetic_sequence_components_t;
+int rb_arithmetic_sequence_extract(VALUE, rb_arithmetic_sequence_components_t *);
 VALUE rb_range_beg_len(VALUE, long *, long *, long, int);
 VALUE rb_struct_aref(VALUE, VALUE);
 VALUE rb_struct_aset(VALUE, VALUE, VALUE);
@@ -379,6 +397,25 @@ VALUE sp_cext_stdio(int);
 #define rb_stdout sp_cext_stdio(1)
 #define rb_stderr sp_cext_stdio(2)
 #endif
+/* A set of file descriptors of any size: maxfd is one past the highest. */
+typedef struct { int maxfd; fd_set *fdset; } rb_fdset_t;
+void rb_fd_init(rb_fdset_t *);
+void rb_fd_term(rb_fdset_t *);
+void rb_fd_zero(rb_fdset_t *);
+void rb_fd_set(int, rb_fdset_t *);
+void rb_fd_clr(int, rb_fdset_t *);
+int rb_fd_isset(int, const rb_fdset_t *);
+void rb_fd_copy(rb_fdset_t *, const fd_set *, int);
+void rb_fd_dup(rb_fdset_t *, const rb_fdset_t *);
+int rb_fd_select(int, rb_fdset_t *, rb_fdset_t *, rb_fdset_t *, struct timeval *);
+int rb_thread_fd_select(int, rb_fdset_t *, rb_fdset_t *, rb_fdset_t *, struct timeval *);
+static inline fd_set *rb_fd_ptr(const rb_fdset_t *f) { return f->fdset; }
+static inline int rb_fd_max(const rb_fdset_t *f) { return f->maxfd; }
+#define rb_fd_ptr rb_fd_ptr
+#define rb_fd_max rb_fd_max
+int rb_wait_for_single_fd(int, int, struct timeval *);
+int rb_thread_wait_fd(int);
+int rb_thread_fd_writable(int);
 VALUE rb_thread_current(void);
 VALUE rb_thread_local_aref(VALUE, ID);
 VALUE rb_thread_local_aset(VALUE, ID, VALUE);
@@ -392,6 +429,9 @@ VALUE rb_mutex_unlock(VALUE);
 VALUE rb_mutex_synchronize(VALUE, VALUE (*)(VALUE), VALUE);
 VALUE rb_io_write(VALUE, VALUE);
 VALUE rb_io_puts(int, const VALUE *, VALUE);
+VALUE rb_io_addstr(VALUE, VALUE);
+VALUE rb_io_print(int, const VALUE *, VALUE);
+VALUE rb_io_printf(int, const VALUE *, VALUE);
 VALUE rb_io_flush(VALUE);
 VALUE rb_io_close(VALUE);
 VALUE rb_io_gets(VALUE);
@@ -401,9 +441,6 @@ VALUE rb_io_ungetbyte(VALUE, VALUE);
 VALUE rb_io_eof(VALUE);
 VALUE rb_io_binmode(VALUE);
 VALUE rb_io_ascii8bit_binmode(VALUE);
-VALUE rb_io_addstr(VALUE, VALUE);
-VALUE rb_io_print(int, const VALUE *, VALUE);
-VALUE rb_io_printf(int, const VALUE *, VALUE);
 VALUE rb_file_open(const char *, const char *);
 VALUE rb_file_open_str(VALUE, const char *);
 void rb_update_max_fd(int);
@@ -415,8 +452,6 @@ int rb_cloexec_fcntl_dupfd(int, int);
 int rb_cloexec_pipe(int *);
 int rb_pipe(int *);
 int rb_reserved_fd_p(int);
-int rb_thread_wait_fd(int);
-int rb_thread_fd_writable(int);
 void rb_thread_fd_close(int);
 void rb_p(VALUE);
 void rb_set_end_proc(void (*)(VALUE), VALUE);

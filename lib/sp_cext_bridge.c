@@ -14,6 +14,7 @@
 #include <math.h>
 #include "sp_setjmp.h"
 #include "sp_exc_ctx.h"
+#include "sp_enum.h"
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
 const char *sp_exc_cur_cls(void);
@@ -957,6 +958,49 @@ void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
     uintptr_t pointer=(uintptr_t)RSTRING_PTR(*handle);
     return (void *)((pointer+alignment-1)/alignment*alignment);
 }
+/* the parts of `(1..9).step(2)`; 0 for anything else */
+int sp_cext_sequence_parts(VALUE value,rb_arithmetic_sequence_components_t *parts) {
+    sp_RbVal v=sp_cext_rbval(value);
+    if(v.tag!=SP_TAG_OBJ || v.cls_id!=SP_BUILTIN_ENUMERATOR || !((sp_Enumerator *)v.v.p)->is_aseq)return 0;
+    sp_Enumerator *sequence=v.v.p;
+    parts->begin=sp_cext_value(sp_aseq_begin(sequence));
+    parts->end=sp_cext_value(sp_aseq_end(sequence));
+    parts->step=sp_cext_value(sp_aseq_step(sequence));
+    parts->exclude_end=sp_aseq_exclude_end(sequence)!=0;
+    return 1;
+}
+void *rb_alloc_tmp_buffer(volatile VALUE *handle,long length) {
+    if(length<0)rb_raise(rb_eArgError,"negative buffer size (or size too big)");
+    return sp_cext_allocv((VALUE *)handle,1,(size_t)length);
+}
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *handle,size_t length,size_t count) {
+    (void)count;
+    return sp_cext_allocv((VALUE *)handle,1,length);
+}
+void rb_free_tmp_buffer(volatile VALUE *handle) { *handle=Qnil; }
+/* RBASIC(v): FL_USER* are the extension's own to set, so the record stays with the object, in the bytes of a String that
+ * a hidden instance variable holds. The type and FL_FREEZE are the object's at this call; a write of those is dropped. */
+struct RBasic *sp_cext_basic(VALUE v) {
+    if(RB_SPECIAL_CONST_P(v))rb_raise(rb_eTypeError,"an immediate has no flags of its own");
+    sp_sym name=(sp_sym)rb_intern("__spinel_flags");
+    VALUE handle=sp_cext_value(sp_cext_hidden_get(sp_cext_rbval(v),name));
+    int made=NIL_P(handle);
+    struct RBasic *basic;
+    if(made) {
+        basic=sp_cext_allocv(&handle,sizeof(*basic),1);
+        sp_cext_hidden_put(sp_cext_rbval(v),name,sp_cext_rbval(handle));
+    }
+    else basic=(struct RBasic *)(((uintptr_t)RSTRING_PTR(handle)+_Alignof(max_align_t)-1)/_Alignof(max_align_t)*_Alignof(max_align_t));
+    VALUE kept=made ? 0 : basic->flags&FL_USER_MASK,klass=rb_obj_class(v);
+    basic->flags=kept|(VALUE)rb_type(v)|(OBJ_FROZEN(v) ? FL_FREEZE : 0);
+    memcpy((void *)&basic->klass,&klass,sizeof(klass));
+    return basic;
+}
+void sp_cext_flags_change(VALUE v,VALUE set,VALUE unset) {
+    if(((set|unset)&~FL_USER_MASK)!=0)rb_raise(rb_eNotImpError,"only the FL_USER flags of an object can be set");
+    struct RBasic *basic=sp_cext_basic(v);
+    basic->flags=(basic->flags&~unset)|set;
+}
 /* Encoding.list: an encoding's index is its place there, as in CRuby. A String
  * of the program answers UTF-8 (US-ASCII reads as UTF-8), ASCII-8BIT, or the
  * encoding its bytes carry the name of (sp_str_encoding_mode_of). */
@@ -1159,7 +1203,7 @@ int rb_enc_mbcput(unsigned int c,void *to,rb_encoding *encoding) {
 }
 /* (a byte that starts no character counts as one, as in CRuby) */
 long rb_enc_strlen(const char *p,const char *e,rb_encoding *encoding) {
-    if(encoding==&utf16le || encoding==&utf16be)rb_raise(rb_eNotImpError,"rb_enc_strlen of %s is not supported",encoding->name);
+    if(encoding==utf16le || encoding==utf16be)rb_raise(rb_eNotImpError,"rb_enc_strlen of %s is not supported",encoding->name);
     if(encoding!=utf8)return e>p ? (long)(e-p) : 0;
     long count=0;
     for(const unsigned char *u=(const unsigned char *)p,*end=(const unsigned char *)e;u<end;count++) {
@@ -1206,18 +1250,6 @@ long sp_cext_string_len(VALUE v) {
     if(sp_rbval_is_string(r))return (long)sp_str_byte_len(sp_rbval_string_bytes(r));
     return (long)string(v)->len;
 }
-/* The String keeps its encoding whatever the bytes, which are C's memory and have no header to ask */
-VALUE rb_str_cat(VALUE v,const char *s,long len) {
-    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
-    sp_String *to=string(v);
-    if(sp_String_is_immutable(to))sp_raise_frozen_str(to->data);
-    if(!len || !s) { sp_fd_sync_binary(to);return v; }
-    const int ascii=(to->len==0 || sp_fd_is_ascii7(to)) && len<=64 && sp_bytes_all_ascii7_small(s,(size_t)len);
-    sp_fd_append_len(to,s,len);
-    if(ascii)sp_fd_mark_ascii7(to);
-    return v;
-}
-VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 static sp_String *writable_string(VALUE v) {
     sp_String *s=string(v);
     if(sp_String_is_immutable(s))sp_raise_frozen_str(s->data);
@@ -1227,6 +1259,17 @@ static void string_room(sp_String *s,long len) {
     if(len>INT64_MAX/2-64)rb_raise(rb_eArgError,"string size too big");
     if(!sp_fd_grow(s,len))rb_raise(rb_eNoMemError,"string allocation failed");
 }
+/* bytes of no encoding: the String keeps its own, whatever they are */
+VALUE rb_str_cat(VALUE v,const char *s,long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    sp_String *to=writable_string(v);
+    if(len==0)return v;
+    int ascii=(to->len==0||sp_fd_is_ascii7(to))&&len<=64&&sp_bytes_all_ascii7_small(s,(size_t)len);
+    sp_fd_append_len(to,s,len);
+    if(ascii)sp_fd_mark_ascii7(to);
+    return v;
+}
+VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
 /* the bytes past the old length are zero, where CRuby leaves them unset */
 VALUE rb_str_resize(VALUE v,long len) {
     if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
@@ -1515,9 +1558,20 @@ VALUE sp_cext_send_kw(VALUE receiver, const char *name, int argc, const VALUE *a
 VALUE sp_cext_code(const char *code, VALUE receiver, int argc, const VALUE *args) {
     return dispatch(CEXT_CODE, code, receiver, argc, args, NULL);
 }
+static inline int plain_class_p(VALUE v) {
+#ifdef SP_CEXT_DIRECT
+    return (v & 0xff) == SP_CEXT_CLASS_FLAG;
+#else
+    (void)v;
+    return 0;
+#endif
+}
 VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown method ID");
+    /* numo-narray sends Complex() to rb_intern("Kernel"), the ID for the module: an ID is a small number, which no object's
+     * address is (a class can be, spinel_direct.h), and in CRuby an odd one, so an Integer */
+    if (SP_UNLIKELY(receiver < 1 << 20 && !SPECIAL_CONST_P(receiver) && !plain_class_p(receiver))) receiver = INT2FIX((long)receiver);
     /* Class.new in Init: the class the recorder declared for it */
     if (binding && argc <= 1 && receiver == rb_cClass && !strcmp(name, "new"))
         return rb_class_new(argc ? args[0] : rb_cObject);

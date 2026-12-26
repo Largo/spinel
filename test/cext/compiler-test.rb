@@ -12,6 +12,11 @@ def command(*args, env: {}, chdir: ROOT)
   raise "#{args.join(' ')}\n#{out}#{err}" unless status.success?
   out
 end
+# (a program whose types did not settle is compiled with a warning)
+def compile(*args)
+  out, err, status = Open3.capture3(File.join(ROOT, 'bin/spinel'), *args, chdir: ROOT)
+  raise "spinel #{args.join(' ')}\n#{out}#{err}" if !status.success? || err.include?('did not converge')
+end
 Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
   CextRecord.record(name: 'sample', init: 'Init_sample',
     sources: [File.join(ROOT, 'test/cext/compiler/sample.c')],
@@ -91,28 +96,32 @@ end
 def cruby_oracle(name, assembly: [], cc: nil, options: [], program: name, libs: nil)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
+    source += 'c' unless File.file?(source)
+    cxx = CextRecord.cxx?(source)
     recorded = File.join(ROOT, "test/cext/compiler/#{program}.rb.expected")
     program = File.join(ROOT, "test/cext/compiler/#{program}.rb")
     archive = File.join(tmp, "#{name}.a")
     machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
     CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
       output: File.join(tmp, "#{name}.json"), declarations: File.join(tmp, "#{name}.rb"),
-      object_archive: archive, libs: libs)
+      object_archive: archive, libs: libs || (CextRecord.link_libs([source], []) if cxx))
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
-    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), *options, '-o', exe)
+    libs = cxx ? CextRecord.link_libs([source], []).flat_map { |lib| ['--link', lib] } : []
+    compile(File.join(tmp, 'program.rb'), '--link', archive, *libs, *("--cc=#{cc}" if cc), *options, '-o', exe)
     actual = command(exe)
     [{'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'}, {'SPINEL_GC_STRESS' => '2'}].each do |env|
       raise "#{env} changed the #{name} output" unless command(exe, env: env) == actual
     end
     native = File.join(tmp, 'cruby')
     FileUtils.mkdir_p(native)
-    FileUtils.cp(source, File.join(native, "#{name}.c"))
+    FileUtils.cp(source, native)
     machine.each { |file| FileUtils.cp(file, native) }
     FileUtils.cp(program, File.join(native, 'program.rb'))
     # Not mkmf's own source list: it takes no .S, so the objects are named as bcrypt's extconf names them.
     objects = ["#{name}.o", *assembly.map { |file| File.basename(file, '.*') + '.o' }]
-    command(RbConfig.ruby, '-rmkmf', '-e', "$objs = #{objects.inspect}; create_makefile(#{name.dump})", chdir: native)
+    # (mkmf links with the C++ driver where it finds the C++ source itself)
+    command(RbConfig.ruby, '-rmkmf', '-e', "#{"$objs = #{objects.inspect}; " unless cxx}create_makefile(#{name.dump})", chdir: native)
     command('make', "CC=#{ENV.fetch('CC', RbConfig::CONFIG['CC'])}", env: CextRecord::MAKE_ENV, chdir: native)
     expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
     raise "stale #{name} CRuby expectation" if File.file?(recorded) && File.read(recorded) != expected
@@ -126,6 +135,8 @@ cruby_oracle('object_class')
 cruby_oracle('numbers')
 cruby_oracle('types')
 cruby_oracle('arrays')
+# (Base.cast is no method, and its call never runs: the program is about how its types settle)
+cruby_oracle('joined_arrays', options: ['--defer-refusals'])
 cruby_oracle('catch_throw')
 cruby_oracle('block_exits')
 cruby_oracle('yielders')
@@ -168,6 +179,12 @@ cruby_oracle('string_returns')
 cruby_oracle('yield_next_result')
 cruby_oracle('string_buffers')
 cruby_oracle('string_copies')
+cruby_oracle('cxx_api')
+cruby_oracle('fd_sets')
+cruby_oracle('object_flags')
+cruby_oracle('names')
+cruby_oracle('abstract_base')
+cruby_oracle('written')
 cruby_oracle('object_queries')
 cruby_oracle('text_scan')
 cruby_oracle('private_sends')
@@ -261,3 +278,6 @@ cruby_oracle('late_beside_missing')
 cruby_oracle('object_functions')
 cruby_oracle('data_functions')
 cruby_oracle('encodings')
+cruby_oracle('operator_ids')
+cruby_oracle('kernel_sends')
+cruby_oracle('marshal_hooks')

@@ -14,5 +14,7 @@ int cext_late_count(int extension);
 int cext_late_slot(int extension, int slot);
 int cext_names_constant(const char *name);
 int cext_declares_class(const Compiler *c, const char *name);
+int cext_class_values(const char *const **names);
+void cext_place_operator_symbols(Compiler *c);
 int cext_fixed_call(const Compiler *c, int mi);
 #endif

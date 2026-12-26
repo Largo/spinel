@@ -96,6 +96,8 @@ void Init_init_values(void) {
     rb_define_const(module, "TABLE", table);
     rb_define_const(module, "HALF", half);
     rb_define_const(module, "LIMIT", LL2NUM(-5));
+    rb_define_const(module, "BEGIN", INT2FIX(1));
+    rb_define_const(module, "END", INT2FIX(2));
     rb_define_const(module, "HUGE", limit);
     rb_const_set(module, rb_intern("NAMES"), names);
 

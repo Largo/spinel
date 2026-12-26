@@ -304,8 +304,8 @@ void emit_cext_to_int_routes(Compiler *c, Buf *b) {
   if (x) buf_printf(b, "sp_cext_complex_to_int = %s;\n", x);
 }
 /* The def of a C function: method `slot` of extension ext, named after graft. Its body hands C the arguments. */
-static void method_def(Buf *b, int singleton, int private_def, int arity, int ext, int slot) {
-  if (private_def && !singleton) buf_puts(b, "private ");
+static void method_def(Buf *b, int singleton, const char *visibility, int arity, int ext, int slot) {
+  if (!singleton && !sp_streq(visibility, "public")) buf_printf(b, "%s ", visibility);
   buf_printf(b, "def %s__cext_method(", singleton ? "self." : "");
   /* Fixed arguments must use ordinary arity validation; the double-underscore
    * convention exempts compiler forwarding slots from those checks. */
@@ -360,7 +360,7 @@ void desugar_cext_late_decls(Compiler *c) {
         continue;
       }
       Buf b = {0};
-      method_def(&b, singleton, private_def, arity, ext, slot);
+      method_def(&b, singleton, text(c, site, av[3]), arity, ext, slot);
       const int imported = nt->count;
       graft(c, site, &b, ext, slot, arity);
       for (int j = imported; j <= nt->count; j++) {
@@ -384,7 +384,7 @@ void desugar_cext_late_decls(Compiler *c) {
 /* Is name a function every object has as a private method: Kernel's (`Rational`, `format`), or a def at the top level of
    the program or a library (`BigDecimal`)? A call with a receiver does not name it; a send does, as rb_funcall. */
 static int cext_function_name(const NodeTable *nt, const char *name) {
-  if (is_kernel_module_function(name)) return 1;
+  if (is_kernel_module_function(name) || kernel_private_method(name)) return 1;
   int n = 0;
   const int *files = nt_nodes_of_kind(nt, NK_ProgramNode, &n);
   for (int i = 0; i < n; i++) {
@@ -413,6 +413,25 @@ static int cext_class_method_sent(Compiler *c, const char *cn) {
     const char *key = nt_str(nt, av[1], "content");
     if (key && (kind == CEXT_SEND || kind == CEXT_SEND_KW || kind == CEXT_SPREAD) && builtin_cmethod_known(cn, key) &&
         (is_builtin_module_name(cn) || !builtin_instance_method_known(cn, key))) return 1;
+  }
+  return 0;
+}
+/* Does Init, from site on, give a subclass of cn an allocator? */
+static int subclass_allocates(Compiler *c, int site, const char *cn, int depth) {
+  const NodeTable *nt = c->nt;
+  for (int id = site; depth < 8 && id < nt->count; id++) {
+    const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!name || !sp_streq(name, "__cext_class")) continue;
+    int n = 0; const int *av = nt_call_args(nt, id, &n);
+    if (n < 2 || !sp_streq(nt_str(nt, av[1], "content"), cn)) continue;
+    const char *sub = nt_str(nt, av[0], "content");
+    for (int a = id; a < nt->count; a++) {
+      const char *an = nt_kind(nt, a) == NK_CallNode ? nt_str(nt, a, "name") : NULL;
+      if (!an || !sp_streq(an, "__cext_allocator")) continue;
+      int m = 0; const int *aa = nt_call_args(nt, a, &m);
+      if (m > 0 && sp_streq(nt_str(nt, aa[0], "content"), sub)) return 1;
+    }
+    if (subclass_allocates(c, id, sub, depth + 1)) return 1;
   }
   return 0;
 }
@@ -511,9 +530,10 @@ void desugar_cext_decls(Compiler *c) {
         if (arity < -2 || arity > 15 || slot != c->cext_extensions[ext].slots++)
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
-        if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
+        int prot = sp_streq(vis, "protected") && sp_streq(scope, "instance");
+        if (!sp_streq(vis, "private") && !sp_streq(vis, "public") && !prot) unsupported_feature(c, site, "invalid C extension visibility");
         owner_open(c, site, &b, cn);
-        method_def(&b, sp_streq(scope, "singleton"), sp_streq(vis, "private"), arity, ext, slot);
+        method_def(&b, sp_streq(scope, "singleton"), vis, arity, ext, slot);
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton")) {
           buf_puts(&b, "private_class_method "); symbol(&b, text(c, site, av[1])); buf_puts(&b, "\n");
         }
@@ -538,11 +558,15 @@ void desugar_cext_decls(Compiler *c) {
           c->cext_classes[q].allocator = -2; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
-        owner_open(c, site, &b, cn);
-        buf_printf(&b, "def self.allocate\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+        /* (Numo::DFloat < Numo::NArray has one: it would inherit these, and sp_cext_allocate raises for cn alone) */
+        if (subclass_allocates(c, site, cn, 0)) buf_puts(&b, "nil");
+        else {
+          owner_open(c, site, &b, cn);
+          buf_printf(&b, "def self.allocate\nraise TypeError, \"allocator undefined for %s\"\nend\n"
+                         "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
+                         "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
+                         "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+        }
       } else if (sp_streq(name, "__cext_data_class")) {
         /* A class of the extension with no word about its allocator, where the extension wraps data: the layout, and
          * Ruby's own allocation. (rb_define_class("Range", ...) reopens the builtin class, whose layout is its own.) */
@@ -561,7 +585,8 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn = text(c, site, av[0]), *mn = text(c, site, av[1]);
         int undefined_allocator = 0;
         for (int q = 0; q < c->n_cext_classes; q++)
-          if (sp_streq(c->cext_classes[q].path, cn) && c->cext_classes[q].allocator == -2) undefined_allocator = 1;
+          if (sp_streq(c->cext_classes[q].path, cn) && c->cext_classes[q].allocator == -2)
+            undefined_allocator = !subclass_allocates(c, site, cn, 0);
         if (undefined_allocator && (sp_streq(mn, "initialize") || sp_streq(mn, "initialize_copy"))) buf_puts(&b, "nil");
         else {
           owner_open(c, site, &b, cn);
@@ -718,7 +743,9 @@ void desugar_cext_decls(Compiler *c) {
         if (strstr(key, "::")) unsupported_feature(c, site, "C extension constant key must be a single name");
         int idx = c->cext_extensions[ext].constants++;
         if (!sp_streq(cn, "Object")) owner_open(c, site, &b, cn);
-        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", key, ext, idx);
+        /* (END and BEGIN are words of the grammar where an assignment starts: written after it, below) */
+        const char *word = sp_streq(key, "END") || sp_streq(key, "BEGIN") ? "Cext_constant" : key;
+        buf_printf(&b, "%s = __cext_constant_value(%d, %d)\n", word, ext, idx);
         if (!sp_streq(cn, "Object")) buf_puts(&b, "end\n");
       } else unsupported_feature(c, site, "unknown C extension declaration");
     }
@@ -740,6 +767,9 @@ void desugar_cext_decls(Compiler *c) {
         nt_node_set_int(nt, j, "cext_stub", c->n_cext_stubs);
       }
     }
+    if (sp_streq(name, "__cext_constant"))
+      for (int j = imported; j < nt->count; j++)
+        if (nt_kind(nt, j) == NK_ConstantWriteNode) nt_node_set_str(nt, j, "name", text(c, site, av[1]));
     if (slot >= 0) {
       const char *mn = text(c, site, av[1]);
       for (int j = imported; j < nt->count; j++)
@@ -906,7 +936,8 @@ static void constant_stub_body(Compiler *c, Buf *b, const CextStub *stub) {
     buf_printf(b, "%s r == __cext_class_key(\"%s\")\n", opened++ ? "elsif" : "if", cn);
     constant_stub_read(b, stub, cn);
   }
-  static const char *const core[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", NULL};
+  static const char *const core[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", "File",
+    "Process", "Math", "Encoding", "Enumerator", "Errno", "Thread", NULL};
   for (int i = 0; core[i]; i++) {
     buf_printf(b, "%s r == %s\n", opened++ ? "elsif" : "if", core[i]);
     constant_stub_read(b, stub, core[i]);
@@ -1254,4 +1285,24 @@ void emit_cext_dispatch(Compiler *c, Buf *b) {
   emit_named_stubs(c, b, 0, CEXT_CONST_DEFINED, CEXT_CONST_DEFINED);
   emit_missing_cext_send(c, b);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"C extension dispatch has no compiled stub\");\n}\n");
+}
+
+/* C spells the ID of a one-character operator as the character
+   (rb_funcall(a, '+', 1, b)), so those Symbols stand at that place of the
+   table, the rest of its start filled with names no program writes. Before
+   any place has been read: the analysis only adds names. */
+void cext_place_operator_symbols(Compiler *c) {
+  char **names = c->symbols;
+  size_t *lens = c->symbol_lens;
+  const int n = c->nsymbols;
+  c->symbols = NULL; c->symbol_lens = NULL;
+  c->nsymbols = c->csymbols = 0;
+  for (int i = 0; i < 127; i++) {
+    char name[8];
+    if (i && strchr("+-*/%<>!~^&|`", i)) snprintf(name, sizeof name, "%c", i);
+    else snprintf(name, sizeof name, "\001%d", i);
+    comp_sym_intern(c, name);
+  }
+  for (int i = 0; i < n; i++) { comp_sym_intern_n(c, names[i], lens[i]); free(names[i]); }
+  free(names); free(lens);
 }

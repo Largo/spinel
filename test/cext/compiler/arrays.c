@@ -14,9 +14,14 @@ static VALUE lookup(VALUE self, VALUE hash, VALUE key) {
     (void)self;
     return rb_hash_aref(hash, key);
 }
+static VALUE aref(int argc, VALUE *argv, VALUE self) {
+    (void)self;
+    return rb_ary_aref(argc - 1, argv + 1, argv[0]);
+}
 void Init_arrays(void) {
     VALUE mod = rb_define_module("CextArrays");
     rb_define_module_function(mod, "subseq", subseq, 3);
     rb_define_module_function(mod, "fresh", fresh, 0);
+    rb_define_module_function(mod, "aref", aref, -1);
     rb_define_module_function(mod, "lookup", lookup, 2);
 }

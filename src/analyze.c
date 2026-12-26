@@ -512,7 +512,9 @@ static void an_note_written_names(Compiler *c) {
             if (!an_name_spelled(nt, nt_ref(nt, id, "receiver"))) by_value = 1;
             break;
           case AN_CALLS:
-            if (an > 0 && !an_name_spelled(nt, av[0])) by_value = 1;
+            /* (`base.send(:extend, m)` is the mixin it sends, AN_MIX) */
+            if (an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode && an_by_name_how(nt_str(nt, av[0], "value")) == AN_MIX) mixes = 1;
+            else if (an > 0 && !an_name_spelled(nt, av[0])) by_value = 1;
             break;
           case AN_GIVES:
             if (an > 0 && nt_kind(nt, av[0]) != NK_SymbolNode) by_value = 1;
@@ -45017,15 +45019,25 @@ static int splat_ctor_other_cnew(Compiler *c, const Scope *s, int recv) {
    Object's Random), never reaches? Every class or module of the program
    is another than that builtin, so only Object's and BasicObject's own
    `def self.new` could answer it. Nor does it reach an instance method
-   named `new` of a program class (`Maker.new.new(1)`, the private half of a
-   module_function of a class): only one of Class, Module or what those
-   include answers a class. The receiver is compared by its class
-   index, not by name: a nested module's name is its mangled path. */
+   `new` of a class or module that is no ancestor of a class value
+   (Digest::Instance's; a module extended onto a builtin is refused). The
+   receiver is compared by its class index, not by name: a nested module's
+   name is its mangled path. */
+static int splat_class_value_ancestor(Compiler *c, int k) {
+  static const char *const own[] = { "Module", "Class", "Object", "Kernel" };
+  for (int i = 0; i < 4; i++) {
+    if (sp_streq(c->classes[k].name, own[i])) return 1;
+    int r = comp_builtin_class_named(c, own[i]), n = 0;
+    /* (one that mixes any module in may bring this one, by itself or through another) */
+    if (r >= 0 && comp_class_is_module(c, &c->classes[k])) { elab_class_mixins(c, r, &n); if (n) return 1; }
+  }
+  return 0;
+}
 static int splat_builtin_ctor_other_cnew(Compiler *c, const Scope *s, int id) {
   const NodeTable *nt = c->nt;
   const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
   if (!kn || is_object_root(kn) || !nt_name_is(nt, id, SYM_NEW)) return 0;
-  if (!s->is_cmethod && (is_class_const_name(kn) || sp_streq(kn, "Module") || comp_class_is_module(c, &c->classes[s->class_id]))) return 0;
+  if (!s->is_cmethod && splat_class_value_ancestor(c, s->class_id)) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
   const char *cn = nt_str(nt, r, "name");
@@ -57526,6 +57538,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
   AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
+  AN_STEP_V("desugar_object_singletons", desugar_object_singletons(c));   /* def self.m on an object's self, its refusal deferred -> raise where it runs */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
   AN_STEP_V("desugar_sclass_self_calls", desugar_sclass_self_calls(c));   /* class << self; p x; end, x a class method -> p raise NameError */
   AN_STEP_V("desugar_sclass_body_new", desugar_sclass_body_new(c));   /* `class << K; new; end`: TypeError, as CRuby */
@@ -57759,6 +57772,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* builtins/integer.rb, float.rb, comparable.rb: the same idea, one more
      container per file (analyze_desugar.c's sp_bx_* table) */
   AN_STEP_V("desugar_builtin_scalar_defs", desugar_builtin_scalar_defs(c));
+  desugar_dead_load_error_rescue(c);     /* (a file only such a clause requires is no file of the program) */
   prog_settle_files(c);                  /* (a file no live require reaches is dropped; one a nested require places is placed) */
   lower_run(c, &lc, LW_SINGLETON_CLASS_DEFINE_METHOD); /* singleton_class.define_method -> define_singleton_method */
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */
@@ -58920,6 +58934,7 @@ int an_def_value_used(const NodeTable *nt, const int *par, int v) {
 /* Ahead of the fixpoint: intern the symbol literals and Proc#parameters names, apply the --rbs seeds, freeze the method-lookup index, compute the reachable and instantiated classes (analyze_program's steps, in their order) */
 static void an_phase_pre_fixpoint(Compiler *c) {
   const int *par = comp_parent_map(c);
+  if (c->n_cext_extensions) cext_place_operator_symbols(c);
   /* intern every symbol literal so codegen can emit the id table */
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);

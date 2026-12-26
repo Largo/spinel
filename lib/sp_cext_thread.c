@@ -7,23 +7,47 @@
 #include <stdlib.h>
 #include <string.h>
 #include <poll.h>
+#include <sys/select.h>
 #include <errno.h>
 #include <time.h>
-void rb_fd_init(rb_fdset_t *set) { set->bits=NULL;set->capacity=0; }
-void rb_fd_term(rb_fdset_t *set) { free(set->bits);rb_fd_init(set); }
+/* The bits lie as in an fd_set, for rb_fd_ptr and select, but reach past
+ * FD_SETSIZE; the FD_SET of a fortified C library refuses those. */
+static size_t fd_bytes(int max) {
+    size_t bytes=((size_t)max+NFDBITS-1)/NFDBITS*sizeof(fd_mask);
+    return bytes<sizeof(fd_set) ? sizeof(fd_set) : bytes;
+}
+static fd_mask *fd_word(int fd,const rb_fdset_t *set) { return (fd_mask *)(void *)set->fdset+fd/NFDBITS; }
+static fd_mask fd_bit(int fd) { return (fd_mask)(1ul<<(fd%NFDBITS)); }
+static void fd_allocate(rb_fdset_t *set,size_t bytes) {
+    fd_set *bits=realloc(set->fdset,bytes);
+    if(!bits)rb_raise(rb_eNoMemError,"file descriptor set allocation failed");
+    set->fdset=bits;
+}
+static void fd_resize(int max,rb_fdset_t *set) {
+    size_t had=set->fdset ? fd_bytes(set->maxfd) : 0,needed=fd_bytes(max);
+    if(needed>had) { fd_allocate(set,needed);memset((char *)set->fdset+had,0,needed-had); }
+    if(max>set->maxfd)set->maxfd=max;
+}
+void rb_fd_init(rb_fdset_t *set) { set->fdset=NULL;set->maxfd=0;fd_resize(0,set); }
+void rb_fd_term(rb_fdset_t *set) { free(set->fdset);set->fdset=NULL;set->maxfd=0; }
+void rb_fd_zero(rb_fdset_t *set) { if(set->fdset)memset(set->fdset,0,fd_bytes(set->maxfd)); }
 void rb_fd_set(int fd,rb_fdset_t *set) {
     if(fd<0)rb_raise(rb_eArgError,"negative file descriptor");
-    size_t needed=(size_t)fd/8+1;
-    if(needed>set->capacity) {
-        unsigned char *bits=realloc(set->bits,needed);
-        if(!bits)rb_raise(rb_eNoMemError,"file descriptor set allocation failed");
-        memset(bits+set->capacity,0,needed-set->capacity);
-        set->bits=bits;set->capacity=needed;
-    }
-    set->bits[fd/8]|=(unsigned char)(1u<<(fd%8));
+    fd_resize(fd+1,set);
+    *fd_word(fd,set)|=fd_bit(fd);
 }
-int rb_fd_isset(int fd,const rb_fdset_t *set) {
-    return fd>=0 && (size_t)fd/8<set->capacity && (set->bits[fd/8]&(1u<<(fd%8)))!=0;
+void rb_fd_clr(int fd,rb_fdset_t *set) { if(fd>=0 && fd<set->maxfd)*fd_word(fd,set)&=~fd_bit(fd); }
+int rb_fd_isset(int fd,const rb_fdset_t *set) { return fd>=0 && fd<set->maxfd && (*fd_word(fd,set)&fd_bit(fd))!=0; }
+void rb_fd_copy(rb_fdset_t *to,const fd_set *from,int max) {
+    fd_allocate(to,fd_bytes(max));
+    memcpy(to->fdset,from,fd_bytes(max));to->maxfd=max;
+}
+void rb_fd_dup(rb_fdset_t *to,const rb_fdset_t *from) { rb_fd_copy(to,from->fdset,from->maxfd); }
+int rb_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *except,struct timeval *timeout) {
+    if(read)fd_resize(max,read);
+    if(write)fd_resize(max,write);
+    if(except)fd_resize(max,except);
+    return select(max,read ? read->fdset : NULL,write ? write->fdset : NULL,except ? except->fdset : NULL,timeout);
 }
 typedef struct { struct pollfd *fds; nfds_t count; int canceled,result,error; double deadline; } sp_cext_select;
 static double select_now(void) {
@@ -50,11 +74,22 @@ static void *select_native(void *pointer) {
     }
     return NULL;
 }
+static double select_deadline(const struct timeval *timeout) {
+    if(!timeout)return -1;
+    double deadline=select_now()+timeout->tv_sec+timeout->tv_usec/1000000.0;
+    return deadline<0 ? 0 : deadline;
+}
+static void select_remaining(const sp_cext_select *args,struct timeval *timeout) {
+    if(!timeout)return;
+    double remaining=args->deadline-select_now();
+    if(remaining<0)remaining=0;
+    timeout->tv_sec=(long)remaining;timeout->tv_usec=(long)((remaining-timeout->tv_sec)*1000000);
+}
 int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *except,struct timeval *timeout) {
     if(max<0 || (timeout && (timeout->tv_sec<0 || timeout->tv_usec<0 || timeout->tv_usec>=1000000))) { errno=EINVAL;return -1; }
     VALUE handle;
     struct pollfd *fds=sp_cext_allocv(&handle,sizeof(*fds),(size_t)max);
-    sp_cext_select args={.fds=fds,.deadline=timeout ? select_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1};
+    sp_cext_select args={.fds=fds,.deadline=select_deadline(timeout)};
     for(int fd=0;fd<max;fd++) {
         short events=0;
         if(read && rb_fd_isset(fd,read))events|=POLLIN;
@@ -65,9 +100,9 @@ int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *e
     rb_thread_call_without_gvl(select_native,&args,select_unblock,&args);
     if(args.result<0) { errno=args.error;return -1; }
     for(nfds_t i=0;i<args.count;i++)if(fds[i].revents&POLLNVAL) { errno=EBADF;return -1; }
-    if(read && read->bits)memset(read->bits,0,read->capacity);
-    if(write && write->bits)memset(write->bits,0,write->capacity);
-    if(except && except->bits)memset(except->bits,0,except->capacity);
+    if(read)rb_fd_zero(read);
+    if(write)rb_fd_zero(write);
+    if(except)rb_fd_zero(except);
     int result=0;
     for(nfds_t i=0;i<args.count;i++) {
         struct pollfd entry=fds[i];
@@ -75,21 +110,22 @@ int rb_thread_fd_select(int max,rb_fdset_t *read,rb_fdset_t *write,rb_fdset_t *e
         if(write && (entry.events&POLLOUT) && (entry.revents&(POLLOUT|POLLHUP|POLLERR))) { rb_fd_set(entry.fd,write);result++; }
         if(except && (entry.revents&POLLPRI)) { rb_fd_set(entry.fd,except);result++; }
     }
-    if(timeout) { double remaining=args.deadline-select_now();if(remaining<0)remaining=0;timeout->tv_sec=(long)remaining;timeout->tv_usec=(long)((remaining-timeout->tv_sec)*1000000); }
+    select_remaining(&args,timeout);
     return result;
 }
-/* The events of a descriptor that are ready, as CRuby reads poll's answer: an
+/* The events of a descriptor that are ready, as CRuby reads poll's answer (RB_WAITFD_IN is POLLIN): an
  * error or a hangup makes it readable, and an error writable. */
 int rb_wait_for_single_fd(int fd,int events,struct timeval *timeout) {
     if(fd<0) { errno=EBADF;return -1; }
     struct pollfd entry={.fd=fd,.events=(short)events};
-    sp_cext_select args={.fds=&entry,.count=1,.deadline=timeout ? select_now()+timeout->tv_sec+timeout->tv_usec/1000000.0 : -1};
+    sp_cext_select args={.fds=&entry,.count=1,.deadline=select_deadline(timeout)};
     rb_thread_call_without_gvl(select_native,&args,select_unblock,&args);
     if(args.result<0) { errno=args.error;return -1; }
+    select_remaining(&args,timeout);
     if(entry.revents&POLLNVAL) { errno=EBADF;return -1; }
     int ready=0;
-    if(entry.revents&(POLLIN|POLLHUP|POLLERR))ready|=POLLIN;
-    if(entry.revents&(POLLOUT|POLLERR))ready|=POLLOUT;
+    if(entry.revents&(POLLRDNORM|POLLRDBAND|POLLIN|POLLHUP|POLLERR))ready|=POLLIN;
+    if(entry.revents&(POLLWRNORM|POLLWRBAND|POLLOUT|POLLERR))ready|=POLLOUT;
     if(entry.revents&POLLPRI)ready|=POLLPRI;
     return ready;
 }
