@@ -27190,6 +27190,7 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
     return 0;
   int framed = elab_plan_enter(c, id);
   *un = elab_class_unsettled(c, k, kinds, id, cplan_plain_ctx());
+  if ((*un & ELAB_GAIN_METHODS) && is_instance_method_list(name) && elab_class_whole_held(c, k, id)) *un &= ~(unsigned)ELAB_GAIN_METHODS;
   if (framed) elab_plan_leave(c);
   return 1;
 }

@@ -21356,6 +21356,75 @@ static int lr_mixin_runs_with_class(Compiler *c, const LrClass *kc, const LrMixi
   return 1;
 }
 
+/* Is statement i of class cls's body sts one that runs nothing of the program's and cannot raise or jump: those of
+   lr_body_quiet_stmt, with modules there wherever header d has run, and an attr form, a visibility word and a constant
+   of literals? */
+static int lr_body_stmt_plain(Compiler *c, const int *sts, int i, int d) {
+  const NodeTable *nt = c->nt;
+  int st = sts[i], n;
+  if (nt_kind(nt, st) == NK_ConstantWriteNode) {
+    int v = nt_ref(nt, st, "value");
+    if (nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") >= 0 && sp_streq(nt_str(nt, v, "name"), "freeze") &&
+        !nt_call_args(nt, v, &n) && nt_ref(nt, v, "block") < 0 && !an_user_defines_method(c, "freeze"))
+      v = nt_ref(nt, v, "receiver");
+    return !an_user_defines_method(c, "const_added") && lr_all_literal(nt, v, 0);
+  }
+  if (nt_kind(nt, st) != NK_CallNode) return lr_body_quiet_stmt(c, st);
+  const int *av = nt_call_args(nt, st, &n);
+  const char *nm = nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 ? nt_str(nt, st, "name") : NULL;
+  int attr = nm && (is_attr_decl_reader(nm) || is_attr_decl_writer(nm));
+  if (attr || (nm && visibility_of_name(nm) > BVIS_MODULE_FUNCTION)) {
+    if (lr_defines(c->lrec, nm) || an_user_defines_method(c, "method_added")) return 0;
+    for (int j = 0; j < n; j++) {
+      if (nt_kind(nt, av[j]) == NK_DefNode && !attr) continue;
+      const char *of = nt_kind(nt, av[j]) == NK_SymbolNode ? vis_arg_name(nt, av[j]) : NULL;
+      int there = of && attr;   /* (a visibility word on a name: one a def ahead of it made) */
+      for (int k = 0; of && k < i && !there; k++) {
+        const char *dn = nt_kind(nt, sts[k]) == NK_DefNode && nt_ref(nt, sts[k], "receiver") < 0 ? nt_str(nt, sts[k], "name") : NULL;
+        there = dn && sp_streq(dn, of);
+      }
+      if (!there) return 0;
+    }
+    return 1;
+  }
+  if (!lr_body_quiet_stmt(c, st)) return 0;
+  for (int j = 0; j < n; j++) if (!lr_module_there_at(c, const_node_class_index(c, av[j]), d)) return 0;
+  return 1;
+}
+static int lr_node_within(const int *par, int np, int node, int d) {
+  for (int g = 0; node >= 0 && node < np && g < 100000; node = par[node], g++) if (node == d) return 1;
+  return 0;
+}
+/* See analyze.h. */
+int elab_class_whole_held(Compiler *c, int cls, int id) {
+  LoadRecord *r = elab_fresh(c);
+  const NodeTable *nt = c->nt;
+  const LrClass *kc = r->recorded && !g_require_unread && !r->names_any && !r->nanon && cls >= 0 && cls < c->nclasses ? lr_class(r, cls) : NULL;
+  int d = kc && kc->nopen == 1 ? kc->open[0].node : -1, n = 0, np;
+  if (d < 0 || nt_kind(nt, d) != NK_ClassNode) return 0;
+  int sup = nt_ref(nt, d, "superclass"), body = nt_ref(nt, d, "body");
+  if ((sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) || an_user_defines_method(c, "inherited")) return 0;
+  if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *par = elab_node_parents(c, &np);
+  if (lr_node_within(par, np, id, d)) return 0;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != cls || h->b || lr_key_memo(h->a)) continue;
+    for (int j = 0; j < h->n; j++) if (h->v[j].may || h->v[j].unplaced || !lr_node_within(par, np, h->v[j].node, d)) return 0;
+  }
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != cls || sc->is_cmethod || !sc->name || lr_scope_mixed_in(sc) || name_is_synth_method(c, sc->name) ||
+        sc->entry == ENTRY_DISPATCH) continue;
+    if (!lr_node_within(par, np, sc->def_node, d)) return 0;
+  }
+  const ClassInfo *ki = &c->classes[cls];
+  for (int j = 0; j < ki->naliases; j++) if (!(ki->alias_sg && ki->alias_sg[j])) return 0;
+  const int *sts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (!lr_body_stmt_plain(c, sts, i, d)) return 0;
+  return 1;
+}
+
 /* Did every mixin the record holds of cls -- its own, its superclasses'
    and those modules' own -- run for sure before call id's window starts?
    Asked where the ancestry as a whole is not known (lr_ancestry_owners:
