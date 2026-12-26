@@ -4775,6 +4775,33 @@ static void sp_load_rel_path(const SpLoadGraph *g, int from, const char *path, c
 
 static void sp_graph_inherit(SpLoadGraph *g, int f);
 
+/* Does file `path` declare a C extension (tools/cext-record.rb)? */
+static int sp_file_is_extension(const char *path) {
+  FILE *in = sp_lib_file(path) ? fopen(path, "rb") : NULL;
+  if (!in) return 0;
+  char head[4096];
+  head[fread(head, 1, sizeof head - 1, in)] = '\0';
+  fclose(in);
+  return strstr(head, "\n__cext_extension(") != NULL;
+}
+
+/* A require_relative that names no file at `found`: `gem install` puts a
+   gem's extensions beside its Ruby files, so one built into a root of its
+   own is found there, by the same path from that root. */
+static int sp_load_find_extension(char *found, size_t cap) {
+  size_t rl = 0;
+  for (int i = 0; i < sp_feature_roots_n; i++) {
+    size_t n = strlen(sp_feature_roots[i]);
+    if (n > rl && strncmp(found, sp_feature_roots[i], n) == 0 && found[n] == '/') rl = n;
+  }
+  for (int i = 0; rl && i < sp_feature_roots_n; i++) {
+    char at[1024];
+    if ((size_t)snprintf(at, sizeof at, "%s%s", sp_feature_roots[i], found + rl) >= sizeof at || strlen(at) >= cap) continue;
+    if (sp_file_is_extension(at)) { strcpy(found, at); return 1; }
+  }
+  return 0;
+}
+
 /* The program's file a require of `path` (relative to the file when `rel`)
    from file `from` names, in found[cap]: 1 when there is one, its tier in
    *tier (0 for a relative one). */
@@ -4784,7 +4811,7 @@ static int sp_load_find(SpLoadGraph *g, int from, int rel, const char *path, cha
     sp_load_rel_path(g, from, path, found, cap);
     size_t fl = strlen(found);
     if (fl < cap - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) strcat(found, ".rb");
-    return sp_lib_file(found);
+    return sp_lib_file(found) || sp_load_find_extension(found, cap);
   }
   char lib_name[256];
   snprintf(lib_name, sizeof lib_name, "%s", path);
@@ -7185,17 +7212,11 @@ static bool sp_ext_cond_visit(const pm_node_t *node, void *data) {
   else if (PM_NODE_TYPE(node) == PM_CONSTANT_PATH_NODE) c->engine |= sp_pm_name_is(c->p, ((const pm_constant_path_node_t *)node)->name, "RUBY_ENGINE");
   return true;
 }
-/* Does the file a require of `path` names declare a C extension (tools/cext-record.rb)? */
+/* Does the file a require of `path` names declare a C extension? */
 static int sp_require_is_extension(SpLoadGraph *g, int f, int rel, const char *path) {
   char found[1024];
   int tier;
-  if (!sp_load_find(g, f, rel || path[0] == '/', path, found, sizeof found, &tier)) return 0;
-  FILE *in = fopen(found, "rb");
-  if (!in) return 0;
-  char head[4096];
-  head[fread(head, 1, sizeof head - 1, in)] = '\0';
-  fclose(in);
-  return strstr(head, "\n__cext_extension(") != NULL;
+  return sp_load_find(g, f, rel || path[0] == '/', path, found, sizeof found, &tier) && sp_file_is_extension(found);
 }
 static bool sp_ext_walk_visit(const pm_node_t *node, void *data) {
   SpExtWalk *w = data;
