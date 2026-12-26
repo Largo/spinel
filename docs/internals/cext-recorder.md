@@ -159,7 +159,22 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   and `snprintf` are allowed beside the memory and string helpers.
 - **Builtin classes C names.** `__cext_class_value("Time")`: the extension's
   own C, or an API function it calls, names the class, so a send from C can
-  have it as its receiver. The stubs' calls are split over those classes too.
+  have it as its receiver (a program that never writes the name has no arm for
+  it). The stubs' calls are split over those classes too.
+  `__cext_data_class(path)` names a class of plain `rb_define_class` whose
+  instances Init or a method wraps a C pointer in.
+- **Which names an `ID` holds.** The scanner follows the variables of the C
+  that hold one, by their name. A variable that only `rb_intern("...")` fills
+  sends its own names. One that code elsewhere may fill (a parameter, a struct
+  member, an array element, one whose address is taken) is open: its calls get
+  a stub for every open name. Open names are those of open variables, those a
+  variable passes on to other code, and those no variable holds.
+- **Arity.** `rb_obj_method_arity` and `rb_mod_method_arity` run Ruby code by
+  a stub of kind 10 (`r.method(a0).arity`), which would need every method of
+  the program. The manifest lists the names the C asks for (`arity_names`), and
+  the stub gets them as a fourth argument: the code that stands for the key,
+  `case a0 when :each then r.method(:each).arity ...`. A name not listed raises
+  NotImplementedError.
 - **Operators by their character.** `rb_funcall(a, '+', 1, b)`: CRuby's ID of a
   one-character operator is the character, so a program with an extension keeps
   those places of its Symbol table for them.
@@ -184,10 +199,6 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
 - **Integers Init computes with** keep their value in the recorder; the
   answer of `Random.new_seed` there is one fixed seed, which goes into C's
   own state alone.
-- **Values and data C reads.** `__cext_class_value(name)` names a builtin
-  class whose class methods the extension sends (a program that never writes
-  the name has no arm for it), `__cext_data_class(path)` a class of plain
-  `rb_define_class` whose instances Init or a method wraps a C pointer in.
 - **Constants and class variables of a computed name or class.**
   `rb_const_defined(_at)` has a stub of kind 15 (`r.const_defined?(name)`);
   it, `rb_const_get` and `rb_cvar_get` / `_set` / `_defined` are lowered to

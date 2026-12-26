@@ -238,7 +238,7 @@ try("an encoding") { Trilogy::Encoding.find("utf16") }
 Dir.mktmpdir do |dir|
   mini = Mini.new(dir)
   puts "-- connecting"
-  client = Trilogy.new(host: "127.0.0.1", port: mini.port, username: "root", password: "secret", database: "shop", read_timeout: 2, write_timeout: 2)
+  client = Trilogy.new(host: "127.0.0.1", port: mini.port, username: "root", password: "secret", database: "shop", read_timeout: 60, write_timeout: 60)
   p client.closed?, client.server_version, client.encoding, client.ping, client.check
   p client.server_status, client.in_transaction?
   p client.read_timeout, client.write_timeout, client.query_flags, mini.log

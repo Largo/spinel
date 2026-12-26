@@ -139,3 +139,12 @@ end
 total = 0
 200.times { |i| total += Yajl::Parser.parse(Yajl::Encoder.encode({"i" => i, "s" => "x" * i}))["s"].size }
 p total
+
+# the to_json methods that one of the extension's own methods defines
+Shape = Struct.new(:sides) do
+  def to_s = "shape of #{sides}"
+end
+p Yajl::Encoder.enable_json_gem_compatability
+[{"a" => [1, nil, "x"], sym: 2.5}, [1, [true]], "q\"é", 12, 2**70, 1.5, true, false, nil].each { |v| puts v.to_json }
+puts true.to_json, false.to_json, nil.to_json, 7.to_json, "s".to_json, 0.5.to_json, [].to_json, {}.to_json
+puts({"shape" => Shape.new(3)}.to_json)

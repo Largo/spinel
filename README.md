@@ -386,6 +386,11 @@ reads are covered. See [docs/FFI.md](docs/FFI.md) for the full spec
 and [examples/ffi/](examples/ffi/) for runnable demos against libc/
 libm and sqlite3.
 
+**Gems with a C extension**: compiled from their source against Spinel's own
+`ruby.h` and called directly, among them msgpack, oj, bcrypt, redcarpet and
+nio4r. See [docs/c-extensions.md](docs/c-extensions.md) for how to use one,
+the gems tried and the limits.
+
 ## Optimizations
 
 Whole-program type inference drives several compile-time optimizations:

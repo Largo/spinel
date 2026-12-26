@@ -123,3 +123,9 @@ p b.read(4), b.read_all(3), b.read, b.io.class, b.close
 # a lot of them
 data = Array.new(300) { |i| {"id" => i, "name" => "n#{i}" * (i % 5), "list" => [i, i.to_f / 3, nil], CBOR::Simple.new(i % 20) => CBOR::Tagged.new(i + 100, "t")} }
 p CBOR.decode(CBOR.encode(data)) == data
+
+# an Enumerator over what the stream holds
+stream = CBOR::Unpacker.new
+stream.feed([1, 2].to_cbor + "x".to_cbor + {"a" => nil}.to_cbor)
+values = stream.each
+p values.class, values.to_a

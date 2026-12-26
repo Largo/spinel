@@ -518,6 +518,9 @@ the no-block refusals described above.
 
 ## Partial / relaxable limits
 
+Which gems with a C extension work, and what an extension cannot do, is in
+[c-extensions.md](c-extensions.md). In detail:
+
 The restricted C extension API provides `rb_obj_class` and
 `rb_class2name` at runtime. They read the object's class and its name directly,
 so Ruby overrides of `class` and `name` do not affect them. The recorder refuses

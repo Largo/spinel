@@ -53,7 +53,55 @@ since the gems come from rubygems.org:
 GATE_RUBY=/path/to/ruby4 make cext-gems-test GEMS="msgpack oj"
 ```
 
-@@TABLE@@
+### Whole gem
+
+| Area | Gems |
+|---|---|
+| Data formats | msgpack 1.8.8, oj 3.17.8, yajl-ruby 1.4.5, cbor 0.6.2.2, simdjson 1.0.1 |
+| Text | redcarpet 3.6.1, commonmarker 0.23.11, rdiscount 2.2.7.5, rinku 2.0.6, escape_utils 1.3.0, fast_xs 0.8.0, fast_blank 1.0.1, unf_ext 0.0.9.1 |
+| Compression | brotli 0.9.3, zstd-ruby 2.1.0, lz4-ruby 0.3.3, snappy 0.5.2 |
+| Passwords, signatures, checksums | bcrypt 3.1.22, bcrypt_pbkdf 1.1.2, ed25519 1.4.0, xxhash 0.7.0, digest-crc 0.7.0, murmurhash3 0.1.7 |
+| Network | nio4r 2.8.1, http_parser.rb 0.8.1, hiredis 0.6.3 |
+| Algorithms | jaro_winkler 1.7.1, levenshtein 0.2.2, damerau-levenshtein 1.3.3, blurhash 0.1.8, strptime 0.2.5 |
+
+- oj: a program that requires it takes three to four minutes to compile. The
+  extension calls methods whose names it gets from the program, so every method
+  of the program and of the libraries oj requires (date, bigdecimal, stringio)
+  is compiled for such a call. `Oj::Bag` for a class the program does not have,
+  and `json/add/rational` required inside a method beside oj, raise.
+- msgpack: reading an Integer past 64 bits back through `MessagePack::Bigint`
+  needs `--int-overflow=promote`. So do murmurhash3 and digest-crc's CRC64 in
+  their pure Ruby variants.
+
+### Part of the gem
+
+| Gem | Works | Does not |
+|---|---|---|
+| ox 2.14.30 | parse, load, dump, SAX, Builder, locate | object mode with `effort: :auto_define`, which makes classes while it runs |
+| json 3.3.2 | the parser and generator extensions | `require "json"` takes Spinel's own json |
+| racc 1.8.1 | generated parsers with `racc/cparse` | the generator |
+| erb 6.1.0, cgi 0.5.2 | `erb/escape`, `cgi/escape` | the rest of both, which Spinel has packages for |
+| numo-narray 0.9.2.1 | arrays, views, arithmetic, reductions, linear algebra, random numbers | `Numo::Struct`; the extension takes about six minutes to build |
+| puma 8.2.1 | `HttpParser`, `MiniSSL`, `IOBuffer` | the server |
+| unicorn 6.1.0 | `HttpParser`, responses | the server, `Unicorn::Waiter` |
+| thin 2.0.1 | the parser, Request, Response | the server was not tried |
+| websocket-driver 0.9.2 | handshakes, reading frames, the mask | sending a hybi frame appends to a String literal, which is frozen here |
+| hiredis-client 0.32.0 | connections, also over TLS | `require "hiredis-client"`, for redis-client's Ruby |
+| trilogy 2.13.3 | connections, queries, casts, errors, timeouts | `require "trilogy"`: its error classes are made from a computed superclass and a computed text; the program states them itself |
+| raindrops 0.20.1 | counters, the listener statistics | `InetDiagSocket`, `Raindrops::Struct`, the middleware |
+| bootsnap 1.27.1 | the calls of its extension | `supported?` is false: a compiled program loads no files to cache |
+| posix-spawn 0.3.15 | `spawn`, `popen4`, `system`, backticks | `POSIX::Spawn::Child`, which appends to a String literal |
+
+### Not at all
+
+- RedCloth 4.4.0 and eventmachine 1.2.7 build, but their Ruby does not run:
+  RedCloth extends single objects with a module chosen while it runs,
+  eventmachine autoloads files that need gems it does not ship.
+- google-protobuf, ffi and stackprof use parts of CRuby that Spinel does not
+  have (classes made at run time, closures made by libffi, profiling frames).
+- kgio needs objects of a class it defines below `IO`.
+- date, bigdecimal, strscan and stringio: Spinel has packages of these names,
+  and `require` takes those.
 
 ## What an extension cannot do
 
@@ -65,4 +113,11 @@ GATE_RUBY=/path/to/ruby4 make cext-gems-test GEMS="msgpack oj"
   answer of a method it called). Making it, keeping it in a C variable and
   binding it to a constant all work.
 - Use a function of the C API that Spinel does not have. The build names it.
-@@LIMITS@@
+- Make an object of a class that it defines below `IO`, or call `super`
+  (`rb_call_super`): both raise NotImplementedError.
+- Append to a String literal of the program: literals are frozen, as in a file
+  that begins with `# frozen_string_literal: true`.
+
+A method of the extension that defines methods when the program calls it
+(`Oj.mimic_JSON`) works if the recorder could run it without arguments; see
+[limitations.md](limitations.md).
