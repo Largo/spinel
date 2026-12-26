@@ -258,4 +258,5 @@ cruby_oracle('init_reads') do |tmp, archive|
   raise "a method the recorder did not see: #{err}" if status.success? || !err.include?(message)
 end
 cruby_oracle('program_modules')
+cruby_oracle('own_api_function', libs: [])
 cruby_oracle('operator_ids')

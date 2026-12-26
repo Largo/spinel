@@ -483,6 +483,19 @@ module CextRecord
     symbols.uniq
   end
 
+  # The global symbols objects define
+  def defined_symbols(objects)
+    symbols = []
+    objects.each do |obj|
+      command("nm", "-g", "-P", obj).lines.each do |line|
+        sym, type, = line.split
+        next if sym.nil? || type.nil? || type == "U" || type == "w" || type == "v"
+        symbols << (RUBY_PLATFORM.include?("darwin") ? sym.delete_prefix("_") : sym)
+      end
+    end
+    symbols
+  end
+
   # where the bracket ends whose content starts here
   def closing(tokens, start)
     depth = 0; at = start
@@ -759,6 +772,16 @@ module CextRecord
             shipped << obj
           end
         end
+      end
+      # A function of the API that the extension defines itself (a stand-in for
+      # an older Ruby's lack of it): the program would have two of the name, so
+      # the extension's gets another.
+      own = defined_symbols(shipped) & runtime
+      unless own.empty?
+        renames = own.map { |sym| "-D#{sym}=#{name}_own_#{sym}" }
+        raise Refusal, "#{own.sort.join(', ')}: defined by the extension and by the extension runtime" unless (renames & cflags).empty?
+        return record(name: name, init: init, sources: sources, output: output, declarations: declarations, object_archive: object_archive,
+                      cflags: cflags + renames, cc: cc, threaded: threaded, libs: libs, init_imports: init_imports)
       end
       rec = File.join(dir, "recorder.o")
       command(*compiler, *flags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
