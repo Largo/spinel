@@ -17025,7 +17025,9 @@ static int marshal_ivar_type_ok(TyKind t) {
 static int class_marshalable(Compiler *c, int i) {
   ClassInfo *ci = &c->classes[i];
   if (is_builtin_reopen(ci->name)) return 0;
-  if (ci->is_native_class || ci->cext_extension) return 0;  /* native data has no generic Marshal representation */
+  /* native data has no generic Marshal representation (of a class whose instances Ruby allocates, those that hold some
+     raise, emit_cext_marshal_check) */
+  if (ci->is_native_class || (ci->cext_extension && ci->cext_allocator != CEXT_PLAIN_ALLOCATOR)) return 0;
   /* nor has a subclass of a native class, which embeds that data (#9269)
      and is built by the native constructor, not from a pool */
   if (ci->nsub_root > 0) return 0;
