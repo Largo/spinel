@@ -64546,6 +64546,9 @@ int desugar_missing_method_calls(Compiler *c) {
     if (r < 0 && strncmp(nm, "__enum_", 7) == 0) continue;
     /* (nor a helper such a copy calls on its self, take_while's `__take_while_enum`) */
     if (strncmp(nm, "__", 2) == 0 && nt_int(nt, id, "enum_in_copy", -1) >= 0 && builtin_enum_name_index(nm) >= 0) continue;
+    /* (nor an entry's arm, pinned to the version its test found: it runs that method, one of Object's among them that
+       the record defines behind the arm's own place) */
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && cplan_pin_scope(c, id) >= 0) continue;
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */
