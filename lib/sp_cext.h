@@ -25,6 +25,9 @@ int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
 void sp_cext_hash_empty(sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
+sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void (*scan)(void *));
+void *sp_cext_plain_object_tail(void *object);
+void sp_Object_scan(void *object);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
@@ -49,7 +52,6 @@ void sp_cext_ary_push(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_ary_pop(sp_RbVal);
 void sp_cext_yield_last(sp_Proc *, int);
 double sp_cext_num2dbl(sp_RbVal);
-int sp_cext_integer_pack(sp_RbVal, void *, size_t, size_t);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);
@@ -115,6 +117,7 @@ VALUE sp_cext_send_kw(VALUE, const char *, int, const VALUE *);
 VALUE sp_cext_code(const char *, VALUE, int, const VALUE *);
 int sp_cext_const_defined_in_init(VALUE, const char *);
 int sp_cext_init_running(void);
+VALUE sp_cext_attached(VALUE);
 sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 sp_RbVal sp_cext_invoke_named(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *, const char *);
@@ -206,6 +209,9 @@ void sp_cext_sweep_handles(int full);
 void sp_cext_data_scan(void *object);
 void sp_cext_data_finalize(void *object);
 sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *type);
+/* TypedData of class Object, which has no layout of its own: a plain Object that ends in an sp_cext_data */
+sp_RbVal sp_cext_object_data_new(void);
+sp_cext_data *sp_cext_object_data(sp_RbVal object);   /* NULL: another object */
 int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *type);
 
 void sp_cext_exceptions_init(void);

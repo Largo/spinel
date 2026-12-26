@@ -76318,6 +76318,105 @@ int desugar_class_eval_block_stmts(Compiler *c) {
   return changed;
 }
 
+/* `K.module_eval do alias b a end`, a statement of another class's or module's body, on a class or module K of the
+   program and with aliases alone in its block, is K's reopening there, `module K; alias b a; end`: the aliases name no
+   constant, which the reopening would look up elsewhere. K is written so, or is what the local the body wrote once
+   holds, by a condition the program's text decides (cgi/escape.rb's target, me_static_pred), of methods the load
+   record places before the condition. */
+static int cea_aliases_only(const NodeTable *nt, int body) {
+  int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    int an = 0; const int *av = k == NK_CallNode ? nt_call_args(nt, st[i], &an) : NULL;
+    int two[2] = { k == NK_AliasMethodNode ? nt_ref(nt, st[i], "new_name") : an == 2 ? av[0] : -1,
+                   k == NK_AliasMethodNode ? nt_ref(nt, st[i], "old_name") : an == 2 ? av[1] : -1 };
+    if (k == NK_CallNode && (nt_ref(nt, st[i], "receiver") >= 0 || nt_ref(nt, st[i], "block") >= 0 || !hd_named(nt, st[i], "alias_method")))
+      return 0;
+    if (nt_kind(nt, two[0]) != NK_SymbolNode || nt_kind(nt, two[1]) != NK_SymbolNode) return 0;
+  }
+  return n > 0;
+}
+/* me_static_pred, with what it finds defined placed ahead of the predicate */
+static int cea_pred(Compiler *c, int p, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, p);
+  if ((k == NK_AndNode || k == NK_OrNode) && depth < 8) {
+    int l = cea_pred(c, nt_ref(nt, p, "left"), depth + 1);
+    return l < 0 || l == (k == NK_OrNode) ? l : cea_pred(c, nt_ref(nt, p, "right"), depth + 1);
+  }
+  me_order_skipped = 0;
+  int r = me_static_pred(c, p);
+  if (r != 1 || k == NK_TrueNode) return r;
+  if (k == NK_CallNode) return me_order_skipped ? 1 : -1;
+  const char *leaf = k == NK_DefinedNode ? me_const_leaf(c, nt_ref(nt, p, "value")) : NULL;
+  for (int h = 0; leaf && h < nt->count; h++)
+    if (nt_is_class_or_mod_kind(nt_kind(nt, h)) && sp_streq(class_def_name(nt, h), leaf) && elab_order(c, h, p) == PROG_BEFORE) return 1;
+  return -1;
+}
+static int cea_class_value(Compiler *c, int e, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, e);
+  if (nt_is_const_ref_kind(k)) return e;
+  if (!nt_is_cond_kind(k) || depth > 8) return -1;
+  int p = cea_pred(c, nt_ref(nt, e, "predicate"), 0);
+  if (p < 0) return -1;
+  int arm = nt_ref(nt, e, "statements"), n = 0;
+  if (p != (k == NK_IfNode)) arm = nt_ref(nt, nt_ref(nt, e, k == NK_IfNode ? "subsequent" : "else_clause"), "statements");
+  const int *st = arm >= 0 && nt_kind(nt, arm) == NK_StatementsNode ? nt_arr(nt, arm, "body", &n) : NULL;
+  return n == 1 ? cea_class_value(c, st[0], depth + 1) : -1;
+}
+int desugar_class_eval_aliases_elsewhere(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *calls = NULL, ncalls = an_calls_named_if(c, is_class_eval_family, nt->count, &calls), changed = 0;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], recv = nt_ref(nt, id, "receiver"), blk = class_eval_block(nt, id), an = 0;
+    (void)nt_call_args(nt, id, &an);
+    if (recv < 0 || blk < 0 || an || nt_safe_nav(nt, id) || nt_ref(nt, blk, "parameters") >= 0 ||
+        !cea_aliases_only(nt, nt_ref(nt, blk, "body")) || an_user_defines_method(c, nt_str(nt, id, "name"))) continue;
+    const int *par = nt_parents(nt);
+    int body = par[id], up = body >= 0 ? par[body] : -1, bn = 0, at = 0;
+    if (up < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, up)) || class_def_body(nt, up) != body || nt_kind(nt, body) != NK_StatementsNode) continue;
+    const int *bb = nt_arr(nt, body, "body", &bn);
+    while (at < bn && bb[at] != id) at++;
+    if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+      const char *v = nt_str(nt, recv, "name");
+      int w = at - 1;
+      while (w >= 0 && !(nt_kind(nt, bb[w]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, bb[w], "name"), v))) w--;
+      if (w < 0 || me_count_writes(nt, body, v) != 1) continue;
+      recv = cea_class_value(c, nt_ref(nt, bb[w], "value"), 0);
+    }
+    const char *leaf = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? me_const_leaf(c, recv) : NULL;
+    if (!leaf || sp_streq(leaf, class_def_name(nt, up))) continue;
+    /* its headers say whether it is a module; a bare name is the top level's where no other body holds one of the name */
+    int is_mod = -1, bare = nt_kind(nt, recv) == NK_ConstantReadNode;
+    for (int h = 0; h < nt->count && is_mod != -2; h++) {
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, h)) || !sp_streq(class_def_name(nt, h), leaf)) continue;
+      int mod = nt_kind(nt, h) == NK_ModuleNode, in = par[h];
+      int path = nt_ref(nt, h, "constant_path"), root = nt_kind(nt, path) == NK_ConstantPathNode && nt_ref(nt, path, "parent") < 0;
+      while (bare && in >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, in))) in = par[in];
+      is_mod = (is_mod >= 0 && is_mod != mod) || (bare && !root && (in >= 0 || nt_kind(nt, path) != NK_ConstantReadNode)) ? -2 : mod;
+    }
+    if (is_mod < 0) continue;
+    if (bare) {
+      int root = fwd_new_node_like(nt, id, "ConstantPathNode");
+      nt_node_set_str(nt, root, "name", leaf);
+      recv = root;
+    }
+    int reopened = bce_reopening(nt, id, recv, is_mod, nt_ref(nt, blk, "body"));
+    if (reopened < 0) continue;
+    bb = nt_arr(nt, body, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(nb, bb, sizeof(int) * (size_t)bn);
+    nb[at] = reopened;
+    nt_node_set_arr(nt, body, "body", nb, bn);
+    free(nb);
+    changed = 1;
+  }
+  free(calls);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* The value of `K.class_eval do defs; tail end` where the call stands as one (`x = K.class_eval do def a = 1; :last
    end`, an argument, a method's last statement): the block's definitions, then statements that only compute
    (ceb_tail_stmt_ok) ->

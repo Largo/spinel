@@ -459,6 +459,11 @@ int sp_cext_frozen(sp_RbVal v) { return sp_poly_frozen(v); }
 sp_RbVal sp_cext_plain_object_new(void) {
   return sp_box_obj(sp_Object_new(),SP_BUILTIN_OBJECT);
 }
+/* An Object with `extra` bytes of the extension layer's own behind it, whose scan starts with sp_Object_scan. */
+sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void (*scan)(void *)) {
+  return sp_box_obj(sp_gc_alloc(sizeof(sp_Object) + extra, finalize, scan), SP_BUILTIN_OBJECT);
+}
+void *sp_cext_plain_object_tail(void *object) { return (sp_Object *)object + 1; }
 sp_RbVal sp_cext_hash_new(void) {
   return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
 }
@@ -531,7 +536,8 @@ int sp_cext_type(sp_RbVal v, int (*data_class)(int)) { v = sp_arr_res(v);
     if (v.cls_id >= 0) return data_class && data_class(v.cls_id) ? T_DATA : sp_cext_class_type(v.cls_id);
     switch (v.cls_id) {
     case SP_BUILTIN_REGEX: return T_REGEXP;
-    case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE: return T_STRUCT;
+    case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
+    case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE: return T_STRUCT;
     case SP_BUILTIN_IO: return T_FILE;
     case SP_BUILTIN_MATCHDATA: return T_MATCH;
     case SP_BUILTIN_COMPLEX: return T_COMPLEX;
@@ -651,49 +657,6 @@ double sp_cext_num2dbl(sp_RbVal v) {
   if (sp_rbval_is_string(v))
     sp_raise_cls("TypeError", "no implicit conversion to float from string");
   return sp_poly_to_f(v);
-}
-/* rb_integer_pack for a word order and byte order of the machine's own, in
-   two's complement: the words take the Integer's low bytes, and the answer
-   is its sign (-1, 0, +1), or +-2 when it does not fit, as CRuby's bary_pack
-   counts fitting: a positive Integer fits in the words' bits unsigned, a
-   negative one down to minus two to the bits less one (2**63 fits in a
-   64-bit word as 0x8000..., -(2**63) too, -(2**63) - 1 does not). */
-int sp_cext_integer_pack(sp_RbVal v, void *words, size_t numwords, size_t wordsize) {
-  size_t bytes = numwords * wordsize, nbits = bytes * 8;
-  unsigned char *out = words;
-  int sign;
-  int64_t low;        /* the low 64 bits, two's complement */
-  int fits;
-  if (v.tag == SP_TAG_BIGINT) {
-    sp_Bigint *b = (sp_Bigint *)v.v.p;
-    SP_GC_ROOT(b);
-    sign = sp_bigint_sign(b);
-    low = sp_unbox_i64(v);
-    intptr_t bl = sp_bigint_bit_length(b);   /* of the magnitude; of (magnitude - 1) when negative, as Integer#bit_length */
-    fits = sign >= 0 ? (size_t)bl <= nbits : (size_t)bl <= nbits - 1;
-  }
-  else if (v.tag == SP_TAG_INT) {
-    int64_t n = v.v.i;
-    sign = n < 0 ? -1 : n > 0 ? 1 : 0;
-    low = n;
-    if (bytes >= sizeof n) fits = 1;
-    else {
-      int64_t lo = bytes ? -((int64_t)1 << (nbits - 1)) : 0;
-      uint64_t hi = bytes ? (((uint64_t)1 << nbits) - 1) : 0;
-      fits = n < 0 ? n >= lo : (uint64_t)n <= hi;
-    }
-  }
-  else { sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer", sp_poly_class_name(v))); return 0; }
-  unsigned char raw[sizeof low];
-  memcpy(raw, &low, sizeof low);
-  int little = 1;
-  little = *(unsigned char *)&little;
-  for (size_t i = 0; i < bytes; i++) {
-    size_t k = little ? i : bytes - 1 - i;   /* the byte's significance */
-    out[i] = k < sizeof low ? raw[little ? k : sizeof low - 1 - k] : (sign < 0 ? 0xff : 0);
-  }
-  if (!fits) return sign < 0 ? -2 : 2;
-  return sign;
 }
 #ifdef SP_CEXT
 /* rb_sym2str uses the generated unit's frozen Symbol-name handle. */

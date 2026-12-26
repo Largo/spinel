@@ -17032,7 +17032,9 @@ static int marshal_ivar_type_ok(TyKind t) {
 static int class_marshalable(Compiler *c, int i) {
   ClassInfo *ci = &c->classes[i];
   if (is_builtin_reopen(ci->name)) return 0;
-  if (ci->is_native_class || ci->cext_extension) return 0;  /* native data has no generic Marshal representation */
+  /* native data has no generic Marshal representation (of a class whose instances Ruby allocates, those that hold some
+     raise, emit_cext_marshal_check) */
+  if (ci->is_native_class || (ci->cext_extension && ci->cext_allocator != CEXT_PLAIN_ALLOCATOR)) return 0;
   /* nor has a subclass of a native class, which embeds that data (#9269)
      and is built by the native constructor, not from a pool */
   if (ci->nsub_root > 0) return 0;
@@ -19868,7 +19870,7 @@ static void emit_cext_marshal_check(Compiler *c, Buf *b) {
   buf_puts(b, "static void _sp_cext_marshal_check(int cls_id, void *p) { switch (cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++)
     if (c->classes[i].cext_layout) buf_printf(b, "case %d:\n", i);
-  buf_puts(b, "  if (p && sp_cext_data_class_fn && sp_cext_data_class_fn((int)*(sp_int *)p))\n"
+  buf_puts(b, "  if (p && sp_cext_data_class_fn && sp_cext_data_class_fn((int)*(sp_int *)p) && ((sp_cext_data *)p)->cext_type)\n"
               "    rb_raise(rb_eTypeError, \"no _dump_data is defined for class %s\", sp_obj_cls_name_fn((int)*(sp_int *)p));\n"
               "  break; default: break; } }\n");
 }
@@ -33852,7 +33854,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
     }
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");
     buf_puts(b, "static void *_sp_cext_class_alloc(int cls) { switch (cls) {\n");
-    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension && c->classes[k].cext_allocator >= 0)
+    for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension && c->classes[k].cext_allocator != -1)
       buf_printf(b, "case %d: return sp_cext_allocate(&_sp_cext_%d, %d, %d);\n", k,
                  c->classes[k].cext_extension - 1, c->classes[k].cext_allocator, k);
     buf_puts(b, "default: sp_raise_cls(\"TypeError\", \"unknown C extension data class\"); } }\n");

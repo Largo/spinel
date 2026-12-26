@@ -2,6 +2,7 @@
 #include "ruby.h"
 #include "ruby/encoding.h"
 #include "ruby/thread.h"
+#include "ruby/util.h"
 #include "recorder.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -138,11 +139,14 @@ static int singleton(VALUE *v) {
     if (SPECIAL_CONST_P(*v) || !*v || !((Node *)*v)->attached) return 0;
     *v = (VALUE)((Node *)*v)->attached; return 1;
 }
-/* The declarations make a class from rb_struct_define as `Struct.new(...)`, where nothing else Init defines on
- * it, under it or from it would land. */
+/* The declarations make a class from rb_struct_define as `Struct.new(...)` in the place of the first constant that holds
+ * it (structure 2): what Init defines before that on it, under it or from it would not land. */
 static void plain(VALUE v, const char *api) {
     (void)singleton(&v);
-    if (owner(v, api)->structure) refuse(api, "a class from rb_struct_define takes no definitions, constants or subclasses");
+    if (owner(v, api)->structure == 1) refuse(api, "a class from rb_struct_define takes no definitions, constants or subclasses before a constant holds it");
+}
+static void allocates(VALUE v, const char *api) {
+    if (owner(v, api)->structure) refuse(api, "a class from rb_struct_define takes no allocator");
 }
 static void event(const char *kind, VALUE v) {
     fputs("{\"kind\":", events); quoted(events, kind);
@@ -280,7 +284,7 @@ void rb_define_module_function(VALUE o, const char *n, VALUE (*f)(ANYARGS), int 
     method(o,n,f,a,"instance","private"); method(o,n,f,a,"singleton","public");
 }
 void rb_define_alloc_func(VALUE o, VALUE (*f)(VALUE)) {
-    plain(o,"rb_define_alloc_func");
+    allocates(o,"rb_define_alloc_func");
     if (!f) refuse("rb_define_alloc_func", "null allocator");
     event("allocator",o); fprintf(events, ",\"function\":%u", function_index++); end();
 }
@@ -297,12 +301,15 @@ void rb_include_module(VALUE o, VALUE m) {
     const char *kind = singleton(&o) ? "extend" : "include";
     plain(o,"rb_include_module"); event(kind,o); field("module",owner(m,"rb_include_module")->name); end();
 }
+void sp_cext_prepend_module(VALUE o, VALUE m) {
+    plain(o,"rb_prepend_module"); event("prepend",o); field("module",owner(m,"rb_prepend_module")->name); end();
+}
 void rb_undef_method(VALUE o, const char *n) {
     const char *kind = singleton(&o) ? "singleton_undef_method" : "undef_method";
     plain(o,"rb_undef_method"); event(kind,o); field("name",n); end();
 }
 void rb_undef_alloc_func(VALUE o) {
-    plain(o,"rb_undef_alloc_func");
+    allocates(o,"rb_undef_alloc_func");
     if (owner(o,"rb_undef_alloc_func")->module == 1) refuse("rb_undef_alloc_func","expected a class");
     event("undef_allocator",o); end();
 }
@@ -339,6 +346,12 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
         else { quoted(events,"string"); fputs(",\"hex\":\"",events); for(size_t i=0;i<x->length;i++) fprintf(events,"%02x",(unsigned char)x->bytes[i]); fputc('"',events); fprintf(events, ",\"object\":%u,\"frozen\":%s", x->index, x->frozen ? "true" : "false"); }
     }
     fputc('}',events); end();
+    if (!SPECIAL_CONST_P(v) && ((Node *)v)->structure == 1) {   /* the name it has from here on */
+        Node *x = (Node *)v; const char *outer = owner(o,"rb_define_const")->name; size_t size = strlen(outer) + strlen(n) + 3;
+        free(x->name); x->name = alloc(size); x->structure = 2;
+        if (o == rb_cObject) strcpy(x->name, n);
+        else snprintf(x->name, size, "%s::%s", outer, n);
+    }
 }
 void rb_gc_register_address(VALUE *v) { (void)v; }
 void rb_gc_unregister_address(VALUE *v) { (void)v; }
@@ -479,6 +492,7 @@ VALUE rb_obj_class(VALUE v) {
     if (SPECIAL_CONST_P(v)) DENIED("rb_obj_class");
     return node(v,"rb_obj_class")->name ? rb_singleton_class(v) : opaque();
 }
+VALUE sp_cext_class_of(VALUE v) { return rb_obj_class(v); }
 VALUE rb_path2class(const char *path) {
     VALUE v=rb_cObject;
     char *names=copy(path);
@@ -667,6 +681,8 @@ size_t rb_absint_size(VALUE v,int *z) { (void)v;(void)z;DENIED("rb_absint_size")
 long long rb_big2ll(VALUE v) { (void)v;DENIED("rb_big2ll"); }
 unsigned long long rb_big2ull(VALUE v) { (void)v;DENIED("rb_big2ull"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
+const char ruby_hexdigits[]=SP_CEXT_HEXDIGITS;
+const signed char ruby_digit36_to_number_table[]=SP_CEXT_DIGITS;
 int rb_integer_pack(VALUE v,void *w,size_t n,size_t s,size_t nails,int flags) { (void)v;(void)w;(void)n;(void)s;(void)nails;(void)flags;DENIED("rb_integer_pack"); }
 VALUE rb_ary_delete(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_delete"); }
 VALUE sp_cext_obj_write(VALUE o,VALUE *s,VALUE v) { (void)o;(void)s;(void)v;DENIED("RB_OBJ_WRITE"); }

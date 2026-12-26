@@ -18401,7 +18401,7 @@ int infer_cvar_types(Compiler *c, int nil_only) {
     const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (!is_cvar_set_name(nm)) continue;
     int recv = nt_ref(nt, id, "receiver");
-    int cci = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv) : -1;
+    int cci = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv) : -1;
     int an; const int *av = nt_call_args(nt, id, &an);
     NodeKind ak = an == 2 && av ? nt_kind(nt, av[0]) : NK_NilNode;
     const char *cvn = (ak == NK_SymbolNode) ? nt_str(nt, av[0], "value")
@@ -22785,9 +22785,9 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         BcMod *m = bc_mod(b, cn, 1);
         if (!m->super) m->super = sp_xstrdup(other);
       }
-      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
+      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend") || sp_streq(nm, "__cext_prepend")) {
         /* (Object's includes are the top level's, which the lookup keys "", as `class Object; include M; end` does) */
-        BcMod *m = bc_mod(b, sp_streq(nm, "__cext_include") && sp_streq(cn, "Object") ? "" : cn, 1);
+        BcMod *m = bc_mod(b, !sp_streq(nm, "__cext_extend") && sp_streq(cn, "Object") ? "" : cn, 1);
         if (sp_streq(nm, "__cext_extend")) { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = sp_xstrdup(other); }
         else { m->inc = sp_xrealloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = sp_xstrdup(other); }
       }

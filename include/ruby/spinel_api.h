@@ -36,6 +36,15 @@ VALUE rb_data_object_zalloc(VALUE, size_t, RUBY_DATA_FUNC, RUBY_DATA_FUNC);
 #define MEMZERO(p, type, n) memset((p), 0, sizeof(type) * (size_t)(n))
 #define MEMCMP(a, b, type, n) memcmp((a), (b), sizeof(type) * (size_t)(n))
 char *ruby_strdup(const char *);
+void ruby_malloc_size_overflow(size_t, size_t) __attribute__((noreturn));
+#define rb_strlen_lit(str) (sizeof(str "") - 1)
+#define RUBY_EXTERN extern
+/* an extension's own Init in two halves, one per VM in CRuby */
+#define InitVM(ext) do { void InitVM_##ext(void); InitVM_##ext(); } while (0)
+/* checked by CRuby built with RUBY_DEBUG alone */
+#ifndef RUBY_ASSERT
+#define RUBY_ASSERT(...) ((void)0)
+#endif
 void rb_gc(void);
 void rb_gc_mark_maybe(VALUE);
 void rb_gc_adjust_memory_usage(ssize_t);
@@ -64,6 +73,7 @@ VALUE rb_gv_set(const char *, VALUE);
 #define rb_attr_get rb_ivar_get
 VALUE rb_class_superclass(VALUE);
 VALUE rb_class_name(VALUE);
+VALUE rb_class_real(VALUE);
 VALUE rb_class_path(VALUE);
 VALUE rb_mod_name(VALUE);
 VALUE rb_mod_ancestors(VALUE);
@@ -124,6 +134,10 @@ void rb_check_frozen(VALUE);
 void rb_error_frozen_object(VALUE) SP_CEXT_NORETURN;
 void rb_check_arity(int, int, int);
 #define BUILTIN_TYPE(v) rb_type((VALUE)(v))
+#define RB_BUILTIN_TYPE BUILTIN_TYPE
+/* (CRuby takes it from ObjectSpace, which there is none of) */
+static inline VALUE rb_obj_hide(VALUE v) { return v; }
+int ruby_stack_check(void);
 VALUE rb_Integer(VALUE);
 VALUE rb_Float(VALUE);
 VALUE rb_String(VALUE);
@@ -180,6 +194,7 @@ VALUE rb_str_split(VALUE, const char *);
 VALUE rb_str_times(VALUE, VALUE);
 VALUE rb_str_length(VALUE);
 long rb_str_strlen(VALUE);
+VALUE rb_str_tmp_new(long);
 long rb_str_offset(VALUE, long);
 VALUE rb_str_subseq(VALUE, long, long);
 VALUE rb_str_new_shared(VALUE);
@@ -243,6 +258,7 @@ VALUE rb_get_path(VALUE);
 static inline int rb_isalpha(int c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); }
 static inline int rb_isdigit(int c) { return '0' <= c && c <= '9'; }
 static inline int rb_isalnum(int c) { return rb_isalpha(c) || rb_isdigit(c); }
+static inline int rb_isxdigit(int c) { return rb_isdigit(c) || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F'); }
 static inline int rb_isupper(int c) { return 'A' <= c && c <= 'Z'; }
 static inline int rb_islower(int c) { return 'a' <= c && c <= 'z'; }
 static inline int rb_tolower(int c) { return rb_isupper(c) ? c + 32 : c; }
@@ -250,6 +266,7 @@ static inline int rb_toupper(int c) { return rb_islower(c) ? c - 32 : c; }
 #define ISSPACE(c) rb_isspace((unsigned char)(c))
 #define ISALPHA(c) rb_isalpha((unsigned char)(c))
 #define ISDIGIT(c) rb_isdigit((unsigned char)(c))
+#define ISXDIGIT(c) rb_isxdigit((unsigned char)(c))
 #define ISALNUM(c) rb_isalnum((unsigned char)(c))
 #define ISUPPER(c) rb_isupper((unsigned char)(c))
 #define ISLOWER(c) rb_islower((unsigned char)(c))
@@ -410,6 +427,8 @@ int rb_mod_method_arity(VALUE, ID);
 VALUE rb_struct_s_members(VALUE);
 VALUE rb_struct_members(VALUE);
 VALUE rb_struct_size(VALUE);
+VALUE rb_struct_alloc(VALUE, VALUE);
+#define rb_struct_alloc_noinit rb_obj_alloc
 VALUE rb_proc_call_with_block(VALUE, int, const VALUE *, VALUE);
 void rb_ivar_foreach(VALUE, int (*)(ID, VALUE, st_data_t), st_data_t);
 st_index_t rb_ivar_count(VALUE);

@@ -224,6 +224,18 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
     check(CextRecord.record(**options.merge(sources: [a], libs: ["m"]))["definitions"].any? { |d| d["name"] == "both" }, "sin and cos of #{form}")
   end
 
+  # A seed that Init takes for a hash of the C.
+  File.write(a, '#include "ruby.h"' + "\n#include <pthread.h>\nstatic uint64_t seed; static pthread_mutex_t lock;\n" \
+                "void Init_sample(void) { pthread_mutex_init(&lock, NULL); seed = NUM2ULL(rb_funcall(rb_cRandom, rb_intern(\"new_seed\"), 0)); rb_define_module(\"Seeded\"); }\n")
+  seeded = CextRecord.record(**options.merge(sources: [a]))
+  check(seeded["definitions"].map { |d| d["path"] } == ["Seeded"] && seeded["class_values"] == ["Random"], "a seed taken in Init")
+
+  # What Init requires first is there before it runs; what it requires last may replace a method the C defined.
+  File.write(a, '#include "ruby.h"' + "\nvoid Init_sample(void) { rb_require(\"sample/base\"); rb_define_module(\"Sample\"); rb_require(\"sample/more\"); }\n")
+  lines = CextRecord.render(CextRecord.record(**options.merge(sources: [a]))).lines(chomp: true)
+  at = ['require "sample/base"', '__cext_extension("sample", "Init_sample", 1)', '__cext_module("Sample")', 'require "sample/more"'].map { |line| lines.index(line) }
+  check(at.all? && at == at.sort, "the order of required files")
+
   # An assembly source is built and linked, not scanned; one that calls Ruby's C API is refused.
   asm = File.join(dir, "machine.S")
   prologue = "#if defined(__APPLE__)\n#define SYMBOL(name) _##name\n#else\n#define SYMBOL(name) name\n#endif\n"

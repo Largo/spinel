@@ -401,6 +401,21 @@ static void stub_target(const NodeTable *nt, Buf *b, const char *key) {
   if (!cext_function_name(nt, key)) { buf_puts(b, "r.__cext_target("); return; }
   buf_puts(b, "r.__send__("); symbol(b, key); buf_puts(b, ", ");
 }
+/* Does a stub send a name that builtin class or module cn has as a class method, and its instances lack? */
+static int cext_class_method_sent(Compiler *c, const char *cn) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *name = nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+    if (!name || !sp_streq(name, "__cext_stub")) continue;
+    int n = 0; const int *av = nt_call_args(nt, id, &n);
+    if (n != 3 || nt_kind(nt, av[0]) != NK_IntegerNode || nt_kind(nt, av[1]) != NK_StringNode) continue;
+    const int kind = (int)nt_int(nt, av[0], "value", -1) & ~CEXT_BLOCK;
+    const char *key = nt_str(nt, av[1], "content");
+    if (key && (kind == CEXT_SEND || kind == CEXT_SEND_KW || kind == CEXT_SPREAD) && builtin_cmethod_known(cn, key) &&
+        (is_builtin_module_name(cn) || !builtin_instance_method_known(cn, key))) return 1;
+  }
+  return 0;
+}
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
@@ -438,10 +453,6 @@ void desugar_cext_decls(Compiler *c) {
         c->cext_classes=sp_xrealloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
         c->cext_classes[q]=(CextClass){sp_xstrdup(cn),0,-1,-1,site};
         buf_printf(&b,"%s\n",cn);
-      } else if (sp_streq(name, "__cext_class_receiver")) {
-        /* a builtin class C may send a class method: read as a value, it takes an arm in the stubs' calls */
-        need(c, site, ac, 1); const char *cn = text(c, site, av[0]); path(c, site, cn);
-        buf_printf(&b, "::%s\n", cn);
       } else if (sp_streq(name, "__cext_constant_names")) {
         /* C's strings that may name a constant: a const_get of a computed name reads the builtins the program writes
            (cg_builtin_name_written), and these count as written */
@@ -522,6 +533,16 @@ void desugar_cext_decls(Compiler *c) {
                        "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
                        "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
                        "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+      } else if (sp_streq(name, "__cext_data_class")) {
+        /* A class of the extension with no word about its allocator, where the extension wraps data: the layout, and
+         * Ruby's own allocation. (rb_define_class("Range", ...) reopens the builtin class, whose layout is its own.) */
+        need(c, site, ac, 1); const char *cn = text(c, site, av[0]);
+        int found = builtin_class_id(cn) != 0;
+        for (int q = 0; !found && q < c->n_cext_classes; q++) if (sp_streq(c->cext_classes[q].path, cn) && !c->cext_classes[q].module) {
+          c->cext_classes[q].allocator = -3; c->cext_classes[q].extension = ext; found = 1;
+        }
+        if (!found) unsupported_feature(c, site, "C extension data layout needs a manifest class");
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_undef_method")) {
         /* initialize / initialize_copy of a class without an allocator: new,
          * allocate, dup and clone raise before either could run, so their
@@ -553,7 +574,7 @@ void desugar_cext_decls(Compiler *c) {
         int r = boolean(c, site, av[2]), w = boolean(c, site, av[3]);
         if (r || w) { buf_printf(&b, "attr_%s ", r && w ? "accessor" : r ? "reader" : "writer"); symbol(&b, text(c, site, av[1])); }
         buf_puts(&b, own ? "\nend\nend\n" : "\nend\n");
-      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_extend")) {
+      } else if (sp_streq(name, "__cext_include") || sp_streq(name, "__cext_extend") || sp_streq(name, "__cext_prepend")) {
         need(c, site, ac, 2); owner_open(c, site, &b, text(c, site, av[0]));
         const char *mod = text(c, site, av[1]); path(c, site, mod);
         buf_printf(&b, "%s %s\nend\n", name + 7, mod);
@@ -564,6 +585,12 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 0);
         c->cext_extensions[ext].asks_name = 1;
         buf_puts(&b, "nil");
+      } else if (sp_streq(name, "__cext_class_value")) {
+        /* A builtin class whose variable the C reads: named as a value where a send of the C may be of a class method of
+           it, which a boxed receiver's call reaches only for a class the program names. */
+        need(c, site, ac, 1);
+        const char *cn = text(c, site, av[0]); path(c, site, cn);
+        buf_puts(&b, cext_class_method_sent(c, cn) ? cn : "nil");
       } else if (sp_streq(name, "__cext_link")) {
         /* A bundled package's extension, built by make (packages/<pkg>/
            build/cext): the archive to link, relative to the declaration
@@ -618,7 +645,7 @@ void desugar_cext_decls(Compiler *c) {
         const char *key = text(c, site, av[1]);
         kind &= ~CEXT_BLOCK;
         const int named = cext_stub_named(kind), fixed = cext_stub_argc(kind);
-        if (kind < 0 || kind > CEXT_IVAR_DEFINED || argc < 0 || (fixed >= 0 && argc != fixed) || (kind == CEXT_SEND_KW && !argc) ||
+        if (kind < 0 || kind > CEXT_CONST_DEFINED || argc < 0 || (fixed >= 0 && argc != fixed) || (kind == CEXT_SEND_KW && !argc) ||
             (takes_block && kind != CEXT_SEND && kind != CEXT_SEND_ID && kind != CEXT_SPREAD && kind != CEXT_SPREAD_ID))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
@@ -629,6 +656,9 @@ void desugar_cext_decls(Compiler *c) {
         for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
         buf_puts(&b, takes_block ? ", &block)\n__cext_box(block)\n__cext_box(" : ")\n__cext_box(");
         const char *const blk = takes_block ? ", &block" : "";
+        /* (the value of initialize is no one's: it is compiled to return nothing) */
+        const int void_send = (kind == CEXT_SEND || kind == CEXT_SPREAD) && sp_streq(key, "initialize");
+        if (void_send) buf_puts(&b, "(");
         if (kind == CEXT_ALLOCATE) {
           /* A blank instance, with no arguments or forwarded block. */
           buf_puts(&b, "r.allocate");
@@ -662,10 +692,11 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_IVAR_SET_ID) buf_puts(&b, "r.instance_variable_set(name, a0)");
         else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
         else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
+        else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "r.const_defined?(name)");
         else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
           buf_puts(&b, "begin\nraise NotImplementedError, \"C extension method definitions the program does not name\"\nr\nend");
         else buf_printf(&b, "begin\n%s\nend", key);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
-        buf_puts(&b, ")\nend\n");
+        buf_puts(&b, void_send ? "; nil))\nend\n" : ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {
         need(c, site, ac, 1); symbol(&b, text(c, site, av[0]));
       } else if (sp_streq(name, "__cext_funcall_arity")) {
@@ -748,8 +779,8 @@ static void builtin_constant_read(Compiler *c, int call, int mi) {
   }
   if (source) {
     value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", source);
-  } else if (
-      (builtin_class_id(key) || is_builtin_module_const_name(key) || is_builtin_exception_name(key))) {
+  } else if ((cls < 0 || sp_streq(class_ruby_name(c, cls), key)) &&   /* (else a class under the owner, which the plain read finds) */
+             (builtin_class_id(key) || is_builtin_module_const_name(key) || is_builtin_exception_name(key))) {
     value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", key);
   } else if (oname && (builtin_class_id(oname) || is_builtin_module_const_name(oname))) {
     value = nt_new_node(nt, "ConstantPathNode"); nt_node_set_str(nt, value, "name", key);
@@ -773,36 +804,118 @@ void cext_resolve_constant(Compiler *c, int call) {
   Scope *scope = comp_scope_of(c, call);
   if (scope) builtin_constant_read(c, call, (int)(scope - c->scopes));
 }
-static void lower_constant_stub(Compiler *c, int mi) {
-  Scope *sc = &c->scopes[mi];
-  int index = nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1;
-  if (index < 0 || c->cext_stubs[index].kind != CEXT_CONST_GET ||
-      nt_int(c->nt, sc->def_node, "cext_const_lowered", 0)) return;
-  const char *key = c->cext_stubs[index].key;
-  Buf body = {0};
-  buf_puts(&body, "def __cext_constant_stub(r)\n");
+/* `CN.const_get(:KEY)`, or for a name C computes (a constant receiver has an arm for each constant it reaches,
+   desugar_dynamic_const_get_arms) `CN.const_get(name)` and the tests of rb_const_defined and rb_const_defined_at */
+static void constant_stub_read(Buf *b, const CextStub *stub, const char *cn) {
+  if (stub->kind == CEXT_CONST_GET) { buf_printf(b, "__cext_box(%s.const_get(", cn); symbol(b, stub->key); buf_puts(b, "))\n"); }
+  else if (stub->kind == CEXT_CONST_GET_ID) buf_printf(b, "__cext_box(%s.const_get(name))\n", cn);
+  else if (sp_streq(cn, "Object")) buf_puts(b, "__cext_box(Object.const_defined?(name))\n");
+  else buf_printf(b, "__cext_box(a0 ? %s.const_defined?(name) : %s.constants(false).include?(name))\n", cn, cn);
+}
+/* The stubs of rb_cvar_get, rb_cvar_defined and rb_cvar_set: the class variables of a class the run time gives are asked
+   of each class of the program that has one. */
+static int cvar_stub_p(const CextStub *stub) {
+  return stub->kind == CEXT_SEND && !stub->block &&
+         ((stub->argc == 1 && (sp_streq(stub->key, "class_variable_get") || sp_streq(stub->key, "class_variable_defined?"))) ||
+          (stub->argc == 2 && sp_streq(stub->key, "class_variable_set")));
+}
+static int class_sees_cvars_of(const Compiler *c, int k, int owner) {
+  for (int p = k; p >= 0; p = c->classes[p].parent) {
+    if (p == owner) return 1;
+    for (int i = 0; i < c->classes[p].nincluded_mods; i++) if (c->classes[p].included_mods[i] == owner) return 1;
+  }
+  return 0;
+}
+static void cvar_stub_body(Compiler *c, Buf *b, const CextStub *stub) {
+  static const NodeKind writes[] = {NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode, NK_ClassVariableTargetNode};
+  const int set = stub->argc == 2;
+  buf_printf(b, "def __cext_constant_stub(r, a0%s)\n", set ? ", a1" : "");
+  /* the names the program writes and the class of each write: the class variables themselves are found by the inference */
+  int n = 0, cap = 0, *owners = NULL;
+  const char **names = NULL;
+  for (int w = 0; w < 3; w++) NT_FOREACH_KIND(c->nt, writes[w], id) {
+    const char *name = nt_str(c->nt, id, "name");
+    int owner = holder_cvar_class_in_body(c, id), q = 0;
+    if (owner < 0 && holder_cbody(c, id) >= 0) owner = holder_cvar_class(c, id, holder_cbody(c, id));   /* (under an if) */
+    while (q < n && !(owners[q] == owner && sp_streq(names[q], name))) q++;
+    if (owner < 0 || !name || q < n) continue;
+    if (n == cap) {
+      cap = cap ? 2 * cap : 16;
+      names = sp_xrealloc(names, sizeof *names * (size_t)cap); owners = sp_xrealloc(owners, sizeof *owners * (size_t)cap);
+    }
+    names[n] = name; owners[n++] = owner;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *cn = class_ruby_name(c, k);
+    int seen = 0;
+    for (int i = 0; cn && i < n; i++) {
+      if (!class_sees_cvars_of(c, k, owners[i])) continue;
+      if (!seen++) buf_printf(b, "if r == __cext_class_key(\"%s\")\n", cn);
+      if (set) buf_printf(b, "return __cext_box(%s.class_variable_set(:%s, a1)) if a0 == :%s\n", cn, names[i], names[i]);
+    }
+    if (seen && !set) buf_printf(b, "return __cext_box(%s.%s(a0))\n", cn, stub->key);
+    if (seen) buf_puts(b, "end\n");
+  }
+  free(names); free(owners);
+  if (sp_streq(stub->key, "class_variable_defined?")) buf_puts(b, "__cext_box(false)");
+  else if (set) buf_puts(b, "raise NotImplementedError, \"#{r} has no class variable #{a0} in the program's text\"\n__cext_box(nil)");
+  else buf_puts(b, "raise NameError, \"uninitialized class variable #{a0} in #{r}\"\n__cext_box(nil)");
+  buf_puts(b, "\nend");
+}
+/* The builtin class or module that path names a constant of (Encoding, for Encoding::UTF_8) */
+static int value_constant_of(const char *path, char *of, size_t size) {
+  const size_t n = strcspn(path, ":");
+  if (!path[n] || strchr(path + n + 2, ':') || n >= size) return 0;
+  memcpy(of, path, n); of[n] = 0;
+  return is_builtin_toplevel_const(of);
+}
+static void constant_stub_body(Compiler *c, Buf *b, const CextStub *stub) {
+  const int literal = stub->kind == CEXT_CONST_GET;
+  buf_printf(b, "def __cext_constant_stub(r%s%s)\n", literal ? "" : ", name", stub->kind == CEXT_CONST_DEFINED ? ", a0" : "");
   int opened = 0;
   for (int k = 0; k < c->nclasses; k++) {
     const char *cn = class_ruby_name(c, k);
     if (!cn) continue;
-    buf_printf(&body, "%s r == __cext_class_key(\"%s\")\n__cext_box(%s.const_get(", opened++ ? "elsif" : "if", cn, cn);
-    symbol(&body, key); buf_puts(&body, "))\n");
+    buf_printf(b, "%s r == __cext_class_key(\"%s\")\n", opened++ ? "elsif" : "if", cn);
+    constant_stub_read(b, stub, cn);
   }
   static const char *const core[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", NULL};
   for (int i = 0; core[i]; i++) {
-    buf_printf(&body, "%s r == %s\n__cext_box(%s.const_get(", opened++ ? "elsif" : "if", core[i], core[i]);
-    symbol(&body, key); buf_puts(&body, "))\n");
+    buf_printf(b, "%s r == %s\n", opened++ ? "elsif" : "if", core[i]);
+    constant_stub_read(b, stub, core[i]);
   }
   for (int i = 0; i < c->n_cext_stubs; i++) {
     const char *cn = c->cext_stubs[i].key;
     if (c->cext_stubs[i].kind != CEXT_CONST_GET || (!builtin_class_id(cn) && !is_builtin_module_const_name(cn))) continue;
-    buf_printf(&body, "elsif r == %s\n__cext_box(%s.const_get(", cn, cn);
-    symbol(&body, key); buf_puts(&body, "))\n");
+    buf_printf(b, "elsif r == %s\n", cn);
+    constant_stub_read(b, stub, cn);
   }
-  if (opened) buf_puts(&body, "else\n");
-  buf_puts(&body, "__cext_box(Object.const_get("); symbol(&body, key); buf_puts(&body, "))\n");
-  if (opened) buf_puts(&body, "end");
-  buf_puts(&body, "\nend");
+  /* (a builtin whose constant Init reads: Encoding::UTF_8) */
+  for (int i = 0; i < c->n_cext_classes; i++) {
+    const CextClass *cc = &c->cext_classes[i];
+    char of[80];
+    if (cc->extension >= 0 || !value_constant_of(cc->path, of, sizeof of) || str_in(of, core)) continue;
+    buf_printf(b, "elsif r == %s\n", of);
+    constant_stub_read(b, stub, of);
+  }
+  if (opened) buf_puts(b, "else\n");
+  if (literal) constant_stub_read(b, stub, "Object");
+  else buf_printf(b, "__cext_box(r.%s(name))\n", stub->kind == CEXT_CONST_GET_ID ? "const_get" : "const_defined?");
+  if (opened) buf_puts(b, "end");
+  buf_puts(b, "\nend");
+}
+/* cvar: the class variables' stubs, which need the classes' parents and modules (inherit_cext_layouts), else the constants' */
+static void lower_constant_stub(Compiler *c, int mi, int cvar) {
+  Scope *sc = &c->scopes[mi];
+  int index = nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1;
+  if (index < 0 || nt_int(c->nt, sc->def_node, "cext_const_lowered", 0)) return;
+  const CextStub *stub = &c->cext_stubs[index];
+  const int literal = stub->kind == CEXT_CONST_GET;
+  if (cvar != cvar_stub_p(stub)) return;
+  if (!literal && !cvar && stub->kind != CEXT_CONST_GET_ID && stub->kind != CEXT_CONST_DEFINED) return;
+  Buf body = {0};
+  if (cvar) cvar_stub_body(c, &body, stub);
+  else constant_stub_body(c, &body, stub);
   NodeTable *tmp = sp_parse_snippet(body.p);
   if (!tmp) unsupported_feature(c, sc->def_node, "invalid C extension constant stub");
   int st = nt_ref(tmp, tmp->root_id, "statements"), n = 0;
@@ -817,7 +930,7 @@ static void lower_constant_stub(Compiler *c, int mi) {
   comp_grow_node_arrays(c);
   for (int id = start; id < c->nt->count; id++) {
     c->nscope[id] = mi;
-    if (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_CONST_GET)) {
+    if (literal && nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_CONST_GET)) {
       nt_node_set_int((NodeTable *)c->nt, id, "cext_const_read", 1);
       builtin_constant_read(c, id, mi);
     }
@@ -885,11 +998,20 @@ static void open_method_object_params(Compiler *c) {
     }
   }
 }
+/* May the constant of path, which names no class, hold a value (JSON::NaN, Encoding::UTF_8)? The declaration reads it,
+   which raises where it does not exist. */
+static int value_constant(Compiler *c, const char *path) {
+  const char *name = strrchr(path, ':');
+  name = name ? name + 1 : path;
+  NT_FOREACH_KIND(c->nt, NK_ConstantWriteNode, id) if (sp_streq(nt_str(c->nt, id, "name"), name)) return 1;
+  char of[80];
+  return value_constant_of(path, of, sizeof of);
+}
 void register_cext_layouts(Compiler *c) {
   if (!c->n_cext_extensions) return;
   for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) {
     Scope *s = &c->scopes[mi];
-    if (nt_int(c->nt, s->def_node, "cext_stub", 0)) { s->is_ext_entry = 1; lower_constant_stub(c, mi); }
+    if (nt_int(c->nt, s->def_node, "cext_stub", 0)) { s->is_ext_entry = 1; lower_constant_stub(c, mi, 0); }
     for (int p = 0; p < s->nparams; p++) {
       LocalVar *lv = scope_local(s, s->pnames[p]);
       if (lv) lv_set_type(lv, p == s->rest_idx ? TY_POLY_ARRAY : TY_POLY);
@@ -919,19 +1041,25 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
-    if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
+    if (cid < 0 && cc->extension < 0 && value_constant(c, cc->path)) continue;
+    if (cid < 0) {
+      char msg[400]; snprintf(msg, sizeof msg, "C extension class was not registered: %s", cc->path);
+      unsupported_feature(c, cc->site, msg);
+    }
     /* -2: the allocator is undefined, so instances come only from
-     * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */
-    if (cc->allocator >= 0 || cc->allocator == -2) {
+     * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same.
+     * -3: Ruby allocates (__cext_data_class) */
+    if (cc->allocator >= 0 || cc->allocator < -1) {
       c->classes[cid].cext_layout = 1;
       c->classes[cid].instantiated = 1; comp_instantiated_gen++; comp_touch_class(cid);
       c->classes[cid].cext_extension = cc->extension + 1;
-      c->classes[cid].cext_allocator = cc->allocator >= 0 ? cc->allocator : -1;
+      c->classes[cid].cext_allocator = cc->allocator >= 0 ? cc->allocator : cc->allocator == -3 ? CEXT_PLAIN_ALLOCATOR : -1;
     }
   }
 }
 
 void inherit_cext_layouts(Compiler *c) {
+  for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) lower_constant_stub(c, mi, 1);
   for (int round = 0; round < c->nclasses; round++) {
     int changed = 0;
     for (int k = 0; k < c->nclasses; k++) {
@@ -1088,6 +1216,7 @@ void emit_cext_dispatch(Compiler *c, Buf *b) {
   emit_named_stubs(c, b, 0, CEXT_IVAR_SET_ID, CEXT_IVAR_SET);
   emit_named_stubs(c, b, 0, CEXT_IVAR_DEFINED, CEXT_IVAR_DEFINED);
   emit_named_stubs(c, b, 0, CEXT_CONST_GET_ID, CEXT_CONST_GET);
+  emit_named_stubs(c, b, 0, CEXT_CONST_DEFINED, CEXT_CONST_DEFINED);
   emit_missing_cext_send(c, b);
   buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"C extension dispatch has no compiled stub\");\n}\n");
 }

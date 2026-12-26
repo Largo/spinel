@@ -14,8 +14,12 @@
 #include "sp_cext.h"
 #include "sp_string.h"
 #include "sp_enum.h"
+#include "sp_fiber.h"
+#include "sp_core.h"
 #include <ruby/thread.h>
+#include <ruby/util.h>
 #include <limits.h>
+sp_Bigint *sp_bigint_new_str(const char *, int);
 
 #define CALLV(v, name, argc, argv) sp_cext_send((v), (name), (argc), (argv), NULL)
 #define CALLVB(v, name, argc, argv, block) sp_cext_send((v), (name), (argc), (argv), (block))
@@ -203,21 +207,10 @@ SP_WEAK VALUE rb_enumeratorize(VALUE obj, VALUE meth, int argc, const VALUE *arg
 
 /* ---- classes and constants ---- */
 
-int rb_const_defined(VALUE outer, ID id) {
-  const int known = sp_cext_const_defined_in_init(outer, name_of(id));
-  return known >= 0 ? known : RTEST(CALL1(outer, "const_defined?", ID2SYM(id)));
-}
-/* The constants of `outer` alone: a name that is known only here has no compiled own-only const_defined?. */
-int rb_const_defined_at(VALUE outer, ID id) {
-  const int known = sp_cext_live ? -1 : sp_cext_const_defined_in_init(outer, name_of(id));
-  if (known >= 0) return known;
-  const VALUE name = ID2SYM(id);
-  if (outer == rb_cObject || !RTEST(CALL1(outer, "const_defined?", name))) return RTEST(CALL1(outer, "const_defined?", name));
-  return RTEST(RUBY1("r.constants(false).include?(a0)", outer, name));
-}
-VALUE rb_cvar_get(VALUE k, ID id) { return CALL1(k, "class_variable_get", ID2SYM(id)); }
-void rb_cvar_set(VALUE k, ID id, VALUE v) { CALL2(k, "class_variable_set", ID2SYM(id), v); }
-VALUE rb_cvar_defined(VALUE k, ID id) { return CALL1(k, "class_variable_defined?", ID2SYM(id)); }
+/* (a singleton class answers with the variables of the class it belongs to: rb_cvar_get(CLASS_OF(self), id)) */
+VALUE rb_cvar_get(VALUE k, ID id) { return CALL1(sp_cext_attached(k), "class_variable_get", ID2SYM(id)); }
+void rb_cvar_set(VALUE k, ID id, VALUE v) { CALL2(sp_cext_attached(k), "class_variable_set", ID2SYM(id), v); }
+VALUE rb_cvar_defined(VALUE k, ID id) { return CALL1(sp_cext_attached(k), "class_variable_defined?", ID2SYM(id)); }
 VALUE rb_cv_get(VALUE k, const char *name) { return rb_cvar_get(k, rb_intern(name)); }
 void rb_cv_set(VALUE k, const char *name, VALUE v) { rb_cvar_set(k, rb_intern(name), v); }
 /* What Init requires, the declarations require ahead of it (tools/cext/recorder.c) */
@@ -233,7 +226,11 @@ SP_WEAK VALUE rb_singleton_class(VALUE v) {
 VALUE rb_class_superclass(VALUE k) { return CALL0(k, "superclass"); }
 VALUE rb_mod_name(VALUE k) { return CALL0(k, "name"); }
 VALUE rb_class_path(VALUE k) { return CALL0(k, "to_s"); }
-VALUE rb_class_name(VALUE k) { return rb_class_path(k); }
+VALUE rb_class_real(VALUE k) {
+  const VALUE of = sp_cext_attached(k);
+  return of == k ? k : rb_obj_class(of);
+}
+VALUE rb_class_name(VALUE k) { return rb_class_path(rb_class_real(k)); }
 VALUE rb_mod_ancestors(VALUE k) { return CALL0(k, "ancestors"); }
 VALUE rb_path_to_class(VALUE path) { return rb_path2class(sp_cext_string_value_cstr(&path)); }
 
@@ -386,6 +383,8 @@ VALUE rb_int2inum(intptr_t n) { return LL2NUM(n); }
 VALUE rb_int2big(intptr_t n) { return LL2NUM(n); }
 VALUE rb_uint2big(uintptr_t n) { return ULL2NUM(n); }
 VALUE rb_big_norm(VALUE v) { return v; }
+/* An Integer of any size, where to_i and Integer() of a program without promotion raise past 64 bits: here the value is a
+   boxed one in any case. */
 VALUE rb_str_to_inum(VALUE v, int base, int strict) {
   if (!sp_cext_live) return sp_cext_value(sp_cext_str_to_inum(sp_cext_rbval(rb_str_to_str(v)), base, strict));
   if (!strict) return CALL1(v, "to_i", INT2FIX(base < 0 ? -base : base));
@@ -516,11 +515,13 @@ int rb_enc_str_asciicompat_p(VALUE v) { (void)v; return 1; }
 int rb_enc_mbminlen(rb_encoding *enc) { return strncmp(rb_enc_name(enc), "UTF-16", 6) ? 1 : 2; }
 rb_encoding *rb_enc_compatible(VALUE a, VALUE b) {
   rb_encoding *ea = rb_enc_get(a), *eb = rb_enc_get(b);
+  if (!ea || !eb) return NULL;
   if (ea == eb || rb_enc_str_asciionly_p(b)) return ea;
   return rb_enc_str_asciionly_p(a) ? eb : NULL;
 }
 rb_encoding *rb_enc_check(VALUE a, VALUE b) {
   rb_encoding *enc = rb_enc_compatible(a, b);
+  if (!rb_enc_get(a) || !rb_enc_get(b)) rb_raise(rb_eTypeError, "expected a String");
   if (!enc)
     rb_raise(rb_eEncCompatError, "incompatible character encodings: %s and %s", rb_enc_name(rb_enc_get(a)), rb_enc_name(rb_enc_get(b)));
   return enc;
@@ -664,6 +665,7 @@ VALUE rb_struct_getmember(VALUE s, ID id) { return CALL1(s, "[]", ID2SYM(id)); }
 VALUE rb_struct_s_members(VALUE klass) { return CALL0(klass, "members"); }
 VALUE rb_struct_members(VALUE s) { return CALL0(s, "members"); }
 VALUE rb_struct_size(VALUE s) { return RTEST(rb_obj_is_kind_of(s, rb_cRange)) ? INT2FIX(3) : CALL0(s, "size"); }
+VALUE rb_struct_alloc(VALUE klass, VALUE values) { return CALLV(klass, "new", (int)RARRAY_LEN(values), sp_cext_array_const_ptr(values)); }
 VALUE rb_reg_new_str(VALUE s, int opts) { return CALL2(rb_cRegexp, "new", s, INT2FIX(opts)); }
 VALUE rb_reg_regcomp(VALUE s) { return rb_reg_new_str(s, 0); }
 VALUE rb_reg_match(VALUE re, VALUE s) { return CALL1(re, "=~", s); }
@@ -808,8 +810,8 @@ VALUE rb_io_write(VALUE io, VALUE s) { return CALL1(io, "write", s); }
 VALUE rb_io_puts(int argc, const VALUE *argv, VALUE io) { return CALLV(io, "puts", argc, argv); }
 VALUE rb_io_flush(VALUE io) { return CALL0(io, "flush"); }
 void rb_p(VALUE v) { CALL1(rb_mKernel, "p", v); }
-VALUE rb_gc_enable(void) { return CALL0(rb_mGC, "enable"); }
-VALUE rb_gc_disable(void) { return CALL0(rb_mGC, "disable"); }
+VALUE rb_gc_enable(void) { return RBOOL(sp_gc_set_disabled(0)); }
+VALUE rb_gc_disable(void) { return RBOOL(sp_gc_set_disabled(1)); }
 void *rb_nogvl(void *(*fn)(void *), void *data, rb_unblock_function_t *ubf, void *ubf_data, int flags) {
   (void)flags;
   return rb_thread_call_without_gvl(fn, data, ubf, ubf_data);
@@ -985,29 +987,138 @@ st_index_t rb_memhash(const void *p, long len) {
   for (long i = 0; i < len; i++) h = (h ^ ((const unsigned char *)p)[i]) * 1099511628211ull;
   return (st_index_t)h;
 }
-/* words of wordsize bytes; INTEGER_PACK_NEGATIVE gives the sign of a
-   magnitude, INTEGER_PACK_2COMP reads a two's complement */
-VALUE rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
-  if (nails) rb_raise(rb_eNotImpError, "rb_integer_unpack does not support nail bits");
-  const unsigned char *in = words;
-  const size_t total = numwords * wordsize;
+void ruby_malloc_size_overflow(size_t count, size_t elsize) {
+  rb_raise(rb_eArgError, "malloc: possible integer overflow (%zu*%zu)", count, elsize);
+}
+
+/* whether a recursion of the extension's own is about to run out of stack */
+int ruby_stack_check(void) { return sp_stack_headroom_low(); }
+
+/* ---- ruby/util.h: digits ---- */
+
+const char ruby_hexdigits[] = SP_CEXT_HEXDIGITS;
+const signed char ruby_digit36_to_number_table[] = SP_CEXT_DIGITS;
+_Static_assert(sizeof ruby_digit36_to_number_table == 256, "one entry for each byte");
+unsigned long ruby_scan_digits(const char *p, ssize_t len, int base, size_t *retlen, int *overflow) {
+  const char *const start = p;
+  unsigned long n = 0;
+  *overflow = 0;
+  for (; len; p++) {
+    const int d = ruby_digit36_to_number_table[(unsigned char)*p];
+    if (d < 0 || d >= base) break;
+    if (__builtin_mul_overflow(n, (unsigned long)base, &n)) *overflow = 1;
+    if (__builtin_add_overflow(n, (unsigned long)d, &n)) *overflow = 1;
+    if (len > 0) len--;
+  }
+  *retlen = (size_t)(p - start);
+  return n;
+}
+static unsigned long scan_bits(const char *p, size_t len, int bits, size_t *retlen) {
+  const char *const start = p;
+  unsigned long n = 0;
+  for (; len; p++, len--) {
+    const int d = ruby_digit36_to_number_table[(unsigned char)*p];
+    if (d < 0 || d >= 1 << bits) break;
+    n = n << bits | (unsigned long)d;
+  }
+  *retlen = (size_t)(p - start);
+  return n;
+}
+unsigned long ruby_scan_oct(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 3, retlen); }
+unsigned long ruby_scan_hex(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 4, retlen); }
+double ruby_strtod(const char *p, char **end) { return strtod(p, end); }
+
+static void check_word_format(size_t numwords, size_t wordsize, size_t nails, int flags) {
+  const int words = flags & (INTEGER_PACK_MSWORD_FIRST | INTEGER_PACK_LSWORD_FIRST);
+  const int bytes = flags & (INTEGER_PACK_MSBYTE_FIRST | INTEGER_PACK_LSBYTE_FIRST | INTEGER_PACK_NATIVE_BYTE_ORDER);
+  if (nails) rb_raise(rb_eNotImpError, "nail bits are not supported");
+  if (!words && numwords > 1) rb_raise(rb_eArgError, "word order not specified");
+  if (words & (words - 1)) rb_raise(rb_eArgError, "unexpected word order");
+  if (!bytes && wordsize > 1) rb_raise(rb_eArgError, "byte order not specified");
+  if (bytes & (bytes - 1)) rb_raise(rb_eArgError, "unexpected byte order");
+  if (!wordsize) rb_raise(rb_eArgError, "invalid wordsize 0");
+}
+/* where the byte of this place (the lowest 0) stands among the words */
+static size_t word_byte(size_t place, size_t numwords, size_t wordsize, int flags) {
+  const size_t word = place / wordsize, byte = place % wordsize;
   const int low_word = !(flags & INTEGER_PACK_MSWORD_FIRST), native = (flags & INTEGER_PACK_NATIVE_BYTE_ORDER) != 0;
   const int low_byte = native ? *(const char *)&(const int){ 1 } : !(flags & INTEGER_PACK_MSBYTE_FIRST);
-  VALUE v = INT2FIX(0);
-  const VALUE shift = INT2FIX(8);
-  unsigned char top = 0;
-  for (size_t i = total; i-- > 0;) {   /* i: the place of the byte, the lowest 0 */
-    const size_t word = i / wordsize, byte = i % wordsize;
-    const unsigned char b = in[(low_word ? word : numwords - 1 - word) * wordsize + (low_byte ? byte : wordsize - 1 - byte)];
-    if (i == total - 1) top = b;
-    if (FIXNUM_P(v) && FIX2LONG(v) <= RUBY_FIXNUM_MAX >> 8) v = INT2FIX(FIX2LONG(v) << 8 | b);
-    else v = CALL1(CALL1(v, "<<", shift), "|", INT2FIX(b));
+  return (low_word ? word : numwords - 1 - word) * wordsize + (low_byte ? byte : wordsize - 1 - byte);
+}
+/* The magnitude, or the two's complement, in numwords words. The answer is the sign, and twice it when the magnitude does
+   not fit; a negative number in two's complement fits down to minus two to the bits, as CRuby counts. */
+int rb_integer_pack(VALUE v, void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
+  v = rb_to_int(v);
+  check_word_format(numwords, wordsize, nails, flags);
+  const size_t total = numwords * wordsize;
+  unsigned char *const out = words;
+  char small[2 * sizeof(long) + 1];
+  const char *digits = small;
+  int negative;
+  if (FIXNUM_P(v)) {
+    negative = FIX2LONG(v) < 0;
+    snprintf(small, sizeof small, "%lx", negative ? 0ul - (unsigned long)FIX2LONG(v) : (unsigned long)FIX2LONG(v));
   }
-  if ((flags & INTEGER_PACK_2COMP) && (top & 0x80)) return CALL1(v, "-", CALL1(INT2FIX(1), "<<", SIZET2NUM(total * 8)));
-  return flags & INTEGER_PACK_NEGATIVE ? CALL0(v, "-@") : v;
+  else {
+    v = CALL1(v, "to_s", INT2FIX(16));
+    digits = sp_cext_string_cstr(v);
+    negative = *digits == '-';
+    digits += negative;
+  }
+  if (!strcmp(digits, "0")) { memset(out, 0, total); return 0; }
+  /* carry: the 1 of the two's complement, past the last byte where the bytes are all zeros */
+  const int complement = negative && (flags & INTEGER_PACK_2COMP);
+  int carry = complement;
+  size_t left = strlen(digits);
+#define DIGIT() (left ? ruby_digit36_to_number_table[(unsigned char)digits[--left]] : 0)
+  for (size_t i = 0; i < total; i++) {
+    int b = DIGIT();
+    b |= DIGIT() << 4;
+    if (complement) { b = (b ^ 0xff) + carry; carry = b >> 8; b &= 0xff; }
+    out[word_byte(i, numwords, wordsize, flags)] = (unsigned char)b;
+  }
+#undef DIGIT
+  const int fits = !left || (carry && left == 1 && *digits == '1');
+  RB_GC_GUARD(v);
+  return (negative ? -1 : 1) * (fits ? 1 : 2);
+}
+/* Read as INTEGER_PACK_2COMP's two's complement, whose top bit, or INTEGER_PACK_NEGATIVE, says that the bits above are
+   ones; else as a magnitude, with INTEGER_PACK_NEGATIVE for its sign. */
+VALUE rb_integer_unpack(const void *words, size_t numwords, size_t wordsize, size_t nails, int flags) {
+  check_word_format(numwords, wordsize, nails, flags);
+  const unsigned char *const in = words;
+  const size_t total = numwords * wordsize;
+#define BYTE(place) in[word_byte((place), numwords, wordsize, flags)]
+  const int two = (flags & INTEGER_PACK_2COMP) != 0;
+  const int negative = (flags & INTEGER_PACK_NEGATIVE) || (two && total && BYTE(total - 1) & 0x80);
+  int carry = two && negative;
+  char *const text = malloc(2 * total + 3);   /* a sign, the 1 of a carry, the digits */
+  if (!text) rb_raise(rb_eNoMemError, "failed to allocate memory");
+  char *p = text + 2 * total + 2;
+  *p = 0;
+  for (size_t i = 0; i < total; i++) {
+    int b = BYTE(i);
+    if (two && negative) { b = (b ^ 0xff) + carry; carry = b >> 8; }
+    *--p = ruby_hexdigits[b & 15];
+    *--p = ruby_hexdigits[b >> 4 & 15];
+  }
+#undef BYTE
+  if (carry) *--p = '1';
+  while (*p == '0') p++;
+  VALUE v;
+  const unsigned long long low = strlen(p) <= 16 ? strtoull(p, NULL, 16) : 0;
+  if (strlen(p) <= 16 && !negative) v = ULL2NUM(low);
+  else if (strlen(p) <= 16 && low <= 1ull << 63) v = LL2NUM((long long)(0 - low));
+  else {
+    if (negative) *--p = '-';
+    v = sp_cext_value(sp_box_bigint(sp_bigint_new_str(p, 16)));
+  }
+  free(text);
+  return v;
 }
 size_t rb_absint_numwords(VALUE v, size_t word_numbits, size_t *nlz_bits_ret) {
-  const size_t bits = NUM2SIZET(CALL0(CALL0(v, "abs"), "bit_length"));
+  int top;   /* the leading zeros of the first byte */
+  const size_t size = rb_absint_size(v, &top), bits = size * 8 - (size_t)top;
   const size_t n = (bits + word_numbits - 1) / word_numbits;
   if (nlz_bits_ret) *nlz_bits_ret = n * word_numbits - bits;
   return n;

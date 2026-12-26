@@ -118,7 +118,7 @@ module CextRecord
         file, flags = $1, $2
         headers[file] = File.expand_path(file).start_with?(File.join(ROOT, "include") + "/") unless headers.key?(file)
         selected = !flags.split.include?("3") && !headers[file]
-      elsif selected
+      elsif selected && !line.match?(/^#(define|undef)\s/)   # (-g3 keeps them: `#undef rb_intern` calls nothing)
         own << line
       end
     end
@@ -161,7 +161,8 @@ module CextRecord
             "rb_obj_method_arity" => 1, "rb_mod_method_arity" => 1, "rb_struct_getmember" => 1, "rb_thread_local_aref" => 1,
             "rb_thread_local_aset" => 1, "rb_id2name" => 0, "rb_id2str" => 0, "rb_id2sym" => 0, "rb_name_error" => 0}.freeze
   SCANNED = ["rb_class_new_instance_kw", "rb_intern", "rb_intern2", *SENDS.keys,
-             *%w[rb_gv_get rb_gv_set rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string]].freeze
+             *%w[rb_gv_get rb_gv_set rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_const_defined
+                 rb_const_defined_at rb_eval_string]].freeze
   # A C string that may name a constant, whole or as a path
   CONSTANT_TEXT = /\A"[A-Z][A-Za-z_0-9]*(?:::[A-Z][A-Za-z_0-9]*)*"\z/
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
@@ -443,7 +444,7 @@ module CextRecord
     tokens = source_only(text).scan(TOKEN)
     sends&.read(tokens)
     names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
-    ivar_ids = false; ivar_defined = false; constructors = []; globals = []
+    ivar_ids = false; ivar_defined = false; const_defined = false; constructors = []; globals = []
     tokens.each_with_index do |t, i|
       if %w[asm __asm __asm__].include?(t)
         position = i + 1
@@ -514,6 +515,8 @@ module CextRecord
         evals << c_string(args[0], t)
       when "rb_const_get", "rb_const_get_at"
         constants = true
+      when "rb_const_defined", "rb_const_defined_at"
+        const_defined = true
       end
     end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
@@ -529,6 +532,7 @@ module CextRecord
       "globals" => (globals.uniq.sort unless globals.empty?),
       "constant_names" => tokens.select { |t| t.match?(CONSTANT_TEXT) }.uniq,
       "functions" => (functions unless functions.empty?), "registered" => (registered unless registered.empty?),
+      "const_defined" => (true if const_defined),
       "constructors" => (constructors unless constructors.empty?)}.compact]
   end
 
@@ -728,10 +732,10 @@ module CextRecord
     functions
   end
 
-  # [sends, snippets] of the API functions an object imports
+  # [sends, snippets, the class variables a send goes to] of the API functions an object imports
   def api_sends(symbols)
     @api_functions ||= api_functions
-    sends = []; snippets = []
+    sends = []; snippets = []; classes = []
     # the scan of the source knows what those of a fixed name are called with
     pending = symbols.select { |name| @api_functions.key?(name) && !NAMED_SENDS.key?(name) }
     seen = pending.dup
@@ -747,11 +751,12 @@ module CextRecord
         if t.start_with?("RUBY")
           snippets << [c_string(args[0], t), form.to_i]
         elsif args[1].all? { |word| word.start_with?('"') }
+          classes << args[0][0] if args[0].size == 1 && args[0][0].match?(/\Arb_[cm](?!Thread)[A-Z]/)   # (a program that names Thread is a threaded one)
           sends << [c_string(args[1], t), (form == "V" ? "*" : form) + (t.end_with?("B") ? "&" : "")]
         end
       end
     end
-    [sends.uniq.sort, snippets.uniq.sort]
+    [sends.uniq.sort, snippets.uniq.sort, classes.uniq]
   end
 
   # What the archived object is compiled with: the inline accessors too,
@@ -943,7 +948,7 @@ module CextRecord
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
-      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; constant_names = []; uses = Sends.new
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; const_defined = false; constructors = []; globals = []; constant_names = []; uses = Sends.new
       functions = {}; registered = []
       sources = sources.map { |source| File.expand_path(source) }
       sources.each { |source| raise Refusal, "missing C source #{source}" unless File.file?(source) }
@@ -976,6 +981,7 @@ module CextRecord
           computed_ids ||= bridge["computed_ids"]
           ivar_ids ||= bridge["ivar_ids"]
           ivar_defined ||= bridge["ivar_defined"]
+          const_defined ||= bridge["const_defined"]
           constructors.concat(bridge.fetch("constructors", []))
           globals.concat(bridge.fetch("globals", []))
           constant_names |= bridge["constant_names"]
@@ -1086,7 +1092,10 @@ module CextRecord
       exe = File.join(dir, "record")
       archive = File.join(dir, "libspinel_cext_rec.a")
       command("ar", "rcs", archive, rec)
-      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, *record_objects, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      # From an archive, as the program links them: a source with a main of its own (rdiscount's mktags.c) stays out of both.
+      extension = File.join(dir, "libextension.a")
+      command("ar", "rcs", extension, *record_objects)
+      command(*compiler, *flags, "-I#{ROOT}/tools/cext", main, extension, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -1111,7 +1120,7 @@ module CextRecord
       end
       events, late = late_definitions(File.readlines(out_path).map { |line| JSON.parse(line) }, late)
       sends, open_ids, open_sends = uses.table
-      own_sends, snippets = api_sends((undefined + ship_undefined).uniq)
+      own_sends, snippets, sent_classes = api_sends((undefined + ship_undefined).uniq)
       snippets = (snippets + globals).uniq.sort
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
@@ -1124,6 +1133,10 @@ module CextRecord
         manifest["method_names"] = true
         manifest["sends"] = (manifest["sends"] | enumerated(events, uses.enumerators)).sort
       end
+      values = class_values((undefined + ship_undefined + sent_classes).uniq)
+      manifest["class_values"] = values unless values.empty?
+      wraps = %w[rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_data_object_wrap rb_data_object_zalloc]
+      manifest["data_classes"] = data_classes(events) if (undefined | ship_undefined).any? { |symbol| wraps.include?(symbol) }
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -1135,10 +1148,9 @@ module CextRecord
       manifest["computed_ids"] = true if computed_ids
       manifest["computed_ivars"] = true if computed_ids && ivar_ids
       manifest["ivar_defined"] = true if ivar_defined
+      manifest["const_defined"] = true if const_defined
       manifest["spread_sends"] = true if spread_sends
       manifest["snippets"] = snippets unless snippets.empty?
-      receivers = class_receivers(undefined | ship_undefined)
-      manifest["class_receivers"] = receivers unless receivers.empty?
       # an ID made from a table of names reads the constants of those names
       manifest["constant_names"] = constant_names.map { |text| c_string([text]) }.sort if constant_reads && computed_ids && !constant_names.empty?
       ruby = render(manifest)
@@ -1201,14 +1213,23 @@ module CextRecord
     SPREAD_ARITIES.map { |arity| [block, name, arity] } << [6 + block, name, 1]
   end
 
-  # The builtin classes C has by their variable (rb_cTime) and may send a class method: the program need not name
-  # them, and the compiler gives the call of a value an arm for the classes that are named as values alone.
-  # Not those without class methods of their own.
-  def class_receivers(symbols)
-    lists = ["include/ruby/spinel_classes.h", "tools/cext/recorder.c"].map { |file| File.read(File.join(ROOT, file)) }
-    names = lists.join.scan(/\b(?:X|BUILTIN)\((rb_[cm]\w+), "(\w+)"/).to_h
-    symbols.filter_map { |symbol| names[symbol] }.uniq.sort -
-      %w[BasicObject Object Class Module Kernel NilClass TrueClass FalseClass Symbol Numeric Comparable Enumerable]
+  # The extension's own classes below Object whose allocator Init leaves alone: Ruby allocates their instances, and C may
+  # wrap data in one all the same (yajl's Parser).
+  def data_classes(events)
+    told = events.select { |d| d["kind"] == "allocator" || d["kind"] == "undef_allocator" }.map { |d| d["owner"] }
+    names = []
+    events.each do |d|
+      next unless d["kind"] == "class" && !told.include?(d["path"])
+      names << d["path"] if d["superclass"] == "Object" || names.include?(d["superclass"])
+    end
+    names.uniq
+  end
+
+  # The builtin classes and modules (not the exceptions) whose rb_c*/rb_m* variable an object, or an API function it calls,
+  # reads: a class method of theirs that C sends (rb_funcall(rb_cRandom, ...)) needs them named in the program.
+  def class_values(symbols)
+    rows = File.read("#{ROOT}/include/ruby/spinel_classes.h").scan(/X\((rb_[cm]\w+), "([^"]+)"/) << ["rb_mKernel", "Kernel"]
+    rows.select { |symbol, _| symbols.include?(symbol) }.map { |_, name| name }.sort
   end
 
   # The program's method that a definition outside Init runs (lib/sp_cext_bridge.c define_late)
@@ -1216,12 +1237,17 @@ module CextRecord
 
   # `# spinel: defer-refusals`: a stub of a method the compiler has no code
   # for raises where C calls it, and the program builds.
+  # A file that Init requires last comes after the definitions, as it may replace methods the C defined; every other one
+  # comes before Init, which may read what the file defines.
   def render(manifest)
+    definitions = manifest["definitions"]
+    last = definitions.reverse.take_while { |d| d["kind"] == "require" }.reverse
+    first = definitions.first(definitions.size - last.size).select { |d| d["kind"] == "require" }
     lines = ["# spinel: defer-refusals",
              "# Generated C extension declarations (compiler bridge required).",
-             *manifest["definitions"].select { |d| d["kind"] == "require" }.map { |d| "require #{d['name'].dump}" },
+             *first.map { |d| "require #{d['name'].dump}" },
              "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1)"]
-    manifest["definitions"].each do |d|
+    definitions.each do |d|
       next if d["kind"] == "require"
       args = case d["kind"]
              when "class" then [d["path"], d["superclass"]]
@@ -1232,7 +1258,7 @@ module CextRecord
              when "allocator" then d.values_at("owner", "function")
              when "alias", "singleton_alias" then d.values_at("owner", "name", "original")
              when "attribute", "singleton_attribute" then d.values_at("owner", "name", "read", "write")
-             when "include", "extend" then d.values_at("owner", "module")
+             when "include", "extend", "prepend" then d.values_at("owner", "module")
              when "undef_method", "singleton_undef_method" then d.values_at("owner", "name")
              when "undef_allocator" then [d["owner"]]
              when "constant"
@@ -1243,7 +1269,6 @@ module CextRecord
       literal = args.map { |a| a.is_a?(String) ? a.dump : a.inspect }.join(", ")
       lines << "__cext_#{d['kind']}(#{literal})"
     end
-    manifest.fetch("class_receivers", []).each { |name| lines << "__cext_class_receiver(#{name.dump})" }
     if (texts = manifest["constant_names"])
       lines << "__cext_constant_names(#{texts.map(&:dump).join(", ")})"
     end
@@ -1256,12 +1281,15 @@ module CextRecord
           "end" << "end"
       end
     end
+    last.each { |d| lines << "require #{d['name'].dump}" }
     manifest["literal_ids"].each { |id| lines << "__cext_literal_id(#{id.dump})" }
     manifest["funcall_arities"].each { |arity| lines << "__cext_funcall_arity(#{arity})" }
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }
     manifest.fetch("evals", []).each { |code| lines << "__cext_eval(#{code.dump})" }
     lines << "__cext_constant_reads()" if manifest["constant_reads"]
     lines << "__cext_method_names()" if manifest["method_names"]
+    manifest.fetch("data_classes", []).each { |name| lines << "__cext_data_class(#{name.dump})" }
+    manifest.fetch("class_values", []).each { |name| lines << "__cext_class_value(#{name.dump})" }
     stubs = manifest["sends"].flat_map { |name, form| stubs_of(name, form) }
     # an ID the scan cannot follow is any of the names left open, with any of the calls' forms
     manifest["open_ids"].each do |name|
@@ -1277,6 +1305,7 @@ module CextRecord
     manifest.fetch("ivars", []).each { |name| stubs << [1, name, 0] << [2, name, 1] }
     stubs << [11, "", 0] << [12, "", 1] if manifest["computed_ivars"]
     stubs << [14, "", 0] if manifest["ivar_defined"]
+    stubs << [15, "", 1] if manifest["const_defined"]
     manifest.fetch("evals", []).each { |code| stubs << [4, code, 0] }
     manifest.fetch("constructors", []).each do |arity|
       stubs << [8, "new", arity] if arity.positive?
