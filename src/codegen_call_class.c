@@ -5651,6 +5651,20 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
   }
   free(names); free(shown);
 }
+/* Process.constants: the ones a program reads here, a platform's own where it has them */
+static void emit_process_constants_push(int ta, Buf *b) {
+  static const char *const names[] = { "WNOHANG", "WUNTRACED", "Status", "Tms", "PRIO_PROCESS", "PRIO_PGRP", "PRIO_USER",
+                                       "RLIM_INFINITY", "RLIM_SAVED_MAX", "RLIM_SAVED_CUR", "CLOCK_REALTIME", "CLOCK_MONOTONIC",
+                                       "CLOCK_PROCESS_CPUTIME_ID", "CLOCK_THREAD_CPUTIME_ID" };
+  const int nn = (int)(sizeof names / sizeof *names);
+  const char *nm;
+  for (int i = 0; (nm = i < nn ? names[i] : process_platform_const_at(i - nn)); i++) {
+    if (!strncmp(nm, "RLIM_SAVED_", 11)) buf_printf(b, " if (sp_process_rlim_defined(%d))", sp_streq(nm, "RLIM_SAVED_MAX") ? 1 : 2);
+    else if (process_rlimit_const(nm)) buf_printf(b, " if (sp_process_rlimit_defined(\"%s\"))", nm + 7);
+    else if (process_clock_const(nm)) buf_printf(b, " if (sp_process_clock_defined(\"%s\"))", nm + 6);
+    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(\"%s\")));", ta, nm);
+  }
+}
 static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, Buf *b) {
   emit_class_constants_push_from(c, ci, inherit, ta, 0, b);
 }
@@ -7403,6 +7417,14 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         int ta = ++g_tmp;
         buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, "sp_errno_constants()", "");
         emit_class_constants_push_from(c, rci, inherit, ta, 1, b);
+        buf_printf(b, " _t%d; })", ta);
+        return 1;
+      }
+      if (rcn && sp_streq(rcn, "Process") && self_ci < 0 && (rci < 0 || (rqn && sp_streq(rqn, "Process")))) {
+        int ta = ++g_tmp;
+        buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
+        emit_process_constants_push(ta, b);
+        if (rci >= 0) emit_class_constants_push(c, rci, inherit, ta, b);
         buf_printf(b, " _t%d; })", ta);
         return 1;
       }
