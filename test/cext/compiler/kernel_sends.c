@@ -19,6 +19,8 @@ static VALUE many_ids(VALUE self, VALUE count) {
     }
     return sum;
 }
+/* a constant found at run time gives the program a const_get of any object */
+static VALUE constant(VALUE self, VALUE module, VALUE name) { (void)self; return rb_const_get(module, rb_to_id(name)); }
 static VALUE shown(VALUE self, VALUE object, VALUE value) { (void)self; return rb_funcall(object, rb_intern("puts"), 1, value); }
 
 void Init_kernel_sends(void) {
@@ -28,5 +30,7 @@ void Init_kernel_sends(void) {
     rb_define_module_function(m, "complex", complex, 2);
     rb_define_module_function(m, "by_id", by_id, 2);
     rb_define_module_function(m, "many_ids", many_ids, 1);
+    rb_define_module_function(m, "constant", constant, 2);
+    rb_define_const(m, "LIMIT", INT2FIX(9));
     rb_define_module_function(m, "shown", shown, 2);
 }
