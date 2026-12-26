@@ -1514,8 +1514,17 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
           emit_time_at_sec(c, argv[0], b);
           buf_puts(b, ";");
-          /* a second positional argument is microseconds */
-          if (argc >= 3 && time_num_boxed(c, argv[1])) {
+          /* a second positional argument is microseconds, or what a third names
+             (sp_time_unit_nsec raises for no unit's name) */
+          if (argc >= 4) {
+            int tn = ++g_tmp, tu = ++g_tmp;
+            buf_printf(b, " sp_RbVal _t%d = ", tn);
+            emit_time_num_boxed(c, argv[1], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); int64_t _t%d = sp_time_unit_nsec(", tn, tu);
+            emit_boxed(c, argv[2], b);
+            buf_printf(b, "); _t%d = sp_time_add_sub_unit(_t%d, _t%d, 1000000000LL / _t%d);", ts, ts, tn, tu);
+          }
+          else if (argc >= 3 && time_num_boxed(c, argv[1])) {
             buf_printf(b, " _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
             emit_time_num_boxed(c, argv[1], b);
             buf_puts(b, ", 1000000LL);");
