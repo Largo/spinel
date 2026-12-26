@@ -734,6 +734,16 @@ static void open_method_object_params(Compiler *c) {
     }
   }
 }
+/* Does the program write a constant of the last name of `path`? */
+static int constant_written(const NodeTable *nt, const char *path) {
+  const char *leaf = strrchr(path, ':') ? strrchr(path, ':') + 1 : path;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) if (sp_streq(nt_str(nt, id, "name"), leaf)) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
+    int target = nt_ref(nt, id, "target");
+    if (target >= 0 && sp_streq(nt_str(nt, target, "name"), leaf)) return 1;
+  }
+  return 0;
+}
 void register_cext_layouts(Compiler *c) {
   if (!c->n_cext_extensions) return;
   for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) {
@@ -772,7 +782,7 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
-    if (cid < 0 && cc->extension < 0) continue;   /* a constant of the program that Init reads, and no class */
+    if (cid < 0 && cc->extension < 0 && constant_written(c->nt, cc->path)) continue;   /* Init reads a value, no class */
     if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
     /* -2: the allocator is undefined, so instances come only from
      * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */
