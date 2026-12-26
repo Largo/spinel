@@ -24,3 +24,11 @@ p (a | b).parts
 p a.again(:kg).parts
 p Item.made
 p a.class[5].parts
+
+# another class with a new of its own
+class Reader
+  attr_reader :mode
+  def self.new(mode) = allocate.tap { |r| r.set(mode) }
+  def set(mode) = @mode = mode
+end
+p Reader.new(:plain).mode

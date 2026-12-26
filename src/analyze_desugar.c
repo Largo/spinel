@@ -50436,6 +50436,47 @@ static int sca_has_subclass(const NodeTable *nt, const char *name, int n0) {
   }
   return 0;
 }
+/* May class cls (a ClassNode) have a `new` of the program's: a def of the name in its own body, in one of a class
+   above it by name, or in a module's, or an alias that makes the name? One of another class, `def self.new` of a
+   parser beside it, is not its own. */
+static int sca_new_redefined(const NodeTable *nt, int cls, int skip, int n0) {
+  int elsewhere = oma_named_elsewhere(nt, "new", skip, n0, 0, NULL);
+  if (!elsewhere) return 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    const char *a = NULL, *b = NULL;
+    alias_pair_names(nt, id, &a, &b);
+    if (id != skip && id < n0 && a && sp_streq(a, "new")) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *a = NULL, *b = NULL;
+    if (id >= n0 || !nt_name_is(nt, id, SYM_ALIAS_METHOD)) continue;
+    alias_pair_names(nt, id, &a, &b);
+    if (a && sp_streq(a, "new")) return 1;
+  }
+  const int *par = nt_parents((NodeTable *)nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (d >= n0 || !nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), "new")) continue;
+    int o = par[d];
+    while (o >= 0 && nt_kind(nt, o) != NK_ClassNode && nt_kind(nt, o) != NK_ModuleNode) o = par[o];
+    int rv = nt_ref(nt, d, "receiver"), op = o >= 0 ? nt_ref(nt, o, "constant_path") : -1;
+    if (o < 0 || nt_kind(nt, o) == NK_ModuleNode || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || op < 0) return 1;
+    const char *on = nt_str(nt, op, "name"), *at = nt_str(nt, nt_ref(nt, cls, "constant_path"), "name");
+    for (int depth = 0; on && at; depth++) {
+      if (depth > 32 || sp_streq(on, at)) return 1;
+      const char *up = NULL;
+      NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+        int cp = nt_ref(nt, k, "constant_path"), sup = nt_ref(nt, k, "superclass");
+        if (sup < 0 || cp < 0 || !nt_str(nt, cp, "name") || !sp_streq(nt_str(nt, cp, "name"), at)) continue;
+        if (!nt_is_const_ref_kind(nt_kind(nt, sup))) return 1;
+        const char *sn = nt_str(nt, sup, "name");
+        if (up && !sp_streq(up, sn)) return 1;   /* (two classes of one last name) */
+        up = sn;
+      }
+      at = up;
+    }
+  }
+  return 0;
+}
 /* `alias [] new` in the `class << self` of class cls, for a name the program calls on a class it reads from an
    instance, `self.class[h]`: an ordinary singleton def in the alias's place, `def [](*a, **k, &b) = new(*a, **k, &b)`,
    which that call finds. A class with a subclass keeps the alias (the call of such a def on the class of an
@@ -50455,7 +50496,7 @@ static int sca_new_alias_on_class_read(Compiler *c, int cls, int body, int n0) {
     }
     int cp = nt_ref(nt, cls, "constant_path");
     if (!called || cp < 0 || sca_has_subclass(nt, nt_str(nt, cp, "name"), n0) || core_class_value_answers("Class#", nw) ||
-        oma_named_elsewhere(nt, od, bs[k], n0, 0, NULL) || sca_name_taken(nt, od, n0) || sca_name_taken(nt, nw, n0)) continue;
+        sca_new_redefined(nt, cls, bs[k], n0) || sca_name_taken(nt, od, n0) || sca_name_taken(nt, nw, n0)) continue;
     int other = 0, vis = 0;
     for (int j = 0; j < bn && !other; j++) {
       const char *w = NULL, *q = NULL;
