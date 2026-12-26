@@ -417,8 +417,10 @@ void *rb_data_typed_object_zalloc(VALUE klass,size_t size,const rb_data_type_t *
     *value=object;return data;
 }
 void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
-    sp_cext_data *o=data_object(value);
-    if(!sp_cext_data_is_kind_of(o,type))rb_raise(rb_eTypeError,"wrong TypedData type");
+    sp_cext_data *o=sp_cext_data_of(value);
+    if(!o || !sp_cext_data_is_kind_of(o,type))
+        rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",
+                 o && o->cext_type && o->cext_type->wrap_struct_name ? o->cext_type->wrap_struct_name : type_word(value),type->wrap_struct_name);
     return o->cext_data;
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
@@ -651,36 +653,41 @@ VALUE rb_ull2inum(unsigned long long number) {
     return sp_cext_value(sp_box_bigint(sp_bigint_add(twice,bit)));
 }
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
-/* The magnitude of an Integer as bytes, the low one first, for a pack with
- * no two's complement: the sign of the Integer, and twice that when the
- * magnitude does not fit, as CRuby answers. */
-static int integer_pack_abs(VALUE value,void *words,size_t numwords,size_t wordsize,int flags) {
-    if((flags & (INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_MSBYTE_FIRST)))
-        rb_raise(rb_eNotImpError,"rb_integer_pack supports the little endian order only");
-    (void)wordsize;
-    VALUE zero=INT2FIX(0),mask=LL2NUM(0xffffffffLL),shift=INT2FIX(32);
-    int sign=RTEST(rb_funcall(value,rb_intern("<"),1,zero)) ? -1 : RTEST(rb_funcall(value,rb_intern("=="),1,zero)) ? 0 : 1;
-    VALUE rest=rb_funcall(value,rb_intern("abs"),0);
-    unsigned char *out=words;
-    size_t total=numwords*wordsize;
-    memset(out,0,total);
-    for(size_t i=0;i<total;i+=4) {
-        unsigned long long chunk=rb_num2ull(rb_funcall(rest,rb_intern("&"),1,mask));
-        for(size_t j=0;j<4 && i+j<total;j++)out[i+j]=(unsigned char)(chunk>>(8*j));
-        if(total-i<4 && (chunk>>(8*(total-i))))return sign*2;
-        rest=rb_funcall(rest,rb_intern(">>"),1,shift);
-    }
-    return RTEST(rb_funcall(rest,rb_intern("=="),1,zero)) ? sign : sign*2;
+/* CRuby's checks of the format of a pack or an unpack */
+void sp_cext_pack_check(size_t numwords,size_t wordsize,size_t nails,int flags,int taken) {
+    int word_order=flags & (INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST);
+    int byte_order=flags & (INTEGER_PACK_MSBYTE_FIRST|INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER);
+    if(flags & ~taken)rb_raise(rb_eArgError,"unsupported flags specified");
+    if(!word_order){ if(numwords>1)rb_raise(rb_eArgError,"word order not specified"); }
+    else if(word_order & (word_order-1))rb_raise(rb_eArgError,"unexpected word order");
+    if(!byte_order)rb_raise(rb_eArgError,"byte order not specified");
+    if(byte_order & (byte_order-1))rb_raise(rb_eArgError,"unexpected byte order");
+    if(!wordsize)rb_raise(rb_eArgError,"invalid wordsize: %zu",wordsize);
+    if(wordsize>SIZE_MAX/2)rb_raise(rb_eArgError,"too big wordsize: %zu",wordsize);
+    if(wordsize<=nails/8)rb_raise(rb_eArgError,"too big nails: %zu",nails);
+    if(SIZE_MAX/wordsize<numwords)rb_raise(rb_eArgError,"too big numwords * wordsize: %zu * %zu",numwords,wordsize);
+}
+/* n units of size bytes, the last one first */
+static void bytes_reverse(unsigned char *p,size_t n,size_t size) {
+    for(size_t i=0;i<n/2;i++)
+        for(size_t j=0;j<size;j++) {
+            unsigned char b=p[i*size+j];
+            p[i*size+j]=p[(n-1-i)*size+j];
+            p[(n-1-i)*size+j]=b;
+        }
 }
 int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size_t nails,int flags) {
-    if(sp_cext_live && !nails && !(flags & INTEGER_PACK_2COMP))return integer_pack_abs(value,words,numwords,wordsize,flags);
-    if(nails || (flags & ~(INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_LSWORD_FIRST)) ||
-       !(flags & INTEGER_PACK_2COMP) || ((flags & INTEGER_PACK_NATIVE_BYTE_ORDER)!=INTEGER_PACK_NATIVE_BYTE_ORDER) ||
-       (numwords>1 && !(flags & INTEGER_PACK_LSWORD_FIRST)))
-        rb_raise(rb_eNotImpError,"rb_integer_pack supports two's complement in the native byte order only");
     sp_RbVal number=sp_cext_rbval(value);
-    if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_box_int(rb_num2long(value));
-    return sp_cext_integer_pack(number,words,numwords,wordsize);
+    if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)number=sp_cext_rbval(value=rb_to_int(value));
+    sp_cext_pack_check(numwords,wordsize,nails,flags,INTEGER_PACK_MSWORD_FIRST|INTEGER_PACK_LSWORD_FIRST|INTEGER_PACK_MSBYTE_FIRST|
+                       INTEGER_PACK_LSBYTE_FIRST|INTEGER_PACK_NATIVE_BYTE_ORDER|INTEGER_PACK_2COMP|INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION);
+    if(nails)rb_raise(rb_eNotImpError,"rb_integer_pack does not support nail bits");
+    int sign=sp_cext_integer_pack(number,words,numwords*wordsize,(flags & INTEGER_PACK_2COMP)!=0);
+    int low_first=1;
+    low_first=flags & INTEGER_PACK_NATIVE_BYTE_ORDER ? *(char *)&low_first : (flags & INTEGER_PACK_LSBYTE_FIRST)!=0;
+    if(!low_first)for(size_t i=0;i<numwords;i++)bytes_reverse((unsigned char *)words+i*wordsize,wordsize,1);
+    if(flags & INTEGER_PACK_MSWORD_FIRST)bytes_reverse(words,numwords,wordsize);
+    return sign;
 }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
@@ -919,7 +926,8 @@ static VALUE cext_str_new(const char *s,long len,int binary) {
     return sp_cext_value(sp_box_obj(cext_str_alloc(s,len,len,binary),SP_BUILTIN_STRBUF));
 }
 VALUE rb_str_new(const char *s,long len) { return cext_str_new(s,len,1); }
-VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
+static long cstr_len(const char *s) { if(!s)rb_raise(rb_eArgError,"NULL pointer given");return (long)strlen(s); }
+VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,cstr_len(s)); }
 void ruby_xfree(void *pointer) { free(pointer); }
 void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
     size_t alignment=_Alignof(max_align_t);
@@ -953,6 +961,7 @@ rb_encoding *rb_enc_from_index(int index) {
 int rb_enc_find_index(const char *name) {
     for(int i=0;encodings[i];i++)if(!strcasecmp(encodings[i]->name,name))return encodings[i]->index;
     if(!strcasecmp(name,"BINARY"))return ascii8bit.index;
+    if(!strcasecmp(name,"ASCII"))return usascii.index;
     if(!strcasecmp(name,"ISO8859-1") || !strcasecmp(name,"LATIN1"))return latin1.index;
     return -1;
 }
@@ -1020,7 +1029,7 @@ VALUE rb_enc_associate_index(VALUE value,int index) {
     if(!encoding)rb_raise(rb_eArgError,"unknown encoding index %d",index);
     return rb_enc_associate(value,encoding);
 }
-VALUE rb_utf8_str_new_cstr(const char *bytes) { return rb_utf8_str_new(bytes,(long)strlen(bytes)); }
+VALUE rb_utf8_str_new_cstr(const char *bytes) { return rb_utf8_str_new(bytes,cstr_len(bytes)); }
 /* whether a new String of these bytes in this encoding (NULL is binary) is binary; raises for one it cannot hold */
 static int new_str_binary(const char *bytes,long length,rb_encoding *encoding) {
     /* not answered as UTF-8: a String carries no US-ASCII mark, and these bytes would then decode */
@@ -1110,7 +1119,7 @@ VALUE rb_enc_interned_str(const char *bytes,long len,rb_encoding *encoding) {
     return sp_cext_value(sp_box_obj(str,SP_BUILTIN_STRBUF));
 }
 VALUE rb_enc_interned_str_cstr(const char *bytes,rb_encoding *encoding) {
-    return rb_enc_interned_str(bytes,(long)strlen(bytes),encoding);
+    return rb_enc_interned_str(bytes,cstr_len(bytes),encoding);
 }
 extern sp_bool sp_str_valid_encoding(const char *);
 int sp_cext_enc_coderange(VALUE value) {
@@ -1137,7 +1146,7 @@ long sp_cext_string_len(VALUE v) {
     return (long)string(v)->len;
 }
 VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
-VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
+VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,cstr_len(s)); }
 static sp_String *writable_string(VALUE v) {
     sp_String *s=string(v);
     if(sp_String_is_immutable(s))sp_raise_frozen_str(s->data);
@@ -1258,7 +1267,11 @@ void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
         VALUE v=sp_cext_value(value);
         int answer=each(k,v,arg);
         if(answer==ST_STOP)break;
-        if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_DELETE and ST_REPLACE are not supported");
+        if(answer==ST_DELETE) {
+            sp_cext_hash_drop(sp_cext_rbval(hash),sp_cext_rbval(k));
+            i--;
+            len=sp_cext_hash_len(sp_cext_rbval(hash));
+        }
         if(sp_cext_hash_len(sp_cext_rbval(hash))!=len)rb_raise(rb_eRuntimeError,"hash modified during iteration");
     }
 }

@@ -60,8 +60,14 @@ char *sp_cext_string_value_cstr(volatile VALUE *);
 #define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : sp_cext_string_value(&(v))))
 #undef StringValuePtr
 #undef StringValueCStr
-#define StringValuePtr(v) RSTRING_PTR(StringValue(v))
-#define StringValueCStr(v) sp_cext_string_value_cstr(&(v))
+/* (v may be an element of RARRAY_PTR's read-only copy: the bytes are what is
+ * asked for, and a String converted there is not put into the Array) */
+static inline VALUE sp_cext_string_of(const volatile VALUE *v) {
+    const VALUE s = *v;
+    return RB_TYPE_P(s, T_STRING) ? s : sp_cext_string_value((volatile VALUE *)v);
+}
+#define StringValuePtr(v) RSTRING_PTR(sp_cext_string_of(&(v)))
+#define StringValueCStr(v) sp_cext_string_value_cstr((volatile VALUE *)&(v))
 #define RB_BLOCK_CALL_FUNC_ARGLIST(yielded, data) VALUE yielded, VALUE data, int argc, const VALUE *argv, VALUE blockarg
 typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
 typedef rb_block_call_func *rb_block_call_func_t;

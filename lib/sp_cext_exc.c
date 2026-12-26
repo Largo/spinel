@@ -162,7 +162,14 @@ const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
             else { (void)short_arg; PIECE(int, va_arg(args, int)); }
             break;
         case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
-            if (longs >= 2) PIECE(long double, va_arg(args, long double)); else PIECE(double, va_arg(args, double));
+            if (longs >= 2) { PIECE(long double, va_arg(args, long double)); break; }
+            const double real = va_arg(args, double);
+            if (isfinite(real)) { PIECE(double, real); break; }
+            /* as CRuby writes them, in the width alone */
+            const char *const width = spec + 1 + strspn(spec + 1, "-+ #0"), *const minus = strchr(spec, '-');
+            const int w = *width == '*' ? widths[0] : atoi(width);
+            n = snprintf(piece, sizeof piece, "%*s", minus && minus < width ? -w : w,
+                         isnan(real) ? "NaN" : real < 0 ? "-Inf" : plus ? "+Inf" : "Inf");
             break;
         case 's': {
             const char *text = va_arg(args, const char *);

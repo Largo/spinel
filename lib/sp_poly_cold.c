@@ -476,6 +476,7 @@ int sp_cext_hash_find(sp_RbVal hash, sp_RbVal key, sp_RbVal *value) {
 }
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
 void sp_cext_hash_empty(sp_RbVal hash) { sp_cext_hash_check(hash); sp_poly_clear(hash); }
+void sp_cext_hash_drop(sp_RbVal hash, sp_RbVal key) { sp_cext_hash_check(hash); sp_poly_delete_key(hash, key); }
 /* an object of the program as an Integer: its to_int, else CRuby's TypeError */
 sp_int sp_cext_object_to_int(sp_RbVal object) {
   return sp_poly_arg_int_obj(object);
@@ -646,48 +647,42 @@ double sp_cext_num2dbl(sp_RbVal v) {
     sp_raise_cls("TypeError", "no implicit conversion to float from string");
   return sp_poly_to_f(v);
 }
-/* rb_integer_pack for a word order and byte order of the machine's own, in
-   two's complement: the words take the Integer's low bytes, and the answer
-   is its sign (-1, 0, +1), or +-2 when it does not fit, as CRuby's bary_pack
-   counts fitting: a positive Integer fits in the words' bits unsigned, a
-   negative one down to minus two to the bits less one (2**63 fits in a
-   64-bit word as 0x8000..., -(2**63) too, -(2**63) - 1 does not). */
-int sp_cext_integer_pack(sp_RbVal v, void *words, size_t numwords, size_t wordsize) {
-  size_t bytes = numwords * wordsize, nbits = bytes * 8;
-  unsigned char *out = words;
+/* rb_integer_pack, the low byte first: the magnitude, or with twos a negative
+   Integer in two's complement. The answer is the sign (-1, 0, +1), or +-2 when
+   the Integer does not fit, as CRuby counts it: below 2**bits either way, and
+   with twos -(2**bits) fits too. */
+int sp_cext_integer_pack(sp_RbVal v, void *words, size_t total, int twos) {
+  unsigned char *out = words, small[sizeof(sp_int)];
+  const unsigned char *mag = small;
+  size_t n = 0;          /* the bytes of the magnitude, less the leading zeros */
   int sign;
-  int64_t low;        /* the low 64 bits, two's complement */
-  int fits;
+  sp_Bigint *b = NULL;
+  SP_GC_ROOT(b);
   if (v.tag == SP_TAG_BIGINT) {
-    sp_Bigint *b = (sp_Bigint *)v.v.p;
-    SP_GC_ROOT(b);
+    b = (sp_Bigint *)v.v.p;
     sign = sp_bigint_sign(b);
-    low = sp_unbox_i64(v);
-    intptr_t bl = sp_bigint_bit_length(b);   /* of the magnitude; of (magnitude - 1) when negative, as Integer#bit_length */
-    fits = sign >= 0 ? (size_t)bl <= nbits : (size_t)bl <= nbits - 1;
+    n = sp_bigint_byte_len(b);
+    unsigned char *all = malloc(n ? n : 1);
+    if (!all) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+    n = sp_bigint_to_le_bytes(b, all, n);
+    mag = all;
   }
   else if (v.tag == SP_TAG_INT) {
-    int64_t n = v.v.i;
-    sign = n < 0 ? -1 : n > 0 ? 1 : 0;
-    low = n;
-    if (bytes >= sizeof n) fits = 1;
-    else {
-      int64_t lo = bytes ? -((int64_t)1 << (nbits - 1)) : 0;
-      uint64_t hi = bytes ? (((uint64_t)1 << nbits) - 1) : 0;
-      fits = n < 0 ? n >= lo : (uint64_t)n <= hi;
-    }
+    uint64_t u = v.v.i < 0 ? 0 - (uint64_t)v.v.i : (uint64_t)v.v.i;
+    sign = v.v.i < 0 ? -1 : v.v.i > 0;
+    for (; u; u >>= 8) small[n++] = (unsigned char)u;
   }
   else { sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer", sp_poly_class_name(v))); return 0; }
-  unsigned char raw[sizeof low];
-  memcpy(raw, &low, sizeof low);
-  int little = 1;
-  little = *(unsigned char *)&little;
-  for (size_t i = 0; i < bytes; i++) {
-    size_t k = little ? i : bytes - 1 - i;   /* the byte's significance */
-    out[i] = k < sizeof low ? raw[little ? k : sizeof low - 1 - k] : (sign < 0 ? 0xff : 0);
+  while (n && !mag[n - 1]) n--;
+  int over = n > total, low = 0;
+  unsigned carry = 1;
+  for (size_t i = 0; i < total; i++) low |= out[i] = i < n ? mag[i] : 0;
+  if (sign < 0 && twos) {
+    if (n == total + 1 && mag[total] == 1 && !low) over = 0;
+    for (size_t i = 0; i < total; i++, carry >>= 8) out[i] = (unsigned char)(carry += (unsigned char)~out[i]);
   }
-  if (!fits) return sign < 0 ? -2 : 2;
-  return sign;
+  if (mag != small) free((void *)mag);
+  return over ? sign * 2 : sign;
 }
 #ifdef SP_CEXT
 /* rb_sym2str uses the generated unit's frozen Symbol-name handle. */

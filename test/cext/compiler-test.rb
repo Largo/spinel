@@ -258,5 +258,13 @@ cruby_oracle('init_reads') do |tmp, archive|
   raise "a method the recorder did not see: #{err}" if status.success? || !err.include?(message)
 end
 cruby_oracle('program_modules')
+# The API's functions, called from C one by one: the ones no other extension here names.
+cruby_oracle('api_strings')
+cruby_oracle('api_lists')
+cruby_oracle('api_numbers', options: ['--int-overflow=promote'])
+cruby_oracle('api_objects')
+cruby_oracle('api_errors', libs: [])
+cruby_oracle('api_system', libs: [])
+cruby_oracle('st_tables')
 cruby_oracle('own_api_function', libs: [])
 cruby_oracle('operator_ids')
