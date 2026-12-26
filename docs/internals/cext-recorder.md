@@ -167,8 +167,9 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   class, whose class variables are its class's.
 - **`prepend`.** `rb_prepend_module` during Init is `__cext_prepend(owner,
   module)`; outside Init it raises.
-- **`require 'x.so'`** names an extension's declarations alone, and a
-  `require 'x'` takes a Ruby file of any `-I` root ahead of them.
+- **`require 'x.so'`** names an extension alone: the builder writes the
+  declarations as `x.so.rb`, and a `require 'x'` takes an `x.rb` of any `-I`
+  root ahead of them.
 - **`rb_require`** in Init is a `require` line ahead of the extension, whose
   Init may read what the file defines; one with no definition after it is
   the last line, as its file may replace methods the C defined.
