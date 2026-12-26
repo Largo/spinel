@@ -1,25 +1,26 @@
 # gem: bootsnap 1.27.1
-# The functions of the extension, over the names of lib/bootsnap.rb that it
-# reads. lib/bootsnap.rb itself does not compile: it holds RubyVM patches behind
-# `supported?` methods that answer false in a compiled program.
+# gem: msgpack 1.8.8
+# "bootsnap/setup", as config/boot.rb requires it, then the functions of the
+# extension. The caches of what a program loads are CRuby's alone: supported?
+# is false in a compiled program, which has loaded everything already.
 require "tmpdir"
 require "fileutils"
-require "bootsnap/version"
+DIR = File.realpath(Dir.mktmpdir)
+at_exit { FileUtils.rm_rf(DIR) }
+ENV["BOOTSNAP_APP_ROOT"] = File.join(DIR, "app")
+ENV["BOOTSNAP_CACHE_DIR"] = File.join(DIR, "boot")
+# (store.rb activates the msgpack gem, which is on the load path here but not
+# installed)
 module Bootsnap
-  RUBY_CACHE_KEY = RUBY_DESCRIPTION.gsub(/\s\+\wJIT/, "").freeze
-  @events = []
-  class << self
-    attr_reader :events
-    def _instrument(event, path) = @events << [event, File.basename(path)]
-    def _warn_untrusted_cache(path) = puts("untrusted #{File.basename(path)}")
-  end
-  module CompileCache
-    UNCOMPILABLE = BasicObject.new
+  module ExplicitRequire
+    def self.gem(*) = nil
   end
 end
-require "bootsnap/bootsnap"
-DIR = Dir.mktmpdir
-at_exit { FileUtils.rm_rf(DIR) }
+require "bootsnap/setup"
+require "json"
+require "yaml"
+EVENTS = []
+Bootsnap.instrumentation = ->(event, path) { EVENTS << [event, File.basename(path)] }
 
 def try(name)
   r = yield
@@ -29,6 +30,8 @@ rescue StandardError => e
 end
 
 try("version") { Bootsnap::VERSION }
+try("setup") { [Bootsnap.app_root.delete_prefix(DIR), Bootsnap.cache_dir.delete_prefix(DIR), Bootsnap.normalize_path(File.join(DIR, "app/a.rb")), Bootsnap.normalize_path("/a.rb"), Bootsnap.absolute_path?("a")] }
+try("after setup") { [JSON.parse('{"a": [1]}'), YAML.load("a: [1, b]"), Bootsnap::CompileCache::UNCOMPILABLE, Bootsnap::LoadPathCache::CACHED_EXTENSIONS] }
 class Named
   def to_path = "named/path"
 end
@@ -78,8 +81,7 @@ CACHE = File.join(DIR, "cache")
 SOURCE = File.join(DIR, "source.txt")
 handler = Handler.new
 fetch = ->(path = SOURCE, args = {k: 1}, space = nil) { Native.fetch(CACHE, space, path, File.basename(path), handler, args) }
-events = Bootsnap.events
-Bootsnap.instrumentation_enabled = true
+events = EVENTS
 step = ->(name, &work) { try(name, &work); try("#{name} asked") { [handler.drain, events.dup.tap { events.clear }] } }
 
 File.write(SOURCE, "one two")
@@ -122,5 +124,5 @@ try("fetch_iseq type") { Native.fetch_iseq(CACHE, nil, SOURCE, "x", handler, 1) 
 try("crc") { [Native.send(:compile_option_crc32=, 0xffffffff), Native.release_iseq_buffer] }
 step.("another crc") { fetch.() }
 try("crc type") { Native.compile_option_crc32 = "x" }
-Bootsnap.instrumentation_enabled = false
+Bootsnap.instrumentation = nil
 step.("no events") { fetch.() }
