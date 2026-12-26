@@ -35247,6 +35247,7 @@ char *codegen_program(const NodeTable *nt) {
   Compiler *c = comp_new(nt);
   plain_note_parsed(c);   /* ahead of the analysis's desugars */
   analyze_program(c);
+  c->tree_written = 1;
   if (g_plan_check) local_names_check(c);
   double tcg = sp_timing_now();
   if (g_dump_traits) { ty_traits_dump(c); exit(0); }
