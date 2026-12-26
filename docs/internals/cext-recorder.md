@@ -60,7 +60,8 @@ runtime. `include/ruby/spinel_cxx.h` takes the callbacks C++ does not convert
 to `VALUE (*)(...)`. The C++ runtime works in the recorder (static
 constructors, containers, exceptions), except files, clocks, threads and
 random sources. An extconf's sources are what its Makefile links (`OBJS`),
-found on `VPATH` as make finds them.
+found on `VPATH` as make finds them. One that is missing and that the Makefile
+has a rule for (`depend`) is made while configuring.
 
 This executes opted-in native source, as building native source already does;
 it is not a security sandbox for untrusted C. The import check is a restricted

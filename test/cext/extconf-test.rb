@@ -119,6 +119,25 @@ Dir.mktmpdir('spinel-extconf-configure-') do |dir|
     previous ? ENV['SPIN_CEXT_RUBY'] = previous : ENV.delete('SPIN_CEXT_RUBY')
   end
 end
+# Sources that rules of the extension's own write (numo-narray's, in depend) are made while configuring.
+Dir.mktmpdir('spinel-extconf-generate-') do |dir|
+  root = File.join(dir, 'gem')
+  ext = File.join(root, 'ext/made')
+  FileUtils.mkdir_p(ext)
+  File.write(File.join(ext, 'extconf.rb'), "require 'mkmf'\n$objs = %w[made.o part.o]\ncreate_makefile('made')\n")
+  File.write(File.join(ext, 'made.c'), 'void Init_made(void) {}')
+  File.write(File.join(ext, 'part.rb'), "puts 'int part(void) { return 7; }'\n")
+  File.write(File.join(ext, 'depend'), "part.c: part.rb\n\truby $(srcdir)/part.rb > $@\n")
+  sources = CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc').fetch(0).fetch('sources')
+  raise 'a generated source was not made' unless sources.map { |path| File.basename(path) } == %w[made.c part.c] && File.read(sources[1]).include?('return 7')
+  File.write(File.join(ext, 'part.rb'), "abort 'no template'\n")
+  begin
+    CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc')
+    raise 'a failed rule was accepted'
+  rescue CextExtconf::Refusal => error
+    raise unless error.message.start_with?('make part.c failed') && error.message.include?('no template')
+  end
+end
 # A gem with ext/ in its load path requires the extension where make leaves it (digest-crc).
 Dir.mktmpdir('spinel-extconf-place-') do |root|
   FileUtils.mkdir_p(File.join(root, 'lib'))
