@@ -339,10 +339,25 @@ VALUE rb_int2big(intptr_t n) { return LL2NUM(n); }
 VALUE rb_uint2big(uintptr_t n) { return ULL2NUM(n); }
 VALUE rb_big_norm(VALUE v) { return v; }
 VALUE rb_str_to_inum(VALUE v, int base, int strict) {
+  if (!sp_cext_live) return sp_cext_value(sp_cext_str_to_inum(sp_cext_rbval(rb_str_to_str(v)), base, strict));
   if (!strict) return CALL1(v, "to_i", INT2FIX(base < 0 ? -base : base));
   return CALL2(rb_mKernel, "Integer", v, INT2FIX(base));
 }
-VALUE rb_cstr_to_inum(const char *s, int base, int strict) { return rb_str_to_inum(rb_utf8_str_new_cstr(s), base, strict); }
+/* (with a base of 0 or less CRuby, which has no length here, reads no prefix: 0x1f is 0, and 010 is 10) */
+VALUE rb_cstr_to_inum(const char *s, int base, int strict) {
+  if (base <= 0) {
+    base = base < -1 ? -base : 10;
+    const char *p = s;
+    while (ISSPACE((unsigned char)*p)) p++;
+    if (*p == '+' || *p == '-') p++;
+    const char mark = base == 16 ? 'x' : base == 10 ? 'd' : base == 8 ? 'o' : base == 2 ? 'b' : 0;
+    if (mark && *p == '0' && (p[1] | 0x20) == mark) {
+      if (strict) rb_raise(rb_eArgError, "invalid value for Integer(): %+"PRIsVALUE, rb_utf8_str_new_cstr(s));
+      return INT2FIX(0);
+    }
+  }
+  return rb_str_to_inum(rb_utf8_str_new_cstr(s), base, strict);
+}
 VALUE rb_cstr2inum(const char *s, int base) { return rb_cstr_to_inum(s, base, base == 2); }
 VALUE rb_dbl2big(double d) { return CALL0(DBL2NUM(d), "to_i"); }
 VALUE rb_big2str(VALUE v, int base) { return CALL1(v, "to_s", INT2NUM(base)); }

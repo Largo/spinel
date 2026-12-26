@@ -496,6 +496,12 @@ sp_RbVal sp_cext_integer_part(sp_RbVal v) {
     return sp_box_int(sp_bigint_to_int((sp_Bigint *)v.v.p));
   return v;
 }
+/* the Integer a String's text is, of any size: a Bignum is a value of its own for an extension in every overflow mode.
+   A negative base is the one of a text without a prefix, as Integer() takes it */
+sp_RbVal sp_cext_str_to_inum(sp_RbVal text, sp_int base, int strict) {
+  const char *s = sp_rbval_string_bytes(text);
+  return sp_str_to_i_promote(s, sp_int_negative_base(s, base), strict ? 1 : 0);
+}
 /* CRuby's T_* number for a value: an extension data class instance is
    T_DATA, an instance of a program class that inherits from a builtin answers
    as that builtin, a Struct's or a Data's T_STRUCT. */
