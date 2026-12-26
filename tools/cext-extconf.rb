@@ -200,9 +200,10 @@ module CextExtconf
     libs = libs.map { |word| word.start_with?('-L') ? '-L' + File.expand_path(word[2..], dir) : word.start_with?('-l') ? word : File.expand_path(word, dir) }
     libs = libs.uniq
     # A static archive takes what it needs from the libraries after it. mkmf names some ahead of it as well
-    # (hiredis-client's -lssl), which CRuby's own link flags keep and the linker's default drops.
+    # (hiredis-client's -lssl, and the libhiredis.a its libhiredis_ssl.a calls), which CRuby's own link flags keep and
+    # the linker's default drops; a shared object may also leave a function undefined that a program may not.
     last = libs.rindex { |word| word.end_with?('.a') }
-    libs += libs.first(last).select { |word| word.start_with?('-l') } if last
+    libs += libs.first(last).reject { |word| word.start_with?('-') }.concat(libs.first(last).select { |word| word.start_with?('-l') }) if last
     prefix = get.call('target_prefix').sub(/\A\//, '')
     feature = prefix.empty? ? name : prefix + '/' + name
     {'name' => name, 'init' => 'Init_' + name, 'sources' => sources, 'cflags' => flags.uniq, 'libs' => libs, 'require' => feature}

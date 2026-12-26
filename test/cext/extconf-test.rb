@@ -42,10 +42,11 @@ Dir.mktmpdir('spinel-extconf-test-') do |dir|
   File.write(makefile, File.read(makefile).sub('-Wall -lruby.4.0', '-Wall').sub('-l ruby.4.0', '$(LIBRUBYARG_SHARED)'))
   # A static archive finds what it needs in the libraries after it, so one named ahead of it comes again.
   plain = File.read(makefile)
-  File.write(makefile, plain.sub('LOCAL_LIBS = ', 'LOCAL_LIBS = -lneeded '))
+  File.write(makefile, plain.sub('LOCAL_LIBS = ', 'LOCAL_LIBS = -lneeded vendor/libfirst.a '))
   words = CextExtconf.recipe(makefile).fetch('libs')
+  needed = [File.join(dir, 'vendor/libfirst.a'), '-lneeded']
   archive = words.index(File.join(dir, 'vendor/libsample.a'))
-  raise 'a library ahead of a static archive was not repeated' unless words.first(archive).include?('-lneeded') && words.drop(archive).count('-lneeded') == 1 && words.count('-lssl') == 1
+  raise 'the libraries ahead of a static archive were not repeated' unless (needed - words.first(archive)).empty? && words.last(2) == needed && words.count('-lssl') == 1
   File.write(makefile, plain)
   # $objs (bcrypt): make links OBJS, building x86.o from x86.S, while SRCS names x86.c and every .c in the directory.
   File.write(File.join(dir, 'x86.S'), "\t.text\n")
