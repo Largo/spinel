@@ -492,6 +492,8 @@ void desugar_cext_decls(Compiler *c) {
     }
     int imported = nt->count;
     graft(c, site, &b, ext, slot, arity);
+    if (sp_streq(name, "__cext_constant_names"))
+      for (int j = imported; j < nt->count; j++) if (nt_kind(nt, j) == NK_StringNode) nt_node_set_int(nt, j, "cext_const_name", 1);
     if (sp_streq(name, "__cext_stub")) {
       nt_node_set_int(nt, site, "cext_extension", ext + 1);
       nt_node_set_int(nt, site, "cext_stub", c->n_cext_stubs);
@@ -519,6 +521,11 @@ void desugar_cext_decls(Compiler *c) {
 int cext_scope(const Compiler *c, int mi) {
   return c->n_cext_extensions && mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
     nt_int(c->nt, c->scopes[mi].def_node, "cext_extension", 0) != 0;
+}
+/* Is call id in a stub C calls Ruby through? */
+int cext_stub_call(Compiler *c, int id) {
+  const Scope *s = c->n_cext_stubs ? comp_scope_of(c, id) : NULL;
+  return s && s->def_node >= 0 && nt_int(c->nt, s->def_node, "cext_stub", 0) != 0;
 }
 /* The stub of a C method of fixed arity. Its body is the call and nothing
    else, and the call roots the arguments and the block for itself

@@ -6143,7 +6143,9 @@ static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
                     : k == NK_SymbolNode ? nt_str(nt, id, "value")
                     : (k == NK_ConstantReadNode || k == NK_ConstantPathNode) ? nt_str(nt, id, "name") : NULL;
       if (!t || !(t[0] >= 'A' && t[0] <= 'Z' || strstr(t, "::")) || arm_arg[id]) continue;
-      if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE) continue;
+      /* (and the names an extension's C holds, `__cext_constant_names`) */
+      if ((nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE) &&
+          !nt_int(nt, id, "cext_const_name", 0)) continue;
       for (const char *sg = t; *sg; ) {
         const char *e = strstr(sg, "::");
         size_t len = e ? (size_t)(e - sg) : strlen(sg);
@@ -6426,13 +6428,13 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     /* const_get on Object, or on a class or module (Object's names come last in its lookup), also reads the builtin top-level names (String,
        Comparable, ARGV, StandardError: comp_wellknown_const_at and
        is_builtin_toplevel_const) the program writes (cg_builtin_name_written),
-       for a call in the program's own files (json's reads the program's classes),
+       for a call in the program's own files (json's reads the program's classes) or a C extension's,
        each arm the read of the constant, as desugar_root_scoped_constants
        makes the literal form. ObjectSpace is left to the NameError: a call on
        its value is a compile-time refusal, and a method called on the result
        has an arm per builtin read. */
     else if (sp_streq(nm, "const_get") && !(rci >= 0 && class_below_object(c, rci)) && nrest == 0 &&
-             nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE) {
+             (nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE || cext_stub_call(c, id))) {
       int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
       int nb = 0; while (builtin_class_at(nb)) nb++;
       cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + nw + nb + 2));
