@@ -205,6 +205,25 @@ void emit_cext_to_int_routes(Compiler *c, Buf *b) {
   if (r) buf_printf(b, "sp_cext_rational_to_int = %s;\n", r);
   if (x) buf_printf(b, "sp_cext_complex_to_int = %s;\n", x);
 }
+/* Does Init, from site on, give a subclass of cn an allocator? */
+static int subclass_allocates(Compiler *c, int site, const char *cn, int depth) {
+  const NodeTable *nt = c->nt;
+  for (int id = site; depth < 8 && id < nt->count; id++) {
+    const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!name || !sp_streq(name, "__cext_class")) continue;
+    int n = 0; const int *av = nt_call_args(nt, id, &n);
+    if (n < 2 || !sp_streq(nt_str(nt, av[1], "content"), cn)) continue;
+    const char *sub = nt_str(nt, av[0], "content");
+    for (int a = id; a < nt->count; a++) {
+      const char *an = nt_kind(nt, a) == NK_CallNode ? nt_str(nt, a, "name") : NULL;
+      if (!an || !sp_streq(an, "__cext_allocator")) continue;
+      int m = 0; const int *aa = nt_call_args(nt, a, &m);
+      if (m > 0 && sp_streq(nt_str(nt, aa[0], "content"), sub)) return 1;
+    }
+    if (subclass_allocates(c, id, sub, depth + 1)) return 1;
+  }
+  return 0;
+}
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
@@ -317,11 +336,15 @@ void desugar_cext_decls(Compiler *c) {
           c->cext_classes[q].allocator = -2; c->cext_classes[q].extension = ext; found = 1;
         }
         if (!found) unsupported_feature(c, site, "C extension allocator needs a manifest class");
-        owner_open(c, site, &b, cn);
-        buf_printf(&b, "def self.allocate\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
-                       "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+        /* (Numo::DFloat < Numo::NArray has one: it would inherit these, and sp_cext_allocate raises for cn alone) */
+        if (subclass_allocates(c, site, cn, 0)) buf_puts(&b, "nil");
+        else {
+          owner_open(c, site, &b, cn);
+          buf_printf(&b, "def self.allocate\nraise TypeError, \"allocator undefined for %s\"\nend\n"
+                         "def self.new(*)\nraise TypeError, \"allocator undefined for %s\"\nend\n"
+                         "def dup\nraise TypeError, \"allocator undefined for %s\"\nend\n"
+                         "def clone(freeze: nil)\nraise TypeError, \"allocator undefined for %s\"\nend\nend\n", cn, cn, cn, cn);
+        }
       } else if (sp_streq(name, "__cext_undef_method")) {
         /* initialize / initialize_copy of a class without an allocator: new,
          * allocate, dup and clone raise before either could run, so their
@@ -330,7 +353,8 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn = text(c, site, av[0]), *mn = text(c, site, av[1]);
         int undefined_allocator = 0;
         for (int q = 0; q < c->n_cext_classes; q++)
-          if (sp_streq(c->cext_classes[q].path, cn) && c->cext_classes[q].allocator == -2) undefined_allocator = 1;
+          if (sp_streq(c->cext_classes[q].path, cn) && c->cext_classes[q].allocator == -2)
+            undefined_allocator = !subclass_allocates(c, site, cn, 0);
         if (undefined_allocator && (sp_streq(mn, "initialize") || sp_streq(mn, "initialize_copy"))) buf_puts(&b, "nil");
         else {
           owner_open(c, site, &b, cn);
@@ -582,7 +606,8 @@ static void lower_constant_stub(Compiler *c, int mi) {
     buf_printf(&body, "%s r == __cext_class_key(\"%s\")\n__cext_box(%s.const_get(", opened++ ? "elsif" : "if", cn, cn);
     symbol(&body, key); buf_puts(&body, "))\n");
   }
-  static const char *const core[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", NULL};
+  static const char *const core[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", "File",
+    "Process", "Math", "Encoding", "Enumerator", "Errno", "Thread", NULL};
   for (int i = 0; core[i]; i++) {
     buf_printf(&body, "%s r == %s\n__cext_box(%s.const_get(", opened++ ? "elsif" : "if", core[i], core[i]);
     symbol(&body, key); buf_puts(&body, "))\n");
@@ -713,7 +738,13 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
-    if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
+    /* (a builtin class that Init only looked up, Process::Status: it has a class value and no layout here) */
+    if (cid < 0 && cc->extension < 0 && builtin_class_known(cc->path)) continue;
+    if (cid < 0) {
+      static char said[256];
+      snprintf(said, sizeof said, "C extension class was not registered: %.200s", cc->path);
+      unsupported_feature(c, c->nt->root_id, said);
+    }
     /* -2: the allocator is undefined, so instances come only from
      * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */
     if (cc->allocator >= 0 || cc->allocator == -2) {
