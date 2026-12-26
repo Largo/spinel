@@ -58234,6 +58234,47 @@ int desugar_object_definers(Compiler *c) {
   free(par);
   return changed;
 }
+/* `def self.m` and `class << self; def m; end` on such an object, where the program or the file defers its refusals:
+   the statement is what is refused (feature_limit), and raises where it runs. Without a deferral the calls that would
+   reach the method are refused (refuse_self_singleton_calls). */
+int desugar_object_singletons(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, *par = NULL;
+  OdFacts f; memset(&f, 0, sizeof f);
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, q ? NK_SingletonClassNode : NK_DefNode, id) {
+      if (id >= n0) break;
+      int on = nt_ref(nt, id, q ? "expression" : "receiver"), defs = !q;
+      if (on < 0 || nt_kind(nt, on) != NK_SelfNode || !defer_refusals_at(c, id)) continue;
+      if (q) {
+        int nb = 0; const int *b = nt_arr(nt, nt_ref(nt, id, "body"), "body", &nb);
+        for (int k = 0; k < nb && !defs; k++) {
+          const char *cn = nt_kind(nt, b[k]) == NK_CallNode ? nt_str(nt, b[k], "name") : NULL;
+          defs = nt_kind(nt, b[k]) == NK_DefNode || (cn && (sp_streq(cn, "remove_method") || sp_streq(cn, "undef_method")));
+        }
+      }
+      if (!defs) continue;
+      if (!par) {
+        par = an_build_parent_index(nt, n0);
+        if (!par) break;
+        f.nt = nt; f.par = par; f.n0 = n0; f.own_new = od_binds_name(nt, n0, "new");
+        od_read_classes(&f);
+      }
+      if (!od_self_is_object(&f, id)) continue;
+      int base = nt->count;
+      int ua[2] = { od_top_const(nt, "NotImplementedError"), ast_str(nt, "spinel: a singleton method on the self of an object") };
+      int args = ast_args(nt, ua, 2);
+      for (int j = base; j < nt->count; j++) nt_copy_loc(nt, j, id);
+      nt_node_reset_keep_loc(nt, id, "CallNode");
+      nt_node_set_str(nt, id, "name", "raise");
+      nt_node_set_ref(nt, id, "arguments", args);
+      nt_node_set_int(nt, id, "object_singleton", 1);
+      changed = 1;
+    }
+  od_facts_free(&f);
+  free(par);
+  return changed;
+}
 /* May the literal block of a call of nm become a stored one: `proc { }`, or a call of a method of the program
    that keeps its block? A builtin iterator's or a define_method's does not. */
 static int hd_keeps_block(HdCtx *h, const char *nm) {
