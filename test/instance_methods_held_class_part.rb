@@ -67,3 +67,41 @@ class Undone
 end
 $k = Undone
 p told?([:three, :two])
+
+module Extra
+  def extra = 1
+end
+class OwnInclude
+  def self.include(m)
+    $k = self
+    p told?([:one])
+  end
+  def one = 1
+  include Extra
+  def two = 2
+end
+p told?([:one, :two])
+
+class OwnPrivate
+  def self.private(*)
+    $k = self
+    p told?([:one])
+  end
+  def one = 1
+  private :one
+  def two = 2
+end
+p told?([:one, :two])
+
+# a builtin is there before the program reopens it
+$k = [Comparable, StandardError, 3][ARGV.size + 1]
+def added?(want)
+  $k.instance_methods(false).include?(:added_later) == want
+rescue NotImplementedError
+  true
+end
+p added?(false)
+class StandardError
+  def added_later = 1
+end
+p added?(true)

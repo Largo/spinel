@@ -21376,7 +21376,7 @@ static int lr_body_stmt_plain(Compiler *c, const int *sts, int i, int d) {
   if (attr || (nm && visibility_of_name(nm) > BVIS_MODULE_FUNCTION)) {
     if (lr_defines(c->lrec, nm) || an_user_defines_method(c, "method_added")) return 0;
     for (int j = 0; j < n; j++) {
-      if (nt_kind(nt, av[j]) == NK_DefNode && !attr) continue;
+      if (nt_kind(nt, av[j]) == NK_DefNode && nt_ref(nt, av[j], "receiver") < 0 && !attr) continue;
       const char *of = nt_kind(nt, av[j]) == NK_SymbolNode ? vis_arg_name(nt, av[j]) : NULL;
       int there = of && attr;   /* (a visibility word on a name: one a def ahead of it made) */
       for (int k = 0; of && k < i && !there; k++) {
@@ -21387,7 +21387,8 @@ static int lr_body_stmt_plain(Compiler *c, const int *sts, int i, int d) {
     }
     return 1;
   }
-  if (!lr_body_quiet_stmt(c, st)) return 0;
+  const char *mix = nt_str(nt, st, "name");
+  if (!mix || lr_defines(c->lrec, mix) || !lr_body_quiet_stmt(c, st)) return 0;   /* (a program's own `def self.include` runs) */
   for (int j = 0; j < n; j++) if (!lr_module_there_at(c, const_node_class_index(c, av[j]), d)) return 0;
   return 1;
 }
@@ -21401,7 +21402,7 @@ int elab_class_whole_held(Compiler *c, int cls, int id) {
   const NodeTable *nt = c->nt;
   const LrClass *kc = r->recorded && !g_require_unread && !r->names_any && !r->nanon && cls >= 0 && cls < c->nclasses ? lr_class(r, cls) : NULL;
   int d = kc && kc->nopen == 1 ? kc->open[0].node : -1, n = 0, np;
-  if (d < 0 || nt_kind(nt, d) != NK_ClassNode) return 0;
+  if (d < 0 || nt_kind(nt, d) != NK_ClassNode || lr_header_builtin(r, d)) return 0;   /* (a builtin is there, and held, before its reopening) */
   int sup = nt_ref(nt, d, "superclass"), body = nt_ref(nt, d, "body");
   if ((sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) || an_user_defines_method(c, "inherited")) return 0;
   if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
