@@ -3,7 +3,7 @@
 #
 # Usage: ruby native_link.rb SPINEL THREADS FFI
 #
-# A package binds a C function with native_func. The function is in the
+# A package, or a file of the builtins, binds a C function with native_func. The function is in the
 # runtime archive or in the object of the package (native_obj). Fluxpinel finds
 # it with dlsym when the program calls it. The script prints:
 #
@@ -20,7 +20,7 @@ abort "usage: ruby native_link.rb SPINEL THREADS FFI" unless ffi
 objs = []
 libs = []
 syms = []
-Dir.glob("#{spinel}/packages/**/*.rb").sort.each do |rb|
+(Dir.glob("#{spinel}/packages/**/*.rb") + Dir.glob("#{spinel}/builtins/*.rb")).sort.each do |rb|
   next if rb.include?("/test/")
   pkg = rb.delete_prefix("#{spinel}/packages/").split("/").first
   next if ffi == "0" && %w[ffi fiddle].include?(pkg)

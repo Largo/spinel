@@ -589,6 +589,7 @@ static bool fx_ran_stays_all(const pm_node_t *n, void *data) {
 /* Frees one node, whose children are gone. */
 static void fx_ran_free(pm_node_t *n) {
 #define LIST(type, field) pm_node_list_free(&((type *)n)->field)
+  if (PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE) || PM_NODE_TYPE_P(n, PM_WHILE_NODE) || PM_NODE_TYPE_P(n, PM_UNTIL_NODE)) fx_bc_free(n);
   switch (PM_NODE_TYPE(n)) {
     case PM_ARGUMENTS_NODE: LIST(pm_arguments_node_t, arguments); break;
     case PM_ARRAY_NODE: LIST(pm_array_node_t, elements); break;

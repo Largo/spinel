@@ -1,0 +1,332 @@
+["UTF-16LE", :out, ["a<b>\r\n\u00E9 \u3042\u6F22\u5B57\uFF76\uFF9E\u0416 \u{1F600}'\"&\n", []]]
+["UTF-16LE", :pieces, ["a\x00<\x00b\x00>\x00\r\x00", "\r\x00\n\x00\xE9\x00 \x00", "B0\"o", "W[", "v\xFF\x9E\xFF", "\x16\x04 \x00", "=\xD8\x00\xDE'\x00\"\x00&\x00\r\x00\n\x00"], ""]
+["UTF-16LE", :xml, "\"\x00a\x00&\x00l\x00t\x00;\x00b\x00&\x00g\x00t\x00;\x00\r\x00\n\x00\xE9\x00 \x00B0\"oW[v\xFF\x9E\xFF\x16\x04 \x00=\xD8\x00\xDE&\x00a\x00p\x00o\x00s\x00;\x00&\x00q\x00u\x00o\x00t\x00;\x00&\x00a\x00m\x00p\x00;\x00\n\x00", "\"\x00"]
+["UTF-16LE", :insert, nil, :finished, "b\x00\n\x00<\x00a\x00", nil, ""]
+["UTF-16LE", :in, ["a<b>\r\né あ漢字ｶﾞЖ 😀'\"&\n", []]]
+["UTF-16LE", :back, ["a", "<b", ">", "\n", "é", " あ", "漢", "字ｶ", "ﾞ", "Ж ", "", "😀'", "\"", "&\n"], ""]
+["UTF-16LE", :bad, ["\uFF61\uE380?", [[:incomplete_input, "UTF-16LE", "UTF-8", "a", ""]]]]
+["UTF-16BE", :out, ["a<b>\r\n\u00E9 \u3042\u6F22\u5B57\uFF76\uFF9E\u0416 \u{1F600}'\"&\n", []]]
+["UTF-16BE", :pieces, ["\x00a\x00<\x00b\x00>\x00\r", "\x00\r\x00\n\x00\xE9\x00 ", "0Bo\"", "[W", "\xFFv\xFF\x9E", "\x04\x16\x00 ", "\xD8=\xDE\x00\x00'\x00\"\x00&\x00\r\x00\n"], ""]
+["UTF-16BE", :xml, "\x00\"\x00a\x00&\x00l\x00t\x00;\x00b\x00&\x00g\x00t\x00;\x00\r\x00\n\x00\xE9\x00 0Bo\"[W\xFFv\xFF\x9E\x04\x16\x00 \xD8=\xDE\x00\x00&\x00a\x00p\x00o\x00s\x00;\x00&\x00q\x00u\x00o\x00t\x00;\x00&\x00a\x00m\x00p\x00;\x00\n", "\x00\""]
+["UTF-16BE", :insert, nil, :finished, "\x00b\x00\n\x00<\x00a", nil, ""]
+["UTF-16BE", :in, ["a<b>\r\né あ漢字ｶﾞЖ 😀'\"&\n", []]]
+["UTF-16BE", :back, ["a", "<b", ">", "\n", "é", " あ", "漢", "字ｶ", "ﾞ", "Ж ", "", "😀'", "\"", "&\n"], ""]
+["UTF-16BE", :bad, ["懿胣?", [[:incomplete_input, "UTF-16BE", "UTF-8", "a", ""]]]]
+["UTF-16", :out, ["\xFE\xFF\x00\x61\x00\x3C\x00\x62\x00\x3E\x00\r\x00\n\x00\xE9\x00\x20\x30\x42\x6F\x22\x5B\x57\xFF\x76\xFF\x9E\x04\x16\x00\x20\xD8\x3D\xDE\x00\x00\x27\x00\x22\x00\x26\x00\n", []]]
+["UTF-16", :pieces, ["\xFE\xFF\x00a\x00<\x00b\x00>\x00\r", "\x00\r\x00\n\x00\xE9\x00 ", "0Bo\"", "[W", "\xFFv\xFF\x9E", "\x04\x16\x00 ", "\xD8=\xDE\x00\x00'\x00\"\x00&\x00\r\x00\n"], ""]
+["UTF-16", :xml, "\xFE\xFF\x00\"\x00a\x00&\x00l\x00t\x00;\x00b\x00&\x00g\x00t\x00;\x00\r\x00\n\x00\xE9\x00 0Bo\"[W\xFFv\xFF\x9E\x04\x16\x00 \xD8=\xDE\x00\x00&\x00a\x00p\x00o\x00s\x00;\x00&\x00q\x00u\x00o\x00t\x00;\x00&\x00a\x00m\x00p\x00;\x00\n", "\x00\""]
+["UTF-16", :insert, nil, :finished, "\xFE\xFF\x00b\x00\n\x00<\x00a", nil, ""]
+["UTF-16", :in, ["a<b>\r\né あ漢字ｶﾞЖ 😀'\"&\n", []]]
+["UTF-16", :back, ["", "a<", "b", ">", "\n", "é ", "あ", "漢字", "ｶ", "ﾞЖ", " ", "😀", "'", "\"&", "\n"], ""]
+["UTF-16", :bad, ["???", [[:invalid_byte_sequence, "UTF-16", "UTF-8", "a\xFF", ""], [:invalid_byte_sequence, "UTF-16", "UTF-8", "\x80\xE3", ""], [:incomplete_input, "UTF-16", "UTF-8", "a", ""]]]]
+["UTF-32LE", :out, ["a<b>\r\n\u00E9 \u3042\u6F22\u5B57\uFF76\uFF9E\u0416 \u{1F600}'\"&\n", []]]
+["UTF-32LE", :pieces, ["a\x00\x00\x00<\x00\x00\x00b\x00\x00\x00>\x00\x00\x00\r\x00\x00\x00", "\r\x00\x00\x00\n\x00\x00\x00\xE9\x00\x00\x00 \x00\x00\x00", "B0\x00\x00\"o\x00\x00", "W[\x00\x00", "v\xFF\x00\x00\x9E\xFF\x00\x00", "\x16\x04\x00\x00 \x00\x00\x00", "\x00\xF6\x01\x00'\x00\x00\x00\"\x00\x00\x00&\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00"], ""]
+["UTF-32LE", :xml, "\"\x00\x00\x00a\x00\x00\x00&\x00\x00\x00l\x00\x00\x00t\x00\x00\x00;\x00\x00\x00b\x00\x00\x00&\x00\x00\x00g\x00\x00\x00t\x00\x00\x00;\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00\xE9\x00\x00\x00 \x00\x00\x00B0\x00\x00\"o\x00\x00W[\x00\x00v\xFF\x00\x00\x9E\xFF\x00\x00\x16\x04\x00\x00 \x00\x00\x00\x00\xF6\x01\x00&\x00\x00\x00a\x00\x00\x00p\x00\x00\x00o\x00\x00\x00s\x00\x00\x00;\x00\x00\x00&\x00\x00\x00q\x00\x00\x00u\x00\x00\x00o\x00\x00\x00t\x00\x00\x00;\x00\x00\x00&\x00\x00\x00a\x00\x00\x00m\x00\x00\x00p\x00\x00\x00;\x00\x00\x00\n\x00\x00\x00", "\"\x00\x00\x00"]
+["UTF-32LE", :insert, nil, :finished, "b\x00\x00\x00\n\x00\x00\x00<\x00\x00\x00a\x00\x00\x00", nil, ""]
+["UTF-32LE", :in, ["a<b>\r\né あ漢字ｶﾞЖ 😀'\"&\n", []]]
+["UTF-32LE", :back, ["", "a", "<", "b", "", ">", "", "\n", "", "é", " ", "あ", "", "漢", "字", "ｶ", "", "ﾞ", "Ж", " ", "", "😀", "'", "\"", "", "&", "\n"], ""]
+["UTF-32LE", :bad, ["??", [[:invalid_byte_sequence, "UTF-32LE", "UTF-8", "a\xFF\x80\xE3", ""], [:incomplete_input, "UTF-32LE", "UTF-8", "a", ""]]]]
+["UTF-32", :out, ["\x00\x00\xFE\xFF\x00\x00\x00\x61\x00\x00\x00\x3C\x00\x00\x00\x62\x00\x00\x00\x3E\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00\xE9\x00\x00\x00\x20\x00\x00\x30\x42\x00\x00\x6F\x22\x00\x00\x5B\x57\x00\x00\xFF\x76\x00\x00\xFF\x9E\x00\x00\x04\x16\x00\x00\x00\x20\x00\x01\xF6\x00\x00\x00\x00\x27\x00\x00\x00\x22\x00\x00\x00\x26\x00\x00\x00\n", []]]
+["UTF-32", :pieces, ["\x00\x00\xFE\xFF\x00\x00\x00a\x00\x00\x00<\x00\x00\x00b\x00\x00\x00>\x00\x00\x00\r", "\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00\xE9\x00\x00\x00 ", "\x00\x000B\x00\x00o\"", "\x00\x00[W", "\x00\x00\xFFv\x00\x00\xFF\x9E", "\x00\x00\x04\x16\x00\x00\x00 ", "\x00\x01\xF6\x00\x00\x00\x00'\x00\x00\x00\"\x00\x00\x00&\x00\x00\x00\r\x00\x00\x00\n"], ""]
+["UTF-32", :xml, "\x00\x00\xFE\xFF\x00\x00\x00\"\x00\x00\x00a\x00\x00\x00&\x00\x00\x00l\x00\x00\x00t\x00\x00\x00;\x00\x00\x00b\x00\x00\x00&\x00\x00\x00g\x00\x00\x00t\x00\x00\x00;\x00\x00\x00\r\x00\x00\x00\n\x00\x00\x00\xE9\x00\x00\x00 \x00\x000B\x00\x00o\"\x00\x00[W\x00\x00\xFFv\x00\x00\xFF\x9E\x00\x00\x04\x16\x00\x00\x00 \x00\x01\xF6\x00\x00\x00\x00&\x00\x00\x00a\x00\x00\x00p\x00\x00\x00o\x00\x00\x00s\x00\x00\x00;\x00\x00\x00&\x00\x00\x00q\x00\x00\x00u\x00\x00\x00o\x00\x00\x00t\x00\x00\x00;\x00\x00\x00&\x00\x00\x00a\x00\x00\x00m\x00\x00\x00p\x00\x00\x00;\x00\x00\x00\n", "\x00\x00\x00\""]
+["UTF-32", :insert, nil, :finished, "\x00\x00\xFE\xFF\x00\x00\x00b\x00\x00\x00\n\x00\x00\x00<\x00\x00\x00a", nil, ""]
+["UTF-32", :in, ["a<b>\r\né あ漢字ｶﾞЖ 😀'\"&\n", []]]
+["UTF-32", :back, ["", "", "a", "<", "", "b", ">", "", "", "\n", "é", " ", "", "あ", "漢", "字", "", "ｶ", "ﾞ", "Ж", "", " ", "😀", "'", "", "\"", "&", "\n"], ""]
+["UTF-32", :bad, ["??", [[:invalid_byte_sequence, "UTF-32", "UTF-8", "a\xFF\x80\xE3", ""], [:incomplete_input, "UTF-32", "UTF-8", "a", ""]]]]
+["ISO-8859-1", :out, ["a<b>\r\n\xE9 ?????? ?'\"&\n", [[:undefined_conversion, "UTF-8", "ISO-8859-1", "\xE3\x81\x82", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xE6\xBC\xA2", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xE5\xAD\x97", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xD0\x96", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xF0\x9F\x98\x80", ""]]]]
+["ISO-8859-1", :pieces, ["a<b>\r", "\r\n\xE9 ", "??", "?", "??", "? ", "?'\"&\r\n"], ""]
+["ISO-8859-1", :xml, "\"a&lt;b&gt;\r\n\xE9 &#x3042;&#x6F22;&#x5B57;&#xFF76;&#xFF9E;&#x416; &#x1F600;&apos;&quot;&amp;\n", "\""]
+["ISO-8859-1", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["ISO-8859-1", :in, ["a<b>\r\né ?????? ?'\"&\n", []]]
+["ISO-8859-1", :back, ["a<b", ">\n", "é ?", "???", "?? ", "?'\"", "&\n"], ""]
+["ISO-8859-1", :bad, ["a\u00FF\u0080\u00E3a", []]]
+["ISO-8859-15", :out, ["a<b>\r\n\xE9 ?????? ?'\"&\n", [[:undefined_conversion, "UTF-8", "ISO-8859-15", "\xE3\x81\x82", ""], [:undefined_conversion, "UTF-8", "ISO-8859-15", "\xE6\xBC\xA2", ""], [:undefined_conversion, "UTF-8", "ISO-8859-15", "\xE5\xAD\x97", ""], [:undefined_conversion, "UTF-8", "ISO-8859-15", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "ISO-8859-15", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "ISO-8859-15", "\xD0\x96", ""], [:undefined_conversion, "UTF-8", "ISO-8859-15", "\xF0\x9F\x98\x80", ""]]]]
+["ISO-8859-15", :pieces, ["a<b>\r", "\r\n\xE9 ", "??", "?", "??", "? ", "?'\"&\r\n"], ""]
+["ISO-8859-15", :xml, "\"a&lt;b&gt;\r\n\xE9 &#x3042;&#x6F22;&#x5B57;&#xFF76;&#xFF9E;&#x416; &#x1F600;&apos;&quot;&amp;\n", "\""]
+["ISO-8859-15", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["ISO-8859-15", :in, ["a<b>\r\né ?????? ?'\"&\n", []]]
+["ISO-8859-15", :back, ["a<b", ">\n", "é ?", "???", "?? ", "?'\"", "&\n"], ""]
+["ISO-8859-15", :bad, ["a\u00FF\u0080\u00E3a", []]]
+["Windows-1252", :out, ["a<b>\r\n\xE9 ?????? ?'\"&\n", [[:undefined_conversion, "UTF-8", "WINDOWS-1252", "\xE3\x81\x82", ""], [:undefined_conversion, "UTF-8", "WINDOWS-1252", "\xE6\xBC\xA2", ""], [:undefined_conversion, "UTF-8", "WINDOWS-1252", "\xE5\xAD\x97", ""], [:undefined_conversion, "UTF-8", "WINDOWS-1252", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "WINDOWS-1252", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "WINDOWS-1252", "\xD0\x96", ""], [:undefined_conversion, "UTF-8", "WINDOWS-1252", "\xF0\x9F\x98\x80", ""]]]]
+["Windows-1252", :pieces, ["a<b>\r", "\r\n\xE9 ", "??", "?", "??", "? ", "?'\"&\r\n"], ""]
+["Windows-1252", :xml, "\"a&lt;b&gt;\r\n\xE9 &#x3042;&#x6F22;&#x5B57;&#xFF76;&#xFF9E;&#x416; &#x1F600;&apos;&quot;&amp;\n", "\""]
+["Windows-1252", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["Windows-1252", :in, ["a<b>\r\né ?????? ?'\"&\n", []]]
+["Windows-1252", :back, ["a<b", ">\n", "é ?", "???", "?? ", "?'\"", "&\n"], ""]
+["Windows-1252", :bad, ["a\u00FF\u20AC\u00E3a", []]]
+["KOI8-R", :out, ["a<b>\r\n? ?????\xF6 ?'\"&\n", [[:undefined_conversion, "UTF-8", "KOI8-R", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "KOI8-R", "\xE3\x81\x82", ""], [:undefined_conversion, "UTF-8", "KOI8-R", "\xE6\xBC\xA2", ""], [:undefined_conversion, "UTF-8", "KOI8-R", "\xE5\xAD\x97", ""], [:undefined_conversion, "UTF-8", "KOI8-R", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "KOI8-R", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "KOI8-R", "\xF0\x9F\x98\x80", ""]]]]
+["KOI8-R", :pieces, ["a<b>\r", "\r\n? ", "??", "?", "??", "\xF6 ", "?'\"&\r\n"], ""]
+["KOI8-R", :xml, "\"a&lt;b&gt;\r\n&#xE9; &#x3042;&#x6F22;&#x5B57;&#xFF76;&#xFF9E;\xF6 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["KOI8-R", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["KOI8-R", :in, ["a<b>\r\n? ?????Ж ?'\"&\n", []]]
+["KOI8-R", :back, ["a<b", ">\n", "? ?", "???", "?Ж ", "?'\"", "&\n"], ""]
+["KOI8-R", :bad, ["a\u042A\u2500\u0426a", []]]
+["IBM437", :out, ["a<b>\r\n\x82 ?????? ?'\"&\n", [[:undefined_conversion, "UTF-8", "IBM437", "\xE3\x81\x82", ""], [:undefined_conversion, "UTF-8", "IBM437", "\xE6\xBC\xA2", ""], [:undefined_conversion, "UTF-8", "IBM437", "\xE5\xAD\x97", ""], [:undefined_conversion, "UTF-8", "IBM437", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "IBM437", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "IBM437", "\xD0\x96", ""], [:undefined_conversion, "UTF-8", "IBM437", "\xF0\x9F\x98\x80", ""]]]]
+["IBM437", :pieces, ["a<b>\r", "\r\n\x82 ", "??", "?", "??", "? ", "?'\"&\r\n"], ""]
+["IBM437", :xml, "\"a&lt;b&gt;\r\n\x82 &#x3042;&#x6F22;&#x5B57;&#xFF76;&#xFF9E;&#x416; &#x1F600;&apos;&quot;&amp;\n", "\""]
+["IBM437", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["IBM437", :in, ["a<b>\r\né ?????? ?'\"&\n", []]]
+["IBM437", :back, ["a<b", ">\n", "é ?", "???", "?? ", "?'\"", "&\n"], ""]
+["IBM437", :bad, ["a\u00A0\u00C7\u03C0a", []]]
+["IBM037", :out, ["\x81\x4C\x82\x6E\r\x25\x51\x40\x6F\x6F\x6F\x6F\x6F\x6F\x40\x6F\x7D\x7F\x50\x25", [[:undefined_conversion, "UTF-8", "ISO-8859-1", "\xE3\x81\x82", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xE6\xBC\xA2", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xE5\xAD\x97", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xD0\x96", ""], [:undefined_conversion, "UTF-8", "ISO-8859-1", "\xF0\x9F\x98\x80", ""]]]]
+["IBM037", :pieces, ["\x81L\x82n\r", "\r%Q@", "oo", "o", "oo", "o@", "o}\x7FP\r%"], ""]
+["IBM037", :xml, "\x7F\x81P\x93\xA3^\x82P\x87\xA3^\r%Q@P{\xA7\xF3\xF0\xF4\xF2^P{\xA7\xF6\xC6\xF2\xF2^P{\xA7\xF5\xC2\xF5\xF7^P{\xA7\xC6\xC6\xF7\xF6^P{\xA7\xC6\xC6\xF9\xC5^P{\xA7\xF4\xF1\xF6^@P{\xA7\xF1\xC6\xF6\xF0\xF0^P\x81\x97\x96\xA2^P\x98\xA4\x96\xA3^P\x81\x94\x97^%", "\x7F"]
+["IBM037", :insert, nil, :finished, "\x82%L\x81", nil, ""]
+["IBM037", :in, ["a<b>\r\né ?????? ?'\"&\n", []]]
+["IBM037", :back, ["a<b", ">\n", "é ?", "???", "?? ", "?'\"", "&\n"], ""]
+["IBM037", :bad, ["/\u009F\u00D8T/", []]]
+["EUC-JP", :out, ["a<b>\r\n\x{8FABB1} \x{A4A2}\x{B4C1}\x{BBFA}\x{8EB6}\x{8EDE}\x{A7A8} ?'\"&\n", [[:undefined_conversion, "UTF-8", "EUC-JP", "\xF0\x9F\x98\x80", ""]]]]
+["EUC-JP", :pieces, ["a<b>\r", "\r\n\x8F\xAB\xB1 ", "\xA4\xA2\xB4\xC1", "\xBB\xFA", "\x8E\xB6\x8E\xDE", "\xA7\xA8 ", "?'\"&\r\n"], ""]
+["EUC-JP", :xml, "\"a&lt;b&gt;\r\n\x8F\xAB\xB1 \xA4\xA2\xB4\xC1\xBB\xFA\x8E\xB6\x8E\xDE\xA7\xA8 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["EUC-JP", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["EUC-JP", :in, ["a<b>\r\né あ漢字ｶﾞЖ ?'\"&\n", []]]
+["EUC-JP", :back, ["a<b", ">\n", "é", " あ", "漢", "字ｶ", "ﾞ", "Ж ?", "'\"&", "\n"], ""]
+["EUC-JP", :bad, ["a???a", [[:invalid_byte_sequence, "EUC-JP", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "EUC-JP", "UTF-8", "\x80", ""], [:invalid_byte_sequence, "EUC-JP", "UTF-8", "\xE3", "a"]]]]
+["Shift_JIS", :out, ["a<b>\r\n? \x{82A0}\x{8ABF}\x{8E9A}\xB6\xDE\x{8447} ?'\"&\n", [[:undefined_conversion, "UTF-8", "Shift_JIS", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "Shift_JIS", "\xF0\x9F\x98\x80", ""]]]]
+["Shift_JIS", :pieces, ["a<b>\r", "\r\n? ", "\x82\xA0\x8A\xBF", "\x8E\x9A", "\xB6\xDE", "\x84G ", "?'\"&\r\n"], ""]
+["Shift_JIS", :xml, "\"a&lt;b&gt;\r\n&#xE9; \x82\xA0\x8A\xBF\x8E\x9A\xB6\xDE\x84G &#x1F600;&apos;&quot;&amp;\n", "\""]
+["Shift_JIS", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["Shift_JIS", :in, ["a<b>\r\n? あ漢字ｶﾞЖ ?'\"&\n", []]]
+["Shift_JIS", :back, ["a<b", ">\n", "? ", "あ漢", "字ｶ", "ﾞЖ", " ?'", "\"&\n"], ""]
+["Shift_JIS", :bad, ["a??\u7DA2", [[:invalid_byte_sequence, "Shift_JIS", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "Shift_JIS", "UTF-8", "\x80", ""]]]]
+["Windows-31J", :out, ["a<b>\r\n? \x{82A0}\x{8ABF}\x{8E9A}\xB6\xDE\x{8447} ?'\"&\n", [[:undefined_conversion, "UTF-8", "Windows-31J", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "Windows-31J", "\xF0\x9F\x98\x80", ""]]]]
+["Windows-31J", :pieces, ["a<b>\r", "\r\n? ", "\x82\xA0\x8A\xBF", "\x8E\x9A", "\xB6\xDE", "\x84G ", "?'\"&\r\n"], ""]
+["Windows-31J", :xml, "\"a&lt;b&gt;\r\n&#xE9; \x82\xA0\x8A\xBF\x8E\x9A\xB6\xDE\x84G &#x1F600;&apos;&quot;&amp;\n", "\""]
+["Windows-31J", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["Windows-31J", :in, ["a<b>\r\n? あ漢字ｶﾞЖ ?'\"&\n", []]]
+["Windows-31J", :back, ["a<b", ">\n", "? ", "あ漢", "字ｶ", "ﾞЖ", " ?'", "\"&\n"], ""]
+["Windows-31J", :bad, ["a??\u7DA2", [[:invalid_byte_sequence, "Windows-31J", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "Windows-31J", "UTF-8", "\x80", ""]]]]
+["ISO-2022-JP", :out, ["\x61\x3C\x62\x3E\r\n\x3F\x20\e\x24\x42\x24\x22\x34\x41\x3B\x7A\e\x28\x42\x3F\x3F\e\x24\x42\x27\x28\e\x28\x42\x20\x3F\x27\x22\x26\n", [[:undefined_conversion, "EUC-JP", "stateless-ISO-2022-JP", "\x8F\xAB\xB1", ""], [:undefined_conversion, "EUC-JP", "stateless-ISO-2022-JP", "\x8E\xB6", ""], [:undefined_conversion, "EUC-JP", "stateless-ISO-2022-JP", "\x8E\xDE", ""], [:undefined_conversion, "UTF-8", "EUC-JP", "\xF0\x9F\x98\x80", ""]]]]
+["ISO-2022-JP", :pieces, ["a<b>\r", "\r\n? ", "\e$B$\"4A", ";z", "\e(B??", "\e$B'(\e(B ", "?'\"&\r\n"], ""]
+["ISO-2022-JP", :xml, "\"a&lt;b&gt;\r\n&#xE9; \e$B$\"4A;z\e(B&#xFF76;&#xFF9E;\e$B'(\e(B &#x1F600;&apos;&quot;&amp;\n", "\""]
+["ISO-2022-JP", :insert, nil, :finished, "b\n<a", nil, ""]
+["ISO-2022-JP", :in, ["a<b>\r\n? あ漢字??Ж ?'\"&\n", []]]
+["ISO-2022-JP", :back, ["a<b", ">\n", "? ", "", "あ漢", "字", "?", "?", "Ж", "", " ?'", "\"&\n"], ""]
+["ISO-2022-JP", :bad, ["a???a", [[:invalid_byte_sequence, "ISO-2022-JP", "stateless-ISO-2022-JP", "\xFF", ""], [:invalid_byte_sequence, "ISO-2022-JP", "stateless-ISO-2022-JP", "\x80", ""], [:invalid_byte_sequence, "ISO-2022-JP", "stateless-ISO-2022-JP", "\xE3", ""]]]]
+["CP50220", :out, ["\x61\x3C\x62\x3E\r\n\x3F\x20\e\x24\x42\x24\x22\x34\x41\x3B\x7A\x25\x2C\x27\x28\e\x28\x42\x20\x3F\x27\x22\x26\n", [[:undefined_conversion, "UTF-8", "CP51932", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "CP51932", "\xF0\x9F\x98\x80", ""]]]]
+["CP50220", :pieces, ["a<b>\r", "\r\n? ", "\e$B$\"4A", ";z", "%,", "'(\e(B ", "?'\"&\r\n"], ""]
+["CP50220", :xml, "\"a&lt;b&gt;\r\n&#xE9; \e$B$\"4A;z%,'(\e(B &#x1F600;&apos;&quot;&amp;\n", "\""]
+["CP50220", :insert, nil, :finished, "b\n<a", nil, ""]
+["CP50220", :in, ["a<b>\r\n? あ漢字ガЖ ?'\"&\n", []]]
+["CP50220", :back, ["a<b", ">\n", "? ", "", "あ漢", "字", "ガЖ", "", " ?'", "\"&\n"], ""]
+["CP50220", :bad, ["a???a", [[:invalid_byte_sequence, "CP50220", "cp51932", "\xFF", ""], [:invalid_byte_sequence, "CP51932", "UTF-8", "\x80", ""], [:invalid_byte_sequence, "CP50220", "cp51932", "\xE3", ""]]]]
+["CP50221", :out, ["\x61\x3C\x62\x3E\r\n\x3F\x20\e\x24\x42\x24\x22\x34\x41\x3B\x7A\e\x28\x49\x36\x5E\e\x24\x42\x27\x28\e\x28\x42\x20\x3F\x27\x22\x26\n", [[:undefined_conversion, "UTF-8", "CP51932", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "CP51932", "\xF0\x9F\x98\x80", ""]]]]
+["CP50221", :pieces, ["a<b>\r", "\r\n? ", "\e$B$\"4A", ";z", "\e(I6^", "\e$B'(\e(B ", "?'\"&\r\n"], ""]
+["CP50221", :xml, "\"a&lt;b&gt;\r\n&#xE9; \e$B$\"4A;z\e(I6^\e$B'(\e(B &#x1F600;&apos;&quot;&amp;\n", "\""]
+["CP50221", :insert, nil, :finished, "b\n<a", nil, ""]
+["CP50221", :in, ["a<b>\r\n? あ漢字ｶﾞЖ ?'\"&\n", []]]
+["CP50221", :back, ["a<b", ">\n", "? ", "", "あ漢", "字", "ｶ", "ﾞ", "Ж", "", " ?'", "\"&\n"], ""]
+["CP50221", :bad, ["a???a", [[:invalid_byte_sequence, "CP50221", "cp51932", "\xFF", ""], [:invalid_byte_sequence, "CP51932", "UTF-8", "\x80", ""], [:invalid_byte_sequence, "CP50221", "cp51932", "\xE3", ""]]]]
+["CP51932", :out, ["a<b>\r\n? \x{A4A2}\x{B4C1}\x{BBFA}\x{8EB6}\x{8EDE}\x{A7A8} ?'\"&\n", [[:undefined_conversion, "UTF-8", "CP51932", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "CP51932", "\xF0\x9F\x98\x80", ""]]]]
+["CP51932", :pieces, ["a<b>\r", "\r\n? ", "\xA4\xA2\xB4\xC1", "\xBB\xFA", "\x8E\xB6\x8E\xDE", "\xA7\xA8 ", "?'\"&\r\n"], ""]
+["CP51932", :xml, "\"a&lt;b&gt;\r\n&#xE9; \xA4\xA2\xB4\xC1\xBB\xFA\x8E\xB6\x8E\xDE\xA7\xA8 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["CP51932", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["CP51932", :in, ["a<b>\r\n? あ漢字ｶﾞЖ ?'\"&\n", []]]
+["CP51932", :back, ["a<b", ">\n", "? ", "あ漢", "字", "ｶﾞ", "Ж ", "?'\"", "&\n"], ""]
+["CP51932", :bad, ["a???a", [[:invalid_byte_sequence, "CP51932", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "CP51932", "UTF-8", "\x80", ""], [:invalid_byte_sequence, "CP51932", "UTF-8", "\xE3", "a"]]]]
+["eucJP-ms", :out, ["a<b>\r\n\x{8FABB1} \x{A4A2}\x{B4C1}\x{BBFA}\x{8EB6}\x{8EDE}\x{A7A8} ?'\"&\n", [[:undefined_conversion, "UTF-8", "eucJP-ms", "\xF0\x9F\x98\x80", ""]]]]
+["eucJP-ms", :pieces, ["a<b>\r", "\r\n\x8F\xAB\xB1 ", "\xA4\xA2\xB4\xC1", "\xBB\xFA", "\x8E\xB6\x8E\xDE", "\xA7\xA8 ", "?'\"&\r\n"], ""]
+["eucJP-ms", :xml, "\"a&lt;b&gt;\r\n\x8F\xAB\xB1 \xA4\xA2\xB4\xC1\xBB\xFA\x8E\xB6\x8E\xDE\xA7\xA8 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["eucJP-ms", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["eucJP-ms", :in, ["a<b>\r\né あ漢字ｶﾞЖ ?'\"&\n", []]]
+["eucJP-ms", :back, ["a<b", ">\n", "é", " あ", "漢", "字ｶ", "ﾞ", "Ж ?", "'\"&", "\n"], ""]
+["eucJP-ms", :bad, ["a???a", [[:invalid_byte_sequence, "eucJP-ms", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "eucJP-ms", "UTF-8", "\x80", ""], [:invalid_byte_sequence, "eucJP-ms", "UTF-8", "\xE3", "a"]]]]
+["EUC-JIS-2004", :out, ["a<b>\r\n\x{A9DF} \x{A4A2}\x{B4C1}\x{BBFA}\x{8EB6}\x{8EDE}\x{A7A8} ?'\"&\n", [[:undefined_conversion, "UTF-8", "EUC-JIS-2004", "\xF0\x9F\x98\x80", ""]]]]
+["EUC-JIS-2004", :pieces, ["a<b>\r", "\r\n\xA9\xDF ", "\xA4\xA2\xB4\xC1", "\xBB\xFA", "\x8E\xB6\x8E\xDE", "\xA7\xA8 ", "?'\"&\r\n"], ""]
+["EUC-JIS-2004", :xml, "\"a&lt;b&gt;\r\n\xA9\xDF \xA4\xA2\xB4\xC1\xBB\xFA\x8E\xB6\x8E\xDE\xA7\xA8 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["EUC-JIS-2004", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["EUC-JIS-2004", :in, ["a<b>\r\né あ漢字ｶﾞЖ ?'\"&\n", []]]
+["EUC-JIS-2004", :back, ["a<b", ">\n", "é ", "あ", "漢字", "ｶ", "ﾞЖ", " ?'", "\"&\n"], ""]
+["EUC-JIS-2004", :bad, ["a???a", [[:invalid_byte_sequence, "EUC-JIS-2004", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "EUC-JIS-2004", "UTF-8", "\x80", ""], [:invalid_byte_sequence, "EUC-JIS-2004", "UTF-8", "\xE3", "a"]]]]
+["EUC-KR", :out, ["a<b>\r\n? \x{AAA2}\x{F9D3}\x{EDAE}??\x{ACA8} ?'\"&\n", [[:undefined_conversion, "UTF-8", "EUC-KR", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "EUC-KR", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "EUC-KR", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "EUC-KR", "\xF0\x9F\x98\x80", ""]]]]
+["EUC-KR", :pieces, ["a<b>\r", "\r\n? ", "\xAA\xA2\xF9\xD3", "\xED\xAE", "??", "\xAC\xA8 ", "?'\"&\r\n"], ""]
+["EUC-KR", :xml, "\"a&lt;b&gt;\r\n&#xE9; \xAA\xA2\xF9\xD3\xED\xAE&#xFF76;&#xFF9E;\xAC\xA8 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["EUC-KR", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["EUC-KR", :in, ["a<b>\r\n? あ漢字??Ж ?'\"&\n", []]]
+["EUC-KR", :back, ["a<b", ">\n", "? ", "あ漢", "字?", "?Ж", " ?'", "\"&\n"], ""]
+["EUC-KR", :bad, ["a???a", [[:invalid_byte_sequence, "EUC-KR", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "EUC-KR", "UTF-8", "\x80", ""], [:invalid_byte_sequence, "EUC-KR", "UTF-8", "\xE3", "a"]]]]
+["CP949", :out, ["a<b>\r\n? \x{AAA2}\x{F9D3}\x{EDAE}??\x{ACA8} ?'\"&\n", [[:undefined_conversion, "UTF-8", "CP949", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "CP949", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "CP949", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "CP949", "\xF0\x9F\x98\x80", ""]]]]
+["CP949", :pieces, ["a<b>\r", "\r\n? ", "\xAA\xA2\xF9\xD3", "\xED\xAE", "??", "\xAC\xA8 ", "?'\"&\r\n"], ""]
+["CP949", :xml, "\"a&lt;b&gt;\r\n&#xE9; \xAA\xA2\xF9\xD3\xED\xAE&#xFF76;&#xFF9E;\xAC\xA8 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["CP949", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["CP949", :in, ["a<b>\r\n? あ漢字??Ж ?'\"&\n", []]]
+["CP949", :back, ["a<b", ">\n", "? ", "あ漢", "字?", "?Ж", " ?'", "\"&\n"], ""]
+["CP949", :bad, ["a???", [[:invalid_byte_sequence, "CP949", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "CP949", "UTF-8", "\x80", ""], [:undefined_conversion, "CP949", "UTF-8", "\xE3a", ""]]]]
+["GBK", :out, ["a<b>\r\n\x{A8A6} \x{A4A2}\x{9D68}\x{D7D6}??\x{A7A8} ?'\"&\n", [[:undefined_conversion, "UTF-8", "GBK", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "GBK", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "GBK", "\xF0\x9F\x98\x80", ""]]]]
+["GBK", :pieces, ["a<b>\r", "\r\n\xA8\xA6 ", "\xA4\xA2\x9Dh", "\xD7\xD6", "??", "\xA7\xA8 ", "?'\"&\r\n"], ""]
+["GBK", :xml, "\"a&lt;b&gt;\r\n\xA8\xA6 \xA4\xA2\x9Dh\xD7\xD6&#xFF76;&#xFF9E;\xA7\xA8 &#x1F600;&apos;&quot;&amp;\n", "\""]
+["GBK", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["GBK", :in, ["a<b>\r\né あ漢字??Ж ?'\"&\n", []]]
+["GBK", :back, ["a<b", ">\n", "é ", "あ", "漢字", "??", "Ж ?", "'\"&", "\n"], ""]
+["GBK", :bad, ["a?\u20AC\u9267", [[:invalid_byte_sequence, "GBK", "UTF-8", "\xFF", ""]]]]
+["GB18030", :out, ["a<b>\r\n\x{A8A6} \x{A4A2}\x{9D68}\x{D7D6}\x{84319738}\x{84319B38}\x{A7A8} \x{9439FC36}'\"&\n", []]]
+["GB18030", :pieces, ["a<b>\r", "\r\n\xA8\xA6 ", "\xA4\xA2\x9Dh", "\xD7\xD6", "\x841\x978\x841\x9B8", "\xA7\xA8 ", "\x949\xFC6'\"&\r\n"], ""]
+["GB18030", :xml, "\"a&lt;b&gt;\r\n\xA8\xA6 \xA4\xA2\x9Dh\xD7\xD6\x841\x978\x841\x9B8\xA7\xA8 \x949\xFC6&apos;&quot;&amp;\n", "\""]
+["GB18030", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["GB18030", :in, ["a<b>\r\né あ漢字ｶﾞЖ 😀'\"&\n", []]]
+["GB18030", :back, ["a<b", ">\n", "é ", "あ", "漢字", "", "ｶ", "ﾞ", "Ж ", "😀", "'\"&", "\n"], ""]
+["GB18030", :bad, ["a??\u9267", [[:invalid_byte_sequence, "GB18030", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "GB18030", "UTF-8", "\x80", ""]]]]
+["Big5", :out, ["a<b>\r\n? ?\x{BA7E}\x{A672}??? ?'\"&\n", [[:undefined_conversion, "UTF-8", "Big5", "\xC3\xA9", ""], [:undefined_conversion, "UTF-8", "Big5", "\xE3\x81\x82", ""], [:undefined_conversion, "UTF-8", "Big5", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "Big5", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "Big5", "\xD0\x96", ""], [:undefined_conversion, "UTF-8", "Big5", "\xF0\x9F\x98\x80", ""]]]]
+["Big5", :pieces, ["a<b>\r", "\r\n? ", "?\xBA~", "\xA6r", "??", "? ", "?'\"&\r\n"], ""]
+["Big5", :xml, "\"a&lt;b&gt;\r\n&#xE9; &#x3042;\xBA~\xA6r&#xFF76;&#xFF9E;&#x416; &#x1F600;&apos;&quot;&amp;\n", "\""]
+["Big5", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["Big5", :in, ["a<b>\r\n? ?漢字??? ?'\"&\n", []]]
+["Big5", :back, ["a<b", ">\n", "? ?", "漢", "字??", "? ?", "'\"&", "\n"], ""]
+["Big5", :bad, ["a??\u7CBA", [[:invalid_byte_sequence, "Big5", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "Big5", "UTF-8", "\x80", ""]]]]
+["Big5-HKSCS", :out, ["a<b>\r\n\x88m \x{C6E8}\x{BA7E}\x{A672}??\x{C7FA} ?'\"&\n", [[:undefined_conversion, "UTF-8", "Big5-HKSCS", "\xEF\xBD\xB6", ""], [:undefined_conversion, "UTF-8", "Big5-HKSCS", "\xEF\xBE\x9E", ""], [:undefined_conversion, "UTF-8", "Big5-HKSCS", "\xF0\x9F\x98\x80", ""]]]]
+["Big5-HKSCS", :pieces, ["a<b>\r", "\r\n\x88m ", "\xC6\xE8\xBA~", "\xA6r", "??", "\xC7\xFA ", "?'\"&\r\n"], ""]
+["Big5-HKSCS", :xml, "\"a&lt;b&gt;\r\n\x88m \xC6\xE8\xBA~\xA6r&#xFF76;&#xFF9E;\xC7\xFA &#x1F600;&apos;&quot;&amp;\n", "\""]
+["Big5-HKSCS", :insert, nil, :finished, "b\n<a", nil, "Q"]
+["Big5-HKSCS", :in, ["a<b>\r\né あ漢字??Ж ?'\"&\n", []]]
+["Big5-HKSCS", :back, ["a<b", ">\n", "é ", "あ", "漢字", "??", "Ж ?", "'\"&", "\n"], ""]
+["Big5-HKSCS", :bad, ["a??\u7CBA", [[:invalid_byte_sequence, "Big5-HKSCS", "UTF-8", "\xFF", ""], [:invalid_byte_sequence, "Big5-HKSCS", "UTF-8", "\x80", ""]]]]
+["UTF8-MAC", :in, ["a<b>\r\né あ漢字ｶﾞЖ 😀'\"&\n", []]]
+["UTF8-MAC", :back, ["a<", "b>", "\n", "é", " ", "あ", "漢", "字", "ｶﾞ", "Ж", " 😀", "'\"&"], "\n"]
+CP51932 CP50221 [[#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+CP51932 CP50220 [[#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+CP51932 EUC-JP [[#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>]]
+CP51932 eucJP-ms [[#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+CP51932 ISO-2022-JP [[#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+CP51932 Shift_JIS [[#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Shift_JIS>]]
+CP51932 Windows-31J [[#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+CP51932 UTF-8 [[#<Encoding:CP51932>, #<Encoding:UTF-8>]]
+CP50221 CP51932 [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>]]
+CP50221 CP50220 [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+CP50221 EUC-JP [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>]]
+CP50221 eucJP-ms [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+CP50221 ISO-2022-JP [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+CP50221 Shift_JIS [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Shift_JIS>]]
+CP50221 Windows-31J [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+CP50221 UTF-8 [[#<Encoding:CP50221 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>]]
+CP50220 CP51932 [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>]]
+CP50220 CP50221 [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+CP50220 EUC-JP [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>]]
+CP50220 eucJP-ms [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+CP50220 ISO-2022-JP [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+CP50220 Shift_JIS [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Shift_JIS>]]
+CP50220 Windows-31J [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+CP50220 UTF-8 [[#<Encoding:CP50220 (dummy)>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:UTF-8>]]
+EUC-JP CP51932 [[#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>]]
+EUC-JP CP50221 [[#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+EUC-JP CP50220 [[#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+EUC-JP eucJP-ms [[#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+EUC-JP ISO-2022-JP [[#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+EUC-JP Shift_JIS [[#<Encoding:EUC-JP>, #<Encoding:Shift_JIS>]]
+EUC-JP Windows-31J [[#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+EUC-JP UTF-8 [[#<Encoding:EUC-JP>, #<Encoding:UTF-8>]]
+eucJP-ms CP51932 [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>]]
+eucJP-ms CP50221 [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+eucJP-ms CP50220 [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+eucJP-ms EUC-JP [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>]]
+eucJP-ms ISO-2022-JP [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+eucJP-ms Shift_JIS [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Shift_JIS>]]
+eucJP-ms Windows-31J [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+eucJP-ms UTF-8 [[#<Encoding:eucJP-ms>, #<Encoding:UTF-8>]]
+ISO-2022-JP CP51932 [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>]]
+ISO-2022-JP CP50221 [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+ISO-2022-JP CP50220 [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+ISO-2022-JP EUC-JP [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>]]
+ISO-2022-JP eucJP-ms [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+ISO-2022-JP Shift_JIS [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:Shift_JIS>]]
+ISO-2022-JP Windows-31J [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+ISO-2022-JP UTF-8 [[#<Encoding:ISO-2022-JP (dummy)>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:UTF-8>]]
+Shift_JIS CP51932 [[#<Encoding:Shift_JIS>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>]]
+Shift_JIS CP50221 [[#<Encoding:Shift_JIS>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+Shift_JIS CP50220 [[#<Encoding:Shift_JIS>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+Shift_JIS EUC-JP [[#<Encoding:Shift_JIS>, #<Encoding:EUC-JP>]]
+Shift_JIS eucJP-ms [[#<Encoding:Shift_JIS>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+Shift_JIS ISO-2022-JP [[#<Encoding:Shift_JIS>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+Shift_JIS Windows-31J [[#<Encoding:Shift_JIS>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+Shift_JIS UTF-8 [[#<Encoding:Shift_JIS>, #<Encoding:UTF-8>]]
+Windows-31J CP51932 [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>]]
+Windows-31J CP50221 [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+Windows-31J CP50220 [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+Windows-31J EUC-JP [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>]]
+Windows-31J eucJP-ms [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+Windows-31J ISO-2022-JP [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+Windows-31J Shift_JIS [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>], [#<Encoding:UTF-8>, #<Encoding:Shift_JIS>]]
+Windows-31J UTF-8 [[#<Encoding:Windows-31J>, #<Encoding:UTF-8>]]
+UTF-8 CP51932 [[#<Encoding:UTF-8>, #<Encoding:CP51932>]]
+UTF-8 CP50221 [[#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50221 (dummy)>]]
+UTF-8 CP50220 [[#<Encoding:UTF-8>, #<Encoding:CP51932>], [#<Encoding:CP51932>, #<Encoding:CP50220 (dummy)>]]
+UTF-8 EUC-JP [[#<Encoding:UTF-8>, #<Encoding:EUC-JP>]]
+UTF-8 eucJP-ms [[#<Encoding:UTF-8>, #<Encoding:eucJP-ms>]]
+UTF-8 ISO-2022-JP [[#<Encoding:UTF-8>, #<Encoding:EUC-JP>], [#<Encoding:EUC-JP>, #<Encoding:stateless-ISO-2022-JP>], [#<Encoding:stateless-ISO-2022-JP>, #<Encoding:ISO-2022-JP (dummy)>]]
+UTF-8 Shift_JIS [[#<Encoding:UTF-8>, #<Encoding:Shift_JIS>]]
+UTF-8 Windows-31J [[#<Encoding:UTF-8>, #<Encoding:Windows-31J>]]
+CP51932>CP50221 "abc" "abc"
+CP51932>CP50221 "abc" "abc"
+CP51932>CP50221 "\xB4\xC1a" "\e$B4A\e(Ba"
+CP51932>CP50221 "\xB4\xC1a" "\e$B4A\e(Ba"
+CP51932>CP50221 "\x8E\xB6" "\e(I6\e(B"
+CP51932>CP50221 "\x8E\xB6" "\e(I6\e(B"
+CP51932>CP50221 "\x8E\xB6\x8E\xDE" "\e(I6^\e(B"
+CP51932>CP50221 "\x8E\xB6\x8E\xDE" "\e(I6^\e(B"
+CP51932>CP50221 "\x8E\xB6a" "\e(I6\e(Ba"
+CP51932>CP50221 "\x8E\xB6a" "\e(I6\e(Ba"
+CP51932>CP50221 "\xAD\xA1" "\e$B-!\e(B"
+CP51932>CP50221 "\xAD\xA1" "\e$B-!\e(B"
+CP51932>CP50221 "\x8E\xE0" "\e(I`\e(B"
+CP51932>CP50221 "\x8E\xE0" "\e(I`\e(B"
+CP51932>CP50221 "\x8F\xA1\xA1": Encoding::InvalidByteSequenceError "\x8F" on CP51932 CP51932 CP50221
+CP51932>CP50221 "\x8F\xA1\xA1" "\e$B%,!!\e(B"
+CP51932>CP50221 "\x80": Encoding::InvalidByteSequenceError "\x80" on CP51932 CP51932 CP50221
+CP51932>CP50221 "\x80" "\e$B%,\e(B"
+CP51932>CP50221 "\xA5\xF7" "\e$B%w\e(B"
+CP51932>CP50221 "\xA5\xF7" "\e$B%w\e(B"
+CP50221>CP51932 "abc" "abc"
+CP50221>CP50220 "abc" "abc"
+CP50221>CP51932 "\e$B4A\e(B" "\xB4\xC1"
+CP50221>CP50220 "\e$B4A\e(B" "\e$B4A\e(B"
+CP50221>CP51932 "\e(I6\e(B" "\x8E\xB6"
+CP50221>CP50220 "\e(I6\e(B" "\e$B%+\e(B"
+CP50221>CP51932 "\xB6" "\x8E\xB6"
+CP50221>CP50220 "\xB6" "\e$B%+\e(B"
+CP50221>CP51932 "\xB6\xDE" "\x8E\xB6\x8E\xDE"
+CP50221>CP50220 "\xB6\xDE" "\e$B%,\e(B"
+CP50221>CP51932 "\e$B){\e(B": Encoding::InvalidByteSequenceError ")" on CP50221 CP50221 cp51932
+CP50221>CP50220 "\e$B){\e(B": Encoding::InvalidByteSequenceError ")" on CP50221 CP50221 cp51932
+CP50221>CP51932 "\e$B4": Encoding::InvalidByteSequenceError incomplete "4" on CP50221 CP50221 cp51932
+CP50221>CP50220 "\e$B4": Encoding::InvalidByteSequenceError incomplete "4" on CP50221 CP50221 cp51932
+CP50221>CP51932 "\x90" "\x90"
+CP50221>CP50220 "\x90": Encoding::InvalidByteSequenceError "\x90" on CP51932 CP51932 CP50220
+CP50221>CP51932 "\e$@4A" "\xB4\xC1"
+CP50221>CP50220 "\e$@4A" "\e$B4A\e(B"
+CP51932>CP50220 "abc" "abc"
+CP51932>CP50220 "abc" "abc"
+CP51932>CP50220 "\xB4\xC1a" "\e$B4A\e(Ba"
+CP51932>CP50220 "\xB4\xC1a" "\e$B4A\e(Ba"
+CP51932>CP50220 "\x8E\xB6" "\e$B%+\e(B"
+CP51932>CP50220 "\x8E\xB6" "\e$B%+\e(B"
+CP51932>CP50220 "\x8E\xB6\x8E\xDE" "\e$B%,\e(B"
+CP51932>CP50220 "\x8E\xB6\x8E\xDE" "\e$B%,\e(B"
+CP51932>CP50220 "\x8E\xB6a" "\e$B%+\e(Ba"
+CP51932>CP50220 "\x8E\xB6a" "\e$B%+\e(Ba"
+CP51932>CP50220 "\xAD\xA1" "\e$B-!\e(B"
+CP51932>CP50220 "\xAD\xA1" "\e$B-!\e(B"
+CP51932>CP50220 "\x8E\xE0" "\e(I`\e(B"
+CP51932>CP50220 "\x8E\xE0" "\e(I`\e(B"
+CP51932>CP50220 "\x8F\xA1\xA1": Encoding::InvalidByteSequenceError "\x8F" on CP51932 CP51932 CP50220
+CP51932>CP50220 "\x8F\xA1\xA1" "\e$B%,!!\e(B"
+CP51932>CP50220 "\x80": Encoding::InvalidByteSequenceError "\x80" on CP51932 CP51932 CP50220
+CP51932>CP50220 "\x80" "\e$B%,\e(B"
+CP51932>CP50220 "\xA5\xF7" "\e$B%w\e(B"
+CP51932>CP50220 "\xA5\xF7" "\e$B%w\e(B"
+CP50220>CP51932 "abc" "abc"
+CP50220>CP50221 "abc" "abc"
+CP50220>CP51932 "\e$B4A\e(B" "\xB4\xC1"
+CP50220>CP50221 "\e$B4A\e(B" "\e$B4A\e(B"
+CP50220>CP51932 "\e(I6\e(B" "\x8E\xB6"
+CP50220>CP50221 "\e(I6\e(B" "\e(I6\e(B"
+CP50220>CP51932 "\xB6" "\x8E\xB6"
+CP50220>CP50221 "\xB6" "\e(I6\e(B"
+CP50220>CP51932 "\xB6\xDE" "\x8E\xB6\x8E\xDE"
+CP50220>CP50221 "\xB6\xDE" "\e(I6^\e(B"
+CP50220>CP51932 "\e$B){\e(B": Encoding::InvalidByteSequenceError ")" on CP50220 CP50220 cp51932
+CP50220>CP50221 "\e$B){\e(B": Encoding::InvalidByteSequenceError ")" on CP50220 CP50220 cp51932
+CP50220>CP51932 "\e$B4": Encoding::InvalidByteSequenceError incomplete "4" on CP50220 CP50220 cp51932
+CP50220>CP50221 "\e$B4": Encoding::InvalidByteSequenceError incomplete "4" on CP50220 CP50220 cp51932
+CP50220>CP51932 "\x90" "\x90"
+CP50220>CP50221 "\x90": Encoding::InvalidByteSequenceError "\x90" on CP51932 CP51932 CP50221
+CP50220>CP51932 "\e$@4A" "\xB4\xC1"
+CP50220>CP50221 "\e$@4A" "\e$B4A\e(B"

@@ -440,7 +440,7 @@ endif
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
-$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) | $(RUBY_DEP)
+$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb $(SPINEL)/builtins/*.rb) | $(RUBY_DEP)
 	mkdir -p $(BUILD)
 	$(RUBY) tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
 
@@ -554,7 +554,7 @@ TEST_DIRS = test/m2 test/m3
 
 test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
-	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
+	FX_BC_AFTER=1 SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel

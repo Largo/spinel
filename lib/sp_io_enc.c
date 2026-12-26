@@ -47,7 +47,7 @@ const char *sp_sprintf(const char *fmt, ...);
 extern sp_int sp_last_lineno;
 const char *sp_slurp_file_err(sp_File *f, int stale, int *err);
 const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
-sp_File *sp_File_open_flags_perm(const char *path, sp_int fl, sp_oint perm);
+sp_File *sp_File_open_flags_plain(const char *path, sp_int fl, sp_oint perm);
 sp_File *sp_File_open_plain(const char *path, const char *m, sp_oint perm, int enc);
 const char *sp_File_read(sp_File *f);
 const char *sp_File_read_n(sp_File *f, sp_int n);
@@ -66,7 +66,7 @@ struct sp_io_conv {
   uint8_t inv, undef, xml;
   uint8_t r_open, w_open, rd_set, rd_ok;
   const char *repl;                /* replace:, a String of the collector */
-  uint32_t dflt;                   /* what stands for a character with no conversion, */
+  uint32_t dflt[2];                /* what stands for a character with no conversion in a read and a write, */
   uint32_t *rcp;                   /* ...or the characters of replace: */
   size_t rn;
   sp_tc rt, wt;
@@ -98,7 +98,7 @@ typedef struct {
   const char *repl;
 } spec_t;
 
-static void warn_unsupported(const char *n) { fprintf(stderr, "warning: Unsupported encoding %s ignored\n", n); }
+static void warn_unsupported(const char *n) { sp_enc_warn("Unsupported encoding %s ignored", n); }
 
 /* CRuby's rb_io_ext_int_to_encs. `none`: an internal encoding of nil or "-",
    which asks for no conversion whatever Encoding.default_internal is */
@@ -121,7 +121,7 @@ static void spec_names(spec_t *s, const char *e) {
   if (n >= 4 && !strncasecmp(e, "BOM|", 4)) {
     e += 4; n -= 4;
     if (!strncasecmp(e, "utf-", 4)) s->bom = 1;
-    else if (!s->quiet) fprintf(stderr, "warning: BOM with non-UTF encoding %s is nonsense\n", e);
+    else if (!s->quiet) sp_enc_warn("BOM with non-UTF encoding %s is nonsense", e);
   }
   char eb[64];
   const char *ext = NULL, *in = NULL;
@@ -161,7 +161,7 @@ static int spec_enc_opts(spec_t *s, sp_RbVal h) {
   SP_GC_ROOT_RBVAL(encoding); SP_GC_ROOT_RBVAL(extv); SP_GC_ROOT_RBVAL(intv);
   if ((fe || fi) && encoding.tag != SP_TAG_NIL) {
     const char *en = encoding.tag == SP_TAG_ENCODING ? encoding.v.s : sp_rbval_string_bytes(encoding);
-    fprintf(stderr, "warning: Ignoring encoding parameter '%s': %s_encoding is used\n", en ? en : "", fe ? "external" : "internal");
+    sp_enc_warn("Ignoring encoding parameter '%s': %s_encoding is used", en ? en : "", fe ? "external" : "internal");
     encoding = sp_box_nil();
   }
   const char *ext = fe && extv.tag != SP_TAG_NIL ? enc_of(extv) : NULL, *in = NULL;
@@ -181,6 +181,14 @@ static int spec_enc_opts(spec_t *s, sp_RbVal h) {
   if (ext || fi) { spec_pair(s, ext, in, none); return 1; }
   return 0;
 }
+static const char *const NL[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline" };
+/* a text mode reads every line end as "\n", unless an option of the line
+   ends is given, false too */
+static void spec_text(spec_t *s, sp_RbVal h) {
+  sp_bool f;
+  for (int i = 0; h.tag != SP_TAG_NIL && i < 5; i++) if (opt_get(h, NL[i], &f).tag != SP_TAG_NIL) return;
+  s->nl = SP_TC_NL_UNIVERSAL;
+}
 /* the options of the conversion: invalid:, undef:, replace:, xml:, newline: */
 static void spec_conv_opts(spec_t *s, sp_RbVal h) {
   SP_GC_ROOT_RBVAL(h);
@@ -198,7 +206,6 @@ static void spec_conv_opts(spec_t *s, sp_RbVal h) {
   SP_GC_ROOT_STR(repl);
   s->xml = sp_enc_xml_mode(opt_get(h, "xml", &f));
   sp_RbVal nl[5];
-  static const char *const NL[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline" };
   for (int i = 0; i < 5; i++) nl[i] = opt_get(h, NL[i], &f);
   int m = sp_enc_newline_mode(nl[0], nl[1], nl[2], nl[3], nl[4]);
   if (m) s->nl = m;
@@ -337,7 +344,7 @@ static sp_File *open_with(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVa
     }
     if (spec_enc_opts(&s, opts) && named) sp_raise_cls("ArgumentError", "encoding specified twice");
   }
-  if (s.text && readable) s.nl = SP_TC_NL_UNIVERSAL;
+  if (s.text && readable) spec_text(&s, opts);
   if (opts.tag != SP_TAG_NIL) spec_conv_opts(&s, opts);
   const char *repl = s.repl;
   SP_GC_ROOT_STR(repl);
@@ -346,7 +353,7 @@ static sp_File *open_with(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVa
   /* the mode the handle keeps has no encoding in it */
   if (by_flags) m = NULL;
   else m = sp_str_from_bytes(ms, strcspn(ms, ":"));
-  sp_File *f = by_flags || extra ? sp_File_open_flags_perm(path, fl, perm) : (sp_file_path_nil(path), sp_File_open_plain(path, m, perm, 0));
+  sp_File *f = by_flags || extra ? sp_File_open_flags_plain(path, fl, perm) : (sp_file_path_nil(path), sp_File_open_plain(path, m, perm, 0));
   SP_GC_ROOT(f);
   if (s.bin) f->bin_flag = 1;
   apply_bom(f, &s);
@@ -370,7 +377,9 @@ static void enc_mode(sp_File *f, const char *names, int bom) {
 static void mode_check(const char *names, int readable, int bin) {
   spec_t s = { 0 };
   s.quiet = 1;
-  spec_names(&s, names);
+  if (names) spec_names(&s, names);
+  else if (bin) return;
+  else spec_pair(&s, NULL, NULL, 0);
   spec_check(&s, readable, bin);
 }
 
@@ -386,8 +395,9 @@ static void enc_apply(sp_File *f, sp_RbVal opts, int bom) {
   if (!spec_enc_opts(&s, opts)) {   /* the mode's stay */
     if (SP_IO_ENC(f)) { s.enc = f->conv->enc; s.enc2 = f->conv->enc2; s.nl = f->conv->nl_read ? SP_TC_NL_UNIVERSAL : f->conv->nl_write; }
     else if (f->ext_enc || bin) s.enc = f->ext_enc == 1 ? "UTF-8" : f->ext_enc == 3 ? "US-ASCII" : "ASCII-8BIT";
+    else spec_pair(&s, NULL, NULL, 0);
   }
-  if (text && f_readable(f)) s.nl = SP_TC_NL_UNIVERSAL;
+  if (text && f_readable(f)) spec_text(&s, opts);
   spec_conv_opts(&s, opts);
   const char *repl = s.repl;
   SP_GC_ROOT_STR(repl);
@@ -500,8 +510,8 @@ static SP_NORETURN void no_converter(const char *from, const char *to) {
     sp_raise_cls("Encoding::ConverterNotFoundError", sp_sprintf("code converter not found (%s to %s)", from, to));
   sp_raise_cls("NotImplementedError", sp_sprintf("converting an IO from %s to %s: no converter for the pair is linked into this program", from, to));
 }
-static void repl_open(conv_t *c, const char *to) {
-  c->dflt = sp_enc_repl_fffd(to) ? 0xFFFD : '?';
+static void repl_open(conv_t *c, int writes, const char *to) {
+  c->dflt[writes] = sp_enc_repl_fffd(to) ? 0xFFFD : '?';
   if (c->repl && !c->rcp) {
     size_t n;
     uint32_t *r = sp_enc_cps(c->repl, &n);
@@ -514,7 +524,7 @@ static void read_open(conv_t *c) {
   if (!sp_tc_open(&c->rt, c->enc2, c->enc)) no_converter(c->enc2, c->enc);
   c->rt.nl = c->nl_read ? SP_TC_NL_UNIVERSAL : 0;
   c->rt.xml = c->xml;
-  repl_open(c, c->enc);
+  repl_open(c, 0, c->enc);
   c->r_open = 1;
 }
 static const sp_enc_rd *reader(conv_t *c) {
@@ -547,7 +557,7 @@ static int run(conv_t *c, sp_tc *t, const uint8_t **pp, const uint8_t *end, sp_t
     }
     else if (r == SP_TC_UNDEF ? c->undef : c->inv) {
       if (c->rcp) for (size_t i = 0; i < c->rn; i++) sp_tc_put(t, out, c->rcp[i]);
-      else sp_tc_put(t, out, c->dflt);
+      else sp_tc_put(t, out, c->dflt[t == &c->wt]);
     }
     else return r;
     *pp += err->skip;
@@ -678,7 +688,7 @@ static const char *enc_gets(sp_File *f, const char *sep, sp_int limit, sp_bool c
   uint8_t nl[SP_TC_MAXOUT * 2], one[SP_TC_MAXOUT];
   size_t nn = char_bytes(en, '\n', one);
   memcpy(nl, one, nn); memcpy(nl + nn, one, nn);
-  int dflt = sep && !strcmp(sep, "\n");
+  int dflt = sl == 1 && sep[0] == '\n';
   const uint8_t *sb = (const uint8_t *)sep;
   if (para) { sb = nl; sl = 2 * nn; }
   else if (dflt) { sb = nl; sl = nn; }
@@ -854,7 +864,7 @@ static const char *enc_out(sp_File *f, const char *s) {
     if (!c->w_open) {
       if (!sp_tc_open(&c->wt, side, to)) no_converter(side, to);
       c->wt.nl = c->nl_write;
-      repl_open(c, to);
+      repl_open(c, 1, to);
       c->w_open = 1;
     }
     sp_tc_buf out = { 0 };

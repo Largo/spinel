@@ -153,6 +153,23 @@ raise, or that can run a method of the program, goes to the chain in that
 case (`push` on a frozen Array), or makes the entry itself
 (`fx_fast_iter`). `test/m3/bt_fast_calls.rb` checks it.
 
+### The bytecode
+
+`src/bc.c` translates the body of a method, a block or a `begin` at its
+16th run, and a `while` loop at its first. A node that has no instruction
+runs in the tree walker from inside the bytecode (`BC_EVAL`), so a new
+kind of node works without one. An instruction must keep what the walker
+does: the order of evaluation, the caches of the node in the side table,
+and the test of `L.ctl` after anything that can run program code
+(`RELOAD`), as a Proc can move the locals.
+
+- `FX_BC=0` turns the bytecode off, to compare the two.
+- `FX_BC_AFTER=1` translates each body at its first run. Use it for tests
+  after a change of `src/bc.c`, or most of a test runs in the walker:
+  `FX_BC_AFTER=1 make regress`. `make test` sets it in its run under GC stress.
+- `FX_BC_STAT=1` prints at the end how many bodies were translated, and
+  which kinds of nodes ran most often through `BC_EVAL`.
+
 ### make regress
 
 `tools/oracle_agree.txt` names the spinel tests that Fluxpinel answers

@@ -34546,6 +34546,22 @@ int sb_proc_only_literal(Compiler *c, int v, int depth) {
    program goes through a receiver that is not a constant, some class is
    instantiated by a class object we cannot pin, and a parameter whose C type
    we are about to change could be reached through it. */
+/* The classes constant slot lv can hold, by the values its writes give it
+   (`S ||= A`, `Box::S = A`): up to cap of them in *out. 0 where a write
+   gives another value, or the program writes constants by name. */
+static int const_held_classes(Compiler *c, const LocalVar *lv, int *out, int cap) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  if (cg_program_has_const_reflection(c)) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    uint32_t t = nt_kind_traits(nt_kind(nt, id));
+    if (!(t & NTK_CONST_SLOT) || !(t & NTK_ANY_WRITE) || di_slot(c, id) != lv) continue;
+    int k = n < cap ? new_recv_classes(c, nt_ref(nt, id, "value"), out + n, cap - n) : 0;
+    if (k <= 0) return 0;
+    n += k;
+  }
+  return n;
+}
 /* Could a `new` whose receiver cannot be pinned construct class `cid`?
 
    A dynamic `k.new(...)` is emitted as a switch over the receiver's class id
@@ -34597,15 +34613,27 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid) {
         (size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(unsigned long long));
     unsigned char *selfany = (unsigned char *)sp_xcalloc(
         (size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+    /* a constant that holds one of a few classes (`S ||= A`) constructs
+       those: its shapes are theirs, as a factory's are its owner's */
+    const LocalVar *heldlv = NULL;
+    int held[8], nheld = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, u) {
       const char *un = nt_str(nt, u, "name");
       if (!un || !sp_streq(un, "new")) continue;
       int rc = nt_ref(nt, u, "receiver");
-      if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode) continue;  /* pinned */
-      int selfowner = -1;
+      const int *owner = NULL;
+      int nowner = 0, selfowner = -1;
+      if (rc >= 0 && nt_is_const_ref_kind(nt_kind(nt, rc))) {
+        if (const_node_class_unpinned(c, rc)) {
+          const LocalVar *lv = comp_const_at(c, rc);
+          if (lv != heldlv) { nheld = const_held_classes(c, lv, held, 8); heldlv = lv; }
+          owner = held; nowner = nheld;
+        }
+        else if (nt_kind(nt, rc) == NK_ConstantReadNode) continue;  /* pinned */
+      }
       if (rc < 0 && selfseen && selfany) {
         Scope *csc = comp_scope_of(c, u);
-        if (csc && csc->is_cmethod && csc->class_id >= 0) selfowner = csc->class_id;
+        if (csc && csc->is_cmethod && csc->class_id >= 0) { selfowner = csc->class_id; owner = &selfowner; nowner = 1; }
       }
       int argc; const int *argv = nt_call_args(nt, u, &argc);
       int npos = 0, uncountable = 0;
@@ -34615,9 +34643,11 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid) {
         if (ak == NK_BlockArgumentNode) continue;
         npos++;
       }
-      if (selfowner >= 0) {
-        if (uncountable || npos >= 64) selfany[selfowner] = 1;
-        else selfseen[selfowner] |= 1ULL << npos;
+      if (nowner) {
+        for (int k = 0; k < nowner; k++) {
+          if (uncountable || npos >= 64) selfany[owner[k]] = 1;
+          else selfseen[owner[k]] |= 1ULL << npos;
+        }
       }
       else if (uncountable || npos >= 64) seen_any = 1;
       else seen |= 1ULL << npos;
@@ -36584,7 +36614,8 @@ int new_recv_every_class(Compiler *c, int recv) {
      k.new(:x)` with k a Class value, holds what its writes hold) */
   if (((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && const_node_class_index(c, recv) >= 0) ||
       rk == NK_SelfNode) return 0;
-  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && infer_type(c, recv) != TY_POLY) return 0;
+  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && infer_type(c, recv) != TY_POLY &&
+      !const_node_class_unpinned(c, recv)) return 0;
   if (rk == NK_CallNode && class_def_is_record_call(c->nt, recv)) return 0;
   if (self_class_static_ci(c, recv) >= 0 || class_var_static_ci(c, recv) >= 0) return 0;
   TyKind rt = infer_type(c, recv);
@@ -43874,7 +43905,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
                                            int **cm_cls_p, int *cm_cap_p) {
   const NodeTable *nt = c->nt;
   int *cm_cls = *cm_cls_p, cm_cap = *cm_cap_p;
-  int *caps = NULL, ncaps = -1;
+  int *caps = NULL, *cap_mi = NULL, ncaps = -1;   /* cap_mi: the method each of caps names, -1 for one that shifts its arguments */
   int changed = 0;
   /* A PARAMETER bound from such a value carries nil into the callee,
      where boxing it (`other.inspect`, `x == other`) has the same problem the
@@ -44055,18 +44086,27 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         for (int i = 0; i < n && !nilable; i++)
           nilable = nt_kind(nt, args[i]) == NK_KeywordHashNode || nullable_int_value(c, args[i]);
         if (!nilable) continue;
-        if (ncaps < 0) caps = method_caps_boxed(c, &ncaps);
-        nmn = ncaps;
+        /* (each capture's method is looked up once: asked for every such call, the lookups were minutes of a program
+           with many captures and many boxed calls) */
+        if (ncaps < 0) {
+          caps = method_caps_boxed(c, &ncaps);
+          cap_mi = sp_xmalloc(sizeof(int) * (size_t)(ncaps > 0 ? ncaps : 1));
+          for (int j = 0; j < ncaps; j++) {
+            cap_mi[j] = method_obj_target_mi(c, caps[j]);
+            if (cap_mi[j] >= 0 && method_call_param_shift(c, caps[j], cap_mi[j])) cap_mi[j] = -1;
+          }
+        }
+        for (int j = 0; j < ncaps; j++)
+          if (cap_mi[j] >= 0 && method_takes_call_args(c, &c->scopes[cap_mi[j]], id))
+            changed |= mark_nullable_params_of_call(c, id, cap_mi[j]);
+        continue;
       }
       for (int j = 0; j < nmn; j++) {
-        int mn = boxed ? caps[j] : mns[j];
+        int mn = mns[j];
         int tmi = method_obj_target_mi(c, mn);
         if (tmi < 0) continue;
-        if (!method_call_param_shift(c, mn, tmi)) {
-          if (!boxed || method_takes_call_args(c, &c->scopes[tmi], id))
-            changed |= mark_nullable_params_of_call(c, id, tmi);
-        }
-        else if (!boxed && nt_ref(nt, mn, "receiver") >= 0) {
+        if (!method_call_param_shift(c, mn, tmi)) changed |= mark_nullable_params_of_call(c, id, tmi);
+        else if (nt_ref(nt, mn, "receiver") >= 0) {
           /* a builtin's wrapper takes the Method's receiver first, then what
              the call passes (`floats.method(:push).call(nil_or_float)`) */
           int n; const int *args = nt_call_args(nt, id, &n);
@@ -44080,7 +44120,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
       free(mns);
     }
   }
-  free(caps);
+  free(caps); free(cap_mi);
   /* ... and a Thread.new block's Integer or Float parameter takes the nil
      its argument can be */
   changed |= mark_nullable_thread_params(c);
@@ -62392,7 +62432,7 @@ static void an_phase_method_backstops(Compiler *c) {
             Scope *cs = comp_scope_of(c, id);
             int cid = -1;
             if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) cid = cs && cs->is_cmethod ? cs->class_id : -1;
-            else if (nt_is_const_ref_kind(nt_kind(nt, rv)))
+            else if (nt_is_const_ref_kind(nt_kind(nt, rv)) && !const_node_class_unpinned(c, rv))
               cid = const_node_class_index(c, rv);
             else {
               TyKind rt = infer_type(c, rv);

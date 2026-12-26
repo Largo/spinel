@@ -738,7 +738,10 @@ static int object_protected_open(Compiler *c, int id);
    CT_PUBLIC|CT_PROTECTED->3). Avoids repeated nt_ref("block"/"receiver"),
    nt_str("name"), and object_protected_open walks on every call_target ask. */
 static unsigned char ct_enf_byte(Compiler *c, int id) {
-  static unsigned char *tab;
+  /* (a kept byte stands above the epoch it was kept in: the table is renewed at nearly every edit of a pass, and
+     clearing a byte for each node of a large program there took more time than the asks) */
+  static unsigned *tab;
+  static unsigned epoch;
   static int cap, n_count, n_scopes, n_classes;
   static const Compiler *k_c;
   static const NodeTable *k_nt;
@@ -756,9 +759,13 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
       free(tab);
       cap = cap ? cap * 2 : 1024;
       while (cap < nt->count) cap *= 2;
-      tab = sp_xmalloc((size_t)cap);
+      tab = sp_xcalloc((size_t)cap, sizeof *tab);
+      epoch = 0;
     }
-    if (tab && nt->count > 0) memset(tab, 0, (size_t)nt->count);
+    if (++epoch > UINT_MAX >> 3) {
+      memset(tab, 0, sizeof *tab * (size_t)cap);
+      epoch = 1;
+    }
     k_c = c; k_nt = nt; n_count = nt->count; k_st = nt_stamp(nt); k_edits = nt->edits;
     n_scopes = c->nscopes; n_classes = c->nclasses; k_sgen = sgen;
     k_sc_edit = c->scope_edit_gen; k_shape = shape;
@@ -767,14 +774,13 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
     if (nt->count > cap) {
       int ncap = cap ? cap * 2 : 1024;
       while (ncap < nt->count) ncap *= 2;
-      tab = sp_xrealloc(tab, (size_t)ncap);
+      tab = sp_xrealloc(tab, sizeof *tab * (size_t)ncap);
+      memset(tab + cap, 0, sizeof *tab * (size_t)(ncap - cap));
       cap = ncap;
     }
-    memset(tab + n_count, 0, (size_t)(nt->count - n_count));
     n_count = nt->count; k_st = nt_stamp(nt); k_edits = nt->edits;
   }
-  unsigned char v = tab[id];
-  if (v) return v;
+  if (tab[id] >> 3 == epoch) return tab[id] & 7u;
   unsigned enf = 0;
   if (cplan_call_enforces_vis(c, id)) {
     if (nt->nodes[id].cflags & NT_CF_VIS_ENFORCE) enf = CT_PUBLIC | CT_PROTECTED;
@@ -785,7 +791,7 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
   }
   unsigned char code = (unsigned char)((enf == 0 ? 1u : (enf & CT_PROTECTED) ? 3u : 2u) |
                                        (nt_ref(nt, id, "block") >= 0 ? 4u : 0u));
-  if (cplan_plain_ctx()) tab[id] = code;
+  if (cplan_plain_ctx()) tab[id] = epoch << 3 | code;
   return code;
 }
 /* The flags an enforcing call id asks with (CT_PUBLIC, and CT_PROTECTED where

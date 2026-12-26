@@ -25,7 +25,7 @@ sp_RbVal sp_encoding_find(sp_RbVal v);
 const char *sp_encoding_canon_name(const char *n);
 sp_File *sp_File_open_perm(const char *path, const char *mode, sp_oint perm);
 sp_File *sp_File_open_flags_perm(const char *path, sp_int fl, sp_oint perm);
-sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
+sp_File *sp_io_for_fd_as(sp_int fd, const char *mode, sp_bool autoclose, int dflt);
 sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in);
 const char *sp_File_read(sp_File *f);
 const char *sp_File_read_n(sp_File *f, sp_int n);
@@ -52,7 +52,7 @@ static int plain_or_refuse(sp_RbVal v) {
 }
 /* the options that convert without an encoding of their own */
 static void conv_refuse(sp_RbVal opts, int reads) {
-  static const char *const CONV[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "xml", "textmode", NULL };
+  static const char *const CONV[] = { "newline", "universal_newline", "crlf_newline", "cr_newline", "lf_newline", "xml", "textmode", NULL };
   for (int i = 0; CONV[i]; i++)
     if (truthy(opt_get(opts, CONV[i])) && (CONV[i][0] != 't' || reads))   /* (textmode: is a read's) */
       sp_raise_cls("NotImplementedError", sp_sprintf("%s: of an IO, given where the compiler does not see it; name an encoding as a literal (Encoding.find(\"ISO-8859-1\")) and it is compiled in", CONV[i]));
@@ -76,7 +76,7 @@ static void apply_plain(sp_File *f, sp_RbVal opts, int e) {
   if (truthy(opt_get(opts, "binmode"))) sp_File_set_binmode(f);
   if (e) f->ext_enc = (unsigned char)e;
 }
-static int f_reads(sp_File *f) { return !f->mode || f->mode[0] == 'r'; }
+static int f_reads(sp_File *f) { return !f->mode || !f->mode[0] || f->mode[0] == 'r' || strchr(f->mode, '+'); }
 
 sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbVal opts) {
   if (sp_io_enc_p) return sp_io_enc_p->open_file(path, mode, perm, opts);
@@ -98,7 +98,7 @@ sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbV
   sp_File *f;
   int e;   /* (read before the open, which can create or empty a file) */
   if (mode.tag == SP_TAG_INT) {
-    e = opts_plain(opts, ((mode.v.i | extra) & O_ACCMODE) == O_RDONLY);
+    e = opts_plain(opts, ((mode.v.i | extra) & O_ACCMODE) != O_WRONLY);
     f = sp_File_open_flags_perm(path, mode.v.i | extra, perm);
   }
   else {
@@ -109,9 +109,16 @@ sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbV
     if (memchr(m, 't', n) && truthy(opt_get(opts, "binmode"))) sp_raise_cls("ArgumentError", "both textmode and binmode specified");
     if (m[n] && (opt_get(opts, "encoding").tag != SP_TAG_NIL || opt_get(opts, "external_encoding").tag != SP_TAG_NIL))
       sp_raise_cls("ArgumentError", "encoding specified twice");
-    e = opts_plain(opts, m[0] == 'r');
+    e = opts_plain(opts, m[0] == 'r' || memchr(m, '+', n) != NULL);
     int fl = extra ? sp_io_mode_open_flags(m) : 0;
-    f = extra && fl >= 0 ? sp_File_open_flags_perm(path, fl | extra, perm) : sp_File_open_perm(path, m, perm);
+    if (extra && fl >= 0) {   /* (the mode's "b" and encodings with the flags) */
+      if (m[n]) sp_io_mode_check(m, m + n + 1);
+      f = sp_File_open_flags_perm(path, fl | extra, perm);
+      SP_GC_ROOT(f);
+      if (memchr(m, 'b', n)) sp_File_set_binmode(f);
+      if (m[n]) sp_io_mode_names(f, m + n + 1, 0);
+    }
+    else f = sp_File_open_perm(path, m, perm);
   }
   apply_plain(f, opts, e);
   return f;
@@ -120,6 +127,14 @@ sp_File *sp_File_open_opts(const char *path, sp_RbVal mode, sp_oint perm, sp_RbV
 sp_File *sp_File_apply_opts(sp_File *f, sp_RbVal opts, int bom) {
   if (sp_io_enc_p) sp_io_enc_p->apply(f, opts, bom);
   else apply_plain(f, opts, opts_plain(opts, f_reads(f)));
+  return f;
+}
+/* IO.popen's end: the encodings its mode names, then its options */
+sp_File *sp_io_popen_mode(sp_File *f, sp_RbVal names, sp_RbVal opts) {
+  SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(names); SP_GC_ROOT_RBVAL(opts);
+  if (names.tag != SP_TAG_NIL) sp_io_mode_names(f, sp_rbval_string_bytes(names), 0);
+  if (opts.tag != SP_TAG_NIL) sp_File_apply_opts(f, opts, 0);
+  else if (names.tag == SP_TAG_NIL && sp_enc_default_own && sp_io_enc_p) sp_io_enc_p->mode(f, NULL, 0);
   return f;
 }
 /* IO#set_encoding(ext, int = nil, **opts) */
@@ -139,8 +154,18 @@ sp_File *sp_io_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts) {
     if (mode.tag != SP_TAG_NIL) sp_raise_cls("ArgumentError", "mode specified twice");
     mode = v;
   }
-  const char *m = mode.tag == SP_TAG_NIL ? "" : sp_rbval_is_string(mode) ? sp_rbval_string_bytes(mode) : sp_poly_arg_str_chk_slow(mode);
-  return sp_File_apply_opts(sp_io_for_fd(fd, m, !(ac.tag == SP_TAG_BOOL && !ac.v.b)), opts, 1);
+  return sp_File_apply_opts(sp_io_for_fd_as(fd, sp_io_fd_mode_arg(mode), !(ac.tag == SP_TAG_BOOL && !ac.v.b), 0), opts, 1);
+}
+/* File.new(fd, mode, **opts): the same, named by path: */
+sp_File *sp_File_for_fd_opts(sp_int fd, sp_RbVal mode, sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(opts);
+  sp_RbVal pv = opt_get(opts, "path");
+  const char *path = pv.tag == SP_TAG_NIL ? NULL : sp_str_keep(sp_rbval_is_string(pv) ? sp_rbval_string_bytes(pv) : sp_poly_arg_str_chk_slow(pv));
+  SP_GC_ROOT_STR(path);
+  sp_File *f = sp_io_for_fd_opts(fd, mode, opts);
+  if (path) { sp_gc_wb(f); f->path = path; }
+  f->is_file = path && !path[0] ? 2 : 1;
+  return f;
 }
 /* File.read(path[, length[, offset]], **opts) */
 const char *sp_file_read_opts(const char *path, sp_oint len, sp_oint off, sp_RbVal opts) {
@@ -177,14 +202,18 @@ sp_StrArray *sp_file_readlines_opts(const char *path, int np, sp_RbVal a, sp_RbV
   sp_File_close(f);
   return r;
 }
-/* File.write(path, string[, offset], **opts) */
-sp_int sp_file_write_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts) {
+/* File.write(path, string[, offset], **opts); `bin`: File.binwrite, whose
+   bytes no encoding of the options converts */
+static sp_int write_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts, int bin) {
   SP_GC_ROOT_STR(path); SP_GC_ROOT_STR(str); SP_GC_ROOT_RBVAL(opts);
   sp_RbVal mode = sp_box_nil(), mv = opt_get(opts, "mode");
   /* with no mode the file is made and emptied, or with an offset kept */
   if (mv.tag == SP_TAG_NIL) mode = sp_box_int(O_WRONLY | O_CREAT | (off.nil ? O_TRUNC : 0));
   sp_File *f = sp_File_open_opts(path, mode, sp_oint_nil(), opts);
   SP_GC_ROOT(f);
+  if (bin) sp_File_set_binmode(f);
   if (!off.nil) sp_File_seek(f, off.v, 0);
   return sp_File_close_written(f, sp_File_write_bin(f, str));
 }
+sp_int sp_file_write_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts) { return write_opts(path, str, off, opts, 0); }
+sp_int sp_file_binwrite_opts(const char *path, const char *str, sp_oint off, sp_RbVal opts) { return write_opts(path, str, off, opts, 1); }

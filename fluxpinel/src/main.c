@@ -70,6 +70,7 @@
 #include "exc.c"
 #include "re.c"
 #include "global.c"
+#include "bc.c"
 #include "struct.c"
 #include "marshal.c"
 #include "yaml.c"

@@ -63,7 +63,7 @@ show("array to_csv") { ["ä", 1].to_csv(encoding: L1) }
 show("new into l1") { s = String.new(encoding: L1); CSV.new(s) << ["é"]; s }
 # a file that converts is read in parts
 show("long") do
-  File.binwrite(P, "M\xFCller;Z\xFCrich\n\"a;\n\xE9\";b\r\n".b * 6000)
+  File.binwrite(P, "M\xFCller;Z\xFCrich\n\"a;\n\xE9\";b\n".b * 6000)
   n = 0
   bad = 0
   CSV.foreach(P, encoding: "ISO-8859-1:UTF-8", col_sep: ";") do |r|

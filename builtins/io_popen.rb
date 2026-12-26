@@ -5,8 +5,7 @@
 # waits for the child, so `$?` is the command's status once it is closed. With
 # a block the end is yielded and closed after it. A mode of both talks to the
 # child through one connected stream pair, whose #close_write is the child's
-# EOF. The encodings a mode or the keywords name are the pipe's, as
-# IO#set_encoding takes them.
+# EOF. The encodings a mode or the keywords name are the pipe's.
 class IO
   def self.__sp_fd_number(x)
     x == :in ? 0 : x == :out ? 1 : x == :err ? 2 : x.is_a?(Integer) ? x : x.is_a?(IO) ? x.fileno : nil
@@ -40,17 +39,26 @@ class IO
     else
       access, enc = mode.split(":", 2)
     end
-    ext = opts.delete(:external_encoding) || opts.delete(:encoding) || enc
-    int = opts.delete(:internal_encoding)
     bin = opts.delete(:binmode)
-    # what converts, as IO#set_encoding takes it
+    text = opts.delete(:textmode)
+    # the encodings and what converts, as File.open takes them
     conv = {}
-    %i[invalid undef replace xml newline universal_newline crlf_newline cr_newline textmode].each do |k|
+    %i[encoding external_encoding internal_encoding invalid undef replace xml
+       newline universal_newline crlf_newline cr_newline lf_newline].each do |k|
       conv[k] = opts.delete(k) if opts.key?(k)
     end
-    raise ArgumentError, "invalid access mode #{access}" unless %w[r w rb wb rt wt r+ w+ rb+ wb+ r+b w+b].include?(access)
+    unless %w[r w rb wb rt wt r+ w+ rb+ wb+ r+b w+b rt+ wt+ r+t w+t].include?(access)
+      raise ArgumentError, "invalid access mode #{access}"
+    end
     both = access.include?("+")
     writes = access.start_with?("w") && !both
+    raise ArgumentError, "textmode specified twice" if access.include?("t") && !text.nil?
+    text = true if access.include?("t")
+    raise ArgumentError, "both textmode and binmode specified" if access.include?("b") ? !text.nil? : text && (bin || access.include?("t") && !bin.nil?)
+    raise ArgumentError, "binmode specified twice" if access.include?("b") && !bin.nil?
+    # (a text mode reads CRLF as "\n", where no option says what else)
+    lines = %i[newline universal_newline crlf_newline cr_newline lf_newline].any? { |k| !conv[k].nil? }
+    conv[:universal_newline] = true if text && !writes && !lines
     # an Array command may lead with an env Hash and end with an options Hash
     args = cmd.is_a?(Array) ? cmd.dup : [cmd]
     env = args.first.is_a?(Hash) ? args.shift : nil
@@ -83,18 +91,14 @@ class IO
     if both
       io, child = Process.__sp_popen_duplex
     else
-      r, w = IO.pipe
+      r, w = Process.__sp_popen_pipe
       child, io = writes ? [r, w] : [w, r]
     end
     pid = begin
       # (the mode and the encodings first: what they refuse starts nothing)
       io.sync = true if writes || both
       io.binmode if bin || access.include?("b")
-      if !conv.empty?
-        io.set_encoding(ext, int, **conv)
-      elsif ext || int
-        io.set_encoding(ext, int)
-      end
+      Process.__sp_popen_mode(io, enc, conv.empty? ? nil : conv)
       if both
         env ? Process.spawn(env, *args, in: child, out: child, **opts) : Process.spawn(*args, in: child, out: child, **opts)
       elsif env

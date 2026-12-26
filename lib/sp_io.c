@@ -537,24 +537,17 @@ void sp_io_take_own_buf(sp_File *f) {
 /* The write end of IO.pipe: sync in CRuby, so a write reaches the
    descriptor at once and a reader (or an IO.select on it) sees it without a
    flush (#4263). Its open file is the program's own (wown). */
-static void sp_io_default_enc(sp_File *f) {
-  if (SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) sp_io_enc_p->mode(f, NULL, 0);
-}
-sp_File *sp_io_pipe_writer(int fd) {
+sp_File *sp_io_pipe_writer_raw(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("w"));
   if (f) {
-    SP_GC_ROOT(f);
-    sp_io_default_enc(f);
     f->sync_on = 1; setvbuf(f->fp, NULL, _IONBF, 0); f->wown = 1;
     f->wown_gen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);   /* made before any child had it */
     SP_ATOMIC_STORE(&f->wnb_gen, 0, __ATOMIC_RELAXED);
   }
   return f;
 }
-sp_File *sp_io_pipe_reader(int fd) {
+sp_File *sp_io_pipe_reader_raw(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("r"));
-  SP_GC_ROOT(f);
-  if (f) sp_io_default_enc(f);
   if (!f || sp_io_stdio_forced()) return f;
   unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
   int fl = fcntl(fd, F_GETFL);
@@ -563,6 +556,14 @@ sp_File *sp_io_pipe_reader(int fd) {
   SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, 1), __ATOMIC_RELEASE);
   return f;
 }
+/* ...in the default encodings */
+static sp_File *sp_io_default_enc(sp_File *f) {
+  SP_GC_ROOT(f);
+  if (f && SP_UNLIKELY(sp_enc_default_own) && sp_io_enc_p) sp_io_enc_p->mode(f, NULL, 0);
+  return f;
+}
+sp_File *sp_io_pipe_writer(int fd) { return sp_io_default_enc(sp_io_pipe_writer_raw(fd)); }
+sp_File *sp_io_pipe_reader(int fd) { return sp_io_default_enc(sp_io_pipe_reader_raw(fd)); }
 
 /* Wrap a socket fd (#2922). The FILE* serves the buffered READ side (gets and
    friends need lookahead); every write bypasses stdio straight to write(2) --
@@ -1989,6 +1990,12 @@ sp_int sp_File_write_bin(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_ST
   return sp_File_write_len(f, s, n);
 }
 
+sp_int sp_io_copy_stream_write(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  size_t n = s ? sp_str_byte_len(s) : 0;
+  sp_io_check_writable(f);
+  return n ? sp_File_write_len(f, s, n) : 0;
+}
+
 /* Keep the file alive while the argument's to_s runs. A String returned
    by to_s carries its full byte count, including any embedded NUL. */
 sp_int sp_File_write_poly(sp_File *f, sp_RbVal v) {
@@ -2441,8 +2448,6 @@ sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
     if (i == 0) close(fds[1]);
     sp_raise_cls("IOError", "fdopen failed");
   }
-  SP_GC_ROOT(f);
-  sp_io_default_enc(f);
   return f;
 }
 
@@ -7003,8 +7008,8 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError",
                  sp_sprintf("undefined method 'accept' for an instance of %s", sp_io_kind_name(f)));
-  SP_IO_OPEN(f);
-  {
+  for (;;) {
+    SP_IO_OPEN(f);
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
     int e = errno;
@@ -7012,8 +7017,11 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
     if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
+    sp_io_wait_readable_as(f, 0, SP_SOCK_TIMED_OUT);
+    /* (with an IO#timeout every wait is this one, which it bounds: another
+       acceptor can take the connection first) */
+    if (SP_LIKELY(!SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE))) break;
   }
-  sp_io_wait_readable_as(f, 0, SP_SOCK_TIMED_OUT);
   /* the one use that spans a park: another acceptor can take the pending
      connection first, and the accept then waits for the next one, a wait
      the close cancels */
@@ -7835,6 +7843,10 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   sp_io_static_stream_rooted(f);
   f->path = other->path;
   f->mode = other->mode;
+  /* (and its encodings) */
+  f->bin_flag = other->bin_flag;
+  if (SP_IO_ENC(other)) { if (f != other) sp_io_enc_p->copy(f, other); }
+  else f->ext_enc = other->ext_enc;
   f->shut = other->shut;        /* the sides the other socket has shut, none for a file */
   f->wstream = 0;
   f->lineno = 0;
@@ -8250,6 +8262,9 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   char km[8]; const char *om = mode && mode[0] ? mode : "r", *names = strchr(om, ':'), *given = mode;
   SP_GC_ROOT_STR(given);   /* (`names` points into it) */
   if (names) sp_io_mode_check(om, names + 1);
+  /* (a mode with no encoding in it gives the handle the default ones) */
+  int dflt = mode && mode[0] && !names && sp_io_enc_p && sp_enc_default_own && !strchr(mode, 'b');
+  if (dflt) sp_io_enc_p->check(NULL, mode[0] == 'r' || strchr(mode, '+') != NULL, 0);
   if (names) om = mode = sp_str_from_bytes(om, (size_t)(names - om));
   if (!(mode && mode[0]) && f->mode && (f->mode[0] == 'r' || f->mode[0] == 'w' || f->mode[0] == 'a')) {
     int n = 0;
@@ -8358,6 +8373,7 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
   if (om != km) f->mode = om;
   if (names) sp_io_mode_names(f, names + 1, 0);
+  else if (dflt) sp_io_enc_p->mode(f, NULL, 0);
   f->lineno = 0;
   return f;
 }
