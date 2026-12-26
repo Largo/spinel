@@ -5116,10 +5116,11 @@ TyKind infer_call(Compiler *c, int id) {
   if (an_time_self_call(c, id)) return comp_ntype(c, nt_ref(c->nt, id, "receiver"));
   /* a boxed receiver's call of a method the program's Integer reopening
      defines answers what its Bignum arm answers too
-     (desugar_builtin_scalar_calls' bx_big_call) */
+     (desugar_builtin_scalar_calls' bx_big_call); a pass may have given the
+     call a class for its receiver since, which has no such arm */
   { static int big_skip = -1;
     int bc = (int)nt_int(c->nt, id, "bx_big_call", -1);
-    if (bc >= 0 && big_skip != id && !an_builtin_only) {
+    if (bc >= 0 && big_skip != id && !an_builtin_only && infer_type(c, nt_ref(c->nt, id, "receiver")) != TY_CLASS) {
       int sv = big_skip;
       big_skip = id;
       TyKind t = infer_call(c, id);

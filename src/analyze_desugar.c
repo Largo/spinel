@@ -45186,6 +45186,52 @@ static int bx_reads_bare_const(const NodeTable *nt, int id) {
   return 0;
 }
 
+/* The methods a program gives Integer whose call the passes after this one may write themselves (a send of a literal or a
+   run-time name, a Method's wrapper): one more copy each, which any such call on a Bignum shares
+   (bx_late_calls), as no call site stood for it when the copies were made. By name, the copy's node. */
+static struct { const NodeTable *nt; ANameHash names; int *copy; } bx_late;
+static int bx_wants_late(const NodeTable *nt, int n0) {
+  static const char *const makers[] = { "send", "__send__", "public_send", "method", "public_method", "__cext_stub", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = id < n0 ? nt_str(nt, id, "name") : NULL;
+    for (int i = 0; nm && makers[i]; i++) if (sp_streq(nm, makers[i])) return 1;
+  }
+  return 0;
+}
+
+/* Does the call reach a private method too (a send's)? */
+static int bx_any_vis(const NodeTable *nt, int id) {
+  return nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind") != NULL;
+}
+
+/* The defs of the modules the body of class node cls includes, each pushed with cls, in the order a later one hides an
+   earlier (defined with the qualified names, below) */
+static void bx_include_defs(const NodeTable *nt, int cls, BxSeq *q);
+/* Does a def read a bare constant that some class or module body defines? Only the def's own place tells which
+   constant that is, where a copy outside it would read the top level's. */
+static int bx_nested_const(const NodeTable *nt, const int *par, const char *name) {
+  for (int id = 0; name && id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int cp = -1;
+    const char *dn = NULL;
+    if (k == NK_ClassNode || k == NK_ModuleNode) { cp = nt_ref(nt, id, "constant_path"); dn = cp >= 0 ? nt_str(nt, cp, "name") : NULL; }
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) dn = nt_str(nt, id, "name");
+    else if (k == NK_ConstantPathWriteNode) { cp = nt_ref(nt, id, "target"); dn = cp >= 0 ? nt_str(nt, cp, "name") : NULL; }
+    if (!dn || !sp_streq(dn, name)) continue;
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0) return 1;
+    for (int p = par[id]; p >= 0; p = par[p])
+      if (nt_is_module_body_kind(nt_kind(nt, p))) return 1;
+  }
+  return 0;
+}
+static int bx_reads_nested_const(const NodeTable *nt, const int *par, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  if (nt_kind(nt, id) == NK_ConstantReadNode) return bx_nested_const(nt, par, nt_str(nt, id, "name"));
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (bx_reads_nested_const(nt, par, ch)) return 1;
+  return 0;
+}
 
 /* An own reopen's clone, with the clones of the earlier defs of its name
    it replaced (bx_prev): blank them all */
@@ -45450,8 +45496,13 @@ int desugar_builtin_scalar_defs(Compiler *c) {
        not take stays on the builtin iteration, which ignores the reopen. */
     if (bx >= 0 && !tfile[i]) nb[nbn++] = st;
     /* the defs in the order they run: the statement's own, with the
-       reopens nested in it at their places */
+       reopens nested in it at their places; ahead of them those of the
+       modules an Integer reopen includes, which its own hide wherever they
+       stand. (The copies for other containers have a class method to call:
+       only a Bignum has no representation the class compiles for.) */
     seq.n = 0;
+    if (bx == SP_BX_INTEGER) bx_include_defs(nt, st, &seq);
+    int nmixed = seq.n;
     if (anchors) {
       memset(seq.file_done, 0, (size_t)seq.nfile + 1);
       bx_seq_walk(nt, xanchor, xcount, st, bx >= 0, st, -1, &seq);
@@ -45477,6 +45528,15 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       if (nt_ref(nt, def, "receiver") >= 0) continue;
       const char *name = nt_str(nt, def, "name");
       if (!name) continue;
+      /* a module's method stands behind Integer's own, the builtin's and the program's */
+      int mixed = s < nmixed, hidden = 0;
+      if (mixed) {
+        const char *ow = builtin_method_owner("Integer", name);
+        hidden = sp_builtin_extra_name_index(bx, name) >= 0 || (ow && sp_streq(ow, "Integer"));
+        for (int m = 0; m < odef_n[bx] && !hidden; m++)
+          hidden = odef_def[bx][m] >= 0 && sp_streq(odef_name[bx][m], name) && !nt_int(nt, odef_def[bx][m], "bx_mixed", 0);
+      }
+      if (hidden) continue;
       /* a method the body leaves private or protected (`private :m`, a
          bare `private` above it): its copy serves the class's own calls
          (bare, `self.`), and a call with another receiver keeps its name,
@@ -45496,6 +45556,9 @@ int desugar_builtin_scalar_defs(Compiler *c) {
          top-level TOKEN. It stands the name down as below, and a call on
          a Bignum is refused. */
       if (seq.cls[s] < xcount && xnest[seq.cls[s]] && bx_reads_bare_const(nt, def)) shape_ok = 0;
+      /* (nor has the copy of a module's method, which is no method of the class, a super to call) */
+      if (mixed && (bx_reads_nested_const(nt, nt_parents(nt), def) || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
+                    nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode))) shape_ok = 0;
       if (!shape_ok) {
         /* A reopen this registration cannot clone (post-splat
            parameters) still REPLACES the name for the program.
@@ -45515,6 +45578,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         if (op < 0) continue;
         nt_node_set_int(nt, op, "bx_opaque", 1);
         nt_node_set_int(nt, op, "bx_orig_def", def + 1);
+        if (mixed) nt_node_set_int(nt, op, "bx_mixed", 1);
         int bi0 = sp_builtin_extra_name_index(bx, name);
         if (bi0 >= 0 && gdef[bx]) {
           int g = gdef[bx][bi0];
@@ -45546,6 +45610,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
         nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
       bi_self_to_local(nt, &br, clone, mn, 1);
       { char gn[256]; snprintf(gn, sizeof gn, "%s%s", sp_bx_prefix[bx], name); nt_node_set_str(nt, clone, "name", gn); }
+      if (mixed) nt_node_set_int(nt, clone, "bx_mixed", 1);
       if (closed) nt_node_set_int(nt, clone, "bx_closed", 1);
       if (byname) nt_node_set_int(nt, clone, "bx_vis_byname", 1);
       /* An earlier own def of the name stays, as the version a call ahead
@@ -45651,6 +45716,30 @@ int desugar_builtin_scalar_defs(Compiler *c) {
      copy, as desugar_builtins has it. (An own reopen's clones, between n0
      and site_lo, are no sites: only their copies run.) */
   int site_lo = nt->count, nfirst = 0;
+  anh_free(&bx_late.names); free(bx_late.copy);
+  memset(&bx_late, 0, sizeof bx_late);
+  bx_late.nt = nt;
+  if (bx_wants_late(nt, n0))
+    for (int i = 0; i < odef_n[SP_BX_INTEGER]; i++) {
+      int gd = odef_def[SP_BX_INTEGER][i];
+      const char *on = odef_name[SP_BX_INTEGER][i];
+      if (gd < 0 || nt_int(nt, gd, "bx_prev", 0) || nt_int(nt, gd, "bx_opaque", 0) || builtin_method_known("Integer", on)) continue;
+      int cbase = nt->count, copy = nt_clone_subtree(nt, gd);
+      if (copy < 0) continue;
+      nt_node_set_int(nt, copy, "bx_def", gd);
+      nt_node_set_int(nt, copy, "bx_in_copy", -1);
+      for (int j = cbase; j < nt->count; j++)
+        if (j != copy && nt_kind(nt, j) == NK_CallNode && nt_int(nt, j, "bx_copy", -1) < 0) nt_node_set_int(nt, j, "bx_in_copy", copy);
+      char cn[256];
+      snprintf(cn, sizeof cn, "%s%s__late", sp_bx_prefix[SP_BX_INTEGER], on);
+      nt_node_set_str(nt, copy, "name", cn);
+      nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);
+      if (nbn >= cap) { cap *= 2; nb = (int *)sp_xrealloc(nb, sizeof(int) * (size_t)cap); }
+      nb[nbn++] = copy;
+      anh_add(&bx_late.names, sp_xstrdup(on));
+      bx_late.copy = (int *)sp_xrealloc(bx_late.copy, sizeof(int) * (size_t)bx_late.names.n);
+      bx_late.copy[bx_late.names.n - 1] = copy;
+    }
   int *first = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
   for (int id = 0; id < n0; id++) if (nt_kind(nt, id) == NK_CallNode) first[nfirst++] = id;
   prog_sort(c, first, nfirst, NULL);
@@ -46288,9 +46377,12 @@ static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an
   int csplat = av && nt_argv_has_splat(nt, av, an);
   /* keywords the copy takes are no positional argument */
   int ckn = 0; if (cpn >= 0) nt_arr(nt, cpn, "keywords", &ckn);
-  int pos = an;
+  int pos = an, least;
   if ((ckn > 0 || (cpn >= 0 && nt_ref(nt, cpn, "keyword_rest") >= 0)) && av && nt_argv_kwh(nt, av, an) >= 0) pos--;
-  if ((!csplat && pos + 1 < crn) || (!crest && pos + 1 > crn + con)) return 0;
+  /* (the run time counts what a splat gives a method of the program's: arity_recv_slot) */
+  least = pos;
+  for (int i = 0; csplat && nt_int(nt, copy, "bx_own", 0) && i < an; i++) least -= nt_kind(nt, av[i]) == NK_SplatNode;
+  if ((!csplat && pos + 1 < crn) || (!crest && least + 1 > crn + con)) return 0;
   /* ...and a call that may miss a required keyword or pass an unknown
      one keeps the ordinary path, which raises CRuby's ArgumentError */
   if (ckn > 0 && !bx_call_keywords_fit(nt, cpn, av ? nt_argv_kwh(nt, av, an) : -1)) return 0;
@@ -46308,7 +46400,7 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   NodeTable *nt = (NodeTable *)c->nt;
   if (bx != SP_BX_INTEGER || rt != TY_POLY || (int)nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
   int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
-  if (od < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  if (od < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   const char *gn = nt_str(nt, copy, "name");
   if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
   /* (ahead of the def the builtin's method answers, as in CRuby) */
@@ -46455,6 +46547,27 @@ static struct {
   int *calls, ncalls, ccalls;
 } bsc_cache;
 
+/* A call of a method the program gives Integer that no copy was made for, a later pass wrote it: on a receiver that is or
+   may be a Bignum it takes the shared one (bx_late). A machine Integer's keeps the class's method. */
+static int bx_late_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (bx_late.nt != nt || bx_late.names.n == 0) return 0;
+  int changed = 0, n = nt->count;
+  for (int id = 0; id < n; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "bx_copy", -2) != -2) continue;
+    int k = nt_ref(nt, id, "receiver") >= 0 ? anh_find(&bx_late.names, nt_str(nt, id, "name")) : -1;
+    if (k < 0 || nt_int(nt, id, "prim_alias_call", 0) || cplan_builtin_call(c, id)) continue;
+    TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
+    if (rt != TY_BIGINT && rt != TY_POLY) continue;
+    /* (a private or protected one a send alone reaches) */
+    if (nt_int(nt, bx_late.copy[k], "bx_closed", 0) && !bx_any_vis(nt, id)) continue;
+    nt_node_set_int(nt, id, "bx_copy", bx_late.copy[k]);
+    nt_node_set_int(nt, id, "bx_container", SP_BX_INTEGER);
+    changed = 1;
+  }
+  return changed;
+}
+
 static int nil_split_prog_name(Compiler *c, int id, const char *nm);
 static int nil_split_may_nil(Compiler *c, int n, int depth);
 static int nil_split_onum_name(const char *nm);
@@ -46463,6 +46576,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
   int any_names = 0;
   for (int bx = 0; bx < SP_BX_N; bx++) if (sp_builtin_extra_names_n(bx) > 0) any_names = 1;
   if (!any_names) return 0;
+  (void)bx_late_calls(c);
   if (bsc_cache.nt != nt || bsc_cache.count != nt->count || bsc_cache.version != nt->version ||
       bsc_cache.edits != nt->edits) {
     bsc_cache.ncalls = 0;
@@ -46495,6 +46609,8 @@ int desugar_builtin_scalar_calls(Compiler *c) {
       int nr = back ? nt_ref(nt, id, "receiver") : -1;
       if (nr >= 0 && bx == SP_BX_COMPARABLE && infer_type(c, nr) == TY_POLY && !nt_safe_nav(nt, id))
         bx_cmp_boxed_split(c, id, copy, nr, nt_str(nt, id, "name"));
+      /* (nor does Integer's leave the Bignum the box may hold without its copy) */
+      if (nr >= 0 && copy >= 0) changed |= bx_bignum_arm_call(c, id, bx, copy, infer_type(c, nr));
       continue;
     }
     /* the version of the method that has run at the call: a later def of
@@ -46528,7 +46644,7 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     }
     /* (the version picked private or protected: as at the copy, the call
        takes the ordinary path) */
-    if (nt_int(nt, copy, "bx_closed", 0) && nt_kind(nt, recv) != NK_SelfNode) {
+    if (nt_int(nt, copy, "bx_closed", 0) && nt_kind(nt, recv) != NK_SelfNode && !bx_any_vis(nt, id)) {
       const char *rn = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
       if (!(rn && sp_streq(rn, "__self"))) { nt_node_set_int(nt, id, "bx_copy", -1); continue; }
     }
@@ -46565,12 +46681,17 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     /* `v&.fdiv(2)`: the rewrite onto the generic's copy is a plain call,
        which loses the safe navigation, so a nil `v` reached the method;
        the call keeps its `&.` and its typed emitter */
-    if (nt_safe_nav(nt, id)) continue;
+    if (nt_safe_nav(nt, id)) {
+      changed |= bx_bignum_arm_call(c, id, bx, copy, rt);
+      continue;
+    }
     /* (a Bignum, an Integer or a Float that may be nil, whose NilClass method the program defines: the nil split
        comes first, which keeps this call for its non-nil arm, desugar_nilable_object_nil_methods) */
     if ((rt == TY_BIGINT || ((rt == TY_INT || rt == TY_FLOAT) && nil_split_onum_name(name))) && !nt_int(nt, id, "nil_split_kept", 0) && name && nil_split_prog_name(c, id, name) &&
         nil_split_may_nil(c, recv, 0)) continue;
     int cargc = 0; nt_call_args(nt, id, &cargc);
+    /* (a module's method included in Integer: a machine Integer's call is the class's own copy of it) */
+    if (rt == TY_INT && nt_int(nt, copy, "bx_mixed", 0)) continue;
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
     const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, recv, rt, name);
     if (cmp_cls) ok = 1;
@@ -59158,6 +59279,43 @@ static int scg_qual_includes(const NodeTable *nt, const int *parent, const ScgQu
     for (int a = 0; a < an && n < cap; a++) out[n++] = scg_qual_resolve(nt, parent, q, x, av[q->as_written ? a : an - 1 - a]);
   }
   return n;
+}
+
+/* See bx_include_defs' declaration. */
+static void bx_group_defs(const NodeTable *nt, const int *parent, const ScgQual *q, int g, int cls, char *seen, BxSeq *out) {
+  if (g < 0 || seen[g]) return;
+  seen[g] = 1;
+  for (int x = q->head[g]; x >= 0; x = q->next[x]) {   /* (what the module includes is behind it) */
+    int inc[64], n = scg_qual_includes(nt, parent, q, x, 0, inc, 64);
+    for (int k = n - 1; k >= 0; k--) bx_group_defs(nt, parent, q, inc[k], cls, seen, out);
+  }
+  for (int x = q->head[g]; x >= 0; x = q->next[x]) {
+    if (nt_kind(nt, x) != NK_ModuleNode) continue;
+    int body = class_def_body(nt, x), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int k = 0; k < bn; k++) {
+      if (nt_kind(nt, bb[k]) == NK_DefNode) { bx_seq_push(out, bb[k], cls); continue; }
+      int *arms = NULL, na = 0;
+      cdef_stmt_arms(nt, bb[k], &arms, &na);
+      for (int j = 0; j < na; j++) bx_seq_push(out, arms[j], cls);
+      free(arms);
+    }
+  }
+}
+static void bx_include_defs(const NodeTable *nt, int cls, BxSeq *out) {
+  int body = class_def_body(nt, cls), bn = 0, any = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int k = 0; k < bn && !any; k++) any = nt_kind(nt, bb[k]) == NK_CallNode && nt_name_is(nt, bb[k], SYM_INCLUDE);
+  if (!any) return;
+  const int *parent = nt_parents((NodeTable *)nt);
+  int n0 = nt->count, inc[64];
+  ScgQual q;
+  scg_qual_build(nt, parent, n0, &q);
+  char *seen = sp_xcalloc((size_t)q.names.n + 1, 1);
+  int n = scg_qual_includes(nt, parent, &q, cls, 0, inc, 64);
+  for (int k = n - 1; k >= 0; k--) bx_group_defs(nt, parent, &q, inc[k], cls, seen, out);
+  free(seen);
+  scg_qual_free(&q, n0);
 }
 
 /* The group of the superclass of group `g`, or -1. */

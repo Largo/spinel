@@ -10499,18 +10499,23 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
   /* (the arguments are read from the temps the dispatch evaluated them
      into, as the String pre-arm reads them) */
-  for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
-        (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
-        !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
+  for (int a = 0; a < argc; a++) {
+    if (nt_kind(nt, argv[a]) == NK_SplatNode) {
+      if (repr_as_ty(c, nt_ref(nt, argv[a], "expression")) != TY_POLY_ARRAY || atmp_ty[a] != TY_POLY_ARRAY) return 0;
+    }
+    else if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
+             (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
+             !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
+  }
   TyKind bt = repr_as_ty(c, bc);
   int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
   if (bt == TY_UNKNOWN || (ret != TY_POLY && (bt != ret || slot_o))) return 0;
   int slot = g_argov.n;
   view_bind(bav[0], "((sp_Bigint *)_t%d.v.p)", tv);
   for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+    if (nt_kind(nt, argv[a]) == NK_SplatNode) view_bind(nt_ref(nt, argv[a], "expression"), "_t%d", atmp[a]);
+    else if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
   size_t sv_pre = g_pre ? g_pre->len : 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_expr(c, bc, &nb);
@@ -13976,7 +13981,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           emit_poly_str_prearm(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
       }
       /* a Bignum, where the program's Integer reopening has the method */
-      if (!has_splat_arg) emit_poly_bigint_prearm(c, id, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
+      emit_poly_bigint_prearm(c, id, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b);
       buf_puts(b, "switch (");
       /* where this switch starts, so its end can tell whether any arm below
          wrote the `default:` label (see the builtin default at the close) */
