@@ -1490,9 +1490,20 @@ VALUE sp_cext_send_kw(VALUE receiver, const char *name, int argc, const VALUE *a
 VALUE sp_cext_code(const char *code, VALUE receiver, int argc, const VALUE *args) {
     return dispatch(CEXT_CODE, code, receiver, argc, args, NULL);
 }
+static inline int plain_class_p(VALUE v) {
+#ifdef SP_CEXT_DIRECT
+    return (v & 0xff) == SP_CEXT_CLASS_FLAG;
+#else
+    (void)v;
+    return 0;
+#endif
+}
 VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown method ID");
+    /* numo-narray sends Complex() to rb_intern("Kernel"), the ID for the module: an ID is a small number, which no object's
+     * address is (a class can be, spinel_direct.h), and in CRuby an odd one, so an Integer */
+    if (SP_UNLIKELY(receiver < 1 << 20 && !SPECIAL_CONST_P(receiver) && !plain_class_p(receiver))) receiver = INT2FIX((long)receiver);
     /* Class.new in Init: the class the recorder declared for it */
     if (binding && argc <= 1 && receiver == rb_cClass && !strcmp(name, "new"))
         return rb_class_new(argc ? args[0] : rb_cObject);

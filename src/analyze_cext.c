@@ -462,6 +462,11 @@ void desugar_cext_decls(Compiler *c) {
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
+        } else if (kind == CEXT_SEND && kernel_private_method(key)) {
+          /* Complex() and format() of any receiver, whose own method comes first (numo-narray) */
+          buf_puts(&b, "r.__send__("); symbol(&b, key);
+          for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
+          buf_printf(&b, "%s)", blk);
         } else if (kind == CEXT_SEND) {
           buf_puts(&b, "r.__cext_target(");
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
