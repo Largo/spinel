@@ -25,6 +25,7 @@ static VALUE layer(VALUE self) {
     on_objects(rb_cInteger);
     on_objects(rb_cString);
     on_objects(rb_cNilClass);
+    rb_define_method(rb_cObject, "late_any", label, -1);
     rb_define_method(rb_cSymbol, "late_block", block, 0);
     /* (on a module that is there from the start) */
     mod = rb_const_get(rb_cObject, rb_intern("LateDefinitions"));
@@ -34,6 +35,17 @@ static VALUE layer(VALUE self) {
     mod = rb_const_get(rb_cObject, rb_intern("LateLayer"));
     return mod;
 }
+/* whether each has the method that Object is given, and what it answers */
+static VALUE asked(VALUE self, VALUE list) {
+    (void)self;
+    VALUE answers = rb_ary_new();
+    ID id = rb_intern("late_any");
+    for (long i = 0; i < RARRAY_LEN(list); i++) {
+        VALUE each = rb_ary_entry(list, i);
+        rb_ary_push(answers, rb_respond_to(each, id) ? rb_funcall(each, id, 1, INT2FIX(i)) : Qfalse);
+    }
+    return answers;
+}
 /* its definitions are never made: the program does not call it */
 static VALUE unused(VALUE self) { (void)self; rb_define_method(rb_cFloat, "late_unused", label, -1); return Qnil; }
 static VALUE early(VALUE self) { (void)self; return ID2SYM(rb_intern("early")); }
@@ -42,4 +54,5 @@ void Init_late_definitions(void) {
     rb_define_singleton_method(mod, "layer", layer, 0);
     rb_define_singleton_method(mod, "unused", unused, 0);
     rb_define_singleton_method(mod, "early", early, 0);
+    rb_define_singleton_method(mod, "asked", asked, 1);
 }

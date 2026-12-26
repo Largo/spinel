@@ -21,7 +21,17 @@ module Asks
   def self.any(*args) = LateDefinitions.any(*args)
 end
 
+class Plain
+  def inspect = "plain"
+end
+class Own < Plain
+  def late_any(*args) = [:own, *args]
+end
+ALL = [Plain.new, Own.new, 5, "s", nil, :a, 2r, 1.5, [1], 1..2, Plain, Time.at(0).utc]
+
 def asks
+  attempt('asked') { LateDefinitions.asked(ALL) }
+  attempt('Plain') { Plain.new.late_any(1) }
   attempt('none') { [Asks.none, LateDefinitions.none] }
   attempt('pair') { [Asks.pair(1, 'x'), LateDefinitions.pair(:a, nil)] }
   attempt('any') { [Asks.any, LateDefinitions.any(1, 2)] }
