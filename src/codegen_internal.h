@@ -2732,6 +2732,9 @@ void emit_pool_fwd_ahead(Compiler *c, int cid);
 /* A run-time-name send's switch over the name, from b[start] (`sp_RbVal _r<t>; switch (_t<t>) {`) to
    the end of b, written once as a function that each send of the same switch calls (switch_share). */
 void dsend_share(Compiler *c, Buf *b, size_t start, int t);
+/* The switch dsend_share is given, from `start` in b, which has narm arms at arm[2k]..arm[2k + 1], each writing _r<t>,
+   in a method of scope sc: the longer arms of a very long one are made functions of their own. */
+void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc, const size_t *arm, int narm);
 /* A block's function `body`, about to go at the end of procs after its parameter
    tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
    same but for its id and temps (those then taken out, the body not to be written), else NULL. */

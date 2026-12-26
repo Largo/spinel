@@ -5249,11 +5249,13 @@ static void dsend_bind_copies(Compiler *c, int n) {
 /* One arm of a run-time-name send (emit_dynamic_send): the case of the
    switch over the name's symbol for arm, a call of the arm's name, unless
    a case of its name came first (seen) or the arm does not resolve or
-   cannot be emitted. */
+   cannot be emitted. span[0]..span[1] is what the case does in b, where a
+   function may do it instead (dsend_split_arms). */
 static int user_cmethod_named(Compiler *c, const char *name);
-static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, const char *miss, Buf *b) {
+static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, const char *miss, size_t span[2], Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_as_ty(c, arm);
+  span[0] = span[1] = 0;
   const char *nm = nt_str(nt, arm, "dyn_name");
   if (!nm) return;
   /* the first arm of a name is the one taken: a later one is no case */
@@ -5374,11 +5376,14 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
        call (#4854). A name interned at run time resolves to the same id. */
     buf_printf(b, "case %d: { ", comp_sym_intern(c, nm));
     if (miss) buf_puts(b, miss);
+    span[0] = b->len;
     if (pre.p && pre.len) buf_puts(b, pre.p);
     if (kpick) {
-      buf_printf(b, "if (%s) { %s_r%d = %s; } else { %s_r%d = %s; } break; }\n",
+      buf_printf(b, "if (%s) { %s_r%d = %s; } else { %s_r%d = %s; }",
                  kcond.p ? kcond.p : "0", kapre.p ? kapre.p : "", t, kabody.p ? kabody.p : "sp_box_nil()",
                  kepre.p ? kepre.p : "", t, kebody.p ? kebody.p : "sp_box_nil()");
+      span[1] = b->len;
+      buf_puts(b, " break; }\n");
       seen[(*nseen)++] = comp_sym_intern(c, nm);
     }
     else {
@@ -5386,7 +5391,9 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
       if (arm_oint) buf_printf(b, "%s(%s)", oint_box(at), body.p ? body.p : "sp_oint_nil()");
       else if (arm_str) buf_puts(b, body.p ? body.p : "sp_box_nil()");
       else emit_boxed_repr(c, repr_rendered(c, self_ret ? TY_STRING : at, self_ret), body.p ? body.p : "0", b);
-      buf_puts(b, "; break; }\n");
+      buf_puts(b, ";");
+      span[1] = b->len;
+      buf_puts(b, " break; }\n");
       seen[(*nseen)++] = comp_sym_intern(c, nm);
     }
   }
@@ -5902,6 +5909,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   CplanSendFallback fallback = cplan_send_fallback(c, id, kind, send_block, table);
   int dt = fallback.table;
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
+  size_t *spans = sp_xcalloc((size_t)(narm > 0 ? narm : 1), 2 * sizeof(size_t));   /* (dsend_split_arms) */
+  int nspan = 0;
   /* Share one guarded fallback among arms that test the same class.
      Keep the arms until both the predicate and default emit successfully. */
   int *mm_left = NULL, nmm_left = 0, mm_pred = -1, mm_hold = -1;
@@ -5975,7 +5984,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       free(rv.p);
     }
     int was_seen = nseen;
-    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, b);
+    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, &spans[2 * nspan], b);
+    nspan += spans[2 * nspan + 1] > 0;
     if (miss && nseen > was_seen) miss_used = 1;
     if ((miss || only.p) && nseen > was_seen) dflt_label = 1;
     free(only.p);
@@ -6029,6 +6039,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (dt) {
     free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, send_block, b);
+    dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, nspan);
+    free(spans);
     dsend_share(c, b, sw_at, t);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
@@ -6097,7 +6109,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       int nsk = nseen;
       for (int k = 0; k < nmm_left; k++) {
         MtabMark mt_was = mtab_push(c, mm_left[k]);
-        emit_dynamic_send_arm(c, mm_left[k], t, mo, seen, &nsk, NULL, b);
+        emit_dynamic_send_arm(c, mm_left[k], t, mo, seen, &nsk, NULL, &spans[2 * nspan], b);
+        nspan += spans[2 * nspan + 1] > 0;
         mtab_pop(c, mt_was);
       }
     }
@@ -6159,6 +6172,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
   }
+  dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, nspan);
+  free(spans);
   dsend_share(c, b, sw_at, t);
   view_pop(c, dsend_view);
   view_unbind(sv_nargov);
