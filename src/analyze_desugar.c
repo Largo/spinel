@@ -50608,11 +50608,23 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
   return changed;
 }
 
+/* Is a method that `id` (a def, an alias or a receiverless word that makes one) gives the self around it one for the
+   instances of a class: does it stand in a class body or a class_eval of a constant, Object's and the like aside? */
+static int ceg_for_instances(const NodeTable *nt, const int *par, int id) {
+  static const char *const roots[] = { "Object", "Kernel", "BasicObject", "Module", "Class", NULL };
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    const char *pn = pk == NK_CallNode ? nt_str(nt, p, "name") : NULL;
+    if (pk == NK_SingletonClassNode || pk == NK_ModuleNode || pk == NK_DefNode || is_instance_eval_family(pn)) return 0;
+    int on = pk == NK_ClassNode ? nt_ref(nt, p, "constant_path") : pn && is_class_eval_family(pn) ? nt_ref(nt, p, "receiver") : -1;
+    if (on >= 0) return nt_is_const_ref_kind(nt_kind(nt, on)) && !str_in(nt_str(nt, on, "name"), roots);
+  }
+  return 0;
+}
 /* May a class or a module of the program answer m itself: does Class or a def, an alias or a word that makes a method
    give it one, other than as an instance method of a class? (A method of Object, Kernel, Module or Class, and one of a
    module, which a class may extend, count.) */
 static int ceg_class_may_answer(const NodeTable *nt, const char *m, int n0) {
-  static const char *const roots[] = { "Object", "Kernel", "BasicObject", "Module", "Class", NULL };
   const int *par = nt_parents((NodeTable *)nt);
   if (core_class_value_answers("Class#", m) || builtin_method_known("Kernel", m)) return 1;
   for (int id = 0; id < n0; id++) {
@@ -50620,6 +50632,8 @@ static int ceg_class_may_answer(const NodeTable *nt, const char *m, int n0) {
     if (k == NK_AliasMethodNode || k == NK_CallNode) {
       const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
       if (cn && !(sp_streq(cn, "alias_method") || !strncmp(cn, "attr", 4) || !strncmp(cn, "define_", 7))) continue;
+      int own = !cn || (nt_ref(nt, id, "receiver") < 0 && !sp_streq(cn, "define_singleton_method"));
+      if (own && ceg_for_instances(nt, par, id)) continue;
       const char *nw = NULL, *od = NULL;
       alias_pair_names(nt, id, &nw, &od);
       if (nw && sp_streq(nw, m)) return 1;
@@ -50628,18 +50642,7 @@ static int ceg_class_may_answer(const NodeTable *nt, const char *m, int n0) {
       continue;
     }
     if (k != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), m)) continue;
-    if (nt_ref(nt, id, "receiver") >= 0) return 1;
-    int in = 0;
-    for (int p = par[id]; p >= 0 && !in; p = par[p]) {
-      NodeKind pk = nt_kind(nt, p);
-      if (pk == NK_SingletonClassNode || pk == NK_ModuleNode || pk == NK_DefNode) return 1;
-      int on = pk == NK_ClassNode ? nt_ref(nt, p, "constant_path")
-             : pk == NK_CallNode && nt_str(nt, p, "name") && is_class_eval_family(nt_str(nt, p, "name")) ? nt_ref(nt, p, "receiver") : -1;
-      if (on < 0) continue;
-      if (!nt_is_const_ref_kind(nt_kind(nt, on)) || str_in(nt_str(nt, on, "name"), roots)) return 1;
-      in = 1;
-    }
-    if (!in) return 1;
+    if (nt_ref(nt, id, "receiver") >= 0 || !ceg_for_instances(nt, par, id)) return 1;
   }
   return 0;
 }
