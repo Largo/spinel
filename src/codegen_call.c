@@ -10614,6 +10614,8 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const PolyArgs
   if (emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b)) return 1;
   int k = c->n_cext_extensions ? comp_core_class(c, CORE_INTEGER) : -1;
   int mi = k >= 0 ? call_target(c, id, k, nt_str(nt, id, "name"), CT_METHODS, NULL) : -1;
+  /* (what the run-time cells choose between, an extension a rescue requires: the class's own) */
+  if (mi >= 0 && c->scopes[mi].entry == ENTRY_DISPATCH) mi = comp_method_in_class(c, k, nt_str(nt, id, "name"));
   int def = mi >= 0 ? c->scopes[mi].def_node : -1;
   int slot = def >= 0 ? (int)nt_int(nt, def, "cext_function", -1) : -1, arity = slot >= 0 ? (int)nt_int(nt, def, "cext_arity", 0) : 0;
   if (slot < 0 || ret != TY_POLY || g_arm.pd_skip == id || nt_ref(nt, id, "block") >= 0 ||
@@ -10627,8 +10629,10 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const PolyArgs
     if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
   buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { SP_GC_SAVE(); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tv, ta, ta);
   for (int a = 0; a < argc; a++) { buf_printf(b, " sp_PolyArray_push(_t%d, ", ta); emit_boxed(c, argv[a], b); buf_puts(b, ");"); }
-  buf_printf(b, " _t%d = sp_cext_invoke(&_sp_cext_%d, %d, %d, _t%d, _t%d, NULL); }\nelse ", tr,
-             (int)nt_int(nt, def, "cext_extension", 1) - 1, slot, arity, tv, ta);
+  const int ext = (int)nt_int(nt, def, "cext_extension", 1) - 1, named = c->cext_extensions[ext].asks_name;
+  buf_printf(b, " _t%d = sp_cext_invoke%s(&_sp_cext_%d, %d, %d, _t%d, _t%d, NULL", tr, named ? "_named" : "", ext, slot, arity, tv, ta);
+  if (named) { buf_puts(b, ", "); emit_str_literal(b, nt_str(nt, def, "name")); }
+  buf_puts(b, "); }\nelse ");
   view_unbind(over);
   return 1;
 }

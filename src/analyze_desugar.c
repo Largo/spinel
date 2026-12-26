@@ -11718,7 +11718,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = arm_after_args(c, nt_ref(nt, id, "arguments"), cvb_argument_error(c, argc, kernel_count));
     /* (Kernel.load of a path only the run gives, which no emitter runs: a program's own `parser.load(io)` was refused
        for it) */
-    else if (armk[i] < 0 && sp_streq(arms[i], "Kernel") && is_load_name(nm) && !splat && argc >= 1 &&
+    else if (armk[i] < 0 && sp_streq(arms[i], "Kernel") && is_load_name(nm) && argc >= 1 &&
              nt_kind(nt, argv[0]) != NK_StringNode)
       arm = arm_after_args(c, nt_ref(nt, id, "arguments"),
                            cvb_raise(c, "NotImplementedError", "spinel: Kernel.load of a path only the run knows is not supported"));
@@ -21055,7 +21055,8 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     if ((cls < 0 && rt != TY_POLY && class_recv < 0 && !tbcls && !any_class) || (own_method && !bonly)) continue;
     char **own = NULL;
     int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : any_class ? 0 : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
-    if (any_class || (rt == TY_POLY && dsend_may_hold_class(c, recv))) {
+    /* (not in a stub C asks through: its Method answers its arity, and every class method an arm is a wrapper each) */
+    if (any_class || (rt == TY_POLY && !cext_stub_call(c, id) && dsend_may_hold_class(c, recv))) {
       int cap = nown, ac; const int *av = nt_call_args(nt, id, &ac);
       ANameHash seen; memset(&seen, 0, sizeof seen);
       for (int k = 0; k < nown; k++) anh_add(&seen, own[k]);
