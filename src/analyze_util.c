@@ -5915,7 +5915,7 @@ TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKi
    `const char *` and the C did not build. */
 static TyKind yvt_forwarded_value(Compiler *c, int emi) {
   TyKind first = yield_value_type(c, emi);
-  if (c->an.yvt_unify_all || ty_is_unknown_or_void(first)) return first;
+  if (c->an.yvt_unify_all || ty_is_unknown_or_void(first) || first == TY_POLY) return first;
   c->an.yvt_unify_all = 1;
   TyKind all = yield_value_type(c, emi);
   c->an.yvt_unify_all = 0;
@@ -6069,8 +6069,12 @@ TyKind yield_value_type(Compiler *c, int mi) {
   int fixed = 0;   /* (first: a site has decided; only the proc sites after it still join) */
   /* a site whose `next` values and tail give no one type keeps the yield typed by its first site alone */
   int as_before = 0;
-  for (int k = 0; k < nsite && !as_before; k++) as_before = yvt_next_beside_untyped_tail(c, nt_ref(nt, y->ids[site[k]], "block"));
-  for (int ii; (ii = si < nsite ? site[si++] : -1) >= 0; ) {
+  for (int k = 0; first && k < nsite && !as_before; k++) as_before = yvt_next_beside_untyped_tail(c, nt_ref(nt, y->ids[site[k]], "block"));
+  /* (a boxed value stays boxed whatever joins it: the sites after it are not
+     asked. Each that forwards its method's block asks that method's sites in
+     turn, so a chain of forwards, a builder's method_missing, took every
+     path through it) */
+  for (int ii; (ii = si < nsite && result != TY_POLY ? site[si++] : -1) >= 0; ) {
     int cid = y->ids[ii];
     /* A `callee(...)` forward carries its block implicitly inside the `...`
        (no explicit block node); treat it as a forwarded block too. */
@@ -6351,7 +6355,7 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
     for (int k = l, i = 0; k >= 0; k = y->sup_next[k]) sups[i++] = y->sup_at[k];
   }
   else nsup = y->sup_n;
-  for (int q = 0; q < nsup; q++) {
+  for (int q = 0; q < nsup && result != TY_POLY; q++) {
     int ii = filed ? sups[q] : q;
     if (mkey && y->sup_key[ii] && y->sup_key[ii] != mkey) continue;
     Scope *cs = comp_scope_of(c, y->sup_ids[ii]);
