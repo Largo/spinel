@@ -36,6 +36,20 @@ check(CextRecord.scan('rb_ivar_defined(obj, rb_intern("@x"));')[2]["ivar_defined
 check(!CextRecord.scan('rb_ivar_defined(obj, rb_intern("-x"));')[2]["ivar_defined"], "a hidden instance variable needs no stub")
 check(CextRecord.scan("rb_funcall(obj, id, argc);")[2]["spread_sends"], "a computed rb_funcall count marks spread sends")
 
+# the methods whose function defines methods in its turn, itself or by a function it calls
+late = CextRecord.scan(<<~C)[2]
+  static VALUE one(VALUE self) { rb_define_method(rb_cObject, "x", two, 0); return self; }
+  static void more(VALUE k) { rb_define_module_function(k, "y", two, 0); }
+  static VALUE two(VALUE self) { more(self); return self; }
+  static VALUE three(VALUE self) { return rb_funcall(self, rb_intern("one"), 0); }
+  void Init_x(void) {
+    rb_define_method(k, "one", one, 0); rb_define_module_function(k, "two", RUBY_METHOD_FUNC(two), 0);
+    rb_define_method(k, "three", three, 0); rb_define_method(k, name, one, 0);
+  }
+C
+check(late["registered"] == [%w[x two], %w[y two], %w[one one], %w[two two], %w[three three]], "registered functions: #{late["registered"]}")
+check(CextRecord.late_names(late["functions"], late["registered"]) == %w[one two x y], "methods that define methods")
+
 # Which names go with which calls: [sends, open names, open forms]
 def table(source)
   sends = CextRecord::Sends.new

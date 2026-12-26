@@ -7,6 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <unistd.h>
+#ifndef _WIN32
+#include <sys/time.h>
+#include <sys/wait.h>
+#endif
 
 typedef struct Node {
     char *name, *bytes;
@@ -34,6 +39,12 @@ static unsigned function_index;
 static char **symbols;
 static size_t symbol_count;
 static unsigned anonymous_index;
+/* the singleton methods Init defines, whose own definitions may be asked for (sp_cext_record_late) */
+typedef struct Method { VALUE owner; char *name; VALUE (*function)(ANYARGS); int arity; struct Method *next; } Method;
+static Method *methods;
+static int probing;   /* in one of them */
+static int late_count;
+static char **late_names;
 VALUE rb_mKernel;
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
@@ -47,6 +58,7 @@ SP_CEXT_CLASSES(CLASS)
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
 static void refuse(const char *api, const char *why) {
+    if (probing) _exit(3);
     fprintf(stderr, "spinel cext: %s: %s: %s\n", extension, api, why);
     exit(2);
 }
@@ -170,12 +182,41 @@ void sp_cext_record_begin(const char *name) {
         bind(rb_cObject,n->name,(VALUE)n);
     }
 }
-void sp_cext_record_finish(void) {
+static void write_events(void) {
     if (fflush(events) || fseek(events, 0, SEEK_SET)) refuse("recorder", "event spool failed");
     int c;
     while ((c = fgetc(events)) != EOF) fputc(c, stdout);
     if (ferror(events) || fflush(stdout)) refuse("recorder", "output failed");
     fclose(events);
+}
+/* What a method of the extension defines when the program calls it (Oj.mimic_JSON): it runs here without arguments
+ * and in a process of its own, whose events follow a line that names it. One that needs more than its own C and the
+ * definitions so far says nothing, and what it defines is refused where the program calls it. */
+static void probe(const Method *m) {
+#ifndef _WIN32
+    const pid_t pid = fork();
+    if (pid < 0) refuse("recorder", "cannot start a process");
+    if (pid) { waitpid(pid, NULL, 0); return; }
+    probing = 1;
+    /* a second of its own time; one that waits is left after five */
+    const struct itimerval second = {{0, 0}, {1, 0}};
+    setitimer(ITIMER_PROF, &second, NULL);
+    alarm(5);
+    if (!freopen("/dev/null", "w", stderr) || !(events = tmpfile())) _exit(3);
+    event("late", m->owner); field("name", m->name); end();
+    if (m->arity) m->function(0, NULL, m->owner); else m->function(m->owner);
+    write_events();
+    _exit(0);
+#else
+    (void)m;
+#endif
+}
+void sp_cext_record_late(int count, char **names) { late_count = count; late_names = names; }
+void sp_cext_record_finish(void) {
+    write_events();
+    for (Method *m = methods; m; m = m->next)
+        for (int i = 0; i < late_count; i++) if (!strcmp(m->name, late_names[i])) { probe(m); break; }
+    while (methods) { Method *next = methods->next; free(methods->name); free(methods); methods = next; }
     while (nodes) {
         Node *next = nodes->next;
         while (nodes->constants) {
@@ -222,6 +263,12 @@ VALUE rb_define_module_under(VALUE o, const char *n) { return define(o, n, Qnil,
 static void method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a, const char *scope, const char *visibility) {
     if (singleton(&o)) scope = "singleton";
     if (!f || a < -2) refuse("rb_define_method", "unsupported function or arity");
+    if (!strcmp(scope, "singleton") && !probing && (a == 0 || a == -1)) {
+        Method *m = alloc(sizeof(*m)), **last = &methods;
+        *m = (Method){o, copy(n), f, a, NULL};
+        while (*last) last = &(*last)->next;
+        *last = m;
+    }
     event("method", o); field("name", n); field("scope", scope); field("visibility", visibility);
     fprintf(events, ",\"arity\":%d,\"function\":%u", a, function_index++); end();
 }
@@ -344,6 +391,7 @@ VALUE rb_mutex_new(void) { return opaque(); }
 VALUE rb_iv_set(VALUE v,const char *s,VALUE a) { (void)v;(void)s; return a; }
 VALUE rb_ivar_set(VALUE v,ID id,VALUE a) { (void)v;(void)id; return a; }
 VALUE rb_gv_set(const char *s,VALUE v) { (void)s; return v; }
+VALUE rb_gv_get(const char *s) { (void)s; if (!probing) refuse("rb_gv_get","Ruby execution or runtime state is not allowed during Init"); return opaque(); }
 VALUE rb_class_new_instance(int n,const VALUE *a,VALUE k) { (void)n;(void)a;(void)k; return opaque(); }
 VALUE rb_class_new_instance_kw(int n,const VALUE *a,VALUE k,int kw) { (void)kw; return rb_class_new_instance(n,a,k); }
 /* a String keeps its bytes here, which a constant's declaration names; a
@@ -418,7 +466,7 @@ static VALUE sent(VALUE v,ID id,int argc,const VALUE *argv) {
     return opaque();
 }
 /* require: a line of the declarations, so the program has the library before Init runs in it */
-VALUE rb_require(const char *name) { event("require",rb_cObject); field("name",name); end(); return Qtrue; }
+VALUE rb_require(const char *name) { if (probing) return Qtrue; event("require",rb_cObject); field("name",name); end(); return Qtrue; }
 VALUE rb_singleton_class(VALUE v) {
     Node *n=node(v,"rb_singleton_class");
     if (!n->name) refuse("rb_singleton_class","only a class's or module's own is supported during Init");
@@ -486,7 +534,7 @@ VALUE rb_const_get(VALUE value,ID id) {
     else snprintf(full,length,"%s::%s",parent->name,name);
     Node *reference=new_node();reference->name=full;reference->module=-1;
     bind(value,name,(VALUE)reference);
-    event("reference",value);field("path",full);end();
+    if(!probing) { event("reference",value);field("path",full);end(); }
     return (VALUE)reference;
 }
 VALUE rb_const_get_at(VALUE value,ID id) { return rb_const_get(value,id); }
@@ -498,6 +546,10 @@ int rb_const_defined(VALUE value,ID id) {
     if(binding(value,name))return 1;
     Binding *b=binding(rb_cObject,name);
     return b && owner(b->value,"rb_const_defined")->builtin;
+}
+int rb_const_defined_at(VALUE value,ID id) {
+    const char *name=rb_id2name(id);constant_name(name);
+    return binding(value,name)!=NULL || (value==rb_cObject && rb_const_defined(value,id));
 }
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
 VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
@@ -556,6 +608,7 @@ const char *rb_class2name(VALUE v) { (void)v;DENIED("rb_class2name"); }
 void rb_check_type(VALUE v,int t) { (void)v;(void)t;DENIED("Check_Type"); }
 /* of a class or module Init names. One it only found by its name (a library's Ruby class) counts as a class. */
 int rb_type(VALUE v) {
+    if (probing && !SPECIAL_CONST_P(v) && v && node(v,"rb_type")->opaque) return T_NONE;
     if (SPECIAL_CONST_P(v) || !v || !node(v,"rb_type")->name) DENIED("rb_type");
     return ((Node *)v)->module==1 ? T_MODULE : T_CLASS;
 }

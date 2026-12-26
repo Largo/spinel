@@ -228,3 +228,4 @@ puts 'C extension compiler bridge: CRuby oracle and GC modes passed'
 cruby_oracle('init_values')
 cruby_oracle('class_sends')
 cruby_oracle('const_names')
+cruby_oracle('late_definitions')

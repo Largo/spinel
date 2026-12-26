@@ -531,6 +531,13 @@ class (racc's `Racc::Parser`) defines it itself, and the program's class body
 reopens it. Outside `Init_` it raises RuntimeError. `rb_const_get_at` looks
 in the ancestors too, as `rb_const_get` does.
 
+A method of the extension that itself defines methods when the program calls it
+(`Oj.mimic_JSON`) is run by the recorder too, without arguments and in a process
+of its own. The classes and modules it makes are there from the start of the
+program, its methods from the call on. One that asks for more than the
+definitions so far (a value of the program, a sent method) is not recorded: its
+`rb_define_method` raises RuntimeError.
+
 Limited today, but additively fixable; listed roughly easiest-first.
 
 | Feature | Today | Path to relax |

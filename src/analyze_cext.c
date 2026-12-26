@@ -77,6 +77,47 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
   free(b->p);
   memset(b, 0, sizeof(*b));
 }
+/* The methods an extension defines when the program calls one of its own (Oj.mimic_JSON), tools/cext-record.rb
+   late_definitions: each has a def in a method that C runs at that moment, so it is there from then on. */
+typedef struct { char *owner, *name, *define; int extension, singleton, arity, slot, used; } CextLate;
+static CextLate *cext_late;
+static int n_cext_late;
+static int late_used(const char *define) {
+  for (int i = 0; i < n_cext_late; i++) if (sp_streq(cext_late[i].define, define)) return cext_late[i].used;
+  return 0;
+}
+/* Does the program name a method that makes them, `Oj.mimic_JSON` or, of an instance, `Oj::Encoder#optimize`? One that
+   does not has no use of the defs: they are kept out of what C can reach. */
+static int late_named(const NodeTable *nt, const char *method) {
+  const char *dot = strrchr(method, '.'), *at = dot ? dot : strchr(method, '#');
+  if (!at) return 0;
+  const char *leaf = at;
+  while (leaf > method && leaf[-1] != ':') leaf--;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || !sp_streq(nt_str(nt, id, "name"), at + 1)) continue;
+    if (!dot) return 1;
+    const char *rn = nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    if (rn && strlen(rn) == (size_t)(at - leaf) && !strncmp(rn, leaf, strlen(rn))) return 1;
+  }
+  return 0;
+}
+int cext_late_count(int extension) {
+  int n = 0;
+  for (int i = 0; i < n_cext_late; i++) n += cext_late[i].extension == extension;
+  return n;
+}
+void emit_cext_late(int extension, Buf *b) {
+  buf_printf(b, "static const sp_cext_late _sp_cext_late_%d[] = {", extension);
+  for (int i = 0; i < n_cext_late; i++) {
+    const CextLate *l = &cext_late[i];
+    if (l->extension != extension) continue;
+    buf_puts(b, "{"); emit_str_literal(b, l->owner); buf_puts(b, ", "); emit_str_literal(b, l->name);
+    buf_puts(b, ", "); emit_str_literal(b, l->define);
+    buf_printf(b, ", %d, %d, %d}, ", l->singleton, l->arity, l->slot);
+  }
+  buf_puts(b, "};\n");
+}
 static int owner_module(const Compiler *c, const char *name) {
   for (int i = c->n_cext_classes - 1; i >= 0; i--)
     if (sp_streq(c->cext_classes[i].path, name)) return c->cext_classes[i].module;
@@ -205,6 +246,77 @@ void emit_cext_to_int_routes(Compiler *c, Buf *b) {
   if (r) buf_printf(b, "sp_cext_rational_to_int = %s;\n", r);
   if (x) buf_printf(b, "sp_cext_complex_to_int = %s;\n", x);
 }
+/* The def of a C function: method `slot` of extension ext, named after graft. Its body hands C the arguments. */
+static void method_def(Buf *b, int singleton, int private_def, int arity, int ext, int slot) {
+  if (private_def && !singleton) buf_puts(b, "private ");
+  buf_printf(b, "def %s__cext_method(", singleton ? "self." : "");
+  /* Fixed arguments must use ordinary arity validation; the double-underscore
+   * convention exempts compiler forwarding slots from those checks. */
+  if (arity < 0) buf_puts(b, "*__cext_args");
+  else for (int j = 0; j < arity; j++) buf_printf(b, "%s_cext_a%d", j ? ", " : "", j);
+  buf_puts(b, arity == 0 ? "&__cext_block)\n" : ", &__cext_block)\n");
+  buf_printf(b, "__cext_invoke(%d, %d, self, ", ext, slot);
+  if (arity < 0) buf_puts(b, "__cext_args");
+  else {
+    buf_puts(b, "[");
+    for (int j = 0; j < arity; j++) buf_printf(b, "%s_cext_a%d", j ? ", " : "", j);
+    buf_puts(b, "]");
+  }
+  buf_puts(b, ", __cext_block)\nend\n");
+}
+/* `__cext_late_method` in `Owner.module_eval do ... end` of its method: the def alone, there before the passes that read
+   a class_eval, where desugar_cext_decls runs after them. Its slot follows those Init fills. */
+void desugar_cext_late_decls(Compiler *c) {
+  if (!c->nt->has_cext_decls) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, ext = -1, used = 0;
+  char tag[128] = "";
+  for (int site = 0; site < n0; site++) {
+    const char *name = nt_kind(nt, site) == NK_CallNode && nt_ref(nt, site, "receiver") < 0 ? nt_str(nt, site, "name") : NULL;
+    if (!name || strncmp(name, "__cext_", 7)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, site, &ac);
+    if (sp_streq(name, "__cext_extension")) {
+      need(c, site, ac, 3);
+      ext++;
+      snprintf(tag, sizeof tag, "%s", text(c, site, av[0]));
+      for (char *p = tag; *p; p++) if (!isalnum((unsigned char)*p)) *p = '_';
+    } else if (sp_streq(name, "__cext_late")) {
+      used = 0;
+      for (int m = 0; m < ac && !used; m++) used = late_named(nt, text(c, site, av[m]));
+    } else if (sp_streq(name, "__cext_late_method")) {
+      need(c, site, ac, 6);
+      if (ext < 0) unsupported_feature(c, site, "C extension declaration precedes its manifest header");
+      const char *scope = text(c, site, av[2]);
+      const int arity = (int)integer(c, site, av[4]), slot = (int)integer(c, site, av[5]);
+      const int singleton = sp_streq(scope, "singleton"), private_def = sp_streq(text(c, site, av[3]), "private");
+      if (arity < -2 || arity > 15 || (private_def && singleton)) unsupported_feature(c, site, "unsupported C extension arity or visibility");
+      char define[256];
+      snprintf(define, sizeof define, "__late_cext_%s_%d", tag, slot);
+      cext_late = sp_xrealloc(cext_late, sizeof(CextLate) * (size_t)(n_cext_late + 1));
+      cext_late[n_cext_late++] = (CextLate){sp_xstrdup(text(c, site, av[0])), sp_xstrdup(text(c, site, av[1])), sp_xstrdup(define),
+                                            ext, singleton, arity, slot, used};
+      Buf b = {0};
+      method_def(&b, singleton, private_def, arity, ext, slot);
+      const int imported = nt->count;
+      graft(c, site, &b, ext, slot, arity);
+      for (int j = imported; j <= nt->count; j++) {
+        const int d = j < nt->count ? j : site;
+        if (nt_kind(nt, d) == NK_DefNode) nt_node_set_str(nt, d, "name", cext_late[n_cext_late - 1].name);
+      }
+    }
+  }
+  /* (the constant in front of the def's module_eval is the one C defines on: the record takes it for that class, though
+     C may set constants it does not see, lr_body_const) */
+  for (int id = 0; id < n0 && n_cext_late; id++) {
+    const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int block = name && is_class_eval_family(name) ? nt_ref(nt, id, "block") : -1, n = 0;
+    int body = block >= 0 ? nt_ref(nt, block, "body") : -1;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n == 1 && nt_int(nt, st[0], "cext_function", -1) >= 0 && nt_ref(nt, id, "receiver") >= 0)
+      nt_node_set_int(nt, nt_ref(nt, id, "receiver"), "cext_owner", 1);
+  }
+  if (n_cext_late) comp_grow_node_arrays(c);
+}
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
@@ -213,7 +325,7 @@ void desugar_cext_decls(Compiler *c) {
   for (int site = 0; site < n0; site++) {
     if (nt_kind(nt, site) != NK_CallNode || nt_ref(nt, site, "receiver") >= 0) continue;
     const char *name0 = nt_str(nt, site, "name");
-    if (!name0 || strncmp(name0, "__cext_", 7)) continue;
+    if (!name0 || strncmp(name0, "__cext_", 7) || nt_int(nt, site, "cext_synthetic", 0)) continue;   /* (one in a late method's def) */
     char *name = sp_xstrdup(name0);
     int an = nt_ref(nt, site, "arguments"), ac = 0;
     const int *av0 = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
@@ -283,6 +395,8 @@ void desugar_cext_decls(Compiler *c) {
         buf_puts(&b, ")\n");
         /* the bridge keeps the value of the constant Init bound it to, which this line defines */
         if (boolean(c, site, av[2])) c->cext_extensions[ext].constants++;
+      } else if (sp_streq(name, "__cext_late")) {
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_method")) {
         need(c, site, ac, 6);
         const char *cn = text(c, site, av[0]); (void)text(c, site, av[1]);
@@ -293,21 +407,7 @@ void desugar_cext_decls(Compiler *c) {
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
         if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
         owner_open(c, site, &b, cn);
-        if (sp_streq(vis, "private") && sp_streq(scope, "instance")) buf_puts(&b, "private ");
-        buf_printf(&b, "def %s__cext_method(", sp_streq(scope, "singleton") ? "self." : "");
-        /* Fixed arguments must use ordinary arity validation; the double-underscore
-         * convention exempts compiler forwarding slots from those checks. */
-        if (arity < 0) buf_puts(&b, "*__cext_args");
-        else for (int j = 0; j < arity; j++) buf_printf(&b, "%s_cext_a%d", j ? ", " : "", j);
-        buf_puts(&b, arity == 0 ? "&__cext_block)\n" : ", &__cext_block)\n");
-        buf_printf(&b, "__cext_invoke(%d, %d, self, ", ext, slot);
-        if (arity < 0) buf_puts(&b, "__cext_args");
-        else {
-          buf_puts(&b, "[");
-          for (int j = 0; j < arity; j++) buf_printf(&b, "%s_cext_a%d", j ? ", " : "", j);
-          buf_puts(&b, "]");
-        }
-        buf_puts(&b, ", __cext_block)\nend\n");
+        method_def(&b, sp_streq(scope, "singleton"), sp_streq(vis, "private"), arity, ext, slot);
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton")) {
           buf_puts(&b, "private_class_method "); symbol(&b, text(c, site, av[1])); buf_puts(&b, "\n");
         }
@@ -473,6 +573,8 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_IVAR_SET_ID) buf_puts(&b, "r.instance_variable_set(name, a0)");
         else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
         else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
+        else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
+          buf_puts(&b, "raise NotImplementedError, \"C extension method definitions the program does not name\"");
         else buf_printf(&b, "begin\n%s\nend", key);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
         buf_puts(&b, ")\nend\n");
       } else if (sp_streq(name, "__cext_literal_id")) {

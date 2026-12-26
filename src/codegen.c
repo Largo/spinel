@@ -34870,6 +34870,7 @@ static void emit_program_defines(Compiler *c, Buf *b, ProgramHeader *header) {
   if (c->n_cext_extensions) buf_puts(b, "#define SP_CEXT 1\n/* SPINEL_USES_CEXT */\n");
 }
 
+void emit_cext_late(int extension, Buf *b);   /* analyze_cext.c */
 static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   emit_runtime_include(c, b, 0);
   if (g_gc_none) buf_puts(b, "void (*sp_gc_collect_fn)(void) = NULL;   /* --gc=none */\n");
@@ -34877,12 +34878,15 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
+      const int late = cext_late_count(x);
+      if (late) emit_cext_late(x, b);
       buf_printf(b, "extern void %s(void);\nstatic VALUE (*_sp_cext_fns_%d[%d])(ANYARGS);\n"
                  "static VALUE _sp_cext_consts_%d[%d];\n"
                  "static sp_cext_extension _sp_cext_%d = {%s, _sp_cext_fns_%d, %d, 0, _sp_cext_consts_%d, %d, ",
-                 ext->init, x, ext->slots ? ext->slots : 1, x, ext->constants ? ext->constants : 1,
+                 ext->init, x, ext->slots + late ? ext->slots + late : 1, x, ext->constants ? ext->constants : 1,
                  x, ext->init, x, ext->slots, x, ext->constants);
       emit_str_literal(b, ext->name);
+      if (late) buf_printf(b, ", _sp_cext_late_%d, %d", x, late);
       buf_puts(b, "};\n");
     }
   }

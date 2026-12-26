@@ -10,5 +10,6 @@ int *cext_container_stores(Compiler *c, const char *name, Scope *scope, int *cou
 int *cext_ivar_container_stores(Compiler *c, const char *name, int cls, int *count);
 int cext_scope(const Compiler *c, int mi);
 int cext_stub_call(Compiler *c, int id);
+int cext_late_count(int extension);
 int cext_fixed_call(const Compiler *c, int mi);
 #endif

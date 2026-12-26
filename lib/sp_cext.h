@@ -56,7 +56,10 @@ sp_RbVal sp_cext_widen_array(sp_RbVal);
 
 /* Internal bridge. The compiler/recorder will use this only for opted-in
  * extensions; an ordinary generated translation unit never includes it. */
-typedef struct {
+/* a method C defines when the program calls one of the extension's: `define` names the program's method that makes the
+ * def, whose function is in `slot` */
+typedef struct { const char *owner, *name, *define; int singleton, arity, slot; } sp_cext_late;
+typedef struct sp_cext_extension {
     void (*init)(void);
     VALUE (**functions)(ANYARGS);
     size_t count;
@@ -64,6 +67,9 @@ typedef struct {
     VALUE *constants;
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
+    const sp_cext_late *late;
+    size_t late_count;
+    struct sp_cext_extension *next_late;
 } sp_cext_extension;
 void sp_cext_init(sp_cext_extension *);
 void sp_cext_lock(void);

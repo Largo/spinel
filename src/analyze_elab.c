@@ -5311,7 +5311,7 @@ static int lr_body_const(Compiler *c, int k, int e, int fin) {
   if (k < 0 || e < 0 || !nt_is_const_ref_kind(nt_kind(nt, k))) return LR_UNKNOWN_CLASS;
   for (int x = k; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1) {
     if (!nt_is_const_ref_kind(nt_kind(nt, x))) return LR_UNKNOWN_CLASS;
-    if (fin && !lr_const_final(c, lr_written_name(nt, x))) return LR_UNKNOWN_CLASS;
+    if (fin && !nt_int(nt, k, "cext_owner", 0) && !lr_const_final(c, lr_written_name(nt, x))) return LR_UNKNOWN_CLASS;
   }
   lr_place_ref(c->lrec, nt, k, e, LR_LATE | LR_BODY);
   int cls = lr_class_ref_at(c, k, NULL);

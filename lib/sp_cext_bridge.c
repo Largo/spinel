@@ -260,15 +260,34 @@ static void bind_function(VALUE (*fn)(ANYARGS)) {
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");
     binding->functions[next_function++] = fn;
 }
+/* A definition outside Init, which a method of the extension makes when the program calls it: where the recorder saw it
+ * (tools/cext-record.rb late_definitions), the function goes to the def the program has for it, and that def is made. */
+static sp_cext_extension *late_extensions;
+static int define_late(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity,int singleton) {
+    if(binding || !late_extensions)return 0;
+    const char *path=class_name(owner);
+    for(sp_cext_extension *e=late_extensions;e;e=e->next_late)for(size_t i=0;i<e->late_count;i++) {
+        const sp_cext_late *l=&e->late[i];
+        if(l->singleton!=singleton || l->arity!=arity || strcmp(l->name,name) || strcmp(l->owner,path))continue;
+        e->functions[l->slot]=fn;
+        sp_cext_code(l->define,Qnil,0,NULL);
+        return 1;
+    }
+    return 0;
+}
 static void define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity,int singleton,int visibility) {
     if(sp_cext_live)sp_cext_live->define_method(owner,name,fn,arity,singleton,visibility);
-    else bind_function(fn);
+    else if(!define_late(owner,name,fn,arity,singleton))bind_function(fn);
 }
 void rb_define_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PUBLIC); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PRIVATE); }
 void rb_define_protected_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,0,SP_CEXT_PROTECTED); }
 void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { define_method(o,n,f,a,1,SP_CEXT_PUBLIC); }
-void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_private_method(o,n,f,a);rb_define_singleton_method(o,n,f,a); }
+void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) {
+    /* (outside Init one of the two is declared) */
+    if(!sp_cext_live && (define_late(o,n,f,a,1) || define_late(o,n,f,a,0)))return;
+    rb_define_private_method(o,n,f,a);rb_define_singleton_method(o,n,f,a);
+}
 void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) {
     if(sp_cext_live)sp_cext_live->define_alloc(o,fn);
     else bind_function((VALUE (*)(ANYARGS))fn);
@@ -356,6 +375,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     while(init_path_count>previous_paths)free(init_paths[--init_path_count].path);
     next_function=previous_function;next_constant=previous_constant;next_anonymous=previous_anonymous;
     extension->initialized=1;
+    if(extension->late_count) { extension->next_late=late_extensions;late_extensions=extension; }
     sp_cext_arena_restore(mark);
 }
 sp_cext_data *sp_cext_data_of(VALUE object) {
@@ -1744,6 +1764,8 @@ sp_RbVal sp_cext_invoke(sp_cext_extension *ext,int slot,int arity,sp_RbVal self,
     }
     VALUE recv = sp_cext_value_borrowed(self), result = Qnil;
     VALUE (*fn)(ANYARGS) = ext->functions[slot];
+    /* (one C defines later on, define_late, reached by a call the program does not hold back until then) */
+    if (SP_UNLIKELY(!fn)) rb_raise(rb_eNoMethodError, "undefined method: the C extension has not defined it yet");
     result = sp_cext_apply(fn, arity, recv, argc, argv, arity == -2 ? sp_cext_value_borrowed(sp_box_poly_array(args)) : Qnil);
     sp_RbVal value = sp_cext_rbval_fast(result);
     sp_cext_call_leave(&call);

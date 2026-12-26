@@ -456,11 +456,13 @@ module CextRecord
     ivars.each do |name|
       raise Refusal, "invalid literal instance variable #{name.inspect}" unless name =~ /\A@[A-Za-z_][A-Za-z_0-9]*\z/
     end
+    functions = function_calls(tokens); registered = registered_functions(tokens)
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
       "ivar_ids" => ivar_ids, "ivar_defined" => ivar_defined, "spread_sends" => spread,
       "globals" => (globals.uniq.sort unless globals.empty?),
       "constant_names" => tokens.select { |t| t.match?(CONSTANT_TEXT) }.uniq,
+      "functions" => (functions unless functions.empty?), "registered" => (registered unless registered.empty?),
       "constructors" => (constructors unless constructors.empty?)}.compact]
   end
 
@@ -531,6 +533,92 @@ module CextRecord
     raise Refusal, "scanner: unterminated bracket"
   end
 
+  # The functions that register a method of a function.
+  DEFINERS = %w[rb_define_method rb_define_private_method rb_define_protected_method rb_define_singleton_method
+                rb_define_module_function].freeze
+
+  # The functions a source defines, each with the names it calls.
+  def function_calls(tokens)
+    calls = {}
+    function_bodies(tokens).each do |name, body|
+      called = []
+      body.each_with_index { |t, i| called << t if body[i + 1] == "(" && t.match?(IDENTIFIER) }
+      calls[name] = called.uniq
+    end
+    calls
+  end
+
+  # [method name, function] of the methods a source registers by a literal name
+  def registered_functions(tokens)
+    found = []
+    tokens.each_with_index do |t, i|
+      next unless DEFINERS.include?(t) && tokens[i + 1] == "("
+      args, = arguments(tokens, i + 2)
+      next unless args.length == 4 && args[1].all? { |word| word.start_with?('"') }
+      function = args[2].grep(IDENTIFIER).last
+      found << [c_string(args[1], t), function] if function
+    end
+    found
+  end
+
+  # The methods whose C function defines methods itself, when the program calls it.
+  def late_names(functions, registered)
+    callers = {}
+    functions.each { |name, called| called.each { |callee| (callers[callee] ||= []) << name } }
+    reaching = {}
+    pending = DEFINERS.dup
+    until pending.empty?
+      callers.fetch(pending.shift, []).each do |name|
+        next if reaching[name]
+        reaching[name] = true
+        pending << name
+      end
+    end
+    registered.select { |_, function| reaching[function] }.map(&:first).uniq.sort
+  end
+
+  # What Init defines, and the methods the extension defines later on: the recorder ran each method of late_names, and
+  # what one of them defined follows the line that names it. The classes and modules it made are declared as Init's
+  # are. A method the program finds only from then on has a def of its own that runs at that moment (render). One
+  # that did more than define classes and methods is left out, and refused where it runs.
+  def late_definitions(events, names)
+    definitions = []; runs = []
+    events.each do |event|
+      if event["kind"] == "late" then runs << []
+      elsif runs.empty? then definitions << event
+      else runs.last << event
+      end
+    end
+    methods = []
+    slot = definitions.count { |d| %w[method allocator].include?(d["kind"]) }
+    known = definitions.select { |d| d["kind"] == "method" }.map { |d| d.values_at("owner", "name", "scope") }
+    runs.each do |run|
+      made = run.select { |d| d["kind"] == "method" }
+      next if made.empty?
+      next unless run.all? do |d|
+        %w[class module method].include?(d["kind"]) ||
+        (d["kind"] == "undef_method" && made.any? { |m| m["owner"] == d["owner"] && m["name"] == d["name"] })
+      end
+      run.each do |d|
+        next unless %w[class module].include?(d["kind"])
+        definitions << d unless definitions.any? { |o| o["path"] == d["path"] }
+      end
+      made.each do |d|
+        # a module function is a method of the module; one of Object is a function every object has
+        other = made.any? { |m| m["owner"] == d["owner"] && m["name"] == d["name"] && m["scope"] != d["scope"] }
+        next if other && d["scope"] == (d["owner"] == "Object" ? "singleton" : "instance")
+        key = d.values_at("owner", "name", "scope")
+        next if known.include?(key)
+        known << key
+        methods << d.merge("function" => slot)
+        slot += 1
+      end
+    end
+    called = definitions.select { |d| d["kind"] == "method" && names.include?(d["name"]) }
+                        .map { |d| "#{d["owner"]}#{d["scope"] == "singleton" ? "." : "#"}#{d["name"]}" }
+    [definitions, methods.empty? ? nil : {"calls" => called.uniq, "methods" => methods}]
+  end
+
   # What the functions of lib/sp_cext_api.c send: that file implements the
   # part of the API that calls Ruby's own methods, by CALL0(value, "name")
   # to CALL3, CALLV with an argument vector, their B forms with a block, and
@@ -540,7 +628,10 @@ module CextRecord
   def api_functions
     path = File.join(ROOT, "lib/sp_cext_api.c")
     raise Refusal, "#{path} is missing" unless File.file?(path)
-    tokens = File.read(path).gsub(%r{/\*.*?\*/}m, " ").gsub(/^#.*?(?<!\\)$/m, " ").scan(TOKEN)
+    function_bodies(File.read(path).gsub(%r{/\*.*?\*/}m, " ").gsub(/^#.*?(?<!\\)$/m, " ").scan(TOKEN))
+  end
+
+  def function_bodies(tokens)
     functions = {}
     at = 0
     while at < tokens.length
@@ -779,6 +870,7 @@ module CextRecord
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
       objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; constant_names = []; uses = Sends.new
+      functions = {}; registered = []
       sources = sources.map { |source| File.expand_path(source) }
       sources.each { |source| raise Refusal, "missing C source #{source}" unless File.file?(source) }
       # Both compiles are scanned: a source may read differently under
@@ -813,6 +905,8 @@ module CextRecord
           constructors.concat(bridge.fetch("constructors", []))
           globals.concat(bridge.fetch("globals", []))
           constant_names |= bridge["constant_names"]
+          bridge.fetch("functions", {}).each { |function, called| functions[function] = functions.fetch(function, []) | called }
+          registered |= bridge.fetch("registered", [])
           spread_sends ||= bridge["spread_sends"]
           obj = File.join(dir, "#{pass}#{i}.o")
           (pass == "recorded" ? objects : shipped) << obj
@@ -914,7 +1008,7 @@ module CextRecord
         link_native(compiler, dir, foreign, libs.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib })
       end
       main = File.join(dir, "main.c")
-      File.write(main, "#include \"recorder.h\"\nvoid #{init}(void);\nint main(void) { sp_cext_record_begin(\"#{name}\"); #{init}(); sp_cext_record_finish(); return 0; }\n")
+      File.write(main, "#include \"recorder.h\"\nvoid #{init}(void);\nint main(int argc, char **argv) { sp_cext_record_begin(\"#{name}\"); #{init}(); sp_cext_record_late(argc-1, argv+1); sp_cext_record_finish(); return 0; }\n")
       exe = File.join(dir, "record")
       archive = File.join(dir, "libspinel_cext_rec.a")
       command("ar", "rcs", archive, rec)
@@ -923,7 +1017,8 @@ module CextRecord
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
       err_path = File.join(dir, "events.err")
-      pid = Process.spawn(exe, pgroup: true, in: File::NULL, out: out_path, err: err_path)
+      late = late_names(functions, registered)
+      pid = Process.spawn(exe, *late, pgroup: true, in: File::NULL, out: out_path, err: err_path)
       wait = Thread.new { Process.waitpid2(pid)[1] }
       unless wait.join(10)
         begin
@@ -940,7 +1035,7 @@ module CextRecord
         message = "#{init}: recorder exited with #{status}" if message.empty?
         raise Refusal, message
       end
-      events = File.readlines(out_path).map { |line| JSON.parse(line) }
+      events, late = late_definitions(File.readlines(out_path).map { |line| JSON.parse(line) }, late)
       sends, open_ids, open_sends = uses.table
       own_sends, snippets = api_sends((undefined + ship_undefined).uniq)
       snippets = (snippets + globals).uniq.sort
@@ -949,6 +1044,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "sends" => (sends | own_sends).sort, "open_ids" => open_ids, "open_sends" => open_sends,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
+      manifest["late"] = late if late
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -1027,6 +1123,9 @@ module CextRecord
       %w[BasicObject Object Class Module Kernel NilClass TrueClass FalseClass Symbol Numeric Comparable Enumerable]
   end
 
+  # The program's method that a definition outside Init runs (lib/sp_cext_bridge.c define_late)
+  def late_def(manifest, definition) = "__late_cext_#{manifest["extension"].gsub(/[^A-Za-z0-9_]/, "_")}_#{definition["function"]}"
+
   # `# spinel: defer-refusals`: a stub of a method the compiler has no code
   # for raises where C calls it, and the program builds.
   def render(manifest)
@@ -1059,6 +1158,15 @@ module CextRecord
     manifest.fetch("class_receivers", []).each { |name| lines << "__cext_class_receiver(#{name.dump})" }
     if (texts = manifest["constant_names"])
       lines << "__cext_constant_names(#{texts.map(&:dump).join(", ")})"
+    end
+    late = manifest["late"]
+    if late
+      lines << "__cext_late(#{late["calls"].map(&:dump).join(", ")})"
+      late["methods"].each do |d|
+        lines << "def #{late_def(manifest, d)}" << "#{d["owner"]}.module_eval do" <<
+          "__cext_late_method(#{d.values_at("owner", "name", "scope", "visibility", "arity", "function").map(&:inspect).join(", ")})" <<
+          "end" << "end"
+      end
     end
     manifest["literal_ids"].each { |id| lines << "__cext_literal_id(#{id.dump})" }
     manifest["funcall_arities"].each { |arity| lines << "__cext_funcall_arity(#{arity})" }
@@ -1093,6 +1201,7 @@ module CextRecord
       end
     end
     manifest.fetch("snippets", []).each { |code, arity| stubs << [10, code, arity] }
+    late["methods"].each { |d| stubs << [10, late_def(manifest, d), 0] } if late
     stubs.uniq.each { |kind, name, arity| lines << "__cext_stub(#{kind}, #{name.dump}, #{arity})" }
     lines.join("\n") + "\n"
   end
