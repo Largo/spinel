@@ -20229,7 +20229,7 @@ static void emit_marshal_class_hooks(Compiler *c, Buf *b) {
    takes the `o` record's anonymous-class error), nor has a value type. */
 static int marshal_user_class(Compiler *c, int i) {
   return class_has_obj_arm(c, i) && !comp_class_anonymous(c, i) && !comp_ty_value_obj(c, ty_object(i)) &&
-         !c->classes[i].is_native_class && !c->classes[i].cext_extension && !marshal_sg_raises(c, i);
+         !c->classes[i].is_native_class && !marshal_sg_raises(c, i);
 }
 /* self of method mi of class def's, on the object pointer p of class id k */
 static void marshal_user_self(Compiler *c, int mi, int def, int k, char *out, size_t n) {
