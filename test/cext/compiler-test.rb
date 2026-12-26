@@ -198,6 +198,7 @@ cruby_oracle('typed_containers')
 cruby_oracle('block_values')
 cruby_oracle('symbol_blocks')
 cruby_oracle('method_objects')
+cruby_oracle('string_cat')
 # Methods are bound to C functions by the order of registration: an Init that registers another number of them in the
 # program than it did for the recorder raises, and calls no wrong function
 Dir.mktmpdir do |tmp|

@@ -354,8 +354,12 @@ SP_WEAK VALUE rb_vsprintf(const char *fmt, va_list ap) {
   return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_utf8_str_new(s, n) : rb_str_new(s, n);
 }
 #define FORMAT(var, fmt) va_list ap; va_start(ap, fmt); VALUE var = rb_vsprintf(fmt, ap); va_end(ap)
-VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { return rb_str_append(v, rb_vsprintf(fmt, ap)); }
-VALUE rb_str_catf(VALUE v, const char *fmt, ...) { FORMAT(s, fmt); return rb_str_append(v, s); }
+/* the text's bytes go in as they are, but for a VALUE's, whose encoding counts */
+static VALUE cat_formatted(VALUE v, VALUE s, const char *fmt) {
+  return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_str_append(v, s) : rb_str_cat(v, RSTRING_PTR(s), RSTRING_LEN(s));
+}
+VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { return cat_formatted(v, rb_vsprintf(fmt, ap), fmt); }
+VALUE rb_str_catf(VALUE v, const char *fmt, ...) { FORMAT(s, fmt); return cat_formatted(v, s, fmt); }
 VALUE rb_enc_sprintf(rb_encoding *enc, const char *fmt, ...) { FORMAT(s, fmt); return enc ? rb_enc_associate(s, enc) : s; }
 VALUE rb_str_format(int argc, const VALUE *argv, VALUE fmt) { return CALL1(fmt, "%", rb_ary_new_from_values(argc, argv)); }
 VALUE rb_str_append(VALUE v, VALUE s) {
@@ -411,7 +415,7 @@ VALUE rb_locale_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_filesystem_str_new(const char *s, long n) { return rb_utf8_str_new(s, n); }
 VALUE rb_filesystem_str_new_cstr(const char *s) { return rb_utf8_str_new_cstr(s); }
 VALUE rb_enc_str_new_cstr(const char *s, rb_encoding *enc) { return string_in(s, (long)strlen(s), enc); }
-VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { (void)enc; return rb_str_cat(v, s, n); }
+VALUE rb_enc_str_buf_cat(VALUE v, const char *s, long n, rb_encoding *enc) { return enc ? rb_str_append(v, rb_enc_str_new(s, n, enc)) : rb_str_cat(v, s, n); }
 /* v itself when there is nothing to convert, or no way to, as in CRuby */
 VALUE rb_str_conv_enc(VALUE v, rb_encoding *from, rb_encoding *to) {
   (void)from;
