@@ -230,10 +230,8 @@ static int cond_arm_scope(Compiler *c, int mi, int s) {
   int n = 0;
   const int *v = s >= 0 ? nt_arr(nt, s, "body", &n) : NULL;
   const char *cn = n == 1 && nt_kind(nt, v[0]) == NK_CallNode ? nt_str(nt, v[0], "name") : NULL;
-  for (int k = 0; cn && k < c->nscopes; k++)
-    if (k != mi && c->scopes[k].name && sp_streq(c->scopes[k].name, cn) && c->scopes[k].class_id == d->class_id &&
-        c->scopes[k].is_cmethod == d->is_cmethod)
-      return k;
+  for (int k = an_scopes_named_first(c, cn); k >= 0; k = an_scopes_named_next(c, cn, k))
+    if (k != mi && c->scopes[k].class_id == d->class_id && c->scopes[k].is_cmethod == d->is_cmethod) return k;
   return -1;
 }
 /* The defs a dispatcher mi of defs a run-time condition chooses (cond_dispatch) picks from, each with the test

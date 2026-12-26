@@ -9459,6 +9459,9 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
   ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
+  /* the names a caller naming its method by a value may ask, of those the table is for: the same at each such call */
+  struct { const char *name; int at; } *asked = NULL;   /* (at: its row in td, -1 before it is asked, -2 for one of off) */
+  int nasked = -1;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!method_defined_vis_mask(nm ? nm : "")) continue;
@@ -9466,10 +9469,23 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
     if (an < 1 || !av) continue;
     /* (a caller naming its method by a value may ask any of the table's names) */
     int lit = nt_kind(nt, av[0]) == NK_SymbolNode;
-    for (int ni = 0; ni < (lit ? 1 : nn + c->nscopes); ni++) {
-    const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
-                     c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
-    if (!qm || refl_names_has(&off, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) continue;
+    if (!lit && nasked < 0) {
+      nasked = 0;
+      asked = sp_xmalloc(sizeof *asked * (size_t)(nn + c->nscopes + 1));
+      for (int ni = 0; ni < nn + c->nscopes; ni++) {
+        const char *qm = ni < nn ? names[ni] :
+                         c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
+        if (!qm || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) continue;
+        asked[nasked].name = qm;
+        asked[nasked++].at = -1;
+      }
+    }
+    for (int ni = 0; ni < (lit ? 1 : nasked); ni++) {
+    const char *qm = lit ? nt_str(nt, av[0], "value") : asked[ni].name;
+    int row = lit ? -1 : asked[ni].at;
+    if (row == -2 || (row >= 0 && !td->show[row])) continue;   /* (of off: a name's row is cleared as it joins it) */
+    if (qm && row < 0 && refl_names_has(&off, qm)) { if (!lit) asked[ni].at = -2; continue; }
+    if (!qm || (lit && (!cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)))) continue;
     int v = -1;
     if (!kernel) v = elab_main_method_vis_at(c, id, qm);
     else {
@@ -9477,17 +9493,22 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
       if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
       v = kv >= 0 ? core_bit_of_vis(kv) : -1;
     }
-    int i = 0;
-    while (i < td->n && !sp_streq(td->v[i], qm)) i++;
+    int i = row < 0 ? 0 : row;
+    while (row < 0 && i < td->n && !sp_streq(td->v[i], qm)) i++;
+    if (!lit) asked[ni].at = i < td->n ? i : -2;
     if (v <= 0 || (i < td->n && td->show[i] != v)) {
       refl_note(&off, qm, 0);
       if (i < td->n) td->show[i] = 0;
       continue;
     }
-    if (i == td->n && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
+    if (i == td->n && refl_note(td, qm, 0)) {
+      td->show[i] = (unsigned char)v;
+      if (!lit) asked[ni].at = i;
+    }
     }
   }
   refl_free(&off);
+  free(asked);
 }
 /* ...their rows: where yes, each inherited at its visibility (the tail every class below Object reaches); else
    each false (a module's case, a blank slate's). The count of rows. */
