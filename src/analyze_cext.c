@@ -7,6 +7,14 @@
 #include <ctype.h>
 #include "builtin_ops.h"
 
+/* The builtin classes and modules the extensions' C names (__cext_class_value): a value their stubs can be sent to */
+static const char **class_values;
+static int n_class_values, c_class_values;
+int cext_class_values(const char *const **names) {
+  *names = class_values;
+  return n_class_values;
+}
+
 static const char *text(Compiler *c, int site, int n) {
   if (nt_kind(c->nt, n) != NK_StringNode)
     unsupported_feature(c, site, "C extension declarations require literal strings");
@@ -396,6 +404,16 @@ void desugar_cext_decls(Compiler *c) {
         buf_printf(&b, "%s %s\nend\n", name + 7, mod);
       } else if (sp_streq(name, "__cext_ivar") || sp_streq(name, "__cext_eval") || sp_streq(name, "__cext_constant_reads")) {
         need(c, site, ac, sp_streq(name, "__cext_constant_reads") ? 0 : 1);
+        buf_puts(&b, "nil");
+      } else if (sp_streq(name, "__cext_class_value")) {
+        need(c, site, ac, 1);
+        const char *cn = text(c, site, av[0]);
+        int seen = 0;
+        for (int k = 0; k < n_class_values; k++) seen |= sp_streq(class_values[k], cn);
+        if (!seen) {
+          class_values = ffi_grow(class_values, n_class_values, &c_class_values, 16, sizeof *class_values);
+          class_values[n_class_values++] = sp_xstrdup(cn);
+        }
         buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_link")) {
         /* A bundled package's extension, built by make (packages/<pkg>/

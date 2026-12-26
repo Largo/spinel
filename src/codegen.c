@@ -33813,7 +33813,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
 #undef CEXT_BUILTIN
     for (int i = 0; cbuiltin[i]; i++)
       buf_printf(b, "  if (!strcmp(name, \"%s\")) return sp_box_class_name((&(\"\\xff\" \"%s\")[1]));\n", cbuiltin[i], cbuiltin[i]);
-    buf_puts(b, "  sp_raise_cls(\"NameError\", \"unknown C extension class\");\n}\n"
+    buf_puts(b, "  sp_raise_cls(\"ArgumentError\", sp_sprintf(\"undefined class/module %s\", name));\n}\n"
                  "static int _sp_cext_data_class(int cls) { switch (cls) {\n");
     for (int k = 0; k < c->nclasses; k++) if (c->classes[k].cext_extension)
       buf_printf(b, "case %d: return 1;\n", k);

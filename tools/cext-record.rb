@@ -540,30 +540,44 @@ module CextRecord
     functions
   end
 
-  # [sends, snippets] of the API functions an object imports
+  # The builtin modules whose class methods C reaches by their names (rb_path2class("Marshal"))
+  NAMED_MODULES = %w[Dir Encoding File GC IO Kernel Marshal Math ObjectSpace Process Random Regexp Signal Thread Time Warning].freeze
+
+  # The builtin classes and modules a token names as a value: a stub's
+  # receiver can be one, whose class methods the stub then answers.
+  def class_value(token)
+    name = token[/\Arb_[cm]([A-Z][A-Za-z]*)\z/, 1]
+    return (name unless name == "Object") if name
+    name = token[/\A"([A-Z][A-Za-z]*)"\z/, 1]
+    name if name && NAMED_MODULES.include?(name)
+  end
+  def class_values_of(tokens) = tokens.map { |token| class_value(token) }.compact.uniq
+
+  # [sends, snippets, class values] of the API functions an object imports
   def api_sends(symbols)
     @api_functions ||= api_functions
-    sends = []; snippets = []
+    sends = []; snippets = []; values = []
     # the scan of the source knows what those of a fixed name are called with
     pending = symbols.select { |name| @api_functions.key?(name) && !NAMED_SENDS.key?(name) }
     seen = pending.dup
     until pending.empty?
       tokens = @api_functions[pending.shift]
+      values.concat(class_values_of(tokens))
       tokens.each_with_index do |t, i|
         if @api_functions.key?(t) && !seen.include?(t) && !SENDS.key?(t)
           seen << t
           pending << t
         end
-        next unless tokens[i + 1] == "(" && (form = t[/\ACALL([0-9]|V)B?\z/, 1] || t[/\ARUBY([0-9])\z/, 1])
+        next unless tokens[i + 1] == "(" && (form = t[/\ACALL([0-9]|V)[BK]?\z/, 1] || t[/\ARUBY([0-9])\z/, 1])
         args, = arguments(tokens, i + 2)
         if t.start_with?("RUBY")
           snippets << [c_string(args[0], t), form.to_i]
         elsif args[1].all? { |word| word.start_with?('"') }
-          sends << [c_string(args[1], t), (form == "V" ? "*" : form) + (t.end_with?("B") ? "&" : "")]
+          sends << [c_string(args[1], t), (form == "V" ? "*" : form) + (t.end_with?("B") ? "&" : t.end_with?("K") ? "k" : "")]
         end
       end
     end
-    [sends.uniq.sort, snippets.uniq.sort]
+    [sends.uniq.sort, snippets.uniq.sort, values]
   end
 
   # What the archived object is compiled with: the inline accessors too,
@@ -731,7 +745,7 @@ module CextRecord
         ship += ["-DSP_THREADS", "-ftls-model=initial-exec"]
       end
       # objects: what the recorder links and runs; shipped: what the archive keeps
-      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; callable = []; uses = Sends.new
+      objects = []; shipped = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; ivar_ids = false; ivar_defined = false; constructors = []; globals = []; class_values = []; callable = []; uses = Sends.new
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -753,6 +767,7 @@ module CextRecord
           preprocessed=command(*compiler,*use,"-E",source)
           tokens=preprocessed.scan(TOKEN)
           callable.concat(callable_symbols(tokens))
+          class_values.concat(class_values_of(source_only(preprocessed).scan(TOKEN))) if pass == 1
           ids, argc, bridge = scan(preprocessed, uses)
           names.concat(ids); arities.concat(argc)
           ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
@@ -893,7 +908,7 @@ module CextRecord
       end
       events = File.readlines(out_path).map { |line| JSON.parse(line) }
       sends, open_ids, open_sends = uses.table
-      own_sends, snippets = api_sends((undefined + ship_undefined).uniq)
+      own_sends, snippets, own_values = api_sends((undefined + ship_undefined).uniq)
       snippets = (snippets + globals).uniq.sort
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
@@ -914,6 +929,8 @@ module CextRecord
       manifest["ivar_defined"] = true if ivar_defined
       manifest["spread_sends"] = true if spread_sends
       manifest["snippets"] = snippets unless snippets.empty?
+      class_values = (class_values + own_values).uniq.sort
+      manifest["class_values"] = class_values unless class_values.empty?
       ruby = render(manifest)
       if object_archive
         extension_archive = File.join(dir, "extension.a")
@@ -998,6 +1015,7 @@ module CextRecord
     manifest.fetch("ivars", []).each { |ivar| lines << "__cext_ivar(#{ivar.dump})" }
     manifest.fetch("evals", []).each { |code| lines << "__cext_eval(#{code.dump})" }
     lines << "__cext_constant_reads()" if manifest["constant_reads"]
+    manifest.fetch("class_values", []).each { |name| lines << "__cext_class_value(#{name.dump})" }
     stubs = manifest["sends"].flat_map { |name, form| stubs_of(name, form) }
     # an ID the scan cannot follow is any of the names left open, with any of the calls' forms
     manifest["open_ids"].each do |name|

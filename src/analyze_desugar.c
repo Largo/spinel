@@ -10849,6 +10849,23 @@ static int cvb_value_builtins(Compiler *c, int *bval, int cap) {
   free(recv_of);
   return nb;
 }
+/* ...and into bval past its nb rows the ones an extension's C names (rb_cTime), which only the receiver of a stub of its
+   can be: the new count */
+static int cvb_cext_builtins(int *bval, int nb, int cap) {
+  const char *const *names;
+  int n = cext_class_values(&names);
+  for (int i = 0; i < n; i++) {
+    int slot = builtin_core_class_slot(names[i]), seen = slot < 0;
+    for (int j = 0; j < nb && !seen; j++) seen = bval[j] == slot;
+    if (!seen && nb < cap) bval[nb++] = slot;
+  }
+  return nb;
+}
+/* Is call id a stub's (`def __cext_dispatch_0(r, a0)`)? */
+static int cvb_in_cext_stub(Compiler *c, int id) {
+  const Scope *s = c->n_cext_extensions ? comp_scope_of(c, id) : NULL;
+  return s && s->def_node >= 0 && nt_int(c->nt, s->def_node, "cext_stub", 0) != 0;
+}
 static const char *cvb_builtin_name(int bid) {
   const BuiltinClass *r = NULL;
   for (int i = 0; (r = builtin_class_at(i)); i++) if (r->id == bid) return r->name;
@@ -11433,6 +11450,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
     if (bn && is_line_read(nm) && sp_streq(bn, "Kernel") && (argc > 0 || comp_gets_reads_last(c))) continue;
+    /* (nor Kernel.load of a value, which no program runs: it refused Marshal's) */
+    if (bn && sp_streq(nm, "load") && sp_streq(bn, "Kernel")) continue;
     /* (nor one the program gives that class method, where the dispatch runs the program's: a Class value's, Complex's
        makers by `extend`, and one whose arm would refuse the keywords) */
     int own_k = bn ? comp_builtin_class_named(c, bn) : -1;
@@ -11851,7 +11870,7 @@ static struct {
   const NodeTable *nt;
   int frame;
   unsigned long stamp[ELAB_REF_MEMO_N + 12];
-  int bval[CORE_N], nb;
+  int bval[CORE_N], nb, nprog;   /* (nprog of the nb the program's, the rest an extension's) */
   int *calls, ncalls, ccalls;
   int *cvr_calls, ncvr, ccvr;
   int *defv, ndef, cdef;
@@ -11867,6 +11886,18 @@ static int cvb_fill_stamp(Compiler *c, unsigned long s[ELAB_REF_MEMO_N + 12]) {
   t[6] = (unsigned long)c->mixin_gen; t[7] = comp_class_path_gen(); t[8] = comp_scope_index_gen();
   t[9] = comp_table_gen; t[10] = c->node_class_sets; t[11] = c->node_class_gen;
   return frame;
+}
+
+/* May a call named nm be split over the first nb builtins of bval? */
+static int cvb_may_split(Compiler *c, const char *nm, const int *bval, int nb) {
+  int may = cvb_reflect_or_const(nm);
+  if (!may && nb > 0 && (cvb_name_may_split(nm) || builtin_cmethod_name_any(nm) || core_class_value_name_any(nm))) {
+    for (int bi = 0; !may && bi < nb; bi++) {
+      const BuiltinClass *row = builtin_class_at(bval[bi]);
+      may = row && row->name && (cvb_builtin_takes(row->name, nm) || cvb_class_value_cmethod(c, row->name, nm));
+    }
+  }
+  return may || sp_streq(nm, "try_convert");
 }
 
 int desugar_class_value_builtin_cmethod(Compiler *c) {
@@ -11898,7 +11929,6 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     const char *pm_nm[PMCAP];
     signed char pm_may[PMCAP];
     memset(pm_nm, 0, sizeof pm_nm);
-    const char *bnames[CORE_N];
     int nb = -1;
     cvb_cache.ncalls = 0;
     cvb_cache.ncvr = 0;
@@ -11921,11 +11951,8 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
       }
       if (!cvb_recv_kind(nt_kind(nt, recv)) || cvb_block_kept(nt, id) || nt_safe_nav(nt, id)) continue;
       if (nb < 0) {
-        nb = cvb_value_builtins(c, cvb_cache.bval, CORE_N);
-        for (int bi = 0; bi < nb; bi++) {
-          const BuiltinClass *row = builtin_class_at(cvb_cache.bval[bi]);
-          bnames[bi] = row ? row->name : NULL;
-        }
+        cvb_cache.nprog = cvb_value_builtins(c, cvb_cache.bval, CORE_N);
+        nb = cvb_cext_builtins(cvb_cache.bval, cvb_cache.nprog, CORE_N);
       }
       int may = -1, empty_slot = -1;
       unsigned ph = sp_strhash(nm) & (PMCAP - 1);
@@ -11935,12 +11962,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
         if (pm_nm[slot] == nm || sp_streq(pm_nm[slot], nm)) { may = pm_may[slot]; break; }
       }
       if (may < 0) {
-        may = cvb_reflect_or_const(nm);
-        if (!may && nb > 0 && (cvb_name_may_split(nm) || builtin_cmethod_name_any(nm) || core_class_value_name_any(nm))) {
-          for (int bi = 0; !may && bi < nb; bi++)
-            may = bnames[bi] && (cvb_builtin_takes(bnames[bi], nm) || cvb_class_value_cmethod(c, bnames[bi], nm));
-        }
-        if (!may) may = sp_streq(nm, "try_convert");
+        may = cvb_may_split(c, nm, cvb_cache.bval, nb);
         if (empty_slot >= 0) {
           pm_nm[empty_slot] = nm;
           pm_may[empty_slot] = (signed char)may;
@@ -11992,7 +12014,9 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     TyKind rty = infer_type(c, recv);
     if (rty != TY_POLY && rty != TY_CLASS) continue;
     if (sp == 2 && rty != TY_POLY) continue;
-    int cnb = sp == 2 ? 0 : nb;
+    int stub = nb > cvb_cache.nprog && cvb_in_cext_stub(c, id);
+    if (nb > cvb_cache.nprog && !stub && !cvb_may_split(c, nm, cvb_cache.bval, cvb_cache.nprog)) continue;
+    int cnb = sp == 2 ? 0 : stub ? nb : cvb_cache.nprog;
     if (cnb == 0 && !cvb_reflect_name(nm, 0) && !cvb_try_convert_value(c, id, nm)) {
       int argc; const int *argv = nt_call_args(nt, id, &argc);
       if (!cvb_const_own(nt, nm, argc, argv, rty == TY_POLY)) continue;
