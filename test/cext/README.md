@@ -132,6 +132,12 @@ with the other packages'. Their CRuby oracle cases are
 encoding of a shared String; `rb_utf8_str_new_static` copies the bytes. Their
 CRuby oracle case is `test/cext/compiler/string_copies`.
 
+A String in an encoding other than UTF-8 and ASCII-8BIT is bytes with the
+encoding's name: `rb_enc_get`, `rb_enc_associate`, `rb_enc_str_new` and the
+copies carry it, and `rb_str_encode` converts with String#encode's tables
+(`test/cext/compiler/encodings`). `RDATA(v)->data` is read-only, `->dmark` and
+`->dfree` can be assigned (`test/cext/compiler/data_functions`).
+
 `rb_class_of` is `rb_obj_class`: a singleton class is not told apart.
 `rb_intern3` takes a literal name and length, as `rb_intern2` does, and does
 not keep the encoding. A program with an extension always has the class
