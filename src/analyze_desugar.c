@@ -14235,6 +14235,33 @@ static int engine_surely_ran(Compiler *c, int id, int at, int depth) {
   }
   return 0;
 }
+/* Is every load of the file `id` stands in one a method makes (a file loaded late, if at all)? */
+static int engine_late_file(NodeTable *nt, int id) {
+  const int *par = nt_parents(nt);
+  int root = id, loads = 0;
+  while (par[root] >= 0) root = par[root];
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int f = nt_int(nt, ld, "target_file", -1), p = ld;
+    if (f < 0 || f >= nt_nroots(nt) || nt_root(nt, f) != root) continue;
+    while (p >= 0 && nt_kind(nt, p) != NK_DefNode) p = par[p];
+    if (p < 0) return 0;
+    loads++;
+  }
+  return loads > 0;
+}
+/* Does class or module header `q` run in the requires the program starts with, ahead of any other statement of the main
+   file? A method that loads the file `at` stands in is taken not to run in them. */
+static int engine_header_starts(Compiler *c, int q, int at) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, st = prog_root_stmts(c, 0);
+  const int *body = st >= 0 && engine_late_file(nt, at) ? nt_arr(nt, st, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    if (engine_surely_ran(c, q, body[i], 0)) return 1;
+    NodeKind k = nt_kind(nt, body[i]);
+    if (k != NK_LoadNode && !(k == NK_CallNode && nt_ref(nt, body[i], "receiver") < 0 && is_require_name(nt_str(nt, body[i], "name")))) return 0;
+  }
+  return 0;
+}
 /* May the program take constant `leaf` away: a remove_const, called or sent, of that name or of one only the run knows? */
 static int engine_const_may_go(NodeTable *nt, const char *leaf) {
   const int *par = nt_parents(nt);
@@ -14278,7 +14305,7 @@ static int engine_const_there(Compiler *c, int e, int path, int in, const Engine
       if (top != (v < 0) || (top && !anchored && engine_lexically_nested(nt, e) && !engine_only_top(nt, nt_str(nt, cp, "name"), ix))) break;
       if (top) v = -2;
     }
-    if (v != -2 || !engine_surely_ran(c, q, in, 0)) continue;
+    if (v != -2 || (!engine_surely_ran(c, q, in, 0) && !engine_header_starts(c, q, in))) continue;
     return !engine_const_may_go(nt, leaf);
   }
   return 0;
@@ -29937,20 +29964,6 @@ static int cla_owner(NodeTable *nt, int id, char *out, size_t n) {
   if (l) l[-1] = 0; else *out = 0;
   return 1;
 }
-/* Is every load of the file `id` stands in one a method makes? */
-static int cla_late_file(NodeTable *nt, int id) {
-  const int *par = nt_parents(nt);
-  int root = id, loads = 0;
-  while (par[root] >= 0) root = par[root];
-  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
-    int f = nt_int(nt, ld, "target_file", -1), p = ld;
-    if (f < 0 || f >= nt_nroots(nt) || nt_root(nt, f) != root) continue;
-    while (p >= 0 && nt_kind(nt, p) != NK_DefNode) p = par[p];
-    if (p < 0) return 0;
-    loads++;
-  }
-  return loads > 0;
-}
 /* Does statement `id` remove constant `leaf` of the body it stands in, by itself or in a begin with nothing else? The call. */
 static int cla_removal(NodeTable *nt, int id, const char *leaf) {
   if (nt_kind(nt, id) == NK_BeginNode) {
@@ -30034,7 +30047,7 @@ static int cla_write(Compiler *c, int w, EngineAbsIx *ix) {
   const char *leaf = nt_str(nt, w, "name");
   int v = nt_ref(nt, w, "value"), stmt = w, headers = 0, nothers = 0;
   char own[CLA_PATH], at[CLA_PATH], later[CLA_PATH], others[16][CLA_PATH];
-  if (!leaf || v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v)) || !cla_late_file(nt, w) || !cla_owner(nt, w, own, sizeof own) || !*own) return 0;
+  if (!leaf || v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v)) || !engine_late_file(nt, w) || !cla_owner(nt, w, own, sizeof own) || !*own) return 0;
   engine_abs_ix_ensure(c, ix);
   if (snprintf(later, sizeof later, "%s_later", leaf) >= (int)sizeof later) return 0;   /* (a const_set of a run-time name raises) */
   int named = ani_first(&ix->written_leaf, later), cs = ani_first(&ix->const_set_names, leaf);
@@ -30051,7 +30064,7 @@ static int cla_write(Compiler *c, int w, EngineAbsIx *ix) {
       if (k == nothers) snprintf(others[nothers++], CLA_PATH, "%s", at);
       continue;
     }
-    if (!nt_is_class_or_mod_kind(nt_kind(nt, q)) || !engine_surely_ran(c, q, w, 0)) return 0;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, q)) || (!engine_surely_ran(c, q, w, 0) && !engine_header_starts(c, q, w))) return 0;
     headers++;
   }
   if (!headers) return 0;

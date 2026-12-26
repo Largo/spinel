@@ -1,0 +1,10 @@
+"plain a 1"
+"plain b 2"
+"plain state"
+"plain state"
+"fast a"
+"fast b"
+"plain state"
+"plain state"
+Codec::Fast::Reader
+Codec::State
