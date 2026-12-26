@@ -186,6 +186,7 @@ void emit_cext_late(int extension, Buf *b) {
     buf_printf(b, ", %d, %d, %d}, ", l->singleton, l->arity, l->slot);
   }
   buf_puts(b, "};\n");
+}
 /* Does module or class header `id` of the program open the constant path `want`? */
 static int header_opens(Compiler *c, int id, const char *want) {
   const NodeTable *nt = c->nt;
