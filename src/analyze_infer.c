@@ -10761,6 +10761,12 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       if (mi >= 0 && iec >= 0 && iec < c->nclasses && call_target(c, id, iec, name, 0, NULL) >= 0) mi = -1; }
     if (mi < 0) { mi = call_target(c, id, -1, name, CT_INCLUDED, NULL); fvia = UC_INCLUDED; }
     if (mi >= 0) { *out = an_user_call(c, id, mi, fvia, fvia == UC_TOP ? -1 : c->scopes[mi].class_id); return 1; }
+    /* (in such a block, Object's own method where main's table holds none of the name: the plan binds it for the
+       receiver, cplan_root_reopen) */
+    if (ie_class_of(c, id) >= 0) {
+      const CallPlan p = cplan_user_fresh(c, id);
+      if (p.mi >= 0 && p.via == UC_REOPEN) { *out = an_user_call(c, id, p.mi, p.via, p.owner_ci); return 1; }
+    }
     if (infer_kernel_bare(c, id, nt, name, argc, argv, out)) return 1;
   }
   return 0;
