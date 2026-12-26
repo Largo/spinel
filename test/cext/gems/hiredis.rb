@@ -158,6 +158,10 @@ Dir.mktmpdir do |dir|
     p c.read == large
     try("not an Array") { c.write("PING") }
     p c.sock.class, c.sock.equal?(c.sock)
+    # disconnect closes the descriptor that this Socket owns too: collected later,
+    # it closed the next connection's, under CRuby as well.
+    c.sock.autoclose = false
+    p c.sock.autoclose?
     p c.disconnect, c.connected?
   end
 
