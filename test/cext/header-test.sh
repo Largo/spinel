@@ -68,7 +68,7 @@ for std in c++11 gnu++14 c++17; do
         ${CXX:-c++} -std=$std -O2 -Wall -Wextra -Werror $define -Iinclude -c "$tmp/cxx.cc" -o "$tmp/cxx.o"
     done
 done
-for api in RBASIC ROBJECT RSTRUCT; do
+for api in ROBJECT RSTRUCT; do
     printf '#include <ruby.h>\nint main(void) { return %s(Qnil) != 0; }\n' "$api" > "$tmp/refuse.c"
     if ${CC:-cc} -O2 -Iinclude -c "$tmp/refuse.c" -o "$tmp/refuse.o" > "$tmp/error" 2>&1; then
         echo "cext-header-test: FAIL ($api accepted)"; exit 1

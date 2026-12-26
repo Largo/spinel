@@ -127,7 +127,7 @@ const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
             size_t m = (size_t)(p - modifier);
             int integer = conversion && strchr("diuxXo", conversion);
             int real = conversion && strchr("eEfFgGaA", conversion);
-            if (!(integer && ((m == 1 && strchr("lhz", *modifier)) ||
+            if (!(integer && ((m == 1 && strchr("lhzt", *modifier)) ||
                               (m == 2 && (*modifier == 'l' || *modifier == 'h') && modifier[1] == *modifier))) &&
                 !(real && m == 1 && (*modifier == 'L' || *modifier == 'l')))
                 sp_raise_cls("ArgumentError", "unsupported rb_sprintf length");

@@ -572,6 +572,10 @@ void sp_cext_hidden_set(sp_RbVal o, sp_sym name, sp_RbVal value) {
     SP_GC_ROOT_STR(what);
     sp_raise_frozen_obj(o, what);
   }
+  sp_cext_hidden_put(o, name, value);
+}
+/* ... on a frozen object too: what C keeps for itself (RBASIC's flags) */
+void sp_cext_hidden_put(sp_RbVal o, sp_sym name, sp_RbVal value) {
   const void *key = sp_cext_hidden_key(o);
   if (!key)
     sp_raise_cls("NotImplementedError",

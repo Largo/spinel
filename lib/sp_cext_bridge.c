@@ -13,6 +13,7 @@
 #include <math.h>
 #include "sp_setjmp.h"
 #include "sp_exc_ctx.h"
+#include "sp_enum.h"
 void sp_exc_arm(jmp_buf);
 void sp_exc_disarm(void);
 const char *sp_exc_cur_cls(void);
@@ -920,6 +921,49 @@ void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
     *handle=rb_str_new(NULL,(long)(size*count+alignment));
     uintptr_t pointer=(uintptr_t)RSTRING_PTR(*handle);
     return (void *)((pointer+alignment-1)/alignment*alignment);
+}
+/* the parts of `(1..9).step(2)`; 0 for anything else */
+int sp_cext_sequence_parts(VALUE value,rb_arithmetic_sequence_components_t *parts) {
+    sp_RbVal v=sp_cext_rbval(value);
+    if(v.tag!=SP_TAG_OBJ || v.cls_id!=SP_BUILTIN_ENUMERATOR || !((sp_Enumerator *)v.v.p)->is_aseq)return 0;
+    sp_Enumerator *sequence=v.v.p;
+    parts->begin=sp_cext_value(sp_aseq_begin(sequence));
+    parts->end=sp_cext_value(sp_aseq_end(sequence));
+    parts->step=sp_cext_value(sp_aseq_step(sequence));
+    parts->exclude_end=sp_aseq_exclude_end(sequence)!=0;
+    return 1;
+}
+void *rb_alloc_tmp_buffer(volatile VALUE *handle,long length) {
+    if(length<0)rb_raise(rb_eArgError,"negative buffer size (or size too big)");
+    return sp_cext_allocv((VALUE *)handle,1,(size_t)length);
+}
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *handle,size_t length,size_t count) {
+    (void)count;
+    return sp_cext_allocv((VALUE *)handle,1,length);
+}
+void rb_free_tmp_buffer(volatile VALUE *handle) { *handle=Qnil; }
+/* RBASIC(v): FL_USER* are the extension's own to set, so the record stays with the object, in the bytes of a String that
+ * a hidden instance variable holds. The type and FL_FREEZE are the object's at this call; a write of those is dropped. */
+struct RBasic *sp_cext_basic(VALUE v) {
+    if(RB_SPECIAL_CONST_P(v))rb_raise(rb_eTypeError,"an immediate has no flags of its own");
+    sp_sym name=(sp_sym)rb_intern("__spinel_flags");
+    VALUE handle=sp_cext_value(sp_cext_hidden_get(sp_cext_rbval(v),name));
+    int made=NIL_P(handle);
+    struct RBasic *basic;
+    if(made) {
+        basic=sp_cext_allocv(&handle,sizeof(*basic),1);
+        sp_cext_hidden_put(sp_cext_rbval(v),name,sp_cext_rbval(handle));
+    }
+    else basic=(struct RBasic *)(((uintptr_t)RSTRING_PTR(handle)+_Alignof(max_align_t)-1)/_Alignof(max_align_t)*_Alignof(max_align_t));
+    VALUE kept=made ? 0 : basic->flags&FL_USER_MASK,klass=rb_obj_class(v);
+    basic->flags=kept|(VALUE)rb_type(v)|(OBJ_FROZEN(v) ? FL_FREEZE : 0);
+    memcpy((void *)&basic->klass,&klass,sizeof(klass));
+    return basic;
+}
+void sp_cext_flags_change(VALUE v,VALUE set,VALUE unset) {
+    if(((set|unset)&~FL_USER_MASK)!=0)rb_raise(rb_eNotImpError,"only the FL_USER flags of an object can be set");
+    struct RBasic *basic=sp_cext_basic(v);
+    basic->flags=(basic->flags&~unset)|set;
 }
 /* The encodings a String of the program can carry, with CRuby's indexes:
  * ASCII-8BIT or UTF-8 (sp_String.binary); US-ASCII is an encoding no String

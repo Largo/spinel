@@ -23,3 +23,7 @@ p BuiltinClasses.module?(String), BuiltinClasses.module?("text")
   300.times { |i| BuiltinClasses.pass(1e300 + i * 1e290) }
   p BuiltinClasses.held_class
 end
+
+p BuiltinClasses.globals
+p [[1].each, (1..3).each_slice(2), [1], nil].map { |object| BuiltinClasses.enumerator?(object) }
+p BuiltinClasses.status

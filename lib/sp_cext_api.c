@@ -176,6 +176,17 @@ SP_WEAK VALUE rb_singleton_class(VALUE v) {
   if (!sp_cext_init_running()) rb_raise(rb_eNotImpError, "rb_singleton_class outside Init");
   return v;
 }
+/* What changes a class while the program runs: a compiled program's are fixed, so it raises where it is reached. */
+VALUE rb_define_class_id(ID id, VALUE superclass) { (void)id; return rb_class_new(superclass); }
+VALUE rb_mod_remove_const(VALUE k, VALUE name) {
+  (void)k; rb_raise(rb_eNotImpError, "rb_mod_remove_const(%+"PRIsVALUE") is not supported in a compiled program", name);
+}
+VALUE rb_mod_module_eval(int argc, const VALUE *argv, VALUE k) {
+  (void)argc; (void)argv; rb_raise(rb_eNotImpError, "rb_mod_module_eval on %+"PRIsVALUE" is not supported in a compiled program", k);
+}
+VALUE rb_call_super(int argc, const VALUE *argv) {
+  (void)argc; (void)argv; rb_raise(rb_eNotImpError, "rb_call_super: the method a C method overrides is not known here");
+}
 VALUE rb_class_superclass(VALUE k) { return CALL0(k, "superclass"); }
 VALUE rb_mod_name(VALUE k) { return CALL0(k, "name"); }
 VALUE rb_class_path(VALUE k) { return CALL0(k, "to_s"); }
@@ -328,6 +339,30 @@ ID rb_to_id(VALUE v) { return SYM2ID(rb_to_symbol(v)); }
 ID rb_sym2id(VALUE v) { return SYM2ID(v); }
 VALUE rb_id2sym(ID id) { return ID2SYM(id); }
 VALUE rb_id2str(ID id) { return rb_sym2str(ID2SYM(id)); }
+VALUE rb_sym_to_s(VALUE symbol) { return rb_str_dup(CALL0(symbol, "to_s")); }
+/* What a name is the name of, as Ruby's parser tells: 0 for an operator and for `empty?` */
+enum { NAME_OTHER, NAME_LOCAL, NAME_CONST, NAME_IVAR, NAME_CVAR, NAME_GVAR, NAME_ATTRSET };
+static int name_kind(ID id) {
+  const char *name = rb_id2name(id);
+  if (!name) return NAME_OTHER;
+  if (!strcmp(name, "[]=")) return NAME_ATTRSET;
+  const int sigil = name[0] == '$' ? NAME_GVAR : name[0] == '@' ? (name[1] == '@' ? NAME_CVAR : NAME_IVAR) : 0;
+  const char *p = name + (sigil == NAME_CVAR ? 2 : sigil ? 1 : 0), *start = p;
+  while (*p == '_' || (*p & 0x80) || isalnum((unsigned char)*p)) p++;
+  if (sigil == NAME_GVAR && *start == '-') return start[1] && !start[2] ? NAME_GVAR : NAME_OTHER;
+  if (sigil == NAME_GVAR) return p[0] ? (p == start && !p[1] ? NAME_GVAR : NAME_OTHER) : p > start ? NAME_GVAR : NAME_OTHER;
+  if (p == start || isdigit((unsigned char)*start)) return NAME_OTHER;
+  if (sigil) return *p ? NAME_OTHER : sigil;
+  if (*p == '=' && !p[1]) return NAME_ATTRSET;
+  if (*p) return NAME_OTHER;
+  return isupper((unsigned char)*start) ? NAME_CONST : NAME_LOCAL;
+}
+int rb_is_const_id(ID id) { return name_kind(id) == NAME_CONST; }
+int rb_is_global_id(ID id) { return name_kind(id) == NAME_GVAR; }
+int rb_is_instance_id(ID id) { return name_kind(id) == NAME_IVAR; }
+int rb_is_class_id(ID id) { return name_kind(id) == NAME_CVAR; }
+int rb_is_local_id(ID id) { return name_kind(id) == NAME_LOCAL; }
+int rb_is_attrset_id(ID id) { return name_kind(id) == NAME_ATTRSET; }
 ID rb_intern_str(VALUE v) { return SYM2ID(rb_str_intern(v)); }
 ID rb_check_id(volatile VALUE *v) { return rb_to_id(*v); }
 VALUE rb_uint2inum(uintptr_t n) { return ULL2NUM(n); }
@@ -560,6 +595,10 @@ int rb_range_values(VALUE r, VALUE *beg, VALUE *end, int *excl) {
   *end = CALL0(r, "end");
   *excl = RTEST(CALL0(r, "exclude_end?"));
   return 1;
+}
+int rb_arithmetic_sequence_extract(VALUE value, rb_arithmetic_sequence_components_t *parts) {
+  parts->step = INT2FIX(1);
+  return rb_range_values(value, &parts->begin, &parts->end, &parts->exclude_end) || sp_cext_sequence_parts(value, parts);
 }
 /* CRuby's: err 0 or 2 lets the end pass len, and 1 or 2 raises */
 VALUE rb_range_beg_len(VALUE r, long *begp, long *lenp, long len, int err) {
