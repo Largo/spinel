@@ -2105,6 +2105,16 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       {"dump", MOD_BOXED1, 1, 1, "sp_marshal_dump", 0}, {"dump", MAROP_DUMP2, 2, 2, NULL, 0},
       {"load", MAROP_LOAD, 1, 1, NULL, 0},
     };
+    extern int marshal_boxed_args(Compiler *c, const char *name, int argc, const int *argv);   /* analyze_infer.c */
+    if (marshal_boxed_args(c, name, argc, argv)) {
+      int t[3];
+      buf_puts(b, "({ ");
+      for (int i = 0; i < argc; i++) { t[i] = ++g_tmp; emit_root_boxed_node(c, argv[i], t[i], " ", b); }
+      if (sp_streq(name, "load")) buf_printf(b, "sp_marshal_load_with(_t%d, _t%d); })", t[0], t[1]);
+      else if (argc == 2) buf_printf(b, "sp_marshal_dump_with(_t%d, _t%d, sp_box_nil()); })", t[0], t[1]);
+      else buf_printf(b, "sp_marshal_dump_with(_t%d, _t%d, _t%d); })", t[0], t[1], t[2]);
+      return 1;
+    }
     const ModArm *arm = MOD_ARM_FIND(k_marshal_arms, name, argc);
     if (arm) {
       if (emit_mod_simple_arm(c, arm, argv, b)) return 1;

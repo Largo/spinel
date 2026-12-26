@@ -46433,6 +46433,8 @@ static int splat_class_blk(Compiler *c, int id, const char *name) {
   int r = nt_ref(c->nt, id, "receiver"), nw = is_new_name(name);
   const char *cls = !nw ? splat_class_recv(c, id, name) : r >= 0 ? cplan_const_builtin(c, id, r) : NULL;
   BlockUse u = cls ? builtin_cmethod_block_use(cls, name, NULL, NULL) : BU_UNPROVED;
+  /* (load takes a proc as an argument, and no block: the table's probe could not tell) */
+  if (u == BU_UNPROVED && cls && sp_streq(cls, "Marshal")) u = BU_IGNORES;
   int blk = nt_ref(c->nt, id, "block");
   return (u == BU_IGNORES || (nw ? u == BU_IGNORES_WARNS : u == BU_RUNS)) && blk >= 0 &&
          (nt_kind(c->nt, blk) == NK_BlockNode || an_call_blk_is_own_param(c, id));

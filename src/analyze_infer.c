@@ -8168,6 +8168,13 @@ static TyKind an_named_cmethod_lookup(const NodeTable *nt, const AnNamedCMethodR
   return TY_UNKNOWN;
 }
 
+/* Marshal.load or dump with optional arguments the run time decides (the arms of a `Marshal.dump(*args)`): a nil or a
+   stream is told apart where the call runs (sp_marshal_load_with, sp_marshal_dump_with) */
+int marshal_boxed_args(Compiler *c, const char *name, int argc, const int *argv) {
+  int dump = sp_streq(name, "dump");
+  if (dump ? argc < 2 || argc > 3 : argc != 2 || !sp_streq(name, "load")) return 0;
+  return !nt_argv_has_splat(c->nt, argv, argc) && nt_argv_kwh(c->nt, argv, argc) < 0 && infer_type(c, argv[1]) == TY_POLY;
+}
 static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* StringIO: a native-bound class (packages/stringio); no arms here. .new
      resolves through the class table, .open is Ruby in the package, and
@@ -8289,6 +8296,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       };
 #undef CM0
 #undef CMF
+      if (bcore == CORE_MARSHAL && marshal_boxed_args(c, name, argc, argv)) { *out = TY_POLY; return 1; }
       TyKind cr = an_core_cmethod_lookup(nt, AN_CORE_CMETHODS, bcore, name, argc, argv, has_blk);
       if (cr != TY_UNKNOWN) { *out = cr; return 1; }
       if (bcore == CORE_MATH && bop_math_lookup(name, -1) != BMATH_NONE) { *out = TY_FLOAT; return 1; }
