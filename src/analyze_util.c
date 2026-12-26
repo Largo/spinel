@@ -3524,6 +3524,7 @@ static int lzw_value_leads_lazy(const NodeTable *nt, int v, const ANameHash *nam
 }
 static int lazy_written_name(Compiler *c, const char *vn) {
   const NodeTable *nt = c->nt;
+  if (an_calls_named_first(c, "lazy") < 0) return 0;   /* (the set stays empty: not made anew after each edit) */
   if (g_lzw_nt != nt || g_lzw_ver != nt->version || g_lzw_cnt != nt->count) {
     anh_free(&g_lzw_names); memset(&g_lzw_names, 0, sizeof g_lzw_names);
     for (int grew = 1; grew; ) {
