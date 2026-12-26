@@ -25,3 +25,4 @@ end
 books = Array.new(200) { |i| Ledger.new("b#{i}", i, 1) }
 p books.sum(&:total), books.last.line, books.first.last
 p Ledger.instance_method(:add).owner, Cashbook.superclass, book.instance_variables
+p Thread.new { Ledger.new("thread", 1, 2).line }.value

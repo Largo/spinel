@@ -198,6 +198,7 @@ cruby_oracle('typed_containers')
 cruby_oracle('typed_errors')
 cruby_oracle('io_api', libs: [])
 cruby_oracle('given_allocator')
+cruby_oracle('hidden_data')
 # An extension's class below IO has no instances: making one raises
 cruby_oracle('init_machine', libs: []) do |tmp, archive|
   file = File.join(tmp, 'instances.rb')

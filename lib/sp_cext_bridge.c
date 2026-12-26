@@ -366,6 +366,7 @@ sp_cext_data *sp_cext_data_of(VALUE object) {
     if(SPECIAL_CONST_P(object))return NULL;
     sp_RbVal r=sp_cext_rbval(object);
     if(sp_cext_live)return sp_cext_live->data(r);
+    if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_OBJECT)return sp_cext_object_data(r);
     if(r.tag!=SP_TAG_OBJ || r.cls_id<0 || !r.v.p || !sp_cext_data_class_fn || !sp_cext_data_class_fn(r.cls_id))return NULL;
 #ifdef SP_CEXT_DIRECT
     /* an inline DATA_PTR or TypedData_Get_Struct reads the next object of this class in place */
@@ -390,6 +391,7 @@ VALUE rb_obj_alloc(VALUE klass) {
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {
+    if(!klass)klass=rb_cObject;   /* (an object hidden from Ruby, which the C keeps to itself) */
     sp_RbVal k=sp_cext_rbval(klass);
     if(sp_cext_live) {
         VALUE object=sp_cext_value(sp_cext_live->data_new(k));
@@ -397,6 +399,12 @@ VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *typ
         o->cext_data=data; o->cext_type=type;
         if(!type || !(type->flags&RUBY_TYPED_WB_PROTECTED))sp_gc_pin_remembered(sp_cext_rbval(object).v.p);
         return object;
+    }
+    if(k.tag==SP_TAG_CLASS && !strcmp(class_name(klass),"Object")) {
+        k=sp_cext_object_data_new();
+        sp_cext_data *o=sp_cext_object_data(k); o->cext_data=data; o->cext_type=type;
+        if(!type || !(type->flags&RUBY_TYPED_WB_PROTECTED))sp_gc_pin_remembered(k.v.p);
+        return sp_cext_value(k);
     }
     if(k.tag!=SP_TAG_CLASS || k.cls_id==SP_CLASS_BY_NAME || !sp_cext_object_alloc_fn ||
        !sp_cext_data_class_fn || !sp_cext_data_class_fn((int)k.v.i)) rb_raise(rb_eTypeError,"class has no TypedData layout");
@@ -830,7 +838,11 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     va_end(ap);
     return argc;
 }
-int rb_type(VALUE value) { return value==Qundef ? T_UNDEF : sp_cext_type(sp_cext_rbval(value),sp_cext_data_class_fn); }
+int rb_type(VALUE value) {
+    if(value==Qundef)return T_UNDEF;
+    if(!sp_cext_live && sp_cext_data_of(value))return T_DATA;   /* (one of class Object too) */
+    return sp_cext_type(sp_cext_rbval(value),sp_cext_data_class_fn);
+}
 /* CRuby's builtin_types names for Check_Type's message */
 static const char *type_name(int type) {
     switch(type) {
