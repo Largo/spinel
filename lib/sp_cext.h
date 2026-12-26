@@ -83,7 +83,19 @@ void sp_cext_resume_unwind(void);
 typedef struct { int kind, target, exc_top; void *home; } sp_cext_unwind;
 sp_cext_unwind sp_cext_unwind_take(void);
 void sp_cext_unwind_go_on(sp_cext_unwind) __attribute__((noreturn));
+/* the running C method's block, NULL for none; or, its low bit set, the sp_cext_named of a call of an extension that
+   asks a method's name (rb_frame_this_func, RETURN_ENUMERATOR), which has both */
 extern SP_TLS void *sp_cext_current_block;
+typedef struct { const char *name; sp_Proc *block; } sp_cext_named;
+#define SP_CEXT_NAMED(call) ((sp_Proc *)((uintptr_t)(call) | 1))
+static inline const sp_cext_named *sp_cext_named_call(void) {
+    const uintptr_t at = (uintptr_t)sp_cext_current_block;
+    return at & 1 ? (const sp_cext_named *)(at - 1) : NULL;
+}
+static inline sp_Proc *sp_cext_block(void) {
+    const sp_cext_named *call = sp_cext_named_call();
+    return call ? call->block : (sp_Proc *)sp_cext_current_block;
+}
 extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
@@ -98,6 +110,7 @@ int sp_cext_const_defined_in_init(VALUE, const char *);
 int sp_cext_init_running(void);
 sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
+sp_RbVal sp_cext_invoke_named(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *, const char *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
 extern void *(*sp_cext_class_alloc_fn)(int);

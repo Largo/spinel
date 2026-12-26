@@ -17605,6 +17605,10 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (e->insp_meth) {
     const char *si = sp_poly_inspect(e->insp_src); SP_GC_ROOT_STR(si);
     if (e->insp_nargs == 1) return sp_sprintf("#<Enumerator: %s:%s(%s)>", si, e->insp_meth, sp_poly_inspect(e->insp_arg));
+    if (e->insp_nargs > 1) {   /* insp_arg is the Array of them */
+      const char *all = sp_poly_inspect(e->insp_arg); SP_GC_ROOT_STR(all);
+      return sp_sprintf("#<Enumerator: %s:%s(%.*s)>", si, e->insp_meth, (int)strlen(all) - 2, all + 1);
+    }
     return sp_sprintf("#<Enumerator: %s:%s>", si, e->insp_meth);
   }
   /* a generator Enumerator whose creator recorded its receiver (a String

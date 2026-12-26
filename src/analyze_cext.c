@@ -359,6 +359,10 @@ void desugar_cext_decls(Compiler *c) {
       } else if (sp_streq(name, "__cext_ivar") || sp_streq(name, "__cext_eval") || sp_streq(name, "__cext_constant_reads")) {
         need(c, site, ac, sp_streq(name, "__cext_constant_reads") ? 0 : 1);
         buf_puts(&b, "nil");
+      } else if (sp_streq(name, "__cext_method_names")) {
+        need(c, site, ac, 0);
+        c->cext_extensions[ext].asks_name = 1;
+        buf_puts(&b, "nil");
       } else if (sp_streq(name, "__cext_link")) {
         /* A bundled package's extension, built by make (packages/<pkg>/
            build/cext): the archive to link, relative to the declaration

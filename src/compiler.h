@@ -1441,7 +1441,10 @@ typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib n
 typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags, or "" */
 typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
 
-typedef struct { char *name, *init; int slots, constants; } CextExtension;
+typedef struct {
+  char *name, *init; int slots, constants;
+  int asks_name;   /* C asks the running method's name: each call brings it (sp_cext_named) */
+} CextExtension;
 typedef struct { char *key; int kind, argc, block, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
 

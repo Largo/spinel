@@ -98,10 +98,16 @@ VALUE (rb_obj_as_string)(VALUE);
 char *sp_cext_string_value_ptr(volatile VALUE *);
 int rb_method_boundp(VALUE, ID, int);
 VALUE rb_obj_instance_eval(int, const VALUE *, VALUE);
+ID rb_frame_this_func(void);
+/* (the method's name Qnil: that of the method that runs) */
+typedef VALUE rb_enumerator_size_func(VALUE obj, VALUE args, VALUE enumerator);
 VALUE rb_enumeratorize(VALUE, VALUE, int, const VALUE *);
-#define RETURN_ENUMERATOR(obj, argc, argv) \
-    do { if (!rb_block_given_p()) return rb_enumeratorize((obj), Qnil, (argc), (argv)); } while (0)
-#define RETURN_SIZED_ENUMERATOR(obj, argc, argv, size) RETURN_ENUMERATOR(obj, argc, argv)
+VALUE rb_enumeratorize_with_size(VALUE, VALUE, int, const VALUE *, rb_enumerator_size_func *);
+#define SIZED_ENUMERATOR(obj, argc, argv, size) \
+    rb_enumeratorize_with_size((obj), Qnil, (argc), (argv), (rb_enumerator_size_func *)(size))
+#define RETURN_SIZED_ENUMERATOR(obj, argc, argv, size) \
+    do { if (!rb_block_given_p()) return SIZED_ENUMERATOR(obj, argc, argv, size); } while (0)
+#define RETURN_ENUMERATOR(obj, argc, argv) RETURN_SIZED_ENUMERATOR(obj, argc, argv, 0)
 
 /* objects */
 VALUE rb_obj_dup(VALUE);

@@ -34276,6 +34276,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
       int slot = def >= 0 ? nt_int(c->nt, def, "cext_function", -1) : -1;
       int arity = def >= 0 ? nt_int(c->nt, def, "cext_arity", 0) : 0;
       if (argc != 5 || ext < 0 || slot < 0) unsupported_feature(c, id, "C extension invoke requires a recorder method");
+      const char *method = c->cext_extensions[ext].asks_name ? nt_str(c->nt, def, "name") : NULL;
       /* A fixed arity is called where it stands: the C function by its slot,
          and no Array, no exception frame and no runtime call around it
          (sp_cext_call_enter, lib/sp_cext.h). The receiver and each argument
@@ -34298,6 +34299,10 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
         int held = !sc->is_cmethod, kept = arity + 1 + held;
         buf_puts(b, "({ SP_GC_SAVE(); ");
         if (held) { buf_printf(b, "sp_RbVal _cs%d = ", t); emit_boxed(c, argv[2], b); buf_puts(b, "; "); }
+        if (method) {
+          buf_printf(b, "const sp_cext_named _cm%d = {", t); emit_str_literal(b, method); buf_puts(b, ", ");
+          emit_expr(c, argv[4], b); buf_puts(b, "}; ");
+        }
         buf_printf(b, "struct { sp_gc_frame_hdr h; sp_RbVal v[%d]; } _cl%d; if (", kept, t);
         emit_expr(c, argv[4], b);
         if (held) buf_printf(b, " || sp_cext_traced_p(_cs%d)", t);
@@ -34309,7 +34314,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
         }
         if (held) buf_printf(b, " _cl%d.v[%d] = sp_cext_traced(_cs%d);", t, arity + 1, t);
         buf_printf(b, " SP_GC_ROOT_FRAME(_cl%d); } sp_cext_call _cx%d; sp_cext_call_enter(&_sp_cext_%d, &_cx%d, ", t, t, ext, t);
-        emit_expr(c, argv[4], b);
+        if (method) buf_printf(b, "SP_CEXT_NAMED(&_cm%d)", t); else emit_expr(c, argv[4], b);
         buf_printf(b, "); VALUE _cr%d = ((VALUE (*)(VALUE", t);
         for (int j = 0; j < arity; j++) buf_puts(b, ", VALUE");
         buf_printf(b, "))_sp_cext_fns_%d[%d])(sp_cext_value_borrowed(", ext, slot);
@@ -34321,10 +34326,12 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "); sp_RbVal _cv%d = sp_cext_rbval_fast(_cr%d); sp_cext_call_leave(&_cx%d); _cv%d; })", t, t, t, t);
         return 1;
       }
-      buf_printf(b, "sp_cext_invoke(&_sp_cext_%d, %d, %d, ", ext, slot, arity);
+      buf_printf(b, "sp_cext_invoke%s(&_sp_cext_%d, %d, %d, ", method ? "_named" : "", ext, slot, arity);
       emit_boxed(c, argv[2], b); buf_puts(b, ", ");
       emit_expr(c, argv[3], b); buf_puts(b, ", ");
-      emit_expr(c, argv[4], b); buf_puts(b, ")");
+      emit_expr(c, argv[4], b);
+      if (method) { buf_puts(b, ", "); emit_str_literal(b, method); }
+      buf_puts(b, ")");
       return 1;
     }
   }
