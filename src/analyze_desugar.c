@@ -16967,12 +16967,17 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
    guards with its answer, so the method's fixed answer folds the guards as the question written there would. Only a
    class method without parameters whose body is one expression these constants fix (pre_nt_eval), and which has no other
    version on the class it is called on. */
-typedef struct { const char *name; char *path; int def, sound; Mv v; } FixedDef;   /* sound: 0 not asked, 1 yes, -1 no */
+typedef struct {
+  const char *name; char *path; int def; Mv v;
+  signed char sound;   /* fixed_def_sound: 0 not asked, 1 yes, -1 no */
+  unsigned char hidden, late;   /* under a visibility word of its `class << self`; its answer rests on a late one */
+} FixedDef;
 typedef struct FixedDefs {
   Compiler *c;
   EngineAbsIx *ix;
   FixedDef *e; int n, cap;
   signed char words;   /* fixed_words_kept: 0 not asked, 1 yes, -1 no */
+  unsigned char late;   /* a condition evaluated asks a method the run may not have made yet there */
 } FixedDefs;
 
 /* Is Array#include? the builtin one? */
@@ -17050,39 +17055,60 @@ static char *fixed_frame_path(NodeTable *nt, int id, int *def, int *sg, int *mod
   *def = d; *sg = s; *mod = m;
   return sp_xstrdup(buf);
 }
+/* The path of the module self is where node id stands, malloc'd; NULL where it may be another object */
+static char *fixed_self_path(NodeTable *nt, int id) {
+  int d = -1, sg = 0, mod = 0;
+  char *path = fixed_frame_path(nt, id, &d, &sg, &mod);
+  /* (self is the module in its body and in its own methods; a class's may run on a class below it) */
+  int dr = d >= 0 ? nt_ref(nt, d, "receiver") : -1;
+  if (path && !(mod && (d < 0 ? !sg : sg ? dr < 0 : dr >= 0 && nt_kind(nt, dr) == NK_SelfNode))) {
+    free(path);
+    path = NULL;
+  }
+  return path;
+}
+static void fixed_headers_ensure(NodeTable *nt, EngineAbsIx *ix) {
+  static const NodeKind HK[] = { NK_ClassNode, NK_ModuleNode };
+  if (ix->headers.n) return;
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, HK[k], h) {
+      int d, sg, mod, cp = nt_ref(nt, h, "constant_path");
+      char *hp = cp >= 0 ? fixed_frame_path(nt, cp, &d, &sg, &mod) : NULL;
+      if (hp && sp_strset_add_copy(&ix->headers, hp, 64)) {
+        const char *l = strrchr(hp, ':');
+        l = l ? l + 1 : hp;
+        sp_strint_put_copy(&ix->header_leaves, l, sp_strint_get(&ix->header_leaves, l, 0) + 1, 64);
+      }
+      free(hp);
+    }
+}
 /* ...and the class or module of the program that constant reference ref names, by the text: the innermost body around it
    that opens one of the name; NULL where a value may hold it, or a class's ancestors be asked first */
 static char *fixed_const_path(NodeTable *nt, int ref, EngineAbsIx *ix) {
-  char want[512] = "", got[1024];
+  char want[512] = "", got[1040];
   int d, sg, mod, put = fixed_path_put(nt, ref, want, sizeof want), root = put == 2;
   if (!put) return NULL;
   for (int x = ref; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
     if (engine_const_may_alias(nt, nt_str(nt, x, "name"), ix)) return NULL;
   char *in = root ? sp_xstrdup("") : fixed_frame_path(nt, ref, &d, &sg, &mod);
   if (!in) return NULL;
-  size_t first = strcspn(want, ":");
-  for (size_t n = strlen(in); ; ) {
-    snprintf(got, sizeof got, "%.*s%s%s", (int)n, in, n ? "::" : "", want);
-    size_t fl = n + (n ? 2 : 0) + first;   /* (the first name decides the scope) */
-    int hit = 0, other = 0, whole = 0;
-    static const NodeKind HK[] = { NK_ClassNode, NK_ModuleNode };
-    for (int k = 0; k < 2; k++)
-      NT_FOREACH_KIND(nt, HK[k], h) {
-        int cp = nt_ref(nt, h, "constant_path");
-        char *hp = cp >= 0 ? fixed_frame_path(nt, cp, &d, &sg, &mod) : NULL;
-        if (!hp) continue;
-        int is_first = strncmp(hp, got, fl) == 0 && !hp[fl];
-        hit |= is_first;
-        whole |= sp_streq(hp, got);
-        const char *l = strrchr(hp, ':');
-        other |= !is_first && strlen(l ? l + 1 : hp) == first && strncmp(l ? l + 1 : hp, want, first) == 0;
-        free(hp);
-      }
-    if (hit) { free(in); return whole && (n || root || !other) ? sp_xstrdup(got) : NULL; }
-    if (!n) { free(in); return NULL; }
-    while (n && in[n - 1] != ':') n--;
-    if (n) n -= 2;
+  fixed_headers_ensure(nt, ix);
+  int first = (int)strcspn(want, ":"), hit = 0;   /* (the first name decides the scope) */
+  size_t n = strlen(in);
+  while (!hit) {
+    int fl = snprintf(got, sizeof got, "%.*s%s%.*s", (int)n, in, n ? "::" : "", first, want);
+    hit = sp_strset_has(&ix->headers, got);
+    if (hit) snprintf(got + fl, sizeof got - (size_t)fl, "%s", want + first);
+    else if (!n) break;
+    else {
+      while (n && in[n - 1] != ':') n--;
+      if (n) n -= 2;
+    }
   }
+  free(in);
+  hit = hit && sp_strset_has(&ix->headers, got) &&
+        (n || root || sp_strint_get_n(&ix->header_leaves, want, (size_t)first, 0) == 1);
+  return hit ? sp_xstrdup(got) : NULL;
 }
 /* Is def f the one method of its name its class object answers with: no other def, alias or definer in reach of it? */
 static int fixed_def_sound(NodeTable *nt, const FixedDef *f, EngineAbsIx *ix) {
@@ -17152,20 +17178,21 @@ static int fixed_def_answer(const PreNtCtx *ctx, int id, const char *name, Mv *o
     FixedDef *f = &fx->e[i];
     if (!sp_streq(f->name, name)) continue;
     if (!asked) {
-      int r = nt_ref(nt, id, "receiver"), d = -1, sg = 0, mod = 0;
+      int r = nt_ref(nt, id, "receiver");
       asked = 1;
       if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) path = fixed_const_path(nt, r, fx->ix);
-      else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
-        path = fixed_frame_path(nt, id, &d, &sg, &mod);
-        /* (self is the module in its body and in its own methods; a class's may run on a class below it) */
-        int dr = d >= 0 ? nt_ref(nt, d, "receiver") : -1;
-        if (path && !(mod && (d < 0 ? !sg : sg ? dr < 0 : dr >= 0 && nt_kind(nt, dr) == NK_SelfNode))) { free(path); path = NULL; }
-      }
+      else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) path = fixed_self_path(nt, id);
     }
     if (!path || !sp_streq(path, f->path)) continue;
     if (!f->sound) f->sound = fixed_def_sound(nt, f, fx->ix) ? 1 : -1;
-    /* (a method's body runs after the load has made both, in a program that gets there) */
-    if (f->sound > 0 && (elab_in_method_body(fx->c, id) || elab_order(fx->c, f->def, id) != PROG_AFTER)) { *out = f->v; hit = 1; }
+    int r = nt_ref(nt, id, "receiver");
+    if (f->sound < 0 || (f->hidden && r >= 0 && nt_kind(nt, r) != NK_SelfNode)) continue;
+    int late = !engine_order_before(fx->c, f->def, id, fx->ix) || elab_point_may(fx->c, f->def);
+    /* (a method's body may run after the load has made both) */
+    if (late && !elab_in_method_body(fx->c, id) && elab_order(fx->c, f->def, id) == PROG_AFTER) continue;
+    fx->late |= late || f->late;
+    *out = f->v;
+    hit = 1;
   }
   free(path);
   return hit;
@@ -17220,6 +17247,7 @@ static void fixed_defs_find(NodeTable *nt, int n0, PreNtCtx *ctx, const unsigned
       int body = nt_ref(nt, id, "body"), used = 0, known = 0;
       const char *nm = nt_str(nt, id, "name");
       Mv v;
+      fx->late = 0;
       if (!nm || body < 0 || nt_kind(nt, body) != NK_StatementsNode || !pre_nt_eval(nt, body, ctx, 1, &v, &used, 0) || !used) continue;
       for (int i = 0; i < fx->n && !known; i++) known = fx->e[i].def == id;
       if (known) continue;
@@ -17228,10 +17256,32 @@ static void fixed_defs_find(NodeTable *nt, int n0, PreNtCtx *ctx, const unsigned
       if (!path || !*path || d >= 0 || (r < 0 ? !sg : sg || nt_kind(nt, r) != NK_SelfNode)) { free(path); continue; }
       engine_abs_ix_ensure(fx->c, fx->ix);
       SP_VEC_ENSURE(fx->e, fx->cap, fx->n + 1, 8);
-      fx->e[fx->n++] = (FixedDef){ nm, path, id, 0, v };
+      int hidden = sg && me_stmts_vis(nt, nt_parents(nt)[id], nm);
+      fx->e[fx->n++] = (FixedDef){ nm, path, id, v, 0, (unsigned char)hidden, fx->late };
       more = 1;
     }
   }
+}
+
+/* Condition id is fixed at `truth` by a method the run may not have made yet where it is asked: the branch that is
+   taken asks it first, for CRuby's NameError or NoMethodError there */
+static void fixed_ask_in_branch(NodeTable *nt, int id, int truth) {
+  int is_if = nt_kind(nt, id) == NK_IfNode, runs = truth == is_if, pred = nt_ref(nt, id, "predicate"), n = 0;
+  const char *arm = runs ? "statements" : is_if ? "subsequent" : "else_clause";
+  int live = nt_ref(nt, id, arm), els = live >= 0 && nt_kind(nt, live) == NK_ElseNode ? live : -1;
+  int list = els >= 0 ? nt_ref(nt, els, "statements") : live;
+  const int *st = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + 2)), body = fwd_new_node_like(nt, id, "StatementsNode");
+  nb[0] = pred;
+  if (n) memcpy(nb + 1, st, sizeof(int) * (size_t)n);
+  else nb[1] = list >= 0 && !st ? list : fwd_new_node_like(nt, id, "NilNode");   /* (an elsif) */
+  nt_node_set_arr(nt, body, "body", nb, n ? n + 1 : 2);
+  free(nb);
+  if (!runs && els < 0) nt_node_set_ref(nt, id, arm, els = fwd_new_node_like(nt, id, "ElseNode"));
+  nt_node_set_ref(nt, runs ? id : els, "statements", body);
+  int lit = fwd_new_node_like(nt, pred, truth ? "TrueNode" : "FalseNode");
+  nt_node_set_ref(nt, id, "predicate", lit);
+  nt_pass_flag_set(nt, lit, NT_PF_ENGINE_CHECK);
 }
 
 int desugar_engine_branches(Compiler *c) {
@@ -17313,7 +17363,8 @@ int desugar_engine_branches(Compiler *c) {
     nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
-  FixedDefs fixed = { c, &abs_ix, NULL, 0, 0, 0 };
+  FixedDefs fixed = { .c = c, .ix = &abs_ix };
+  int *late = NULL, nlate = 0, clate = 0;   /* (the nodes they take are made once the record is let go) */
   pctx.fixed = &fixed;
   elab_hold(c, 1);
   fixed_defs_find(nt, n0, &pctx, in_bo);
@@ -17326,16 +17377,24 @@ int desugar_engine_branches(Compiler *c) {
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
     int used = 0; Mv v;
+    fixed.late = 0;
     if (!pre_nt_eval(nt, pred, &pctx, !in_bo[id], &v, &used, 0) || !used) continue;
     int truth = mv_truthy(v);
+    changed = 1;
+    if (fixed.late) {
+      SP_VEC_ENSURE(late, clate, nlate + 1, 16);
+      late[nlate++] = truth ? id : ~id;
+      continue;
+    }
     pre_nt_record_dead_locals(nt, id, pred);
     int nr = nt_num_refs(nt, pred);
     for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
     nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
     nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
-    changed = 1;
   }
   elab_hold(c, 0);
+  for (int i = 0; i < nlate; i++) fixed_ask_in_branch(nt, late[i] < 0 ? ~late[i] : late[i], late[i] >= 0);
+  free(late);
   for (int i = 0; i < fixed.n; i++) free(fixed.e[i].path);
   free(fixed.e);
   engine_abs_ix_free(&abs_ix);
