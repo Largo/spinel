@@ -194,7 +194,8 @@ VALUE rb_dbl2big(double);
 double rb_float_value(VALUE);
 #define RFLOAT_VALUE(v) rb_float_value((VALUE)(v))
 #define RB_FLOAT_TYPE_P(v) RB_TYPE_P((v), T_FLOAT)
-#define RB_INTEGER_TYPE_P(v) (FIXNUM_P(v) || RB_TYPE_P((v), T_BIGNUM))
+static inline int RB_INTEGER_TYPE_P(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
+#define RB_INTEGER_TYPE_P RB_INTEGER_TYPE_P   /* (extensions ask with #ifdef) */
 #define CHR2FIX(c) INT2FIX((long)(unsigned char)(c))
 #define FIXABLE(n) ((n) <= RUBY_FIXNUM_MAX && (n) >= RUBY_FIXNUM_MIN)
 #define POSFIXABLE(n) ((n) <= RUBY_FIXNUM_MAX)

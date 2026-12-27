@@ -23,6 +23,8 @@ p n
 p c.who, c.what?, c.what?(1, 2), c.what? { 3 }, CextNamesM.send(:who=, 1)
 p c.nested(c), c.nested(c) { |o| o.what? }, c.nested(c) { |o| o.nested(o) { |q| q.who } }
 p c.after_raise(c), c.after_raise(c) { 1 }
+mapped, made, own = c.from_blocks([5, 6]) { |x| x * 2 }
+p mapped, own, made.call(7), c.from_blocks([1]).first
 p c.given, c.given { |x| x + 1 }.call(4)
 class Sub < CextNames; end
 s = Sub.new(["x"])

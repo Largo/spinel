@@ -1205,7 +1205,8 @@ int st_foreach(st_table *t, st_foreach_callback_func *fn, st_data_t arg) {
       i = (st_index_t)(e - t->entries);
     }
     if (r == ST_STOP) return 0;
-    if (r == ST_DELETE && t->entries[i].live) {
+    /* (still there: fn can have deleted it, or cleared the table) */
+    if (r == ST_DELETE && i < t->used && t->entries[i].live && t->entries[i].key == key) {
       t->entries[i].live = 0;
       t->num_entries--;
     }
@@ -1293,7 +1294,15 @@ static unsigned long scan_bits(const char *p, size_t len, int bits, size_t *retl
 }
 unsigned long ruby_scan_oct(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 3, retlen); }
 unsigned long ruby_scan_hex(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 4, retlen); }
-double ruby_strtod(const char *p, char **end) { return strtod(p, end); }
+/* libc's, but a number starts with a digit: not "nan" or "infinity" */
+double ruby_strtod(const char *p, char **end) {
+  const char *s = p;
+  while (rb_isspace(*s)) s++;
+  if (*s == '+' || *s == '-') s++;
+  if (rb_isdigit(s[*s == '.'])) return (strtod)(p, end);
+  if (end) *end = (char *)(uintptr_t)p;
+  return 0.0;
+}
 
 /* where the byte of this place (the lowest 0) stands among the words */
 static size_t word_byte(size_t place, size_t numwords, size_t wordsize, int flags) {

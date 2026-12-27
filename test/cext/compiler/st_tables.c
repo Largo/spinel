@@ -24,6 +24,23 @@ static int grow(st_data_t key, st_data_t val, st_data_t arg) {
     return ST_CONTINUE;
 }
 
+static int clear_and_drop(st_data_t key, st_data_t val, st_data_t table) { st_clear((st_table *)table); return ST_DELETE; }
+static int delete_and_drop(st_data_t key, st_data_t val, st_data_t table) { st_delete((st_table *)table, &key, 0); return ST_DELETE; }
+/* a callback that takes out itself what it answers ST_DELETE for */
+static VALUE dropped_twice(VALUE self) {
+    st_table *t = st_init_numtable();
+    VALUE out = rb_ary_new();
+    for (st_data_t i = 1; i < 5; i++) st_insert(t, i, i);
+    st_foreach(t, clear_and_drop, (st_data_t)t);
+    rb_ary_push(out, LONG2NUM((long)t->num_entries));
+    st_insert(t, 7, 8);
+    rb_ary_push(out, LONG2NUM((long)t->num_entries));
+    rb_ary_push(out, pairs(t));
+    st_foreach(t, delete_and_drop, (st_data_t)t);
+    rb_ary_push(out, LONG2NUM((long)t->num_entries));
+    st_free_table(t);
+    return out;
+}
 static VALUE numbers(VALUE self) {
     st_table *t = st_init_numtable(), *copy;
     st_data_t v = 77, k;
@@ -128,6 +145,7 @@ void Init_st_tables(void) {
     rb_define_module_function(m, "numbers", numbers, 0);
     rb_define_module_function(m, "iterating", iterating, 0);
     rb_define_module_function(m, "strings", strings, 0);
+    rb_define_module_function(m, "dropped_twice", dropped_twice, 0);
     rb_define_module_function(m, "own_type", own_type, 0);
     rb_define_module_function(m, "cases", cases, 3);
 }

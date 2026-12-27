@@ -1420,6 +1420,7 @@ VALUE rb_hash_dup(VALUE hash) {
 }
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
+/* A walk as Hash#each's: the callback may delete keys, any of them, and a new one raises where it is added. */
 void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
     (void)sp_cext_hash_len(sp_cext_rbval(hash));   /* (a Hash?) */
     int SP_CLEANUP(sp_hash_iter_leave) mark=sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER,sp_cext_rbval(hash).v.p,NULL);
@@ -1707,7 +1708,8 @@ typedef struct {
     VALUE data;       /* as C gave it: a VALUE, or a pointer of its own */
     int foreign;      /* the latter, a struct the callback fills */
     sp_RbVal held;    /* what data names when it is a handle, else nil */
-    sp_Proc *outer;
+    sp_Proc *outer;   /* the block, and the name where it is known, of the C method that made it */
+    const char *method;
 } CextCallback;
 static void callback_scan(void *p) {
     sp_gc_mark(p);
@@ -1737,7 +1739,8 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     }
     sp_exc_arm(frame);
     if (argc < 0 || argc > SP_PROC_ARG_SLOTS) rb_raise(rb_eArgError, "too many callback arguments");
-    sp_cext_current_block = cap->outer;
+    const sp_cext_named named = {cap->method, cap->outer};
+    sp_cext_current_block = cap->method ? SP_CEXT_NAMED(&named) : cap->outer;
     VALUE argv[SP_PROC_ARG_SLOTS];
     for (int i = 0; i < argc; i++) argv[i] = sp_cext_value(sp_cext_widen_array(_sp_proc_poly_args[i]));
     VALUE yielded = argc ? argv[0] : Qnil;
@@ -1799,7 +1802,8 @@ void rb_throw(const char *tag, VALUE value) { rb_throw_obj(ID2SYM(rb_intern(tag)
 sp_Proc *sp_cext_callback_proc(rb_block_call_func_t fn, VALUE data) {
     CextCallback *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
     SP_GC_ROOT(cap);
-    cap->callback = fn; cap->outer = current_block;
+    const sp_cext_named *const call = sp_cext_named_call();
+    cap->callback = fn; cap->outer = current_block; cap->method = call ? call->name : NULL;
     cap->data = data; cap->foreign = sp_cext_foreign_p(data);
     cap->held = sp_cext_handle_p(data) ? sp_cext_rbval(data) : sp_box_nil();
     return sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, -1, FALSE, 0, NULL, NULL);
