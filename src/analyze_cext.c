@@ -417,7 +417,12 @@ void desugar_cext_late_decls(Compiler *c) {
     int block = name && is_class_eval_family(name) ? nt_ref(nt, id, "block") : -1, n = 0;
     int body = block >= 0 ? nt_ref(nt, block, "body") : -1;
     const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n == 1 && nt_int(nt, st[0], "cext_function", -1) >= 0 && nt_ref(nt, id, "receiver") >= 0)
+    int def = n == 1 ? st[0] : -1, ac = 0;
+    if (nt_kind(nt, def) == NK_CallNode) {   /* `private def` */
+      const int *av = nt_call_args(nt, def, &ac);
+      def = ac == 1 ? av[0] : -1;
+    }
+    if (def >= 0 && nt_int(nt, def, "cext_function", -1) >= 0 && nt_ref(nt, id, "receiver") >= 0)
       nt_node_set_int(nt, nt_ref(nt, id, "receiver"), "cext_owner", 1);
   }
   if (n_cext_late) comp_grow_node_arrays(c);

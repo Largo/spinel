@@ -1320,7 +1320,8 @@ module CextRecord
       manifest["object_allocation"] = true if imported.include?("rb_obj_alloc")
       if %w[rb_enumeratorize rb_enumeratorize_with_size rb_frame_this_func].any? { |f| imported.include?(f) }
         manifest["method_names"] = true
-        manifest["sends"] = (manifest["sends"] | enumerated(events, uses.enumerators)).sort
+        methods = late ? events + late["methods"] : events
+        manifest["sends"] = (manifest["sends"] | enumerated(methods, uses.enumerators)).sort
       end
       values = (class_values((imported + sent_classes).uniq) | sent_classes.grep(/\A[A-Z]/) | modules).sort
       manifest["class_values"] = values unless values.empty?
@@ -1477,7 +1478,8 @@ module CextRecord
     if late
       lines << "__cext_late(#{late["calls"].map(&:dump).join(", ")})"
       late["methods"].each do |d|
-        lines << "def #{late_def(manifest, d)}" << "#{d["owner"]}.module_eval do" <<
+        # (the owner's name is a path from Object, whatever the program names there)
+        lines << "def #{late_def(manifest, d)}" << "::#{d["owner"]}.module_eval do" <<
           "__cext_late_method(#{d.values_at("owner", "name", "scope", "visibility", "arity", "function").map(&:inspect).join(", ")})" <<
           "end" << "end"
       end
