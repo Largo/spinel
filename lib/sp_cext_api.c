@@ -56,14 +56,30 @@ static VALUE inspect_list(VALUE list);
 
 /* ---- calls ---- */
 
-SP_WEAK VALUE rb_funcallv_public(VALUE v, ID id, int argc, const VALUE *argv) { return rb_funcallv(v, id, argc, argv); }
+/* A call from outside, which reaches public methods alone: rb_funcall and rb_funcallv call any. A name the class says
+ * nothing of goes on, to a method_missing. */
+static void public_only(VALUE v, ID id, int argc, const VALUE *argv) {
+  const VALUE k = rb_obj_class(v), name = ID2SYM(id);
+  const int module = rb_type(v) == T_CLASS || rb_type(v) == T_MODULE;   /* (its own are a singleton class's) */
+  const char *visibility = module ? ((rb_obj_respond_to)(v, id, 1) ? "private" : NULL)
+    : RTEST(CALL1(k, "protected_method_defined?", name)) ? "protected"
+    : RTEST(CALL1(k, "private_method_defined?", name)) ? "private" : NULL;
+  if (visibility && !(rb_respond_to)(v, id))
+    sp_cext_raise_hidden(visibility, name_of(id), sp_cext_rbval(v), sp_cext_rbval(rb_ary_new_from_values(argc, argv)));
+}
+SP_WEAK VALUE rb_funcallv_public(VALUE v, ID id, int argc, const VALUE *argv) {
+  public_only(v, id, argc, argv);
+  return rb_funcallv(v, id, argc, argv);
+}
 SP_WEAK VALUE rb_funcallv_kw(VALUE v, ID id, int argc, const VALUE *argv, int kw) {
   return kw && argc > 0 && rb_type(argv[argc - 1]) == T_HASH ? sp_cext_send_kw(v, name_of(id), argc, argv) : rb_funcallv(v, id, argc, argv);
 }
 SP_WEAK VALUE rb_funcall_with_block(VALUE v, ID id, int argc, const VALUE *argv, VALUE proc) {
+  public_only(v, id, argc, argv);
   return sp_cext_send(v, name_of(id), argc, argv, block_arg(proc));
 }
 SP_WEAK VALUE rb_funcall_passing_block(VALUE v, ID id, int argc, const VALUE *argv) {
+  public_only(v, id, argc, argv);
   return sp_cext_send(v, name_of(id), argc, argv, current_block());
 }
 VALUE rb_check_funcall(VALUE v, ID id, int argc, const VALUE *argv) {

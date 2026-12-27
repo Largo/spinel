@@ -30,6 +30,7 @@ sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void
 void *sp_cext_plain_object_tail(void *object);
 void sp_Object_scan(void *object);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
+void sp_cext_raise_hidden(const char *, const char *, sp_RbVal, sp_RbVal) __attribute__((noreturn));
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
 sp_RbVal sp_cext_str_to_inum(sp_RbVal, sp_int, int);

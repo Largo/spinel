@@ -662,6 +662,13 @@ double sp_cext_num2dbl(sp_RbVal v) {
   if (sp_rbval_is_string(v))
     sp_raise_cls("TypeError", "no implicit conversion to float from string");
   return sp_poly_to_f(v);
+/* The NoMethodError of a call from C, with the Array args, of a method that only the object itself may call */
+SP_NORETURN SP_COLD void sp_cext_raise_hidden(const char *visibility, const char *name, sp_RbVal v, sp_RbVal args) {
+  sp_exc_stage_recv(v);
+  sp_exc_stage_key(args);
+  sp_raise_nomethod(sp_sprintf("%s method '%s' called for %s", visibility, name, sp_nomethod_recv_desc(v)));
+  abort();
+}
 }
 /* rb_integer_pack, the low byte first: the magnitude, or with twos a negative
    Integer in two's complement. The answer is the sign (-1, 0, +1), or +-2 when
