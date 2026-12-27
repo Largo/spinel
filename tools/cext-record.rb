@@ -234,6 +234,8 @@ module CextRecord
       @open = {}     # those that may hold other names than the ones seen here
       @passed = {}   # those whose names go on to calls through another variable
       @enumerators = []; @methods = {}
+      # the names, and the variables with names, that become Symbols; the forms of the sends of these
+      @symbols = []; @symbol_ids = {}; @symbol_forms = []
     end
 
     # [names, form] for each Enumerator of the method that runs: the names the C function that makes it is
@@ -243,8 +245,11 @@ module CextRecord
     end
 
     def read(tokens)
-      settled = {}
-      tokens.each_with_index { |t, i| declaration(tokens, i, settled) if t == "ID" }
+      settled = {}; depth = 0
+      tokens.each_with_index do |t, i|
+        depth += t == "{" ? 1 : t == "}" ? -1 : 0
+        declaration(tokens, i, settled, depth) if t == "ID"
+      end
       tokens.each_with_index do |t, i|
         next unless tokens[i + 1] == "("
         call(tokens, i, settled) if CextRecord::SENDS.key?(t)
@@ -259,7 +264,7 @@ module CextRecord
         if %w[rb_intern rb_intern2].include?(t) && tokens[i + 1] == "("
           args, close = CextRecord.arguments(tokens, i + 2)
           name = CextRecord.interned(tokens[i..close])
-          @open_names << name if name && !symbol?(tokens, i - 1, close + 1)
+          (symbol?(tokens, i - 1, close + 1) ? @symbols : @open_names) << name if name
         elsif @names.key?(t)
           occurrence(tokens, i, settled)
         end
@@ -277,6 +282,8 @@ module CextRecord
           names.concat(own) if @passed[variable]
         end
       end
+      symbols = @symbols + @symbol_ids.keys.flat_map { |variable| @names.fetch(variable, []) }
+      @symbol_forms.uniq.each { |form| symbols.uniq.each { |name| sends << [name, form] } }
       [sends.uniq.sort, names.uniq.sort, forms.uniq.sort]
     end
 
@@ -293,8 +300,8 @@ module CextRecord
     end
 
     # `ID a, b = rb_intern("b");` declares variables; `ID name` in a parameter list, a pointer and an array are open
-    def declaration(tokens, i, settled)
-      parameter = i > 0 && ["(", ","].include?(tokens[i - 1])
+    def declaration(tokens, i, settled, depth)
+      parameter = parameter?(tokens, i, depth)
       at = i + 1
       loop do
         at += 1 while %w[const volatile].include?(tokens[at])
@@ -314,6 +321,66 @@ module CextRecord
         return unless tokens[at] == ","
         at += 1
       end
+    end
+
+    QUALIFIERS = %w[const volatile register static extern auto _Atomic __thread _Thread_local thread_local
+                    constexpr].freeze
+    STORAGE = %w[static extern typedef].freeze
+    ATTRIBUTES = %w[__attribute__ __attribute __declspec __asm__ __asm asm].freeze
+
+    # Is the type at i a parameter's, `(const ID name, ...)` or `f(name) ID name; {` of an old-style definition?
+    def parameter?(tokens, i, depth)
+      at = i - 1; stored = false
+      loop do
+        while at >= 0 && QUALIFIERS.include?(tokens[at])
+          stored ||= STORAGE.include?(tokens[at])
+          at -= 1
+        end
+        break unless at > 0 && [")", "]"].include?(tokens[at])
+        start = opening(tokens, at)
+        break unless tokens[at] == "]" || ATTRIBUTES.include?(tokens[start - 1])
+        at = tokens[at] == "]" ? start - 1 : start - 2
+      end
+      return true if at >= 0 && ["(", ","].include?(tokens[at])
+      return false if stored || !depth.zero?
+      # the declarations between the names' `)` and the body
+      while at > 0 && tokens[at] == ";"
+        at -= 1
+        until at < 0 || [";", "{", "}"].include?(tokens[at])
+          return false if STORAGE.include?(tokens[at])
+          after = tokens[at + 1]
+          break if tokens[at] == ")" && after.match?(CextRecord::IDENTIFIER) && !ATTRIBUTES.include?(after)
+          at = opening(tokens, at) if [")", "]"].include?(tokens[at])
+          at -= 1
+        end
+      end
+      at > 0 && tokens[at] == ")"
+    end
+
+    # where the bracket opens that closes at this place
+    def opening(tokens, at)
+      depth = 0
+      while at > 0
+        depth += 1 if [")", "]", "}"].include?(tokens[at])
+        depth -= 1 if ["(", "[", "{"].include?(tokens[at])
+        return at if depth.zero?
+        at -= 1
+      end
+      0
+    end
+
+    # Is the assignment from i to stop a statement, whose value nothing takes?
+    def statement?(tokens, i, stop)
+      return false unless [nil, ";", "{", "}", ")", ":", ",", "else", "do"].include?(i > 0 ? tokens[i - 1] : nil)
+      return false unless [";", ","].include?(tokens[stop])
+      return false if tokens[stop, 3] == [";", "}", ")"]   # (the value of `({ ... })`)
+      at = i - 1
+      until at < 0 || [";", "{", "}"].include?(tokens[at])
+        return false if ["(", "["].include?(tokens[at])
+        at = opening(tokens, at) if [")", "]"].include?(tokens[at])
+        at -= 1
+      end
+      at < 1 || tokens[at] != "{" || tokens[at - 1] != "="
     end
 
     # what is assigned from here on; answers where it ends
@@ -338,10 +405,11 @@ module CextRecord
 
     def occurrence(tokens, i, settled)
       name = tokens[i]
-      return if symbol?(tokens, i - 1, i + 1)
+      return @symbol_ids[name] = true if symbol?(tokens, i - 1, i + 1)
       member = i > 0 && (tokens[i - 1] == "." || (tokens[i - 1] == ">" && tokens[i - 2] == "-"))
       if !member && tokens[i + 1] == "=" && tokens[i + 2] != "="
-        value(tokens, i + 2, name, settled)
+        stop = value(tokens, i + 2, name, settled)
+        @passed[name] = true unless statement?(tokens, i, stop)
       elsif member || tokens[i - 1] == "&"
         @open[name] = true
       else
@@ -392,7 +460,7 @@ module CextRecord
     end
 
     # An Enumerator calls the method it is made of when it is walked, with a block: a method by a literal name,
-    # the running one (Qnil, rb_frame_this_func), or one of a variable's.
+    # the running one (Qnil, rb_frame_this_func), or one of a variable's. What else is a Symbol: any the C makes.
     def enumerator(tokens, i)
       args, = CextRecord.arguments(tokens, i + 2)
       return if args[2].to_a.length > 1 && args[2][0] == "int"
@@ -409,6 +477,7 @@ module CextRecord
         variables.each { |v| @forms[v] << form }
       else
         @open_forms << form
+        @symbol_forms << form
       end
     end
 
@@ -446,6 +515,10 @@ module CextRecord
       variable = id.length == 1 && id[0].match?(CextRecord::IDENTIFIER)
       literal = CextRecord.interned(id)
       settled[i + 2 + args.first(position).sum { |arg| arg.length + 1 }] = true if variable || literal
+      if tokens[i] == "rb_id2sym"
+        @symbols << literal if literal
+        @symbol_ids[id[0]] = true if variable
+      end
       return unless CextRecord::ARITY.key?(tokens[i])
       if literal
         @sends << [literal, "a"]
@@ -840,7 +913,7 @@ module CextRecord
       bodies = runtime_functions(file)
       bodies.each do |name, tokens|
         next if functions.key?(name)
-        functions[name] = tokens.select { |token| token.start_with?("rb_") && (functions.key?(token) || bodies.key?(token)) }
+        functions[name] = tokens.select { |token| functions.key?(token) || bodies.key?(token) }
       end
     end
     functions
@@ -1393,13 +1466,13 @@ module CextRecord
   BLOCK = 16
   # An Array of arguments goes to the stub of its length up to this many,
   # and past it to one that spreads it, which no builtin of a fixed number
-  # of arguments has.
+  # of arguments has (with keywords it is the stub of 0 arguments).
   SPREAD_ARITIES = (0..4)
 
   def stubs_of(name, form)
     if form.end_with?("k")
       return [[8, name, form.to_i]] unless form.start_with?("*")
-      return SPREAD_ARITIES.drop(1).map { |arity| [8, name, arity] }
+      return SPREAD_ARITIES.drop(1).map { |arity| [8, name, arity] } << [8, name, 0]
     end
     block = form.end_with?("&") ? BLOCK : 0
     return [[block, name, form.to_i]] unless form.start_with?("*")

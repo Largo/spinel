@@ -15,7 +15,8 @@ enum {
   CEXT_SEND_ID = 5,     /* a method by a name C computes */
   CEXT_SPREAD = 6,      /* a literal name with the arguments of one Array */
   CEXT_SPREAD_ID = 7,
-  CEXT_SEND_KW = 8,     /* a literal name, the last argument the keywords */
+  CEXT_SEND_KW = 8,     /* a literal name, the last argument the keywords; declared for 0 arguments, it takes any
+                           number, in one Array, and the keywords */
   CEXT_ALLOCATE = 9,
   CEXT_CODE = 10,       /* the key is Ruby code over the receiver r and the arguments a0... */
   CEXT_IVAR_GET_ID = 11,

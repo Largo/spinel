@@ -113,6 +113,11 @@ GATE_RUBY=/path/to/ruby4 make cext-gems-test GEMS="msgpack oj"
   answer of a method it called). Making it, keeping it in a C variable and
   binding it to a constant all work.
 - Use a function of the C API that Spinel does not have. The build names it.
+- Call a method by a name, or with a number of arguments, that the scan of its C
+  does not find: the call raises NotImplementedError, which names both.
+- Share its own name (`parser` of `create_makefile("json/parser")`) or that of its
+  `Init_` function with another extension of the program: the compiler refuses
+  the two. Other C functions and variables may share theirs.
 - Make an object of a class that it defines below `IO`, or call `super`
   (`rb_call_super`): both raise NotImplementedError.
 - Append to a String literal of the program: literals are frozen, as in a file

@@ -70,8 +70,31 @@ none = "((VALUE)0x08)"
   'rb_block_call(o, rb_intern("a"), 0, 0, f, d); rb_funcall_passing_block(o, rb_intern("b"), 1, v);' => [[%w[a 0&], %w[b 1], %w[b 1&]], [], []],
   "rb_proc_call_with_block(p, 1, v, #{none}); rb_proc_call_with_block(p, n, v, b);" => [[%w[call *], %w[call *&], %w[call 1]], [], []],
   'rb_funcallv_kw(o, rb_intern("a"), 2, v, 1); rb_funcallv_kw(o, rb_intern("b"), 1, v, 0);' => [[%w[a 2], %w[a 2k], %w[b 1]], [], []],
-  'rb_class_new_instance_kw(n, v, k, 1); VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);' => [[%w[new *], %w[new *k]], [], []]
+  'rb_class_new_instance_kw(n, v, k, 1); VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);' => [[%w[new *], %w[new *k]], [], []],
+  # an assignment whose value goes on opens the name, one that is a statement does not
+  'static ID a, b; void f(void) { a = b = rb_intern("x"); rb_funcall(o, a, 0); }' => [[], %w[x], %w[0]],
+  'ID a; g(o, a = rb_intern("x"));' => [[], %w[x], []],
+  'ID a; rb_funcall(o, (a = rb_intern("x")), 0);' => [[], %w[x], %w[0]],
+  'ID f(void) { ID a; return a = rb_intern("x"); }' => [[], %w[x], []],
+  'void f(void) { if (n) a = rb_intern("x"); else a = rb_intern("y"), m(1); rb_funcall(o, a, 0); } static ID a;' => [[%w[x 0], %w[y 0]], [], []],
+  # parameters under a qualifier, and of a definition in the old style; the variables of a file are none
+  'VALUE f(const ID a, VALUE o) { return rb_funcall(o, a, 0); } void g(void) { ID a = rb_intern("x"); f(rb_intern("y"), o); }' => [[], %w[x y], %w[0]],
+  'VALUE f(__attribute__((unused)) register ID a, VALUE o) { return rb_funcall(o, a, 0); } void g(void) { ID a = rb_intern("x"); }' => [[], %w[x], %w[0]],
+  'static VALUE f(o, a) VALUE o; ID a; { return rb_funcall(o, a, 0); } void g(void) { ID a = rb_intern("x"); }' => [[], %w[x], %w[0]],
+  'VALUE f(VALUE o) __attribute__((pure)); ID a; static ID b; void g(void) { a = rb_intern("x"); b = rb_intern("y"); rb_funcall(o, a, 0); rb_funcall(o, b, 0); }' => [[%w[x 0], %w[y 0]], [], []],
+  # a Symbol kept in a VALUE, which an Enumerator is made of
+  'ID a = rb_intern("y"); s = (((VALUE)(rb_intern("x")) << 8) | 12); t = (((VALUE)(a) << 8) | 12); rb_enumeratorize(o, s, 0, 0);' => [[%w[x 0&], %w[y 0&]], [], %w[0&]]
 }.each { |source, expected| check(table(source) == expected, "sends of #{source}: #{table(source)}") }
+check(CextRecord.stubs_of("a", "*k") == [[8, "a", 1], [8, "a", 2], [8, "a", 3], [8, "a", 4], [8, "a", 0]], "keyword sends of a computed count")
+
+# What a function of the API sends by way of those it calls, in whichever file of the runtime it stands
+{"rb_integer_pack" => %w[to_int 0], "rb_io_wait" => %w[divmod 1], "rb_io_maybe_wait" => %w[divmod 1], "rb_io_taint_check" => %w[inspect 0]}.each do |name, send|
+  check(CextRecord.api_sends([name])[0].include?(send), "what #{name} sends")
+end
+sending = CextRecord.api_functions.keys.reject { |name| CextRecord.api_sends([name]).all?(&:empty?) }
+(Dir.children(File.join(ROOT, "lib")).grep(/\Asp_cext.*\.c\z/).map { |file| "lib/#{file}" } - ["lib/sp_cext_api.c", *CextRecord::API_CALLERS]).each do |file|
+  CextRecord.runtime_functions(file).each { |name, body| check((body & sending).empty?, "#{file}: #{name} calls #{(body & sending).first}, which sends: API_CALLERS lacks the file") }
+end
 {
   'rb_intern2("abc", 4)' => "exceeds",
   'rb_funcall(obj, id)' => "argument count",

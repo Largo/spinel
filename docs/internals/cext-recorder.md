@@ -146,6 +146,8 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   (`r.name(*a0, &block)`), which the dispatch also takes for a literal
   name's send with a count no stub has; with `computed_ids` as well, a stub
   of kind 7 (`r.__send__(name, *a0, &block)`) answers a computed name.
+  With keywords in the last argument (`rb_funcallv_kw`) it is the stub of kind
+  8 declared for 0 arguments (`r.name(*a0, **a1)`).
 - **`Class.new` during Init.** sqlite3's aggregator wraps its instances in
   two classes made with `rb_funcall(rb_cClass, rb_intern("new"), 0)`. The
   recorder records each as a class named `SpinelCextAnonymous_<ext>_<n>`,
@@ -168,7 +170,10 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   sends its own names. One that code elsewhere may fill (a parameter, a struct
   member, an array element, one whose address is taken) is open: its calls get
   a stub for every open name. Open names are those of open variables, those a
-  variable passes on to other code, and those no variable holds.
+  variable passes on to other code or an assignment hands on as its value, and
+  those no variable holds. An Enumerator of a Symbol in a VALUE sends any name
+  the C makes a Symbol of. A call that has no stub all the same raises
+  NotImplementedError with the method's name.
 - **Arity.** `rb_obj_method_arity` and `rb_mod_method_arity` run Ruby code by
   a stub of kind 10 (`r.method(a0).arity`), which would need every method of
   the program. The manifest lists the names the C asks for (`arity_names`), and
