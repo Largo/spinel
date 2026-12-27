@@ -13625,6 +13625,11 @@ typedef struct {
   ANameIndex const_set_names;
   int has_dyn_const_set;
   int removes;              /* 1: the program names no remove_const, 2: it does (0: not asked yet) */
+  /* engine_loads_ensure: the loads of file f are loads[load_at[f] .. load_at[f + 1]) */
+  int *loads, *load_at, load_files;
+  unsigned load_gen;
+  SpStrSet headers;         /* fixed_headers_ensure: the paths the program's class and module headers open */
+  SpStrIntMap header_leaves;   /* ...and how many of them end in a name */
 } EngineAbsIx;
 
 static void engine_abs_ix_free(EngineAbsIx *ix) {
@@ -13637,7 +13642,32 @@ static void engine_abs_ix_free(EngineAbsIx *ix) {
   ani_free(&ix->const_set_names);
   free(ix->const_set_calls);
   free(ix->opaque_mix_calls);
+  free(ix->loads);
+  free(ix->load_at);
+  sp_strset_free_owned(&ix->headers);
+  sp_strint_free_owned(&ix->header_leaves);
   memset(ix, 0, sizeof *ix);
+}
+
+/* The load statements, by the file each one names */
+static void engine_loads_ensure(NodeTable *nt, EngineAbsIx *ix) {
+  if (ix->load_at && ix->load_gen == nt_kind_gen(nt, NK_LoadNode)) return;
+  free(ix->loads);
+  free(ix->load_at);
+  ix->load_gen = nt_kind_gen(nt, NK_LoadNode);
+  int nr = ix->load_files = nt_nroots(nt), n = 0;
+  int *at = ix->load_at = sp_xcalloc((size_t)nr + 1, sizeof(int));
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int f = nt_int(nt, ld, "target_file", -1);
+    if (f >= 0 && f < nr) { at[f]++; n++; }
+  }
+  /* (the end of each file's; the fill below takes it to the start) */
+  for (int f = 0, sum = 0; f <= nr; f++) sum = at[f] += sum;
+  ix->loads = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int f = nt_int(nt, ld, "target_file", -1);
+    if (f >= 0 && f < nr) ix->loads[--at[f]] = ld;
+  }
 }
 
 static int engine_const_may_alias(NodeTable *nt, const char *name, const EngineAbsIx *ix) {
@@ -14294,38 +14324,57 @@ static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const cha
 }
 
 /* Does the load of the program run statement `id` before node `at`, whatever the run decides: is it one of a file's own or
-   of a class or module body there, no condition or method around it, and the file main's or one such a statement loads? A
-   method body stands where its def does (elab_order), a file where each of its loads does. */
-static int engine_order_before(Compiler *c, int id, int at, int depth) {
+   of a class or module body there, no condition or method around it, and the file main's or one such a statement loads?
+   A method body stands where its def does (elab_order), a file where each of its loads does. Both questions go from
+   file to file along the loads and ask each file once. */
+static int engine_order_before(Compiler *c, int id, int at, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int o = elab_order(c, id, at), root = at, sites = 0;
-  if (o != PROG_UNKNOWN || depth > 8) return o == PROG_BEFORE;
-  const int *par = nt_parents(nt);
-  while (par[root] >= 0) root = par[root];
-  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
-    int f = nt_int(nt, ld, "target_file", -1);
-    if (f < 0 || f >= nt_nroots(nt) || nt_root(nt, f) != root) continue;
-    if (!engine_order_before(c, id, ld, depth + 1)) return 0;
-    sites++;
+  int o = elab_order(c, id, at), f, rank, n = 0, yes = 0, no = 0;
+  if (o != PROG_UNKNOWN) return o == PROG_BEFORE;
+  engine_loads_ensure(nt, ix);
+  int nr = ix->load_files, *files = sp_xmalloc(sizeof(int) * (size_t)(nr + 1));
+  unsigned char *asked = sp_xcalloc((size_t)nr + 1, 1);
+  elab_top_place(c, at, &f, &rank);
+  if (f > 0) { asked[f] = 1; files[n++] = f; }
+  for (int i = 0; i < n && !no; i++) {
+    no = ix->load_at[files[i]] == ix->load_at[files[i] + 1];
+    for (int k = ix->load_at[files[i]]; k < ix->load_at[files[i] + 1] && !no; k++) {
+      o = elab_order(c, id, ix->loads[k]);
+      if (o == PROG_BEFORE) { yes = 1; continue; }
+      elab_top_place(c, ix->loads[k], &f, &rank);
+      no = o != PROG_UNKNOWN || f <= 0;
+      if (!no && !asked[f]) { asked[f] = 1; files[n++] = f; }
+    }
   }
-  return sites > 0;
+  free(files);
+  free(asked);
+  return yes && !no;
 }
-static int engine_surely_ran(Compiler *c, int id, int at, int depth) {
+static int engine_surely_ran(Compiler *c, int id, int at, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const int *par = nt_parents(nt);
-  int root = id;
-  for (int p = par[id]; p >= 0; root = p, p = par[p]) {
-    NodeKind k = nt_kind(nt, p);
-    if (k != NK_StatementsNode && k != NK_ProgramNode && !nt_is_class_or_mod_kind(k) &&
-        !(nt_kind(nt, root) == NK_LoadNode && k == NK_CallNode)) return 0;
+  engine_loads_ensure(nt, ix);
+  /* the statements whose run runs `id`, and the first of them in the main file */
+  int nr = ix->load_files, *st = sp_xmalloc(sizeof(int) * (size_t)(ix->load_at[nr] + 1)), n = 0, first = -1;
+  unsigned char *asked = sp_xcalloc((size_t)nr + 1, 1);
+  st[n++] = id;
+  for (int i = 0; i < n; i++) {
+    int root = st[i], plain = 1, f, rank;
+    for (int p = par[root]; p >= 0 && plain; root = p, p = par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      plain = k == NK_StatementsNode || k == NK_ProgramNode || nt_is_class_or_mod_kind(k) ||
+              (nt_kind(nt, root) == NK_LoadNode && k == NK_CallNode);
+    }
+    if (!plain || nt_kind(nt, root) != NK_ProgramNode || elab_order(c, st[i], at) == PROG_AFTER) continue;
+    elab_top_place(c, st[i], &f, &rank);
+    if (f == 0 && (first < 0 || elab_order(c, st[i], first) == PROG_BEFORE)) first = st[i];
+    if (f <= 0 || asked[f]) continue;
+    asked[f] = 1;
+    for (int k = ix->load_at[f]; k < ix->load_at[f + 1]; k++) st[n++] = ix->loads[k];
   }
-  if (depth > 8 || nt_kind(nt, root) != NK_ProgramNode || elab_order(c, id, at) == PROG_AFTER) return 0;
-  if (nt_root(nt, 0) == root) return engine_order_before(c, id, at, 0);
-  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
-    int f = nt_int(nt, ld, "target_file", -1);
-    if (f > 0 && f < nt_nroots(nt) && nt_root(nt, f) == root && engine_surely_ran(c, ld, at, depth + 1)) return 1;
-  }
-  return 0;
+  free(st);
+  free(asked);
+  return first >= 0 && engine_order_before(c, first, at, ix);
 }
 /* Is every load of the file `id` stands in one a method makes (a file loaded late, if at all)? */
 static int engine_late_file(NodeTable *nt, int id) {
@@ -14343,16 +14392,16 @@ static int engine_late_file(NodeTable *nt, int id) {
 }
 /* Does class or module header `q` run in the requires the program starts with, ahead of any other statement of the main
    file? A method that loads the file `at` stands in is taken not to run in them. */
-static int engine_header_starts(Compiler *c, int q, int at) {
+static int engine_header_starts(Compiler *c, int q, int at, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, st = prog_root_stmts(c, 0);
+  int n = 0, i = 0, st = prog_root_stmts(c, 0);
   const int *body = st >= 0 && engine_late_file(nt, at) ? nt_arr(nt, st, "body", &n) : NULL;
-  for (int i = 0; i < n; i++) {
-    if (engine_surely_ran(c, q, body[i], 0)) return 1;
+  for (; i < n - 1; i++) {
     NodeKind k = nt_kind(nt, body[i]);
-    if (k != NK_LoadNode && !(k == NK_CallNode && nt_ref(nt, body[i], "receiver") < 0 && is_require_name(nt_str(nt, body[i], "name")))) return 0;
+    if (k != NK_LoadNode && !(k == NK_CallNode && nt_ref(nt, body[i], "receiver") < 0 &&
+                              is_require_name(nt_str(nt, body[i], "name")))) break;
   }
-  return 0;
+  return i < n && engine_surely_ran(c, q, body[i], ix);
 }
 /* May the program take constant `leaf` away: a remove_const, called or sent, of that name or of one only the run knows? */
 static int engine_const_may_go(NodeTable *nt, const char *leaf) {
@@ -14380,7 +14429,7 @@ static int engine_only_top(NodeTable *nt, const char *name, const EngineAbsIx *i
 }
 /* `K = other unless defined?(::A::K)` (or a class there) after a class, module or constant K that A's own body gives it in
    every run: the constant is there, and the guarded one would be a second K nothing makes. */
-static int engine_const_there(Compiler *c, int e, int path, int in, const EngineAbsIx *ix) {
+static int engine_const_there(Compiler *c, int e, int path, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *leaf = nt_str(nt, path, "name");
   const int *par = nt_parents(nt);
@@ -14397,7 +14446,7 @@ static int engine_const_there(Compiler *c, int e, int path, int in, const Engine
       if (top != (v < 0) || (top && !anchored && engine_lexically_nested(nt, e) && !engine_only_top(nt, nt_str(nt, cp, "name"), ix))) break;
       if (top) v = -2;
     }
-    if (v != -2 || (!engine_surely_ran(c, q, in, 0) && !engine_header_starts(c, q, in))) continue;
+    if (v != -2 || (!engine_surely_ran(c, q, in, ix) && !engine_header_starts(c, q, in, ix))) continue;
     return !engine_const_may_go(nt, leaf);
   }
   return 0;
@@ -30702,7 +30751,8 @@ static int cla_write(Compiler *c, int w, EngineAbsIx *ix) {
       if (k == nothers) snprintf(others[nothers++], CLA_PATH, "%s", at);
       continue;
     }
-    if (!nt_is_class_or_mod_kind(nt_kind(nt, q)) || (!engine_surely_ran(c, q, w, 0) && !engine_header_starts(c, q, w))) return 0;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, q)) ||
+        (!engine_surely_ran(c, q, w, ix) && !engine_header_starts(c, q, w, ix))) return 0;
     headers++;
   }
   if (!headers) return 0;
