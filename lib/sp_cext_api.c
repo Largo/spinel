@@ -520,9 +520,11 @@ SP_WEAK VALUE rb_vsprintf(const char *fmt, va_list ap) {
   return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_utf8_str_new(s, n) : rb_str_new(s, n);
 }
 #define FORMAT(var, fmt) va_list ap; va_start(ap, fmt); VALUE var = rb_vsprintf(fmt, ap); va_end(ap)
-/* the text's bytes go in as they are, but for a VALUE's, whose encoding counts */
+/* the text's bytes go in as they are, but for a VALUE's, whose encoding counts unless v holds bytes of no encoding */
 static VALUE cat_formatted(VALUE v, VALUE s, const char *fmt) {
-  return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_str_append(v, s) : rb_str_cat(v, RSTRING_PTR(s), RSTRING_LEN(s));
+  const int bytes = !strstr(fmt, RUBY_PRI_VALUE_MARK) ||
+    (rb_enc_get_index(v) == rb_ascii8bit_encindex() && !ENC_CODERANGE_ASCIIONLY(s) && !ENC_CODERANGE_ASCIIONLY(v));
+  return bytes ? rb_str_cat(v, RSTRING_PTR(s), RSTRING_LEN(s)) : rb_str_append(v, s);
 }
 VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { return cat_formatted(v, rb_vsprintf(fmt, ap), fmt); }
 VALUE rb_str_catf(VALUE v, const char *fmt, ...) { FORMAT(s, fmt); return cat_formatted(v, s, fmt); }
