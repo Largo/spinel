@@ -60,8 +60,9 @@ none = "((VALUE)0x08)"
 {
   'rb_funcall(o, rb_intern("a"), 1, x); rb_apply(o, rb_intern("b"), list);' => [[%w[a 1], %w[b *]], [], []],
   'static ID a, b; void f(void) { a = rb_intern("a"); b = rb_intern("b"); rb_funcall(o, a, 0); rb_funcallv(o, b, 2, v); }' => [[%w[a 0], %w[b 2]], [], []],
-  'ID a = rb_intern("a"); rb_funcall(o, a, 0); rb_ivar_get(o, a); rb_obj_method_arity(o, a); rb_const_get(o, rb_intern("B"));' => [[%w[a 0]], [], []],
-  'ID a = rb_intern("a"); rb_funcall(o, a, 0); g(a);' => [[], %w[a], %w[0]],
+  'ID a = rb_intern("a"); rb_funcall(o, a, 0); rb_ivar_get(o, a); rb_obj_method_arity(o, a); rb_const_get(o, rb_intern("B"));' => [[%w[a 0], %w[a a]], [], []],
+  'ID a = rb_intern("a"); rb_funcall(o, a, 0); g(a);' => [[%w[a 0]], %w[a], []],
+  'ID a = rb_intern("a"); rb_funcall(o, a, 0); g(&a);' => [[], %w[a], %w[0]],
   'static ID ids[2]; ids[0] = rb_intern("a"); rb_funcall(o, ids[0], 1, x);' => [[], %w[a], %w[1]],
   'ID a = rb_intern2("abc", 2); rb_funcall(o, a, 0);' => [[%w[ab 0]], [], []],
   'void f(ID a) { rb_funcall(o, a, 1, x); } void g(void) { f(rb_intern("b")); }' => [[], %w[b], %w[1]],

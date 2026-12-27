@@ -94,7 +94,7 @@ module CextBuild
       end
     end
     inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*.{c,h}')].select { |p| File.file?(p) })
-    inputs << File.join(CextRecord::ROOT, 'lib/sp_cext_api.c')
+    inputs.concat(['lib/sp_cext_api.c', *CextRecord::API_CALLERS].map { |file| File.join(CextRecord::ROOT, file) })
     inputs.concat(%w[cext-build.rb cext-record.rb cext-extconf.rb].map { |name| File.join(CextRecord::ROOT, 'tools', name) })
     inputs.concat(recipe.fetch('libs').select { |p| File.file?(p) })
     bytes = JSON.generate(recipe).b

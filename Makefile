@@ -5187,7 +5187,7 @@ install: all bin/spin noexc-runtimes
 	install -m 644 $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a $(SPNLDIR)/lib/
 	@# (the recorder reads what the functions of the C API send)
-	install -m 644 lib/sp_cext_api.c $(SPNLDIR)/lib/
+	install -m 644 lib/sp_cext_api.c lib/sp_cext_bridge.c lib/sp_cext_io.c $(SPNLDIR)/lib/
 	install -d $(SPNLDIR)/include/ruby $(SPNLDIR)/tools/cext $(SPNLDIR)/tools/spin
 	for h in include/*.h; do install -m 644 $$h $(SPNLDIR)/include/; done
 	for h in include/ruby/*.h; do install -m 644 $$h $(SPNLDIR)/include/ruby/; done

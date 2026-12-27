@@ -12,7 +12,7 @@ Dir.mktmpdir('spinel-cext-crlf-') do |root|
   compiler = File.join(root, 'cc.rb')
   File.write(compiler, <<~'RUBY')
     if ARGV.include?('--version') then puts 'crlf-cc 1'
-    else $stdout.binmode; print "spinel_cext: #{ARGV.last} \\\r\n #{File.join(File.dirname(ARGV.last), 'answer.h')}\r\n"
+    else File.binwrite(ARGV[ARGV.index('-MF') + 1], "spinel_cext: #{ARGV.last} \\\r\n #{File.join(File.dirname(ARGV.last), 'answer.h')}\r\n")
     end
   RUBY
   cc = Shellwords.join([RbConfig.ruby, compiler])

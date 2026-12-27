@@ -810,7 +810,22 @@ module CextRecord
   # a0 to a2. An extension that uses such a function needs the stubs, and
   # those of the functions it calls in turn.
   def api_functions
-    path = File.join(ROOT, "lib/sp_cext_api.c")
+    functions = runtime_functions("lib/sp_cext_api.c")
+    # the API's other files send nothing by those macros, but call such
+    # functions: rb_integer_pack takes a Float by rb_to_int
+    API_CALLERS.each do |file|
+      bodies = runtime_functions(file)
+      bodies.each do |name, tokens|
+        next if functions.key?(name)
+        functions[name] = tokens.select { |token| token.start_with?("rb_") && (functions.key?(token) || bodies.key?(token)) }
+      end
+    end
+    functions
+  end
+
+  API_CALLERS = %w[lib/sp_cext_bridge.c lib/sp_cext_io.c]
+  def runtime_functions(file)
+    path = File.join(ROOT, file)
     raise Refusal, "#{path} is missing" unless File.file?(path)
     function_bodies(File.read(path).gsub(%r{/\*.*?\*/}m, " ").gsub(/^#.*?(?<!\\)$/m, " ").scan(TOKEN))
   end
