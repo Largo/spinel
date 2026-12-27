@@ -156,4 +156,12 @@ Dir.mktmpdir('spinel-cext-feature-') do |root|
     raise "#{code}: #{got}" unless got == want
   end
 end
+# An assembly source that no preprocessor reads (.s) has no headers to fingerprint.
+Dir.mktmpdir('spinel-cext-assembly-') do |root|
+  sources = %w[sample.c word.s].map { |file| File.join(root, file) }
+  File.write(sources[0], "int sample;\n")
+  recipe = {'name' => 'sample', 'init' => 'Init_sample', 'sources' => sources, 'cflags' => [], 'libs' => [], 'require' => 'sample', 'init_imports' => []}
+  keys = %w[7 8].map { |word| File.write(sources[1], "\t.data\n\t.long #{word}\n"); CextBuild.fingerprint(recipe, ENV.fetch('CC', 'cc')) }
+  raise 'an assembly source was not fingerprinted' if keys.uniq.size == 1
+end
 puts 'C extension builder: variants, cache, dependencies and Init refusal passed'
