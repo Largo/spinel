@@ -107,6 +107,10 @@ GATE_RUBY=/path/to/ruby4 make cext-gems-test GEMS="msgpack oj"
 
 - Read CRuby's object layout (`RSTRING(s)->ptr`, `RARRAY(a)->len`, `RBASIC`):
   the accessors (`RSTRING_PTR`, `RARRAY_LEN`, `rb_ary_entry`) work.
+- Share an Array's memory: `RARRAY_PTR` points to a buffer of the elements.
+  What C writes there is in the Array when Ruby code runs next and when the
+  call returns; what Ruby code changes shows once C asks for the pointer
+  again. A write through a `RARRAY_CONST_PTR` that was cast reaches no Array.
 - Define methods, classes or constants outside `Init_*`: what there is, is
   known when the program is compiled.
 - Read, in `Init_*`, what it made there (the elements of an Array it filled, the

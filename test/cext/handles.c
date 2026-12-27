@@ -14,6 +14,12 @@ void *sp_cext_plain_object_tail(void *object) { (void)object; abort(); }
 sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalizer)(void *), void (*scan)(void *)) {
     (void)extra; (void)finalizer; (void)scan; abort();
 }
+/* (and RARRAY_PTR's buffers from the bridge) */
+long sp_cext_array_len(VALUE ary) { (void)ary; abort(); }
+sp_int sp_cext_ary_len(sp_RbVal ary) { (void)ary; abort(); }
+sp_RbVal sp_cext_ary_get(sp_RbVal ary, sp_int i) { (void)ary; (void)i; abort(); }
+void sp_cext_ary_set(sp_RbVal ary, sp_int i, sp_RbVal item) { (void)ary; (void)i; (void)item; abort(); }
+int sp_cext_frozen(sp_RbVal value) { (void)value; abort(); }
 static int finalized;
 static void finalize(void *p) { (void)p; ++finalized; }
 typedef struct { VALUE child; } payload;

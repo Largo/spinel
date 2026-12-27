@@ -23,6 +23,7 @@ rescue NoMethodError => e
 end
 200.times { Cxx::Counter.new(1).add("x" * 100) }
 p Cxx.sorted([3, 1.5, 2]), Cxx.whole([3, 1.5, 2])
+p Cxx.joined(["a", "b"]), Cxx.exchanged([1, "two", 3])
 begin
   Cxx.sorted(1)
 rescue TypeError => e

@@ -482,6 +482,176 @@ module CextRecord
     end
   end
 
+  # The lines whose RARRAY_PTR the source may write through. Each use is followed as far as this sees it: an element
+  # that is read, a call that only reads, and a variable of the function that is used in these ways alone. All else
+  # counts as a write: an address that is taken, a pointer that is returned, kept in a struct or handed on.
+  class ArrayPointers
+    READERS = [*SENDS.keys, *NAMED_SENDS.keys, "rb_ary_new_from_values", "rb_ary_cat", "rb_yield_values2",
+               "rb_hash_bulk_insert", "rb_scan_args"].freeze
+    # (from their second argument)
+    COPIES = %w[memcpy memmove memcmp __builtin___memcpy_chk __builtin___memmove_chk].freeze
+    CONTROL = %w[if while for switch sizeof].freeze
+
+    def initialize(tokens, cxx)
+      @tokens = tokens; @cxx = cxx
+    end
+
+    # `sp_cext_array_ptr((VALUE)(a), 0 * 12)`
+    def written
+      lines = []
+      @tokens.each_with_index do |t, i|
+        next unless t == "sp_cext_array_ptr" && @tokens[i + 1] == "("
+        last = CextRecord.closing(@tokens, i + 2)
+        @followed = []
+        lines << @tokens[last - 1].to_i unless pointer?(i, last)
+      end
+      lines.uniq.sort
+    end
+
+    private
+
+    # is the pointer that these tokens make only read through?
+    def pointer?(first, last)
+      before = @tokens[first - 1]; second = @tokens[first - 2]; after = @tokens[last + 1]; following = @tokens[last + 2]
+      return element?(first, CextRecord.closing(@tokens, last + 2)) if after == "["
+      return pointer?(first, last + 2) if ["+", "-"].include?(after) && following == after
+      return element?(first - 1, last) if before == "*"
+      return pointer?(first - 2, last) if ["+", "-"].include?(before) && second == before
+      if before == ")"
+        open = opening(first - 1)
+        cast = @tokens[(open + 1)...(first - 1)]
+        return pointer?(open, last) if cast == ["VALUE", "*"] || cast == ["const", "VALUE", "*"]
+        before = ";" if CONTROL.include?(@tokens[open - 1])
+      end
+      if [";", "{", "}", "else", "do"].include?(before)
+        return true if [";", ")"].include?(after) || (["+", "-"].include?(after) && following == "=")
+        return after == "=" && following != "="
+      end
+      return second == before && [")", ";", "&", "|"].include?(after) if ["&", "|"].include?(before)
+      return true if ["<", ">", "!"].include?(before) && second != before
+      return true if before == "=" && ["=", "!", "<", ">"].include?(second)
+      return true if ["<", ">", "?", "!"].include?(after) || (after == "=" && following == "=")
+      return true if ["&", "|"].include?(after) && following == after
+      return pointer?(first, operand_end(last + 1)) if ["+", "-"].include?(after) && following != "="
+      if before == "="
+        ends = [";", ","].include?(after) || (after == ")" && CONTROL.include?(@tokens[opening(first) - 1]))
+        return ends && variable?(first - 2)
+      end
+      return false unless ["(", ","].include?(before) && [")", ",", "=", ";"].include?(after)
+      open = before == "(" ? first - 1 : opening(first)
+      callee = open > 0 ? @tokens[open - 1] : ""
+      return true if CONTROL.include?(callee)
+      return true if READERS.include?(callee) || (COPIES.include?(callee) && open != first - 1)
+      return false if callee.match?(IDENTIFIER) && callee != "return"
+      before == "(" && after == ")" && ![")", "]", ">"].include?(callee) && pointer?(first - 1, last + 1)
+    end
+
+    # is the element that these tokens name only read?
+    def element?(first, last)
+      before = @tokens[first - 1]; after = @tokens[last + 1]; following = @tokens[last + 2]
+      if before == "(" && after == ")" && !@tokens[first - 2].match?(/\A(?:\w+|\)|\])\z/)
+        return element?(first - 1, last + 1)
+      end
+      # (StringValuePtr, which puts nothing into the Array: include/ruby/spinel_record.h)
+      return true if before == "&" && @tokens[first - 3] == "sp_cext_string_of"
+      return false if before == "&" && @tokens[first - 2] != "&"
+      return false if ["+", "-"].include?(before) && @tokens[first - 2] == before
+      return false if @cxx && reference?(first, last)
+      return false if ["[", "."].include?(after) || (after == "=" && following != "=")
+      return true unless %w[+ - * / % & | ^ < >].include?(after)
+      return false if following == "=" && !["<", ">"].include?(after)
+      return false if following == after && ["+", "-"].include?(after)
+      !(following == after && @tokens[last + 3] == "=")
+    end
+
+    # C++ may take the element by reference: `VALUE &e = p[0]`, a function other than the API's
+    def reference?(first, last)
+      before = @tokens[first - 1]
+      return @tokens[first - 3] == "&" if before == "="
+      return false unless ["(", ","].include?(before) && [")", ","].include?(@tokens[last + 1])
+      callee = @tokens[(before == "(" ? first - 1 : opening(first)) - 1]
+      return callee == ">" if !callee.match?(IDENTIFIER) || CONTROL.include?(callee)
+      !callee.match?(/\A(?:return\z|rb_|sp_cext_)/)
+    end
+
+    # the variable that is given the pointer: one of the function's own, and each of its uses
+    def variable?(at)
+      name = @tokens[at]
+      from, to = function_around(at)
+      return false unless from && name.match?(IDENTIFIER)
+      return true if @followed.include?([name, from])
+      @followed << [name, from]
+      uses = (from..to).select do |i|
+        @tokens[i] == name && @tokens[i - 1] != "." && !(@tokens[i - 1] == ">" && @tokens[i - 2] == "-")
+      end
+      declared = uses.select { |i| declaration?(i) }
+      !declared.empty? && (uses - declared).all? { |i| pointer?(i, i) }
+    end
+
+    # `VALUE *a = ..., *name = ...;`
+    def declaration?(at)
+      return false unless @tokens[at - 1] == "*" && ["=", ",", ";"].include?(@tokens[at + 1])
+      return false unless ["VALUE", ",", "const"].include?(@tokens[at - 2])
+      head = at - 1
+      depth = 0
+      while head > 0
+        t = @tokens[head - 1]
+        break if depth == 0 && ["(", "{", "}", ";"].include?(t)
+        depth += 1 if [")", "]", "}"].include?(t)
+        depth -= 1 if ["(", "[", "{"].include?(t)
+        head -= 1
+      end
+      head += 1 while ["const", "register"].include?(@tokens[head])
+      @tokens[head] == "VALUE"
+    end
+
+    # the bracket that opens what the token is in, or ends
+    def opening(at)
+      depth = 0
+      at -= 1
+      while at > 0
+        depth += 1 if [")", "]", "}"].include?(@tokens[at])
+        if ["(", "[", "{"].include?(@tokens[at])
+          return at if depth == 0
+          depth -= 1
+        end
+        at -= 1
+      end
+      0
+    end
+
+    # the last token of the sum that goes on here
+    def operand_end(at)
+      depth = 0
+      while at < @tokens.length
+        t = @tokens[at]
+        return at - 1 if depth == 0 && [",", ")", ";", "]", "}", "?", ":", "<", ">", "=", "!", "&", "|"].include?(t)
+        depth += 1 if ["(", "[", "{"].include?(t)
+        depth -= 1 if [")", "]", "}"].include?(t)
+        at += 1
+      end
+      at - 1
+    end
+
+    # the outermost braces around the place
+    def function_around(at)
+      unless @bodies
+        @bodies = []
+        depth = 0; from = 0
+        @tokens.each_with_index do |t, i|
+          if t == "{"
+            from = i if depth == 0
+            depth += 1
+          elsif t == "}"
+            depth -= 1
+            @bodies << [from, i] if depth == 0
+          end
+        end
+      end
+      @bodies.find { |from, to| from < at && at < to }
+    end
+  end
+
   def scan(text, sends = nil)
     tokens = source_only(text).scan(TOKEN)
     sends&.read(tokens)
@@ -576,6 +746,12 @@ module CextRecord
       "functions" => (functions unless functions.empty?), "registered" => (registered unless registered.empty?),
       "const_defined" => (true if const_defined),
       "constructors" => (constructors unless constructors.empty?)}.compact]
+  end
+
+  def array_writes(text, cxx)
+    return [] unless text.include?("sp_cext_array_ptr((VALUE)")
+    text = plain_strings(text) if cxx
+    ArrayPointers.new(source_only(text).scan(TOKEN), cxx).written
   end
 
   def write_atomic(path, bytes)
@@ -1095,6 +1271,9 @@ module CextRecord
       preprocessed = ->(pass, i) { File.join(dir, "#{pass}#{i}.i") }
       scanned = sources.each_index.reject { |i| assembly?(sources[i]) }
       commands(scanned.flat_map { |i| passes.map { |pass, use| [*compile_with(compiler, sources[i], use, cflags, cxxflags), local_names(sources[i]), "-E", sources[i], "-o", preprocessed.call(pass, i)] } }, dir)
+      # (for all sources at once: rb_ary_entry must see in each what one of them wrote)
+      writes = scanned.flat_map { |i| array_writes(File.read(preprocessed.call("extension", i)), cxx?(sources[i])) }.uniq.sort
+      ship << "-DSP_CEXT_ARRAY_WRITES(line)=(#{writes.map { |line| "(line)==#{line}" }.join("||")})" unless writes.empty?
       compiles = []; made = []
       sources.each_with_index do |source, i|
         if assembly?(source)
@@ -1135,6 +1314,7 @@ module CextRecord
           # The threaded compile is another one only for a source that tests
           # SP_THREADS or has a thread-local variable (its -ftls-model).
           text << "\0threaded" if threaded && text.match?(/__thread|_Thread_local/)
+          text << "\0writes #{writes.join(" ")}" if !writes.empty? && pass == "extension"
           key = [source, pass, Digest::SHA256.hexdigest(text)]
           if kept.key?(key)
             File.binwrite(obj, kept[key])

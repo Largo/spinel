@@ -142,6 +142,7 @@ const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
             VALUE value = va_arg(args, VALUE);
+            sp_cext_views_sync();
             const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
             /* the width and the precision count its bytes, as a %s's do */
             const char *const width = spec + 1 + strspn(spec + 1, "-+ #0"), *const point = strchr(width, '.');

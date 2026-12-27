@@ -89,13 +89,14 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     /* No lock to take back: whatever leaves Ruby goes straight to the landing that catches it, over the C frames in
      * between, as a raise of theirs does, and the landing puts the state of the call back (sp_cext_arena_back). */
     if (!sp_cext_live) {
+        sp_cext_views_sync();
         if (!raw) return sp_cext_dispatch_fn(kind, key, receiver, argc, args, block);
         _sp_proc_poly_ret = sp_box_nil();
         sp_proc_call(block, argc, raw);
         return _sp_proc_poly_ret;
     }
 #endif
-    unsigned depth = sp_cext_lock_suspend();
+    unsigned depth = sp_cext_lock_suspend();   /* (stores what C wrote through RARRAY_PTR) */
     const int roots = sp_gc_nroots;
     jmp_buf frame;
     if (setjmp(frame) != 0) {
@@ -521,6 +522,7 @@ sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     size_t size=hdr->size-sizeof(*hdr);
     void *ptr=sp_cext_class_alloc_fn(value.cls_id);SP_GC_ROOT(ptr);
     sp_cext_data *fresh=ptr;
+    sp_cext_views_sync();   /* (initialize_copy) */
     void *data=fresh->cext_data;const rb_data_type_t *type=fresh->cext_type;
     memcpy(ptr,src,size);fresh->cext_data=data;fresh->cext_type=type;
     sp_RbVal copy=value;copy.v.p=ptr;
@@ -555,7 +557,7 @@ long rb_num2long(VALUE value) {
         }
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
     }
-    if(number.tag==SP_TAG_OBJ && number.cls_id>=0)return (long)sp_cext_object_to_int(number);
+    if(number.tag==SP_TAG_OBJ && number.cls_id>=0) { sp_cext_views_sync();return (long)sp_cext_object_to_int(number); }
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion from nil to integer");
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",number.v.b?"true":"false");
     rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",rb_class2name(rb_obj_class(value)));
@@ -765,12 +767,13 @@ VALUE rb_class_inherited_p(VALUE a,VALUE b) {
 void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
     for(;start<end;start++)rb_gc_mark(*start);
 }
-VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
+VALUE rb_obj_freeze(VALUE value) { sp_cext_views_sync();(void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
 VALUE rb_path2class(const char *path) { return lookup(path); }
 /* (the block of the method that calls it answers for an item that is not there, as Array#delete's does) */
 VALUE rb_ary_delete(VALUE ary,VALUE item) {
     sp_RbVal found=sp_cext_rbval(item);
+    sp_cext_views_sync();
     if(sp_cext_ary_delete(sp_cext_rbval(ary),&found))return sp_cext_value(found);
     return current_block?rb_yield(item):Qnil;
 }
@@ -872,7 +875,8 @@ static int scan_args(int argc,const VALUE *argv,const char *fmt,va_list ap) {
     if(*p=='&') { blk=1;p++; }
     if(*p)rb_raise(rb_eNotImpError,"rb_scan_args format \"%s\" is not supported",fmt);
     VALUE keywords=Qnil;
-    if(kw && argc>lead+trail && rb_type(argv[argc-1])==T_HASH)keywords=rb_hash_dup(argv[--argc]);   /* (rb_get_kwargs takes keys out) */
+    /* (a copy: rb_get_kwargs takes keys out) */
+    if(kw && argc>lead+trail && rb_type(argv[argc-1])==T_HASH)keywords=rb_hash_dup(argv[--argc]);
     int min=lead+trail;
     if(argc<min || (!rest && argc>min+opt)) {
         if(rest)rb_raise(rb_eArgError,"wrong number of arguments (given %d, expected %d+)",argc,min);
@@ -1405,14 +1409,21 @@ VALUE rb_hash_new_capa(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative hash size");
     return rb_hash_new();
 }
+/* A key's hash and eql? may read an Array, or be Ruby code. */
+static inline sp_RbVal hash_key(VALUE key) {
+    sp_RbVal k=sp_cext_rbval(key);
+    if(SP_UNLIKELY(sp_cext_views!=NULL) && k.tag==SP_TAG_OBJ && k.cls_id!=SP_BUILTIN_STRBUF)sp_cext_views_turn();
+    return k;
+}
 VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
-    sp_cext_hash_set(sp_cext_rbval(hash),sp_cext_rbval(key),sp_cext_rbval(value));
+    sp_RbVal k=hash_key(key);
+    sp_cext_hash_set(sp_cext_rbval(hash),k,sp_cext_rbval(value));
     return value;
 }
 size_t sp_cext_hash_size(VALUE hash) { return (size_t)sp_cext_hash_len(sp_cext_rbval(hash)); }
 VALUE rb_hash_lookup2(VALUE hash,VALUE key,VALUE fallback) {
-    sp_RbVal value;
-    return sp_cext_hash_find(sp_cext_rbval(hash),sp_cext_rbval(key),&value) ? sp_cext_value(value) : fallback;
+    sp_RbVal value,k=hash_key(key);
+    return sp_cext_hash_find(sp_cext_rbval(hash),k,&value) ? sp_cext_value(value) : fallback;
 }
 VALUE rb_hash_lookup(VALUE hash,VALUE key) { return rb_hash_lookup2(hash,key,Qnil); }
 VALUE rb_hash_dup(VALUE hash) {
@@ -1467,6 +1478,7 @@ VALUE rb_ary_new_from_args(long n,...) {
 }
 VALUE rb_ary_pop(VALUE v) {
     if(array_by_call(v))return rb_funcall(v,rb_intern("pop"),0);
+    sp_cext_views_sync();
     sp_RbVal typed;
     sp_PolyArray *a=array(v,&typed);
     if(!a)return sp_cext_value(sp_cext_ary_pop(typed));
@@ -1483,15 +1495,19 @@ void rb_ary_store(VALUE v,long index,VALUE item) {
         index+=len;
         if(index<0)sp_raise_cls("IndexError",sp_sprintf("index %ld too small for array; minimum: %ld",index-len,-len));
     }
-    if(!a){ sp_cext_ary_set(typed,(sp_int)index,value);return; }
-    while(a->len<index)sp_PolyArray_push(a,sp_box_nil());
-    if(index==a->len)sp_PolyArray_push(a,value);
-    else { sp_gc_wb(a);a->data[index]=value; }
+    if(!a)sp_cext_ary_set(typed,(sp_int)index,value);
+    else {
+        while(a->len<index)sp_PolyArray_push(a,sp_box_nil());
+        if(index==a->len)sp_PolyArray_push(a,value);
+        else { sp_gc_wb(a);a->data[index]=value; }
+    }
+    if(SP_UNLIKELY(sp_cext_views!=NULL))sp_cext_view_stored(v,index,item);
 }
 /* A new Array of the elements from begin, as CRuby's rb_ary_subseq: nil when
  * begin is past the end or either bound is negative. */
 VALUE rb_ary_subseq(VALUE v,long begin,long length) {
     if(array_by_call(v))return rb_funcall(v,rb_intern("[]"),2,LONG2NUM(begin),LONG2NUM(length));
+    sp_cext_views_sync();
     sp_RbVal typed=sp_box_nil();
     sp_PolyArray *a=array(v,&typed);
     const long len=a?(long)a->len:(long)sp_cext_ary_len(typed);
@@ -1505,9 +1521,17 @@ VALUE rb_ary_subseq(VALUE v,long begin,long length) {
     slice->len=(sp_int)length;
     return sp_cext_value(sp_box_poly_array(slice));
 }
-VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
+VALUE rb_hash_aref(VALUE hash,VALUE key) {
+    sp_RbVal value,k=hash_key(key);
+    if(SP_UNLIKELY(sp_cext_views!=NULL)) {
+        if(sp_cext_hash_find(sp_cext_rbval(hash),k,&value))return sp_cext_value(value);
+        sp_cext_views_turn();   /* (the default proc) */
+    }
+    return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),k));
+}
 VALUE rb_ary_entry(VALUE v,long i) {
     if(array_by_call(v))return rb_funcall(v,rb_intern("[]"),1,LONG2NUM(i));
+    if(SP_UNLIKELY(sp_cext_views!=NULL))sp_cext_view_read(v,i<0?i+sp_cext_array_len(v):i);
     sp_RbVal typed;
     sp_PolyArray *a=array(v,&typed);
     if(!a)return sp_cext_value(sp_cext_ary_get(typed,(sp_int)i));
@@ -1746,6 +1770,7 @@ static sp_int callback_trampoline(void *p, sp_int argc, sp_int *raw) {
     VALUE yielded = argc ? argv[0] : Qnil;
     VALUE data = cap->held.tag == SP_TAG_NIL ? cap->data : sp_cext_value(cap->held);
     VALUE result = cap->callback(yielded, data, (int)argc, argv, Qnil);
+    sp_cext_views_sync();
     sp_RbVal boxed = sp_cext_rbval(result);
     sp_exc_disarm();
     sp_cext_current_block = saved;
@@ -1779,6 +1804,7 @@ static sp_RbVal catch_body(void *p) {
     sp_exc_arm(frame);
     sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
     VALUE result = body->fn(body->tag, body->data, 0, NULL, Qnil);
+    sp_cext_views_sync();
     sp_RbVal value = sp_cext_rbval(result);
     sp_exc_disarm(); sp_cext_arena_restore(mark);
     return value;

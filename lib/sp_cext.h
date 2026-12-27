@@ -196,13 +196,28 @@ typedef struct { size_t handles, depth; void *block; unsigned lock; } sp_cext_ar
  * goes with it: a thread that waits inside Ruby code C called with the lock
  * held (a to_int, a Hash's default block) leaves its worker to other threads,
  * and what those take and give back must not be counted as its own. */
-typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; unsigned lock; } sp_cext_arena_context;
+typedef struct {
+    void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; unsigned lock;
+    struct sp_cext_views *views;
+} sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
-void sp_cext_arena_context_load(const sp_cext_arena_context *);
+void sp_cext_arena_context_load(sp_cext_arena_context *);
 void sp_cext_arena_context_dispose(sp_cext_arena_context *);
 sp_cext_arena_mark sp_cext_arena_enter(void);
 sp_cext_arena_mark sp_cext_arena_snapshot(void);
 void sp_cext_arena_restore(sp_cext_arena_mark mark);
+void sp_cext_arena_leave(sp_cext_arena_mark mark);
+/* The buffers RARRAY_PTR gave the C calls of this context (lib/sp_cext.c),
+ * NULL while there are none. sp_cext_views_sync stands wherever something
+ * besides C may change an Array or read it whole. */
+extern SP_TLS struct sp_cext_views *sp_cext_views;
+void sp_cext_views_turn(void);
+static inline void sp_cext_views_sync(void) {
+    if (SP_UNLIKELY(sp_cext_views != NULL)) sp_cext_views_turn();
+}
+void sp_cext_view_read(VALUE ary, long i);
+void sp_cext_view_stored(VALUE ary, long i, VALUE item);
+VALUE *sp_cext_array_view(VALUE ary, int writes);   /* NULL: an interpreter's, or outside a C call */
 size_t sp_cext_handle_count(void);
 size_t sp_cext_handle_capacity(void);
 void sp_cext_mark_roots(void);
@@ -375,10 +390,10 @@ static inline void sp_cext_call_leave(sp_cext_call *call) {
         sp_cext_current_block = call->mark.block;
     } else {   /* (by its fields: passed whole, the mark would be stored in memory on the path above too) */
         sp_cext_arena_mark mark = {call->mark.handles, call->mark.depth, call->mark.block, call->mark.lock};
-        sp_cext_arena_restore(mark);
+        sp_cext_arena_leave(mark);
     }
 #else
-    sp_cext_arena_restore(call->mark);
+    sp_cext_arena_leave(call->mark);
 #endif
 #ifdef SP_THREADS
     sp_cext_unlock();

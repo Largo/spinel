@@ -24,6 +24,15 @@ static VALUE t_ary_ptr(VALUE self, VALUE a) {
     for (long i = RARRAY_LEN(a); i-- > 0;) rb_ary_push(out, p[i]);
     return out;
 }
+/* the macro in the loop; and once more after Ruby code that may change the Array */
+static VALUE t_ary_ptr_again(VALUE self, VALUE a) {
+    long sum = 0;
+    for (long i = 0; i < RARRAY_LEN(a); i++) sum += NUM2LONG(RARRAY_PTR(a)[i]) - NUM2LONG(RARRAY_CONST_PTR(a)[0]);
+    VALUE first = RARRAY_PTR(a)[0];
+    rb_yield(a);
+    rb_ary_push(a, first);
+    return rb_ary_new_from_args(3, LONG2NUM(sum), RARRAY_PTR(a)[0], RARRAY_PTR(a)[RARRAY_LEN(a) - 1]);
+}
 
 static VALUE t_hash_size_num(VALUE self, VALUE h) { return SIZET2NUM(rb_hash_size_num(h)); }
 static VALUE both(VALUE key, VALUE a, VALUE b) { return rb_ary_new_from_args(3, key, a, b); }
@@ -91,7 +100,7 @@ void Init_api_lists(void) {
     DEF(ary_sort_bang, 1); DEF(ary_to_ary, 1); DEF(ary_to_s, 1); DEF(check_array_type, 1); DEF(check_hash_type, 1); DEF(Array, 1); DEF(Hash, 1);
     DEF(hash_delete, 2); DEF(hash_fetch, 2); DEF(hash_set_ifnone, 2); DEF(hash_delete_if, 1);
     DEF(hash_size, 1); DEF(struct_members, 1); DEF(struct_size, 1); DEF(struct_s_members, 1); DEF(struct_aref, 2);
-    DEF(ary_cat, 1); DEF(ary_delete_at, 2); DEF(ary_resize, 2); DEF(ary_ptr, 1);
+    DEF(ary_cat, 1); DEF(ary_delete_at, 2); DEF(ary_resize, 2); DEF(ary_ptr, 1); DEF(ary_ptr_again, 1);
     DEF(hash_size_num, 1); DEF(hash_update_by, 2); DEF(hash_update, 2); DEF(hash_bulk_insert, 1); DEF(hash_foreach_delete, 1);
     DEF(hash_foreach_change, 2);
     DEF(range_new, 3); DEF(range_values, 1); DEF(range_beg_len, 3); DEF(struct_aset, 3); DEF(struct_getmember, 2);

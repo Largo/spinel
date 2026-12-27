@@ -322,11 +322,20 @@ static inline int rb_toupper(int c) { return rb_islower(c) ? c - 32 : c; }
 /* Arrays, Hashes and Ranges */
 #define rb_ary_new_with_capa rb_ary_new_capa
 #define RARRAY_LENINT(v) ((int)RARRAY_LEN(v))
-/* a copy that lives as long as the running call: an Array of Spinel holds no
- * VALUE. It is const, as writes to it reach no Array. */
+/* An Array of Spinel holds no VALUE: the pointer is to a buffer of its
+ * elements, the same one each time the running call asks (lib/sp_cext.c).
+ * What C writes to it is stored in the Array before Ruby code runs, and when
+ * the call returns. That takes a comparison of the whole buffer, so the
+ * recorder finds the uses that may write by the line in the preprocessed
+ * source, and SP_CEXT_ARRAY_WRITES(line) tells them from those that read. */
 const VALUE *sp_cext_array_const_ptr(VALUE);
 #define RARRAY_CONST_PTR(v) sp_cext_array_const_ptr((VALUE)(v))
-#define RARRAY_PTR(v) sp_cext_array_const_ptr((VALUE)(v))
+VALUE *sp_cext_array_ptr(VALUE, int writes);
+#ifdef SP_CEXT_ARRAY_WRITES
+#define RARRAY_PTR(v) sp_cext_array_ptr((VALUE)(v), SP_CEXT_ARRAY_WRITES(__LINE__))
+#else
+#define RARRAY_PTR(v) sp_cext_array_ptr((VALUE)(v), 0 * __LINE__)
+#endif
 #define RARRAY_ASET(v, i, x) rb_ary_store((v), (i), (x))
 VALUE rb_assoc_new(VALUE, VALUE);
 VALUE rb_ary_cat(VALUE, const VALUE *, long);

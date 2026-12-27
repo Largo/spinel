@@ -671,13 +671,17 @@ VALUE rb_str_encode_ospath(VALUE path) { return path; }   /* a path as the syste
 
 /* ---- Arrays, Hashes, Ranges and other values ---- */
 
-const VALUE *sp_cext_array_const_ptr(VALUE v) {
+/* RARRAY_PTR: the running call's buffer (lib/sp_cext.c), or for an interpreter a copy */
+VALUE *sp_cext_array_ptr(VALUE v, int writes) {
+  VALUE *view = sp_cext_array_view(v, writes);
+  if (view) return view;
   const long n = RARRAY_LEN(v);
   VALUE hold;
   VALUE *p = (VALUE *)sp_cext_allocv(&hold, sizeof *p, (size_t)n + 1);
   for (long i = 0; i < n; i++) p[i] = rb_ary_entry(v, i);
   return p;
 }
+const VALUE *sp_cext_array_const_ptr(VALUE v) { return sp_cext_array_ptr(v, 0); }
 VALUE rb_assoc_new(VALUE a, VALUE b) { return rb_ary_new_from_args(2, a, b); }
 VALUE rb_ary_cat(VALUE v, const VALUE *items, long n) {
   for (long i = 0; i < n; i++) rb_ary_push(v, items[i]);

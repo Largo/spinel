@@ -16,6 +16,9 @@ void *sp_cext_allocv(VALUE *handle, size_t size, size_t count) {
 }
 void sp_cext_native_unregister(void) {}
 void sp_fiber_fire_inject_if_pending(void) {}
+/* (no RARRAY_PTR here) */
+SP_TLS struct sp_cext_views *sp_cext_views;
+void sp_cext_views_turn(void) { abort(); }
 static int total;
 static void *run(void *unused) {
     (void)unused;
