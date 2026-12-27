@@ -9114,6 +9114,7 @@ SP_NORETURN void sp_raise_key_not_found_whole(sp_RbVal key);
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */
 const char *sp_poly_join(sp_RbVal a, const char *sep);  /* mutual recursion below */
+const char *sp_poly_join_by(sp_RbVal a, sp_RbVal sep);
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep);
 /* join on a boxed array (poly value holding any array kind) */
 const char *sp_poly_join(sp_RbVal a, const char *sep);

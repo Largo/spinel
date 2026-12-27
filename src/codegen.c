@@ -9853,10 +9853,13 @@ static size_t wb_fn_header(const Buf *b, size_t at, size_t *last_at, size_t *las
   *last_h = (size_t)-1;
   return (size_t)-1;
 }
-/* Whether the header at `h` takes `*_cell_<nm>` as a parameter. */
+/* Whether the header at `h` takes `*_cell_<nm>` as a parameter that points at the caller's stack: a String by
+   reference. (The arm of a send in a function of its own, share_params, takes the heap cell itself.) */
 static int wb_header_has_param(const Buf *b, size_t h, const char *nm, size_t nn) {
   size_t e = h;
   while (e < b->len && b->p[e] != '{' && b->p[e] != '\n') e++;
+  for (size_t k = h; k + 10 <= e && b->p[k] != '('; k++)
+    if (!strncmp(b->p + k, " sp_dsarm_", 10)) return 0;
   for (size_t k = h; k + 7 + nn <= e; k++) {
     if (b->p[k] != '*' || strncmp(b->p + k + 1, "_cell_", 6) || strncmp(b->p + k + 7, nm, nn)) continue;
     char t = b->p[k + 7 + nn];

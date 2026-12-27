@@ -9668,13 +9668,21 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       nrows++;
     }
     if (broot) {
-      for (int u = k; u >= 0; u = c->classes[u].parent)
+      for (int u = k; u >= 0; u = c->classes[u].parent) {
         for (int j = 0; j < c->classes[u].nundefs; j++) {
           if (!cplan_undefined(c, k, 0, c->classes[u].undefs[j])) continue;
           buf_puts(&rows, "      if (!strcmp(name, \"");
           emit_c_escaped(&rows, c->classes[u].undefs[j]);
           buf_puts(&rows, "\")) return 0;\n");
         }
+        /* (a builtin's method that a visibility word names: the nearest class's word) */
+        for (int j = 0; j < c->classes[u].nvis; j++) {
+          buf_puts(&rows, "      if (!strcmp(name, \"");
+          emit_c_escaped(&rows, c->classes[u].vis_names[j]);
+          buf_printf(&rows, "\")) return %s(%d & mask) != 0;\n", u == k ? "" : "inherit && ",
+                     refl_explicit_vis(&c->classes[u], c->classes[u].vis_names[j]));
+        }
+      }
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
                         "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", broot);
       nrows++;

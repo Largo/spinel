@@ -9054,6 +9054,14 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
     default: return sp_poly_to_s(a);
   }
 }
+/* Array#join by a boxed separator: the receiver is checked first, and an Array with nothing to join does not convert
+   it, as CRuby's. */
+const char *sp_poly_join_by(sp_RbVal a, sp_RbVal sep) {
+  a = sp_poly_ary_chk(sp_arr_res(a), "join", 0);
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_length(a) == 0) return sp_poly_join(a, sp_str_empty);
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(sep);
+  return sp_poly_join(a, sp_poly_arg_str_or_null(sep));
+}
 
 sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = sp_arr_res(keys);
   if (keys.tag == SP_TAG_NIL) return sp_md_named_captures_sym(m);
