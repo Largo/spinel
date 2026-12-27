@@ -1,4 +1,5 @@
 #include "sp_cext.h"
+#include "sp_sched.h"
 #include <pthread.h>
 #include <assert.h>
 #include <ruby.h>
@@ -16,6 +17,18 @@ void *sp_cext_allocv(VALUE *handle, size_t size, size_t count) {
 }
 void sp_cext_native_unregister(void) {}
 void sp_fiber_fire_inject_if_pending(void) {}
+/* So do the waits, which park in the scheduler. */
+volatile int sp_sig_pending_flag, sp_safepoint_flag;
+void sp_sig_after_wait(void) {}
+void sp_safepoint(void) { abort(); }
+void sp_cext_unlocked(void (*f)(void *), void *p) { (void)f; (void)p; abort(); }
+void sp_sched_sleep(double seconds) { (void)seconds; abort(); }
+void sp_sched_sleep_forever(void) { abort(); }
+int sp_sched_wait_io_set(struct pollfd *set, int n, double seconds) { (void)set; (void)n; (void)seconds; abort(); }
+int sp_sched_wait_io_timeout_unless(int fd, short events, double seconds, const unsigned char *cancel) {
+    (void)fd; (void)events; (void)seconds; (void)cancel; abort();
+}
+void sp_raise_cls(const char *cls, const char *message) { (void)cls; (void)message; abort(); }
 static int total;
 static void *run(void *unused) {
     (void)unused;

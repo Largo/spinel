@@ -2509,6 +2509,20 @@ static int sp_thread_inject_pending(sp_thread *t) {
   sp_Fiber *f = sp_thread_inject_fiber(t);
   return f && sp_fiber_inject_pending(f);
 }
+#if defined(SP_CEXT) && defined(SP_THREADS)
+/* Ends the C function t runs without the extension lock, as a #kill or #raise
+   is delivered. UBF must only unblock native work; it must not call Ruby.
+   PRE: the scheduler lock held, which keeps the registration, and so its data,
+   from expiring meanwhile. */
+static void sp_cext_unblock(sp_thread *t) { if (t->cext_unblock) t->cext_unblock(t->cext_unblock_data); }
+/* The monitor's part for one that is woken by a signal: again until it
+   unregisters. Answers whether there was one to wake. */
+static int sp_cext_repeat_unblock(sp_thread *t) {
+  if (!t->cext_repeat_unblock || !sp_thread_inject_pending(t)) return 0;
+  sp_cext_unblock(t);
+  return 1;
+}
+#endif
 /* The same for the running thread, for a delivery inside a Fiber it resumed
    (sp_fiber_fire_inject_if_pending, lib/sp_fiber.c). */
 sp_Fiber *sp_thread_inject_home(void) { return g_current ? sp_thread_inject_fiber(g_current) : NULL; }
@@ -4370,8 +4384,7 @@ static void *sp_sysmon_main(void *arg) {
 #ifdef SP_CEXT
       /* Repeat I/O nudges until unregister closes the lifetime of UBF data.
          This covers cancellation arriving just before the native syscall. */
-      if(r->cext_repeat_unblock && r->cext_unblock && r->fiber && sp_fiber_inject_pending(r->fiber))
-        r->cext_unblock(r->cext_unblock_data);
+      sp_cext_repeat_unblock(r);
 #endif
       busy = 1; last_busy = now;
       /* not a worker in a blocking native call: it reaches no safepoint
@@ -4380,6 +4393,10 @@ static void *sp_sysmon_main(void *arg) {
           SP_ATOMIC_LOAD(&g_native_out[i], __ATOMIC_RELAXED) != SP_OUT_NATIVE)
         sched_preempt(i, r);
     }
+#ifdef SP_CEXT
+    /* (main is in no worker's slot) */
+    if (sp_cext_repeat_unblock(&g_main_thread)) { busy = 1; last_busy = now; }
+#endif
     /* SPINEL_WORKERS=1 (#9840): no helper runs a green thread, so main's own
        code is timed while a thread is runnable, and past the quantum main is
        asked to give the runnable threads their slices at its next safepoint
@@ -4784,24 +4801,26 @@ int sp_sched_wait_io(int fd, short events) {
 }
 
 /* One descriptor (set == NULL) or a set of n: the park is the same, the
-   registration is per descriptor. */
+   registration is per descriptor. A day at a time: what is left may be past
+   an int of milliseconds. */
 static int sp_poll_plain(struct pollfd *pp, nfds_t np, double timeout_s) {
   if (timeout_s >= 0.0) {
     double until = sp_monotonic_now() + timeout_s;
     for (;;) {
       double left = until - sp_monotonic_now();
+      if (left > 86400.0) left = 86400.0;
       int ms = left > 0.0 ? (int)(left * 1000.0) + 1 : 0;
-      int pr = poll(pp, np, ms);
-      if (pr > 0) return 1; if (pr == 0) return 0;
-      if (errno == EINTR) { sp_sig_run_if_pending(); continue; }
-      return 0;
+      int pr = SP_SIG_BLOCKING(poll(pp, np, ms));
+      if (pr > 0) return 1; if (pr == 0 && left < 86400.0) return 0;
+      if (pr < 0 && errno != EINTR) return 0;
+      sp_sig_run_if_pending();
     }
   }
   for (;;) {
-    int pr = poll(pp, np, 1000);
+    int pr = SP_SIG_BLOCKING(poll(pp, np, 1000));
     if (pr > 0) return 1;
-    if (pr < 0 && errno == EINTR) sp_sig_run_if_pending();
-    else if (pr != 0) return 0;
+    if (pr < 0 && errno != EINTR) return 0;
+    sp_sig_run_if_pending();
   }
 }
 static int sp_sched_wait_io_impl(int fd, short events, struct pollfd *set, int n, double timeout_s,
@@ -5823,6 +5842,10 @@ static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *
     g_npreempt++;
     sp_recompute_safepoint_flag();
   }
+#ifdef SP_CEXT
+  sp_cext_unblock(t);
+  if (t->cext_repeat_unblock) sp_sysmon_wake();
+#endif
 #endif
   SCHED_WAKE_MAIN();   /* a joining main pumps without being BLOCKED */
 }
@@ -5872,10 +5895,8 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
      raises, or BLOCKED and on its list. */
   if (is_kill) sp_fiber_set_kill_inject(t->fiber);
   else sp_fiber_set_raise_inject(t->fiber, cls, msg, obj);
-#ifdef SP_CEXT
-  /* UBF must only unblock native work; it must not call Ruby. Keeping the
-     registration locked prevents its data from expiring during delivery. */
-  if (t->cext_unblock) t->cext_unblock(t->cext_unblock_data);
+#if defined(SP_CEXT) && defined(SP_THREADS)
+  sp_cext_unblock(t);
 #endif
   /* Woken only if it was still on a list. A waker that took it off first
      (ConditionVariable#broadcast collects its waiters, then wakes them) owns
@@ -5896,7 +5917,8 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
 int sp_cext_native_register(void (*unblock)(void *), void *data,int repeat) {
   SCHED_LOCK();
   sp_thread *t = g_current;
-  int pending = t && t->fiber && sp_fiber_inject_pending(t->fiber);
+  /* (one that a handle_interrupt mask holds waits for the block's end, and the function runs) */
+  int pending = t && sp_thread_inject_pending(t) && !sp_fiber_inject_deferred();
   if (t && !pending) {
     t->cext_unblock = unblock;
     t->cext_unblock_data = data;

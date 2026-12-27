@@ -953,7 +953,7 @@ void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
   rb_gc_register_mark_object(data);
   CALL0B(rb_mKernel, "at_exit", later_block((Later){ .end = fn, .data = data }));
 }
-SP_WEAK void rb_thread_check_ints(void) { }
+SP_WEAK void rb_thread_check_ints(void) { sp_cext_check_ints(); }
 static void pass_turn(void *unused) { (void)unused; sp_Thread_pass(); }
 SP_WEAK void rb_thread_schedule(void) { sp_cext_unlocked(pass_turn, NULL); }
 VALUE rb_mutex_new(void) { return CALL0(CLASS("Thread::Mutex"), "new"); }
