@@ -876,7 +876,8 @@ module CextRecord
         if t.start_with?("RUBY")
           snippets << [c_string(args[0], t), form.to_i]
         elsif args[1].all? { |word| word.start_with?('"') }
-          classes << args[0][0] if args[0].size == 1 && args[0][0].match?(/\Arb_[cm](?!Thread)[A-Z]/)   # (a program that names Thread is a threaded one)
+          # (rb_cThread makes the program a threaded one, as naming Thread does: rb_thread_create)
+          classes << args[0][0] if args[0].size == 1 && args[0][0].match?(/\Arb_[cm][A-Z]/)
           sends << [c_string(args[1], t), (form == "V" ? "*" : form) + (t.end_with?("B") ? "&" : t.end_with?("K") ? "k" : "")]
         end
       end

@@ -50,6 +50,12 @@ C
 check(late["registered"] == [%w[x two], %w[y two], %w[one one], %w[two two], %w[three three]], "registered functions: #{late["registered"]}")
 check(CextRecord.late_names(late["functions"], late["registered"]) == %w[one two x y], "methods that define methods")
 
+# A thread that C makes needs a threaded program, which naming Thread makes; the one that runs does not.
+check(CextRecord.api_sends(["rb_thread_create"])[2] == ["rb_cThread"], "rb_thread_create names Thread")
+%w[rb_thread_current rb_thread_schedule rb_thread_local_aref rb_thread_fd_select].each do |name|
+  check(!CextRecord.api_sends([name])[2].include?("rb_cThread"), "#{name} makes a program threaded")
+end
+
 # Which names go with which calls: [sends, open names, open forms]
 def table(source)
   sends = CextRecord::Sends.new

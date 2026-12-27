@@ -118,6 +118,9 @@ GATE_RUBY=/path/to/ruby4 make cext-gems-test GEMS="msgpack oj"
 - Append to a String literal of the program: literals are frozen, as in a file
   that begins with `# frozen_string_literal: true`.
 
+A program that links an extension with `rb_thread_create` is built as one that
+uses `Thread`.
+
 A method of the extension that defines methods when the program calls it
 (`Oj.mimic_JSON`) works if the recorder could run it without arguments; see
 [limitations.md](limitations.md).
