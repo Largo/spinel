@@ -43,6 +43,27 @@ static VALUE t_hash_foreach_delete(VALUE self, VALUE h) {
     rb_hash_foreach(h, drop_even, seen);
     return rb_assoc_new(h, seen);
 }
+/* a callback that takes keys out itself: the one it is given, an earlier one, a later one, all; or puts one in */
+struct changes { VALUE hash, seen; int way; };
+static int change(VALUE key, VALUE value, VALUE data) {
+    struct changes *c = (struct changes *)data;
+    rb_ary_push(c->seen, value);
+    switch (c->way) {
+    case 0: rb_hash_delete(c->hash, key); break;
+    case 1: if (value == INT2FIX(3)) rb_hash_delete(c->hash, INT2FIX(1)); break;
+    case 2: if (value == INT2FIX(2)) rb_hash_delete(c->hash, INT2FIX(4)); break;
+    case 3: rb_hash_clear(c->hash); break;
+    case 4: rb_funcall(c->hash, rb_intern("delete"), 1, key); return ST_DELETE;
+    case 5: rb_hash_aset(c->hash, INT2FIX(9), key); break;
+    default: rb_yield(value);
+    }
+    return ST_CONTINUE;
+}
+static VALUE t_hash_foreach_change(VALUE self, VALUE h, VALUE way) {
+    struct changes c = {h, rb_ary_new(), NUM2INT(way)};
+    rb_hash_foreach(h, change, (VALUE)&c);
+    return rb_assoc_new(h, c.seen);
+}
 
 static VALUE t_range_new(VALUE self, VALUE a, VALUE b, VALUE excl) { return rb_range_new(a, b, RTEST(excl)); }
 static VALUE t_range_values(VALUE self, VALUE r) {
@@ -72,5 +93,6 @@ void Init_api_lists(void) {
     DEF(hash_size, 1); DEF(struct_members, 1); DEF(struct_size, 1); DEF(struct_s_members, 1); DEF(struct_aref, 2);
     DEF(ary_cat, 1); DEF(ary_delete_at, 2); DEF(ary_resize, 2); DEF(ary_ptr, 1);
     DEF(hash_size_num, 1); DEF(hash_update_by, 2); DEF(hash_update, 2); DEF(hash_bulk_insert, 1); DEF(hash_foreach_delete, 1);
+    DEF(hash_foreach_change, 2);
     DEF(range_new, 3); DEF(range_values, 1); DEF(range_beg_len, 3); DEF(struct_aset, 3); DEF(struct_getmember, 2);
 }

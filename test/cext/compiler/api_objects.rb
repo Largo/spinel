@@ -124,6 +124,8 @@ try("kwargs missing both") { O.get_kwargs({z: 1}, false) }
 try("kwargs nil") { O.get_kwargs(nil, false) }
 try("kwargs unknown") { O.get_kwargs({a: 1, b: 2, z: 3}, false) }
 try("kwargs unknown two") { O.get_kwargs({a: 1, b: 2, z: 3, "y" => 4}, false) }
+try("scan_kwargs") { h = {x: 1, y: 2}; [O.scan_kwargs(0, h), O.scan_kwargs(0, h), h, O.scan_kwargs(0, {y: 5}.freeze), O.scan_kwargs(0, **h)] }
+try("scan_kwargs unknown") { O.scan_kwargs(0, {z: 1}) }
 try("extract") { [O.extract_keywords({a: 1, "b" => 2}), O.extract_keywords({a: 1}), O.extract_keywords({1 => 2}), O.extract_keywords({})] }
 
 try("const_defined") { [O.const_defined(Thing, :TOP), O.const_defined(Under, :TOP), O.const_defined(Under, :NONE), O.const_defined(Outer, :Inner), O.const_defined(Object, :String), O.const_defined(Outer, :String), O.const_defined(Thing, :String)] }

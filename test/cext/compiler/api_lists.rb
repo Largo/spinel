@@ -79,6 +79,10 @@ try("update_by") { h = {a: 1, b: 2}; [L.hash_update_by(h, {b: 3, c: 4}).equal?(h
 try("update") { h = {a: 1, b: 2}; [L.hash_update(h, {b: 3, c: 4}).equal?(h), h] }
 try("update frozen") { L.hash_update({a: 1}.freeze, {b: 1}) }
 try("bulk_insert") { [L.hash_bulk_insert({}), L.hash_bulk_insert({a: 0})] }
+def numbers = {1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5}
+6.times { |way| try("foreach change #{way}") { L.hash_foreach_change(numbers, way) } }
+try("foreach yield") { h = numbers; L.hash_foreach_change(h, 6) { |v| h.delete(v); h.delete(v - 1) if v.odd? } }
+try("foreach then add") { h = numbers; L.hash_foreach_change(h, 5) rescue h[6] = 6; h }
 try("foreach delete") { h = {a: 1, b: 2, c: 3, d: 4}; L.hash_foreach_delete(h) }
 
 try("range") { [L.range_new(1, 3, false), L.range_new(1, 3, true), L.range_new("a", "c", false), L.range_new(nil, 3, false), L.range_new(1, nil, false), L.range_new(1.5, 2, true)] }

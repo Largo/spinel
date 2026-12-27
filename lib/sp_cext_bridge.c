@@ -4,6 +4,7 @@
 #include "sp_cext.h"
 #include "sp_string.h"
 #include "sp_enc.h"
+#include "sp_hash.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -871,7 +872,7 @@ static int scan_args(int argc,const VALUE *argv,const char *fmt,va_list ap) {
     if(*p=='&') { blk=1;p++; }
     if(*p)rb_raise(rb_eNotImpError,"rb_scan_args format \"%s\" is not supported",fmt);
     VALUE keywords=Qnil;
-    if(kw && argc>lead+trail && rb_type(argv[argc-1])==T_HASH) { keywords=argv[argc-1];argc--; }
+    if(kw && argc>lead+trail && rb_type(argv[argc-1])==T_HASH)keywords=rb_hash_dup(argv[--argc]);   /* (rb_get_kwargs takes keys out) */
     int min=lead+trail;
     if(argc<min || (!rest && argc>min+opt)) {
         if(rest)rb_raise(rb_eArgError,"wrong number of arguments (given %d, expected %d+)",argc,min);
@@ -1420,20 +1421,15 @@ VALUE rb_hash_dup(VALUE hash) {
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
 void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
-    sp_int len=sp_cext_hash_len(sp_cext_rbval(hash));
-    for(sp_int i=0;i<len;i++) {
-        sp_RbVal key,value;
-        sp_cext_hash_entry(sp_cext_rbval(hash),i,&key,&value);
+    (void)sp_cext_hash_len(sp_cext_rbval(hash));   /* (a Hash?) */
+    int SP_CLEANUP(sp_hash_iter_leave) mark=sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER,sp_cext_rbval(hash).v.p,NULL);
+    sp_RbVal key,value;
+    while(sp_cext_hash_step(sp_cext_rbval(hash),mark,&key,&value)) {
         VALUE k=sp_cext_value(key);
         VALUE v=sp_cext_value(value);
         int answer=each(k,v,arg);
         if(answer==ST_STOP)break;
-        if(answer==ST_DELETE) {
-            sp_cext_hash_drop(sp_cext_rbval(hash),sp_cext_rbval(k));
-            i--;
-            len=sp_cext_hash_len(sp_cext_rbval(hash));
-        }
-        if(sp_cext_hash_len(sp_cext_rbval(hash))!=len)rb_raise(rb_eRuntimeError,"hash modified during iteration");
+        if(answer==ST_DELETE)sp_cext_hash_drop(sp_cext_rbval(hash),sp_cext_rbval(k));
     }
 }
 VALUE rb_ary_new_capa(long capacity) {
