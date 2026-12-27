@@ -1412,6 +1412,7 @@ module CextRecord
   # The program's method that a definition outside Init runs (lib/sp_cext_bridge.c define_late)
   def late_def(manifest, definition) = "__late_cext_#{manifest["extension"].gsub(/[^A-Za-z0-9_]/, "_")}_#{definition["function"]}"
 
+  # The first line is the mark by which Fluxpinel knows the file (fluxpinel/src/load.c).
   # `# spinel: defer-refusals`: a stub of a method the compiler has no code
   # for raises where C calls it, and the program builds.
   # A file that Init requires last comes after the definitions, as it may replace methods the C defined; every other one
@@ -1420,8 +1421,8 @@ module CextRecord
     definitions = manifest["definitions"]
     last = definitions.reverse.take_while { |d| d["kind"] == "require" }.reverse
     first = definitions.first(definitions.size - last.size).select { |d| d["kind"] == "require" }
-    lines = ["# spinel: defer-refusals",
-             "# Generated C extension declarations (compiler bridge required).",
+    lines = ["# Generated C extension declarations (compiler bridge required).",
+             "# spinel: defer-refusals",
              *first.map { |d| "require #{d['name'].dump}" },
              "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1)"]
     definitions.each do |d|
