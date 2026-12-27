@@ -164,4 +164,47 @@ Dir.mktmpdir('spinel-cext-assembly-') do |root|
   keys = %w[7 8].map { |word| File.write(sources[1], "\t.data\n\t.long #{word}\n"); CextBuild.fingerprint(recipe, ENV.fetch('CC', 'cc')) }
   raise 'an assembly source was not fingerprinted' if keys.uniq.size == 1
 end
+# Two extensions in one program, each with functions, data and a static library of the same names, and with a unit that
+# only registers itself: each has its own of all, as each .so has with CRuby.
+Dir.mktmpdir('spinel-cext-pair-') do |root|
+  manifest = +"[package]\nname = \"pair-test\"\n"
+  {'one' => 3, 'two' => 5}.each do |name, factor|
+    dir = File.join(root, name)
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, 'main.c'), <<~C)
+      #include <ruby.h>
+      extern int units, factor(void), vendored(int);
+      struct state { char padding[FACTOR * 8]; int value; } shared_state = { "", FACTOR };
+      static VALUE scaled(VALUE self, VALUE n) { (void)self; return INT2NUM(vendored(NUM2INT(n)) * factor() + shared_state.value); }
+      static VALUE registered(VALUE self) { (void)self; return INT2NUM(units); }
+      void Init_#{name}(void) {
+        VALUE m = rb_define_module("#{name.capitalize}");
+        rb_define_const(m, "UNITS", INT2NUM(units));
+        rb_define_singleton_method(m, "scaled", scaled, 1);
+        rb_define_singleton_method(m, "registered", registered, 0);
+      }
+    C
+    File.write(File.join(dir, 'helper.c'), "int units;\nint factor(void) { return FACTOR; }\n")
+    File.write(File.join(dir, 'unit.c'), "extern int units;\n__attribute__((constructor)) static void add(void) { units += FACTOR; }\n")
+    File.write(File.join(dir, 'vendored.c'), "int vendored_offset = #{factor} * 100;\nint vendored(int n) { return n + vendored_offset; }\n")
+    CextRecord.command(*Shellwords.split(ENV.fetch('CC', 'cc')), '-c', File.join(dir, 'vendored.c'), '-o', File.join(dir, 'vendored.o'))
+    CextRecord.command('ar', 'rcs', File.join(dir, 'libvendored.a'), File.join(dir, 'vendored.o'))
+    manifest << "[cext.#{name}]\ninit = \"Init_#{name}\"\nsources = #{%w[main helper unit].map { |file| "#{name}/#{file}.c" }}\ncflags = [\"-DFACTOR=#{factor}\"]\nlibs = [\"#{name}/libvendored.a\"]\n"
+  end
+  File.write(File.join(root, 'spin.toml'), manifest)
+  built = CextBuild.recipes(root).map { |recipe| CextBuild.build(recipe, cache: File.join(root, 'cache')) }
+  program = File.join(root, 'program')
+  File.write(program + '.rb', "require 'one'\nrequire 'two'\np One.scaled(1), Two.scaled(1), One::UNITS, Two::UNITS, One.registered, Two.registered\n")
+  [built, built.reverse].each do |order|
+    inputs = order.flat_map { |one| ['-I', one.fetch('include'), '--link', one.fetch('archive'), *one.fetch('libs').flat_map { |lib| ['--link', lib] }] }
+    CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program + '.rb', *inputs, '-o', program)
+    got = CextRecord.command(program)
+    raise "two extensions in one program: #{got}" unless got == "906\n2510\n3\n5\n3\n5\n"
+  end
+  # (one initializer cannot be told from the other: refused)
+  same = built.map { |one| File.read(Dir[File.join(one.fetch('include'), '*.rb')].first).sub(/Init_\w+/, 'Init_same') }
+  File.write(program + '.rb', same.join)
+  _out, error, status = Open3.capture3(File.join(CextRecord::ROOT, 'bin/spinel'), '-c', program + '.rb', '-o', program + '.c')
+  raise "one initializer twice: #{error}" if status.success? || !error.include?('two C extensions of one name or with one')
+end
 puts 'C extension builder: variants, cache, dependencies and Init refusal passed'

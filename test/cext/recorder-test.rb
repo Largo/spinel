@@ -1,5 +1,6 @@
 require "json"
 require "open3"
+require "stringio"
 require "tmpdir"
 require_relative "../../tools/cext-record"
 
@@ -98,7 +99,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   CextRecord.record(**options)
   check(first == File.binread(manifest), "manifest contains nondeterministic data")
   check(first_ruby == File.binread(ruby), "declarations contain nondeterministic data")
-  check(CextRecord.command("ar", "t", archive).lines.map(&:strip).select { |n| n.end_with?(".o") } == ["extension0.o"], "retained extension object archive")
+  check(CextRecord.command("ar", "t", archive).lines.map(&:strip).select { |n| n.end_with?(".o") }.size == 1, "retained extension object archive")
   first_archive = File.binread(archive)
   check(m["literal_ids"] == %w[sample strip], "macro/adjacent string ID scan")
   check(m["funcall_arities"] == [0], "funcall arity scan")
@@ -198,6 +199,36 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(a, '#include "ruby.h"' + "\nextern void helper(char *); void Init_sample(void) { char big[65536]; helper(big); }\n")
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
+
+  # An extension's names are its own, as those of a .so are: all but Init get its name in front, in one object, or in
+  # several where the linker joins none.
+  File.write(b, '#include "ruby.h"' + "\nint counted; __attribute__((weak)) int helped(void) { return 1; } int main(void) { return helped(); }\n" \
+                "void rb_own_name(void) { } void helper(char *buf) { buf[0] = 0; counted++; rb_define_module(\"Helper\"); }\n")
+  CextRecord.record(**options.merge(sources: [a,b]))
+  own = %w[Init_sample sample_own_counted sample_own_helped sample_own_helper sample_own_main sample_own_rb_own_name]
+  check(CextRecord.defined_symbols([archive]).sort == own, "names of an archive: #{CextRecord.defined_symbols([archive])}")
+  parts = [a, b].map { |source| source.sub(/c\z/, "o") }
+  [a, b].zip(parts) { |source, part| CextRecord.command(*Shellwords.split(ENV.fetch("CC", "cc")), "-I#{ROOT}/include", "-DSP_CEXT_RECORDER", "-c", source, "-o", part) }
+  begin
+    stderr, $stderr = $stderr, StringIO.new
+    apart = CextRecord.own_objects(["false"], parts, [], "sample", "Init_sample", File.join(dir, "joined.o"))
+    said = $stderr.string
+  ensure
+    $stderr = stderr
+  end
+  check(apart.size == 2 && said.include?("sample: units that no other one calls are left out"), "objects a linker does not join: #{said}")
+  check(CextRecord.defined_symbols(apart).sort == own, "names of separate objects")
+
+  # A symbol table is written in the target's words: 32 or 64 bits, either end first, ELF, COFF or Mach-O.
+  File.write(a, "int far_call(int); int near_name(int n) { return far_call(n) + 1; } int other(int n) { return near_name(n); }\n")
+  %w[i686-linux-gnu x86_64-linux-gnu powerpc-linux-gnu s390x-linux-gnu x86_64-w64-mingw32 arm64-apple-macos].each do |target|
+    object = File.join(dir, "target.o"); renamed = File.join(dir, "renamed.o")
+    next unless system("clang", "-target", target, "-c", a, "-o", object, err: File::NULL)
+    CextRecord.rename_symbols(object, renamed, {"far_call" => "far_call_of_another_name", "near_name" => "n"})
+    listed = %w[nm llvm-nm].map { |tool| Open3.capture2(tool, "-P", renamed, err: File::NULL)[0].lines.map { |line| line.split.first.delete_prefix("_") }.sort rescue [] }
+    listed = listed.find { |names| !names.empty? } or next
+    check((%w[far_call_of_another_name n other] - listed).empty? && (listed & %w[far_call near_name]).empty?, "names of #{target}: #{listed}")
+  end
 
   # The archive is optimized, and an optimizer names libc helpers the source does not: clang's bcmp for a memcmp tested against zero.
   File.write(a, '#include "ruby.h"' + "\n#include <string.h>\nextern int same(const char *, const char *, size_t); void Init_sample(void) { if (same(\"ab\", \"ab\", 2)) rb_define_module(\"Helper\"); }\n")

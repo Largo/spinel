@@ -484,7 +484,8 @@ void desugar_cext_decls(Compiler *c) {
       for (const char *p = init; *p; p++)
         if (!isalnum((unsigned char)*p) && *p != '_') unsupported_feature(c, site, "invalid C extension initializer");
       for (int q = 0; q < c->n_cext_extensions; q++)
-        if (sp_streq(c->cext_extensions[q].name, en)) unsupported_feature(c, site, "duplicate C extension manifest");
+        if (sp_streq(c->cext_extensions[q].name, en) || sp_streq(c->cext_extensions[q].init, init))
+          unsupported_feature(c, site, "two C extensions of one name or with one initializer");
       ext = c->n_cext_extensions++;
       c->cext_extensions = sp_xrealloc(c->cext_extensions, sizeof(CextExtension) * (size_t)c->n_cext_extensions);
       c->cext_extensions[ext] = (CextExtension){sp_xstrdup(en), sp_xstrdup(init), 0, 0};
