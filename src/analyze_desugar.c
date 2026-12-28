@@ -18034,6 +18034,7 @@ static void dsn_memo_free(Compiler *c) {
   dsn_inames_free(c->dsn.bi, c->dsn.nbi);
   anh_free(&c->dsn.bi_seen); memset(&c->dsn.bi_seen, 0, sizeof c->dsn.bi_seen);
   c->dsn.bi = NULL; c->dsn.nbi = 0; c->dsn.bi_built = 0; c->dsn.nbi_held = 0;
+  free(c->dsn.cval); c->dsn.cval = NULL; c->dsn.ncval = 0;
   c->dsn.all = NULL; c->dsn.nall = 0; c->dsn.all_built = 0;
   c->dsn.all_any_keys = NULL; c->dsn.nall_any = 0;
   c->dsn.names = NULL; c->dsn.n = NULL; c->dsn.ncls = c->dsn.nscp = 0;
@@ -18104,6 +18105,7 @@ static int dsn_memo_kept(Compiler *c) {
    taken up when it still holds, and left for the next when it still does */
 static void dsn_memo_begin(Compiler *c) {
   if (!dsn_memo_kept(c)) dsn_memo_free(c);
+  free(c->dsn.cval); c->dsn.cval = NULL;   /* (which reads the nodes, that other passes changed) */
   c->dsn.on = 1;
 }
 static void dsn_memo_end(Compiler *c) {
@@ -19038,19 +19040,47 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
   return n;
 }
 
-/* The class methods a class value only the run knows may answer, `k.method(name)` on a parameter: those of every
-   class and module of the program, the ones the program spells as a literal where the name is not computed. */
-static void dsend_any_class_names(Compiler *c, int id, int arg, char ***names, int *n, int *cap, ANameHash *seen) {
+/* May the receiver recv hold the object of class or module k as a value? Not where the program only names k to call
+   it, define it or test against it (comp_class_may_be_value): the dispatch has no arm of its class methods then either
+   (cplan_target_reachable). Nor where k's object only comes of a run-time name that spells `class`: an arm of every
+   class method, for `o.send(n).send(m)` in a program that never spells it, costs C code at every such call. */
+static int dsend_holds_class(Compiler *c, int recv, int k) {
+  if (!c->dsn.cval) {
+    c->dsn.ncval = c->nclasses;
+    c->dsn.cval = sp_xmalloc((size_t)c->nclasses + 1);
+    for (int j = 0; j < c->nclasses; j++) c->dsn.cval[j] = comp_class_may_be_value(c, j) == 1;
+  }
+  return !c->classes[k].is_native_class && (k >= c->dsn.ncval || c->dsn.cval[k]) &&
+         !cls_fact_excludes_class_value(c, recv, k);
+}
+/* Per class, whether recv may hold its object or one that inherits its class methods; NULL for none. The caller frees
+   it. */
+static char *dsend_held_classes(Compiler *c, int recv) {
+  char *held = NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!dsend_holds_class(c, recv, k)) continue;
+    if (!held) held = sp_xcalloc((size_t)c->nclasses, 1);
+    for (int a = k, d = 0; a >= 0 && d < 64 && !held[a]; a = c->classes[a].parent, d++) held[a] = 1;
+  }
+  return held;
+}
+/* The class methods a class value only the run knows may answer, `k.method(name)` on a parameter: those of each class
+   and module `held` marks (NULL: of every one), the ones the program spells as a literal where the name is not
+   computed. */
+static void dsend_any_class_names(Compiler *c, int id, int arg, const char *held, char ***names, int *n, int *cap,
+                                  ANameHash *seen) {
   int computed = an_send_computes_name(c, id, arg), ncand = 0, ndef = 0;
   /* (its spelled names fill c->dsn.lits, which holds the candidates' own strings) */
   char **cand = computed ? NULL : dsend_candidates_ex(c, &ncand, &ndef);
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (!sc->name || !sc->is_cmethod || sc->class_id < 0 || name_is_synth_method(c, sc->name) ||
-        !dsend_method_name_shaped(sc->name) || (!computed && !anh_has(&c->dsn.lits, sc->name))) continue;
+    if (!sc->name || !sc->is_cmethod || sc->class_id < 0 || (held && !held[sc->class_id]) ||
+        name_is_synth_method(c, sc->name) || !dsend_method_name_shaped(sc->name) ||
+        (!computed && !anh_has(&c->dsn.lits, sc->name))) continue;
     dsend_add_name(names, n, cap, seen, sc->name);
   }
   for (int k = 0; k < c->nclasses; k++) {
+    if (held && !held[k]) continue;
     const ClassInfo *ki = &c->classes[k];
     for (int a = 0; a < ki->nsg_readers; a++)
       if (computed || anh_has(&c->dsn.lits, ki->sg_readers[a])) dsend_add_name(names, n, cap, seen, ki->sg_readers[a]);
@@ -20384,7 +20414,7 @@ static int dsend_line_listed(const char *list, const char *nm) {
 /* may the receiver recv hold a class object of the program's? */
 static int dsend_may_hold_class(Compiler *c, int recv) {
   for (int k = 0; k < c->nclasses; k++)
-    if (!c->classes[k].is_native_class && !cls_fact_excludes_class_value(c, recv, k)) return 1;
+    if (dsend_holds_class(c, recv, k)) return 1;
   return 0;
 }
 
@@ -20433,7 +20463,7 @@ static int dsend_splat_unfit(Compiler *c, int id, int cls, char **own, int n) {
   return 0;
 }
 /* Has some class a class method nm of its own? Asked of the classes once
-   for a name while the pass runs. */
+   for a name while the pass runs. (dsend_held_cmethod asks those `held` marks, dsend_held_classes) */
 static int dsend_cmethod_named(Compiler *c, int id, const char *nm) {
   dsn_memo_sync(c);
   if (anh_has(&c->dsn.cm_yes, nm)) return 1;
@@ -20442,6 +20472,12 @@ static int dsend_cmethod_named(Compiler *c, int id, const char *nm) {
   for (int j = 0; j < c->nclasses && !has; j++) has = call_target(c, id, j, nm, CT_OWN | CT_CMETHOD, NULL) >= 0;
   anh_add(has ? &c->dsn.cm_yes : &c->dsn.cm_no, sp_xstrdup(nm));
   return has;
+}
+static int dsend_held_cmethod(Compiler *c, int id, const char *held, const char *nm) {
+  if (!held || !dsend_cmethod_named(c, id, nm)) return 0;
+  for (int j = 0; j < c->nclasses; j++)
+    if (held[j] && call_target(c, id, j, nm, CT_OWN | CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
 }
 /* Does a class method of the program's not take a send's nrest arguments,
    where a builtin's method of its name does? The builtin's arm raises
@@ -20589,6 +20625,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int obj_recv = -1;       /* the class an object receiver is known to have */
     int builtin_recv = 0;   /* the arms are a builtin class's methods */
     int nprog = -1;         /* a boxed receiver's: how many of its arms the program names */
+    int npast = 0;          /* ...and how many of those, the last ones, are class methods past the candidates' cap */
     unsigned class_only = 0;   /* which of name, superclass and ancestors are a class value's arm only */
     int no_lit_relower = 0; /* a computed send whose arms do not depend on newly-spelled literals */
     /* A name that is not computed -- a variable, a parameter, a table read
@@ -20685,9 +20722,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           free(rn);
         }
       /* (a receiver that may be a class answers the class methods of the program) */
-      if (ty_is_untyped(rt) && dsend_may_hold_class(c, recv))
-        for (int k = 0; k < nlit; k++)
-          if (!anh_has(&answers, lits[k]) && dsend_cmethod_named(c, id, lits[k])) anh_add(&answers, sp_xstrdup(lits[k]));
+      char *hc = ty_is_untyped(rt) ? dsend_held_classes(c, recv) : NULL;
+      for (int k = 0; hc && k < nlit; k++)
+        if (!anh_has(&answers, lits[k]) && dsend_held_cmethod(c, id, hc, lits[k]))
+          anh_add(&answers, sp_xstrdup(lits[k]));
+      free(hc);
       for (int k = 0; k < nlit; k++)
         if (anh_has(&answers, lits[k]) || (all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];
       for (int k = 0; k < nlit && npick < 256; k++)
@@ -20751,13 +20790,16 @@ static int desugar_dynamic_send_inner(Compiler *c) {
            builtin answers: its arm would raise NoMethodError, as the
            dispatch's default does) */
         int rbound = !cls_fact_unbounded(c, recv);
-        int may_class = ncand > 256 && dsend_may_hold_class(c, recv);
+        char *hc = ncand > 256 ? dsend_held_classes(c, recv) : NULL;
         for (int k = 0; k < ncand; k++) {
           /* (past the cap, the class methods of the program a class value answers) */
-          if (k >= 256 && !(may_class && dsend_cmethod_named(c, id, cand[k]))) continue;
+          if (k >= 256 && !dsend_held_cmethod(c, id, hc, cand[k])) continue;
           if (rbound && !anh_has(&seen, cand[k]) && dsend_name_only_outside(c, id, recv, cand[k])) continue;
+          int before = nown;
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
+          if (k >= 256) npast += nown - before;
         }
+        free(hc);
         /* and the builtins' methods: a boxed value is an Integer or a String
            as often as an object of the program (`[1, "ab"].map(&name)`),
            and only the program's names were arms, so a computed `size`
@@ -20915,13 +20957,14 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           /* none of that shape: the dispatch keeps its arms and raises
              NoMethodError for the name, as CRuby does */
           if (kept > 0) {
-            int w = 0, wprog = 0;
+            int w = 0, wprog = 0, wpast = 0;
             for (int k = 0; k < nown; k++) {
-              if (dsend_name_fits(own[k], pre, suf)) { own[w++] = own[k]; if (k < nprog) wprog++; }
-              else free(own[k]);
+              if (!dsend_name_fits(own[k], pre, suf)) { free(own[k]); continue; }
+              own[w++] = own[k];
+              if (k < nprog) { wprog++; wpast += k >= nprog - npast; }
             }
             nown = w;
-            if (nprog >= 0) nprog = wprog;
+            if (nprog >= 0) { nprog = wprog; npast = wpast; }
             shaped = 1;
           }
           /* a class's arms are the program's `def self.`s alone, so a
@@ -20981,8 +21024,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       /* A boxed receiver's builtin names come after the program's: past
          their cap they go, and the send dispatches over what it did before
-         they were arms rather than not at all. */
-      if (nown > DSEND_BUILTIN_ARM_CAP && nprog >= 0) { for (int k = nprog; k < nown; k++) free(own[k]); nown = nprog; }
+         they were arms rather than not at all. (The class methods past the
+         candidates' cap do not count: a class value's names take no arm of
+         an Array's or a String's away.) */
+      if (nown - npast > DSEND_BUILTIN_ARM_CAP && nprog >= 0) {
+        for (int k = nprog; k < nown; k++) free(own[k]);
+        nown = nprog;
+      }
       /* The program's own names are all arms, however many there are: a
          program with thousands of method names (an app's classes and its
          tests built as one, a class past 4096 methods) is no reason to
@@ -21648,12 +21696,14 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     char **own = NULL;
     int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : any_class ? 0 : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
     /* (not in a stub C asks through: its Method answers its arity, and every class method an arm is a wrapper each) */
-    if (any_class || (rt == TY_POLY && !cext_stub_call(c, id) && dsend_may_hold_class(c, recv))) {
+    char *held = any_class || (rt == TY_POLY && !cext_stub_call(c, id)) ? dsend_held_classes(c, recv) : NULL;
+    if (any_class || held) {
       int cap = nown, ac; const int *av = nt_call_args(nt, id, &ac);
       ANameHash seen; memset(&seen, 0, sizeof seen);
       for (int k = 0; k < nown; k++) anh_add(&seen, own[k]);
-      dsend_any_class_names(c, id, av[0], &own, &nown, &cap, &seen);
+      dsend_any_class_names(c, id, av[0], held, &own, &nown, &cap, &seen);
       anh_free(&seen);
+      free(held);
       if (any_class && nown == 0) { free(own); continue; }
     }
     /* a boxed receiver may be a String or an Array as well as an object of the program: a builtin's method the

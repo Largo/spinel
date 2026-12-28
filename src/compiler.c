@@ -6342,7 +6342,8 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
      - `self` appears in a block an instance_eval, class_eval or
        define_singleton_method family call runs on its constant or its self;
      - the program calls `class` anywhere and it is a class (a module has
-       no instances);
+       no instances); 2 is stored where only a send by a run-time name may
+       be that call, and the program spells no `class`;
      - the program asks a class or module for its relatives (ancestors,
        superclass, subclasses, included_modules) and it has a superclass, a
        subclass, or is included, extended or prepended anywhere;
@@ -6545,6 +6546,15 @@ static const char *cv_send_literal_name(const NodeTable *nt, int n) {
   if (nt_kind(nt, av[0]) == NK_StringNode) return nt_str(nt, av[0], "content");
   return NULL;
 }
+/* Does the program spell `class` as a Symbol or a String, which a send by a run-time name may be handed? (Not an arm's
+   own Symbol, "dyn_sym") */
+static int cv_spells_class(const NodeTable *nt) {
+  const char *s;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, n)
+    if ((s = nt_str(nt, n, "value")) && is_class_query(s) && !nt_int(nt, n, "dyn_sym", 0)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, n) if ((s = nt_str(nt, n, "content")) && is_class_query(s)) return 1;
+  return 0;
+}
 static void cv_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nk = c->nclasses, nn = nt->count;
@@ -6552,7 +6562,7 @@ static void cv_build(Compiler *c) {
   const int *par = comp_parent_map(c);
   if (!v || !nonval) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   cv_leaf_build(c);
-  int all = 0, rel = 0, cls_call = 0, owner = 0, methods = 0;
+  int all = 0, rel = 0, cls_call = 0, cls_sent = 0, owner = 0, methods = 0;
   for (int k = 0; k < nk; k++) {
     int named_struct = (c->classes[k].is_struct || c->classes[k].is_data) && !c->classes[k].is_anon_struct &&
                        !c->classes[k].is_native_class && !c->classes[k].is_singleton_of;
@@ -6594,11 +6604,12 @@ static void cv_build(Compiler *c) {
     if (is_method_owner_query(nm)) owner = 1;
     if (nt_name_has(nt, n, BN_METHOD_OBJECT_MAKER)) methods = 1;
     if (nt_name_has(nt, n, BN_CLASS_RELATIVES_QUERY)) rel = 1;
-    if (is_class_query(nm) && cv_argc(nt, n) == 0 && !cv_class_read_plain(c, par, n)) cls_call = 1;
-    /* `x.send(:class)`: the same call, and a computed name may be "class" */
+    if (is_class_query(nm) && cv_argc(nt, n) == 0 && !cv_class_read_plain(c, par, n))
+      *(nt_int(nt, n, "dyn_arm", 0) ? &cls_sent : &cls_call) = 1;
+    /* `x.send(:class)`: the same call, and a computed name may be "class" (cls_sent, as the arm of the name is) */
     if (is_send_family(nm)) {
       const char *sn = cv_send_literal_name(nt, n);
-      if ((!sn || is_class_query(sn)) && !cv_class_read_plain(c, par, n)) cls_call = 1;
+      if ((!sn || is_class_query(sn)) && !cv_class_read_plain(c, par, n)) *(sn ? &cls_call : &cls_sent) = 1;
     }
     if (nt_name_has(nt, n, BN_P_IS_MIXIN_CALL) || nt_name_has(nt, n, BN_P_IS_KIND_QUERY) || is_raise_alias(nm))
       cv_nonval_args(nt, nonval, n);
@@ -6683,8 +6694,10 @@ static void cv_build(Compiler *c) {
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
     cv_self_answers(c, v, nt_ref(nt, nt_root(nt, r), "statements"), NULL, 1, 0);
   if (owner && methods) all = 1;
+  if (cls_sent && !cls_call) cls_call = cv_spells_class(nt);
   for (int k = 0; k < nk; k++) {
     if (all || (cls_call && !comp_class_is_module(c, &c->classes[k]))) v[k] = 1;
+    else if (cls_sent && !v[k] && !comp_class_is_module(c, &c->classes[k])) v[k] = 2;
     if (rel && c->classes[k].parent >= 0) v[k] = v[c->classes[k].parent] = 1;
     for (int e = 0; rel && e < c->classes[k].nincluded_mods; e++) v[c->classes[k].included_mods[e]] = 1;
     for (int e = 0; rel && e < c->classes[k].nextended_mods; e++) v[c->classes[k].extended_mods[e]] = 1;

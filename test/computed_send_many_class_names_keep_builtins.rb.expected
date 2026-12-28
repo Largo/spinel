@@ -1,0 +1,14 @@
+[:a, 1]
+true
+2
+true
+6
+2
+2
+[]
+"S"
+"undefined method 'c719' for an instance of String"
+"undefined method 'ping' for an instance of Disp"
+9
+[:ping, 3]
+1
