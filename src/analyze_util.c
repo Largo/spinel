@@ -4136,6 +4136,24 @@ static int cg_builtin_member(Compiler *c, const char *rb, const char *cgn) {
   }
   return cg_object_tail_member(c, CG_NONE, cgn);
 }
+/* The program's reopenings of builtin classes and modules, by index: the
+   class table's names and the libraries loaded tell them, so the list stands
+   while the table holds the same classes, none was renamed
+   (comp_class_path_gen) and no feature was added. */
+static struct { const Compiler *c; int nclasses, feats, n, cap, *k; unsigned moves; } g_cg_reopens;
+static void cg_reopens_index(Compiler *c) {
+  int feats = sp_features_required_count();
+  if (g_cg_reopens.c == c && g_cg_reopens.nclasses == c->nclasses && g_cg_reopens.feats == feats &&
+      g_cg_reopens.moves == comp_class_path_gen()) return;
+  g_cg_reopens.n = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
+    SP_VEC_ENSURE(g_cg_reopens.k, g_cg_reopens.cap, g_cg_reopens.n + 1, 16);
+    g_cg_reopens.k[g_cg_reopens.n++] = k;
+  }
+  g_cg_reopens.c = c; g_cg_reopens.nclasses = c->nclasses; g_cg_reopens.feats = feats; g_cg_reopens.moves = comp_class_path_gen();
+}
 int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   if (rk == CG_NONE || const_name_resolves_top_level(c, cgn)) return 1;
   /* a top-level `include M` mixes M into Object, which every receiver
@@ -4147,10 +4165,10 @@ int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
      program's reopenings of its ancestors hold: Object.const_get(:N) does
      not find Comparable's N, nor Integer's Enumerable's */
   const char *rb = cg_recv_builtin_name(rk);
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *kn = c->classes[k].name;
-    if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
-    if (!cg_builtin_reaches(rb, kn)) continue;
+  cg_reopens_index(c);
+  for (int i = 0; i < g_cg_reopens.n; i++) {
+    int k = g_cg_reopens.k[i];
+    if (!cg_builtin_reaches(rb, c->classes[k].name)) continue;
     if (const_seen_by_class(c, k, cgn)) return 1;
   }
   /* a class of the table declared under a builtin by its qualified name

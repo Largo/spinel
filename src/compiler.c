@@ -1116,11 +1116,15 @@ static int class_path_key(Compiler *c, int k, char *out, size_t cap) {
     if (!leaf || nl == 32) return 0;
     lv[nl++] = leaf;
   }
-  out[0] = 0;
+  size_t l = 0;
   for (int i = nl - 1; i >= 0; i--) {
-    size_t l = strlen(out);
-    if (snprintf(out + l, cap - l, "%s%s", lv[i], i ? "__" : "") >= (int)(cap - l)) return 0;
+    size_t n = strlen(lv[i]), sep = i ? 2 : 0;
+    if (l + n + sep >= cap) { out[l] = 0; return 0; }
+    memcpy(out + l, lv[i], n);
+    memcpy(out + l + n, "__", sep);
+    l += n + sep;
   }
+  out[l] = 0;
   return nl > 0;
 }
 /* Which class's whole path is key P (-1 for none): a table of every
