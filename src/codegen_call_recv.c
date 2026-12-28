@@ -7609,7 +7609,9 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
     buf_printf(b, " else _t%d = _t%d; _t%d; })", tb, td, tb);
     return 1;
   }
-  buf_printf(b, " else { _t%d = sp_box_nil(); sp_raise_key_not_found(", tb);
+  buf_printf(b, " else { _t%d = sp_box_nil(); sp_exc_stage_recv(", tb);
+  emit_boxed_text(c, rt, hexpr, b);
+  buf_puts(b, "); sp_raise_key_not_found(");
   emit_boxed_text(c, kt, keyexpr, b);
   buf_printf(b, "); } _t%d; })", tb);
   return 1;
