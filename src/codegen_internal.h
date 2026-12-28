@@ -2740,8 +2740,8 @@ void emit_pool_fwd_ahead(Compiler *c, int cid);
    the end of b, written once as a function that each send of the same switch calls (switch_share). */
 void dsend_share(Compiler *c, Buf *b, size_t start, int t);
 /* The switch dsend_share is given, from `start` in b, which has narm arms at arm[2k]..arm[2k + 1], each writing _r<t>,
-   in a method of scope sc: the longer arms of a very long one are made functions of their own. */
-void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc, const size_t *arm, int narm);
+   of node[k] in a method of scope sc: the longer arms of a very long one are made functions of their own. */
+void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc, const size_t *arm, const int *node, int narm);
 /* A block's function `body`, about to go at the end of procs after its parameter
    tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
    same but for its id and temps (those then taken out, the body not to be written), else NULL. */
@@ -3198,7 +3198,7 @@ void emit_builtin_class_value(Compiler *c, const char *name, Buf *b);
 int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);
 /* codegen_expr.c: the function, made once, that looks a builtin class's constant up by a name known at run time:
    int f(sp_Class k, const char *name, int inherit, int def, sp_RbVal *out) */
-const char *builtin_const_table_fn(Compiler *c);
+const char *builtin_const_table_fn(Compiler *c, const char *const *names, int n);
 void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *b);   /* codegen_expr.c: v::X's const_missing arms */   /* codegen_expr.c: Float::INFINITY, Process::WNOHANG */
 void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 /* Does a method of the program's stand behind a record class's own `members` or `keyword_init?` (name)
@@ -4438,6 +4438,9 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
 void emit_cext_to_int_routes(Compiler *c, Buf *b);
+/* The boxed receiver (temp box) a Hash face's arm copied its Hash from, where the call names it in a KeyError */
+typedef struct { int recv, box; } CgFaceBox;
+extern CgFaceBox g_face_box;
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;

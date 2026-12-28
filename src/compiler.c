@@ -1116,11 +1116,15 @@ static int class_path_key(Compiler *c, int k, char *out, size_t cap) {
     if (!leaf || nl == 32) return 0;
     lv[nl++] = leaf;
   }
-  out[0] = 0;
+  size_t l = 0;
   for (int i = nl - 1; i >= 0; i--) {
-    size_t l = strlen(out);
-    if (snprintf(out + l, cap - l, "%s%s", lv[i], i ? "__" : "") >= (int)(cap - l)) return 0;
+    size_t n = strlen(lv[i]), sep = i ? 2 : 0;
+    if (l + n + sep >= cap) { out[l] = 0; return 0; }
+    memcpy(out + l, lv[i], n);
+    memcpy(out + l + n, "__", sep);
+    l += n + sep;
   }
+  out[l] = 0;
   return nl > 0;
 }
 /* Which class's whole path is key P (-1 for none): a table of every
@@ -1375,7 +1379,10 @@ Scope *comp_scope_new(Compiler *c, const char *name, int def_node) {
   Scope *s = &c->scopes[c->nscopes++];
   memset(s, 0, sizeof(*s));
   s->idx = c->nscopes - 1;
-  comp_ver_grow(&comp_scope_ver, &comp_scope_ver_cap, c->nscopes);
+  for (int v = 0, was = comp_scope_ver_cap; v < COMP_SV_N; v++) {
+    comp_scope_ver_cap = was;
+    comp_ver_grow(&g_cver.scope_vers[v], &comp_scope_ver_cap, c->nscopes);
+  }
   s->name = name ? sp_xstrdup(name) : NULL;
   { s->def_node = def_node; comp_touch_scope(s->idx); }
   { s->body = -1; comp_touch_scope(s->idx); }
@@ -4741,26 +4748,60 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
    inside `module Underscore::Rails` must not resolve through the nested
    entry. Walks the AST: a Class/Module/ConstantWrite of that name counts
    only when not enclosed by another class/module body. Builtins count. */
+static const char *const_top_level_name(const NodeTable *nt, int node) {
+  if (nt_kind(nt, node) == NK_ConstantWriteNode) return nt_str(nt, node, "name");
+  /* a qualified definition (`module A::B`) defines B under A, so only
+     an unqualified path can define the TOP-LEVEL name */
+  int cp = nt_ref(nt, node, "constant_path");
+  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_key_name(nt, cp) : NULL;
+}
 static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out) {
   if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
   NodeKind ty_k = nt_kind(nt, node);
   int is_mod = nt_is_class_or_mod_kind(ty_k);
   if (is_mod || ty_k == NK_ConstantWriteNode) {
-    const char *nm = NULL;
-    if (is_mod) {
-      int cp = nt_ref(nt, node, "constant_path");
-      /* a qualified definition (`module A::B`) defines B under A, so only
-         an unqualified path can define the TOP-LEVEL name */
-      if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode)
-        nm = nt_key_name(nt, cp);
-    }
-    else nm = nt_str(nt, node, "name");
+    const char *nm = const_top_level_name(nt, node);
     if (nm && !anh_has(out, nm)) anh_add(out, nm);
   }
   if (is_mod) return;   /* (what is under it is not at the top level) */
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
     const_top_level_walk(nt, ch, out);
+}
+/* Is node id one the walk comes to? Read off the table's parent map, upward:
+   1 for one a file's root holds with no class or module body and no empty
+   node between, 0 for any other, -1 when the map does not say it (a node
+   two parents hold) */
+static int const_top_level_at(const NodeTable *nt, int id) {
+  static int root_i;   /* (the file the last one was in: most are asked file by file) */
+  int nroots = nt_nroots(nt);
+  for (int d = 0; d < 1 << 16; d++) {
+    if (root_i < nroots && nt_root(nt, root_i) == id) return 1;
+    if (nt_kind(nt, id) == NK_ProgramNode || nt->par[id] < 0)
+      for (int r = 0; r < nroots; r++) if (nt_root(nt, r) == id) { root_i = r; return 1; }
+    int p = nt->par[id];
+    if (p < 0) return 0;
+    if (nt->par_nref[id] != 1) return -1;
+    if (nt_kind(nt, p) == NK_NONE || nt_is_class_or_mod_kind(nt_kind(nt, p))) return 0;
+    id = p;
+  }
+  return -1;
+}
+/* The walk's names, by asking that of each node of the three kinds it takes
+   one from: a few of a large program's nodes. 0, with out not whole, when
+   the parent map is not kept now or does not say it of one of them. */
+static int const_top_level_climb(const NodeTable *nt, ANameHash *out) {
+  static const NodeKind kinds[3] = { NK_ClassNode, NK_ModuleNode, NK_ConstantWriteNode };
+  if (!nt->par) return 0;
+  for (int k = 0; k < 3; k++)
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      const char *nm = const_top_level_name(nt, id);
+      if (!nm || anh_has(out, nm)) continue;
+      int at = const_top_level_at(nt, id);
+      if (at < 0) return 0;
+      if (at) anh_add(out, nm);
+    }
+  return 1;
 }
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
@@ -4776,8 +4817,11 @@ static const ANameHash *const_top_level_names(const NodeTable *nt) {
   if (g_top_names.nt != nt || g_top_names.ver != ver || g_top_names.edits != edits ||
       g_top_names.count != nt->count) {
     anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
-    for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names);
+    if (!const_top_level_climb(nt, &g_top_names.names)) {
+      anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
+      for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
+        const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names);
+    }
     g_top_names.nt = nt; g_top_names.ver = ver; g_top_names.edits = edits; g_top_names.count = nt->count;
   }
   return &g_top_names.names;

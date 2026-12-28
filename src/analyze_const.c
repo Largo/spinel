@@ -796,17 +796,18 @@ void an_const_presence(Compiler *c) {
     if (dyn_get && (ak == NK_SymbolNode || ak == NK_StringNode)) continue;
     if (dyn_get) {
       /* (the classes it may name by a leaf, whose header the call may run ahead of: a top-level class of Object's, a
-         class directly under the receiver's; one made for sure before the call's window is found by every run of
-         it, elab_def_before_call) */
+         class directly under the receiver's, any class where the receiver is one only the run gives; one made for sure
+         before the call's window is found by every run of it, elab_def_before_call) */
       int recv = nt_ref(nt, id, "receiver");
       NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
       const char *rn = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
       int owner = rn && sp_streq(rn, "Object") ? -1 : nt_is_const_ref_kind(rk) ? const_node_class_index(c, recv) : -2;
       ElabWindow win;
       if (elab_call_window(c, id, &win) == ELAB_YES && win.never) continue;   /* (a body no run reaches) */
-      for (int kc = 0; kc < c->nclasses && owner != -2; kc++) {
+      int any = recv >= 0 && !nt_is_const_ref_kind(rk) && rk != NK_SelfNode;
+      for (int kc = 0; kc < c->nclasses && (owner != -2 || any); kc++) {
         const ClassInfo *ki = &c->classes[kc];
-        if (ki->presence_read || ki->def_node < 0 || ki->is_singleton_of || ki->enclosing_class != owner) continue;
+        if (ki->presence_read || ki->def_node < 0 || ki->is_singleton_of || (ki->enclosing_class != owner && !any)) continue;
         int needs = an_class_needs_presence(c, kc), plain = needs ? 0 : class_first_header(c, kc);
         if ((needs || plain) && class_presence_at(c, id, kc, plain, 1) &&
             !elab_def_before_call(c, id, plain ? plain - 1 : ki->def_node))

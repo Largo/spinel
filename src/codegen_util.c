@@ -42,7 +42,7 @@ int defer_refusals(void) {
 }
 /* ...and for one node: under the switch, or in a file whose
    `# spinel: defer-refusals` magic comment defers its own refusals
-   (spinel_parse.c, sp_src_file_note_defers): a vendored library's line
+   (spinel_parse.c, sp_src_file_note_marks): a vendored library's line
    Spinel does not compile raises where it runs, and the program that never
    runs it builds. g_deferred_diags counts the refusals a deferral took
    (one per deferred statement, method or check); the rest stop the build

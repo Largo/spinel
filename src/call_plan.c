@@ -9654,13 +9654,13 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
 _Static_assert(sizeof(struct VerMemo) == 32, "VerMemo fits in half a cache line");
 
 /* Intern `name` for ver_memo without mutating nt->syms (preserving nt_sym_lookup
-   and seen_wk purity): fast-path matches nt->nodes[id].name_sym by pointer, then
+   and seen_wk purity): fast-path matches nt->names[id] by pointer, then
    read-only nt_sym_find_raw, falling back to ver_memo_extra with bit 31 set. */
 static SpSymId ver_memo_sym(Compiler *c, int id, const char *name) {
   if (!name) return SP_SYM_NONE;
   const NodeTable *nt = c->nt;
   if (id >= 0 && id < nt->count) {
-    SpSymId s = nt->nodes[id].name_sym;
+    SpSymId s = nt->names[id];
     if (s && nt_sym_cstr(nt, s) == name) return s;
   }
   SpSymId s = nt_sym_find_raw(nt, name, strlen(name));
@@ -12522,7 +12522,7 @@ void cplan_cands_warm(Compiler *c, int id, const char *name, const PolyCand *pcs
 #if defined(__GNUC__) || defined(__clang__)
   const NodeTable *nt = c->nt;
   if (n < 4 || !c->ver_memo_cap || !c->ver_built || !name || id < 0 || id >= nt->count) return;
-  SpSymId sym = nt->nodes[id].name_sym;
+  SpSymId sym = nt->names[id];
   if (!sym || nt_sym_cstr(nt, sym) != name) return;
   unsigned vf = ct_vis_flags(c, id, name, flags), mask = (unsigned)(c->ver_memo_cap - 1);
   if (n > 256) n = 256;
@@ -22824,7 +22824,7 @@ static const char *cplan_runtime_const_get_what(Compiler *c, int id) {
   if (an < 1 || !av) return NULL;
   NodeKind k = nt_kind(nt, av[0]);
   if (nt_is_str_or_sym_kind(k)) return NULL;
-  { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0 || nt_int(nt, id, "dyn_cbt", 0) > 0) return NULL; }
+  { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0 || nt_int(nt, id, "dyn_cbt", 0) > 0 || nt_int(nt, id, "dyn_cg_any", 0) > 0) return NULL; }
   if (!cplan_written_out(c, id)) return NULL;
   if (cplan_user_names(c, "const_get")) return NULL;   /* user-defined: normal dispatch */
   return "const_get with a name known only at run time and no class or module "

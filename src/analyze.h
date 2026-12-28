@@ -1114,6 +1114,9 @@ void elab_check_visibility(Compiler *c);   /* SPINEL_ELAB_CHECK: after all scope
 /* ...and is that version on cls's singleton (cls's history of `name` on its
    class side), not its instance side? */
 int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
+/* What the name of a shared send of a computed name starts with (dtb_helper): a method of the compiler's, which no
+   Ruby program names */
+#define SHARED_SEND "__dtb "
 /* The statements over which a call may run, [from, to): its own, or the
    outermost body around it that runs again (wraps: a loop's body, an
    iterator's block); in a method body, from the def with a point around it
@@ -1133,7 +1136,8 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
    body, or in a method whose body first runs there: LrExt.from LR_POST), so
    every statement of the load, `from`'s own included, has run before it;
    never where the program may keep a handler's Proc (at_exit's answer) and
-   call it during the load. */
+   call it during the load. A call in a shared send of a computed name
+   (SHARED_SEND) runs when one of the sends that go to it does. */
 typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post, after; } ElabWindow;
 int elab_call_window(Compiler *c, int id, ElabWindow *w);
 /* is the def (a DefNode) made before call id can first run, in the order the load phase runs, so that every run of the call
@@ -1984,6 +1988,10 @@ int enum_unrename(NodeTable *nt, int id);
    a pass whose writes are not all counted (#8852) */
 void infer_memo_boundary(void);
 void infer_memo_forget_since(unsigned long at);
+/* before and after a pass puts scopes' versions back (analyze_infer.c) */
+void infer_memo_list_made(int on);
+void infer_memo_drop_moved(unsigned long at);
+void infer_memo_vers_back(unsigned long at);
 /* A pure read of the settled analysis (repr_of) asks its questions between
    an_pure_read_begin and an_pure_read_end. infer_type answers as usual but
    records nothing it derives: not the node-type cache, a poly call's

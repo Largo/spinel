@@ -6834,9 +6834,13 @@ static int fi_mm_reaches(Compiler *c, int from, int target, int via, unsigned ch
     TyKind rt = rcv >= 0 ? repr_as_ty(c, rcv) : TY_UNKNOWN;
     const char *nm = nt_str(nt, calls[i], "name");
     int asks = nm && sp_streq(nm, "respond_to?");
-    if (!asks && (rcv < 0 || !(rt == TY_POLY || rt == TY_UNKNOWN || (ty_is_object(rt) && n2 == 0)) || fi_every_object_answers(nm))) continue;
+    int any = rt == TY_POLY || rt == TY_UNKNOWN || ty_is_object(rt);
+    if (!asks && (rcv < 0 || (n2 && !(rt == TY_POLY || rt == TY_UNKNOWN)) || fi_every_object_answers(nm))) continue;
     for (int m = 0; m < c->nscopes; m++) {
       if (!fi_is_hook(c, m, asks ? "respond_to_missing?" : "method_missing")) continue;
+      /* (a value of a builtin class finds the ones the program gives a builtin class or every object) */
+      if (!any && !asks && c->scopes[m].class_id >= 0 && c->scopes[m].class_id != c->toplevel_class &&
+          !is_builtin_reopen(c->classes[c->scopes[m].class_id].name)) continue;
       if (m == target) return 1;
       if (fi_mm_reaches(c, m, target, 1, seen, depth + 1)) return 1;
     }
@@ -7862,7 +7866,8 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
      (#7658). The C name sp_<name> is already one the runtime's headers may not
      declare, so only a runtime function defined without a declaration could
      clash, and only in this build. */
-  const char *stor = (g_debug || s->is_ext_entry) ? "" : "static ";
+  /* (but not the shared send of dtb_helper, which is no frame of the program's) */
+  const char *stor = (g_debug && !(s->name && !strncmp(s->name, SHARED_SEND, sizeof SHARED_SEND - 1))) || s->is_ext_entry ? "" : "static ";
   /* An instance method of a never-instantiated class has had its poly-dispatch
      arm dropped (compute_instantiated) and -- no instance ever existing -- has
      no direct call site either, so it is emitted but unreferenced. Mark it
@@ -20016,6 +20021,8 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   int nmem = ci->is_struct && !exc && ci->ary_root <= 0 && !ranked && ci->nmembers <= niv ? ci->nmembers : -1;
   for (int j = 0; j < nmem && nmem >= 0; j++) if (!comp_ivar_on(ci, j, IVS_INST)) nmem = -1;
   if (nmem >= 0) flags |= 32 | (ci->is_data ? 64 : 0);
+  /* its objects keep names it does not declare in a table of their own */
+  if (ci->computed_ivar_set && !ci->is_value_type && !ci->is_data) flags |= 128;
   buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { ", i);
   if (comp_class_anonymous(c, i)) buf_printf(b, "NULL, &sp_class_assigned_name_%d, ", i);
   else if (marshal_nameless(c, i)) buf_puts(b, "NULL, NULL, ");
@@ -20091,6 +20098,17 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "  }\n"
     "  return o;\n"
     "}\n", SP_IVAR_UNSET_MARK);
+  /* the names in the object's table (sp_bivar_tbl_pairs), each after as many of the declared ivars as were set when it
+     was: those at pos, or past the npos declared ones */
+  int table = comp_any_computed_ivar_set(c);
+  if (table) buf_puts(b,
+    "static void sp_mar_w_table(sp_mar_buf *b, sp_PolyArray *a, sp_int pos, sp_int npos) {\n"
+    "  for (sp_int i = 0; a && i + 2 < a->len; i += 3) {\n"
+    "    sp_int cut = sp_PolyArray_get(a, i + 2).v.i;\n"
+    "    if (pos >= 0 ? cut != pos : cut >= 0 && cut < npos) continue;\n"
+    "    sp_mar_sym(b, sp_sym_to_s((sp_sym)sp_PolyArray_get(a, i).v.i)); sp_mar_w(b, sp_PolyArray_get(a, i + 1));\n"
+    "  }\n"
+    "}\n");
   buf_printf(b,
     "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {\n"
     "  if (sp_mar_user_dump(b, cls_id, p)) return 1;\n"
@@ -20109,6 +20127,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "  int _ixv[d->niv > 0 ? d->niv : 1]; sp_int _niv = 0;\n"
     "  if (d->flags & SP_MARC_RANKED) _niv = d->order(p, _ixv);\n"
     "  else for (int j = 0; j < d->niv; j++) _niv += sp_mar_iv_set(&d->ivs[j], o);\n"
+    "%s"
     /* an Array, Hash or String subclass instance (#7449) is written as
        CRuby writes it (sp_mar_w_bsub): `C`, its class, its builtin's body
        (a String's bytes, then its encoding as an ivar), and its ivars after
@@ -20117,7 +20136,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     /* a Struct or Data: `S`, the class, each member's name and value (nil for one not set), under `I` with
        the instance variables that are not members where it has any set */
     "  if (d->flags & SP_MARC_REC) {\n"
-    "    sp_int _nx = 0;\n"
+    "    sp_int _nx = %s;\n"
     "    for (int j = d->nmem; j < d->niv; j++) _nx += sp_mar_iv_set(&d->ivs[j], o);\n"
     "    if (_nx) sp_mar_b(b, 'I');\n"
     "    sp_mar_b(b, 'S'); sp_mar_sym(b, nm); sp_mar_long(b, d->nmem);\n"
@@ -20130,25 +20149,28 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "      sp_mar_long(b, _nx);\n"
     "      for (int j = d->nmem; j < d->niv; j++) {\n"
     "        const sp_mar_iv *v = &d->ivs[j];\n"
-    "        if (sp_mar_iv_set(v, o)) { sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
+    "        if (sp_mar_iv_set(v, o)) {%s sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
     "      }\n"
+    "%s"
     "    }\n"
     "    return 1;\n"
     "  }\n"
     "  if (d->flags & SP_MARC_ARY)\n"
-    "    sp_mar_w_bsub(b, nm, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid), _niv);\n"
-    "  else if (d->flags & SP_MARC_EXC) sp_mar_w_exc_head(b, nm, p, _niv);\n"
-    "  else { sp_mar_b(b, 'o'); sp_mar_sym(b, nm); sp_mar_long(b, _niv); }\n"
+    "    sp_mar_w_bsub(b, nm, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid), _niv%s);\n"
+    "  else if (d->flags & SP_MARC_EXC) sp_mar_w_exc_head(b, nm, p, _niv%s);\n"
+    "  else { sp_mar_b(b, 'o'); sp_mar_sym(b, nm); sp_mar_long(b, _niv%s); }\n"
     "  if (d->flags & SP_MARC_RANKED)\n"
     "    for (sp_int k = 0; k < _niv; k++) {\n"
     "      const sp_mar_iv *v = &d->ivs[_ixv[k]];\n"
+    "%s"
     "      sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o));\n"
     "    }\n"
     "  else\n"
     "    for (int jj = 0; jj < d->niv; jj++) {\n"
     "      const sp_mar_iv *v = &d->ivs[d->ord ? d->ord[jj] : jj];\n"
-    "      if (sp_mar_iv_set(v, o)) { sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
+    "      if (sp_mar_iv_set(v, o)) {%s sp_mar_sym(b, sp_mar_pool + v->name); sp_mar_w(b, sp_mar_iv_box(v, o)); }\n"
     "    }\n"
+    "%s"
     /* (a Time subclass instance's Time ivars come after its own, sp_mar_w_bsub_end) */
     "%s"
     "  return 1;\n"
@@ -20158,12 +20180,22 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     any_anon ? (c->has_anonymous_classes
                 ? "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_display((sp_Class){cls_id})));\n"
                 : "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_to_s((sp_Class){cls_id})));\n") : "",
+    table ? "  sp_SymPolyHash *_tb = d->flags & SP_MARC_TABLE ? (sp_SymPolyHash *)sp_ivtbl_get(p) : NULL;\n"
+            "  sp_PolyArray *_ta = _tb ? sp_bivar_tbl_pairs(_tb) : NULL; SP_GC_ROOT(_ta);\n"
+            "  sp_int _nt = _ta ? _ta->len / 3 : 0, _nw = 0;\n" : "",
+    table ? "_nt" : "0",
+    table ? " sp_mar_w_table(b, _ta, _nw++, 0);" : "",
+    table ? "      sp_mar_w_table(b, _ta, -1, _nw);\n" : "",
+    table ? " + _nt" : "", table ? " + _nt" : "", table ? " + _nt" : "",
+    table ? "      sp_mar_w_table(b, _ta, _nw++, 0);\n" : "",
+    table ? " sp_mar_w_table(b, _ta, _nw++, 0);" : "",
+    table ? "  sp_mar_w_table(b, _ta, -1, _nw);\n" : "",
     program_has_timesub(c) ? "  if (d->flags & SP_MARC_ARY)\n"
                              "    sp_mar_w_bsub_end(b, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid));\n" : "");
   buf_printf(b,
     "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv_boxed, int *ok) {\n"
     "  sp_PolyArray *iv = (sp_PolyArray *)iv_boxed.v.p;\n"
-    "  *ok = 1; (void)iv;\n"
+    "  int beside = *ok == SP_MAR_BESIDE; *ok = 1; (void)iv;\n"
     /* the first class of the name: the leftmost of the sorted names, unless
        an anonymous class ahead of it is assigned the name now */
     "  int found = -1, lo = 0, hi = %d;\n"
@@ -20198,14 +20230,17 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "      if (strcmp(nm, mn)) sp_raise_cls(\"TypeError\", sp_sprintf(\"struct %%s not compatible (:%%s for :%%s)\", name, nm, mn));\n"
     "    }\n"
     "  }\n"
-    "  if (d->niv > 0)\n"
+    "  if (d->niv > 0%s)\n"
     "    for (sp_int k = 0; k + 1 < iv->len; k += 2) {\n"
     "      const char *nm = sp_sym_to_s((sp_sym)sp_PolyArray_get(iv, k).v.i);\n"
     "      sp_RbVal val = sp_PolyArray_get(iv, k + 1);\n"
-    "      for (int j = 0; j < d->niv; j++) {\n"
+    "      int j = 0;\n"
+    "      for (; j < d->niv; j++) {\n"
     "        const sp_mar_iv *v = &d->ivs[j];\n"
-    /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it) */
-    "        if (strcmp(nm, sp_mar_pool + v->name) && !(j < d->nmem && !strcmp(nm, sp_mar_pool + v->name + 1))) continue;\n"
+    /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it. An
+       instance variable beside the record is never a member's, also where it has the name of one) */
+    "        if (j < d->nmem ? beside || (strcmp(nm, sp_mar_pool + v->name) && strcmp(nm, sp_mar_pool + v->name + 1))\n"
+    "                        : strcmp(nm, sp_mar_pool + v->name)) continue;\n"
     "%s"
     "        if (v->obj) *(void **)(o + v->off) = val.tag == SP_TAG_OBJ ? val.v.p : NULL;\n"
     "        else sp_mar_ux[v->arg](o + v->off, val);\n"
@@ -20216,13 +20251,18 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "%s"
     "        break;\n"
     "      }\n"
+    "%s"
     "    }\n"
     "  if (d->flags & SP_MARC_DATA) sp_gc_freeze(p);\n"
     "  return d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid);\n"
     "}\n",
-    nn, nn, nanon, anon_load, oarr_load,
+    nn, nn, nanon, anon_load, table ? " || (d->flags & SP_MARC_TABLE)" : "", oarr_load,
     any_rank ? "        else if (v->mark == 2) sp_ivar_rank((sp_ivrank *)(o + v->setoff), (sp_ivrank *)(o + d->ordoff), "
-               "sp_ivar_renumber, (int)*(sp_int *)(o + d->clsoff), p);\n" : "");
+               "sp_ivar_renumber, (int)*(sp_int *)(o + d->clsoff), p);\n" : "",
+    /* a name the class does not declare */
+    table ? "      if (j == d->niv && nm[0] == '@' && (d->flags & SP_MARC_TABLE))\n"
+            "        sp_bivar_set(d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid),\n"
+            "                     (sp_sym)sp_PolyArray_get(iv, k).v.i, val);\n" : "");
 }
 /* A class or module value in a Marshal stream is its name (`c`, or `m` for a
    module): sp_marshal_v.cls_name writes it, from the class tables the
@@ -20386,7 +20426,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
     "  int clsoff, ordoff, boxid; const sp_mar_iv *ivs; const unsigned short *ord;\n"
     "  int (*order)(void *, int *); int idoff; void *(*alloc)(void); sp_pool_ref pool; } sp_mar_cls;\n"
     "enum { SP_MARC_LOAD = 1, SP_MARC_EXC = 2, SP_MARC_ARY = 4, SP_MARC_RANKED = 8, SP_MARC_SGRAISE = 16,\n"
-    "       SP_MARC_REC = 32, SP_MARC_DATA = 64 };\n");
+    "       SP_MARC_REC = 32, SP_MARC_DATA = 64, SP_MARC_TABLE = 128 };\n");
   MarRows R; memset(&R, 0, sizeof R);
   Buf rows; memset(&rows, 0, sizeof rows);
   unsigned char *has = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1),

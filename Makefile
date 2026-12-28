@@ -872,7 +872,7 @@ lib/pch/.written: $(SPINEL) $(SP_RT_LIB) $(RT_HDRS)
 	@rm -rf lib/pch
 	@$(SPINEL) --write-pch -e '' && touch $@ || rm -rf lib/pch
 
-RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_open_eq sp_array sp_str sp_str_cold sp_str_crypt sp_str_mb sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_dsend sp_core_methods sp_transcode sp_econv sp_io_enc sp_io_opts sp_transcode_ja sp_transcode_ko sp_transcode_zh_cn sp_transcode_zh_tw sp_transcode_mac sp_transcode_all
+RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_open_eq sp_constget sp_array sp_str sp_str_cold sp_str_crypt sp_str_mb sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_dsend sp_core_methods sp_transcode sp_econv sp_io_enc sp_io_opts sp_transcode_ja sp_transcode_ko sp_transcode_zh_cn sp_transcode_zh_tw sp_transcode_mac sp_transcode_all
 
 # Opt-in runtime for carried C extensions. The regular archive has no hook
 # branches or extension state, preserving its instruction stream.
@@ -2003,7 +2003,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/allocate_ivar_set_run_unset_ivar.rb -c --no-line-map -o "$$tmp/aisr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (allocate_ivar_set_run_unset_ivar: -c)"; ok=0; }; \
 	awk '/^struct sp_Flag_s \{/,/^\}/' "$$tmp/aisr.c" | grep -Fq 'sp_bool iv_on;' && awk '/^struct sp_Leaf_s \{/,/^\}/' "$$tmp/aisr.c" | grep -Fq 'sp_sym iv_tag_class;' || { echo "infer-test: FAIL (a run of instance_variable_set right after allocate, with Symbol names, boxed the ivars it sets as if they were left unset)"; ok=0; }; \
 	$(SPINEL) packages/date/test/datetime_and_time.rb -c --no-line-map -o "$$tmp/dtt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (datetime_and_time: -c)"; ok=0; }; \
-	[ "$$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv_(jd|start|of|hour|min|sec);/ { print $$1 }' "$$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv____sp_(jd|start|of|hour|min|sec);/ { print $$1 }' "$$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; }; \
 	$(SPINEL) test/object_array_push_element_read.rb -c --no-line-map -o "$$tmp/oap.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (object_array_push_element_read: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Node|Ring|Bin)_s \{/ { c = $$2 } c && /iv_(links|members|items)/ { print c, $$1; c = "" }' "$$tmp/oap.c" | tr '\n' ' ')" = "sp_Node_s sp_PtrArray sp_Ring_s sp_PtrArray sp_Bin_s sp_PolyArray " ] || { echo "infer-test: FAIL (an element read of an Array of one class stored into another gave it no class, or one of a mixed Array narrowed it)"; ok=0; }; \
 	$(SPINEL) test/ptr_array_push_poly_value.rb -c --no-line-map -o "$$tmp/pap.c" >/dev/null 2>&1 && $(SPINEL) test/ptr_array_push_poly_foreign_value.rb -c --no-line-map -o "$$tmp/paf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ptr_array_push_poly_value, ptr_array_push_poly_foreign_value: -c)"; ok=0; }; \
@@ -3302,12 +3302,16 @@ gate-props: thread-exit-status-test
 # optcarrot when `make optcarrot` has fetched it, and the programs the
 # corpus showed differing with one setter's count taken out. A local's type
 # uncounted differs in the first eight, a method's return type in the two
-# after them, a node's type in route_object_ivar.rb.
+# after them, a node's type in route_object_ivar.rb. The last four differ
+# where a reader does not note an owner of what it read: the class an Array
+# subclass's kind is on, the to_json methods of a boxed receiver, the node
+# that holds the one asked.
 IMEMO_SHADOW_PROGRAMS = test/proc_curry_arity_arg.rb test/issue_3071.rb \
   test/string_receiver_snapshot_copy.rb test/issue_3069.rb test/to_set_forms.rb \
   test/enumerator_produce_pair.rb test/issue_3174.rb test/set_comparator_block.rb \
   test/builtin_singleton_alias_user.rb test/kw_only_positional_hash_sym_local.rb \
-  test/route_object_ivar.rb
+  test/route_object_ivar.rb test/array_subclass_boxed.rb test/builtin_subclass_alias.rb \
+  packages/json/test/json_dump_hook_limit.rb test/interp_reopened_array_hash_range_nil_to_s.rb
 imemo-shadow-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-imemo.XXXXXX); ok=1; \
 	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \

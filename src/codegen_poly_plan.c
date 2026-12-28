@@ -3280,6 +3280,29 @@ void poly_specials_n_splat(Compiler *c, const int *argv, PolySpecialsN *s, int *
 static void emit_poly_temp_boxed(Compiler *c, const PolyTemps *T, int a, const char *tn, Buf *b) {
   emit_boxed_repr(c, repr_rendered(c, T->atmp_ty[a], T->atmp_h && T->atmp_h[a]), tn, b);
 }
+/* The miss of a `fetch` on a Hash found through the poly value switch: the
+   caller's default (fetch(k, dflt)) or a KeyError raise (fetch(k)), coerced
+   to the dispatch's result temp (poly, or the scalar `trt`). The default's
+   temp is boxed by the type it was declared with, as the switch's default
+   arm does: a default with no type of its own (an empty `[]` or `{}`) is held
+   boxed already, and boxing it again by the node's type ran it for effect
+   and answered nil. The key the error names is its temp too: the argument
+   ran once already. (A plain read is read again, which keeps the object.) */
+static void emit_poly_fetch_absent(Compiler *c, const PolyTemps *T, TyKind trt, Buf *b) {
+  char tn[32];
+  if (T->argc == 2) {
+    snprintf(tn, sizeof tn, "_t%d", T->atmp[1]);
+    if (T->ret == TY_POLY) emit_poly_temp_boxed(c, T, 1, tn, b);
+    else buf_puts(b, tn);
+    return;
+  }
+  snprintf(tn, sizeof tn, "_t%d", T->atmp[0]);
+  buf_printf(b, "(sp_exc_stage_recv(_t%d), ", T->tv);
+  emit_key_not_found_open(c, T->argv[0], b);
+  if (subtree_is_pure_read(c, T->argv[0])) emit_boxed(c, T->argv[0], b);
+  else emit_poly_temp_boxed(c, T, 0, tn, b);
+  buf_printf(b, "), %s)", T->ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));
+}
 static void str_aset_store_text(Compiler *c, const PolyTemps *T, const char *rv, Buf *out) {
   TyKind vty = T->atmp_ty[1], kty = T->atmp_ty[0];
   char k0[48], v0[24];
@@ -4794,7 +4817,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (ret == TY_POLY && ty_hash_val(ht) == TY_INT) buf_printf(b, "sp_box_oint(sp_%sHash_vget(%s, %s))", hn, hx, strarg);
       else if (ret == TY_POLY) emit_hash_val_box_text(c, ht, hx, strarg, b); else buf_puts(b, getx);
       buf_puts(b, " : ");
-      if (is_fetch) emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, trt, b);
+      if (is_fetch) emit_poly_fetch_absent(c, T, trt, b);
       else buf_puts(b, ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));
       buf_puts(b, "; break;");
     }
@@ -4817,7 +4840,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (is_fetch) buf_printf(b, "%s ? ", hx);
       if (ret == TY_POLY) buf_puts(b, getx);
       else emit_unbox_text(c, trt, getx, b);
-      if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, trt, b); }
+      if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, T, trt, b); }
       buf_puts(b, "; break;");
     }
   }
@@ -4841,7 +4864,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     else buf_printf(b, "sp_poly_to_i(%s)", getx);
     if (is_fetch) {
       buf_puts(b, " : ");
-      emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, trt, b);
+      emit_poly_fetch_absent(c, T, trt, b);
     }
     buf_puts(b, "; break;");
     /* a symbol key against generic poly-keyed storage: an empty `{}`
@@ -4855,7 +4878,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (is_fetch) buf_printf(b, "%s ? ", hx2);
       if (ret == TY_POLY) buf_puts(b, getx2);
       else emit_unbox_text(c, trt, getx2, b);
-      if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, trt, b); }
+      if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, T, trt, b); }
       buf_puts(b, "; break;");
     }
   }
@@ -4887,7 +4910,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     if (is_fetch) buf_printf(b, "%s ? ", hx);
     if (ret == TY_POLY) buf_puts(b, gx);
     else emit_unbox_text(c, ptrt, gx, b);
-    if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, argc, atmp, argc == 2 ? atmp_ty[1] : TY_UNKNOWN, argc == 2 && T->atmp_h && T->atmp_h[1], argv[0], ret, ptrt, b); }
+    if (is_fetch) { buf_puts(b, " : "); emit_poly_fetch_absent(c, T, ptrt, b); }
     buf_puts(b, "; break;");
   }
   /* eql?/equal?/is_a?/kind_of?/instance_of? on a builtin-scalar (or

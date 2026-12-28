@@ -1,0 +1,310 @@
+[1, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[2, "two", true, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, 1, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[true, false, false, false, false, false, false, false, false, false]
+[true, true, true, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, true, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[false, false, false, false, false, false, false, false, false, false]
+[[nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [5, true], [nil, false]]
+[[nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [1, true]]
+[[nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false]]
+[[nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false], [nil, false]]
+[:@a]
+[:@a, :@b, :@flag]
+[]
+[]
+[]
+[:@code]
+[]
+[]
+[]
+[]
+[]
+[]
+[]
+[]
+[]
+- Base
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Sub
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Empty
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Rec
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Val
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+"FrozenError: can't modify frozen Val: #<data Val q=1>"
+[]
+- Oops
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- List
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Table
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Own
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Object
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Array
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Hash
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- RuntimeError
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Comparable
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+- Integer
+[["@a", 1], ["@a", 1], true]
+[[:@b, 1], [:@b, 1], true]
+[["@flag", 1], ["@flag", 1], true]
+[[:@code, 1], [:@code, 1], true]
+[["@title", 1], ["@title", 1], true]
+[[:@note, 1], [:@note, 1], true]
+[["@m", 1], ["@m", 1], true]
+[[:@new_name, 1], [:@new_name, 1], true]
+[["@level", 1], ["@level", 1], true]
+[[:@count, 1], [:@count, 1], true]
+[:@a, :@b, :@code, :@count, :@flag, :@level, :@m, :@new_name, :@note, :@title]
+["text", "text", "text"]
+[2.5, 2.5, 2.5]
+[nil, nil, nil]
+[[1], [1], [1]]
+[100000000000000000000, 100000000000000000000, 100000000000000000000]
+[:sym, :sym, :sym]
+5
+1
+[:@note]
+#<struct Rec m=1, n=2>
+1
+:beside
+#<struct Rec m=1, n=2>
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen Integer: 1"
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen Float: 2.5"
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen NilClass: nil"
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen TrueClass: true"
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen Symbol: :sym"
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen Integer: 100000000000000000000"
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen Range: 1..2"
+[[nil, false], [nil, false]]
+[]
+"FrozenError: can't modify frozen String: \"lit\""
+["a", "NameError: 'a' is not allowed as an instance variable name", "NameError: 'a' is not allowed as an instance variable name", "NameError: 'a' is not allowed as an instance variable name"]
+[:b, "NameError: 'b' is not allowed as an instance variable name", "NameError: 'b' is not allowed as an instance variable name", "NameError: 'b' is not allowed as an instance variable name"]
+["@", "NameError: '@' is not allowed as an instance variable name", "NameError: '@' is not allowed as an instance variable name", "NameError: '@' is not allowed as an instance variable name"]
+["@1", "NameError: '@1' is not allowed as an instance variable name", "NameError: '@1' is not allowed as an instance variable name", "NameError: '@1' is not allowed as an instance variable name"]
+["@@x", "NameError: '@@x' is not allowed as an instance variable name", "NameError: '@@x' is not allowed as an instance variable name", "NameError: '@@x' is not allowed as an instance variable name"]
+["", "NameError: '' is not allowed as an instance variable name", "NameError: '' is not allowed as an instance variable name", "NameError: '' is not allowed as an instance variable name"]
+["@a b", "NameError: '@a b' is not allowed as an instance variable name", "NameError: '@a b' is not allowed as an instance variable name", "NameError: '@a b' is not allowed as an instance variable name"]
+["@a-b", "NameError: '@a-b' is not allowed as an instance variable name", "NameError: '@a-b' is not allowed as an instance variable name", "NameError: '@a-b' is not allowed as an instance variable name"]
+[:@é, nil, false, 1]
+["@A1_", nil, false, 1]
+[nil, "TypeError: nil is not a symbol nor a string", "TypeError: nil is not a symbol nor a string", "TypeError: nil is not a symbol nor a string"]
+[1, "TypeError: 1 is not a symbol nor a string", "TypeError: 1 is not a symbol nor a string", "TypeError: 1 is not a symbol nor a string"]
+[[1], "TypeError: [1] is not a symbol nor a string", "TypeError: [1] is not a symbol nor a string", "TypeError: [1] is not a symbol nor a string"]
+:b
+1
+3
+["@z", "3"]
+[:@a, :@é, :@A1_, :@z]
+"NameError: 'bad' is not allowed as an instance variable name"
+3
+"FrozenError: can't modify frozen Base"
+false
+"FrozenError: can't modify frozen Sub"
+false
+"FrozenError: can't modify frozen Empty"
+false
+"FrozenError: can't modify frozen Rec"
+false
+"FrozenError: can't modify frozen Oops"
+false
+"FrozenError: can't modify frozen List: [1, 2]"
+false
+"FrozenError: can't modify frozen Table: {}"
+false
+"FrozenError: can't modify frozen Own"
+false
+"FrozenError: can't modify frozen Object"
+false
+"FrozenError: can't modify frozen Array: [1, 2]"
+false
+"FrozenError: can't modify frozen Hash: {a: 1}"
+false
+"FrozenError: can't modify frozen RuntimeError"
+false

@@ -6988,6 +6988,7 @@ static int cf_ivars_reflected(CF *f, int cls) {
    object's own, which a reflection reaches only from a method every class object runs: Object's, BasicObject's,
    Module's or Class's. */
 static int cf_ivars_reflected_at(CF *f, int v) {
+  if (ivar_compiler_private(nt_str(f->nt, v, "name"))) return 0;   /* (no reflection reaches the compiler's own) */
   if (f->all_ivars) return 1;
   if (!f->ivr_cls) return 0;
   const Scope *s = comp_scope_of(f->c, v);

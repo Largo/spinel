@@ -1294,7 +1294,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
           sp_marshal_v.arr_push(siv, sp_mar_r0(r));
           sp_marshal_v.arr_push(siv, sp_mar_r(r));
         }
-        int ok = 0;
+        int ok = SP_MAR_BESIDE;
         if (nivar) sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok);
         return inner;
       }

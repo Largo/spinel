@@ -437,8 +437,11 @@ static void sp_src_file_free(SpSrcFile *f) {
    library carries it where a feature Spinel does not compile (sqlite3's
    create_aggregate builds a class per call) must not keep a program that
    never calls it from building. The paths are kept until the node table
-   takes its file table (sp_defer_paths_mark). */
+   takes its file table (sp_file_marks_put). */
 static char **sp_defer_paths; static int sp_defer_npaths, sp_defer_cappaths;
+/* The files with a `# spinel: private-ivars` magic comment, kept as those
+   are (nt_put_file_private_ivars). */
+static char **sp_private_paths; static int sp_private_npaths, sp_private_cappaths;
 static char **sp_file_table; static int sp_file_count;   /* (defined with the map builder below) */
 /* A file id the table holds twice under one path (sp_intern_display_file)
    says which of the two defers: 0 = its path decides, 1 = no, 2 = yes. */
@@ -455,28 +458,39 @@ static bool sp_magic_comment_is(const pm_magic_comment_t *mc, const char *key, c
   }
   return true;
 }
-static void sp_src_file_note_defers(const SpSrcFile *f) {
+static void sp_src_file_note_marks(const SpSrcFile *f) {
+  const char *name = f->shown ? f->shown : f->path;   /* (the file table's name for it) */
+  int defers = 0, private_ivars = 0;
   for (const pm_list_node_t *n = f->parser.magic_comment_list.head; n; n = n->next) {
-    if (!sp_magic_comment_is((const pm_magic_comment_t *)n, "spinel", "defer-refusals")) continue;
+    const pm_magic_comment_t *mc = (const pm_magic_comment_t *)n;
+    defers |= sp_magic_comment_is(mc, "spinel", "defer-refusals");
+    private_ivars |= sp_magic_comment_is(mc, "spinel", "private-ivars");
+  }
+  if (defers) {
     SP_VEC_ENSURE(sp_defer_paths, sp_defer_cappaths, sp_defer_npaths + 1, 8);
-    sp_defer_paths[sp_defer_npaths++] = sp_xstrdup(f->shown ? f->shown : f->path);   /* (the file table's name for it) */
-    return;
+    sp_defer_paths[sp_defer_npaths++] = sp_xstrdup(name);
+  }
+  if (private_ivars) {
+    SP_VEC_ENSURE(sp_private_paths, sp_private_cappaths, sp_private_npaths + 1, 8);
+    sp_private_paths[sp_private_npaths++] = sp_xstrdup(name);
   }
 }
-static int sp_path_defers(const char *path) {
-  for (int k = 0; k < sp_defer_npaths; k++)
-    if (path && strcmp(path, sp_defer_paths[k]) == 0) return 1;
+static int sp_path_listed(const char *path, char **paths, int n) {
+  for (int k = 0; k < n; k++)
+    if (path && strcmp(path, paths[k]) == 0) return 1;
   return 0;
 }
 /* Does file id i defer its refusals: as its own path says, unless the id was
    made for a marker's name (sp_intern_display_file) and says it itself. */
 static int sp_file_id_defers(int i) {
   if (sp_file_defer_force && sp_file_defer_force[i]) return sp_file_defer_force[i] == 2;
-  return sp_path_defers(sp_file_table[i]);
+  return sp_path_listed(sp_file_table[i], sp_defer_paths, sp_defer_npaths);
 }
-static void sp_defer_paths_mark(NodeTable *nt) {
-  for (int i = 0; i < sp_file_count; i++)
+static void sp_file_marks_put(NodeTable *nt) {
+  for (int i = 0; i < sp_file_count; i++) {
     if (sp_file_id_defers(i)) nt_put_file_defers(nt, i);
+    if (sp_path_listed(sp_file_table[i], sp_private_paths, sp_private_npaths)) nt_put_file_private_ivars(nt, i);
+  }
 }
 
 /* The frozen_string_literal flag of the file's literals: 1, in every file.
@@ -7386,7 +7400,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
     r->read = 1;
   }
   if (f && sp_load_tier(g, f) == SP_LIB_NONE) r->src.shown = sp_shown_path(path, source_file);   /* (the entry is named as given) */
-  sp_src_file_note_defers(&r->src);
+  sp_src_file_note_marks(&r->src);
   sp_src_file_warn_encoding(&r->src);
   if (r->src.parser.error_list.size) {
     sp_report_parse_errors(&r->src.parser, r->src.shown ? r->src.shown : path);
@@ -9503,7 +9517,7 @@ static int sp_au_unnamed(const SpLoadGraph *g, const SpAuNamed *a, int e, const 
   return 1;
 }
 /* A library's `rescue LoadError` loads its pure Ruby stand-in where its extension is missing. Where the program has the
-   extension, a file that only such a rescue loads defers its refusals, as the magic comment has it (sp_src_file_note_defers):
+   extension, a file that only such a rescue loads defers its refusals, as the magic comment has it (sp_src_file_note_marks):
    what Spinel does not compile there raises if it ever runs. So does a file only autoloads load, of constants the program
    does not name (sp_au_unnamed), and a failure of its load is none of the program's. */
 static void sp_load_fallbacks(SpLoadGraph *g) {
@@ -9654,7 +9668,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   else {
     nt_put_source_file(nt, source_file);
     for (int i = 0; i < sp_file_count; i++) nt_put_file(nt, i, sp_file_table[i]);
-    sp_defer_paths_mark(nt);
+    sp_file_marks_put(nt);
     sp_file_tiers_mark(nt);
     nt->file_roots = calloc((size_t)g.nfile, sizeof(int));
     if (!nt->file_roots) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }

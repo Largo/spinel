@@ -9359,6 +9359,36 @@ sp_PolyArray *sp_errno_constants(void);
    0 for a name Errno has no constant of */
 int sp_errno_const_class(const char *n, sp_Class *out);
 
+/* The constants of a program that asks a class or module only the run gives
+   for one by a name only the run gives (`mod.const_get(name)`): what the
+   generated unit writes once, for lib/sp_constget.c to search. */
+enum {
+  SP_CONST_VALUE,        /* a value: `read` answers it */
+  SP_CONST_CLASS,        /* class or module `cls` of the program */
+  SP_CONST_KNOWN,        /* a builtin's name const_defined? alone answers */
+  SP_CONST_KNOWN_CLASS   /* ...that is a class or module, of id `cls` */
+};
+typedef struct { const char *name; sp_Class owner; int how, cls; } sp_ConstRow;
+typedef struct {
+  const sp_ConstRow *rows;   /* a row for each class or module that holds a constant of the name, in strcmp order */
+  int n;
+  int (*set)(int row);       /* has the write or the header that makes it run, and no remove_const since? */
+  sp_RbVal (*read)(int row);
+  int (*builtin)(sp_Class k, const char *name, int inherit, int def, sp_RbVal *out);   /* a builtin's own constants */
+  sp_bool (*eq)(sp_Class, sp_Class);
+  int (*le)(sp_Class, sp_Class);
+  int (*is_module)(sp_Class);
+  sp_PolyArray *(*ancestors)(sp_Class);
+} sp_ConstTable;
+/* recv.const_get(name, inherit): NameError when there is none, and
+   NoMethodError when recv is no class or module */
+sp_RbVal sp_const_get_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int inherit);
+/* The same for a program with a const_missing: 0 when recv has none under a
+   single name. A path's miss raises. */
+int sp_const_find_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int inherit, sp_RbVal *out);
+sp_bool sp_const_defined_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int inherit);
+sp_bool sp_const_name_ok(sp_RbVal name);
+
 sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s);
 /* A String Range emitter's Array of members or ends reached through a boxed
    receiver (minmax): a Range of Symbols answers Symbols */

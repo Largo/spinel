@@ -68,7 +68,11 @@ enum { OBS_SEEN = 1, OBS_INSPECT = 2, OBS_DUMP = 4, OBS_LIST = 8, OBS_ORDER = OB
 typedef struct {
   unsigned long ty_edits;
   unsigned long view_ty_edits; /* subset of ty_edits from balanced view_open/view_close */
-  unsigned long *scope_ver, *class_ver, global_ver;
+  /* A scope's version, three times (indexed by COMP_SV_*): as of its last
+     write of any kind; as of the last that was no node's first type given by
+     infer_type (comp_touch_derived); as of the last that was no node's type
+     given by it at all. */
+  unsigned long *scope_vers[3], *class_ver, global_ver;
   int scope_ver_cap, class_ver_cap;
   int *touch_count, *lv_touch_count;
   int *touch_log;
@@ -87,7 +91,8 @@ extern CompVerState g_cver;
 #define comp_ty_edits          (g_cver.ty_edits)
 #define comp_view_ty_edits     (g_cver.view_ty_edits)
 static inline unsigned long comp_settled_ty_edits(void) { return comp_ty_edits - comp_view_ty_edits; }
-#define comp_scope_ver         (g_cver.scope_ver)
+enum { COMP_SV_ALL, COMP_SV_TYPED, COMP_SV_SLOTS, COMP_SV_N };
+#define comp_scope_ver         (g_cver.scope_vers[COMP_SV_ALL])
 #define comp_class_ver         (g_cver.class_ver)
 #define comp_global_ver        (g_cver.global_ver)
 #define comp_scope_ver_cap     (g_cver.scope_ver_cap)
@@ -108,7 +113,23 @@ static inline void comp_touch_global_r(int why) {
 }
 static inline void comp_touch_global(void) { comp_touch_global_r(0); }
 static inline void comp_touch_scope(int idx) {
-  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_owner_moves++; comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
+  if (idx >= 0 && idx < comp_scope_ver_cap) {
+    comp_owner_moves++; comp_ty_edits++;
+    for (int v = 0; v < COMP_SV_N; v++) g_cver.scope_vers[v][idx] = comp_ty_edits;
+    comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++;
+  }
+  else comp_touch_global();
+}
+/* The write of a node's type infer_type derived and its memo keeps with the
+   answer (first: the node had none): what read no such type stands, and
+   where it is the first, so does what read others' (imemo_dep_ntype) */
+static inline void comp_touch_derived(int idx, int first) {
+  if (idx >= 0 && idx < comp_scope_ver_cap) {
+    comp_owner_moves++; comp_ty_edits++;
+    comp_scope_ver[idx] = comp_ty_edits;
+    if (!first) g_cver.scope_vers[COMP_SV_TYPED][idx] = comp_ty_edits;
+    comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++;
+  }
   else comp_touch_global();
 }
 static inline void comp_touch_class(int idx) {
@@ -118,7 +139,13 @@ static inline void comp_touch_class(int idx) {
 extern int imemo_dep_on;   /* an inference that records what it reads is open */
 #define IMEMO_STEP_DEPS 512   /* the owners a step (imemo_step_open) lists, at most */
 #define IMEMO_DEPS_MAX 16   /* the owners one kept answer lists; more leave it program-wide */
+/* scope idx's slots and marks (its locals, its return, its nodes' marks),
+   and the settled types of its nodes, which comp_ntype notes by itself */
 void imemo_dep_scope(int idx);
+/* (known: the node read had one) */
+void imemo_dep_ntype(int idx, int known);
+/* the answer holds outside a write round alone (g_infer_write_round) */
+void imemo_dep_unwritten(void);
 void imemo_dep_class(int idx);
 void imemo_dep_global(void);
 /* A record of the owners a whole step reads (a pass's work on one scope),
@@ -2017,6 +2044,7 @@ typedef struct {
   int later_consts;   /* the constants desugar_const_later_alias made (later_const) */
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
+  int cext_sets_named;  /* an extension sets an instance variable by an ID it computes (a CEXT_IVAR_SET_ID stub) */
   CextClass *cext_classes;
   int n_cext_classes;
 
@@ -2209,7 +2237,7 @@ typedef struct {
   /* an ivar of a builtin value can be written (desugar_builtin_ivars): a
      reflective read, list or copy of an Array, a Hash or a Random asks the
      runtime's map (sp_bivar_*), and the boxed set gains its builtin arm */
-  int ivar_remove_named_made;   /* codegen wrote sp_ivar_remove_named */
+  unsigned char ivar_named_made[5];   /* codegen wrote sp_ivar_get_named, _set_named, _defined_named, _remove_named, _names (IVN_*) */
   int bivar_table;
   /* per-arm facts (#7483, analyze_arm.c): a block's body typed under one
      arm's type for its first parameter, recorded once by the analysis */
@@ -2218,7 +2246,8 @@ typedef struct {
      (an_presence_observe, read by ivar_set_kind): PRES_UNMARKED, a write no
      emitter marks reaches one (`for @x in`, `rescue => @x`, a writer reached
      by its name); PRES_REMOVED, the program
-     removes one. pres_any: an instance_variable_set of a computed name
+     removes one; PRES_ASKED, a `defined?(@x)` asks of one of the compiler's
+     own (ivar_compiler_private). pres_any: an instance_variable_set of a computed name
      reaches every name; pres_dyn lists those calls (npres_dyn of them), for
      the classes each one's receiver can be (ivs_unmarked_write). pres_seen: a read of presence reaches some class
      (an_presence_class). pres_obs: per method scope, whether the code of
@@ -2632,7 +2661,8 @@ static inline void comp_scope_set_name(Compiler *c, int idx, char *owned_name, i
   c->scope_name_gen++;
   comp_touch_scope_shape(c, idx);
 }
-enum { PRES_UNMARKED = 1, PRES_REMOVED = 2 };
+enum { PRES_UNMARKED = 1, PRES_REMOVED = 2, PRES_ASKED = 4 };
+enum { IVN_GET, IVN_SET, IVN_DEFINED, IVN_REMOVE, IVN_NAMES };   /* Compiler.ivar_named_made */
 enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
 Compiler *comp_new(const NodeTable *nt);
@@ -2883,9 +2913,10 @@ void why_reset(SlotWhy *w);
 void why_value(SlotWhy *w, int node, int other, TyKind prev, TyKind then);
 int ty_degraded(TyKind t);   /* poly, or a container of poly */
 /* A send's arms whose classes that miss the name take its method_missing default (dsend_miss_defer): the names, one a
-   line, and the test of the classes, per set of classes */
-#define DSEND_MISS_MAX 4
-extern const char *const dsend_miss_names_key[DSEND_MISS_MAX], *const dsend_miss_test_key[DSEND_MISS_MAX];
+   line, and the test of the classes, per set of classes: the keys of set g on the send's node, DSEND_MISS_MAX sets at
+   most, taken in order (the first with no names key ends them) */
+#define DSEND_MISS_MAX 64
+const char *dsend_miss_names_key(int g), *dsend_miss_test_key(int g);
 extern int g_infer_round;    /* the fixpoint round in progress, for SlotWhy.round */
 LocalVar *scope_local_intern(Scope *s, const char *name);
 /* The name the program wrote for the slot lv, a parameter's (scope_add_param), a long one whole (nt_name_written) */
@@ -3253,6 +3284,14 @@ int        const_set_slot(Compiler *c, int call, const char *n, const char **key
 int        const_set_owner_to_check(Compiler *c, int call, const char *n, const char *key);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
+LocalVar *const_held(Compiler *c, int k, const char *name, int *cls);
+/* A row of the program's constants (const_rows): NAME, held by class or module `owner` (CG_OBJECT for Object, CG_NONE
+   for the builtin `of`): the value in `lv`, or class or module `cls`; neither for a builtin's name. */
+typedef struct { char *name; int owner; char *of; LocalVar *lv; int cls, seq; } ConstRow;
+int const_rows(Compiler *c, ConstRow **out);
+int const_get_of_c_name(Compiler *c, int id);
+int const_table_names(Compiler *c, const char ***out);
+void const_rows_free(ConstRow *v, int n);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);
@@ -3317,7 +3356,8 @@ int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
 int        const_initial_ok(const char *n);   /* an ASCII capital or a non-ASCII capital letter first, as a constant's name begins */
 int        ivar_name_ok(const char *n);   /* `@` and an identifier: a reflection call's literal name that is not one raises NameError */
-/* An ivar of the compiler's own namespace, `@__sp_...`, which a class builtins/ defines keeps its state in: no
+/* An ivar of the compiler's own namespace, `@__sp_...`, which a class builtins/ defines keeps its state in, or one of a
+   file with a `# spinel: private-ivars` magic comment, which gets such a name (an_private_ivar_names): no
    reflection of the program's sees it, as CRuby's builtin keeps that state out of any ivar. Before any pass reads
    them, every ivar node of such a name is renamed to `@<mark>__sp_...` (an_private_ivar_names), a name no Symbol of
    the program's spells as an ivar's (ivar_name_ok refuses it), so instance_variable_get/set/defined? never find it;
@@ -3959,6 +3999,8 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
     - for a report of what the analysis concluded. */
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
+  /* (the node's type is its scope's slot: noted for infer_type's memo) */
+  if (imemo_dep_on) imemo_dep_ntype(c->nscope[id], !c->ntype_view[id].active && c->ntype[id] != TY_UNKNOWN);
   return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
 }
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);
@@ -4015,6 +4057,20 @@ static inline TyKind comp_set_ntype(Compiler *c, int id, TyKind t) {
   if (*slot != t) { *slot = t; comp_touch_node(c, id); }
   return t;
 }
+/* ...the type infer_type's memo keeps as node id's answer. Every other
+   write of the slot moves the scope whole, so while the answer stands the
+   slot holds it, and an answer kept in its place leaves the slot as deriving
+   it again would. */
+static inline TyKind comp_set_ntype_derived(Compiler *c, int id, TyKind t) {
+  if (c->ntype_view[id].active || c->ntype[id] == t) return comp_set_ntype(c, id, t);
+#ifdef SP_EMIT_TRACE
+  emit_trace_fact(c, id, 't', (int)c->ntype[id], (int)t);
+#endif
+  int first = c->ntype[id] == TY_UNKNOWN;
+  ((TyKind *)c->ntype)[id] = t;
+  comp_touch_derived(c->nscope ? c->nscope[id] : -1, first);
+  return t;
+}
 static inline char comp_set_empty_arr_recv(Compiler *c, int id, char v) {
   if (c->empty_arr_recv[id] != v) { ((char *)c->empty_arr_recv)[id] = v; comp_touch_node(c, id); }
   return v;
@@ -4062,8 +4118,8 @@ int repr_value_obj(const Compiler *c, TyKind t);
 /* A node's type here (the other reader is comp_ntype_settled, above). */
 static inline TyKind comp_ntype(const Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
-  /* (the node's type is its scope's slot: noted for infer_type's memo) */
-  if (imemo_dep_on) imemo_dep_scope(comp_node_in(c, id) ? c->nscope[id] : -1);
+  /* (a yield site's type is the hook's; any other is noted below) */
+  if (imemo_dep_on && (sp_yield_site_type_hook || !comp_node_in(c, id))) imemo_dep_ntype(comp_node_in(c, id) ? c->nscope[id] : -1, 0);
   if (sp_yield_site_type_hook) {
     TyKind yt;
     if (sp_yield_site_type_hook(c, id, &yt)) return yt;

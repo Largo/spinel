@@ -2129,6 +2129,7 @@ int an_main_singleton_only(Compiler *c, const char *name) {
 static int an_to_json_answers_other(Compiler *c) {
   int n = 0, *named = comp_scopes_user_named(c, "to_json", &n), other = 0;
   for (int i = 0; i < n && !other; i++) {
+    IMEMO_DEP_SCOPE(named[i]);
     TyKind r = (TyKind)c->scopes[named[i]].ret;
     other = r != TY_STRING && r != TY_UNKNOWN;
   }

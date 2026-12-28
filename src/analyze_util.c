@@ -3976,6 +3976,17 @@ int const_owned_by_class(Compiler *c, int rk, const char *constname) {
   if (const_value_owned(c, rk, constname)) return 1;
   return class_nested_leaf(c, rk, constname) >= 0;
 }
+/* The constant NAME that class or module K (CG_OBJECT too) holds itself: its value's slot, or NULL, and in *CLS the
+   class or module of that name, or -1. Both where the program gives the name to a value and to a class. */
+LocalVar *const_held(Compiler *c, int k, const char *name, int *cls) {
+  int obj = k == CG_OBJECT || k == comp_core_class(c, CORE_OBJECT);
+  const char *key = const_value_owned_key(c, k, name);
+  LocalVar *lv = key ? comp_const(c, key) : NULL;
+  if (!lv && obj && const_name_resolves_top_level(c, name)) lv = comp_const(c, name);
+  *cls = class_nested_leaf(c, k, name);
+  if (*cls < 0 && obj) *cls = comp_class_at_ruby_path(c, name);
+  return lv && lv->type != TY_UNKNOWN ? lv : NULL;
+}
 /* The module a `recv.const_get` searches: a constant receiver's class, or
    for `self` the class or module whose method or body the call is in.
    Object, when no class of the program reopens it, is CG_OBJECT; a name
@@ -4136,6 +4147,24 @@ static int cg_builtin_member(Compiler *c, const char *rb, const char *cgn) {
   }
   return cg_object_tail_member(c, CG_NONE, cgn);
 }
+/* The program's reopenings of builtin classes and modules, by index: the
+   class table's names and the libraries loaded tell them, so the list stands
+   while the table holds the same classes, none was renamed
+   (comp_class_path_gen) and no feature was added. */
+static struct { const Compiler *c; int nclasses, feats, n, cap, *k; unsigned moves; } g_cg_reopens;
+static void cg_reopens_index(Compiler *c) {
+  int feats = sp_features_required_count();
+  if (g_cg_reopens.c == c && g_cg_reopens.nclasses == c->nclasses && g_cg_reopens.feats == feats &&
+      g_cg_reopens.moves == comp_class_path_gen()) return;
+  g_cg_reopens.n = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
+    SP_VEC_ENSURE(g_cg_reopens.k, g_cg_reopens.cap, g_cg_reopens.n + 1, 16);
+    g_cg_reopens.k[g_cg_reopens.n++] = k;
+  }
+  g_cg_reopens.c = c; g_cg_reopens.nclasses = c->nclasses; g_cg_reopens.feats = feats; g_cg_reopens.moves = comp_class_path_gen();
+}
 int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   if (rk == CG_NONE || const_name_resolves_top_level(c, cgn)) return 1;
   /* a top-level `include M` mixes M into Object, which every receiver
@@ -4147,10 +4176,10 @@ int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
      program's reopenings of its ancestors hold: Object.const_get(:N) does
      not find Comparable's N, nor Integer's Enumerable's */
   const char *rb = cg_recv_builtin_name(rk);
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *kn = c->classes[k].name;
-    if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
-    if (!cg_builtin_reaches(rb, kn)) continue;
+  cg_reopens_index(c);
+  for (int i = 0; i < g_cg_reopens.n; i++) {
+    int k = g_cg_reopens.k[i];
+    if (!cg_builtin_reaches(rb, c->classes[k].name)) continue;
     if (const_seen_by_class(c, k, cgn)) return 1;
   }
   /* a class of the table declared under a builtin by its qualified name
@@ -5334,6 +5363,8 @@ static void yvt_build(Compiler *c) {
   y->n = 0; y->sup_n = 0;
   y->nt = nt; y->ntc = n;
   if (!y->ids || !y->sup_ids) return;
+  int nfwd;   /* (a program with no `...` has no call to ask for one) */
+  nt_nodes_of_kind(nt, NK_ForwardingArgumentsNode, &nfwd);
   for (int cid = 0; cid < n; cid++) {
     NodeKind ck = nt_kind(nt, cid);
     if (ck == NK_NONE) continue;
@@ -5344,7 +5375,7 @@ static void yvt_build(Compiler *c) {
       continue;
     }
     if (ck != NK_CallNode) continue;
-    if (nt_ref(nt, cid, "block") < 0 && !yvt_call_forwards_block(nt, cid)) continue;
+    if (nt_ref(nt, cid, "block") < 0 && !(nfwd && yvt_call_forwards_block(nt, cid))) continue;
     y->ids[y->n++] = cid;
   }
   /* the name each super asks for, so that a yielding method resolves the
@@ -5359,7 +5390,7 @@ static void yvt_build(Compiler *c) {
      list once per yielding method: 7% of a 16K-line analysis (#4847) */
   y->fwd = sp_xmalloc((size_t)(y->n > 0 ? y->n : 1));
   if (y->fwd)
-    for (int ii = 0; ii < y->n; ii++) y->fwd[ii] = (unsigned char)yvt_call_forwards_block(nt, y->ids[ii]);
+    for (int ii = 0; ii < y->n; ii++) y->fwd[ii] = nfwd && yvt_call_forwards_block(nt, y->ids[ii]);
   y->alias_name = sp_xmalloc((size_t)(y->n > 0 ? y->n : 1));
   if (y->alias_name)
     for (int ii = 0; ii < y->n; ii++) {
@@ -11797,6 +11828,8 @@ int ext_scope_host_callable(Compiler *c, int si) {
 
 void analyze_util_caches_free(const Compiler *c) {
   if (!c) return;
+  free(g_cg_reopens.k);
+  memset(&g_cg_reopens, 0, sizeof g_cg_reopens);
   if (g_cn_nt == c->nt) {
     anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
     free(g_cn_first); free(g_cn_next); free(g_cn_last);

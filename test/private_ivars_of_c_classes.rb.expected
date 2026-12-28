@@ -1,0 +1,90 @@
+[]
+nil
+false
+[]
+nil
+false
+4
+5
+6
+(0/1)
+5
+6
+[]
+nil
+[Date, "@jd", [false, nil], "v@jd", "v@jd", true]
+[DateTime, "@jd", [false, nil], "v@jd", "v@jd", true]
+[StringIO, "@jd", [false, nil], "v@jd", "v@jd", true]
+[StringScanner, "@jd", [false, nil], "v@jd", "v@jd", true]
+[Point, "@jd", [false, nil], "v@jd", "v@jd", true]
+[Object, "@jd", [false, nil], "v@jd", "v@jd", true]
+[Date, "@year", [false, nil], "v@year", "v@year", true]
+[DateTime, "@year", [false, nil], "v@year", "v@year", true]
+[StringIO, "@year", [false, nil], "v@year", "v@year", true]
+[StringScanner, "@year", [false, nil], "v@year", "v@year", true]
+[Point, "@year", [false, nil], "v@year", "v@year", true]
+[Object, "@year", [false, nil], "v@year", "v@year", true]
+[Date, "@hour", [false, nil], "v@hour", "v@hour", true]
+[DateTime, "@hour", [false, nil], "v@hour", "v@hour", true]
+[StringIO, "@hour", [false, nil], "v@hour", "v@hour", true]
+[StringScanner, "@hour", [false, nil], "v@hour", "v@hour", true]
+[Point, "@hour", [false, nil], "v@hour", "v@hour", true]
+[Object, "@hour", [false, nil], "v@hour", "v@hour", true]
+[Date, "@day_fraction", [false, nil], "v@day_fraction", "v@day_fraction", true]
+[DateTime, "@day_fraction", [false, nil], "v@day_fraction", "v@day_fraction", true]
+[StringIO, "@day_fraction", [false, nil], "v@day_fraction", "v@day_fraction", true]
+[StringScanner, "@day_fraction", [false, nil], "v@day_fraction", "v@day_fraction", true]
+[Point, "@day_fraction", [false, nil], "v@day_fraction", "v@day_fraction", true]
+[Object, "@day_fraction", [false, nil], "v@day_fraction", "v@day_fraction", true]
+[Date, "@string", [false, nil], "v@string", "v@string", true]
+[DateTime, "@string", [false, nil], "v@string", "v@string", true]
+[StringIO, "@string", [false, nil], "v@string", "v@string", true]
+[StringScanner, "@string", [false, nil], "v@string", "v@string", true]
+[Point, "@string", [false, nil], "v@string", "v@string", true]
+[Object, "@string", [false, nil], "v@string", "v@string", true]
+[Date, "@x", [false, nil], "v@x", "v@x", true]
+[DateTime, "@x", [false, nil], "v@x", "v@x", true]
+[StringIO, "@x", [false, nil], "v@x", "v@x", true]
+[StringScanner, "@x", [false, nil], "v@x", "v@x", true]
+[Point, "@x", [true, 7], "v@x", "v@x", true]
+[Object, "@x", [false, nil], "v@x", "v@x", true]
+[Date, "@other", [false, nil], "v@other", "v@other", true]
+[DateTime, "@other", [false, nil], "v@other", "v@other", true]
+[StringIO, "@other", [false, nil], "v@other", "v@other", true]
+[StringScanner, "@other", [false, nil], "v@other", "v@other", true]
+[Point, "@other", [false, nil], "v@other", "v@other", true]
+[Object, "@other", [false, nil], "v@other", "v@other", true]
+["Date 2020-01-02", [:@jd, :@year, :@hour, :@day_fraction, :@string, :@x, :@other]]
+["DateTime 2021-02-03T04:05:06+00:00", [:@jd, :@year, :@hour, :@day_fraction, :@string, :@x, :@other]]
+["StringIO", [:@jd, :@year, :@hour, :@day_fraction, :@string, :@x, :@other]]
+["StringScanner", [:@jd, :@year, :@hour, :@day_fraction, :@string, :@x, :@other]]
+["Point", [:@x, :@jd, :@year, :@hour, :@day_fraction, :@string, :@other]]
+["Object", [:@jd, :@year, :@hour, :@day_fraction, :@string, :@x, :@other]]
+#<Date: 2020-01-02 ((2458851j,0s,0n),+0s,2299161j)>
+2458851
+2020
+#<Date: 2020-01-03 ((2458852j,0s,0n),+0s,2299161j)>
+[]
+true
+#<DateTime: 2021-02-03T04:05:06+00:00 ((2459249j,14706s,0n),+0s,2299161j)>
+4
+#<Date: 2021-02-03 ((2459249j,0s,0n),+0s,2299161j)>
+2021
+"text"
+"scan"
+"v@x"
+"v@jd"
+[:@year, :@hour, :@day_fraction, :@string, :@x, :@other]
+NameError
+"instance variable @jd not defined"
+"instance variable @month not defined"
+FrozenError: can't modify frozen Date: #<Date: 1999-12-31 ((2451544j,0s,0n),+0s,2299161j)>
+[]
+31
+true
+"v@day_fraction"
+#<Date: 2020-01-02 ((2458851j,0s,0n),+0s,2299161j)>
+false
+#<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>
+#<DateTime: 2001-02-03T04:05:06+00:00 ((2451944j,14706s,0n),+0s,2299161j)>
+true

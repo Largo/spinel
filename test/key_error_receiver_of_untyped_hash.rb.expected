@@ -1,0 +1,59 @@
+:nothing_here
+["key not found: \"no0\"", "no0", {"a" => 1, "b" => "x"}]
+:nothing_here
+["key not found: \"no0\"", "no0", {"a" => 1, "b" => "x"}]
+:nothing_here
+["key not found: \"no1\"", "no1", {"a" => 1, "b" => "x"}]
+:nothing_here
+["key not found: \"no1\"", "no1", {"a" => 1, "b" => "x"}]
+:nothing_here
+["key not found: \"no2\"", "no2", {"a" => 1, "b" => "x"}]
+:nothing_here
+["key not found: \"no2\"", "no2", {"a" => 1, "b" => "x"}]
+["key not found: :no", :no, {"a" => 1, "b" => "x"}]
+["key not found: \"no\"", "no", {"a" => 1, "b" => "x"}]
+["key not found: \"no\"", "no", {"a" => 1, "b" => "x"}]
+["key not found: \"no\"", "no", {"a" => 1, "b" => "x"}]
+["no", "no"]
+["no", "no"]
+["key not found: 5", 5, {1 => 2}]
+["key not found: 5", 5, {1 => 2}]
+["key not found: 7", 7, {1 => 2}]
+2
+["key not found: 7", 7, {1 => 2}]
+["key not found: \"n\"", "n", {"a" => 1, "b" => "x"}]
+["key not found: \"x\"", "x", {"a" => 1, "b" => "x"}]
+["key not found: :x", :x, {"a" => 1, "b" => "x"}]
+["key not found: 1", 1, {"a" => 1, "b" => "x"}]
+["key not found: \"y\"", "y", {"a" => 1, "b" => "x"}]
+["z"]
+[:y, :z]
+["q", :r, nil]
+nil
+[]
+true
+true
+true
+true
+{"a" => 1, "b" => "x", "new" => 2}
+true
+true
+true
+true
+true
+true
+true
+true
+true
+key not found: Raises(KeyError :mine)
+key not found: Raises(KeyError :mine)
+key not found: Raises(NameError :own)
+key not found: Raises(NameError :own)
+key not found: Raises(FrozenError :own)
+key not found: Raises(FrozenError :own)
+key not found: Raises(KeyError: no receiver is available)
+key not found: Raises(KeyError: no receiver is available)
+key not found: Raises(NameError: no receiver is available)
+key not found: Raises(NameError: no receiver is available)
+{"a" => 1, "b" => "x", "new" => 2}
+:mine

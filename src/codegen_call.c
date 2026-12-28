@@ -5670,6 +5670,29 @@ static int dsend_miss_reads(Compiler *c, int test, TyKind rt, int *out, int cap)
   }
   return may ? n : 0;
 }
+/* The dsend_miss_defer test `test` as a function of the boxed receiver _v (reads, its n reads of it), made once
+   (pd_helper) for the program: the cases of a send that hand a value of those classes to the default all call it */
+static void dsend_miss_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)c;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_RbVal _v);\n", fname);
+  buf_printf(def, "/* is a send's receiver an instance of a class that misses the name? */\n"
+                  "static int sp_pd_%s(sp_RbVal _v) { %s }\n", fname, (const char *)ud);
+}
+static const char *dsend_miss_test_fn(Compiler *c, int test, const int *reads, int n) {
+  Buf *sv_pre = g_pre, pre = {0}, cond = {0};
+  int sv_reads = g_argov.n, sv_tmp = g_tmp;
+  g_tmp = 0;   /* (temps of its own: the same test is the same text) */
+  for (int k = 0; k < n; k++) view_bind(reads[k], "_v");
+  g_pre = &pre;
+  emit_cond(c, test, &cond);
+  g_pre = sv_pre;
+  view_unbind(sv_reads);
+  g_tmp = sv_tmp;
+  buf_printf(&pre, "return %s;", cond.p ? cond.p : "0");
+  const char *fn = pd_helper(c, pre.p, dsend_miss_make, pre.p);
+  free(pre.p); free(cond.p);
+  return fn;
+}
 /* Add to r the names a builtin class or module above class ci (its own class for bcls) gives its instances. 0 where
    that is not known: a native class's methods are in no table. */
 static int dyn_instance_method_core_names(Compiler *c, int ci, const char *bcls, ReflNames *r) {
@@ -5951,6 +5974,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int dt = fallback.table;
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   size_t *spans = sp_xcalloc((size_t)(narm > 0 ? narm : 1), 2 * sizeof(size_t));   /* (dsend_split_arms) */
+  int *span_arm = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int));
   int nspan = 0;
   /* Share one guarded fallback among arms that test the same class.
      Keep the arms until both the predicate and default emit successfully. */
@@ -5963,9 +5987,10 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int miss_used = 0;
   memset(miss_names, 0, sizeof miss_names); memset(miss_go, 0, sizeof miss_go);
   for (int g = 0; g < DSEND_MISS_MAX; g++) {
-    const char *p = nt_str(nt, id, dsend_miss_names_key[g]);
-    if (!p || !*p) continue;
-    int reads[16], nreads = dsend_miss_reads(c, nt_ref(nt, id, dsend_miss_test_key[g]), rt, reads, 16);
+    const char *p = nt_str(nt, id, dsend_miss_names_key(g));
+    if (!p) break;
+    if (!*p) continue;
+    int reads[16], nreads = dsend_miss_reads(c, nt_ref(nt, id, dsend_miss_test_key(g)), rt, reads, 16);
     if (!nreads) continue;   /* (no value of the receiver's type is of the classes) */
     while (p && *p) {
       const char *e = strchr(p, '\n');
@@ -5977,15 +6002,30 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       p = e ? e + 1 : NULL;
     }
     Buf *sv_pre = g_pre, gc = {0, 0, 0};
-    int sv_reads = g_argov.n;
+    int sv_reads = g_argov.n, sv_tmp = g_tmp;
     /* (the value the send holds, which the arms read, not the variable again) */
     for (int k = 0; recv_held && k < nreads && g_argov.n < MAX_ARG_OVERRIDE; k++) view_bind_temp(reads[k], recv_tmp);
     g_pre = &miss_go[g];
-    emit_cond(c, nt_ref(nt, id, dsend_miss_test_key[g]), &gc);
+    emit_cond(c, nt_ref(nt, id, dsend_miss_test_key(g)), &gc);
     g_pre = sv_pre;
     view_unbind(sv_reads);
     buf_printf(&miss_go[g], "if (%s) goto _sp_dflt%d; ", gc.p ? gc.p : "0", t);
     free(gc.p);
+    /* (a function of the test, where that is less C than the test in each of its cases: the function is some 170
+       bytes beside the test, its call some 50) */
+    size_t cases = 0;
+    for (int k = 0; k < narm; k++) {
+      const char *dn = nt_str(nt, arms[k], "dyn_name");
+      if (!dn || !anh_has(&miss_names[g], dn) || (nt_int(nt, arms[k], "dyn_fwd", 0) && !an_fwd_name_arrives(dn))) continue;
+      cases += !ty_is_unknown_or_void(repr_as_ty(c, arms[k])) || cplan_user(c, arms[k]).mi >= 0;   /* (emit_dynamic_send_arm) */
+    }
+    if (recv_held && rt == TY_POLY && sv_reads + nreads <= MAX_ARG_OVERRIDE && cases > 1 &&
+        (cases - 1) * miss_go[g].len > 200 + 50 * cases) {
+      g_tmp = sv_tmp;
+      const char *fn = dsend_miss_test_fn(c, nt_ref(nt, id, dsend_miss_test_key(g)), reads, nreads);
+      miss_go[g].len = 0;
+      buf_printf(&miss_go[g], "if (sp_pd_%s(_t%d)) goto _sp_dflt%d; ", fn, recv_tmp, t);
+    }
   }
   for (int k = 0; k < narm; k++) {
     const char *dn = nt_str(nt, arms[k], "dyn_name");
@@ -6026,6 +6066,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     }
     int was_seen = nseen;
     emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, &spans[2 * nspan], b);
+    span_arm[nspan] = arms[k];
     nspan += spans[2 * nspan + 1] > 0;
     if (miss && nseen > was_seen) miss_used = 1;
     if ((miss || only.p) && nseen > was_seen) dflt_label = 1;
@@ -6080,8 +6121,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (dt) {
     free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, send_block, b);
-    dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, nspan);
-    free(spans);
+    dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, span_arm, nspan);
+    free(spans); free(span_arm);
     dsend_share(c, b, sw_at, t);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
@@ -6151,6 +6192,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       for (int k = 0; k < nmm_left; k++) {
         MtabMark mt_was = mtab_push(c, mm_left[k]);
         emit_dynamic_send_arm(c, mm_left[k], t, mo, seen, &nsk, NULL, &spans[2 * nspan], b);
+        span_arm[nspan] = mm_left[k];
         nspan += spans[2 * nspan + 1] > 0;
         mtab_pop(c, mt_was);
       }
@@ -6213,8 +6255,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
   }
-  dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, nspan);
-  free(spans);
+  dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, span_arm, nspan);
+  free(spans); free(span_arm);
   dsend_share(c, b, sw_at, t);
   view_pop(c, dsend_view);
   view_unbind(sv_nargov);
@@ -6325,9 +6367,142 @@ static const char *cget_later_name(Compiler *c, const char *nm, char *out, size_
   return nm;
 }
 
+/* The program's constants as lib/sp_constget.c searches them (sp_ConstTable), made once (pd_helper): the rows
+   (const_rows), a switch over those the run may not have defined yet, and one that reads the values. */
+static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  const NodeTable *nt = c->nt;
+  int literals = fzl_mark(), known = 0, narm = 0, carm = 0;
+  int *arms = NULL;   /* the read of each builtin name the calls may ask for (cg_value_arms) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_int(nt, id, "dyn_cg_any", 0)) continue;
+    int m = 0;
+    const int *v = nt_arr(nt, id, "dyn_cget_arms", &m);
+    known |= !nt_name_is(nt, id, SYM_CONST_GET);
+    for (int j = 0; j < m; j++) {
+      if (nt_kind(nt, v[j]) != NK_ConstantReadNode) continue;
+      int have = 0;
+      for (int q = 0; q < narm && !have; q++) have = sp_streq(nt_str(nt, arms[q], "name"), nt_str(nt, v[j], "name"));
+      if (have) continue;
+      SP_VEC_ENSURE(arms, carm, narm + 1, 16);
+      arms[narm++] = v[j];
+    }
+  }
+  ConstRow *rows;
+  int n = const_rows(c, &rows);
+  const char **names;
+  const int nnames = const_table_names(c, &names);
+  Buf tab = {0}, set = {0}, read = {0};
+  int nr = 0;
+  for (int i = 0; i < n; i++) {
+    const ConstRow *r = &rows[i];
+    int asked = nnames < 0;
+    for (int q = 0; q < nnames && !asked; q++) asked = sp_streq(names[q], r->name);
+    if (!asked) continue;
+    const char *how = "CLASS";
+    int cls = r->cls;
+    if (r->lv || cls < 0) {
+      HolderRef h;
+      int arm = -1;   /* the read of a builtin name a const_get may make */
+      for (int j = 0; j < narm && arm < 0 && !r->lv && r->owner == CG_OBJECT; j++)
+        if (sp_streq(nt_str(nt, arms[j], "name"), r->name)) arm = arms[j];
+      int lib = !r->lv && r->owner == CG_OBJECT && is_loaded_stdlib_class(r->name);
+      if (r->lv ? !holder_const(c, -1, r->lv->name, &h) : arm < 0 && !lib && !known) continue;
+      /* (a value that does not build is one a read of it refuses: no row) */
+      Buf pre = {0, 0, 0}, body = {0, 0, 0}, slot = {0, 0, 0};
+      ArmProbe ap; arm_probe_begin(c, &ap, &pre);
+      volatile int ok = 0;
+      if (setjmp(g_unsup.recover) == 0) {
+        if (r->lv) { buf_printf(&slot, "cst_%s", r->lv->name); emit_boxed_repr(c, h.r, slot.p, &body); }
+        else if (arm >= 0) emit_boxed(c, arm, &body);
+        else if (lib) { emit_builtin_class_value(c, r->name, &slot); emit_boxed_text(c, TY_CLASS, slot.p, &body); }
+        ok = body.len > 0;
+      }
+      else arm_probe_dropped(&ap);
+      arm_probe_end(c, &ap, ok);
+      if (ok) {
+        how = "VALUE";
+        buf_printf(&read, "  case %d: { %sreturn %s; }\n", nr, pre.p ? pre.p : "", body.p);
+        if (r->lv && const_has_flag(r->lv)) buf_printf(&set, "  case %d: return cst_%s__set;\n", nr, r->lv->name);
+      }
+      free(pre.p); free(body.p); free(slot.p);
+      if (!ok && (r->lv || !known)) continue;
+      cls = r->lv ? 0 : builtin_class_val_id(r->name);
+      if (!ok) how = cls != -1 || is_builtin_class_name(r->name) || is_builtin_module_name(r->name) || is_builtin_exception_name(r->name) ? "KNOWN_CLASS" : "KNOWN";
+    }
+    else if (an_class_presence_is_read(c, cls)) buf_printf(&set, "  case %d: return sp_class_present_%d;\n", nr, cls);
+    buf_puts(&tab, " {SPL(\"");
+    emit_c_escaped(&tab, r->name);
+    buf_puts(&tab, "\"), {");
+    if (r->owner == CG_NONE) buf_printf(&tab, "%d, SPL(\"%s\")", builtin_class_val_id(r->of), r->of);
+    else buf_printf(&tab, "%d", r->owner == CG_OBJECT ? builtin_class_id("Object") : r->owner);
+    buf_printf(&tab, "}, SP_CONST_%s, %d},%s", how, cls, ++nr % 8 ? "" : "\n  ");
+  }
+  const_rows_free(rows, n);
+  buf_printf(proto, "static SP_UNUSED const sp_ConstTable *sp_pd_%s(void);\n", fname);
+  Buf opened = {0};
+  for (int i = 0; builtin_const_owner_at(i); i++) {
+    int k = cv_builtin_class_index(c, builtin_const_owner_at(i));
+    if (k >= 0) buf_printf(&opened, " || k.cls_id == %d", k);
+  }
+  buf_printf(def, "/* the program's constants, for a const_get or const_defined? of a class or module and a name only the run gives */\n"
+                  "static int sp_const_row_set(int row) {\n  switch (row) {\n%s  default: return 1;\n  }\n}\n"
+                  "static sp_RbVal sp_const_row_read(int row) {\n  switch (row) {\n%s  default: return sp_box_nil();\n  }\n}\n"
+                  "static sp_bool sp_const_row_eq(sp_Class a, sp_Class b) { return sp_class_eq(a, b); }\n"
+                  /* (a class of the program's is no builtin with constants, but for one it opens) */
+                  "static int sp_const_row_builtin(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out) {\n"
+                  "  return (k.name || k.cls_id < 0%s) && sp_pd_%s(k, n, inherit, def, out);\n}\n",
+             set.p ? set.p : "", read.p ? read.p : "", opened.p ? opened.p : "", builtin_const_table_fn(c, names, nnames));
+  free(opened.p);
+  buf_printf(def, "static const sp_ConstTable *sp_pd_%s(void) {\n  static const sp_ConstRow rows[] = {\n  %s {0}};\n"
+                  "  static const sp_ConstTable t = {rows, %d, sp_const_row_set, sp_const_row_read, sp_const_row_builtin, sp_const_row_eq,\n"
+                  "    sp_class_le, sp_class_is_module_val, sp_class_ancestors};\n  return &t;\n}\n",
+             fname, tab.p ? tab.p : "", nr);
+  free(tab.p); free(set.p); free(read.p); free(names); free(arms);
+  fzl_publish(literals);
+}
+/* `v.const_get(name)` and `v.const_defined?(name)`, both only the run's (marked by desugar_dynamic_const_get_arms): the
+   search of the program's table, which raises for a name or a receiver CRuby raises for. A class's const_missing takes
+   the miss of a const_get. */
+static int emit_value_const_get(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc, recv = nt_ref(nt, id, "receiver"), cm = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (argc < 1 || recv < 0) return 0;
+  int def = !nt_name_is(nt, id, SYM_CONST_GET), boxed = repr_of(c, id).kind == RK_BOXED, safe = nt_safe_nav(nt, id) && boxed;
+  if (!def) nt_arr(nt, id, "cm_arms", &cm);
+  int k = ++g_tmp, n = ++g_tmp, h = argc > 1 ? ++g_tmp : 0;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, recv, k, " ", b);
+  if (safe) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? sp_box_nil() : ({ ", k);
+  emit_root_boxed_node(c, argv[0], n, " ", b);
+  if (h) { buf_printf(b, "int _t%d = ", h); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+  char args[96], inh[24];
+  snprintf(inh, sizeof inh, h ? "_t%d" : "1", h);
+  snprintf(args, sizeof args, "(sp_pd_%s(), _t%d, _t%d, %s", pd_helper(c, "consttab", const_table_make, NULL), k, n, inh);
+  if (cm > 0) {
+    int r = ++g_tmp, kc = ++g_tmp;
+    char kn[24];
+    snprintf(kn, sizeof kn, "_t%d", kc);
+    buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); if (!sp_const_find_in%s, &_t%d)) { sp_Class %s = sp_unbox_class(_t%d);", r, args, r, kn, k);
+    emit_const_missing_arms(c, id, kn, r, b);
+    buf_printf(b, " _t%d = sp_const_get_in%s); } _t%d; ", r, args, r);
+  }
+  else if (def) {
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    /* (rb_const_defined raises for no name) */
+    if (cext_const_call(c, id)) buf_printf(b, "sp_const_name_ok(_t%d) && ", n);
+    buf_printf(b, boxed ? "sp_const_defined_in%s)); " : "sp_const_defined_in%s); ", args);
+  }
+  else buf_printf(b, "sp_const_get_in%s); ", args);
+  buf_puts(b, safe ? "}); })" : "})");
+  return 1;
+}
+
 int g_cget_cls = -1;
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
+  if (nt_int(nt, id, "dyn_cg_any", 0)) return emit_value_const_get(c, id, b);
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
   /* const_defined?: the arms are true or false, and a miss is false */
   int def = 0;
@@ -6405,7 +6580,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; if (!_t%d) _t%d = sp_str_empty; ", t, t);
   if (kv >= 0) {
     buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (sp_pd_%s(_k%d, _t%d, ", kv, def ? "sp_bool" : "sp_RbVal", kv,
-               builtin_const_table_fn(c), kv, t);
+               builtin_const_table_fn(c, NULL, -1), kv, t);
     if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
     if (def) buf_printf(b, ", 1, &_v%d)) _w%d = 1; else _w%d = ({ ", kv, kv, kv);
     else buf_printf(b, ", 0, &_v%d)) _w%d = _v%d; else _w%d = ({ ", kv, kv, kv, kv);
@@ -8515,40 +8690,6 @@ int exc_subclass_defines_cmp(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_exc_subclass(c, k) && comp_name_responder(c, k, "<=>", 0) >= 0) return 1;
   return 0;
-}
-
-/* Emit a `fetch`-miss KeyError raise carrying MRI's "key not found: <key>"
-   text. The key node is boxed so sp_raise_key_not_found can inspect any key
-   type; re-evaluating it on the (aborting) miss path is harmless. */
-static void emit_key_not_found(Compiler *c, int key_node, Buf *b) {
-  emit_key_not_found_open(c, key_node, b);
-  emit_boxed(c, key_node, b);
-  buf_puts(b, ")");
-}
-
-/* Emit the else-branch of a poly-Hash `fetch` dispatched through the poly value
-   switch: the caller's default (fetch(k, dflt)) or a KeyError raise (fetch(k)),
-   coerced to the dispatch's result-temp representation (poly, or the scalar
-   `trt`). `dty` is the C type the default's temp atmp[1] was declared with
-   (only read when argc == 2), which boxes it as the switch's default arm
-   does: a default with no type of its own (an empty `[]` or `{}`) is held
-   boxed already, and boxing it again by the node's type ran it for effect
-   and answered nil. `key_node` is the fetched key (argv[0]) for the
-   KeyError message. */
-void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, int dty_h,
-                            int key_node, TyKind ret, TyKind trt, Buf *b) {
-  if (argc == 2) {
-    char dn[32]; snprintf(dn, sizeof dn, "_t%d", atmp[1]);
-    if (ret == TY_POLY) emit_boxed_repr(c, repr_rendered(c, dty, dty_h), dn, b);
-    else buf_puts(b, dn);
-  }
-  else {
-    buf_puts(b, "(");
-    emit_key_not_found(c, key_node, b);
-    buf_puts(b, ", ");
-    buf_puts(b, ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));
-    buf_puts(b, ")");
-  }
 }
 
 /* Names of the universal Object/Kernel predicates the poly switch supplies a
@@ -11882,7 +12023,9 @@ const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, vo
   if (is_new) {
     Buf pb; memset(&pb, 0, sizeof pb);
     Buf db; memset(&db, 0, sizeof db);
-    make(c, ud, pd_fn_name(fn), &pb, &db);
+    char name[sizeof *pd_name];   /* (a helper make asks for may move pd_name) */
+    memcpy(name, pd_name[fn], sizeof name);
+    make(c, ud, name, &pb, &db);
     pd_proto[fn] = pb.p; pd_def[fn] = db.p;
   }
   return pd_fn_name(fn);
@@ -34516,21 +34659,6 @@ static int enum_own_outside_brk_wrapper(Compiler *c, int id) {
 }
 
 static int emit_cext_call(Compiler *c, int id, Buf *b) {
-  if (c->n_cext_extensions && nt_int(c->nt, id, "cext_const_read", 0)) {
-    if (nt_int(c->nt, id, "cext_const_missing", 0)) {
-      int ac = 0; const int *av = call_args(c->nt, id, &ac);
-      const char *key = ac == 1 ? nt_str(c->nt, av[0], "value") : "";
-      buf_puts(b, "(sp_raise_cls(\"NameError\", ");
-      Buf message = {0}; buf_printf(&message, "uninitialized constant %s", key);
-      emit_str_literal(b, message.p); free(message.p);
-      buf_puts(b, "), sp_box_nil())"); return 1;
-    }
-    int value = nt_int(c->nt, id, "cext_const_node", 0) - 1;
-    if (value >= 0) { emit_expr(c, value, b); return 1; }
-    int argc = 0, recv = nt_ref(c->nt, id, "receiver");
-    const int *argv = call_args(c->nt, id, &argc);
-    return emit_call_reflection_arms(c, id, b, "const_get", recv, argc, argv, repr_as_ty(c, recv));
-  }
   if (c->n_cext_extensions && nt_int(c->nt, id, "cext_synthetic", 0)) {
     const char *cn = nt_str(c->nt, id, "name");
     int argc = 0; const int *argv = call_args(c->nt, id, &argc);
@@ -34540,8 +34668,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
     }
     if (cn && sp_streq(cn, "__cext_box")) {
       if (argc != 1) unsupported_feature(c, id, "invalid C extension boxed result");
-      int value = nt_int(c->nt, argv[0], "cext_const_node", 0) - 1;
-      emit_boxed(c, value >= 0 ? value : argv[0], b); return 1;
+      emit_boxed(c, argv[0], b); return 1;
     }
     if (cn && sp_streq(cn, "__cext_init")) {
       int ext = argc == 1 ? nt_int(c->nt, argv[0], "value", -1) : -1;

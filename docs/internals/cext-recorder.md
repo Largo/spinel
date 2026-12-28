@@ -217,10 +217,14 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   own state alone.
 - **Constants and class variables of a computed name or class.**
   `rb_const_defined(_at)` has a stub of kind 15 (`r.const_defined?(name)`);
-  it, `rb_const_get` and `rb_cvar_get` / `_set` / `_defined` are lowered to
-  a branch per class of the program (lower_constant_stub), as the compiler
-  answers these for a class it knows. `CLASS_OF(klass)` is the singleton
-  class, whose class variables are its class's.
+  it and `rb_const_get` look the name up at run time in the table of the
+  program's constants (`lib/sp_constget.c`), as those calls do in Ruby code on
+  a class only the run gives. Where C spells out every name it asks for, the
+  table holds the constants of those names alone. `rb_cvar_get` / `_set` /
+  `_defined` are lowered to a branch per class of the program
+  (lower_cvar_stub), as the compiler answers these for a class it knows.
+  `CLASS_OF(klass)` is the singleton class, whose class variables are its
+  class's.
 - **`prepend`.** `rb_prepend_module` during Init is `__cext_prepend(owner,
   module)`; outside Init it raises.
 - **`require 'x.so'`** names an extension alone: the builder writes the

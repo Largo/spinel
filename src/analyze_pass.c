@@ -7240,12 +7240,22 @@ static uint64_t *g_bpn; static int g_bpn_cap;
 /* Per scope, the calls with a receiver whose literal block is in it, a chain
    through g_bcall_next: tap_param_recv looks for its block among them. The
    chain of a name (`send`, a method many calls name) runs over the whole
-   program, once per read asked about. */
+   program, once per read asked about. g_bcall_pn: the filter above of the
+   one block's parameters. */
 static int *g_bcall_head, *g_bcall_next, *g_bcall_node, g_bcall_hcap, g_bcall_ncap, g_bcall_ccap;
+static uint64_t *g_bcall_pn; static int g_bcall_pcap;
 static uint64_t bpn_bit(const char *nm) {
   unsigned h = 2166136261u;
   for (const unsigned char *p = (const unsigned char *)nm; *p; p++) h = (h ^ *p) * 16777619u;
   return (uint64_t)1 << (h & 63);
+}
+static uint64_t block_params_bits(Compiler *c, int blk) {
+  uint64_t bits = 0;
+  for (int i = 0; i < 32; i++) {
+    const char *pn = block_param_name(c, blk, i);
+    if (pn) bits |= bpn_bit(pn);
+  }
+  return bits;
 }
 /* whether node is a read of the `&blk` parameter of the def of scope s */
 static int reads_own_blk_param(const NodeTable *nt, const Scope *s, int node) {
@@ -7298,11 +7308,7 @@ static void yields_self_index(Compiler *c) {
   memset(g_bpn, 0, sizeof *g_bpn * (size_t)c->nscopes);
   NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
     Scope *bs = comp_scope_of(c, blk);
-    if (!bs) continue;
-    for (int i = 0; i < 32; i++) {
-      const char *pn = block_param_name(c, blk, i);
-      if (pn) g_bpn[bs - c->scopes] |= bpn_bit(pn);
-    }
+    if (bs) g_bpn[bs - c->scopes] |= block_params_bits(c, blk);
   }
   SP_VEC_ENSURE(g_bcall_head, g_bcall_hcap, c->nscopes, 256);
   for (int q = 0; q < c->nscopes; q++) g_bcall_head[q] = -1;
@@ -7314,7 +7320,9 @@ static void yields_self_index(Compiler *c) {
     if (!bs) continue;
     SP_VEC_ENSURE(g_bcall_next, g_bcall_ncap, nb + 1, 256);
     SP_VEC_ENSURE(g_bcall_node, g_bcall_ccap, nb + 1, 256);
+    SP_VEC_ENSURE(g_bcall_pn, g_bcall_pcap, nb + 1, 256);
     g_bcall_node[nb] = k;
+    g_bcall_pn[nb] = block_params_bits(c, blk);
     g_bcall_next[nb] = g_bcall_head[bs - c->scopes];
     g_bcall_head[bs - c->scopes] = nb++;
   }
@@ -7350,9 +7358,11 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (cap) return cap - 1;
   /* no block of this scope has a parameter of that name: nothing below can find one */
   yields_self_index(c);
-  if (!(g_bpn[sc - c->scopes] & bpn_bit(nm))) return -1;
+  uint64_t bit = bpn_bit(nm);
+  if (!(g_bpn[sc - c->scopes] & bit)) return -1;
   int found = -1, first = g_bcall_head[sc - c->scopes];
   for (int e = first; e >= 0 && found != -2; e = g_bcall_next[e]) {
+    if (!(g_bcall_pn[e] & bit)) continue;
     int q = g_bcall_node[e];
     const char *cn = nt_str(nt, q, "name");
     if (!cn || !(sp_streq(cn, "tap") || sp_streq(cn, "then") || sp_streq(cn, "yield_self"))) continue;
@@ -7362,6 +7372,7 @@ static int tap_param_recv(Compiler *c, int recv) {
   }
   /* a program's method that yields its self: the block parameter at a position a yield passes self is the receiver the same way */
   for (int e = g_yso_nlist ? first : -1; e >= 0 && found != -2; e = g_bcall_next[e]) {
+    if (!(g_bcall_pn[e] & bit)) continue;
     int k = g_bcall_node[e], blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
     const char *cn = nt_str(nt, k, "name"), *sn = NULL;
     if (!cn) continue;
@@ -11941,12 +11952,14 @@ int infer_write_types(Compiler *c) {
      were, gets its version back at the end (#10325).
      Also refresh lv->gc_root for every resettable local up front so no stale
      gc_root from a prior round can leak into Phase 1A-fast. */
+  unsigned long (*iwt_vers0)[COMP_SV_N] = sp_xmalloc(sizeof *iwt_vers0 * (size_t)(iwt_ns + 1));
   unsigned long *iwt_v0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
   int *iwt_tc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
   int *iwt_tc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
   int *iwt_ty = sp_xmalloc(sizeof(int) * (size_t)(2 * iwt_nl + 1));
   for (int s = 0, k = 0; s < iwt_ns; s++) {
-    iwt_v0[s] = s < comp_scope_ver_cap ? comp_scope_ver[s] : 0;
+    for (int v = 0; v < COMP_SV_N; v++) iwt_vers0[s][v] = s < comp_scope_ver_cap ? g_cver.scope_vers[v][s] : 0;
+    iwt_v0[s] = iwt_vers0[s][COMP_SV_ALL];
     for (int i = 0; i < c->scopes[s].nlocals; i++, k += 2) {
       LocalVar *lv = &c->scopes[s].locals[i];
       iwt_ty[k] = (int)lv->type; iwt_ty[k + 1] = lv->proc_ret;
@@ -11982,7 +11995,7 @@ int infer_write_types(Compiler *c) {
   /* Phase 1A-fast: Run IwtStamp skips and no-reset dry-run verifications BEFORE
      advancing to iwt_p0 and BEFORE resetting any scope. Zero scopes are reset
      during this sub-phase, so every d->n >= 0 imemo entry built here is derived
-     from the true un-reset state and survives infer_memo_forget_since(iwt_p0)
+     from the true un-reset state and survives infer_memo_drop_moved(iwt_p0)
      once infer_memo_boundary() bumps comp_ty_edits at the boundary below. */
   const unsigned char *isol = g_iwt_idx.isol;
   const unsigned char *acyclic = g_iwt_idx.acyclic;
@@ -12106,10 +12119,11 @@ int infer_write_types(Compiler *c) {
 
   /* Advance comp_ty_edits before taking iwt_p0 so:
      (1) pure d->n >= 0 imemo entries and dry-run stamps from Phase 1A-fast
-         have at < iwt_p0 and survive infer_memo_forget_since(iwt_p0), and
+         have at < iwt_p0 and survive infer_memo_drop_moved(iwt_p0), and
      (2) any d->n < 0 entries from Phase 1A-fast are immediately invalidated. */
   infer_memo_boundary();
   unsigned long iwt_p0 = comp_ty_edits;
+  infer_memo_list_made(1);
 
   /* Phase 1A-reset: Remaining isolated scopes that did not skip or dry-run.
      Share one PinShadow across Phase 1A-reset and Phase 1B so oa_pin locals
@@ -12364,18 +12378,25 @@ int infer_write_types(Compiler *c) {
       if ((TyKind)lv->gc_root != lv->type) changed = 1;
     }
   comp_touch_count = comp_lv_touch_count = NULL;
-  unsigned char *sc_restored = iwt_skip_on ? sp_xcalloc((size_t)(iwt_ns + 1), 1) : NULL;
+  unsigned char *sc_restored = sp_xcalloc((size_t)(iwt_ns + 1), 1);
   int restored = 0;
   for (int s = 0, k = 0; s < iwt_ns && s < c->nscopes; s++) {
     int nl = c->scopes[s].nlocals, same = iwt_tc[s] > 0 && iwt_tc[s] == iwt_lc[s] && s < comp_scope_ver_cap;
     for (int i = 0; i < nl && same; i++)
       if ((int)c->scopes[s].locals[i].type != iwt_ty[k + 2 * i] || c->scopes[s].locals[i].proc_ret != iwt_ty[k + 2 * i + 1]) same = 0;
-    if (same) { comp_scope_ver[s] = iwt_v0[s]; if (sc_restored) sc_restored[s] = 1; restored++; }
+    if (same) { sc_restored[s] = 1; restored++; }
     k += 2 * nl;
   }
-  /* (what was derived off the reset state reads as current under the
-     versions put back: it goes) */
-  if (restored) infer_memo_forget_since(iwt_p0);
+  /* (what was derived off the reset state would read as current under the
+     versions put back: it goes, told while they still say what was written
+     after it) */
+  if (restored) {
+    infer_memo_drop_moved(iwt_p0);
+    for (int s = 0; s < iwt_ns; s++)
+      for (int v = 0; v < COMP_SV_N && sc_restored[s]; v++) g_cver.scope_vers[v][s] = iwt_vers0[s][v];
+    infer_memo_vers_back(iwt_p0);
+  }
+  infer_memo_list_made(0);
   /* Commit pending isolated-scope skip stamps only if Phase 2 made zero
      touches to the scope, its version stands at iwt_v0, all recorded owners
      still stand after the restores above, and (for stamps recorded at >= iwt_p0)
@@ -12414,7 +12435,7 @@ int infer_write_types(Compiler *c) {
   }
   free(sc_restored);
   free(sc_done); free(sc_dry_tried); free(sc_same_chk); free(sc_dry_chk); free(sc_self0);
-  free(iwt_v0); free(iwt_tc); free(iwt_lc); free(iwt_tc_p1); free(iwt_lc_p1); free(iwt_ty);
+  free(iwt_v0); free(iwt_vers0); free(iwt_tc); free(iwt_lc); free(iwt_tc_p1); free(iwt_lc_p1); free(iwt_ty);
   g_infer_write_round = 0;
   infer_memo_boundary();
   return changed;
@@ -22264,24 +22285,49 @@ static int cext_widen_param_args(Compiler *c, int call, Scope *scope, int pi, Ce
    hundred thousand scopes, most of the pass. Calls appended after the
    index was built (cext_pin_array_producer's) are scanned as before. */
 static struct { unsigned gen; int nscopes, ncalls, cap_off, cap_calls, *off, *calls; } cwc_idx;
+/* The calls and the scopes they enter, in the order asked. */
+typedef struct { int n, cap, *s, *call; } CwcList;
+static void cwc_ask(Compiler *c, int call, int ns, CwcList *l) {
+  int targets[CPT_MAX], k = cplan_entries(c, call, targets, CPT_MAX);
+  for (int q = 0; q < k; q++) {
+    int s = targets[q], dup = 0;
+    for (int r = 0; r < q; r++) dup |= targets[r] == s;
+    if (dup || s < 0 || s >= ns) continue;
+    if (l->n == l->cap) {
+      l->cap = l->cap ? l->cap * 2 : 1024;
+      l->s = sp_xrealloc(l->s, sizeof(int) * (size_t)l->cap);
+      l->call = sp_xrealloc(l->call, sizeof(int) * (size_t)l->cap);
+    }
+    l->s[l->n] = s; l->call[l->n] = call; l->n++;
+  }
+}
+/* What the index keeps over the generations: an answer cplan_targets holds
+   stands until it drops them all (cplan_targets_drops), so the calls that
+   have one are filed once (held) and only the others (ask), a `new`'s or a
+   super's entries and an answer still unsettled, are asked at each build.
+   Good for the node table, the scopes and the held answers it was made of. */
+static struct { const Compiler *c; NtStamp st; unsigned drops; int count, nscopes, nask, cap_ask, *ask; CwcList held; } cwc_keep;
 static void cwc_index_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (cwc_idx.gen == wbas_gen && cwc_idx.nscopes == c->nscopes) return;
-  int ns = c->nscopes, n = 0, cap = 0, *ps = NULL, *pc = NULL;
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    int targets[CPT_MAX], k = cplan_entries(c, call, targets, CPT_MAX);
-    for (int q = 0; q < k; q++) {
-      int s = targets[q], dup = 0;
-      for (int r = 0; r < q; r++) dup |= targets[r] == s;
-      if (dup || s < 0 || s >= ns) continue;
-      if (n == cap) {
-        cap = cap ? cap * 2 : 1024;
-        ps = sp_xrealloc(ps, sizeof(int) * (size_t)cap);
-        pc = sp_xrealloc(pc, sizeof(int) * (size_t)cap);
-      }
-      ps[n] = s; pc[n] = call; n++;
+  int ns = c->nscopes;
+  CwcList now = {0}, *held = &cwc_keep.held;
+  if (cwc_keep.c != c || cwc_keep.count != nt->count || cwc_keep.nscopes != ns || cwc_keep.drops != cplan_targets_drops() ||
+      !nt_stamp_holds(nt, cwc_keep.st, 0)) {
+    held->n = cwc_keep.nask = 0;
+    cwc_keep.c = c; cwc_keep.st = nt_stamp(nt); cwc_keep.count = nt->count; cwc_keep.nscopes = ns;
+    cwc_keep.drops = cplan_targets_drops();
+    NT_FOREACH_KIND(nt, NK_CallNode, call) {
+      int n = held->n;
+      cwc_ask(c, call, ns, held);
+      if (!cplan_entries_typed(c, call) && !cplan_targets_unsettled() && call < c->node_cap) continue;
+      held->n = n;
+      SP_VEC_ENSURE(cwc_keep.ask, cwc_keep.cap_ask, cwc_keep.nask + 1, 256);
+      cwc_keep.ask[cwc_keep.nask++] = call;
     }
   }
+  for (int i = 0; i < cwc_keep.nask; i++) cwc_ask(c, cwc_keep.ask[i], ns, &now);
+  int n = held->n + now.n;
   /* (each array by its own size: one cap for their sum left the offsets
      short when the scopes grew and the calls filed shrank) */
   if (cwc_idx.cap_off < ns + 1) {
@@ -22294,13 +22340,35 @@ static void cwc_index_build(Compiler *c) {
   }
   if (!cwc_idx.off || !cwc_idx.calls) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memset(cwc_idx.off, 0, sizeof(int) * (size_t)(ns + 1));
-  for (int i = 0; i < n; i++) cwc_idx.off[ps[i] + 1]++;
+  for (int i = 0; i < held->n; i++) cwc_idx.off[held->s[i] + 1]++;
+  for (int i = 0; i < now.n; i++) cwc_idx.off[now.s[i] + 1]++;
   for (int s = 0; s < ns; s++) cwc_idx.off[s + 1] += cwc_idx.off[s];
   int *cur = sp_xmalloc(sizeof(int) * (size_t)(ns ? ns : 1));
   memcpy(cur, cwc_idx.off, sizeof(int) * (size_t)ns);
-  for (int i = 0; i < n; i++) cwc_idx.calls[cur[ps[i]]++] = pc[i];
-  free(cur); free(ps); free(pc);
+  /* (the two merged in the order of the calls, as one scan files them) */
+  for (int i = 0, j = 0; i < held->n || j < now.n; ) {
+    int h = j >= now.n || (i < held->n && held->call[i] < now.call[j]);
+    int s = h ? held->s[i] : now.s[j];
+    cwc_idx.calls[cur[s]++] = h ? held->call[i++] : now.call[j++];
+  }
+  free(cur); free(now.s); free(now.call);
   cwc_idx.gen = wbas_gen; cwc_idx.nscopes = ns; cwc_idx.ncalls = nt->count;
+}
+/* The Arrays and Hashes of each constant `key` of the program, which C reads by its name */
+static int cext_widen_named_constant(Compiler *c, const char *key, CextWalk *seen) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantTargetNode,
+                                 NK_ConstantPathTargetNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode };
+  for (unsigned i = 0; i < sizeof wk / sizeof wk[0]; i++)
+    NT_FOREACH_KIND(nt, wk[i], w) {
+      int t = i < 5 ? w : nt_ref(nt, w, "target"), rhs = -1;
+      const char *l = t >= 0 ? const_key_leaf(nt_str(nt, t, "name")) : NULL;
+      if (!l || !sp_streq(l, key)) continue;
+      int v = i == 3 || i == 4 ? masgn_target_value(c, w, &rhs, NULL, NULL) : nt_ref(nt, w, "value");
+      changed |= cext_widen_containers(c, v == MTV_ELEM ? rhs : v, seen);
+    }
+  return changed;
 }
 static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
   const NodeTable *nt = c->nt;
@@ -22310,18 +22378,6 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
   if (seen->nodes[v]) return 0;
   seen->nodes[v] = 1;
   int changed = 0;
-  /* the two below append on demand, for whichever pass reaches v first:
-     what they append is named after this walk, not after that pass */
-  if (nt_int(nt, v, "cext_const_read", 0)) {
-    const char *pass = nt_set_pass((NodeTable *)c->nt, "cext_widen_containers");
-    cext_resolve_constant(c, v);
-    nt_set_pass((NodeTable *)c->nt, pass);
-  }
-  int constant = nt_int(nt, v, "cext_const_node", 0) - 1;
-  if (constant >= 0) {
-    changed |= cext_widen_containers(c, constant, seen);
-    return changed;
-  }
   TyKind t = infer_type(c, v);
   if (ty_is_array(t)) changed |= widen_arg_array(c, v);
   if (ty_is_hash(t)) changed |= widen_hash_arg_for_store(c, v, TY_POLY, TY_POLY);
@@ -22373,6 +22429,7 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
     const char *name = nt_str(nt, v, "name");
     int ac = 0, an = nt_ref(nt, v, "arguments");
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    if (const_get_of_c_name(c, v)) return cext_widen_named_constant(c, nt_str(nt, av[0], "value"), seen);
     if (name && sp_streq(name, "instance_variable_get") && ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) {
       char *ivar = sp_xstrdup(nt_str(nt, av[0], "value"));
       NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, write) {
@@ -22416,10 +22473,11 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
     }
   } else if(kind==NK_InstanceVariableReadNode) {
     const char *name=nt_str(nt,v,"name");Scope *scope=comp_scope_of(c,v);
-    NT_FOREACH_KIND(nt,NK_InstanceVariableWriteNode,write) {
+    SpSymId sym=nt_name_sym(nt,v);
+    if(scope && name) NT_FOREACH_KIND(nt,NK_InstanceVariableWriteNode,write) {
+      if(!nt_name_is(nt,write,sym)) continue;
       Scope *writer=comp_scope_of(c,write);
-      const char *written=nt_str(nt,write,"name");
-      if(scope && writer && scope->class_id==writer->class_id && name && written && sp_streq(name,written))
+      if(writer && scope->class_id==writer->class_id)
         changed|=cext_widen_containers(c,nt_ref(nt,write,"value"),seen);
     }
     /* and what element stores put into the container it holds: an Array
@@ -28338,30 +28396,12 @@ static void bsi_build_sites(Compiler *c) {
   free(sites);
   free(fwds);
 }
-/* A read of a method's named &block that lets the block go where no site
-   of it shows what it is called with: kept in a variable, a container or a
-   constant, returned, handed on as a plain argument, turned into something
-   else (`b.to_proc`, `b.curry`), or read inside a nested lambda or proc,
-   which can run it anywhere. Calling it, asking about it (`b.nil?`, `if b`,
-   `b.arity`) and a `&b` forward (block_reach) keep it where it is. */
-static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
-  const NodeTable *nt = c->nt;
+/* Does p let the block go, where it holds n, the value the read r answers
+   (n is r, or an operator around it)? */
+static int bsi_holder_keeps(const NodeTable *nt, int p, int n, int r) {
   static const char *const ask[] = {
     "call", "[]", "yield", "===", "nil?", "!", "arity", "parameters",
     "lambda?", "==", "!=", "hash", "inspect", "to_s", "source_location", NULL };
-  /* `b && x` answers b only where b is nil or false, so the block itself
-     never leaves through it. `b || x` answers b where b is set, and `x || b`
-     and `x && b` answer b whenever they reach it, so the block goes wherever
-     that answer goes: a predicate drops it, `@cb = b || fb` keeps it. The
-     question moves up through each such operator and each pair of
-     parentheses (the value positions of `||`, of the right of `&&` and of
-     the wrappers), so `(b || true) && true` drops it too: it is the left of
-     the `&&` that the block would have to leave through. */
-  VpUp up;
-  if (vp_climb(nt, parent, r, VPS_LOGIC, &up) != VPU_ENDED && up.kind != VPU_DROPPED) return 1;
-  int n = up.node, p = up.parent;
-  /* `(a; b)` answers its last statement; an earlier one's value is dropped */
-  if (up.kind == VPU_DROPPED) return !(parent[p] >= 0 && nt_kind(nt, parent[p]) == NK_ParenthesesNode);
   NodeKind pk = nt_kind(nt, p);
   /* Only a direct &b is indexed by block_fwd_scope. An expression
      such as &(log; b) can pass it on without a visible call site. */
@@ -28379,6 +28419,60 @@ static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
       nt_ref(nt, p, "predicate") == n) return 0;
   return !(pk == NK_AndNode && nt_ref(nt, p, "left") == n);
 }
+/* Does each holder of the read r, which several calls share, leave the block
+   in place, as a `&b` or a call through it does? */
+static int bsi_all_leave(const NodeTable *nt, int r) {
+  for (int i = 0; i < nt->npar_more; i++) {
+    int p = nt->par_more[i].parent;
+    if (nt->par_more[i].child != r) continue;
+    if ((nt_kind(nt, p) != NK_BlockArgumentNode && nt_kind(nt, p) != NK_CallNode) || bsi_holder_keeps(nt, p, r, r)) return 0;
+  }
+  return 1;
+}
+/* A read of a method's named &block that lets the block go where no site
+   of it shows what it is called with: kept in a variable, a container or a
+   constant, returned, handed on as a plain argument, turned into something
+   else (`b.to_proc`, `b.curry`), or read inside a nested lambda or proc,
+   which can run it anywhere. Calling it, asking about it (`b.nil?`, `if b`,
+   `b.arity`) and a `&b` forward (block_reach) keep it where it is. -1 where
+   the answer is above a node several others hold (NT_SHARED_MANY), of which
+   only the walk (bsi_walk_parents) tells which one counts. */
+static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
+  const NodeTable *nt = c->nt;
+  /* `b && x` answers b only where b is nil or false, so the block itself
+     never leaves through it. `b || x` answers b where b is set, and `x || b`
+     and `x && b` answer b whenever they reach it, so the block goes wherever
+     that answer goes: a predicate drops it, `@cb = b || fb` keeps it. The
+     question moves up through each such operator and each pair of
+     parentheses (the value positions of `||`, of the right of `&&` and of
+     the wrappers), so `(b || true) && true` drops it too: it is the left of
+     the `&&` that the block would have to leave through. */
+  VpUp up;
+  if (vp_climb(nt, parent, r, VPS_LOGIC, &up) != VPU_ENDED && up.kind != VPU_DROPPED)
+    return up.parent != NT_SHARED_MANY ? 1 : up.node == r && bsi_all_leave(nt, r) ? 0 : -1;
+  int n = up.node, p = up.parent;
+  /* `(a; b)` answers its last statement; an earlier one's value is dropped */
+  if (up.kind == VPU_DROPPED)
+    return parent[p] == NT_SHARED_MANY ? -1 : !(parent[p] >= 0 && nt_kind(nt, parent[p]) == NK_ParenthesesNode);
+  return bsi_holder_keeps(nt, p, n, r);
+}
+/* parent[id] by the walk itself, where the holders alone do not tell it */
+static void bsi_walk_parents(const NodeTable *nt, int *parent) {
+  int n = nt->count, sp = 0, ch;
+  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  for (int id = 0; id < n; id++) parent[id] = -1;
+  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
+    if (nt_root(nt, r) >= 0 && nt_root(nt, r) < n) stack[sp++] = nt_root(nt, r);
+  while (sp > 0) {
+    int id = stack[--sp];
+    for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+      if (ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) { parent[ch] = id; stack[sp++] = ch; }
+  }
+  free(stack);
+  for (int id = 0; id < n; id++)
+    for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+      if (ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) parent[ch] = id;
+}
 static void bsi_kept_mark(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count, ns = c->nscopes;
@@ -28386,12 +28480,16 @@ static void bsi_kept_mark(Compiler *c) {
   bsi_kept = sp_xcalloc((size_t)ns + 1, 1);
   free(bsi_super);
   bsi_super = sp_xcalloc((size_t)ns + 1, 1);
-  ANameHash bp_names = {0};
+  /* (by symbol: a node's name is an interned one) */
+  char *bp_sym = NULL;
   for (int si = 1; si < ns; si++) {
     const char *bp = c->scopes[si].blk_param;
-    if (bp && bp[0] && !anh_has(&bp_names, bp)) anh_add(&bp_names, bp);
+    if (!bp || !bp[0]) continue;
+    if (!bp_sym) bp_sym = sp_xcalloc((size_t)nt->sym_count + 1, 1);
+    bp_sym[nt_sym_find_raw(nt, bp, strlen(bp))] = 1;
   }
-  if (!bp_names.n) return;
+  if (!bp_sym) return;
+  bp_sym[SP_SYM_NONE] = 0;
   /* a `super` passes the method's block on: a bare one, one with
      arguments but no block, or `super(&blk)` */
   static const NodeKind super_kinds[2] = { NK_SuperNode, NK_ForwardingSuperNode };
@@ -28409,60 +28507,31 @@ static void bsi_kept_mark(Compiler *c) {
      building the parent map or climbing to enclosing DefNodes. */
   int *reads = NULL, nreads = 0, creads = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
-    const char *rn = nt_str(nt, r, "name");
+    if (!bp_sym[nt_name_sym(nt, r)]) continue;
     int s0 = c->nscope[r];
-    if (!rn || s0 < 1 || s0 >= ns || !anh_has(&bp_names, rn)) continue;
+    if (s0 < 1 || s0 >= ns) continue;
     if (nreads >= creads) {
       creads = creads ? creads * 2 : 64;
       reads = sp_xrealloc(reads, sizeof(int) * (size_t)creads);
     }
     reads[nreads++] = r;
   }
-  anh_free(&bp_names);
+  free(bp_sym);
   if (!nreads) { free(reads); return; }
   int *parent = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* the scopes of each definition that names a &block: an included
      module's method is copied into each includer, one scope per copy */
   int *def_first = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int *def_next = sp_xmalloc(sizeof(int) * (size_t)(ns + 1));
-  for (int id = 0; id < n; id++) { parent[id] = -1; def_first[id] = -1; }
-  /* the walk down from the root settles every node the program reaches, so
+  for (int id = 0; id < n; id++) def_first[id] = -1;
+  /* the parents the walk down from the roots gives the nodes it reaches, so
      an orphan a desugar left behind -- the ParenthesesNode a repointed
      receiver hangs off still holds the same child (#5272) -- cannot claim a
-     child the tree already gave a parent. A scan of the rest then reaches
-     what hangs off no root: a module's method is copied into each includer,
-     and the copy's own `&block` reads are read here too, so leaving them
-     without a parent would call every one of them kept. */
-  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  int sp = 0;
-  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-    if (nt_root(nt, r) >= 0 && nt_root(nt, r) < n) stack[sp++] = nt_root(nt, r);
-  while (sp > 0) {
-    int id = stack[--sp];
-    int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-    for (int j = 0; j < nr; j++) {
-      int ch = nt_ref_at(nt, id, j);
-      if (ch >= 0 && ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) { parent[ch] = id; stack[sp++] = ch; }
-    }
-    for (int j = 0; j < na; j++) {
-      int an = 0; const int *av = nt_arr_at(nt, id, j, &an);
-      for (int k = 0; k < an; k++)
-        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && nt_kind(nt, av[k]) != NK_ProgramNode) { parent[av[k]] = id; stack[sp++] = av[k]; }
-    }
-  }
-  free(stack);
-  for (int id = 0; id < n; id++) {
-    int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-    for (int j = 0; j < nr; j++) {
-      int ch = nt_ref_at(nt, id, j);
-      if (ch >= 0 && ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) parent[ch] = id;
-    }
-    for (int j = 0; j < na; j++) {
-      int an = 0; const int *av = nt_arr_at(nt, id, j, &an);
-      for (int k = 0; k < an; k++)
-        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && nt_kind(nt, av[k]) != NK_ProgramNode) parent[av[k]] = id;
-    }
-  }
+     child the tree gave another. A node that hangs off no root has the
+     first holder in node order: a module's method is copied into each
+     includer, and the copy's own `&block` reads are read here too, so
+     leaving them without a parent would call every one of them kept. */
+  if (!nt_live_parents((NodeTable *)nt, 1, parent)) bsi_walk_parents(nt, parent);
   for (int si = 1; si < ns; si++) {
     int d = c->scopes[si].def_node;
     def_next[si] = -1;
@@ -28475,14 +28544,18 @@ static void bsi_kept_mark(Compiler *c) {
     int s0 = c->nscope[r];
     const char *bp = c->scopes[s0].blk_param;
     if (bp && bp[0] && sp_streq(rn, bp)) {
-      if (!bsi_kept[s0] && bsi_read_keeps(c, parent, r)) bsi_kept[s0] = 1;
+      int keeps = bsi_kept[s0] ? 0 : bsi_read_keeps(c, parent, r);
+      if (keeps < 0) { bsi_walk_parents(nt, parent); ri--; continue; }
+      if (keeps) bsi_kept[s0] = 1;
       continue;
     }
     /* read inside a lambda or proc nested in the method: the definition
        it sits in, through any number of them */
     int d = -1, hops = 0;
-    for (int q = parent[r]; q >= 0 && hops < 4096; q = parent[q], hops++)
+    int q = parent[r];
+    for (; q >= 0 && hops < 4096; q = parent[q], hops++)
       if (nt_kind(nt, q) == NK_DefNode) { d = q; break; }
+    if (q == NT_SHARED_MANY) { bsi_walk_parents(nt, parent); ri--; continue; }
     for (int si = d >= 0 ? def_first[d] : -1; si >= 0; si = def_next[si])
       if (sp_streq(rn, c->scopes[si].blk_param)) bsi_kept[si] = 1;
   }
@@ -39297,8 +39370,8 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     int da = 0;
     const int *arms = nt_arr(nt, id, "dyn_send_arms", &da);
     if (da > 0 && !nt_int(nt, arms[0], "dyn_fwd", 0))
-      for (int g = 0; g < DSEND_MISS_MAX; g++)
-        for (const char *p = nt_str(nt, id, dsend_miss_names_key[g]); p && *p; ) {
+      for (int g = 0; g < DSEND_MISS_MAX && nt_str(nt, id, dsend_miss_names_key(g)); g++)
+        for (const char *p = nt_str(nt, id, dsend_miss_names_key(g)); p && *p; ) {
           const char *e = strchr(p, '\n');
           size_t len = e ? (size_t)(e - p) : strlen(p);
           SP_NAME(adm);
@@ -40265,13 +40338,16 @@ static int bi_loop_body(const NodeTable *nt, int id) {
    the loops around it. A node the walk reaches twice (a subtree two
    parents share) makes the numbering ambiguous, and the round falls back
    to the scan per loop; a body the walk never numbered is scanned on its
-   own. */
+   own. The walk itself starts at the outermost loops that hold a write
+   asked about that may grow (bi_rw_loops), mostly none, and only takes the
+   program whole where the way up from such a write is not a single one. */
 enum { BI_OPW, BI_MUL, BI_ADD, BI_RADIX };
 static struct {
   int cap, n;                     /* nodes numbered */
   int *pos, *end;                 /* [node] its number (-1: none), one past its subtree's last */
   unsigned char *ref, *open;      /* [node] some node refers to it; it is being walked */
   int limit;                      /* the most numbers a round hands out */
+  int nloop, cloop, *loop;        /* the loops a round asks, by node */
   int npe, cpe;                   /* the pairs, in walk order */
   int *pe_pos, *pe_cut;
   BiPair *pe;
@@ -40322,6 +40398,36 @@ static void bi_rw_cand(int pos, int cut, int node, int kind, int bits, const cha
   bi_rw.ce_kind[k] = (unsigned char)kind; bi_rw.ce_done[k] = 0; bi_rw.ce_bits[k] = (unsigned char)bits;
   bi_rw.ce_l[k] = l; bi_rw.ce_r[k] = r; bi_rw.ce_a[k] = a;
 }
+/* Is node id a write the scan asks about: which question (BI_*), the local
+   it writes and the ones its step reads? */
+typedef struct { int kind, bits; const char *l, *r, *a; } BiAsk;
+static int bi_write_asked(const NodeTable *nt, int id, BiAsk *q) {
+  NodeKind k = nt_kind(nt, id);
+  *q = (BiAsk){ 0, 0, NULL, NULL, NULL };
+  if (k == NK_LocalVariableOperatorWriteNode) {
+    const char *op = nt_str(nt, id, "binary_operator");
+    q->kind = BI_OPW;
+    q->l = nt_str(nt, id, "name");
+    return op && q->l && is_mul_or_pow(op);
+  }
+  if (k != NK_LocalVariableWriteNode || !(q->l = nt_str(nt, id, "name"))) return 0;
+  int v = nt_ref(nt, id, "value"), step = v;
+  if (nt_kind(nt, v) == NK_CallNode) {
+    const char *op = nt_str(nt, v, "name");
+    q->r = bi_local_name(nt, nt_ref(nt, v, "receiver"));
+    int an; const int *argv = nt_call_args(nt, v, &an);
+    q->a = an >= 1 ? bi_local_name(nt, argv[0]) : NULL;
+    if (op && is_mul_or_pow(op)) { q->kind = BI_MUL; return q->r || q->a; }
+    if (op && sp_streq(op, "+") && q->r && q->a) { q->kind = BI_ADD; return 1; }
+  }
+  /* (a parenthesized right side, `n = (n * 256 + 255)`, is the step too) */
+  else if (v < 0 || (step = nt_paren_single(nt, v)) == v) return 0;
+  const char *xn[2] = { NULL, NULL };
+  int other;
+  if (!bi_radix_step_locals(nt, step, xn, &q->bits, &other)) return 0;
+  q->kind = BI_RADIX; q->r = xn[0]; q->a = xn[1];
+  return 1;
+}
 /* Numbers `id`'s subtree from bi_rw.n; `cut` is the number of the nearest
    stop above. A subtree two parents share is numbered at each place, as the
    scan walks it at each, and keeps the numbers of the first: its runs are
@@ -40339,33 +40445,11 @@ static int bi_rw_walk(const NodeTable *nt, int id, int cut) {
   int stop = !ty || nt_is_class_mod_def_kind(k);
   if (!stop && k == NK_LocalVariableWriteNode) {
     const char *dst = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    const char *src = bi_local_name(nt, v);
+    const char *src = bi_local_name(nt, nt_ref(nt, id, "value"));
     if (src && dst) bi_rw_pair(p, cut, dst, src);
-    NodeKind vk = nt_kind(nt, v);
-    if (dst && vk == NK_CallNode) {
-      const char *op = nt_str(nt, v, "name");
-      const char *rname = bi_local_name(nt, nt_ref(nt, v, "receiver"));
-      int an; const int *argv = nt_call_args(nt, v, &an);
-      const char *aname = an >= 1 ? bi_local_name(nt, argv[0]) : NULL;
-      if (op && is_mul_or_pow(op)) { if (rname || aname) bi_rw_cand(p, cut, id, BI_MUL, 0, dst, rname, aname); }
-      else if (op && sp_streq(op, "+") && rname && aname) bi_rw_cand(p, cut, id, BI_ADD, 0, dst, rname, aname);
-      else {
-        int bits = 0;
-        const char *xn[2];
-        int other;
-        if (bi_radix_step_locals(nt, v, xn, &bits, &other)) bi_rw_cand(p, cut, id, BI_RADIX, bits, dst, xn[0], xn[1]);
-      }
-    }
-    /* (a parenthesized right side, `n = (n * 256 + 255)`, is the step too) */
-    else if (dst && v >= 0 && nt_paren_single(nt, v) != v) {
-      int bits = 0;
-      const char *xn[2];
-      int other;
-      if (bi_radix_step_locals(nt, nt_paren_single(nt, v), xn, &bits, &other))
-        bi_rw_cand(p, cut, id, BI_RADIX, bits, dst, xn[0], xn[1]);
-    }
   }
+  BiAsk ask;
+  if (!stop && bi_write_asked(nt, id, &ask)) bi_rw_cand(p, cut, id, ask.kind, ask.bits, ask.l, ask.r, ask.a);
   if (!stop && k == NK_MultiWriteNode) {
     int ln = 0, rn = 0;
     const int *lhs = nt_arr(nt, id, "lefts", &ln);
@@ -40379,11 +40463,6 @@ static int bi_rw_walk(const NodeTable *nt, int id, int cut) {
       if (src && dst) bi_rw_pair(p, cut, dst, src);
     }
   }
-  if (!stop && k == NK_LocalVariableOperatorWriteNode) {
-    const char *op = nt_str(nt, id, "binary_operator");
-    const char *lname = nt_str(nt, id, "name");
-    if (op && lname && is_mul_or_pow(op)) bi_rw_cand(p, cut, id, BI_OPW, 0, lname, NULL, NULL);
-  }
   int sub = stop ? p : cut;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (!bi_rw_walk(nt, _ch, sub)) return 0; }
   if (first) bi_rw.end[id] = bi_rw.n;
@@ -40395,6 +40474,71 @@ static int bi_rw_from(const int *pos, int n, int b) {
   int lo = 0, hi = n;
   while (lo < hi) { int m = (lo + hi) / 2; if (pos[m] < b) lo = m + 1; else hi = m; }
   return lo;
+}
+/* The outermost loop around write `id`, when a loop holds it with no stop
+   between, the only writes a loop asks about; -1 for any other, -2 when the
+   parent map has no single way up. */
+static int bi_top_loop(const NodeTable *nt, int id) {
+  int top = -1;
+  for (int d = 0, p; (p = nt->par[id]) >= 0; id = p) {
+    if (nt->par_nref[id] != 1 || ++d > 1 << 16) return -2;
+    if (bi_loop_body(nt, p) >= 0) top = p;
+    else if (top < 0 && (nt_kind(nt, p) == NK_NONE || nt_is_class_mod_def_kind(nt_kind(nt, p)))) return -1;
+  }
+  return top;
+}
+/* The locals some assignment of the program copies from, and those it copies
+   to, by symbol: a loop's pairs are among these */
+enum { BI_FROM = 1, BI_TO = 2 };
+static unsigned char *bi_copied(const NodeTable *nt) {
+  unsigned char *in = sp_xcalloc((size_t)nt->sym_count + 1, 1);
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
+    in[nt_name_sym(nt, w)] |= BI_TO;
+    in[nt_name_sym(nt, v)] |= BI_FROM;
+  }
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, m) {
+    int ln = 0, rn = 0, v = nt_ref(nt, m, "value");
+    const int *lhs = nt_arr(nt, m, "lefts", &ln), *rhs = masgn_tuple_rhs(nt, v) ? nt_arr(nt, v, "elements", &rn) : NULL;
+    for (int q = 0; q < ln && q < rn; q++) {
+      if (nt_kind(nt, lhs[q]) == NK_LocalVariableTargetNode) in[nt_name_sym(nt, lhs[q])] |= BI_TO;
+      if (nt_kind(nt, rhs[q]) == NK_LocalVariableReadNode) in[nt_name_sym(nt, rhs[q])] |= BI_FROM;
+    }
+  }
+  return in;
+}
+/* May bi_reaches find `to` from `from` in some loop: they are one, or a pair
+   leaves the first and one enters the second? */
+static int bi_may_reach(const NodeTable *nt, const unsigned char *in, const char *from, const char *to) {
+  return from && to && (sp_streq(from, to) || ((in[nt_sym_find_raw(nt, from, strlen(from))] & BI_FROM) &&
+                                               (in[nt_sym_find_raw(nt, to, strlen(to))] & BI_TO)));
+}
+/* ...and may an asked write grow in some loop, by what it asks (bi_round)? */
+static int bi_ask_may_grow(const NodeTable *nt, const unsigned char *in, const BiAsk *q) {
+  int r = q->kind != BI_OPW && bi_may_reach(nt, in, q->l, q->r), a = q->kind != BI_OPW && bi_may_reach(nt, in, q->l, q->a);
+  return q->kind == BI_OPW || (q->kind == BI_ADD ? r && a : r || a);
+}
+/* Numbers the subtrees of the loops some asked write that may grow is in, and
+   nothing when there is none: a loop that holds no such write promotes
+   nothing. 0 when the whole table has to be numbered to tell. */
+static int bi_rw_loops(Compiler *c) {
+  static const NodeKind writes[2] = { NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode };
+  const NodeTable *nt = c->nt;
+  BiAsk ask;
+  unsigned char *in = bi_copied(nt);
+  (void)comp_parent_map(c);
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, writes[k], id) {
+      if (!bi_write_asked(nt, id, &ask) || !bi_ask_may_grow(nt, in, &ask)) continue;
+      int top = bi_top_loop(nt, id);
+      if (top == -2) { free(in); return 0; }
+      if (top >= 0) bi_rw.ref[top] = 1;
+    }
+  free(in);
+  for (int id = 0; id < nt->count; id++)
+    if (bi_rw.ref[id] && !bi_rw_walk(nt, id, -1)) return 0;
+  return 1;
 }
 /* One round by one walk; 0 when the round has to scan per loop instead. */
 static int bi_round(Compiler *c) {
@@ -40411,13 +40555,21 @@ static int bi_round(Compiler *c) {
   memset(bi_rw.ref, 0, (size_t)n);
   memset(bi_rw.open, 0, (size_t)n);
   bi_rw.limit = n > (INT_MAX - 1024) / 4 ? INT_MAX : 4 * n + 1024;
-  for (int id = 0; id < n; id++) {
-    bi_rw.pos[id] = -1;
-    { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && _ch < n) bi_rw.ref[_ch] = 1; }
-  }
+  for (int id = 0; id < n; id++) bi_rw.pos[id] = -1;
   bi_rw.n = 0; bi_rw.npe = 0; bi_rw.nce = 0;
-  for (int id = 0; id < n; id++)
-    if (!bi_rw.ref[id] && !bi_rw_walk(nt, id, -1)) return 0;
+  int part = bi_rw_loops(c);
+  if (!part) {
+    memset(bi_rw.ref, 0, (size_t)n);
+    memset(bi_rw.open, 0, (size_t)n);
+    for (int id = 0; id < n; id++) {
+      bi_rw.pos[id] = -1;
+      { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && _ch < n) bi_rw.ref[_ch] = 1; }
+    }
+    bi_rw.n = 0; bi_rw.npe = 0; bi_rw.nce = 0;
+    for (int id = 0; id < n; id++)
+      if (!bi_rw.ref[id] && !bi_rw_walk(nt, id, -1)) return 0;
+  }
+  if (part && !bi_rw.nce) return 1;
   BiPair pairs[BI_MAX_PAIRS];
   /* each radix write's owning loop, the innermost whose body holds it: it
      alone judges the write, its re-entry included (an outer loop resetting
@@ -40428,16 +40580,19 @@ static int bi_round(Compiler *c) {
     bi_rw.ce_owner_b = bi_resize(bi_rw.ce_owner_b, bi_rw.cown, sizeof(int));
   }
   for (int q = 0; q < bi_rw.nce; q++) { bi_rw.ce_owner[q] = -1; bi_rw.ce_owner_b[q] = -1; }
+  bi_rw.nloop = 0;   /* (the loops to ask below: each, or those whose body the part numbered holds) */
   for (int id = 0; id < n; id++) {
     int body = bi_loop_body(nt, id);
-    if (body < 0 || bi_rw.pos[body] < 0) continue;
+    if (body < 0 || (part && bi_rw.pos[body] < 0)) continue;
+    SP_VEC_ENSURE(bi_rw.loop, bi_rw.cloop, bi_rw.nloop + 1, 64);
+    bi_rw.loop[bi_rw.nloop++] = id;
+    if (bi_rw.pos[body] < 0) continue;
     int b = bi_rw.pos[body], e = bi_rw.end[body];
     for (int q = bi_rw_from(bi_rw.ce_pos, bi_rw.nce, b); q < bi_rw.nce && bi_rw.ce_pos[q] < e; q++)
       if (bi_rw.ce_kind[q] == BI_RADIX && b > bi_rw.ce_owner_b[q]) { bi_rw.ce_owner[q] = id; bi_rw.ce_owner_b[q] = b; }
   }
-  for (int id = 0; id < n; id++) {
-    int body = bi_loop_body(nt, id);
-    if (body < 0) continue;
+  for (int i = 0; i < bi_rw.nloop; i++) {
+    int id = bi_rw.loop[i], body = bi_loop_body(nt, id);
     if (bi_rw.pos[body] < 0) { bi_scan_loop_body(c, id, body); continue; }
     int b = bi_rw.pos[body], e = bi_rw.end[body], np = -1;
     for (int q = bi_rw_from(bi_rw.ce_pos, bi_rw.nce, b); q < bi_rw.nce && bi_rw.ce_pos[q] < e; q++) {
@@ -41002,6 +41157,8 @@ void analyze_pass_caches_free(const Compiler *c) {
 
   free(cwc_idx.off); free(cwc_idx.calls);
   memset(&cwc_idx, 0, sizeof cwc_idx);
+  free(cwc_keep.held.s); free(cwc_keep.held.call); free(cwc_keep.ask);
+  memset(&cwc_keep, 0, sizeof cwc_keep);
 
   free(psa_memo); psa_memo = NULL; psa_ns = psa_nn = -1;
   free(npn_memo); npn_memo = NULL; npn_ns = npn_nn = -1;
@@ -41041,7 +41198,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(bi_memo.node); memset(&bi_memo, 0, sizeof bi_memo);
 
   free(bi_rw.pos); free(bi_rw.end); free(bi_rw.ref); free(bi_rw.open);
-  free(bi_rw.pe_pos); free(bi_rw.pe_cut); free(bi_rw.pe);
+  free(bi_rw.pe_pos); free(bi_rw.pe_cut); free(bi_rw.pe); free(bi_rw.loop);
   free(bi_rw.ce_pos); free(bi_rw.ce_cut); free(bi_rw.ce_node);
   free(bi_rw.ce_kind); free(bi_rw.ce_done);
   free(bi_rw.ce_l); free(bi_rw.ce_r); free(bi_rw.ce_a);
