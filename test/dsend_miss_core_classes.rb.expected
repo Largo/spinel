@@ -118,7 +118,6 @@
 [NoMethodError, "undefined method 'x5' for true", :x5]
 [TrueClass, :y1, [NoMethodError, "undefined method 'y1' for true", :y1], [NoMethodError, "undefined method 'y1' for true", :y1], [NoMethodError, "undefined method 'y1' for true", :y1], [NoMethodError, "undefined method 'y1' for true", :y1]]
 [NoMethodError, "undefined method 'y1' for true", :y1]
-[Integer, 8, 8]
 [Integer, :x1, [NoMethodError, "undefined method 'x1' for an instance of Integer", :x1], [NoMethodError, "undefined method 'x1' for an instance of Integer", :x1], [NoMethodError, "undefined method 'x1' for an instance of Integer", :x1], [NoMethodError, "undefined method 'x1' for an instance of Integer", :x1]]
 [Integer, :x2, [NoMethodError, "undefined method 'x2' for an instance of Integer", :x2], [NoMethodError, "undefined method 'x2' for an instance of Integer", :x2], [NoMethodError, "undefined method 'x2' for an instance of Integer", :x2], [NoMethodError, "undefined method 'x2' for an instance of Integer", :x2]]
 [NoMethodError, "undefined method 'x2' for an instance of Integer", :x2]

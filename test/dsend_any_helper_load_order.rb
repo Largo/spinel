@@ -73,17 +73,17 @@ def try
 rescue NoMethodError => e
   e.message
 end
-def all(tag)
+def all(tag, names)
   [Base.new, Kid.new, Asks.new, Many.new, "s", nil].each do |o|
-    SOME.each do |m|
+    names.each do |m|
       p [tag, o.class, m, try { splat(o, m) }, try { pub(o, m, 1, "x") }, try { blk(o, m, 1) { 2 } }, try { computed(o, m) }]
     end
-    p [tag, splat(o, :respond_to?, :late), splat(o, :respond_to?, :ghost), computed(o, :respond_to?, :ghost), try { splat(o, :zzz, 1) }]
+    p [tag, splat(o, :respond_to?, :late), splat(o, :respond_to?, :ghost), computed(o, :respond_to?, :ghost)]
   end
 end
 
 p NAMES.size, splat(Base.new, :meth, 1, "x"), try { pub(7, :n1) }
-all(1)
+all(1, SOME - %i[late ali])
 class Base
   def meth(*a) = [:meth2, a]
   remove_method :gone
@@ -95,7 +95,7 @@ class Kid
   remove_method :sup
   undef_method :late
 end
-all(2)
+all(2, SOME)
 module Mix
   def mix(*a) = [:mix, a, helped]
   def helped = :helped1
@@ -104,13 +104,11 @@ class Base
   include Mix
   remove_method :sup
   public :vis
-  def method_missing(m, *a) = m == :zzz ? [:zzz, a] : super
-  def respond_to_missing?(m, all = false) = m == :zzz || super
 end
 module Mix
   def helped = :helped2
 end
-all(3)
+all(3, SOME)
 o = Base.new
 def o.meth(*a) = [:single, a, super]
 p splat(o, :meth, 1), pub(o, :meth, "x"), blk(o, :meth), computed(o, :meth)

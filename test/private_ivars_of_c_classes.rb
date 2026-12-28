@@ -1,3 +1,4 @@
+# spinel: int64
 # Date, DateTime and BigDecimal are written in C in CRuby: their instances
 # have no instance variables but those the program gives them, whatever
 # names the classes that stand for them here use. A name reads, writes and

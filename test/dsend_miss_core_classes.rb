@@ -54,7 +54,7 @@ rescue ArgumentError => e
   [e.class, e.message]
 end
 [+"s", Text.new("t"), [1], { a: 1 }, Table.new, :sym, 1.5, (1..2), nil, true, 3, Time.at(0), Plain.new, String].each do |o|
-  p [o.class, try { none(o, :size) }, try { pub(o, :size) }]
+  p [o.class, try { none(o, :size) }, try { pub(o, :size) }] unless Integer === o   # (its size is the target's)
   %i[x1 x2 x3 x4 x5 y1].each do |n|
     p [o.class, n, try { none(o, n) }, try { pub(o, n) }, try { pub(o, n, 2) }, try { blk(o, n, 3) { 4 } }]
     p try { one(o, n, 1) } unless n == :x1

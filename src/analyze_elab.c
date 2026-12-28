@@ -20936,16 +20936,17 @@ static int lr_shared_send(const NodeTable *nt, int d) {
 }
 /* The window of a call in shared send d: over those of the sends that go to it, from the first statement one of them may
    run at to the last */
-typedef struct LrShared { int d; struct LrShared *up; } LrShared;
+typedef struct LrShared { const char *name; struct LrShared *up; } LrShared;
 static LrShared *g_shared_asked;   /* (d, and the ones whose window asks for d's: a send in an arm of one goes to another) */
 static int lr_shared_window(Compiler *c, int d, ElabWindow *w) {
-  LrShared me = { d, g_shared_asked };
+  LrShared me = { nt_str(c->nt, d, "name"), g_shared_asked };
   int n = 0, never = 0, known = 1;
-  for (int s = an_calls_named_first(c, nt_str(c->nt, d, "name")); s >= 0; s = an_calls_named_next(s)) {
+  for (int s = an_calls_named_first(c, me.name); s >= 0; s = an_calls_named_next(s)) {
     int in = s, asked = 0, np;
     const int *par = elab_node_parents(c, &np);
-    while (in >= 0 && in < np && !lr_shared_send(c->nt, in)) in = par[in];
-    for (LrShared *q = &me; q && !asked; q = q->up) asked = q->d == in;
+    while (in >= 0 && in < np && !lr_shared_send(c->nt, in)) in = lr_climb_up(c, par, in);
+    const char *inn = in >= 0 && in < np ? nt_str(c->nt, in, "name") : NULL;
+    for (LrShared *q = &me; q && inn && !asked; q = q->up) asked = sp_streq(q->name, inn);
     if (asked) continue;   /* (it runs when that one does) */
     ElabWindow o;
     g_shared_asked = &me;

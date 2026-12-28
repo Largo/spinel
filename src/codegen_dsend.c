@@ -265,7 +265,8 @@ static void dt_build(Compiler *c) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name) continue;
     const char *mn = sc->shadow && sc->shadow_user ? sc->shadow_user : sc->name;
-    int ok = sc->class_id >= 0 && dt_def_ok(c, sc->class_id, sc->is_cmethod ? 1 : 0);
+    /* (a method the load replaces is one by when the send runs, which the case of a send knows, call_target) */
+    int ok = sc->class_id >= 0 && !sc->versioned && dt_def_ok(c, sc->class_id, sc->is_cmethod ? 1 : 0);
     DT_MARK(sc->name, ok);
     if (mn != sc->name) DT_MARK(mn, ok);
   }

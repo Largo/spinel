@@ -382,7 +382,8 @@ static int refuse_log_overwrite(const char *path) {
    for a part does not follow the part's size (one function of a few 100 KB
    takes as long as some MB of small ones), so with one part a core the other
    cores wait for the slowest. Each part reads the shared header again, which
-   takes a few tenths of a second, so none is cut smaller than SPLIT_PART_MIN. */
+   takes a few tenths of a second, so no job has more than one part where that
+   would cut them smaller than SPLIT_PART_MIN. */
 #define SPLIT_PARTS_PER_JOB 3
 #define SPLIT_PART_MIN (512L << 10)
 /* what cc is allowed for when it compiles a part of about that size: gcc -O2

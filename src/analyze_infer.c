@@ -2257,7 +2257,7 @@ static void table_lv_sync(Compiler *c) {
   if (g_tlv.cap) memset(g_tlv.keys, 0, sizeof *g_tlv.keys * (size_t)g_tlv.cap);
   g_tlv.n = 0; g_tlv.npool = 0; g_tlv.nrpool = 0; g_tlv.ngrp = 0; g_tlv.gen = g_narrow_gen; g_tlv.nt = c->nt; g_tlv.cnt = c->nt->count;
 }
-/* (a state a pass put back, owners' versions with it: infer_memo_forget_since) */
+/* (a state a pass put back, owners' versions with it: infer_memo_vers_back) */
 static void table_lv_forget_since(unsigned long at) {
   for (int h = 0; h < g_tlv.cap; h++)
     if (g_tlv.keys[h] && g_tlv.stamp[h] >= at)
