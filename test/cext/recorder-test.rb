@@ -1,5 +1,6 @@
 require "json"
 require "open3"
+require "stringio"
 require "tmpdir"
 require_relative "../../tools/cext-record"
 
@@ -106,8 +107,31 @@ none = "((VALUE)0x08)"
   'rb_block_call(o, rb_intern("a"), 0, 0, f, d); rb_funcall_passing_block(o, rb_intern("b"), 1, v);' => [[%w[a 0&], %w[b 1], %w[b 1&]], [], []],
   "rb_proc_call_with_block(p, 1, v, #{none}); rb_proc_call_with_block(p, n, v, b);" => [[%w[call *], %w[call *&], %w[call 1]], [], []],
   'rb_funcallv_kw(o, rb_intern("a"), 2, v, 1); rb_funcallv_kw(o, rb_intern("b"), 1, v, 0);' => [[%w[a 2], %w[a 2k], %w[b 1]], [], []],
-  'rb_class_new_instance_kw(n, v, k, 1); VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);' => [[%w[new *], %w[new *k]], [], []]
+  'rb_class_new_instance_kw(n, v, k, 1); VALUE rb_class_new_instance_kw(int, const VALUE *, VALUE, int);' => [[%w[new *], %w[new *k]], [], []],
+  # an assignment whose value goes on opens the name, one that is a statement does not
+  'static ID a, b; void f(void) { a = b = rb_intern("x"); rb_funcall(o, a, 0); }' => [[], %w[x], %w[0]],
+  'ID a; g(o, a = rb_intern("x"));' => [[], %w[x], []],
+  'ID a; rb_funcall(o, (a = rb_intern("x")), 0);' => [[], %w[x], %w[0]],
+  'ID f(void) { ID a; return a = rb_intern("x"); }' => [[], %w[x], []],
+  'void f(void) { if (n) a = rb_intern("x"); else a = rb_intern("y"), m(1); rb_funcall(o, a, 0); } static ID a;' => [[%w[x 0], %w[y 0]], [], []],
+  # parameters under a qualifier, and of a definition in the old style; the variables of a file are none
+  'VALUE f(const ID a, VALUE o) { return rb_funcall(o, a, 0); } void g(void) { ID a = rb_intern("x"); f(rb_intern("y"), o); }' => [[], %w[x y], %w[0]],
+  'VALUE f(__attribute__((unused)) register ID a, VALUE o) { return rb_funcall(o, a, 0); } void g(void) { ID a = rb_intern("x"); }' => [[], %w[x], %w[0]],
+  'static VALUE f(o, a) VALUE o; ID a; { return rb_funcall(o, a, 0); } void g(void) { ID a = rb_intern("x"); }' => [[], %w[x], %w[0]],
+  'VALUE f(VALUE o) __attribute__((pure)); ID a; static ID b; void g(void) { a = rb_intern("x"); b = rb_intern("y"); rb_funcall(o, a, 0); rb_funcall(o, b, 0); }' => [[%w[x 0], %w[y 0]], [], []],
+  # a Symbol kept in a VALUE, which an Enumerator is made of
+  'ID a = rb_intern("y"); s = (((VALUE)(rb_intern("x")) << 8) | 12); t = (((VALUE)(a) << 8) | 12); rb_enumeratorize(o, s, 0, 0);' => [[%w[x 0&], %w[y 0&]], [], %w[0&]]
 }.each { |source, expected| check(table(source) == expected, "sends of #{source}: #{table(source)}") }
+check(CextRecord.stubs_of("a", "*k") == [[8, "a", 1], [8, "a", 2], [8, "a", 3], [8, "a", 4], [8, "a", 0]], "keyword sends of a computed count")
+
+# What a function of the API sends by way of those it calls, in whichever file of the runtime it stands
+{"rb_integer_pack" => %w[to_int 0], "rb_io_wait" => %w[divmod 1], "rb_io_maybe_wait" => %w[divmod 1], "rb_io_taint_check" => %w[inspect 0]}.each do |name, send|
+  check(CextRecord.api_sends([name])[0].include?(send), "what #{name} sends")
+end
+sending = CextRecord.api_functions.keys.reject { |name| CextRecord.api_sends([name]).all?(&:empty?) }
+(Dir.children(File.join(ROOT, "lib")).grep(/\Asp_cext.*\.c\z/).map { |file| "lib/#{file}" } - ["lib/sp_cext_api.c", *CextRecord::API_CALLERS]).each do |file|
+  CextRecord.runtime_functions(file).each { |name, body| check((body & sending).empty?, "#{file}: #{name} calls #{(body & sending).first}, which sends: API_CALLERS lacks the file") }
+end
 {
   'rb_intern2("abc", 4)' => "exceeds",
   'rb_funcall(obj, id)' => "argument count",
@@ -135,7 +159,7 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   CextRecord.record(**options)
   check(first == File.binread(manifest), "manifest contains nondeterministic data")
   check(first_ruby == File.binread(ruby), "declarations contain nondeterministic data")
-  check(CextRecord.command("ar", "t", archive).lines.map(&:strip).select { |n| n.end_with?(".o") } == ["extension0.o"], "retained extension object archive")
+  check(CextRecord.command("ar", "t", archive).lines.map(&:strip).select { |n| n.end_with?(".o") }.size == 1, "retained extension object archive")
   first_archive = File.binread(archive)
   check(m["literal_ids"] == %w[sample strip], "macro/adjacent string ID scan")
   check(m["funcall_arities"] == [0], "funcall arity scan")
@@ -235,6 +259,36 @@ Dir.mktmpdir("cext-recorder-test-") do |dir|
   File.write(a, '#include "ruby.h"' + "\nextern void helper(char *); void Init_sample(void) { char big[65536]; helper(big); }\n")
   File.write(b, '#include "ruby.h"' + "\nvoid helper(char *buf) { buf[0] = 0; rb_define_module(\"Helper\"); }\n")
   check(CextRecord.record(**options.merge(sources: [a,b]))["definitions"].first["path"] == "Helper", "a page-sized frame's stack probe")
+
+  # An extension's names are its own, as those of a .so are: all but Init get its name in front, in one object, or in
+  # several where the linker joins none.
+  File.write(b, '#include "ruby.h"' + "\nint counted; __attribute__((weak)) int helped(void) { return 1; } int main(void) { return helped(); }\n" \
+                "void rb_own_name(void) { } void helper(char *buf) { buf[0] = 0; counted++; rb_define_module(\"Helper\"); }\n")
+  CextRecord.record(**options.merge(sources: [a,b]))
+  own = %w[Init_sample sample_own_counted sample_own_helped sample_own_helper sample_own_main sample_own_rb_own_name]
+  check(CextRecord.defined_symbols([archive]).sort == own, "names of an archive: #{CextRecord.defined_symbols([archive])}")
+  parts = [a, b].map { |source| source.sub(/c\z/, "o") }
+  [a, b].zip(parts) { |source, part| CextRecord.command(*Shellwords.split(ENV.fetch("CC", "cc")), "-I#{ROOT}/include", "-DSP_CEXT_RECORDER", "-c", source, "-o", part) }
+  begin
+    stderr, $stderr = $stderr, StringIO.new
+    apart = CextRecord.own_objects(["false"], parts, [], "sample", "Init_sample", File.join(dir, "joined.o"))
+    said = $stderr.string
+  ensure
+    $stderr = stderr
+  end
+  check(apart.size == 2 && said.include?("sample: units that no other one calls are left out"), "objects a linker does not join: #{said}")
+  check(CextRecord.defined_symbols(apart).sort == own, "names of separate objects")
+
+  # A symbol table is written in the target's words: 32 or 64 bits, either end first, ELF, COFF or Mach-O.
+  File.write(a, "int far_call(int); int near_name(int n) { return far_call(n) + 1; } int other(int n) { return near_name(n); }\n")
+  %w[i686-linux-gnu x86_64-linux-gnu powerpc-linux-gnu s390x-linux-gnu x86_64-w64-mingw32 arm64-apple-macos].each do |target|
+    object = File.join(dir, "target.o"); renamed = File.join(dir, "renamed.o")
+    next unless system("clang", "-target", target, "-c", a, "-o", object, err: File::NULL)
+    CextRecord.rename_symbols(object, renamed, {"far_call" => "far_call_of_another_name", "near_name" => "n"})
+    listed = %w[nm llvm-nm].map { |tool| Open3.capture2(tool, "-P", renamed, err: File::NULL)[0].lines.map { |line| line.split.first.delete_prefix("_") }.sort rescue [] }
+    listed = listed.find { |names| !names.empty? } or next
+    check((%w[far_call_of_another_name n other] - listed).empty? && (listed & %w[far_call near_name]).empty?, "names of #{target}: #{listed}")
+  end
 
   # The archive is optimized, and an optimizer names libc helpers the source does not: clang's bcmp for a memcmp tested against zero.
   File.write(a, '#include "ruby.h"' + "\n#include <string.h>\nextern int same(const char *, const char *, size_t); void Init_sample(void) { if (same(\"ab\", \"ab\", 2)) rb_define_module(\"Helper\"); }\n")

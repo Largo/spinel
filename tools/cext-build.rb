@@ -81,6 +81,7 @@ module CextBuild
         defines << shipped
         [CextRecord::RECORD_DEFINES, shipped].each do |define|
           recipe.fetch('sources').each do |source|
+            next if File.extname(source) == '.s'   # (not preprocessed: the compiler writes no dependency file)
             compile = CextRecord.compile_with(compiler, source, [*define, "-I#{CextRecord::ROOT}/include", *variant], flags, cxxflags)
             commands << [*compile, '-M', '-MT', 'spinel_cext', '-MF', File.join(dir, "#{commands.length}.d"), source]
           end

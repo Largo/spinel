@@ -234,6 +234,8 @@ module CextRecord
       @open = {}     # those that may hold other names than the ones seen here
       @passed = {}   # those whose names go on to calls through another variable
       @enumerators = []; @methods = {}
+      # the names, and the variables with names, that become Symbols; the forms of the sends of these
+      @symbols = []; @symbol_ids = {}; @symbol_forms = []
     end
 
     # [names, form] for each Enumerator of the method that runs: the names the C function that makes it is
@@ -243,8 +245,11 @@ module CextRecord
     end
 
     def read(tokens)
-      settled = {}
-      tokens.each_with_index { |t, i| declaration(tokens, i, settled) if t == "ID" }
+      settled = {}; depth = 0
+      tokens.each_with_index do |t, i|
+        depth += t == "{" ? 1 : t == "}" ? -1 : 0
+        declaration(tokens, i, settled, depth) if t == "ID"
+      end
       tokens.each_with_index do |t, i|
         next unless tokens[i + 1] == "("
         call(tokens, i, settled) if CextRecord::SENDS.key?(t)
@@ -259,7 +264,7 @@ module CextRecord
         if %w[rb_intern rb_intern2].include?(t) && tokens[i + 1] == "("
           args, close = CextRecord.arguments(tokens, i + 2)
           name = CextRecord.interned(tokens[i..close])
-          @open_names << name if name && !symbol?(tokens, i - 1, close + 1)
+          (symbol?(tokens, i - 1, close + 1) ? @symbols : @open_names) << name if name
         elsif @names.key?(t)
           occurrence(tokens, i, settled)
         end
@@ -277,6 +282,8 @@ module CextRecord
           names.concat(own) if @passed[variable]
         end
       end
+      symbols = @symbols + @symbol_ids.keys.flat_map { |variable| @names.fetch(variable, []) }
+      @symbol_forms.uniq.each { |form| symbols.uniq.each { |name| sends << [name, form] } }
       [sends.uniq.sort, names.uniq.sort, forms.uniq.sort]
     end
 
@@ -293,8 +300,8 @@ module CextRecord
     end
 
     # `ID a, b = rb_intern("b");` declares variables; `ID name` in a parameter list, a pointer and an array are open
-    def declaration(tokens, i, settled)
-      parameter = i > 0 && ["(", ","].include?(tokens[i - 1])
+    def declaration(tokens, i, settled, depth)
+      parameter = parameter?(tokens, i, depth)
       at = i + 1
       loop do
         at += 1 while %w[const volatile].include?(tokens[at])
@@ -314,6 +321,66 @@ module CextRecord
         return unless tokens[at] == ","
         at += 1
       end
+    end
+
+    QUALIFIERS = %w[const volatile register static extern auto _Atomic __thread _Thread_local thread_local
+                    constexpr].freeze
+    STORAGE = %w[static extern typedef].freeze
+    ATTRIBUTES = %w[__attribute__ __attribute __declspec __asm__ __asm asm].freeze
+
+    # Is the type at i a parameter's, `(const ID name, ...)` or `f(name) ID name; {` of an old-style definition?
+    def parameter?(tokens, i, depth)
+      at = i - 1; stored = false
+      loop do
+        while at >= 0 && QUALIFIERS.include?(tokens[at])
+          stored ||= STORAGE.include?(tokens[at])
+          at -= 1
+        end
+        break unless at > 0 && [")", "]"].include?(tokens[at])
+        start = opening(tokens, at)
+        break unless tokens[at] == "]" || ATTRIBUTES.include?(tokens[start - 1])
+        at = tokens[at] == "]" ? start - 1 : start - 2
+      end
+      return true if at >= 0 && ["(", ","].include?(tokens[at])
+      return false if stored || !depth.zero?
+      # the declarations between the names' `)` and the body
+      while at > 0 && tokens[at] == ";"
+        at -= 1
+        until at < 0 || [";", "{", "}"].include?(tokens[at])
+          return false if STORAGE.include?(tokens[at])
+          after = tokens[at + 1]
+          break if tokens[at] == ")" && after.match?(CextRecord::IDENTIFIER) && !ATTRIBUTES.include?(after)
+          at = opening(tokens, at) if [")", "]"].include?(tokens[at])
+          at -= 1
+        end
+      end
+      at > 0 && tokens[at] == ")"
+    end
+
+    # where the bracket opens that closes at this place
+    def opening(tokens, at)
+      depth = 0
+      while at > 0
+        depth += 1 if [")", "]", "}"].include?(tokens[at])
+        depth -= 1 if ["(", "[", "{"].include?(tokens[at])
+        return at if depth.zero?
+        at -= 1
+      end
+      0
+    end
+
+    # Is the assignment from i to stop a statement, whose value nothing takes?
+    def statement?(tokens, i, stop)
+      return false unless [nil, ";", "{", "}", ")", ":", ",", "else", "do"].include?(i > 0 ? tokens[i - 1] : nil)
+      return false unless [";", ","].include?(tokens[stop])
+      return false if tokens[stop, 3] == [";", "}", ")"]   # (the value of `({ ... })`)
+      at = i - 1
+      until at < 0 || [";", "{", "}"].include?(tokens[at])
+        return false if ["(", "["].include?(tokens[at])
+        at = opening(tokens, at) if [")", "]"].include?(tokens[at])
+        at -= 1
+      end
+      at < 1 || tokens[at] != "{" || tokens[at - 1] != "="
     end
 
     # what is assigned from here on; answers where it ends
@@ -338,10 +405,11 @@ module CextRecord
 
     def occurrence(tokens, i, settled)
       name = tokens[i]
-      return if symbol?(tokens, i - 1, i + 1)
+      return @symbol_ids[name] = true if symbol?(tokens, i - 1, i + 1)
       member = i > 0 && (tokens[i - 1] == "." || (tokens[i - 1] == ">" && tokens[i - 2] == "-"))
       if !member && tokens[i + 1] == "=" && tokens[i + 2] != "="
-        value(tokens, i + 2, name, settled)
+        stop = value(tokens, i + 2, name, settled)
+        @passed[name] = true unless statement?(tokens, i, stop)
       elsif member || tokens[i - 1] == "&"
         @open[name] = true
       else
@@ -392,7 +460,7 @@ module CextRecord
     end
 
     # An Enumerator calls the method it is made of when it is walked, with a block: a method by a literal name,
-    # the running one (Qnil, rb_frame_this_func), or one of a variable's.
+    # the running one (Qnil, rb_frame_this_func), or one of a variable's. What else is a Symbol: any the C makes.
     def enumerator(tokens, i)
       args, = CextRecord.arguments(tokens, i + 2)
       return if args[2].to_a.length > 1 && args[2][0] == "int"
@@ -409,6 +477,7 @@ module CextRecord
         variables.each { |v| @forms[v] << form }
       else
         @open_forms << form
+        @symbol_forms << form
       end
     end
 
@@ -446,6 +515,10 @@ module CextRecord
       variable = id.length == 1 && id[0].match?(CextRecord::IDENTIFIER)
       literal = CextRecord.interned(id)
       settled[i + 2 + args.first(position).sum { |arg| arg.length + 1 }] = true if variable || literal
+      if tokens[i] == "rb_id2sym"
+        @symbols << literal if literal
+        @symbol_ids[id[0]] = true if variable
+      end
       return unless CextRecord::ARITY.key?(tokens[i])
       if literal
         @sends << [literal, "a"]
@@ -883,6 +956,29 @@ module CextRecord
     symbols
   end
 
+  # An extension's objects as one, with names of its own. CRuby loads each .so for itself, with all its units: two
+  # extensions may define a function of one name, or one the runtime has, and a unit nothing calls (a static
+  # constructor that registers it) is there. So the objects are joined, with what they take from static libraries, and
+  # each name they define but Init's gets the extension's in front. A linker that joins none leaves separate objects,
+  # of which the program takes those that are called.
+  def own_objects(compiler, objects, libraries, name, init, output)
+    begin
+      command(*compiler, "-nostdlib", "-r", *objects, *libraries, "-o", output)
+      objects = [output]
+    rescue Refusal => e
+      warn "spinel cext: #{name}: units that no other one calls are left out: #{e.message.lines.first.to_s.strip}"
+    end
+    renames = {}
+    defined_symbols(objects).each { |sym| renames[sym] = "#{name}_own_#{sym}" unless sym == init }
+    # (mingw's .refptr.x, the address of x, stays one of all extensions where x is no own name)
+    renames.reject! { |sym, _| sym.start_with?(".refptr.") && !renames.key?(sym.delete_prefix(".refptr.")) }
+    objects.each_with_index.map do |object, i|
+      own = output.sub(/\.o\z/, "-own#{i}.o")
+      rename_symbols(object, own, renames)
+      own
+    end
+  end
+
   # where the bracket ends whose content starts here
   def closing(tokens, start)
     depth = 0; at = start
@@ -993,7 +1089,7 @@ module CextRecord
       bodies = runtime_functions(file)
       bodies.each do |name, tokens|
         next if functions.key?(name)
-        functions[name] = tokens.select { |token| token.start_with?("rb_") && (functions.key?(token) || bodies.key?(token)) }
+        functions[name] = tokens.select { |token| functions.key?(token) || bodies.key?(token) }
       end
     end
     functions
@@ -1095,9 +1191,9 @@ module CextRecord
     end
   end
 
-  # Rename undefined symbols in a recorder-only copy. The recorder's own
-  # objects and their preprocessor decisions stay exactly as compiled.
-  def redirect_imports(input, output, replacements)
+  # Renames symbols in a copy of an object, defined ones and imports, by appending the new names to its string table.
+  # Code, data and relocations stay as compiled: they name a symbol by its number.
+  def rename_symbols(input, output, renames)
     bytes=File.binread(input)
     if bytes.byteslice(0,4)=="\xcf\xfa\xed\xfe".b
       offset=32; symtab=nil
@@ -1106,81 +1202,87 @@ module CextRecord
         symtab=offset if kind==2
         offset+=size
       end
-      raise Refusal,'recorder object has no symbol table' unless symtab
+      raise Refusal,'object has no symbol table' unless symtab
       symbols,count,strings,length=bytes.byteslice(symtab+8,16).unpack('V4')
-      names=bytes.byteslice(strings,length)
+      names=bytes.byteslice(strings,length); placed={}
       count.times do |index|
         entry=symbols+index*16
-        next unless bytes.getbyte(entry+4)&0x0e==0
-        position=bytes.byteslice(entry,4).unpack1('V')
-        name=names.byteslice(position..).split("\0",2).first
-        replacement=replacements[name.delete_prefix('_')]
-        next unless replacement
-        bytes[entry,4]=[names.bytesize].pack('V')
-        names << '_'+replacement+"\0"
+        name=string_at(names,bytes.byteslice(entry,4).unpack1('V'))
+        replacement=renames[name.delete_prefix('_')]
+        bytes[entry,4]=[place_string(names,placed,'_'+replacement)].pack('V') if replacement
       end
       bytes[symtab+16,8]=[bytes.bytesize,names.bytesize].pack('V2')
       bytes << names
-    elsif bytes.byteslice(0,6)=="\x7fELF\x02\x01".b
-      sections=bytes.byteslice(40,8).unpack1('Q<')
-      size=bytes.byteslice(58,2).unpack1('v')
-      count=bytes.byteslice(60,2).unpack1('v')
+    elsif bytes.byteslice(0,4)=="\x7fELF".b
+      wide=bytes.getbyte(4)==2; little=bytes.getbyte(5)==1
+      half=little ? 'v' : 'n'; long=little ? 'V' : 'N'
+      word=wide ? (little ? 'Q<' : 'Q>') : long
+      width=wide ? 8 : 4
+      # where the section headers' place, size and number stand, and in one its offset, size, link and entry size
+      at_sections,at_size,at_count=wide ? [40,58,60] : [32,46,48]
+      at_offset,at_length,at_link,at_stride=wide ? [24,32,40,56] : [16,20,24,36]
+      sections=bytes.byteslice(at_sections,width).unpack1(word)
+      size=bytes.byteslice(at_size,2).unpack1(half)
+      count=bytes.byteslice(at_count,2).unpack1(half)
+      # (a count that does not fit is the size of the first section, which is none)
+      count=bytes.byteslice(sections+at_length,width).unpack1(word) if count==0
       count.times do |index|
         section=sections+index*size
-        next unless bytes.byteslice(section+4,4).unpack1('V')==2
-        strings_section=sections+bytes.byteslice(section+40,4).unpack1('V')*size
-        strings=bytes.byteslice(strings_section+24,8).unpack1('Q<')
-        length=bytes.byteslice(strings_section+32,8).unpack1('Q<')
-        names=bytes.byteslice(strings,length)
-        symbols=bytes.byteslice(section+24,8).unpack1('Q<')
-        symbol_bytes=bytes.byteslice(section+32,8).unpack1('Q<')
-        stride=bytes.byteslice(section+56,8).unpack1('Q<')
-        (symbol_bytes/stride).times do |slot|
+        next unless bytes.byteslice(section+4,4).unpack1(long)==2
+        strings_section=sections+bytes.byteslice(section+at_link,4).unpack1(long)*size
+        strings=bytes.byteslice(strings_section+at_offset,width).unpack1(word)
+        names=bytes.byteslice(strings,bytes.byteslice(strings_section+at_length,width).unpack1(word)); placed={}
+        symbols=bytes.byteslice(section+at_offset,width).unpack1(word)
+        stride=bytes.byteslice(section+at_stride,width).unpack1(word)
+        (bytes.byteslice(section+at_length,width).unpack1(word)/stride).times do |slot|
           entry=symbols+slot*stride
-          next unless bytes.byteslice(entry+6,2).unpack1('v')==0
-          position=bytes.byteslice(entry,4).unpack1('V')
-          replacement=replacements[names.byteslice(position..).split("\0",2).first]
-          next unless replacement
-          bytes[entry,4]=[names.bytesize].pack('V');names << replacement+"\0"
+          replacement=renames[string_at(names,bytes.byteslice(entry,4).unpack1(long))]
+          bytes[entry,4]=[place_string(names,placed,replacement)].pack(long) if replacement
         end
-        bytes[strings_section+24,16]=[bytes.bytesize,names.bytesize].pack('Q<2')
+        bytes[strings_section+at_offset,width]=[bytes.bytesize].pack(word)
+        bytes[strings_section+at_length,width]=[names.bytesize].pack(word)
         bytes << names
       end
     elsif bytes.byteslice(0,2)=="\x64\x86".b
       # x86-64 COFF (mingw-w64): 18-byte symbols, the string table right
-      # after them, its first word its size. An undefined external has
-      # section 0 and value 0 (a nonzero value is a common symbol), or is a
-      # weak external (class 105, which nm lists as `w`): either is renamed,
-      # as the ELF branch renames an undefined symbol of any binding, so a
-      # weak import reaches the trap too rather than resolving to 0. A name
-      # longer than 8 bytes is a zero word then its string table offset.
+      # after them, its first word its size. A name longer than 8 bytes is a
+      # zero word then its string table offset. A weak external (class 105,
+      # which nm lists as `w`) is renamed as every symbol, so a weak import
+      # reaches the trap too rather than resolving to 0.
       symbols,count=bytes.byteslice(8,8).unpack('V2')
       strings=symbols+count*18
       length=bytes.byteslice(strings,4).unpack1('V')
-      raise Refusal,'recorder object has data after its string table' unless strings+length==bytes.bytesize
-      names=bytes.byteslice(strings,length)
+      raise Refusal,'object has data after its string table' unless strings+length==bytes.bytesize
+      names=bytes.byteslice(strings,length); placed={}
       index=0
       while index<count
         entry=symbols+index*18
-        value,section=bytes.byteslice(entry+8,6).unpack('Vv')
-        storage,aux=bytes.byteslice(entry+16,2).unpack('C2')
-        if section==0 && ((value==0 && storage==2) || storage==105)
-          raw=bytes.byteslice(entry,8)
-          name=raw.byteslice(0,4)=="\0\0\0\0".b ? names.byteslice(raw.byteslice(4,4).unpack1('V')..).split("\0",2).first : raw.split("\0",2).first
-          replacement=replacements[name]
-          if replacement
-            bytes[entry,8]=[0,names.bytesize].pack('V2')
-            names << replacement+"\0"
-          end
-        end
-        index+=1+aux
+        raw=bytes.byteslice(entry,8)
+        far=raw.byteslice(0,4)=="\0\0\0\0".b
+        name=far ? string_at(names,raw.byteslice(4,4).unpack1('V')) : raw.split("\0",2).first
+        replacement=renames[name]
+        bytes[entry,8]=[0,place_string(names,placed,replacement)].pack('V2') if replacement
+        index+=1+bytes.getbyte(entry+17)
       end
       names[0,4]=[names.bytesize].pack('V')
       bytes[strings,length]=names
     else
-      raise Refusal,'native recorder imports require a little-endian ELF64, Mach-O64 or x86-64 COFF object'
+      raise Refusal,'renaming symbols requires an ELF, Mach-O64 or x86-64 COFF object'
     end
     File.binwrite(output,bytes)
+  end
+
+  def string_at(names, position)
+    names.byteslice(position, names.index("\0", position) - position)
+  end
+
+  # Where a name stands in the string table, put at its end the first time
+  def place_string(names, placed, name)
+    placed[name] ||= begin
+      position = names.bytesize
+      names << name << "\0"
+      position
+    end
   end
 
   def callable_symbols(tokens)
@@ -1327,16 +1429,6 @@ module CextRecord
       end
       commands(compiles, dir)
       made.each { |key, obj| kept[key] = File.binread(obj) }
-      # A function of the API that the extension defines itself (a stand-in for
-      # an older Ruby's lack of it): the program would have two of the name, so
-      # the extension's gets another.
-      own = defined_symbols(shipped) & runtime
-      unless own.empty?
-        renames = own.map { |sym| "-D#{sym}=#{name}_own_#{sym}" }
-        raise Refusal, "#{own.sort.join(', ')}: defined by the extension and by the extension runtime" unless (renames & cflags).empty?
-        return record(name: name, init: init, sources: sources, output: output, declarations: declarations, object_archive: object_archive,
-                      cflags: cflags + renames, cxxflags: cxxflags && cxxflags + renames, cc: cc, threaded: threaded, libs: libs, init_imports: init_imports, kept: kept)
-      end
       texts = scanned.flat_map { |i| passes.map { |pass, _| preprocessed.call(pass, i) } }
       rec = File.join(dir, "recorder.o")
       command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
@@ -1391,7 +1483,7 @@ module CextRecord
         environment=data&%w[environ __environ]
         record_objects=objects.each_with_index.map do |object,index|
           copy=File.join(dir,"record-extension#{index}.o")
-          redirect_imports(object,copy,replacements.merge(environment.to_h { |symbol| [symbol,"sp_cext_record_environ"] }));copy
+          rename_symbols(object,copy,replacements.merge(environment.to_h { |symbol| [symbol,"sp_cext_record_environ"] }));copy
         end
         File.write(stub,"#include \"recorder.h\"\n"+replacements.reject { |symbol,_| LIBC_ANSWERED.include?(symbol) }.map { |symbol,replacement| "void #{replacement}(void){sp_cext_record_external(\"#{symbol}\");}" }.join("\n")+"\nstatic char *none[1];char **sp_cext_record_environ=none;\n")
         object=File.join(dir,'imports.o')
@@ -1433,12 +1525,12 @@ module CextRecord
       exe = File.join(dir, "record")
       archive = File.join(dir, "libspinel_cext_rec.a")
       command("ar", "rcs", archive, rec)
-      # From an archive, as the program links them: a source with a main of its own (rdiscount's mktags.c) stays out of both.
-      extension = File.join(dir, "libextension.a")
-      command("ar", "rcs", extension, *record_objects)
+      # (a source with a main of its own, rdiscount's mktags.c, has it under another name)
+      extension = own_objects(compiler, record_objects, [], name, init, File.join(dir, "recorded.o"))
       # (main in C, linked by the C++ driver where a source is C++: that one adds the runtime)
       command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", main, "-o", File.join(dir, "main.o"))
-      command(*(cxx ? cxx_compiler(compiler) : compiler), File.join(dir, "main.o"), extension, *imports, archive, *(init_imports.empty? ? [] : links), "-o", exe)
+      command(*(cxx ? cxx_compiler(compiler) : compiler), File.join(dir, "main.o"), *extension, *imports, archive,
+              *(init_imports.empty? ? [] : links), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -1469,7 +1561,9 @@ module CextRecord
       end
       sends = sends.reject { |_, form| form == "a" }
       open_sends -= ["a"]
-      own_sends, snippets, sent_classes = api_sends((undefined + ship_undefined).uniq)
+      # (not a function of the API that the extension defines itself, a stand-in for an older Ruby's lack of it)
+      imported = (undefined + ship_undefined).uniq - ship_defined
+      own_sends, snippets, sent_classes = api_sends(imported)
       snippets = (snippets + globals).uniq.sort
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
@@ -1477,15 +1571,16 @@ module CextRecord
                   "sends" => (sends | own_sends).sort, "open_ids" => open_ids, "open_sends" => open_sends,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["late"] = late if late
-      manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
-      if %w[rb_enumeratorize rb_enumeratorize_with_size rb_frame_this_func].any? { |f| (undefined + ship_undefined).include?(f) }
+      manifest["object_allocation"] = true if imported.include?("rb_obj_alloc")
+      if %w[rb_enumeratorize rb_enumeratorize_with_size rb_frame_this_func].any? { |f| imported.include?(f) }
         manifest["method_names"] = true
-        manifest["sends"] = (manifest["sends"] | enumerated(events, uses.enumerators)).sort
+        methods = late ? events + late["methods"] : events
+        manifest["sends"] = (manifest["sends"] | enumerated(methods, uses.enumerators)).sort
       end
-      values = (class_values((undefined + ship_undefined + sent_classes).uniq) | sent_classes.grep(/\A[A-Z]/) | modules).sort
+      values = (class_values((imported + sent_classes).uniq) | sent_classes.grep(/\A[A-Z]/) | modules).sort
       manifest["class_values"] = values unless values.empty?
       wraps = %w[rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_data_object_wrap rb_data_object_zalloc]
-      manifest["data_classes"] = data_classes(events) if (undefined | ship_undefined).any? { |symbol| wraps.include?(symbol) }
+      manifest["data_classes"] = data_classes(events) if imported.any? { |symbol| wraps.include?(symbol) }
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
         manifest["definitions"] = name_structs(events)
@@ -1506,7 +1601,9 @@ module CextRecord
       ruby = render(manifest)
       if object_archive
         extension_archive = File.join(dir, "extension.a")
-        command("ar", "rcs", extension_archive, *shipped)
+        libraries = links.select { |lib| lib.end_with?(".a") && !lib.end_with?(".dll.a") && File.file?(lib) }
+        joined = own_objects(compiler, shipped, libraries, name, init, File.join(dir, "extension.o"))
+        command("ar", "rcs", extension_archive, *joined)
         write_atomic(object_archive, File.binread(extension_archive))
       end
       write_atomic(declarations, ruby) if declarations
@@ -1550,13 +1647,13 @@ module CextRecord
   BLOCK = 16
   # An Array of arguments goes to the stub of its length up to this many,
   # and past it to one that spreads it, which no builtin of a fixed number
-  # of arguments has.
+  # of arguments has (with keywords it is the stub of 0 arguments).
   SPREAD_ARITIES = (0..4)
 
   def stubs_of(name, form)
     if form.end_with?("k")
       return [[8, name, form.to_i]] unless form.start_with?("*")
-      return SPREAD_ARITIES.drop(1).map { |arity| [8, name, arity] }
+      return SPREAD_ARITIES.drop(1).map { |arity| [8, name, arity] } << [8, name, 0]
     end
     block = form.end_with?("&") ? BLOCK : 0
     return [[block, name, form.to_i]] unless form.start_with?("*")
@@ -1635,7 +1732,8 @@ module CextRecord
     if late
       lines << "__cext_late(#{late["calls"].map(&:dump).join(", ")})"
       late["methods"].each do |d|
-        lines << "def #{late_def(manifest, d)}" << "#{d["owner"]}.module_eval do" <<
+        # (the owner's name is a path from Object, whatever the program names there)
+        lines << "def #{late_def(manifest, d)}" << "::#{d["owner"]}.module_eval do" <<
           "__cext_late_method(#{d.values_at("owner", "name", "scope", "visibility", "arity", "function").map(&:inspect).join(", ")})" <<
           "end" << "end"
       end

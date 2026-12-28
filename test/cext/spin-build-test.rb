@@ -78,6 +78,8 @@ Dir.mktmpdir('spinel-spin-gem-') do |dir|
     void Init_counted(void) { rb_define_module_function(rb_define_module("Counted"), "vowels", vowels, 1); }
   C
   File.write(File.join(project, 'spin.toml'), "[package]\nname = \"app\"\n[dependencies]\ncounted = { path = \"../counted\" }\n")
+  # (an installer beside lib/, as older gems have one, is not what the gem is required by)
+  File.write(File.join(gem, 'setup.rb'), "abort \"the installer ran\"\n")
   File.write(File.join(project, 'bin/app.rb'), "require \"counted\"\np Counted::VERSION, Counted.vowels(\"banana\"), Counted.twice(\"tree\")\n")
   env = {'SPIN_NATIVE_CACHE' => File.join(dir, 'cache')}
   out, error, status = Open3.capture3(env, File.join(ROOT, 'bin/spin'), 'run', chdir: project)

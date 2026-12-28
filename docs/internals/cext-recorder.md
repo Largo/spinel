@@ -146,6 +146,8 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   (`r.name(*a0, &block)`), which the dispatch also takes for a literal
   name's send with a count no stub has; with `computed_ids` as well, a stub
   of kind 7 (`r.__send__(name, *a0, &block)`) answers a computed name.
+  With keywords in the last argument (`rb_funcallv_kw`) it is the stub of kind
+  8 declared for 0 arguments (`r.name(*a0, **a1)`).
 - **`Class.new` during Init.** sqlite3's aggregator wraps its instances in
   two classes made with `rb_funcall(rb_cClass, rb_intern("new"), 0)`. The
   recorder records each as a class named `SpinelCextAnonymous_<ext>_<n>`,
@@ -168,7 +170,10 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
   sends its own names. One that code elsewhere may fill (a parameter, a struct
   member, an array element, one whose address is taken) is open: its calls get
   a stub for every open name. Open names are those of open variables, those a
-  variable passes on to other code, and those no variable holds.
+  variable passes on to other code or an assignment hands on as its value, and
+  those no variable holds. An Enumerator of a Symbol in a VALUE sends any name
+  the C makes a Symbol of. A call that has no stub all the same raises
+  NotImplementedError with the method's name.
 - **Arity.** `rb_obj_method_arity` and `rb_mod_method_arity` run Ruby code by
   a stub of kind 10 (`r.method(a0).arity`), which would need every method of
   the program. The manifest lists the names the C asks for (`arity_names`), and
@@ -178,9 +183,20 @@ Added for sqlite3 and racc/cparse (#7210's closing conditions):
 - **Operators by their character.** `rb_funcall(a, '+', 1, b)`: CRuby's ID of a
   one-character operator is the character, so a program with an extension keeps
   those places of its Symbol table for them.
-- **Functions the extension shares a name with.** An extension that defines a
-  function of the API itself (a stand-in for an older Ruby) is compiled with
-  `-DNAME=<extension>_own_NAME`.
+- **Names of its own.** CRuby loads each `.so` for itself, so two extensions
+  may define a function of one name (commonmarker's and redcarpet's
+  `houdini_escape_href`), and one may define a function of the API (a stand-in
+  for an older Ruby) or of the runtime. The objects of an extension are joined
+  into one (`cc -r`), with the members of the static libraries among its
+  `libs` that it uses, and every global name but `Init_<extension>` becomes
+  `<extension>_own_NAME` in the symbol table (`own_objects`,
+  `rename_symbols`), a C++ template's as well. The program reaches the C by
+  the functions `Init_*` registers, so it needs no other name. In one object
+  also those units are linked that no other one calls: a static constructor
+  that registers its unit, and a source with a `main` of its own. The recorder
+  runs objects joined the same way. A linker without `-r` leaves separate
+  objects, renamed as well, with a warning: units nothing calls are then left
+  out.
 - **`_GLOBAL_OFFSET_TABLE_`** is the linker's, named by PIE code for a
   global another unit of the extension defines; the import check ignores it.
 - **A bundled package's extension.** `packages/<p>/spin.toml` with a

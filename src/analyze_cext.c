@@ -417,7 +417,12 @@ void desugar_cext_late_decls(Compiler *c) {
     int block = name && is_class_eval_family(name) ? nt_ref(nt, id, "block") : -1, n = 0;
     int body = block >= 0 ? nt_ref(nt, block, "body") : -1;
     const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n == 1 && nt_int(nt, st[0], "cext_function", -1) >= 0 && nt_ref(nt, id, "receiver") >= 0)
+    int def = n == 1 ? st[0] : -1, ac = 0;
+    if (nt_kind(nt, def) == NK_CallNode) {   /* `private def` */
+      const int *av = nt_call_args(nt, def, &ac);
+      def = ac == 1 ? av[0] : -1;
+    }
+    if (def >= 0 && nt_int(nt, def, "cext_function", -1) >= 0 && nt_ref(nt, id, "receiver") >= 0)
       nt_node_set_int(nt, nt_ref(nt, id, "receiver"), "cext_owner", 1);
   }
   if (n_cext_late) comp_grow_node_arrays(c);
@@ -484,7 +489,8 @@ void desugar_cext_decls(Compiler *c) {
       for (const char *p = init; *p; p++)
         if (!isalnum((unsigned char)*p) && *p != '_') unsupported_feature(c, site, "invalid C extension initializer");
       for (int q = 0; q < c->n_cext_extensions; q++)
-        if (sp_streq(c->cext_extensions[q].name, en)) unsupported_feature(c, site, "duplicate C extension manifest");
+        if (sp_streq(c->cext_extensions[q].name, en) || sp_streq(c->cext_extensions[q].init, init))
+          unsupported_feature(c, site, "two C extensions of one name or with one initializer");
       ext = c->n_cext_extensions++;
       c->cext_extensions = sp_xrealloc(c->cext_extensions, sizeof(CextExtension) * (size_t)c->n_cext_extensions);
       c->cext_extensions[ext] = (CextExtension){sp_xstrdup(en), sp_xstrdup(init), 0, 0};
@@ -717,7 +723,7 @@ void desugar_cext_decls(Compiler *c) {
         /* (the code of a CEXT_CODE stub where it is not the key itself: the recorder's ARITY) */
         const char *code = ac > 3 && kind == CEXT_CODE ? text(c, site, av[3]) : key;
         const int named = cext_stub_named(kind), fixed = cext_stub_argc(kind);
-        if (kind < 0 || kind > CEXT_CONST_DEFINED || argc < 0 || (fixed >= 0 && argc != fixed) || (kind == CEXT_SEND_KW && !argc) ||
+        if (kind < 0 || kind > CEXT_CONST_DEFINED || argc < 0 || (fixed >= 0 && argc != fixed) ||
             (takes_block && kind != CEXT_SEND && kind != CEXT_SEND_ID && kind != CEXT_SPREAD && kind != CEXT_SPREAD_ID))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
@@ -725,7 +731,8 @@ void desugar_cext_decls(Compiler *c) {
         c->cext_stubs[idx] = (CextStub){sp_xstrdup(key), kind, argc, takes_block, site};
         buf_printf(&b, "def __cext_dispatch_%d(r", idx);
         if (named) buf_puts(&b, ", name");
-        for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
+        const int spread_kw = kind == CEXT_SEND_KW && !argc;
+        for (int j = 0; j < (spread_kw ? 2 : argc); j++) buf_printf(&b, ", a%d", j);
         /* an `initialize` of the program is compiled to return nothing: sent
          * for its effect, as rb_obj_call_init asks for it, it answers nil */
         const int effect = sp_streq(key, "initialize") && (kind == CEXT_SEND || kind == CEXT_SEND_KW || kind == CEXT_SPREAD);
@@ -744,7 +751,8 @@ void desugar_cext_decls(Compiler *c) {
         } else if (kind == CEXT_SEND_KW) {
           stub_target(nt, &b, key);
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
-          buf_printf(&b, "**a%d)", argc - 1);
+          if (spread_kw) buf_puts(&b, "*a0, **a1)");
+          else buf_printf(&b, "**a%d)", argc - 1);
         } else if (kind == CEXT_SEND) {
           stub_target(nt, &b, key);
           for (int j = 0; j < argc; j++) buf_printf(&b, "%sa%d", j ? ", " : "", j);
@@ -1220,11 +1228,12 @@ static void emit_missing_cext_send(Compiler *c, Buf *b) {
       known_name(&names, &count, name.p); free(name.p);
     }
   }
-  buf_puts(b, "if (kind == 0) { static const char *const known[] = {\n");
+  buf_printf(b, "if (kind == %d || kind == %d) { static const char *const known[] = {\n", CEXT_SEND, CEXT_SEND_KW);
   for (int i = 0; i < count; i++) { emit_str_literal(b, names[i]); buf_puts(b, ",\n"); free(names[i]); }
   free(names);
   buf_puts(b, "NULL}; for (int i = 0; known[i]; i++) if (!strcmp(key, known[i]))\n"
-              "rb_bug(\"C extension called known method %s with uncompiled arity %d\", key, argc); }\n");
+              "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"C extension called %s with %d argument%s, \"\n"
+              "\"a call that the scan of its source did not find\", key, argc, argc == 1 ? \"\" : \"s\")); }\n");
 }
 /* The dispatcher switches on this before it compares a name: an extension may
  * send a hundred names, and rb_funcall in a loop compared them all. The same
@@ -1245,14 +1254,20 @@ static CextStub *scope_stub(Compiler *c, int mi) {
   int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
   return idx < 0 ? NULL : &c->cext_stubs[idx];
 }
-/* `return stub(r[, name], argv...[, block]);` spread: the arguments as one Array */
+/* does the stub take a count of arguments that no other stub of the name has? */
+static int stub_spreads(const CextStub *stub) {
+  return stub->kind == CEXT_SPREAD || (stub->kind == CEXT_SEND_KW && !stub->argc);
+}
+/* `return stub(r[, name], argv...[, block]);` spread: the arguments as one Array, but for the keywords */
 static void emit_stub_call(Compiler *c, Buf *b, int mi, int spread) {
   const CextStub *stub = scope_stub(c, mi);
   const char *method = mc_method(c, &c->scopes[mi]);
-  if (spread) buf_puts(b, "{ sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
-                          "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\n");
+  const int keywords = stub->kind == CEXT_SEND_KW;
+  if (spread)
+    buf_printf(b, "{ sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
+                  "for (int i = 0; i < argc%s; i++) sp_PolyArray_push(spread, argv[i]);\n", keywords ? " - 1" : "");
   buf_printf(b, "return %s(r%s", method, cext_stub_named(stub->kind) ? ", sp_box_sym(sp_sym_intern(key))" : "");
-  if (spread) buf_puts(b, ", sp_box_poly_array(spread)");
+  if (spread) buf_printf(b, ", sp_box_poly_array(spread)%s", keywords ? ", argv[argc - 1]" : "");
   else for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
   buf_printf(b, "%s);%s\n", stub->block ? ", block" : "", spread ? " }" : "");
 }
@@ -1264,18 +1279,18 @@ static void emit_literal_stubs(Compiler *c, Buf *b, int block, int spread) {
   int n = 0;
   for (int mi = 1; mi < c->nscopes; mi++) {
     const CextStub *stub = scope_stub(c, mi);
-    if (!stub || stub->block != block || (stub->kind == CEXT_SPREAD) != spread ||
+    if (!stub || stub->block != block || stub_spreads(stub) != spread ||
         cext_stub_named(stub->kind) || stub->kind == CEXT_ALLOCATE) continue;
     cases[n++] = (DispatchCase){mi, dispatch_name_hash(stub->key)};
   }
   if (n) {
     qsort(cases, (size_t)n, sizeof *cases, by_hash);
-    buf_printf(b, "%sswitch (hash) {\n", spread ? "if (kind == 0) " : "");
+    buf_puts(b, "switch (hash) {\n");
     for (int i = 0; i < n; i++) {
       const CextStub *stub = scope_stub(c, cases[i].mi);
       if (!i || cases[i].hash != cases[i - 1].hash) buf_printf(b, "%scase %u:\n", i ? "break;\n" : "", cases[i].hash);
-      if (spread) buf_puts(b, "if (!strcmp(key, ");
-      else buf_printf(b, "if (kind == %d && argc == %d && !strcmp(key, ", stub->kind, stub->argc);
+      if (stub->kind == CEXT_SPREAD) buf_printf(b, "if (kind == %d && !strcmp(key, ", CEXT_SEND);
+      else buf_printf(b, "if (kind == %d && argc %s %d && !strcmp(key, ", stub->kind, spread ? ">" : "==", stub->argc);
       emit_str_literal(b, stub->key);
       buf_puts(b, ")) ");
       emit_stub_call(c, b, cases[i].mi, spread);
