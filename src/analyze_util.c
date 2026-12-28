@@ -5080,7 +5080,10 @@ int struct_member_idx(Compiler *c, ClassInfo *sc, int keynode) {
     int iv = comp_member_index(sc, ivn);
     return iv;  /* ivar order == member order */
   }
+  /* (the name's lookup above notes the class, whose member's type the caller
+     reads; a position has none) */
   if (kk == NK_IntegerNode) {
+    IMEMO_DEP_CLASS(sc->idx);
     long long idx = nt_int(nt, keynode, "value", INT_MIN);
     if (idx < 0) idx += sc->nmembers;   /* negative counts from the last member */
     if (idx >= 0 && idx < sc->nmembers) return idx;
@@ -5108,6 +5111,7 @@ int struct_member_idx_float(Compiler *c, ClassInfo *sc, int keynode) {
   const NodeTable *nt = c->nt;
   NodeKind kk = nt_kind(nt, keynode);
   if (kk != NK_FloatNode) return -1;
+  IMEMO_DEP_CLASS(sc->idx);
   const char *txt = nt_content(nt, keynode);
   double fv = txt ? strtod(txt, NULL) : 1e18;
   if (!(fv > -1e9 && fv < 1e9)) return -1;
