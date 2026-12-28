@@ -53,6 +53,13 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   File.write(header, "#define ANSWER 9\n")
   changed = CextBuild.build(recipe, cache: cache)
   raise 'included header did not invalidate cache' if changed == first
+  # a bundled package's declarations name the libraries, and the import no
+  # library defines (Darwin's linker is told of it; link_flags of the manifest)
+  bundled = File.join(root, 'bundled')
+  libs = ['-lz', File.join(root, 'libvendored.a'), '-Wl,-U,_gone_import']
+  CextBuild.bundle(bundled, File.join(bundled, 'out'), [changed.merge('libs' => libs, 'recipe' => recipe)])
+  link = File.read(File.join(bundled, 'sample.rb')).lines.last
+  raise "the link line of a bundle: #{link}" unless link == "__cext_link(\"out/sample.a\", \"z;-Wl,-U,_gone_import\")\n"
   mt = File.join(changed.fetch('directory'), 'extension_mt.a')
   File.delete(mt)
   CextBuild.build(recipe, cache: cache)
