@@ -1957,14 +1957,15 @@ static int ie_name_rebinds_block(Compiler *c, const char *nm, SpStrSet *seen) {
   return 0;
 }
 /* ...and its answer for each name, kept: a literal is asked about in every round, and each ask read the calls of the
-   methods it reaches. Asked again when a method is made. */
+   methods it reaches. Asked again when a method is made, or a call takes another name (`send(:instance_eval, &b)`). */
 static int ie_name_rebinds_block_kept(Compiler *c, const char *nm) {
   static const NodeTable *of;
   static int scopes;
+  static unsigned renames;
   static SpStrSet yes, no;
-  if (of != c->nt || scopes != c->nscopes) {
+  if (of != c->nt || scopes != c->nscopes || renames != c->nt->rename_version) {
     sp_strset_free_owned(&yes); sp_strset_free_owned(&no);
-    of = c->nt; scopes = c->nscopes;
+    of = c->nt; scopes = c->nscopes; renames = c->nt->rename_version;
   }
   if (sp_strset_has(&yes, nm)) return 1;
   if (sp_strset_has(&no, nm)) return 0;

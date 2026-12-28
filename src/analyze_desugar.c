@@ -55194,6 +55194,26 @@ static int cn_cref_def(const NodeTable *nt, const int *parent, int id, const cha
     if (p < 0) return 0;
   }
 }
+/* Is what node `at` of a write `at::X = v` reads the name of a class's superclass, or of a module something includes or
+   prepends? By the last name alone; a value that is no constant may be one. */
+static int cn_named_as_ancestor(const NodeTable *nt, int at) {
+  if (at < 0) return 0;   /* (`::X = v`: the top level's) */
+  const char *nm = nt_is_const_ref_kind(nt_kind(nt, at)) ? nt_str(nt, at, "name") : NULL;
+  if (!nm) return 1;
+  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], d) {
+    int sup = class_def_super(nt, d);
+    if (sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) && sp_streq(nt_str(nt, sup, "name"), nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, x) {
+    const char *cn = nt_str(nt, x, "name");
+    if (!xs_is_include(nt, x) && !(cn && is_prepend_alias(cn))) continue;
+    int an = 0; const int *av = nt_call_args(nt, x, &an);
+    for (int k = 0; k < an; k++)
+      if (!nt_is_const_ref_kind(nt_kind(nt, av[k])) || sp_streq(nt_str(nt, av[k], "name"), nm)) return 1;
+  }
+  return 0;
+}
 /* Could an ancestor of the innermost namespace, `ctx`, hold the head of constant path `k` (`Lib` of `Lib::XML::Node`)
    ahead of the one the namespaces the call `id` is written in find? They come before any ancestor: one is asked only
    where the head is found at the top level, and holds it only where the program defines or writes the name in a
@@ -55215,6 +55235,12 @@ static int cn_ancestor_may_hold(const NodeTable *nt, const int *parent, int id, 
     if (key[0]) return 1;
   }
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(nt, w, "name"), head)) return 1;
+  static const NodeKind pw[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOperatorWriteNode };
+  for (int q = 0; q < 4; q++) NT_FOREACH_KIND(nt, pw[q], w) {
+    int t = nt_ref(nt, w, "target");
+    if (t >= 0 && sp_streq(nt_str(nt, t, "name"), head) && cn_named_as_ancestor(nt, nt_ref(nt, t, "parent"))) return 1;
+  }
   return 0;
 }
 static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k) {

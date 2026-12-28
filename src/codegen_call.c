@@ -1227,7 +1227,10 @@ emit:;
                "sp_raise_cls(\"NotImplementedError\", \"instance_eval of a proc spinel could not trace to the receiver's class\");\n",
                ts, ts, tp);
     Buf ref; memset(&ref, 0, sizeof ref);
-    buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, _t%d) : (_sp_ie_self = _t%d.v.p, _t%d))", tp, tp, ts, ts, tp);
+    buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, _t%d) : (_sp_ie_self = ", tp, tp, ts);
+    /* (one that reads no self takes none: nothing in it would clear it again) */
+    if (c->an.ie_free_procs) buf_printf(&ref, "_t%d->ie_cls == -3 ? NULL : ", tp);
+    buf_printf(&ref, "_t%d.v.p, _t%d))", ts, tp);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
     char self[24]; snprintf(self, sizeof self, "_t%d", ts);
     int io = tr.kind != RK_BOXED && oint_kind(t) && repr_opt_producer(c, id);
@@ -1273,7 +1276,10 @@ emit:;
   Buf ref; memset(&ref, 0, sizeof ref);
   buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, ", tp, tp);
   emit_boxed_text(c, rt, self, &ref);
-  buf_printf(&ref, ") : (_sp_ie_self = _t%d, _t%d))", ts, tp);
+  buf_puts(&ref, ") : (_sp_ie_self = ");
+  /* (one that reads no self takes none: nothing in it would clear it again) */
+  if (rs) buf_printf(&ref, "_t%d->ie_cls == -3 ? NULL : (void *)", tp);
+  buf_printf(&ref, "_t%d, _t%d))", ts, tp);
   const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
   /* a call that answers its oint (node_is_oint) unboxes the proc's value
      with its nil */
