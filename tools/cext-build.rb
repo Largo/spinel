@@ -191,7 +191,8 @@ module CextBuild
       loader = File.join(root, recipe.fetch('require') + '.rb')
       FileUtils.mkdir_p(File.dirname(loader))
       archive = Pathname.new(File.join(out, name + '.a')).relative_path_from(Pathname.new(File.dirname(loader))).to_s
-      libs = recipe.fetch('libs').select { |l| l.start_with?('-l') }.map { |l| l.delete_prefix('-l') }.join(';')
+      # (the libraries by name, and the imports the linker has to be told of: link_flags of the manifest)
+      libs = result.fetch('libs').select { |l| l.start_with?('-l') || l.start_with?('-Wl,-U,') }.map { |l| l.delete_prefix('-l') }.join(';')
       text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.so.rb'))
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)

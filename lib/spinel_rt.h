@@ -9363,7 +9363,7 @@ int sp_errno_const_class(const char *n, sp_Class *out);
    for one by a name only the run gives (`mod.const_get(name)`): what the
    generated unit writes once, for lib/sp_constget.c to search. */
 enum {
-  SP_CONST_VALUE,        /* a value: `read` answers it */
+  SP_CONST_VALUE,        /* a value: `value` answers it */
   SP_CONST_CLASS,        /* class or module `cls` of the program */
   SP_CONST_KNOWN,        /* a builtin's name const_defined? alone answers */
   SP_CONST_KNOWN_CLASS   /* ...that is a class or module, of id `cls` */
@@ -9373,7 +9373,7 @@ typedef struct {
   const sp_ConstRow *rows;   /* a row for each class or module that holds a constant of the name, in strcmp order */
   int n;
   int (*set)(int row);       /* has the write or the header that makes it run, and no remove_const since? */
-  sp_RbVal (*read)(int row);
+  sp_RbVal (*value)(int row);   /* not `read`, a macro in lib/win32/unistd.h */
   int (*builtin)(sp_Class k, const char *name, int inherit, int def, sp_RbVal *out);   /* a builtin's own constants */
   sp_bool (*eq)(sp_Class, sp_Class);
   int (*le)(sp_Class, sp_Class);
