@@ -1306,6 +1306,62 @@ static int lr_defers(Compiler *c, const int *par, int p) {
   return k == NK_DefNode || k == NK_LambdaNode || (k == NK_BlockNode && par[p] >= 0 && elab_block_when(c, par[p], 0) == ELAB_BLK_LATER);
 }
 
+/* Each node from `from` on that is not placed (at -2), placed as its holder
+   up[] is, the holders first: its statement, its bits, and in kd its part's
+   kind and defer bit, by the rule the walk places a part by (elab_child).
+   stack holds the climb: room for each node placed. */
+static void lr_climb(Compiler *c, LoadRecord *r, const int *up, unsigned char *kd, int *stack, int from, int n) {
+  const NodeTable *nt = c->nt;
+  for (int id = from; id < n; id++) {
+    int s = 0, a = id;
+    while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
+    if (r->at[a] == -2) r->at[a] = -1;
+    while (s > 0) {
+      int b = stack[--s], p = up[b];
+      NodeKind k = nt_kind(nt, p);
+      r->at[b] = r->at[p];
+      /* (off a statement's path only these four say anything of a part) */
+      if (kd[p] >> 1 == EP_NODE && k != NK_DefNode && k != NK_LambdaNode && k != NK_BlockNode &&
+          (k != NK_CallNode || nt_kind(nt, b) != NK_BlockNode)) {
+        kd[b] = EP_NODE << 1;
+        r->bits[b] = r->bits[p];
+        continue;
+      }
+      ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
+      pos = elab_child(c, p, b, &pos);
+      kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
+      r->bits[b] = (unsigned char)pos.bits;
+    }
+  }
+}
+/* Does a file's root reach the parent (par) of every node that has more than
+   one holder? Then that parent is the one to climb to of any node: one with a
+   single holder is reached through it or not at all. Read off the parents
+   alone, upward: a node of one holder is reached when the holder is, one of
+   several when the one par names is, and otherwise it is not told (0).
+   state: 1 reached, 2 not; stack: room for each node. */
+static int lr_parents_live(const NodeTable *nt, const int *par, unsigned char *state, int *stack, int n) {
+  const int *nref = nt->par_nref;
+  if (par != nt->par) return 0;
+  for (int f = 0; f < nt_nroots(nt); f++) {
+    int rt = nt_root(nt, f);
+    if (rt >= 0 && rt < n) state[rt] = 1;
+  }
+  for (int id = 0; id < n; id++) {
+    if (nref[id] < 2 || par[id] < 0) continue;
+    int s = 0, a = par[id];
+    while (!state[a] && par[a] >= 0) {
+      state[a] = 2;   /* (a ring of nodes nothing else holds ends here) */
+      stack[s++] = a;
+      a = par[a];
+    }
+    if (!state[a]) state[a] = 2;
+    int on = state[a] == 1;
+    while (s > 0) state[stack[--s]] = on ? 1 : 2;
+    if (!on) return 0;
+  }
+  return 1;
+}
 static void lr_chain_bump_gen(LoadRecord *r);
 /* The record's statements, walked from the roots (reg: by the scope walk,
    registering as it goes), then every other node's point */
@@ -1353,28 +1409,32 @@ static void elab_points_walk(Compiler *c, int reg) {
      the node through. */
   int *up = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
   unsigned char *live = sp_xcalloc((size_t)(n ? n : 1), 1);
-  int sp = 0;
-  for (int f = 0; f < nroots; f++) {
-    int rt = nt_root(nt, f);
-    if (rt >= 0 && rt < n && !live[rt]) { live[rt] = 1; up[rt] = par[rt]; stack[sp++] = rt; }
+  if (lr_parents_live(nt, par, live, stack, n)) {
+    memcpy(up, par, sizeof(int) * (size_t)n);
   }
-  while (sp > 0) {
-    int p = stack[--sp], nr = nt_num_refs(nt, p), na = nt_num_arrs(nt, p);
-    for (int i = 0; i < nr + na; i++) {
-      int m = 1, one = i < nr ? nt_ref_at(nt, p, i) : -1;
-      const int *v = i < nr ? &one : nt_arr_at(nt, p, i - nr, &m);
-      for (int j = 0; j < m; j++)
-        if (v[j] >= 0 && v[j] < n && !live[v[j]]) { live[v[j]] = 1; up[v[j]] = p; stack[sp++] = v[j]; }
+  else {
+    int sp = 0;
+    memset(live, 0, (size_t)n);
+    for (int f = 0; f < nroots; f++) {
+      int rt = nt_root(nt, f);
+      if (rt >= 0 && rt < n && !live[rt]) { live[rt] = 1; up[rt] = par[rt]; stack[sp++] = rt; }
     }
+    while (sp > 0) {
+      int p = stack[--sp], ch;
+      for (NtChildIter it = nt_children(nt, p); nt_child_next(nt, &it, &ch); )
+        if (ch < n && !live[ch]) { live[ch] = 1; up[ch] = p; stack[sp++] = ch; }
+    }
+    for (int id = 0; id < n; id++)
+      if (!live[id] || par[id] < 0 || live[par[id]]) up[id] = par[id];
   }
-  for (int id = 0; id < n; id++)
-    if (!live[id] || par[id] < 0 || live[par[id]]) up[id] = par[id];
   /* A Struct-subclass header (`class X < K.new(:a)` or `X = K.new(:a)`) rewrote
      its receiver to `Struct` and kept the detached parent constant reference in
      `struct_parent_node`: link that reference (and its path parents) to the
      header so the point-map climb places it at the header's point, preserving
-     it across post-walk rebuilds and multi-region settlement. */
-  for (int id = 0; id < n; id++) {
+     it across post-walk rebuilds and multi-region settlement. (A key no node
+     has is no symbol of the table.) */
+  int spn_key = nt_sym_find_raw(nt, "struct_parent_node", strlen("struct_parent_node")) != SP_SYM_NONE;
+  for (int id = 0; spn_key && id < n; id++) {
     int spn = (int)nt_int(nt, id, "struct_parent_node", -1);
     if (spn < 0 || spn >= n) continue;
     for (int cur = spn, parent = id; cur >= 0 && cur < n;
@@ -1384,19 +1444,7 @@ static void elab_points_walk(Compiler *c, int reg) {
   /* Reuse the reachability scratch for the part's kind and defer bit,
      so the climb asks the same placement rule as the walk. */
   for (int id = 0; id < n; id++) live[id] = (unsigned char)((r->at[id] >= 0 ? EP_SPINE : EP_NODE) << 1);
-  for (int id = 0; id < n; id++) {
-    int s = 0, a = id;
-    while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
-    if (r->at[a] == -2) r->at[a] = -1;
-    while (s > 0) {
-      int b = stack[--s], p = up[b];
-      r->at[b] = r->at[p];
-      ElabPos pos = { .e = r->at[p], .kind = live[p] >> 1, .defer = live[p] & 1, .bits = r->bits[p] };
-      pos = elab_child(c, p, b, &pos);
-      live[b] = (unsigned char)((pos.kind << 1) | pos.defer);
-      r->bits[b] = (unsigned char)pos.bits;
-    }
-  }
+  lr_climb(c, r, up, live, stack, 0, n);
   if (was) lr_check_map(c, was, wbits);
   free(was); free(wbits);
   free(r->up); r->up = up; r->nup = n;
@@ -1458,19 +1506,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   unsigned char *kd = sp_xrealloc(r->kd, (size_t)(n ? n : 1));
   int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - start + 1));
   for (int id = start; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
-  for (int id = start; id < n; id++) {
-    int s = 0, a = id;
-    while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
-    if (r->at[a] == -2) r->at[a] = -1;
-    while (s > 0) {
-      int b = stack[--s], p = up[b];
-      r->at[b] = r->at[p];
-      ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
-      pos = elab_child(c, p, b, &pos);
-      kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
-      r->bits[b] = (unsigned char)pos.bits;
-    }
-  }
+  lr_climb(c, r, up, kd, stack, start, n);
   free(stack);
   r->n = n; r->up = up; r->kd = kd; r->nup = n;
   nt_elab_ext_watch((NodeTable *)nt);
@@ -1504,19 +1540,7 @@ static LoadRecord *elab_fresh(Compiler *c) {
     unsigned char *kd = sp_xrealloc(r->kd, (size_t)n);
     int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - m + 1));
     for (int id = m; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
-    for (int id = m; id < n; id++) {
-      int s = 0, a = id;
-      while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
-      if (r->at[a] == -2) r->at[a] = -1;
-      while (s > 0) {
-        int b = stack[--s], p = up[b];
-        r->at[b] = r->at[p];
-        ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
-        pos = elab_child(c, p, b, &pos);
-        kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
-        r->bits[b] = (unsigned char)pos.bits;
-      }
-    }
+    lr_climb(c, r, up, kd, stack, m, n);
     free(stack);
     r->n = n; r->up = up; r->kd = kd; r->nup = n;
     r->hold_dirty = 1;
@@ -19106,7 +19130,24 @@ static const char *lr_literal_call_class(Compiler *c, int id) {
     }
   return NULL;
 }
+/* The kinds of node that run nothing of their own, whatever the program */
+static int lr_kind_inert(NodeKind k) {
+  switch (k) {
+    case NK_ProgramNode: case NK_StatementsNode: case NK_ModuleNode: case NK_SingletonClassNode:
+    case NK_SelfNode: case NK_NilNode: case NK_TrueNode:
+    case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode:
+    case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_ParenthesesNode: case NK_BeginNode: case NK_IfNode: case NK_UnlessNode:
+    case NK_ElseNode: case NK_WhileNode: case NK_UntilNode: case NK_AndNode: case NK_OrNode:
+    case NK_ArgumentsNode: case NK_BlockParametersNode: case NK_ParametersNode: case NK_RequiredParameterNode:
+    case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode: case NK_InstanceVariableReadNode:
+    case NK_InstanceVariableWriteNode: case NK_GlobalVariableReadNode: case NK_GlobalVariableWriteNode:
+    case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode:
+      return 1;
+    default: return 0;
+  }
+}
 static int lr_node_runs(Compiler *c, int id) {
+  if (lr_kind_inert(nt_kind(c->nt, id))) return 0;
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
   const int *par = comp_parent_map(c);
@@ -19137,16 +19178,7 @@ static int lr_node_runs(Compiler *c, int id) {
     case NK_DefNode: case NK_AliasMethodNode: return lr_defines(r, "method_added") || lr_defines(r, "singleton_method_added") ? LR_RUN : hooks;
     case NK_ClassNode: return lr_header_hooks(c, id) ? LR_RUN : hooks;
     case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: return lr_defines(r, "const_added") ? LR_RUN : hooks;
-    case NK_ProgramNode: case NK_StatementsNode: case NK_ModuleNode: case NK_SingletonClassNode:
-    case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_SelfNode: case NK_NilNode: case NK_TrueNode:
-    case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode:
-    case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_ParenthesesNode: case NK_BeginNode: case NK_IfNode: case NK_UnlessNode:
-    case NK_ElseNode: case NK_WhileNode: case NK_UntilNode: case NK_AndNode: case NK_OrNode:
-    case NK_ArgumentsNode: case NK_BlockParametersNode: case NK_ParametersNode: case NK_RequiredParameterNode:
-    case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode: case NK_InstanceVariableReadNode:
-    case NK_InstanceVariableWriteNode: case NK_GlobalVariableReadNode: case NK_GlobalVariableWriteNode:
-    case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode:
-      return 0;
+    case NK_ConstantReadNode: case NK_ConstantPathNode: return 0;
     /* (a require of a file the walk places: what the file runs is its own statements', lr_region_runs) */
     case NK_LoadNode: return prog_load_open(nt, id) || prog_load_ncand(nt, id) ? LR_DISPATCH : 0;
     default: return LR_DISPATCH;
@@ -19669,6 +19701,14 @@ static int lr_handler_body(Compiler *c, const int *par, int n, int b) {
   return k == NK_PostExecutionNode || (call >= 0 && call < n && nt_ref(c->nt, call, "block") == b && lr_handler_call(c, call));
 }
 
+/* The kind of node p where its nodes are a unit of their own to lr_rta: a def,
+   or the body of an exit handler (hcalls: the program has a call that takes
+   one); 0 for any other */
+static int lr_unit_kind(Compiler *c, const int *par, int n, int p, int hcalls) {
+  NodeKind k = nt_kind(c->nt, p);
+  return k == NK_DefNode || ((k == NK_PostExecutionNode || (hcalls && k == NK_BlockNode)) && lr_handler_body(c, par, n, p)) ? (int)k : 0;
+}
+
 /* Does a call of name make an object of its receiver's class: new,
    allocate, exception, a builder's [] */
 static int lr_rta_ctor(const LrRta *t, const char *name) {
@@ -20033,16 +20073,18 @@ static int lr_rta_beside(const Compiler *c) {
   static const char *const own[] = { "current", "main", "pass", "handle_interrupt", NULL };
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map((Compiler *)c);
+  SpSymId csym[8], msym[8];   /* (asked of every call and constant: by symbol) */
+  for (int i = 0; consts[i]; i++) csym[i] = nt_sym_find_raw(nt, consts[i], strlen(consts[i]));
+  for (int i = 0; calls[i]; i++) msym[i] = nt_sym_find_raw(nt, calls[i], strlen(calls[i]));
   for (int id = 0; id < c->lrec->n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k != NK_CallNode && k != NK_ConstantReadNode && k != NK_ConstantPathNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    int p = par[id], alone = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id;
-    for (int i = 0; nm && k == NK_CallNode && calls[i]; i++)
-      if (sp_streq(nm, calls[i]) && (i < 3 || !lr_first_arg_name(nt, id))) return 1;
-    if (!nm || k == NK_CallNode) continue;
+    for (int i = 0; k == NK_CallNode && calls[i]; i++)
+      if (nt_name_is(nt, id, msym[i]) && (i < 3 || !lr_first_arg_name(nt, id))) return 1;
+    if (k == NK_CallNode) continue;
     for (int i = 0; consts[i]; i++) {
-      if (!sp_streq(nm, consts[i])) continue;
+      if (!nt_name_is(nt, id, csym[i])) continue;
+      int p = par[id], alone = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id;
       int mine = 0;
       const char *pn = i == 0 && alone ? nt_str(nt, p, "name") : NULL;
       for (int j = 0; pn && own[j]; j++) mine |= sp_streq(pn, own[j]);
@@ -20067,15 +20109,21 @@ static void lr_rta(Compiler *c) {
   t.ustart = t.key + n; t.ulist = t.ustart + nk + 2; t.stack = t.ulist + n; t.hq = t.stack + 2 * n; t.hnext = t.hq + n; t.hfirst = t.hnext + r->nhist; t.pend = t.hfirst + ncl;
   t.hn = t.hreach + r->nhist; t.rq = t.hn + r->nhist; t.sub = t.rq + r->nnames; t.ext = t.sub + ncl; t.seen = t.ext + ncl; t.rbits = t.seen + 2 * n;
   r->post = (unsigned char)(g_ext_entries != 0);
-  for (int i = 0; i < n && !r->post; i++)   /* (any handler, reached or not: code the record cannot follow may run it) */
-    r->post = nt_kind(c->nt, i) == NK_PostExecutionNode || lr_handler_call(c, i);
+  for (int i = 0; i < n && !r->post; i++) r->post = nt_kind(c->nt, i) == NK_PostExecutionNode;
+  int hcalls = 0;
   r->hesc = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, i)   /* (a handler's Proc kept: `hook = at_exit { }` and a later `hook.call`) */
-    if (!r->hesc && i < n && lr_handler_call(c, i)) r->hesc = i >= np || an_def_value_used(c->nt, par, i);
+    if (!r->hesc && (i < n || i < np) && lr_handler_call(c, i)) {
+      hcalls = 1;
+      if (i >= n) continue;
+      r->post = 1;   /* (any handler, reached or not: code the record cannot follow may run it) */
+      r->hesc = i >= np || an_def_value_used(c->nt, par, i);
+    }
   for (int i = 0; i < n; i++) {   /* each node's innermost def, or exit handler's block (n + it) (the def itself is its outer one's) */
     int p = i < np ? par[i] : -1, o;
-    while (p >= 0 && p < np && p > i && nt_kind(c->nt, p) != NK_DefNode && !lr_handler_body(c, par, np, p)) p = par[p];
-    t.key[i] = p < 0 || p >= np ? -1 : nt_kind(c->nt, p) == NK_DefNode ? p : lr_handler_body(c, par, np, p) ? n + p : t.key[p];
+    while (p >= 0 && p < np && p > i && !lr_unit_kind(c, par, np, p, hcalls)) p = par[p];
+    int u = p < 0 || p >= np ? 0 : lr_unit_kind(c, par, np, p, hcalls);
+    t.key[i] = p < 0 || p >= np ? -1 : u == NK_DefNode ? p : u ? n + p : t.key[p];
     /* (a node of a copy no file's root reaches, a method body a pass
        cloned: the def of the node it copies, where the frame places it,
        lr_plan_place) */
@@ -20101,10 +20149,11 @@ static void lr_rta(Compiler *c) {
   for (int i = 0; i < n; i++)   /* grouped: a def's nodes; the others by their statement */
     t.key[i] = t.key[i] >= 0 ? r->nst + t.key[i] : (i < rn && r->at[i] >= 0) ? r->at[i] : hang && hang[i] >= 0 && r->at[hang[i]] >= 0 ? r->at[hang[i]] : -1;
   free(hang);
+  /* (the groups are what lr_rta_node is asked of: a node of an inert kind says nothing there) */
   memset(t.ustart, 0, sizeof(int) * (size_t)(nk + 2));
-  for (int i = 0; i < n; i++) if (t.key[i] >= 0) t.ustart[t.key[i] + 2]++;
+  for (int i = 0; i < n; i++) if (t.key[i] >= 0 && !lr_kind_inert(nt_kind(c->nt, i))) t.ustart[t.key[i] + 2]++;
   for (int i = 1; i < nk + 2; i++) t.ustart[i] += t.ustart[i - 1];
-  for (int i = 0; i < n; i++) if (t.key[i] >= 0) t.ulist[t.ustart[t.key[i] + 1]++] = i;
+  for (int i = 0; i < n; i++) if (t.key[i] >= 0 && !lr_kind_inert(nt_kind(c->nt, i))) t.ulist[t.ustart[t.key[i] + 1]++] = i;
   for (int k = 0; k < ncl; k++) { t.hfirst[k] = -1; r->rinst[k] = LR_NEVER; }
   t.kid = sp_xcalloc((size_t)(2 * ncl + 2), sizeof(int));
   t.kids = t.kid + ncl + 2;
