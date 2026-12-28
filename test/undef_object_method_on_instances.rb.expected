@@ -1,0 +1,40 @@
+undefined method 'dup' for an instance of Weird (:dup)
+undefined method 'clone' for an instance of Weird (:clone)
+undefined method 'clone' for an instance of Weird (:clone)
+undefined method 'freeze' for an instance of Weird (:freeze)
+undefined method 'hash' for an instance of Weird (:hash)
+undefined method 'object_id' for an instance of Weird (:object_id)
+undefined method 'to_s' for an instance of Weird (:to_s)
+1
+undefined method 'dup' for an instance of Child (:dup)
+3
+"own 2"
+nil
+undefined method 'dup' for an instance of Weird (:dup)
+undefined method 'freeze' for an instance of Weird (:freeze)
+undefined method 'dup' for an instance of Child (:dup)
+undefined method 'freeze' for an instance of Child (:freeze)
+Own
+undefined method 'freeze' for an instance of Own (:freeze)
+Plain
+Plain
+String
+String
+Integer
+Integer
+NilClass
+NilClass
+Array
+Array
+undefined method 'clone' for an instance of Weird (:clone)
+true
+205
+undefined method 'dup' for an instance of Weird (:dup)
+nil
+7
+false
+false
+true
+false
+Later
+undefined method 'dup' for an instance of Later (:dup)

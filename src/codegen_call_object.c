@@ -3439,11 +3439,16 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
            before the raise, as CRuby's run before the dispatch, each after
            its own prelude) */
         buf_puts(b, "({ ");
-        emit_missing_operand(c, bsrecv, 0, b);
+        int bst = c->classes[bsci].is_singleton_of ? ++g_tmp : 0;
+        emit_missing_operand(c, bsrecv, bst, b);
         emit_raise_operands(c, id, 0, 0, b);
         {
-          char head[200]; snprintf(head, sizeof head, "%s '%s' for an instance of ", bsv ? "undefined local variable or method" : "undefined method", bsnm);
+          const char *bsw = bsv ? "undefined local variable or method" : "undefined method";
+          char head[200]; snprintf(head, sizeof head, "%s '%s' for an instance of ", bsw, bsnm);
           buf_printf(b, "sp_raise_cls(\"%s\", ", bsv ? "NameError" : "NoMethodError");
+          /* (CRuby names an object that has methods of its own by its address) */
+          if (bst) buf_printf(b, "_t%d.cls_id == %d ? sp_sprintf(\"%s '%s' for #<%s:0x%%016llx>\", (unsigned long long)"
+                                 "(uintptr_t)_t%d.v.p) : ", bst, bsci, bsw, bsnm, bscn, bst);
           if (!anon_class_text(c, bsci, NULL, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, bscn);
           /* (the value of a call with no type of its own is read as a box: `r = yield` over this block) */
           Repr bsr = repr_of(c, id);

@@ -545,6 +545,8 @@ typedef struct {
                        round: a round that re-derives the slot and joins it
                        to the same kind again is no change */
   int gets_default_proc;  /* the program writes default_proc= on this local (demr_note_default_procs) */
+  unsigned char frame_own; /* a frame's $_ (desugar_lastline_frame_local): the frame's
+                       own, also where only a proc in it names it */
 } LocalVar;
 
 /* Record a binding's type. */
@@ -813,6 +815,7 @@ typedef struct {
      stored (emit_env_store). */
   int env_host;
   int has_env_child;  /* 1 if some define_method/define_singleton_method scope sets env_host to this scope */
+  int bignum_arm;     /* 1 for a copy only a dispatch's Bignum arm runs (mark_bignum_arm_copies) */
   const char **env_names;
   int nenv_names;
 
@@ -1441,8 +1444,12 @@ typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib n
 typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags, or "" */
 typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
 
-typedef struct { char *name, *init; int slots, constants; } CextExtension;
-typedef struct { char *key; int kind, argc, node; } CextStub;
+typedef struct {
+  char *name, *init; int slots, constants;
+  int asks_name;   /* C asks the running method's name: each call brings it (sp_cext_named) */
+  char **slot_names, **constant_names;   /* in the order Init binds them; NULL for an allocator */
+} CextExtension;
+typedef struct { char *key; int kind, argc, block, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
 
 /* One `native_func` declaration (typed static binding to carried C). Unlike
@@ -1751,6 +1758,9 @@ typedef struct {
                    /* the names asked which some class has a class method
                       of, and those none has (dsend_cmethod_named) */
                    ANameHash cm_yes, cm_no;
+                   /* per class, whether its object can be a value but for a run-time name that spells `class`, as of
+                      this run of the pass (dsend_holds_class); NULL before the first ask */
+                   char *cval; int ncval;
                    ANameHash lits; } dsn;
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
@@ -2004,6 +2014,7 @@ typedef struct {
   int cext_to_int_own, cext_to_int_undef;   /* 1 Rational, 2 Complex, 4 Numeric: its body defines / undefines to_int */
   CextExtension *cext_extensions;
   int n_cext_extensions;
+  int later_consts;   /* the constants desugar_const_later_alias made (later_const) */
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;
@@ -3096,6 +3107,9 @@ static inline int singleton_visible_ci(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return ci;
   return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
 }
+/* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
+   (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */
+int        comp_basic_standin(const Compiler *c, int k);
 int        comp_class_anonymous(Compiler *c, int ci);
 int        comp_has_sclass_values(Compiler *c);
 const char *comp_class_display_fn(Compiler *c);
@@ -3661,7 +3675,8 @@ const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name
 /* Can class `k`'s class object be a value: held by a variable, a box or a
    container, so that a call on a receiver of no fixed class may reach its
    class methods? Not when the program only ever names it to call it, define
-   it or test against it (see compiler.c). */
+   it or test against it (see compiler.c). 2 where nothing but a send whose
+   name the run computes, and may compute as `class`, answers it. */
 int comp_class_may_be_value(Compiler *c, int k);
 /* Every proper descendant of class `cid`, ascending; fixed once classes are
    collected. See comp_descendants. */

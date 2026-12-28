@@ -18,3 +18,15 @@ p CEXT_TOP_LIMIT
 p CextDefinedOuter::TOP_LIMIT_AFTER
 p CextDefinedOuter::LIMIT_READ
 p CextDefinedOuter::TOP_LIMIT_READ
+
+begin
+  CextDefinedOuter.fail_with("not UTF-8")
+rescue Encoding::CompatibilityError => e
+  p e.class, e.message
+end
+p CextDefinedOuter.nested
+begin
+  CextDefinedOuter.missing
+rescue NameError => e
+  p e.class
+end

@@ -2,3 +2,24 @@
 "secret"
 42
 true
+["private method 'secret' called for an instance of Vault", :secret]
+"open"
+["private method 'secret' called for an instance of Vault", :secret]
+"secret"
+["private method 'secret' called for an instance of Vault", :secret]
+"secret"
+["private method 'secret' called for an instance of Vault", :secret]
+"secret"
+["protected method 'guarded' called for an instance of Vault", :guarded]
+["protected method 'guarded' called for an instance of Opened", :guarded]
+"select"
+"missing zork"
+["protected method 'guarded' called for an instance of Vault", :guarded]
+["private method 'puts' called for an instance of Object", :puts]
+["private method 'puts' called for an instance of Integer", :puts]
+[3]
+["private method 'secret' called for class Made", :secret]
+["private method 'puts' called for an instance of Made", :puts]
+Made
+["undefined method 'none' for an instance of Vault", :none]
+[]

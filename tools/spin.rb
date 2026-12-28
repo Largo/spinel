@@ -1315,6 +1315,15 @@ def warn_unread_manifest_keys(toml)
   end
 end
 
+# Where a dependency's `require` paths start: its own directory, or lib/ of a
+# gem as RubyGems lays it out. A Ruby file beside lib/ may be what the package
+# is required by, or a tool of the gem's (setup.rb): then both, lib/ first.
+def require_roots(dir)
+  lib = File.join(dir, "lib")
+  return [dir] if File.file?(File.join(dir, "spin.toml")) || !File.directory?(lib)
+  Dir.glob(File.join(dir, "*.rb")).empty? ? [lib] : [lib, dir]
+end
+
 class Project
   attr_reader :root, :name, :dep_paths, :allocator
 
@@ -1521,7 +1530,7 @@ class Project
     # stdlib features require-only, i.e. CRuby-style `require "stringio"`
     # before use.
     f = "--strict-require"
-    @dep_paths.each { |d| f += " -I #{d}" }
+    @dep_paths.each { |d| require_roots(d).each { |r| f += " -I #{r}" } }
     f += " -I #{@root}"
     # Feed .rbs sidecars to the compiler's --rbs seed machinery when the project
     # carries any (issue #1788). `.rbs` participates by extension, so a package's
@@ -2231,7 +2240,7 @@ def cmd_test(prj, files, regen, extra)
   Dir.mkdir(File.join(prj.root, "build")) unless Dir.exist?(File.join(prj.root, "build"))
   Dir.mkdir(tdir) unless Dir.exist?(tdir)
   inc = ""
-  prj.dep_paths.each { |d| inc += " -I #{d}" }
+  prj.dep_paths.each { |d| require_roots(d).each { |r| inc += " -I #{r}" } }
   inc += " -I #{prj.root}"
   tests.each do |t|
     spin_die("no such test: test/#{t}") unless File.exist?(File.join(prj.root, "test", t))

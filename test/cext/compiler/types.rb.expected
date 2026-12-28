@@ -24,6 +24,13 @@
 [TypesStruct, 9, false]
 [TypesData, 9, false]
 [TypesArray, 7, false]
+[Date, 12]
+[DateTime, 12]
+[StringIO, 12]
+[StringScanner, 12]
+[TypesScanner, 12]
+[Monitor, 12]
+[Date::Infinity, 1]
 {"a" => 1}
 [3]
 "wrong argument type nil (expected Hash)"

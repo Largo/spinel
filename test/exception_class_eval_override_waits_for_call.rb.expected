@@ -1,0 +1,155 @@
+[RuntimeError, "a", "a", "#<RuntimeError: a>", "a"]
+[true, false, false, false, false]
+undefined method 'to_h' for an instance of RuntimeError
+undefined method 'code' for an instance of RuntimeError
+undefined method 'first' for an instance of RuntimeError
+undefined method 'report' for an instance of RuntimeError
+false
+false
+[ArgumentError, "invalid value for Integer(): \"zz\"", "invalid value for Integer(): \"zz\"", "#<ArgumentError: invalid value for Integer(): \"zz\">", "invalid value for Integer(): \"zz\""]
+[true, false, false, false, false]
+undefined method 'to_h' for an instance of ArgumentError
+undefined method 'code' for an instance of ArgumentError
+undefined method 'first' for an instance of ArgumentError
+undefined method 'report' for an instance of ArgumentError
+false
+false
+[IndexError, "index 9 outside of array bounds: -1...1", "index 9 outside of array bounds: -1...1", "#<IndexError: index 9 outside of array bounds: -1...1>", "index 9 outside of array bounds: -1...1"]
+[true, false, false, false, false]
+undefined method 'to_h' for an instance of IndexError
+undefined method 'code' for an instance of IndexError
+undefined method 'first' for an instance of IndexError
+undefined method 'report' for an instance of IndexError
+false
+false
+[Own, "o", "o", "#<Own: o>", "o"]
+[true, false, false, false, false]
+undefined method 'to_h' for an instance of Own
+undefined method 'code' for an instance of Own
+undefined method 'first' for an instance of Own
+undefined method 'report' for an instance of Own
+false
+false
+[Loud, "loud<Loud>", "Loud", "#<Loud: Loud>", "Loud"]
+[true, false, false, false, false]
+undefined method 'to_h' for an instance of Loud
+undefined method 'code' for an instance of Loud
+undefined method 'first' for an instance of Loud
+undefined method 'report' for an instance of Loud
+false
+false
+ArgumentError
+ArgumentError
+[Interrupt, "i", "i", "#<Interrupt: i>", "i"]
+[true, false, false, false, false]
+undefined method 'to_h' for an instance of Interrupt
+undefined method 'code' for an instance of Interrupt
+undefined method 'first' for an instance of Interrupt
+undefined method 'report' for an instance of Interrupt
+false
+false
+[1, {a: 1}]
+--
+[RuntimeError, "patched(a)", "a", "#<RuntimeError: a>", "a"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "patched(a)"]
+false
+false
+[ArgumentError, "patched(invalid value for Integer(): \"zz\")", "invalid value for Integer(): \"zz\"", "#<ArgumentError: invalid value for Integer(): \"zz\">", "invalid value for Integer(): \"zz\""]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "patched(invalid value for Integer(): \"zz\")"]
+false
+false
+[IndexError, "patched(index 9 outside of array bounds: -1...1)", "index 9 outside of array bounds: -1...1", "#<IndexError: index 9 outside of array bounds: -1...1>", "index 9 outside of array bounds: -1...1"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "patched(index 9 outside of array bounds: -1...1)"]
+false
+false
+[Own, "patched(o)", "o", "#<Own: o>", "o"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "own", "patched(o)"]
+false
+false
+[Loud, "loud<patched(Loud)>", "Loud", "#<Loud: Loud>", "Loud"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "loud<patched(Loud)>"]
+false
+false
+patched(ArgumentError)
+ArgumentError
+[Interrupt, "i", "i", "#<Interrupt: i>", "i"]
+[true, false, false, false, false]
+patched(undefined method 'to_h' for an instance of Interrupt)
+patched(undefined method 'code' for an instance of Interrupt)
+patched(undefined method 'first' for an instance of Interrupt)
+patched(undefined method 'report' for an instance of Interrupt)
+false
+false
+[1, {a: 1}]
+--
+[RuntimeError, "patched(a)", "a", "#<RuntimeError: a>", "a"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "patched(a)"]
+false
+false
+[ArgumentError, "patched(text)", "text", "#<ArgumentError: text>", "text"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "patched(text)"]
+false
+false
+[IndexError, "patched(index 9 outside of array bounds: -1...1)", "index 9 outside of array bounds: -1...1", "#<IndexError: index 9 outside of array bounds: -1...1>", "index 9 outside of array bounds: -1...1"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "patched(index 9 outside of array bounds: -1...1)"]
+false
+false
+[Own, "patched(o)", "o", "#<Own: o>", "o"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "own", "patched(o)"]
+false
+false
+[Loud, "loud<patched(Loud)>", "Loud", "#<Loud: Loud>", "Loud"]
+[true, true, true, true, false]
+{k: 1, first: [:first, 1]}
+1
+[:first, 1]
+[1, "base", "loud<patched(Loud)>"]
+false
+false
+patched(text)
+text
+[Interrupt, "i", "i", "#<Interrupt: i>", "i"]
+[true, false, false, false, false]
+patched(undefined method 'to_h' for an instance of Interrupt)
+patched(undefined method 'code' for an instance of Interrupt)
+patched(undefined method 'first' for an instance of Interrupt)
+patched(undefined method 'report' for an instance of Interrupt)
+false
+false
+[1, {a: 1}]

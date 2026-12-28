@@ -11116,6 +11116,7 @@ static void check_class_redeclarations(Compiler *c) {
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_class_or_mod_kind(k)) continue;
+    if (prog_node_in_dropped_file(c, id)) continue;   /* (nothing of it runs, and no pass keyed its name) */
     int cp = nt_ref(nt, id, "constant_path");
     /* (the name qualify keys a colliding header by, else the one written) */
     const char *nm = cp >= 0 ? key_name(c, cp) : nt_str(nt, id, "name");
@@ -11343,14 +11344,16 @@ static void check_builtin_subclasses(Compiler *c) {
     /* a reopen of an IO-family builtin with its own superclass
        (`class Socket < BasicSocket`); `Socket = Class.new(BasicSocket) {}`
        makes a new class */
-    /* Queue's and SizedQueue's subclasses, below builtins/queue.rb's classes */
-    if (par && is_queue_class_name(par)) {
+    /* Queue's, SizedQueue's and OpenStruct's subclasses, below the classes of builtins/queue.rb and builtins/ostruct.rb */
+    if (par && (is_queue_class_name(par) || sp_streq(par, "OpenStruct"))) {
       int qc = elab_header_class(c, id, NULL, NULL);
       if (qc >= 0 && (comp_queue_wrapper(c, qc) || comp_queue_wrapper(c, elab_class_super(c, qc)))) continue;
     }
     if (par && cn && io_family_name(cn) && io_super_name(cn) && sp_streq(io_super_name(cn), par) &&
         class_def_builder(nt, id) < 0)
       continue;
+    /* one a C extension declares has no instances (desugar_cext_decls) */
+    if (par && io_family_name(par) && nt_int(nt, id, "cext_class", 0)) continue;
     /* an Array or Hash subclass is supported (mark_array_subclasses), beside
        a reopen of its builtin too: the reopen's methods are the builtin's
        (comp_arysub_reopen) */
@@ -18401,7 +18404,7 @@ int infer_cvar_types(Compiler *c, int nil_only) {
     const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (!is_cvar_set_name(nm)) continue;
     int recv = nt_ref(nt, id, "receiver");
-    int cci = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? const_node_class_index(c, recv) : -1;
+    int cci = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv) : -1;
     int an; const int *av = nt_call_args(nt, id, &an);
     NodeKind ak = an == 2 && av ? nt_kind(nt, av[0]) : NK_NilNode;
     const char *cvn = (ak == NK_SymbolNode) ? nt_str(nt, av[0], "value")
@@ -22785,9 +22788,9 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
         BcMod *m = bc_mod(b, cn, 1);
         if (!m->super) m->super = sp_xstrdup(other);
       }
-      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend")) {
+      else if (sp_streq(nm, "__cext_include") || sp_streq(nm, "__cext_extend") || sp_streq(nm, "__cext_prepend")) {
         /* (Object's includes are the top level's, which the lookup keys "", as `class Object; include M; end` does) */
-        BcMod *m = bc_mod(b, sp_streq(nm, "__cext_include") && sp_streq(cn, "Object") ? "" : cn, 1);
+        BcMod *m = bc_mod(b, !sp_streq(nm, "__cext_extend") && sp_streq(cn, "Object") ? "" : cn, 1);
         if (sp_streq(nm, "__cext_extend")) { m->ext = sp_xrealloc(m->ext, sizeof(char *) * (size_t)(m->next + 1)); m->ext[m->next++] = sp_xstrdup(other); }
         else { m->inc = sp_xrealloc(m->inc, sizeof(char *) * (size_t)(m->ninc + 1)); m->inc[m->ninc++] = sp_xstrdup(other); }
       }

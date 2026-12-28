@@ -21,9 +21,15 @@ static VALUE items(VALUE self, VALUE receiver) {
     rb_block_call(receiver, rb_intern("each"), 0, NULL, collect, seen);
     return seen;
 }
+/* The name an extension's messages give their place by, as mkmf's Makefile compiles the source. */
+static VALUE place(VALUE self) {
+    (void)self;
+    return rb_sprintf("[%s:%d]", __FILE__, __LINE__);
+}
 void Init_formats(void) {
     VALUE mod = rb_define_module("CextFormats");
     rb_define_module_function(mod, "fail_with", fail_with, 1);
     rb_define_module_function(mod, "items", items, 1);
+    rb_define_module_function(mod, "place", place, 0);
     rb_define_const(mod, "VERSION", rb_str_freeze(rb_str_new_cstr(FORMATS_VERSION_STRING)));
 }

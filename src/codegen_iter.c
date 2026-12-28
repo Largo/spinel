@@ -3736,6 +3736,8 @@ int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
   if (!name || recv < 0 || block < 0) return 0;
   if (nt_kind(nt, block) != NK_BlockNode) return 0;
   if (repr_of(c, recv).kind != RK_BOXED) return 0;
+  /* (the arm of a big Integer takes the block as a proc, as the ordinary dispatch hands it) */
+  if (nt_big_call(nt, id) >= 0) return 0;
   /* Only receivers whose poly value comes out of a BUILTIN container -- an
      index read (`arr[i]`) or an element accessor (first/last/fetch/...) -- or
      a plain local/ivar holding such. A constant (its own const-inline path),

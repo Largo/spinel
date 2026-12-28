@@ -28,3 +28,61 @@ FrozenError
 true
 false
 [1, 1, 2, 3]
+[true, "UTF-8", 0, true, true, 0]
+[true, "ASCII-8BIT", 0, true, true, 0]
+["", "UTF-8", true, true]
+[true, "UTF-8", 3, true, true, 3]
+[true, "ASCII-8BIT", 3, true, true, 3]
+["xyz", "UTF-8", true, true]
+[true, "UTF-8", 2, true, false, 1]
+[true, "ASCII-8BIT", 2, true, false, 2]
+["é", "UTF-8", true, false]
+[true, "UTF-8", 4, false, false, 4]
+[true, "ASCII-8BIT", 4, true, false, 4]
+["raw\xFF", "UTF-8", false, false]
+[true, "UTF-8", 160, true, false, 140]
+[true, "ASCII-8BIT", 160, true, false, 160]
+["long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é ", "UTF-8", true, false]
+[true, "UTF-8", 3, true, true, 3]
+[true, "ASCII-8BIT", 3, true, true, 3]
+["abc", "UTF-8", true, true]
+[true, "UTF-8", 6, true, true, 6]
+[true, "ASCII-8BIT", 6, true, true, 6]
+["abcxyz", "UTF-8", true, true]
+[true, "UTF-8", 5, true, false, 4]
+[true, "ASCII-8BIT", 5, true, false, 5]
+["abcé", "UTF-8", true, false]
+[true, "UTF-8", 7, false, false, 7]
+[true, "ASCII-8BIT", 7, true, false, 7]
+["abcraw\xFF", "UTF-8", false, false]
+[true, "UTF-8", 163, true, false, 143]
+[true, "ASCII-8BIT", 163, true, false, 163]
+["abclong é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é ", "UTF-8", true, false]
+[true, "UTF-8", 7, true, false, 5]
+[true, "ASCII-8BIT", 7, true, false, 7]
+["grüße", "UTF-8", true, false]
+[true, "UTF-8", 10, true, false, 8]
+[true, "ASCII-8BIT", 10, true, false, 10]
+["grüßexyz", "UTF-8", true, false]
+[true, "UTF-8", 9, true, false, 6]
+[true, "ASCII-8BIT", 9, true, false, 9]
+["grüßeé", "UTF-8", true, false]
+[true, "UTF-8", 11, false, false, 9]
+[true, "ASCII-8BIT", 11, true, false, 11]
+["grüßeraw\xFF", "UTF-8", false, false]
+[true, "UTF-8", 167, true, false, 145]
+[true, "ASCII-8BIT", 167, true, false, 167]
+["grüßelong é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é long é ", "UTF-8", true, false]
+["h\xC3\xA9", "ASCII-8BIT", "ASCII-8BIT"]
+"UTF-8"
+"incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8"
+"can't modify frozen String: \"frozen\""
+[-1, 1, 0]
+"comparison of String with 0 failed"
+"comparison of Integer with String failed"
+"comparison of Integer with nil failed"
+"comparison of String with :a failed"
+"comparison of String with 1.5 failed"
+"comparison of NilClass with true failed"
+"comparison of Object with Array failed"
+"comparison of String with Integer failed"

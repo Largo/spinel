@@ -769,7 +769,12 @@ void comp_free(Compiler *c) {
   free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);
-  for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init); }
+  for (int i = 0; i < c->n_cext_extensions; i++) {
+    CextExtension *x = &c->cext_extensions[i];
+    for (int k = 0; k < x->slots; k++) free(x->slot_names[k]);
+    for (int k = 0; k < x->constants; k++) free(x->constant_names[k]);
+    free(x->slot_names); free(x->constant_names); free(x->name); free(x->init);
+  }
   free(c->cext_extensions);
   for (int i = 0; i < c->n_cext_stubs; i++) free(c->cext_stubs[i].key);
   free(c->cext_stubs);
@@ -1145,8 +1150,13 @@ static void cpk_insert_one(int *slot, int cap, const char *key, int k) {
   }
   slot[j] = k;
 }
+/* (a class no path of the program names) */
+static int cpk_hidden(const Compiler *c, int k) {
+  return c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1) ||
+         comp_basic_standin(c, k);
+}
 static void cpk_insert_class(Compiler *c, int k) {
-  if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) return;
+  if (cpk_hidden(c, k)) return;
   char kp[512];
   int have_kp = class_path_key(c, k, kp, sizeof kp);
   if (have_kp) cpk_insert_one(cpk_tab.slot, cpk_tab.cap, kp, k);
@@ -1198,7 +1208,7 @@ int comp_class_at_ruby_path(Compiler *c, const char *path) {
   int fallback = -1;
   for (unsigned j = sp_strhash(key) & (unsigned)(cpk_tab.cap - 1); cpk_tab.slot[j] >= 0; j = (j + 1) & (unsigned)(cpk_tab.cap - 1)) {
     int k = cpk_tab.slot[j];
-    if (c->classes[k].is_singleton_of || (c->object_standin > 0 && k == c->object_standin - 1)) continue;
+    if (cpk_hidden(c, k)) continue;
     char kp[512];
     if (class_path_key(c, k, kp, sizeof kp) && sp_streq(kp, key)) {
       const char *rn = class_ruby_name(c, k);
@@ -2548,10 +2558,17 @@ int comp_core_class(const Compiler *c, int k) {
   return k < 0 ? -1 : c->core_cls[k];
 }
 /* See compiler.h */
+int comp_basic_standin(const Compiler *c, int k) {
+  int def = k >= 0 && k < c->nclasses ? c->classes[k].def_node : -1;
+  return def >= 0 && nt_int(c->nt, def, "basic_standin", 0);
+}
+/* See compiler.h */
 const char *comp_queue_wrapper(const Compiler *c, int ci) {
   const char *b = ci >= 0 && ci < c->nclasses ? queue_base_builtin(c->classes[ci].name) : NULL;
   int def = b ? c->classes[ci].def_node : -1;
-  return def >= 0 && nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0)) == SP_LIB_BUILTIN ? b : NULL;
+  if (def < 0) return NULL;
+  int tier = nt_file_tier(c->nt, (int)nt_int(c->nt, def, "node_file", 0));
+  return tier == (sp_streq(b, "OpenStruct") ? SP_LIB_LIB : SP_LIB_BUILTIN) ? b : NULL;
 }
 /* See compiler.h */
 int comp_queue_base(const Compiler *c, const char *builtin) {
@@ -3773,6 +3790,11 @@ int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, 
   /* an instance chain ends at Object, whose methods the top level defines */
   if (mi < 0 && class_id >= 0 && !is_cm && (mi = sm_version(c, -1, name, 0, def_node)) < 0)
     mi = sm_version_renamed(c, -1, 0, def_node);
+  /* ...and those of a `class Object` body, which is no class's parent in the tables */
+  if (mi < 0 && class_id >= 0 && !is_cm && !class_below_object(c, class_id)) {
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && oc != class_id && (mi = sm_version(c, oc, name, 0, def_node)) >= 0) dc = oc;
+  }
   if (mi >= 0) { IMEMO_DEP_SCOPE(mi); if (def_class) *def_class = dc; }
   return mi;
 }
@@ -6330,7 +6352,8 @@ const PolyCand *comp_poly_candidates_at(Compiler *c, int id, const char *name, i
      - `self` appears in a block an instance_eval, class_eval or
        define_singleton_method family call runs on its constant or its self;
      - the program calls `class` anywhere and it is a class (a module has
-       no instances);
+       no instances); 2 is stored where only a send by a run-time name may
+       be that call, and the program spells no `class`;
      - the program asks a class or module for its relatives (ancestors,
        superclass, subclasses, included_modules) and it has a superclass, a
        subclass, or is included, extended or prepended anywhere;
@@ -6533,6 +6556,15 @@ static const char *cv_send_literal_name(const NodeTable *nt, int n) {
   if (nt_kind(nt, av[0]) == NK_StringNode) return nt_str(nt, av[0], "content");
   return NULL;
 }
+/* Does the program spell `class` as a Symbol or a String, which a send by a run-time name may be handed? (Not an arm's
+   own Symbol, "dyn_sym") */
+static int cv_spells_class(const NodeTable *nt) {
+  const char *s;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, n)
+    if ((s = nt_str(nt, n, "value")) && is_class_query(s) && !nt_int(nt, n, "dyn_sym", 0)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, n) if ((s = nt_str(nt, n, "content")) && is_class_query(s)) return 1;
+  return 0;
+}
 static void cv_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nk = c->nclasses, nn = nt->count;
@@ -6540,7 +6572,7 @@ static void cv_build(Compiler *c) {
   const int *par = comp_parent_map(c);
   if (!v || !nonval) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   cv_leaf_build(c);
-  int all = 0, rel = 0, cls_call = 0, owner = 0, methods = 0;
+  int all = 0, rel = 0, cls_call = 0, cls_sent = 0, owner = 0, methods = 0;
   for (int k = 0; k < nk; k++) {
     int named_struct = (c->classes[k].is_struct || c->classes[k].is_data) && !c->classes[k].is_anon_struct &&
                        !c->classes[k].is_native_class && !c->classes[k].is_singleton_of;
@@ -6582,11 +6614,12 @@ static void cv_build(Compiler *c) {
     if (is_method_owner_query(nm)) owner = 1;
     if (nt_name_has(nt, n, BN_METHOD_OBJECT_MAKER)) methods = 1;
     if (nt_name_has(nt, n, BN_CLASS_RELATIVES_QUERY)) rel = 1;
-    if (is_class_query(nm) && cv_argc(nt, n) == 0 && !cv_class_read_plain(c, par, n)) cls_call = 1;
-    /* `x.send(:class)`: the same call, and a computed name may be "class" */
+    if (is_class_query(nm) && cv_argc(nt, n) == 0 && !cv_class_read_plain(c, par, n))
+      *(nt_int(nt, n, "dyn_arm", 0) ? &cls_sent : &cls_call) = 1;
+    /* `x.send(:class)`: the same call, and a computed name may be "class" (cls_sent, as the arm of the name is) */
     if (is_send_family(nm)) {
       const char *sn = cv_send_literal_name(nt, n);
-      if ((!sn || is_class_query(sn)) && !cv_class_read_plain(c, par, n)) cls_call = 1;
+      if ((!sn || is_class_query(sn)) && !cv_class_read_plain(c, par, n)) *(sn ? &cls_call : &cls_sent) = 1;
     }
     if (nt_name_has(nt, n, BN_P_IS_MIXIN_CALL) || nt_name_has(nt, n, BN_P_IS_KIND_QUERY) || is_raise_alias(nm))
       cv_nonval_args(nt, nonval, n);
@@ -6671,8 +6704,10 @@ static void cv_build(Compiler *c) {
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
     cv_self_answers(c, v, nt_ref(nt, nt_root(nt, r), "statements"), NULL, 1, 0);
   if (owner && methods) all = 1;
+  if (cls_sent && !cls_call) cls_call = cv_spells_class(nt);
   for (int k = 0; k < nk; k++) {
     if (all || (cls_call && !comp_class_is_module(c, &c->classes[k]))) v[k] = 1;
+    else if (cls_sent && !v[k] && !comp_class_is_module(c, &c->classes[k])) v[k] = 2;
     if (rel && c->classes[k].parent >= 0) v[k] = v[c->classes[k].parent] = 1;
     for (int e = 0; rel && e < c->classes[k].nincluded_mods; e++) v[c->classes[k].included_mods[e]] = 1;
     for (int e = 0; rel && e < c->classes[k].nextended_mods; e++) v[c->classes[k].extended_mods[e]] = 1;

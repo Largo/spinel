@@ -162,6 +162,7 @@ void sp_cext_set_errinfo(VALUE value) {
     errinfo_root(value);
 }
 int (*sp_cext_data_class_fn)(int);
+int (*sp_cext_c_class_fn)(int);
 const sp_cext_host *sp_cext_live;
 /* set by an interpreter: `rescue Exception` takes a fatal (lib/sp_exc.c) */
 int sp_cext_fatal_rescued;
@@ -409,11 +410,202 @@ sp_cext_arena_mark sp_cext_arena_enter(void) {
 sp_cext_arena_mark sp_cext_arena_snapshot(void) {
     sp_cext_arena_mark mark = {arena_n, arena_depth, sp_cext_current_block, sp_cext_cxl_depth}; return mark;
 }
+/* ---- RARRAY_PTR ----
+ * An Array holds no VALUEs, so the pointer C gets is to a buffer of them: one
+ * for an Array and a C call, until that call is left. Asked for again it is
+ * the same buffer, filled again only when something ran that may have changed
+ * the Array since (turn). What C writes to it is stored in the Array before
+ * anything else reads the Array, and at the latest when the call is left:
+ * `was` is what both held last. The elements are pinned as all that C takes. */
+typedef struct {
+    VALUE ary;
+    VALUE *at, *was;      /* was: NULL while C only reads */
+    long len, cap;        /* len -1: too short now, and C may still read it */
+    long next, place;     /* the one before it in its bucket, or -1; where it stands in `written` */
+    size_t depth, pin;    /* the call's depth; the Array's place among the pins */
+    size_t turn;
+} array_view;
+struct sp_cext_views {
+    array_view *all; long n, cap;     /* in the order they were opened: those of the running call are the last */
+    long *buckets, width;             /* the last of each, by its Array, once there are many */
+    long *written, writes, room;      /* those that have a `was` */
+    size_t turn;
+};
+SP_TLS struct sp_cext_views *sp_cext_views;
+static SP_TLS struct sp_cext_views *views_spare;   /* one that is empty, for the next call that needs one */
+
+static void *grown(void *old, long *cap, long least, size_t size) {
+    long n = *cap;
+    while (n < least) n = n ? n * 2 : 8;
+    void *p = realloc(old, (size_t)n * size);
+    if (!p) { fputs("spinel: C extension handle allocation failed\n", stderr); abort(); }
+    *cap = n;
+    return p;
+}
+static VALUE *view_buffer(long n) {
+    VALUE *p = calloc((size_t)n + 1, sizeof(*p));
+    if (!p) { fputs("spinel: C extension handle allocation failed\n", stderr); abort(); }
+    return p;
+}
+static long *view_bucket(struct sp_cext_views *s, VALUE ary) {
+    return &s->buckets[hash_with_payload((sp_RbVal){0}, (uint64_t)ary) & (uint64_t)(s->width - 1)];
+}
+static void views_link(struct sp_cext_views *s, long i) {
+    long *bucket = view_bucket(s, s->all[i].ary);
+    s->all[i].next = *bucket; *bucket = i;
+}
+/* the running call's view of the Array */
+static array_view *view_of(VALUE ary) {
+    struct sp_cext_views *s = sp_cext_views;
+    if (!s) return NULL;
+    long i = s->width ? *view_bucket(s, ary) : s->n - 1;
+    while (i >= 0 && s->all[i].depth >= arena_depth) {
+        if (s->all[i].ary == ary && s->all[i].len >= 0) return &s->all[i];
+        i = s->width ? s->all[i].next : i - 1;
+    }
+    return NULL;
+}
+static array_view *view_open(VALUE ary, long cap) {
+    struct sp_cext_views *s = sp_cext_views;
+    if (!s) {
+        if (!(s = views_spare)) { s = allocate(sizeof(*s)); memset(s, 0, sizeof(*s)); }
+        views_spare = NULL; sp_cext_views = s;
+    }
+    if (s->n == s->cap) s->all = grown(s->all, &s->cap, s->n + 1, sizeof(*s->all));
+    const long i = s->n++;
+    s->all[i] = (array_view){.ary = ary, .at = view_buffer(cap), .cap = cap, .next = -1,
+                             .depth = arena_depth, .pin = arena_n};
+    (void)sp_cext_value(sp_cext_rbval(ary));
+    if (s->n > 8 && s->n > s->width) {
+        s->buckets = grown(s->buckets, &s->width, s->n * 2, sizeof(*s->buckets));
+        for (long k = 0; k < s->width; k++) s->buckets[k] = -1;
+        for (long k = 0; k < s->n; k++) views_link(s, k);
+    } else if (s->width) views_link(s, i);
+    return &s->all[i];
+}
+static void view_close(struct sp_cext_views *s) {
+    array_view *v = &s->all[--s->n];
+    if (s->width) *view_bucket(s, v->ary) = v->next;
+    if (v->was) {
+        const long last = s->written[--s->writes];
+        s->written[v->place] = last; s->all[last].place = v->place;
+    }
+    free(v->at); free(v->was);
+}
+static void views_release(struct sp_cext_views *s) {
+    while (s->n) view_close(s);
+    free(s->all); free(s->buckets); free(s->written); free(s);
+}
+/* a general Array; NULL for one that keeps elements of one kind unboxed (sp_cext_ary_get and its kin) */
+static sp_PolyArray *general(sp_RbVal ary) {
+    return ary.tag == SP_TAG_OBJ && ary.cls_id == SP_BUILTIN_POLY_ARRAY ? ary.v.p : NULL;
+}
+/* The elements from `from` on as the Array has them. One that is the same is not pinned again. */
+static void view_fill(array_view *v, long from) {
+    const sp_RbVal ary = sp_cext_rbval(v->ary);
+    const sp_PolyArray *a = general(ary);
+    for (long i = from; i < v->len; i++) {
+        const sp_RbVal e = a ? a->data[i] : sp_cext_ary_get(ary, (sp_int)i);
+        if (handle_value_p(v->at[i]) && same_key(VALUE_HANDLE(v->at[i])->u.value, e, payload(e))) continue;
+        const VALUE value = value_of(e, 0);
+        if (value == v->at[i]) continue;
+        v->at[i] = value;
+#ifdef SP_CEXT_DIRECT
+        if (sp_cext_direct_value_p(value)) pin_object(value);
+#endif
+    }
+    if (v->was) memcpy(v->was + from, v->at + from, (size_t)(v->len - from) * sizeof(*v->at));
+}
+/* Stores what C wrote, as CRuby has it in a frozen Array too. An Array with elements of one kind raises for one of
+ * another; while an exception leaves the call (quiet), it takes only what it can hold. */
+static void view_settle(array_view *v, long from, long to, int quiet) {
+    if (!v->was || from >= to || !memcmp(v->at + from, v->was + from, (size_t)(to - from) * sizeof(*v->at))) return;
+    const sp_RbVal ary = sp_cext_rbval(v->ary);
+    sp_PolyArray *a = general(ary);
+    const long len = a ? (long)a->len : (long)sp_cext_ary_len(ary);
+    if (!a && quiet && sp_cext_frozen(ary)) return;
+    for (long i = from; i < to; i++) {
+        const sp_RbVal old = sp_cext_rbval(v->was[i]), e = sp_cext_rbval(v->at[i]);
+        if (v->at[i] == v->was[i]) continue;
+        v->was[i] = v->at[i];
+        if (i >= len) continue;
+        if (a) { sp_gc_wb(a); a->data[i] = e; }
+        else if (!quiet || (e.tag == old.tag && e.cls_id == old.cls_id)) sp_cext_ary_set(ary, (sp_int)i, e);
+    }
+}
+/* (a call that is waiting for another has settled its own when it left C) */
+static void views_settle(struct sp_cext_views *s, int quiet) {
+    for (long i = 0; i < s->writes; i++) {
+        array_view *v = &s->all[s->written[i]];
+        if (v->depth >= arena_depth) view_settle(v, 0, v->len, quiet);
+    }
+}
+void sp_cext_views_turn(void) {
+    sp_cext_views->turn++;
+    views_settle(sp_cext_views, 0);
+}
+/* rb_ary_entry and rb_ary_store of a loop, for their one element */
+void sp_cext_view_read(VALUE ary, long i) {
+    array_view *v = view_of(ary);
+    if (v && i >= 0 && i < v->len) view_settle(v, i, i + 1, 0);
+}
+void sp_cext_view_stored(VALUE ary, long i, VALUE item) {
+    array_view *v = view_of(ary);
+    if (!v || i >= v->len) return;
+    v->at[i] = item;
+    if (v->was) v->was[i] = item;
+    if (!general(sp_cext_rbval(ary))) v->turn = sp_cext_views->turn - 1;   /* (a Float for an Integer, say) */
+}
+VALUE *sp_cext_array_view(VALUE ary, int writes) {
+    if (sp_cext_live || !arena_depth) return NULL;
+    const long len = sp_cext_array_len(ary);
+    array_view *v = view_of(ary);
+    long cap = len;
+    if (v && len > v->cap) {
+        view_settle(v, 0, v->len, 0);
+        if (cap < v->cap * 2) cap = v->cap * 2;
+        writes |= v->was != NULL;
+        v->len = -1; v = NULL;
+    }
+    const int fresh = !v;
+    if (fresh) v = view_open(ary, cap);
+    const size_t turn = sp_cext_views->turn;
+    if (writes && !v->was) {
+        struct sp_cext_views *s = sp_cext_views;
+        if (s->writes == s->room) s->written = grown(s->written, &s->room, s->writes + 1, sizeof(*s->written));
+        v->place = s->writes; s->written[s->writes++] = v - s->all;
+        v->was = view_buffer(v->cap);
+        memcpy(v->was, v->at, (size_t)v->len * sizeof(*v->at));
+    }
+    if (fresh || v->turn != turn) {
+        if (!fresh) view_settle(v, 0, v->len, 0);
+        v->len = len; v->turn = turn;
+        view_fill(v, 0);
+    } else if (len != v->len) {
+        const long from = v->len;
+        v->len = len;
+        view_fill(v, from);
+    }
+    return v->at;
+}
+/* The part of the restore below: what C wrote is stored, a view goes with the pin of its Array, and one whose pins stay
+ * (SP_CEXT_KEEP_PINS) is its caller's from here on. */
+static void views_back(sp_cext_arena_mark mark) {
+    struct sp_cext_views *s = sp_cext_views;
+    s->turn++;
+    views_settle(s, 1);
+    while (s->n && s->all[s->n - 1].pin >= mark.handles) view_close(s);
+    for (long i = s->n; i-- > 0 && s->all[i].depth > mark.depth;) s->all[i].depth = mark.depth;
+    if (s->n) return;
+    if (views_spare) views_release(s); else views_spare = s;
+    sp_cext_views = NULL;
+}
 /* Put a checkpoint back: the pins and depth, the block of the C frame the
  * checkpoint was taken in, and the extension lock down to its depth there
  * (a raise that left compiled C calls behind did not run their exits). */
 void sp_cext_arena_restore(sp_cext_arena_mark mark) {
     if (mark.depth > arena_depth || (mark.handles != SP_CEXT_KEEP_PINS && mark.handles > arena_n)) abort();
+    if (SP_UNLIKELY(sp_cext_views != NULL)) views_back(mark);
 #ifdef SP_CEXT_DIRECT
     sp_cext_arena_blk *a = sp_cext_arena_cur;
     while (a->n > mark.handles) {
@@ -428,6 +620,11 @@ void sp_cext_arena_restore(sp_cext_arena_mark mark) {
 #ifdef SP_THREADS
     while (sp_cext_cxl_depth > mark.lock) sp_cext_unlock();
 #endif
+}
+/* The same once a C function has returned, where an Array that cannot hold what it wrote may still raise */
+void sp_cext_arena_leave(sp_cext_arena_mark mark) {
+    sp_cext_views_sync();
+    sp_cext_arena_restore(mark);
 }
 size_t sp_cext_handle_count(void) { return count; }
 size_t sp_cext_handle_capacity(void) { return capacity; }
@@ -512,11 +709,12 @@ void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
     sp_cext_arena_blk *a = sp_cext_arena_cur;
     ctx->entries = a == &arena_none ? NULL : a; ctx->length = a->n;
     ctx->capacity = a->cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;
-    ctx->lock = sp_cext_cxl_depth;
+    ctx->lock = sp_cext_cxl_depth; ctx->views = sp_cext_views;
 }
-void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
+void sp_cext_arena_context_load(sp_cext_arena_context *ctx) {
     sp_cext_arena_cur = ctx->entries ? (sp_cext_arena_blk *)ctx->entries : &arena_none;
     arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;
+    sp_cext_views = ctx->views; ctx->views = NULL;   /* (they are freed with their last call) */
 #ifdef SP_THREADS
     sp_cext_cxl_depth = ctx->lock;
 #endif
@@ -530,17 +728,19 @@ void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
         arena_release(a);
     }
     if (ctx->errinfo && handle_value_p(ctx->errinfo)) handle_unpin(VALUE_HANDLE(ctx->errinfo));
+    if (ctx->views) views_release(ctx->views);
     memset(ctx, 0, sizeof(*ctx));
 }
 #else
 void sp_cext_arena_context_save(sp_cext_arena_context *ctx) {
     ctx->entries = arena; ctx->length = arena_n;
     ctx->capacity = arena_cap; ctx->depth = arena_depth;ctx->block=sp_cext_current_block;ctx->errinfo=sp_cext_errinfo;
-    ctx->lock = sp_cext_cxl_depth;
+    ctx->lock = sp_cext_cxl_depth; ctx->views = sp_cext_views;
 }
-void sp_cext_arena_context_load(const sp_cext_arena_context *ctx) {
+void sp_cext_arena_context_load(sp_cext_arena_context *ctx) {
     arena = ctx->entries; arena_n = ctx->length;
     arena_cap = ctx->capacity; arena_depth = ctx->depth;sp_cext_current_block=ctx->block;sp_cext_errinfo=ctx->errinfo?ctx->errinfo:Qnil;
+    sp_cext_views = ctx->views; ctx->views = NULL;   /* (they are freed with their last call) */
 #ifdef SP_THREADS
     sp_cext_cxl_depth = ctx->lock;
 #endif
@@ -549,6 +749,7 @@ void sp_cext_arena_context_dispose(sp_cext_arena_context *ctx) {
     sp_cext_handle **entries = ctx->entries;
     for (size_t i = 0; i < ctx->length; ++i) handle_unpin(entries[i]);
     if (ctx->errinfo && !SPECIAL_CONST_P(ctx->errinfo)) handle_unpin((sp_cext_handle *)(uintptr_t)ctx->errinfo);
+    if (ctx->views) views_release(ctx->views);
     free(entries); memset(ctx, 0, sizeof(*ctx));
 }
 #endif
@@ -643,11 +844,14 @@ void sp_cext_data_scan(void *object) {
 }
 void sp_cext_data_finalize(void *object) {
     sp_cext_data *wrapper = object;
-    if (!wrapper->cext_data || !wrapper->cext_type) return;
-    RUBY_DATA_FUNC fn = wrapper->cext_type->function.dfree;
-    if (fn == RUBY_TYPED_DEFAULT_FREE) free(wrapper->cext_data);
+    const rb_data_type_t *type = wrapper->cext_type;
+    if (!type) return;
+    RUBY_DATA_FUNC fn = type->function.dfree;
+    if (!wrapper->cext_data) ;
+    else if (fn == RUBY_TYPED_DEFAULT_FREE) free(wrapper->cext_data);
     else if (fn) fn(wrapper->cext_data);
     wrapper->cext_data = NULL;
+    if (type->flags & SP_CEXT_TYPE_OWN) { wrapper->cext_type = NULL; free((void *)(uintptr_t)type); }
 }
 sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *type) {
     /* No GC allocation is permitted between allocation and publication into
@@ -656,6 +860,18 @@ sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *typ
     wrapper->cls_id = cls_id; wrapper->cext_data = data; wrapper->cext_type = type;
     if (!type || !(type->flags & RUBY_TYPED_WB_PROTECTED)) sp_gc_pin_remembered(wrapper);
     return wrapper;
+}
+static void object_data_scan(void *object) {
+    sp_Object_scan(object);
+    sp_cext_data_scan(sp_cext_plain_object_tail(object));
+}
+static void object_data_finalize(void *object) { sp_cext_data_finalize(sp_cext_plain_object_tail(object)); }
+sp_RbVal sp_cext_object_data_new(void) {
+    return sp_cext_plain_object_sized(sizeof(sp_cext_data), object_data_finalize, object_data_scan);
+}
+sp_cext_data *sp_cext_object_data(sp_RbVal v) {
+    if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_OBJECT || !v.v.p) return NULL;
+    return ((sp_gc_hdr *)v.v.p - 1)->finalize == object_data_finalize ? sp_cext_plain_object_tail(v.v.p) : NULL;
 }
 int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *type) {
     for (const rb_data_type_t *t = object->cext_type; t; t = t->parent)

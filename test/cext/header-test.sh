@@ -35,8 +35,48 @@ int main(void) {
 EOF
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude "$tmp/clib.c" -o "$tmp/clib"
 "$tmp/clib"
+# and the file mkmf's create_header wrote, which CRuby's config.h includes (raindrops)
+printf '#define HAVE_SAMPLE 3\n' > "$tmp/extconf.h"
+cat > "$tmp/extconf.c" <<'EOF'
+#include <ruby.h>
+int main(void) { return HAVE_SAMPLE == 3 && SIZEOF_OFF_T == sizeof(off_t) ? 0 : 1; }
+EOF
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude -I"$tmp" '-DRUBY_EXTCONF_H="extconf.h"' "$tmp/extconf.c" -o "$tmp/extconf"
+"$tmp/extconf"
 "$tmp/immediates"
-for api in RBASIC ROBJECT RSTRUCT; do
+# the same headers in C++, where a function of an extension reaches the API through ruby/spinel_cxx.h
+cat > "$tmp/cxx.cc" <<'EOF'
+#include <ruby.h>
+#include <ruby/encoding.h>
+#include <ruby/io.h>
+#include <ruby/re.h>
+#include <ruby/thread.h>
+#include <ruby/util.h>
+static VALUE none(VALUE self) { return self; }
+static VALUE one(VALUE self, VALUE other) { return rb_equal(self, other); }
+static VALUE any(int argc, VALUE *argv, VALUE self) { return argc ? rb_ensure(none, argv[0], none, self) : rb_obj_as_string(self); }
+static int pair(VALUE, VALUE, VALUE) { return ST_CONTINUE; }
+static VALUE rescued(VALUE self, VALUE) { return self; }
+extern "C" void Init_cxx(void);
+extern "C" void Init_cxx(void) {
+    VALUE klass = rb_define_class("Cxx", rb_cObject);
+    rb_define_method(klass, "none", none, 0);
+    rb_define_private_method(klass, "one", one, 1);
+    rb_define_protected_method(klass, "any", any, -1);
+    rb_define_singleton_method(klass, "cast", RUBY_METHOD_FUNC(one), 1);
+    rb_define_module_function(rb_mKernel, "lambda_", [](VALUE self) -> VALUE { return self; }, 0);
+    rb_define_global_function("global", none, 0);
+    rb_hash_foreach(rb_hash_new(), pair, Qnil);
+    rb_rescue2(none, Qnil, rescued, Qnil, rb_eTypeError, rb_eArgError, (VALUE)0);
+    rb_rescue(RUBY_METHOD_FUNC(none), Qnil, RUBY_METHOD_FUNC(rescued), Qnil);
+}
+EOF
+for std in c++11 gnu++14 c++17; do
+    for define in -DSP_CEXT_RECORDER "-DSP_CEXT_RECORDER -DSP_CEXT_INLINE"; do
+        ${CXX:-c++} -std=$std -O2 -Wall -Wextra -Werror $define -Iinclude -c "$tmp/cxx.cc" -o "$tmp/cxx.o"
+    done
+done
+for api in ROBJECT RSTRUCT; do
     printf '#include <ruby.h>\nint main(void) { return %s(Qnil) != 0; }\n' "$api" > "$tmp/refuse.c"
     if ${CC:-cc} -O2 -Iinclude -c "$tmp/refuse.c" -o "$tmp/refuse.o" > "$tmp/error" 2>&1; then
         echo "cext-header-test: FAIL ($api accepted)"; exit 1

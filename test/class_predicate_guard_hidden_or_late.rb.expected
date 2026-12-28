@@ -1,0 +1,16 @@
+private method 'hidden?' called for module Fast
+asked inside
+open
+NameError
+NameError
+NameError
+NameError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+ok
+ok
+nil
+nil
+2

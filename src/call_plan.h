@@ -244,6 +244,12 @@ int cplan_arm_object_target(Compiler *c, int call, const char *cls);
    or a block, a top-level def (no class's table holds it), a visibility that refuses the call or that only the run
    tells, or a def the record does not place before the call. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead);
+/* The method of the name that Object answers call id's boxed receiver with where nothing ahead of Object does: a reopened
+   Object's or Kernel's, or a top-level def. Its scope, or -1. An instance of a blank slate reaches none, a class does. */
+int cplan_boxed_root_method(Compiler *c, int id, const char *name);
+/* Does a class value that has no class method of the name reach a method of Object's, or the top level's, by call id: one
+   Module and Class leave to it? */
+int cplan_class_reaches_object(Compiler *c, int id, const char *name);
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
@@ -2664,14 +2670,18 @@ int cplan_kernel_fn_closed(Compiler *c, int call, int k, const char *name);
    (not one that reads the calling frame): inference types it as the bare call, and Kernel's emitters render it so
    (emit_kernel_fn), the receiver run first for its effect. */
 int cplan_send_kernel_fn(Compiler *c, int id);
+/* The classes of the program the receiver of call id may be an instance of where an undef on the chain has taken
+   Object's public method `name` when the call runs, into out (their count): the builtin's emission would answer for
+   them where CRuby raises NoMethodError. Not one whose method_missing answers. More than cap: 0, as no plan. */
+int cplan_object_method_undefs(Compiler *c, int id, const char *name, int *out, int cap);
 /* Is send call id of a Kernel function that IO has a method of too (`v.send(:puts, x)`), on a boxed receiver that
    no class of the program answers? Then an IO takes IO's method and every other value Kernel's function: the IO arms
    of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,
    which cplan_send_kernel_fn answers there. */
 int cplan_send_kernel_io_split(Compiler *c, int id);
 /* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
-   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
-   all classes of the program's (a BasicObject made directly). */
+   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap. A
+   BasicObject made directly is not among them: emit_boxed_blank_slate_guard raises for it ahead of the call. */
 int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap);
 extern int g_kernel_send_arm;
 /* The send call whose dispatch's default arm is being written (emit_poly_builtin_default), or -1: the classes of

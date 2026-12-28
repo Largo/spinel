@@ -199,6 +199,7 @@ void sp_io_write_raw_bytes(sp_File *f, const char *s, size_t n);   /* past the c
 sp_RbVal sp_File_timeout(sp_File *f);
 sp_File *sp_io_set_timeout(sp_File *f, sp_RbVal value, double seconds);
 double sp_io_timeout_seconds(sp_File *f);
+void sp_io_nb_flags_cleared(void);   /* O_NONBLOCK of some descriptor was changed past the runtime */
 const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);

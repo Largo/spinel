@@ -1,0 +1,6 @@
+"$1\na"
+"$3\nabc"
+"-$4\n1234"
+"no dump of Float"
+[:on_open, :on_data, :on_done, :on_open, :on_done]
+"open data done open done data "

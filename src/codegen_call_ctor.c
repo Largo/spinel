@@ -2602,9 +2602,15 @@ void emit_class_value_key(Compiler *c, int recv, const char *val, Buf *b) {
 
    A send by a name the run gives (emit_dynamic_send) is the same shape: a
    switch over the program's method names, each arm a call on the receiver,
-   written at every such send, and shared the same way (dsend_share). */
+   written at every such send, and shared the same way (dsend_share).
+
+   One of hundreds of names is a function the C compiler takes minutes and
+   gigabytes over, each of its passes slower than linear in its size (gcc
+   -O2 took 5 minutes and 3.6 GB for 380,000 instructions): its longer arms
+   are functions of their own (dsend_split_arms). */
 typedef struct { size_t at, n; } DnSpan;
 typedef struct { unsigned long long h; char *key; int id; } DnShared;
+enum { DSEND_SPLIT_BYTES = 64 << 10, DSEND_SPLIT_ARM_BYTES = 1 << 10 };
 static DnShared *g_dn;
 static int g_dn_n, g_dn_cap, g_dn_next;
 
@@ -2824,19 +2830,40 @@ static int dn_value_type(Compiler *c, const char *ty) {
         memcmp(ty + 3, c->classes[k].c_name, n - 4) == 0) return 1;
   return 0;
 }
-/* b from `start` to its end is a switch writing its answer into `ret`:
-   `head` (ret's declaration) ... `} ret; })`. Shared as a function named
-   from `fn`, when it reads nothing of its site but temporaries declared
-   ahead of it, the region becomes `sp_RbVal ret = fn<N>(those); ret; })`. */
-static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, const char *ret, const char *fn) {
-  if (g_incremental || b == &g_pbuf.procs || !b->p) return;
-  char tail[48];
-  snprintf(tail, sizeof tail, "} %s; })", ret);
-  size_t hl = strlen(head), tl = strlen(tail);
-  if (start + hl + tl > b->len || memcmp(b->p + start, head, hl) != 0 ||
-      memcmp(b->p + b->len - tl, tail, tl) != 0) return;
-  const char *s = b->p + start;
-  size_t n = b->len - start - (tl - 2);   /* through the switch's `} ` */
+/* The type of a parameter that takes sc's local (`lv_x`, or its heap cell
+   `_cell_x`), into ty: one that holds any value, an Array of them or a
+   Proc; 0 for another */
+static int dn_local_type(const Scope *sc, const char *nm, char *ty, size_t tsz) {
+  int cell = !strncmp(nm, "_cell_", 6);
+  const LocalVar *lv = sc && (cell || !strncmp(nm, "lv_", 3)) ? scope_local((Scope *)sc, nm + (cell ? 6 : 3)) : NULL;
+  if (!lv || (cell && !lv->is_cell)) return 0;
+  const char *t = lv->type == TY_POLY ? (cell ? "sp_RbVal *" : "sp_RbVal ") : lv->type == TY_PROC ? (cell ? "sp_int *" : "sp_Proc *") :
+                  lv->type == TY_POLY_ARRAY && !cell ? "sp_PolyArray *" : NULL;
+  if (t) snprintf(ty, tsz, "%s", t);
+  return t != NULL;
+}
+/* The length of s[0..n) but its #line lines */
+static size_t dn_weight(const char *s, size_t n) {
+  size_t w = 0;
+  for (size_t i = 0; i < n;) {
+    const char *e = memchr(s + i, '\n', n - i);
+    size_t l = e ? (size_t)(e - (s + i)) + 1 : n - i;
+    if (s[i] != '#') w += l;
+    i += l;
+  }
+  return w;
+}
+/* The parameters a function of the text s[0..n) takes, whose site's own text
+   is at[0..start): what it reads of the site, temporaries and locals, each
+   with its type as declared there (sig), the names alone (args) and `fn`
+   with the types alone (ks, the key's). For an arm of a switch, roots is
+   given: the statements that keep them alive in the function, whose site may
+   not after its last mention of them, the call. A site's local whose
+   declaration is not in at is then found in sc, and what the text reads must
+   not be written in it: the site reads it after. 0 where the text stays in
+   place. */
+static int share_params(Compiler *c, const char *at, size_t start, const Scope *sc, const char *s, size_t n,
+                        const char *fn, Buf *sig, Buf *args, Buf *ks, Buf *roots) {
   /* the names the body declares: a word after a type word or `type *`, before `=`, `;` or `[` */
   DnSet decl = { 0 }; decl.s = s;
   /* (and the labels it defines, `name:` past a `goto name` it jumps by) */
@@ -2894,8 +2921,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       p2 = p1; k2 = k1; p1 = t; k1 = k;
     } }
   /* the free names: each must be a temp declared ahead of the switch */
-  Buf sig = {0}, args = {0}, ks = {0};
-  buf_puts(&ks, fn);   /* (the key's signature: the types alone, the names being renumbered in the text) */
+  buf_puts(ks, fn);   /* (the key's signature: the types alone, the names being renumbered in the text) */
   DnSet par = { 0 }; par.s = s;
   int ok = 1, np = 0;
   { DnSpan p1 = {0}; int k1 = 0, k;
@@ -2920,15 +2946,18 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       int site_var = dn_is(w, t.n, "self") || (t.n > 3 && memcmp(w, "lv_", 3) == 0);
       /* (a block's captures, read through its _cap: passed in as it is) */
       int cap = dn_is(w, t.n, "_cap");
-      if ((site_var || cap) && dn_written(s, n, w, t.n)) { ok = 0; break; }
+      /* (the heap cell of a local a block captures: read through, its pointer passed in) */
+      int cell = roots && t.n > 6 && memcmp(w, "_cell_", 6) == 0;
+      if ((site_var || cap || cell || (roots && dn_temp_name(w, t.n))) && dn_written(s, n, w, t.n)) { ok = 0; break; }
       /* (a block's own arguments are not passed) */
       if (dn_is(w, t.n, "args") || dn_is(w, t.n, "argc")) { ok = 0; break; }
-      if (!site_var && !cap) {
+      if (!site_var && !cap && !cell) {
         if (w[0] != '_') continue;
         if (w[1] == '_' || (t.n > 5 && memcmp(w, "_fzl_", 5) == 0) || (t.n > 3 && memcmp(w, "_SP", 3) == 0)) continue;
         /* (what g_pbuf.procs or the prototypes hold ahead of this: a block's function, its
            capture struct, scan and parameter tables, a Hash's default-proc helper) */
         if ((t.n > 6 && memcmp(w, "_proc_", 6) == 0) || (t.n > 5 && memcmp(w, "_hdp_", 5) == 0) ||
+            (t.n > 5 && memcmp(w, "_bmt_", 5) == 0) ||
             dn_is(w, t.n, "_sp_iter_collect") || dn_is(w, t.n, "_sp_iter_collect_max")) continue;
         if (!dn_temp_name(w, t.n)) { ok = 0; break; }
       }
@@ -2936,23 +2965,30 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       if (t.n >= sizeof nm) { ok = 0; break; }
       memcpy(nm, w, t.n); nm[t.n] = 0;
       if (cap) snprintf(ty, sizeof ty, "void *");
-      else if (!dn_decl_type(b->p, start, nm, ty, sizeof ty)) { ok = 0; break; }
+      else if (!dn_decl_type(at, start, nm, ty, sizeof ty) && !dn_local_type(sc, nm, ty, sizeof ty)) { ok = 0; break; }
       /* (a site local or self that holds a value type's object by value: a
          field write through it, `lv_p.iv_x = v`, which dn_written does not
          see, would write the function's copy. Through a pointer, it reaches
          the site's object) */
       else if (site_var && dn_value_type(c, ty)) { ok = 0; break; }
       dn_set_add(&par, t.at, t.n);
-      buf_printf(&sig, "%s%s%s", np ? ", " : "", ty, nm);
-      buf_printf(&args, "%s%s", np ? ", " : "", nm);
-      buf_printf(&ks, " %s", ty);
+      buf_printf(sig, "%s%s%s", np ? ", " : "", ty, nm);
+      buf_printf(args, "%s%s", np ? ", " : "", nm);
+      buf_printf(ks, " %s", ty);
+      if (roots && sp_streq(ty, "sp_RbVal ")) buf_printf(roots, "SP_GC_ROOT_RBVAL(%s); ", nm);
+      else if (roots && (cell || sp_streq(ty, "sp_PolyArray *") || sp_streq(ty, "sp_Proc *"))) buf_printf(roots, "SP_GC_ROOT(%s); ", nm);
       np++;
     } }
   free(decl.v); free(par.v); free(lab.v); free(outer.v); free(open_decl);
-  if (!ok) { free(sig.p); free(args.p); free(ks.p); return; }
-  const char *sg = sig.p ? sig.p : "void";
-  char *key = dn_key(s, n, ks.p);
-  free(ks.p);
+  return ok;
+}
+/* The number of the function fn<N> of the text s[0..n), which writes its
+   answer into ret: the one made for the same text before (its key, ks and
+   the text), or a new one, which runs roots first */
+static int share_function(Compiler *c, const char *s, size_t n, const char *sig, const char *ks, const char *roots,
+                          const char *ret, const char *fn) {
+  const char *sg = sig ? sig : "void";
+  char *key = dn_key(s, n, ks);
   unsigned long long h = dn_hash(key, strlen(key), 14695981039346656037ULL);
   int id = -1;
   for (int q = 0; q < g_dn_n; q++)
@@ -2972,11 +3008,30 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
         if (c->classes[k].c_name && dn_is(q, ln, c->classes[k].c_name)) { emit_pool_fwd_ahead(c, k); break; }
     }
     buf_printf(&g_pbuf.proc_protos, "static sp_RbVal %s%d(%s);\n", fn, id, sg);
-    buf_printf(&g_pbuf.procs, "static sp_RbVal %s%d(%s) {\n", fn, id, sg);
+    buf_printf(&g_pbuf.procs, "static sp_RbVal %s%d(%s) {\n%s", fn, id, sg, roots ? roots : "");
     buf_putn(&g_pbuf.procs, s, n);
     buf_printf(&g_pbuf.procs, "\nreturn %s;\n}\n", ret);
   }
   free(key);
+  return id;
+}
+/* b from `start` to its end is a switch writing its answer into `ret`:
+   `head` (ret's declaration) ... `} ret; })`. Shared as a function named
+   from `fn`, when it reads nothing of its site but temporaries declared
+   ahead of it, the region becomes `sp_RbVal ret = fn<N>(those); ret; })`. */
+static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, const char *ret, const char *fn) {
+  if (g_incremental || b == &g_pbuf.procs || !b->p) return;
+  char tail[48];
+  snprintf(tail, sizeof tail, "} %s; })", ret);
+  size_t hl = strlen(head), tl = strlen(tail);
+  if (start + hl + tl > b->len || memcmp(b->p + start, head, hl) != 0 ||
+      memcmp(b->p + b->len - tl, tail, tl) != 0) return;
+  const char *s = b->p + start;
+  size_t n = b->len - start - (tl - 2);   /* through the switch's `} ` */
+  Buf sig = {0}, args = {0}, ks = {0};
+  if (!share_params(c, b->p, start, NULL, s, n, fn, &sig, &args, &ks, NULL)) { free(sig.p); free(args.p); free(ks.p); return; }
+  int id = share_function(c, s, n, sig.p, ks.p, NULL, ret, fn);
+  free(ks.p);
   b->len = start; b->p[b->len] = 0;
   buf_printf(b, "sp_RbVal %s = %s%d(", ret, fn, id);
   buf_puts(b, args.p ? args.p : ""); buf_puts(b, "); ");
@@ -2996,6 +3051,35 @@ void dsend_share(Compiler *c, Buf *b, size_t start, int t) {
   snprintf(head, sizeof head, "sp_RbVal _r%d; switch (_t%d) { ", t, t);
   snprintf(ret, sizeof ret, "_r%d", t);
   switch_share(c, b, start, head, ret, "sp_dsend_");
+}
+/* See codegen_internal.h. */
+void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc, const size_t *arm, int narm) {
+  if (g_incremental || b == &g_pbuf.procs || !b->p || !narm || dn_weight(b->p + start, b->len - start) < DSEND_SPLIT_BYTES) return;
+  Buf out = {0}, text = {0};
+  char ret[24];
+  snprintf(ret, sizeof ret, "_r%d", t);
+  size_t from = start;
+  for (int k = 0; k < narm; k++) {
+    size_t lo = arm[2 * k], hi = arm[2 * k + 1];
+    if (dn_weight(b->p + lo, hi - lo) < DSEND_SPLIT_ARM_BYTES) continue;
+    text.len = 0;
+    buf_printf(&text, "sp_RbVal %s = sp_box_nil(); ", ret);
+    buf_putn(&text, b->p + lo, hi - lo);
+    Buf sig = {0}, args = {0}, ks = {0}, roots = {0};
+    if (share_params(c, b->p, start, sc, text.p, text.len, "sp_dsarm_", &sig, &args, &ks, &roots)) {
+      int id = share_function(c, text.p, text.len, sig.p, ks.p, roots.p, ret, "sp_dsarm_");
+      buf_putn(&out, b->p + from, lo - from);
+      buf_printf(&out, "%s = sp_dsarm_%d(%s);", ret, id, args.p ? args.p : "");
+      from = hi;
+    }
+    free(sig.p); free(args.p); free(ks.p); free(roots.p);
+  }
+  if (out.len) {
+    buf_putn(&out, b->p + from, b->len - from);
+    b->len = start; b->p[b->len] = 0;
+    buf_putn(b, out.p, out.len);
+  }
+  free(out.p); free(text.p);
 }
 /* A block written at many sites (the same block
    literal in a method inlined at each arm of a switch, say), gets a

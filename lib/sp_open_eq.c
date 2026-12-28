@@ -96,7 +96,7 @@ static sp_bool sp_open_hash_pairs_in(sp_RbVal a, sp_RbVal b) {
    *eq. A == the program defines on the class (or on a subclass of it) is
    asked first, as sp_poly_eq_slow does, but not for `own`, that =='s super. */
 static int sp_open_container_eq_by(sp_RbVal a, sp_RbVal b, sp_bool *eq, int own) {
-  a = sp_arr_res(a); b = sp_arr_res(b);
+  a = sp_arr_res(a); b = sp_ostruct_operand(a, sp_arr_res(b));
   if (a.tag != SP_TAG_OBJ || b.tag != SP_TAG_OBJ || (!own && sp_open_plain_array(a) && sp_open_plain_array(b))) return 0;
   int ary = sp_poly_is_array_kind(a.cls_id) && sp_poly_is_array_kind(b.cls_id);
   int hash = !ary && sp_poly_is_hash_kind(a.cls_id) && sp_poly_is_hash_kind(b.cls_id);

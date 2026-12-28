@@ -5,7 +5,7 @@ true
 [:@visible]
 false
 1
-["kept", "alive"]
+[["kept", "alive"], "under another name"]
 nil
 false
 FrozenError

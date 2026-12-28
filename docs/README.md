@@ -43,6 +43,9 @@ Start here, then open the topic you need.
   C library is newlib: the board's build lines and the flags
   `--print-build` gives it, the headers and stubs `lib/newlib/` adds, and
   the table sizes.
+- **[c-extensions.md](c-extensions.md)** -- gems whose methods are written in C
+  against `ruby.h`: how a compiled program takes them, which were tried and
+  what an extension cannot do.
 - **[portability.md](portability.md)** -- the GNU C extensions behind
   `lib/sp_compat.h`, their standard C fallbacks, `make PORTABLE=1` to build
   with every fallback, and what still needs a GNU-compatible compiler.

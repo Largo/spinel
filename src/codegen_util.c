@@ -59,7 +59,12 @@ static int hook_define_method(const Compiler *c, int node) {
 int defer_refusals_at(const Compiler *c, int node) {
   /* (an argument the compiler refuses defers the statement whole, as the call by itself does) */
   if (defer_refusals() || hook_define_method(c, node)) return 1;
-  return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
+  if (!c || !c->nt || node < 0) return 0;
+  if (nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1))) return 1;
+  /* (a copy the program wrote no call of: it runs where a box turns out to hold a Bignum, and raises there what of it
+     has no Bignum form) */
+  int sc = node < c->node_cap ? c->nscope[node] : -1;
+  return sc > 0 && sc < c->nscopes && c->scopes[sc].bignum_arm ? 2 : 0;
 }
 int collect_emit_anyway(void) {
   static int v = -1;
@@ -556,7 +561,7 @@ void discard_refusals(int first, int end) {
 static __attribute__((noreturn)) void unsup_leave(const char *file, int line, const char *msg) {
   diag_record(file, line, msg);
   if (g_unsup.quiet && collect_mode() && g_unsup.armed) longjmp(g_unsup.recover, 1);
-  if (!unsup_muted(file, line, msg)) {
+  if (!g_unsup.hush && !unsup_muted(file, line, msg)) {
     refuse_observe(msg);
     if (line > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, line, msg);
     else fprintf(stderr, "spinel: %s\n", msg);
@@ -4056,6 +4061,7 @@ void unsupported_feature_collect(Compiler *c, int id, const char *msg) {
    the call's operands first): reported and counted as unsupported_feature's, without leaving the statement */
 void unsupported_feature_in_place(Compiler *c, int id, const char *msg) {
   refuse_at(c, id);
+  if (g_unsup.hush) return;
   int ln; const char *file = unsup_pos(c, id, &ln);
   diag_record(file, ln, msg);
   /* (a deferral, as defer_rollback counts one: the unit is kept, its statement raising in place) */

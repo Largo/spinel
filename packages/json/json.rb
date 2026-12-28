@@ -554,7 +554,8 @@ module JSON
     return obj.to_json(*args, **kw) if own && own.any? { |k| obj.is_a?(k) }
     unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
            obj.is_a?(Float) || obj.nil? || true.equal?(obj) || false.equal?(obj) || obj.is_a?(Symbol) || obj.is_a?(Regexp)
-      return obj.to_json(*args, **kw).to_s if obj.respond_to?(:to_json)
+      # (without keywords the call a #to_json of Object's answers too; a module's own is found by the other alone)
+      return (kw.empty? && !obj.is_a?(Module) ? obj.to_json(*args) : obj.to_json(*args, **kw)).to_s if obj.respond_to?(:to_json)
     end
     args = args + [kw] unless kw.empty?
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1

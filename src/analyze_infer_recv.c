@@ -13,6 +13,7 @@
 #include "call_plan.h"
 #include "value_pos.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* infer_type through fold_seed_kind, which owns the rule (see types.c). */
@@ -2059,7 +2060,9 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
    __ostruct_deletable (2) on a boxed value an OpenStruct can reach, with one
    plain argument and no block, when no class of the program answers
    delete_field: the member leaves when the value is an OpenStruct, and any
-   other value raises NoMethodError (emit_call_openstruct_arms). */
+   other value raises NoMethodError (emit_call_openstruct_arms). Where one
+   does, desugar_ostruct_boxed_writer has asked for the class ahead of the
+   call, which it marks (ostruct_only). */
 int ostruct_boxed_delete_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
@@ -2070,7 +2073,8 @@ int ostruct_boxed_delete_call(Compiler *c, int id) {
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
-  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
+  if (infer_type(c, recv) != TY_POLY) return 0;
+  if (!nt_int(nt, id, "ostruct_only", 0) && an_user_defines_or_reads(c, "delete_field")) return 0;
   return cls_fact_may_ostruct(c, recv) ? k : 0;
 }
 
@@ -2118,6 +2122,18 @@ int an_main_singleton_only(Compiler *c, const char *name) {
     mi = s;
   }
   return mi;
+}
+
+/* Does a #to_json of the program's, an object's or a class's own, answer what is no String? A boxed receiver's call may
+   run it. */
+static int an_to_json_answers_other(Compiler *c) {
+  int n = 0, *named = comp_scopes_user_named(c, "to_json", &n), other = 0;
+  for (int i = 0; i < n && !other; i++) {
+    TyKind r = (TyKind)c->scopes[named[i]].ret;
+    other = r != TY_STRING && r != TY_UNKNOWN;
+  }
+  free(named);
+  return other;
 }
 
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
@@ -2580,7 +2596,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&
         call_target(c, id, ty_object_class(rt), "to_json", CT_METHODS, NULL) < 0)))
-    { *out = TY_STRING; return 1; }
+    { *out = rt == TY_POLY && !an_builtin_only_p() && !cplan_builtin_call(c, id) && an_to_json_answers_other(c) ? TY_POLY : TY_STRING; return 1; }
 
   /* poly.scan(re): a String read out of a container. Same shape as the
      rt==TY_STRING rule -- captures give an array of arrays (#3368). */

@@ -135,6 +135,10 @@ spin list                             # resolved set: name, version, source
 spin tree                             # nested view (--json on both)
 ```
 
+A gem's directory is a dependency too, also one with a C extension
+(`ext/**/extconf.rb`), which `spin build` compiles from its source; see
+[c-extensions.md](c-extensions.md).
+
 Dependencies are transitive: each fetched package's own `[dependencies]` is
 resolved too. Inside a project every `require` must resolve -- an
 unsatisfiable `require` is a compile error naming the missing package, and

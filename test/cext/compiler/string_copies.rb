@@ -47,3 +47,33 @@ p [marked, marked.encoding.to_s]
 p Copies.ascii_only(+"plain")
 p Copies.ascii_only(+"pl\u00e9")
 p Copies.moved
+
+["", "abc", "gr\u00fc\u00dfe"].each do |start|
+  ["", "xyz", "\u00e9", "raw\xff".b, "long \u00e9 " * 20].each do |more|
+    [start.dup, start.b].each do |to|
+      same = Copies.cat(to, more)
+      p [same.equal?(to), to.encoding.to_s, to.bytesize, to.valid_encoding?, to.ascii_only?, to.length]
+    end
+    to = start.dup
+    p [Copies.cat_utf8(to, more), to.encoding.to_s, to.valid_encoding?, to.ascii_only?]
+  end
+end
+p [Copies.filled("h\u00e9"), Copies.filled("h\u00e9").encoding.to_s, Copies.filled("").encoding.to_s]
+p Copies.cat_utf8("ascii".b, "\u00e9").encoding.to_s
+begin
+  Copies.cat_utf8("\xff".b, "\u00e9")
+rescue Encoding::CompatibilityError => e
+  p e.message
+end
+begin
+  Copies.cat("frozen", "x")
+rescue FrozenError => e
+  p e.message
+end
+
+p [Copies.cmpint(1, 2), Copies.cmpint("b", "a"), Copies.cmpint(1.5, 1.5)]
+[["x", 0], [1, "x"], [1, nil], ["x", :a], ["x", 1.5], [nil, true], [Object.new, [1]], ["x", 2**70]].each do |a, b|
+  Copies.cmpint(a, b)
+rescue ArgumentError => e
+  p e.message
+end

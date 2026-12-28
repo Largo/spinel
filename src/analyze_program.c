@@ -417,6 +417,32 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
   free(key);
 }
 
+/* Does every load of node b's file run after a? A file loaded at several
+   places, or in a method's body, has a region of its own, whose nodes no point
+   orders with a's; but nothing of it runs ahead of the first of its loads, and
+   a `require` in a method's body has the point of the def, which it follows.
+   A load by a file under question already is not the first. */
+static int prog_loads_after(Compiler *c, int a, int b, unsigned char *asked) {
+  const NodeTable *nt = c->nt;
+  int f, fa, rank, found = 0;
+  elab_top_place(c, b, &f, &rank);
+  elab_top_place(c, a, &fa, &rank);
+  if (f <= 0 || f == fa) return 0;
+  asked[f] = 1;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int hit = prog_load_open(nt, ld) || nt_int(nt, ld, "target_file", -1) == f, by;
+    for (int i = 0, n = prog_load_ncand(nt, ld); i < n && !hit; i++) hit = prog_load_cand(nt, ld, i) == f;
+    if (!hit) continue;
+    elab_top_place(c, ld, &by, &rank);
+    if (by < 0) return 0;
+    if (by < nt_nroots(nt) && asked[by]) continue;
+    int o = elab_order(c, a, ld);
+    if (o != PROG_BEFORE && (o != PROG_UNKNOWN || !prog_loads_after(c, a, ld, asked))) return 0;
+    found = 1;
+  }
+  return found;
+}
+
 /* Statement order in the order the load phase runs statements, read from the
    record's points (elab_order) rather than from top-level ranks and node
    ids: a file's BEGIN blocks run ahead of its other statements, and the
@@ -427,6 +453,15 @@ void prog_sort(Compiler *c, int *v, int n, const int *node_of) {
    naming the reader. */
 int prog_cmp_run(Compiler *c, int a, int b, int at, const char *reader) {
   int o = elab_order(c, a, b);
+  if (o == PROG_UNKNOWN) {
+    unsigned char *asked = sp_xcalloc((size_t)nt_nroots(c->nt) + 1, 1);
+    if (prog_loads_after(c, a, b, asked)) o = PROG_BEFORE;
+    else {
+      memset(asked, 0, (size_t)nt_nroots(c->nt) + 1);
+      if (prog_loads_after(c, b, a, asked)) o = PROG_AFTER;
+    }
+    free(asked);
+  }
   if (o == PROG_UNKNOWN) {
     char msg[256];
     snprintf(msg, sizeof msg, "load model: %s reads the order of two files, one of them loaded at no fixed point, for now", reader);
@@ -457,6 +492,26 @@ static int prog_defines_only_stmts(const Compiler *c, int st) {
 }
 int prog_defines_only(const Compiler *c, int i) {
   return prog_defines_only_stmts(c, prog_root_stmts(c, i));
+}
+
+/* Is root i the declarations of a C extension (tools/cext-record.rb), whose
+   load runs its Init alone and what Init requires? Init registers what the
+   recorder saw it register: it raises no LoadError, unless such a require
+   may. */
+static int prog_declares_extension(const Compiler *c, int i) {
+  const NodeTable *nt = c->nt;
+  int st = prog_root_stmts(c, i), n = 0, declares = 0;
+  const int *v = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &n) : NULL;
+  for (int k = 0; k < n; k++) {
+    NodeKind nk = nt_kind(nt, v[k]);
+    const char *nm = nk == NK_CallNode ? nt_str(nt, v[k], "name") : NULL;
+    declares |= nm && strncmp(nm, "__cext_", 7) == 0;
+    if (nk == NK_LoadNode && !is_load_how_core(nt_str(nt, v[k], "how")) && !is_load_how_native(nt_str(nt, v[k], "how"))) {
+      int t = (int)nt_int(nt, v[k], "target_file", -1);
+      if (t <= 0 || t >= nt_nroots(nt) || !prog_defines_only(c, t)) return 0;
+    }
+  }
+  return declares;
 }
 
 /* Does a node of file f's own tree (not the files it loads) define: a def,
@@ -1697,7 +1752,11 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
        things (prog_defines_only: its load runs nothing), so that nothing
        there raises one. Not where the program may give any class a
        definition hook (prog_may_give_hook): a `method_added` or
-       `inherited` runs as the file defines, and may raise;
+       `inherited` runs as the file defines, and may raise. Whatever the
+       program does by computed names, one where every statement is a
+       require of a C extension's declarations (prog_declares_extension):
+       a gem's `rescue LoadError` around its extension requires a slower
+       stand-in, whose methods have the names of the extension's;
      - not known otherwise (unset), and where the program may write a
        constant the clause names where the clause looks it up, which may
        then be its own (prog_rescue_names): anywhere, where it may write
@@ -1753,19 +1812,21 @@ static void prog_note_rescues(Compiler *c) {
   free(src.seen);
   src.seen = NULL;
   NT_FOREACH_KIND(nt, NK_BeginNode, b) {
-    int body = nt_ref(nt, b, "statements"), m = 0, quiet = !hooks, load = !calls;
+    int body = nt_ref(nt, b, "statements"), m = 0, quiet = !hooks, load = !calls, ext;
     const int *v = body >= 0 ? nt_arr(nt, body, "body", &m) : NULL;
     int raises = m > 0 && nt_kind(nt, v[0]) == NK_LoadNode && is_load_how_missing(nt_str(nt, v[0], "how"));
+    ext = m > 0;
     for (int i = 0; i < m; i++) {
       int t = nt_kind(nt, v[i]) == NK_LoadNode ? (int)nt_int(nt, v[i], "target_file", -1) : -1;
+      ext &= t > 0 && t < nt_nroots(nt) && prog_declares_extension(c, t);
       quiet &= t > 0 && t < nt_nroots(nt) && prog_defines_only(c, t);
     }
     int rc0 = nt_ref(nt, b, "rescue_clause");
     for (int rc = rc0, first = 1; rc >= 0; rc = nt_ref(nt, rc, "subsequent"), first = 0) {
       load &= prog_rescue_load_only(c, parent, rc);
-      if (byval) continue;
+      if (byval && !ext) continue;
       int names = prog_rescue_names(c, parent, rc);
-      int runs = first && raises && (names & PROG_RC_LOAD) && !retry[rc] ? 1 : quiet && (names & PROG_RC_SCRIPT) ? 0 : -1;
+      int runs = first && raises && (names & PROG_RC_LOAD) && !retry[rc] ? 1 : (quiet || ext) && (names & PROG_RC_SCRIPT) ? 0 : -1;
       if (runs >= 0) nt_node_set_int(nt, rc, "rescue_runs", runs);
     }
     src.jumps = 1;

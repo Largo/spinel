@@ -1270,6 +1270,7 @@ int elab_version_met(Compiler *c, int cls, int sg, const char *name, int def);
    them? Then the chain the record holds at
    the load's end (elab_chain_versions) is the one a call after p meets. */
 int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint p);
+int elab_own_table_holds(Compiler *c, int cls, int sg, const char *name, LoadPoint p);   /* a call on cls from p on finds `name` in its own table */
 /* the versions of cls's method `name` (singleton when sg) in the histories
    of cls's chain as the record holds it at the load's end, nearest history
    first (prepends, own, includes, then the superclass's; where a

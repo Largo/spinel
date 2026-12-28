@@ -26,3 +26,6 @@ Thread::Mutex
 Thread::Queue
 Thread::SizedQueue
 Random
+[Enumerator, UnboundMethod, MatchData, File::Stat, IO::WaitReadable, IO::WaitWritable, Errno, FileTest, SystemExit, IO::TimeoutError, NoMatchingPatternError, NoMatchingPatternKeyError]
+[true, true, false, false]
+Process::Status
