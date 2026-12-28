@@ -121,6 +121,17 @@ GATE_RUBY=/path/to/ruby4 make cext-gems-test GEMS="msgpack oj"
   (`rb_call_super`): both raise NotImplementedError.
 - Append to a String literal of the program: literals are frozen, as in a file
   that begins with `# frozen_string_literal: true`.
+- Block in a function of its own (`rb_thread_call_without_gvl`) without holding
+  one of the program's OS workers (as many as there are cores, or
+  `SPINEL_WORKERS`) until it returns. While such calls hold all of them no
+  other thread runs, and with one worker `Timeout` does not end the call. In a
+  program without threads a trap runs when the function has returned. The waits
+  for a descriptor (`rb_wait_for_single_fd`, `rb_io_wait`,
+  `rb_thread_fd_select`) hold no worker; a signal, `Timeout` and `Thread#raise`
+  end them.
+
+A program that links an extension with `rb_thread_create` is built as one that
+uses `Thread`.
 
 A method of the extension that defines methods when the program calls it
 (`Oj.mimic_JSON`) works if the recorder could run it without arguments; see

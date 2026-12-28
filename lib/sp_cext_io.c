@@ -1,6 +1,6 @@
 /* The IO part of the C API (ruby/io.h): what C reads of an IO is taken from
- * the runtime's own handle (sp_File), and what waits for a descriptor lets
- * other threads run (rb_wait_for_single_fd, lib/sp_cext_thread.c). */
+ * the runtime's own handle (sp_File), and what waits for a descriptor waits
+ * as the runtime's IO does (sp_cext_wait_fd, lib/sp_cext_thread.c). */
 #ifdef SP_CEXT
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -54,6 +54,7 @@ static int handle_mode(sp_File *file, int fd) {
     return mode;
 }
 rb_io_t *sp_cext_open_file(VALUE value) {
+    const int error = errno;   /* (a read that failed may ask for the descriptor to wait for) */
     sp_File *file = io_handle(value);
     rb_io_t *io = &open_file(file)->io;
     io->self = value;
@@ -65,6 +66,7 @@ rb_io_t *sp_cext_open_file(VALUE value) {
     io->pathv = rb_io_path(value);
     io->tied_io_for_writing = 0;
     io->timeout = rb_io_timeout(value);
+    errno = error;
     return io;
 }
 VALUE rb_io_taint_check(VALUE io) { rb_check_frozen(io); return io; }
@@ -121,9 +123,8 @@ VALUE rb_io_wait(VALUE io, VALUE events, VALUE timeout) {
     if (NIL_P(timeout)) timeout = file->timeout;
     struct timeval limit, *tv = NULL;
     if (!NIL_P(timeout)) { limit = rb_time_interval(timeout); tv = &limit; }
-    int ready = rb_wait_for_single_fd(file->fd, NUM2INT(events), tv);
+    int ready = sp_cext_wait_fd(file->fd, NUM2INT(events), tv, &open_file_of(file)->file->closed);
     if (ready < 0) rb_sys_fail(NULL);
-    rb_io_check_closed(file);
     return ready ? INT2NUM(ready) : Qfalse;
 }
 VALUE rb_io_maybe_wait(int error, VALUE io, VALUE events, VALUE timeout) {

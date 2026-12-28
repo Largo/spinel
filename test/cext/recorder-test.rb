@@ -81,6 +81,11 @@ check(lines == [4, 5], "the lines that write: #{lines}")
 check(!writes?("VALUE *p = PTR; return rb_str_plus(p[0], p[1]);", true) && !writes?("g(PTR[0]);"), "an element by value")
 check(writes?("g(PTR[0]);", true) && writes?("VALUE &first = PTR[0]; first = x;", true), "an element by reference")
 check(writes?("const_cast<VALUE *>(PTR)[0] = x;", true), "a cast of C++")
+# A thread that C makes needs a threaded program, which naming Thread makes; the one that runs does not.
+check(CextRecord.api_sends(["rb_thread_create"])[2] == ["rb_cThread"], "rb_thread_create names Thread")
+%w[rb_thread_current rb_thread_schedule rb_thread_local_aref rb_thread_fd_select].each do |name|
+  check(!CextRecord.api_sends([name])[2].include?("rb_cThread"), "#{name} makes a program threaded")
+end
 
 # Which names go with which calls: [sends, open names, open forms]
 def table(source)

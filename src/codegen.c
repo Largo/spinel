@@ -28976,15 +28976,18 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
 
 /* Is constant read i (`Thread`) only the receiver of `.current`, whose
    value is only read or written as the thread's storage (`[]`, `[]=`,
-   `key?`, an op-assign of an element, its name)? Such a program runs on
-   the main thread alone (#10210). *par is the parent map, made once. */
-static int thread_current_only(const NodeTable *nt, int **par, int i) {
+   `key?`, an op-assign of an element, its name), or is a C extension's
+   (rb_thread_current)? Such a program runs on the main thread alone
+   (#10210). *par is the parent map, made once. */
+static int thread_current_only(Compiler *c, int **par, int i) {
+  const NodeTable *nt = c->nt;
   if (!*par) *par = du_parent_map(nt);
   int p = (*par)[i];
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != i ||
       nt_ref(nt, p, "arguments") >= 0 || nt_ref(nt, p, "block") >= 0) return 0;
   const char *m = nt_str(nt, p, "name");
   if (!m || !sp_streq(m, "current")) return 0;
+  if (cext_stub_call(c, p)) return 1;
   int q = (*par)[p];
   if (q < 0) return 0;
   NodeKind k = nt_kind(nt, q);
@@ -29316,7 +29319,7 @@ static void scan_prologue_features(Compiler *c) {
          and, with a trap, a scheduler). A thread named only in a method
          nothing reaches never runs: the program has none, and keeps the
          default SIGINT and SIGTERM handlers a threaded one gives up. */
-      else if (is_thread_const_name(nm) && !thread_read_idle(c, &cpar, i) && thread_current_only(nt, &cpar, i)) g_cgp.uses_thread_current = 1;
+      else if (is_thread_const_name(nm) && !thread_read_idle(c, &cpar, i) && thread_current_only(c, &cpar, i)) g_cgp.uses_thread_current = 1;
       else if (is_threading_name(nm) && !thread_read_idle(c, &cpar, i)) g_cgp.uses_threads = 1;
       else if (sp_streq(nm, "ARGV") || sp_streq(nm, "ARGF")) g_cgp.uses_argv = 1;
       /* builtins/object_space.rb, spliced for a program that defines finalizers */

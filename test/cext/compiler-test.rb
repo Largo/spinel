@@ -323,3 +323,14 @@ cruby_oracle('api_errors', libs: [])
 cruby_oracle('api_system', libs: [])
 cruby_oracle('st_tables')
 cruby_oracle('own_api_function', libs: [])
+# Waits in C: signals in a program with one thread; in a threaded one more waiters than workers, and what ends a wait.
+cruby_oracle('waits', libs: [])
+cruby_oracle('waits', program: 'waits_threads', libs: []) do |tmp, _|
+  %w[1 2].each do |workers|
+    env = {'SPINEL_WORKERS' => workers}
+    want = command(RbConfig.ruby, File.join(tmp, 'cruby', 'program.rb'), env: env)
+    got = command(File.join(tmp, 'program'), env: env)
+    raise "waits with #{workers} workers\nexpected:\n#{want}\nactual:\n#{got}" unless got == want
+  end
+end
+cruby_oracle('made_thread')

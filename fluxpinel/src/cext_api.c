@@ -213,3 +213,5 @@ FX_API void rb_notimplement(void) {
   rb_raise(rb_eNotImpError, "%s() function is unimplemented on this machine", fr && fr->m ? sp_sym_to_s(fr->m->name) : "?");
 }
 FX_API void rb_thread_check_ints(void) { fx_poll(); }
+FX_API VALUE rb_thread_current(void) { return FX_CALL0(rb_cThread, "current"); }
+FX_API void rb_thread_schedule(void) { FX_UNLOCKED(sp_Thread_pass()); }

@@ -949,7 +949,8 @@ void rb_category_warn(rb_warning_category_t c, const char *fmt, ...) {
   FORMAT(s, fmt);
   rb_warn("%" PRIsVALUE, s);
 }
-VALUE rb_thread_current(void) { return CALL0(rb_cThread, "current"); }
+/* (code and not a send to rb_cThread, which would make the program a threaded one: it is one where a thread is made) */
+SP_WEAK VALUE rb_thread_current(void) { return RUBY0("Thread.current"); }
 VALUE rb_thread_local_aref(VALUE t, ID id) { return CALL1(t, "[]", ID2SYM(id)); }
 VALUE rb_thread_local_aset(VALUE t, ID id, VALUE v) { return CALL2(t, "[]=", ID2SYM(id), v); }
 /* the C function of a Thread or an at_exit block, and what it takes */
@@ -974,8 +975,9 @@ void rb_set_end_proc(void (*fn)(VALUE), VALUE data) {
   rb_gc_register_mark_object(data);
   CALL0B(rb_mKernel, "at_exit", later_block((Later){ .end = fn, .data = data }));
 }
-SP_WEAK void rb_thread_check_ints(void) { }
-void rb_thread_schedule(void) { CALL0(rb_cThread, "pass"); }
+SP_WEAK void rb_thread_check_ints(void) { sp_cext_check_ints(); }
+static void pass_turn(void *unused) { (void)unused; sp_Thread_pass(); }
+SP_WEAK void rb_thread_schedule(void) { sp_cext_unlocked(pass_turn, NULL); }
 VALUE rb_mutex_new(void) { return CALL0(CLASS("Thread::Mutex"), "new"); }
 VALUE rb_mutex_locked_p(VALUE m) { return CALL0(m, "locked?"); }
 VALUE rb_mutex_trylock(VALUE m) { return CALL0(m, "try_lock"); }

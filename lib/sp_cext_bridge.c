@@ -118,6 +118,26 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_exc_disarm(); sp_cext_lock_resume(depth);
     return result;
 }
+/* The same for a function of the runtime that waits or runs a trap. */
+void sp_cext_unlocked(void (*function)(void *), void *data) {
+#ifdef SP_THREADS
+    unsigned depth = sp_cext_lock_suspend();
+    const int roots = sp_gc_nroots;
+    jmp_buf frame;
+    if (setjmp(frame) != 0) {
+        CextExit left = cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots = roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    function(data);
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+#else
+    sp_cext_views_sync();   /* (a trap may run) */
+    function(data);
+#endif
+}
 
 static const char *class_name(VALUE v) {
     sp_RbVal r = sp_cext_rbval(v);

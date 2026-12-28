@@ -92,6 +92,9 @@ extern SP_TLS unsigned sp_cext_cxl_depth;   /* lib/sp_cext_thread.c */
 #endif
 unsigned sp_cext_lock_suspend(void);
 void sp_cext_lock_resume(unsigned);
+void sp_cext_unlocked(void (*)(void *), void *);
+void sp_cext_check_ints(void);
+int sp_cext_wait_fd(int, int, const struct timeval *, const unsigned char *);
 int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
