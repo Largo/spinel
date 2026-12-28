@@ -16,7 +16,9 @@ class Options
   LIMIT = :limit
   def const_get(name) = 7
 end
-class Plain; end
+class Plain
+  𝐀b = 1 # (a capital without a small letter)
+end
 LIMIT = :top
 
 p Probe.const_get(:LIMIT), Extended.const_get(:LIMIT), Options.new.const_get(:LIMIT), Probe.const_defined?(:A, 1)
@@ -24,7 +26,7 @@ all = [Probe, Extended, Options, Plain]
 all.each { |k| p [k, OwnConstGet.limit(k), OwnConstGet.by_id(k, :LIMIT), OwnConstGet.by_id(k, :Probe)] }
 p OwnConstGet.limit(Probe) + 1
 all.each do |k|
-  p [k, %i[LIMIT Probe Bad! Bad? A=  A::B Lim\ it É a @a A.b None].map { |n| [n, OwnConstGet.defined_at(k, n), OwnConstGet.defined_in(k, n)] }]
+  p [k, %i[LIMIT Probe Bad! Bad? A=  A::B Lim\ it É a @a A.b None 𝐀b 𝐀c].map { |n| [n, OwnConstGet.defined_at(k, n), OwnConstGet.defined_in(k, n)] }]
 end
 
 module Host; end

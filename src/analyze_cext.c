@@ -775,7 +775,7 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
         else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
         /* (a name that is no constant's is defined nowhere: rb_const_defined does not raise for it) */
-        else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "(c = name[0].to_s) != c.downcase && name.to_s.count(\"\\0-/:-@[-^`{-\\x7f\") == 0 && r.const_defined?(name, a0)");
+        else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "begin\nr.const_defined?(name, a0)\nrescue NameError\nfalse\nend");
         else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
           buf_puts(&b, "begin\nraise NotImplementedError, \"C extension method definitions the program does not name\"\nr\nend");
         else buf_printf(&b, "begin\n%s\nend", code);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
