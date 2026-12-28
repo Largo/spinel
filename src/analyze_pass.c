@@ -22275,24 +22275,49 @@ static int cext_widen_param_args(Compiler *c, int call, Scope *scope, int pi, Ce
    hundred thousand scopes, most of the pass. Calls appended after the
    index was built (cext_pin_array_producer's) are scanned as before. */
 static struct { unsigned gen; int nscopes, ncalls, cap_off, cap_calls, *off, *calls; } cwc_idx;
+/* The calls and the scopes they enter, in the order asked. */
+typedef struct { int n, cap, *s, *call; } CwcList;
+static void cwc_ask(Compiler *c, int call, int ns, CwcList *l) {
+  int targets[CPT_MAX], k = cplan_entries(c, call, targets, CPT_MAX);
+  for (int q = 0; q < k; q++) {
+    int s = targets[q], dup = 0;
+    for (int r = 0; r < q; r++) dup |= targets[r] == s;
+    if (dup || s < 0 || s >= ns) continue;
+    if (l->n == l->cap) {
+      l->cap = l->cap ? l->cap * 2 : 1024;
+      l->s = sp_xrealloc(l->s, sizeof(int) * (size_t)l->cap);
+      l->call = sp_xrealloc(l->call, sizeof(int) * (size_t)l->cap);
+    }
+    l->s[l->n] = s; l->call[l->n] = call; l->n++;
+  }
+}
+/* What the index keeps over the generations: an answer cplan_targets holds
+   stands until it drops them all (cplan_targets_drops), so the calls that
+   have one are filed once (held) and only the others (ask), a `new`'s or a
+   super's entries and an answer still unsettled, are asked at each build.
+   Good for the node table, the scopes and the held answers it was made of. */
+static struct { const Compiler *c; NtStamp st; unsigned drops; int count, nscopes, nask, cap_ask, *ask; CwcList held; } cwc_keep;
 static void cwc_index_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (cwc_idx.gen == wbas_gen && cwc_idx.nscopes == c->nscopes) return;
-  int ns = c->nscopes, n = 0, cap = 0, *ps = NULL, *pc = NULL;
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    int targets[CPT_MAX], k = cplan_entries(c, call, targets, CPT_MAX);
-    for (int q = 0; q < k; q++) {
-      int s = targets[q], dup = 0;
-      for (int r = 0; r < q; r++) dup |= targets[r] == s;
-      if (dup || s < 0 || s >= ns) continue;
-      if (n == cap) {
-        cap = cap ? cap * 2 : 1024;
-        ps = sp_xrealloc(ps, sizeof(int) * (size_t)cap);
-        pc = sp_xrealloc(pc, sizeof(int) * (size_t)cap);
-      }
-      ps[n] = s; pc[n] = call; n++;
+  int ns = c->nscopes;
+  CwcList now = {0}, *held = &cwc_keep.held;
+  if (cwc_keep.c != c || cwc_keep.count != nt->count || cwc_keep.nscopes != ns || cwc_keep.drops != cplan_targets_drops() ||
+      !nt_stamp_holds(nt, cwc_keep.st, 0)) {
+    held->n = cwc_keep.nask = 0;
+    cwc_keep.c = c; cwc_keep.st = nt_stamp(nt); cwc_keep.count = nt->count; cwc_keep.nscopes = ns;
+    cwc_keep.drops = cplan_targets_drops();
+    NT_FOREACH_KIND(nt, NK_CallNode, call) {
+      int n = held->n;
+      cwc_ask(c, call, ns, held);
+      if (!cplan_entries_typed(c, call) && !cplan_targets_unsettled() && call < c->node_cap) continue;
+      held->n = n;
+      SP_VEC_ENSURE(cwc_keep.ask, cwc_keep.cap_ask, cwc_keep.nask + 1, 256);
+      cwc_keep.ask[cwc_keep.nask++] = call;
     }
   }
+  for (int i = 0; i < cwc_keep.nask; i++) cwc_ask(c, cwc_keep.ask[i], ns, &now);
+  int n = held->n + now.n;
   /* (each array by its own size: one cap for their sum left the offsets
      short when the scopes grew and the calls filed shrank) */
   if (cwc_idx.cap_off < ns + 1) {
@@ -22305,12 +22330,18 @@ static void cwc_index_build(Compiler *c) {
   }
   if (!cwc_idx.off || !cwc_idx.calls) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   memset(cwc_idx.off, 0, sizeof(int) * (size_t)(ns + 1));
-  for (int i = 0; i < n; i++) cwc_idx.off[ps[i] + 1]++;
+  for (int i = 0; i < held->n; i++) cwc_idx.off[held->s[i] + 1]++;
+  for (int i = 0; i < now.n; i++) cwc_idx.off[now.s[i] + 1]++;
   for (int s = 0; s < ns; s++) cwc_idx.off[s + 1] += cwc_idx.off[s];
   int *cur = sp_xmalloc(sizeof(int) * (size_t)(ns ? ns : 1));
   memcpy(cur, cwc_idx.off, sizeof(int) * (size_t)ns);
-  for (int i = 0; i < n; i++) cwc_idx.calls[cur[ps[i]]++] = pc[i];
-  free(cur); free(ps); free(pc);
+  /* (the two merged in the order of the calls, as one scan files them) */
+  for (int i = 0, j = 0; i < held->n || j < now.n; ) {
+    int h = j >= now.n || (i < held->n && held->call[i] < now.call[j]);
+    int s = h ? held->s[i] : now.s[j];
+    cwc_idx.calls[cur[s]++] = h ? held->call[i++] : now.call[j++];
+  }
+  free(cur); free(now.s); free(now.call);
   cwc_idx.gen = wbas_gen; cwc_idx.nscopes = ns; cwc_idx.ncalls = nt->count;
 }
 static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
@@ -41057,6 +41088,8 @@ void analyze_pass_caches_free(const Compiler *c) {
 
   free(cwc_idx.off); free(cwc_idx.calls);
   memset(&cwc_idx, 0, sizeof cwc_idx);
+  free(cwc_keep.held.s); free(cwc_keep.held.call); free(cwc_keep.ask);
+  memset(&cwc_keep, 0, sizeof cwc_keep);
 
   free(psa_memo); psa_memo = NULL; psa_ns = psa_nn = -1;
   free(npn_memo); npn_memo = NULL; npn_ns = npn_nn = -1;
