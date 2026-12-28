@@ -95,3 +95,46 @@ end
 Page.new.by_self
 Page.new.by_param
 Page.new.later
+
+# a method_missing that yields leaves the block on the self around it, a proc's bound one too
+class Sink
+  def method_missing(name, &block) = yield
+
+  def respond_to_missing?(name, all = false) = true
+end
+
+class Picks
+  def initialize(arity)
+    @arity = arity
+    @value = :picks
+  end
+
+  def method_missing(name, &block) = run(&block)
+
+  def respond_to_missing?(name, all = false) = true
+
+  def run(&block)
+    @arity ||= block.arity
+    if @arity <= 0
+      instance_eval(&block)
+    else
+      yield(self)
+    end
+  end
+end
+
+class Target
+  def initialize = @value = :target
+end
+
+class Maker
+  def initialize = @value = :maker
+
+  def make(s) = proc { s.first_unlisted { @value } }
+end
+
+m = Maker.new
+p Target.new.instance_exec(&m.make(Sink.new))
+p Target.new.instance_exec(&m.make(Picks.new(1)))
+p Target.new.instance_exec(&m.make(Picks.new(nil)))
+p m.make(Picks.new(1)).call

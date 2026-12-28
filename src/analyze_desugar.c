@@ -54692,14 +54692,66 @@ static int hpd_own_clash(const NodeTable *nt, const int *parent, int np, const c
   return 0;
 }
 
-/* Has module `mod`, by its leaf name, an instance method `mn`? */
-static int hpd_module_has(const NodeTable *nt, const int *parent, int np, const char *mod, const char *mn) {
+/* Has module `mod`, by its leaf name, or one it includes, an instance method `mn`? */
+static int hpd_module_has(const NodeTable *nt, const int *parent, int np, const char *mod, const char *mn, int depth) {
   int body;
-  for (int d = 0; d < np; d++)
-    if (nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), mn)) {
-      const char *in = hpd_body_of(nt, parent, d, &body);
-      if (in && sp_streq(in, mod)) return 1;
+  for (int d = 0; d < np; d++) {
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_DefNode ? nt_ref(nt, d, "receiver") >= 0 || !sp_streq(nt_str(nt, d, "name"), mn)
+                        : k != NK_CallNode || !hpd_mix_name(nt_str(nt, d, "name"))) continue;
+    const char *in = hpd_body_of(nt, parent, d, &body);
+    if (!in || !sp_streq(in, mod)) continue;
+    if (k == NK_DefNode || depth > 8) return 1;
+    int an = 0; const int *av = nt_call_args(nt, d, &an);
+    for (int j = 0; j < an; j++)
+      if (nt_is_const_ref_kind(nt_kind(nt, av[j])) && hpd_module_has(nt, parent, np, nt_str(nt, av[j], "name"), mn, depth + 1)) return 1;
+  }
+  return 0;
+}
+
+/* The leaf name of the class call `m` mixes a module into, or NULL */
+static const char *hpd_mixed_into(const NodeTable *nt, const int *parent, int m) {
+  int body, r = nt_ref(nt, m, "receiver");
+  return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : hpd_body_of(nt, parent, m, &body);
+}
+/* Is `sub`, a leaf name, `cls` or a class under it? */
+static int hpd_is_under(const NodeTable *nt, int np, const char *sub, const char *cls, int depth) {
+  if (sp_streq(sub, cls) || depth > 32) return 1;
+  for (int k = 0; k < np; k++) {
+    if (nt_kind(nt, k) != NK_ClassNode || !sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), sub)) continue;
+    int sc = nt_ref(nt, k, "superclass");
+    if (sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc)) && hpd_is_under(nt, np, nt_str(nt, sc, "name"), cls, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Is `mod` mixed into a class twice, or into one and a class under it? The hook runs again and defines its methods anew,
+   where an extend of a module already there does nothing. */
+static int hpd_mixed_again(const NodeTable *nt, const int *parent, int np, const char *mod) {
+  NT_FOREACH_KIND(nt, NK_CallNode, a) {
+    const char *ka = a < np && hpd_mix_name(nt_str(nt, a, "name")) && hpd_mixes(nt, a, mod) ? hpd_mixed_into(nt, parent, a) : NULL;
+    if (!ka) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, b) {
+      const char *kb = b != a && b < np && hpd_mix_name(nt_str(nt, b, "name")) && hpd_mixes(nt, b, mod) ? hpd_mixed_into(nt, parent, b) : NULL;
+      if (kb && hpd_is_under(nt, np, kb, ka, 0)) return 1;
     }
+  }
+  return 0;
+}
+/* Does a call that defines or changes a class method by name, `private_class_method :mn` or an attr_reader in
+   `class << self`, name `mn`? */
+static int hpd_named_by_call(const NodeTable *nt, const char *mn) {
+  static const char *const names[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "alias_method", "define_singleton_method",
+    "private_class_method", "public_class_method", NULL };
+  size_t n = strlen(mn);
+  NT_FOREACH_KIND(nt, NK_CallNode, x) {
+    if (!str_in(nt_str(nt, x, "name"), names)) continue;
+    int an = 0; const int *av = nt_call_args(nt, x, &an);
+    for (int j = 0; j < an; j++) {
+      NodeKind k = nt_kind(nt, av[j]);
+      const char *v = k == NK_SymbolNode ? nt_str(nt, av[j], "value") : k == NK_StringNode ? nt_str(nt, av[j], "unescaped") : NULL;
+      if (v && !strncmp(v, mn, strlen(v)) && (n == strlen(v) || (n == strlen(v) + 1 && mn[n - 1] == '='))) return 1;
+    }
+  }
   return 0;
 }
 
@@ -54721,7 +54773,7 @@ static int hpd_module_differs(const NodeTable *nt, const int *parent, int np, in
     for (int i = 0; i < bn && bb[i] != def; i++) ahead |= bb[i] == x;
     int an = 0; const int *av = nt_call_args(nt, x, &an);
     for (int j = 0; j < an && !ahead; j++)
-      if (nt_is_const_ref_kind(nt_kind(nt, av[j])) && hpd_module_has(nt, parent, np, nt_str(nt, av[j], "name"), mn)) return 1;
+      if (nt_is_const_ref_kind(nt_kind(nt, av[j])) && hpd_module_has(nt, parent, np, nt_str(nt, av[j], "name"), mn, 0)) return 1;
   }
   if (nt_subtree_has_any_kind(nt, def, supers, 2))
     for (int d = 0; d < np; d++) {
@@ -54767,7 +54819,7 @@ void desugar_hook_param_defs(Compiler *c) {
     int mcp = mod >= 0 && nt_kind(nt, mst) == NK_StatementsNode ? nt_ref(nt, mod, "constant_path") : -1;
     const char *mname = mcp >= 0 ? nt_str(nt, mcp, "name") : NULL;
     if (!bn || !mname) continue;
-    int ok = 1, ndef = 0;
+    int ok = !hpd_mixed_again(nt, parent, count, mname), ndef = 0;
     for (int i = 0; i < bn && ok; i++) {
       if (!hpd_param_def(nt, bb[i], pn)) {
         ok = !hpd_writes(nt, bb[i], pn);
@@ -54775,7 +54827,8 @@ void desugar_hook_param_defs(Compiler *c) {
       }
       ndef++;
       const char *mn = nt_str(nt, bb[i], "name");
-      ok = !hpd_own_clash(nt, parent, count, mname, mn) && !hpd_module_differs(nt, parent, count, hb, bb[i], mn);
+      ok = !hpd_own_clash(nt, parent, count, mname, mn) && !hpd_named_by_call(nt, mn) &&
+           !hpd_module_differs(nt, parent, count, hb, bb[i], mn);
     }
     if (!ndef || !ok) continue;
     int *stmts = sp_xmalloc(sizeof(int) * (size_t)bn), *run = sp_xmalloc(sizeof(int) * (size_t)bn);
@@ -54793,7 +54846,8 @@ void desugar_hook_param_defs(Compiler *c) {
       int body = fwd_new_node_like(nt, like, "StatementsNode"), cr = fwd_new_node_like(nt, like, "ConstantReadNode");
       nt_node_set_arr(nt, body, "body", run, nrun);
       nt_node_set_str(nt, cr, "name", name);
-      mods[nmods++] = cn_make_class(nt, like, 1, name, -1, body);
+      mods[nmods] = cn_make_class(nt, like, 1, name, -1, body);
+      nt_node_set_int(nt, mods[nmods++], "hook_defs", 1);
       stmts[o++] = fwd_new_call(nt, base, "extend", cr);
     }
     nt_node_set_arr(nt, hb, "body", stmts, o);

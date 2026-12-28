@@ -1936,14 +1936,36 @@ static int ie_rself_plain_block_call(Compiler *c, int call) {
     if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, nm)) return 0;
   return 1;
 }
-/* Is call's block one a method_missing of the program's takes: a name nothing else answers, and a method_missing with a
-   block parameter? */
+/* May a method named `nm` hand its block to an instance_eval or instance_exec, itself or through a method it passes the
+   block on to? Read off the names alone, so that the answer stands while types settle. */
+static int ie_name_rebinds_block(Compiler *c, const char *nm, int depth) {
+  const NodeTable *nt = c->nt;
+  if (depth > 8) return 1;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sc->blk_param || !sp_streq(sc->name, nm)) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, x) {
+      int b = nt_ref(nt, x, "block"), e = b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode ? nt_ref(nt, b, "expression") : -1;
+      if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || comp_scope_of(c, x) != sc) continue;
+      if (e >= 0 && (nt_kind(nt, e) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, e, "name"), sc->blk_param))) continue;
+      const char *to = nt_str(nt, x, "name");
+      if (is_instance_eval_family(to) || (!sp_streq(to, nm) && ie_name_rebinds_block(c, to, depth + 1))) return 1;
+    }
+  }
+  return 0;
+}
+/* Is call's block one a method_missing of the program's takes and may run on another self: a name nothing else answers,
+   and such a method_missing? */
 static int ie_rself_missing_block(Compiler *c, int call) {
   const char *nm = nt_str(c->nt, call, "name");
   if (!nm || !ie_rself_name_missing(c, nm) || builtin_some_class_answers_ahead_of(nm, NULL)) return 0;
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].class_id >= 0 && c->scopes[s].blk_param && c->scopes[s].name && sp_streq(c->scopes[s].name, "method_missing")) return 1;
-  return 0;
+  static const NodeTable *of;
+  static int nodes, scopes, ans;
+  if (of != c->nt || nodes != c->nt->count || scopes != c->nscopes) {
+    ans = ie_name_rebinds_block(c, "method_missing", 0);
+    of = c->nt; nodes = c->nt->count; scopes = c->nscopes;
+  }
+  return ans;
 }
 /* Keep the two receiver paths distinct. An iterator's ivars and missing calls can use a
    local in the enclosing body. A lambda takes the receiver when created
@@ -2006,7 +2028,7 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   /* An iterator reads the outer holder. A saved block captures the
      current receiver and can still be rebound when called. */
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
-                (direct || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
+                (direct || nested == IE_IN_ITERATOR || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
   if (missing && nested == IE_IN_ITERATOR) nt_node_set_int((NodeTable *)nt, n, "ie_nested_missing", 1);
   /* A call of a protected method on another receiver is open where self is kind_of its owner: the test is of the
      rebound self, which the call reads at run time (protected_rself_cond) */
@@ -2030,8 +2052,15 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   /* (a call's block: as the call runs it, ahead of the walk below that reads it as any child) */
   int cblk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1;
   /* (a selfish call's own block is left as it was: ie_rself_nested_uses passes it by too) */
-  /* (so is one a method_missing takes and may hand to an instance_eval of its own: `div.note do title end`) */
-  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && (selfish || ie_rself_missing_block(c, n))) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  /* (so is one that a method_missing takes and may hand to an instance_eval of its own, `div.note do title end`) */
+  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && (direct || nested == IE_IN_ITERATOR) && ie_rself_missing_block(c, n)) {
+    /* (a runtime self of its own, build_ie_map: this literal's, where it is yielded to instead. One that
+       cannot have it leaves this one as unsupported as a nested use of self does) */
+    int u = ie_rself_use(c, nt_ref(nt, cblk, "body"), IE_DIRECT) | ie_rself_use(c, nt_ref(nt, cblk, "parameters"), IE_DIRECT);
+    nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+    if (u) { nt_node_set_int((NodeTable *)nt, cblk, "ie_missing_lit", 1); r |= !direct || (u & 2) ? 2 : 1; }
+  }
   else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
     int scope = IE_IN_BLOCK;
     if (ie_rself_iterator(c, cblk)) scope = direct ? IE_INLINE_ITERATOR : nested;
@@ -3239,6 +3268,12 @@ void build_ie_map(Compiler *c) {
   for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
   for (int i = 0; i < ie_param_n; i++) mark_ie_own(c, ie_param_marks[i][0], ie_param_marks[i][1]);
   ie_param_n = 0;
+  /* (a literal ie_rself_use left to a method_missing, which no class was found for: a runtime self, by default the one
+     of the literal it is written in) */
+  NT_FOREACH_KIND(nt, NK_BlockNode, bl) {
+    int body = nt_int(nt, bl, "ie_missing_lit", 0) ? nt_ref(nt, bl, "body") : -1;
+    if (body >= 0 && body < pend_n && pend[body] == -1) ie_runtime_self(c, bl);
+  }
   free(pend);
 }
 

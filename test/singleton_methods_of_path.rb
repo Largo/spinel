@@ -35,3 +35,10 @@ p Outer::String.singleton_methods
 p ::Outer::Empty.singleton_methods
 puts Outer::Inner.singleton_methods.include?(:hidden)
 puts ::Outer::Base.singleton_methods.map(&:to_s).join(",")
+
+# ::String is the builtin
+class String
+  def self.reopened = 1
+end
+p ::String.singleton_methods.include?(:try_convert), ::String.singleton_methods.include?(:reopened)
+p Outer::String.singleton_methods

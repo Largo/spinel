@@ -50,8 +50,7 @@ end
 def told(x)
   x.config((puts "argument"; nil))
 rescue NotImplementedError, NoMethodError, ArgumentError
-  raise unless x == GC
-  puts "refused"
+  raise unless x == GC   # (CRuby 4 has GC.config)
 end
 told(Teller.new)
 told(GC)
