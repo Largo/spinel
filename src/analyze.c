@@ -48650,7 +48650,7 @@ int bo_shallow_copy(NodeTable *nt, int id) {
   int nc = nt_new_node(nt, nt_kind(nt, id) == NK_SuperNode ? "SuperNode" : "CallNode");
   if (nc < 0) return -1;
   const SpNode *nd = &nt->nodes[id];
-  if (nd->name_sym) { nt_node_set_name_sym(nt, nc, nd->name_sym); nd = &nt->nodes[id]; }
+  if (nt->names[id]) { nt_node_set_name_sym(nt, nc, nt->names[id]); nd = &nt->nodes[id]; }
   for (int j = 0; j < nd->ns; j++) nt_node_set_str(nt, nc, nd->s[j].key, nd->s[j].val);
   nd = &nt->nodes[id];
   for (int k = 0; k < 4; k++) if ((nd->posmask >> k) & 1) nt_node_set_int(nt, nc, NT_POS_KEYS[k], nd->pos[k]);

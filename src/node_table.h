@@ -96,8 +96,10 @@ typedef struct { const char *key; unsigned disc; int *ids; int n; }  SpArrField;
 #define NT_HARR_ELEMS 3u
 #define NT_HARR_TAG(nd) (((unsigned)(nd)->himask & NT_HARR_MASK) >> NT_HARR_SHIFT)
 
-/* One node, two cache lines long: what a read of its kind, name, hot refs
-   and counts needs is the second. */
+/* The bit of SpNode.cold a key of field discriminator d has */
+#define NT_COLD_BIT(d) (1u << ((((d) & 255u) * 7u + ((d) >> 8)) & 31u))
+/* One node, two cache lines long: what a read of its kind, hot refs and
+   counts needs is the second. Its name is in NodeTable.names. */
 typedef struct {
   SpStrField *s;
   SpIntField *i;
@@ -117,9 +119,9 @@ typedef struct {
      its 0-based insertion index among all refs (hot + cold) so iteration
      preserves exact field insertion order. */
   int href[6];
-  /* the hottest string key ("name", >5,400 call sites and ~85% of string
-     fields), held inline as an interned SpSymId (SP_SYM_NONE when absent). */
-  SpSymId name_sym;
+  /* a bit for each key among s, i, r and a (NT_COLD_BIT): a key whose bit is
+     clear is in none of them */
+  unsigned cold;
   /* inline "decl" scope node id (valid when himask & NT_HI_DECL). */
   int decl;
   /* element count of inline hot array harr (valid when NT_HARR_TAG != 0). */
@@ -156,8 +158,11 @@ typedef struct {
   unsigned char *kinds; /* each node's SpNode.kind again, side by side: a
                           walk of the whole table for one kind reads these
                           and not every node (node_set_kind writes both) */
+  SpSymId *names;      /* each node's "name", the hottest string key (>5,400
+                          call sites and ~85% of string fields), as its
+                          interned symbol (SP_SYM_NONE when absent) */
   int count;           /* number of allocated node slots */
-  int node_cap;        /* capacity of `nodes` and `kinds`; >= count (for append growth) */
+  int node_cap;        /* capacity of `nodes`, `kinds` and `names`; >= count (for append growth) */
   int root_id;
   int has_cext_decls; /* syntactic opt-in; avoids a declaration scan in ordinary programs */
   char *source_file;   /* SOURCE_FILE path (unescaped), NULL if none */
@@ -752,7 +757,7 @@ static inline unsigned nt_sym_hash(const NodeTable *nt, SpSymId sym) {
 static inline SpSymId nt_name_sym(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return SP_SYM_NONE;
-  return nt->nodes[id].name_sym;
+  return nt->names[id];
 }
 static inline int nt_name_is(const NodeTable *nt, int id, SpSymId sym) {
   return sym != SP_SYM_NONE && nt_name_sym(nt, id) == sym;
@@ -995,14 +1000,14 @@ NT_COLD const char *nt_str_cold(const SpNode *nd, const char *key, unsigned d) {
 NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
-  const SpNode *nd = &nt->nodes[id];
   if (nt_is_name_key(key)) {
-    SpSymId sid = nd->name_sym;
+    SpSymId sid = nt->names[id];
     return sid ? nt->sym_cstr[sid] : NULL;
   }
+  const SpNode *nd = &nt->nodes[id];
   unsigned short cf = nt_str_cflag(key);
   if (cf && !(nd->cflags & cf)) return NULL;
-  return nd->ns ? nt_str_cold(nd, key, sp_field_disc(key)) : NULL;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_str_cold(nd, key, sp_field_disc(key)) : NULL;
 }
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
@@ -1014,14 +1019,14 @@ NT_COLD size_t nt_str_len_cold(const SpNode *nd, const char *key, unsigned d) {
 }
 NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
   if (id < 0 || id >= nt->count) return 0;
-  const SpNode *nd = &nt->nodes[id];
   if (nt_is_name_key(key)) {
-    SpSymId sid = nd->name_sym;
+    SpSymId sid = nt->names[id];
     return sid ? nt->sym_len[sid] : 0;
   }
+  const SpNode *nd = &nt->nodes[id];
   unsigned short cf = nt_str_cflag(key);
   if (cf && !(nd->cflags & cf)) return 0;
-  return nd->ns ? nt_str_len_cold(nd, key, sp_field_disc(key)) : 0;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_str_len_cold(nd, key, sp_field_disc(key)) : 0;
 }
 /* Whether the string field `key` is `lit` over its whole stored length: a
    value with an embedded NUL (`:"half\0x"`) is another string. */
@@ -1085,7 +1090,7 @@ NT_INLINE long long nt_int(const NodeTable *nt, int id, const char *key, long lo
     if (nd->himask & NT_HI_FLAGS) return nd->hval;
     return ((nd->himask & NT_HI_VALUE) && nd->ni) ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
   }
-  return nd->ni ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
 }
 /* PM_PARAMETER_FLAGS_REPEATED_PARAMETER (bit 2 of a parameter node's
    "flags"): the node repeats a name an earlier parameter of the same list
@@ -1302,7 +1307,7 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
     if ((nd->rmask >> hs) & 1) return nd->href[hs];
     if (nd->nr < 249) return -1;
   }
-  return nd->nr ? nt_ref_cold(nd, key, sp_field_disc(key)) : -1;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_ref_cold(nd, key, sp_field_disc(key)) : -1;
 }
 /* The node that names a slot. A constant path assignment carries
    the path on its target, other writes carry the name themselves. */
@@ -1343,7 +1348,7 @@ NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *o
     if (out_n) *out_n = nd->harr_n;
     return nd->harr;
   }
-  return nd->na ? nt_arr_cold(nd, key, sp_field_disc(key), out_n) : NULL;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_arr_cold(nd, key, sp_field_disc(key), out_n) : NULL;
 }
 /* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
    setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */

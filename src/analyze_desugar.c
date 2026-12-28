@@ -37463,7 +37463,7 @@ static int cdef_same(const NodeTable *nt, int a, int b) {
   int nra = nt_num_refs(nt, a), nrb = nt_num_refs(nt, b);
   int naa = nt_num_arrs(nt, a), nab = nt_num_arrs(nt, b);
   if (nt_kind(nt, a) != nt_kind(nt, b) || x->ns != y->ns || x->ni != y->ni || x->posmask != y->posmask || nra != nrb ||
-      naa != nab || x->name_sym != y->name_sym || x->cflags != y->cflags || x->cmask != y->cmask ||
+      naa != nab || nt->names[a] != nt->names[b] || x->cflags != y->cflags || x->cmask != y->cmask ||
       x->himask != y->himask ||
       ((x->himask & NT_HI_DECL) && x->decl != y->decl) ||
       ((x->himask & NT_HI_DEPTH) && x->depth != y->depth) ||
@@ -76027,8 +76027,8 @@ static int pum_collect(Compiler *c, ANameHash *named, ANameHash *defined, int *a
         if (pum_arg_callback(dn)) arg_cb = 1;
       }
     }
-    if (nd->name_sym && k != NK_DefNode) {
-      const char *nm = nt->sym_cstr[nd->name_sym];
+    if (nt->names[id] && k != NK_DefNode) {
+      const char *nm = nt->sym_cstr[nt->names[id]];
       if (!anh_has(named, nm)) anh_add(named, nm);
       if (nt_is_str_or_sym_kind(k) && !anh_has(defined, nm)) {
         anh_add(defined, nm);
@@ -76118,7 +76118,7 @@ int name_mention_nodes(Compiler *c, const char *nm, int **out) {
     /* (nor does the literal path of a require, `require_relative "load_all"` beside a file that defines load_all,
        nor the load it becomes) */
     if (k == NK_LoadNode || (k == NK_StringNode && nm_literal_load_path(c, id))) continue;
-    int hit = nd->name_sym && k != NK_DefNode && sp_streq(nt->sym_cstr[nd->name_sym], nm);
+    int hit = nt->names[id] && k != NK_DefNode && sp_streq(nt->sym_cstr[nt->names[id]], nm);
     for (int j = 0; j < nd->ns && !hit; j++) {
       const char *s = nd->s[j].val;
       if (!s || (k == NK_DefNode && sp_streq(nd->s[j].key, "name")) || sp_streq(nd->s[j].key, "wname") ||
