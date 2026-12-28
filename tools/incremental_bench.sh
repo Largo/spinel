@@ -5,8 +5,8 @@
 #
 # Builds the scale program of test/scale/gen.sh (K units of model / service
 # / presenter) to a binary and prints, as a Markdown table, the wall time of
-# the plain build (the default: a single unit, or the --jobs split once the
-# C reaches 4 MB), of an explicit --jobs=N split (N = the cores), and of the
+# the plain build (the default: gcc's link-time optimization, or without it
+# the --jobs split once the C reaches 4 MB), of an explicit --jobs=N split (N = the cores), and of the
 # --incremental builds: cold on an empty cache, then warm after each of the
 # edits tools/incremental_test.sh bounds (each made to the base, built from
 # the same path), then a no-op rebuild of the base. The incremental rows are

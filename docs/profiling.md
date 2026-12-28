@@ -20,7 +20,9 @@ perf report
 
 `--profile` builds the same `-O2` binary the default build produces, plus the
 three things a sampling profiler needs: `-g`, `-fno-omit-frame-pointer`, and an
-unstripped symbol table. It also writes `app.symbols.json` beside the binary --
+unstripped symbol table. (It builds without link-time optimization, and a
+program of 4 MB of C or more in parts that do not inline each other's
+functions; `--jobs=1` keeps such a program one unit.) It also writes `app.symbols.json` beside the binary --
 the `--emit-symbol-map` payload, mapping each emitted C symbol back to the Ruby
 name it came from (`sp_PPU_render_pixel` → `Optcarrot::PPU#render_pixel`).
 
@@ -265,6 +267,18 @@ spinel-timing: phase=analysis_fixpoint ms=3.2 rounds=4 total_rounds=4
 | `cc_link` | a split build: the link |
 | `cc_total` | the whole native step, single unit or split |
 
+A program of 256 KB to 32 MB of C is compiled with gcc's link-time
+optimization, which puts it on all cores and still inlines across the whole
+program (gcc 9 or later on Linux, `make` on the PATH; not at `-O 0`, with `-g`
+or `--profile`, where `--jobs` or `--split-parts` is given, where `--cc` or an
+`ffi_cflags` asks for coverage, a profile, a sanitizer, lld or mold, or for a
+program with the C of an `ffi_source`). Its `cc_compile` line ends in `lto`:
+gcc reads the C there, in parts from 1.5 MB on, and compiles it in `cc_link`.
+Where gcc cannot do it, the build goes on as if it had not been tried. Otherwise a program below 4 MB is compiled as one
+unit, and a larger one as a split. The programs run as fast as one unit's
+(`--jobs=1`): over the benchmarks in a program of 0.7 MB, 0.3% more time and
+0.6% more instructions, at most 9%.
+
 A phase nested in another is counted in both, so the lines do not add up to the
 total.
 
@@ -363,8 +377,9 @@ them, as an edit that moves a unit's own lines does.
 | warm, an instance variable added | 26.6 | 24 / 20 | 28.9 | 12 / 10 |
 | no-op rebuild | 15.9 | 24 / 0 | 14.7 | 12 / 0 |
 
-The C of `gen.sh 100` is over 4 MB, so the plain build is already the
-`--jobs` split and the first two rows coincide. About 14 s of every warm
+The C of `gen.sh 100` is over 4 MB, and the plain build of such a program
+was the `--jobs` split when both tables were measured, so the first two rows
+coincide (with gcc it is a build with link-time optimization now). About 14 s of every warm
 build is the frontend.
 
 `gen.sh 400` (26,000 lines of Ruby, 9.3 MB of C) on the same machine, with

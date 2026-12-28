@@ -32891,6 +32891,8 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
        lets a single Ruby source carry a small adapter while normal ffi_func
        declarations retain their usual type checking and call lowering. */
     for (int si = 0; si < cf->n_ffi_sources; si++) {
+      /* the driver keeps link-time optimization off C it did not write */
+      if (ffi_source_may_define(cf->ffi_sources[si].val) || strstr(cf->ffi_sources[si].val, "asm")) buf_puts(b, "\n/* SPINEL_FFI_CODE */");
       buf_printf(b, "\n/* ffi_source: %s */\n", cf->ffi_sources[si].mod);
       buf_puts(b, cf->ffi_sources[si].val);
       if (cf->ffi_sources[si].val[0] &&

@@ -67,6 +67,79 @@ $SPINEL --timing --jobs=2 --split-parts=5 -o "$tmp/c.out" $src 2>"$tmp/cc5.err" 
 grep -q 'phase=cc_compile ms=[0-9.]* jobs=2 parts=5' "$tmp/cc5.err" || fail "split-parts: no cc_compile jobs=2 parts=5"
 "$tmp/c.out" > "$tmp/c.txt" 2>&1; "$tmp/b.out" > "$tmp/b.txt" 2>&1
 cmp -s "$tmp/b.txt" "$tmp/c.txt" || fail "split-parts: the program answers otherwise"
+# A unit of 256 KB or more goes through gcc's link-time optimization, which
+# puts it on all cores; the program answers what the single unit's does, its
+# rescue of a store through a nil @books included (the fault is one of the
+# program's text, which the linker's markers bound). A gcc without it, or a
+# linker that does not take its objects, leaves the build to the single unit
+# and says nothing; an interrupt ends the build.
+big="$tmp/big.rb"
+cat test/integer_own_method_bignum_block.rb - > "$big" <<'RUBY'
+class Shelf
+  attr_reader :books
+  def fill = @books = {}
+  def put(k, v) = @books[k] = v
+end
+shelf = Shelf.new
+begin
+  shelf.put(:a, 1)
+rescue NoMethodError
+  puts "nothing to put it on"
+end
+shelf.fill
+shelf.put(:a, 2)
+p shelf.books
+RUBY
+$SPINEL --timing --jobs=1 -O1 -o "$tmp/one.out" "$big" 2>"$tmp/one.err" >/dev/null || fail "a mid-size program as one unit"
+grep -q 'phase=cc_compile' "$tmp/one.err" && fail "--jobs=1: a cc_compile line"
+"$tmp/one.out" > "$tmp/one.txt" 2>&1
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+version=$(cc -dumpversion 2>/dev/null)
+echo 'int main(void) { return 0; }' > "$tmp/lto.c"
+if [ "$(uname)" = Linux ] && [ "$cores" -gt 1 ] && ! cc --version | grep -q clang && command -v make >/dev/null &&
+   [ "${version%%.*}" -ge 9 ] && cc -flto -c "$tmp/lto.c" -o "$tmp/lto.o" 2>/dev/null && cc -flto=2 "$tmp/lto.o" -o "$tmp/lto" 2>/dev/null; then
+  SPINEL_SPLIT_STRICT=1 $SPINEL --timing -O1 -o "$tmp/lto.out" "$big" 2>"$tmp/lto.err" >/dev/null || fail "link-time optimization"
+  grep -q 'phase=cc_compile ms=[0-9.]* jobs=[0-9]* parts=[0-9]* lto$' "$tmp/lto.err" || fail "no link-time optimization"
+  "$tmp/lto.out" > "$tmp/lto.txt" 2>&1
+  cmp -s "$tmp/one.txt" "$tmp/lto.txt" || fail "link-time optimization: the program answers otherwise"
+  # a gcc whose step $1 of the two does $2
+  gcc_that() {
+    rm -f "$tmp/stepped"
+    cat > "$tmp/gcc" <<EOF
+#!/bin/sh
+case " \$* " in *" -flto -c "*) step=-c;; *" -flto="*) step=-flto=;; *) step=;; esac
+[ "\$step" = $1 ] && { echo $1 >> "$tmp/stepped"; $2; }
+exec cc "\$@"
+EOF
+    chmod +x "$tmp/gcc"
+  }
+  for step in -c -flto=; do
+    gcc_that $step 'echo "no LTO here" >&2; exit 1'
+    $SPINEL --timing --cc="$tmp/gcc" -O1 -o "$tmp/no.out" "$big" 2>"$tmp/no.err" >/dev/null || fail "a gcc that refuses $step"
+    [ -e "$tmp/stepped" ] || fail "a gcc that refuses $step was not asked to"
+    grep -q 'no LTO here' "$tmp/no.err" && fail "a gcc that refuses $step: its message is shown"
+    "$tmp/no.out" > "$tmp/no.txt" 2>&1
+    cmp -s "$tmp/one.txt" "$tmp/no.txt" || fail "a gcc that refuses $step: the program answers otherwise"
+  done
+  gcc_that -flto= 'kill -INT $$'
+  $SPINEL --timing --cc="$tmp/gcc" -O1 -o "$tmp/int.out" "$big" 2>"$tmp/int.err" >/dev/null && fail "an interrupted link: built all the same"
+  [ -e "$tmp/stepped" ] || fail "an interrupted link: no link"
+  [ -e "$tmp/int.out" ] && fail "an interrupted link: a program is left"
+  # not for a caller's coverage, a linker that puts the program's text behind
+  # the marker, or the C of an ffi_source, which stays a call to the program
+  # (this cc compiles nothing, and notes what it is asked)
+  cat > "$tmp/gcc" <<EOF
+#!/bin/sh
+case " \$* " in *" -flto "*) echo asked >> "$tmp/asked"; exit 1;; *" -dumpversion "*|*version*|*" -dM "*) exec cc "\$@";; esac
+exit 1
+EOF
+  lto_asked() { rm -f "$tmp/asked"; $SPINEL -O1 -o "$tmp/none.out" "$@" >/dev/null 2>&1; [ -e "$tmp/asked" ]; }
+  lto_asked --cc="$tmp/gcc" "$big" || fail "the noting cc is not asked for link-time optimization"
+  lto_asked --cc="$tmp/gcc --coverage" "$big" && fail "--coverage goes through link-time optimization"
+  lto_asked --cc="$tmp/gcc -fuse-ld=lld" "$big" && fail "lld is given link-time optimization objects"
+  { cat "$big"; echo 'module Twice; ffi_source "int twice_of(int n) { return 2 * n; }"; ffi_func :twice_of, [:int], :int; end; p Twice.twice_of(4)'; } > "$tmp/ffi.rb"
+  lto_asked --cc="$tmp/gcc" "$tmp/ffi.rb" && fail "the C of an ffi_source goes through link-time optimization"
+fi
 # and of an --incremental build, whose cache stays in the temp directory
 SPINEL_CACHE_DIR="$tmp/cache" SPINEL_INCREMENTAL_STRICT=1 $SPINEL --timing --incremental -o "$tmp/c.out" $src 2>"$tmp/cc3.err" ||
   fail "incremental compile"

@@ -67,8 +67,9 @@ endif
 FP_FLAGS = -ffp-contract=off
 CFLAGS   = $(OPT) -Wno-all -Wno-unknown-warning-option -Wno-alloc-size-larger-than -Wno-format-truncation $(FP_FLAGS) $(PLATFORM_FLAGS)
 
-# The product build -- bin/spinel, libspinel_rt.a, and the generated
-# programs -- uses CFLAGS and never used LTO, so there is no LTO toggle.
+# The product build -- bin/spinel and libspinel_rt.a -- uses CFLAGS and never
+# used LTO, so there is no LTO toggle. A generated program of 256 KB of C or
+# more does (src/main.c, cc_lto_usable), unless the driver is given --jobs=1.
 
 # What src/main.c gives the generated program's own command line beyond
 # the flags above, for the test harness's compile of it: every NULL test

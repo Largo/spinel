@@ -47,6 +47,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <spawn.h>
+#include <signal.h>
 #if defined(__GLIBC__)
 #include <malloc.h>
 #elif defined(__APPLE__)
@@ -437,6 +438,25 @@ static int split_auto_parts(off_t bytes, int jobs) {
   return parts > least ? parts : least;
 }
 
+/* gcc's link-time optimization puts one unit on all cores and keeps it one
+   unit: the functions are inlined and specialized across all of it, then gcc
+   compiles what is left in parallel (-flto=N). A build no split was asked
+   for takes it from LTO_AUTO_BYTES on: below, the program is built before a
+   second process pays. From LTO_PART_BYTES on for each further part the C is
+   read in parts too, at most one a core, which costs the program nothing: a
+   function may be inlined into another part's. Not above LTO_MOST_BYTES: the
+   step that sees the whole program runs on one core, and makes the build
+   longer than a split's (even with it to 30 MB, 133 s for 103 s at 61 MB,
+   of the scale program on 4 cores). */
+#define LTO_AUTO_BYTES (256L << 10)
+#define LTO_PART_BYTES (768L << 10)
+#define LTO_MOST_BYTES (32L << 20)
+
+static int lto_auto_parts(off_t bytes, int jobs) {
+  long parts = (long)(bytes / LTO_PART_BYTES);
+  return parts > jobs ? jobs : parts > 1 ? (int)parts : 1;
+}
+
 /* the order to start parts in: by preprocessed size, biggest first (ties
    keep the part order) */
 static off_t *cc_part_bytes;
@@ -457,10 +477,80 @@ static void cc_release_freed_memory(void) {
 #endif
 }
 
+/* what a cc wrote to `path`, malloc'ed, or NULL */
+static char *cc_messages(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  Str s = {0};
+  char buf[4096];
+  while (fgets(buf, sizeof buf, f)) s_add(&s, buf);
+  fclose(f);
+  return s.p;
+}
+
+/* Set when an interrupt (Ctrl-C) ended a cc: the build is over then, and no
+   other way of building is tried. */
+static int cc_interrupted;
+
+/* system(), which leaves the interrupt to the child */
+static int cc_system(const char *cmd) {
+  int rc = system(cmd);
+#if !defined(_WIN32)
+  int sig = WIFSIGNALED(rc) ? WTERMSIG(rc) : WIFEXITED(rc) ? WEXITSTATUS(rc) - 128 : 0;
+  if (sig == SIGINT || sig == SIGQUIT) cc_interrupted = 1;
+#endif
+  return rc;
+}
+
+/* sp_driver_pool_run, whose compiles an interrupt ends and this process
+   outlives, to remove what they leave */
+#if defined(_WIN32)
+#define cc_pool_run sp_driver_pool_run
+#else
+static void cc_note_interrupt(int sig) { (void)sig; cc_interrupted = 1; }
+
+static int cc_pool_run(char **cmds, int n, int jobs) {
+  /* (a child gets the default action: exec resets a handler) */
+  struct sigaction note = { .sa_handler = cc_note_interrupt }, was_int, was_quit;
+  sigemptyset(&note.sa_mask);
+  sigaction(SIGINT, NULL, &was_int);
+  sigaction(SIGQUIT, NULL, &was_quit);
+  if (was_int.sa_handler != SIG_IGN) sigaction(SIGINT, &note, NULL);
+  if (was_quit.sa_handler != SIG_IGN) sigaction(SIGQUIT, &note, NULL);
+  int failed = sp_driver_pool_run(cmds, n, jobs);
+  sigaction(SIGINT, &was_int, NULL);
+  sigaction(SIGQUIT, &was_quit, NULL);
+  return cc_interrupted && failed < 0 ? 0 : failed;
+}
+#endif
+
+/* Whether the C compiler makes position independent executables unasked. Its
+   link-time optimization has to be told so again: it takes a program that is
+   one for position independent code, and reads every variable of the runtime
+   through the global offset table (2% more instructions in Rubyboy). */
+static int cc_makes_pie(const char *flags) {
+  size_t n = strlen(flags) + 64;
+  char *q = sp_xmalloc(n);
+  snprintf(q, n, "%s -dM -E -x c /dev/null 2>/dev/null", flags);
+  int pie = 0;
+  FILE *fp = popen(q, "r");
+  if (fp) {
+    char line[4096];
+    while (fgets(line, sizeof line, fp)) if (!strncmp(line, "#define __PIE__ ", 16)) pie = 1;
+    pclose(fp);
+  }
+  free(q);
+  return pie;
+}
+
+/* lto_parts: 0, or the parts gcc reads the unit in for its link-time
+   optimization; the parts of a split otherwise. One part is the unit as it
+   is. With lto_parts only a build that worked shows what cc said: the build
+   that follows a failed one says it again, or did not need to. */
 static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
-                          const char *c_path, int jobs) {
+                          const char *c_path, int jobs, int lto_parts) {
   if (jobs > 64) jobs = 64;
-  int nparts = g_split_parts > jobs ? g_split_parts : jobs;
+  int nparts = lto_parts ? lto_parts : g_split_parts > jobs ? g_split_parts : jobs;
   if (nparts > 256) nparts = 256;
   /* the scratch goes where TMPDIR (or TEMP/TMP on Windows) says, /tmp by
      default: a large program's preprocessed unit and parts take several GB (#9267) */
@@ -474,20 +564,25 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   char *flags = sp_xmalloc(src_at + 1);
   memcpy(flags, cmd, src_at); flags[src_at] = 0;
   char pre[4200]; snprintf(pre, sizeof pre, "%s/pre.i", dir);
-  size_t cl = src_at + strlen(c_path) + strlen(pre) + 64;
-  char *c1 = sp_xmalloc(cl);
-  /* -E keeps the line markers: csplit.c replays them, so the parts know which
-     lines are system headers and which are the .rb (#8579). */
-  snprintf(c1, cl, "%s -E " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ, flags, c_path, pre);
-  double tm_pre = sp_timing_now();
-  int rc = system(c1);
-  free(c1);
-  sp_timing_end(tm_pre, "cc_preprocess", "");
-  double tm_split = sp_timing_now();
+  int rc = 0;
   char (*parts)[4096] = sp_xmalloc(sizeof(*parts) * (size_t)nparts);
-  char hdr[4200];
-  if (rc == 0 && c_split(pre, dir, nparts, parts, hdr, sizeof hdr) != nparts) rc = -1;
-  sp_timing_end(tm_split, "cc_split", "");
+  if (nparts == 1) snprintf(parts[0], sizeof parts[0], "%s", c_path);
+  else {
+    size_t cl = src_at + strlen(c_path) + 2 * strlen(pre) + 64;
+    char *c1 = sp_xmalloc(cl);
+    /* -E keeps the line markers: csplit.c replays them, so the parts know which
+       lines are system headers and which are the .rb (#8579). */
+    int w = snprintf(c1, cl, "%s -E " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s" SP_SHQ, flags, c_path, pre);
+    if (lto_parts) snprintf(c1 + w, cl - (size_t)w, " 2> " SP_SHQ "%s/pre.err" SP_SHQ, dir);
+    double tm_pre = sp_timing_now();
+    rc = cc_system(c1);
+    free(c1);
+    sp_timing_end(tm_pre, "cc_preprocess", "");
+    double tm_split = sp_timing_now();
+    char hdr[4200];
+    if (rc == 0 && c_split(pre, dir, nparts, parts, hdr, sizeof hdr) != nparts) rc = -1;
+    sp_timing_end(tm_split, "cc_split", "");
+  }
   /* the split's tables are freed; the parts compile for most of the build */
   cc_release_freed_memory();
   double tm_cc = sp_timing_now();
@@ -506,28 +601,54 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
     char **cmds = sp_xmalloc(sizeof(char *) * (size_t)nparts);
     for (int i = 0; i < nparts; i++) {
       int k = order[i];
-      size_t ql = src_at + 2 * strlen(parts[k]) + 64;
+      size_t ql = src_at + strlen(parts[k]) + 2 * strlen(dir) + 160;
       cmds[i] = sp_xmalloc(ql);
-      snprintf(cmds[i], ql, "%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s.o" SP_SHQ, flags, parts[k], parts[k]);
+      int w = snprintf(cmds[i], ql, "%s%s -c " SP_SHQ "%s" SP_SHQ " -o " SP_SHQ "%s/sp_part%d.c.o" SP_SHQ,
+                       flags, lto_parts ? "-flto" : "", parts[k], dir, k);
+      if (lto_parts) snprintf(cmds[i] + w, ql - (size_t)w, " 2> " SP_SHQ "%s/sp_part%d.err" SP_SHQ, dir, k);
     }
-    if (sp_driver_pool_run(cmds, nparts, jobs) >= 0) rc = -1;
+    if (cc_pool_run(cmds, nparts, jobs) >= 0) rc = -1;
     for (int i = 0; i < nparts; i++) free(cmds[i]);
     free(cmds); free(order); free(bytes);
   }
-  { char ex[48]; snprintf(ex, sizeof ex, " jobs=%d parts=%d", jobs, nparts); sp_timing_end(tm_cc, "cc_compile", ex); }
+  { char ex[48]; snprintf(ex, sizeof ex, " jobs=%d parts=%d%s", jobs, nparts, lto_parts ? " lto" : ""); sp_timing_end(tm_cc, "cc_compile", ex); }
   double tm_lk = sp_timing_now();
   if (rc == 0) {
-    size_t ll = strlen(cmd) + (size_t)nparts * 4200 + 16;
+    size_t ll = strlen(cmd) + (size_t)(nparts + 2) * 4200 + 32;
     char *lk = sp_xmalloc(ll);
     char *lf = c_link_flags(flags);
-    size_t w = (size_t)snprintf(lk, ll, "%s", lf);
+    size_t w = 0;
+    /* (gcc's own scratch with the rest: an interrupt leaves some of it) */
+    if (lto_parts) w += (size_t)snprintf(lk, ll, "TMPDIR=" SP_SHQ "%s" SP_SHQ " ", dir);
+    w += (size_t)snprintf(lk + w, ll - w, "%s", lf);
     free(lf);
-    for (int k = 0; k < nparts; k++) w += (size_t)snprintf(lk + w, ll - w, SP_SHQ "%s.o" SP_SHQ " ", parts[k]);
-    snprintf(lk + w, ll - w, "%s", cmd + src_end);
-    rc = system(lk);
+    /* (-w: what gcc's optimizers think of the C is not for its author, and
+       inlining across all of it lets them find more; nor is an extern two
+       modules declare with types of their own) */
+    if (lto_parts) w += (size_t)snprintf(lk + w, ll - w, "-w -flto=%d %s", jobs, cc_makes_pie(flags) ? "-fPIE " : "");
+    for (int k = 0; k < nparts; k++) w += (size_t)snprintf(lk + w, ll - w, SP_SHQ "%s/sp_part%d.c.o" SP_SHQ " ", dir, k);
+    w += (size_t)snprintf(lk + w, ll - w, "%s", cmd + src_end);
+    if (lto_parts) snprintf(lk + w, ll - w, " 2> " SP_SHQ "%s/link.err" SP_SHQ, dir);
+    rc = cc_system(lk);
     free(lk);
   }
-  sp_timing_end(tm_lk, "cc_link", "");
+  sp_timing_end(tm_lk, "cc_link", lto_parts ? " lto" : "");
+  if (lto_parts && (rc == 0 || getenv("SPINEL_SPLIT_STRICT"))) {
+    /* (the preprocessor's again from each part that repeats them) */
+    char *first = NULL;
+    for (int k = -1; k <= nparts; k++) {
+      char path[4200];
+      if (k < 0) snprintf(path, sizeof path, "%s/pre.err", dir);
+      else if (k < nparts) snprintf(path, sizeof path, "%s/sp_part%d.err", dir, k);
+      else snprintf(path, sizeof path, "%s/link.err", dir);
+      char *msg = cc_messages(path);
+      if (!msg || (first && sp_streq(first, msg))) { free(msg); continue; }
+      fputs(msg, stderr);
+      if (first) free(msg);
+      else first = msg;
+    }
+    free(first);
+  }
   /* the pieces are scratch either way */
   if (!getenv("SPINEL_KEEP_SPLIT")) sp_driver_rm_flat_dir(dir);
   else fprintf(stderr, "spinel: split kept at %s\n", dir);
@@ -571,7 +692,7 @@ static int cc_is_clang(const char *cc_cmd) {
    ask (the plain `cc`): then -dumpversion, which runs no compiler proper ("11", "12.4.0"; clang answers a
    number of its own). */
 static int cc_gnuc = -1;
-static int cc_dce_loses_calls(const char *cc_cmd) {
+static int cc_gnuc_of(const char *cc_cmd) {
   if (cc_gnuc < 0) {
     cc_gnuc = 0;
     char q[1024];
@@ -582,9 +703,81 @@ static int cc_dce_loses_calls(const char *cc_cmd) {
       if (fgets(line, sizeof line, fp)) cc_gnuc = atoi(line);
       pclose(fp);
     }
-    if ((cc_gnuc == 11 || cc_gnuc == 12) && cc_is_clang(cc_cmd)) cc_gnuc = 0;
+    if (cc_gnuc > 4 && cc_is_clang(cc_cmd)) cc_gnuc = 0;   /* (some clangs say 4.2.1) */
   }
-  return cc_gnuc == 11 || cc_gnuc == 12;
+  return cc_gnuc;
+}
+static int cc_dce_loses_calls(const char *cc_cmd) {
+  int gnuc = cc_gnuc_of(cc_cmd);
+  return gnuc == 11 || gnuc == 12;
+}
+
+/* whether the program is one for Linux (probe_target_platform) */
+static int cc_target_linux;
+
+/* Whether `name` is a program of the PATH. */
+static int on_path(const char *name) {
+  const char *p = getenv("PATH");
+  while (p && *p) {
+    size_t n = strcspn(p, ":");
+    char path[4096];
+    int w = n ? snprintf(path, sizeof path, "%.*s/%s", (int)n, p, name) : -1;
+    if (w > 0 && (size_t)w < sizeof path && access(path, X_OK) == 0) return 1;
+    p += n + (p[n] == ':');
+  }
+  return 0;
+}
+
+/* Whether the unit holds C of an ffi_source that may be more than
+   declarations (codegen's marker). */
+static int unit_has_ffi_code;
+
+/* Whether the linker is GNU ld or gold: `GNU ld (...) 2.42`, where lld and
+   mold name themselves first. */
+static int cc_links_with_gnu(const char *cc_cmd) {
+  char q[1024], line[256] = {0};
+  if (snprintf(q, sizeof q, "%s -Wl,--version 2>/dev/null", cc_cmd) >= (int)sizeof q) return 0;
+  FILE *fp = popen(q, "r");
+  if (!fp) return 0;
+  int gnu = fgets(line, sizeof line, fp) && !strncmp(line, "GNU ", 4);
+  while (fgets(line, sizeof line, fp)) { }
+  pclose(fp);
+  return gnu;
+}
+
+/* Whether gcc's link-time optimization is for this build:
+   - a gcc that knows it, for an ELF program (Mach-O and PE place its code
+     elsewhere, and sp_fiber_text_end has to follow it), and GNU ld or gold:
+     lld does not take gcc's objects, and mold puts the code behind the
+     marker, where a fault on nil stays a crash;
+   - at an optimizing level and without debugging information;
+   - without flags of the caller's own that have a say in it, in --cc or an
+     ffi_cflags: coverage and profiles go by an object's name, and -c, -S,
+     -E and -fsyntax-only link nothing;
+   - without the C of an ffi_source, or a C file among the --link inputs. An
+     ffi_func calls that through an extern of its own, a call of an unknown
+     function to gcc. Seeing the whole program it would inline it, and then a
+     struct and the ffi_struct laid over it are two types, and an assignment
+     through one need not be seen through the other.
+   gcc runs its parallel compiles by make. A gcc that was built without it
+   fails the build, and the build without it follows. */
+#define LTO_GCC_MIN 9
+static int cc_lto_usable(const char *cmd, size_t src_at, size_t src_end, const char *cc_cmd, int want_g) {
+#if defined(_WIN32)
+  return 0;   /* (the commands are for sh) */
+#endif
+  if (!cc_target_linux || want_g || g_opt_level < 1 || unit_has_ffi_code) return 0;
+  static const char *const own[] = { " -flto", " -fno-lto", " -g", " -fsanitize", " -O0", " -c ", " -S ", " -E ", " -fsyntax-only",
+                                     " --coverage", " -ftest-coverage", " -fprofile", " -fauto-profile", " -fbranch-prob",
+                                     " -save-temps", " -fdump-" };
+  for (size_t i = 0; i < sizeof own / sizeof own[0]; i++) {
+    const char *at = strstr(cmd, own[i]);
+    if (at && at < cmd + src_at) return 0;
+  }
+  if (strstr(cmd, "-fuse-ld=lld") || strstr(cmd, "-fuse-ld=mold")) return 0;
+  if (strstr(cmd + src_end, ".c\" ") || strstr(cmd + src_end, ".cc\" ") || strstr(cmd + src_end, ".cpp\" ")) return 0;
+  if (cc_gnuc_of(cc_cmd) < LTO_GCC_MIN) return 0;
+  return (getenv("MAKE") || on_path("make")) && cc_links_with_gnu(cc_cmd);
 }
 
 static void usage(void) {
@@ -658,7 +851,8 @@ static void usage(void) {
     "              none); `spinel bisect` searches the list for a wrong answer\n"
     "  --cc=CMD    C compiler (default: cc)\n"
     "  --jobs=N    compile the generated C as N units in parallel\n"
-    "              (default: split only a unit of 4 MB or more, and no wasm32-wasi\n"
+    "              (default: from 256 KB to 32 MB gcc's link-time optimization, one\n"
+    "              unit on all cores; else split only a unit of 4 MB or more, and no wasm32-wasi\n"
     "              module, as many at once as cores and memory allow; --jobs=1\n"
     "              only one of 128 MB or more, its parts one after another)\n"
     "  --split-parts=M  With a split: cut M parts and compile them N at a time,\n"
@@ -1137,18 +1331,13 @@ static int cc_single_unit(const char *cmd, const char *pch_cmd) {
     s_add(&c, pch_cmd);
     s_add(&c, "2>");
     s_add_arg(&c, errp);
-    int rc = system(c.p);
+    int rc = cc_system(c.p);
     free(c.p);
-    if (rc == 0) {
-      FILE *f = fopen(errp, "rb");
-      if (f) {
-        char buf[4096]; size_t n;
-        while ((n = fread(buf, 1, sizeof buf, f)) > 0) fwrite(buf, 1, n, stderr);
-        fclose(f);
-      }
-    }
+    char *msg = rc == 0 ? cc_messages(errp) : NULL;
+    if (msg) fputs(msg, stderr);
+    free(msg);
     remove(errp);
-    if (rc == 0) return 0;
+    if (rc == 0 || cc_interrupted) return rc;
   }
 #else
   (void)pch_cmd;
@@ -1170,27 +1359,38 @@ static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, 
     if (cc_rc != 0 && !getenv("SPINEL_INCREMENTAL_STRICT")) cc_rc = system(cmd);
     return cc_rc;
   }
-  /* Unasked, only a large unit is split: a part cannot inline what another
-     part defines, which cost optcarrot's 0.6 MB unit ~10% of its speed, and
-     run time comes before build time. A unit this large is where cc's one
-     core is the build (campfire's 10 MB: 77 s whole, 36 s split). A
-     wasm32-wasi module splits only when --jobs asks: it was never split
-     before, and a module that got slower unasked would say nothing why. */
+  /* Unasked, gcc's link-time optimization puts a unit on all cores, and where
+     that is not to be had only a large unit is split: a part of a split
+     cannot inline what another part defines, which cost optcarrot's 1 MB
+     unit a third of its speed and Rubyboy's 3 MB one nothing, and run time
+     comes before build time. A unit this large is where cc's one core is the
+     build (campfire's 10 MB: 77 s whole, 36 s split). A wasm32-wasi module
+     splits only when --jobs asks: it was never split before, and a module
+     that got slower unasked would say nothing why. */
   int one_job = cc_jobs == 1;
   struct stat cst;
   if (cc_jobs == 0) {
     cc_jobs = 1;
-    if (!target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_AUTO_BYTES) {
-      cc_jobs = split_auto_jobs();
-      if (!g_split_parts) g_split_parts = split_auto_parts(cst.st_size, cc_jobs);
+    if (!target_wasi && stat(c_path, &cst) == 0) {
+      int jobs = split_auto_jobs();
+      if (cst.st_size >= LTO_AUTO_BYTES && cst.st_size < LTO_MOST_BYTES && !g_split_parts && jobs > 1 &&
+          !strchr(c_path, '\'') && !strchr(sp_driver_temp_dir(), '\'') &&   /* (paths go into commands between '') */
+          cc_lto_usable(cmd, src_at, src_end, cc_cmd, want_g)) {
+        cc_rc = cc_split_build(cmd, src_at, src_end, c_path, jobs, lto_auto_parts(cst.st_size, jobs));
+        if (cc_rc == 0 || cc_interrupted || getenv("SPINEL_SPLIT_STRICT")) return cc_rc;
+      }
+      if (cst.st_size >= SPLIT_AUTO_BYTES) {
+        cc_jobs = jobs;
+        if (!g_split_parts) g_split_parts = split_auto_parts(cst.st_size, cc_jobs);
+      }
     }
   }
   else if (one_job && !g_split_parts && !target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_ONE_JOB_BYTES)
     g_split_parts = (int)(cst.st_size / SPLIT_ONE_JOB_PART);
   int split = cc_jobs > 1 || (one_job && g_split_parts > 1);
   if (split)
-    cc_rc = cc_split_build(cmd, src_at, src_end, c_path, cc_jobs);
-  if (cc_rc != 0 && !(split && getenv("SPINEL_SPLIT_STRICT")))
+    cc_rc = cc_split_build(cmd, src_at, src_end, c_path, cc_jobs, 0);
+  if (cc_rc != 0 && !cc_interrupted && !(split && getenv("SPINEL_SPLIT_STRICT")))
     cc_rc = cc_single_unit(cmd, pch_cmd);   /* the single unit, or the fallback */
   return cc_rc;
 }
@@ -1367,6 +1567,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
 #endif
   }
   *target_apple = apple;
+  cc_target_linux = sp_streq(os, "linux");
   char plat[64];
   snprintf(plat, sizeof plat, "%s-%s", arch, os);
   sp_pre_set_target_platform(plat);
@@ -2350,6 +2551,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      byte-identical single-threaded archive. See codegen's SPINEL_USES_THREADS
      marker and the two-variant build in the Makefile. */
   int uses_threads = strstr(csrc, "/* SPINEL_USES_THREADS */") != NULL;
+  unit_has_ffi_code = strstr(csrc, "/* SPINEL_FFI_CODE */") != NULL;
   /* A frame past the fiber stack crashes on the guard page rather than
      overflowing detectably, and always_inline bypasses the C compiler's own
      large-frame brake -- ask for the warning back (#3913). */
