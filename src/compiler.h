@@ -2565,6 +2565,7 @@ typedef struct {
     int vsite_hold_ready;
     int pivs_hold;
     int ie_own_procs;   /* a split call's block is handed on as a Proc reading its self at run time (ie_own_split_blocks) */
+    int ie_free_procs;   /* a literal that reads no self goes to a method that may run it on another (ie_runtime_self) */
     int pivs_hold_ready;
     int inc_did_clone;
     LocalVar *infer_self_write;

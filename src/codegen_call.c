@@ -1221,11 +1221,16 @@ emit:;
     buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
                exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (_t%d->ie_cls != -1 && !(_t%d.tag == SP_TAG_OBJ && sp_class_le_ids(_t%d.cls_id, (int)_t%d->ie_cls - 1))) "
+    buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
+    if (c->an.ie_free_procs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
+    buf_printf(g_pre, "!(_t%d.tag == SP_TAG_OBJ && sp_class_le_ids(_t%d.cls_id, (int)_t%d->ie_cls - 1))) "
                "sp_raise_cls(\"NotImplementedError\", \"instance_eval of a proc spinel could not trace to the receiver's class\");\n",
-               tp, ts, ts, tp);
+               ts, ts, tp);
     Buf ref; memset(&ref, 0, sizeof ref);
-    buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, _t%d) : (_sp_ie_self = _t%d.v.p, _t%d))", tp, tp, ts, ts, tp);
+    buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, _t%d) : (_sp_ie_self = ", tp, tp, ts);
+    /* (one that reads no self takes none: nothing in it would clear it again) */
+    if (c->an.ie_free_procs) buf_printf(&ref, "_t%d->ie_cls == -3 ? NULL : ", tp);
+    buf_printf(&ref, "_t%d.v.p, _t%d))", ts, tp);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
     char self[24]; snprintf(self, sizeof self, "_t%d", ts);
     int io = tr.kind != RK_BOXED && oint_kind(t) && repr_opt_producer(c, id);
@@ -1253,7 +1258,7 @@ emit:;
              exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
   /* (a Proc reading its self at run time, a split call's block handed to
      this method, ie_own_split_blocks: the receiver is bound as that self) */
-  int rs = c->an.ie_own_procs;
+  int rs = c->an.ie_own_procs || c->an.ie_free_procs;   /* (or one that reads no self) */
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
   if (rs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
@@ -1271,7 +1276,10 @@ emit:;
   Buf ref; memset(&ref, 0, sizeof ref);
   buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, ", tp, tp);
   emit_boxed_text(c, rt, self, &ref);
-  buf_printf(&ref, ") : (_sp_ie_self = _t%d, _t%d))", ts, tp);
+  buf_puts(&ref, ") : (_sp_ie_self = ");
+  /* (one that reads no self takes none: nothing in it would clear it again) */
+  if (rs) buf_printf(&ref, "_t%d->ie_cls == -3 ? NULL : (void *)", tp);
+  buf_printf(&ref, "_t%d, _t%d))", ts, tp);
   const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
   /* a call that answers its oint (node_is_oint) unboxes the proc's value
      with its nil */
