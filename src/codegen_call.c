@@ -5670,6 +5670,29 @@ static int dsend_miss_reads(Compiler *c, int test, TyKind rt, int *out, int cap)
   }
   return may ? n : 0;
 }
+/* The dsend_miss_defer test `test` as a function of the boxed receiver _v (reads, its n reads of it), made once
+   (pd_helper) for the program: the cases of a send that hand a value of those classes to the default all call it */
+static void dsend_miss_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)c;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_RbVal _v);\n", fname);
+  buf_printf(def, "/* is a send's receiver an instance of a class that misses the name? */\n"
+                  "static int sp_pd_%s(sp_RbVal _v) { %s }\n", fname, (const char *)ud);
+}
+static const char *dsend_miss_test_fn(Compiler *c, int test, const int *reads, int n) {
+  Buf *sv_pre = g_pre, pre = {0}, cond = {0};
+  int sv_reads = g_argov.n, sv_tmp = g_tmp;
+  g_tmp = 0;   /* (temps of its own: the same test is the same text) */
+  for (int k = 0; k < n; k++) view_bind(reads[k], "_v");
+  g_pre = &pre;
+  emit_cond(c, test, &cond);
+  g_pre = sv_pre;
+  view_unbind(sv_reads);
+  g_tmp = sv_tmp;
+  buf_printf(&pre, "return %s;", cond.p ? cond.p : "0");
+  const char *fn = pd_helper(c, pre.p, dsend_miss_make, pre.p);
+  free(pre.p); free(cond.p);
+  return fn;
+}
 /* Add to r the names a builtin class or module above class ci (its own class for bcls) gives its instances. 0 where
    that is not known: a native class's methods are in no table. */
 static int dyn_instance_method_core_names(Compiler *c, int ci, const char *bcls, ReflNames *r) {
@@ -5964,9 +5987,10 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int miss_used = 0;
   memset(miss_names, 0, sizeof miss_names); memset(miss_go, 0, sizeof miss_go);
   for (int g = 0; g < DSEND_MISS_MAX; g++) {
-    const char *p = nt_str(nt, id, dsend_miss_names_key[g]);
-    if (!p || !*p) continue;
-    int reads[16], nreads = dsend_miss_reads(c, nt_ref(nt, id, dsend_miss_test_key[g]), rt, reads, 16);
+    const char *p = nt_str(nt, id, dsend_miss_names_key(g));
+    if (!p) break;
+    if (!*p) continue;
+    int reads[16], nreads = dsend_miss_reads(c, nt_ref(nt, id, dsend_miss_test_key(g)), rt, reads, 16);
     if (!nreads) continue;   /* (no value of the receiver's type is of the classes) */
     while (p && *p) {
       const char *e = strchr(p, '\n');
@@ -5978,15 +6002,30 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       p = e ? e + 1 : NULL;
     }
     Buf *sv_pre = g_pre, gc = {0, 0, 0};
-    int sv_reads = g_argov.n;
+    int sv_reads = g_argov.n, sv_tmp = g_tmp;
     /* (the value the send holds, which the arms read, not the variable again) */
     for (int k = 0; recv_held && k < nreads && g_argov.n < MAX_ARG_OVERRIDE; k++) view_bind_temp(reads[k], recv_tmp);
     g_pre = &miss_go[g];
-    emit_cond(c, nt_ref(nt, id, dsend_miss_test_key[g]), &gc);
+    emit_cond(c, nt_ref(nt, id, dsend_miss_test_key(g)), &gc);
     g_pre = sv_pre;
     view_unbind(sv_reads);
     buf_printf(&miss_go[g], "if (%s) goto _sp_dflt%d; ", gc.p ? gc.p : "0", t);
     free(gc.p);
+    /* (a function of the test, where that is less C than the test in each of its cases: the function is some 170
+       bytes beside the test, its call some 50) */
+    size_t cases = 0;
+    for (int k = 0; k < narm; k++) {
+      const char *dn = nt_str(nt, arms[k], "dyn_name");
+      if (!dn || !anh_has(&miss_names[g], dn) || (nt_int(nt, arms[k], "dyn_fwd", 0) && !an_fwd_name_arrives(dn))) continue;
+      cases += !ty_is_unknown_or_void(repr_as_ty(c, arms[k])) || cplan_user(c, arms[k]).mi >= 0;   /* (emit_dynamic_send_arm) */
+    }
+    if (recv_held && rt == TY_POLY && sv_reads + nreads <= MAX_ARG_OVERRIDE && cases > 1 &&
+        (cases - 1) * miss_go[g].len > 200 + 50 * cases) {
+      g_tmp = sv_tmp;
+      const char *fn = dsend_miss_test_fn(c, nt_ref(nt, id, dsend_miss_test_key(g)), reads, nreads);
+      miss_go[g].len = 0;
+      buf_printf(&miss_go[g], "if (sp_pd_%s(_t%d)) goto _sp_dflt%d; ", fn, recv_tmp, t);
+    }
   }
   for (int k = 0; k < narm; k++) {
     const char *dn = nt_str(nt, arms[k], "dyn_name");
