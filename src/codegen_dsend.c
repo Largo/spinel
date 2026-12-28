@@ -12,8 +12,8 @@
    guarded presence answers at run time. A second chain holds the class
    methods. A send then keeps its case only for a name some row of which
    needs the site (NEEDS_SITE: a builtin's name, a shape the entry declines,
-   a value no table class holds), and hands every other name to
-   sp_dsend_dyn.
+   a value no table class holds, a method the load replaces), and hands every
+   other name to sp_dsend_dyn.
 
    The table is used from DT_AUTO_NAMES names a send may reach, where the
    sends' cases make the table's C the smaller (dt_cases_favor_table), or
