@@ -770,10 +770,14 @@ static int cc_lto_usable(const char *cmd, size_t src_at, size_t src_end, const c
   static const char *const own[] = { " -flto", " -fno-lto", " -g", " -fsanitize", " -O0", " -c ", " -S ", " -E ", " -fsyntax-only",
                                      " --coverage", " -ftest-coverage", " -fprofile", " -fauto-profile", " -fbranch-prob",
                                      " -save-temps", " -fdump-" };
-  for (size_t i = 0; i < sizeof own / sizeof own[0]; i++) {
-    const char *at = strstr(cmd, own[i]);
-    if (at && at < cmd + src_at) return 0;
-  }
+  /* (a flag may stand in quotes or behind a tab: --cc="gcc '--coverage'") */
+  char *flags = sp_xmalloc(src_at + 1);
+  for (size_t i = 0; i < src_at; i++) flags[i] = strchr("'\"\\\t", cmd[i]) ? ' ' : cmd[i];
+  flags[src_at] = 0;
+  int has_own = 0;
+  for (size_t i = 0; i < sizeof own / sizeof own[0]; i++) has_own |= strstr(flags, own[i]) != NULL;
+  free(flags);
+  if (has_own) return 0;
   if (strstr(cmd, "-fuse-ld=lld") || strstr(cmd, "-fuse-ld=mold")) return 0;
   if (strstr(cmd + src_end, ".c\" ") || strstr(cmd + src_end, ".cc\" ") || strstr(cmd + src_end, ".cpp\" ")) return 0;
   if (cc_gnuc_of(cc_cmd) < LTO_GCC_MIN) return 0;
