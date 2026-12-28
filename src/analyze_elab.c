@@ -18928,11 +18928,12 @@ static int lr_literal_args(const NodeTable *nt, const int *av, int ac, int form)
 static int lr_call_on_literals(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name"), *hook[2];
-  int recv = nt_ref(nt, id, "receiver"), an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), ac = 0;
+  int recv = nt_ref(nt, id, "receiver"), form = recv < 0;
+  if (!nm || (form ? definition_form_hooks(nm, 0, hook) <= 0 : !lr_literal_kind(nt_kind(nt, recv)))) return 0;
+  int an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  int form = recv < 0 && nm && definition_form_hooks(nm, 0, hook) > 0;
-  return nm && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) && lr_literal_args(nt, av, ac, form) &&
-         (form || (recv >= 0 && lr_literal_kind(nt_kind(nt, recv)) && !lr_reopens_hold_methods(c)));
+  return (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) && lr_literal_args(nt, av, ac, form) &&
+         (form || !lr_reopens_hold_methods(c));
 }
 
 /* Are the arguments av[0..ac) literals (or, to a form, defs as in
@@ -19091,10 +19092,12 @@ static const char *lr_literal_call_class(Compiler *c, int id);
 static int lr_call_of_builtin_literal(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver"), an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  int recv = nt_ref(nt, id, "receiver");
   const char *made = lr_literal_call_class(c, recv), *cls = made ? made : recv >= 0 ? lr_literal_class(nt_kind(nt, recv)) : NULL;
-  if (!cls || !nm || builtin_method_answers(cls, nm, 1) != 1 || lr_reopen_answers(c, cls, nm)) return 0;
+  if (!cls) return 0;
+  int an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), ac = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  if (!nm || builtin_method_answers(cls, nm, 1) != 1 || lr_reopen_answers(c, cls, nm)) return 0;
   if (!ac && blk < 0 && sp_streq(nm, "freeze")) return 1;
   if (is_send_family(nm) || is_method_object_maker(nm) || is_enumerator_maker(nm) || is_code_eval_name(nm) || is_method_naming_call(nm)) return 0;
   if ((blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) || lr_reopens_hold_methods(c) || (!made && !lr_all_literal(nt, recv, 0))) return 0;
@@ -19675,7 +19678,7 @@ static int lr_rta_self(const LrRta *t, int id) {
    at once. An END's body is the node itself (NK_PostExecutionNode). */
 static int lr_handler_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  return nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 && nt_name_is(nt, id, SYM_AT_EXIT) && !lr_named(c, "at_exit");
+  return nt_name_is(nt, id, SYM_AT_EXIT) && nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 && !lr_named(c, "at_exit");
 }
 
 /* Is node b the body of an exit handler: an END, or the block of such a call? */
@@ -19691,6 +19694,30 @@ static int lr_handler_body(Compiler *c, const int *par, int n, int b) {
 static int lr_unit_kind(Compiler *c, const int *par, int n, int p, int hcalls) {
   NodeKind k = nt_kind(c->nt, p);
   return k == NK_DefNode || ((k == NK_PostExecutionNode || (hcalls && k == NK_BlockNode)) && lr_handler_body(c, par, n, p)) ? (int)k : 0;
+}
+
+/* Where each node x below np stands for lr_rta, by the parents: 1 + p inside
+   def p, 1 + n + p inside an exit handler's body p, the innermost of either
+   (lr_unit_kind), and in neither -1 - m, m the lowest node of x and those
+   above it. Each node is placed off its parent's place, made first where the
+   parent has the higher number. */
+static int *lr_units(Compiler *c, const int *par, int np, int n, int hcalls) {
+  int *u = sp_xcalloc((size_t)np + 1, sizeof(int)), *path = sp_xmalloc(sizeof(int) * ((size_t)np + 1));
+  for (int i = 0; i < np; i++) {
+    int m = 0, x = i;
+    while (!u[x]) {
+      int p = par[x], up = p >= 0 && p < np, k = up ? lr_unit_kind(c, par, np, p, hcalls) : 0;
+      if (up && !k) { path[m++] = x; x = p; }
+      else u[x] = !k ? -1 - x : k == NK_DefNode ? 1 + p : 1 + n + p;
+    }
+    for (int v = u[x]; m > 0; ) {
+      int y = path[--m];
+      if (v < -1 - y) v = -1 - y;
+      u[y] = v;
+    }
+  }
+  free(path);
+  return u;
 }
 
 /* Does a call of name make an object of its receiver's class: new,
@@ -19962,8 +19989,8 @@ static void lr_rta_node(LrRta *t, int id) {
     if (m >= 0) lr_rta_add(t, m);
     else lr_rta_any(t);
   }
-  for (int sg = 0; sg < 2; sg++)
-    for (int i = definition_form_hooks(by, sg, hook) - 1; i >= 0; i--) lr_rta_call(t, hook[i], RQ_INST | RQ_CLASS);
+  for (int sg = 0, nh; sg < 2 && (nh = definition_form_hooks(by, sg, hook)) > 0; sg++)
+    while (nh > 0) lr_rta_call(t, hook[--nh], RQ_INST | RQ_CLASS);
 }
 
 /* The constants the program binds by class and module headers and builder
@@ -20103,16 +20130,17 @@ static void lr_rta(Compiler *c) {
       r->post = 1;   /* (any handler, reached or not: code the record cannot follow may run it) */
       r->hesc = i >= np || an_def_value_used(c->nt, par, i);
     }
+  int *units = lr_units(c, par, np, n, hcalls);
   for (int i = 0; i < n; i++) {   /* each node's innermost def, or exit handler's block (n + it) (the def itself is its outer one's) */
-    int p = i < np ? par[i] : -1, o;
-    while (p >= 0 && p < np && p > i && !lr_unit_kind(c, par, np, p, hcalls)) p = par[p];
-    int u = p < 0 || p >= np ? 0 : lr_unit_kind(c, par, np, p, hcalls);
-    t.key[i] = p < 0 || p >= np ? -1 : u == NK_DefNode ? p : u ? n + p : t.key[p];
+    int u = i < np ? units[i] : -1 - i, o;
+    if (u > 0) t.key[i] = u - 1;
+    else if (-1 - u < i) t.key[i] = t.key[-1 - u];
     /* (a node of a copy no file's root reaches, a method body a pass
        cloned: the def of the node it copies, where the frame places it,
        lr_plan_place) */
-    if (p < 0 && (o = nt_clone_source(c->nt, i)) >= 0 && o < i) t.key[i] = t.key[o];
+    else t.key[i] = (o = nt_clone_source(c->nt, i)) >= 0 && o < i ? t.key[o] : -1;
   }
+  free(units);
   /* In a frame, a node appended since the copy has its point at its first ask (lr_plan_place), and one nothing
      asks of has none: an `X.allocate` a pass made the receiver of the call `X.new` was (rewrite_array_subclass_new),
      whose object no walk would count. Such a node goes with the nearest node above it, by the tree's parents, that
@@ -20164,7 +20192,7 @@ static void lr_rta(Compiler *c) {
       if (elab_mix_on_singleton(kc->mix[j].kind)) lr_rta_ext(&t, lr_later(c, &kc->mix[j].mod, kc->mix[j].ref), 0);
   }
   NT_FOREACH_KIND(c->nt, NK_CallNode, b)
-    if (class_def_is_record_call(c->nt, b)) t.builders = 1;
+    if (class_def_is_record_call(c->nt, b)) { t.builders = 1; break; }
   lr_rta_names(&t);
   t.wfirst = sp_xcalloc((size_t)r->nst + 1, sizeof *t.wfirst);
   t.async = lr_rta_beside(c);

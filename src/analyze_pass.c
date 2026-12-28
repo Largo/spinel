@@ -22460,10 +22460,11 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
     }
   } else if(kind==NK_InstanceVariableReadNode) {
     const char *name=nt_str(nt,v,"name");Scope *scope=comp_scope_of(c,v);
-    NT_FOREACH_KIND(nt,NK_InstanceVariableWriteNode,write) {
+    SpSymId sym=nt_name_sym(nt,v);
+    if(scope && name) NT_FOREACH_KIND(nt,NK_InstanceVariableWriteNode,write) {
+      if(!nt_name_is(nt,write,sym)) continue;
       Scope *writer=comp_scope_of(c,write);
-      const char *written=nt_str(nt,write,"name");
-      if(scope && writer && scope->class_id==writer->class_id && name && written && sp_streq(name,written))
+      if(writer && scope->class_id==writer->class_id)
         changed|=cext_widen_containers(c,nt_ref(nt,write,"value"),seen);
     }
     /* and what element stores put into the container it holds: an Array
