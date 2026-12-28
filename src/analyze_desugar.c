@@ -11684,6 +11684,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      /* (the class arm of an Enumerable name's test, desugar_builtin_enum_calls, answers what the program's own
+         methods of the name answer together. On the constant the call is that class's alone: `GC.count` was typed a
+         boxed value from the count of a class beside it, and its Integer did not fit the arms of the test) */
+      nt_node_set_int(nt, arm, "enum_own", 0);
+      nt_node_set_int(nt, arm, "enum_cls_own", 0);
+      if (armk[i] < 0 && !cls_typed) nt_node_set_int(nt, arm, "cvb_arm", 1);   /* (emit_cvb_arm_gap) */
       /* (Kernel's output functions never call a block they are passed, `Kernel.puts(&b)` prints its newline and
          leaves b alone: a bound Method wrapper's `&__bam_b` is not handed on to the arm, which loses its receiver
          to a bare call no lowering takes with a block's read -- bam_make_kernel_wrapper's wrapper has none either) */
@@ -54618,6 +54624,124 @@ int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d) {
     return mod >= 0 && nt_kind(nt, mod) == NK_ModuleNode;
   }
   return ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex));
+}
+
+/* `def base.m`, base the local `pn` */
+static int hpd_param_def(const NodeTable *nt, int id, const char *pn) {
+  int rv = nt_kind(nt, id) == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
+  return rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, rv, "name"), pn);
+}
+
+/* Does the statement write the local `pn`? */
+static int hpd_writes(const NodeTable *nt, int id, const char *pn) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k)) return 0;
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOrWriteNode ||
+       k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode) &&
+      sp_streq(nt_str(nt, id, "name"), pn)) return 1;
+  { int ch; for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) if (hpd_writes(nt, ch, pn)) return 1; }
+  return 0;
+}
+
+/* Does a class body give the class a method `mn` of its own ahead of the statement that mixes module `mod` in?
+   The hook's `def base.mn` replaces that one, where an extended module stands behind it */
+static int hpd_own_before_mixin(const NodeTable *nt, const int *parent, const char *mod, const char *mn) {
+  for (int d = 0; d < nt->count; d++) {
+    if (nt_kind(nt, d) != NK_DefNode || !sp_streq(nt_str(nt, d, "name"), mn)) continue;
+    int rv = nt_ref(nt, d, "receiver"), st = d;
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+    if (rv < 0) {   /* class << self; def mn */
+      int own = parent[d] >= 0 ? parent[parent[d]] : -1;
+      if (own < 0 || nt_kind(nt, own) != NK_SingletonClassNode) continue;
+      st = own;
+    }
+    int body = parent[st], bn = 0, seen = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      if (bb[i] == st) { seen = 1; continue; }
+      const char *cn = seen && nt_kind(nt, bb[i]) == NK_CallNode ? nt_str(nt, bb[i], "name") : NULL;
+      if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "extend") || sp_streq(cn, "prepend"))) continue;
+      int an = 0; const int *av = nt_call_args(nt, bb[i], &an);
+      for (int j = 0; j < an; j++)
+        if (nt_is_const_ref_kind(nt_kind(nt, av[j])) && sp_streq(nt_str(nt, av[j], "name"), mod)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* `def base.m` in a module's hook, `def self.included(base)`: a method of each class the module is mixed into.
+   The parameter holds no one object the singleton could be made for (register_singleton_defs refuses it), so each
+   run of such defs becomes a module of M that the hook extends base with, the form the mixin walk knows:
+     module M; module __spinel_hook_defs_1; def m; end; end
+               def self.included(base) = base.extend(__spinel_hook_defs_1); end
+   A def closes over nothing, and M stays its lexical scope. Only defs that are statements of the hook itself, on a
+   parameter the hook does not write; a name the class defined ahead of the include keeps the refusal. */
+void desugar_hook_param_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int count = nt->count, any = 0;
+  for (int d = 0; d < count && !any; d++) {
+    int rv = nt_kind(nt, d) == NK_DefNode ? nt_ref(nt, d, "receiver") : -1;
+    any = rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode;
+  }
+  if (!any) return;
+  int *parent = sp_xmalloc(sizeof(int) * (size_t)count);
+  memcpy(parent, nt_parents(nt), sizeof(int) * (size_t)count);
+  for (int h = 0; h < count; h++) {
+    if (nt_kind(nt, h) != NK_DefNode || !an_is_spliced_hook_def(nt, parent, h)) continue;
+    int ps = nt_ref(nt, h, "parameters"), nr = 0, hb = nt_ref(nt, h, "body"), bn = 0;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+    const char *pn = nr == 1 ? nt_str(nt, rq[0], "name") : NULL;
+    const int *bb = pn && hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &bn) : NULL;
+    /* the module's own body: the def's, or the one `class << self` stands in */
+    int at = h;
+    if (nt_ref(nt, h, "receiver") < 0) {
+      at = parent[parent[h]];
+      if (nt_kind(nt, nt_ref(nt, at, "expression")) != NK_SelfNode) continue;
+    }
+    int mst = parent[at], mod = mst >= 0 ? parent[mst] : -1;
+    int mcp = mod >= 0 && nt_kind(nt, mst) == NK_StatementsNode ? nt_ref(nt, mod, "constant_path") : -1;
+    const char *mname = mcp >= 0 ? nt_str(nt, mcp, "name") : NULL;
+    if (!bn || !mname) continue;
+    int ok = 1, ndef = 0;
+    for (int i = 0; i < bn && ok; i++) {
+      if (!hpd_param_def(nt, bb[i], pn)) {
+        ok = !hpd_writes(nt, bb[i], pn);
+        continue;
+      }
+      ndef++;
+      ok = !hpd_own_before_mixin(nt, parent, mname, nt_str(nt, bb[i], "name"));
+    }
+    if (!ndef || !ok) continue;
+    int *stmts = sp_xmalloc(sizeof(int) * (size_t)bn), *run = sp_xmalloc(sizeof(int) * (size_t)bn);
+    int *mods = sp_xmalloc(sizeof(int) * (size_t)bn), o = 0, nmods = 0;
+    memcpy(stmts, bb, sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; ) {
+      if (!hpd_param_def(nt, stmts[i], pn)) { stmts[o++] = stmts[i++]; continue; }
+      int like = stmts[i], nrun = 0, base = nt_ref(nt, like, "receiver");
+      for (; i < bn && hpd_param_def(nt, stmts[i], pn); i++) {
+        run[nrun++] = stmts[i];
+        nt_node_set_ref(nt, stmts[i], "receiver", -1);
+      }
+      char name[64]; snprintf(name, sizeof name, "__spinel_hook_defs_%d", like);
+      int body = fwd_new_node_like(nt, like, "StatementsNode"), cr = fwd_new_node_like(nt, like, "ConstantReadNode");
+      nt_node_set_arr(nt, body, "body", run, nrun);
+      nt_node_set_str(nt, cr, "name", name);
+      mods[nmods++] = cn_make_class(nt, like, 1, name, -1, body);
+      stmts[o++] = fwd_new_call(nt, base, "extend", cr);
+    }
+    nt_node_set_arr(nt, hb, "body", stmts, o);
+    int mn = 0, w = 0; const int *mb = nt_arr(nt, mst, "body", &mn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(mn + nmods));
+    for (int i = 0; i < mn; i++) {
+      if (mb[i] == at) for (int j = 0; j < nmods; j++) nb[w++] = mods[j];
+      nb[w++] = mb[i];
+    }
+    nt_node_set_arr(nt, mst, "body", nb, w);
+    free(nb); free(mods); free(run); free(stmts);
+  }
+  free(parent);
+  comp_grow_node_arrays(c);
 }
 
 /* Is node b the literal block of a class_eval, class_exec, module_eval or
