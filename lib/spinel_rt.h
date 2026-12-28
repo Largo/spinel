@@ -9311,6 +9311,7 @@ sp_OpenStruct *sp_OpenStruct_dup(sp_OpenStruct *o, int keep_frozen);
 sp_RbVal sp_OpenStruct_delete_field(sp_OpenStruct *o, sp_sym k);
 /* a member name held boxed: a Symbol, or a String as its Symbol (to_sym) */
 sp_sym sp_OpenStruct_key(sp_RbVal v);
+sp_RbVal sp_OpenStruct_dig(sp_OpenStruct *o, sp_RbVal key);   /* one step of dig */
 sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k);
 sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
 /* b as an OpenStruct over its members where a is an OpenStruct and b an object of a program's subclass of OpenStruct,
@@ -10232,6 +10233,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) { re
   }
   /* a Struct's miss is nil for #dig, where #[] raises */
   { sp_RbVal r; if (sp_poly_struct_member(recv, key, 1, &r)) return r; }
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OPENSTRUCT) return sp_OpenStruct_dig((sp_OpenStruct *)recv.v.p, key);
   return sp_poly_index_poly(recv, key);
 }
 /* A dig step that lands on a program object whose class defines #dig hands
@@ -10317,13 +10319,14 @@ static SP_O0_INLINE sp_RbVal sp_poly_delete_key_bytes(sp_RbVal recv, sp_RbVal ke
   if (!bytes) return sp_box_nil();
   return sp_StrPolyHash_delete_value((sp_StrPolyHash *)recv.v.p, bytes);
 }
-/* The kinds Ruby's #dig walks through: Array, Hash, Struct and anything the
-   runtime models as one of those. A String or a number has no #dig. */
+/* The kinds Ruby's #dig walks through: Array, Hash, Struct, OpenStruct and
+   anything the runtime models as one of those. A String or a number has no
+   #dig. */
 static SP_O0_INLINE int sp_poly_diggable(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ) return 0;
   if (v.cls_id >= 0 && sp_obj_is_data_fn && sp_obj_is_data_fn(v.cls_id))
     return 0;              /* Data defines no #dig (Struct does) (#3919) */
-  return sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id) ||
+  return sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id) || v.cls_id == SP_BUILTIN_OPENSTRUCT ||
          v.cls_id >= 0;   /* a user object: its own #dig answers, or NoMethodError does */
 }
 /* Has boxed `v` a #dig the builtin walk answers, as the receiver of the

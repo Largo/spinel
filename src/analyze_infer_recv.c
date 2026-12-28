@@ -2060,7 +2060,9 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
    __ostruct_deletable (2) on a boxed value an OpenStruct can reach, with one
    plain argument and no block, when no class of the program answers
    delete_field: the member leaves when the value is an OpenStruct, and any
-   other value raises NoMethodError (emit_call_openstruct_arms). */
+   other value raises NoMethodError (emit_call_openstruct_arms). Where one
+   does, desugar_ostruct_boxed_writer has asked for the class ahead of the
+   call, which it marks (ostruct_only). */
 int ostruct_boxed_delete_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
@@ -2071,7 +2073,8 @@ int ostruct_boxed_delete_call(Compiler *c, int id) {
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
-  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
+  if (infer_type(c, recv) != TY_POLY) return 0;
+  if (!nt_int(nt, id, "ostruct_only", 0) && an_user_defines_or_reads(c, "delete_field")) return 0;
   return cls_fact_may_ostruct(c, recv) ? k : 0;
 }
 

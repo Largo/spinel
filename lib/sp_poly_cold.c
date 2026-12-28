@@ -2106,6 +2106,12 @@ sp_sym sp_OpenStruct_key(sp_RbVal v)
   sp_raise_cls("NoMethodError",sp_sprintf("undefined method 'to_sym' for %s",sp_nomethod_recv_desc(v)));
   return (sp_sym)-1;
 }
+sp_RbVal sp_OpenStruct_dig(sp_OpenStruct *o, sp_RbVal key)
+{
+  if (key.tag != SP_TAG_SYM && !sp_rbval_is_string(key))
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_to_s(key)));
+  return sp_OpenStruct_get(o, sp_OpenStruct_key(key));
+}
 sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k)
 {
   if(SP_UNLIKELY(!o)) sp_nil_recv("delete_field");
@@ -13064,6 +13070,8 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return v;
   /* nil.to_h is a new empty Hash */
   if (v.tag == SP_TAG_NIL) return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OPENSTRUCT)
+    return sp_box_obj(sp_OpenStruct_to_h((sp_OpenStruct *)v.v.p), SP_BUILTIN_SYM_POLY_HASH);
   if (v.tag == SP_TAG_OBJ && sp_obj_to_h_fn && v.cls_id >= 0) {
     sp_RbVal h = sp_obj_to_h_fn(v);
     if (h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(h.cls_id)) return h;

@@ -1,0 +1,38 @@
+{host: "a"}
+"a"
+"a"
+nil
+"a"
+{}
+NameError
+no field 'none' in #<Config>
+1 is not a symbol nor a string
+true
+80
+nil
+4
+4
+4
+true
+true
+true
+{host: "b", port: 1}
+"b"
+"b"
+nil
+"b"
+{port: 1}
+NameError
+no field 'none' in #<OpenStruct port=1>
+1 is not a symbol nor a string
+true
+1
+nil
+4
+4
+4
+true
+true
+true
+2
+3
