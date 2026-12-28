@@ -4544,7 +4544,7 @@ static TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t) 
      must not take: the dispatch records that answer to shape its BUILTIN arm,
      and a poly there made the arm assign sp_poly_values()'s raw sp_PolyArray *
      into the boxed slot the user arms need. */
-  if (an_builtin_only) return t;
+  if (an_builtin_only || cplan_builtin_call(c, id)) return t;
   /* the classes answering the name that the receiver can hold (the class
      facts, #8530), as the dispatch counts its arms; memoized: this ran
      comp_method_in_chain over every class on every poly call (#4965) */

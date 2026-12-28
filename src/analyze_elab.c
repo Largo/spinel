@@ -13845,6 +13845,8 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   if (h->a >= 0 && comp_class_is_module(c, &c->classes[h->a]) && !is_object_method_name(x->name) &&
       builtin_instance_name_known(x->name) && lr_mod_includers_plain(c, h->a, x->name, 0))
     return 1;
+  /* (a builtin exception class's, on a name no exception class has: none is there before the def either) */
+  if (h->a >= 0 && builtin_exception_lacks(c->classes[h->a].name, x->name)) return 1;
   return !(is_object_method_name(x->name) || builtin_instance_name_known(x->name));
 }
 /* May class-side list call id list the class methods of class a: is a on the chain of the class the list names,

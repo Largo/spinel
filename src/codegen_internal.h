@@ -2229,6 +2229,7 @@ int const_path_is_private(Compiler *c, int id);
 int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
+int builtin_exception_lacks(const char *cls, const char *name);
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c */

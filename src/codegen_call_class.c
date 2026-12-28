@@ -1375,9 +1375,18 @@ static int emit_exc_respond_to(Compiler *c, int id, int recv, const char *qm, in
   int tables = held || all >= 0, unlisted = tables && er->arms_priv;
   if (unlisted) buf_printf(b, "static const char _xv%d[] = {%s}; ", pk, er->arms_priv);
   Buf shown; memset(&shown, 0, sizeof shown);
-  if (!unlisted) buf_printf(&shown, "_xi%d >= 0", pk);
-  else {
-    buf_printf(&shown, "(_xi%d >= 0 && (", pk);
+  buf_printf(&shown, unlisted ? "(_xi%d >= 0" : "_xi%d >= 0", pk);
+  /* (a def that a method's class_eval makes counts once it ran) */
+  for (int q = 0; q < xn; q++) {
+    CplanCells cs;
+    if (!cplan_presence_cells(c, id, xr[q].cls, 0, qm, all >= 0 ? 7 : 1, &cs) ||
+        !cplan_cells_testable(c, &cs)) continue;
+    buf_printf(&shown, " && (_xi%d != %d || ", pk, q);
+    emit_cells_answer(c, &cs, &shown);
+    buf_puts(&shown, ")");
+  }
+  if (unlisted) {
+    buf_puts(&shown, " && (");
     if (all >= 0) buf_printf(&shown, "_ia%d || ", xt);
     char xv0[32]; snprintf(xv0, sizeof xv0, "_t%d", xt);
     buf_printf(&shown, "!_xv%d[_xi%d] || (_t%d && sp_poly_responds_builtin(", pk, pk, xt);

@@ -18748,11 +18748,11 @@ static const char *const root_conv_names[] = { "to_int", "to_str", "to_path" };
    its lowering takes */
 /* "self is of a class the reopening gave conv to", where Object's method conv was moved from a guard class's
    reopening (`class Rational; def to_int`); 0, with nothing written, for a method of the roots' own */
-/* " && (the marks)" where the class g has the moved def's method only from a point of the program on: its branches
-   each test a mark (desugar_builtin_reopen_methods) */
-static void emit_reopen_ran_test(Compiler *c, const char *conv, const char *g, Buf *b) {
+/* " && (the marks)" where the class g has the moved def's method, scope mi, only from a point of the program on: its
+   branches each test a mark (desugar_builtin_reopen_methods) */
+static void emit_reopen_ran_test(Compiler *c, int mi, const char *g, Buf *b) {
   const NodeTable *nt = c->nt;
-  int mi = root_conv_arm_method(c, -1, conv), n = 0, nb = 0;
+  int n = 0, nb = 0;
   const int *body = nt_arr(nt, nt_ref(nt, c->scopes[mi].def_node, "body"), "body", &nb);
   Buf t = {0};
   for (int f = nb ? body[0] : -1; f >= 0 && nt_kind(nt, f) == NK_IfNode; f = nt_ref(nt, f, "subsequent")) {
@@ -18776,7 +18776,7 @@ static int emit_root_conv_guard(Compiler *c, const char *conv, Buf *b) {
     if (n++) buf_puts(b, " || ");
     buf_puts(b, "(");
     emit_poly_isa_test(c, G[g], -1, "self", 0, b);
-    emit_reopen_ran_test(c, conv, G[g], b);
+    emit_reopen_ran_test(c, root_conv_arm_method(c, -1, conv), G[g], b);
     buf_puts(b, ")");
   }
   return n;
@@ -24908,10 +24908,20 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       const char *gops[8]; int ng = 0;
       for (const char *const *op = guard_cmp_ops(); *op; op++)
         if (root_guard_marked(c, *op) && root_guard_admits(c, oc, *op, gcls[g][0])) gops[ng++] = *op;
-      gops[ng] = NULL;
       if (!ng) continue;
       buf_printf(b, "    case %s: {\n", gcls[g][1]);
-      emit_class_op_arms(c, b, ko, gops, "SP_BUILTIN_OBJECT", "a", 0, 0);
+      for (int q = 0; q < ng; q++) {
+        const char *one[] = { gops[q], NULL };
+        int mi = user_op_arm_scope(c, ko, gops[q], 1, 0, NULL);
+        if (mi < 0) continue;
+        /* (the builtin's until the reopening ran: the method itself asks for that answer here) */
+        Buf ran = {0};
+        emit_reopen_ran_test(c, mi, gcls[g][0], &ran);
+        if (ran.p) buf_printf(b, "      if (1%s) {\n", ran.p);
+        emit_class_op_arms(c, b, ko, one, "SP_BUILTIN_OBJECT", "a", 0, 0);
+        if (ran.p) buf_puts(b, "      }\n");
+        free(ran.p);
+      }
       buf_puts(b, "      break;\n    }\n");
     } }
   buf_puts(b, "    default: break;\n  }\n");
@@ -33286,8 +33296,11 @@ static void emit_builtin_display_hook(Compiler *c, Buf *b) {
       if (mi < 0) continue;
       const char *self = builtin_display_rows[r].self;
       if (!self) self = g_range_self_boxed ? "v" : "*(sp_Range *)v.v.p";
-      buf_printf(b, "    if (%s%s) return %s", builtin_display_rows[r].test,
-                 builtin_display_rows[r].to_s_only && program_has_arysub(c) ? " && sp_bsub_cls_of(v) < 0" : "", ppu_open(c));
+      buf_printf(b, "    if (%s%s", builtin_display_rows[r].test,
+                 builtin_display_rows[r].to_s_only && program_has_arysub(c) ? " && sp_bsub_cls_of(v) < 0" : "");
+      /* (the builtin's text until the reopening ran: the method itself asks for it through here) */
+      if (builtin_display_rows[r].guarded) emit_reopen_ran_test(c, mi, builtin_display_rows[r].cls, b);
+      buf_printf(b, ") return %s", ppu_open(c));
       emit_zero_arg_boxed_call(c, mi, self, b);
       buf_printf(b, "%s;\n", ppu_close(c));
     }

@@ -6642,8 +6642,11 @@ int desugar_exc_reopen_bare_calls(Compiler *c) {
   for (int r = 0; r < nt_nroots(nt); r++) bsc_mark_toplevel(nt, nt_root(nt, r), top);
   ExcNames names = { 0 };
   for (int n = 0; n < n0; n++) {
-    if (nt_kind(nt, n) != NK_ClassNode || !top[n]) continue;
-    int cp = nt_ref(nt, n, "constant_path"), body = nt_ref(nt, n, "body");
+    /* (a class_eval of defs in a method body reopens it too: desugar_builtin_class_eval) */
+    int ce = nt_kind(nt, n) == NK_CallNode && nt_int(nt, n, "bce_in_def", 0);
+    if (!ce && (nt_kind(nt, n) != NK_ClassNode || !top[n])) continue;
+    int cp = nt_ref(nt, n, ce ? "receiver" : "constant_path");
+    int body = nt_ref(nt, ce ? nt_ref(nt, n, "block") : n, "body");
     if (cp < 0 || body < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
     const char *cn = key_name(c, cp);
     if (!cn || !is_exc_name(cn)) continue;
