@@ -22265,6 +22265,18 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
     free(ct.p);
     return;
   }
+  /* (an operand that may be an object of the program's subclass of OpenStruct: sp_ostruct_operand reads its members) */
+  if (rt == TY_OPENSTRUCT && !is_equal && (at == TY_POLY || ty_is_object(at)) && ostruct_base_class(c) >= 0) {
+    int t = ++g_tmp;
+    Buf ab; memset(&ab, 0, sizeof ab);
+    if (at == TY_POLY) buf_puts(&ab, a); else emit_boxed_text(c, at, a, &ab);
+    buf_printf(b, "({ %s _t%d = %s; SP_GC_ROOT(_t%d); sp_RbVal _u%d = %s; (sp_bool)%s%s("
+                  "sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_OPENSTRUCT), _u%d); })", cty, t, r, t, t, ab.p,
+               is_ne ? "!" : "", is_eql ? "sp_poly_eql" : "sp_poly_eq", t, t);
+    free(ab.p);
+    free(ct.p);
+    return;
+  }
   /* which comparisons look inside the value rather than at its address */
   const char *fn = NULL;
   if (rt == TY_RANDOM && !is_eql && !is_equal) fn = "sp_Random_eq";

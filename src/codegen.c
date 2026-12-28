@@ -25707,6 +25707,26 @@ static void emit_time_user_eq(Compiler *c, int mi, Buf *b) {
   buf_puts(b, ";\n}\n");
   free(call.p);
 }
+/* See codegen_internal.h. */
+int ostruct_base_class(Compiler *c) {
+  int k = comp_queue_base(c, "OpenStruct");
+  return k >= 0 && comp_ivar_index(&c->classes[k], "@table") >= 0 ? k : -1;
+}
+/* sp_ostruct_sub: an object of such a class as an OpenStruct over its members, for the runtime's == and eql?
+   (sp_ostruct_operand); an object of any other class as it is */
+static void emit_ostruct_sub(Compiler *c, Buf *b) {
+  int k = ostruct_base_class(c), n = 0;
+  const int *ds = comp_descendants(c, k, &n);
+  buf_puts(b, "static sp_RbVal sp_ostruct_sub(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  buf_printf(b, "    case %d:", k);
+  for (int i = 0; i < n; i++) buf_printf(b, " case %d:", ds[i]);
+  buf_puts(b, " break;\n    default: return v;\n  }\n");
+  char tbl[300]; snprintf(tbl, sizeof tbl, "((sp_%s *)v.v.p)->iv_table", c->classes[k].c_name);
+  Buf bx; memset(&bx, 0, sizeof bx);
+  emit_boxed_text(c, ivar_value_ty(&c->classes[k], comp_ivar_index(&c->classes[k], "@table")), tbl, &bx);
+  buf_printf(b, "  return sp_box_obj(sp_openstruct_from_poly(%s), SP_BUILTIN_OPENSTRUCT);\n}\n", bx.p);
+  free(bx.p);
+}
 /* Generate sp_obj_eq_dispatch: a cls_id switch that compares two same-class
    Struct/Data instances field by field (each field via sp_poly_eq), so they
    compare by VALUE inside Array/Hash equality, include?/index/uniq, and as
@@ -25984,6 +26004,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
   if (program_time_eq(c) >= 0)
     buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b);\n");
+  if (ostruct_base_class(c) >= 0)
+    buf_puts(b, "static sp_RbVal sp_ostruct_sub(sp_RbVal v);\n");
   /* the class a Struct's or Data's hash is salted with, from the object's
      runtime class id: the class Ruby sees, so a synthesized singleton
      subclass hashes as its parent (singleton_visible_ci). The typed inline
@@ -26147,6 +26169,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_eq_hook, sp_obj_eq_dispatch);\n");
   if (program_time_eq(c) >= 0)
     buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
+  if (ostruct_base_class(c) >= 0)
+    buf_puts(b, "  sp_ostruct_sub_fn = sp_ostruct_sub;\n");
   if (program_has_own_cmethod_eqq(c))
     buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
   if (exc_has_user_msg_override(c))
@@ -34684,6 +34708,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   /* Struct/Data value-== hook (after the class struct definitions). */
   if (g_cgp.gen_obj_valeq) emit_obj_valeq_dispatch(c, body);
   if (program_time_eq(c) >= 0) emit_time_user_eq(c, program_time_eq(c), body);
+  if (ostruct_base_class(c) >= 0) emit_ostruct_sub(c, body);
   /* Hash-key hooks (after the user #hash/#eql? definitions they call). */
   if (g_cgp.gen_obj_hashkey) emit_obj_hashkey_dispatch(c, body);
   emit_guarded_struct_hash(c, body);
