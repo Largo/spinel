@@ -143,7 +143,7 @@ static int const_search(const sp_ConstTable *t, sp_Class *k, sp_RbVal name, int 
         found = def || r->how < SP_CONST_KNOWN;
         if (!found || (def && last)) {}
         else if (r->how == SP_CONST_CLASS) v = sp_box_class((sp_Class){r->cls, NULL});
-        else if (r->how == SP_CONST_VALUE) v = t->read(row);
+        else if (r->how == SP_CONST_VALUE) v = t->value(row);
         else if (r->how == SP_CONST_KNOWN_CLASS) v = sp_box_class((sp_Class){r->cls, r->name});
       }
     }
