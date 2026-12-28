@@ -1334,31 +1334,19 @@ static void lr_climb(Compiler *c, LoadRecord *r, const int *up, unsigned char *k
     }
   }
 }
-/* Does a file's root reach the parent (par) of every node that has more than
-   one holder? Then that parent is the one to climb to of any node: one with a
-   single holder is reached through it or not at all. Read off the parents
-   alone, upward: a node of one holder is reached when the holder is, one of
-   several when the one par names is, and otherwise it is not told (0).
-   state: 1 reached, 2 not; stack: room for each node. */
-static int lr_parents_live(const NodeTable *nt, const int *par, unsigned char *state, int *stack, int n) {
-  const int *nref = nt->par_nref;
-  if (par != nt->par) return 0;
-  for (int f = 0; f < nt_nroots(nt); f++) {
-    int rt = nt_root(nt, f);
-    if (rt >= 0 && rt < n) state[rt] = 1;
-  }
-  for (int id = 0; id < n; id++) {
-    if (nref[id] < 2 || par[id] < 0) continue;
-    int s = 0, a = par[id];
-    while (!state[a] && par[a] >= 0) {
-      state[a] = 2;   /* (a ring of nodes nothing else holds ends here) */
-      stack[s++] = a;
-      a = par[a];
-    }
-    if (!state[a]) state[a] = 2;
-    int on = state[a] == 1;
-    while (s > 0) state[stack[--s]] = on ? 1 : 2;
-    if (!on) return 0;
+/* up[id], the parent to climb to from each node: the parent map's (par),
+   unless no file's root reaches that one and one reaches another holder. 0
+   where a root reaches several others: which one it is only the walk down
+   tells. */
+static int lr_parents_live(const NodeTable *nt, const int *par, int *up, int n) {
+  if (par != nt->par || n != nt->count) return 0;
+  int m;
+  const NtShared *s = nt_shared((NodeTable *)nt, &m);
+  memcpy(up, par, sizeof(int) * (size_t)n);
+  for (int i = 0; i < m; i++) {
+    if (s[i].high_live || s[i].live == -1) continue;
+    if (s[i].live == NT_SHARED_MANY) return 0;
+    up[s[i].node] = s[i].live;
   }
   return 1;
 }
@@ -1409,12 +1397,8 @@ static void elab_points_walk(Compiler *c, int reg) {
      the node through. */
   int *up = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
   unsigned char *live = sp_xcalloc((size_t)(n ? n : 1), 1);
-  if (lr_parents_live(nt, par, live, stack, n)) {
-    memcpy(up, par, sizeof(int) * (size_t)n);
-  }
-  else {
+  if (!lr_parents_live(nt, par, up, n)) {
     int sp = 0;
-    memset(live, 0, (size_t)n);
     for (int f = 0; f < nroots; f++) {
       int rt = nt_root(nt, f);
       if (rt >= 0 && rt < n && !live[rt]) { live[rt] = 1; up[rt] = par[rt]; stack[sp++] = rt; }

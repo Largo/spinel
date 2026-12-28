@@ -150,6 +150,8 @@ typedef struct { int node; int *files; int n; } LoadCands;
 
 enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
 
+typedef struct { int child, parent; } NtLink;
+
 #define NT_EDITED_MAX 4096
 typedef struct {
   LoadCands *load_cands; int nload_cands, cload_cands;
@@ -364,7 +366,21 @@ typedef struct {
      none), which the map counts once the node is made. */
   int *par, *par_nref, par_cap, par_ahead;
   int **par_old, npar_old, cpar_old;
+  /* The links that gave a node one more holder than its first, and the first
+     one with the second: every holder of a node of par_nref > 1 is here,
+     beside links since undone (nt_shared leaves them out). par_moves counts
+     the changes of the map. */
+  NtLink *par_more;
+  int npar_more, cpar_more;
+  unsigned long par_moves;
+  struct NtShare *share;   /* (what nt_shared answered last) */
 } NodeTable;
+
+/* A node more than one slot holds (par_nref > 1), by what holds it: the one
+   holder a file's root reaches (-1 none, NT_SHARED_MANY for several), the
+   lowest holder, and whether a root reaches the highest, the parent map's. */
+enum { NT_SHARED_MANY = -2 };
+typedef struct { int node, live, low, high_live; } NtShared;
 
 /* An index of the tree kept on the table it was made of: for each node, the
    class or module whose body holds it as a statement (or as the def a
@@ -881,6 +897,17 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with);
    of two holders lets go of replace it (the last three rebuild
    it at the next ask), and the next ask frees the one replaced. */
 const int *nt_parents(NodeTable *nt);
+/* The nodes held more than once, in node order, *n of them. With the parent
+   map it tells where a node stands in the tree a walk down from the roots
+   finds, without that walk: a desugaring leaves nodes no root reaches that
+   still hold a child of the tree. Good until the next edit. */
+const NtShared *nt_shared(NodeTable *nt, int *n);
+/* out[id], for each node, its parent as a walk down from the files' roots
+   finds it: the holder a root reaches, NT_SHARED_MANY where there are
+   several (which one is the walk's to tell), and of a node no root reaches
+   the highest holder, or the lowest (low). 0, with out not filled, unless
+   the roots are the table's ProgramNodes and no node holds one. */
+int nt_live_parents(NodeTable *nt, int low, int *out);
 /* Drop the nodes from `count` on, which nothing may hold. */
 void nt_truncate(NodeTable *nt, int count);
 /* Record target node id of a dropped constant path write (self-alias). */

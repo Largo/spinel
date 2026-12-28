@@ -649,6 +649,7 @@ static void par_drop(NodeTable *nt) {
   if (nt->par) par_retire(nt, nt->par);
   free(nt->par_nref);
   nt->par = nt->par_nref = NULL; nt->par_cap = 0; nt->par_ahead = 0;
+  nt->npar_more = 0; nt->par_moves++;
 }
 /* the map covers the nodes below count: a new node is a root no slot holds yet */
 static void par_cover(NodeTable *nt) {
@@ -668,11 +669,26 @@ static void par_cover(NodeTable *nt) {
   nt->par = p; nt->par_nref = r; nt->par_cap = cap;
 }
 static void nt_elab_touch(NodeTable *nt, int id);
+/* `parent` is one more holder of a node held already */
+static void par_more_add(NodeTable *nt, int child, int parent) {
+  if (nt->npar_more == nt->cpar_more) {
+    /* (the links undone since go first: a node held once has none here) */
+    int m = 0;
+    for (int i = 0; i < nt->npar_more; i++)
+      if (nt->par_nref[nt->par_more[i].child] > 1) nt->par_more[m++] = nt->par_more[i];
+    nt->npar_more = m;
+    if (2 * m >= nt->cpar_more) SP_VEC_ENSURE(nt->par_more, nt->cpar_more, nt->cpar_more + 1, 1024);
+  }
+  nt->par_more[nt->npar_more++] = (NtLink){ child, parent };
+}
 static void par_link(NodeTable *nt, int parent, int child) {
   if (child >= 0 && child < nt->elab_mark && parent >= nt->elab_mark) nt->elab_adopted = 1;
   if (!nt->par || child < 0) return;
   if (child >= nt->count) { if (!nt->par_ahead || child < nt->par_ahead) nt->par_ahead = child; return; }
-  nt->par_nref[child]++;
+  nt->par_moves++;
+  /* (the holder of a node held once is the one the map names) */
+  if (++nt->par_nref[child] == 2) par_more_add(nt, child, nt->par[child]);
+  if (nt->par_nref[child] > 1) par_more_add(nt, child, parent);
   if (nt->par[child] < parent) nt->par[child] = parent;
 }
 static int par_holds(const SpNode *nd, int child) {
@@ -686,6 +702,7 @@ static int par_holds(const SpNode *nd, int child) {
 /* parent's slot no longer holds child; called after the slot is written */
 static void par_unlink(NodeTable *nt, int parent, int child) {
   if (!nt->par || child < 0 || child >= nt->count) return;
+  nt->par_moves++;
   if (--nt->par_nref[child] <= 0) { nt->par_nref[child] = 0; nt->par[child] = -1; return; }
   /* (another node holds it too, and which is the highest is not kept: the rebuild finds it) */
   if (nt->par[child] == parent && !par_holds(&nt->nodes[parent], child)) par_drop(nt);
@@ -699,10 +716,7 @@ static void par_node(NodeTable *nt, int id) {
   for (int j = 0; j < nd->na; j++) for (int e = 0; e < nd->a[j].n; e++) par_link(nt, id, nd->a[j].ids[e]);
 }
 
-const int *nt_parents(NodeTable *nt) {
-  for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
-  nt->npar_old = 0;
-  if (nt->par) return nt->par;
+static void par_build(NodeTable *nt) {
   int cap = nt->count;
   nt->par = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
   nt->par_nref = sp_xmalloc(sizeof(int) * ((size_t)cap + 1));
@@ -712,7 +726,124 @@ const int *nt_parents(NodeTable *nt) {
     NT_WORK();   /* (a rebuilt map is a walk of the table, which the scale test counts) */
     par_node(nt, id);
   }
+}
+const int *nt_parents(NodeTable *nt) {
+  for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
+  nt->npar_old = 0;
+  if (!nt->par) par_build(nt);
   return nt->par;
+}
+
+/* nt_shared's answer, for the links and the roots it was made of, and its
+   scratch: where the climb from each node ends (end[id], when seen[id] is
+   the climb's gen) */
+struct NtShare {
+  NtShared *v;
+  int n, cap;
+  unsigned long moves;
+  int *roots, nroots;
+  int *end;
+  unsigned *seen, gen;
+  int scap;
+};
+static int nt_link_cmp(const void *a, const void *b) {
+  const NtLink *x = a, *y = b;
+  if (x->child != y->child) return (x->child > y->child) - (x->child < y->child);
+  return (x->parent > y->parent) - (x->parent < y->parent);
+}
+/* The end of the climb from node a up the single holders: SHARE_ROOT a
+   file's root, SHARE_NONE no root, else the index of the node held more
+   than once it comes to */
+enum { SHARE_ROOT = -1, SHARE_NONE = -2 };
+static int share_climb(const NodeTable *nt, struct NtShare *sh, int a) {
+  int e = SHARE_NONE, len = 0;
+  for (int p = a; p >= 0; p = nt->par[p], len++) {
+    if (sh->seen[p] == sh->gen) { e = sh->end[p]; break; }
+    sh->seen[p] = sh->gen; sh->end[p] = SHARE_NONE;   /* (a ring of nodes ends the climb here) */
+  }
+  for (int p = a; len > 0; p = nt->par[p], len--) sh->end[p] = e;
+  return e;
+}
+const NtShared *nt_shared(NodeTable *nt, int *n) {
+  if (!nt->share) nt->share = sp_xcalloc(1, sizeof *nt->share);
+  struct NtShare *sh = nt->share;
+  /* (the maps a caller may still read stay: nt_parents frees them) */
+  if (!nt->par) par_build(nt);
+  int nroots = nt_nroots(nt), same = sh->roots && sh->moves == nt->par_moves && sh->nroots == nroots;
+  for (int f = 0; f < nroots && same; f++) same = sh->roots[f] == nt_root(nt, f);
+  *n = sh->n;
+  if (same) return sh->v;
+  sh->roots = sp_xrealloc(sh->roots, sizeof(int) * (size_t)(nroots + 1));
+  if (nt->count > sh->scap) {
+    sh->end = sp_xrealloc(sh->end, sizeof(int) * (size_t)nt->par_cap);
+    sh->seen = sp_xrealloc(sh->seen, sizeof(unsigned) * (size_t)nt->par_cap);
+    memset(sh->seen + sh->scap, 0, sizeof(unsigned) * (size_t)(nt->par_cap - sh->scap));
+    sh->scap = nt->par_cap;
+  }
+  if (++sh->gen == 0) { memset(sh->seen, 0, sizeof(unsigned) * (size_t)sh->scap); sh->gen = 1; }
+  /* the links that stand, by the node held */
+  NtLink *l = nt->par_more;
+  int m = 0;
+  for (int i = 0; i < nt->npar_more; i++) {
+    NT_WORK();
+    if (nt->par_nref[l[i].child] > 1 && par_holds(&nt->nodes[l[i].parent], l[i].child)) l[m++] = l[i];
+  }
+  if (m) qsort(l, (size_t)m, sizeof *l, nt_link_cmp);
+  int nl = 0;
+  sh->n = 0;
+  for (int i = 0; i < m; i++) {
+    if (nl && !nt_link_cmp(&l[i], &l[nl - 1])) continue;
+    if (!nl || l[i].child != l[nl - 1].child) {
+      SP_VEC_ENSURE(sh->v, sh->cap, sh->n + 1, 256);
+      sh->v[sh->n] = (NtShared){ l[i].child, -1, l[i].parent, 0 };
+      sh->seen[l[i].child] = sh->gen; sh->end[l[i].child] = sh->n++;
+    }
+    l[nl++] = l[i];
+  }
+  nt->npar_more = nl;
+  for (int f = 0; f < nroots; f++) {
+    int r = sh->roots[f] = nt_root(nt, f);
+    if (r < 0 || r >= nt->count) continue;
+    if (sh->seen[r] == sh->gen) sh->v[sh->end[r]].high_live = 1;
+    sh->seen[r] = sh->gen; sh->end[r] = SHARE_ROOT;
+  }
+  /* high_live: whether a root reaches the node itself, until all are known */
+  int *up = sp_xmalloc(sizeof(int) * (size_t)(nl + 1));
+  for (int i = 0; i < nl; i++) up[i] = share_climb(nt, sh, l[i].parent);
+#define SHARE_LIVE(e) ((e) == SHARE_ROOT || ((e) >= 0 && sh->v[e].high_live))
+  for (int again = 1; again; ) {
+    again = 0;
+    for (int i = 0, k = -1; i < nl; i++) {
+      if (!i || l[i].child != l[i - 1].child) k++;
+      if (!sh->v[k].high_live && SHARE_LIVE(up[i])) sh->v[k].high_live = again = 1;
+    }
+  }
+  int *on = sp_xmalloc(sizeof(int) * (size_t)(nl + 1));
+  for (int i = 0; i < nl; i++) on[i] = SHARE_LIVE(up[i]);
+#undef SHARE_LIVE
+  for (int i = 0, k = -1; i < nl; i++) {
+    if (!i || l[i].child != l[i - 1].child) k++;
+    NtShared *s = &sh->v[k];
+    if (on[i]) s->live = s->live == -1 ? l[i].parent : NT_SHARED_MANY;
+    s->high_live = on[i];   /* (the links are in order: the last is the highest) */
+  }
+  free(up); free(on);
+  sh->nroots = nroots; sh->moves = nt->par_moves;
+  *n = sh->n;
+  return sh->v;
+}
+int nt_live_parents(NodeTable *nt, int low, int *out) {
+  int n;
+  const NtShared *s = nt_shared(nt, &n);
+  const struct NtShare *sh = nt->share;
+  for (int f = 0; f < sh->nroots; f++) if (nt_kind(nt, sh->roots[f]) != NK_ProgramNode) return 0;
+  NT_FOREACH_KIND(nt, NK_ProgramNode, p)   /* (a climb that comes to a root marks it so; one no node holds is a root then) */
+    if (nt->par_nref[p] || p >= sh->scap || sh->seen[p] != sh->gen || sh->end[p] != SHARE_ROOT) return 0;
+  if (nt->count) memcpy(out, nt->par, sizeof(int) * (size_t)nt->count);
+  for (int i = 0; i < n; i++)
+    if (s[i].live != -1) out[s[i].node] = s[i].live;
+    else if (low) out[s[i].node] = s[i].low;
+  return 1;
 }
 
 static int par_int_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
@@ -741,6 +872,7 @@ static void par_relist(NodeTable *nt, int id, const int *was, int wn, const int 
     for (; b > a; b--) par_link(nt, id, v);
     /* (one the list still holds keeps id as a parent; one it lost is kept in o's front, asked once the counts are settled) */
     if (a > b && v >= 0 && v < nt->count) {
+      nt->par_moves++;
       if (b) nt->par_nref[v] -= a - b;
       else { nt->par_nref[v] -= a - 1; o[nlost++] = v; }
     }
@@ -2248,7 +2380,8 @@ void nt_free(NodeTable *nt) {
   free(nt->load_cands);
   free(nt->aux);
   free(nt->counts);
-  free(nt->par); free(nt->par_nref);
+  free(nt->par); free(nt->par_nref); free(nt->par_more);
+  if (nt->share) { free(nt->share->v); free(nt->share->roots); free(nt->share->end); free(nt->share->seen); free(nt->share); }
   for (int i = 0; i < nt->npar_old; i++) free(nt->par_old[i]);
   free(nt->par_old);
   if (nt->holders) { free(nt->holders->par); free(nt->holders->stamp); free(nt->holders); }
@@ -2521,6 +2654,7 @@ static void par_trade(NodeTable *nt, int a, int b) {
       ids[s][n[s]++] = ch;
     }
   }
+  nt->par_moves++;
   for (int s = 0; s < 2; s++) for (int k = 0; k < n[s]; k++) nt->par[ids[s][k]] = s ? a : b;
 }
 void nt_swap_nodes(NodeTable *nt, int a, int b) {

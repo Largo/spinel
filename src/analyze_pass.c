@@ -28421,6 +28421,23 @@ static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
       nt_ref(nt, p, "predicate") == n) return 0;
   return !(pk == NK_AndNode && nt_ref(nt, p, "left") == n);
 }
+/* parent[id] by the walk itself, where the holders alone do not tell it */
+static void bsi_walk_parents(const NodeTable *nt, int *parent) {
+  int n = nt->count, sp = 0, ch;
+  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  for (int id = 0; id < n; id++) parent[id] = -1;
+  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
+    if (nt_root(nt, r) >= 0 && nt_root(nt, r) < n) stack[sp++] = nt_root(nt, r);
+  while (sp > 0) {
+    int id = stack[--sp];
+    for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+      if (ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) { parent[ch] = id; stack[sp++] = ch; }
+  }
+  free(stack);
+  for (int id = 0; id < n; id++)
+    for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+      if (ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) parent[ch] = id;
+}
 static void bsi_kept_mark(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count, ns = c->nscopes;
@@ -28467,44 +28484,19 @@ static void bsi_kept_mark(Compiler *c) {
      module's method is copied into each includer, one scope per copy */
   int *def_first = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int *def_next = sp_xmalloc(sizeof(int) * (size_t)(ns + 1));
-  for (int id = 0; id < n; id++) { parent[id] = -1; def_first[id] = -1; }
-  /* the walk down from the root settles every node the program reaches, so
+  for (int id = 0; id < n; id++) def_first[id] = -1;
+  /* the parents the walk down from the roots gives the nodes it reaches, so
      an orphan a desugar left behind -- the ParenthesesNode a repointed
      receiver hangs off still holds the same child (#5272) -- cannot claim a
-     child the tree already gave a parent. A scan of the rest then reaches
-     what hangs off no root: a module's method is copied into each includer,
-     and the copy's own `&block` reads are read here too, so leaving them
-     without a parent would call every one of them kept. */
-  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  int sp = 0;
-  for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-    if (nt_root(nt, r) >= 0 && nt_root(nt, r) < n) stack[sp++] = nt_root(nt, r);
-  while (sp > 0) {
-    int id = stack[--sp];
-    int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-    for (int j = 0; j < nr; j++) {
-      int ch = nt_ref_at(nt, id, j);
-      if (ch >= 0 && ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) { parent[ch] = id; stack[sp++] = ch; }
-    }
-    for (int j = 0; j < na; j++) {
-      int an = 0; const int *av = nt_arr_at(nt, id, j, &an);
-      for (int k = 0; k < an; k++)
-        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && nt_kind(nt, av[k]) != NK_ProgramNode) { parent[av[k]] = id; stack[sp++] = av[k]; }
-    }
-  }
-  free(stack);
-  for (int id = 0; id < n; id++) {
-    int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-    for (int j = 0; j < nr; j++) {
-      int ch = nt_ref_at(nt, id, j);
-      if (ch >= 0 && ch < n && parent[ch] < 0 && nt_kind(nt, ch) != NK_ProgramNode) parent[ch] = id;
-    }
-    for (int j = 0; j < na; j++) {
-      int an = 0; const int *av = nt_arr_at(nt, id, j, &an);
-      for (int k = 0; k < an; k++)
-        if (av[k] >= 0 && av[k] < n && parent[av[k]] < 0 && nt_kind(nt, av[k]) != NK_ProgramNode) parent[av[k]] = id;
-    }
-  }
+     child the tree gave another. A node that hangs off no root has the
+     first holder in node order: a module's method is copied into each
+     includer, and the copy's own `&block` reads are read here too, so
+     leaving them without a parent would call every one of them kept. */
+  int told = nt_live_parents((NodeTable *)nt, 1, parent);
+  for (int ri = 0; ri < nreads && told; ri++)
+    for (int q = reads[ri], hops = 0; q >= 0 && hops < 4100; q = parent[q], hops++)
+      if (parent[q] == NT_SHARED_MANY) { told = 0; break; }
+  if (!told) bsi_walk_parents(nt, parent);
   for (int si = 1; si < ns; si++) {
     int d = c->scopes[si].def_node;
     def_next[si] = -1;
