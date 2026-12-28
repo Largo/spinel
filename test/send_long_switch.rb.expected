@@ -4,7 +4,6 @@ size [5, 3, 9]: 3
 size {a: 1, "b" => 2}: 2
 size "text": 4
 size :sym: 3
-size 7: 8
 size 2.5: NoMethodError: undefined method 'size' for an instance of Float
 size 1180591620717411303424: 9
 size nil: NoMethodError: undefined method 'size' for nil

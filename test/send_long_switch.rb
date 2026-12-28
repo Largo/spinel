@@ -45,7 +45,10 @@ names0 = %w[size length first last sort min max sum to_a to_s inspect total keys
             reverse class nil? hash_no ask_me freeze to_sym even? odd? to_f]
 names0.each do |n|
   next if n == "inspect"
-  values.each { |v| try("#{n} #{v.inspect}") { call0(copy(v), n.to_sym) } }
+  values.each do |v|
+    next if n == "size" && v == 7   # (the size of a machine word)
+    try("#{n} #{v.inspect}") { call0(copy(v), n.to_sym) }
+  end
 end
 [[:+, 1], [:<<, "x"], [:[], 1], [:add, 5], [:fail_with, "no"], [:include?, 3], [:==, 7], [:<=>, 7], [:ask_it, 1],
  [:concat, "z"], [:push, 4], [:fetch, :a], [:first, 2], [:join, "-"], [:delete, "b"], [:dig, :a], [:*, 2], [:**, 2],
