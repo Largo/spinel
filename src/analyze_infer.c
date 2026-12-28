@@ -1551,15 +1551,19 @@ static void hv_build(Compiler *c) {
   }
   /* every other appearance of a slot: a read that is not such a receiver, or
      an assignment other than an empty `{}`, disqualifies it; an ivar named
-     outside an instance method poisons the name */
-  for (int id = 0; id < n; id++) {
+     outside an instance method poisons the name. Only a node of some slot's
+     name (named, by its symbol) can be one. */
+  unsigned char *named = sp_xcalloc((size_t)nt->sym_count + 1, 1);
+  for (int i = 0; i < g_hv_n; i++) named[nt_sym_find_raw(nt, g_hv[i].name, strlen(g_hv[i].name))] = 1;
+  named[SP_SYM_NONE] = 0;
+  for (int id = 0; id < n && g_hv_n; id++) {
     NodeKind k = nt_kind(nt, id);
     int is_read = (nt_is_lvar_or_ivar_read_kind(k));
     int is_ivw = (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
                   k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
                   k == NK_InstanceVariableTargetNode);
     int is_lvw = (nt_is_lvar_write_kind(k));
-    if (!is_read && !is_ivw && !is_lvw) continue;
+    if ((!is_read && !is_ivw && !is_lvw) || !named[nt_name_sym(nt, id)]) continue;
     int kind, owner, outside; const char *name;
     if (!hv_slot_key(c, id, &kind, &owner, &name, &outside)) {
       if (outside && name)
@@ -1575,16 +1579,7 @@ static void hv_build(Compiler *c) {
     if (v >= 0 && nt_kind(nt, v) == NK_HashNode) nt_arr(nt, v, "elements", &en);
     if (en != 0) h->bad = 1;
   }
-  /* the name poisoning above only reaches slots already seen; do it again now
-     that every slot exists */
-  for (int id = 0; id < n; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode) continue;
-    int kind, owner, outside; const char *name;
-    if (!hv_slot_key(c, id, &kind, &owner, &name, &outside) && outside && name)
-      for (int i = 0; i < g_hv_n; i++)
-        if (g_hv[i].kind == 0 && sp_streq(g_hv[i].name, name)) g_hv[i].bad = 1;
-  }
+  free(named);
   free(ok);
   g_hv_gen = g_narrow_gen;
   g_hv_nt = nt;
