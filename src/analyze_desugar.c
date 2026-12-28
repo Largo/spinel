@@ -11564,8 +11564,6 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
     if (bn && is_line_read(nm) && sp_streq(bn, "Kernel") && (argc > 0 || comp_gets_reads_last(c))) continue;
-    /* (nor Kernel.load of a value, which no program runs: it refused Marshal's) */
-    if (bn && sp_streq(nm, "load") && sp_streq(bn, "Kernel")) continue;
     /* (nor one the program gives that class method, where the dispatch runs the program's: a Class value's, Complex's
        makers by `extend`, and one whose arm would refuse the keywords) */
     int own_k = bn ? comp_builtin_class_named(c, bn) : -1;
