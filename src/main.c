@@ -378,6 +378,13 @@ static int refuse_log_overwrite(const char *path) {
    6.6 GB for its largest part of 20 */
 #define SPLIT_ONE_JOB_BYTES (128L << 20)
 #define SPLIT_ONE_JOB_PART (20L << 20)
+/* The parts of an unasked split, for each compile that runs at once: cc's time
+   for a part does not follow the part's size (one function of a few 100 KB
+   takes as long as some MB of small ones), so with one part a core the other
+   cores wait for the slowest. Each part reads the shared header again, which
+   takes a few tenths of a second, so none is cut smaller than SPLIT_PART_MIN. */
+#define SPLIT_PARTS_PER_JOB 3
+#define SPLIT_PART_MIN (512L << 10)
 /* what cc is allowed for when it compiles a part of about that size: gcc -O2
    took under 700 MB for one, and grows with the part */
 #define SPLIT_PART_MEMORY (768LL << 20)
@@ -416,10 +423,18 @@ static int split_auto_jobs(void) {
 
 /* --split-parts=M: the parts the split cuts, apart from the compiles that
    run at once (--jobs); 0 or below --jobs is --jobs, except in a split
-   nobody asked for, whose parts stay near SPLIT_AUTO_BYTES. More parts than slots
+   nobody asked for (split_auto_parts). More parts than slots
    go through the slots as a queue, the biggest first, so the slowest part
    does not run alone at the end of the build (#10325). */
 static int g_split_parts = 0;
+/* the parts of a split nobody asked for: none much over SPLIT_AUTO_BYTES,
+   and enough of them to keep all of `jobs` compiles busy to the end */
+static int split_auto_parts(off_t bytes, int jobs) {
+  int most = (int)(bytes / SPLIT_PART_MIN), least = (int)(bytes / SPLIT_AUTO_BYTES);
+  int parts = jobs * SPLIT_PARTS_PER_JOB;
+  if (parts > most) parts = most;
+  return parts > least ? parts : least;
+}
 
 /* the order to start parts in: by preprocessed size, biggest first (ties
    keep the part order) */
@@ -646,8 +661,9 @@ static void usage(void) {
     "              module, as many at once as cores and memory allow; --jobs=1\n"
     "              only one of 128 MB or more, its parts one after another)\n"
     "  --split-parts=M  With a split: cut M parts and compile them N at a time,\n"
-    "              the biggest first (default: M = N; parts of about 4 MB when\n"
-    "              --jobs is not given, of about 20 MB with --jobs=1)\n"
+    "              the biggest first (default: M = N; three times that, and parts\n"
+    "              of 4 MB at most, when --jobs is not given; of about 20 MB with\n"
+    "              --jobs=1)\n"
     "  --incremental  Development build: compile the C in units, reuse the cached\n"
     "              objects of units whose text did not change (not with -S, --emit-*)\n"
     "  --unit-bytes=N[K|M]  With --incremental: the target size of one unit\n"
@@ -1165,7 +1181,7 @@ static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, 
     cc_jobs = 1;
     if (!target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_AUTO_BYTES) {
       cc_jobs = split_auto_jobs();
-      if (!g_split_parts) g_split_parts = (int)(cst.st_size / SPLIT_AUTO_BYTES);
+      if (!g_split_parts) g_split_parts = split_auto_parts(cst.st_size, cc_jobs);
     }
   }
   else if (one_job && !g_split_parts && !target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_ONE_JOB_BYTES)
