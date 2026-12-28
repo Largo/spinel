@@ -24,3 +24,6 @@ a,b
 ext of F
 pre of G
 [:LIMIT]
+[:first_one, :own_one, :second_one]
+[:first_one, :own_one, :second_one]
+[:ahead, :behind]

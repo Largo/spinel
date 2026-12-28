@@ -4011,7 +4011,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
     ci = const_node_class_index(c, recv);
     if (!priv) return 1;
   } else {
-    ci = class_body_self_ci(c, recv);
+    /* (`Outer::Inner.singleton_methods`: a class or module of the program's by its path) */
+    ci = nt_kind(nt, recv) == NK_ConstantPathNode ? class_recv_static_ci(c, recv) : class_body_self_ci(c, recv);
     if (ci < 0 || !class_method_list_listable(c, ci, name)) return 0;
   }
   return !priv || (ci >= 0 && !comp_class_is_module(c, &c->classes[ci]));
@@ -12312,7 +12313,13 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
              the method's own tail it keeps the first site's type, as a bare
              yield tail does: each inlined site returns its own value */
           if (yield_value_diverges(c, emi) && !node_is_scope_tail(c, emi, id)) { *out = TY_POLY; return 1; }
+          /* (a method no site splices keeps its one body, which runs every site's block, a boxed receiver's too, as
+             `b.call` does there: yvt_poly_join) */
+          int join = !encl->yields;
+          int sv_ua = c->an.yvt_unify_all, sv_pj = c->an.yvt_poly_join;
+          if (join) c->an.yvt_unify_all = c->an.yvt_poly_join = 1;
           TyKind ft = yield_value_type(c, emi);
+          c->an.yvt_unify_all = sv_ua; c->an.yvt_poly_join = sv_pj;
           if (!ty_is_unknown_or_void(ft)) { *out = ft; return 1; }
         }
         /* The forwarded block's value isn't statically pinned here (its call

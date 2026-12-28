@@ -83,3 +83,37 @@ class G
 end
 puts G.from_pre
 puts Common.constants.inspect
+
+# a class's own list holds them, as methods of its singleton
+module Listed
+  def self.included(base)
+    def base.first_one = 1
+    def base.second_one = 2
+  end
+end
+
+class HasList
+  include Listed
+  def self.own_one = 3
+end
+
+p HasList.singleton_methods(false).sort
+p HasList.methods(false).sort
+
+# a module the hook extends first stands behind them
+module Behind
+  def labels = [:behind]
+end
+
+module Ahead
+  def self.included(base)
+    base.extend(Behind)
+    def base.labels = [:ahead] + super
+  end
+end
+
+class Stacked
+  include Ahead
+end
+
+p Stacked.labels

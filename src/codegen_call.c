@@ -28745,7 +28745,9 @@ static int emit_cvb_arm_gap(Compiler *c, int id, Buf *b) {
   warn_unrouted_call(c, id, what);
   Repr r = repr_of(c, id);
   int boxed = !(is_scalar_ret(r.as_ty) && r.as_ty != TY_UNKNOWN) || r.kind == RK_BOXED;
-  buf_printf(b, "%ssp_raise_unrouted(\"NotImplementedError\", \"spinel: %s is not supported\")", boxed ? "" : "(", what);
+  buf_printf(b, "%ssp_raise_unrouted(\"NotImplementedError\", ({ ", boxed ? "" : "(");
+  emit_raise_operands(c, id, 0, 0, b);   /* (the arguments run ahead of the raise, as ahead of the method) */
+  buf_printf(b, "\"spinel: %s is not supported\"; }))", what);
   if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, r.as_ty));
   return 1;
 }

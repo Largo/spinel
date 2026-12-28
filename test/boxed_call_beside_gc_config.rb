@@ -19,6 +19,7 @@ puts pair(Visitor.new).size, pair(Plain.new)[1]
     r = x.config
     puts r.class
   rescue NotImplementedError, NoMethodError
+    raise unless x == GC
     puts "Hash"
   end
 end
@@ -40,3 +41,17 @@ v = Visitor.new
 p regroup(v, [1, 2])
 h = { v: v, m: Process, n: 3 }
 p regroup(h[:v], [3])
+
+# the arguments run ahead of what the builtin arm raises
+class Teller
+  def config(x) = puts("told #{x.inspect}")
+end
+
+def told(x)
+  x.config((puts "argument"; nil))
+rescue NotImplementedError, NoMethodError, ArgumentError
+  raise unless x == GC
+  puts "refused"
+end
+told(Teller.new)
+told(GC)
