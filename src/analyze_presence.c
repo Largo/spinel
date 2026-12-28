@@ -585,6 +585,8 @@ static int ivs_unmarked_write(Compiler *c, int k, const char *ivn) {
    or of kind 0 that an observation in initialize or a removal can
    contradict. */
 static int ivs_tracked(Compiler *c, int cid, const char *ivn, int *memo, int *bmemo) {
+  /* no reflection shows one of the compiler's own: only a `defined?(@x)` reads whether it is set */
+  if (ivar_compiler_private(ivn) && !(comp_pres_flags(c, ivn) & PRES_ASKED)) return 0;
   int fam = c->classes[cid].presence_family;
   int seen = 0, needs = 0, set0 = 0, unmarked = 0;
   /* the base kinds of the members, and whether one is observed; only then
@@ -827,15 +829,16 @@ static int ivs_order_family(Compiler *c, int fam) {
     ClassInfo *ki = &c->classes[k];
     if (ki->presence_family != fam) continue;
     ok &= !ki->is_value_type;
-    int late = 0;
+    int late = 0, shown = 0;
     for (int j = 0; j < ki->nivars; j++) {
       if (!comp_ivar_on(ki, j, IVS_INST)) continue;
+      shown += !ivar_compiler_private(ki->ivars[j]);   /* (no listing shows the compiler's own) */
       ok &= !ivs_unmarked_write(c, k, ki->ivars[j]);
       late |= ivs_kind(c, k, ki->ivars[j]) != 0;
     }
     /* an object whose ivars all initialize assigns, unconditionally and
        first, in one order, has its class's; one with a single ivar has no order */
-    if (comp_inst_ivar_count(ki) > 1)
+    if (shown > 1)
       need |= ki->is_struct || ki->is_data || (ivs_noinit(c, k) && c->pres.noinit[k] == 2) ? late : !ivs_order_proven(c, k);
   }
   int ans = !need ? IVAR_ORD_NONE : ok ? IVAR_ORD_RANKS : IVAR_ORD_REFUSED;

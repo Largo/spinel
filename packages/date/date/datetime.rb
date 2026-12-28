@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+# spinel: private-ivars
 
 class DateTime < Date
 
@@ -78,7 +79,7 @@ class DateTime < Date
   # Returns the hour in range (0..23):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).hour # => 4
-  attr_reader :hour
+  def hour = @hour
 
   # call-seq:
   #   min -> integer
@@ -86,7 +87,7 @@ class DateTime < Date
   # Returns the minute in range (0..59):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).min # => 5
-  attr_reader :min
+  def min = @min
   def minute = @min
 
   # call-seq:
@@ -95,7 +96,7 @@ class DateTime < Date
   # Returns the second in range (0..59):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).sec # => 6
-  attr_reader :sec
+  def sec = @sec
   def second = @sec
 
   # call-seq:
@@ -105,7 +106,7 @@ class DateTime < Date
   # (Rational(0, 1)...Rational(1, 1)):
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6.5).sec_fraction # => (1/2)
-  attr_reader :sec_fraction
+  def sec_fraction = @sec_fraction
   alias second_fraction sec_fraction
 
   # call-seq:

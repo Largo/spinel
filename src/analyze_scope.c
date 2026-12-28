@@ -20796,7 +20796,8 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           if (self_recv) hit = k == scid || (jside == IVS_INST && ivar_name_sub_reach(c, k, scid));
           else if (ty_is_object(rt)) hit = k == ty_object_class(rt) || ivar_name_sub_reach(c, k, ty_object_class(rt));
           else if (rt == TY_EXCEPTION) hit = !exc_class_defines(c, id, "instance_variable_set") && class_is_exc_subclass(c, k);
-          else if (rt == TY_POLY) hit = poly_ivar_set_class(c, k) && poly_ivar_set_reaches(c, id, k);
+          /* (a native class has no ivar slots: its instances keep them all in the object's table) */
+          else if (rt == TY_POLY) hit = (poly_ivar_set_class(c, k) || c->classes[k].is_native_class) && poly_ivar_set_reaches(c, id, k);
           else hit = 0;
           if (!hit || k >= c->nclasses) continue;
           ClassInfo *ck = &c->classes[k];
@@ -20805,7 +20806,8 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           if (!ck->computed_ivar_set) { ck->computed_ivar_set = 1; changed = 1; }
           for (int iv = ck->is_struct ? ck->nmembers : 0; iv < ck->nivars; iv++) {
             const char *fn = ck->ivars[iv];
-            if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, jside)) continue;
+            /* (the compiler's own, ivar_compiler_private: no name a call computes is its) */
+            if (!fn || fn[0] != '@' || ivar_compiler_private(fn) || !comp_ivar_on(ck, iv, jside)) continue;
             if (vt == TY_NIL) nil_write_note(writes, k, fn);
             else if (!class_ivar_pinned(ck, fn)) {
               TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
@@ -20826,7 +20828,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           any = 1;
           for (int iv = 0; iv < ck->nivars; iv++) {
             const char *fn = ck->ivars[iv];
-            if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+            if (!fn || fn[0] != '@' || ivar_compiler_private(fn) || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
             if (vt == TY_NIL) nil_write_note(writes, k, fn);
             else if (!class_ivar_pinned(ck, fn)) {
               TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);

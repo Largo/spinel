@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+# spinel: private-ivars
 
 # Timezone name => UTC offset (seconds) mapping table, lazily initialized on
 # first lookup from a compact string table (from ext/date/zonetab.list).
