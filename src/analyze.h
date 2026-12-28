@@ -1989,6 +1989,7 @@ int enum_unrename(NodeTable *nt, int id);
 void infer_memo_boundary(void);
 void infer_memo_forget_since(unsigned long at);
 /* before and after a pass puts scopes' versions back (analyze_infer.c) */
+void infer_memo_list_made(int on);
 void infer_memo_drop_moved(unsigned long at);
 void infer_memo_vers_back(unsigned long at);
 /* A pure read of the settled analysis (repr_of) asks its questions between

@@ -11828,6 +11828,8 @@ int ext_scope_host_callable(Compiler *c, int si) {
 
 void analyze_util_caches_free(const Compiler *c) {
   if (!c) return;
+  free(g_cg_reopens.k);
+  memset(&g_cg_reopens, 0, sizeof g_cg_reopens);
   if (g_cn_nt == c->nt) {
     anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
     free(g_cn_first); free(g_cn_next); free(g_cn_last);

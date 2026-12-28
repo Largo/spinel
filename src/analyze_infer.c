@@ -485,10 +485,16 @@ void infer_memo_boundary(void) {
    then no longer tell what it derived off the reset state, at edit count
    `at` or later, from what it derived after. Before it does, drop the kept
    answers of the first kind: an owner of theirs was written after they
-   began. One whose owners were not read what the pass leaves. */
+   began. One whose owners were not read what the pass leaves. Only answers
+   kept from `at` on are asked, which are listed from there
+   (infer_memo_list_made). */
+static struct { int on, n, cap, *id; } g_imemo_made;
+void infer_memo_list_made(int on) { g_imemo_made.on = on; g_imemo_made.n = 0; }
 void infer_memo_drop_moved(unsigned long at) {
-  for (int id = 0; id < g_imemo_cap; id++)
-    if (g_imemo_stamp[id] && g_imemo_deps[id].at >= at && !imemo_deps_hold(id)) g_imemo_stamp[id] = 0;
+  for (int i = 0; i < g_imemo_made.n; i++) {
+    int id = g_imemo_made.id[i];
+    if (g_imemo_deps[id].at >= at && !imemo_deps_hold(id)) g_imemo_stamp[id] = 0;
+  }
 }
 /* ...and after: what is kept of the versions themselves is read again */
 static void table_lv_forget_since(unsigned long at);
@@ -18679,6 +18685,12 @@ __attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
   free(links);
 }
 
+/* The scope of a node that an edit names moves (not noted as an owner of the
+   answer being inferred: nothing is read here). */
+static void imemo_edit_touch(Compiler *c, int id) {
+  int si = id < c->node_cap && c->nscope ? c->nscope[id] : 0;
+  comp_touch_scope(si >= 0 && si < c->nscopes ? si : 0);
+}
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
@@ -18715,8 +18727,10 @@ TyKind infer_type(Compiler *c, int id) {
      reads through a lookup, and moving every owner for each edit ended
      every kept answer, most of a large program's misses. A node appended
      since the last look was in no answer, nor is a tree a probe took apart
-     and put back; an edit past the list, of a node in no scope or from
-     outside the table moves every owner as before. */
+     and put back; but an answer may have asked what holds its node, so the
+     nodes there before that an appended one holds (`x`, made `x.to_s`) count
+     as edited. An edit past the list or from outside the table moves every
+     owner. */
   static unsigned long nt_seen;
   static int nt_seen_count;
   NodeTable *ent = (NodeTable *)c->nt;
@@ -18731,11 +18745,12 @@ TyKind infer_type(Compiler *c, int id) {
     if (!g_cver.transient) g_imemo_edit_ver = ++comp_ty_edits;
     int every = g_cver.transient || ent->edited_over;
     for (int i = 0; i < ent->nedited && !every; i++) {
-      int x = ent->edited[i];
-      if (x >= nt_seen_count) continue;
-      Scope *sc = comp_scope_of(c, x);
-      if (!sc) every = 1;
-      else comp_touch_scope((int)(sc - c->scopes));
+      int x = ent->edited[i], ch;
+      if (x >= ent->count) continue;
+      if (x < nt_seen_count) { imemo_edit_touch(c, x); continue; }
+      NtChildIter it = nt_children(ent, x);
+      while (nt_child_next(ent, &it, &ch))
+        if (ch < nt_seen_count) imemo_edit_touch(c, ch);
     }
     if (every) comp_touch_global_r(2);
     g_cver.transient = 0;
@@ -18818,17 +18833,6 @@ TyKind infer_type(Compiler *c, int id) {
 #endif
   TyKind t = infer_uncached(c, id);
   g_infer_depth--;
-  ImemoRec rec = { -1, {0} };
-  if (rec_i >= 0) {
-    rec = g_imemo_rec[rec_i];
-    g_imemo_rec_n = rec_i;
-    imemo_dep_on = g_imemo_rec_n > 0;
-    /* the owners join the asker's */
-    if (g_imemo_rec_n > 0) {
-      ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
-      if (rec.n < 0) up->n = -1; else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
-    }
-  }
   /* --int-overflow=promote: a Rational is held boxed, where one whose terms
      leave sp_int goes on as a big Rational (sp_poly_rat_op), as an Integer
      goes on as a Bignum */
@@ -18846,6 +18850,18 @@ TyKind infer_type(Compiler *c, int id) {
         (op == 3 && comp_ty_arysub_array(c, t))) {
       t = comp_ary_kind(c, ty_object_class(t));
       an_ary_viewed_mark(c, id);
+    }
+  }
+  /* (the record ends here: what the answer is read as, above, is read off the tables too) */
+  ImemoRec rec = { -1, {0} };
+  if (rec_i >= 0) {
+    rec = g_imemo_rec[rec_i];
+    g_imemo_rec_n = rec_i;
+    imemo_dep_on = g_imemo_rec_n > 0;
+    /* the owners join the asker's */
+    if (g_imemo_rec_n > 0) {
+      ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
+      if (rec.n < 0) up->n = -1; else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
     }
   }
   mtab_pop(c, mt_was);
@@ -18905,6 +18921,7 @@ TyKind infer_type(Compiler *c, int id) {
   if (memo_ok) {
     if (id >= g_imemo_cap) {
       int ncap = c->nt->count > id + 1 ? c->nt->count : id + 1;
+      if (g_imemo_cap) ncap += ncap / 8;   /* (the table grows a node at a time between two asks) */
       unsigned *nstamp = sp_xrealloc(g_imemo_stamp, sizeof(unsigned) * (size_t)ncap);
       TyKind *nval = sp_xrealloc(g_imemo_val, sizeof(TyKind) * (size_t)ncap);
       ImemoDeps *ndeps = sp_xrealloc(g_imemo_deps, sizeof(ImemoDeps) * (size_t)ncap);
@@ -18921,6 +18938,10 @@ TyKind infer_type(Compiler *c, int id) {
     }
     g_imemo_stamp[id] = g_imemo_gen;
     g_imemo_val[id] = t;
+    if (g_imemo_made.on) {
+      SP_VEC_ENSURE(g_imemo_made.id, g_imemo_made.cap, g_imemo_made.n + 1, 1024);
+      g_imemo_made.id[g_imemo_made.n++] = id;
+    }
     /* what the answer read, as of the edit count it began at: a write it
        made itself to one of those owners (its own node's type) is one it has
        to be derived again after, which is what makes the fixpoint's rounds */
@@ -19068,6 +19089,7 @@ void an_rat_rw_free(Compiler *c) {
 void analyze_infer_caches_free(const Compiler *c) {
   if (!c) return;
   free(g_imemo_stamp); free(g_imemo_val); free(g_imemo_deps);
+  free(g_imemo_made.id); memset(&g_imemo_made, 0, sizeof g_imemo_made);
   g_imemo_stamp = NULL; g_imemo_val = NULL; g_imemo_deps = NULL;
   g_imemo_cap = 0; g_imemo_gen = 0; g_imemo_clean = 1; g_imemo_edits = 0;
   g_imemo_c = NULL; g_imemo_nt = NULL; g_imemo_probe_seen = 0;
