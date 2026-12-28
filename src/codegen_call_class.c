@@ -4768,8 +4768,8 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     }
     SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, 1, &sid, b);
     const char *rtid = sid.text;
-    /* (the value an arm's object and a `self.new`'s receiving class are) */
-    char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
+    /* (the value an arm's object and a `self.new`'s receiving class are, as a class) */
+    char kv[40]; snprintf(kv, sizeof kv, "sp_unbox_class(_t%d)", kt);
     CtorArityArms aerr = {0};
     for (int ci = 0; ci < c->nclasses; ci++) {
       /* a class of the program's the receiver may hold (not one its fact
