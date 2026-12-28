@@ -5719,8 +5719,8 @@ static int const_get_recv_is_module(Compiler *c, int call, int recv) {
    or NULL when it leaves the call alone (another name, or one the program
    defines itself; the C API's rb_const_get calls no method). */
 static const char *dyn_const_arms_stash(Compiler *c, int id, const char *nm, int user_get, int user_def) {
-  if (sp_streq(nm, "const_get")) return user_get && !cext_stub_call(c, id) ? NULL : "dyn_cget_arms";
-  if (sp_streq(nm, "const_defined?")) return user_def && !cext_stub_call(c, id) ? NULL : "dyn_cdef_arms";
+  if (sp_streq(nm, "const_get")) return user_get && !cext_const_call(c, id) ? NULL : "dyn_cget_arms";
+  if (sp_streq(nm, "const_defined?")) return user_def && !cext_const_call(c, id) ? NULL : "dyn_cdef_arms";
   return NULL;
 }
 
@@ -6195,7 +6195,7 @@ int const_get_of_c_name(Compiler *c, int id) {
   int n, r = nt_ref(nt, id, "receiver");
   const int *av = nt_call_args(nt, id, &n);
   return n == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode &&
-         nt_name_is(nt, id, SYM_CONST_GET) && cext_stub_call(c, id);
+         nt_name_is(nt, id, SYM_CONST_GET) && cext_const_call(c, id);
 }
 /* The names the table is asked for, where each call gives its own in the text: their count, or -1 where the run gives
    one, any constant's */
@@ -6472,7 +6472,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     /* Socket's constants are the system's, not the program's: codegen asks its table by the name */
     if (sp_streq(nm, "const_defined?") && nt_kind(nt, recv) == NK_ConstantReadNode &&
         nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) continue;
-    if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !cext_stub_call(c, id) && !const_get_recv_is_module(c, id, recv)) continue;
+    if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !cext_const_call(c, id) && !const_get_recv_is_module(c, id, recv)) continue;
     int any = nt_int(nt, id, "dyn_cg_any", 0), named = const_get_of_c_name(c, id), bi = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE || cext_stub_call(c, id);
     if (any) {
       int dn = 0;

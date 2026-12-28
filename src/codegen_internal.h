@@ -4438,6 +4438,9 @@ int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
 void emit_cext_to_int_routes(Compiler *c, Buf *b);
+/* The boxed receiver (temp box) a Hash face's arm copied its Hash from, where the call names it in a KeyError */
+typedef struct { int recv, box; } CgFaceBox;
+extern CgFaceBox g_face_box;
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;

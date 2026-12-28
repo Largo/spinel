@@ -32,3 +32,28 @@
 nil
 []
 true
+true
+true
+true
+{"a" => 1, "b" => "x", "new" => 2}
+true
+true
+true
+true
+true
+true
+true
+true
+true
+key not found: Raises(KeyError :mine)
+key not found: Raises(KeyError :mine)
+key not found: Raises(NameError :own)
+key not found: Raises(NameError :own)
+key not found: Raises(FrozenError :own)
+key not found: Raises(FrozenError :own)
+key not found: Raises(KeyError: no receiver is available)
+key not found: Raises(KeyError: no receiver is available)
+key not found: Raises(NameError: no receiver is available)
+key not found: Raises(NameError: no receiver is available)
+{"a" => 1, "b" => "x", "new" => 2}
+:mine

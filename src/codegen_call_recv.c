@@ -7610,7 +7610,9 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
     return 1;
   }
   buf_printf(b, " else { _t%d = sp_box_nil(); sp_exc_stage_recv(", tb);
-  emit_boxed_text(c, rt, hexpr, b);
+  /* (the Hash asked, not the copy of a Hash of another kind) */
+  if (g_face_box.box && g_face_box.recv == recv) buf_printf(b, "_t%d", g_face_box.box);
+  else emit_boxed_text(c, rt, hexpr, b);
   buf_puts(b, "); sp_raise_key_not_found(");
   emit_boxed_text(c, kt, keyexpr, b);
   buf_printf(b, "); } _t%d; })", tb);
@@ -7713,7 +7715,7 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   if (fetch) {
     buf_printf(b, "sp_bool _found; sp_RbVal _t%d = sp_poly_hash_probe(_t%d, _t%d, &_found);"
                   " if (!_found) _t%d = ", val, th, key, val);
-    emit_hash_fetch_values_miss(c, x->id, blk, tp, th, key, b);
+    emit_hash_fetch_values_miss(c, x->id, blk, tp, g_face_box.box && g_face_box.recv == x->recv ? g_face_box.box : th, key, b);
     buf_puts(b, "; ");
   }
   else buf_printf(b, "sp_RbVal _t%d = sp_poly_index_poly(_t%d, _t%d); ", val, th, key);
@@ -16173,6 +16175,18 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
       self_val = 1;
     }
   }
+  /* a fetch that misses names the Hash asked, not the copy its arm reads: held for the raise */
+  int asked = 0;
+  if (kind == PF_HASH && ((has_blk && sp_streq(name, "fetch")) || sp_streq(name, "fetch_values"))) {
+    asked = box;
+    if (!box) {
+      asked = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, asked, rs, "\n");
+      snprintf(bx, sizeof bx, "_t%d", asked);
+      rs = bx;
+    }
+  }
   /* concat converts operands at their turn on the original Array, rather
      than a normalized copy whose writeback could lose callback changes. */
   if (kind == PF_ARRAY && sp_streq(name, "concat")) {
@@ -16432,6 +16446,8 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   CgFaceLive sv_fl = g_face_live;
   int live_ok = live_read || (kind == PF_ARRAY && (flags & PF_MUT) && box && has_blk);
   g_face_live = (CgFaceLive){ live_ok ? recv : -1, live_ok ? box : 0, 0 };
+  CgFaceBox sv_fb = g_face_box;
+  g_face_box = (CgFaceBox){ asked ? recv : -1, asked };
   /* Only the pinned receiver identifies the producer. A plain lifted
      call reads a native String as bytes before the arm gets its value. */
   int handle = nat == TY_STRING && native_handle_wanted(c, id) && repr_native_call_handle(c, id);
@@ -16445,6 +16461,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   emit_call(c, id, &cb);
   int went_live = live_ok && g_face_live.used;
   g_face_live = sv_fl;
+  g_face_box = sv_fb;
   /* the typed emitter worked on the bytes of a String box, which the
      write-back below hands to the box's handle: the receiver's reads are
      no copy */

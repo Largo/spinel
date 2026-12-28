@@ -9387,6 +9387,7 @@ sp_RbVal sp_const_get_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, i
    single name. A path's miss raises. */
 int sp_const_find_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int inherit, sp_RbVal *out);
 sp_bool sp_const_defined_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int inherit);
+sp_bool sp_const_name_ok(sp_RbVal name);
 
 sp_RbVal sp_srange_box_end(sp_StrRange r, const char *s);
 /* A String Range emitter's Array of members or ends reached through a boxed

@@ -187,6 +187,12 @@ sp_RbVal sp_const_get_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, i
   return v;
 }
 
+/* Is the Symbol a constant's name? Asked ahead of a search that is not to raise for one that is none. */
+sp_bool sp_const_name_ok(sp_RbVal name) {
+  const char *s = name.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)name.v.i) : NULL;
+  return s && sp_str_valid_encoding(s) && sp_const_name_p(s);
+}
+
 sp_bool sp_const_defined_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int inherit) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(name);

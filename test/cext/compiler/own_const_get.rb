@@ -24,7 +24,7 @@ LIMIT = :top
 p Probe.const_get(:LIMIT), Extended.const_get(:LIMIT), Options.new.const_get(:LIMIT), Probe.const_defined?(:A, 1)
 all = [Probe, Extended, Options, Plain]
 all.each { |k| p [k, OwnConstGet.limit(k), OwnConstGet.by_id(k, :LIMIT), OwnConstGet.by_id(k, :Probe)] }
-p OwnConstGet.limit(Probe) + 1
+p OwnConstGet.limit(Probe) + 1, OwnConstGet.asked
 all.each do |k|
   p [k, %i[LIMIT Probe Bad! Bad? A=  A::B Lim\ it É a @a A.b None 𝐀b 𝐀c].map { |n| [n, OwnConstGet.defined_at(k, n), OwnConstGet.defined_in(k, n)] }]
 end
@@ -44,3 +44,9 @@ p OwnConstGet.push_data(Host, "x"), OwnConstGet.push_data(Plain, :y), OwnConstGe
 p OwnConstGet.push_pair(Options, "p"), OwnConstGet.push_pair(Host, "q")
 p Host::DATA, Plain::DATA, Plain::LATER, LATER, Options::PAIR, Host::PAIR, Options::REST + Host::REST
 p Host::DATA[0].map(&:to_s), OwnConstGet.by_id(Options, :REST), OwnConstGet.by_id(Host, :REST)
+
+# (a name that is no constant's: C asks without an exception, which would take the one the program ends with)
+at_exit do
+  p $!.class, OwnConstGet.defined_in(Plain, :b!), OwnConstGet.defined_at(Plain, :zz), $!.class
+end
+exit

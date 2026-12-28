@@ -6488,7 +6488,12 @@ static int emit_value_const_get(Compiler *c, int id, Buf *b) {
     emit_const_missing_arms(c, id, kn, r, b);
     buf_printf(b, " _t%d = sp_const_get_in%s); } _t%d; ", r, args, r);
   }
-  else if (def) buf_printf(b, boxed ? "sp_box_bool(sp_const_defined_in%s)); " : "sp_const_defined_in%s); ", args);
+  else if (def) {
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    /* (rb_const_defined raises for no name) */
+    if (cext_const_call(c, id)) buf_printf(b, "sp_const_name_ok(_t%d) && ", n);
+    buf_printf(b, boxed ? "sp_const_defined_in%s)); " : "sp_const_defined_in%s); ", args);
+  }
   else buf_printf(b, "sp_const_get_in%s); ", args);
   buf_puts(b, safe ? "}); })" : "})");
   return 1;

@@ -66,3 +66,59 @@ begin
 rescue KeyError => e
   p e.key.equal?(key)
 end
+
+# the receiver is the Hash asked, not a copy of its elements in another kind of Hash
+fz = { "a" => [1] }.freeze
+f = [{ "a" => 1 }, fz, 3][1]
+begin
+  f.fetch("x", &none)
+rescue KeyError => e
+  p e.receiver.equal?(fz), e.receiver.frozen?
+end
+begin
+  v.fetch("new", &none)
+rescue KeyError => e
+  p e.receiver.equal?(v)
+  e.receiver["new"] = 2
+  retry
+end
+p v
+def fetch_or(h, k, &b) = h.fetch(k, &b)
+[v, i, f].each do |x|
+  fetch_or(x, :q)
+rescue KeyError => e
+  p e.receiver.equal?(x)
+end
+[v, i, f].each do |x|
+  begin
+    x.fetch_values(:q, &none)
+  rescue KeyError => e
+    p e.receiver.equal?(x)
+  end
+  x.fetch_values(:q)
+rescue KeyError => e
+  p e.receiver.equal?(x)
+end
+
+# (what the key's inspect raises and rescues has a receiver of its own, or none)
+KEPT = KeyError.new("kept", receiver: :mine, key: :k)
+class Raises
+  def initialize(e) = @e = e
+  def inspect
+    raise @e
+  rescue StandardError => e
+    begin
+      "Raises(#{e.class} #{e.receiver.inspect})"
+    rescue ArgumentError => a
+      "Raises(#{e.class}: #{a.message})"
+    end
+  end
+end
+[KEPT, NameError.new("n", receiver: :own), FrozenError.new("f", receiver: :own), KeyError.new("k"), NameError.new("n")].each do |e|
+  [v, h].each do |x|
+    x.fetch(Raises.new(e))
+  rescue KeyError => x
+    puts x.message
+  end
+end
+p why { h.fetch(Raises.new(KEPT)) }.last, KEPT.receiver

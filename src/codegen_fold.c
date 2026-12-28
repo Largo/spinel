@@ -36,6 +36,7 @@ static int bam_wrapper_is_operator(Compiler *c, const Scope *m) {
    as it is. */
 /* The call a boxed receiver's arm re-enters (emit_face_arm) takes the
    answer as it is too: the arm boxes a nil as nil. */
+CgFaceBox g_face_box = { -1, 0 };
 CgFaceOint g_face_oint = { -1, 0 };   /* got: the oint's kind */
 static int oint_kept(Compiler *c, int id, TyKind t) {
   if (id == g_face_oint.id) { if (t != TY_UNKNOWN) g_face_oint.got = t; return 1; }

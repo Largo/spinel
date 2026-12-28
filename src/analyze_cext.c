@@ -774,8 +774,8 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_IVAR_SET_ID) buf_puts(&b, "r.instance_variable_set(name, a0)");
         else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
         else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
-        /* (a name that is no constant's is defined nowhere: rb_const_defined does not raise for it) */
-        else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "begin\nr.const_defined?(name, a0)\nrescue NameError\nfalse\nend");
+        /* (rb_const_defined does not raise for a name that is no constant's, emit_value_const_get) */
+        else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "r.const_defined?(name, a0)");
         else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
           buf_puts(&b, "begin\nraise NotImplementedError, \"C extension method definitions the program does not name\"\nr\nend");
         else buf_printf(&b, "begin\n%s\nend", code);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
@@ -836,6 +836,13 @@ int cext_scope(const Compiler *c, int mi) {
 int cext_stub_call(Compiler *c, int id) {
   const Scope *s = c->n_cext_stubs ? comp_scope_of(c, id) : NULL;
   return s && s->def_node >= 0 && nt_int(c->nt, s->def_node, "cext_stub", 0) != 0;
+}
+/* Is call id the stub's own of rb_const_get or rb_const_defined, not of Ruby text C runs (rb_eval_string)? */
+int cext_const_call(Compiler *c, int id) {
+  if (!cext_stub_call(c, id)) return 0;
+  int i = (int)nt_int(c->nt, comp_scope_of(c, id)->def_node, "cext_stub", 0) - 1;
+  int kind = i < c->n_cext_stubs ? c->cext_stubs[i].kind : 0;
+  return kind == CEXT_CONST_GET || kind == CEXT_CONST_GET_ID || kind == CEXT_CONST_DEFINED;
 }
 /* The stub of a C method of fixed arity. Its body is the call and nothing
    else, and the call roots the arguments and the block for itself

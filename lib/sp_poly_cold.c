@@ -22603,6 +22603,8 @@ static SP_NORETURN void sp_raise_key_missing(const sp_raise_site_t *site, sp_RbV
      earlier exception's, which no mark reads: the object may be freed. */
   int has_recv = sp_pending_exc_flags & 1;
   sp_RbVal recv = has_recv ? sp_pending_exc_recv : sp_box_nil();
+  /* (what the key's inspect raises and rescues is no error of this receiver's) */
+  sp_pending_exc_flags = 0;
   SP_GC_ROOT_RBVAL(key);
   SP_GC_ROOT_RBVAL(recv);
   struct sp_key_insp k = { key, NULL };
