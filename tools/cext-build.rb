@@ -167,7 +167,8 @@ module CextBuild
       end
     end
     {'directory' => target, 'include' => File.join(target, 'load'),
-     'archive' => File.join(target, 'extension.a'), 'libs' => recipe.fetch('libs')}
+     'archive' => File.join(target, 'extension.a'),
+     'libs' => recipe.fetch('libs') + JSON.parse(File.read(File.join(target, 'manifest.json'))).fetch('link_flags', [])}
   rescue CextRecord::Refusal => error
     raise Refusal, error.message
   end

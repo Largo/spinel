@@ -41,7 +41,8 @@ module CextRecord
             bcmp bzero stpcpy __stpcpy_chk
             snprintf __snprintf_chk
             getuid geteuid getgid getegid getpagesize sysconf umask],
-          *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16] if RUBY_PLATFORM.include?("darwin")),
+          # (FD_SET and FD_ISSET of Darwin's headers ask it whether the number fits the set)
+          *(%w[__bzero memset_pattern4 memset_pattern8 memset_pattern16 __darwin_check_fd_set_overflow] if RUBY_PLATFORM.include?("darwin")),
           *(%w[__memcmpeq mempcpy __mempcpy_chk] if RUBY_PLATFORM.include?("linux"))].freeze
   # Data an Init may name: the C library's own, which decides nothing it
   # declares. environ is replaced by an empty one while Init runs.
@@ -943,15 +944,28 @@ module CextRecord
     symbols.uniq
   end
 
+  # [name, type] of an object's global symbols, a weak import's type a `w`
+  # (or `v`), another import's a `U`. nm -P gives a Mach-O object's imports `U`
+  # all of them; its -m says which are weak. Darwin's single ABI underscore
+  # goes, not the C identifier's own.
+  def global_symbols(object)
+    darwin = RUBY_PLATFORM.include?("darwin")
+    weak = darwin ? command("nm", "-g", "-m", object).scan(/\(undefined\) weak external (\S+)/).map { |found| found[0].to_s } : []
+    symbols = []
+    command("nm", "-g", "-P", object).lines.each do |line|
+      sym, type, = line.split
+      next unless sym && type
+      type = "w" if type == "U" && weak.include?(sym)
+      symbols << [darwin ? sym.delete_prefix("_") : sym, type]
+    end
+    symbols
+  end
+
   # The global symbols objects define
   def defined_symbols(objects)
     symbols = []
     objects.each do |obj|
-      command("nm", "-g", "-P", obj).lines.each do |line|
-        sym, type, = line.split
-        next if sym.nil? || type.nil? || type == "U" || type == "w" || type == "v"
-        symbols << (RUBY_PLATFORM.include?("darwin") ? sym.delete_prefix("_") : sym)
-      end
+      global_symbols(obj).each { |sym, type| symbols << sym unless type == "U" || type == "w" || type == "v" }
     end
     symbols
   end
@@ -1189,6 +1203,12 @@ module CextRecord
     rescue Refusal
       true
     end
+  end
+
+  # What a link says of them: ELF's nothing. Mach-O's refuses an import that no
+  # library defines, a weak one too, unless it is named.
+  def absent_flags(symbols)
+    RUBY_PLATFORM.include?("darwin") ? symbols.map { |symbol| "-Wl,-U,_#{symbol}" } : []
   end
 
   # Renames symbols in a copy of an object, defined ones and imports, by appending the new names to its string table.
@@ -1432,16 +1452,10 @@ module CextRecord
       texts = scanned.flat_map { |i| passes.map { |pass, _| preprocessed.call(pass, i) } }
       rec = File.join(dir, "recorder.o")
       command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", "#{ROOT}/tools/cext/recorder.c", "-o", rec)
-      # Cross-TU helpers are definitions of this extension, not imports. Parse
-      # nm's portable format on Darwin and GNU binutils, stripping Darwin's
-      # single ABI underscore only (not the C identifier's own underscore).
-      darwin = RUBY_PLATFORM.include?("darwin")
+      # Cross-TU helpers are definitions of this extension, not imports.
       defined = []; undefined = []; required = []; api = []
       [rec, *objects].each do |obj|
-        command("nm", "-g", "-P", obj).lines.each do |line|
-          sym, type, = line.split
-          next unless sym && type
-          sym = sym.delete_prefix("_") if darwin
+        global_symbols(obj).each do |sym, type|
           if type == "U" || type == "w" || type == "v"
             undefined << sym unless obj == rec
             required << sym if type == "U"
@@ -1453,7 +1467,7 @@ module CextRecord
       end
       # (the GOT is the linker's: PIE code names it for a global another unit defines)
       unknown = (undefined.uniq - defined - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS)
-      imports=[]; record_objects=objects
+      imports=[]; gone=[]; record_objects=objects
       links=libs.to_a.map { |lib| lib.start_with?('-') || File.file?(lib) ? lib : '-l'+lib }
       # A function of the API that the recorder has no answer for: Init may
       # not call it, and the methods it defines may.
@@ -1469,7 +1483,8 @@ module CextRecord
         callable=callable_names(texts,unknown-LIBC_DATA)
         invalid=(unknown-callable-LIBC_DATA).reject { |sym| callable.include?(sym[FORTIFIED, 1].to_s) || (cxx && (sym.match?(CXX_RUNTIME) || mangled_function?(sym))) }
         raise Refusal,"#{invalid.sort.join(', ')}: imported native data is outside the recorder subset" unless invalid.empty?
-        unknown-=absent(compiler,dir,unknown-required,links)
+        gone=absent(compiler,dir,unknown-required,links)
+        unknown-=gone
         link_native(compiler,dir,unknown,links)
         init_imports|=unknown.grep(LIBRARY_VERSION)|unknown.grep(LIBRARY_INIT) unless libs.empty?
         init_imports|=unknown&LIBC_INIT
@@ -1499,10 +1514,7 @@ module CextRecord
       # into a sincos in one of the two compiles alone.
       ship_defined = []; ship_undefined = []; ship_required = []
       shipped.each do |obj|
-        command("nm", "-g", "-P", obj).lines.each do |line|
-          sym, type, = line.split
-          next unless sym && type
-          sym = sym.delete_prefix("_") if darwin
+        global_symbols(obj).each do |sym, type|
           if type == "U" || type == "w" || type == "v"
             ship_undefined << sym
             ship_required << sym if type == "U"
@@ -1513,7 +1525,9 @@ module CextRecord
       end
       provided = (api + INLINE_IMPORTS + runtime.grep(API_NAMES)).select { |sym| runtime.include?(sym) } + runtime.select { |sym| sym.match?(DIRECT_ABI) }
       foreign = (ship_undefined.uniq - ship_defined - provided - LIBC - %w[_GLOBAL_OFFSET_TABLE_]).grep_v(OUTLINE_ATOMICS) - unknown
-      foreign -= absent(compiler, dir, foreign - ship_required, links) unless libs.nil?
+      # (what a recorded object imports in vain is gone from `unknown`, so it is asked again here)
+      ship_gone = libs.nil? ? [] : absent(compiler, dir, foreign - ship_required, links)
+      foreign -= ship_gone
       unless foreign.empty?
         callable = callable_names(texts, foreign - LIBC_DATA)
         refused = libs.nil? ? foreign : foreign.select { |sym| !callable.include?(sym) || sym.match?(RUBY_API) }.reject { |sym| LIBC_DATA.include?(sym) || callable.include?(sym[FORTIFIED, 1].to_s) || (cxx && (sym.match?(CXX_RUNTIME) || mangled_function?(sym))) }
@@ -1530,7 +1544,7 @@ module CextRecord
       # (main in C, linked by the C++ driver where a source is C++: that one adds the runtime)
       command(*compiler, C_STD, *flags, *cflags, "-I#{ROOT}/tools/cext", "-c", main, "-o", File.join(dir, "main.o"))
       command(*(cxx ? cxx_compiler(compiler) : compiler), File.join(dir, "main.o"), *extension, *imports, archive,
-              *(init_imports.empty? ? [] : links), "-o", exe)
+              *(init_imports.empty? ? [] : links), *absent_flags(gone), "-o", exe)
       # Files keep capture bounded by the child timeout without depending on
       # Open3's streaming API, which the self-hosted project tool does not have.
       out_path = File.join(dir, "events.jsonl")
@@ -1570,6 +1584,7 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "sends" => (sends | own_sends).sort, "open_ids" => open_ids, "open_sends" => open_sends,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
+      manifest["link_flags"] = absent_flags(ship_gone) unless absent_flags(ship_gone).empty?
       manifest["late"] = late if late
       manifest["object_allocation"] = true if imported.include?("rb_obj_alloc")
       if %w[rb_enumeratorize rb_enumeratorize_with_size rb_frame_this_func].any? { |f| imported.include?(f) }
