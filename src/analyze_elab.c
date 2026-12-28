@@ -20937,6 +20937,11 @@ static int lr_shared_send(const NodeTable *nt, int d) {
 /* The window of a call in shared send d: over those of the sends that go to it, from the first statement one of them may
    run at to the last */
 typedef struct LrShared { const char *name; struct LrShared *up; } LrShared;
+static int lr_point_before(Compiler *c, LoadPoint a, LoadPoint b) {
+  int o = elab_cmp(a, b);
+  if (o == PROG_SAME && a.node >= 0 && b.node >= 0 && a.node != b.node) o = lr_run_order(c, a.node, b.node);
+  return o == PROG_BEFORE;
+}
 static LrShared *g_shared_asked;   /* (d, and the ones whose window asks for d's: a send in an arm of one goes to another) */
 static int lr_shared_window(Compiler *c, int d, ElabWindow *w) {
   LrShared me = { nt_str(c->nt, d, "name"), g_shared_asked };
@@ -20955,8 +20960,8 @@ static int lr_shared_window(Compiler *c, int d, ElabWindow *w) {
     if (!known) break;
     if (o.never) { if (!n && !never++) *w = o; continue; }
     if (!n++) { *w = o; continue; }
-    if (elab_cmp(o.from, w->from) == PROG_BEFORE) w->from = o.from;
-    if (elab_cmp(w->to, o.to) == PROG_BEFORE) w->to = o.to;
+    if (lr_point_before(c, o.from, w->from)) w->from = o.from;
+    if (lr_point_before(c, w->to, o.to)) w->to = o.to;
     w->closed &= o.closed;
     w->wraps |= o.wraps;
     w->post |= o.post;
