@@ -97,7 +97,7 @@ cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 version=$(cc -dumpversion 2>/dev/null)
 echo 'int main(void) { return 0; }' > "$tmp/lto.c"
 if [ "$(uname)" = Linux ] && [ "$cores" -gt 1 ] && ! cc --version | grep -q clang && command -v make >/dev/null &&
-   [ "${version%%.*}" -ge 9 ] && cc -flto -c "$tmp/lto.c" -o "$tmp/lto.o" 2>/dev/null && cc -flto=2 "$tmp/lto.o" -o "$tmp/lto" 2>/dev/null; then
+   [ "${tmp#*\'}" = "$tmp" ] && [ "${version%%.*}" -ge 9 ] && cc -flto -c "$tmp/lto.c" -o "$tmp/lto.o" 2>/dev/null && cc -flto=2 "$tmp/lto.o" -o "$tmp/lto" 2>/dev/null; then
   SPINEL_SPLIT_STRICT=1 $SPINEL --timing -O1 -o "$tmp/lto.out" "$big" 2>"$tmp/lto.err" >/dev/null || fail "link-time optimization"
   grep -q 'phase=cc_compile ms=[0-9.]* jobs=[0-9]* parts=[0-9]* lto$' "$tmp/lto.err" || fail "no link-time optimization"
   "$tmp/lto.out" > "$tmp/lto.txt" 2>&1
@@ -136,6 +136,7 @@ EOF
   lto_asked() { rm -f "$tmp/asked"; $SPINEL -O1 -o "$tmp/none.out" "$@" >/dev/null 2>&1; [ -e "$tmp/asked" ]; }
   lto_asked --cc="$tmp/gcc" "$big" || fail "the noting cc is not asked for link-time optimization"
   lto_asked --cc="$tmp/gcc --coverage" "$big" && fail "--coverage goes through link-time optimization"
+  lto_asked --cc="$tmp/gcc '--coverage'" "$big" && fail "a quoted --coverage goes through link-time optimization"
   lto_asked --cc="$tmp/gcc -fuse-ld=lld" "$big" && fail "lld is given link-time optimization objects"
   { cat "$big"; echo 'module Twice; ffi_source "int twice_of(int n) { return 2 * n; }"; ffi_func :twice_of, [:int], :int; end; p Twice.twice_of(4)'; } > "$tmp/ffi.rb"
   lto_asked --cc="$tmp/gcc" "$tmp/ffi.rb" && fail "the C of an ffi_source goes through link-time optimization"
