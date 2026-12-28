@@ -76434,6 +76434,8 @@ int desugar_fwd_super_to_rest_left(Compiler *c, LowerCtx *lc, int id) {
 
 void analyze_desugar_caches_free(const Compiler *c) {
   if (!c) return;
+  free(blk_uses.first); free(blk_uses.named); free(blk_uses.node); free(blk_uses.next);
+  memset(&blk_uses, 0, sizeof blk_uses);
   g_ew_nt = NULL; g_ew_count = -1; g_ew_n = 0;
   ew_list_clear(&g_ew_owners); ew_list_clear(&g_ew_bodies);
   sce_pending_clear();
