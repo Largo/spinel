@@ -15,6 +15,7 @@
 #include "sp_string.h"
 #include "sp_enum.h"
 #include "sp_fiber.h"
+#include "sp_sched.h"
 #include "sp_core.h"
 #include <ruby/thread.h>
 #include <ruby/util.h>
