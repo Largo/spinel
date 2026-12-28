@@ -1379,8 +1379,10 @@ Scope *comp_scope_new(Compiler *c, const char *name, int def_node) {
   Scope *s = &c->scopes[c->nscopes++];
   memset(s, 0, sizeof(*s));
   s->idx = c->nscopes - 1;
-  comp_ver_grow(&comp_scope_ver, &comp_scope_ver_cap, c->nscopes);
-  comp_ver_grow(&comp_slot_ver, &g_cver.slot_ver_cap, c->nscopes);
+  for (int v = 0, was = comp_scope_ver_cap; v < COMP_SV_N; v++) {
+    comp_scope_ver_cap = was;
+    comp_ver_grow(&g_cver.scope_vers[v], &comp_scope_ver_cap, c->nscopes);
+  }
   s->name = name ? sp_xstrdup(name) : NULL;
   { s->def_node = def_node; comp_touch_scope(s->idx); }
   { s->body = -1; comp_touch_scope(s->idx); }

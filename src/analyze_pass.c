@@ -11952,14 +11952,14 @@ int infer_write_types(Compiler *c) {
      were, gets its version back at the end (#10325).
      Also refresh lv->gc_root for every resettable local up front so no stale
      gc_root from a prior round can leak into Phase 1A-fast. */
+  unsigned long (*iwt_vers0)[COMP_SV_N] = sp_xmalloc(sizeof *iwt_vers0 * (size_t)(iwt_ns + 1));
   unsigned long *iwt_v0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
-  unsigned long *iwt_sv0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
   int *iwt_tc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
   int *iwt_tc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
   int *iwt_ty = sp_xmalloc(sizeof(int) * (size_t)(2 * iwt_nl + 1));
   for (int s = 0, k = 0; s < iwt_ns; s++) {
-    iwt_v0[s] = s < comp_scope_ver_cap ? comp_scope_ver[s] : 0;
-    iwt_sv0[s] = s < comp_scope_ver_cap ? comp_slot_ver[s] : 0;
+    for (int v = 0; v < COMP_SV_N; v++) iwt_vers0[s][v] = s < comp_scope_ver_cap ? g_cver.scope_vers[v][s] : 0;
+    iwt_v0[s] = iwt_vers0[s][COMP_SV_ALL];
     for (int i = 0; i < c->scopes[s].nlocals; i++, k += 2) {
       LocalVar *lv = &c->scopes[s].locals[i];
       iwt_ty[k] = (int)lv->type; iwt_ty[k + 1] = lv->proc_ret;
@@ -11995,7 +11995,7 @@ int infer_write_types(Compiler *c) {
   /* Phase 1A-fast: Run IwtStamp skips and no-reset dry-run verifications BEFORE
      advancing to iwt_p0 and BEFORE resetting any scope. Zero scopes are reset
      during this sub-phase, so every d->n >= 0 imemo entry built here is derived
-     from the true un-reset state and survives infer_memo_forget_since(iwt_p0)
+     from the true un-reset state and survives infer_memo_drop_moved(iwt_p0)
      once infer_memo_boundary() bumps comp_ty_edits at the boundary below. */
   const unsigned char *isol = g_iwt_idx.isol;
   const unsigned char *acyclic = g_iwt_idx.acyclic;
@@ -12119,7 +12119,7 @@ int infer_write_types(Compiler *c) {
 
   /* Advance comp_ty_edits before taking iwt_p0 so:
      (1) pure d->n >= 0 imemo entries and dry-run stamps from Phase 1A-fast
-         have at < iwt_p0 and survive infer_memo_forget_since(iwt_p0), and
+         have at < iwt_p0 and survive infer_memo_drop_moved(iwt_p0), and
      (2) any d->n < 0 entries from Phase 1A-fast are immediately invalidated. */
   infer_memo_boundary();
   unsigned long iwt_p0 = comp_ty_edits;
@@ -12377,18 +12377,24 @@ int infer_write_types(Compiler *c) {
       if ((TyKind)lv->gc_root != lv->type) changed = 1;
     }
   comp_touch_count = comp_lv_touch_count = NULL;
-  unsigned char *sc_restored = iwt_skip_on ? sp_xcalloc((size_t)(iwt_ns + 1), 1) : NULL;
+  unsigned char *sc_restored = sp_xcalloc((size_t)(iwt_ns + 1), 1);
   int restored = 0;
   for (int s = 0, k = 0; s < iwt_ns && s < c->nscopes; s++) {
     int nl = c->scopes[s].nlocals, same = iwt_tc[s] > 0 && iwt_tc[s] == iwt_lc[s] && s < comp_scope_ver_cap;
     for (int i = 0; i < nl && same; i++)
       if ((int)c->scopes[s].locals[i].type != iwt_ty[k + 2 * i] || c->scopes[s].locals[i].proc_ret != iwt_ty[k + 2 * i + 1]) same = 0;
-    if (same) { comp_scope_ver[s] = iwt_v0[s]; comp_slot_ver[s] = iwt_sv0[s]; if (sc_restored) sc_restored[s] = 1; restored++; }
+    if (same) { sc_restored[s] = 1; restored++; }
     k += 2 * nl;
   }
-  /* (what was derived off the reset state reads as current under the
-     versions put back: it goes) */
-  if (restored) infer_memo_forget_since(iwt_p0);
+  /* (what was derived off the reset state would read as current under the
+     versions put back: it goes, told while they still say what was written
+     after it) */
+  if (restored) {
+    infer_memo_drop_moved(iwt_p0);
+    for (int s = 0; s < iwt_ns; s++)
+      for (int v = 0; v < COMP_SV_N && sc_restored[s]; v++) g_cver.scope_vers[v][s] = iwt_vers0[s][v];
+    infer_memo_vers_back(iwt_p0);
+  }
   /* Commit pending isolated-scope skip stamps only if Phase 2 made zero
      touches to the scope, its version stands at iwt_v0, all recorded owners
      still stand after the restores above, and (for stamps recorded at >= iwt_p0)
@@ -12427,7 +12433,7 @@ int infer_write_types(Compiler *c) {
   }
   free(sc_restored);
   free(sc_done); free(sc_dry_tried); free(sc_same_chk); free(sc_dry_chk); free(sc_self0);
-  free(iwt_v0); free(iwt_sv0); free(iwt_tc); free(iwt_lc); free(iwt_tc_p1); free(iwt_lc_p1); free(iwt_ty);
+  free(iwt_v0); free(iwt_vers0); free(iwt_tc); free(iwt_lc); free(iwt_tc_p1); free(iwt_lc_p1); free(iwt_ty);
   g_infer_write_round = 0;
   infer_memo_boundary();
   return changed;

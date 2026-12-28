@@ -1984,6 +1984,9 @@ int enum_unrename(NodeTable *nt, int id);
    a pass whose writes are not all counted (#8852) */
 void infer_memo_boundary(void);
 void infer_memo_forget_since(unsigned long at);
+/* before and after a pass puts scopes' versions back (analyze_infer.c) */
+void infer_memo_drop_moved(unsigned long at);
+void infer_memo_vers_back(unsigned long at);
 /* A pure read of the settled analysis (repr_of) asks its questions between
    an_pure_read_begin and an_pure_read_end. infer_type answers as usual but
    records nothing it derives: not the node-type cache, a poly call's

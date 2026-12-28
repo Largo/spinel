@@ -202,25 +202,30 @@ int imemo_dep_on;
    record's own IMEMO_DEPS they go on in g_step_more. */
 static ImemoRec *g_step_rec;
 static int g_step_more[IMEMO_STEP_DEPS - IMEMO_DEPS], g_step_more_n;
-/* A scope has two owners. Its index stands for all it holds, the types
-   infer_type derived for its nodes too. This key, plus the index, stands for
-   the rest: its locals, its return, its marks and the types a pass gave its
-   nodes. An answer that reads no node's settled type (comp_ntype) records
-   this one, so that a node's first type, or its next, does not end the
-   answers beside it. */
-#define IMEMO_KEY_SLOTS (1 << 28)
-static inline int imemo_key_slots(int key) { return key >= IMEMO_KEY_SLOTS && key < INT_MAX / 2; }
+/* A scope is an owner by three keys, its index under one of the three
+   versions it has (COMP_SV_*, above the index's 28 bits): all it holds; that
+   but for the nodes infer_type has yet to type; and its slots alone, with no
+   type infer_type derived for a node. An answer that reads no node's settled
+   type records the last, one that reads a known one the second (comp_ntype),
+   so that a node's first type, or its next, does not end the answers beside
+   it. The lower key covers the higher: a record keeps the lowest. */
+#define IMEMO_SV_SHIFT 28
+#define IMEMO_SCOPE_MAX (1 << IMEMO_SV_SHIFT)
+/* An answer that holds only outside a write round (above the scopes' keys, below the groups') */
+#define IMEMO_KEY_UNWRITTEN (INT_MAX / 2 - 1)
 static void imemo_rec_add(ImemoRec *r, int key) {
   if (r->n < 0) return;
-  if (key == -1) { r->n = -1; return; }
-  /* (a step writes the types it reads: it records the whole scope) */
-  if (r == g_step_rec && imemo_key_slots(key)) key -= IMEMO_KEY_SLOTS;
-  int slots = imemo_key_slots(key);
-  int other = slots ? key - IMEMO_KEY_SLOTS : key >= 0 && key < IMEMO_KEY_SLOTS ? key + IMEMO_KEY_SLOTS : key;
-  for (int i = 0; i < r->n; i++) {
-    if (r->dep[i] == key) return;
-    if (r->dep[i] == other) { if (!slots) r->dep[i] = key; return; }   /* (the whole scope covers its slots) */
+  int scope = key >= 0 && key >> IMEMO_SV_SHIFT < COMP_SV_N, apart = -1;
+  /* (a step writes the types it reads: it records the whole scope, and what
+     a write round reads otherwise is not kept for it) */
+  if (r == g_step_rec) {
+    if (scope) key &= IMEMO_SCOPE_MAX - 1;
+    else if (key == IMEMO_KEY_UNWRITTEN) key = -1;
   }
+  if (key == -1) { r->n = -1; return; }
+  if (scope) apart = ~(3 << IMEMO_SV_SHIFT);   /* (the bits that tell two owners apart) */
+  for (int i = 0; i < r->n; i++)
+    if (!((r->dep[i] ^ key) & apart)) { if (key < r->dep[i]) r->dep[i] = key; return; }
   if (r->n == IMEMO_DEPS) {
     if (r != g_step_rec) { r->n = -1; return; }
     for (int i = 0; i < g_step_more_n; i++) if (g_step_more[i] == key) return;
@@ -232,9 +237,12 @@ static void imemo_rec_add(ImemoRec *r, int key) {
 }
 static int an_pure_reads;
 /* (a pure read leaves the node types as they are, so its answers go with any of them) */
-static inline int imemo_slots_key(int idx) { return idx < 0 ? -1 : an_pure_reads || idx >= IMEMO_KEY_SLOTS ? idx : idx + IMEMO_KEY_SLOTS; }
-void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], imemo_slots_key(idx)); }
-void imemo_dep_ntype(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); }
+static inline int imemo_scope_key(int idx, int sv) {
+  return idx < 0 || idx >= IMEMO_SCOPE_MAX ? -1 : an_pure_reads ? idx : idx | sv << IMEMO_SV_SHIFT;
+}
+void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], imemo_scope_key(idx, COMP_SV_SLOTS)); }
+void imemo_dep_ntype(int idx, int known) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], imemo_scope_key(idx, known ? COMP_SV_TYPED : COMP_SV_ALL)); }
+void imemo_dep_unwritten(void) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_UNWRITTEN); }
 void imemo_dep_class(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : -(idx + 2)); }
 void imemo_dep_global(void) { if (g_imemo_rec_n > 0) g_imemo_rec[g_imemo_rec_n - 1].n = -1; }
 /* The shape owner: its version moves when the stamps the candidate memos
@@ -333,6 +341,7 @@ static unsigned long imemo_owner_ver_cold(int key) {
   if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
   if (key == IMEMO_KEY_SCOPES) return imemo_scopes_ver();
   if (key == IMEMO_KEY_EDITS) return g_imemo_edit_ver;
+  if (key == IMEMO_KEY_UNWRITTEN) return g_infer_write_round ? ULONG_MAX : 0;
   if (key >= IMEMO_KEY_GROUP_MIN) {
     int i = IMEMO_KEY_GROUP_TOP - key;
     if (i >= g_grp_n) return ULONG_MAX;
@@ -342,8 +351,8 @@ static unsigned long imemo_owner_ver_cold(int key) {
   return comp_global_ver;
 }
 static inline unsigned long imemo_owner_ver(int key) {
-  if ((unsigned)key < (unsigned)comp_scope_ver_cap) return comp_scope_ver[key];
-  if ((unsigned)key - IMEMO_KEY_SLOTS < (unsigned)comp_scope_ver_cap) return comp_slot_ver[key - IMEMO_KEY_SLOTS];
+  unsigned sv = (unsigned)key >> IMEMO_SV_SHIFT, s = (unsigned)key & (IMEMO_SCOPE_MAX - 1);
+  if (sv < COMP_SV_N && s < (unsigned)comp_scope_ver_cap) return g_cver.scope_vers[sv][s];
   return imemo_owner_ver_cold(key);
 }
 /* does node id's kept answer still stand? */
@@ -471,15 +480,28 @@ static void imemo_shadow_report(void) {
 void infer_memo_boundary(void) {
   comp_ty_edits++;
 }
-/* Drop the kept answers derived at edit count `at` or later: read off a
-   state a pass then put back (infer_write_types' reset locals), which the
-   owners' versions, put back with it, no longer tell apart. */
+/* A pass that resets slots and derives them again puts the versions of the
+   owners that end as they began back too (infer_write_types' scopes), which
+   then no longer tell what it derived off the reset state, at edit count
+   `at` or later, from what it derived after. Before it does, drop the kept
+   answers of the first kind: an owner of theirs was written after they
+   began. One whose owners were not read what the pass leaves. */
+void infer_memo_drop_moved(unsigned long at) {
+  for (int id = 0; id < g_imemo_cap; id++)
+    if (g_imemo_stamp[id] && g_imemo_deps[id].at >= at && !imemo_deps_hold(id)) g_imemo_stamp[id] = 0;
+}
+/* ...and after: what is kept of the versions themselves is read again */
 static void table_lv_forget_since(unsigned long at);
+void infer_memo_vers_back(unsigned long at) {
+  for (int i = 0; i < g_grp_n; i++) g_grp_at[i] = 0;
+  table_lv_forget_since(at);
+}
+/* Drop every kept answer derived at edit count `at` or later, for a pass
+   that has put the program's version back. */
 void infer_memo_forget_since(unsigned long at) {
   for (int id = 0; id < g_imemo_cap; id++)
     if (g_imemo_stamp[id] && g_imemo_deps[id].at >= at) g_imemo_stamp[id] = 0;
-  for (int i = 0; i < g_grp_n; i++) g_grp_at[i] = 0;
-  table_lv_forget_since(at);
+  infer_memo_vers_back(at);
 }
 static void imemo_mode_init(void) {
   const char *m = getenv("SPINEL_IMEMO");
@@ -17441,9 +17463,12 @@ TyKind infer_uncached(Compiler *c, int id) {
          write, narrowed the local, carried the concrete type again and
          widened it again, every other round to the cap. */
       /* (an unknown local reads otherwise in the write round than out of
-         it, below, which no owner tells apart: such an answer is the
-         program's) */
-      if (lt == TY_UNKNOWN && !lv->is_param && !lv->is_block_param) IMEMO_DEP_GLOBAL();
+         it, below, off what no owner tells apart: an answer of the round's
+         is the program's, one out of it holds outside the rounds) */
+      if (lt == TY_UNKNOWN && !lv->is_param && !lv->is_block_param && imemo_dep_on) {
+        if (g_infer_write_round) imemo_dep_global();
+        else imemo_dep_unwritten();
+      }
       if (lt == TY_UNKNOWN && g_infer_write_round && !lv->is_param &&
           !lv->is_block_param && (TyKind)lv->gc_root != TY_UNKNOWN &&
           ((TyKind)lv->gc_root != TY_POLY || lv == c->an.infer_self_write))
@@ -18793,10 +18818,10 @@ TyKind infer_type(Compiler *c, int id) {
   int rec_i = -1;
   if (g_imemo_rec_n < IMEMO_REC_MAX) {
     rec_i = g_imemo_rec_n++; g_imemo_rec[rec_i].n = 0; imemo_dep_on = 1;
-    /* the node's own scope first: its slots (its type, its marks) and its
-       neighbours' are read without a lookup */
+    /* the node's own scope first: its slots and its nodes' marks are read
+       without a lookup (a node's settled type is noted where it is read) */
     int own = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
-    imemo_rec_add(&g_imemo_rec[rec_i], id == an_pinned_node ? own : imemo_slots_key(own));
+    imemo_rec_add(&g_imemo_rec[rec_i], id == an_pinned_node ? own : imemo_scope_key(own, COMP_SV_SLOTS));
   }
   g_infer_depth++;
   if (g_infer_depth % INFER_CHAIN_STEP == 0 && memo_ok) infer_recv_chain(c, id);
