@@ -2373,7 +2373,7 @@ void nt_free(NodeTable *nt) {
   free(nt->source_file);
   for (int k = 0; k < nt->nfiles; k++) free(nt->files[k]);
   free(nt->files);
-  free(nt->file_defers);
+  free(nt->file_marks);
   free(nt->file_tier);
   free(nt->file_roots);
   for (int i = 0; i < nt->nload_cands; i++) free(nt->load_cands[i].files);
@@ -2401,18 +2401,18 @@ void nt_free(NodeTable *nt) {
 
 /* ---- accessors ---- */
 
-enum { NT_FILE_DEFERS = 1, NT_FILE_PRIVATE_IVARS = 2 };   /* file_defers' bits */
+enum { NT_FILE_DEFERS = 1, NT_FILE_PRIVATE_IVARS = 2 };   /* bits of file_marks */
 static void nt_put_file_mark(NodeTable *nt, int fid, int bit) {
   if (fid < 0) return;
-  if (fid >= nt->nfile_defers) {
-    SP_VEC_ENSURE(nt->file_defers, nt->cfile_defers, fid + 1, 8);
-    for (int k = nt->nfile_defers; k <= fid; k++) nt->file_defers[k] = 0;
-    nt->nfile_defers = fid + 1;
+  if (fid >= nt->nfile_marks) {
+    SP_VEC_ENSURE(nt->file_marks, nt->cfile_marks, fid + 1, 8);
+    for (int k = nt->nfile_marks; k <= fid; k++) nt->file_marks[k] = 0;
+    nt->nfile_marks = fid + 1;
   }
-  nt->file_defers[fid] |= (unsigned char)bit;
+  nt->file_marks[fid] |= (unsigned char)bit;
 }
 static int nt_file_mark(const NodeTable *nt, int fid, int bit) {
-  return nt && nt->file_defers && fid >= 0 && fid < nt->nfile_defers && (nt->file_defers[fid] & bit);
+  return nt && nt->file_marks && fid >= 0 && fid < nt->nfile_marks && (nt->file_marks[fid] & bit);
 }
 void nt_put_file_defers(NodeTable *nt, int fid) { nt_put_file_mark(nt, fid, NT_FILE_DEFERS); }
 int nt_file_defers(const NodeTable *nt, int fid) { return nt_file_mark(nt, fid, NT_FILE_DEFERS); }

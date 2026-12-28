@@ -20729,12 +20729,9 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
                 pk->computed_ivar_set = 1;
                 changed = 1;
               }
-              /* an extension's write (rb_ivar_set) can be to any object. Where it also sets names it computes, which
-                 reach every class as well, one of a name that the class does not declare goes in the object's table
-                 with them: a slot in each class of the program would be there for the few whose objects the
-                 extension writes. Its own data classes keep their slots. */
-              if (cext_named && !pk->cext_extension && (poly_ivar_set_class(c, k) || pk->is_native_class) &&
-                  comp_ivar_index(pk, sym) < 0) {
+              /* an extension's write (rb_ivar_set) can be to any object, also one of a native class, whose object's
+                 table takes it where the extension sets names it computes too, which mark the class */
+              if (cext_named && !pk->cext_extension && pk->is_native_class && comp_ivar_index(pk, sym) < 0) {
                 if (!pk->computed_ivar_set) { pk->computed_ivar_set = 1; changed = 1; }
                 if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
                 continue;

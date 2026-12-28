@@ -6834,9 +6834,13 @@ static int fi_mm_reaches(Compiler *c, int from, int target, int via, unsigned ch
     TyKind rt = rcv >= 0 ? repr_as_ty(c, rcv) : TY_UNKNOWN;
     const char *nm = nt_str(nt, calls[i], "name");
     int asks = nm && sp_streq(nm, "respond_to?");
-    if (!asks && (rcv < 0 || !(rt == TY_POLY || rt == TY_UNKNOWN || (ty_is_object(rt) && n2 == 0)) || fi_every_object_answers(nm))) continue;
+    int any = rt == TY_POLY || rt == TY_UNKNOWN || ty_is_object(rt);
+    if (!asks && (rcv < 0 || (n2 && !(rt == TY_POLY || rt == TY_UNKNOWN)) || fi_every_object_answers(nm))) continue;
     for (int m = 0; m < c->nscopes; m++) {
       if (!fi_is_hook(c, m, asks ? "respond_to_missing?" : "method_missing")) continue;
+      /* (a value of a builtin class finds the ones the program gives a builtin class or every object) */
+      if (!any && !asks && c->scopes[m].class_id >= 0 && c->scopes[m].class_id != c->toplevel_class &&
+          !is_builtin_reopen(c->classes[c->scopes[m].class_id].name)) continue;
       if (m == target) return 1;
       if (fi_mm_reaches(c, m, target, 1, seen, depth + 1)) return 1;
     }
@@ -7862,7 +7866,8 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
      (#7658). The C name sp_<name> is already one the runtime's headers may not
      declare, so only a runtime function defined without a declaration could
      clash, and only in this build. */
-  const char *stor = (g_debug || s->is_ext_entry) ? "" : "static ";
+  /* (but not the shared send of dtb_helper, which is no frame of the program's) */
+  const char *stor = (g_debug && !(s->name && !strncmp(s->name, SHARED_SEND, sizeof SHARED_SEND - 1))) || s->is_ext_entry ? "" : "static ";
   /* An instance method of a never-instantiated class has had its poly-dispatch
      arm dropped (compute_instantiated) and -- no instance ever existing -- has
      no direct call site either, so it is emitted but unreferenced. Mark it
@@ -20190,7 +20195,7 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
   buf_printf(b,
     "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv_boxed, int *ok) {\n"
     "  sp_PolyArray *iv = (sp_PolyArray *)iv_boxed.v.p;\n"
-    "  *ok = 1; (void)iv;\n"
+    "  int beside = *ok == SP_MAR_BESIDE; *ok = 1; (void)iv;\n"
     /* the first class of the name: the leftmost of the sorted names, unless
        an anonymous class ahead of it is assigned the name now */
     "  int found = -1, lo = 0, hi = %d;\n"
@@ -20232,8 +20237,10 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "      int j = 0;\n"
     "      for (; j < d->niv; j++) {\n"
     "        const sp_mar_iv *v = &d->ivs[j];\n"
-    /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it) */
-    "        if (strcmp(nm, sp_mar_pool + v->name) && !(j < d->nmem && !strcmp(nm, sp_mar_pool + v->name + 1))) continue;\n"
+    /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it. An
+       instance variable beside the record is never a member's, also where it has the name of one) */
+    "        if (j < d->nmem ? beside || (strcmp(nm, sp_mar_pool + v->name) && strcmp(nm, sp_mar_pool + v->name + 1))\n"
+    "                        : strcmp(nm, sp_mar_pool + v->name)) continue;\n"
     "%s"
     "        if (v->obj) *(void **)(o + v->off) = val.tag == SP_TAG_OBJ ? val.v.p : NULL;\n"
     "        else sp_mar_ux[v->arg](o + v->off, val);\n"

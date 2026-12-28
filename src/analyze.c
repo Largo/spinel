@@ -66705,8 +66705,8 @@ static void an_private_ivar_names(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     int file = nt_file_private_ivars(nt, (int)nt_int(nt, id, "node_file", -1));
-    if (file && k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") &&
-        strncmp(nt_str(nt, id, "name"), "attr_", 5) == 0)
+    if (file && k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
+        (is_attr_decl_reader(nt_str(nt, id, "name")) || is_attr_decl_writer(nt_str(nt, id, "name"))))
       unsupported_feature(c, id, "an attr_reader or attr_writer in a file with private-ivars: write the method out");
     if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableTargetNode &&
         k != NK_InstanceVariableAndWriteNode && k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableOperatorWriteNode)

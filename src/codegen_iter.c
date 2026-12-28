@@ -187,7 +187,7 @@ int inline_splice_call_past_dtb(Compiler *c) {
   for (int d = g_inline_depth - 1; d >= 0; d--) {
     int id = g_inline_id[d];
     const char *nm = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
-    if (nm && strncmp(nm, "__dtb ", 6) == 0) continue;
+    if (nm && strncmp(nm, SHARED_SEND, sizeof SHARED_SEND - 1) == 0) continue;
     return id;
   }
   return -1;

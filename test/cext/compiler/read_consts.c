@@ -9,6 +9,7 @@ static VALUE hidden(VALUE self, VALUE klass) { return rb_const_get(klass, rb_int
 static VALUE never(VALUE self, VALUE klass) { return rb_const_get(klass, rb_intern("Never")); }
 static VALUE epsilon(VALUE self, VALUE klass) { return rb_const_get(klass, rb_intern("EPSILON")); }
 static VALUE hooked(VALUE self, VALUE klass) { return rb_const_get(klass, rb_intern("Hooked")); }
+static VALUE kind(VALUE self, VALUE klass) { return rb_const_get(klass, rb_intern("KIND")); }
 static VALUE add(VALUE self, VALUE klass, VALUE value) {
     VALUE list = rb_const_get(klass, rb_intern("LIST")), table = rb_const_get(klass, rb_intern("TABLE"));
     rb_ary_push(list, value);
@@ -25,5 +26,6 @@ void Init_read_consts(void) {
     rb_define_module_function(m, "never", never, 1);
     rb_define_module_function(m, "epsilon", epsilon, 1);
     rb_define_module_function(m, "hooked", hooked, 1);
+    rb_define_module_function(m, "kind", kind, 1);
     rb_define_module_function(m, "add", add, 2);
 }

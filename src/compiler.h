@@ -3356,7 +3356,8 @@ int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
 int        const_initial_ok(const char *n);   /* an ASCII capital or a non-ASCII capital letter first, as a constant's name begins */
 int        ivar_name_ok(const char *n);   /* `@` and an identifier: a reflection call's literal name that is not one raises NameError */
-/* An ivar of the compiler's own namespace, `@__sp_...`, which a class builtins/ defines keeps its state in: no
+/* An ivar of the compiler's own namespace, `@__sp_...`, which a class builtins/ defines keeps its state in, or one of a
+   file with a `# spinel: private-ivars` magic comment, which gets such a name (an_private_ivar_names): no
    reflection of the program's sees it, as CRuby's builtin keeps that state out of any ivar. Before any pass reads
    them, every ivar node of such a name is renamed to `@<mark>__sp_...` (an_private_ivar_names), a name no Symbol of
    the program's spells as an ivar's (ivar_name_ok refuses it), so instance_variable_get/set/defined? never find it;

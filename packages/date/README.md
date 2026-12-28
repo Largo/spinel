@@ -18,6 +18,10 @@ type and share what the code holds (to be offered upstream):
 
 - a Date's Julian day, cutover and DateTime's time fields are stored as
   `Integer(...)` / `Float(...)` / `Rational(...)` of what they are given;
+- each file has the magic comment `# spinel: private-ivars`: the fields are
+  those of a C struct in CRuby, so reflection finds none of them, and
+  DateTime's `hour`, `min`, `sec` and `sec_fraction` are written out, not
+  made by `attr_reader`;
 - `initialize_copy` reads the copied fields through protected readers, and
   `new_start`, `step`, `upto`, `downto` and the other constructors that set
   an allocated Date's day and cutover do it through a protected setter, not

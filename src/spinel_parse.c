@@ -437,7 +437,7 @@ static void sp_src_file_free(SpSrcFile *f) {
    library carries it where a feature Spinel does not compile (sqlite3's
    create_aggregate builds a class per call) must not keep a program that
    never calls it from building. The paths are kept until the node table
-   takes its file table (sp_defer_paths_mark). */
+   takes its file table (sp_file_marks_put). */
 static char **sp_defer_paths; static int sp_defer_npaths, sp_defer_cappaths;
 /* The files with a `# spinel: private-ivars` magic comment, kept as those
    are (nt_put_file_private_ivars). */
@@ -486,7 +486,7 @@ static int sp_file_id_defers(int i) {
   if (sp_file_defer_force && sp_file_defer_force[i]) return sp_file_defer_force[i] == 2;
   return sp_path_listed(sp_file_table[i], sp_defer_paths, sp_defer_npaths);
 }
-static void sp_defer_paths_mark(NodeTable *nt) {
+static void sp_file_marks_put(NodeTable *nt) {
   for (int i = 0; i < sp_file_count; i++) {
     if (sp_file_id_defers(i)) nt_put_file_defers(nt, i);
     if (sp_path_listed(sp_file_table[i], sp_private_paths, sp_private_npaths)) nt_put_file_private_ivars(nt, i);
@@ -9668,7 +9668,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   else {
     nt_put_source_file(nt, source_file);
     for (int i = 0; i < sp_file_count; i++) nt_put_file(nt, i, sp_file_table[i]);
-    sp_defer_paths_mark(nt);
+    sp_file_marks_put(nt);
     sp_file_tiers_mark(nt);
     nt->file_roots = calloc((size_t)g.nfile, sizeof(int));
     if (!nt->file_roots) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }

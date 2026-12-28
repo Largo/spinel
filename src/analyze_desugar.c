@@ -5749,6 +5749,11 @@ static void cg_cand_add(CgCands *cs, const char *name, int owner, int path) {
   cd->own[cd->nown++] = owner;
 }
 
+/* The class whose constant a `N = v` writes: the scope around it, also where a builder's block makes a class of its own
+   (`Pt = Struct.new(:x) do N = 1 end`); -1 the top level, -2 not known */
+static int cg_const_write_owner(Compiler *c, int id) {
+  return holder_cbody(c, id) < 0 ? -1 : elab_const_write_owner(c, id);
+}
 static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
   const NodeTable *nt = c->nt;
   /* A constant or class whose leaf collided carries a qualified key
@@ -5762,7 +5767,7 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
       int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
       v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-      if (k == NK_ConstantWriteNode && c->node_cbody) owner = holder_cbody(c, id);
+      if (k == NK_ConstantWriteNode && c->node_cbody) owner = cg_const_write_owner(c, id);
       else if (w >= 0) owner = elab_const_write_owner(c, w);
     }
     else if (nt_is_class_or_mod_kind(k)) {
@@ -5788,7 +5793,7 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) continue;
     int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
     const char *v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-    int owner = k == NK_ConstantWriteNode ? holder_cbody(c, id)
+    int owner = k == NK_ConstantWriteNode ? cg_const_write_owner(c, id)
                                           : (w >= 0 ? elab_const_write_owner(c, w) : -1);
     const char *qn = owner >= 0 && owner < c->nclasses ? class_ruby_name(c, owner) : NULL;
     if (!v || !qn || !*qn) continue;
@@ -20547,7 +20552,7 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int
   int rr = cdef_local(nt, "LocalVariableReadNode", "__dtb_r");
   if (dtb_is_any(cls)) cls_fact_same(c, rr, site_recv);
   char hn[128];
-  snprintf(hn, sizeof hn, "__dtb %s %s", pub ? "public_send" : "send", cls);
+  snprintf(hn, sizeof hn, SHARED_SEND "%s %s", pub ? "public_send" : "send", cls);
   int def = nt_new_node(nt, "DefNode");
   nt_node_set_int(nt, def, "disp_made", 1);
   int params = nt_new_node(nt, "ParametersNode");
@@ -20593,6 +20598,16 @@ static void dtb_lower_again(NodeTable *nt, DtbHelper *d) {
   d->lowered = 0;
   nt_node_set_arr(nt, d->call, "dyn_send_arms", NULL, 0);
   nt_node_set_int(nt, d->call, "dyn_send_complete", 0);
+}
+/* When the helper's send may run (elab_call_window), which its arms are made for: from no region where it is not known */
+static ElabWindow dtb_window(Compiler *c, const DtbHelper *d) {
+  ElabWindow w;
+  if (elab_call_window(c, d->call, &w) != ELAB_YES) w = (ElabWindow){ .from = { -1, -1, -1 }, .to = { -1, -1, -1 } };
+  return w;
+}
+static int dtb_window_moved(const ElabWindow *a, const ElabWindow *b) {
+  return a->from.region != b->from.region || a->from.seq != b->from.seq || a->to.seq != b->to.seq || a->closed != b->closed ||
+         a->wraps != b->wraps || a->never != b->never || a->post != b->post || a->after != b->after;
 }
 /* Does send id splat a list of boxed values and pass nothing typed beside it? The helper takes every argument in one
    such list: a value of a known type a site gave its arms would widen the parameters of the methods they call. */
@@ -20668,6 +20683,9 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
     int seen = 0;
     for (int k = 0; k < d->nsites && !seen; k++) seen = d->sites[k] == site->idx;
     if (!seen) { SP_VEC_ENSURE(d->sites, d->csites, d->nsites + 1, 4); d->sites[d->nsites++] = site->idx; } }
+  int lowered = g_dtb[h].lowered;
+  ElabWindow w0 = { { 0 } }, w1;
+  if (lowered) w0 = dtb_window(c, &g_dtb[h]);
   int *nv = sp_xmalloc(sizeof *nv * (size_t)(argc + 1));
   nv[0] = recv;
   for (int k = 0; k < argc; k++) nv[k + 1] = argv[k];
@@ -20680,6 +20698,8 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   nt_set_ignore_visibility(nt, id, 1);
   cplan_ver_pin(c, id, g_dtb[h].scope);
   comp_grow_node_arrays(c);
+  /* (a site that runs at another time than those before it: another definition of a method may be there then) */
+  if (lowered && (w1 = dtb_window(c, &g_dtb[h]), dtb_window_moved(&w0, &w1))) dtb_lower_again(nt, &g_dtb[h]);
   return 1;
 }
 
@@ -62636,7 +62656,8 @@ int desugar_self_const_get(Compiler *c) {
 /* `k.const_get(:NAME)` with a class in k, NAME held by two or more class bodies and not at the top level: the
    read `k::NAME`, which asks the class at run time (the literal rule has no one constant to fold to). A name
    the program makes private keeps const_get, which reads it, as does a program with a const_get or a
-   method_missing of its own. An arm of a computed name stays a call. */
+   method_missing of its own. An arm of a computed name stays a call, and so does the stub of a constant an extension's
+   C names, which the table of the program's constants answers. */
 int desugar_held_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (an_calls_named_first(c, "const_get") < 0) return 0;
@@ -62651,7 +62672,7 @@ int desugar_held_const_get(Compiler *c) {
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, recv)) ||
         nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
-    if (an != 1) continue;
+    if (an != 1 || const_get_of_c_name(c, id)) continue;
     const char *cname = sym_or_str_literal(nt, av[0]);
     if (!cname || cname[0] < 'A' || cname[0] > 'Z' || strstr(cname, "::") || scg_any_privatizes(nt, cname, n0) ||
             is_builtin_toplevel_const(cname)) continue;

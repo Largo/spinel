@@ -2218,6 +2218,10 @@ module looks the name up in a table of the program's constants when the call
 runs (`lib/sp_constget.c`), in its own constants, its ancestors' and
 `Object`'s, one name of a path after the other, and a miss names the class
 and the name CRuby names. Both methods take the second argument there.
+A class's own `const_missing` takes the miss where the name is in a local
+variable and is the one argument; the miss of a path, of a name another
+expression computes in the call, or of a call with a second argument raises
+`NameError`.
 
 #### `defined?(@ivar)` and the other reads of ivar presence
 

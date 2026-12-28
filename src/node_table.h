@@ -170,12 +170,12 @@ typedef struct {
   char *source_file;   /* SOURCE_FILE path (unescaped), NULL if none */
   char **files;        /* FILE id -> path (unescaped); for multi-file #line maps */
   int nfiles, cfiles;  /* length and capacity of `files` */
-  unsigned char *file_defers; /* FILE id -> a bit per magic comment of the file:
+  unsigned char *file_marks;  /* FILE id -> a bit per magic comment of the file:
                           `# spinel: defer-refusals` turns its refusals into raises
                           where they run (nt_put_file_defers), and
                           `# spinel: private-ivars` keeps its instance variables from
-                          the program (nt_put_file_private_ivars); nfile_defers/cfile_defers its length/cap */
-  int nfile_defers, cfile_defers;
+                          the program (nt_put_file_private_ivars); nfile_marks/cfile_marks its length/cap */
+  int nfile_marks, cfile_marks;
   unsigned char *file_tier;   /* FILE id -> the resolver's SP_LIB_* tier of a
                           library file (nt_put_file_tier); 0 (SP_LIB_NONE) for
                           the program's own; nfile_tier/cfile_tier its length/cap */

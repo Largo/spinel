@@ -19948,7 +19948,8 @@ static void lr_rta_node(LrRta *t, int id) {
   by = nm && is_send_family(nm) ? (ac ? call_sent_name(nt, id, &used) : "")
      : nm && (is_method_object_maker(nm) || is_enumerator_maker(nm)) ? (ac ? vis_arg_name(nt, av[0]) : "") : nm;
   int own_eval = ac && is_code_eval_name(nm) && by == nm && rc >= LR_MAIN && lr_eval_of_module(nt, id);
-  if (!by || (ac && is_code_eval_name(nm) && !own_eval) || is_method_bind_name(by) || is_object_loader(rk == NK_ConstantReadNode ? lr_read_key(t->c, recv) : NULL, by, ac)) {
+  /* (a call of the shared send of a computed name is that send) */
+  if (!by || !strncmp(by, SHARED_SEND, sizeof SHARED_SEND - 1) || (ac && is_code_eval_name(nm) && !own_eval) || is_method_bind_name(by) || is_object_loader(rk == NK_ConstantReadNode ? lr_read_key(t->c, recv) : NULL, by, ac)) {
     lr_rta_all(t, 0);
     lr_rta_any(t);
     return;
@@ -20927,6 +20928,42 @@ static int lr_may_suspend(Compiler *c, LoadRecord *r) {
   return r->suspends == 2;
 }
 
+/* Is def node d a shared send of a computed name (dtb_helper), a method of the compiler's that stands at no place of the
+   program's? */
+static int lr_shared_send(const NodeTable *nt, int d) {
+  const char *nm = d >= 0 && nt_kind(nt, d) == NK_DefNode ? nt_str(nt, d, "name") : NULL;
+  return nm && !strncmp(nm, SHARED_SEND, sizeof SHARED_SEND - 1);
+}
+/* The window of a call in shared send d: over those of the sends that go to it, from the first statement one of them may
+   run at to the last */
+typedef struct LrShared { int d; struct LrShared *up; } LrShared;
+static LrShared *g_shared_asked;   /* (d, and the ones whose window asks for d's: a send in an arm of one goes to another) */
+static int lr_shared_window(Compiler *c, int d, ElabWindow *w) {
+  LrShared me = { d, g_shared_asked };
+  int n = 0, never = 0, known = 1;
+  for (int s = an_calls_named_first(c, nt_str(c->nt, d, "name")); s >= 0; s = an_calls_named_next(s)) {
+    int in = s, asked = 0, np;
+    const int *par = elab_node_parents(c, &np);
+    while (in >= 0 && in < np && !lr_shared_send(c->nt, in)) in = par[in];
+    for (LrShared *q = &me; q && !asked; q = q->up) asked = q->d == in;
+    if (asked) continue;   /* (it runs when that one does) */
+    ElabWindow o;
+    g_shared_asked = &me;
+    known = elab_call_window(c, s, &o) == ELAB_YES && (!n || o.from.region == w->from.region);
+    g_shared_asked = me.up;
+    if (!known) break;
+    if (o.never) { if (!n && !never++) *w = o; continue; }
+    if (!n++) { *w = o; continue; }
+    if (elab_cmp(o.from, w->from) == PROG_BEFORE) w->from = o.from;
+    if (elab_cmp(w->to, o.to) == PROG_BEFORE) w->to = o.to;
+    w->closed &= o.closed;
+    w->wraps |= o.wraps;
+    w->post |= o.post;
+    w->after &= o.after;
+  }
+  return known && (n || never) ? ELAB_YES : ELAB_UNKNOWN;
+}
+
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
@@ -20939,6 +20976,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     handler |= a >= 0 && a < np && lr_handler_body(c, par, np, a) &&
                (nt_kind(c->nt, a) == NK_PostExecutionNode || !an_def_value_used(c->nt, par, par[a]));
     if (!(a >= 0 && a < r->n && elab_point_of(c, a).region < 0)) break;
+    if (lr_shared_send(c->nt, a)) return lr_shared_window(c, a, w);
     a = lr_climb_up(c, par, a);
   }
   LoadPoint p = elab_point_of(c, a), end;

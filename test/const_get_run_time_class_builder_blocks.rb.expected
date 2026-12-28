@@ -1,0 +1,96 @@
+App LEX 3 true
+App ORIGIN "o" true
+App UNIT 1.5 true
+App INMOD [1] true
+App INBLK 4 true
+App TOPLEX :t true
+App CODE NameError: uninitialized constant App::CODE false
+App KEPT NameError: uninitialized constant App::KEPT false
+App::Dyn LEX NameError: uninitialized constant App::Dyn::LEX false
+App::Dyn ORIGIN NameError: uninitialized constant App::Dyn::ORIGIN false
+App::Dyn UNIT NameError: uninitialized constant App::Dyn::UNIT false
+App::Dyn INMOD NameError: uninitialized constant App::Dyn::INMOD false
+App::Dyn INBLK NameError: uninitialized constant App::Dyn::INBLK false
+App::Dyn TOPLEX :t true
+App::Dyn CODE NameError: uninitialized constant App::Dyn::CODE false
+App::Dyn KEPT NameError: uninitialized constant App::Dyn::KEPT false
+App::Pt LEX NameError: uninitialized constant App::Pt::LEX false
+App::Pt ORIGIN NameError: uninitialized constant App::Pt::ORIGIN false
+App::Pt UNIT NameError: uninitialized constant App::Pt::UNIT false
+App::Pt INMOD NameError: uninitialized constant App::Pt::INMOD false
+App::Pt INBLK NameError: uninitialized constant App::Pt::INBLK false
+App::Pt TOPLEX :t true
+App::Pt CODE NameError: uninitialized constant App::Pt::CODE false
+App::Pt KEPT NameError: uninitialized constant App::Pt::KEPT false
+App::Point LEX NameError: uninitialized constant App::Point::LEX false
+App::Point ORIGIN NameError: uninitialized constant App::Point::ORIGIN false
+App::Point UNIT NameError: uninitialized constant App::Point::UNIT false
+App::Point INMOD NameError: uninitialized constant App::Point::INMOD false
+App::Point INBLK NameError: uninitialized constant App::Point::INBLK false
+App::Point TOPLEX :t true
+App::Point CODE NameError: uninitialized constant App::Point::CODE false
+App::Point KEPT NameError: uninitialized constant App::Point::KEPT false
+App::Mod LEX NameError: uninitialized constant App::Mod::LEX false
+App::Mod ORIGIN NameError: uninitialized constant App::Mod::ORIGIN false
+App::Mod UNIT NameError: uninitialized constant App::Mod::UNIT false
+App::Mod INMOD NameError: uninitialized constant App::Mod::INMOD false
+App::Mod INBLK NameError: uninitialized constant App::Mod::INBLK false
+App::Mod TOPLEX :t true
+App::Mod CODE NameError: uninitialized constant App::Mod::CODE false
+App::Mod KEPT NameError: uninitialized constant App::Mod::KEPT false
+App::Own LEX NameError: uninitialized constant App::Own::LEX false
+App::Own ORIGIN NameError: uninitialized constant App::Own::ORIGIN false
+App::Own UNIT NameError: uninitialized constant App::Own::UNIT false
+App::Own INMOD NameError: uninitialized constant App::Own::INMOD false
+App::Own INBLK NameError: uninitialized constant App::Own::INBLK false
+App::Own TOPLEX :t true
+App::Own CODE NameError: uninitialized constant App::Own::CODE false
+App::Own KEPT :own true
+Top LEX NameError: uninitialized constant Top::LEX false
+Top ORIGIN NameError: uninitialized constant Top::ORIGIN false
+Top UNIT NameError: uninitialized constant Top::UNIT false
+Top INMOD NameError: uninitialized constant Top::INMOD false
+Top INBLK NameError: uninitialized constant Top::INBLK false
+Top TOPLEX :t true
+Top CODE NameError: uninitialized constant Top::CODE false
+Top KEPT NameError: uninitialized constant Top::KEPT false
+Host LEX NameError: uninitialized constant Host::LEX false
+Host ORIGIN NameError: uninitialized constant Host::ORIGIN false
+Host UNIT NameError: uninitialized constant Host::UNIT false
+Host INMOD NameError: uninitialized constant Host::INMOD false
+Host INBLK NameError: uninitialized constant Host::INBLK false
+Host TOPLEX :t true
+Host CODE 5 true
+Host KEPT NameError: uninitialized constant Host::KEPT false
+Host::In LEX NameError: uninitialized constant Host::In::LEX false
+Host::In ORIGIN NameError: uninitialized constant Host::In::ORIGIN false
+Host::In UNIT NameError: uninitialized constant Host::In::UNIT false
+Host::In INMOD NameError: uninitialized constant Host::In::INMOD false
+Host::In INBLK NameError: uninitialized constant Host::In::INBLK false
+Host::In TOPLEX :t true
+Host::In CODE NameError: uninitialized constant Host::In::CODE false
+Host::In KEPT NameError: uninitialized constant Host::In::KEPT false
+Host::Kid LEX NameError: uninitialized constant Host::Kid::LEX false
+Host::Kid ORIGIN NameError: uninitialized constant Host::Kid::ORIGIN false
+Host::Kid UNIT NameError: uninitialized constant Host::Kid::UNIT false
+Host::Kid INMOD NameError: uninitialized constant Host::Kid::INMOD false
+Host::Kid INBLK NameError: uninitialized constant Host::Kid::INBLK false
+Host::Kid TOPLEX :t true
+Host::Kid CODE 5 true
+Host::Kid KEPT NameError: uninitialized constant Host::Kid::KEPT false
+Object LEX NameError: uninitialized constant LEX false
+Object ORIGIN NameError: uninitialized constant ORIGIN false
+Object UNIT NameError: uninitialized constant UNIT false
+Object INMOD NameError: uninitialized constant INMOD false
+Object INBLK NameError: uninitialized constant INBLK false
+Object TOPLEX :t true
+Object CODE NameError: uninitialized constant CODE false
+Object KEPT NameError: uninitialized constant KEPT false
+3
+"o"
+3
+1.5
+:t
+5
+"o"
+3
