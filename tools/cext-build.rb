@@ -148,6 +148,7 @@ module CextBuild
               end
               plain['constant_reads'] ||= manifest['constant_reads']
               plain['snippets'] = (plain.fetch('snippets', []) + manifest['snippets']).uniq.sort if manifest['snippets']
+              plain['link_flags'] = (plain.fetch('link_flags', []) + manifest['link_flags']).uniq.sort if manifest['link_flags']
               %w[spread_sends computed_ids computed_ivars ivar_defined].each { |field| plain[field] = true if manifest[field] }
             else
               plain = manifest
@@ -167,7 +168,8 @@ module CextBuild
       end
     end
     {'directory' => target, 'include' => File.join(target, 'load'),
-     'archive' => File.join(target, 'extension.a'), 'libs' => recipe.fetch('libs')}
+     'archive' => File.join(target, 'extension.a'),
+     'libs' => recipe.fetch('libs') + JSON.parse(File.read(File.join(target, 'manifest.json'))).fetch('link_flags', [])}
   rescue CextRecord::Refusal => error
     raise Refusal, error.message
   end

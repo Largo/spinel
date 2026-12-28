@@ -3305,7 +3305,9 @@ gate-props: thread-exit-status-test
 # after them, a node's type in route_object_ivar.rb. The last four differ
 # where a reader does not note an owner of what it read: the class an Array
 # subclass's kind is on, the to_json methods of a boxed receiver, the node
-# that holds the one asked.
+# that holds the one asked. So does struct_dig.rb where Integer slots widen
+# to boxed ones (--int-overflow=promote): the class of a member read by its
+# position.
 IMEMO_SHADOW_PROGRAMS = test/proc_curry_arity_arg.rb test/issue_3071.rb \
   test/string_receiver_snapshot_copy.rb test/issue_3069.rb test/to_set_forms.rb \
   test/enumerator_produce_pair.rb test/issue_3174.rb test/set_comparator_block.rb \
@@ -3319,9 +3321,10 @@ imemo-shadow-test: $(SPINEL)
 	gen gen 100 g.rb; gen call_shapes 25 s.rb; \
 	gen str_chain 100 k.rb; gen hash_store_boxed 64 h.rb; \
 	set -- "$$tmp/g.rb" "$$tmp/s.rb" "$$tmp/k.rb" "$$tmp/h.rb" $(IMEMO_SHADOW_PROGRAMS); \
+	set -- "$$@" "--int-overflow=promote test/struct_dig.rb"; \
 	[ -f build/optcarrot-single.rb ] && set -- "$$@" build/optcarrot-single.rb; \
 	for f in "$$@"; do \
-	  o=$$(SPINEL_IMEMO=shadow $(SPINEL) -c -o "$$tmp/o.c" "$$f" 2>&1); \
+	  o=$$(SPINEL_IMEMO=shadow $(SPINEL) -c -o "$$tmp/o.c" $$f 2>&1); \
 	  r=$$(echo "$$o" | sed -n 's/^imemo-shadow: [0-9]* kept answers, \([0-9]*\) differ$$/\1/p'); \
 	  if [ "$$r" != 0 ]; then echo "imemo-shadow-test: FAIL ($$f: $${r:-no report})"; echo "$$o" | grep 'kept .*, fresh' | head -5; ok=0; fi; \
 	done; \
