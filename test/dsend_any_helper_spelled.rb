@@ -2,6 +2,7 @@
 # of no known class: past the count of names from which they share one
 # dispatch, with sends of a computed name beside them or not, each reaches
 # what its own would.
+# spinel: gc-stress
 class Base
   attr_accessor :level
   def initialize(level = 1) = @level = level

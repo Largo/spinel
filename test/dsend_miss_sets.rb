@@ -1,6 +1,7 @@
 # Sends of a run-time name where many classes have a method_missing, each
 # lacking other names: the hook that runs, its arguments and block, and the
 # error where no hook takes the name.
+# spinel: gc-stress
 class Red
   attr_accessor :tone
   def r1 = :r1

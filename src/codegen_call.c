@@ -5992,13 +5992,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       else free(v);
       p = e ? e + 1 : NULL;
     }
-    if (recv_held && rt == TY_POLY && miss_names[g].n > 1 && g_argov.n + nreads <= MAX_ARG_OVERRIDE) {
-      const char *fn = dsend_miss_test_fn(c, nt_ref(nt, id, dsend_miss_test_key(g)), reads, nreads);
-      buf_printf(&miss_go[g], "if (sp_pd_%s(_t%d)) goto _sp_dflt%d; ", fn, recv_tmp, t);
-      continue;
-    }
     Buf *sv_pre = g_pre, gc = {0, 0, 0};
-    int sv_reads = g_argov.n;
+    int sv_reads = g_argov.n, sv_tmp = g_tmp;
     /* (the value the send holds, which the arms read, not the variable again) */
     for (int k = 0; recv_held && k < nreads && g_argov.n < MAX_ARG_OVERRIDE; k++) view_bind_temp(reads[k], recv_tmp);
     g_pre = &miss_go[g];
@@ -6007,6 +6002,21 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     view_unbind(sv_reads);
     buf_printf(&miss_go[g], "if (%s) goto _sp_dflt%d; ", gc.p ? gc.p : "0", t);
     free(gc.p);
+    /* (a function of the test, where that is less C than the test in each of its cases: the function is some 170
+       bytes beside the test, its call some 50) */
+    size_t cases = 0;
+    for (int k = 0; k < narm; k++) {
+      const char *dn = nt_str(nt, arms[k], "dyn_name");
+      if (!dn || !anh_has(&miss_names[g], dn) || (nt_int(nt, arms[k], "dyn_fwd", 0) && !an_fwd_name_arrives(dn))) continue;
+      cases += !ty_is_unknown_or_void(repr_as_ty(c, arms[k])) || cplan_user(c, arms[k]).mi >= 0;   /* (emit_dynamic_send_arm) */
+    }
+    if (recv_held && rt == TY_POLY && sv_reads + nreads <= MAX_ARG_OVERRIDE && cases > 1 &&
+        (cases - 1) * miss_go[g].len > 200 + 50 * cases) {
+      g_tmp = sv_tmp;
+      const char *fn = dsend_miss_test_fn(c, nt_ref(nt, id, dsend_miss_test_key(g)), reads, nreads);
+      miss_go[g].len = 0;
+      buf_printf(&miss_go[g], "if (sp_pd_%s(_t%d)) goto _sp_dflt%d; ", fn, recv_tmp, t);
+    }
   }
   for (int k = 0; k < narm; k++) {
     const char *dn = nt_str(nt, arms[k], "dyn_name");

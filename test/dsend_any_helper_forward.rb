@@ -2,6 +2,7 @@
 # program of hundreds of method names: a name a table spells, one the program
 # computes and one only a call spells, on objects of the program and of the
 # core classes, and on a class the load defines after the first sends.
+# spinel: gc-stress
 class Target
   attr_accessor :size
   def initialize = @size = 3

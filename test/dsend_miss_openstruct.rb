@@ -1,5 +1,6 @@
 # A send of a run-time name that other classes answer, on an OpenStruct: its
 # method_missing takes the name, beside classes with a hook of their own.
+# spinel: gc-stress
 require "ostruct"
 class Own
   def red(a = 0) = [:own_red, a]
