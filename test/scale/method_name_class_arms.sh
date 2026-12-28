@@ -21,6 +21,7 @@ gen() {
     printf 'end\np C%s.k%s_1(1), C%s.new.m%s\n' "$i" "$i" "$i" "$i"
     i=$((i + 1))
   done
+  printf '[C1.new].each_with_index { |o, i| p o.m1 + i }\n'
   printf 'def get(o, n) = %s\n' "$2"
   printf 'p get(C1.new, "m1" + ARGV[0].to_s), get("s", "size" + ARGV[0].to_s), get([1], "size" + ARGV[0].to_s)\n'
 }
