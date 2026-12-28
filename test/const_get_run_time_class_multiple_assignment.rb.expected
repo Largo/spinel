@@ -1,0 +1,161 @@
+1
+true
+"two"
+true
+3
+true
+4
+true
+[5, 6]
+true
+[7]
+true
+[NameError, "uninitialized constant M::X"]
+false
+[NameError, "uninitialized constant M::Y"]
+false
+:late
+true
+[NameError, "uninitialized constant M::Other"]
+false
+1.5
+true
+8
+true
+9
+true
+"ten"
+true
+[NameError, "uninitialized constant K::A"]
+false
+[NameError, "uninitialized constant K::B"]
+false
+[NameError, "uninitialized constant K::C"]
+false
+[NameError, "uninitialized constant K::D"]
+false
+[NameError, "uninitialized constant K::E"]
+false
+[NameError, "uninitialized constant K::F"]
+false
+[1]
+true
+{a: 2}
+true
+[NameError, "uninitialized constant K::Late"]
+false
+7
+true
+[NameError, "uninitialized constant K::Path"]
+false
+8
+true
+9
+true
+"ten"
+true
+[NameError, "uninitialized constant A"]
+false
+[NameError, "uninitialized constant B"]
+false
+[NameError, "uninitialized constant C"]
+false
+[NameError, "uninitialized constant D"]
+false
+[NameError, "uninitialized constant E"]
+false
+[NameError, "uninitialized constant F"]
+false
+[NameError, "uninitialized constant X"]
+false
+[NameError, "uninitialized constant Y"]
+false
+[NameError, "uninitialized constant Late"]
+false
+[NameError, "uninitialized constant Other"]
+false
+[NameError, "uninitialized constant Path"]
+false
+8
+true
+9
+true
+"ten"
+true
+[NameError, "uninitialized constant Float::A"]
+false
+[NameError, "uninitialized constant Float::B"]
+false
+[NameError, "uninitialized constant Float::C"]
+false
+[NameError, "uninitialized constant Float::D"]
+false
+[NameError, "uninitialized constant Float::E"]
+false
+[NameError, "uninitialized constant Float::F"]
+false
+[NameError, "uninitialized constant Float::X"]
+false
+[NameError, "uninitialized constant Float::Y"]
+false
+[NameError, "uninitialized constant Float::Late"]
+false
+[NameError, "uninitialized constant Float::Other"]
+false
+[NameError, "uninitialized constant Float::Path"]
+false
+8
+true
+9
+true
+"ten"
+true
+1
+"two"
+3
+4
+[5, 6]
+[7]
+8
+9
+"ten"
+K
+1
+7
+1.5
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name 0"]
+[NameError, "wrong constant name 0"]
+[NameError, "uninitialized constant Float::PI"]
+false
+15
+true
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name 0"]
+[NameError, "wrong constant name 0"]
+[NameError, "uninitialized constant PI"]
+false
+[NameError, "uninitialized constant DIG"]
+false
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name 0"]
+[NameError, "wrong constant name 0"]
+3.141592653589793
+true
+[NameError, "uninitialized constant Math::DIG"]
+false

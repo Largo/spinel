@@ -5715,12 +5715,12 @@ static int const_get_recv_is_module(Compiler *c, int call, int recv) {
   return k >= 0 || k == CG_OBJECT;
 }
 
-/* Where desugar_dynamic_const_get_arms stashes the arms of a call named NM,
+/* Where desugar_dynamic_const_get_arms stashes the arms of the call ID named NM,
    or NULL when it leaves the call alone (another name, or one the program
-   defines itself). */
-static const char *dyn_const_arms_stash(const char *nm, int user_get, int user_def) {
-  if (sp_streq(nm, "const_get")) return user_get ? NULL : "dyn_cget_arms";
-  if (sp_streq(nm, "const_defined?")) return user_def ? NULL : "dyn_cdef_arms";
+   defines itself; the C API's rb_const_get calls no method). */
+static const char *dyn_const_arms_stash(Compiler *c, int id, const char *nm, int user_get, int user_def) {
+  if (sp_streq(nm, "const_get")) return user_get && !cext_stub_call(c, id) ? NULL : "dyn_cget_arms";
+  if (sp_streq(nm, "const_defined?")) return user_def && !cext_stub_call(c, id) ? NULL : "dyn_cdef_arms";
   return NULL;
 }
 
@@ -5754,6 +5754,21 @@ static void cg_cand_add(CgCands *cs, const char *name, int owner, int path) {
 static int cg_const_write_owner(Compiler *c, int id) {
   return holder_cbody(c, id) < 0 ? -1 : elab_const_write_owner(c, id);
 }
+/* The node holding the name node ID gives a constant (its target, where that is a path), -1 when it is no such write.
+   `N &&= v` and `N += v` write one that is there. */
+static int cg_const_write_target(const NodeTable *nt, int id) {
+  switch (nt_kind(nt, id)) {
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode: return id;
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: return nt_ref(nt, id, "target");
+  default: return -1;
+  }
+}
+/* ... and the class that gets it, as cg_const_write_owner says it */
+static int cg_const_target_owner(Compiler *c, int id, int target) {
+  NodeKind k = nt_kind(c->nt, target);
+  if (k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) return elab_const_write_owner(c, target);
+  return c->node_cbody ? cg_const_write_owner(c, id) : elab_const_write_owner(c, id);
+}
 static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
   const NodeTable *nt = c->nt;
   /* A constant or class whose leaf collided carries a qualified key
@@ -5764,11 +5779,10 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     NodeKind k = nt_kind(nt, id);
     const char *v = NULL;
     int owner = -2;
-    if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
-      int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
-      v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-      if (k == NK_ConstantWriteNode && c->node_cbody) owner = cg_const_write_owner(c, id);
-      else if (w >= 0) owner = elab_const_write_owner(c, w);
+    int w = cg_const_write_target(nt, id);
+    if (w >= 0) {
+      v = nt_str(nt, w, "name");
+      owner = cg_const_target_owner(c, id, w);
     }
     else if (nt_is_class_or_mod_kind(k)) {
       int cp = nt_ref(nt, id, "constant_path");
@@ -5789,12 +5803,10 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
   /* ... and each value constant a class or module holds, by its path from
      the top ("Outer::LIMIT"), which the literal rule reads the same way */
   for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) continue;
-    int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
-    const char *v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-    int owner = k == NK_ConstantWriteNode ? cg_const_write_owner(c, id)
-                                          : (w >= 0 ? elab_const_write_owner(c, w) : -1);
+    int w = cg_const_write_target(nt, id);
+    if (w < 0) continue;
+    const char *v = nt_str(nt, w, "name");
+    int owner = cg_const_target_owner(c, id, w);
     const char *qn = owner >= 0 && owner < c->nclasses ? class_ruby_name(c, owner) : NULL;
     if (!v || !qn || !*qn) continue;
     char path[512];
@@ -6278,11 +6290,11 @@ void const_rows_free(ConstRow *v, int n) {
 /* The arms of `v.const_get(name)` with v such a value, one set for every call: what the inference reads of the
    constants the call may answer. For each constant its literal read on the class or module that holds it,
    `::A::B.const_get(:NAME)`, and with BUILTINS the read of each builtin top-level name the program writes, as a const_get
-   on Object takes them (desugar_dynamic_const_get_arms). ONLY: those of a constant of that name, builtin or not. */
-static int cg_value_arms(Compiler *c, int n0, int builtins, const char *only, int **out) {
+   on Object takes them (desugar_dynamic_const_get_arms). ONLY: those of a constant of that name, builtin or not.
+   ROWS: the N rows of const_rows. */
+static int cg_value_arms(Compiler *c, int n0, const ConstRow *rows, int n, int builtins, const char *only, int **out) {
   NodeTable *nt = (NodeTable *)c->nt;
-  ConstRow *rows;
-  int n = const_rows(c, &rows), na = 0;
+  int na = 0;
   int *arms = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
   for (int i = 0; i < n; i++) {
     const ConstRow *r = &rows[i];
@@ -6311,7 +6323,6 @@ static int cg_value_arms(Compiler *c, int n0, int builtins, const char *only, in
     nt_node_set_int(nt, call, "dyn_arm", 1);
     arms[na++] = call;
   }
-  const_rows_free(rows, n);
   *out = arms;
   return na;
 }
@@ -6428,7 +6439,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || nt_ref(nt, id, "receiver") < 0) continue;
-    const char *stash = dyn_const_arms_stash(nm, user_get, user_def);
+    const char *stash = dyn_const_arms_stash(c, id, nm, user_get, user_def);
     if (!stash) continue;
     { int dn = 0; nt_arr(nt, id, stash, &dn); if ((dn > 0 && !nt_int(nt, id, "dyn_cg_plain", 0)) || nt_int(nt, id, "dyn_cg_any", 0)) continue; }
     int a = nt_ref(nt, id, "arguments"); if (a < 0) continue;
@@ -6448,18 +6459,20 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   int *bstart = NULL, *bk = NULL;
   unsigned char *atrk = NULL;
   int *varm[2] = { NULL, NULL }, nvarm[2] = { 0, 0 };   /* cg_value_arms', without and with the builtins' names */
+  ConstRow *rows = NULL;
+  int nrows = -1;   /* (made for the first call that asks; the arms this adds write no constant) */
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    const char *stash = nm ? dyn_const_arms_stash(nm, user_get, user_def) : NULL;
+    const char *stash = nm ? dyn_const_arms_stash(c, id, nm, user_get, user_def) : NULL;
     if (!stash) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
     /* Socket's constants are the system's, not the program's: codegen asks its table by the name */
     if (sp_streq(nm, "const_defined?") && nt_kind(nt, recv) == NK_ConstantReadNode &&
         nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) continue;
-    if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !const_get_recv_is_module(c, id, recv)) continue;
+    if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !cext_stub_call(c, id) && !const_get_recv_is_module(c, id, recv)) continue;
     int any = nt_int(nt, id, "dyn_cg_any", 0), named = const_get_of_c_name(c, id), bi = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE || cext_stub_call(c, id);
     if (any) {
       int dn = 0;
@@ -6491,8 +6504,9 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       if (dn > 0) { if (shareable) cg_share_add(&sh, &key, da, dn); continue; } }
     NodeKind k0 = nt_kind(nt, argv[0]);
     if (named) {
+      if (nrows < 0) nrows = const_rows(c, &rows);
       int base = nt->count, *arms;
-      int narm = cg_value_arms(c, n0, bi, nt_str(nt, argv[0], "value"), &arms);
+      int narm = cg_value_arms(c, n0, rows, nrows, bi, nt_str(nt, argv[0], "value"), &arms);
       comp_stamp_nodes_from(c, base, id);
       if (narm) nt_node_set_arr(nt, id, stash, arms, narm);
       free(arms);
@@ -6512,8 +6526,9 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         nt_kind(nt, argv[argc - 1]) != NK_SplatNode && nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) {
       if (sp_streq(nm, "const_get")) {
         if (!varm[bi]) {
+          if (nrows < 0) nrows = const_rows(c, &rows);
           int base = nt->count;
-          nvarm[bi] = cg_value_arms(c, n0, bi, NULL, &varm[bi]);
+          nvarm[bi] = cg_value_arms(c, n0, rows, nrows, bi, NULL, &varm[bi]);
           comp_stamp_nodes_from(c, base, id);
         }
         if (nvarm[bi]) nt_node_set_arr(nt, id, stash, varm[bi], nvarm[bi]);
@@ -6691,6 +6706,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   free(cand);
   free(bstart); free(bk); free(atrk);
   free(varm[0]); free(varm[1]);
+  if (nrows >= 0) const_rows_free(rows, nrows);
   for (int i = 0; i < sh.n; i++) free(sh.v[i].arms);
   free(pl.holds);
   free(sh.v);

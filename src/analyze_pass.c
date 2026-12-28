@@ -22358,10 +22358,16 @@ static void cwc_index_build(Compiler *c) {
 static int cext_widen_named_constant(Compiler *c, const char *key, CextWalk *seen) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
-    const char *l = const_key_leaf(nt_str(nt, w, "name"));
-    if (l && sp_streq(l, key)) changed |= cext_widen_containers(c, nt_ref(nt, w, "value"), seen);
-  }
+  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantTargetNode,
+                                 NK_ConstantPathTargetNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode };
+  for (unsigned i = 0; i < sizeof wk / sizeof wk[0]; i++)
+    NT_FOREACH_KIND(nt, wk[i], w) {
+      int t = i < 5 ? w : nt_ref(nt, w, "target"), rhs = -1;
+      const char *l = t >= 0 ? const_key_leaf(nt_str(nt, t, "name")) : NULL;
+      if (!l || !sp_streq(l, key)) continue;
+      int v = i == 3 || i == 4 ? masgn_target_value(c, w, &rhs, NULL, NULL) : nt_ref(nt, w, "value");
+      changed |= cext_widen_containers(c, v == MTV_ELEM ? rhs : v, seen);
+    }
   return changed;
 }
 static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {

@@ -132,7 +132,7 @@ static int const_search(const sp_ConstTable *t, sp_Class *k, sp_RbVal name, int 
     sp_RbVal v = sp_box_nil();
     char buf[128];
     int found = 0, row = -1;
-    if (t->builtin && len < sizeof buf) {
+    if (t->builtin && len < sizeof buf && !memchr(seg, 0, len)) {
       memcpy(buf, seg, len); buf[len] = 0;
       found = t->builtin(at, buf, inherit, def && last, &v);
     }
