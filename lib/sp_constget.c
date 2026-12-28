@@ -25,25 +25,39 @@ const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
 /* Is o Object, as the owner of a row says it? */
 static inline int is_object(sp_Class o) { return o.cls_id == -116 && !o.name; }
 
-/* strcmp of row name r with the len bytes at n */
-static int name_cmp(const char *r, const char *n, size_t len) {
-  size_t rl = strlen(r);
-  int d = memcmp(r, n, rl < len ? rl : len);
-  return d ? d : rl < len ? -1 : rl > len;
+/* strcmp of row name r with the len bytes at n (most rows a search meets differ in the first bytes) */
+static inline int name_cmp(const char *r, const char *n, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    int d = (unsigned char)r[i] - (unsigned char)n[i];
+    if (d || !r[i]) return d ? d : -1;
+  }
+  return r[len] != 0;
+}
+
+/* The first row of name n[0..len), or t->n. A name found before is tried first where its bytes put it. */
+static int first_row(const sp_ConstTable *t, const char *n, size_t len) {
+  static int seen[64];
+  int *at = &seen[(len * 7 + (unsigned char)n[0] * 5 + (unsigned char)n[len - 1]) & 63];
+  int lo = SP_ATOMIC_LOAD(at, __ATOMIC_RELAXED), hi = t->n;
+  if (lo < hi && !name_cmp(t->rows[lo].name, n, len) && (!lo || name_cmp(t->rows[lo - 1].name, n, len))) return lo;
+  lo = 0;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (name_cmp(t->rows[mid].name, n, len) < 0) lo = mid + 1; else hi = mid;
+  }
+  if (lo == t->n || name_cmp(t->rows[lo].name, n, len)) return t->n;
+  SP_ATOMIC_STORE(at, lo, __ATOMIC_RELAXED);
+  return lo;
 }
 
 /* The row of the constant n[0..len) as class or module k finds it, or -1: k's own ahead of all, then its ancestors' in
    their order, and Object's for a module too. own: k's own alone. past: a name after the first of several, which finds
    none of Object's constants unless k is Object. */
 static int const_row(const sp_ConstTable *t, sp_Class k, const char *n, size_t len, int own, int past) {
-  int lo = 0, hi = t->n;
-  while (lo < hi) {
-    int mid = lo + (hi - lo) / 2;
-    if (name_cmp(t->rows[mid].name, n, len) < 0) lo = mid + 1; else hi = mid;
-  }
-  if (lo == t->n || name_cmp(t->rows[lo].name, n, len)) return -1;
+  int lo = first_row(t, n, len), hi = lo;
+  if (lo == t->n) return -1;
   int top = -1, best = -1, more = 0;
-  for (hi = lo; hi < t->n && !name_cmp(t->rows[hi].name, n, len); hi++) {
+  for (; hi < t->n && !name_cmp(t->rows[hi].name, n, len); hi++) {
     const sp_Class o = t->rows[hi].owner;
     if (!t->set(hi)) continue;
     if (t->eq(k, o)) return hi;

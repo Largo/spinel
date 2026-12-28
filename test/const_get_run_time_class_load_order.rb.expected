@@ -1,0 +1,120 @@
+first Host.EARLY 1 true true
+first Host.LATE NameError: uninitialized constant Host::LATE false false
+first Host.Late NameError: uninitialized constant Host::Late false false
+first Host.Inner NameError: uninitialized constant Host::Inner false false
+first Host.DEEP NameError: uninitialized constant Host::DEEP false false
+first Host.Made NameError: uninitialized constant Host::Made false false
+first Host.LOADED NameError: uninitialized constant Host::LOADED false false
+first Plain.EARLY NameError: uninitialized constant Plain::EARLY false false
+first Plain.LATE NameError: uninitialized constant Plain::LATE false false
+first Plain.Late NameError: uninitialized constant Plain::Late false false
+first Plain.Inner NameError: uninitialized constant Plain::Inner false false
+first Plain.DEEP NameError: uninitialized constant Plain::DEEP false false
+first Plain.Made NameError: uninitialized constant Plain::Made false false
+first Plain.LOADED NameError: uninitialized constant Plain::LOADED false false
+first Object.EARLY NameError: uninitialized constant EARLY false false
+first Object.LATE NameError: uninitialized constant LATE false false
+first Object.Late NameError: uninitialized constant Late false false
+first Object.Inner NameError: uninitialized constant Inner false false
+first Object.DEEP NameError: uninitialized constant DEEP false false
+first Object.Made NameError: uninitialized constant Made false false
+first Object.LOADED NameError: uninitialized constant LOADED false false
+reopened Host.EARLY 1 true true
+reopened Host.LATE [2, 3] true true
+reopened Host.Late Host::Late true true
+reopened Host.Inner Host::Inner true true
+reopened Host.DEEP NameError: uninitialized constant Host::DEEP false false
+reopened Host.Made NameError: uninitialized constant Host::Made false false
+reopened Host.LOADED NameError: uninitialized constant Host::LOADED false false
+reopened Plain.EARLY NameError: uninitialized constant Plain::EARLY false false
+reopened Plain.LATE NameError: uninitialized constant Plain::LATE false false
+reopened Plain.Late NameError: uninitialized constant Plain::Late false false
+reopened Plain.Inner NameError: uninitialized constant Plain::Inner false false
+reopened Plain.DEEP NameError: uninitialized constant Plain::DEEP false false
+reopened Plain.Made NameError: uninitialized constant Plain::Made false false
+reopened Plain.LOADED NameError: uninitialized constant Plain::LOADED false false
+reopened Object.EARLY NameError: uninitialized constant EARLY false false
+reopened Object.LATE NameError: uninitialized constant LATE false false
+reopened Object.Late NameError: uninitialized constant Late false false
+reopened Object.Inner NameError: uninitialized constant Inner false false
+reopened Object.DEEP NameError: uninitialized constant DEEP false false
+reopened Object.Made NameError: uninitialized constant Made false false
+reopened Object.LOADED NameError: uninitialized constant LOADED false false
+reopened Host::Late.EARLY NameError: uninitialized constant Host::Late::EARLY false false
+reopened Host::Late.LATE NameError: uninitialized constant Host::Late::LATE false false
+reopened Host::Late.Late NameError: uninitialized constant Host::Late::Late false false
+reopened Host::Late.Inner NameError: uninitialized constant Host::Late::Inner false false
+reopened Host::Late.DEEP "deep" true true
+reopened Host::Late.Made NameError: uninitialized constant Host::Late::Made false false
+reopened Host::Late.LOADED NameError: uninitialized constant Host::Late::LOADED false false
+set Host.EARLY 1 true true
+set Host.LATE [2, 3] true true
+set Host.Late Host::Late true true
+set Host.Inner Host::Inner true true
+set Host.DEEP NameError: uninitialized constant Host::DEEP false false
+set Host.Made Host::Made true true
+set Host.LOADED NameError: uninitialized constant Host::LOADED false false
+set Plain.EARLY NameError: uninitialized constant Plain::EARLY false false
+set Plain.LATE "top late" true false
+set Plain.Late NameError: uninitialized constant Plain::Late false false
+set Plain.Inner NameError: uninitialized constant Plain::Inner false false
+set Plain.DEEP NameError: uninitialized constant Plain::DEEP false false
+set Plain.Made NameError: uninitialized constant Plain::Made false false
+set Plain.LOADED NameError: uninitialized constant Plain::LOADED false false
+set Object.EARLY NameError: uninitialized constant EARLY false false
+set Object.LATE "top late" true true
+set Object.Late NameError: uninitialized constant Late false false
+set Object.Inner NameError: uninitialized constant Inner false false
+set Object.DEEP NameError: uninitialized constant DEEP false false
+set Object.Made NameError: uninitialized constant Made false false
+set Object.LOADED NameError: uninitialized constant LOADED false false
+removed Host.EARLY NameError: uninitialized constant Host::EARLY false false
+removed Host.LATE [2, 3] true true
+removed Host.Late Host::Late true true
+removed Host.Inner Host::Inner true true
+removed Host.DEEP NameError: uninitialized constant Host::DEEP false false
+removed Host.Made Host::Made true true
+removed Host.LOADED NameError: uninitialized constant Host::LOADED false false
+removed Object.EARLY NameError: uninitialized constant EARLY false false
+removed Object.LATE "top late" true true
+removed Object.Late NameError: uninitialized constant Late false false
+removed Object.Inner NameError: uninitialized constant Inner false false
+removed Object.DEEP NameError: uninitialized constant DEEP false false
+removed Object.Made NameError: uninitialized constant Made false false
+removed Object.LOADED NameError: uninitialized constant LOADED false false
+included Plain.EARLY NameError: uninitialized constant Plain::EARLY false false
+included Plain.LATE [2, 3] true false
+included Plain.Late Host::Late true false
+included Plain.Inner Host::Inner true false
+included Plain.DEEP NameError: uninitialized constant Plain::DEEP false false
+included Plain.Made Host::Made true false
+included Plain.LOADED NameError: uninitialized constant Plain::LOADED false false
+nearer Host::Late.EARLY NameError: uninitialized constant Host::Late::EARLY false false
+nearer Host::Late.LATE :nearer true true
+nearer Host::Late.Late NameError: uninitialized constant Host::Late::Late false false
+nearer Host::Late.Inner NameError: uninitialized constant Host::Late::Inner false false
+nearer Host::Late.DEEP "deep" true true
+nearer Host::Late.Made NameError: uninitialized constant Host::Late::Made false false
+nearer Host::Late.LOADED NameError: uninitialized constant Host::Late::LOADED false false
+NameError: uninitialized constant Never
+false
+NameError: uninitialized constant NEVER
+false
+NameError: uninitialized constant Host::Never
+false
+NameError: uninitialized constant Host::NEVER
+false
+["NameError: uninitialized constant AT_END"]
+["9"]
+true
+"top late"
+true
+"top late"
+true
+String
+true
+false
+"uninitialized constant #<Class:Host>::Inner"
+"deep"
+:nearer
+false

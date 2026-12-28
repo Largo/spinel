@@ -1,0 +1,1264 @@
+Object.TOP "top" true
+Object.LIST [1, 2, 3] true
+Object.FLOATS [1.5, 2.5] true
+Object.TABLE {"a" => 1} true
+Object.NOTHING nil true
+Object.YES true true
+Object.BIG 1180591620717411303424 true
+Object.RANGE 1..4 true
+Object.SAME :object true
+Object.SIDES NameError: uninitialized constant SIDES | SIDES | Object false
+Object.NAME NameError: uninitialized constant NAME | NAME | Object false
+Object.HEIGHT NameError: uninitialized constant HEIGHT | HEIGHT | Object false
+Object.ANGLE NameError: uninitialized constant ANGLE | ANGLE | Object false
+Object.PI2 NameError: uninitialized constant PI2 | PI2 | Object false
+Object.POINT NameError: uninitialized constant POINT | POINT | Object false
+Object.SECRET NameError: uninitialized constant SECRET | SECRET | Object false
+Object.FROM_MIXED NameError: uninitialized constant FROM_MIXED | FROM_MIXED | Object false
+Object.ONLY_BASE NameError: uninitialized constant ONLY_BASE | ONLY_BASE | Object false
+Object.IN_BARE NameError: uninitialized constant IN_BARE | IN_BARE | Object false
+Object.IN_KERNEL :kernel true
+Object.EXTRA NameError: uninitialized constant EXTRA | EXTRA | Object false
+Object.IN_COMPARABLE NameError: uninitialized constant IN_COMPARABLE | IN_COMPARABLE | Object false
+Object.Shapes Module Shapes true
+Object.Square NameError: uninitialized constant Square | Square | Object false
+Object.Corner NameError: uninitialized constant Corner | Corner | Object false
+Object.Round NameError: uninitialized constant Round | Round | Object false
+Object.Tall NameError: uninitialized constant Tall | Tall | Object false
+Object.Base Class Base true
+Object.Derived Class Derived true
+Object.Bare Class Bare true
+Object.String Class String true
+Object.Integer Class Integer true
+Object.Comparable Module Comparable true
+Object.Kernel Module Kernel true
+Object.Outside Class Shapes::Square true
+Object.Missing NameError: uninitialized constant Missing | Missing | Object false
+Shapes.TOP "top" true
+Shapes.LIST [1, 2, 3] true
+Shapes.FLOATS [1.5, 2.5] true
+Shapes.TABLE {"a" => 1} true
+Shapes.NOTHING nil true
+Shapes.YES true true
+Shapes.BIG 1180591620717411303424 true
+Shapes.RANGE 1..4 true
+Shapes.SAME :shapes true
+Shapes.SIDES 4 true
+Shapes.NAME NameError: uninitialized constant Shapes::NAME | NAME | Shapes false
+Shapes.HEIGHT NameError: uninitialized constant Shapes::HEIGHT | HEIGHT | Shapes false
+Shapes.ANGLE NameError: uninitialized constant Shapes::ANGLE | ANGLE | Shapes false
+Shapes.PI2 NameError: uninitialized constant Shapes::PI2 | PI2 | Shapes false
+Shapes.POINT Class Shapes::POINT true
+Shapes.SECRET 42 true
+Shapes.FROM_MIXED NameError: uninitialized constant Shapes::FROM_MIXED | FROM_MIXED | Shapes false
+Shapes.ONLY_BASE NameError: uninitialized constant Shapes::ONLY_BASE | ONLY_BASE | Shapes false
+Shapes.IN_BARE NameError: uninitialized constant Shapes::IN_BARE | IN_BARE | Shapes false
+Shapes.IN_KERNEL :kernel true
+Shapes.EXTRA NameError: uninitialized constant Shapes::EXTRA | EXTRA | Shapes false
+Shapes.IN_COMPARABLE NameError: uninitialized constant Shapes::IN_COMPARABLE | IN_COMPARABLE | Shapes false
+Shapes.Shapes Module Shapes true
+Shapes.Square Class Shapes::Square true
+Shapes.Corner NameError: uninitialized constant Shapes::Corner | Corner | Shapes false
+Shapes.Round Module Shapes::Round true
+Shapes.Tall Class Shapes::Tall true
+Shapes.Base Class Base true
+Shapes.Derived Class Derived true
+Shapes.Bare Class Bare true
+Shapes.String Class String true
+Shapes.Integer Class Integer true
+Shapes.Comparable Module Comparable true
+Shapes.Kernel Module Kernel true
+Shapes.Outside Class Shapes::Square true
+Shapes.Missing NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Shapes::Square.TOP "top" true
+Shapes::Square.LIST [1, 2, 3] true
+Shapes::Square.FLOATS [1.5, 2.5] true
+Shapes::Square.TABLE {"a" => 1} true
+Shapes::Square.NOTHING nil true
+Shapes::Square.YES true true
+Shapes::Square.BIG 1180591620717411303424 true
+Shapes::Square.RANGE 1..4 true
+Shapes::Square.SAME :object true
+Shapes::Square.SIDES 5 true
+Shapes::Square.NAME "square" true
+Shapes::Square.HEIGHT NameError: uninitialized constant Shapes::Square::HEIGHT | HEIGHT | Shapes::Square false
+Shapes::Square.ANGLE NameError: uninitialized constant Shapes::Square::ANGLE | ANGLE | Shapes::Square false
+Shapes::Square.PI2 NameError: uninitialized constant Shapes::Square::PI2 | PI2 | Shapes::Square false
+Shapes::Square.POINT NameError: uninitialized constant Shapes::Square::POINT | POINT | Shapes::Square false
+Shapes::Square.SECRET NameError: uninitialized constant Shapes::Square::SECRET | SECRET | Shapes::Square false
+Shapes::Square.FROM_MIXED NameError: uninitialized constant Shapes::Square::FROM_MIXED | FROM_MIXED | Shapes::Square false
+Shapes::Square.ONLY_BASE NameError: uninitialized constant Shapes::Square::ONLY_BASE | ONLY_BASE | Shapes::Square false
+Shapes::Square.IN_BARE NameError: uninitialized constant Shapes::Square::IN_BARE | IN_BARE | Shapes::Square false
+Shapes::Square.IN_KERNEL :kernel true
+Shapes::Square.EXTRA NameError: uninitialized constant Shapes::Square::EXTRA | EXTRA | Shapes::Square false
+Shapes::Square.IN_COMPARABLE NameError: uninitialized constant Shapes::Square::IN_COMPARABLE | IN_COMPARABLE | Shapes::Square false
+Shapes::Square.Shapes Module Shapes true
+Shapes::Square.Square NameError: uninitialized constant Shapes::Square::Square | Square | Shapes::Square false
+Shapes::Square.Corner Class Shapes::Square::Corner true
+Shapes::Square.Round NameError: uninitialized constant Shapes::Square::Round | Round | Shapes::Square false
+Shapes::Square.Tall NameError: uninitialized constant Shapes::Square::Tall | Tall | Shapes::Square false
+Shapes::Square.Base Class Base true
+Shapes::Square.Derived Class Derived true
+Shapes::Square.Bare Class Bare true
+Shapes::Square.String Class String true
+Shapes::Square.Integer Class Integer true
+Shapes::Square.Comparable Module Comparable true
+Shapes::Square.Kernel Module Kernel true
+Shapes::Square.Outside Class Shapes::Square true
+Shapes::Square.Missing NameError: uninitialized constant Shapes::Square::Missing | Missing | Shapes::Square false
+Shapes::Tall.TOP "top" true
+Shapes::Tall.LIST [1, 2, 3] true
+Shapes::Tall.FLOATS [1.5, 2.5] true
+Shapes::Tall.TABLE {"a" => 1} true
+Shapes::Tall.NOTHING nil true
+Shapes::Tall.YES true true
+Shapes::Tall.BIG 1180591620717411303424 true
+Shapes::Tall.RANGE 1..4 true
+Shapes::Tall.SAME :object true
+Shapes::Tall.SIDES 5 true
+Shapes::Tall.NAME "square" true
+Shapes::Tall.HEIGHT 9.5 true
+Shapes::Tall.ANGLE NameError: uninitialized constant Shapes::Tall::ANGLE | ANGLE | Shapes::Tall false
+Shapes::Tall.PI2 NameError: uninitialized constant Shapes::Tall::PI2 | PI2 | Shapes::Tall false
+Shapes::Tall.POINT NameError: uninitialized constant Shapes::Tall::POINT | POINT | Shapes::Tall false
+Shapes::Tall.SECRET NameError: uninitialized constant Shapes::Tall::SECRET | SECRET | Shapes::Tall false
+Shapes::Tall.FROM_MIXED NameError: uninitialized constant Shapes::Tall::FROM_MIXED | FROM_MIXED | Shapes::Tall false
+Shapes::Tall.ONLY_BASE NameError: uninitialized constant Shapes::Tall::ONLY_BASE | ONLY_BASE | Shapes::Tall false
+Shapes::Tall.IN_BARE NameError: uninitialized constant Shapes::Tall::IN_BARE | IN_BARE | Shapes::Tall false
+Shapes::Tall.IN_KERNEL :kernel true
+Shapes::Tall.EXTRA NameError: uninitialized constant Shapes::Tall::EXTRA | EXTRA | Shapes::Tall false
+Shapes::Tall.IN_COMPARABLE NameError: uninitialized constant Shapes::Tall::IN_COMPARABLE | IN_COMPARABLE | Shapes::Tall false
+Shapes::Tall.Shapes Module Shapes true
+Shapes::Tall.Square NameError: uninitialized constant Shapes::Tall::Square | Square | Shapes::Tall false
+Shapes::Tall.Corner Class Shapes::Square::Corner true
+Shapes::Tall.Round NameError: uninitialized constant Shapes::Tall::Round | Round | Shapes::Tall false
+Shapes::Tall.Tall NameError: uninitialized constant Shapes::Tall::Tall | Tall | Shapes::Tall false
+Shapes::Tall.Base Class Base true
+Shapes::Tall.Derived Class Derived true
+Shapes::Tall.Bare Class Bare true
+Shapes::Tall.String Class String true
+Shapes::Tall.Integer Class Integer true
+Shapes::Tall.Comparable Module Comparable true
+Shapes::Tall.Kernel Module Kernel true
+Shapes::Tall.Outside Class Shapes::Square true
+Shapes::Tall.Missing NameError: uninitialized constant Shapes::Tall::Missing | Missing | Shapes::Tall false
+Shapes::Square::Corner.TOP "top" true
+Shapes::Square::Corner.LIST [1, 2, 3] true
+Shapes::Square::Corner.FLOATS [1.5, 2.5] true
+Shapes::Square::Corner.TABLE {"a" => 1} true
+Shapes::Square::Corner.NOTHING nil true
+Shapes::Square::Corner.YES true true
+Shapes::Square::Corner.BIG 1180591620717411303424 true
+Shapes::Square::Corner.RANGE 1..4 true
+Shapes::Square::Corner.SAME :object true
+Shapes::Square::Corner.SIDES NameError: uninitialized constant Shapes::Square::Corner::SIDES | SIDES | Shapes::Square::Corner false
+Shapes::Square::Corner.NAME NameError: uninitialized constant Shapes::Square::Corner::NAME | NAME | Shapes::Square::Corner false
+Shapes::Square::Corner.HEIGHT NameError: uninitialized constant Shapes::Square::Corner::HEIGHT | HEIGHT | Shapes::Square::Corner false
+Shapes::Square::Corner.ANGLE 90 true
+Shapes::Square::Corner.PI2 NameError: uninitialized constant Shapes::Square::Corner::PI2 | PI2 | Shapes::Square::Corner false
+Shapes::Square::Corner.POINT NameError: uninitialized constant Shapes::Square::Corner::POINT | POINT | Shapes::Square::Corner false
+Shapes::Square::Corner.SECRET NameError: uninitialized constant Shapes::Square::Corner::SECRET | SECRET | Shapes::Square::Corner false
+Shapes::Square::Corner.FROM_MIXED NameError: uninitialized constant Shapes::Square::Corner::FROM_MIXED | FROM_MIXED | Shapes::Square::Corner false
+Shapes::Square::Corner.ONLY_BASE NameError: uninitialized constant Shapes::Square::Corner::ONLY_BASE | ONLY_BASE | Shapes::Square::Corner false
+Shapes::Square::Corner.IN_BARE NameError: uninitialized constant Shapes::Square::Corner::IN_BARE | IN_BARE | Shapes::Square::Corner false
+Shapes::Square::Corner.IN_KERNEL :kernel true
+Shapes::Square::Corner.EXTRA NameError: uninitialized constant Shapes::Square::Corner::EXTRA | EXTRA | Shapes::Square::Corner false
+Shapes::Square::Corner.IN_COMPARABLE NameError: uninitialized constant Shapes::Square::Corner::IN_COMPARABLE | IN_COMPARABLE | Shapes::Square::Corner false
+Shapes::Square::Corner.Shapes Module Shapes true
+Shapes::Square::Corner.Square NameError: uninitialized constant Shapes::Square::Corner::Square | Square | Shapes::Square::Corner false
+Shapes::Square::Corner.Corner NameError: uninitialized constant Shapes::Square::Corner::Corner | Corner | Shapes::Square::Corner false
+Shapes::Square::Corner.Round NameError: uninitialized constant Shapes::Square::Corner::Round | Round | Shapes::Square::Corner false
+Shapes::Square::Corner.Tall NameError: uninitialized constant Shapes::Square::Corner::Tall | Tall | Shapes::Square::Corner false
+Shapes::Square::Corner.Base Class Base true
+Shapes::Square::Corner.Derived Class Derived true
+Shapes::Square::Corner.Bare Class Bare true
+Shapes::Square::Corner.String Class String true
+Shapes::Square::Corner.Integer Class Integer true
+Shapes::Square::Corner.Comparable Module Comparable true
+Shapes::Square::Corner.Kernel Module Kernel true
+Shapes::Square::Corner.Outside Class Shapes::Square true
+Shapes::Square::Corner.Missing NameError: uninitialized constant Shapes::Square::Corner::Missing | Missing | Shapes::Square::Corner false
+Shapes::Round.TOP "top" true
+Shapes::Round.LIST [1, 2, 3] true
+Shapes::Round.FLOATS [1.5, 2.5] true
+Shapes::Round.TABLE {"a" => 1} true
+Shapes::Round.NOTHING nil true
+Shapes::Round.YES true true
+Shapes::Round.BIG 1180591620717411303424 true
+Shapes::Round.RANGE 1..4 true
+Shapes::Round.SAME :object true
+Shapes::Round.SIDES NameError: uninitialized constant Shapes::Round::SIDES | SIDES | Shapes::Round false
+Shapes::Round.NAME NameError: uninitialized constant Shapes::Round::NAME | NAME | Shapes::Round false
+Shapes::Round.HEIGHT NameError: uninitialized constant Shapes::Round::HEIGHT | HEIGHT | Shapes::Round false
+Shapes::Round.ANGLE NameError: uninitialized constant Shapes::Round::ANGLE | ANGLE | Shapes::Round false
+Shapes::Round.PI2 6.28 true
+Shapes::Round.POINT NameError: uninitialized constant Shapes::Round::POINT | POINT | Shapes::Round false
+Shapes::Round.SECRET NameError: uninitialized constant Shapes::Round::SECRET | SECRET | Shapes::Round false
+Shapes::Round.FROM_MIXED NameError: uninitialized constant Shapes::Round::FROM_MIXED | FROM_MIXED | Shapes::Round false
+Shapes::Round.ONLY_BASE NameError: uninitialized constant Shapes::Round::ONLY_BASE | ONLY_BASE | Shapes::Round false
+Shapes::Round.IN_BARE NameError: uninitialized constant Shapes::Round::IN_BARE | IN_BARE | Shapes::Round false
+Shapes::Round.IN_KERNEL :kernel true
+Shapes::Round.EXTRA NameError: uninitialized constant Shapes::Round::EXTRA | EXTRA | Shapes::Round false
+Shapes::Round.IN_COMPARABLE NameError: uninitialized constant Shapes::Round::IN_COMPARABLE | IN_COMPARABLE | Shapes::Round false
+Shapes::Round.Shapes Module Shapes true
+Shapes::Round.Square NameError: uninitialized constant Shapes::Round::Square | Square | Shapes::Round false
+Shapes::Round.Corner NameError: uninitialized constant Shapes::Round::Corner | Corner | Shapes::Round false
+Shapes::Round.Round NameError: uninitialized constant Shapes::Round::Round | Round | Shapes::Round false
+Shapes::Round.Tall NameError: uninitialized constant Shapes::Round::Tall | Tall | Shapes::Round false
+Shapes::Round.Base Class Base true
+Shapes::Round.Derived Class Derived true
+Shapes::Round.Bare Class Bare true
+Shapes::Round.String Class String true
+Shapes::Round.Integer Class Integer true
+Shapes::Round.Comparable Module Comparable true
+Shapes::Round.Kernel Module Kernel true
+Shapes::Round.Outside Class Shapes::Square true
+Shapes::Round.Missing NameError: uninitialized constant Shapes::Round::Missing | Missing | Shapes::Round false
+Derived.TOP "top" true
+Derived.LIST [1, 2, 3] true
+Derived.FLOATS [1.5, 2.5] true
+Derived.TABLE {"a" => 1} true
+Derived.NOTHING nil true
+Derived.YES true true
+Derived.BIG 1180591620717411303424 true
+Derived.RANGE 1..4 true
+Derived.SAME :mixed true
+Derived.SIDES NameError: uninitialized constant Derived::SIDES | SIDES | Derived false
+Derived.NAME NameError: uninitialized constant Derived::NAME | NAME | Derived false
+Derived.HEIGHT NameError: uninitialized constant Derived::HEIGHT | HEIGHT | Derived false
+Derived.ANGLE NameError: uninitialized constant Derived::ANGLE | ANGLE | Derived false
+Derived.PI2 NameError: uninitialized constant Derived::PI2 | PI2 | Derived false
+Derived.POINT NameError: uninitialized constant Derived::POINT | POINT | Derived false
+Derived.SECRET NameError: uninitialized constant Derived::SECRET | SECRET | Derived false
+Derived.FROM_MIXED "mixed" true
+Derived.ONLY_BASE [:b] true
+Derived.IN_BARE NameError: uninitialized constant Derived::IN_BARE | IN_BARE | Derived false
+Derived.IN_KERNEL :kernel true
+Derived.EXTRA NameError: uninitialized constant Derived::EXTRA | EXTRA | Derived false
+Derived.IN_COMPARABLE 77 true
+Derived.Shapes Module Shapes true
+Derived.Square NameError: uninitialized constant Derived::Square | Square | Derived false
+Derived.Corner NameError: uninitialized constant Derived::Corner | Corner | Derived false
+Derived.Round NameError: uninitialized constant Derived::Round | Round | Derived false
+Derived.Tall NameError: uninitialized constant Derived::Tall | Tall | Derived false
+Derived.Base Class Base true
+Derived.Derived Class Derived true
+Derived.Bare Class Bare true
+Derived.String Class String true
+Derived.Integer Class Integer true
+Derived.Comparable Module Comparable true
+Derived.Kernel Module Kernel true
+Derived.Outside Class Shapes::Square true
+Derived.Missing NameError: uninitialized constant Derived::Missing | Missing | Derived false
+Early.TOP "top" true
+Early.LIST [1, 2, 3] true
+Early.FLOATS [1.5, 2.5] true
+Early.TABLE {"a" => 1} true
+Early.NOTHING nil true
+Early.YES true true
+Early.BIG 1180591620717411303424 true
+Early.RANGE 1..4 true
+Early.SAME :early true
+Early.SIDES NameError: uninitialized constant Early::SIDES | SIDES | Early false
+Early.NAME NameError: uninitialized constant Early::NAME | NAME | Early false
+Early.HEIGHT NameError: uninitialized constant Early::HEIGHT | HEIGHT | Early false
+Early.ANGLE NameError: uninitialized constant Early::ANGLE | ANGLE | Early false
+Early.PI2 NameError: uninitialized constant Early::PI2 | PI2 | Early false
+Early.POINT NameError: uninitialized constant Early::POINT | POINT | Early false
+Early.SECRET NameError: uninitialized constant Early::SECRET | SECRET | Early false
+Early.FROM_MIXED "mixed" true
+Early.ONLY_BASE NameError: uninitialized constant Early::ONLY_BASE | ONLY_BASE | Early false
+Early.IN_BARE NameError: uninitialized constant Early::IN_BARE | IN_BARE | Early false
+Early.IN_KERNEL :kernel true
+Early.EXTRA NameError: uninitialized constant Early::EXTRA | EXTRA | Early false
+Early.IN_COMPARABLE NameError: uninitialized constant Early::IN_COMPARABLE | IN_COMPARABLE | Early false
+Early.Shapes Module Shapes true
+Early.Square NameError: uninitialized constant Early::Square | Square | Early false
+Early.Corner NameError: uninitialized constant Early::Corner | Corner | Early false
+Early.Round NameError: uninitialized constant Early::Round | Round | Early false
+Early.Tall NameError: uninitialized constant Early::Tall | Tall | Early false
+Early.Base Class Base true
+Early.Derived Class Derived true
+Early.Bare Class Bare true
+Early.String Class String true
+Early.Integer Class Integer true
+Early.Comparable Module Comparable true
+Early.Kernel Module Kernel true
+Early.Outside Class Shapes::Square true
+Early.Missing NameError: uninitialized constant Early::Missing | Missing | Early false
+Mixed.TOP "top" true
+Mixed.LIST [1, 2, 3] true
+Mixed.FLOATS [1.5, 2.5] true
+Mixed.TABLE {"a" => 1} true
+Mixed.NOTHING nil true
+Mixed.YES true true
+Mixed.BIG 1180591620717411303424 true
+Mixed.RANGE 1..4 true
+Mixed.SAME :mixed true
+Mixed.SIDES NameError: uninitialized constant Mixed::SIDES | SIDES | Mixed false
+Mixed.NAME NameError: uninitialized constant Mixed::NAME | NAME | Mixed false
+Mixed.HEIGHT NameError: uninitialized constant Mixed::HEIGHT | HEIGHT | Mixed false
+Mixed.ANGLE NameError: uninitialized constant Mixed::ANGLE | ANGLE | Mixed false
+Mixed.PI2 NameError: uninitialized constant Mixed::PI2 | PI2 | Mixed false
+Mixed.POINT NameError: uninitialized constant Mixed::POINT | POINT | Mixed false
+Mixed.SECRET NameError: uninitialized constant Mixed::SECRET | SECRET | Mixed false
+Mixed.FROM_MIXED "mixed" true
+Mixed.ONLY_BASE NameError: uninitialized constant Mixed::ONLY_BASE | ONLY_BASE | Mixed false
+Mixed.IN_BARE NameError: uninitialized constant Mixed::IN_BARE | IN_BARE | Mixed false
+Mixed.IN_KERNEL :kernel true
+Mixed.EXTRA NameError: uninitialized constant Mixed::EXTRA | EXTRA | Mixed false
+Mixed.IN_COMPARABLE NameError: uninitialized constant Mixed::IN_COMPARABLE | IN_COMPARABLE | Mixed false
+Mixed.Shapes Module Shapes true
+Mixed.Square NameError: uninitialized constant Mixed::Square | Square | Mixed false
+Mixed.Corner NameError: uninitialized constant Mixed::Corner | Corner | Mixed false
+Mixed.Round NameError: uninitialized constant Mixed::Round | Round | Mixed false
+Mixed.Tall NameError: uninitialized constant Mixed::Tall | Tall | Mixed false
+Mixed.Base Class Base true
+Mixed.Derived Class Derived true
+Mixed.Bare Class Bare true
+Mixed.String Class String true
+Mixed.Integer Class Integer true
+Mixed.Comparable Module Comparable true
+Mixed.Kernel Module Kernel true
+Mixed.Outside Class Shapes::Square true
+Mixed.Missing NameError: uninitialized constant Mixed::Missing | Missing | Mixed false
+Bare.TOP NameError: uninitialized constant Bare::TOP | TOP | Bare false
+Bare.LIST NameError: uninitialized constant Bare::LIST | LIST | Bare false
+Bare.FLOATS NameError: uninitialized constant Bare::FLOATS | FLOATS | Bare false
+Bare.TABLE NameError: uninitialized constant Bare::TABLE | TABLE | Bare false
+Bare.NOTHING NameError: uninitialized constant Bare::NOTHING | NOTHING | Bare false
+Bare.YES NameError: uninitialized constant Bare::YES | YES | Bare false
+Bare.BIG NameError: uninitialized constant Bare::BIG | BIG | Bare false
+Bare.RANGE NameError: uninitialized constant Bare::RANGE | RANGE | Bare false
+Bare.SAME NameError: uninitialized constant Bare::SAME | SAME | Bare false
+Bare.SIDES NameError: uninitialized constant Bare::SIDES | SIDES | Bare false
+Bare.NAME NameError: uninitialized constant Bare::NAME | NAME | Bare false
+Bare.HEIGHT NameError: uninitialized constant Bare::HEIGHT | HEIGHT | Bare false
+Bare.ANGLE NameError: uninitialized constant Bare::ANGLE | ANGLE | Bare false
+Bare.PI2 NameError: uninitialized constant Bare::PI2 | PI2 | Bare false
+Bare.POINT NameError: uninitialized constant Bare::POINT | POINT | Bare false
+Bare.SECRET NameError: uninitialized constant Bare::SECRET | SECRET | Bare false
+Bare.FROM_MIXED NameError: uninitialized constant Bare::FROM_MIXED | FROM_MIXED | Bare false
+Bare.ONLY_BASE NameError: uninitialized constant Bare::ONLY_BASE | ONLY_BASE | Bare false
+Bare.IN_BARE 1 true
+Bare.IN_KERNEL NameError: uninitialized constant Bare::IN_KERNEL | IN_KERNEL | Bare false
+Bare.EXTRA NameError: uninitialized constant Bare::EXTRA | EXTRA | Bare false
+Bare.IN_COMPARABLE NameError: uninitialized constant Bare::IN_COMPARABLE | IN_COMPARABLE | Bare false
+Bare.Shapes NameError: uninitialized constant Bare::Shapes | Shapes | Bare false
+Bare.Square NameError: uninitialized constant Bare::Square | Square | Bare false
+Bare.Corner NameError: uninitialized constant Bare::Corner | Corner | Bare false
+Bare.Round NameError: uninitialized constant Bare::Round | Round | Bare false
+Bare.Tall NameError: uninitialized constant Bare::Tall | Tall | Bare false
+Bare.Base NameError: uninitialized constant Bare::Base | Base | Bare false
+Bare.Derived NameError: uninitialized constant Bare::Derived | Derived | Bare false
+Bare.Bare NameError: uninitialized constant Bare::Bare | Bare | Bare false
+Bare.String NameError: uninitialized constant Bare::String | String | Bare false
+Bare.Integer NameError: uninitialized constant Bare::Integer | Integer | Bare false
+Bare.Comparable NameError: uninitialized constant Bare::Comparable | Comparable | Bare false
+Bare.Kernel NameError: uninitialized constant Bare::Kernel | Kernel | Bare false
+Bare.Outside NameError: uninitialized constant Bare::Outside | Outside | Bare false
+Bare.Missing NameError: uninitialized constant Bare::Missing | Missing | Bare false
+String.TOP "top" true
+String.LIST [1, 2, 3] true
+String.FLOATS [1.5, 2.5] true
+String.TABLE {"a" => 1} true
+String.NOTHING nil true
+String.YES true true
+String.BIG 1180591620717411303424 true
+String.RANGE 1..4 true
+String.SAME :object true
+String.SIDES NameError: uninitialized constant String::SIDES | SIDES | String false
+String.NAME NameError: uninitialized constant String::NAME | NAME | String false
+String.HEIGHT NameError: uninitialized constant String::HEIGHT | HEIGHT | String false
+String.ANGLE NameError: uninitialized constant String::ANGLE | ANGLE | String false
+String.PI2 NameError: uninitialized constant String::PI2 | PI2 | String false
+String.POINT NameError: uninitialized constant String::POINT | POINT | String false
+String.SECRET NameError: uninitialized constant String::SECRET | SECRET | String false
+String.FROM_MIXED NameError: uninitialized constant String::FROM_MIXED | FROM_MIXED | String false
+String.ONLY_BASE NameError: uninitialized constant String::ONLY_BASE | ONLY_BASE | String false
+String.IN_BARE NameError: uninitialized constant String::IN_BARE | IN_BARE | String false
+String.IN_KERNEL :kernel true
+String.EXTRA "string extra" true
+String.IN_COMPARABLE 77 true
+String.Shapes Module Shapes true
+String.Square NameError: uninitialized constant String::Square | Square | String false
+String.Corner NameError: uninitialized constant String::Corner | Corner | String false
+String.Round NameError: uninitialized constant String::Round | Round | String false
+String.Tall NameError: uninitialized constant String::Tall | Tall | String false
+String.Base Class Base true
+String.Derived Class Derived true
+String.Bare Class Bare true
+String.String Class String true
+String.Integer Class Integer true
+String.Comparable Module Comparable true
+String.Kernel Module Kernel true
+String.Outside Class Shapes::Square true
+String.Missing NameError: uninitialized constant String::Missing | Missing | String false
+Comparable.TOP "top" true
+Comparable.LIST [1, 2, 3] true
+Comparable.FLOATS [1.5, 2.5] true
+Comparable.TABLE {"a" => 1} true
+Comparable.NOTHING nil true
+Comparable.YES true true
+Comparable.BIG 1180591620717411303424 true
+Comparable.RANGE 1..4 true
+Comparable.SAME :object true
+Comparable.SIDES NameError: uninitialized constant Comparable::SIDES | SIDES | Comparable false
+Comparable.NAME NameError: uninitialized constant Comparable::NAME | NAME | Comparable false
+Comparable.HEIGHT NameError: uninitialized constant Comparable::HEIGHT | HEIGHT | Comparable false
+Comparable.ANGLE NameError: uninitialized constant Comparable::ANGLE | ANGLE | Comparable false
+Comparable.PI2 NameError: uninitialized constant Comparable::PI2 | PI2 | Comparable false
+Comparable.POINT NameError: uninitialized constant Comparable::POINT | POINT | Comparable false
+Comparable.SECRET NameError: uninitialized constant Comparable::SECRET | SECRET | Comparable false
+Comparable.FROM_MIXED NameError: uninitialized constant Comparable::FROM_MIXED | FROM_MIXED | Comparable false
+Comparable.ONLY_BASE NameError: uninitialized constant Comparable::ONLY_BASE | ONLY_BASE | Comparable false
+Comparable.IN_BARE NameError: uninitialized constant Comparable::IN_BARE | IN_BARE | Comparable false
+Comparable.IN_KERNEL :kernel true
+Comparable.EXTRA NameError: uninitialized constant Comparable::EXTRA | EXTRA | Comparable false
+Comparable.IN_COMPARABLE 77 true
+Comparable.Shapes Module Shapes true
+Comparable.Square NameError: uninitialized constant Comparable::Square | Square | Comparable false
+Comparable.Corner NameError: uninitialized constant Comparable::Corner | Corner | Comparable false
+Comparable.Round NameError: uninitialized constant Comparable::Round | Round | Comparable false
+Comparable.Tall NameError: uninitialized constant Comparable::Tall | Tall | Comparable false
+Comparable.Base Class Base true
+Comparable.Derived Class Derived true
+Comparable.Bare Class Bare true
+Comparable.String Class String true
+Comparable.Integer Class Integer true
+Comparable.Comparable Module Comparable true
+Comparable.Kernel Module Kernel true
+Comparable.Outside Class Shapes::Square true
+Comparable.Missing NameError: uninitialized constant Comparable::Missing | Missing | Comparable false
+Kernel.TOP "top" true
+Kernel.LIST [1, 2, 3] true
+Kernel.FLOATS [1.5, 2.5] true
+Kernel.TABLE {"a" => 1} true
+Kernel.NOTHING nil true
+Kernel.YES true true
+Kernel.BIG 1180591620717411303424 true
+Kernel.RANGE 1..4 true
+Kernel.SAME :object true
+Kernel.SIDES NameError: uninitialized constant Kernel::SIDES | SIDES | Kernel false
+Kernel.NAME NameError: uninitialized constant Kernel::NAME | NAME | Kernel false
+Kernel.HEIGHT NameError: uninitialized constant Kernel::HEIGHT | HEIGHT | Kernel false
+Kernel.ANGLE NameError: uninitialized constant Kernel::ANGLE | ANGLE | Kernel false
+Kernel.PI2 NameError: uninitialized constant Kernel::PI2 | PI2 | Kernel false
+Kernel.POINT NameError: uninitialized constant Kernel::POINT | POINT | Kernel false
+Kernel.SECRET NameError: uninitialized constant Kernel::SECRET | SECRET | Kernel false
+Kernel.FROM_MIXED NameError: uninitialized constant Kernel::FROM_MIXED | FROM_MIXED | Kernel false
+Kernel.ONLY_BASE NameError: uninitialized constant Kernel::ONLY_BASE | ONLY_BASE | Kernel false
+Kernel.IN_BARE NameError: uninitialized constant Kernel::IN_BARE | IN_BARE | Kernel false
+Kernel.IN_KERNEL :kernel true
+Kernel.EXTRA NameError: uninitialized constant Kernel::EXTRA | EXTRA | Kernel false
+Kernel.IN_COMPARABLE NameError: uninitialized constant Kernel::IN_COMPARABLE | IN_COMPARABLE | Kernel false
+Kernel.Shapes Module Shapes true
+Kernel.Square NameError: uninitialized constant Kernel::Square | Square | Kernel false
+Kernel.Corner NameError: uninitialized constant Kernel::Corner | Corner | Kernel false
+Kernel.Round NameError: uninitialized constant Kernel::Round | Round | Kernel false
+Kernel.Tall NameError: uninitialized constant Kernel::Tall | Tall | Kernel false
+Kernel.Base Class Base true
+Kernel.Derived Class Derived true
+Kernel.Bare Class Bare true
+Kernel.String Class String true
+Kernel.Integer Class Integer true
+Kernel.Comparable Module Comparable true
+Kernel.Kernel Module Kernel true
+Kernel.Outside Class Shapes::Square true
+Kernel.Missing NameError: uninitialized constant Kernel::Missing | Missing | Kernel false
+Integer.TOP "top" true
+Integer.LIST [1, 2, 3] true
+Integer.FLOATS [1.5, 2.5] true
+Integer.TABLE {"a" => 1} true
+Integer.NOTHING nil true
+Integer.YES true true
+Integer.BIG 1180591620717411303424 true
+Integer.RANGE 1..4 true
+Integer.SAME :object true
+Integer.SIDES NameError: uninitialized constant Integer::SIDES | SIDES | Integer false
+Integer.NAME NameError: uninitialized constant Integer::NAME | NAME | Integer false
+Integer.HEIGHT NameError: uninitialized constant Integer::HEIGHT | HEIGHT | Integer false
+Integer.ANGLE NameError: uninitialized constant Integer::ANGLE | ANGLE | Integer false
+Integer.PI2 NameError: uninitialized constant Integer::PI2 | PI2 | Integer false
+Integer.POINT NameError: uninitialized constant Integer::POINT | POINT | Integer false
+Integer.SECRET NameError: uninitialized constant Integer::SECRET | SECRET | Integer false
+Integer.FROM_MIXED NameError: uninitialized constant Integer::FROM_MIXED | FROM_MIXED | Integer false
+Integer.ONLY_BASE NameError: uninitialized constant Integer::ONLY_BASE | ONLY_BASE | Integer false
+Integer.IN_BARE NameError: uninitialized constant Integer::IN_BARE | IN_BARE | Integer false
+Integer.IN_KERNEL :kernel true
+Integer.EXTRA NameError: uninitialized constant Integer::EXTRA | EXTRA | Integer false
+Integer.IN_COMPARABLE 77 true
+Integer.Shapes Module Shapes true
+Integer.Square NameError: uninitialized constant Integer::Square | Square | Integer false
+Integer.Corner NameError: uninitialized constant Integer::Corner | Corner | Integer false
+Integer.Round NameError: uninitialized constant Integer::Round | Round | Integer false
+Integer.Tall NameError: uninitialized constant Integer::Tall | Tall | Integer false
+Integer.Base Class Base true
+Integer.Derived Class Derived true
+Integer.Bare Class Bare true
+Integer.String Class String true
+Integer.Integer Class Integer true
+Integer.Comparable Module Comparable true
+Integer.Kernel Module Kernel true
+Integer.Outside Class Shapes::Square true
+Integer.Missing NameError: uninitialized constant Integer::Missing | Missing | Integer false
+Shapes::POINT.TOP "top" true
+Shapes::POINT.LIST [1, 2, 3] true
+Shapes::POINT.FLOATS [1.5, 2.5] true
+Shapes::POINT.TABLE {"a" => 1} true
+Shapes::POINT.NOTHING nil true
+Shapes::POINT.YES true true
+Shapes::POINT.BIG 1180591620717411303424 true
+Shapes::POINT.RANGE 1..4 true
+Shapes::POINT.SAME :object true
+Shapes::POINT.SIDES NameError: uninitialized constant Shapes::POINT::SIDES | SIDES | Shapes::POINT false
+Shapes::POINT.NAME NameError: uninitialized constant Shapes::POINT::NAME | NAME | Shapes::POINT false
+Shapes::POINT.HEIGHT NameError: uninitialized constant Shapes::POINT::HEIGHT | HEIGHT | Shapes::POINT false
+Shapes::POINT.ANGLE NameError: uninitialized constant Shapes::POINT::ANGLE | ANGLE | Shapes::POINT false
+Shapes::POINT.PI2 NameError: uninitialized constant Shapes::POINT::PI2 | PI2 | Shapes::POINT false
+Shapes::POINT.POINT NameError: uninitialized constant Shapes::POINT::POINT | POINT | Shapes::POINT false
+Shapes::POINT.SECRET NameError: uninitialized constant Shapes::POINT::SECRET | SECRET | Shapes::POINT false
+Shapes::POINT.FROM_MIXED NameError: uninitialized constant Shapes::POINT::FROM_MIXED | FROM_MIXED | Shapes::POINT false
+Shapes::POINT.ONLY_BASE NameError: uninitialized constant Shapes::POINT::ONLY_BASE | ONLY_BASE | Shapes::POINT false
+Shapes::POINT.IN_BARE NameError: uninitialized constant Shapes::POINT::IN_BARE | IN_BARE | Shapes::POINT false
+Shapes::POINT.IN_KERNEL :kernel true
+Shapes::POINT.EXTRA NameError: uninitialized constant Shapes::POINT::EXTRA | EXTRA | Shapes::POINT false
+Shapes::POINT.IN_COMPARABLE NameError: uninitialized constant Shapes::POINT::IN_COMPARABLE | IN_COMPARABLE | Shapes::POINT false
+Shapes::POINT.Shapes Module Shapes true
+Shapes::POINT.Square NameError: uninitialized constant Shapes::POINT::Square | Square | Shapes::POINT false
+Shapes::POINT.Corner NameError: uninitialized constant Shapes::POINT::Corner | Corner | Shapes::POINT false
+Shapes::POINT.Round NameError: uninitialized constant Shapes::POINT::Round | Round | Shapes::POINT false
+Shapes::POINT.Tall NameError: uninitialized constant Shapes::POINT::Tall | Tall | Shapes::POINT false
+Shapes::POINT.Base Class Base true
+Shapes::POINT.Derived Class Derived true
+Shapes::POINT.Bare Class Bare true
+Shapes::POINT.String Class String true
+Shapes::POINT.Integer Class Integer true
+Shapes::POINT.Comparable Module Comparable true
+Shapes::POINT.Kernel Module Kernel true
+Shapes::POINT.Outside Class Shapes::Square true
+Shapes::POINT.Missing NameError: uninitialized constant Shapes::POINT::Missing | Missing | Shapes::POINT false
+Shapes::Square.TOP "top" true
+Shapes::Square.LIST [1, 2, 3] true
+Shapes::Square.FLOATS [1.5, 2.5] true
+Shapes::Square.TABLE {"a" => 1} true
+Shapes::Square.NOTHING nil true
+Shapes::Square.YES true true
+Shapes::Square.BIG 1180591620717411303424 true
+Shapes::Square.RANGE 1..4 true
+Shapes::Square.SAME :object true
+Shapes::Square.SIDES 5 true
+Shapes::Square.NAME "square" true
+Shapes::Square.HEIGHT NameError: uninitialized constant Shapes::Square::HEIGHT | HEIGHT | Shapes::Square false
+Shapes::Square.ANGLE NameError: uninitialized constant Shapes::Square::ANGLE | ANGLE | Shapes::Square false
+Shapes::Square.PI2 NameError: uninitialized constant Shapes::Square::PI2 | PI2 | Shapes::Square false
+Shapes::Square.POINT NameError: uninitialized constant Shapes::Square::POINT | POINT | Shapes::Square false
+Shapes::Square.SECRET NameError: uninitialized constant Shapes::Square::SECRET | SECRET | Shapes::Square false
+Shapes::Square.FROM_MIXED NameError: uninitialized constant Shapes::Square::FROM_MIXED | FROM_MIXED | Shapes::Square false
+Shapes::Square.ONLY_BASE NameError: uninitialized constant Shapes::Square::ONLY_BASE | ONLY_BASE | Shapes::Square false
+Shapes::Square.IN_BARE NameError: uninitialized constant Shapes::Square::IN_BARE | IN_BARE | Shapes::Square false
+Shapes::Square.IN_KERNEL :kernel true
+Shapes::Square.EXTRA NameError: uninitialized constant Shapes::Square::EXTRA | EXTRA | Shapes::Square false
+Shapes::Square.IN_COMPARABLE NameError: uninitialized constant Shapes::Square::IN_COMPARABLE | IN_COMPARABLE | Shapes::Square false
+Shapes::Square.Shapes Module Shapes true
+Shapes::Square.Square NameError: uninitialized constant Shapes::Square::Square | Square | Shapes::Square false
+Shapes::Square.Corner Class Shapes::Square::Corner true
+Shapes::Square.Round NameError: uninitialized constant Shapes::Square::Round | Round | Shapes::Square false
+Shapes::Square.Tall NameError: uninitialized constant Shapes::Square::Tall | Tall | Shapes::Square false
+Shapes::Square.Base Class Base true
+Shapes::Square.Derived Class Derived true
+Shapes::Square.Bare Class Bare true
+Shapes::Square.String Class String true
+Shapes::Square.Integer Class Integer true
+Shapes::Square.Comparable Module Comparable true
+Shapes::Square.Kernel Module Kernel true
+Shapes::Square.Outside Class Shapes::Square true
+Shapes::Square.Missing NameError: uninitialized constant Shapes::Square::Missing | Missing | Shapes::Square false
+-- symbols
+Object.TOP "top" true
+Object.LIST [1, 2, 3] true
+Object.FLOATS [1.5, 2.5] true
+Object.TABLE {"a" => 1} true
+Object.NOTHING nil true
+Object.YES true true
+Object.BIG 1180591620717411303424 true
+Object.RANGE 1..4 true
+Object.SAME :object true
+Object.SIDES NameError: uninitialized constant SIDES | SIDES | Object false
+Object.NAME NameError: uninitialized constant NAME | NAME | Object false
+Object.HEIGHT NameError: uninitialized constant HEIGHT | HEIGHT | Object false
+Shapes.TOP "top" true
+Shapes.LIST [1, 2, 3] true
+Shapes.FLOATS [1.5, 2.5] true
+Shapes.TABLE {"a" => 1} true
+Shapes.NOTHING nil true
+Shapes.YES true true
+Shapes.BIG 1180591620717411303424 true
+Shapes.RANGE 1..4 true
+Shapes.SAME :shapes true
+Shapes.SIDES 4 true
+Shapes.NAME NameError: uninitialized constant Shapes::NAME | NAME | Shapes false
+Shapes.HEIGHT NameError: uninitialized constant Shapes::HEIGHT | HEIGHT | Shapes false
+Shapes::Square.TOP "top" true
+Shapes::Square.LIST [1, 2, 3] true
+Shapes::Square.FLOATS [1.5, 2.5] true
+Shapes::Square.TABLE {"a" => 1} true
+Shapes::Square.NOTHING nil true
+Shapes::Square.YES true true
+Shapes::Square.BIG 1180591620717411303424 true
+Shapes::Square.RANGE 1..4 true
+Shapes::Square.SAME :object true
+Shapes::Square.SIDES 5 true
+Shapes::Square.NAME "square" true
+Shapes::Square.HEIGHT NameError: uninitialized constant Shapes::Square::HEIGHT | HEIGHT | Shapes::Square false
+Shapes::Tall.TOP "top" true
+Shapes::Tall.LIST [1, 2, 3] true
+Shapes::Tall.FLOATS [1.5, 2.5] true
+Shapes::Tall.TABLE {"a" => 1} true
+Shapes::Tall.NOTHING nil true
+Shapes::Tall.YES true true
+Shapes::Tall.BIG 1180591620717411303424 true
+Shapes::Tall.RANGE 1..4 true
+Shapes::Tall.SAME :object true
+Shapes::Tall.SIDES 5 true
+Shapes::Tall.NAME "square" true
+Shapes::Tall.HEIGHT 9.5 true
+Shapes::Square::Corner.TOP "top" true
+Shapes::Square::Corner.LIST [1, 2, 3] true
+Shapes::Square::Corner.FLOATS [1.5, 2.5] true
+Shapes::Square::Corner.TABLE {"a" => 1} true
+Shapes::Square::Corner.NOTHING nil true
+Shapes::Square::Corner.YES true true
+Shapes::Square::Corner.BIG 1180591620717411303424 true
+Shapes::Square::Corner.RANGE 1..4 true
+Shapes::Square::Corner.SAME :object true
+Shapes::Square::Corner.SIDES NameError: uninitialized constant Shapes::Square::Corner::SIDES | SIDES | Shapes::Square::Corner false
+Shapes::Square::Corner.NAME NameError: uninitialized constant Shapes::Square::Corner::NAME | NAME | Shapes::Square::Corner false
+Shapes::Square::Corner.HEIGHT NameError: uninitialized constant Shapes::Square::Corner::HEIGHT | HEIGHT | Shapes::Square::Corner false
+Shapes::Round.TOP "top" true
+Shapes::Round.LIST [1, 2, 3] true
+Shapes::Round.FLOATS [1.5, 2.5] true
+Shapes::Round.TABLE {"a" => 1} true
+Shapes::Round.NOTHING nil true
+Shapes::Round.YES true true
+Shapes::Round.BIG 1180591620717411303424 true
+Shapes::Round.RANGE 1..4 true
+Shapes::Round.SAME :object true
+Shapes::Round.SIDES NameError: uninitialized constant Shapes::Round::SIDES | SIDES | Shapes::Round false
+Shapes::Round.NAME NameError: uninitialized constant Shapes::Round::NAME | NAME | Shapes::Round false
+Shapes::Round.HEIGHT NameError: uninitialized constant Shapes::Round::HEIGHT | HEIGHT | Shapes::Round false
+Derived.TOP "top" true
+Derived.LIST [1, 2, 3] true
+Derived.FLOATS [1.5, 2.5] true
+Derived.TABLE {"a" => 1} true
+Derived.NOTHING nil true
+Derived.YES true true
+Derived.BIG 1180591620717411303424 true
+Derived.RANGE 1..4 true
+Derived.SAME :mixed true
+Derived.SIDES NameError: uninitialized constant Derived::SIDES | SIDES | Derived false
+Derived.NAME NameError: uninitialized constant Derived::NAME | NAME | Derived false
+Derived.HEIGHT NameError: uninitialized constant Derived::HEIGHT | HEIGHT | Derived false
+Early.TOP "top" true
+Early.LIST [1, 2, 3] true
+Early.FLOATS [1.5, 2.5] true
+Early.TABLE {"a" => 1} true
+Early.NOTHING nil true
+Early.YES true true
+Early.BIG 1180591620717411303424 true
+Early.RANGE 1..4 true
+Early.SAME :early true
+Early.SIDES NameError: uninitialized constant Early::SIDES | SIDES | Early false
+Early.NAME NameError: uninitialized constant Early::NAME | NAME | Early false
+Early.HEIGHT NameError: uninitialized constant Early::HEIGHT | HEIGHT | Early false
+Mixed.TOP "top" true
+Mixed.LIST [1, 2, 3] true
+Mixed.FLOATS [1.5, 2.5] true
+Mixed.TABLE {"a" => 1} true
+Mixed.NOTHING nil true
+Mixed.YES true true
+Mixed.BIG 1180591620717411303424 true
+Mixed.RANGE 1..4 true
+Mixed.SAME :mixed true
+Mixed.SIDES NameError: uninitialized constant Mixed::SIDES | SIDES | Mixed false
+Mixed.NAME NameError: uninitialized constant Mixed::NAME | NAME | Mixed false
+Mixed.HEIGHT NameError: uninitialized constant Mixed::HEIGHT | HEIGHT | Mixed false
+Bare.TOP NameError: uninitialized constant Bare::TOP | TOP | Bare false
+Bare.LIST NameError: uninitialized constant Bare::LIST | LIST | Bare false
+Bare.FLOATS NameError: uninitialized constant Bare::FLOATS | FLOATS | Bare false
+Bare.TABLE NameError: uninitialized constant Bare::TABLE | TABLE | Bare false
+Bare.NOTHING NameError: uninitialized constant Bare::NOTHING | NOTHING | Bare false
+Bare.YES NameError: uninitialized constant Bare::YES | YES | Bare false
+Bare.BIG NameError: uninitialized constant Bare::BIG | BIG | Bare false
+Bare.RANGE NameError: uninitialized constant Bare::RANGE | RANGE | Bare false
+Bare.SAME NameError: uninitialized constant Bare::SAME | SAME | Bare false
+Bare.SIDES NameError: uninitialized constant Bare::SIDES | SIDES | Bare false
+Bare.NAME NameError: uninitialized constant Bare::NAME | NAME | Bare false
+Bare.HEIGHT NameError: uninitialized constant Bare::HEIGHT | HEIGHT | Bare false
+String.TOP "top" true
+String.LIST [1, 2, 3] true
+String.FLOATS [1.5, 2.5] true
+String.TABLE {"a" => 1} true
+String.NOTHING nil true
+String.YES true true
+String.BIG 1180591620717411303424 true
+String.RANGE 1..4 true
+String.SAME :object true
+String.SIDES NameError: uninitialized constant String::SIDES | SIDES | String false
+String.NAME NameError: uninitialized constant String::NAME | NAME | String false
+String.HEIGHT NameError: uninitialized constant String::HEIGHT | HEIGHT | String false
+Comparable.TOP "top" true
+Comparable.LIST [1, 2, 3] true
+Comparable.FLOATS [1.5, 2.5] true
+Comparable.TABLE {"a" => 1} true
+Comparable.NOTHING nil true
+Comparable.YES true true
+Comparable.BIG 1180591620717411303424 true
+Comparable.RANGE 1..4 true
+Comparable.SAME :object true
+Comparable.SIDES NameError: uninitialized constant Comparable::SIDES | SIDES | Comparable false
+Comparable.NAME NameError: uninitialized constant Comparable::NAME | NAME | Comparable false
+Comparable.HEIGHT NameError: uninitialized constant Comparable::HEIGHT | HEIGHT | Comparable false
+Kernel.TOP "top" true
+Kernel.LIST [1, 2, 3] true
+Kernel.FLOATS [1.5, 2.5] true
+Kernel.TABLE {"a" => 1} true
+Kernel.NOTHING nil true
+Kernel.YES true true
+Kernel.BIG 1180591620717411303424 true
+Kernel.RANGE 1..4 true
+Kernel.SAME :object true
+Kernel.SIDES NameError: uninitialized constant Kernel::SIDES | SIDES | Kernel false
+Kernel.NAME NameError: uninitialized constant Kernel::NAME | NAME | Kernel false
+Kernel.HEIGHT NameError: uninitialized constant Kernel::HEIGHT | HEIGHT | Kernel false
+Integer.TOP "top" true
+Integer.LIST [1, 2, 3] true
+Integer.FLOATS [1.5, 2.5] true
+Integer.TABLE {"a" => 1} true
+Integer.NOTHING nil true
+Integer.YES true true
+Integer.BIG 1180591620717411303424 true
+Integer.RANGE 1..4 true
+Integer.SAME :object true
+Integer.SIDES NameError: uninitialized constant Integer::SIDES | SIDES | Integer false
+Integer.NAME NameError: uninitialized constant Integer::NAME | NAME | Integer false
+Integer.HEIGHT NameError: uninitialized constant Integer::HEIGHT | HEIGHT | Integer false
+Shapes::POINT.TOP "top" true
+Shapes::POINT.LIST [1, 2, 3] true
+Shapes::POINT.FLOATS [1.5, 2.5] true
+Shapes::POINT.TABLE {"a" => 1} true
+Shapes::POINT.NOTHING nil true
+Shapes::POINT.YES true true
+Shapes::POINT.BIG 1180591620717411303424 true
+Shapes::POINT.RANGE 1..4 true
+Shapes::POINT.SAME :object true
+Shapes::POINT.SIDES NameError: uninitialized constant Shapes::POINT::SIDES | SIDES | Shapes::POINT false
+Shapes::POINT.NAME NameError: uninitialized constant Shapes::POINT::NAME | NAME | Shapes::POINT false
+Shapes::POINT.HEIGHT NameError: uninitialized constant Shapes::POINT::HEIGHT | HEIGHT | Shapes::POINT false
+Shapes::Square.TOP "top" true
+Shapes::Square.LIST [1, 2, 3] true
+Shapes::Square.FLOATS [1.5, 2.5] true
+Shapes::Square.TABLE {"a" => 1} true
+Shapes::Square.NOTHING nil true
+Shapes::Square.YES true true
+Shapes::Square.BIG 1180591620717411303424 true
+Shapes::Square.RANGE 1..4 true
+Shapes::Square.SAME :object true
+Shapes::Square.SIDES 5 true
+Shapes::Square.NAME "square" true
+Shapes::Square.HEIGHT NameError: uninitialized constant Shapes::Square::HEIGHT | HEIGHT | Shapes::Square false
+-- paths and wrong names
+Object "Shapes::Square" Class Shapes::Square true
+Shapes "Shapes::Square" Class Shapes::Square true
+Derived "Shapes::Square" Class Shapes::Square true
+Shapes::Square "Shapes::Square" Class Shapes::Square true
+Object "Shapes::Square::Corner::ANGLE" 90 true
+Shapes "Shapes::Square::Corner::ANGLE" 90 true
+Derived "Shapes::Square::Corner::ANGLE" 90 true
+Shapes::Square "Shapes::Square::Corner::ANGLE" 90 true
+Object "::Shapes::SIDES" 4 true
+Shapes "::Shapes::SIDES" 4 true
+Derived "::Shapes::SIDES" 4 true
+Shapes::Square "::Shapes::SIDES" 4 true
+Object "::TOP" "top" true
+Shapes "::TOP" "top" true
+Derived "::TOP" "top" true
+Shapes::Square "::TOP" "top" true
+Object "Square::NAME" NameError: uninitialized constant Square | Square | Object false
+Shapes "Square::NAME" "square" true
+Derived "Square::NAME" NameError: uninitialized constant Derived::Square | Square | Derived false
+Shapes::Square "Square::NAME" NameError: uninitialized constant Shapes::Square::Square | Square | Shapes::Square false
+Object "Shapes::SECRET" 42 true
+Shapes "Shapes::SECRET" 42 true
+Derived "Shapes::SECRET" 42 true
+Shapes::Square "Shapes::SECRET" 42 true
+Object "Shapes::TOP" NameError: uninitialized constant Shapes::TOP | TOP | Shapes false
+Shapes "Shapes::TOP" NameError: uninitialized constant Shapes::TOP | TOP | Shapes false
+Derived "Shapes::TOP" NameError: uninitialized constant Shapes::TOP | TOP | Shapes false
+Shapes::Square "Shapes::TOP" NameError: uninitialized constant Shapes::TOP | TOP | Shapes false
+Object "Shapes::Tall::SIDES" 5 true
+Shapes "Shapes::Tall::SIDES" 5 true
+Derived "Shapes::Tall::SIDES" 5 true
+Shapes::Square "Shapes::Tall::SIDES" 5 true
+Object "Shapes::Missing" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Shapes "Shapes::Missing" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Derived "Shapes::Missing" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Shapes::Square "Shapes::Missing" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Object "Shapes::Missing::Deep" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Shapes "Shapes::Missing::Deep" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Derived "Shapes::Missing::Deep" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Shapes::Square "Shapes::Missing::Deep" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Object "Missing::Deep" NameError: uninitialized constant Missing | Missing | Object false
+Shapes "Missing::Deep" NameError: uninitialized constant Shapes::Missing | Missing | Shapes false
+Derived "Missing::Deep" NameError: uninitialized constant Derived::Missing | Missing | Derived false
+Shapes::Square "Missing::Deep" NameError: uninitialized constant Shapes::Square::Missing | Missing | Shapes::Square false
+Object "TOP::X" TypeError: TOP::X does not refer to class/module TypeError: TOP::X does not refer to class/module
+Shapes "TOP::X" TypeError: TOP::X does not refer to class/module TypeError: TOP::X does not refer to class/module
+Derived "TOP::X" TypeError: TOP::X does not refer to class/module TypeError: TOP::X does not refer to class/module
+Shapes::Square "TOP::X" TypeError: TOP::X does not refer to class/module TypeError: TOP::X does not refer to class/module
+Object "Shapes::SIDES::Z" TypeError: Shapes::SIDES::Z does not refer to class/module TypeError: Shapes::SIDES::Z does not refer to class/module
+Shapes "Shapes::SIDES::Z" TypeError: Shapes::SIDES::Z does not refer to class/module TypeError: Shapes::SIDES::Z does not refer to class/module
+Derived "Shapes::SIDES::Z" TypeError: Shapes::SIDES::Z does not refer to class/module TypeError: Shapes::SIDES::Z does not refer to class/module
+Shapes::Square "Shapes::SIDES::Z" TypeError: Shapes::SIDES::Z does not refer to class/module TypeError: Shapes::SIDES::Z does not refer to class/module
+Object "" NameError: wrong constant name  |  | Object NameError: wrong constant name 
+Shapes "" NameError: wrong constant name  |  | Shapes NameError: wrong constant name 
+Derived "" NameError: wrong constant name  |  | Derived NameError: wrong constant name 
+Shapes::Square "" NameError: wrong constant name  |  | Shapes::Square NameError: wrong constant name 
+Object "::" NameError: wrong constant name :: | :: | Object NameError: wrong constant name ::
+Shapes "::" NameError: wrong constant name :: | :: | Shapes NameError: wrong constant name ::
+Derived "::" NameError: wrong constant name :: | :: | Derived NameError: wrong constant name ::
+Shapes::Square "::" NameError: wrong constant name :: | :: | Shapes::Square NameError: wrong constant name ::
+Object "Shapes::" NameError: wrong constant name Shapes:: | Shapes:: | Object NameError: wrong constant name Shapes::
+Shapes "Shapes::" NameError: wrong constant name Shapes:: | Shapes:: | Shapes NameError: wrong constant name Shapes::
+Derived "Shapes::" NameError: wrong constant name Shapes:: | Shapes:: | Derived NameError: wrong constant name Shapes::
+Shapes::Square "Shapes::" NameError: wrong constant name Shapes:: | Shapes:: | Shapes::Square NameError: wrong constant name Shapes::
+Object "::Shapes::" NameError: wrong constant name ::Shapes:: | ::Shapes:: | Object NameError: wrong constant name ::Shapes::
+Shapes "::Shapes::" NameError: wrong constant name ::Shapes:: | ::Shapes:: | Object NameError: wrong constant name ::Shapes::
+Derived "::Shapes::" NameError: wrong constant name ::Shapes:: | ::Shapes:: | Object NameError: wrong constant name ::Shapes::
+Shapes::Square "::Shapes::" NameError: wrong constant name ::Shapes:: | ::Shapes:: | Object NameError: wrong constant name ::Shapes::
+Object "Shapes:Square" NameError: wrong constant name Shapes:Square | Shapes:Square | Object NameError: wrong constant name Shapes:Square
+Shapes "Shapes:Square" NameError: wrong constant name Shapes:Square | Shapes:Square | Shapes NameError: wrong constant name Shapes:Square
+Derived "Shapes:Square" NameError: wrong constant name Shapes:Square | Shapes:Square | Derived NameError: wrong constant name Shapes:Square
+Shapes::Square "Shapes:Square" NameError: wrong constant name Shapes:Square | Shapes:Square | Shapes::Square NameError: wrong constant name Shapes:Square
+Object "Shapes:::Square" NameError: wrong constant name Shapes:::Square | Shapes:::Square | Shapes NameError: wrong constant name Shapes:::Square
+Shapes "Shapes:::Square" NameError: wrong constant name Shapes:::Square | Shapes:::Square | Shapes NameError: wrong constant name Shapes:::Square
+Derived "Shapes:::Square" NameError: wrong constant name Shapes:::Square | Shapes:::Square | Shapes NameError: wrong constant name Shapes:::Square
+Shapes::Square "Shapes:::Square" NameError: wrong constant name Shapes:::Square | Shapes:::Square | Shapes NameError: wrong constant name Shapes:::Square
+Object "shapes" NameError: wrong constant name shapes | shapes | Object NameError: wrong constant name shapes
+Shapes "shapes" NameError: wrong constant name shapes | shapes | Shapes NameError: wrong constant name shapes
+Derived "shapes" NameError: wrong constant name shapes | shapes | Derived NameError: wrong constant name shapes
+Shapes::Square "shapes" NameError: wrong constant name shapes | shapes | Shapes::Square NameError: wrong constant name shapes
+Object "Shapes::square" NameError: wrong constant name square | square | Shapes NameError: wrong constant name square
+Shapes "Shapes::square" NameError: wrong constant name square | square | Shapes NameError: wrong constant name square
+Derived "Shapes::square" NameError: wrong constant name square | square | Shapes NameError: wrong constant name square
+Shapes::Square "Shapes::square" NameError: wrong constant name square | square | Shapes NameError: wrong constant name square
+Object "1A" NameError: wrong constant name 1A | 1A | Object NameError: wrong constant name 1A
+Shapes "1A" NameError: wrong constant name 1A | 1A | Shapes NameError: wrong constant name 1A
+Derived "1A" NameError: wrong constant name 1A | 1A | Derived NameError: wrong constant name 1A
+Shapes::Square "1A" NameError: wrong constant name 1A | 1A | Shapes::Square NameError: wrong constant name 1A
+Object "A B" NameError: wrong constant name A B | A B | Object NameError: wrong constant name A B
+Shapes "A B" NameError: wrong constant name A B | A B | Shapes NameError: wrong constant name A B
+Derived "A B" NameError: wrong constant name A B | A B | Derived NameError: wrong constant name A B
+Shapes::Square "A B" NameError: wrong constant name A B | A B | Shapes::Square NameError: wrong constant name A B
+Object "A-B" NameError: wrong constant name A-B | A-B | Object NameError: wrong constant name A-B
+Shapes "A-B" NameError: wrong constant name A-B | A-B | Shapes NameError: wrong constant name A-B
+Derived "A-B" NameError: wrong constant name A-B | A-B | Derived NameError: wrong constant name A-B
+Shapes::Square "A-B" NameError: wrong constant name A-B | A-B | Shapes::Square NameError: wrong constant name A-B
+Object "@a" NameError: wrong constant name @a | @a | Object NameError: wrong constant name @a
+Shapes "@a" NameError: wrong constant name @a | @a | Shapes NameError: wrong constant name @a
+Derived "@a" NameError: wrong constant name @a | @a | Derived NameError: wrong constant name @a
+Shapes::Square "@a" NameError: wrong constant name @a | @a | Shapes::Square NameError: wrong constant name @a
+Object "Shapes::A?" NameError: wrong constant name A? | A? | Shapes NameError: wrong constant name A?
+Shapes "Shapes::A?" NameError: wrong constant name A? | A? | Shapes NameError: wrong constant name A?
+Derived "Shapes::A?" NameError: wrong constant name A? | A? | Shapes NameError: wrong constant name A?
+Shapes::Square "Shapes::A?" NameError: wrong constant name A? | A? | Shapes NameError: wrong constant name A?
+Object "Derived::SAME" :mixed true
+Shapes "Derived::SAME" :mixed true
+Derived "Derived::SAME" :mixed true
+Shapes::Square "Derived::SAME" :mixed true
+Object "Derived::FROM_MIXED" "mixed" true
+Shapes "Derived::FROM_MIXED" "mixed" true
+Derived "Derived::FROM_MIXED" "mixed" true
+Shapes::Square "Derived::FROM_MIXED" "mixed" true
+Object "Shapes::String" NameError: uninitialized constant Shapes::String | String | Shapes false
+Shapes "Shapes::String" NameError: uninitialized constant Shapes::String | String | Shapes false
+Derived "Shapes::String" NameError: uninitialized constant Shapes::String | String | Shapes false
+Shapes::Square "Shapes::String" NameError: uninitialized constant Shapes::String | String | Shapes false
+Object "Derived::TOP" NameError: uninitialized constant Derived::TOP | TOP | Derived false
+Shapes "Derived::TOP" NameError: uninitialized constant Derived::TOP | TOP | Derived false
+Derived "Derived::TOP" NameError: uninitialized constant Derived::TOP | TOP | Derived false
+Shapes::Square "Derived::TOP" NameError: uninitialized constant Derived::TOP | TOP | Derived false
+Object "Outside::NAME" "square" true
+Shapes "Outside::NAME" "square" true
+Derived "Outside::NAME" "square" true
+Shapes::Square "Outside::NAME" "square" true
+:"Shapes::Square" NameError: wrong constant name Shapes::Square | Shapes::Square | Object NameError: wrong constant name Shapes::Square
+:shapes NameError: wrong constant name shapes | shapes | Object NameError: wrong constant name shapes
+:"" NameError: wrong constant name  |  | Object NameError: wrong constant name 
+:"A B" NameError: wrong constant name A B | A B | Object NameError: wrong constant name A B
+-- inherit
+Object TOP true "top" true
+Object TOP false "top" true
+Object TOP nil "top" true
+Object TOP 1 "top" true
+Object SAME true :object true
+Object SAME false :object true
+Object SAME nil :object true
+Object SAME 1 :object true
+Object SIDES true uninitialized constant SIDES false
+Object SIDES false uninitialized constant SIDES false
+Object SIDES nil uninitialized constant SIDES false
+Object SIDES 1 uninitialized constant SIDES false
+Object HEIGHT true uninitialized constant HEIGHT false
+Object HEIGHT false uninitialized constant HEIGHT false
+Object HEIGHT nil uninitialized constant HEIGHT false
+Object HEIGHT 1 uninitialized constant HEIGHT false
+Object FROM_MIXED true uninitialized constant FROM_MIXED false
+Object FROM_MIXED false uninitialized constant FROM_MIXED false
+Object FROM_MIXED nil uninitialized constant FROM_MIXED false
+Object FROM_MIXED 1 uninitialized constant FROM_MIXED false
+Object ONLY_BASE true uninitialized constant ONLY_BASE false
+Object ONLY_BASE false uninitialized constant ONLY_BASE false
+Object ONLY_BASE nil uninitialized constant ONLY_BASE false
+Object ONLY_BASE 1 uninitialized constant ONLY_BASE false
+Object IN_KERNEL true :kernel true
+Object IN_KERNEL false uninitialized constant IN_KERNEL false
+Object IN_KERNEL nil uninitialized constant IN_KERNEL false
+Object IN_KERNEL 1 :kernel true
+Object EXTRA true uninitialized constant EXTRA false
+Object EXTRA false uninitialized constant EXTRA false
+Object EXTRA nil uninitialized constant EXTRA false
+Object EXTRA 1 uninitialized constant EXTRA false
+Object String true String true
+Object String false String true
+Object String nil String true
+Object String 1 String true
+Object Shapes true Shapes true
+Object Shapes false Shapes true
+Object Shapes nil Shapes true
+Object Shapes 1 Shapes true
+Object Shapes::SIDES true 4 true
+Object Shapes::SIDES false 4 true
+Object Shapes::SIDES nil 4 true
+Object Shapes::SIDES 1 4 true
+Object Square::SIDES true uninitialized constant Square false
+Object Square::SIDES false uninitialized constant Square false
+Object Square::SIDES nil uninitialized constant Square false
+Object Square::SIDES 1 uninitialized constant Square false
+Shapes TOP true "top" true
+Shapes TOP false uninitialized constant Shapes::TOP false
+Shapes TOP nil uninitialized constant Shapes::TOP false
+Shapes TOP 1 "top" true
+Shapes SAME true :shapes true
+Shapes SAME false :shapes true
+Shapes SAME nil :shapes true
+Shapes SAME 1 :shapes true
+Shapes SIDES true 4 true
+Shapes SIDES false 4 true
+Shapes SIDES nil 4 true
+Shapes SIDES 1 4 true
+Shapes HEIGHT true uninitialized constant Shapes::HEIGHT false
+Shapes HEIGHT false uninitialized constant Shapes::HEIGHT false
+Shapes HEIGHT nil uninitialized constant Shapes::HEIGHT false
+Shapes HEIGHT 1 uninitialized constant Shapes::HEIGHT false
+Shapes FROM_MIXED true uninitialized constant Shapes::FROM_MIXED false
+Shapes FROM_MIXED false uninitialized constant Shapes::FROM_MIXED false
+Shapes FROM_MIXED nil uninitialized constant Shapes::FROM_MIXED false
+Shapes FROM_MIXED 1 uninitialized constant Shapes::FROM_MIXED false
+Shapes ONLY_BASE true uninitialized constant Shapes::ONLY_BASE false
+Shapes ONLY_BASE false uninitialized constant Shapes::ONLY_BASE false
+Shapes ONLY_BASE nil uninitialized constant Shapes::ONLY_BASE false
+Shapes ONLY_BASE 1 uninitialized constant Shapes::ONLY_BASE false
+Shapes IN_KERNEL true :kernel true
+Shapes IN_KERNEL false uninitialized constant Shapes::IN_KERNEL false
+Shapes IN_KERNEL nil uninitialized constant Shapes::IN_KERNEL false
+Shapes IN_KERNEL 1 :kernel true
+Shapes EXTRA true uninitialized constant Shapes::EXTRA false
+Shapes EXTRA false uninitialized constant Shapes::EXTRA false
+Shapes EXTRA nil uninitialized constant Shapes::EXTRA false
+Shapes EXTRA 1 uninitialized constant Shapes::EXTRA false
+Shapes String true String true
+Shapes String false uninitialized constant Shapes::String false
+Shapes String nil uninitialized constant Shapes::String false
+Shapes String 1 String true
+Shapes Shapes true Shapes true
+Shapes Shapes false uninitialized constant Shapes::Shapes false
+Shapes Shapes nil uninitialized constant Shapes::Shapes false
+Shapes Shapes 1 Shapes true
+Shapes Shapes::SIDES true 4 true
+Shapes Shapes::SIDES false uninitialized constant Shapes::Shapes false
+Shapes Shapes::SIDES nil uninitialized constant Shapes::Shapes false
+Shapes Shapes::SIDES 1 4 true
+Shapes Square::SIDES true 5 true
+Shapes Square::SIDES false 5 true
+Shapes Square::SIDES nil 5 true
+Shapes Square::SIDES 1 5 true
+Shapes::Tall TOP true "top" true
+Shapes::Tall TOP false uninitialized constant Shapes::Tall::TOP false
+Shapes::Tall TOP nil uninitialized constant Shapes::Tall::TOP false
+Shapes::Tall TOP 1 "top" true
+Shapes::Tall SAME true :object true
+Shapes::Tall SAME false uninitialized constant Shapes::Tall::SAME false
+Shapes::Tall SAME nil uninitialized constant Shapes::Tall::SAME false
+Shapes::Tall SAME 1 :object true
+Shapes::Tall SIDES true 5 true
+Shapes::Tall SIDES false uninitialized constant Shapes::Tall::SIDES false
+Shapes::Tall SIDES nil uninitialized constant Shapes::Tall::SIDES false
+Shapes::Tall SIDES 1 5 true
+Shapes::Tall HEIGHT true 9.5 true
+Shapes::Tall HEIGHT false 9.5 true
+Shapes::Tall HEIGHT nil 9.5 true
+Shapes::Tall HEIGHT 1 9.5 true
+Shapes::Tall FROM_MIXED true uninitialized constant Shapes::Tall::FROM_MIXED false
+Shapes::Tall FROM_MIXED false uninitialized constant Shapes::Tall::FROM_MIXED false
+Shapes::Tall FROM_MIXED nil uninitialized constant Shapes::Tall::FROM_MIXED false
+Shapes::Tall FROM_MIXED 1 uninitialized constant Shapes::Tall::FROM_MIXED false
+Shapes::Tall ONLY_BASE true uninitialized constant Shapes::Tall::ONLY_BASE false
+Shapes::Tall ONLY_BASE false uninitialized constant Shapes::Tall::ONLY_BASE false
+Shapes::Tall ONLY_BASE nil uninitialized constant Shapes::Tall::ONLY_BASE false
+Shapes::Tall ONLY_BASE 1 uninitialized constant Shapes::Tall::ONLY_BASE false
+Shapes::Tall IN_KERNEL true :kernel true
+Shapes::Tall IN_KERNEL false uninitialized constant Shapes::Tall::IN_KERNEL false
+Shapes::Tall IN_KERNEL nil uninitialized constant Shapes::Tall::IN_KERNEL false
+Shapes::Tall IN_KERNEL 1 :kernel true
+Shapes::Tall EXTRA true uninitialized constant Shapes::Tall::EXTRA false
+Shapes::Tall EXTRA false uninitialized constant Shapes::Tall::EXTRA false
+Shapes::Tall EXTRA nil uninitialized constant Shapes::Tall::EXTRA false
+Shapes::Tall EXTRA 1 uninitialized constant Shapes::Tall::EXTRA false
+Shapes::Tall String true String true
+Shapes::Tall String false uninitialized constant Shapes::Tall::String false
+Shapes::Tall String nil uninitialized constant Shapes::Tall::String false
+Shapes::Tall String 1 String true
+Shapes::Tall Shapes true Shapes true
+Shapes::Tall Shapes false uninitialized constant Shapes::Tall::Shapes false
+Shapes::Tall Shapes nil uninitialized constant Shapes::Tall::Shapes false
+Shapes::Tall Shapes 1 Shapes true
+Shapes::Tall Shapes::SIDES true 4 true
+Shapes::Tall Shapes::SIDES false uninitialized constant Shapes::Tall::Shapes false
+Shapes::Tall Shapes::SIDES nil uninitialized constant Shapes::Tall::Shapes false
+Shapes::Tall Shapes::SIDES 1 4 true
+Shapes::Tall Square::SIDES true uninitialized constant Shapes::Tall::Square false
+Shapes::Tall Square::SIDES false uninitialized constant Shapes::Tall::Square false
+Shapes::Tall Square::SIDES nil uninitialized constant Shapes::Tall::Square false
+Shapes::Tall Square::SIDES 1 uninitialized constant Shapes::Tall::Square false
+Derived TOP true "top" true
+Derived TOP false uninitialized constant Derived::TOP false
+Derived TOP nil uninitialized constant Derived::TOP false
+Derived TOP 1 "top" true
+Derived SAME true :mixed true
+Derived SAME false uninitialized constant Derived::SAME false
+Derived SAME nil uninitialized constant Derived::SAME false
+Derived SAME 1 :mixed true
+Derived SIDES true uninitialized constant Derived::SIDES false
+Derived SIDES false uninitialized constant Derived::SIDES false
+Derived SIDES nil uninitialized constant Derived::SIDES false
+Derived SIDES 1 uninitialized constant Derived::SIDES false
+Derived HEIGHT true uninitialized constant Derived::HEIGHT false
+Derived HEIGHT false uninitialized constant Derived::HEIGHT false
+Derived HEIGHT nil uninitialized constant Derived::HEIGHT false
+Derived HEIGHT 1 uninitialized constant Derived::HEIGHT false
+Derived FROM_MIXED true "mixed" true
+Derived FROM_MIXED false uninitialized constant Derived::FROM_MIXED false
+Derived FROM_MIXED nil uninitialized constant Derived::FROM_MIXED false
+Derived FROM_MIXED 1 "mixed" true
+Derived ONLY_BASE true [:b] true
+Derived ONLY_BASE false uninitialized constant Derived::ONLY_BASE false
+Derived ONLY_BASE nil uninitialized constant Derived::ONLY_BASE false
+Derived ONLY_BASE 1 [:b] true
+Derived IN_KERNEL true :kernel true
+Derived IN_KERNEL false uninitialized constant Derived::IN_KERNEL false
+Derived IN_KERNEL nil uninitialized constant Derived::IN_KERNEL false
+Derived IN_KERNEL 1 :kernel true
+Derived EXTRA true uninitialized constant Derived::EXTRA false
+Derived EXTRA false uninitialized constant Derived::EXTRA false
+Derived EXTRA nil uninitialized constant Derived::EXTRA false
+Derived EXTRA 1 uninitialized constant Derived::EXTRA false
+Derived String true String true
+Derived String false uninitialized constant Derived::String false
+Derived String nil uninitialized constant Derived::String false
+Derived String 1 String true
+Derived Shapes true Shapes true
+Derived Shapes false uninitialized constant Derived::Shapes false
+Derived Shapes nil uninitialized constant Derived::Shapes false
+Derived Shapes 1 Shapes true
+Derived Shapes::SIDES true 4 true
+Derived Shapes::SIDES false uninitialized constant Derived::Shapes false
+Derived Shapes::SIDES nil uninitialized constant Derived::Shapes false
+Derived Shapes::SIDES 1 4 true
+Derived Square::SIDES true uninitialized constant Derived::Square false
+Derived Square::SIDES false uninitialized constant Derived::Square false
+Derived Square::SIDES nil uninitialized constant Derived::Square false
+Derived Square::SIDES 1 uninitialized constant Derived::Square false
+Early TOP true "top" true
+Early TOP false uninitialized constant Early::TOP false
+Early TOP nil uninitialized constant Early::TOP false
+Early TOP 1 "top" true
+Early SAME true :early true
+Early SAME false :early true
+Early SAME nil :early true
+Early SAME 1 :early true
+Early SIDES true uninitialized constant Early::SIDES false
+Early SIDES false uninitialized constant Early::SIDES false
+Early SIDES nil uninitialized constant Early::SIDES false
+Early SIDES 1 uninitialized constant Early::SIDES false
+Early HEIGHT true uninitialized constant Early::HEIGHT false
+Early HEIGHT false uninitialized constant Early::HEIGHT false
+Early HEIGHT nil uninitialized constant Early::HEIGHT false
+Early HEIGHT 1 uninitialized constant Early::HEIGHT false
+Early FROM_MIXED true "mixed" true
+Early FROM_MIXED false uninitialized constant Early::FROM_MIXED false
+Early FROM_MIXED nil uninitialized constant Early::FROM_MIXED false
+Early FROM_MIXED 1 "mixed" true
+Early ONLY_BASE true uninitialized constant Early::ONLY_BASE false
+Early ONLY_BASE false uninitialized constant Early::ONLY_BASE false
+Early ONLY_BASE nil uninitialized constant Early::ONLY_BASE false
+Early ONLY_BASE 1 uninitialized constant Early::ONLY_BASE false
+Early IN_KERNEL true :kernel true
+Early IN_KERNEL false uninitialized constant Early::IN_KERNEL false
+Early IN_KERNEL nil uninitialized constant Early::IN_KERNEL false
+Early IN_KERNEL 1 :kernel true
+Early EXTRA true uninitialized constant Early::EXTRA false
+Early EXTRA false uninitialized constant Early::EXTRA false
+Early EXTRA nil uninitialized constant Early::EXTRA false
+Early EXTRA 1 uninitialized constant Early::EXTRA false
+Early String true String true
+Early String false uninitialized constant Early::String false
+Early String nil uninitialized constant Early::String false
+Early String 1 String true
+Early Shapes true Shapes true
+Early Shapes false uninitialized constant Early::Shapes false
+Early Shapes nil uninitialized constant Early::Shapes false
+Early Shapes 1 Shapes true
+Early Shapes::SIDES true 4 true
+Early Shapes::SIDES false uninitialized constant Early::Shapes false
+Early Shapes::SIDES nil uninitialized constant Early::Shapes false
+Early Shapes::SIDES 1 4 true
+Early Square::SIDES true uninitialized constant Early::Square false
+Early Square::SIDES false uninitialized constant Early::Square false
+Early Square::SIDES nil uninitialized constant Early::Square false
+Early Square::SIDES 1 uninitialized constant Early::Square false
+String TOP true "top" true
+String TOP false uninitialized constant String::TOP false
+String TOP nil uninitialized constant String::TOP false
+String TOP 1 "top" true
+String SAME true :object true
+String SAME false uninitialized constant String::SAME false
+String SAME nil uninitialized constant String::SAME false
+String SAME 1 :object true
+String SIDES true uninitialized constant String::SIDES false
+String SIDES false uninitialized constant String::SIDES false
+String SIDES nil uninitialized constant String::SIDES false
+String SIDES 1 uninitialized constant String::SIDES false
+String HEIGHT true uninitialized constant String::HEIGHT false
+String HEIGHT false uninitialized constant String::HEIGHT false
+String HEIGHT nil uninitialized constant String::HEIGHT false
+String HEIGHT 1 uninitialized constant String::HEIGHT false
+String FROM_MIXED true uninitialized constant String::FROM_MIXED false
+String FROM_MIXED false uninitialized constant String::FROM_MIXED false
+String FROM_MIXED nil uninitialized constant String::FROM_MIXED false
+String FROM_MIXED 1 uninitialized constant String::FROM_MIXED false
+String ONLY_BASE true uninitialized constant String::ONLY_BASE false
+String ONLY_BASE false uninitialized constant String::ONLY_BASE false
+String ONLY_BASE nil uninitialized constant String::ONLY_BASE false
+String ONLY_BASE 1 uninitialized constant String::ONLY_BASE false
+String IN_KERNEL true :kernel true
+String IN_KERNEL false uninitialized constant String::IN_KERNEL false
+String IN_KERNEL nil uninitialized constant String::IN_KERNEL false
+String IN_KERNEL 1 :kernel true
+String EXTRA true "string extra" true
+String EXTRA false "string extra" true
+String EXTRA nil "string extra" true
+String EXTRA 1 "string extra" true
+String String true String true
+String String false uninitialized constant String::String false
+String String nil uninitialized constant String::String false
+String String 1 String true
+String Shapes true Shapes true
+String Shapes false uninitialized constant String::Shapes false
+String Shapes nil uninitialized constant String::Shapes false
+String Shapes 1 Shapes true
+String Shapes::SIDES true 4 true
+String Shapes::SIDES false uninitialized constant String::Shapes false
+String Shapes::SIDES nil uninitialized constant String::Shapes false
+String Shapes::SIDES 1 4 true
+String Square::SIDES true uninitialized constant String::Square false
+String Square::SIDES false uninitialized constant String::Square false
+String Square::SIDES nil uninitialized constant String::Square false
+String Square::SIDES 1 uninitialized constant String::Square false
+Bare TOP true uninitialized constant Bare::TOP false
+Bare TOP false uninitialized constant Bare::TOP false
+Bare TOP nil uninitialized constant Bare::TOP false
+Bare TOP 1 uninitialized constant Bare::TOP false
+Bare SAME true uninitialized constant Bare::SAME false
+Bare SAME false uninitialized constant Bare::SAME false
+Bare SAME nil uninitialized constant Bare::SAME false
+Bare SAME 1 uninitialized constant Bare::SAME false
+Bare SIDES true uninitialized constant Bare::SIDES false
+Bare SIDES false uninitialized constant Bare::SIDES false
+Bare SIDES nil uninitialized constant Bare::SIDES false
+Bare SIDES 1 uninitialized constant Bare::SIDES false
+Bare HEIGHT true uninitialized constant Bare::HEIGHT false
+Bare HEIGHT false uninitialized constant Bare::HEIGHT false
+Bare HEIGHT nil uninitialized constant Bare::HEIGHT false
+Bare HEIGHT 1 uninitialized constant Bare::HEIGHT false
+Bare FROM_MIXED true uninitialized constant Bare::FROM_MIXED false
+Bare FROM_MIXED false uninitialized constant Bare::FROM_MIXED false
+Bare FROM_MIXED nil uninitialized constant Bare::FROM_MIXED false
+Bare FROM_MIXED 1 uninitialized constant Bare::FROM_MIXED false
+Bare ONLY_BASE true uninitialized constant Bare::ONLY_BASE false
+Bare ONLY_BASE false uninitialized constant Bare::ONLY_BASE false
+Bare ONLY_BASE nil uninitialized constant Bare::ONLY_BASE false
+Bare ONLY_BASE 1 uninitialized constant Bare::ONLY_BASE false
+Bare IN_KERNEL true uninitialized constant Bare::IN_KERNEL false
+Bare IN_KERNEL false uninitialized constant Bare::IN_KERNEL false
+Bare IN_KERNEL nil uninitialized constant Bare::IN_KERNEL false
+Bare IN_KERNEL 1 uninitialized constant Bare::IN_KERNEL false
+Bare EXTRA true uninitialized constant Bare::EXTRA false
+Bare EXTRA false uninitialized constant Bare::EXTRA false
+Bare EXTRA nil uninitialized constant Bare::EXTRA false
+Bare EXTRA 1 uninitialized constant Bare::EXTRA false
+Bare String true uninitialized constant Bare::String false
+Bare String false uninitialized constant Bare::String false
+Bare String nil uninitialized constant Bare::String false
+Bare String 1 uninitialized constant Bare::String false
+Bare Shapes true uninitialized constant Bare::Shapes false
+Bare Shapes false uninitialized constant Bare::Shapes false
+Bare Shapes nil uninitialized constant Bare::Shapes false
+Bare Shapes 1 uninitialized constant Bare::Shapes false
+Bare Shapes::SIDES true uninitialized constant Bare::Shapes false
+Bare Shapes::SIDES false uninitialized constant Bare::Shapes false
+Bare Shapes::SIDES nil uninitialized constant Bare::Shapes false
+Bare Shapes::SIDES 1 uninitialized constant Bare::Shapes false
+Bare Square::SIDES true uninitialized constant Bare::Square false
+Bare Square::SIDES false uninitialized constant Bare::Square false
+Bare Square::SIDES nil uninitialized constant Bare::Square false
+Bare Square::SIDES 1 uninitialized constant Bare::Square false
+-- receivers and names that are none
+undefined method 'const_get' for nil
+undefined method 'const_defined?' for nil
+undefined method 'const_get' for an instance of Integer
+undefined method 'const_defined?' for an instance of Integer
+undefined method 'const_get' for an instance of String
+undefined method 'const_defined?' for an instance of String
+undefined method 'const_get' for an instance of Symbol
+undefined method 'const_defined?' for an instance of Symbol
+undefined method 'const_get' for an instance of Array
+undefined method 'const_defined?' for an instance of Array
+undefined method 'const_get' for an instance of Object
+undefined method 'const_defined?' for an instance of Object
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Float into String
+TypeError: no implicit conversion of Float into String
+TypeError: no implicit conversion of Array into String
+TypeError: no implicit conversion of Array into String
+TypeError: no implicit conversion of Module into String
+TypeError: no implicit conversion of Module into String
+-- identity
+[1, 2, 3, 4]
+true
+#<struct Shapes::POINT x=1, y=2>
+Shapes::Square
+[5]

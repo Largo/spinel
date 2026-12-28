@@ -1,0 +1,49 @@
+10
+10
+true
+"uninitialized constant LIMIT"
+[:recv, :name, :recv, :name, :flag, :recv, :name, :flag, :recv, :name, :flag]
+"node"
+"leaf"
+"leaf"
+"node"
+"leaf"
+"leaf"
+"uninitialized constant Outer::Leaf::LIMIT"
+Outer::Leaf
+10
+10
+nil
+nil
+nil
+true
+nil
+asked
+10
+nil
+[10]
+[10]
+"leaf"
+"leaf"
+[10, Outer::Leaf, Outer::Node]
+[Outer, :LIMIT, 10]
+[Outer, :Leaf, Outer::Leaf]
+[Outer, :Node, Outer::Node]
+[Outer::Node, :KIND, "node"]
+[Outer::Leaf, :KIND, "leaf"]
+"leaf"
+"leaf"
+"Outer::Leaf"
+11
+defined
+[Float, "DIG", 15, true, true]
+[Process, "WNOHANG", 1, true, true]
+[File, "SEPARATOR", "/", true, true]
+[Math, "PI", 3.141592653589793, true, true]
+[Encoding, "UTF_8", #<Encoding:UTF-8>, true, true]
+[Errno, "ENOENT", Errno::ENOENT, true, true]
+[IO, "SEEK_SET", 0, true, true]
+true
+false
+true
+false
