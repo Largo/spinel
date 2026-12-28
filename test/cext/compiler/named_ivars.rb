@@ -46,7 +46,7 @@ p plain.inspect.sub(/0x\h+/, 'XX')
 s = Marshal.dump(plain)
 l = Marshal.load(s)
 p s, l.instance_variables, CextNamed.rows(l), CextNamed.get(l, '@jd')
-p plain.remove_instance_variable(:@rows), CextNamed.rows(plain), CextNamed.set?(plain, '@rows'), plain.instance_variables
+p plain.remove_instance_variable(:@rows), CextNamed.rows(plain), CextNamed.set?(plain, '@rows'), plain.instance_variables.sort
 
 # an object with a singleton method, and a block run with the object as self
 class Row
