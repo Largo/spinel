@@ -6217,6 +6217,8 @@ int const_rows(Compiler *c, ConstRow **out) {
       if (lv && (!late || const_has_flag(lv))) const_row_add(out, &n, &cap, nm, o, NULL, lv, -1, late);
       if (cls >= 0 && !late) const_row_add(out, &n, &cap, nm, o, NULL, NULL, cls, 0);
     }
+    /* (a loaded library's class of that name, which the program's leaves alone at the top) */
+    if (is_loaded_stdlib_class(nm)) const_row_add(out, &n, &cap, nm, CG_OBJECT, NULL, NULL, -1, 0);
   }
   cg_cands_free(&cs);
   /* a class under a builtin the program does not open (`class IO::Buffer::Part`) */

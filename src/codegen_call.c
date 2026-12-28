@@ -6343,43 +6343,34 @@ static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *prot
     const ConstRow *r = &rows[i];
     const char *how = "CLASS";
     int cls = r->cls;
-    if (r->lv) {
+    if (r->lv || cls < 0) {
       HolderRef h;
-      if (!holder_const(c, -1, r->lv->name, &h)) continue;
-      how = "VALUE";
-      cls = 0;
-      if (const_has_flag(r->lv)) buf_printf(&set, "  case %d: return cst_%s__set;\n", nr, r->lv->name);
-      buf_printf(&read, "  case %d: return ", nr);
-      Buf slot = {0};
-      buf_printf(&slot, "cst_%s", r->lv->name);
-      emit_boxed_repr(c, h.r, slot.p, &read);
-      free(slot.p);
-      buf_puts(&read, ";\n");
-    }
-    else if (cls >= 0) {
-      if (an_class_presence_is_read(c, cls)) buf_printf(&set, "  case %d: return sp_class_present_%d;\n", nr, cls);
-    }
-    else {
-      const char *cn = r->name;
-      int arm = r->owner == CG_OBJECT ? const_table_builtin_arm(nt, cn) : -1;
-      if (arm < 0 && !known) continue;
-      cls = builtin_class_val_id(cn);
-      how = cls != -1 || is_builtin_class_name(cn) || is_builtin_module_name(cn) || is_builtin_exception_name(cn) ? "KNOWN_CLASS" : "KNOWN";
-      Buf pre = {0, 0, 0}, body = {0, 0, 0};
-      ArmProbe ap;
+      int arm = r->lv || r->owner != CG_OBJECT ? -1 : const_table_builtin_arm(nt, r->name);
+      int lib = !r->lv && r->owner == CG_OBJECT && is_loaded_stdlib_class(r->name);
+      if (r->lv ? !holder_const(c, -1, r->lv->name, &h) : arm < 0 && !lib && !known) continue;
+      /* (a value that does not build is one a read of it refuses: no row) */
+      Buf pre = {0, 0, 0}, body = {0, 0, 0}, slot = {0, 0, 0};
+      ArmProbe ap; arm_probe_begin(c, &ap, &pre);
       volatile int ok = 0;
-      if (arm >= 0) {
-        arm_probe_begin(c, &ap, &pre);
-        if (setjmp(g_unsup.recover) == 0) { emit_boxed(c, arm, &body); ok = 1; }
-        else arm_probe_dropped(&ap);
-        arm_probe_end(c, &ap, ok);
+      if (setjmp(g_unsup.recover) == 0) {
+        if (r->lv) { buf_printf(&slot, "cst_%s", r->lv->name); emit_boxed_repr(c, h.r, slot.p, &body); }
+        else if (arm >= 0) emit_boxed(c, arm, &body);
+        else if (lib) { emit_builtin_class_value(c, r->name, &slot); emit_boxed_text(c, TY_CLASS, slot.p, &body); }
+        ok = body.len > 0;
       }
+      else arm_probe_dropped(&ap);
+      arm_probe_end(c, &ap, ok);
       if (ok) {
         how = "VALUE";
         buf_printf(&read, "  case %d: { %sreturn %s; }\n", nr, pre.p ? pre.p : "", body.p);
+        if (r->lv && const_has_flag(r->lv)) buf_printf(&set, "  case %d: return cst_%s__set;\n", nr, r->lv->name);
       }
-      free(pre.p); free(body.p);
+      free(pre.p); free(body.p); free(slot.p);
+      if (!ok && (r->lv || !known)) continue;
+      cls = r->lv ? 0 : builtin_class_val_id(r->name);
+      if (!ok) how = cls != -1 || is_builtin_class_name(r->name) || is_builtin_module_name(r->name) || is_builtin_exception_name(r->name) ? "KNOWN_CLASS" : "KNOWN";
     }
+    else if (an_class_presence_is_read(c, cls)) buf_printf(&set, "  case %d: return sp_class_present_%d;\n", nr, cls);
     buf_puts(&tab, " {SPL(\"");
     emit_c_escaped(&tab, r->name);
     buf_puts(&tab, "\"), {");
@@ -6389,15 +6380,24 @@ static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *prot
   }
   const_rows_free(rows, n);
   buf_printf(proto, "static SP_UNUSED const sp_ConstTable *sp_pd_%s(void);\n", fname);
+  Buf opened = {0};
+  for (int i = 0; builtin_const_owner_at(i); i++) {
+    int k = cv_builtin_class_index(c, builtin_const_owner_at(i));
+    if (k >= 0) buf_printf(&opened, " || k.cls_id == %d", k);
+  }
   buf_printf(def, "/* the program's constants, for a const_get or const_defined? of a class or module and a name only the run gives */\n"
                   "static int sp_const_row_set(int row) {\n  switch (row) {\n%s  default: return 1;\n  }\n}\n"
                   "static sp_RbVal sp_const_row_read(int row) {\n  switch (row) {\n%s  default: return sp_box_nil();\n  }\n}\n"
-                  "static sp_bool sp_const_row_eq(sp_Class a, sp_Class b) { return sp_class_eq(a, b); }\n",
-             set.p ? set.p : "", read.p ? read.p : "");
+                  "static sp_bool sp_const_row_eq(sp_Class a, sp_Class b) { return sp_class_eq(a, b); }\n"
+                  /* (a class of the program's is no builtin with constants, but for one it opens) */
+                  "static int sp_const_row_builtin(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out) {\n"
+                  "  return (k.name || k.cls_id < 0%s) && sp_pd_%s(k, n, inherit, def, out);\n}\n",
+             set.p ? set.p : "", read.p ? read.p : "", opened.p ? opened.p : "", builtin_const_table_fn(c));
+  free(opened.p);
   buf_printf(def, "static const sp_ConstTable *sp_pd_%s(void) {\n  static const sp_ConstRow rows[] = {\n  %s {0}};\n"
-                  "  static const sp_ConstTable t = {rows, %d, sp_const_row_set, sp_const_row_read, sp_pd_%s, sp_const_row_eq,\n"
+                  "  static const sp_ConstTable t = {rows, %d, sp_const_row_set, sp_const_row_read, sp_const_row_builtin, sp_const_row_eq,\n"
                   "    sp_class_le, sp_class_is_module_val, sp_class_ancestors};\n  return &t;\n}\n",
-             fname, tab.p ? tab.p : "", nr, builtin_const_table_fn(c));
+             fname, tab.p ? tab.p : "", nr);
   free(tab.p); free(set.p); free(read.p);
   fzl_publish(literals);
 }
