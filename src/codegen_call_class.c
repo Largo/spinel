@@ -5814,7 +5814,8 @@ static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const
   }
   /* a reopened builtin's own singleton methods, asked of the constant or
      of self in the reopening's body */
-  const char *bcn = cn2 ? cn2 : ci2 >= 0 ? c->classes[ci2].name : NULL;
+  /* (a path with a parent names the program's own, `App::String` no String) */
+  const char *bcn = cn2 ? cn2 : ci2 >= 0 && (nt_kind(nt, recv) != NK_ConstantPathNode || nt_ref(nt, recv, "parent") < 0) ? c->classes[ci2].name : NULL;
   if (bcn && !priv) refl_builtin_singleton_methods(bcn, all, &r);
   buf_puts(b, "sp_box_poly_array(");
   refl_emit_sym_array(c, -1, &r, b);

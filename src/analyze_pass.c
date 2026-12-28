@@ -7345,6 +7345,9 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (!nm || !sc) return -1;
   /* A write rules out the alias before we search for a block that binds it. */
   if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
+  /* (a parameter of the lambda a block's body was wrapped in, desugar_block_capture_wrap, is the block's) */
+  int cap = nt_int(nt, recv, "cap_of", 0);
+  if (cap) return cap - 1;
   /* no block of this scope has a parameter of that name: nothing below can find one */
   yields_self_index(c);
   if (!(g_bpn[sc - c->scopes] & bpn_bit(nm))) return -1;
@@ -30818,6 +30821,13 @@ static void subtree_rename_local(NodeTable *nt, int root, const char *oldn, cons
   }
 }
 
+/* Each read of `wn`, a wrapper lambda's parameter, under `root` names the read it is passed (tap_param_recv) */
+static void subtree_mark_cap(NodeTable *nt, int root, const char *wn, int read, int depth) {
+  if (root < 0 || root >= nt->count || depth > 200) return;
+  if (nt_kind(nt, root) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, root, "name"), wn)) nt_node_set_int(nt, root, "cap_of", read + 1);
+  { int ch; for (NtChildIter ci = nt_children(nt, root); nt_child_next(nt, &ci, &ch); ) subtree_mark_cap(nt, ch, wn, read, depth + 1); }
+}
+
 /* An INLINED iterator block whose param is captured by a proc it creates:
    `[1,2].map { |i| ->{ i } }`. The block's binding lives in the loop and each
    iteration must capture a FRESH cell, so wrap the body in an immediately-
@@ -30882,6 +30892,7 @@ int desugar_block_capture_wrap(Compiler *c) {
     }
     if (ok) for (int k = 0; k < rn; k++) subtree_rename_local(nt, body, pn[k], wn[k], -1, 0);
     if (!ok) continue;
+    for (int k = 0; k < rn; k++) subtree_mark_cap(nt, body, wn[k], wreads[k], 0);
     /* The body's uses are the copy's now: a container kind they gave the
        parameter is put back, for the call that binds it to decide. */
     { Scope *bsc = comp_scope_of(c, blk);

@@ -3938,7 +3938,11 @@ int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, 
   unsigned char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   int n = collect_constants_walk(c, ci, inherit, out, shown, max, 0, seen);
   free(seen);
-  return n;
+  if (n >= max) return n;   /* (the caller asks again with a larger list) */
+  int w = 0;   /* (the module desugar_hook_param_defs made is none of the program's constants) */
+  for (int k = 0; k < n; k++)
+    if (strncmp(shown[k], "__spinel_hook_defs_", 19)) { out[w] = out[k]; shown[w++] = shown[k]; }
+  return w;
 }
 
 /* eval(string) / Kernel.eval(string) compiling an arbitrary runtime string is a
@@ -28913,7 +28917,44 @@ static int fwd_method_match_is_own(Compiler *c, int id) {
   TyKind rt = repr_as_ty(c, nt_ref(c->nt, id, "receiver"));
   return rt == TY_METHOD || rt == TY_POLY;
 }
+/* An arm cvb_split made for a boxed receiver that may be a builtin class or module (`x.config`, which GC answers too):
+   its call on the constant may be one Spinel has not (`GC.config`). That refused the program for every `x.config`,
+   whatever x is, so the arm is emitted once on trial, all it wrote dropped again, and one that is refused raises
+   NotImplementedError where the value is that class after all, with a warning when it is compiled. */
+typedef struct { Buf out; volatile int done; } CvbArmTrial;
+static void cvb_arm_trial_fn(Compiler *c, int id, void *ctx, Buf *nb) {
+  CvbArmTrial *tr = ctx;
+  emit_call_in_frame(c, id, nb);
+  tr->done = 1;
+  longjmp(g_unsup.recover, 1);   /* (the state as it was: the call is emitted again for good) */
+}
+static int emit_cvb_arm_gap(Compiler *c, int id, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver");
+  const char *cls = recv >= 0 ? nt_str(c->nt, recv, "name") : NULL;
+  static const NodeKind bodies[] = { NK_BlockNode, NK_LambdaNode };   /* (what a trial writes for one stays: emitted as before) */
+  if (!name || !cls || nt_subtree_has_any_kind(c->nt, id, bodies, 2)) return 0;
+  CvbArmTrial *tr = sp_xcalloc(1, sizeof *tr);
+  char *pre = NULL;
+  int sv_tmp = g_tmp;
+  poly_arm_probe(c, id, cvb_arm_trial_fn, tr, &tr->out, &pre);
+  g_tmp = sv_tmp;   /* (the trial leaves no gap in the numbers) */
+  int done = tr->done;
+  free(tr->out.p); free(pre); free(tr);
+  if (done) return 0;
+  char what[160];
+  snprintf(what, sizeof what, "%s.%s", cls, name);
+  warn_unrouted_call(c, id, what);
+  Repr r = repr_of(c, id);
+  int boxed = !(is_scalar_ret(r.as_ty) && r.as_ty != TY_UNKNOWN) || r.kind == RK_BOXED;
+  buf_printf(b, "%ssp_raise_unrouted(\"NotImplementedError\", ({ ", boxed ? "" : "(");
+  emit_raise_operands(c, id, 0, 0, b);   /* (the arguments run ahead of the raise, as ahead of the method) */
+  buf_printf(b, "\"spinel: %s is not supported\"; }))", what);
+  if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, r.as_ty));
+  return 1;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (nt_int(c->nt, id, "cvb_arm", 0) && emit_cvb_arm_gap(c, id, b)) return;
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);
   if (own) { int t = ++g_tmp; buf_printf(b, "({ sp_re_frame _rf%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_rf%d); ", t, t); }

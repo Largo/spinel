@@ -280,10 +280,21 @@ static void refl_class_cmethods(Compiler *c, int ci, int all, int pub, int prot,
   cplan_list_candidates(c, ci, CT_CMETHOD | (all ? 0 : CT_OWN), refl_cmethod_cand_note, &n);
   mtab_build_leave(c);
 }
+static void refl_class_cmethods_module(Compiler *c, int m, ReflNames *r) {
+  ReflCand n = { c, r, 1, 1, 0 };
+  mtab_build_enter(c);
+  cplan_module_methods(c, m, 1, refl_module_note, &n);
+  mtab_build_leave(c);
+}
 /* The names Klass.singleton_methods lists (a class's methods(false) is the
    same list): its public and protected class methods. */
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r) {
   refl_class_cmethods(c, ci, all, 1, 1, 0, r);
+  /* (a hook's `def base.m` is the class's own: the module desugar_hook_param_defs made for it is extended) */
+  for (int e = 0; !all && e < c->classes[ci].nextended_mods; e++) {
+    int m = c->classes[ci].extended_mods[e];
+    if (m >= 0 && c->classes[m].def_node >= 0 && nt_int(c->nt, c->classes[m].def_node, "hook_defs", 0)) refl_class_cmethods_module(c, m, r);
+  }
 }
 /* The names Klass.private_methods(false) lists: the private class methods
    the class defines, beside Class's own private instance methods (inherited,
