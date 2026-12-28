@@ -773,7 +773,8 @@ void desugar_cext_decls(Compiler *c) {
         else if (kind == CEXT_IVAR_SET_ID) buf_puts(&b, "r.instance_variable_set(name, a0)");
         else if (kind == CEXT_IVAR_DEFINED) buf_puts(&b, "r.instance_variable_defined?(name)");
         else if (kind == CEXT_CONST_GET_ID) buf_puts(&b, "r.const_get(name)");
-        else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "r.const_defined?(name)");
+        /* (a name that is no constant's is defined nowhere: rb_const_defined does not raise for it) */
+        else if (kind == CEXT_CONST_DEFINED) buf_puts(&b, "(c = name[0].to_s) != c.downcase && r.const_defined?(name, a0)");
         else if (!strncmp(key, "__late_cext_", 12) && !late_used(key))
           buf_puts(&b, "begin\nraise NotImplementedError, \"C extension method definitions the program does not name\"\nr\nend");
         else buf_printf(&b, "begin\n%s\nend", code);   /* CEXT_EVAL, and CEXT_CODE over r and a0... */
@@ -908,15 +909,9 @@ static void nested_constant_arm(Buf *body, const char *name, const char *key, co
   }
   free(outer);
 }
-/* `CN.const_get(:KEY)`, or for a name C computes (a constant receiver has an arm for each constant it reaches,
-   desugar_dynamic_const_get_arms) `CN.const_get(name)` and the tests of rb_const_defined and rb_const_defined_at */
+/* `CN.const_get(:KEY)` */
 static void constant_stub_read(Buf *b, const CextStub *stub, const char *cn) {
-  if (stub->kind == CEXT_CONST_GET) { buf_printf(b, "__cext_box(%s.const_get(", cn); symbol(b, stub->key); buf_puts(b, "))\n"); }
-  else if (stub->kind == CEXT_CONST_GET_ID) buf_printf(b, "__cext_box(%s.const_get(name))\n", cn);
-  else if (sp_streq(cn, "Object")) buf_puts(b, "__cext_box(Object.const_defined?(name))\n");
-  /* (its constants are the runtime's, which `constants` does not list) */
-  else if (sp_streq(cn, "Encoding")) buf_puts(b, "__cext_box(Encoding.const_defined?(name) && (a0 || !Object.const_defined?(name)))\n");
-  else buf_printf(b, "__cext_box(a0 ? %s.const_defined?(name) : %s.constants(false).include?(name))\n", cn, cn);
+  buf_printf(b, "__cext_box(%s.const_get(", cn); symbol(b, stub->key); buf_puts(b, "))\n");
 }
 /* The stubs of rb_cvar_get, rb_cvar_defined and rb_cvar_set: the class variables of a class the run time gives are asked
    of each class of the program that has one. */
@@ -976,8 +971,7 @@ static int value_constant_of(const char *path, char *of, size_t size) {
   return is_builtin_toplevel_const(of);
 }
 static void constant_stub_body(Compiler *c, Buf *b, const CextStub *stub) {
-  const int literal = stub->kind == CEXT_CONST_GET;
-  buf_printf(b, "def __cext_constant_stub(r%s%s)\n", literal ? "" : ", name", stub->kind == CEXT_CONST_DEFINED ? ", a0" : "");
+  buf_puts(b, "def __cext_constant_stub(r)\n");
   int opened = 0;
   for (int k = 0; k < c->nclasses; k++) {
     const char *cn = class_ruby_name(c, k);
@@ -1006,24 +1000,23 @@ static void constant_stub_body(Compiler *c, Buf *b, const CextStub *stub) {
     constant_stub_read(b, stub, of);
   }
   /* (a class of a builtin's: Encoding's CompatibilityError) */
-#define NESTED_ARM(ID, NAME, NUM, FLAGS) if (literal) nested_constant_arm(b, NAME, stub->key, core);
+#define NESTED_ARM(ID, NAME, NUM, FLAGS) nested_constant_arm(b, NAME, stub->key, core);
   SP_BUILTIN_CLASSES(NESTED_ARM)
 #undef NESTED_ARM
   if (opened) buf_puts(b, "else\n");
-  if (literal) constant_stub_read(b, stub, "Object");
-  else buf_printf(b, "__cext_box(r.%s(name))\n", stub->kind == CEXT_CONST_GET_ID ? "const_get" : "const_defined?");
+  constant_stub_read(b, stub, "Object");
   if (opened) buf_puts(b, "end");
   buf_puts(b, "\nend");
 }
-/* cvar: the class variables' stubs, which need the classes' parents and modules (inherit_cext_layouts), else the constants' */
+/* cvar: the class variables' stubs, which need the classes' parents and modules (inherit_cext_layouts), else those of a
+   constant C names. (One whose name C computes is a const_get of a class and a name only the run gives.) */
 static void lower_constant_stub(Compiler *c, int mi, int cvar) {
   Scope *sc = &c->scopes[mi];
   int index = nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1;
   if (index < 0 || nt_int(c->nt, sc->def_node, "cext_const_lowered", 0)) return;
   const CextStub *stub = &c->cext_stubs[index];
   const int literal = stub->kind == CEXT_CONST_GET;
-  if (cvar != cvar_stub_p(stub)) return;
-  if (!literal && !cvar && stub->kind != CEXT_CONST_GET_ID && stub->kind != CEXT_CONST_DEFINED) return;
+  if (cvar != cvar_stub_p(stub) || (!literal && !cvar)) return;
   Buf body = {0};
   if (cvar) cvar_stub_body(c, &body, stub);
   else constant_stub_body(c, &body, stub);

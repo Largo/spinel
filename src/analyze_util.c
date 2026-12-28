@@ -3976,6 +3976,17 @@ int const_owned_by_class(Compiler *c, int rk, const char *constname) {
   if (const_value_owned(c, rk, constname)) return 1;
   return class_nested_leaf(c, rk, constname) >= 0;
 }
+/* The constant NAME that class or module K (CG_OBJECT too) holds itself: its value's slot, or NULL, and in *CLS the
+   class or module of that name, or -1. Both where the program gives the name to a value and to a class. */
+LocalVar *const_held(Compiler *c, int k, const char *name, int *cls) {
+  int obj = k == CG_OBJECT || k == comp_core_class(c, CORE_OBJECT);
+  const char *key = const_value_owned_key(c, k, name);
+  LocalVar *lv = key ? comp_const(c, key) : NULL;
+  if (!lv && obj && const_name_resolves_top_level(c, name)) lv = comp_const(c, name);
+  *cls = class_nested_leaf(c, k, name);
+  if (*cls < 0 && obj) *cls = comp_class_at_ruby_path(c, name);
+  return lv && lv->type != TY_UNKNOWN ? lv : NULL;
+}
 /* The module a `recv.const_get` searches: a constant receiver's class, or
    for `self` the class or module whose method or body the call is in.
    Object, when no class of the program reopens it, is CG_OBJECT; a name

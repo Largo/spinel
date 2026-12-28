@@ -5762,7 +5762,7 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
       int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
       v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-      if (k == NK_ConstantWriteNode && c->node_cbody) owner = c->node_cbody[id];
+      if (k == NK_ConstantWriteNode && c->node_cbody) owner = holder_cbody(c, id);
       else if (w >= 0) owner = elab_const_write_owner(c, w);
     }
     else if (nt_is_class_or_mod_kind(k)) {
@@ -5788,7 +5788,7 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) continue;
     int w = k == NK_ConstantWriteNode ? id : nt_ref(nt, id, "target");
     const char *v = w >= 0 ? nt_str(nt, w, "name") : NULL;
-    int owner = k == NK_ConstantWriteNode ? (c->node_cbody ? c->node_cbody[id] : -1)
+    int owner = k == NK_ConstantWriteNode ? holder_cbody(c, id)
                                           : (w >= 0 ? elab_const_write_owner(c, w) : -1);
     const char *qn = owner >= 0 && owner < c->nclasses ? class_ruby_name(c, owner) : NULL;
     if (!v || !qn || !*qn) continue;
@@ -5832,8 +5832,7 @@ static int cg_class_below(Compiler *c, int k, int a) {
    classes below RK that hold candidate i themselves or through a module
    they include are (*bk)[(*bstart)[i] .. (*bstart)[i + 1]), the deepest
    first, and *ATRK[i] says whether RK's own lookup reaches it. A receiver
-   not known here takes them all, and with VALUE a class known at run time
-   its own of those more than one class holds. Answers the count. */
+   not known here takes them all. Answers the count. */
 typedef struct { int *v; int n, cap; } CgBelow;
 
 static void cg_below_add(CgBelow *l, int k) {
@@ -5855,44 +5854,7 @@ static int cg_class_depth(Compiler *c, int k) {
   return d;
 }
 
-/* The classes that hold candidate CD, for a const_get on a value whose class is known only at run time, into L with
-   the deepest first and the modules last: a name more than one class holds, each value answering its own class's. *TOP
-   says whether Object holds it as well. Not for one a class may find in a module ahead of its superclass's: L stays
-   empty. */
-static void cg_owners_of_value(Compiler *c, const CgCand *cd, CgBelow *l, int *top) {
-  int nk = 0, nm = 0, maxd = 0;
-  *top = 0;
-  for (int j = 0; j < cd->nown; j++) {
-    int o = cd->own[j];
-    if (o == -1) { *top = 1; continue; }
-    if (o < 0 || o >= c->nclasses || !class_ruby_name(c, o)) return;
-    if (comp_class_is_module(c, &c->classes[o])) nm++; else nk++;
-    int d = cg_class_depth(c, o);
-    if (d > maxd) maxd = d;
-  }
-  if (nk + nm < 2 && !(nk + nm && *top)) return;
-  if (nm > 0 && nk + nm > 1) {
-    unsigned char *vis = sp_xcalloc((size_t)c->nclasses + 1, 1);
-    int mixed = 0;
-    for (int k = 0; k < c->nclasses && !mixed; k++) {
-      memset(vis, 0, (size_t)c->nclasses + 1);
-      cg_mark_ancestors(c, k, vis, 0);
-      int seen = 0;
-      for (int j = 0; j < cd->nown; j++) if (cd->own[j] >= 0 && cd->own[j] != k) seen += vis[cd->own[j]];
-      mixed = seen > 1;
-    }
-    free(vis);
-    if (mixed) return;
-  }
-  for (int mod = 0; mod < 2; mod++)
-    for (int d = maxd; d > 0; d--)
-      for (int j = 0; j < cd->nown; j++) {
-        int o = cd->own[j];
-        if (o >= 0 && !!comp_class_is_module(c, &c->classes[o]) == mod && cg_class_depth(c, o) == d) cg_below_add(l, o);
-      }
-}
-
-static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, int value, char ***out,
+static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, char ***out,
                              int **bstart, int **bk, unsigned char **atrk) {
   *out = sp_xmalloc(sizeof(char *) * (size_t)(cs->n > 0 ? cs->n : 1));
   int known = rk >= 0 || rk == CG_OBJECT;
@@ -5908,11 +5870,6 @@ static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, i
     /* (or one a module RK includes under a condition brings: the arm's literal read asks where the include ran,
        as `K::NAME` does) */
     if (!ok[i] && rk >= 0 && rk < c->nclasses && class_const_by_may_mixin(c, rk, cd->name) >= 0) ok0[i] = ok[i] = 1;
-    if (value) {
-      int top = 0;
-      cg_owners_of_value(c, cd, &bl[i], &top);
-      if (bl[i].n > 0) ok0[i] = top ? 2 : 0;   /* (2: Object's own) */
-    }
   }
   /* the classes below RK, the deepest first: a constant a class holds
      again below another answers by the nearer one */
@@ -6180,6 +6137,150 @@ static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
   return cext_names_constant(wn) && !is_threading_name(wn);
 }
 
+/* Every builtin top-level name in turn: the well-known constants, the classes and modules, Errno. *NAME is NULL for a
+   row of the table that is none, and the answer 0 past the last. */
+static int cg_builtin_name_at(int i, const char **name) {
+  int w = 0;
+  while (w < i && comp_wellknown_const_at(w)) w++;
+  if ((*name = comp_wellknown_const_at(w))) return 1;
+  const BuiltinClass *r = builtin_class_at(i - w);
+  if (!r) { *name = "Errno"; return i == w || builtin_class_at(i - w - 1) != NULL; }
+  *name = r->name && is_builtin_toplevel_const(r->name) ? r->name : NULL;
+  return 1;
+}
+/* May a run-time const_get read builtin NAME? ObjectSpace is left to the NameError: a call on its value is refused. */
+static int cg_builtin_name_read(Compiler *c, int n0, const char *name) {
+  return !sp_streq(name, "ObjectSpace") && cg_builtin_name_written(c, n0, name);
+}
+
+/* The path `::A::B` of a class's Ruby name, read from the top whatever scope the call is in; -1 for no memory */
+static int cg_root_path(NodeTable *nt, const char *qn) {
+  int on = -1;
+  for (const char *sg = qn; ; ) {
+    const char *e = strstr(sg, "::");
+    char seg[256];
+    snprintf(seg, sizeof seg, "%.*s", (int)(e ? (size_t)(e - sg) : strlen(sg)), sg);
+    int cp = nt_new_node(nt, "ConstantPathNode"); if (cp < 0) return -1;
+    nt_node_set_str(nt, cp, "name", seg);
+    nt_node_set_ref(nt, cp, "parent", on);
+    on = cp;
+    if (!e) return on;
+    sg = e + 2;
+  }
+}
+
+/* ---- The constants of a class or module only the run gives ------------------
+   `v.const_get(name)` and `v.const_defined?(name)` look a run-time name up in a run-time class: the program's constants
+   are one table (const_rows, sp_ConstTable of lib/sp_constget.c), and each such call, marked "dyn_cg_any", asks it. */
+static void const_row_add(ConstRow **v, int *n, int *cap, const char *name, int owner, const char *of, LocalVar *lv, int cls,
+                          int late) {
+  if (!of) of = "";
+  for (int i = 0; i < *n; i++) {
+    const ConstRow *r = &(*v)[i];
+    if (r->owner == owner && r->lv == lv && r->cls == cls && sp_streq(r->name, name) && sp_streq(r->of, of)) return;
+  }
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 64);
+  (*v)[*n] = (ConstRow){ sp_xstrdup(name), owner, sp_xstrdup(of), lv, cls, late ? -1 : *n };
+  ++*n;
+}
+static int const_row_cmp(const void *a, const void *b) {
+  const ConstRow *x = a, *y = b;
+  int d = strcmp(x->name, y->name);
+  return d ? d : (x->seq > y->seq) - (x->seq < y->seq);
+}
+/* The rows of the table, by name: each constant of the program under each class or module that holds it itself, a value
+   ahead of a class of the same name, and the builtins' names Object holds, last. */
+int const_rows(Compiler *c, ConstRow **out) {
+  const NodeTable *nt = c->nt;
+  CgCands cs = {0};
+  cg_cands_collect(c, nt->count, &cs);
+  int n = 0, cap = 0, obj = comp_core_class(c, CORE_OBJECT);
+  *out = NULL;
+  for (int i = 0; i < cs.n; i++) {
+    const CgCand *cd = &cs.v[i];
+    if (cd->path || strstr(cd->name, "::")) continue;
+    /* (the constant a method's file gives a class's name, K_later: K's own from its write on, desugar_const_later_alias) */
+    char nm[256];
+    int late = 0;
+    snprintf(nm, sizeof nm, "%s", cd->name);
+    if (c->later_consts) NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+      if (nt_int(nt, w, "later_const", 0) && sp_streq(nt_str(nt, w, "name"), cd->name)) late = 1;
+    if (late && strlen(nm) > 6) nm[strlen(nm) - 6] = 0;
+    int all = 0;
+    for (int j = 0; j < cd->nown; j++) all |= cd->own[j] < -1 || cd->own[j] >= c->nclasses;
+    for (int j = -1; j < (all ? c->nclasses : cd->nown); j++) {
+      /* (Object among them: a write the record places nowhere is the top level's) */
+      int o = all ? j : j < 0 ? -1 : cd->own[j], cls;
+      if (!all && j < 0) continue;
+      if (o < 0 || o == obj) o = CG_OBJECT;
+      LocalVar *lv = const_held(c, o == CG_OBJECT && obj >= 0 ? obj : o, cd->name, &cls);
+      if (lv && (!late || const_has_flag(lv))) const_row_add(out, &n, &cap, nm, o, NULL, lv, -1, late);
+      if (cls >= 0 && !late) const_row_add(out, &n, &cap, nm, o, NULL, NULL, cls, 0);
+    }
+  }
+  cg_cands_free(&cs);
+  /* a class under a builtin the program does not open (`class IO::Buffer::Part`) */
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *qn = c->classes[k].enclosing_class < 0 && c->classes[k].def_node >= 0 ? class_ruby_name(c, k) : NULL;
+    const char *l = qn ? strrchr(qn, ':') : NULL;
+    if (!l || l - qn < 2 || (size_t)(l - qn) >= 256) continue;
+    char of[256];
+    snprintf(of, sizeof of, "%.*s", (int)(l - 1 - qn), qn);
+    int o = comp_class_at_ruby_path(c, of);
+    if (o >= 0 || is_builtin_class_name(of) || is_builtin_module_name(of))
+      const_row_add(out, &n, &cap, l + 1, o >= 0 ? o : CG_NONE, o >= 0 ? NULL : of, NULL, k, 0);
+  }
+  const char *wn;
+  for (int w = 0; cg_builtin_name_at(w, &wn); w++) if (wn) const_row_add(out, &n, &cap, wn, CG_OBJECT, NULL, NULL, -1, 0);
+  const_row_add(out, &n, &cap, "BasicObject", CG_NONE, "BasicObject", NULL, -1, 0);
+  if (n) qsort(*out, (size_t)n, sizeof **out, const_row_cmp);
+  return n;
+}
+void const_rows_free(ConstRow *v, int n) {
+  for (int i = 0; i < n; i++) { free(v[i].name); free(v[i].of); }
+  free(v);
+}
+
+/* The arms of `v.const_get(name)` with v such a value, one set for every call: what the inference reads of the
+   constants the call may answer. For each constant its literal read on the class or module that holds it,
+   `::A::B.const_get(:NAME)`, and with BUILTINS the read of each builtin top-level name the program writes, as a const_get
+   on Object takes them (desugar_dynamic_const_get_arms). */
+static int cg_value_arms(Compiler *c, int n0, int builtins, int **out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  ConstRow *rows;
+  int n = const_rows(c, &rows), na = 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  for (int i = 0; i < n; i++) {
+    const ConstRow *r = &rows[i];
+    if (i && r->owner == rows[i - 1].owner && sp_streq(r->name, rows[i - 1].name) && sp_streq(r->of, rows[i - 1].of)) continue;
+    if (!r->lv && r->cls < 0) {
+      if (!builtins || r->owner != CG_OBJECT || !cg_builtin_name_read(c, n0, r->name)) continue;
+      int rd = nt_new_node(nt, "ConstantReadNode");
+      if (rd < 0) break;
+      nt_node_set_str(nt, rd, "name", r->name);
+      nt_node_set_int(nt, rd, "root_anchored", 1);
+      arms[na++] = rd;
+      continue;
+    }
+    const char *on = r->owner == CG_OBJECT ? "Object" : r->owner == CG_NONE ? r->of : class_ruby_name(c, r->owner);
+    if (!on) continue;
+    int cn = cg_root_path(nt, on), sym = nt_new_node(nt, "SymbolNode"), as = nt_new_node(nt, "ArgumentsNode"),
+        call = nt_new_node(nt, "CallNode");
+    if (cn < 0 || sym < 0 || as < 0 || call < 0) break;
+    nt_node_set_str(nt, sym, "value", r->name);
+    nt_node_set_arr(nt, as, "arguments", &sym, 1);
+    nt_node_set_str(nt, call, "name", "const_get");
+    nt_node_set_ref(nt, call, "receiver", cn);
+    nt_node_set_ref(nt, call, "arguments", as);
+    nt_node_set_ref(nt, call, "block", -1);
+    nt_node_set_int(nt, call, "dyn_arm", 1);
+    arms[na++] = call;
+  }
+  const_rows_free(rows, n);
+  *out = arms;
+  return na;
+}
+
 /* A constant a Class value's lookup does not find, `v::NAME` or
    `v.const_get(name)`, goes to const_missing, as in CRuby: where the program
    gives classes a const_missing of their own (`def self.const_missing`), the
@@ -6224,7 +6325,7 @@ int desugar_value_const_missing(Compiler *c) {
       const int *av = nt_call_args(nt, id, &ac);
       /* (a name a local holds, which the arm reads again; one computed by another
          expression would run twice, and its miss raises NameError, not the hook) */
-      if ((dn <= 0 && !nt_int(nt, id, "dyn_cbt", 0)) || ac != 1 || !av || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) continue;
+      if ((dn <= 0 && !nt_int(nt, id, "dyn_cbt", 0) && !nt_int(nt, id, "dyn_cg_any", 0)) || ac != 1 || !av || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) continue;
       arg = av[0];
     }
     if (!nm && arg < 0) continue;
@@ -6293,7 +6394,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (!nm || nt_ref(nt, id, "receiver") < 0) continue;
     const char *stash = dyn_const_arms_stash(nm, user_get, user_def);
     if (!stash) continue;
-    { int dn = 0; nt_arr(nt, id, stash, &dn); if (dn > 0 && !nt_int(nt, id, "dyn_cg_plain", 0)) continue; }
+    { int dn = 0; nt_arr(nt, id, stash, &dn); if ((dn > 0 && !nt_int(nt, id, "dyn_cg_plain", 0)) || nt_int(nt, id, "dyn_cg_any", 0)) continue; }
     int a = nt_ref(nt, id, "arguments"); if (a < 0) continue;
     int ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
     if (ac < 1 || !av) continue;
@@ -6310,6 +6411,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   char **cand = NULL;
   int *bstart = NULL, *bk = NULL;
   unsigned char *atrk = NULL;
+  int *varm[2] = { NULL, NULL }, nvarm[2] = { 0, 0 };   /* cg_value_arms', without and with the builtins' names */
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -6322,6 +6424,17 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (sp_streq(nm, "const_defined?") && nt_kind(nt, recv) == NK_ConstantReadNode &&
         nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) continue;
     if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !const_get_recv_is_module(c, id, recv)) continue;
+    int any = nt_int(nt, id, "dyn_cg_any", 0), bi = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE || cext_stub_call(c, id);
+    if (any) {
+      int dn = 0;
+      const int *da = nt_arr(nt, id, stash, &dn);
+      if (dn > 0 && !varm[bi]) {
+        varm[bi] = sp_xmalloc(sizeof(int) * (size_t)dn);
+        memcpy(varm[bi], da, sizeof(int) * (size_t)dn);
+        nvarm[bi] = dn;
+      }
+      continue;
+    }
     int args = nt_ref(nt, id, "arguments");
     if (args < 0) continue;
     int argc = 0; const int *argv = nt_arr(nt, args, "arguments", &argc);
@@ -6349,6 +6462,20 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     NodeKind rvk0 = nt_kind(nt, recv);
     int own_only = argc == 2 && (nt_kind(nt, argv[1]) == NK_FalseNode || nt_kind(nt, argv[1]) == NK_NilNode);
     int rk1 = const_get_recv_class(c, id, recv);
+    if (rk1 == CG_NONE && !nt_is_const_ref_kind(rvk0) && rvk0 != NK_SelfNode && argc <= 2 && k0 != NK_SplatNode &&
+        nt_kind(nt, argv[argc - 1]) != NK_SplatNode && nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) {
+      if (sp_streq(nm, "const_get")) {
+        if (!varm[bi]) {
+          int base = nt->count;
+          nvarm[bi] = cg_value_arms(c, n0, bi, &varm[bi]);
+          comp_stamp_nodes_from(c, base, id);
+        }
+        if (nvarm[bi]) nt_node_set_arr(nt, id, stash, varm[bi], nvarm[bi]);
+      }
+      nt_node_set_int(nt, id, "dyn_cg_any", 1);
+      changed = 1;
+      continue;
+    }
     int cbt = (argc == 1 || own_only) && rvk0 != NK_SelfNode && (rk1 < 0 || (rk1 < c->nclasses && c->classes[rk1].is_builtin_const)) &&
               (!nt_is_const_ref_kind(rvk0) || (rvk0 == NK_ConstantReadNode && builtin_owner_named(nt_str(nt, recv, "name"))));
     /* a const_defined? arm that does not build is dropped, which would answer
@@ -6356,7 +6483,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (sp_streq(nm, "const_defined?") && argc != 1) {
       if (cbt && own_only && !nt_int(nt, id, "dyn_cbt", 0)) {
         free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, 0, &cand, &bstart, &bk, &atrk) == 0) {
+        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, &cand, &bstart, &bk, &atrk) == 0) {
           nt_node_set_int(nt, id, "dyn_cbt", 1);
           changed = 1;
         }
@@ -6377,8 +6504,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int rest[8]; for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
     free(cand);
     free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-    int value = rk1 == CG_NONE && nrest == 0 && !nt_is_const_ref_kind(rvk0) && rvk0 != NK_SelfNode && sp_streq(nm, "const_get");
-    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, value, &cand,
+    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, &cand,
                                   &bstart, &bk, &atrk);
     int nbase = ncand;   /* the const_defined? names appended below have no class to be under */
     /* const_defined? also knows the builtin top-level names (String,
@@ -6440,14 +6566,11 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
        has an arm per builtin read. */
     else if (sp_streq(nm, "const_get") && !(rci >= 0 && class_below_object(c, rci)) && nrest == 0 &&
              (nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE || cext_stub_call(c, id))) {
-      int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
-      int nb = 0; while (builtin_class_at(nb)) nb++;
-      cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + nw + nb + 2));
-      for (int w = 0; w < nw + nb + 1; w++) {
-        const BuiltinClass *br = w >= nw && w < nw + nb ? builtin_class_at(w - nw) : NULL;
-        const char *wn = w < nw ? comp_wellknown_const_at(w) : w < nw + nb ? (br ? br->name : NULL) : "Errno";
-        if (!wn || (w >= nw && !is_builtin_toplevel_const(wn)) || sp_streq(wn, "ObjectSpace") ||
-            !cg_builtin_name_written(c, n0, wn)) continue;
+      const char *wn;
+      int nw = 0; while (cg_builtin_name_at(nw, &wn)) nw++;
+      cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + nw + 1));
+      for (int w = 0; cg_builtin_name_at(w, &wn); w++) {
+        if (!wn || !cg_builtin_name_read(c, n0, wn)) continue;
         int dup = 0;
         for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
         if (!dup) cand[ncand++] = (char *)wn;
@@ -6483,30 +6606,11 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       int q = 0, fail = 0;
       for (; q < nb + own && !fail; q++) {
         int on = -1;
-        /* (past the classes that hold it, a value's Object: the top level's) */
-        if (q == nb && nb > 0 && atrk[k] == 2) {
-          int rd = nt_new_node(nt, "ConstantReadNode"); if (rd < 0) { fail = 1; break; }
-          nt_node_set_str(nt, rd, "name", cand[k]);
-          nt_node_set_int(nt, rd, "root_anchored", 1);
-          arms[narm++] = rd;
-          continue;
-        }
         if (q < nb || (rkc >= 0 && class_ruby_name(c, rkc))) {
           const char *qn = class_ruby_name(c, q < nb ? bk[bstart[k] + q] : rkc);
           if (!qn) continue;
-          /* `::A::B`, read from the top whatever scope the call is in */
-          for (const char *sg = qn; ; ) {
-            const char *e = strstr(sg, "::");
-            char seg[256];
-            snprintf(seg, sizeof seg, "%.*s", (int)(e ? (size_t)(e - sg) : strlen(sg)), sg);
-            int cp = nt_new_node(nt, "ConstantPathNode"); if (cp < 0) { fail = 1; break; }
-            nt_node_set_str(nt, cp, "name", seg);
-            nt_node_set_ref(nt, cp, "parent", on);
-            on = cp;
-            if (!e) break;
-            sg = e + 2;
-          }
-          if (fail) break;
+          on = cg_root_path(nt, qn);
+          if (on < 0) { fail = 1; break; }
         }
         int sym = nt_new_node(nt, "SymbolNode"); if (sym < 0) { fail = 1; break; }
         nt_node_set_str(nt, sym, "value", cand[k]);
@@ -6540,6 +6644,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   }
   free(cand);
   free(bstart); free(bk); free(atrk);
+  free(varm[0]); free(varm[1]);
   for (int i = 0; i < sh.n; i++) free(sh.v[i].arms);
   free(pl.holds);
   free(sh.v);

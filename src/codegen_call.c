@@ -6317,9 +6317,124 @@ static const char *cget_later_name(Compiler *c, const char *nm, char *out, size_
   return nm;
 }
 
+/* The read of builtin NAME a run-time const_get may make (cg_value_arms), or -1 */
+static int const_table_builtin_arm(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int n = 0;
+    const int *arms = nt_int(nt, id, "dyn_cg_any", 0) ? nt_arr(nt, id, "dyn_cget_arms", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, arms[i]) == NK_ConstantReadNode && sp_streq(nt_str(nt, arms[i], "name"), name)) return arms[i];
+  }
+  return -1;
+}
+/* The program's constants as lib/sp_constget.c searches them (sp_ConstTable), made once (pd_helper): the rows
+   (const_rows), a switch over those the run may not have defined yet, and one that reads the values. */
+static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  const NodeTable *nt = c->nt;
+  int literals = fzl_mark(), known = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    known |= nt_int(nt, id, "dyn_cg_any", 0) && !nt_name_is(nt, id, SYM_CONST_GET);
+  ConstRow *rows;
+  int n = const_rows(c, &rows);
+  Buf tab = {0}, set = {0}, read = {0};
+  int nr = 0;
+  for (int i = 0; i < n; i++) {
+    const ConstRow *r = &rows[i];
+    const char *how = "CLASS";
+    int cls = r->cls;
+    if (r->lv) {
+      HolderRef h;
+      if (!holder_const(c, -1, r->lv->name, &h)) continue;
+      how = "VALUE";
+      cls = 0;
+      if (const_has_flag(r->lv)) buf_printf(&set, "  case %d: return cst_%s__set;\n", nr, r->lv->name);
+      buf_printf(&read, "  case %d: return ", nr);
+      Buf slot = {0};
+      buf_printf(&slot, "cst_%s", r->lv->name);
+      emit_boxed_repr(c, h.r, slot.p, &read);
+      free(slot.p);
+      buf_puts(&read, ";\n");
+    }
+    else if (cls >= 0) {
+      if (an_class_presence_is_read(c, cls)) buf_printf(&set, "  case %d: return sp_class_present_%d;\n", nr, cls);
+    }
+    else {
+      const char *cn = r->name;
+      int arm = r->owner == CG_OBJECT ? const_table_builtin_arm(nt, cn) : -1;
+      if (arm < 0 && !known) continue;
+      cls = builtin_class_val_id(cn);
+      how = cls != -1 || is_builtin_class_name(cn) || is_builtin_module_name(cn) || is_builtin_exception_name(cn) ? "KNOWN_CLASS" : "KNOWN";
+      Buf pre = {0, 0, 0}, body = {0, 0, 0};
+      ArmProbe ap;
+      volatile int ok = 0;
+      if (arm >= 0) {
+        arm_probe_begin(c, &ap, &pre);
+        if (setjmp(g_unsup.recover) == 0) { emit_boxed(c, arm, &body); ok = 1; }
+        else arm_probe_dropped(&ap);
+        arm_probe_end(c, &ap, ok);
+      }
+      if (ok) {
+        how = "VALUE";
+        buf_printf(&read, "  case %d: { %sreturn %s; }\n", nr, pre.p ? pre.p : "", body.p);
+      }
+      free(pre.p); free(body.p);
+    }
+    buf_puts(&tab, " {SPL(\"");
+    emit_c_escaped(&tab, r->name);
+    buf_puts(&tab, "\"), {");
+    if (r->owner == CG_NONE) buf_printf(&tab, "%d, SPL(\"%s\")", builtin_class_val_id(r->of), r->of);
+    else buf_printf(&tab, "%d", r->owner == CG_OBJECT ? builtin_class_id("Object") : r->owner);
+    buf_printf(&tab, "}, SP_CONST_%s, %d},%s", how, cls, ++nr % 8 ? "" : "\n  ");
+  }
+  const_rows_free(rows, n);
+  buf_printf(proto, "static SP_UNUSED const sp_ConstTable *sp_pd_%s(void);\n", fname);
+  buf_printf(def, "/* the program's constants, for a const_get or const_defined? of a class or module and a name only the run gives */\n"
+                  "static int sp_const_row_set(int row) {\n  switch (row) {\n%s  default: return 1;\n  }\n}\n"
+                  "static sp_RbVal sp_const_row_read(int row) {\n  switch (row) {\n%s  default: return sp_box_nil();\n  }\n}\n"
+                  "static sp_bool sp_const_row_eq(sp_Class a, sp_Class b) { return sp_class_eq(a, b); }\n",
+             set.p ? set.p : "", read.p ? read.p : "");
+  buf_printf(def, "static const sp_ConstTable *sp_pd_%s(void) {\n  static const sp_ConstRow rows[] = {\n  %s {0}};\n"
+                  "  static const sp_ConstTable t = {rows, %d, sp_const_row_set, sp_const_row_read, sp_pd_%s, sp_const_row_eq,\n"
+                  "    sp_class_le, sp_class_is_module_val, sp_class_ancestors};\n  return &t;\n}\n",
+             fname, tab.p ? tab.p : "", nr, builtin_const_table_fn(c));
+  free(tab.p); free(set.p); free(read.p);
+  fzl_publish(literals);
+}
+/* `v.const_get(name)` and `v.const_defined?(name)`, both only the run's (marked by desugar_dynamic_const_get_arms): the
+   search of the program's table, which raises for a name or a receiver CRuby raises for. A class's const_missing takes
+   the miss of a const_get. */
+static int emit_value_const_get(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc, recv = nt_ref(nt, id, "receiver"), cm = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (argc < 1 || recv < 0) return 0;
+  int def = !nt_name_is(nt, id, SYM_CONST_GET);
+  if (!def) nt_arr(nt, id, "cm_arms", &cm);
+  int k = ++g_tmp, n = ++g_tmp, h = argc > 1 ? ++g_tmp : 0;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, recv, k, " ", b);
+  emit_root_boxed_node(c, argv[0], n, " ", b);
+  if (h) { buf_printf(b, "int _t%d = ", h); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+  char args[96], inh[24];
+  snprintf(inh, sizeof inh, h ? "_t%d" : "1", h);
+  snprintf(args, sizeof args, "(sp_pd_%s(), _t%d, _t%d, %s", pd_helper(c, "consttab", const_table_make, NULL), k, n, inh);
+  if (cm > 0) {
+    int r = ++g_tmp, kc = ++g_tmp;
+    char kn[24];
+    snprintf(kn, sizeof kn, "_t%d", kc);
+    buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); if (!sp_const_find_in%s, &_t%d)) { sp_Class %s = sp_unbox_class(_t%d);", r, args, r, kn, k);
+    emit_const_missing_arms(c, id, kn, r, b);
+    buf_printf(b, " _t%d = sp_const_get_in%s); } _t%d; })", r, args, r);
+  }
+  else buf_printf(b, "%s%s); })", def ? "sp_const_defined_in" : "sp_const_get_in", args);
+  return 1;
+}
+
 int g_cget_cls = -1;
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
+  if (nt_int(nt, id, "dyn_cg_any", 0)) return emit_value_const_get(c, id, b);
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
   /* const_defined?: the arms are true or false, and a miss is false */
   int def = 0;

@@ -3252,6 +3252,12 @@ int        const_set_slot(Compiler *c, int call, const char *n, const char **key
 int        const_set_owner_to_check(Compiler *c, int call, const char *n, const char *key);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
+LocalVar *const_held(Compiler *c, int k, const char *name, int *cls);
+/* A row of the program's constants (const_rows): NAME, held by class or module `owner` (CG_OBJECT for Object, CG_NONE
+   for the builtin `of`): the value in `lv`, or class or module `cls`; neither for a builtin's name. */
+typedef struct { char *name; int owner; char *of; LocalVar *lv; int cls, seq; } ConstRow;
+int const_rows(Compiler *c, ConstRow **out);
+void const_rows_free(ConstRow *v, int n);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);
