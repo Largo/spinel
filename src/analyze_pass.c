@@ -28389,30 +28389,12 @@ static void bsi_build_sites(Compiler *c) {
   free(sites);
   free(fwds);
 }
-/* A read of a method's named &block that lets the block go where no site
-   of it shows what it is called with: kept in a variable, a container or a
-   constant, returned, handed on as a plain argument, turned into something
-   else (`b.to_proc`, `b.curry`), or read inside a nested lambda or proc,
-   which can run it anywhere. Calling it, asking about it (`b.nil?`, `if b`,
-   `b.arity`) and a `&b` forward (block_reach) keep it where it is. */
-static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
-  const NodeTable *nt = c->nt;
+/* Does p let the block go, where it holds n, the value the read r answers
+   (n is r, or an operator around it)? */
+static int bsi_holder_keeps(const NodeTable *nt, int p, int n, int r) {
   static const char *const ask[] = {
     "call", "[]", "yield", "===", "nil?", "!", "arity", "parameters",
     "lambda?", "==", "!=", "hash", "inspect", "to_s", "source_location", NULL };
-  /* `b && x` answers b only where b is nil or false, so the block itself
-     never leaves through it. `b || x` answers b where b is set, and `x || b`
-     and `x && b` answer b whenever they reach it, so the block goes wherever
-     that answer goes: a predicate drops it, `@cb = b || fb` keeps it. The
-     question moves up through each such operator and each pair of
-     parentheses (the value positions of `||`, of the right of `&&` and of
-     the wrappers), so `(b || true) && true` drops it too: it is the left of
-     the `&&` that the block would have to leave through. */
-  VpUp up;
-  if (vp_climb(nt, parent, r, VPS_LOGIC, &up) != VPU_ENDED && up.kind != VPU_DROPPED) return 1;
-  int n = up.node, p = up.parent;
-  /* `(a; b)` answers its last statement; an earlier one's value is dropped */
-  if (up.kind == VPU_DROPPED) return !(parent[p] >= 0 && nt_kind(nt, parent[p]) == NK_ParenthesesNode);
   NodeKind pk = nt_kind(nt, p);
   /* Only a direct &b is indexed by block_fwd_scope. An expression
      such as &(log; b) can pass it on without a visible call site. */
@@ -28429,6 +28411,43 @@ static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
   if ((pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_WhileNode || pk == NK_UntilNode) &&
       nt_ref(nt, p, "predicate") == n) return 0;
   return !(pk == NK_AndNode && nt_ref(nt, p, "left") == n);
+}
+/* Does each holder of the read r, which several calls share, leave the block
+   in place, as a `&b` or a call through it does? */
+static int bsi_all_leave(const NodeTable *nt, int r) {
+  for (int i = 0; i < nt->npar_more; i++) {
+    int p = nt->par_more[i].parent;
+    if (nt->par_more[i].child != r) continue;
+    if ((nt_kind(nt, p) != NK_BlockArgumentNode && nt_kind(nt, p) != NK_CallNode) || bsi_holder_keeps(nt, p, r, r)) return 0;
+  }
+  return 1;
+}
+/* A read of a method's named &block that lets the block go where no site
+   of it shows what it is called with: kept in a variable, a container or a
+   constant, returned, handed on as a plain argument, turned into something
+   else (`b.to_proc`, `b.curry`), or read inside a nested lambda or proc,
+   which can run it anywhere. Calling it, asking about it (`b.nil?`, `if b`,
+   `b.arity`) and a `&b` forward (block_reach) keep it where it is. -1 where
+   the answer is above a node several others hold (NT_SHARED_MANY), of which
+   only the walk (bsi_walk_parents) tells which one counts. */
+static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
+  const NodeTable *nt = c->nt;
+  /* `b && x` answers b only where b is nil or false, so the block itself
+     never leaves through it. `b || x` answers b where b is set, and `x || b`
+     and `x && b` answer b whenever they reach it, so the block goes wherever
+     that answer goes: a predicate drops it, `@cb = b || fb` keeps it. The
+     question moves up through each such operator and each pair of
+     parentheses (the value positions of `||`, of the right of `&&` and of
+     the wrappers), so `(b || true) && true` drops it too: it is the left of
+     the `&&` that the block would have to leave through. */
+  VpUp up;
+  if (vp_climb(nt, parent, r, VPS_LOGIC, &up) != VPU_ENDED && up.kind != VPU_DROPPED)
+    return up.parent != NT_SHARED_MANY ? 1 : up.node == r && bsi_all_leave(nt, r) ? 0 : -1;
+  int n = up.node, p = up.parent;
+  /* `(a; b)` answers its last statement; an earlier one's value is dropped */
+  if (up.kind == VPU_DROPPED)
+    return parent[p] == NT_SHARED_MANY ? -1 : !(parent[p] >= 0 && nt_kind(nt, parent[p]) == NK_ParenthesesNode);
+  return bsi_holder_keeps(nt, p, n, r);
 }
 /* parent[id] by the walk itself, where the holders alone do not tell it */
 static void bsi_walk_parents(const NodeTable *nt, int *parent) {
@@ -28454,12 +28473,16 @@ static void bsi_kept_mark(Compiler *c) {
   bsi_kept = sp_xcalloc((size_t)ns + 1, 1);
   free(bsi_super);
   bsi_super = sp_xcalloc((size_t)ns + 1, 1);
-  ANameHash bp_names = {0};
+  /* (by symbol: a node's name is an interned one) */
+  char *bp_sym = NULL;
   for (int si = 1; si < ns; si++) {
     const char *bp = c->scopes[si].blk_param;
-    if (bp && bp[0] && !anh_has(&bp_names, bp)) anh_add(&bp_names, bp);
+    if (!bp || !bp[0]) continue;
+    if (!bp_sym) bp_sym = sp_xcalloc((size_t)nt->sym_count + 1, 1);
+    bp_sym[nt_sym_find_raw(nt, bp, strlen(bp))] = 1;
   }
-  if (!bp_names.n) return;
+  if (!bp_sym) return;
+  bp_sym[SP_SYM_NONE] = 0;
   /* a `super` passes the method's block on: a bare one, one with
      arguments but no block, or `super(&blk)` */
   static const NodeKind super_kinds[2] = { NK_SuperNode, NK_ForwardingSuperNode };
@@ -28477,16 +28500,16 @@ static void bsi_kept_mark(Compiler *c) {
      building the parent map or climbing to enclosing DefNodes. */
   int *reads = NULL, nreads = 0, creads = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
-    const char *rn = nt_str(nt, r, "name");
+    if (!bp_sym[nt_name_sym(nt, r)]) continue;
     int s0 = c->nscope[r];
-    if (!rn || s0 < 1 || s0 >= ns || !anh_has(&bp_names, rn)) continue;
+    if (s0 < 1 || s0 >= ns) continue;
     if (nreads >= creads) {
       creads = creads ? creads * 2 : 64;
       reads = sp_xrealloc(reads, sizeof(int) * (size_t)creads);
     }
     reads[nreads++] = r;
   }
-  anh_free(&bp_names);
+  free(bp_sym);
   if (!nreads) { free(reads); return; }
   int *parent = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* the scopes of each definition that names a &block: an included
@@ -28501,11 +28524,7 @@ static void bsi_kept_mark(Compiler *c) {
      first holder in node order: a module's method is copied into each
      includer, and the copy's own `&block` reads are read here too, so
      leaving them without a parent would call every one of them kept. */
-  int told = nt_live_parents((NodeTable *)nt, 1, parent);
-  for (int ri = 0; ri < nreads && told; ri++)
-    for (int q = reads[ri], hops = 0; q >= 0 && hops < 4100; q = parent[q], hops++)
-      if (parent[q] == NT_SHARED_MANY) { told = 0; break; }
-  if (!told) bsi_walk_parents(nt, parent);
+  if (!nt_live_parents((NodeTable *)nt, 1, parent)) bsi_walk_parents(nt, parent);
   for (int si = 1; si < ns; si++) {
     int d = c->scopes[si].def_node;
     def_next[si] = -1;
@@ -28518,14 +28537,18 @@ static void bsi_kept_mark(Compiler *c) {
     int s0 = c->nscope[r];
     const char *bp = c->scopes[s0].blk_param;
     if (bp && bp[0] && sp_streq(rn, bp)) {
-      if (!bsi_kept[s0] && bsi_read_keeps(c, parent, r)) bsi_kept[s0] = 1;
+      int keeps = bsi_kept[s0] ? 0 : bsi_read_keeps(c, parent, r);
+      if (keeps < 0) { bsi_walk_parents(nt, parent); ri--; continue; }
+      if (keeps) bsi_kept[s0] = 1;
       continue;
     }
     /* read inside a lambda or proc nested in the method: the definition
        it sits in, through any number of them */
     int d = -1, hops = 0;
-    for (int q = parent[r]; q >= 0 && hops < 4096; q = parent[q], hops++)
+    int q = parent[r];
+    for (; q >= 0 && hops < 4096; q = parent[q], hops++)
       if (nt_kind(nt, q) == NK_DefNode) { d = q; break; }
+    if (q == NT_SHARED_MANY) { bsi_walk_parents(nt, parent); ri--; continue; }
     for (int si = d >= 0 ? def_first[d] : -1; si >= 0; si = def_next[si])
       if (sp_streq(rn, c->scopes[si].blk_param)) bsi_kept[si] = 1;
   }

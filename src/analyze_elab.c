@@ -1962,12 +1962,14 @@ static void elab_req_cache_ensure(Compiler *c, const LoadRecord *r) {
   for (int f = 0; f < nr; f++) {
     int st = prog_root_stmts(c, f), m = 0;
     const int *vs = st >= 0 ? nt_arr(nt, st, "body", &m) : NULL;
-    for (int k = 0; k < m; k++) {
-      int v = vs[k];
-      if (v < 0) continue;
-      if (elab_stmt_has_top_return(nt, v, 0)) break;
-      int tf = elab_static_req_target(nt, v);
+    /* (a statement is walked for a return only where a require follows it:
+       most of a file's come after its last one) */
+    int asked = 0, left = 0;
+    for (int k = 0; k < m && !left; k++) {
+      int v = vs[k], tf = v < 0 ? -1 : elab_static_req_target(nt, v);
       if (tf < 0) continue;
+      for (; asked <= k && !left; asked++) left = vs[asked] >= 0 && elab_stmt_has_top_return(nt, vs[asked], 0);
+      if (left) break;
       int ev = v < r->n ? r->at[v] : -1;
       if (ev < 0 || r->st[ev].may || r->st[ev].partial) continue;
       uadj[(size_t)f * (size_t)nr + (size_t)tf] = 1;
@@ -20191,8 +20193,9 @@ static void lr_rta(Compiler *c) {
     for (int j = 0; kc && j < kc->nmix; j++)
       if (elab_mix_on_singleton(kc->mix[j].kind)) lr_rta_ext(&t, lr_later(c, &kc->mix[j].mod, kc->mix[j].ref), 0);
   }
+  SpSymId snew = nt_sym_find_raw(c->nt, "new", 3), sdefine = nt_sym_find_raw(c->nt, "define", 6);
   NT_FOREACH_KIND(c->nt, NK_CallNode, b)
-    if (class_def_is_record_call(c->nt, b)) { t.builders = 1; break; }
+    if (nt_name_is2(c->nt, b, snew, sdefine) && class_def_is_record_call(c->nt, b)) { t.builders = 1; break; }
   lr_rta_names(&t);
   t.wfirst = sp_xcalloc((size_t)r->nst + 1, sizeof *t.wfirst);
   t.async = lr_rta_beside(c);

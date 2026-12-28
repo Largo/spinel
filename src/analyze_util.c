@@ -5352,6 +5352,8 @@ static void yvt_build(Compiler *c) {
   y->n = 0; y->sup_n = 0;
   y->nt = nt; y->ntc = n;
   if (!y->ids || !y->sup_ids) return;
+  int nfwd;   /* (a program with no `...` has no call to ask for one) */
+  nt_nodes_of_kind(nt, NK_ForwardingArgumentsNode, &nfwd);
   for (int cid = 0; cid < n; cid++) {
     NodeKind ck = nt_kind(nt, cid);
     if (ck == NK_NONE) continue;
@@ -5362,7 +5364,7 @@ static void yvt_build(Compiler *c) {
       continue;
     }
     if (ck != NK_CallNode) continue;
-    if (nt_ref(nt, cid, "block") < 0 && !yvt_call_forwards_block(nt, cid)) continue;
+    if (nt_ref(nt, cid, "block") < 0 && !(nfwd && yvt_call_forwards_block(nt, cid))) continue;
     y->ids[y->n++] = cid;
   }
   /* the name each super asks for, so that a yielding method resolves the
@@ -5377,7 +5379,7 @@ static void yvt_build(Compiler *c) {
      list once per yielding method: 7% of a 16K-line analysis (#4847) */
   y->fwd = sp_xmalloc((size_t)(y->n > 0 ? y->n : 1));
   if (y->fwd)
-    for (int ii = 0; ii < y->n; ii++) y->fwd[ii] = (unsigned char)yvt_call_forwards_block(nt, y->ids[ii]);
+    for (int ii = 0; ii < y->n; ii++) y->fwd[ii] = nfwd && yvt_call_forwards_block(nt, y->ids[ii]);
   y->alias_name = sp_xmalloc((size_t)(y->n > 0 ? y->n : 1));
   if (y->alias_name)
     for (int ii = 0; ii < y->n; ii++) {
