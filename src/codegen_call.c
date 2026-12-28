@@ -6317,24 +6317,20 @@ static const char *cget_later_name(Compiler *c, const char *nm, char *out, size_
   return nm;
 }
 
-/* The read of builtin NAME a run-time const_get may make (cg_value_arms), or -1 */
-static int const_table_builtin_arm(const NodeTable *nt, const char *name) {
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int n = 0;
-    const int *arms = nt_int(nt, id, "dyn_cg_any", 0) ? nt_arr(nt, id, "dyn_cget_arms", &n) : NULL;
-    for (int i = 0; i < n; i++)
-      if (nt_kind(nt, arms[i]) == NK_ConstantReadNode && sp_streq(nt_str(nt, arms[i], "name"), name)) return arms[i];
-  }
-  return -1;
-}
 /* The program's constants as lib/sp_constget.c searches them (sp_ConstTable), made once (pd_helper): the rows
    (const_rows), a switch over those the run may not have defined yet, and one that reads the values. */
 static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
   (void)ud;
   const NodeTable *nt = c->nt;
-  int literals = fzl_mark(), known = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id)
-    known |= nt_int(nt, id, "dyn_cg_any", 0) && !nt_name_is(nt, id, SYM_CONST_GET);
+  int literals = fzl_mark(), known = 0, narm = 0;
+  const int *arms = NULL;   /* cg_value_arms' set, the one with the builtins' names where there are two */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_int(nt, id, "dyn_cg_any", 0)) continue;
+    int m = 0;
+    const int *v = nt_arr(nt, id, "dyn_cget_arms", &m);
+    known |= !nt_name_is(nt, id, SYM_CONST_GET);
+    if (m > narm) { arms = v; narm = m; }
+  }
   ConstRow *rows;
   int n = const_rows(c, &rows);
   Buf tab = {0}, set = {0}, read = {0};
@@ -6345,7 +6341,9 @@ static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *prot
     int cls = r->cls;
     if (r->lv || cls < 0) {
       HolderRef h;
-      int arm = r->lv || r->owner != CG_OBJECT ? -1 : const_table_builtin_arm(nt, r->name);
+      int arm = -1;   /* the read of a builtin name a const_get may make */
+      for (int j = 0; j < narm && arm < 0 && !r->lv && r->owner == CG_OBJECT; j++)
+        if (nt_kind(nt, arms[j]) == NK_ConstantReadNode && sp_streq(nt_str(nt, arms[j], "name"), r->name)) arm = arms[j];
       int lib = !r->lv && r->owner == CG_OBJECT && is_loaded_stdlib_class(r->name);
       if (r->lv ? !holder_const(c, -1, r->lv->name, &h) : arm < 0 && !lib && !known) continue;
       /* (a value that does not build is one a read of it refuses: no row) */

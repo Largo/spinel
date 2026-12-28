@@ -2190,8 +2190,7 @@ candidates are the constants the receiver can reach, by their own name: those
 the receiver, its superclasses and the modules they include hold, the
 top-level ones, and the paths from the top of nested classes and modules
 (`"Outer::Inner"`) and of the value constants they hold (`"Outer::LIMIT"`)
-that start at one of them. A receiver known only at run time takes every
-constant of the program. A path that starts at a constant the receiver holds
+that start at one of them. A path that starts at a constant the receiver holds
 (`Outer.const_get("Inner::MAX")`) answers it, as in CRuby. A path that names
 nothing is named whole in the message (`uninitialized constant Inner::NOPE`,
 where CRuby names it from the receiver, `Outer::Inner::NOPE`, or names the
@@ -2203,6 +2202,13 @@ an instance has no `const_get`, and the call is refused where it is written.
 `true` or `false` as the literal form would (`wrong constant name lower` for
 a name with no leading capital). Only the one-argument form is taken there:
 `const_defined?(name, false)` is refused.
+
+A receiver known only at run time too (`obj.class.const_get(name)`,
+`mods.each { |m| m.const_defined?(name) }`) is no dispatch: the class or
+module looks the name up in a table of the program's constants when the call
+runs (`lib/sp_constget.c`), in its own constants, its ancestors' and
+`Object`'s, one name of a path after the other, and a miss names the class
+and the name CRuby names. Both methods take the second argument there.
 
 #### `defined?(@ivar)` and the other reads of ivar presence
 
