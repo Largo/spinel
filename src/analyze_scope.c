@@ -14059,6 +14059,12 @@ static int super_reaches_include_alias(Compiler *c, const ClassInfo *cls, int mi
   return 0;
 }
 
+/* Does the class write an instance alias of `name` in its own body, no copy of a module's? */
+static int has_own_alias(const ClassInfo *cls, const char *name) {
+  for (int i = 0; i < cls->naliases; i++)
+    if (cls->alias_node[i] >= 0 && !(cls->alias_sg && cls->alias_sg[i]) && sp_streq(cls->alias_new[i], name)) return 1;
+  return 0;
+}
 /* attr_reader/attr_accessor/attr_writer and alias_method in a MODULE body
    belong to every class that includes it, just like a plain def. The transplant
    copies method scopes only, so carry the declarative surface across too: the
@@ -14122,6 +14128,9 @@ void register_include_attrs(Compiler *c) {
             if (sp_streq(cls->prep_from[q], nw)) { free(cls->prep_to[q]); cls->prep_to[q] = sp_xstrdup(body); break; }
           continue;
         }
+        /* (the class's own alias of the name answers first as well: the last alias of a name is read, so the module's,
+           added after it, ran in its place) */
+        if (has_own_alias(cls, mod->alias_new[a])) continue;
         /* the module's body of the name, where the class has one of its own;
            an alias of an alias names the module's method below both */
         const char *old_nm = module_alias_root(mod, mod->alias_old[a]);
