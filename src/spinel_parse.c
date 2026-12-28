@@ -7298,50 +7298,60 @@ static int sp_require_is_extension(SpLoadGraph *g, int f, int rel, const char *p
   int tier;
   return sp_load_find(g, f, rel || path[0] == '/', path, found, sizeof found, &tier) && sp_file_is_extension(found);
 }
+/* Is `node` a condition on RUBY_ENGINE being "ruby"? */
+static __attribute__((noinline)) int sp_ext_guards(const pm_parser_t *p, const pm_node_t *node) {
+  SpExtCond c = { p, 0, 0 };
+  if (PM_NODE_TYPE(node) == PM_CASE_NODE) {
+    const pm_case_node_t *n = (const pm_case_node_t *)node;
+    if (n->predicate) pm_visit_node(n->predicate, sp_ext_cond_visit, &c);
+    for (size_t i = 0; i < n->conditions.size; i++) {
+      const pm_when_node_t *wn = (const pm_when_node_t *)n->conditions.nodes[i];
+      for (size_t k = 0; k < wn->conditions.size; k++) pm_visit_node(wn->conditions.nodes[k], sp_ext_cond_visit, &c);
+    }
+  }
+  else {
+    SpPmCond parts;
+    sp_pm_cond_parts(node, &parts);
+    if (parts.pred) pm_visit_node(parts.pred, sp_ext_cond_visit, &c);
+  }
+  return c.engine && c.ruby;
+}
+/* Does call `n` require a C extension? */
+static __attribute__((noinline)) int sp_ext_requires(const SpExtWalk *w, const pm_call_node_t *n) {
+  int rel = sp_pm_name_is(w->p, n->name, "require_relative");
+  const pm_node_t *arg = (rel || sp_pm_name_is(w->p, n->name, "require")) && n->arguments && n->arguments->arguments.size == 1
+                         ? n->arguments->arguments.nodes[0] : NULL;
+  if (!arg || PM_NODE_TYPE(arg) != PM_STRING_NODE) return 0;
+  const pm_string_t *u = &((const pm_string_node_t *)arg)->unescaped;
+  char path[256];
+  if (!pm_string_length(u) || pm_string_length(u) >= sizeof path) return 0;
+  memcpy(path, pm_string_source(u), pm_string_length(u));
+  path[pm_string_length(u)] = '\0';
+  return sp_require_is_extension(w->g, w->f, rel, path);
+}
+/* (it recurses once for each link of a call chain: what needs room is in
+   functions of its own) */
 static bool sp_ext_walk_visit(const pm_node_t *node, void *data) {
   SpExtWalk *w = data;
   if (sp_pm_string_is(node, "spinel")) w->chose = 1;
   pm_node_type_t t = PM_NODE_TYPE(node);
-  int guard = 0;
-  if (t == PM_IF_NODE || t == PM_UNLESS_NODE || t == PM_CASE_NODE) {
-    SpExtCond c = { w->p, 0, 0 };
-    if (t == PM_CASE_NODE) {
-      const pm_case_node_t *n = (const pm_case_node_t *)node;
-      if (n->predicate) pm_visit_node(n->predicate, sp_ext_cond_visit, &c);
-      for (size_t i = 0; i < n->conditions.size; i++) {
-        const pm_when_node_t *wn = (const pm_when_node_t *)n->conditions.nodes[i];
-        for (size_t k = 0; k < wn->conditions.size; k++) pm_visit_node(wn->conditions.nodes[k], sp_ext_cond_visit, &c);
-      }
-    }
-    else {
-      SpPmCond parts;
-      sp_pm_cond_parts(node, &parts);
-      if (parts.pred) pm_visit_node(parts.pred, sp_ext_cond_visit, &c);
-    }
-    guard = c.engine && c.ruby;
-  }
-  if (t == PM_CALL_NODE && w->guarded && !w->wants) {
-    const pm_call_node_t *n = (const pm_call_node_t *)node;
-    int rel = sp_pm_name_is(w->p, n->name, "require_relative");
-    const pm_node_t *arg = (rel || sp_pm_name_is(w->p, n->name, "require")) && n->arguments && n->arguments->arguments.size == 1
-                           ? n->arguments->arguments.nodes[0] : NULL;
-    if (arg && PM_NODE_TYPE(arg) == PM_STRING_NODE) {
-      const pm_string_t *u = &((const pm_string_node_t *)arg)->unescaped;
-      char path[256];
-      if (pm_string_length(u) && pm_string_length(u) < sizeof path) {
-        memcpy(path, pm_string_source(u), pm_string_length(u));
-        path[pm_string_length(u)] = '\0';
-        w->wants = sp_require_is_extension(w->g, w->f, rel, path);
-      }
-    }
-  }
+  int guard = (t == PM_IF_NODE || t == PM_UNLESS_NODE || t == PM_CASE_NODE) && sp_ext_guards(w->p, node);
+  if (t == PM_CALL_NODE && w->guarded && !w->wants) w->wants = sp_ext_requires(w, (const pm_call_node_t *)node);
   w->guarded += guard;
   pm_visit_child_nodes(node, sp_ext_walk_visit, w);
   w->guarded -= guard;
   return false;
 }
+/* Does the text name RUBY_ENGINE at all? Few files do, and only those are walked. */
+static int sp_text_names_engine(const char *s, size_t len) {
+  static const char want[] = "RUBY_ENGINE";
+  const char *end = s + len;
+  for (const char *p = s; (size_t)(end - p) >= sizeof want - 1 && (p = memchr(p, 'R', (size_t)(end - p) - (sizeof want - 2))); p++)
+    if (memcmp(p, want, sizeof want - 1) == 0) return 1;
+  return 0;
+}
 static int sp_file_wants_extension(SpLoadGraph *g, int f, SpGraphFile *r) {
-  if (!g->niroots && !g->lib_dir) return 0;
+  if ((!g->niroots && !g->lib_dir) || !sp_text_names_engine(r->text, r->text_len)) return 0;
   SpExtWalk w = { g, f, 0, 0, 0, &r->src.parser };
   sp_roots_set(g, r->dirs, r->ndirs);
   pm_visit_node(r->src.root, sp_ext_walk_visit, &w);
