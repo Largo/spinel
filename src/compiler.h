@@ -2017,6 +2017,7 @@ typedef struct {
   int later_consts;   /* the constants desugar_const_later_alias made (later_const) */
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
+  int cext_sets_named;  /* an extension sets an instance variable by an ID it computes (a CEXT_IVAR_SET_ID stub) */
   CextClass *cext_classes;
   int n_cext_classes;
 
@@ -2209,7 +2210,7 @@ typedef struct {
   /* an ivar of a builtin value can be written (desugar_builtin_ivars): a
      reflective read, list or copy of an Array, a Hash or a Random asks the
      runtime's map (sp_bivar_*), and the boxed set gains its builtin arm */
-  int ivar_remove_named_made;   /* codegen wrote sp_ivar_remove_named */
+  unsigned char ivar_named_made[5];   /* codegen wrote sp_ivar_get_named, _set_named, _defined_named, _remove_named, _names (IVN_*) */
   int bivar_table;
   /* per-arm facts (#7483, analyze_arm.c): a block's body typed under one
      arm's type for its first parameter, recorded once by the analysis */
@@ -2218,7 +2219,8 @@ typedef struct {
      (an_presence_observe, read by ivar_set_kind): PRES_UNMARKED, a write no
      emitter marks reaches one (`for @x in`, `rescue => @x`, a writer reached
      by its name); PRES_REMOVED, the program
-     removes one. pres_any: an instance_variable_set of a computed name
+     removes one; PRES_ASKED, a `defined?(@x)` asks of one of the compiler's
+     own (ivar_compiler_private). pres_any: an instance_variable_set of a computed name
      reaches every name; pres_dyn lists those calls (npres_dyn of them), for
      the classes each one's receiver can be (ivs_unmarked_write). pres_seen: a read of presence reaches some class
      (an_presence_class). pres_obs: per method scope, whether the code of
@@ -2632,7 +2634,8 @@ static inline void comp_scope_set_name(Compiler *c, int idx, char *owned_name, i
   c->scope_name_gen++;
   comp_touch_scope_shape(c, idx);
 }
-enum { PRES_UNMARKED = 1, PRES_REMOVED = 2 };
+enum { PRES_UNMARKED = 1, PRES_REMOVED = 2, PRES_ASKED = 4 };
+enum { IVN_GET, IVN_SET, IVN_DEFINED, IVN_REMOVE, IVN_NAMES };   /* Compiler.ivar_named_made */
 enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
 Compiler *comp_new(const NodeTable *nt);

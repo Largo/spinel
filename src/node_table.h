@@ -156,9 +156,11 @@ typedef struct {
   char *source_file;   /* SOURCE_FILE path (unescaped), NULL if none */
   char **files;        /* FILE id -> path (unescaped); for multi-file #line maps */
   int nfiles, cfiles;  /* length and capacity of `files` */
-  unsigned char *file_defers; /* FILE id -> 1 when the file's `# spinel: defer-refusals`
-                          magic comment turns its refusals into raises where they
-                          run (nt_put_file_defers); nfile_defers/cfile_defers its length/cap */
+  unsigned char *file_defers; /* FILE id -> a bit per magic comment of the file:
+                          `# spinel: defer-refusals` turns its refusals into raises
+                          where they run (nt_put_file_defers), and
+                          `# spinel: private-ivars` keeps its instance variables from
+                          the program (nt_put_file_private_ivars); nfile_defers/cfile_defers its length/cap */
   int nfile_defers, cfile_defers;
   unsigned char *file_tier;   /* FILE id -> the resolver's SP_LIB_* tier of a
                           library file (nt_put_file_tier); 0 (SP_LIB_NONE) for
@@ -939,6 +941,11 @@ const char *nt_file_path(const NodeTable *nt, int fid);
 /* The file's `# spinel: defer-refusals` magic comment: set, and asked */
 void nt_put_file_defers(NodeTable *nt, int fid);
 int nt_file_defers(const NodeTable *nt, int fid);
+/* The file's `# spinel: private-ivars` magic comment: set, and asked. The
+   file writes in Ruby a class that CRuby writes in C, so its instance
+   variables are the compiler's own (ivar_compiler_private). */
+void nt_put_file_private_ivars(NodeTable *nt, int fid);
+int nt_file_private_ivars(const NodeTable *nt, int fid);
 /* Where `require` found a file (the parser's sp_lib_lookup): lib/, a `-I`
    root, builtins/ or a pre-installed package; SP_LIB_NONE for a file of
    the program's own (the entry, a require_relative, a load). */

@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+# spinel: private-ivars
 
 class Date
   # Bitmask flag constants for strftime parsing

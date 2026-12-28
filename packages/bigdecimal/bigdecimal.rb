@@ -48,6 +48,7 @@
 # BigDecimal.limit caps the digits of + - * / results; save_rounding_mode,
 # save_exception_mode and save_limit restore them after a block; round
 # takes half:. CRuby keeps these per thread, this package once per program.
+# spinel: private-ivars
 class BigDecimal < Numeric
   include Comparable
 

@@ -368,7 +368,7 @@ static int nf_chain_writes(NF *f, int k, const char *ivn) {
 static int nf_ivar(NF *f, int cls, const char *ivn) {
   Compiler *c = f->c;
   if (!ivn || cls < 0 || cls >= c->nclasses) return NFW_IVAR;
-  if (f->all_ivars_nil) return NFW_OPAQUE;
+  if (f->all_ivars_nil && !ivar_compiler_private(ivn)) return NFW_OPAQUE;
   NFIvar *e = nf_ivar_slot(f, cls, ivn);
   if (e->val_round == f->round) return e->val;
   /* every class whose instances run cls's methods: cls, its subclasses,

@@ -2257,18 +2257,23 @@ void nt_free(NodeTable *nt) {
 
 /* ---- accessors ---- */
 
-void nt_put_file_defers(NodeTable *nt, int fid) {
+enum { NT_FILE_DEFERS = 1, NT_FILE_PRIVATE_IVARS = 2 };   /* file_defers' bits */
+static void nt_put_file_mark(NodeTable *nt, int fid, int bit) {
   if (fid < 0) return;
   if (fid >= nt->nfile_defers) {
     SP_VEC_ENSURE(nt->file_defers, nt->cfile_defers, fid + 1, 8);
     for (int k = nt->nfile_defers; k <= fid; k++) nt->file_defers[k] = 0;
     nt->nfile_defers = fid + 1;
   }
-  nt->file_defers[fid] = 1;
+  nt->file_defers[fid] |= (unsigned char)bit;
 }
-int nt_file_defers(const NodeTable *nt, int fid) {
-  return nt && nt->file_defers && fid >= 0 && fid < nt->nfile_defers && nt->file_defers[fid];
+static int nt_file_mark(const NodeTable *nt, int fid, int bit) {
+  return nt && nt->file_defers && fid >= 0 && fid < nt->nfile_defers && (nt->file_defers[fid] & bit);
 }
+void nt_put_file_defers(NodeTable *nt, int fid) { nt_put_file_mark(nt, fid, NT_FILE_DEFERS); }
+int nt_file_defers(const NodeTable *nt, int fid) { return nt_file_mark(nt, fid, NT_FILE_DEFERS); }
+void nt_put_file_private_ivars(NodeTable *nt, int fid) { nt_put_file_mark(nt, fid, NT_FILE_PRIVATE_IVARS); }
+int nt_file_private_ivars(const NodeTable *nt, int fid) { return nt_file_mark(nt, fid, NT_FILE_PRIVATE_IVARS); }
 void nt_put_file_tier(NodeTable *nt, int fid, int tier) {
   if (fid < 0) return;
   if (fid >= nt->nfile_tier) {

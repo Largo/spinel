@@ -24912,6 +24912,18 @@ static int widen_bound_from_general_slots(Compiler *c) {
   return any;
 }
 
+/* Can an instance_variable_set of a computed name write ivar `ivn` of class ci's instances, or of a class under it?
+   (No name is one of the compiler's own.) */
+static int computed_ivar_set_reaches(Compiler *c, int ci, const char *ivn) {
+  if (ivar_compiler_private(ivn)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].computed_ivar_set) continue;
+    for (int x = k; x >= 0; x = c->classes[x].parent)
+      if (x == ci) return 1;
+  }
+  return 0;
+}
+
 /* Narrow an @ivar holding a table of int arrays. An ivar
    is harder than a local in one way that matters: its references are
    spread over every method of the class and can escape through a reader,
@@ -24929,15 +24941,6 @@ static int widen_bound_from_general_slots(Compiler *c) {
    TY_INT_ARRAY_ARRAY with the write's TY_POLY_ARRAY -- two array kinds,
    which unify to the plain poly scalar -- and the slot would come out
    WORSE than it went in. */
-static int computed_ivar_set_at_or_under(Compiler *c, int ci) {
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].computed_ivar_set) continue;
-    for (int x = k; x >= 0; x = c->classes[x].parent)
-      if (x == ci) return 1;
-  }
-  return 0;
-}
-
 static int narrow_int_table_ivars(Compiler *c, int in_round) {
   int narrowed = 0;
   /* Re-assert first. The slot's own write still reads TY_POLY_ARRAY and ~90
@@ -24950,7 +24953,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
     ClassInfo *cl = &c->classes[ci];
     for (int iv = 0; iv < cl->nivars; iv++) {
       if (!cl->ivar_int_table[iv]) continue;
-      if (computed_ivar_set_at_or_under(c, ci)) { cl->ivar_int_table[iv] = 0; cl->ivar_oa_type[iv] = TY_UNKNOWN; comp_touch_class(cl->idx); continue; }
+      if (computed_ivar_set_reaches(c, ci, cl->ivars[iv])) { cl->ivar_int_table[iv] = 0; cl->ivar_oa_type[iv] = TY_UNKNOWN; comp_touch_class(cl->idx); continue; }
       TyKind want = cl->ivar_oa_type[iv] != TY_UNKNOWN ? cl->ivar_oa_type[iv] : TY_INT_ARRAY_ARRAY;
       if (cl->ivar_types[iv] != want) ivar_set_type(cl, iv, want);
     }
@@ -24983,7 +24986,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
       if (!pinned && cl->ivar_types[iv] != TY_POLY_ARRAY) continue;
       const char *ivn = cl->ivars[iv];
       if (!ivn || !ivn[0]) continue;
-      if (class_ivar_pinned(cl, ivn) || computed_ivar_set_at_or_under(c, ci)) continue;         /* an --rbs seed owns it */
+      if (class_ivar_pinned(cl, ivn) || computed_ivar_set_reaches(c, ci, ivn)) continue;         /* an --rbs seed owns it */
       /* this pass makes int tables only; a slot declared `Array[Array[Float]]`
          is narrow_object_arrays' to decide, where the seed is evidence and
          an int row against it is the contradiction reported after the
@@ -29959,11 +29962,12 @@ static void oa_ivar_slots(Compiler *c, OaSlots *slots) {
       /* a subclass's copy of an ancestor's ivar is that ancestor's slot: the
          decision is applied to every copy, and reset with it above */
       if (inherited) { cl->ivar_oa_type[iv] = TY_UNKNOWN; continue; }
-      if (exposed < 0) exposed = computed_ivar_set_at_or_under(c, ci);
+      int own = ivar_compiler_private(ivn);
+      if (!own && exposed < 0) exposed = computed_ivar_set_reaches(c, ci, ivn);
       OAS *slot = oa_add_slot(slots, -1, NULL, &cl->ivar_oa_type[iv]);
       slot->ici = ci;
       slot->iiv = iv;
-      slot->alive = !exposed;
+      slot->alive = own || !exposed;
       /* A nested seed contributes evidence like a row pushed at runtime.
          Its own slot must remain eligible to detect a conflict (#4484). */
       if (cl->ivar_oa_seed[iv] == SEED_OA_INT_TABLE) slot->cls = OA_CLS_IA;
@@ -49930,7 +49934,8 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
   const NodeTable *nt = c->nt;
   const char *bare = vn[0] == '@' ? vn + 1 : vn;
   struct PsbIndex *ix = psb_untraced_index(c);
-  if (ix->any_dyn_ivar_set || anh_has(&ix->untraced_ivars, vn) || anh_has(&ix->untraced_attrs, bare)) return 1;
+  if ((ix->any_dyn_ivar_set && !ivar_compiler_private(vn)) || anh_has(&ix->untraced_ivars, vn) || anh_has(&ix->untraced_attrs, bare))
+    return 1;
   for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
     int w = ivw_shared_node(r);
     if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
@@ -64325,7 +64330,11 @@ static void an_presence_observe(Compiler *c, int id) {
     return;
   }
   if (k == NK_DefinedNode) {
-    if (nt_kind(nt, nt_ref(nt, id, "value")) == NK_InstanceVariableReadNode) an_presence_class(c, id, own, 0, 0);
+    int v = nt_ref(nt, id, "value");
+    if (nt_kind(nt, v) == NK_InstanceVariableReadNode) {
+      if (ivar_compiler_private(nt_str(nt, v, "name"))) comp_pres_note(c, nt_str(nt, v, "name"), PRES_ASKED);
+      an_presence_class(c, id, own, 0, 0);
+    }
     return;
   }
   /* Object#inspect, through `super` in an inspect of the program's */
@@ -66687,18 +66696,26 @@ static void an_note_sent_names(Compiler *c) {
   }
 }
 
-/* The ivars of the compiler's own namespace renamed out of the program's reach (ivar_compiler_private) */
+/* The ivars of the compiler's own namespace renamed out of the program's reach (ivar_compiler_private): those named
+   `@__sp_...`, and each one of a file with a `# spinel: private-ivars` magic comment, whose class CRuby writes in C
+   (Date, BigDecimal): in CRuby its instances have no ivars but the program's, whatever the names. An attr_reader names
+   its ivar by the method's name, which the renaming does not follow, so such a file writes the reader out. */
 static void an_private_ivar_names(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
+    int file = nt_file_private_ivars(nt, (int)nt_int(nt, id, "node_file", -1));
+    if (file && k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") &&
+        strncmp(nt_str(nt, id, "name"), "attr_", 5) == 0)
+      unsupported_feature(c, id, "an attr_reader or attr_writer in a file with private-ivars: write the method out");
     if (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableTargetNode &&
         k != NK_InstanceVariableAndWriteNode && k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableOperatorWriteNode)
       continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || strncmp(nm, "@__sp_", 6)) continue;
+    int own = nm && !strncmp(nm, "@__sp_", 6);
+    if (!nm || !(own || file)) continue;
     char buf[256];
-    snprintf(buf, sizeof buf, "@%c%s", SP_IVAR_PRIVATE_MARK, nm + 1);
+    snprintf(buf, sizeof buf, "@%c%s%s", SP_IVAR_PRIVATE_MARK, own ? "" : "__sp_", nm + 1);
     nt_node_set_str(nt, id, "name", buf);
   }
 }

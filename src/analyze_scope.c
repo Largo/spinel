@@ -1,4 +1,5 @@
 #include "analyze_internal.h"
+#include "cext_bridge.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
@@ -20718,6 +20719,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
              value's type reaches each of them (the dispatch writes it) */
           else if (rt == TY_POLY) {
             TyKind pvt = infer_type(c, sav[1]);
+            int cext_named = c->cext_sets_named && cext_stub_call(c, id);
             for (int k = 0; k < c->nclasses; k++) {
               ClassInfo *pk = &c->classes[k];
               /* a native class has no slot: a write rewritten from an instance_exec literal's `@x` goes in the
@@ -20726,6 +20728,16 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
                   !pk->computed_ivar_set) {
                 pk->computed_ivar_set = 1;
                 changed = 1;
+              }
+              /* an extension's write (rb_ivar_set) can be to any object. Where it also sets names it computes, which
+                 reach every class as well, one of a name that the class does not declare goes in the object's table
+                 with them: a slot in each class of the program would be there for the few whose objects the
+                 extension writes. Its own data classes keep their slots. */
+              if (cext_named && !pk->cext_extension && (poly_ivar_set_class(c, k) || pk->is_native_class) &&
+                  comp_ivar_index(pk, sym) < 0) {
+                if (!pk->computed_ivar_set) { pk->computed_ivar_set = 1; changed = 1; }
+                if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
+                continue;
               }
               if (!poly_ivar_set_class(c, k)) continue;
               /* a class the receiver cannot be keeps its layout; one
@@ -20805,7 +20817,8 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           if (self_recv) hit = k == scid || (jside == IVS_INST && ivar_name_sub_reach(c, k, scid));
           else if (ty_is_object(rt)) hit = k == ty_object_class(rt) || ivar_name_sub_reach(c, k, ty_object_class(rt));
           else if (rt == TY_EXCEPTION) hit = !exc_class_defines(c, id, "instance_variable_set") && class_is_exc_subclass(c, k);
-          else if (rt == TY_POLY) hit = poly_ivar_set_class(c, k) && poly_ivar_set_reaches(c, id, k);
+          /* (a native class has no ivar slots: its instances keep them all in the object's table) */
+          else if (rt == TY_POLY) hit = (poly_ivar_set_class(c, k) || c->classes[k].is_native_class) && poly_ivar_set_reaches(c, id, k);
           else hit = 0;
           if (!hit || k >= c->nclasses) continue;
           ClassInfo *ck = &c->classes[k];
@@ -20814,7 +20827,8 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           if (!ck->computed_ivar_set) { ck->computed_ivar_set = 1; changed = 1; }
           for (int iv = ck->is_struct ? ck->nmembers : 0; iv < ck->nivars; iv++) {
             const char *fn = ck->ivars[iv];
-            if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, jside)) continue;
+            /* (the compiler's own, ivar_compiler_private: no name a call computes is its) */
+            if (!fn || fn[0] != '@' || ivar_compiler_private(fn) || !comp_ivar_on(ck, iv, jside)) continue;
             if (vt == TY_NIL) nil_write_note(writes, k, fn);
             else if (!class_ivar_pinned(ck, fn)) {
               TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
@@ -20835,7 +20849,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
           any = 1;
           for (int iv = 0; iv < ck->nivars; iv++) {
             const char *fn = ck->ivars[iv];
-            if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+            if (!fn || fn[0] != '@' || ivar_compiler_private(fn) || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
             if (vt == TY_NIL) nil_write_note(writes, k, fn);
             else if (!class_ivar_pinned(ck, fn)) {
               TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
