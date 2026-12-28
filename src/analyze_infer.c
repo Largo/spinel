@@ -18831,17 +18831,6 @@ TyKind infer_type(Compiler *c, int id) {
 #endif
   TyKind t = infer_uncached(c, id);
   g_infer_depth--;
-  ImemoRec rec = { -1, {0} };
-  if (rec_i >= 0) {
-    rec = g_imemo_rec[rec_i];
-    g_imemo_rec_n = rec_i;
-    imemo_dep_on = g_imemo_rec_n > 0;
-    /* the owners join the asker's */
-    if (g_imemo_rec_n > 0) {
-      ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
-      if (rec.n < 0) up->n = -1; else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
-    }
-  }
   /* --int-overflow=promote: a Rational is held boxed, where one whose terms
      leave sp_int goes on as a big Rational (sp_poly_rat_op), as an Integer
      goes on as a Bignum */
@@ -18859,6 +18848,18 @@ TyKind infer_type(Compiler *c, int id) {
         (op == 3 && comp_ty_arysub_array(c, t))) {
       t = comp_ary_kind(c, ty_object_class(t));
       an_ary_viewed_mark(c, id);
+    }
+  }
+  /* (the record ends here: what the answer is read as, above, is read off the tables too) */
+  ImemoRec rec = { -1, {0} };
+  if (rec_i >= 0) {
+    rec = g_imemo_rec[rec_i];
+    g_imemo_rec_n = rec_i;
+    imemo_dep_on = g_imemo_rec_n > 0;
+    /* the owners join the asker's */
+    if (g_imemo_rec_n > 0) {
+      ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
+      if (rec.n < 0) up->n = -1; else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
     }
   }
   mtab_pop(c, mt_was);
