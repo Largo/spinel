@@ -18692,6 +18692,12 @@ __attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
   free(links);
 }
 
+/* The scope of a node that an edit names moves (not noted as an owner of the
+   answer being inferred: nothing is read here). */
+static void imemo_edit_touch(Compiler *c, int id) {
+  int si = id < c->node_cap && c->nscope ? c->nscope[id] : 0;
+  comp_touch_scope(si >= 0 && si < c->nscopes ? si : 0);
+}
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
@@ -18728,8 +18734,10 @@ TyKind infer_type(Compiler *c, int id) {
      reads through a lookup, and moving every owner for each edit ended
      every kept answer, most of a large program's misses. A node appended
      since the last look was in no answer, nor is a tree a probe took apart
-     and put back; an edit past the list, of a node in no scope or from
-     outside the table moves every owner as before. */
+     and put back; but an answer may have asked what holds its node, so the
+     nodes there before that an appended one holds (`x`, made `x.to_s`) count
+     as edited. An edit past the list or from outside the table moves every
+     owner. */
   static unsigned long nt_seen;
   static int nt_seen_count;
   NodeTable *ent = (NodeTable *)c->nt;
@@ -18744,11 +18752,12 @@ TyKind infer_type(Compiler *c, int id) {
     if (!g_cver.transient) g_imemo_edit_ver = ++comp_ty_edits;
     int every = g_cver.transient || ent->edited_over;
     for (int i = 0; i < ent->nedited && !every; i++) {
-      int x = ent->edited[i];
-      if (x >= nt_seen_count) continue;
-      Scope *sc = comp_scope_of(c, x);
-      if (!sc) every = 1;
-      else comp_touch_scope((int)(sc - c->scopes));
+      int x = ent->edited[i], ch;
+      if (x >= ent->count) continue;
+      if (x < nt_seen_count) { imemo_edit_touch(c, x); continue; }
+      NtChildIter it = nt_children(ent, x);
+      while (nt_child_next(ent, &it, &ch))
+        if (ch < nt_seen_count) imemo_edit_touch(c, ch);
     }
     if (every) comp_touch_global_r(2);
     g_cver.transient = 0;
