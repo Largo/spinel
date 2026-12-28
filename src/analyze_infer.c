@@ -13162,19 +13162,6 @@ static TyKind infer_call_prelude(Compiler *c, int id) {
   }
   if (an_push_widens_fresh(c, id)) return TY_POLY_ARRAY;
   if (c->n_cext_extensions) {
-    if (nt_int(c->nt, id, "cext_const_read", 0)) {
-      if (nt_int(c->nt, id, "cext_const_missing", 0)) return TY_POLY;
-      int value = nt_int(c->nt, id, "cext_const_node", 0) - 1;
-      if (value >= 0) {
-        TyKind type = infer_type(c, value);
-        return type;
-      }
-      int recv = nt_ref(c->nt, id, "receiver"), argc = 0, an = nt_ref(c->nt, id, "arguments");
-      const int *argv = an >= 0 ? nt_arr(c->nt, an, "arguments", &argc) : NULL;
-      TyKind out = TY_POLY;
-      infer_universal_call(c, id, c->nt, "const_get", recv, argc, argv, TY_CLASS, TY_UNKNOWN, &out);
-      return out;
-    }
     const char *cn = nt_str(c->nt, id, "name");
     int synthetic = nt_int(c->nt, id, "cext_synthetic", 0);
     if (synthetic && cn && (sp_streq(cn, "__cext_invoke") || sp_streq(cn, "__cext_constant_value") || sp_streq(cn, "__cext_box") || sp_streq(cn, "__cext_class_key"))) return TY_POLY;

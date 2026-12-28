@@ -6171,7 +6171,34 @@ static int cg_root_path(NodeTable *nt, const char *qn) {
 
 /* ---- The constants of a class or module only the run gives ------------------
    `v.const_get(name)` and `v.const_defined?(name)` look a run-time name up in a run-time class: the program's constants
-   are one table (const_rows, sp_ConstTable of lib/sp_constget.c), and each such call, marked "dyn_cg_any", asks it. */
+   are one table (const_rows, sp_ConstTable of lib/sp_constget.c), and each such call, marked "dyn_cg_any", asks it.
+   So does the stub of a constant that an extension's C names, of a class only the run gives (const_get_of_c_name). */
+int const_get_of_c_name(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int n, r = nt_ref(nt, id, "receiver");
+  const int *av = nt_call_args(nt, id, &n);
+  return n == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+         nt_name_is(nt, id, SYM_CONST_GET) && cext_stub_call(c, id);
+}
+/* The names the table is asked for, where each call gives its own in the text: their count, or -1 where the run gives
+   one, any constant's */
+int const_table_names(Compiler *c, const char ***out) {
+  const NodeTable *nt = c->nt;
+  int n = 0, cap = 0;
+  *out = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_int(nt, id, "dyn_cg_any", 0)) continue;
+    if (!const_get_of_c_name(c, id)) { free(*out); *out = NULL; return -1; }
+    int ac;
+    const char *nm = nt_str(nt, nt_call_args(nt, id, &ac)[0], "value");
+    int q = 0;
+    while (q < n && !sp_streq((*out)[q], nm)) q++;
+    if (q < n) continue;
+    SP_VEC_ENSURE(*out, cap, n + 1, 16);
+    (*out)[n++] = nm;
+  }
+  return n;
+}
 static void const_row_add(ConstRow **v, int *n, int *cap, const char *name, int owner, const char *of, LocalVar *lv, int cls,
                           int late) {
   if (!of) of = "";
@@ -6244,17 +6271,18 @@ void const_rows_free(ConstRow *v, int n) {
 /* The arms of `v.const_get(name)` with v such a value, one set for every call: what the inference reads of the
    constants the call may answer. For each constant its literal read on the class or module that holds it,
    `::A::B.const_get(:NAME)`, and with BUILTINS the read of each builtin top-level name the program writes, as a const_get
-   on Object takes them (desugar_dynamic_const_get_arms). */
-static int cg_value_arms(Compiler *c, int n0, int builtins, int **out) {
+   on Object takes them (desugar_dynamic_const_get_arms). ONLY: those of a constant of that name, builtin or not. */
+static int cg_value_arms(Compiler *c, int n0, int builtins, const char *only, int **out) {
   NodeTable *nt = (NodeTable *)c->nt;
   ConstRow *rows;
   int n = const_rows(c, &rows), na = 0;
   int *arms = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
   for (int i = 0; i < n; i++) {
     const ConstRow *r = &rows[i];
+    if (only && !sp_streq(r->name, only)) continue;
     if (i && r->owner == rows[i - 1].owner && sp_streq(r->name, rows[i - 1].name) && sp_streq(r->of, rows[i - 1].of)) continue;
     if (!r->lv && r->cls < 0) {
-      if (!builtins || r->owner != CG_OBJECT || !cg_builtin_name_read(c, n0, r->name)) continue;
+      if (!builtins || r->owner != CG_OBJECT || (!only && !cg_builtin_name_read(c, n0, r->name))) continue;
       int rd = nt_new_node(nt, "ConstantReadNode");
       if (rd < 0) break;
       nt_node_set_str(nt, rd, "name", r->name);
@@ -6325,7 +6353,8 @@ int desugar_value_const_missing(Compiler *c) {
       const int *av = nt_call_args(nt, id, &ac);
       /* (a name a local holds, which the arm reads again; one computed by another
          expression would run twice, and its miss raises NameError, not the hook) */
-      if ((dn <= 0 && !nt_int(nt, id, "dyn_cbt", 0) && !nt_int(nt, id, "dyn_cg_any", 0)) || ac != 1 || !av || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) continue;
+      if ((dn <= 0 && !nt_int(nt, id, "dyn_cbt", 0) && !nt_int(nt, id, "dyn_cg_any", 0)) || ac != 1 || !av ||
+          (nt_kind(nt, av[0]) != NK_LocalVariableReadNode && !const_get_of_c_name(c, id))) continue;
       arg = av[0];
     }
     if (!nm && arg < 0) continue;
@@ -6399,7 +6428,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
     if (ac < 1 || !av) continue;
     NodeKind k0 = nt_kind(nt, av[0]);
-    if (nt_is_str_or_sym_kind(k0)) continue;
+    if (nt_is_str_or_sym_kind(k0) && !const_get_of_c_name(c, id)) continue;
     any = 1;
   }
   if (!any) { free(calls); return 0; }
@@ -6424,11 +6453,11 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (sp_streq(nm, "const_defined?") && nt_kind(nt, recv) == NK_ConstantReadNode &&
         nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) continue;
     if ((sp_streq(nm, "const_get") ? inst_get : inst_def) && !const_get_recv_is_module(c, id, recv)) continue;
-    int any = nt_int(nt, id, "dyn_cg_any", 0), bi = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE || cext_stub_call(c, id);
+    int any = nt_int(nt, id, "dyn_cg_any", 0), named = const_get_of_c_name(c, id), bi = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE || cext_stub_call(c, id);
     if (any) {
       int dn = 0;
       const int *da = nt_arr(nt, id, stash, &dn);
-      if (dn > 0 && !varm[bi]) {
+      if (dn > 0 && !varm[bi] && !named) {
         varm[bi] = sp_xmalloc(sizeof(int) * (size_t)dn);
         memcpy(varm[bi], da, sizeof(int) * (size_t)dn);
         nvarm[bi] = dn;
@@ -6454,6 +6483,16 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       if (of >= 0) key.cls = of;
       if (dn > 0) { if (shareable) cg_share_add(&sh, &key, da, dn); continue; } }
     NodeKind k0 = nt_kind(nt, argv[0]);
+    if (named) {
+      int base = nt->count, *arms;
+      int narm = cg_value_arms(c, n0, bi, nt_str(nt, argv[0], "value"), &arms);
+      comp_stamp_nodes_from(c, base, id);
+      if (narm) nt_node_set_arr(nt, id, stash, arms, narm);
+      free(arms);
+      nt_node_set_int(nt, id, "dyn_cg_any", 1);
+      changed = 1;
+      continue;
+    }
     if (nt_is_str_or_sym_kind(k0)) continue;
     /* A call no constant of the program can answer, only a builtin's own
        (`v.const_get(name, false)` where v may be Float, a builtin constant
@@ -6467,7 +6506,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       if (sp_streq(nm, "const_get")) {
         if (!varm[bi]) {
           int base = nt->count;
-          nvarm[bi] = cg_value_arms(c, n0, bi, &varm[bi]);
+          nvarm[bi] = cg_value_arms(c, n0, bi, NULL, &varm[bi]);
           comp_stamp_nodes_from(c, base, id);
         }
         if (nvarm[bi]) nt_node_set_arr(nt, id, stash, varm[bi], nvarm[bi]);
@@ -12187,6 +12226,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
         continue;
       }
       if (!cvb_recv_kind(nt_kind(nt, recv)) || cvb_block_kept(nt, id) || nt_safe_nav(nt, id)) continue;
+      if (const_get_of_c_name(c, id)) continue;   /* (the table of the constants holds the builtins' too) */
       if (nb < 0) {
         cvb_cache.nprog = cvb_value_builtins(c, cvb_cache.bval, CORE_N);
         nb = cvb_cext_builtins(cvb_cache.bval, cvb_cache.nprog, CORE_N);

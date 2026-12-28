@@ -3257,6 +3257,8 @@ LocalVar *const_held(Compiler *c, int k, const char *name, int *cls);
    for the builtin `of`): the value in `lv`, or class or module `cls`; neither for a builtin's name. */
 typedef struct { char *name; int owner; char *of; LocalVar *lv; int cls, seq; } ConstRow;
 int const_rows(Compiler *c, ConstRow **out);
+int const_get_of_c_name(Compiler *c, int id);
+int const_table_names(Compiler *c, const char ***out);
 void const_rows_free(ConstRow *v, int n);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */

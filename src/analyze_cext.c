@@ -843,76 +843,6 @@ int cext_fixed_call(const Compiler *c, int mi) {
   return cext_scope(c, mi) && nt_int(c->nt, c->scopes[mi].def_node, "cext_function", -1) >= 0 &&
     nt_int(c->nt, c->scopes[mi].def_node, "cext_arity", -1) >= 0;
 }
-static int constant_owned_in_chain(Compiler *c, int owner, const char *key) {
-  if (owner == CG_NONE) return 0;
-  if (const_owned_by_class(c, owner, key)) return 1;
-  for (int cid = owner, n = 0; cid >= 0 && n < c->nclasses; n++, cid = c->classes[cid].parent)
-    if (const_owned_by_class(c, cid, key)) return 1;
-  return const_owned_by_class(c, comp_core_class(c, CORE_OBJECT), key);
-}
-static void builtin_constant_read(Compiler *c, int call, int mi) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int ac; const int *av = nt_call_args(nt, call, &ac);
-  if (ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return;
-  const char *key = nt_str(nt, av[0], "value");
-  int recv = nt_ref(nt, call, "receiver");
-  int owner = const_get_recv_class(c, call, recv);
-  /* the receiver's spelling for the builtin test below: a class's name, or a
-     constant receiver's own (Object not reopened, a builtin module) */
-  const char *oname = owner >= 0 ? c->classes[owner].name : owner != CG_NONE ? nt_str(nt, recv, "name") : NULL;
-  int value = -1;
-  int cls;
-  const char *source = const_get_resolve(c, owner, key, &cls);
-  if (source && !constant_owned_in_chain(c, owner, key)) {
-    nt_node_set_int(nt, call, "cext_const_missing", 1); return;
-  }
-  if (source) {
-    value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", source);
-  } else if (cls >= 0 && !sp_streq(class_ruby_name(c, cls), key)) {
-    return;   /* (a class of the program's own under the name of a builtin one, Trilogy::EOFError) */
-  } else if (
-      (builtin_class_id(key) || is_builtin_module_const_name(key) || is_builtin_exception_name(key))) {
-    value = nt_new_node(nt, "ConstantReadNode"); nt_node_set_str(nt, value, "name", key);
-  } else if (oname && (builtin_class_id(oname) || is_builtin_module_const_name(oname))) {
-    value = nt_new_node(nt, "ConstantPathNode"); nt_node_set_str(nt, value, "name", key);
-    nt_node_set_ref(nt, value, "parent", recv);
-    comp_grow_node_arrays(c); c->nscope[value] = mi;
-    if (!infer_cext_builtin_constant(c, value)) value = -1;
-  }
-  if (value >= 0) {
-    comp_grow_node_arrays(c); c->nscope[value] = mi;
-    nt_node_set_int(nt, call, "cext_const_node", value + 1);
-  }
-}
-void cext_resolve_constant(Compiler *c, int call) {
-  if (nt_int(c->nt, call, "cext_const_node", 0)) return;
-  int ac; const int *av = nt_call_args(c->nt, call, &ac);
-  if (ac != 1 || nt_kind(c->nt, av[0]) != NK_SymbolNode) return;
-  const char *key = nt_str(c->nt, av[0], "value");
-  int recv = nt_ref(c->nt, call, "receiver");
-  int cls;
-  if (!const_get_resolve(c, const_get_recv_class(c, call, recv), key, &cls)) return;
-  Scope *scope = comp_scope_of(c, call);
-  if (scope) builtin_constant_read(c, call, (int)(scope - c->scopes));
-}
-/* `r == Outer` for the builtin class or module `name` that is Outer::key */
-static void nested_constant_arm(Buf *body, const char *name, const char *key, const char *const *listed) {
-  const char *leaf = strrchr(name, ':');
-  if (!leaf || !sp_streq(leaf + 1, key)) return;
-  char *outer = sp_xstrdup(name);
-  outer[leaf - name - 1] = '\0';
-  int done = 0;
-  for (int i = 0; listed[i]; i++) done |= sp_streq(listed[i], outer);
-  if (!done && builtin_class_known(outer)) {
-    buf_printf(body, "elsif r == %s\n__cext_box(%s.const_get(", outer, outer);
-    symbol(body, key); buf_puts(body, "))\n");
-  }
-  free(outer);
-}
-/* `CN.const_get(:KEY)` */
-static void constant_stub_read(Buf *b, const CextStub *stub, const char *cn) {
-  buf_printf(b, "__cext_box(%s.const_get(", cn); symbol(b, stub->key); buf_puts(b, "))\n");
-}
 /* The stubs of rb_cvar_get, rb_cvar_defined and rb_cvar_set: the class variables of a class the run time gives are asked
    of each class of the program that has one. */
 static int cvar_stub_p(const CextStub *stub) {
@@ -970,74 +900,29 @@ static int value_constant_of(const char *path, char *of, size_t size) {
   memcpy(of, path, n); of[n] = 0;
   return is_builtin_toplevel_const(of);
 }
-static void constant_stub_body(Compiler *c, Buf *b, const CextStub *stub) {
-  buf_puts(b, "def __cext_constant_stub(r)\n");
-  int opened = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *cn = class_ruby_name(c, k);
-    if (!cn) continue;
-    buf_printf(b, "%s r == __cext_class_key(\"%s\")\n", opened++ ? "elsif" : "if", cn);
-    constant_stub_read(b, stub, cn);
-  }
-  static const char *const core[] = {"Object", "BasicObject", "Class", "Module", "String", "Array", "Hash", "Integer", "Float", "IO", "File",
-    "Process", "Math", "Encoding", "Enumerator", "Errno", "Thread", NULL};
-  for (int i = 0; core[i]; i++) {
-    buf_printf(b, "%s r == %s\n", opened++ ? "elsif" : "if", core[i]);
-    constant_stub_read(b, stub, core[i]);
-  }
-  for (int i = 0; i < c->n_cext_stubs; i++) {
-    const char *cn = c->cext_stubs[i].key;
-    if (c->cext_stubs[i].kind != CEXT_CONST_GET || (!builtin_class_id(cn) && !is_builtin_module_const_name(cn))) continue;
-    buf_printf(b, "elsif r == %s\n", cn);
-    constant_stub_read(b, stub, cn);
-  }
-  /* (a builtin whose constant Init reads: Encoding::UTF_8) */
-  for (int i = 0; i < c->n_cext_classes; i++) {
-    const CextClass *cc = &c->cext_classes[i];
-    char of[80];
-    if (cc->extension >= 0 || !value_constant_of(cc->path, of, sizeof of) || str_in(of, core)) continue;
-    buf_printf(b, "elsif r == %s\n", of);
-    constant_stub_read(b, stub, of);
-  }
-  /* (a class of a builtin's: Encoding's CompatibilityError) */
-#define NESTED_ARM(ID, NAME, NUM, FLAGS) nested_constant_arm(b, NAME, stub->key, core);
-  SP_BUILTIN_CLASSES(NESTED_ARM)
-#undef NESTED_ARM
-  if (opened) buf_puts(b, "else\n");
-  constant_stub_read(b, stub, "Object");
-  if (opened) buf_puts(b, "end");
-  buf_puts(b, "\nend");
-}
-/* cvar: the class variables' stubs, which need the classes' parents and modules (inherit_cext_layouts), else those of a
-   constant C names. (One whose name C computes is a const_get of a class and a name only the run gives.) */
-static void lower_constant_stub(Compiler *c, int mi, int cvar) {
+/* The class variables' stubs get their arms, which need the classes' parents and modules (inherit_cext_layouts) */
+static void lower_cvar_stub(Compiler *c, int mi) {
   Scope *sc = &c->scopes[mi];
   int index = nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1;
-  if (index < 0 || nt_int(c->nt, sc->def_node, "cext_const_lowered", 0)) return;
+  if (index < 0 || nt_int(c->nt, sc->def_node, "cext_cvar_lowered", 0)) return;
   const CextStub *stub = &c->cext_stubs[index];
-  const int literal = stub->kind == CEXT_CONST_GET;
-  if (cvar != cvar_stub_p(stub) || (!literal && !cvar)) return;
+  if (!cvar_stub_p(stub)) return;
   Buf body = {0};
-  if (cvar) cvar_stub_body(c, &body, stub);
-  else constant_stub_body(c, &body, stub);
+  cvar_stub_body(c, &body, stub);
   NodeTable *tmp = sp_parse_snippet(body.p);
-  if (!tmp) unsupported_feature(c, sc->def_node, "invalid C extension constant stub");
+  if (!tmp) unsupported_feature(c, sc->def_node, "invalid C extension class variable stub");
   int st = nt_ref(tmp, tmp->root_id, "statements"), n = 0;
   const int *roots = nt_arr(tmp, st, "body", &n);
   int start = c->nt->count;
   int tmp_body = n == 1 ? nt_ref(tmp, roots[0], "body") : -1;
   int root = tmp_body >= 0 ? comp_import_subtree(c, tmp, tmp_body) : -1;
   nt_free(tmp); free(body.p);
-  if (root < 0) unsupported_feature(c, sc->def_node, "invalid C extension constant stub");
+  if (root < 0) unsupported_feature(c, sc->def_node, "invalid C extension class variable stub");
   nt_node_set_ref((NodeTable *)c->nt, sc->def_node, "body", root); { sc->body = root; comp_touch_scope(sc->idx); }
-  nt_node_set_int((NodeTable *)c->nt, sc->def_node, "cext_const_lowered", 1);
+  nt_node_set_int((NodeTable *)c->nt, sc->def_node, "cext_cvar_lowered", 1);
   comp_grow_node_arrays(c);
   for (int id = start; id < c->nt->count; id++) {
     c->nscope[id] = mi;
-    if (literal && nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_CONST_GET)) {
-      nt_node_set_int((NodeTable *)c->nt, id, "cext_const_read", 1);
-      builtin_constant_read(c, id, mi);
-    }
     if (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "name") &&
         (sp_streq(nt_str(c->nt, id, "name"), "__cext_box") || sp_streq(nt_str(c->nt, id, "name"), "__cext_class_key")))
       nt_node_set_int((NodeTable *)c->nt, id, "cext_synthetic", 1);
@@ -1120,7 +1005,7 @@ void register_cext_layouts(Compiler *c) {
   for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) {
     Scope *s = &c->scopes[mi];
     if (nt_int(c->nt, s->def_node, "cext_stub", 0)) {
-      s->is_ext_entry = 1; lower_constant_stub(c, mi, 0);
+      s->is_ext_entry = 1;
       /* (one whose send is refused, and raises where it runs, returns no less) */
       scope_set_ret(s, TY_POLY); s->ret_rbs_seeded = 1;
     }
@@ -1175,7 +1060,7 @@ void register_cext_layouts(Compiler *c) {
 }
 
 void inherit_cext_layouts(Compiler *c) {
-  for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) lower_constant_stub(c, mi, 1);
+  for (int mi = 0; mi < c->nscopes; mi++) if (cext_scope(c, mi)) lower_cvar_stub(c, mi);
   for (int round = 0; round < c->nclasses; round++) {
     int changed = 0;
     for (int k = 0; k < c->nclasses; k++) {

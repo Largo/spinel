@@ -22302,6 +22302,16 @@ static void cwc_index_build(Compiler *c) {
   free(cur); free(ps); free(pc);
   cwc_idx.gen = wbas_gen; cwc_idx.nscopes = ns; cwc_idx.ncalls = nt->count;
 }
+/* The Arrays and Hashes of each constant `key` of the program, which C reads by its name */
+static int cext_widen_named_constant(Compiler *c, const char *key, CextWalk *seen) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    const char *l = const_key_leaf(nt_str(nt, w, "name"));
+    if (l && sp_streq(l, key)) changed |= cext_widen_containers(c, nt_ref(nt, w, "value"), seen);
+  }
+  return changed;
+}
 static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
   const NodeTable *nt = c->nt;
   v = nt_paren_single(c->nt, v);
@@ -22310,18 +22320,6 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
   if (seen->nodes[v]) return 0;
   seen->nodes[v] = 1;
   int changed = 0;
-  /* the two below append on demand, for whichever pass reaches v first:
-     what they append is named after this walk, not after that pass */
-  if (nt_int(nt, v, "cext_const_read", 0)) {
-    const char *pass = nt_set_pass((NodeTable *)c->nt, "cext_widen_containers");
-    cext_resolve_constant(c, v);
-    nt_set_pass((NodeTable *)c->nt, pass);
-  }
-  int constant = nt_int(nt, v, "cext_const_node", 0) - 1;
-  if (constant >= 0) {
-    changed |= cext_widen_containers(c, constant, seen);
-    return changed;
-  }
   TyKind t = infer_type(c, v);
   if (ty_is_array(t)) changed |= widen_arg_array(c, v);
   if (ty_is_hash(t)) changed |= widen_hash_arg_for_store(c, v, TY_POLY, TY_POLY);
@@ -22373,6 +22371,7 @@ static int cext_widen_containers(Compiler *c, int v, CextWalk *seen) {
     const char *name = nt_str(nt, v, "name");
     int ac = 0, an = nt_ref(nt, v, "arguments");
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+    if (const_get_of_c_name(c, v)) return cext_widen_named_constant(c, nt_str(nt, av[0], "value"), seen);
     if (name && sp_streq(name, "instance_variable_get") && ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) {
       char *ivar = sp_xstrdup(nt_str(nt, av[0], "value"));
       NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, write) {

@@ -6337,10 +6337,15 @@ static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *prot
     known |= nt_int(nt, id, "dyn_cg_any", 0) && !nt_name_is(nt, id, SYM_CONST_GET);
   ConstRow *rows;
   int n = const_rows(c, &rows);
+  const char **names;
+  const int nnames = const_table_names(c, &names);
   Buf tab = {0}, set = {0}, read = {0};
   int nr = 0;
   for (int i = 0; i < n; i++) {
     const ConstRow *r = &rows[i];
+    int asked = nnames < 0;
+    for (int q = 0; q < nnames && !asked; q++) asked = sp_streq(names[q], r->name);
+    if (!asked) continue;
     const char *how = "CLASS";
     int cls = r->cls;
     if (r->lv) {
@@ -6397,8 +6402,8 @@ static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *prot
   buf_printf(def, "static const sp_ConstTable *sp_pd_%s(void) {\n  static const sp_ConstRow rows[] = {\n  %s {0}};\n"
                   "  static const sp_ConstTable t = {rows, %d, sp_const_row_set, sp_const_row_read, sp_pd_%s, sp_const_row_eq,\n"
                   "    sp_class_le, sp_class_is_module_val, sp_class_ancestors};\n  return &t;\n}\n",
-             fname, tab.p ? tab.p : "", nr, builtin_const_table_fn(c));
-  free(tab.p); free(set.p); free(read.p);
+             fname, tab.p ? tab.p : "", nr, builtin_const_table_fn(c, names, nnames));
+  free(tab.p); free(set.p); free(read.p); free(names);
   fzl_publish(literals);
 }
 /* `v.const_get(name)` and `v.const_defined?(name)`, both only the run's (marked by desugar_dynamic_const_get_arms): the
@@ -6515,7 +6520,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; if (!_t%d) _t%d = sp_str_empty; ", t, t);
   if (kv >= 0) {
     buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (sp_pd_%s(_k%d, _t%d, ", kv, def ? "sp_bool" : "sp_RbVal", kv,
-               builtin_const_table_fn(c), kv, t);
+               builtin_const_table_fn(c, NULL, -1), kv, t);
     if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
     if (def) buf_printf(b, ", 1, &_v%d)) _w%d = 1; else _w%d = ({ ", kv, kv, kv);
     else buf_printf(b, ", 0, &_v%d)) _w%d = _v%d; else _w%d = ({ ", kv, kv, kv, kv);
@@ -34626,21 +34631,6 @@ static int enum_own_outside_brk_wrapper(Compiler *c, int id) {
 }
 
 static int emit_cext_call(Compiler *c, int id, Buf *b) {
-  if (c->n_cext_extensions && nt_int(c->nt, id, "cext_const_read", 0)) {
-    if (nt_int(c->nt, id, "cext_const_missing", 0)) {
-      int ac = 0; const int *av = call_args(c->nt, id, &ac);
-      const char *key = ac == 1 ? nt_str(c->nt, av[0], "value") : "";
-      buf_puts(b, "(sp_raise_cls(\"NameError\", ");
-      Buf message = {0}; buf_printf(&message, "uninitialized constant %s", key);
-      emit_str_literal(b, message.p); free(message.p);
-      buf_puts(b, "), sp_box_nil())"); return 1;
-    }
-    int value = nt_int(c->nt, id, "cext_const_node", 0) - 1;
-    if (value >= 0) { emit_expr(c, value, b); return 1; }
-    int argc = 0, recv = nt_ref(c->nt, id, "receiver");
-    const int *argv = call_args(c->nt, id, &argc);
-    return emit_call_reflection_arms(c, id, b, "const_get", recv, argc, argv, repr_as_ty(c, recv));
-  }
   if (c->n_cext_extensions && nt_int(c->nt, id, "cext_synthetic", 0)) {
     const char *cn = nt_str(c->nt, id, "name");
     int argc = 0; const int *argv = call_args(c->nt, id, &argc);
@@ -34650,8 +34640,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
     }
     if (cn && sp_streq(cn, "__cext_box")) {
       if (argc != 1) unsupported_feature(c, id, "invalid C extension boxed result");
-      int value = nt_int(c->nt, argv[0], "cext_const_node", 0) - 1;
-      emit_boxed(c, value >= 0 ? value : argv[0], b); return 1;
+      emit_boxed(c, argv[0], b); return 1;
     }
     if (cn && sp_streq(cn, "__cext_init")) {
       int ext = argc == 1 ? nt_int(c->nt, argv[0], "value", -1) : -1;

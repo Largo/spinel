@@ -3793,8 +3793,13 @@ void emit_const_missing_arms(Compiler *c, int id, const char *cls, int tr, Buf *
   }
 }
 
-/* One row of builtin_const_table_fn: name nm of owner ow, answered where gate (a C condition) holds */
-static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gate, Buf *def) {
+/* One row of builtin_const_table_fn: name nm of owner ow, answered where gate (a C condition) holds; for a function of
+   some names alone, only one of those */
+typedef struct { const char *const *names; int n; } BctNames;
+static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gate, const BctNames *only, Buf *def) {
+  int asked = only->n < 0;
+  for (int i = 0; i < only->n && !asked; i++) asked = sp_streq(only->names[i], nm);
+  if (!asked) return;
   Buf vb = {0, 0, 0};
   TyKind t = builtin_scoped_const_type(c, -1, ow, nm);
   char qn[192];
@@ -3816,7 +3821,7 @@ static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gat
    (sp_errno_const_class). File's own are its separators and classes, IO's its seek and wait constants and classes:
    File::Constants' and, for File, IO's are reached only with inherit. */
 static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
-  (void)ud;
+  const BctNames *only = ud;
   /* (a file-scope body: its frozen literals stay referenced whatever trial asked for it) */
   int literals = fzl_mark();
   buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(sp_Class k, const char *n, int inherit, int def, sp_RbVal *out);\n", fname);
@@ -3836,14 +3841,14 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
     for (int i = 0; builtin_scoped_const_name_at(i); i++) {
       const char *nm = builtin_scoped_const_name_at(i);
       if (builtin_scoped_const_type(c, -1, ow, nm) == TY_UNKNOWN) continue;
-      bct_row(c, ow, nm, io && !builtin_io_const_own_name(c, ow, nm) ? "inherit && " : "", def);
+      bct_row(c, ow, nm, io && !builtin_io_const_own_name(c, ow, nm) ? "inherit && " : "", only, def);
     }
     if (sp_streq(ow, "Encoding")) {
       /* each encoding name and alias, upcased and as written, once */
       char **seen = NULL;
       int ns = 0, cap = 0;
-      bct_row(c, ow, "UTF8", "", def);
-      bct_row(c, ow, "UNICODE_VERSION", "", def);
+      bct_row(c, ow, "UTF8", "", only, def);
+      bct_row(c, ow, "UNICODE_VERSION", "", only, def);
       char sp[128];
       for (int k = 0; encoding_const_spelling_at(k, 0, sp, sizeof sp) >= 0; k++)
         for (int up = 0; up < 2; up++) {
@@ -3853,13 +3858,13 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
           if (dup) continue;
           SP_VEC_ENSURE(seen, cap, ns + 1, 64);
           seen[ns++] = sp_xstrdup(sp);
-          bct_row(c, ow, sp, "", def);
+          bct_row(c, ow, sp, "", only, def);
         }
       for (int j = 0; j < ns; j++) free(seen[j]);
       free(seen);
     }
     if (sp_streq(ow, "Process"))
-      for (int i = 0; process_platform_const_at(i); i++) bct_row(c, ow, process_platform_const_at(i), "", def);
+      for (int i = 0; process_platform_const_at(i); i++) bct_row(c, ow, process_platform_const_at(i), "", only, def);
     /* the classes and modules under it, IO's for File too */
     for (int pass = 0; pass < (sp_streq(ow, "File") ? 2 : 1); pass++) {
       const char *hn = pass ? "IO" : ow;
@@ -3867,7 +3872,7 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
       const BuiltinClass *br;
       for (int i = 0; (br = builtin_class_at(i)); i++)
         if (br->name && !strncmp(br->name, hn, hl) && br->name[hl] == ':' && br->name[hl + 1] == ':' && !strstr(br->name + hl + 2, "::"))
-          bct_row(c, hn, br->name + hl + 2, pass ? "inherit && " : "", def);
+          bct_row(c, hn, br->name + hl + 2, pass ? "inherit && " : "", only, def);
     }
     buf_puts(def, "  return 0;\n }\n");
   }
@@ -3875,8 +3880,14 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
   fzl_publish(literals);
 }
 /* See codegen_internal.h. */
-const char *builtin_const_table_fn(Compiler *c) {
-  return pd_helper(c, "bconsttab", bct_make, NULL);
+const char *builtin_const_table_fn(Compiler *c, const char *const *names, int n) {
+  BctNames only = {names, n};
+  Buf key = {0};
+  buf_puts(&key, "bconsttab");
+  for (int i = 0; i < n; i++) buf_printf(&key, " %s", names[i]);
+  const char *fn = pd_helper(c, key.p, bct_make, &only);
+  free(key.p);
+  return fn;
 }
 
 /* Returns 1 when par resolves to a program class whose Ruby name differs
