@@ -7116,6 +7116,14 @@ static int cf_exec_call(CF *f, const char *nm) {
     CFByName *ini = cf_byname(f, "initialize");
     for (int i = 0; i < ini->n; i++) if (f->exec_esc[ini->mi[i]]) return 1;
   }
+  /* a name neither the program nor a builtin has reaches a method_missing alone, which hands the block on (a tag
+     builder's `b.top { mid.low }`). A name something else has too keeps that answer: taken here as well, a
+     program with one such method_missing would have every `each { }` run under another self. */
+  if (b->n + b->ncm == 0 && !bop_any_answers(nm) && !builtin_method_known_any(nm) && !builtin_cmethod_name_any(nm)) {
+    CFByName *mm = cf_byname(f, METHOD_MISSING_NAME);
+    for (int i = 0; i < mm->n; i++) if (f->exec_esc[mm->mi[i]]) return 1;
+    for (int i = 0; i < mm->ncm; i++) if (f->exec_esc[mm->cmi[i]]) return 1;
+  }
   return 0;
 }
 /* May the block of `new` call id run under another self? On a constant naming a class of the program, where that

@@ -14791,7 +14791,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
   /* (a split call's block that reads no self: bound to any receiver, -3) */
   int own_free = receiver.own_proc && !receiver.rself;
-  if (receiver.ie_mark >= 0 || receiver.rself || own_free) buf_puts(b, "({ sp_Proc *_pie = ");
+  /* (a literal a method of the program's may run on another self, found to use none, ie_runtime_self: it runs
+     alike on any, -3 too. Unmarked, the instance_eval refused it as one it could not trace) */
+  int ie_free = !own_free && receiver.ie_mark < 0 && !receiver.rself && !receiver.cap_self && !receiver.ie_rb &&
+                body >= 0 && nt_int(nt, body, "ie_no_self_at", 0) > 0;
+  if (receiver.ie_mark >= 0 || receiver.rself || own_free || ie_free) buf_puts(b, "({ sp_Proc *_pie = ");
   /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
      once the proc holds a root, so a value self's box is not swept by the
      proc's own allocation */
@@ -14898,7 +14902,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     }
     buf_puts(b, "); })");
   }
-  if (receiver.ie_mark >= 0 || receiver.rself || own_free) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", receiver.ie_mark >= 0 ? receiver.ie_mark + 1 : own_free ? -3 : -receiver.rself);
+  if (receiver.ie_mark >= 0 || receiver.rself || own_free || ie_free)
+    buf_printf(b, "; _pie->ie_cls = %d; _pie; })", receiver.ie_mark >= 0 ? receiver.ie_mark + 1 : own_free || ie_free ? -3 : -receiver.rself);
   if (stamp) {
     buf_puts(b, ", ");
     emit_node_file_as_source(c, create, b);   /* the string __FILE__ is in that file */
