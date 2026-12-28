@@ -13921,8 +13921,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* likewise a runtime-name const_get (desugar_dynamic_const_get): a class
      or a value, whichever arm the name selects */
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
-  /* (one only a builtin's own constants can answer: desugar_dynamic_const_get_arms) */
-  if (nt_int(nt, id, "dyn_cbt", 0) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
+  /* (one only a builtin's own constants can answer, and one on a class only the run gives: desugar_dynamic_const_get_arms) */
+  if (nt_int(nt, id, "dyn_cbt", 0) > 0 || nt_int(nt, id, "dyn_cg_any", 0) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
   int bonly = 0;
   int args = nt_ref(nt, id, "arguments");
