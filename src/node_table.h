@@ -96,6 +96,10 @@ typedef struct { const char *key; unsigned disc; int *ids; int n; }  SpArrField;
 #define NT_HARR_ELEMS 3u
 #define NT_HARR_TAG(nd) (((unsigned)(nd)->himask & NT_HARR_MASK) >> NT_HARR_SHIFT)
 
+/* The bit of SpNode.cold a key of field discriminator d has */
+#define NT_COLD_BIT(d) (1u << ((((d) & 255u) * 7u + ((d) >> 8)) & 31u))
+/* One node, two cache lines long: what a read of its kind, hot refs and
+   counts needs is the second. Its name is in NodeTable.names. */
 typedef struct {
   SpStrField *s;
   SpIntField *i;
@@ -115,9 +119,9 @@ typedef struct {
      its 0-based insertion index among all refs (hot + cold) so iteration
      preserves exact field insertion order. */
   int href[6];
-  /* the hottest string key ("name", >5,400 call sites and ~85% of string
-     fields), held inline as an interned SpSymId (SP_SYM_NONE when absent). */
-  SpSymId name_sym;
+  /* a bit for each key among s, i, r and a (NT_COLD_BIT): a key whose bit is
+     clear is in none of them */
+  unsigned cold;
   /* inline "decl" scope node id (valid when himask & NT_HI_DECL). */
   int decl;
   /* element count of inline hot array harr (valid when NT_HARR_TAG != 0). */
@@ -133,6 +137,7 @@ typedef struct {
   unsigned char posmask, himask, kind, pm_flags, rmask, depth;
   unsigned char hpos[6];
 } SpNode;
+#define NT_NODE_ALIGN 64   /* (a cache line) */
 /* 128 bytes with 64-bit pointers; a 32-bit target's pointers make it smaller,
    so there it only has to fit in the same two cache lines. */
 _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 128,
@@ -145,12 +150,21 @@ typedef struct { int node; int *files; int n; } LoadCands;
 
 enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
 
+typedef struct { int child, parent; } NtLink;
+
 #define NT_EDITED_MAX 4096
 typedef struct {
   LoadCands *load_cands; int nload_cands, cload_cands;
-  SpNode *nodes;
+  SpNode *nodes;       /* starts on a cache line (nodes_ensure) */
+  void *nodes_mem;     /* the allocation `nodes` is in */
+  unsigned char *kinds; /* each node's SpNode.kind again, side by side: a
+                          walk of the whole table for one kind reads these
+                          and not every node (node_set_kind writes both) */
+  SpSymId *names;      /* each node's "name", the hottest string key (>5,400
+                          call sites and ~85% of string fields), as its
+                          interned symbol (SP_SYM_NONE when absent) */
   int count;           /* number of allocated node slots */
-  int node_cap;        /* capacity of `nodes`; >= count (for append growth) */
+  int node_cap;        /* capacity of `nodes`, `kinds` and `names`; >= count (for append growth) */
   int root_id;
   int has_cext_decls; /* syntactic opt-in; avoids a declaration scan in ordinary programs */
   char *source_file;   /* SOURCE_FILE path (unescaped), NULL if none */
@@ -354,7 +368,21 @@ typedef struct {
      none), which the map counts once the node is made. */
   int *par, *par_nref, par_cap, par_ahead;
   int **par_old, npar_old, cpar_old;
+  /* The links that gave a node one more holder than its first, and the first
+     one with the second: every holder of a node of par_nref > 1 is here,
+     beside links since undone (nt_shared leaves them out). par_moves counts
+     the changes of the map. */
+  NtLink *par_more;
+  int npar_more, cpar_more;
+  unsigned long par_moves;
+  struct NtShare *share;   /* (what nt_shared answered last) */
 } NodeTable;
+
+/* A node more than one slot holds (par_nref > 1), by what holds it: the one
+   holder a file's root reaches (-1 none, NT_SHARED_MANY for several), the
+   lowest holder, and whether a root reaches the highest, the parent map's. */
+enum { NT_SHARED_MANY = -2 };
+typedef struct { int node, live, low, high_live; } NtShared;
 
 /* An index of the tree kept on the table it was made of: for each node, the
    class or module whose body holds it as a statement (or as the def a
@@ -514,7 +542,7 @@ void nt_work_step(const char *name, unsigned long long since);
 static inline NodeKind nt_kind(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NK_NONE;
-  return (NodeKind)nt->nodes[id].kind;
+  return (NodeKind)nt->kinds[id];
 }
 /* Is `id` a jump: `break`, `next`, `redo`, `retry` or `return`? (One that
    ends a block's body leaves the block with no value of the body's own.) */
@@ -747,7 +775,7 @@ static inline unsigned nt_sym_hash(const NodeTable *nt, SpSymId sym) {
 static inline SpSymId nt_name_sym(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return SP_SYM_NONE;
-  return nt->nodes[id].name_sym;
+  return nt->names[id];
 }
 static inline int nt_name_is(const NodeTable *nt, int id, SpSymId sym) {
   return sym != SP_SYM_NONE && nt_name_sym(nt, id) == sym;
@@ -871,6 +899,17 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with);
    of two holders lets go of replace it (the last three rebuild
    it at the next ask), and the next ask frees the one replaced. */
 const int *nt_parents(NodeTable *nt);
+/* The nodes held more than once, in node order, *n of them. With the parent
+   map it tells where a node stands in the tree a walk down from the roots
+   finds, without that walk: a desugaring leaves nodes no root reaches that
+   still hold a child of the tree. Good until the next edit. */
+const NtShared *nt_shared(NodeTable *nt, int *n);
+/* out[id], for each node, its parent as a walk down from the files' roots
+   finds it: the holder a root reaches, NT_SHARED_MANY where there are
+   several (which one is the walk's to tell), and of a node no root reaches
+   the highest holder, or the lowest (low). 0, with out not filled, unless
+   the roots are the table's ProgramNodes and no node holds one. */
+int nt_live_parents(NodeTable *nt, int low, int *out);
 /* Drop the nodes from `count` on, which nothing may hold. */
 void nt_truncate(NodeTable *nt, int count);
 /* Record target node id of a dropped constant path write (self-alias). */
@@ -958,7 +997,7 @@ int nt_file_tier(const NodeTable *nt, int fid);
 static inline const char *nt_type(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
-  unsigned char k = nt->nodes[id].kind;
+  unsigned char k = nt->kinds[id];
   return k ? sp_kind_names[k - 1] : NULL;
 }          /* NULL if unset */
 #define NT_CF_IGNORE_VIS      (1u << 0)
@@ -995,14 +1034,14 @@ NT_COLD const char *nt_str_cold(const SpNode *nd, const char *key, unsigned d) {
 NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
-  const SpNode *nd = &nt->nodes[id];
   if (nt_is_name_key(key)) {
-    SpSymId sid = nd->name_sym;
+    SpSymId sid = nt->names[id];
     return sid ? nt->sym_cstr[sid] : NULL;
   }
+  const SpNode *nd = &nt->nodes[id];
   unsigned short cf = nt_str_cflag(key);
   if (cf && !(nd->cflags & cf)) return NULL;
-  return nd->ns ? nt_str_cold(nd, key, sp_field_disc(key)) : NULL;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_str_cold(nd, key, sp_field_disc(key)) : NULL;
 }
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
@@ -1014,14 +1053,14 @@ NT_COLD size_t nt_str_len_cold(const SpNode *nd, const char *key, unsigned d) {
 }
 NT_INLINE size_t nt_str_len(const NodeTable *nt, int id, const char *key) {
   if (id < 0 || id >= nt->count) return 0;
-  const SpNode *nd = &nt->nodes[id];
   if (nt_is_name_key(key)) {
-    SpSymId sid = nd->name_sym;
+    SpSymId sid = nt->names[id];
     return sid ? nt->sym_len[sid] : 0;
   }
+  const SpNode *nd = &nt->nodes[id];
   unsigned short cf = nt_str_cflag(key);
   if (cf && !(nd->cflags & cf)) return 0;
-  return nd->ns ? nt_str_len_cold(nd, key, sp_field_disc(key)) : 0;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_str_len_cold(nd, key, sp_field_disc(key)) : 0;
 }
 /* Whether the string field `key` is `lit` over its whole stored length: a
    value with an embedded NUL (`:"half\0x"`) is another string. */
@@ -1085,7 +1124,7 @@ NT_INLINE long long nt_int(const NodeTable *nt, int id, const char *key, long lo
     if (nd->himask & NT_HI_FLAGS) return nd->hval;
     return ((nd->himask & NT_HI_VALUE) && nd->ni) ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
   }
-  return nd->ni ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_int_cold(nd, key, sp_field_disc(key), dflt) : dflt;
 }
 /* PM_PARAMETER_FLAGS_REPEATED_PARAMETER (bit 2 of a parameter node's
    "flags"): the node repeats a name an earlier parameter of the same list
@@ -1302,7 +1341,7 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
     if ((nd->rmask >> hs) & 1) return nd->href[hs];
     if (nd->nr < 249) return -1;
   }
-  return nd->nr ? nt_ref_cold(nd, key, sp_field_disc(key)) : -1;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_ref_cold(nd, key, sp_field_disc(key)) : -1;
 }
 /* The node that names a slot. A constant path assignment carries
    the path on its target, other writes carry the name themselves. */
@@ -1343,7 +1382,7 @@ NT_INLINE const int *nt_arr(const NodeTable *nt, int id, const char *key, int *o
     if (out_n) *out_n = nd->harr_n;
     return nd->harr;
   }
-  return nd->na ? nt_arr_cold(nd, key, sp_field_disc(key), out_n) : NULL;
+  return nd->cold & NT_COLD_BIT(sp_field_disc(key)) ? nt_arr_cold(nd, key, sp_field_disc(key), out_n) : NULL;
 }
 /* Return the argument array of a CallNode / YieldNode / SuperNode `id`,
    setting *out_n to 0 and returning NULL when it has no ArgumentsNode. */
@@ -1643,8 +1682,34 @@ const char *nt_content(const NodeTable *nt, int id);
 
 /* Generic child iteration (for structural walks that don't know field
    names). Ref fields and array-field elements are the node's children. */
-int        nt_num_refs(const NodeTable *nt, int id);
-int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
+static inline int node_ref_count(const SpNode *nd) {
+  int nh = 0;
+  for (unsigned m = nd->rmask; m; m &= m - 1) nh++;
+  return nh + nd->nr;
+}
+/* Locate the i-th ref in exact insertion order: returns hot slot 0..NT_HREF_COUNT-1
+   or -(cold_idx + 1) for nd->r[cold_idx]. */
+static inline int node_ref_locate(const SpNode *nd, int i) {
+  int hbefore = 0;
+  for (unsigned m = nd->rmask; m; m &= m - 1) {
+    int k = __builtin_ctz(m);
+    int p = nd->hpos[k];
+    if (p == i) return k;
+    if (p < i) hbefore++;
+  }
+  return -(i - hbefore + 1);
+}
+static inline int nt_num_refs(const NodeTable *nt, int id) {
+  return id >= 0 && id < nt->count ? node_ref_count(&nt->nodes[id]) : 0;
+}
+/* ref value, may be -1 */
+static inline int nt_ref_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count) return -1;
+  const SpNode *nd = &nt->nodes[id];
+  if (i < 0 || i >= node_ref_count(nd)) return -1;
+  int loc = node_ref_locate(nd, i);
+  return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+}
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
 void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
 void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);

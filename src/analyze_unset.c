@@ -147,7 +147,7 @@ static struct {
   const NodeTable *par_nt, *nt;
   unsigned par_ver, ver;
   unsigned long par_edits, edits;
-  int par_count, count;
+  int par_count, count, par_full;
   int *par;
   DUPos dp;
   unsigned char *ans;
@@ -267,15 +267,20 @@ static int du_stmt_index(const NodeTable *nt, const int *par, DUPos *dp, int p, 
   }
   return dp->pos[cur];
 }
-/* The walk needs the parent map to prove that a write covers a read. */
-static void du_ensure_par(const NodeTable *nt) {
+/* The walk needs the parent map to prove that a write covers a read. It is
+   read off the table's own (nt_live_parents), which leaves the few nodes
+   the tree holds twice open; a read under one of those asks for the map of
+   the walk down (full). */
+static void du_ensure_par(const NodeTable *nt, int full) {
   unsigned pver = nt->version - nt->str_swap_ver;
   unsigned long pedits = nt->edits - nt->int_edits;
   if (g_du.par && g_du.par_nt == nt && g_du.par_ver == pver &&
-      g_du.par_edits == pedits && g_du.par_count == nt->count)
+      g_du.par_edits == pedits && g_du.par_count == nt->count && (!full || g_du.par_full))
     return;
   free(g_du.par); free(g_du.dp.pos); free(g_du.dp.done);
-  g_du.par = du_parent_map(nt);
+  g_du.par = full ? NULL : sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  g_du.par_full = full || !nt_live_parents((NodeTable *)nt, 0, g_du.par);
+  if (g_du.par_full) { free(g_du.par); g_du.par = du_parent_map(nt); }
   if (!g_du.par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   g_du.dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   g_du.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
@@ -285,7 +290,7 @@ static void du_ensure_par(const NodeTable *nt) {
 int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
   const NodeTable *nt = c->nt;
   if (rd < 0 || rd >= nt->count) return 1;
-  du_ensure_par(nt);
+  du_ensure_par(nt, 0);
   int use_memo = cplan_plain_ctx() && an_ie_class_id < 0 && !c->ie_map.poly_else;
   int can_cache_ans = 0;
   unsigned ag = 0;
@@ -311,13 +316,13 @@ int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
     if (can_cache_ans && g_du.ans && g_du.ans[rd]) return g_du.ans[rd] - 1;
     ag = g_du.ans_gen;
   }
-  const int *par = g_du.par;
   DUPos *dp = &g_du.dp;
   g_du_used_cplan_cur = 0;
   int res = 1;
   int cur = rd, below = -1;
   for (int guard = 0; guard < 4096; guard++) {
-    int p = par[cur];
+    int p = g_du.par[cur];
+    if (p == NT_SHARED_MANY) { du_ensure_par(nt, 1); p = g_du.par[cur]; }
     if (p < 0) { res = 1; break; }
     NodeKind pk = nt_kind(nt, p);
     if (nt_is_scope_owner_kind(pk)) { res = 1; break; }
@@ -343,7 +348,7 @@ int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
       int bn = 0; nt_arr(nt, p, "body", &bn);
       int first = du_first_write(c, p, nm, use_memo);
       /* the read inside or before that write's own statement is not covered */
-      int at = du_stmt_index(nt, par, dp, p, cur);
+      int at = du_stmt_index(nt, g_du.par, dp, p, cur);
       if (at >= 0 && at <= first) first = -1;
       if (first >= 0 && first < bn) { res = 0; break; }   /* a write ahead of the read's statement */
     }
