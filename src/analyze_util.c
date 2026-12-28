@@ -111,6 +111,12 @@ int is_builtin_exception_name(const char *n) {
      Errno names (lib/sp_errno_names.h), each an exception class */
   return n && strncmp(n, "Errno::", 7) == 0 && errno_const_listed(n + 7);
 }
+/* Is cls a builtin exception class, and name a method that no builtin exception has, whatever another builtin's
+   instances answer (`to_h`, `size`)? */
+int builtin_exception_lacks(const char *cls, const char *name) {
+  return is_builtin_exception_name(cls) && !is_object_method_name(name) && !builtin_method_known("Exception", name) &&
+         !is_gated_exception_accessor(name);
+}
 /* The pairs (class or module name, constant name) the program writes a
    constant under, for the tree as it is (program_writes_const_in): one
    walk of the class bodies, the path writes and the nils a desugaring

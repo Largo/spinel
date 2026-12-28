@@ -235,7 +235,8 @@ static void bn_trait_init(void) {
   BN_ADD(BN_CLASS_PLAIN_QUERY,
     "new", "allocate", "name", "to_s", "inspect", "===", "==", "!=", "<", "<=", ">", ">=", "<=>", "hash",
     "eql?", "equal?", "respond_to?", "is_a?", "kind_of?", "instance_of?", "const_defined?",
-    "method_defined?", "instance_methods", "attr_accessor", "attr_reader", "attr_writer", "include?",
+    "method_defined?", "public_method_defined?", "private_method_defined?", "protected_method_defined?",
+    "instance_methods", "attr_accessor", "attr_reader", "attr_writer", "include?",
     "public", "private", "protected", "module_function");
   BN_ADD(BN_ARRAY_ROW_READ,
     "[]", "first", "last", "fetch", "each", "each_with_index", "size", "length", "empty?", "inspect",

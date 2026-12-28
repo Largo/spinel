@@ -9313,6 +9313,11 @@ sp_RbVal sp_OpenStruct_delete_field(sp_OpenStruct *o, sp_sym k);
 sp_sym sp_OpenStruct_key(sp_RbVal v);
 sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k);
 sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
+/* b as an OpenStruct over its members where a is an OpenStruct and b an object of a program's subclass of OpenStruct,
+   which holds its own table (builtins/ostruct.rb) and is compared by it; b itself otherwise. sp_ostruct_sub_fn makes
+   the OpenStruct, in a program with such a class. */
+extern sp_RbVal (*sp_ostruct_sub_fn)(sp_RbVal v);
+sp_RbVal sp_ostruct_operand(sp_RbVal a, sp_RbVal b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
 sp_bool sp_OpenStruct_eql(sp_OpenStruct *a, sp_OpenStruct *b);

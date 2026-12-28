@@ -7378,10 +7378,12 @@ static int ctor_cls_id(Compiler *c, int cid) {
 
 /* The class id Ruby sees for user class `k`: a synthesized singleton class
    answers as the class it hides behind, and the stand-in an Object.new's
-   singleton class stands on answers as the builtin Object. */
+   singleton class stands on answers as the builtin Object, a BasicObject.new's
+   as BasicObject. */
 int visible_cls_id(Compiler *c, int k) {
   int v = singleton_visible_ci(c, k);
   if (c->object_standin && v == c->object_standin - 1) return builtin_class_id("Object");
+  if (comp_basic_standin(c, v)) return builtin_class_id("BasicObject");
   return v;
 }
 
@@ -15085,6 +15087,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
      it here directly -- the class is leaf-keyed and has no enclosing-class
      chain to rebuild the path from (see register_ffi_decls) */
   if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
+  if (comp_basic_standin(c, ci)) return "BasicObject";
   /* builtins/queue.rb's classes show as the builtin each stands under */
   const char *qb = comp_queue_wrapper(c, ci);
   if (qb) return sp_streq(qb, "OpenStruct") ? qb : sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
@@ -18751,11 +18754,11 @@ static const char *const root_conv_names[] = { "to_int", "to_str", "to_path" };
    its lowering takes */
 /* "self is of a class the reopening gave conv to", where Object's method conv was moved from a guard class's
    reopening (`class Rational; def to_int`); 0, with nothing written, for a method of the roots' own */
-/* " && (the marks)" where the class g has the moved def's method only from a point of the program on: its branches
-   each test a mark (desugar_builtin_reopen_methods) */
-static void emit_reopen_ran_test(Compiler *c, const char *conv, const char *g, Buf *b) {
+/* " && (the marks)" where the class g has the moved def's method, scope mi, only from a point of the program on: its
+   branches each test a mark (desugar_builtin_reopen_methods) */
+static void emit_reopen_ran_test(Compiler *c, int mi, const char *g, Buf *b) {
   const NodeTable *nt = c->nt;
-  int mi = root_conv_arm_method(c, -1, conv), n = 0, nb = 0;
+  int n = 0, nb = 0;
   const int *body = nt_arr(nt, nt_ref(nt, c->scopes[mi].def_node, "body"), "body", &nb);
   Buf t = {0};
   for (int f = nb ? body[0] : -1; f >= 0 && nt_kind(nt, f) == NK_IfNode; f = nt_ref(nt, f, "subsequent")) {
@@ -18779,7 +18782,7 @@ static int emit_root_conv_guard(Compiler *c, const char *conv, Buf *b) {
     if (n++) buf_puts(b, " || ");
     buf_puts(b, "(");
     emit_poly_isa_test(c, G[g], -1, "self", 0, b);
-    emit_reopen_ran_test(c, conv, G[g], b);
+    emit_reopen_ran_test(c, root_conv_arm_method(c, -1, conv), G[g], b);
     buf_puts(b, ")");
   }
   return n;
@@ -24911,10 +24914,20 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       const char *gops[8]; int ng = 0;
       for (const char *const *op = guard_cmp_ops(); *op; op++)
         if (root_guard_marked(c, *op) && root_guard_admits(c, oc, *op, gcls[g][0])) gops[ng++] = *op;
-      gops[ng] = NULL;
       if (!ng) continue;
       buf_printf(b, "    case %s: {\n", gcls[g][1]);
-      emit_class_op_arms(c, b, ko, gops, "SP_BUILTIN_OBJECT", "a", 0, 0);
+      for (int q = 0; q < ng; q++) {
+        const char *one[] = { gops[q], NULL };
+        int mi = user_op_arm_scope(c, ko, gops[q], 1, 0, NULL);
+        if (mi < 0) continue;
+        /* (the builtin's until the reopening ran: the method itself asks for that answer here) */
+        Buf ran = {0};
+        emit_reopen_ran_test(c, mi, gcls[g][0], &ran);
+        if (ran.p) buf_printf(b, "      if (1%s) {\n", ran.p);
+        emit_class_op_arms(c, b, ko, one, "SP_BUILTIN_OBJECT", "a", 0, 0);
+        if (ran.p) buf_puts(b, "      }\n");
+        free(ran.p);
+      }
       buf_puts(b, "      break;\n    }\n");
     } }
   buf_puts(b, "    default: break;\n  }\n");
@@ -25700,6 +25713,26 @@ static void emit_time_user_eq(Compiler *c, int mi, Buf *b) {
   buf_puts(b, ";\n}\n");
   free(call.p);
 }
+/* See codegen_internal.h. */
+int ostruct_base_class(Compiler *c) {
+  int k = comp_queue_base(c, "OpenStruct");
+  return k >= 0 && comp_ivar_index(&c->classes[k], "@table") >= 0 ? k : -1;
+}
+/* sp_ostruct_sub: an object of such a class as an OpenStruct over its members, for the runtime's == and eql?
+   (sp_ostruct_operand); an object of any other class as it is */
+static void emit_ostruct_sub(Compiler *c, Buf *b) {
+  int k = ostruct_base_class(c), n = 0;
+  const int *ds = comp_descendants(c, k, &n);
+  buf_puts(b, "static sp_RbVal sp_ostruct_sub(sp_RbVal v) {\n  switch (v.cls_id) {\n");
+  buf_printf(b, "    case %d:", k);
+  for (int i = 0; i < n; i++) buf_printf(b, " case %d:", ds[i]);
+  buf_puts(b, " break;\n    default: return v;\n  }\n");
+  char tbl[300]; snprintf(tbl, sizeof tbl, "((sp_%s *)v.v.p)->iv_table", c->classes[k].c_name);
+  Buf bx; memset(&bx, 0, sizeof bx);
+  emit_boxed_text(c, ivar_value_ty(&c->classes[k], comp_ivar_index(&c->classes[k], "@table")), tbl, &bx);
+  buf_printf(b, "  return sp_box_obj(sp_openstruct_from_poly(%s), SP_BUILTIN_OPENSTRUCT);\n}\n", bx.p);
+  free(bx.p);
+}
 /* Generate sp_obj_eq_dispatch: a cls_id switch that compares two same-class
    Struct/Data instances field by field (each field via sp_poly_eq), so they
    compare by VALUE inside Array/Hash equality, include?/index/uniq, and as
@@ -25977,6 +26010,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
   if (program_time_eq(c) >= 0)
     buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b);\n");
+  if (ostruct_base_class(c) >= 0)
+    buf_puts(b, "static sp_RbVal sp_ostruct_sub(sp_RbVal v);\n");
   /* the class a Struct's or Data's hash is salted with, from the object's
      runtime class id: the class Ruby sees, so a synthesized singleton
      subclass hashes as its parent (singleton_visible_ci). The typed inline
@@ -26140,6 +26175,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_eq_hook, sp_obj_eq_dispatch);\n");
   if (program_time_eq(c) >= 0)
     buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
+  if (ostruct_base_class(c) >= 0)
+    buf_puts(b, "  sp_ostruct_sub_fn = sp_ostruct_sub;\n");
   if (program_has_own_cmethod_eqq(c))
     buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
   if (exc_has_user_msg_override(c))
@@ -27194,7 +27231,7 @@ static char *build_rbs_text(Compiler *c) {
        of one: a leaf two modules share is keyed `A__Item`, and a program may
        name a class `Http__Client`. */
     if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || ci == c->object_standin - 1 ||
-        ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
+        comp_basic_standin(c, ci) || ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
     const char *rn = rbs_class_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
     /* a class Spinel's own Ruby defines is the program's where the program
@@ -33292,8 +33329,11 @@ static void emit_builtin_display_hook(Compiler *c, Buf *b) {
       if (mi < 0) continue;
       const char *self = builtin_display_rows[r].self;
       if (!self) self = g_range_self_boxed ? "v" : "*(sp_Range *)v.v.p";
-      buf_printf(b, "    if (%s%s) return %s", builtin_display_rows[r].test,
-                 builtin_display_rows[r].to_s_only && program_has_arysub(c) ? " && sp_bsub_cls_of(v) < 0" : "", ppu_open(c));
+      buf_printf(b, "    if (%s%s", builtin_display_rows[r].test,
+                 builtin_display_rows[r].to_s_only && program_has_arysub(c) ? " && sp_bsub_cls_of(v) < 0" : "");
+      /* (the builtin's text until the reopening ran: the method itself asks for it through here) */
+      if (builtin_display_rows[r].guarded) emit_reopen_ran_test(c, mi, builtin_display_rows[r].cls, b);
+      buf_printf(b, ") return %s", ppu_open(c));
       emit_zero_arg_boxed_call(c, mi, self, b);
       buf_printf(b, "%s;\n", ppu_close(c));
     }
@@ -34677,6 +34717,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   /* Struct/Data value-== hook (after the class struct definitions). */
   if (g_cgp.gen_obj_valeq) emit_obj_valeq_dispatch(c, body);
   if (program_time_eq(c) >= 0) emit_time_user_eq(c, program_time_eq(c), body);
+  if (ostruct_base_class(c) >= 0) emit_ostruct_sub(c, body);
   /* Hash-key hooks (after the user #hash/#eql? definitions they call). */
   if (g_cgp.gen_obj_hashkey) emit_obj_hashkey_dispatch(c, body);
   emit_guarded_struct_hash(c, body);

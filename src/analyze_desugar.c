@@ -9902,7 +9902,7 @@ int desugar_called_class_lambda(Compiler *c) {
 /* ---- a def on a BasicObject.new ----
    `NONE = BasicObject.new; def NONE.inspect = "none"`: a singleton def needs a class of the program under the object
    (sg_single_new_write), and BasicObject is none, so the object is made of an empty class below it. The object answers
-   as before: such a class adds no method, and a BasicObject does not know its class. */
+   as before: such a class adds no method, and shows as BasicObject (comp_basic_standin). */
 static int bob_is_new(const NodeTable *nt, int v) {
   int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
   if (r < 0 || !nt_str(nt, v, "name") || !sp_streq(nt_str(nt, v, "name"), "new") || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
@@ -9943,6 +9943,7 @@ int desugar_basic_object_defs(Compiler *c) {
   nt_node_set_int(nt, cls, "node_line", nt_int(nt, first, "node_line", 0));
   nt_node_set_int(nt, cls, "node_file", nt_int(nt, first, "node_file", 0));
   nt_node_set_str(nt, cp, "name", blank);
+  nt_node_set_int(nt, cls, "basic_standin", 1);
   nt_node_set_str(nt, sup, "name", "BasicObject");
   nt_node_set_ref(nt, cls, "constant_path", cp);
   nt_node_set_ref(nt, cls, "superclass", sup);
@@ -11563,8 +11564,6 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
     if (bn && is_line_read(nm) && sp_streq(bn, "Kernel") && (argc > 0 || comp_gets_reads_last(c))) continue;
-    /* (nor Kernel.load of a value, which no program runs: it refused Marshal's) */
-    if (bn && sp_streq(nm, "load") && sp_streq(bn, "Kernel")) continue;
     /* (nor one the program gives that class method, where the dispatch runs the program's: a Class value's, Complex's
        makers by `extend`, and one whose arm would refuse the keywords) */
     int own_k = bn ? comp_builtin_class_named(c, bn) : -1;
@@ -18034,6 +18033,7 @@ static void dsn_memo_free(Compiler *c) {
   dsn_inames_free(c->dsn.bi, c->dsn.nbi);
   anh_free(&c->dsn.bi_seen); memset(&c->dsn.bi_seen, 0, sizeof c->dsn.bi_seen);
   c->dsn.bi = NULL; c->dsn.nbi = 0; c->dsn.bi_built = 0; c->dsn.nbi_held = 0;
+  free(c->dsn.cval); c->dsn.cval = NULL; c->dsn.ncval = 0;
   c->dsn.all = NULL; c->dsn.nall = 0; c->dsn.all_built = 0;
   c->dsn.all_any_keys = NULL; c->dsn.nall_any = 0;
   c->dsn.names = NULL; c->dsn.n = NULL; c->dsn.ncls = c->dsn.nscp = 0;
@@ -18104,6 +18104,7 @@ static int dsn_memo_kept(Compiler *c) {
    taken up when it still holds, and left for the next when it still does */
 static void dsn_memo_begin(Compiler *c) {
   if (!dsn_memo_kept(c)) dsn_memo_free(c);
+  free(c->dsn.cval); c->dsn.cval = NULL;   /* (which reads the nodes, that other passes changed) */
   c->dsn.on = 1;
 }
 static void dsn_memo_end(Compiler *c) {
@@ -19038,19 +19039,47 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
   return n;
 }
 
-/* The class methods a class value only the run knows may answer, `k.method(name)` on a parameter: those of every
-   class and module of the program, the ones the program spells as a literal where the name is not computed. */
-static void dsend_any_class_names(Compiler *c, int id, int arg, char ***names, int *n, int *cap, ANameHash *seen) {
+/* May the receiver recv hold the object of class or module k as a value? Not where the program only names k to call
+   it, define it or test against it (comp_class_may_be_value): the dispatch has no arm of its class methods then either
+   (cplan_target_reachable). Nor where k's object only comes of a run-time name that spells `class`: an arm of every
+   class method, for `o.send(n).send(m)` in a program that never spells it, costs C code at every such call. */
+static int dsend_holds_class(Compiler *c, int recv, int k) {
+  if (!c->dsn.cval) {
+    c->dsn.ncval = c->nclasses;
+    c->dsn.cval = sp_xmalloc((size_t)c->nclasses + 1);
+    for (int j = 0; j < c->nclasses; j++) c->dsn.cval[j] = comp_class_may_be_value(c, j) == 1;
+  }
+  return !c->classes[k].is_native_class && (k >= c->dsn.ncval || c->dsn.cval[k]) &&
+         !cls_fact_excludes_class_value(c, recv, k);
+}
+/* Per class, whether recv may hold its object or one that inherits its class methods; NULL for none. The caller frees
+   it. */
+static char *dsend_held_classes(Compiler *c, int recv) {
+  char *held = NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!dsend_holds_class(c, recv, k)) continue;
+    if (!held) held = sp_xcalloc((size_t)c->nclasses, 1);
+    for (int a = k, d = 0; a >= 0 && d < 64 && !held[a]; a = c->classes[a].parent, d++) held[a] = 1;
+  }
+  return held;
+}
+/* The class methods a class value only the run knows may answer, `k.method(name)` on a parameter: those of each class
+   and module `held` marks (NULL: of every one), the ones the program spells as a literal where the name is not
+   computed. */
+static void dsend_any_class_names(Compiler *c, int id, int arg, const char *held, char ***names, int *n, int *cap,
+                                  ANameHash *seen) {
   int computed = an_send_computes_name(c, id, arg), ncand = 0, ndef = 0;
   /* (its spelled names fill c->dsn.lits, which holds the candidates' own strings) */
   char **cand = computed ? NULL : dsend_candidates_ex(c, &ncand, &ndef);
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
-    if (!sc->name || !sc->is_cmethod || sc->class_id < 0 || name_is_synth_method(c, sc->name) ||
-        !dsend_method_name_shaped(sc->name) || (!computed && !anh_has(&c->dsn.lits, sc->name))) continue;
+    if (!sc->name || !sc->is_cmethod || sc->class_id < 0 || (held && !held[sc->class_id]) ||
+        name_is_synth_method(c, sc->name) || !dsend_method_name_shaped(sc->name) ||
+        (!computed && !anh_has(&c->dsn.lits, sc->name))) continue;
     dsend_add_name(names, n, cap, seen, sc->name);
   }
   for (int k = 0; k < c->nclasses; k++) {
+    if (held && !held[k]) continue;
     const ClassInfo *ki = &c->classes[k];
     for (int a = 0; a < ki->nsg_readers; a++)
       if (computed || anh_has(&c->dsn.lits, ki->sg_readers[a])) dsend_add_name(names, n, cap, seen, ki->sg_readers[a]);
@@ -20384,7 +20413,7 @@ static int dsend_line_listed(const char *list, const char *nm) {
 /* may the receiver recv hold a class object of the program's? */
 static int dsend_may_hold_class(Compiler *c, int recv) {
   for (int k = 0; k < c->nclasses; k++)
-    if (!c->classes[k].is_native_class && !cls_fact_excludes_class_value(c, recv, k)) return 1;
+    if (dsend_holds_class(c, recv, k)) return 1;
   return 0;
 }
 
@@ -20433,7 +20462,7 @@ static int dsend_splat_unfit(Compiler *c, int id, int cls, char **own, int n) {
   return 0;
 }
 /* Has some class a class method nm of its own? Asked of the classes once
-   for a name while the pass runs. */
+   for a name while the pass runs. (dsend_held_cmethod asks those `held` marks, dsend_held_classes) */
 static int dsend_cmethod_named(Compiler *c, int id, const char *nm) {
   dsn_memo_sync(c);
   if (anh_has(&c->dsn.cm_yes, nm)) return 1;
@@ -20442,6 +20471,12 @@ static int dsend_cmethod_named(Compiler *c, int id, const char *nm) {
   for (int j = 0; j < c->nclasses && !has; j++) has = call_target(c, id, j, nm, CT_OWN | CT_CMETHOD, NULL) >= 0;
   anh_add(has ? &c->dsn.cm_yes : &c->dsn.cm_no, sp_xstrdup(nm));
   return has;
+}
+static int dsend_held_cmethod(Compiler *c, int id, const char *held, const char *nm) {
+  if (!held || !dsend_cmethod_named(c, id, nm)) return 0;
+  for (int j = 0; j < c->nclasses; j++)
+    if (held[j] && call_target(c, id, j, nm, CT_OWN | CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
 }
 /* Does a class method of the program's not take a send's nrest arguments,
    where a builtin's method of its name does? The builtin's arm raises
@@ -20589,6 +20624,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int obj_recv = -1;       /* the class an object receiver is known to have */
     int builtin_recv = 0;   /* the arms are a builtin class's methods */
     int nprog = -1;         /* a boxed receiver's: how many of its arms the program names */
+    int npast = 0;          /* ...and how many of those, the last ones, are class methods past the candidates' cap */
     unsigned class_only = 0;   /* which of name, superclass and ancestors are a class value's arm only */
     int no_lit_relower = 0; /* a computed send whose arms do not depend on newly-spelled literals */
     /* A name that is not computed -- a variable, a parameter, a table read
@@ -20685,9 +20721,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           free(rn);
         }
       /* (a receiver that may be a class answers the class methods of the program) */
-      if (ty_is_untyped(rt) && dsend_may_hold_class(c, recv))
-        for (int k = 0; k < nlit; k++)
-          if (!anh_has(&answers, lits[k]) && dsend_cmethod_named(c, id, lits[k])) anh_add(&answers, sp_xstrdup(lits[k]));
+      char *hc = ty_is_untyped(rt) ? dsend_held_classes(c, recv) : NULL;
+      for (int k = 0; hc && k < nlit; k++)
+        if (!anh_has(&answers, lits[k]) && dsend_held_cmethod(c, id, hc, lits[k]))
+          anh_add(&answers, sp_xstrdup(lits[k]));
+      free(hc);
       for (int k = 0; k < nlit; k++)
         if (anh_has(&answers, lits[k]) || (all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];
       for (int k = 0; k < nlit && npick < 256; k++)
@@ -20751,13 +20789,16 @@ static int desugar_dynamic_send_inner(Compiler *c) {
            builtin answers: its arm would raise NoMethodError, as the
            dispatch's default does) */
         int rbound = !cls_fact_unbounded(c, recv);
-        int may_class = ncand > 256 && dsend_may_hold_class(c, recv);
+        char *hc = ncand > 256 ? dsend_held_classes(c, recv) : NULL;
         for (int k = 0; k < ncand; k++) {
           /* (past the cap, the class methods of the program a class value answers) */
-          if (k >= 256 && !(may_class && dsend_cmethod_named(c, id, cand[k]))) continue;
+          if (k >= 256 && !dsend_held_cmethod(c, id, hc, cand[k])) continue;
           if (rbound && !anh_has(&seen, cand[k]) && dsend_name_only_outside(c, id, recv, cand[k])) continue;
+          int before = nown;
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
+          if (k >= 256) npast += nown - before;
         }
+        free(hc);
         /* and the builtins' methods: a boxed value is an Integer or a String
            as often as an object of the program (`[1, "ab"].map(&name)`),
            and only the program's names were arms, so a computed `size`
@@ -20915,13 +20956,14 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           /* none of that shape: the dispatch keeps its arms and raises
              NoMethodError for the name, as CRuby does */
           if (kept > 0) {
-            int w = 0, wprog = 0;
+            int w = 0, wprog = 0, wpast = 0;
             for (int k = 0; k < nown; k++) {
-              if (dsend_name_fits(own[k], pre, suf)) { own[w++] = own[k]; if (k < nprog) wprog++; }
-              else free(own[k]);
+              if (!dsend_name_fits(own[k], pre, suf)) { free(own[k]); continue; }
+              own[w++] = own[k];
+              if (k < nprog) { wprog++; wpast += k >= nprog - npast; }
             }
             nown = w;
-            if (nprog >= 0) nprog = wprog;
+            if (nprog >= 0) { nprog = wprog; npast = wpast; }
             shaped = 1;
           }
           /* a class's arms are the program's `def self.`s alone, so a
@@ -20981,8 +21023,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       /* A boxed receiver's builtin names come after the program's: past
          their cap they go, and the send dispatches over what it did before
-         they were arms rather than not at all. */
-      if (nown > DSEND_BUILTIN_ARM_CAP && nprog >= 0) { for (int k = nprog; k < nown; k++) free(own[k]); nown = nprog; }
+         they were arms rather than not at all. (The class methods past the
+         candidates' cap do not count: a class value's names take no arm of
+         an Array's or a String's away.) */
+      if (nown - npast > DSEND_BUILTIN_ARM_CAP && nprog >= 0) {
+        for (int k = nprog; k < nown; k++) free(own[k]);
+        nown = nprog;
+      }
       /* The program's own names are all arms, however many there are: a
          program with thousands of method names (an app's classes and its
          tests built as one, a class past 4096 methods) is no reason to
@@ -21648,12 +21695,14 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     char **own = NULL;
     int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : any_class ? 0 : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
     /* (not in a stub C asks through: its Method answers its arity, and every class method an arm is a wrapper each) */
-    if (any_class || (rt == TY_POLY && !cext_stub_call(c, id) && dsend_may_hold_class(c, recv))) {
+    char *held = any_class || (rt == TY_POLY && !cext_stub_call(c, id)) ? dsend_held_classes(c, recv) : NULL;
+    if (any_class || held) {
       int cap = nown, ac; const int *av = nt_call_args(nt, id, &ac);
       ANameHash seen; memset(&seen, 0, sizeof seen);
       for (int k = 0; k < nown; k++) anh_add(&seen, own[k]);
-      dsend_any_class_names(c, id, av[0], &own, &nown, &cap, &seen);
+      dsend_any_class_names(c, id, av[0], held, &own, &nown, &cap, &seen);
       anh_free(&seen);
+      free(held);
       if (any_class && nown == 0) { free(own); continue; }
     }
     /* a boxed receiver may be a String or an Array as well as an object of the program: a builtin's method the
@@ -68245,6 +68294,7 @@ static int mo_builtin_else(Compiler *c, NodeTable *nt, int d, const char *g, con
 }
 
 static int mo_params_sig(const NodeTable *nt, int def, char *out, size_t cap);
+static int bce_def_of_stmt(const NodeTable *nt, int st);
 /* In a program that opens Proc, mark the calls it writes under a name that runs a Proc (`x.call(1)`, `x.()`): those
    reach a method the program gives Proc, and the calls a pass makes later run the Proc itself ("wr_call"). */
 void mark_written_proc_calls(Compiler *c) {
@@ -68272,7 +68322,8 @@ int desugar_builtin_reopen_methods(Compiler *c) {
   /* a name two of these classes add becomes one Object method, a branch per
      class: a second `def` on Object replaced the first class's method */
   int nmv = 0, cmv = 0;
-  struct { const char *name; int def, head, tail; char sig[512]; } *mv = NULL;
+  /* (priv: Object's body, where it holds `private def`) */
+  struct { const char *name; int def, head, tail, priv; char sig[512]; } *mv = NULL;
   for (int m = 0; m < n0; m++) {
     if (!class_def_is_class(nt, m)) continue;
     int cp = nt_ref(nt, m, "constant_path");
@@ -68295,7 +68346,12 @@ int desugar_builtin_reopen_methods(Compiler *c) {
     for (int k = 0; k < bn; k++)
       if (nt_kind(nt, bs[k]) != NK_DefNode) mo_take_cond_arms(nt, n0, bs[k], &arms, &narms, &carms, &bro_serial);
     for (int k = 0; k < bn + narms; k++) {
-      int d = k < bn ? bs[k] : arms[k - bn];
+      int d = k < bn ? bs[k] : arms[k - bn], word = -1;
+      /* (`private def m`: the def moves, and is private in Object too) */
+      if (k < bn && nt_kind(nt, d) == NK_CallNode && bce_def_of_stmt(nt, d) >= 0) {
+        word = d;
+        d = bce_def_of_stmt(nt, d);
+      }
       int sure = first && body_ok;
       if (k < bn && body_ok) body_ok = mo_inert_body_stmt(nt, d, hooks);
       if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) { keep[nk++] = d; continue; }
@@ -68322,7 +68378,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
          in a fresh `class Object` at the top level */
       const char *mname = nt_str(nt, d, "name");
       /* Object's own method of the name would be replaced: left as it was */
-      if (!mname || mo_object_defines(nt, n0, mname)) { keep[nk++] = d; continue; }
+      if (!mname || mo_object_defines(nt, n0, mname)) { keep[nk++] = word >= 0 ? word : d; continue; }
       char dsig[512];
       int prev = -1;
       int sig_ok = mo_params_sig(nt, d, dsig, sizeof dsig);
@@ -68398,11 +68454,12 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       nt_node_set_ref(nt, ifn, "statements", st);
       int els = fwd_new_node_like(nt, d, "ElseNode");
       int est = fwd_new_node_like(nt, d, "StatementsNode");
-      int rc, bel = cmark && prev < 0 ? mo_builtin_else(c, nt, d, g, mname) : -1, last = ifn;
+      int rc, bel = cmark ? mo_builtin_else(c, nt, d, g, mname) : -1, bif = -1, last = ifn;
       /* (a def under a condition of a builtin's name: the builtin's method, for a value of the class alone. A
          later def's branch goes in front of it, ahead of the earlier ones) */
       if (bel >= 0) {
-        int bif = fwd_new_node_like(nt, d, "IfNode"), bst = fwd_new_node_like(nt, d, "StatementsNode");
+        int bst = fwd_new_node_like(nt, d, "StatementsNode");
+        bif = fwd_new_node_like(nt, d, "IfNode");
         nt_node_set_arr(nt, bst, "body", &bel, 1);
         nt_node_set_ref(nt, bif, "predicate", mo_guard_pred(nt, d, g));
         nt_node_set_ref(nt, bif, "statements", bst);
@@ -68429,6 +68486,11 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       nt_node_set_ref(nt, els, "statements", est);
       nt_node_set_ref(nt, last, "subsequent", els);
       if (prev >= 0) {
+        /* (private in one class and public in another: public, as one method has one visibility) */
+        if (word < 0 && mv[prev].priv >= 0) {
+          nt_node_set_arr(nt, mv[prev].priv, "body", &mv[prev].def, 1);
+          mv[prev].priv = -1;
+        }
         if (same >= 0) {
           nt_node_set_ref(nt, same, "statements", st);
           if (alone) {
@@ -68440,6 +68502,12 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         }
         /* (a def under a condition answers ahead of the ones before it once its branch ran: the first branch) */
         if (cmark) {
+          /* (the builtin's method of this class goes behind them, ahead of the raise) */
+          if (bif >= 0) {
+            nt_node_set_ref(nt, bif, "subsequent", nt_ref(nt, mv[prev].tail, "subsequent"));
+            nt_node_set_ref(nt, mv[prev].tail, "subsequent", bif);
+            mv[prev].tail = bif;
+          }
           nt_node_set_ref(nt, ifn, "subsequent", mv[prev].head);
           int hb = fwd_new_node_like(nt, d, "StatementsNode");
           nt_node_set_arr(nt, hb, "body", &ifn, 1);
@@ -68467,7 +68535,8 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       nt_node_set_str(nt, ocp, "name", "Object");
       nt_node_set_ref(nt, oc, "constant_path", ocp);
       int ob = fwd_new_node_like(nt, d, "StatementsNode");
-      nt_node_set_arr(nt, ob, "body", &d, 1);
+      nt_node_set_arr(nt, ob, "body", word >= 0 ? &word : &d, 1);
+      mv[nmv - 1].priv = word >= 0 ? ob : -1;
       nt_node_set_ref(nt, oc, "body", ob);
       /* before the program's own statements, as the class body would be */
       int rn = 0; const int *rs = nt_arr(nt, rst, "body", &rn);
@@ -76495,11 +76564,70 @@ static int bce_def_of_stmt(const NodeTable *nt, int st) {
   int an = 0; const int *av = nm && visibility_of_name(nm) ? nt_call_args(nt, st, &an) : NULL;
   return an == 1 && nt_kind(nt, av[0]) == NK_DefNode && nt_ref(nt, av[0], "receiver") < 0 ? av[0] : -1;
 }
+/* May def d (statement st) of guard class g wait for its class_eval to run, every call until then reaching what g had?
+   A name new to g may, and one whose builtin method takes the def's own parameters exactly. Of Object's and Kernel's
+   names, those that have a super to reach and no reader that goes past a program's method. */
+static int bce_def_may_wait(const NodeTable *nt, const char *g, int st, int d) {
+  static const char *const root_ok[] = { "to_s", "inspect", "==", "hash", NULL };
+  /* (a Proc is run and composed without asking for a method) */
+  static const char *const past[] = { "call", "yield", "[]", "<<", ">>", "curry", NULL };
+  const char *nm = nt_str(nt, d, "name"), *le, *he;
+  int lo = -1, hi = -1, root = is_object_method_name(nm);
+  if (!root && !builtin_owns_instance_method(g, nm) && !builtin_answers_ahead_of(g, nm, "Object")) return 1;
+  if (st != d || (root && !name_in_list(root_ok, nm)) || name_in_list(past, nm)) return 0;
+  return builtin_class_arity_spec(g, nm, &lo, &hi, &le, &he) && lo == hi && lo == mo_required_count(nt, d);
+}
+/* Does a reopening among the statements give guard class g a method of def d's name, whose later run would replace d,
+   or another guard class one of other parameters? (The two are branches of one method of Object's, tried in the order
+   of the source and with one list: desugar_builtin_reopen_methods.) */
+static int bce_guard_def_clash(const NodeTable *nt, const int *stmts, int n, const char *g, int d) {
+  char sig[512], other[512];
+  int ok = mo_params_sig(nt, d, sig, sizeof sig);
+  for (int i = 0; i < n; i++) {
+    int cp = nt_kind(nt, stmts[i]) == NK_ClassNode ? nt_ref(nt, stmts[i], "constant_path") : -1, bn = 0;
+    if (cp < 0 || !nt_str(nt, cp, "name") || !mo_guard_class(nt_str(nt, cp, "name"))) continue;
+    int body = nt_ref(nt, stmts[i], "body");
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++) {
+      int e = bce_def_of_stmt(nt, b[j]);
+      if (e < 0 || e == d || nt_ref(nt, e, "receiver") >= 0 ||
+          !sp_streq(nt_str(nt, e, "name"), nt_str(nt, d, "name"))) continue;
+      if (sp_streq(nt_str(nt, cp, "name"), g) || !ok || !mo_params_sig(nt, e, other, sizeof other) ||
+          strcmp(sig, other)) return 1;
+    }
+  }
+  return 0;
+}
+/* Is nm a method that instances of the builtin exception class k, or of one below it, have without the program? */
+static int bce_exc_has(const char *k, const char *nm) {
+  return is_object_method_name(nm) || is_gated_exception_accessor(nm) || builtin_owns_instance_method(k, nm) ||
+         builtin_answers_ahead_of(k, nm, "Object");
+}
+/* May def d (statement st) of the builtin exception class k, over a method k has, wait for its class_eval to run? As
+   `if mark then body else super end` in k's reopening: a def without parameters, of a name whose super reaches the
+   builtin's text, where no other def gives k the name. */
+static int bce_exc_def_may_wait(const NodeTable *nt, const int *par, int n0, const char *k, int st, int d) {
+  const char *nm = nt_str(nt, d, "name");
+  if (st != d || nt_ref(nt, d, "parameters") >= 0 ||
+      !(sp_streq(nm, "message") || sp_streq(nm, "to_s"))) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, e) {
+    if (e == d || e >= n0 || nt_ref(nt, e, "receiver") >= 0 || !sp_streq(nt_str(nt, e, "name"), nm)) continue;
+    for (int p = par[e]; p >= 0; p = par[p]) {
+      int cp = nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "constant_path")
+             : nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "block") >= 0 ? nt_ref(nt, p, "receiver") : -1;
+      if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) continue;
+      if (sp_streq(nt_str(nt, cp, "name"), k)) return 0;
+      break;
+    }
+  }
+  return 1;
+}
 /* `Rational.class_eval do def m ... end; def self.k ... end end` in a method body, on a class whose reopened instance
    methods become Object's (mo_guard_class): each def goes to the reopening returned, with a mark that the call's place
    sets when it runs, as the place of a def under a condition does (mo_take_cond_arms). The class's own methods stay in
-   the call. */
-static int bce_guard_class_defs(Compiler *c, int st, int recv, int body) {
+   the call. For an exception class (exc) the defs over a method it has go there, each with the test and its super; its
+   other defs stay, to be placed at the call. */
+static int bce_guard_class_defs(Compiler *c, int st, int recv, int body, int exc) {
   static int serial;
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0; const int *src = nt_arr(nt, body, "body", &n);
@@ -76508,15 +76636,35 @@ static int bce_guard_class_defs(Compiler *c, int st, int recv, int body) {
   memcpy(b0, src, sizeof(int) * (size_t)n);
   moved[nm++] = fwd_new_node_like(nt, st, "NilNode");   /* (the class stays the program's reopening without its defs) */
   for (int i = 0; i < n; i++) {
-    if (nt_ref(nt, b0[i], "receiver") >= 0) { stay[ns++] = b0[i]; continue; }
+    int d = bce_def_of_stmt(nt, b0[i]);
+    if (nt_ref(nt, d, "receiver") >= 0 || (exc && !bce_exc_has(nt_str(nt, recv, "name"), nt_str(nt, d, "name")))) {
+      stay[ns++] = b0[i];
+      continue;
+    }
     char mark[48];
     snprintf(mark, sizeof mark, "$__spinel_bce%d", ++serial);
-    nt_node_set_str(nt, b0[i], "mo_cond_mark", mark);
+    if (exc) {
+      int ifn = fwd_new_node_like(nt, d, "IfNode"), els = fwd_new_node_like(nt, d, "ElseNode");
+      int ran = fwd_new_node_like(nt, d, "GlobalVariableReadNode");
+      int sup = fwd_new_node_like(nt, d, "ForwardingSuperNode");
+      int was = nt_ref(nt, d, "body");
+      nt_node_set_str(nt, ran, "name", mark);
+      nt_node_set_ref(nt, ifn, "predicate", ran);
+      if (was < 0 || nt_kind(nt, was) != NK_StatementsNode) {
+        if (was < 0) was = fwd_new_node_like(nt, d, "NilNode");
+        was = ast_stmts(nt, &was, 1);
+      }
+      nt_node_set_ref(nt, ifn, "statements", was);
+      nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &sup, 1));
+      nt_node_set_ref(nt, ifn, "subsequent", els);
+      nt_node_set_ref(nt, d, "body", ast_stmts(nt, &ifn, 1));
+    }
+    else nt_node_set_str(nt, d, "mo_cond_mark", mark);
     moved[nm++] = b0[i];
-    int wk = fwd_new_node_like(nt, b0[i], "GlobalVariableWriteNode");
+    int wk = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
     nt_node_set_str(nt, wk, "name", mark);
     nt_node_set_int(nt, wk, "disp_made", 1);
-    nt_node_set_ref(nt, wk, "value", fwd_new_node_like(nt, b0[i], "TrueNode"));
+    nt_node_set_ref(nt, wk, "value", fwd_new_node_like(nt, d, "TrueNode"));
     run[nr++] = wk;
   }
   int mb = fwd_new_node_like(nt, st, "StatementsNode");
@@ -76524,7 +76672,7 @@ static int bce_guard_class_defs(Compiler *c, int st, int recv, int body) {
   int rn = bce_reopening(nt, st, recv, 0, mb);
   if (nr) {
     int sym = fwd_new_node_like(nt, st, "SymbolNode"), list = fwd_new_node_like(nt, st, "StatementsNode");
-    nt_node_set_str(nt, sym, "value", nt_str(nt, b0[n - 1], "name"));
+    nt_node_set_str(nt, sym, "value", nt_str(nt, bce_def_of_stmt(nt, b0[n - 1]), "name"));
     int out = fwd_new_node_like(nt, st, "ParenthesesNode");
     if (ns) {   /* K.class_eval do def self.k ... end end, as it was, at out's place in the table */
       nt_node_set_arr(nt, body, "body", stay, ns);
@@ -76536,9 +76684,26 @@ static int bce_guard_class_defs(Compiler *c, int st, int recv, int body) {
     comp_grow_node_arrays(c);
     elab_swap_nodes(c, st, out);
     if (!ns) nt_node_reset(nt, out, "NilNode");
+    else if (exc) nt_node_set_int(nt, out, "bce_in_def", 1);
   }
   free(b0); free(moved); free(stay); free(run);
   return rn;
+}
+/* The class_eval st, in a method body, whose defs cannot wait for it, raises NoMethodError where it runs. (Left as the
+   call it is, a reopening made for another call would place its defs from the start: class_eval_reopen_class.) An
+   exception class the program reopens itself (g NULL) keeps that. */
+static void bce_refuse_call(Compiler *c, int st, int n0, const char *g, const char *k) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!g) NT_FOREACH_KIND(nt, NK_ClassNode, e)
+    if (e < n0 && sp_streq(nt_str(nt, nt_ref(nt, e, "constant_path"), "name"), k)) return;
+  const char *nm = nt_str(nt, st, "name");
+  char msg[300];
+  snprintf(msg, sizeof msg, "undefined method '%s' for class %s", nm, k);
+  int to = nt_clone_subtree(nt, nt_ref(nt, st, "receiver"));
+  int r = disp_raise_parts(c, nm, nt_new_frozen_str_like(nt, st, msg), to, -1, 0, 0);
+  if (r < 0) return;
+  comp_grow_node_arrays(c);
+  elab_swap_nodes(c, st, r);
 }
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -76594,19 +76759,34 @@ int desugar_builtin_class_eval(Compiler *c) {
         /* ...but one of defs alone in a method body stays where it runs, as on a class of the program's
            (class_eval_reopen_class), which places each def at the call: the reopening taken to the start is an empty
            one, for the builtin's class */
-        int defs_only = in_def, words = 0;
+        int defs_only = in_def;
         for (int i = 0; i < bn2 && defs_only; i++) {
           int d = bce_def_of_stmt(nt, bb2[i]), rv = d >= 0 ? nt_ref(nt, d, "receiver") : -1;
           defs_only = d >= 0 && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode);
-          words |= d != bb2[i];
         }
-        if ((exc || last != bb2[bn2 - 1]) && !defs_only) continue;
+        const char *g = mo_guard_class(nt_str(nt, recv, "name")), *k = nt_str(nt, recv, "name");
+        if ((exc || last != bb2[bn2 - 1]) && !defs_only) {
+          if (exc) { bce_refuse_call(c, st, n0, g, k); changed = 1; }
+          continue;
+        }
         if (defs_only) {
           for (int i = 0; i < bn2; i++)
             if (nt_ref(nt, bb2[i], "receiver") >= 0)
               nt_node_set_int(nt, bb2[i], "bce_class_self", 1);
-          if (!exc && !words && mo_guard_class(nt_str(nt, recv, "name"))) {
-            int rg = bce_guard_class_defs(c, st, recv, body);
+          int over = g != NULL;
+          for (int i = 0; i < bn2 && ok && (g || exc); i++) {
+            int d = bce_def_of_stmt(nt, bb2[i]);
+            if (nt_ref(nt, d, "receiver") >= 0) continue;
+            if (g) ok = bce_def_may_wait(nt, g, bb2[i], d) && !bce_guard_def_clash(nt, bb, bn, g, d) &&
+                        !bce_guard_def_clash(nt, hoist, nh, g, d);
+            else if (bce_exc_has(k, nt_str(nt, d, "name"))) {
+              over = 1;
+              ok = bce_exc_def_may_wait(nt, par, n0, k, bb2[i], d);
+            }
+          }
+          if (!ok) { bce_refuse_call(c, st, n0, g, k); changed = 1; continue; }
+          if (over) {
+            int rg = bce_guard_class_defs(c, st, recv, body, exc);
             if (rg >= 0) { hoist[nh++] = rg; changed = 1; }
             continue;
           }

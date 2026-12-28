@@ -29044,7 +29044,7 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
     snprintf(msg, sizeof msg, "%s '%s'%s for ", what, name, verb);
     return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
   }
-  else if (nd || (mod && !sg) || comp_class_anonymous(c, cls)) {
+  else if (nd || (mod && !sg) || comp_class_anonymous(c, cls) || is_builtin_exception_name(c->classes[cls].name)) {
     snprintf(msg, sizeof msg, "%s '%s'%s for %s", what, name, verb, sg ? "class " : "an instance of ");
     return disp_raise_no_method_self(c, name, msg, !sg, ar, vcall);
   }
@@ -29312,7 +29312,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
        (!sg && (removed || vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1])) && !builtin_object_method_known(name) &&
-        !builtin_instance_name_known(name)) ||
+        (!builtin_instance_name_known(name) || (rcls >= 0 && builtin_exception_lacks(cu_class_root(c, rcls), name)))) ||
        /* (Object's chain, a top-level def's where a mixin of Object has the name too (ct_top_chain), for a name no
           builtin answers: past its versions, what main's chain finds, none) */
        (!sg && rcls >= 0 && rcls == comp_core_class(c, CORE_OBJECT) && !builtin_object_method_known(name) &&

@@ -1,0 +1,147 @@
+"1/2"
+"(?-mix:a)"
+"3+4i"
+"#<Proc:0x"
+"(1/2)"
+"/a/"
+"(3+4i)"
+"#<Proc:0x"
+(1/2)
+5.0
+1
+0.5
+true
+false
+true
+undefined method 'tag'
+undefined method 'tag'
+undefined method 'twice'
+1
+"a"
+-1
+[(2/1), (1/2)]
+3
+4
+"1/2"
+"(1/2)"
+"1/2"
+"[(1/2)]"
+false
+true
+undefined method 'tag'
+"(?-mix:a)"
+"/a/"
+"(?-mix:a)"
+"[/a/]"
+false
+true
+undefined method 'tag'
+"3+4i"
+"(3+4i)"
+"3+4i"
+"[(3+4i)]"
+false
+true
+undefined method 'tag'
+"#<Proc:0x"
+"#<Proc:0x"
+"#<Proc:0x"
+"[#<Proc:0"
+false
+true
+undefined method 'tag'
+"5"
+"5"
+"5"
+"[5]"
+false
+true
+undefined method 'tag'
+"s"
+"\"s\""
+"s"
+"[\"s\"]"
+false
+true
+undefined method 'tag'
+:foo
+(1/2)
+/a/
+false
+false
+false
+true
+--
+"R"
+"X"
+"C"
+"P"
+"RI"
+"XI"
+"(3+4i)"
+"#<Proc:0x"
+"ra"
+"ca"
+77
+77
+"eqr"
+true
+true
+"T1ps"
+:px
+[1, :pp]
+1
+"a"
+-1
+[RI, RI]
+3
+4
+"R"
+"RI"
+"R"
+"[RI]"
+"eqr"
+"eqr"
+"T1ps"
+"X"
+"XI"
+"X"
+"[XI]"
+true
+true
+:px
+"C"
+"(3+4i)"
+"C"
+"[(3+4i)]"
+false
+true
+undefined method 'tag'
+"P"
+"#<Proc:0x"
+"P"
+"[#<Proc:0"
+false
+true
+undefined method 'tag'
+"5"
+"5"
+"5"
+"[5]"
+false
+true
+undefined method 'tag'
+"s"
+"\"s\""
+"s"
+"[\"s\"]"
+false
+true
+undefined method 'tag'
+:foo
+RI
+XI
+true
+true
+false
+true
