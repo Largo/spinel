@@ -2122,6 +2122,7 @@ typedef struct {
   jmp_buf recover;     /* per-unit recovery point, armed by the driver */
   int armed;           /* nonzero while a recovery point is live */
   int quiet;           /* record a refusal without printing it (codegen.c decides) */
+  int hush;            /* a deferred refusal here is neither printed nor counted (defer_mark) */
   int probe;           /* silent emittability probe (drop a dynamic-send arm) */
   int deferred_diags;  /* the refusals a deferral took (codegen_util.c) */
   int stmt_deferrals;  /* refusals emit_stmt_or_defer turned into a raise in place */
@@ -2129,7 +2130,7 @@ typedef struct {
 extern CgUnsupState g_unsup;
 int defer_refusals(void);
 void unsupported_feature_in_place(Compiler *c, int id, const char *msg);   /* a deferred refusal its emitter raises (codegen_util.c) */
-/* ...for one node: the switch, or its file's `# spinel: defer-refusals` */
+/* ...for one node: 1 the switch, or its file's `# spinel: defer-refusals`; 2 a copy only a Bignum arm runs */
 int defer_refusals_at(const Compiler *c, int node);
 int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
 /* the refusal of a define_method in a method's body handed a parameter of
@@ -2972,6 +2973,7 @@ void emit_ds_param_extract(Compiler *c, Scope *m, int i, int ds_hash_tmp,
 int is_arith_op(const char *op);
 int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
+void mark_bignum_arm_copies(Compiler *c);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
@@ -4135,8 +4137,9 @@ extern CgConvState g_conv;
 /* What a refusal deferred under --defer-refusals rolls back: the text
    written since defer_mark, g_pre's, the conversion hold, the unit state.
    The caller arms g_unsup_recover with its own setjmp in between. */
-typedef struct { jmp_buf outer; Buf *b; size_t len; Buf *pre; size_t pre_len; ConvHold *hold; EmitUnitState *state; int ndiag0; } DeferMark;
-void defer_mark(Compiler *c, DeferMark *m, Buf *b);
+typedef struct { jmp_buf outer; Buf *b; size_t len; Buf *pre; size_t pre_len; ConvHold *hold; EmitUnitState *state;
+               int ndiag0, hush; } DeferMark;
+void defer_mark(Compiler *c, DeferMark *m, Buf *b, int st);
 void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz);
 void defer_done(Compiler *c, DeferMark *m);
 /* an arm emitted under a silent probe (codegen_call.c) */

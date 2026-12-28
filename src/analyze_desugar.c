@@ -13624,6 +13624,11 @@ typedef struct {
   ANameIndex const_set_names;
   int has_dyn_const_set;
   int removes;              /* 1: the program names no remove_const, 2: it does (0: not asked yet) */
+  /* engine_loads_ensure: the loads of file f are loads[load_at[f] .. load_at[f + 1]) */
+  int *loads, *load_at, load_files;
+  unsigned load_gen;
+  SpStrSet headers;         /* fixed_headers_ensure: the paths the program's class and module headers open */
+  SpStrIntMap header_leaves;   /* ...and how many of them end in a name */
 } EngineAbsIx;
 
 static void engine_abs_ix_free(EngineAbsIx *ix) {
@@ -13636,7 +13641,32 @@ static void engine_abs_ix_free(EngineAbsIx *ix) {
   ani_free(&ix->const_set_names);
   free(ix->const_set_calls);
   free(ix->opaque_mix_calls);
+  free(ix->loads);
+  free(ix->load_at);
+  sp_strset_free_owned(&ix->headers);
+  sp_strint_free_owned(&ix->header_leaves);
   memset(ix, 0, sizeof *ix);
+}
+
+/* The load statements, by the file each one names */
+static void engine_loads_ensure(NodeTable *nt, EngineAbsIx *ix) {
+  if (ix->load_at && ix->load_gen == nt_kind_gen(nt, NK_LoadNode)) return;
+  free(ix->loads);
+  free(ix->load_at);
+  ix->load_gen = nt_kind_gen(nt, NK_LoadNode);
+  int nr = ix->load_files = nt_nroots(nt), n = 0;
+  int *at = ix->load_at = sp_xcalloc((size_t)nr + 1, sizeof(int));
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int f = nt_int(nt, ld, "target_file", -1);
+    if (f >= 0 && f < nr) { at[f]++; n++; }
+  }
+  /* (the end of each file's; the fill below takes it to the start) */
+  for (int f = 0, sum = 0; f <= nr; f++) sum = at[f] += sum;
+  ix->loads = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int f = nt_int(nt, ld, "target_file", -1);
+    if (f >= 0 && f < nr) ix->loads[--at[f]] = ld;
+  }
 }
 
 static int engine_const_may_alias(NodeTable *nt, const char *name, const EngineAbsIx *ix) {
@@ -14293,38 +14323,57 @@ static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const cha
 }
 
 /* Does the load of the program run statement `id` before node `at`, whatever the run decides: is it one of a file's own or
-   of a class or module body there, no condition or method around it, and the file main's or one such a statement loads? A
-   method body stands where its def does (elab_order), a file where each of its loads does. */
-static int engine_order_before(Compiler *c, int id, int at, int depth) {
+   of a class or module body there, no condition or method around it, and the file main's or one such a statement loads?
+   A method body stands where its def does (elab_order), a file where each of its loads does. Both questions go from
+   file to file along the loads and ask each file once. */
+static int engine_order_before(Compiler *c, int id, int at, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int o = elab_order(c, id, at), root = at, sites = 0;
-  if (o != PROG_UNKNOWN || depth > 8) return o == PROG_BEFORE;
-  const int *par = nt_parents(nt);
-  while (par[root] >= 0) root = par[root];
-  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
-    int f = nt_int(nt, ld, "target_file", -1);
-    if (f < 0 || f >= nt_nroots(nt) || nt_root(nt, f) != root) continue;
-    if (!engine_order_before(c, id, ld, depth + 1)) return 0;
-    sites++;
+  int o = elab_order(c, id, at), f, rank, n = 0, yes = 0, no = 0;
+  if (o != PROG_UNKNOWN) return o == PROG_BEFORE;
+  engine_loads_ensure(nt, ix);
+  int nr = ix->load_files, *files = sp_xmalloc(sizeof(int) * (size_t)(nr + 1));
+  unsigned char *asked = sp_xcalloc((size_t)nr + 1, 1);
+  elab_top_place(c, at, &f, &rank);
+  if (f > 0) { asked[f] = 1; files[n++] = f; }
+  for (int i = 0; i < n && !no; i++) {
+    no = ix->load_at[files[i]] == ix->load_at[files[i] + 1];
+    for (int k = ix->load_at[files[i]]; k < ix->load_at[files[i] + 1] && !no; k++) {
+      o = elab_order(c, id, ix->loads[k]);
+      if (o == PROG_BEFORE) { yes = 1; continue; }
+      elab_top_place(c, ix->loads[k], &f, &rank);
+      no = o != PROG_UNKNOWN || f <= 0;
+      if (!no && !asked[f]) { asked[f] = 1; files[n++] = f; }
+    }
   }
-  return sites > 0;
+  free(files);
+  free(asked);
+  return yes && !no;
 }
-static int engine_surely_ran(Compiler *c, int id, int at, int depth) {
+static int engine_surely_ran(Compiler *c, int id, int at, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const int *par = nt_parents(nt);
-  int root = id;
-  for (int p = par[id]; p >= 0; root = p, p = par[p]) {
-    NodeKind k = nt_kind(nt, p);
-    if (k != NK_StatementsNode && k != NK_ProgramNode && !nt_is_class_or_mod_kind(k) &&
-        !(nt_kind(nt, root) == NK_LoadNode && k == NK_CallNode)) return 0;
+  engine_loads_ensure(nt, ix);
+  /* the statements whose run runs `id`, and the first of them in the main file */
+  int nr = ix->load_files, *st = sp_xmalloc(sizeof(int) * (size_t)(ix->load_at[nr] + 1)), n = 0, first = -1;
+  unsigned char *asked = sp_xcalloc((size_t)nr + 1, 1);
+  st[n++] = id;
+  for (int i = 0; i < n; i++) {
+    int root = st[i], plain = 1, f, rank;
+    for (int p = par[root]; p >= 0 && plain; root = p, p = par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      plain = k == NK_StatementsNode || k == NK_ProgramNode || nt_is_class_or_mod_kind(k) ||
+              (nt_kind(nt, root) == NK_LoadNode && k == NK_CallNode);
+    }
+    if (!plain || nt_kind(nt, root) != NK_ProgramNode || elab_order(c, st[i], at) == PROG_AFTER) continue;
+    elab_top_place(c, st[i], &f, &rank);
+    if (f == 0 && (first < 0 || elab_order(c, st[i], first) == PROG_BEFORE)) first = st[i];
+    if (f <= 0 || asked[f]) continue;
+    asked[f] = 1;
+    for (int k = ix->load_at[f]; k < ix->load_at[f + 1]; k++) st[n++] = ix->loads[k];
   }
-  if (depth > 8 || nt_kind(nt, root) != NK_ProgramNode || elab_order(c, id, at) == PROG_AFTER) return 0;
-  if (nt_root(nt, 0) == root) return engine_order_before(c, id, at, 0);
-  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
-    int f = nt_int(nt, ld, "target_file", -1);
-    if (f > 0 && f < nt_nroots(nt) && nt_root(nt, f) == root && engine_surely_ran(c, ld, at, depth + 1)) return 1;
-  }
-  return 0;
+  free(st);
+  free(asked);
+  return first >= 0 && engine_order_before(c, first, at, ix);
 }
 /* Is every load of the file `id` stands in one a method makes (a file loaded late, if at all)? */
 static int engine_late_file(NodeTable *nt, int id) {
@@ -14342,16 +14391,16 @@ static int engine_late_file(NodeTable *nt, int id) {
 }
 /* Does class or module header `q` run in the requires the program starts with, ahead of any other statement of the main
    file? A method that loads the file `at` stands in is taken not to run in them. */
-static int engine_header_starts(Compiler *c, int q, int at) {
+static int engine_header_starts(Compiler *c, int q, int at, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n = 0, st = prog_root_stmts(c, 0);
+  int n = 0, i = 0, st = prog_root_stmts(c, 0);
   const int *body = st >= 0 && engine_late_file(nt, at) ? nt_arr(nt, st, "body", &n) : NULL;
-  for (int i = 0; i < n; i++) {
-    if (engine_surely_ran(c, q, body[i], 0)) return 1;
+  for (; i < n - 1; i++) {
     NodeKind k = nt_kind(nt, body[i]);
-    if (k != NK_LoadNode && !(k == NK_CallNode && nt_ref(nt, body[i], "receiver") < 0 && is_require_name(nt_str(nt, body[i], "name")))) return 0;
+    if (k != NK_LoadNode && !(k == NK_CallNode && nt_ref(nt, body[i], "receiver") < 0 &&
+                              is_require_name(nt_str(nt, body[i], "name")))) break;
   }
-  return 0;
+  return i < n && engine_surely_ran(c, q, body[i], ix);
 }
 /* May the program take constant `leaf` away: a remove_const, called or sent, of that name or of one only the run knows? */
 static int engine_const_may_go(NodeTable *nt, const char *leaf) {
@@ -14379,7 +14428,7 @@ static int engine_only_top(NodeTable *nt, const char *name, const EngineAbsIx *i
 }
 /* `K = other unless defined?(::A::K)` (or a class there) after a class, module or constant K that A's own body gives it in
    every run: the constant is there, and the guarded one would be a second K nothing makes. */
-static int engine_const_there(Compiler *c, int e, int path, int in, const EngineAbsIx *ix) {
+static int engine_const_there(Compiler *c, int e, int path, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *leaf = nt_str(nt, path, "name");
   const int *par = nt_parents(nt);
@@ -14396,7 +14445,7 @@ static int engine_const_there(Compiler *c, int e, int path, int in, const Engine
       if (top != (v < 0) || (top && !anchored && engine_lexically_nested(nt, e) && !engine_only_top(nt, nt_str(nt, cp, "name"), ix))) break;
       if (top) v = -2;
     }
-    if (v != -2 || (!engine_surely_ran(c, q, in, 0) && !engine_header_starts(c, q, in))) continue;
+    if (v != -2 || (!engine_surely_ran(c, q, in, ix) && !engine_header_starts(c, q, in, ix))) continue;
     return !engine_const_may_go(nt, leaf);
   }
   return 0;
@@ -16917,12 +16966,17 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
    guards with its answer, so the method's fixed answer folds the guards as the question written there would. Only a
    class method without parameters whose body is one expression these constants fix (pre_nt_eval), and which has no other
    version on the class it is called on. */
-typedef struct { const char *name; char *path; int def, sound; Mv v; } FixedDef;   /* sound: 0 not asked, 1 yes, -1 no */
+typedef struct {
+  const char *name; char *path; int def; Mv v;
+  signed char sound;   /* fixed_def_sound: 0 not asked, 1 yes, -1 no */
+  unsigned char hidden, late;   /* under a visibility word of its `class << self`; its answer rests on a late one */
+} FixedDef;
 typedef struct FixedDefs {
   Compiler *c;
   EngineAbsIx *ix;
   FixedDef *e; int n, cap;
   signed char words;   /* fixed_words_kept: 0 not asked, 1 yes, -1 no */
+  unsigned char late;   /* a condition evaluated asks a method the run may not have made yet there */
 } FixedDefs;
 
 /* Is Array#include? the builtin one? */
@@ -17000,39 +17054,60 @@ static char *fixed_frame_path(NodeTable *nt, int id, int *def, int *sg, int *mod
   *def = d; *sg = s; *mod = m;
   return sp_xstrdup(buf);
 }
+/* The path of the module self is where node id stands, malloc'd; NULL where it may be another object */
+static char *fixed_self_path(NodeTable *nt, int id) {
+  int d = -1, sg = 0, mod = 0;
+  char *path = fixed_frame_path(nt, id, &d, &sg, &mod);
+  /* (self is the module in its body and in its own methods; a class's may run on a class below it) */
+  int dr = d >= 0 ? nt_ref(nt, d, "receiver") : -1;
+  if (path && !(mod && (d < 0 ? !sg : sg ? dr < 0 : dr >= 0 && nt_kind(nt, dr) == NK_SelfNode))) {
+    free(path);
+    path = NULL;
+  }
+  return path;
+}
+static void fixed_headers_ensure(NodeTable *nt, EngineAbsIx *ix) {
+  static const NodeKind HK[] = { NK_ClassNode, NK_ModuleNode };
+  if (ix->headers.n) return;
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, HK[k], h) {
+      int d, sg, mod, cp = nt_ref(nt, h, "constant_path");
+      char *hp = cp >= 0 ? fixed_frame_path(nt, cp, &d, &sg, &mod) : NULL;
+      if (hp && sp_strset_add_copy(&ix->headers, hp, 64)) {
+        const char *l = strrchr(hp, ':');
+        l = l ? l + 1 : hp;
+        sp_strint_put_copy(&ix->header_leaves, l, sp_strint_get(&ix->header_leaves, l, 0) + 1, 64);
+      }
+      free(hp);
+    }
+}
 /* ...and the class or module of the program that constant reference ref names, by the text: the innermost body around it
    that opens one of the name; NULL where a value may hold it, or a class's ancestors be asked first */
 static char *fixed_const_path(NodeTable *nt, int ref, EngineAbsIx *ix) {
-  char want[512] = "", got[1024];
+  char want[512] = "", got[1040];
   int d, sg, mod, put = fixed_path_put(nt, ref, want, sizeof want), root = put == 2;
   if (!put) return NULL;
   for (int x = ref; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
     if (engine_const_may_alias(nt, nt_str(nt, x, "name"), ix)) return NULL;
   char *in = root ? sp_xstrdup("") : fixed_frame_path(nt, ref, &d, &sg, &mod);
   if (!in) return NULL;
-  size_t first = strcspn(want, ":");
-  for (size_t n = strlen(in); ; ) {
-    snprintf(got, sizeof got, "%.*s%s%s", (int)n, in, n ? "::" : "", want);
-    size_t fl = n + (n ? 2 : 0) + first;   /* (the first name decides the scope) */
-    int hit = 0, other = 0, whole = 0;
-    static const NodeKind HK[] = { NK_ClassNode, NK_ModuleNode };
-    for (int k = 0; k < 2; k++)
-      NT_FOREACH_KIND(nt, HK[k], h) {
-        int cp = nt_ref(nt, h, "constant_path");
-        char *hp = cp >= 0 ? fixed_frame_path(nt, cp, &d, &sg, &mod) : NULL;
-        if (!hp) continue;
-        int is_first = strncmp(hp, got, fl) == 0 && !hp[fl];
-        hit |= is_first;
-        whole |= sp_streq(hp, got);
-        const char *l = strrchr(hp, ':');
-        other |= !is_first && strlen(l ? l + 1 : hp) == first && strncmp(l ? l + 1 : hp, want, first) == 0;
-        free(hp);
-      }
-    if (hit) { free(in); return whole && (n || root || !other) ? sp_xstrdup(got) : NULL; }
-    if (!n) { free(in); return NULL; }
-    while (n && in[n - 1] != ':') n--;
-    if (n) n -= 2;
+  fixed_headers_ensure(nt, ix);
+  int first = (int)strcspn(want, ":"), hit = 0;   /* (the first name decides the scope) */
+  size_t n = strlen(in);
+  while (!hit) {
+    int fl = snprintf(got, sizeof got, "%.*s%s%.*s", (int)n, in, n ? "::" : "", first, want);
+    hit = sp_strset_has(&ix->headers, got);
+    if (hit) snprintf(got + fl, sizeof got - (size_t)fl, "%s", want + first);
+    else if (!n) break;
+    else {
+      while (n && in[n - 1] != ':') n--;
+      if (n) n -= 2;
+    }
   }
+  free(in);
+  hit = hit && sp_strset_has(&ix->headers, got) &&
+        (n || root || sp_strint_get_n(&ix->header_leaves, want, (size_t)first, 0) == 1);
+  return hit ? sp_xstrdup(got) : NULL;
 }
 /* Is def f the one method of its name its class object answers with: no other def, alias or definer in reach of it? */
 static int fixed_def_sound(NodeTable *nt, const FixedDef *f, EngineAbsIx *ix) {
@@ -17102,20 +17177,21 @@ static int fixed_def_answer(const PreNtCtx *ctx, int id, const char *name, Mv *o
     FixedDef *f = &fx->e[i];
     if (!sp_streq(f->name, name)) continue;
     if (!asked) {
-      int r = nt_ref(nt, id, "receiver"), d = -1, sg = 0, mod = 0;
+      int r = nt_ref(nt, id, "receiver");
       asked = 1;
       if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) path = fixed_const_path(nt, r, fx->ix);
-      else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
-        path = fixed_frame_path(nt, id, &d, &sg, &mod);
-        /* (self is the module in its body and in its own methods; a class's may run on a class below it) */
-        int dr = d >= 0 ? nt_ref(nt, d, "receiver") : -1;
-        if (path && !(mod && (d < 0 ? !sg : sg ? dr < 0 : dr >= 0 && nt_kind(nt, dr) == NK_SelfNode))) { free(path); path = NULL; }
-      }
+      else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) path = fixed_self_path(nt, id);
     }
     if (!path || !sp_streq(path, f->path)) continue;
     if (!f->sound) f->sound = fixed_def_sound(nt, f, fx->ix) ? 1 : -1;
-    /* (a method's body runs after the load has made both, in a program that gets there) */
-    if (f->sound > 0 && (elab_in_method_body(fx->c, id) || elab_order(fx->c, f->def, id) != PROG_AFTER)) { *out = f->v; hit = 1; }
+    int r = nt_ref(nt, id, "receiver");
+    if (f->sound < 0 || (f->hidden && r >= 0 && nt_kind(nt, r) != NK_SelfNode)) continue;
+    int late = !engine_order_before(fx->c, f->def, id, fx->ix) || elab_point_may(fx->c, f->def);
+    /* (a method's body may run after the load has made both) */
+    if (late && !elab_in_method_body(fx->c, id) && elab_order(fx->c, f->def, id) == PROG_AFTER) continue;
+    fx->late |= late || f->late;
+    *out = f->v;
+    hit = 1;
   }
   free(path);
   return hit;
@@ -17170,6 +17246,7 @@ static void fixed_defs_find(NodeTable *nt, int n0, PreNtCtx *ctx, const unsigned
       int body = nt_ref(nt, id, "body"), used = 0, known = 0;
       const char *nm = nt_str(nt, id, "name");
       Mv v;
+      fx->late = 0;
       if (!nm || body < 0 || nt_kind(nt, body) != NK_StatementsNode || !pre_nt_eval(nt, body, ctx, 1, &v, &used, 0) || !used) continue;
       for (int i = 0; i < fx->n && !known; i++) known = fx->e[i].def == id;
       if (known) continue;
@@ -17178,10 +17255,32 @@ static void fixed_defs_find(NodeTable *nt, int n0, PreNtCtx *ctx, const unsigned
       if (!path || !*path || d >= 0 || (r < 0 ? !sg : sg || nt_kind(nt, r) != NK_SelfNode)) { free(path); continue; }
       engine_abs_ix_ensure(fx->c, fx->ix);
       SP_VEC_ENSURE(fx->e, fx->cap, fx->n + 1, 8);
-      fx->e[fx->n++] = (FixedDef){ nm, path, id, 0, v };
+      int hidden = sg && me_stmts_vis(nt, nt_parents(nt)[id], nm);
+      fx->e[fx->n++] = (FixedDef){ nm, path, id, v, 0, (unsigned char)hidden, fx->late };
       more = 1;
     }
   }
+}
+
+/* Condition id is fixed at `truth` by a method the run may not have made yet where it is asked: the branch that is
+   taken asks it first, for CRuby's NameError or NoMethodError there */
+static void fixed_ask_in_branch(NodeTable *nt, int id, int truth) {
+  int is_if = nt_kind(nt, id) == NK_IfNode, runs = truth == is_if, pred = nt_ref(nt, id, "predicate"), n = 0;
+  const char *arm = runs ? "statements" : is_if ? "subsequent" : "else_clause";
+  int live = nt_ref(nt, id, arm), els = live >= 0 && nt_kind(nt, live) == NK_ElseNode ? live : -1;
+  int list = els >= 0 ? nt_ref(nt, els, "statements") : live;
+  const int *st = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + 2)), body = fwd_new_node_like(nt, id, "StatementsNode");
+  nb[0] = pred;
+  if (n) memcpy(nb + 1, st, sizeof(int) * (size_t)n);
+  else nb[1] = list >= 0 && !st ? list : fwd_new_node_like(nt, id, "NilNode");   /* (an elsif) */
+  nt_node_set_arr(nt, body, "body", nb, n ? n + 1 : 2);
+  free(nb);
+  if (!runs && els < 0) nt_node_set_ref(nt, id, arm, els = fwd_new_node_like(nt, id, "ElseNode"));
+  nt_node_set_ref(nt, runs ? id : els, "statements", body);
+  int lit = fwd_new_node_like(nt, pred, truth ? "TrueNode" : "FalseNode");
+  nt_node_set_ref(nt, id, "predicate", lit);
+  nt_pass_flag_set(nt, lit, NT_PF_ENGINE_CHECK);
 }
 
 int desugar_engine_branches(Compiler *c) {
@@ -17263,7 +17362,8 @@ int desugar_engine_branches(Compiler *c) {
     nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
     changed = 1;
   }
-  FixedDefs fixed = { c, &abs_ix, NULL, 0, 0, 0 };
+  FixedDefs fixed = { .c = c, .ix = &abs_ix };
+  int *late = NULL, nlate = 0, clate = 0;   /* (the nodes they take are made once the record is let go) */
   pctx.fixed = &fixed;
   elab_hold(c, 1);
   fixed_defs_find(nt, n0, &pctx, in_bo);
@@ -17276,16 +17376,24 @@ int desugar_engine_branches(Compiler *c) {
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
     int used = 0; Mv v;
+    fixed.late = 0;
     if (!pre_nt_eval(nt, pred, &pctx, !in_bo[id], &v, &used, 0) || !used) continue;
     int truth = mv_truthy(v);
+    changed = 1;
+    if (fixed.late) {
+      SP_VEC_ENSURE(late, clate, nlate + 1, 16);
+      late[nlate++] = truth ? id : ~id;
+      continue;
+    }
     pre_nt_record_dead_locals(nt, id, pred);
     int nr = nt_num_refs(nt, pred);
     for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
     nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
     nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
-    changed = 1;
   }
   elab_hold(c, 0);
+  for (int i = 0; i < nlate; i++) fixed_ask_in_branch(nt, late[i] < 0 ? ~late[i] : late[i], late[i] >= 0);
+  free(late);
   for (int i = 0; i < fixed.n; i++) free(fixed.e[i].path);
   free(fixed.e);
   engine_abs_ix_free(&abs_ix);
@@ -30681,7 +30789,26 @@ static int cla_finds(NodeTable *nt, int id, const char *own, char (*others)[CLA_
     if (sp_streq(at, own)) return 1;
     for (int i = 0; i < nothers; i++) if (sp_streq(at, others[i])) return 0;
   }
-  return 0;
+  /* (where a mixin of the module may give it, the one K there is) */
+  const char *ol = strrchr(own, ':'), *nm = nt_str(nt, id, "name");
+  ol = ol ? ol + 1 : own;
+  int m = ani_first(&ix->mix_calls, ol);
+  return !nothers && m < ix->mix_calls.n && sp_streq(ix->mix_calls.e[m].name, ol) && !is_builtin_toplevel_const(nm);
+}
+/* Must read `id` name its class in the text: a superclass (`class S < K`, `Class.new(K)`), a pattern's class? */
+static int cla_names_class(NodeTable *nt, int id) {
+  int p = nt_parents(nt)[id];
+  if (p < 0) return 0;
+  if (nt_kind(nt, p) == NK_ArgumentsNode) {
+    int call = nt_parents(nt)[p], r = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_ref(nt, call, "receiver") : -1;
+    return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), "Class") &&
+           sp_streq(nt_str(nt, call, "name"), "new");
+  }
+  if (nt_kind(nt, p) == NK_AssocNode && (p = nt_parents(nt)[p]) < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  return pk == NK_ArrayPatternNode || pk == NK_HashPatternNode || pk == NK_FindPatternNode ||
+         pk == NK_AlternationPatternNode || pk == NK_CapturePatternNode || nt_ref(nt, p, "pattern") == id ||
+         nt_ref(nt, p, "superclass") == id;
 }
 /* Is `id` read for its value: no header's name or superclass, no path's parent, no target and no defined?'s */
 static int cla_value_read(NodeTable *nt, int id) {
@@ -30691,7 +30818,6 @@ static int cla_value_read(NodeTable *nt, int id) {
          pk != NK_ConstantPathWriteNode && pk != NK_ConstantPathOrWriteNode && pk != NK_ConstantPathAndWriteNode &&
          pk != NK_ConstantPathOperatorWriteNode;
 }
-/* read `id` -> `defined?(::OWN::LATER) ? ::OWN::LATER : id` */
 static int cla_later_path(NodeTable *nt, int like, const char *own, const char *later) {
   int at = -1;
   for (const char *s = own; *s; ) {
@@ -30710,22 +30836,75 @@ static int cla_later_path(NodeTable *nt, int like, const char *own, const char *
   nt_node_set_ref(nt, path, "parent", at);
   return path;
 }
-static void cla_read_later(NodeTable *nt, int id, const char *own, const char *later) {
-  int up = nt_kind(nt, id) == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
-  int asked = cla_later_path(nt, id, own, later), read = cla_later_path(nt, id, own, later);
+/* read `id` -> `defined?(::OWN::LATER) ? ::OWN::LATER : id`: the constant or a const_get of it (up 0), or a path or a
+   defined? that starts with it, up nodes above it (`defined?(::OWN::LATER) ? ::OWN::LATER::X : K::X`) */
+static void cla_read_later(NodeTable *nt, int id, int up, const char *own, const char *later) {
+  int same = nt_clone_subtree(nt, id), there = up > 0 ? nt_clone_subtree(nt, id) : cla_later_path(nt, id, own, later);
   int def = fwd_new_node_like(nt, id, "DefinedNode"), els = fwd_new_node_like(nt, id, "ElseNode");
-  int same = fwd_new_node_like(nt, id, up >= 0 ? "ConstantPathNode" : "ConstantReadNode");
   int st = fwd_new_node_like(nt, id, "StatementsNode"), est = fwd_new_node_like(nt, id, "StatementsNode");
-  nt_node_set_ref(nt, def, "value", asked);
-  nt_node_set_str(nt, same, "name", nt_str(nt, id, "name"));
-  if (up >= 0) nt_node_set_ref(nt, same, "parent", up);
-  nt_node_set_arr(nt, st, "body", &read, 1);
+  for (int at = there; up > 0; up--) {
+    const char *k = nt_kind(nt, at) == NK_DefinedNode ? "value" : "parent";
+    if (up == 1) nt_node_set_ref(nt, at, k, cla_later_path(nt, id, own, later));
+    at = nt_ref(nt, at, k);
+  }
+  nt_node_set_ref(nt, def, "value", cla_later_path(nt, id, own, later));
+  nt_node_set_arr(nt, st, "body", &there, 1);
   nt_node_set_arr(nt, est, "body", &same, 1);
   nt_node_set_ref(nt, els, "statements", est);
   nt_node_reset_keep_loc(nt, id, "IfNode");
   nt_node_set_ref(nt, id, "predicate", def);
   nt_node_set_ref(nt, id, "statements", st);
   nt_node_set_ref(nt, id, "subsequent", els);
+}
+/* ...and where K keeps the one meaning of the class at path `is`: a path that starts with K, or a const_get of it, by
+   that class's */
+static void cla_path_through(NodeTable *nt, int id, int up, const char *is) {
+  for (; up > 0; up--) id = nt_ref(nt, id, nt_kind(nt, id) == NK_DefinedNode ? "value" : "parent");
+  char own[CLA_PATH];
+  const char *l = strrchr(is, ':');
+  snprintf(own, sizeof own, "%.*s", l ? (int)(l - 1 - is) : 0, is);
+  int path = l ? cla_later_path(nt, id, own, l + 1) : -1;
+  nt_node_reset_keep_loc(nt, id, l ? "ConstantPathNode" : "ConstantReadNode");
+  nt_node_set_str(nt, id, "name", l ? l + 1 : is);
+  if (l) nt_node_set_ref(nt, id, "parent", nt_ref(nt, path, "parent"));
+  else nt_node_set_int(nt, id, "root_anchored", 1);
+}
+/* Does a const_get of a name written out read the K of module `own`? 1 yes, 0 no, -1 the text does not tell */
+static int cla_const_get(NodeTable *nt, int id, const char *own, const char *leaf, char (*others)[CLA_PATH],
+                         int nothers) {
+  int via = 0, n = 0, r = nt_ref(nt, id, "receiver"), anchored = 0;
+  const char *cn = call_sent_name(nt, id, &via);
+  const int *av = nt_call_args(nt, id, &n);
+  const char *k = cn && sp_streq(cn, "const_get") && n > via ? sym_or_str_literal(nt, av[via]) : NULL;
+  const char *l = k ? strrchr(k, ':') : NULL;
+  char at[CLA_PATH] = "";
+  if (!k) return 0;
+  if (!sp_streq(l ? l + 1 : k, leaf)) {   /* (`"M::K::X"` reads it on the way) */
+    snprintf(at, sizeof at, "::%s::", leaf);
+    const char *on = strstr(k, at + 2);
+    return on && (on == k || on[-1] == ':') ? -1 : 0;
+  }
+  if (via || n != 1 || nt_ref(nt, id, "block") >= 0) return -1;
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+    char *in = fixed_self_path(nt, id);
+    if (!in) return -1;
+    snprintf(at, sizeof at, "%s", in);
+    free(in);
+  }
+  else if (!cla_ref_path(nt, r, at, sizeof at, &anchored)) return -1;
+  if (sp_streq(at, "Object")) *at = 0;
+  size_t al = strlen(at);
+  if (!strncmp(k, "::", 2)) k += 2;
+  if (al + strlen(k) + 3 > sizeof at) return -1;
+  snprintf(at + al, sizeof at - al, "%s%s", al ? "::" : "", k);
+  size_t ol = strlen(own);
+  if (!strncmp(at, own, ol) && !strncmp(at + ol, "::", 2) && sp_streq(at + ol + 2, leaf)) return 1;
+  at[strlen(at) - strlen(leaf)] = 0;
+  for (int i = 0; i < nothers; i++) {
+    size_t l2 = strlen(others[i]);
+    if (l2 ? !strncmp(at, others[i], l2) && sp_streq(at + l2, "::") : !*at) return 0;
+  }
+  return -1;
 }
 /* one write; 1 when it was given its own constant */
 static int cla_write(Compiler *c, int w, EngineAbsIx *ix) {
@@ -30751,7 +30930,8 @@ static int cla_write(Compiler *c, int w, EngineAbsIx *ix) {
       if (k == nothers) snprintf(others[nothers++], CLA_PATH, "%s", at);
       continue;
     }
-    if (!nt_is_class_or_mod_kind(nt_kind(nt, q)) || (!engine_surely_ran(c, q, w, 0) && !engine_header_starts(c, q, w))) return 0;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, q)) ||
+        (!engine_surely_ran(c, q, w, ix) && !engine_header_starts(c, q, w, ix))) return 0;
     headers++;
   }
   if (!headers) return 0;
@@ -30769,12 +30949,43 @@ static int cla_write(Compiler *c, int w, EngineAbsIx *ix) {
   for (int i = 0; i < n; i++) if (body[i] == stmt) idx = i;
   int gone = idx > 0 ? cla_removal(nt, body[idx - 1], leaf) : -1;
   if (idx < 0 || (guarded && gone < 0)) return 0;
-  int *reads = NULL, nr = 0, cap = 0;
-  static const NodeKind rk[] = { NK_ConstantReadNode, NK_ConstantPathNode };
-  for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, rk[k], id) {
-    if (!sp_streq(nt_str(nt, id, "name"), leaf) || !cla_value_read(nt, id) || !cla_finds(nt, id, own, others, nothers, ix)) continue;
-    SP_VEC_ENSURE(reads, cap, nr + 1, 16);
-    reads[nr++] = id;
+  /* each read (an even entry) and how far above the K it stands. One that has no such form (cla_names_class, a header
+     or a write under K as `K::X = 1`, a const_get whose module the text does not tell) reads the class itself: ahead
+     of the write in every run, or K keeps one meaning, the other class's. */
+  int *reads = NULL, nr = 0, cap = 0, fixed = 0;
+  static const NodeKind rk[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
+  for (int k = 0; k < 3; k++) NT_FOREACH_KIND(nt, rk[k], id) {
+    int call = rk[k] == NK_CallNode, at = id, up = 0, form = 1;
+    if (call) {
+      form = cla_const_get(nt, id, own, leaf, others, nothers);
+      if (!form) continue;
+    }
+    else {
+      if (!sp_streq(nt_str(nt, id, "name"), leaf) || !cla_finds(nt, id, own, others, nothers, ix)) continue;
+      for (; par[at] >= 0 && nt_kind(nt, par[at]) == NK_ConstantPathNode; up++) at = par[at];
+      if (up && par[at] >= 0 && nt_kind(nt, par[at]) == NK_DefinedNode) { at = par[at]; up++; }
+      if (cla_names_class(nt, at)) form = -1;
+      else if (!cla_value_read(nt, at)) {
+        if (!up) continue;
+        form = -1;
+      }
+    }
+    if (form < 0) {
+      int by = call ? id : par[at];
+      fixed |= !engine_surely_ran(c, by, w, ix) && !engine_header_starts(c, by, w, ix);
+      continue;
+    }
+    SP_VEC_ENSURE(reads, cap, nr + 2, 16);
+    reads[nr++] = at;
+    reads[nr++] = up;
+  }
+  if (fixed) {
+    char *is = fixed_const_path(nt, v, ix);
+    for (int i = 0; is && i < nr; i += 2)
+      if (reads[i + 1] || nt_kind(nt, reads[i]) == NK_CallNode) cla_path_through(nt, reads[i], reads[i + 1], is);
+    free(is);
+    free(reads);
+    return 0;
   }
   if (guarded) {
     int *nb = sp_xmalloc((size_t)n * sizeof *nb);
@@ -30786,7 +30997,7 @@ static int cla_write(Compiler *c, int w, EngineAbsIx *ix) {
   if (gone >= 0) nt_node_reset_keep_loc(nt, gone, "NilNode");
   nt_node_set_str(nt, w, "name", later);
   nt_node_set_int(nt, w, "later_const", 1);
-  for (int i = 0; i < nr; i++) cla_read_later(nt, reads[i], own, later);
+  for (int i = 0; i < nr; i += 2) cla_read_later(nt, reads[i], reads[i + 1], own, later);
   free(reads);
   return 1;
 }
@@ -30802,6 +31013,7 @@ int desugar_const_later_alias(Compiler *c) {
   for (int i = 0; i < n; i++) {
     if (!cla_write(c, ws[i], &ix)) continue;
     engine_abs_ix_free(&ix);
+    c->later_consts++;
     did = 1;
   }
   engine_abs_ix_free(&ix);
@@ -46263,7 +46475,7 @@ static int bx_any_vis(const NodeTable *nt, int id) {
 /* The defs of the modules the body of class node cls includes, each pushed with cls, in the order a later one hides an
    earlier (defined with the qualified names, below) */
 static void bx_include_defs(const NodeTable *nt, int cls, BxSeq *q);
-/* Does a def read a bare constant that some class or module body defines? Only the def's own place tells which
+/* Does some class or module body define the bare constant `name`? Only the place of a def that reads it tells which
    constant that is, where a copy outside it would read the top level's. */
 static int bx_nested_const(const NodeTable *nt, const int *par, const char *name) {
   for (int id = 0; name && id < nt->count; id++) {
@@ -46271,7 +46483,8 @@ static int bx_nested_const(const NodeTable *nt, const int *par, const char *name
     int cp = -1;
     const char *dn = NULL;
     if (k == NK_ClassNode || k == NK_ModuleNode) { cp = nt_ref(nt, id, "constant_path"); dn = cp >= 0 ? nt_str(nt, cp, "name") : NULL; }
-    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) dn = nt_str(nt, id, "name");
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantTargetNode)
+      dn = nt_str(nt, id, "name");
     else if (k == NK_ConstantPathWriteNode) { cp = nt_ref(nt, id, "target"); dn = cp >= 0 ? nt_str(nt, cp, "name") : NULL; }
     if (!dn || !sp_streq(dn, name)) continue;
     if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0) return 1;
@@ -46280,12 +46493,56 @@ static int bx_nested_const(const NodeTable *nt, const int *par, const char *name
   }
   return 0;
 }
-static int bx_reads_nested_const(const NodeTable *nt, const int *par, int id) {
+/* The path of the innermost body around bare read `id` that gives the name itself, by a header or a plain write: the
+   module whose constant the read finds, before any ancestor's. 0 where none does, or the name is private (a path to it
+   raises) */
+static int bx_const_home(NodeTable *nt, int id, char *own, size_t n) {
+  const char *name = nt_str(nt, id, "name");
+  int hdr = -1;
+  char at[CLA_PATH];
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), "private_constant")) continue;
+    int an; const int *av = nt_call_args(nt, d, &an);
+    for (int i = 0; i < an; i++) {
+      const char *s = sym_or_str_literal(nt, av[i]);
+      if (!s || sp_streq(s, name)) return 0;
+    }
+  }
+  for (int from = id, h; cla_cref(nt, from, own, n, &hdr) && hdr >= 0; from = hdr) {
+    static const NodeKind by[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantWriteNode, NK_ConstantTargetNode };
+    for (int k = 0; k < 4; k++) NT_FOREACH_KIND(nt, by[k], d) {
+      const char *dn = nt_str(nt, k < 2 ? nt_ref(nt, d, "constant_path") : d, "name");
+      if (sp_streq(dn, name) && (k < 2 ? cla_owner(nt, d, at, sizeof at) : cla_cref(nt, d, at, sizeof at, &h)) &&
+          sp_streq(at, own)) return 1;
+    }
+  }
+  return 0;
+}
+/* The bare reads of def `def` that only its place tells (bx_nested_const), in its copy `clone` by their paths */
+static void bx_qualify_consts(NodeTable *nt, int def, int clone) {
+  int n = 0, m = 0;
+  int *from = nt_subtree_ids(nt, &def, 1, &n), *to = nt_subtree_ids(nt, &clone, 1, &m);
+  char own[CLA_PATH];
+  for (int i = 0; i < n && n == m; i++) {
+    if (nt_kind(nt, from[i]) != NK_ConstantReadNode || nt_int(nt, from[i], "root_anchored", 0)) continue;
+    const char *name = nt_str(nt, from[i], "name");
+    if (!bx_nested_const(nt, nt_parents(nt), name) || !bx_const_home(nt, from[i], own, sizeof own)) continue;
+    int path = cla_later_path(nt, to[i], own, name), up = nt_ref(nt, path, "parent");
+    nt_node_reset_keep_loc(nt, to[i], "ConstantPathNode");
+    nt_node_set_str(nt, to[i], "name", nt_str(nt, path, "name"));
+    nt_node_set_ref(nt, to[i], "parent", up);
+  }
+  free(from); free(to);
+}
+static int bx_reads_nested_const(NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return 0;
-  if (nt_kind(nt, id) == NK_ConstantReadNode) return bx_nested_const(nt, par, nt_str(nt, id, "name"));
+  if (nt_kind(nt, id) == NK_ConstantReadNode) {
+    char own[CLA_PATH];
+    return bx_nested_const(nt, nt_parents(nt), nt_str(nt, id, "name")) && !bx_const_home(nt, id, own, sizeof own);
+  }
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
-    if (bx_reads_nested_const(nt, par, ch)) return 1;
+    if (bx_reads_nested_const(nt, ch)) return 1;
   return 0;
 }
 
@@ -46613,7 +46870,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
          a Bignum is refused. */
       if (seq.cls[s] < xcount && xnest[seq.cls[s]] && bx_reads_bare_const(nt, def)) shape_ok = 0;
       /* (nor has the copy of a module's method, which is no method of the class, a super to call) */
-      if (mixed && (bx_reads_nested_const(nt, nt_parents(nt), def) || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
+      if (mixed && (bx_reads_nested_const(nt, def) || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
                     nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode))) shape_ok = 0;
       if (!shape_ok) {
         /* A reopen this registration cannot clone (post-splat
@@ -46655,6 +46912,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       /* (the def it copies, which stands at a point of the program:
          desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
       nt_node_set_int(nt, clone, "bx_orig_def", def + 1);
+      if (mixed) bx_qualify_consts(nt, def, clone);
       int pn = nt_ref(nt, clone, "parameters");
       if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) continue; nt_node_set_ref(nt, clone, "parameters", pn); }
       int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) continue;
@@ -47631,6 +47889,52 @@ static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const cha
   if (sc) scope_local_intern(sc, rn);
   comp_stamp_new_scope(c, base, encl);
   return 1;
+}
+
+/* The copies only a dispatch's Bignum arm calls (bx_bignum_arm_call), from no other copy or from one of these: the
+   program wrote no call on a Bignum that runs one, so what of it has no Bignum form refuses no program
+   (defer_refusals_at) */
+void mark_bignum_arm_copies(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ANameHash names = {0};
+  int *copy = NULL, *calls = NULL, n = 0, ccap = 0, cap = 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->class_id >= 0 || sc->is_proc_form || sc->def_node < 0 ||
+        nt_int(nt, sc->def_node, "bx_orig_def", 0) <= 0 || anh_find(&names, sc->name) >= 0) continue;
+    sc->bignum_arm = 1;
+    anh_add(&names, sc->name);
+    SP_VEC_ENSURE(copy, ccap, names.n, 16);
+    copy[names.n - 1] = s;
+  }
+  if (names.n) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || nt_ref(nt, id, "receiver") >= 0 || anh_find(&names, nm) < 0) continue;
+    if (nt_big_call(nt, (int)nt_int(nt, id, "bx_big_of", -1)) == id) continue;
+    const Scope *in = comp_scope_of(c, id);
+    if (in && in->name && !in->reachable) continue;
+    SP_VEC_ENSURE(calls, cap, n + 1, 32);
+    calls[n++] = id;
+  }
+  for (int again = n > 0; again; ) {
+    again = 0;
+    for (int k = 0; k < n; k++) {
+      Scope *to = &c->scopes[copy[anh_find(&names, nt_str(nt, calls[k], "name"))]];
+      const Scope *in = comp_scope_of(c, calls[k]);
+      if (in && in->is_proc_form && in->pf_source > 0) in = &c->scopes[in->pf_source - 1];
+      if (!to->bignum_arm || (in && in->bignum_arm)) continue;
+      to->bignum_arm = 0;
+      again = 1;
+    }
+  }
+  /* (a yielding one's proc form runs where it does) */
+  for (int k = 0; k < names.n; k++) {
+    int pf = scope_proc_form_of(c, copy[k]);
+    if (pf >= 0) c->scopes[pf].bignum_arm = c->scopes[copy[k]].bignum_arm;
+  }
+  free(copy);
+  free(calls);
+  anh_free(&names);
 }
 
 static struct {

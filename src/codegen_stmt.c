@@ -4454,7 +4454,7 @@ static int emit_ladder_arm_deferred(Compiler *c, int arm, int pred, int is_unles
     emit_ladder_arm_head(c, pred, is_unless, b, indent);
     return 1;
   }
-  DeferMark dm; defer_mark(c, &dm, b);
+  DeferMark dm; defer_mark(c, &dm, b, arm);
   volatile int ok = 0;
   if (setjmp(g_unsup.recover) == 0) {
     emit_line_directive(c, arm, b);
@@ -23390,7 +23390,7 @@ static void emit_sclass_refusal_or_defer(Compiler *c, int st, const char *why, B
     else diagnose_unsupported_call(c, st);
     return;
   }
-  DeferMark dm; defer_mark(c, &dm, b);
+  DeferMark dm; defer_mark(c, &dm, b, st);
   if (setjmp(g_unsup.recover) == 0) {
     if (why) unsupported_feature(c, st, why);
     else diagnose_unsupported_call(c, st);
@@ -25598,20 +25598,25 @@ void emit_stmts(Compiler *c, int id, Buf *b, int indent) {
    in a module body no longer takes the whole program's main with it, and a
    run that reaches the line stops there instead of going on without it.
    Without the switch, or outside a collect unit, it is emit_stmt. Answers
-   whether the statement was emitted as written. */
-void defer_mark(Compiler *c, DeferMark *m, Buf *b) {
+   whether the statement was emitted as written.
+   What a Bignum arm's copy defers on its own (defer_refusals_at's 2) concerns no call the program wrote: hushed. */
+void defer_mark(Compiler *c, DeferMark *m, Buf *b, int st) {
   memcpy(m->outer, g_unsup.recover, sizeof m->outer);
   m->b = b; m->len = b->len;
   m->pre = g_pre; m->pre_len = g_pre ? g_pre->len : 0;
   m->hold = g_conv.hold;
   m->state = emit_state_snapshot(c);
   m->ndiag0 = g_diag.n;
+  m->hush = g_unsup.hush;
+  if (defer_refusals_at(c, st) == 2) g_unsup.hush = 1;
 }
 /* after the longjmp: the text and state back to the mark, and the
    refusal's message (file:line: what) in msg */
 void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz) {
-  g_unsup.stmt_deferrals++;
-  if (g_diag.n > m->ndiag0) g_unsup.deferred_diags++;
+  if (!g_unsup.hush) {
+    g_unsup.stmt_deferrals++;
+    if (g_diag.n > m->ndiag0) g_unsup.deferred_diags++;
+  }
   g_conv.hold = m->hold;
   emit_state_release(c, m->state, 1); m->state = NULL;
   g_pre = m->pre;
@@ -25619,8 +25624,10 @@ void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz) {
   m->b->len = m->len; if (m->b->p) m->b->p[m->len] = '\0';
   g_unsup.armed = 1;
   format_refusal_since(m->ndiag0, msg, msz);
+  if (g_unsup.hush) discard_refusals(m->ndiag0, g_diag.n);
 }
 void defer_done(Compiler *c, DeferMark *m) {
+  g_unsup.hush = m->hush;
   if (m->state) emit_state_release(c, m->state, 0);
   memcpy(g_unsup.recover, m->outer, sizeof m->outer);
 }
@@ -25653,7 +25660,7 @@ static int defer_retry_finer(Compiler *c, int st, Buf *b, int indent, int tail) 
     for (int w = 0; w < nw; w++) if (nt_ref(nt, whens[w], "statements") < 0) return 0;
   }
   else return 0;
-  DeferMark dm; defer_mark(c, &dm, b);
+  DeferMark dm; defer_mark(c, &dm, b, st);
   volatile int ok = 0;
   if (setjmp(g_unsup.recover) == 0) {
     if (k == NK_CaseNode) emit_with_prelude(c, st, b, indent, emit_case_tail_stmt);
@@ -25673,7 +25680,7 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
     if (tail) emit_stmt_tail(c, st, b, indent); else emit_stmt(c, st, b, indent);
     return 1;
   }
-  DeferMark dm; defer_mark(c, &dm, b);
+  DeferMark dm; defer_mark(c, &dm, b, st);
   volatile int ok = 0;
   int sd0 = g_unsup.stmt_deferrals, dd0 = g_unsup.deferred_diags;
   if (setjmp(g_unsup.recover) == 0) {

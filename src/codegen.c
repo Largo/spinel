@@ -34632,31 +34632,34 @@ static void emit_program_constructors(Compiler *c, Buf *body) {
 
 /* A method reachable only by name on an uninstantiated class can have
    parameter types from unrelated calls (#7280). Give it a raising stub
-   without charging the program a refusal. For --defer-refusals, keep the
+   without charging the program a refusal, and so a copy only a Bignum arm
+   runs (defer_refusals_at's 2). For --defer-refusals, keep the
    diagnostics but count only refusals not handled in place by a statement. */
 static void emit_method_unit(Compiler *c, int s, int loop_callee, Buf *body) {
   int first = g_diag.n, deferred = g_unsup.stmt_deferrals;
-  int orphan = scope_is_orphan_method(c, s);
+  int orphan = scope_is_orphan_method(c, s), how = defer_refusals_at(c, c->scopes[s].def_node);
+  int big = how == 2 || (!how && c->scopes[s].bignum_arm);
   size_t start = body->len;
   if (orphan) g_unsup.quiet = 1;
+  g_unsup.hush = big;
   if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);
   emit_cm_civ_picks(c, s, 0, body);
   EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
   emit_cm_civ_picks(c, s, 1, body);
-  g_unsup.quiet = 0;
+  g_unsup.quiet = g_unsup.hush = 0;
   if (g_diag.n == first) {
     if (poll_pure_wrapped(c, s)) poll_pure_split(c, s, body, start);
     return;
   }
   if (c->scopes[s].body < 0) return;
-  if (!orphan) {
+  if (!orphan && !big) {
     int pending = g_diag.n - first - (g_unsup.stmt_deferrals - deferred);
-    if (pending <= 0 || !defer_refusals_at(c, c->scopes[s].def_node)) return;
+    if (pending <= 0 || !how) return;
     g_unsup.deferred_diags += pending;
   }
   char msg[2600];
   format_refusal_since(first, msg, sizeof msg);
-  if (orphan) discard_refusals(first, g_diag.n);
+  if (orphan || big) discard_refusals(first, g_diag.n);
   emit_deferred_raise_method(c, &c->scopes[s], msg, body);
 }
 
@@ -35202,6 +35205,7 @@ static void prepare_program_emission(Compiler *c) {
   comp_freeze_top_level_names(c);
   g_spliced_known = 0;
   if (g_spliced) memset(g_spliced, 0, (size_t)g_spliced_n);
+  mark_bignum_arm_copies(c);
   mc_number_versions(c);
   mc_resolve_clashes(c);   /* two methods spelling one C name get two */
   /* From here on a yield reads the type of the block spliced at THIS site,

@@ -6297,6 +6297,22 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
+/* The name arm `nm` of a run-time name's const_get answers for: its own, or for a constant that a method's file gives a
+   class's name (desugar_const_later_alias, K_later) the class's, into out */
+static const char *cget_later_name(Compiler *c, const char *nm, char *out, size_t cap) {
+  const NodeTable *nt = c->nt;
+  const char *l = strrchr(nm, ':');
+  size_t n = strlen(nm);
+  l = l ? l + 1 : nm;
+  if (!c->later_consts || n < 7 || n >= cap || strcmp(nm + n - 6, "_later")) return nm;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    if (!nt_int(nt, w, "later_const", 0) || !sp_streq(nt_str(nt, w, "name"), l)) continue;
+    snprintf(out, cap, "%.*s", (int)(n - 6), nm);
+    return out;
+  }
+  return nm;
+}
+
 int g_cget_cls = -1;
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -6424,7 +6440,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   size_t from = b->len;
   unsigned long lm = g_lm_moves;
   buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
-  for (int k = 0; k < narm; k++) {
+  /* (a later constant's arms ahead of the class's of the name) */
+  for (int late = c->later_consts > 0; late >= 0; late--) for (int k = 0; k < narm; k++) {
     int arm = arms[k];
     TyKind at = repr_as_ty(c, arm);
     if (ty_is_unknown_or_void(at)) continue;
@@ -6433,6 +6450,11 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     /* (the read of a builtin name: desugar_dynamic_const_get_arms) */
     if (nt_kind(nt, arm) == NK_ConstantReadNode) nm = nt_str(nt, arm, "name");
     if (!nm) continue;
+    char lname[256];
+    const char *asked = cget_later_name(c, nm, lname, sizeof lname);
+    int lcls = -1;
+    const LocalVar *lv = asked != nm ? const_get_literal_const(c, arm, &lcls) : NULL;
+    if ((asked != nm) != late || (late && !(lv && const_has_flag(lv)))) continue;
     /* an arm on a class below self's answers when self is it: with no
        class value of self to test, the arm is left out */
     if (ts < 0 && nt_str(nt, arm, "dyn_arm_below")) continue;
@@ -6448,7 +6470,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     g_cget_cls = -1;
     arm_probe_end(c, &ap, ok);
     if (ok) {
-      buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
+      buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, asked); buf_puts(b, "\") == 0");
+      if (late) buf_printf(b, " && cst_%s__set", lv->name);
       /* (a class of the program's the call may meet before its header has run: present only after, else the miss,
          as CRuby's NameError; analyze_const marks the flag read) */
       int kc = -1;
@@ -10637,13 +10660,33 @@ static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const PolyAr
   free(cb.p); free(pre.p); free(tmps); free(tys); free(hs);
   return 1;
 }
+/* That arm where the call of a copy only it runs is refused (a default of a parameter that has no Bignum form): the arm
+   raises, and the other arms answer */
+static int emit_poly_bigint_copy_arm_or_raise(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp, TyKind ret,
+                                              int tv, int tr, Buf *b) {
+  int bc = nt_big_call(c->nt, id), mi = bc >= 0 ? call_target(c, bc, -1, nt_str(c->nt, bc, "name"), CT_TOP, NULL) : -1;
+  if (mi < 0 || !c->scopes[mi].bignum_arm || !g_unsup.armed || g_unsup.probe || g_unsup.quiet)
+    return emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b);
+  DeferMark dm; defer_mark(c, &dm, b, c->scopes[mi].body);
+  volatile int made = 1;
+  if (setjmp(g_unsup.recover) == 0) made = emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b);
+  else {
+    char dmsg[2600];
+    defer_rollback(c, &dm, dmsg, sizeof dmsg);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) sp_raise_cls(\"NotImplementedError\", \"", tv);
+    emit_c_escaped(b, dmsg);
+    buf_puts(b, "\");\nelse ");
+  }
+  defer_done(c, &dm);
+  return made;
+}
 /* ...and where no copy serves it, the method a C extension defines on Integer: its C takes the box as it is */
 static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp, TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   const int *argv = A->argv, *atmp = A->atmp;
   const TyKind *atmp_ty = A->atmp_ty;
   const unsigned char *atmp_h = A->atmp_h;
-  if (emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b)) return 1;
+  if (emit_poly_bigint_copy_arm_or_raise(c, id, argc, A, blk_tmp, ret, tv, tr, b)) return 1;
   int k = c->n_cext_extensions ? comp_core_class(c, CORE_INTEGER) : -1;
   int mi = k >= 0 ? call_target(c, id, k, nt_str(nt, id, "name"), CT_METHODS, NULL) : -1;
   /* (what the run-time cells choose between, an extension a rescue requires: the class's own) */
@@ -28496,7 +28539,7 @@ static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) 
 }
 static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_cvb_probe_id == id || g_unsup.probe || defer_refusals_at(c, id)) return 0;
+  if (g_cvb_probe_id == id || g_unsup.probe || defer_refusals_at(c, id) == 1) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int on_arm = cvb_builtin_arm_value(nt, recv);
   /* (a call the program made on a constant alias of the builtin, desugar_builtin_class_alias_reads: one refused on
@@ -28618,7 +28661,7 @@ static void emit_boxed_proc_binding(Compiler *c, int id, int recv, int fe, const
    refusal under --defer-refusals is left to the statement's own. */
 static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || g_unsup.probe || defer_refusals_at(c, id)) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || g_unsup.probe || defer_refusals_at(c, id) == 1) return 0;
   const char *name = nt_str(nt, id, "name");
   if (!name || (!sp_streq(name, "binding") && !is_kernel_eval_name(name))) return 0;
   /* (a nil behind `&.` answers nil: the guard comes first, and re-enters here) */

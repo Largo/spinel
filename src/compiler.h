@@ -815,6 +815,7 @@ typedef struct {
      stored (emit_env_store). */
   int env_host;
   int has_env_child;  /* 1 if some define_method/define_singleton_method scope sets env_host to this scope */
+  int bignum_arm;     /* 1 for a copy only a dispatch's Bignum arm runs (mark_bignum_arm_copies) */
   const char **env_names;
   int nenv_names;
 
@@ -2013,6 +2014,7 @@ typedef struct {
   int cext_to_int_own, cext_to_int_undef;   /* 1 Rational, 2 Complex, 4 Numeric: its body defines / undefines to_int */
   CextExtension *cext_extensions;
   int n_cext_extensions;
+  int later_consts;   /* the constants desugar_const_later_alias made (later_const) */
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
   int block_arg_conv;   /* cplan_block_arg: 0 not asked, 1 only the builtins convert a `&` value, 2 the program defines a converter */
   CextClass *cext_classes;
