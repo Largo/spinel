@@ -527,25 +527,6 @@ const char *const NT_HREF_KEYS[NT_HREF_COUNT] = {
 };
 const char *const NT_HARR_KEYS[4] = { NULL, "body", "arguments", "elements" };
 
-static inline int node_ref_count(const SpNode *nd) {
-  int nh = 0;
-  for (unsigned m = nd->rmask; m; m &= m - 1) nh++;
-  return nh + nd->nr;
-}
-
-/* Locate the i-th ref in exact insertion order: returns hot slot 0..NT_HREF_COUNT-1
-   or -(cold_idx + 1) for nd->r[cold_idx]. */
-static inline int node_ref_locate(const SpNode *nd, int i) {
-  int hbefore = 0;
-  for (unsigned m = nd->rmask; m; m &= m - 1) {
-    int k = __builtin_ctz(m);
-    int p = nd->hpos[k];
-    if (p == i) return k;
-    if (p < i) hbefore++;
-  }
-  return -(i - hbefore + 1);
-}
-
 static void node_add_ref(NodeTable *nt, SpNode *nd, const char *key, size_t klen, int ref) {
   int hs = nt_hot_ref_slot(key);
   if (hs >= 0) {
@@ -1069,15 +1050,35 @@ static void nt_elab_touch(NodeTable *nt, int id) {
   else if (id < nt->elab_low_edit) nt->elab_low_edit = id;
 }
 
+/* Room for `need` nodes, by doubling from `init`. The nodes start on a cache
+   line, which realloc would not keep. */
+static void nodes_ensure(NodeTable *nt, int need, int init) {
+  if (need <= nt->node_cap) return;
+  int cap = nt->node_cap ? nt->node_cap : init;
+  while (cap < need) cap *= 2;
+  void *mem = sp_xmalloc(sizeof(SpNode) * (size_t)cap + NT_NODE_ALIGN);
+  SpNode *nodes = (SpNode *)(((uintptr_t)mem + NT_NODE_ALIGN - 1) & ~(uintptr_t)(NT_NODE_ALIGN - 1));
+  if (nt->count) memcpy(nodes, nt->nodes, sizeof(SpNode) * (size_t)nt->count);
+  free(nt->nodes_mem);
+  nt->nodes_mem = mem;
+  nt->nodes = nodes;
+  nt->kinds = sp_xrealloc(nt->kinds, (size_t)cap);
+  nt->node_cap = cap;
+}
+static inline void node_set_kind(NodeTable *nt, int id, NodeKind kind) {
+  nt->nodes[id].kind = nt->kinds[id] = (unsigned char)kind;
+}
+
 /* The node at `id`, the table first extended to it; the slots it grows by
    start empty. */
 static SpNode *node_put(NodeTable *nt, int id) {
   if (id < 0) return NULL;
   nt_low_touch(nt, id);
   nt_sof_touch(nt, id);
-  SP_VEC_ENSURE(nt->nodes, nt->node_cap, id + 1, 256);
+  nodes_ensure(nt, id + 1, 256);
   if (id >= nt->count) {
     memset(nt->nodes + nt->count, 0, sizeof(SpNode) * (size_t)(id + 1 - nt->count));
+    memset(nt->kinds + nt->count, 0, (size_t)(id + 1 - nt->count));
     nt_aux_reset(nt, nt->count, id + 1);
     nt->count = id + 1;
     par_cover(nt);
@@ -1089,7 +1090,7 @@ void nt_put_kind(NodeTable *nt, int id, NodeKind kind) {
   SpNode *nd = node_put(nt, id);
   if (nd) {
     if (nt_is_lit_str_kind((NodeKind)nd->kind) || nt_is_lit_str_kind(kind)) nt->lit_str_ver++;
-    nd->kind = (unsigned char)kind;
+    node_set_kind(nt, id, kind);
   }
 }
 void nt_put_pm_flags(NodeTable *nt, int id, unsigned flags) {
@@ -1467,7 +1468,7 @@ int nt_clone_subtree(NodeTable *nt, int root) {
   for (int i = 0; i < sn; i++) nt->aux[list[i]].to = base + i;
   /* by doubling, as nt_new_node grows it: a resize to the count each time
      copied the whole table per clone */
-  SP_VEC_ENSURE(nt->nodes, nt->node_cap, base + sn, 256);
+  nodes_ensure(nt, base + sn, 256);
   memset(&nt->nodes[base], 0, sizeof(SpNode) * (size_t)sn);
   if (nt->pass_flags) {
     nt_pass_flags_ensure(nt, base + sn);
@@ -1489,7 +1490,7 @@ int nt_clone_subtree(NodeTable *nt, int root) {
   for (int i = 0; i < sn; i++) {
     SpNode *src = &nt->nodes[list[i]];
     SpNode *dst = &nt->nodes[base + i];
-    dst->kind = src->kind;
+    node_set_kind(nt, base + i, (NodeKind)src->kind);
     dst->name_sym = src->name_sym;
     dst->ns = dst->cs = src->ns;
     if (src->ns) { dst->s = sp_xmalloc(sizeof(SpStrField) * (size_t)src->ns);
@@ -1588,14 +1589,14 @@ void nt_node_set_type(NodeTable *nt, int id, const char *type) {
   nt_low_touch(nt, id);
   nt_sof_touch(nt, id);
   NodeKind now = sp_kind_from_name(type);
-  nd->kind = (unsigned char)now;
+  node_set_kind(nt, id, now);
   nd->pm_flags = 0;
   pm_flags_on_retype(nt, id, was, now);
   nt->version++; nt->edits++; nt_note_edited(nt, id);
   nki_retyped(nt, id, was);
 }
 static int nt_new_kind(NodeTable *nt, NodeKind kind) {
-  SP_VEC_ENSURE(nt->nodes, nt->node_cap, nt->count + 1, 8);
+  nodes_ensure(nt, nt->count + 1, 8);
   int id = nt->count++;
   nt->version++; nt->edits++;
   nt_aux_reset(nt, id, id + 1);
@@ -1606,7 +1607,7 @@ static int nt_new_kind(NodeTable *nt, NodeKind kind) {
     nt->pass_flags[id] = 0;
   }
   if (nt->const_id && id < nt->const_id_cap) nt->const_id[id] = 0;
-  nd->kind = (unsigned char)kind;
+  node_set_kind(nt, id, kind);
   if (nt_is_lvw_kind(kind)) nt->lvw_ver++;
   if (nt_is_const_write_or_hdr_kind(kind)) nt->const_ver++;
   if (nt_is_lit_str_kind(kind)) nt->lit_str_ver++;
@@ -1731,7 +1732,7 @@ void nt_node_reset(NodeTable *nt, int id, const char *type) {
   }
   if (nt->const_id && id < nt->const_id_cap) nt->const_id[id] = 0;
   NodeKind now = sp_kind_from_name(type);
-  nd->kind = (unsigned char)now;
+  node_set_kind(nt, id, now);
   pm_flags_on_retype(nt, id, was, now);
   nki_retyped(nt, id, was);
 }
@@ -2215,7 +2216,8 @@ void nt_free(NodeTable *nt) {
     for (int j = 0; j < nd->na; j++) free(nd->a[j].ids);
     free(nd->s); free(nd->i); free(nd->r); free(nd->a);
   }
-  free(nt->nodes);
+  free(nt->nodes_mem);
+  free(nt->kinds);
   free(nt->watched);
   free(nt->pass_flags);
   free(nt->const_id);
@@ -2520,6 +2522,8 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];
   nt->nodes[b] = t;
+  nt->kinds[a] = nt->nodes[a].kind;
+  nt->kinds[b] = nt->nodes[b].kind;
   if (nt->pass_flags) {
     int hi = a > b ? a : b;
     nt_pass_flags_ensure(nt, hi + 1);
@@ -2860,16 +2864,6 @@ static NtWalkAction nt_contains_cb(const NodeTable *nt, int id, int depth, void 
 int nt_subtree_contains(const NodeTable *nt, int root, int target) {
   if (target < 0) return 0;
   return nt_walk_preorder(nt, root, nt_contains_cb, &target);
-}
-int nt_num_refs(const NodeTable *nt, int id) {
-  const SpNode *nd = node_at(nt, id);
-  return nd ? node_ref_count(nd) : 0;
-}
-int nt_ref_at(const NodeTable *nt, int id, int i) {
-  const SpNode *nd = node_at(nt, id);
-  if (!nd || i < 0 || i >= node_ref_count(nd)) return -1;
-  int loc = node_ref_locate(nd, i);
-  return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
 }
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i) {
   const SpNode *nd = node_at(nt, id);

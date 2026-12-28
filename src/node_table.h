@@ -96,6 +96,8 @@ typedef struct { const char *key; unsigned disc; int *ids; int n; }  SpArrField;
 #define NT_HARR_ELEMS 3u
 #define NT_HARR_TAG(nd) (((unsigned)(nd)->himask & NT_HARR_MASK) >> NT_HARR_SHIFT)
 
+/* One node, two cache lines long: what a read of its kind, name, hot refs
+   and counts needs is the second. */
 typedef struct {
   SpStrField *s;
   SpIntField *i;
@@ -133,6 +135,7 @@ typedef struct {
   unsigned char posmask, himask, kind, pm_flags, rmask, depth;
   unsigned char hpos[6];
 } SpNode;
+#define NT_NODE_ALIGN 64   /* (a cache line) */
 /* 128 bytes with 64-bit pointers; a 32-bit target's pointers make it smaller,
    so there it only has to fit in the same two cache lines. */
 _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 128,
@@ -148,9 +151,13 @@ enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
 #define NT_EDITED_MAX 4096
 typedef struct {
   LoadCands *load_cands; int nload_cands, cload_cands;
-  SpNode *nodes;
+  SpNode *nodes;       /* starts on a cache line (nodes_ensure) */
+  void *nodes_mem;     /* the allocation `nodes` is in */
+  unsigned char *kinds; /* each node's SpNode.kind again, side by side: a
+                          walk of the whole table for one kind reads these
+                          and not every node (node_set_kind writes both) */
   int count;           /* number of allocated node slots */
-  int node_cap;        /* capacity of `nodes`; >= count (for append growth) */
+  int node_cap;        /* capacity of `nodes` and `kinds`; >= count (for append growth) */
   int root_id;
   int has_cext_decls; /* syntactic opt-in; avoids a declaration scan in ordinary programs */
   char *source_file;   /* SOURCE_FILE path (unescaped), NULL if none */
@@ -512,7 +519,7 @@ void nt_work_step(const char *name, unsigned long long since);
 static inline NodeKind nt_kind(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NK_NONE;
-  return (NodeKind)nt->nodes[id].kind;
+  return (NodeKind)nt->kinds[id];
 }
 /* Is `id` a jump: `break`, `next`, `redo`, `retry` or `return`? (One that
    ends a block's body leaves the block with no value of the body's own.) */
@@ -951,7 +958,7 @@ int nt_file_tier(const NodeTable *nt, int fid);
 static inline const char *nt_type(const NodeTable *nt, int id) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
-  unsigned char k = nt->nodes[id].kind;
+  unsigned char k = nt->kinds[id];
   return k ? sp_kind_names[k - 1] : NULL;
 }          /* NULL if unset */
 #define NT_CF_IGNORE_VIS      (1u << 0)
@@ -1636,8 +1643,34 @@ const char *nt_content(const NodeTable *nt, int id);
 
 /* Generic child iteration (for structural walks that don't know field
    names). Ref fields and array-field elements are the node's children. */
-int        nt_num_refs(const NodeTable *nt, int id);
-int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
+static inline int node_ref_count(const SpNode *nd) {
+  int nh = 0;
+  for (unsigned m = nd->rmask; m; m &= m - 1) nh++;
+  return nh + nd->nr;
+}
+/* Locate the i-th ref in exact insertion order: returns hot slot 0..NT_HREF_COUNT-1
+   or -(cold_idx + 1) for nd->r[cold_idx]. */
+static inline int node_ref_locate(const SpNode *nd, int i) {
+  int hbefore = 0;
+  for (unsigned m = nd->rmask; m; m &= m - 1) {
+    int k = __builtin_ctz(m);
+    int p = nd->hpos[k];
+    if (p == i) return k;
+    if (p < i) hbefore++;
+  }
+  return -(i - hbefore + 1);
+}
+static inline int nt_num_refs(const NodeTable *nt, int id) {
+  return id >= 0 && id < nt->count ? node_ref_count(&nt->nodes[id]) : 0;
+}
+/* ref value, may be -1 */
+static inline int nt_ref_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count) return -1;
+  const SpNode *nd = &nt->nodes[id];
+  if (i < 0 || i >= node_ref_count(nd)) return -1;
+  int loc = node_ref_locate(nd, i);
+  return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+}
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
 void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
 void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);
