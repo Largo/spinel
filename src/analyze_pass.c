@@ -12123,6 +12123,7 @@ int infer_write_types(Compiler *c) {
      (2) any d->n < 0 entries from Phase 1A-fast are immediately invalidated. */
   infer_memo_boundary();
   unsigned long iwt_p0 = comp_ty_edits;
+  infer_memo_list_made(1);
 
   /* Phase 1A-reset: Remaining isolated scopes that did not skip or dry-run.
      Share one PinShadow across Phase 1A-reset and Phase 1B so oa_pin locals
@@ -12395,6 +12396,7 @@ int infer_write_types(Compiler *c) {
       for (int v = 0; v < COMP_SV_N && sc_restored[s]; v++) g_cver.scope_vers[v][s] = iwt_vers0[s][v];
     infer_memo_vers_back(iwt_p0);
   }
+  infer_memo_list_made(0);
   /* Commit pending isolated-scope skip stamps only if Phase 2 made zero
      touches to the scope, its version stands at iwt_v0, all recorded owners
      still stand after the restores above, and (for stamps recorded at >= iwt_p0)
@@ -40332,14 +40334,15 @@ static int bi_loop_body(const NodeTable *nt, int id) {
    parents share) makes the numbering ambiguous, and the round falls back
    to the scan per loop; a body the walk never numbered is scanned on its
    own. The walk itself starts at the outermost loops that hold a write
-   asked about (bi_rw_loops), mostly none, and only takes the program whole
-   where the way up from such a write is not a single one. */
+   asked about that may grow (bi_rw_loops), mostly none, and only takes the
+   program whole where the way up from such a write is not a single one. */
 enum { BI_OPW, BI_MUL, BI_ADD, BI_RADIX };
 static struct {
   int cap, n;                     /* nodes numbered */
   int *pos, *end;                 /* [node] its number (-1: none), one past its subtree's last */
   unsigned char *ref, *open;      /* [node] some node refers to it; it is being walked */
   int limit;                      /* the most numbers a round hands out */
+  int nloop, cloop, *loop;        /* the loops a round asks, by node */
   int npe, cpe;                   /* the pairs, in walk order */
   int *pe_pos, *pe_cut;
   BiPair *pe;
@@ -40479,21 +40482,55 @@ static int bi_top_loop(const NodeTable *nt, int id) {
   }
   return top;
 }
-/* Numbers the subtrees of the loops some asked write is in, and nothing when
-   there is none: a loop that holds no such write asks nothing. 0 when the
-   whole table has to be numbered to tell. */
+/* The locals some assignment of the program copies from, and those it copies
+   to, by symbol: a loop's pairs are among these */
+enum { BI_FROM = 1, BI_TO = 2 };
+static unsigned char *bi_copied(const NodeTable *nt) {
+  unsigned char *in = sp_xcalloc((size_t)nt->sym_count + 1, 1);
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (nt_kind(nt, v) != NK_LocalVariableReadNode) continue;
+    in[nt_name_sym(nt, w)] |= BI_TO;
+    in[nt_name_sym(nt, v)] |= BI_FROM;
+  }
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, m) {
+    int ln = 0, rn = 0, v = nt_ref(nt, m, "value");
+    const int *lhs = nt_arr(nt, m, "lefts", &ln), *rhs = masgn_tuple_rhs(nt, v) ? nt_arr(nt, v, "elements", &rn) : NULL;
+    for (int q = 0; q < ln && q < rn; q++) {
+      if (nt_kind(nt, lhs[q]) == NK_LocalVariableTargetNode) in[nt_name_sym(nt, lhs[q])] |= BI_TO;
+      if (nt_kind(nt, rhs[q]) == NK_LocalVariableReadNode) in[nt_name_sym(nt, rhs[q])] |= BI_FROM;
+    }
+  }
+  return in;
+}
+/* May bi_reaches find `to` from `from` in some loop: they are one, or a pair
+   leaves the first and one enters the second? */
+static int bi_may_reach(const NodeTable *nt, const unsigned char *in, const char *from, const char *to) {
+  return from && to && (sp_streq(from, to) || ((in[nt_sym_find_raw(nt, from, strlen(from))] & BI_FROM) &&
+                                               (in[nt_sym_find_raw(nt, to, strlen(to))] & BI_TO)));
+}
+/* ...and may an asked write grow in some loop, by what it asks (bi_round)? */
+static int bi_ask_may_grow(const NodeTable *nt, const unsigned char *in, const BiAsk *q) {
+  int r = q->kind != BI_OPW && bi_may_reach(nt, in, q->l, q->r), a = q->kind != BI_OPW && bi_may_reach(nt, in, q->l, q->a);
+  return q->kind == BI_OPW || (q->kind == BI_ADD ? r && a : r || a);
+}
+/* Numbers the subtrees of the loops some asked write that may grow is in, and
+   nothing when there is none: a loop that holds no such write promotes
+   nothing. 0 when the whole table has to be numbered to tell. */
 static int bi_rw_loops(Compiler *c) {
   static const NodeKind writes[2] = { NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode };
   const NodeTable *nt = c->nt;
   BiAsk ask;
+  unsigned char *in = bi_copied(nt);
   (void)comp_parent_map(c);
   for (int k = 0; k < 2; k++)
     NT_FOREACH_KIND(nt, writes[k], id) {
-      if (!bi_write_asked(nt, id, &ask)) continue;
+      if (!bi_write_asked(nt, id, &ask) || !bi_ask_may_grow(nt, in, &ask)) continue;
       int top = bi_top_loop(nt, id);
-      if (top == -2) return 0;
+      if (top == -2) { free(in); return 0; }
       if (top >= 0) bi_rw.ref[top] = 1;
     }
+  free(in);
   for (int id = 0; id < nt->count; id++)
     if (bi_rw.ref[id] && !bi_rw_walk(nt, id, -1)) return 0;
   return 1;
@@ -40538,17 +40575,20 @@ static int bi_round(Compiler *c) {
     bi_rw.ce_owner_b = bi_resize(bi_rw.ce_owner_b, bi_rw.cown, sizeof(int));
   }
   for (int q = 0; q < bi_rw.nce; q++) { bi_rw.ce_owner[q] = -1; bi_rw.ce_owner_b[q] = -1; }
+  bi_rw.nloop = 0;   /* (the loops to ask below: each, or those whose body the part numbered holds) */
   for (int id = 0; id < n; id++) {
     int body = bi_loop_body(nt, id);
-    if (body < 0 || bi_rw.pos[body] < 0) continue;
+    if (body < 0 || (part && bi_rw.pos[body] < 0)) continue;
+    SP_VEC_ENSURE(bi_rw.loop, bi_rw.cloop, bi_rw.nloop + 1, 64);
+    bi_rw.loop[bi_rw.nloop++] = id;
+    if (bi_rw.pos[body] < 0) continue;
     int b = bi_rw.pos[body], e = bi_rw.end[body];
     for (int q = bi_rw_from(bi_rw.ce_pos, bi_rw.nce, b); q < bi_rw.nce && bi_rw.ce_pos[q] < e; q++)
       if (bi_rw.ce_kind[q] == BI_RADIX && b > bi_rw.ce_owner_b[q]) { bi_rw.ce_owner[q] = id; bi_rw.ce_owner_b[q] = b; }
   }
-  for (int id = 0; id < n; id++) {
-    int body = bi_loop_body(nt, id);
-    if (body < 0) continue;
-    if (bi_rw.pos[body] < 0) { if (!part) bi_scan_loop_body(c, id, body); continue; }
+  for (int i = 0; i < bi_rw.nloop; i++) {
+    int id = bi_rw.loop[i], body = bi_loop_body(nt, id);
+    if (bi_rw.pos[body] < 0) { bi_scan_loop_body(c, id, body); continue; }
     int b = bi_rw.pos[body], e = bi_rw.end[body], np = -1;
     for (int q = bi_rw_from(bi_rw.ce_pos, bi_rw.nce, b); q < bi_rw.nce && bi_rw.ce_pos[q] < e; q++) {
       if (bi_rw.ce_done[q] || bi_rw.ce_cut[q] >= b) continue;
@@ -41153,7 +41193,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(bi_memo.node); memset(&bi_memo, 0, sizeof bi_memo);
 
   free(bi_rw.pos); free(bi_rw.end); free(bi_rw.ref); free(bi_rw.open);
-  free(bi_rw.pe_pos); free(bi_rw.pe_cut); free(bi_rw.pe);
+  free(bi_rw.pe_pos); free(bi_rw.pe_cut); free(bi_rw.pe); free(bi_rw.loop);
   free(bi_rw.ce_pos); free(bi_rw.ce_cut); free(bi_rw.ce_node);
   free(bi_rw.ce_kind); free(bi_rw.ce_done);
   free(bi_rw.ce_l); free(bi_rw.ce_r); free(bi_rw.ce_a);

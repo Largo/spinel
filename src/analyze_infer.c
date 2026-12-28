@@ -485,10 +485,16 @@ void infer_memo_boundary(void) {
    then no longer tell what it derived off the reset state, at edit count
    `at` or later, from what it derived after. Before it does, drop the kept
    answers of the first kind: an owner of theirs was written after they
-   began. One whose owners were not read what the pass leaves. */
+   began. One whose owners were not read what the pass leaves. Only answers
+   kept from `at` on are asked, which are listed from there
+   (infer_memo_list_made). */
+static struct { int on, n, cap, *id; } g_imemo_made;
+void infer_memo_list_made(int on) { g_imemo_made.on = on; g_imemo_made.n = 0; }
 void infer_memo_drop_moved(unsigned long at) {
-  for (int id = 0; id < g_imemo_cap; id++)
-    if (g_imemo_stamp[id] && g_imemo_deps[id].at >= at && !imemo_deps_hold(id)) g_imemo_stamp[id] = 0;
+  for (int i = 0; i < g_imemo_made.n; i++) {
+    int id = g_imemo_made.id[i];
+    if (g_imemo_deps[id].at >= at && !imemo_deps_hold(id)) g_imemo_stamp[id] = 0;
+  }
 }
 /* ...and after: what is kept of the versions themselves is read again */
 static void table_lv_forget_since(unsigned long at);
@@ -18928,6 +18934,7 @@ TyKind infer_type(Compiler *c, int id) {
   if (memo_ok) {
     if (id >= g_imemo_cap) {
       int ncap = c->nt->count > id + 1 ? c->nt->count : id + 1;
+      if (g_imemo_cap) ncap += ncap / 8;   /* (the table grows a node at a time between two asks) */
       unsigned *nstamp = sp_xrealloc(g_imemo_stamp, sizeof(unsigned) * (size_t)ncap);
       TyKind *nval = sp_xrealloc(g_imemo_val, sizeof(TyKind) * (size_t)ncap);
       ImemoDeps *ndeps = sp_xrealloc(g_imemo_deps, sizeof(ImemoDeps) * (size_t)ncap);
@@ -18944,6 +18951,10 @@ TyKind infer_type(Compiler *c, int id) {
     }
     g_imemo_stamp[id] = g_imemo_gen;
     g_imemo_val[id] = t;
+    if (g_imemo_made.on) {
+      SP_VEC_ENSURE(g_imemo_made.id, g_imemo_made.cap, g_imemo_made.n + 1, 1024);
+      g_imemo_made.id[g_imemo_made.n++] = id;
+    }
     /* what the answer read, as of the edit count it began at: a write it
        made itself to one of those owners (its own node's type) is one it has
        to be derived again after, which is what makes the fixpoint's rounds */
@@ -19091,6 +19102,7 @@ void an_rat_rw_free(Compiler *c) {
 void analyze_infer_caches_free(const Compiler *c) {
   if (!c) return;
   free(g_imemo_stamp); free(g_imemo_val); free(g_imemo_deps);
+  free(g_imemo_made.id); memset(&g_imemo_made, 0, sizeof g_imemo_made);
   g_imemo_stamp = NULL; g_imemo_val = NULL; g_imemo_deps = NULL;
   g_imemo_cap = 0; g_imemo_gen = 0; g_imemo_clean = 1; g_imemo_edits = 0;
   g_imemo_c = NULL; g_imemo_nt = NULL; g_imemo_probe_seen = 0;
