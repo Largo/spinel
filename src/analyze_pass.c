@@ -11953,11 +11953,13 @@ int infer_write_types(Compiler *c) {
      Also refresh lv->gc_root for every resettable local up front so no stale
      gc_root from a prior round can leak into Phase 1A-fast. */
   unsigned long *iwt_v0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
+  unsigned long *iwt_sv0 = sp_xmalloc(sizeof(unsigned long) * (size_t)(iwt_ns + 1));
   int *iwt_tc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
   int *iwt_tc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int)), *iwt_lc_p1 = sp_xcalloc((size_t)iwt_ns + 1, sizeof(int));
   int *iwt_ty = sp_xmalloc(sizeof(int) * (size_t)(2 * iwt_nl + 1));
   for (int s = 0, k = 0; s < iwt_ns; s++) {
     iwt_v0[s] = s < comp_scope_ver_cap ? comp_scope_ver[s] : 0;
+    iwt_sv0[s] = s < comp_scope_ver_cap ? comp_slot_ver[s] : 0;
     for (int i = 0; i < c->scopes[s].nlocals; i++, k += 2) {
       LocalVar *lv = &c->scopes[s].locals[i];
       iwt_ty[k] = (int)lv->type; iwt_ty[k + 1] = lv->proc_ret;
@@ -12381,7 +12383,7 @@ int infer_write_types(Compiler *c) {
     int nl = c->scopes[s].nlocals, same = iwt_tc[s] > 0 && iwt_tc[s] == iwt_lc[s] && s < comp_scope_ver_cap;
     for (int i = 0; i < nl && same; i++)
       if ((int)c->scopes[s].locals[i].type != iwt_ty[k + 2 * i] || c->scopes[s].locals[i].proc_ret != iwt_ty[k + 2 * i + 1]) same = 0;
-    if (same) { comp_scope_ver[s] = iwt_v0[s]; if (sc_restored) sc_restored[s] = 1; restored++; }
+    if (same) { comp_scope_ver[s] = iwt_v0[s]; comp_slot_ver[s] = iwt_sv0[s]; if (sc_restored) sc_restored[s] = 1; restored++; }
     k += 2 * nl;
   }
   /* (what was derived off the reset state reads as current under the
@@ -12425,7 +12427,7 @@ int infer_write_types(Compiler *c) {
   }
   free(sc_restored);
   free(sc_done); free(sc_dry_tried); free(sc_same_chk); free(sc_dry_chk); free(sc_self0);
-  free(iwt_v0); free(iwt_tc); free(iwt_lc); free(iwt_tc_p1); free(iwt_lc_p1); free(iwt_ty);
+  free(iwt_v0); free(iwt_sv0); free(iwt_tc); free(iwt_lc); free(iwt_tc_p1); free(iwt_lc_p1); free(iwt_ty);
   g_infer_write_round = 0;
   infer_memo_boundary();
   return changed;

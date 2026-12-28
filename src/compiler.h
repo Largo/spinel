@@ -69,7 +69,10 @@ typedef struct {
   unsigned long ty_edits;
   unsigned long view_ty_edits; /* subset of ty_edits from balanced view_open/view_close */
   unsigned long *scope_ver, *class_ver, global_ver;
-  int scope_ver_cap, class_ver_cap;
+  /* scope_ver as of the scope's last write that was no node's type kept by
+     infer_type's memo (comp_touch_derived) */
+  unsigned long *slot_ver;
+  int scope_ver_cap, class_ver_cap, slot_ver_cap;
   int *touch_count, *lv_touch_count;
   int *touch_log;
   unsigned long global_moves, slot_global_moves;
@@ -88,6 +91,7 @@ extern CompVerState g_cver;
 #define comp_view_ty_edits     (g_cver.view_ty_edits)
 static inline unsigned long comp_settled_ty_edits(void) { return comp_ty_edits - comp_view_ty_edits; }
 #define comp_scope_ver         (g_cver.scope_ver)
+#define comp_slot_ver          (g_cver.slot_ver)
 #define comp_class_ver         (g_cver.class_ver)
 #define comp_global_ver        (g_cver.global_ver)
 #define comp_scope_ver_cap     (g_cver.scope_ver_cap)
@@ -108,7 +112,13 @@ static inline void comp_touch_global_r(int why) {
 }
 static inline void comp_touch_global(void) { comp_touch_global_r(0); }
 static inline void comp_touch_scope(int idx) {
-  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_owner_moves++; comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
+  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_owner_moves++; comp_slot_ver[idx] = comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
+  else comp_touch_global();
+}
+/* The write of a node's type infer_type derived and its memo keeps with the
+   answer: only what read that type is derived again (imemo_dep_ntype) */
+static inline void comp_touch_derived(int idx) {
+  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_owner_moves++; comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); }
   else comp_touch_global();
 }
 static inline void comp_touch_class(int idx) {
@@ -118,7 +128,10 @@ static inline void comp_touch_class(int idx) {
 extern int imemo_dep_on;   /* an inference that records what it reads is open */
 #define IMEMO_STEP_DEPS 512   /* the owners a step (imemo_step_open) lists, at most */
 #define IMEMO_DEPS_MAX 16   /* the owners one kept answer lists; more leave it program-wide */
+/* scope idx's slots and marks (its locals, its return, its nodes' marks),
+   and the settled types of its nodes, which comp_ntype notes by itself */
 void imemo_dep_scope(int idx);
+void imemo_dep_ntype(int idx);
 void imemo_dep_class(int idx);
 void imemo_dep_global(void);
 /* A record of the owners a whole step reads (a pass's work on one scope),
@@ -3958,6 +3971,8 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
     - for a report of what the analysis concluded. */
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
+  /* (the node's type is its scope's slot: noted for infer_type's memo) */
+  if (imemo_dep_on) imemo_dep_ntype(c->nscope[id]);
   return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
 }
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);
@@ -4014,6 +4029,20 @@ static inline TyKind comp_set_ntype(Compiler *c, int id, TyKind t) {
   if (*slot != t) { *slot = t; comp_touch_node(c, id); }
   return t;
 }
+/* ...the type infer_type's memo keeps as node id's answer. Every other
+   write of the slot moves the scope whole, so while the answer stands the
+   slot holds it, and an answer kept in its place leaves the slot as deriving
+   it again would. (While a pass counts the writes to put versions back,
+   infer_write_types, every write is counted: comp_set_ntype.) */
+static inline TyKind comp_set_ntype_derived(Compiler *c, int id, TyKind t) {
+  if (c->ntype_view[id].active || c->ntype[id] == t || comp_touch_count) return comp_set_ntype(c, id, t);
+#ifdef SP_EMIT_TRACE
+  emit_trace_fact(c, id, 't', (int)c->ntype[id], (int)t);
+#endif
+  ((TyKind *)c->ntype)[id] = t;
+  comp_touch_derived(c->nscope ? c->nscope[id] : -1);
+  return t;
+}
 static inline char comp_set_empty_arr_recv(Compiler *c, int id, char v) {
   if (c->empty_arr_recv[id] != v) { ((char *)c->empty_arr_recv)[id] = v; comp_touch_node(c, id); }
   return v;
@@ -4061,8 +4090,7 @@ int repr_value_obj(const Compiler *c, TyKind t);
 /* A node's type here (the other reader is comp_ntype_settled, above). */
 static inline TyKind comp_ntype(const Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
-  /* (the node's type is its scope's slot: noted for infer_type's memo) */
-  if (imemo_dep_on) imemo_dep_scope(comp_node_in(c, id) ? c->nscope[id] : -1);
+  if (imemo_dep_on) imemo_dep_ntype(comp_node_in(c, id) ? c->nscope[id] : -1);
   if (sp_yield_site_type_hook) {
     TyKind yt;
     if (sp_yield_site_type_hook(c, id, &yt)) return yt;

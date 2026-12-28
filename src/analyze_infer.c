@@ -202,10 +202,25 @@ int imemo_dep_on;
    record's own IMEMO_DEPS they go on in g_step_more. */
 static ImemoRec *g_step_rec;
 static int g_step_more[IMEMO_STEP_DEPS - IMEMO_DEPS], g_step_more_n;
+/* A scope has two owners. Its index stands for all it holds, the types
+   infer_type derived for its nodes too. This key, plus the index, stands for
+   the rest: its locals, its return, its marks and the types a pass gave its
+   nodes. An answer that reads no node's settled type (comp_ntype) records
+   this one, so that a node's first type, or its next, does not end the
+   answers beside it. */
+#define IMEMO_KEY_SLOTS (1 << 28)
+static inline int imemo_key_slots(int key) { return key >= IMEMO_KEY_SLOTS && key < INT_MAX / 2; }
 static void imemo_rec_add(ImemoRec *r, int key) {
   if (r->n < 0) return;
   if (key == -1) { r->n = -1; return; }
-  for (int i = 0; i < r->n; i++) if (r->dep[i] == key) return;
+  /* (a step writes the types it reads: it records the whole scope) */
+  if (r == g_step_rec && imemo_key_slots(key)) key -= IMEMO_KEY_SLOTS;
+  int slots = imemo_key_slots(key);
+  int other = slots ? key - IMEMO_KEY_SLOTS : key >= 0 && key < IMEMO_KEY_SLOTS ? key + IMEMO_KEY_SLOTS : key;
+  for (int i = 0; i < r->n; i++) {
+    if (r->dep[i] == key) return;
+    if (r->dep[i] == other) { if (!slots) r->dep[i] = key; return; }   /* (the whole scope covers its slots) */
+  }
   if (r->n == IMEMO_DEPS) {
     if (r != g_step_rec) { r->n = -1; return; }
     for (int i = 0; i < g_step_more_n; i++) if (g_step_more[i] == key) return;
@@ -215,7 +230,11 @@ static void imemo_rec_add(ImemoRec *r, int key) {
   }
   r->dep[r->n++] = key;
 }
-void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); }
+static int an_pure_reads;
+/* (a pure read leaves the node types as they are, so its answers go with any of them) */
+static inline int imemo_slots_key(int idx) { return idx < 0 ? -1 : an_pure_reads || idx >= IMEMO_KEY_SLOTS ? idx : idx + IMEMO_KEY_SLOTS; }
+void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], imemo_slots_key(idx)); }
+void imemo_dep_ntype(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); }
 void imemo_dep_class(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : -(idx + 2)); }
 void imemo_dep_global(void) { if (g_imemo_rec_n > 0) g_imemo_rec[g_imemo_rec_n - 1].n = -1; }
 /* The shape owner: its version moves when the stamps the candidate memos
@@ -324,6 +343,7 @@ static unsigned long imemo_owner_ver_cold(int key) {
 }
 static inline unsigned long imemo_owner_ver(int key) {
   if ((unsigned)key < (unsigned)comp_scope_ver_cap) return comp_scope_ver[key];
+  if ((unsigned)key - IMEMO_KEY_SLOTS < (unsigned)comp_scope_ver_cap) return comp_slot_ver[key - IMEMO_KEY_SLOTS];
   return imemo_owner_ver_cold(key);
 }
 /* does node id's kept answer still stand? */
@@ -18775,7 +18795,8 @@ TyKind infer_type(Compiler *c, int id) {
     rec_i = g_imemo_rec_n++; g_imemo_rec[rec_i].n = 0; imemo_dep_on = 1;
     /* the node's own scope first: its slots (its type, its marks) and its
        neighbours' are read without a lookup */
-    imemo_rec_add(&g_imemo_rec[rec_i], id < c->node_cap && c->nscope ? c->nscope[id] : -1);
+    int own = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
+    imemo_rec_add(&g_imemo_rec[rec_i], id == an_pinned_node ? own : imemo_slots_key(own));
   }
   g_infer_depth++;
   if (g_infer_depth % INFER_CHAIN_STEP == 0 && memo_ok) infer_recv_chain(c, id);
@@ -18847,7 +18868,9 @@ TyKind infer_type(Compiler *c, int id) {
   /* Nor is a pure read's answer recorded (an_pure_reads): it is asked after
      the analysis, under whatever view codegen has open. */
   if (!an_builtin_only && !an_pure_reads && id != an_pinned_node) {
-    comp_set_ntype(c, id, t);
+    /* (kept below as id's answer, unless a cut or a probe spoils it) */
+    if (memo_ok && g_nt_probe_depth == 0 && cuts0 == g_imemo_recursion_cuts) comp_set_ntype_derived(c, id, t);
+    else comp_set_ntype(c, id, t);
     /* the origin only when a consumer asked (--warn-widen, --emit-types):
        its ivar arm walks the program's ivar writes per read and its call
        arm scans the scopes by name, +10% analysis on optcarrot and +23% on
