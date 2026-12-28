@@ -30536,6 +30536,13 @@ static void mark_empty_array_operands(Compiler *c) {
    types as the bare-container default (poly array / STR_POLY hash), the same
    thing `x = []; x` returns. Skipped when the method has explicit returns:
    their unification (`return [1]` elsewhere) should keep narrowing. */
+/* Is the method in scope sc named by a Symbol somewhere, `method(:init)` or `send([:a, :b][i])`? What such a call
+   answers goes where the literal's key sites are not followed. */
+static int method_named_by_symbol(const NodeTable *nt, const Scope *sc) {
+  if (!sc->name) return 0;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (sp_streq(nt_str(nt, id, "value"), sc->name)) return 1;
+  return 0;
+}
 static void mark_empty_literal_tails(Compiler *c) {
   if (!c->empty_arr_recv || !c->empty_hash_recv) return;
   const NodeTable *nt = c->nt;
@@ -30574,7 +30581,11 @@ static void mark_empty_literal_tails(Compiler *c) {
     Scope *sc = &c->scopes[s];
     if (sc->body < 0 || (has_ret && has_ret[s])) continue;
     if (nt_kind(nt, sc->body) != NK_StatementsNode) continue;
-    MARK_EMPTY_TAIL(sc->body, 0);
+    { int bn = 0; const int *bb = nt_arr(nt, sc->body, "body", &bn);
+      int last = bn > 0 ? nt_paren_single(nt, bb[bn - 1]) : -1, en = 1;
+      if (last >= 0 && nt_is_hash_kind(nt_kind(nt, last))) nt_arr(nt, last, "elements", &en);
+      int wide = en == 0 && method_named_by_symbol(nt, sc);   /* (as a block's `{}`) */
+      MARK_EMPTY_TAIL(sc->body, wide); }
   }
   /* A block's value is its tail the same way a method's is, but only a DEF
      scope carries a body, so a block was never reached here: `x.then { [] }`

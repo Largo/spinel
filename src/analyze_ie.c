@@ -21,6 +21,7 @@
 #include "value_pos.h"
 #include "builtin_names.h"
 #include "holder.h"
+#include "sp_strtab.h"
 
 /* The instance_eval/exec self map is c->ie_map (compiler.h): for nodes inside
    an instance_eval/exec block, the receiver's class id; -1 elsewhere. Lets
@@ -1938,9 +1939,10 @@ static int ie_rself_plain_block_call(Compiler *c, int call) {
 }
 /* May a method named `nm` hand its block to an instance_eval or instance_exec, itself or through a method it passes the
    block on to? Read off the names alone, so that the answer stands while types settle. */
-static int ie_name_rebinds_block(Compiler *c, const char *nm, int depth) {
+static int ie_name_rebinds_block(Compiler *c, const char *nm, SpStrSet *seen) {
   const NodeTable *nt = c->nt;
-  if (depth > 8) return 1;
+  if (sp_strset_has(seen, nm)) return 0;   /* (asked already: a name that does ends the walk) */
+  sp_strset_add_copy(seen, nm, 64);
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || !sc->blk_param || !sp_streq(sc->name, nm)) continue;
@@ -1949,23 +1951,49 @@ static int ie_name_rebinds_block(Compiler *c, const char *nm, int depth) {
       if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || comp_scope_of(c, x) != sc) continue;
       if (e >= 0 && (nt_kind(nt, e) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, e, "name"), sc->blk_param))) continue;
       const char *to = nt_str(nt, x, "name");
-      if (is_instance_eval_family(to) || (!sp_streq(to, nm) && ie_name_rebinds_block(c, to, depth + 1))) return 1;
+      if (is_instance_eval_family(to) || ie_name_rebinds_block(c, to, seen)) return 1;
     }
   }
   return 0;
 }
-/* Is call's block one a method_missing of the program's takes and may run on another self: a name nothing else answers,
-   and such a method_missing? */
+/* ...and its answer for each name, kept: a literal is asked about in every round, and each ask read the calls of the
+   methods it reaches. Asked again when a method is made, and from round to round, as a pass may write a call out
+   (`send(:instance_eval, &b)`). */
+static unsigned ie_rebinds_round;
+static int ie_name_rebinds_block_kept(Compiler *c, const char *nm) {
+  static const NodeTable *of;
+  static int scopes;
+  static unsigned round;
+  static SpStrSet yes, no;
+  if (of != c->nt || scopes != c->nscopes || round != ie_rebinds_round) {
+    sp_strset_free_owned(&yes); sp_strset_free_owned(&no);
+    of = c->nt; scopes = c->nscopes; round = ie_rebinds_round;
+  }
+  if (sp_strset_has(&yes, nm)) return 1;
+  if (sp_strset_has(&no, nm)) return 0;
+  SpStrSet seen = {0};
+  int r = ie_name_rebinds_block(c, nm, &seen);
+  sp_strset_free_owned(&seen);
+  sp_strset_add_copy(r ? &yes : &no, nm, 64);
+  return r;
+}
+/* Does call hand its block to a method of the program's that may run it on another self: one of the name (`b.insert(x) {
+   }`), or a method_missing, for a name nothing else answers? A name a builtin answers too (`each`, `insert`) is such a
+   call where a method of the program's has it and the receiver is not known to be a builtin's value: a block a builtin
+   only yields to falls back on the self around it. */
 static int ie_rself_missing_block(Compiler *c, int call) {
   const char *nm = nt_str(c->nt, call, "name");
-  if (!nm || !ie_rself_name_missing(c, nm) || builtin_some_class_answers_ahead_of(nm, NULL)) return 0;
-  static const NodeTable *of;
-  static int nodes, scopes, ans;
-  if (of != c->nt || nodes != c->nt->count || scopes != c->nscopes) {
-    ans = ie_name_rebinds_block(c, "method_missing", 0);
-    of = c->nt; nodes = c->nt->count; scopes = c->nscopes;
+  int mm = is_method_missing_method(nm);   /* (a missing call an earlier round wrote out) */
+  if (!nm || is_instance_eval_family(nm)) return 0;
+  if (!mm && builtin_some_class_answers_ahead_of(nm, NULL)) {
+    int r = nt_ref(c->nt, call, "receiver");
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if (r < 0 || !(ty_is_object(rt) || rt == TY_POLY || rt == TY_UNKNOWN)) return 0;
+    return !ie_rself_name_missing(c, nm) && ie_name_rebinds_block_kept(c, nm);
   }
-  return ans;
+  if (mm || ie_rself_name_missing(c, nm)) nm = "method_missing";
+  else if (nt_ref(c->nt, call, "receiver") < 0) return 0;
+  return ie_name_rebinds_block_kept(c, nm);
 }
 /* Keep the two receiver paths distinct. An iterator's ivars and missing calls can use a
    local in the enclosing body. A lambda takes the receiver when created
@@ -2853,6 +2881,7 @@ static int ie_runtime_self(Compiler *c, int lit) {
   if (nt_int(nt, body, "ie_no_self_at", 0) == nt->count) return 0;
   if (!ie_rself_use(c, body, 0) && !ie_rself_use(c, nt_ref(nt, lit, "parameters"), 0)) {
     nt_node_set_int((NodeTable *)nt, body, "ie_no_self_at", nt->count);
+    c->an.ie_free_procs = 1;
     return 0;
   }
   nt_node_set_int((NodeTable *)nt, body, "ie_two_selves", 1);
@@ -3009,6 +3038,7 @@ static void ie_own_split_blocks(Compiler *c) {
 }
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
+  ie_rebinds_round++;
   const NodeTable *nt = c->nt;
   ie_map_fit(c);
   /* the rebound marks are read afresh, into their own table until the end
