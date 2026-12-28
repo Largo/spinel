@@ -9902,7 +9902,7 @@ int desugar_called_class_lambda(Compiler *c) {
 /* ---- a def on a BasicObject.new ----
    `NONE = BasicObject.new; def NONE.inspect = "none"`: a singleton def needs a class of the program under the object
    (sg_single_new_write), and BasicObject is none, so the object is made of an empty class below it. The object answers
-   as before: such a class adds no method, and a BasicObject does not know its class. */
+   as before: such a class adds no method, and shows as BasicObject (comp_basic_standin). */
 static int bob_is_new(const NodeTable *nt, int v) {
   int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
   if (r < 0 || !nt_str(nt, v, "name") || !sp_streq(nt_str(nt, v, "name"), "new") || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
@@ -9943,6 +9943,7 @@ int desugar_basic_object_defs(Compiler *c) {
   nt_node_set_int(nt, cls, "node_line", nt_int(nt, first, "node_line", 0));
   nt_node_set_int(nt, cls, "node_file", nt_int(nt, first, "node_file", 0));
   nt_node_set_str(nt, cp, "name", blank);
+  nt_node_set_int(nt, cls, "basic_standin", 1);
   nt_node_set_str(nt, sup, "name", "BasicObject");
   nt_node_set_ref(nt, cls, "constant_path", cp);
   nt_node_set_ref(nt, cls, "superclass", sup);

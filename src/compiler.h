@@ -3105,6 +3105,9 @@ static inline int singleton_visible_ci(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return ci;
   return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
 }
+/* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
+   (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */
+int        comp_basic_standin(const Compiler *c, int k);
 int        comp_class_anonymous(Compiler *c, int ci);
 int        comp_has_sclass_values(Compiler *c);
 const char *comp_class_display_fn(Compiler *c);

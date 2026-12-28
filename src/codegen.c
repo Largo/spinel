@@ -7378,10 +7378,12 @@ static int ctor_cls_id(Compiler *c, int cid) {
 
 /* The class id Ruby sees for user class `k`: a synthesized singleton class
    answers as the class it hides behind, and the stand-in an Object.new's
-   singleton class stands on answers as the builtin Object. */
+   singleton class stands on answers as the builtin Object, a BasicObject.new's
+   as BasicObject. */
 int visible_cls_id(Compiler *c, int k) {
   int v = singleton_visible_ci(c, k);
   if (c->object_standin && v == c->object_standin - 1) return builtin_class_id("Object");
+  if (comp_basic_standin(c, v)) return builtin_class_id("BasicObject");
   return v;
 }
 
@@ -15082,6 +15084,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
      it here directly -- the class is leaf-keyed and has no enclosing-class
      chain to rebuild the path from (see register_ffi_decls) */
   if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
+  if (comp_basic_standin(c, ci)) return "BasicObject";
   /* builtins/queue.rb's classes show as the builtin each stands under */
   const char *qb = comp_queue_wrapper(c, ci);
   if (qb) return sp_streq(qb, "OpenStruct") ? qb : sp_streq(qb, "Queue") ? "Thread::Queue" : "Thread::SizedQueue";
@@ -27225,7 +27228,7 @@ static char *build_rbs_text(Compiler *c) {
        of one: a leaf two modules share is keyed `A__Item`, and a program may
        name a class `Http__Client`. */
     if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || ci == c->object_standin - 1 ||
-        ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
+        comp_basic_standin(c, ci) || ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
     const char *rn = rbs_class_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
     /* a class Spinel's own Ruby defines is the program's where the program
