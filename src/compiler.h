@@ -2882,9 +2882,10 @@ void why_reset(SlotWhy *w);
 void why_value(SlotWhy *w, int node, int other, TyKind prev, TyKind then);
 int ty_degraded(TyKind t);   /* poly, or a container of poly */
 /* A send's arms whose classes that miss the name take its method_missing default (dsend_miss_defer): the names, one a
-   line, and the test of the classes, per set of classes */
-#define DSEND_MISS_MAX 4
-extern const char *const dsend_miss_names_key[DSEND_MISS_MAX], *const dsend_miss_test_key[DSEND_MISS_MAX];
+   line, and the test of the classes, per set of classes: the keys of set g on the send's node, DSEND_MISS_MAX sets at
+   most, taken in order (the first with no names key ends them) */
+#define DSEND_MISS_MAX 64
+const char *dsend_miss_names_key(int g), *dsend_miss_test_key(int g);
 extern int g_infer_round;    /* the fixpoint round in progress, for SlotWhy.round */
 LocalVar *scope_local_intern(Scope *s, const char *name);
 /* The name the program wrote for the slot lv, a parameter's (scope_add_param), a long one whole (nt_name_written) */

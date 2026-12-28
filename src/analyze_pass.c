@@ -39297,8 +39297,8 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     int da = 0;
     const int *arms = nt_arr(nt, id, "dyn_send_arms", &da);
     if (da > 0 && !nt_int(nt, arms[0], "dyn_fwd", 0))
-      for (int g = 0; g < DSEND_MISS_MAX; g++)
-        for (const char *p = nt_str(nt, id, dsend_miss_names_key[g]); p && *p; ) {
+      for (int g = 0; g < DSEND_MISS_MAX && nt_str(nt, id, dsend_miss_names_key(g)); g++)
+        for (const char *p = nt_str(nt, id, dsend_miss_names_key(g)); p && *p; ) {
           const char *e = strchr(p, '\n');
           size_t len = e ? (size_t)(e - p) : strlen(p);
           SP_NAME(adm);

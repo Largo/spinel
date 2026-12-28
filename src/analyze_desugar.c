@@ -18873,8 +18873,8 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
     if (!cn || !(is_send_family(cn) || sp_streq(cn, "method") || sp_streq(cn, "public_method") ||
                  sp_streq(cn, "instance_method"))) continue;
     /* (the names a send's arms leave to its default for a class that misses them, dsend_miss_defer) */
-    for (int g = 0; g < DSEND_MISS_MAX; g++)
-      for (const char *p = nt_str(nt, id, dsend_miss_names_key[g]); p && *p; ) {
+    for (int g = 0; g < DSEND_MISS_MAX && nt_str(nt, id, dsend_miss_names_key(g)); g++)
+      for (const char *p = nt_str(nt, id, dsend_miss_names_key(g)); p && *p; ) {
         const char *e = strchr(p, '\n');
         size_t len = e ? (size_t)(e - p) : strlen(p);
         char *v = sp_xmalloc(len + 1);
@@ -20355,10 +20355,11 @@ static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, cons
    a class below BasicObject alone (the helper is Object's), and not where
    the program defines one of the names where a builtin value finds it. */
 enum { DTB_AUTO_NAMES = 64 };
-/* The same for a send of a computed name on a receiver of no known class, whose arms are every class's names: each
-   such site held the whole program's (aasm's LiteralInvoker, six sites of 3,500 arms). Its helper is `__dtb send any`,
-   whose own send is lowered as the site's would be (dtb_any), so it takes no list of names. A site whose receiver
-   the class facts bound keeps its own, fewer, arms. */
+/* The same for a send on a receiver of no known class. A computed name's arms are every class's names: each such site
+   held the whole program's (aasm's LiteralInvoker, six sites of 3,500 arms). Its helper is `__dtb send any`, whose own
+   send is lowered as the site's would be (`all`), so it takes no list of names. A site whose name is one of those the
+   program spells brings its names, as to a builtin class's helper, where its arguments are boxed (dtb_args_boxed). A
+   site whose receiver the class facts bound keeps its own, fewer, arms. */
 enum { DTB_ANY_NAMES = 256 };
 /* (one for the sites that pass a block and one for those that pass none: an arm given a block the site has not is no
    plain write of an attribute, and no plain call of a method that takes none) */
@@ -20368,7 +20369,10 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm);
 static int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 static int cdef_stmts(NodeTable *nt, int st);
 static int dsend_recv_unsettled(Compiler *c, int n);
-typedef struct { const char *cls; int pub; int scope, lowered, call, recv; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
+/* (all: an `any` helper that some site of a computed name goes to, which has the arms such a site has, and `names` of
+   the sites that hold one the program spells; with none of the first, it has the arms of `names` alone. late: the
+   names an `any` helper's send was lowered again for, dtb_mm_name) */
+typedef struct { const char *cls; int pub, all; int scope, lowered, call, recv; char *name; ANameHash names, late; int *sites, nsites, csites; } DtbHelper;
 static DtbHelper *g_dtb;
 static int g_ndtb, g_cdtb;
 static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int site_recv) {
@@ -20408,7 +20412,6 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int
   nt_node_set_ref(nt, call, "arguments", args);
   if (with_blk) nt_node_set_ref(nt, call, "block", ba);
   nt_node_set_int(nt, call, "dtb_inner", 1);
-  if (dtb_is_any(cls)) nt_node_set_int(nt, call, "dtb_any", 1);
   nt_node_set_str(nt, def, "name", hn);
   nt_node_set_ref(nt, def, "receiver", -1);
   nt_node_set_ref(nt, def, "parameters", params);
@@ -20427,11 +20430,28 @@ static int dtb_helper_of(Compiler *c, int id) {
   for (int i = 0; sc && i < g_ndtb; i++) if (g_dtb[i].scope == sc->idx) return i;
   return -1;
 }
+/* The helper's send makes its arms again, once it has made them, for a name or a site it did not know then */
+static void dtb_lower_again(NodeTable *nt, DtbHelper *d) {
+  if (!d->lowered) return;
+  d->lowered = 0;
+  nt_node_set_arr(nt, d->call, "dyn_send_arms", NULL, 0);
+  nt_node_set_int(nt, d->call, "dyn_send_complete", 0);
+}
+/* Does send id splat a list of boxed values and pass nothing typed beside it? The helper takes every argument in one
+   such list: a value of a known type a site gave its arms would widen the parameters of the methods they call. */
+static int dtb_args_boxed(Compiler *c, const int *argv, int argc) {
+  for (int k = 1; k < argc; k++) {
+    int spl = nt_kind(c->nt, argv[k]) == NK_SplatNode, x = spl ? nt_ref(c->nt, argv[k], "expression") : argv[k];
+    TyKind t = x >= 0 ? infer_type(c, x) : TY_UNKNOWN;
+    if (t != TY_POLY && !(spl && t == TY_POLY_ARRAY)) return 0;
+  }
+  return 1;
+}
 /* Does send id (of name sn) on recv, whose arms are the names use[0..nuse), go to its receiver class's helper?
    Rewritten into the helper's call where it does. The helper's own send takes every name its sites have arms of
    (desugar_dynamic_send_inner): a site with a name the helper's send, lowered already, has no arm of keeps its
    own. */
-static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed, char **use, int nuse) {
+static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed, int spelled, char **use, int nuse) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mode = dsend_env_mode();
   if (mode == 2 || (mode != 1 && nuse < DTB_AUTO_NAMES)) return 0;
@@ -20454,7 +20474,7 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   if (!spl) return 0;
   TyKind rt = infer_type(c, recv);
   /* (what its receiver may hold, the helper's send asks too: a class whose method_missing takes a name it has not) */
-  int any = computed && rt == TY_POLY && cls_fact_node(c, recv) &&
+  int any = (computed || (spelled && dtb_args_boxed(c, argv, argc))) && rt == TY_POLY && cls_fact_node(c, recv) &&
             (mode == 1 || (nuse >= DTB_ANY_NAMES && cls_fact_unbounded(c, recv)));
   /* (the helper sends with __send__, which one of the receivers may answer itself where the site's `send` is Kernel's) */
   if (any && !sp_streq(sn, "public_send") && send_family_defined_anywhere(c, "__send__")) return 0;
@@ -20482,7 +20502,11 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   /* (the helper is a method of Object's, which a call in a class below BasicObject alone does not find) */
   if (!site || (site->class_id >= 0 && site->class_id < c->nclasses && class_is_blank_slate(c, site->class_id))) return 0;
   int h = dtb_helper(c, bcls, sn, site->reachable, recv);
-  for (int k = 0; k < nuse && !any; k++) if (!anh_has(&g_dtb[h].names, use[k])) anh_add(&g_dtb[h].names, sp_xstrdup(use[k]));
+  int more = any && computed && !g_dtb[h].all;
+  if (more) g_dtb[h].all = 1;
+  for (int k = 0; k < nuse && !(any && computed); k++)
+    if (!anh_has(&g_dtb[h].names, use[k])) { anh_add(&g_dtb[h].names, sp_xstrdup(use[k])); more = 1; }
+  if (any && more) dtb_lower_again(nt, &g_dtb[h]);
   { DtbHelper *d = &g_dtb[h];
     int seen = 0;
     for (int k = 0; k < d->nsites && !seen; k++) seen = d->sites[k] == site->idx;
@@ -20510,12 +20534,10 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm) {
     DtbHelper *d = &g_dtb[i];
     int at = 0;
     for (int k = 0; k < d->nsites && !at; k++) at = d->sites[k] == mi;
-    if (!at || anh_has(&d->names, nm) || nt_int(nt, d->call, "dyn_send_no_lit_relower", 0)) continue;
-    anh_add(&d->names, sp_xstrdup(nm));
-    if (!d->lowered) continue;
-    d->lowered = 0;
-    nt_node_set_arr(nt, d->call, "dyn_send_arms", NULL, 0);
-    nt_node_set_int(nt, d->call, "dyn_send_complete", 0);
+    ANameHash *names = dtb_is_any(d->cls) ? &d->late : &d->names;
+    if (!at || anh_has(names, nm) || nt_int(nt, d->call, "dyn_send_no_lit_relower", 0)) continue;
+    anh_add(names, sp_xstrdup(nm));
+    dtb_lower_again(nt, d);
   }
 }
 
@@ -20730,7 +20752,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     char **use = cand; int nuse = ncand;
     char **own = NULL; int nown = 0;
     unsigned waits = c->send_name_waits;
-    int computed = an_send_computes_name(c, id, argv[0]) || nt_int(nt, id, "dtb_any", 0);
+    int dh = dtb_helper_of(c, id), dh_any = dh >= 0 && dtb_is_any(g_dtb[dh].cls);
+    int computed = an_send_computes_name(c, id, argv[0]) || (dh_any && g_dtb[dh].all);
     /* (`send(n[2..])`, n not typed yet: a slice of a String or an element) */
     int late = !computed && waits != c->send_name_waits;
     /* (the receiver's type at a slice's first visit, 1 + the kind: the literals it takes are chosen by it, below) */
@@ -21164,10 +21187,21 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       use = own; nuse = nown;
     }
-    { int h = dtb_helper_of(c, id);
-      if (h >= 0 && !dtb_is_any(g_dtb[h].cls)) { use = (char **)g_dtb[h].names.key; nuse = g_dtb[h].names.n; }
-      if (h >= 0) g_dtb[h].lowered = 1; }
-    if (!sock && !sock_name && dtb_route(c, id, recv, nm, computed, use, nuse)) {
+    if (dh >= 0) {
+      const ANameHash *dn = &g_dtb[dh].names;
+      if (!dh_any || !computed) { use = (char **)dn->key; nuse = dn->n; }
+      else if (dn->n) {
+        /* (the names sites that hold one the program spells have arms of, a builtin's among them) */
+        ANameHash have; memset(&have, 0, sizeof have);
+        for (int k = 0; k < nown; k++) if (!anh_has(&have, own[k])) anh_add(&have, own[k]);
+        own = sp_xrealloc(own, sizeof *own * (size_t)(nown + dn->n));
+        for (int k = 0; k < dn->n; k++) if (!anh_has(&have, dn->key[k])) own[nown++] = sp_xstrdup(dn->key[k]);
+        anh_free(&have);
+        use = own; nuse = nown;
+      }
+      g_dtb[dh].lowered = 1;
+    }
+    if (!sock && !sock_name && dtb_route(c, id, recv, nm, computed, !computed && use != own && !fwd_name, use, nuse)) {
       for (int k = 0; k < nown; k++) free(own[k]);
       free(own);
       changed = 1;
@@ -21514,7 +21548,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
     /* (a kept arm keeps its names' way to the default, dsend_miss_defer, which marked it split) */
     if (!nreused)
-      for (int g = 0; g < DSEND_MISS_MAX; g++) if (nt_str(nt, id, dsend_miss_names_key[g])) nt_node_set_str(nt, id, dsend_miss_names_key[g], "");
+      for (int g = 0; g < DSEND_MISS_MAX && nt_str(nt, id, dsend_miss_names_key(g)); g++) nt_node_set_str(nt, id, dsend_miss_names_key(g), "");
     nt_node_set_arr(nt, id, "dyn_send_old_arms", NULL, 0);
     if (noblk.len || noblk_was) nt_node_set_str(nt, id, "dsend_noblk_names", noblk.p ? noblk.p : "");
     free(noblk.p); free(noblk_was);
@@ -65985,18 +66019,24 @@ static int mm_rself_misses(Compiler *c, int id, const char *nm, const int *mm_cl
   }
   return nmiss;
 }
-const char *const dsend_miss_names_key[DSEND_MISS_MAX] = {
-  "dsend_miss_names0", "dsend_miss_names1", "dsend_miss_names2", "dsend_miss_names3" };
-const char *const dsend_miss_test_key[DSEND_MISS_MAX] = {
-  "dsend_miss_test0", "dsend_miss_test1", "dsend_miss_test2", "dsend_miss_test3" };
-static const char *const dsend_miss_cls_key[DSEND_MISS_MAX] = {
-  "dsend_miss_cls0", "dsend_miss_cls1", "dsend_miss_cls2", "dsend_miss_cls3" };
+/* (a node keeps the pointer of its key: each name is made once) */
+static const char *dsend_miss_key(int what, int g) {
+  static char key[3][DSEND_MISS_MAX][24];
+  static const char *const kind[3] = { "names", "test", "cls" };
+  char *k = key[what][g];
+  if (!*k) snprintf(k, sizeof key[0][0], "dsend_miss_%s%d", kind[what], g);
+  return k;
+}
+const char *dsend_miss_names_key(int g) { return dsend_miss_key(0, g); }
+const char *dsend_miss_test_key(int g) { return dsend_miss_key(1, g); }
+static const char *dsend_miss_cls_key(int g) { return dsend_miss_key(2, g); }
 /* A dynamic send's arm `id` (under send p) whose name the classes miss[] do not answer: the send's own default
    (dsend_mm) calls their method_missing with the name, so the arm needs no copy of that call. The classes' test is
    made once for the send and the name listed under it, and the switch hands a value of those classes from the arm's
    case to the default (emit_dynamic_send). The lists are the send's, not the arm's: a later pass may rewrite the
-   arm. 0, and the arm is split as another call is, where the default does not take each of the classes, or one of
-   them is no plain class of the program's whose chain never held the name. */
+   arm. 0, and the arm is split as another call is, where the default does not take each of the classes, or the name
+   was in the chain of one of them at some time. A core class counts as one of the program's: the pass lists it among
+   those that miss the name only where no builtin method of its answers it. */
 /* The send whose arm holds call id, a dynamic send's arm or a call the splat's lowering staged in one
    (`x.itself((t = ...; if t.size == 1 then recv.m(t[0]) ...))`): the nearest node that keeps the arm's name, *arm,
    and its parent in the pass's map. -2 for an arm no send holds: one a relowering replaced, in an earlier round (no
@@ -66047,18 +66087,18 @@ static int dsend_miss_defer(Compiler *c, const int *parent, int pmax, int id, in
     int k = miss[i], held = 0;
     for (const char *q = taken; q && *q && !held; q = strchr(q, ',') ? strchr(q, ',') + 1 : "") held = atoi(q) == k;
     int hook = mm_user_cached(c, id, k, mm_cls_cache);
-    if (!held || hook < 0 || mm_user_cached(c, mm, k, mm_cls_cache) != hook || c->classes[k].is_singleton_of || c->classes[k].core_slot >= 0 ||
+    if (!held || hook < 0 || mm_user_cached(c, mm, k, mm_cls_cache) != hook || c->classes[k].is_singleton_of ||
         !c->classes[k].name || mm_defines(c, id, k, nm) || cplan_undef_before(c, id, k, nm) ||
         len + 12 >= sizeof cls) return 0;
     len += (size_t)snprintf(cls + len, sizeof cls - len, "%s%d", i ? "," : "", k);
   }
   int g = 0;
   for (; g < DSEND_MISS_MAX; g++) {
-    const char *have = nt_str(nt, p, dsend_miss_cls_key[g]);
+    const char *have = nt_str(nt, p, dsend_miss_cls_key(g));
     if (!have || sp_streq(have, cls)) break;
   }
   if (g == DSEND_MISS_MAX) return 0;
-  if (!nt_str(nt, p, dsend_miss_cls_key[g])) {
+  if (!nt_str(nt, p, dsend_miss_cls_key(g))) {
     int mark = nt->count, pred = -1;
     for (int i = 0; i < nmiss; i++) {
       int kp = mm_path_node(nt, id, c->classes[miss[i]].name);
@@ -66077,18 +66117,18 @@ static int dsend_miss_defer(Compiler *c, const int *parent, int pmax, int id, in
       nt_node_set_ref(nt, o, "right", q);
       pred = o;
     }
-    nt_node_set_ref(nt, p, dsend_miss_test_key[g], pred);
-    nt_node_set_str(nt, p, dsend_miss_cls_key[g], cls);
+    nt_node_set_ref(nt, p, dsend_miss_test_key(g), pred);
+    nt_node_set_str(nt, p, dsend_miss_cls_key(g), cls);
     comp_grow_node_arrays(c);
     comp_stamp_scope_from(c, mark, id);
   }
-  const char *was = nt_str(nt, p, dsend_miss_names_key[g]);
+  const char *was = nt_str(nt, p, dsend_miss_names_key(g));
   size_t wl = was ? strlen(was) : 0, nl = strlen(nm);
   char *all = sp_xmalloc(wl + nl + 2);
   if (wl) memcpy(all, was, wl);
   memcpy(all + wl, nm, nl);
   memcpy(all + wl + nl, "\n", 2);
-  nt_node_set_str(nt, p, dsend_miss_names_key[g], all);
+  nt_node_set_str(nt, p, dsend_miss_names_key(g), all);
   free(all);
   nt_node_set_int(nt, id, "mm_split", 1);
   return 1;
