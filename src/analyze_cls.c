@@ -4995,6 +4995,15 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   CFByName *b = cf_byname(f, nm);
   for (int i = 0; i < b->n; i++) { cf_bind_args(f, b->mi[i], argv, argc); cf_bind_block(f, b->mi[i], blk); }
   for (int i = 0; i < b->ncm; i++) { cf_bind_args(f, b->cmi[i], argv, argc); cf_bind_block(f, b->cmi[i], blk); }
+  /* (the lists hold the last version of a method: one with several is called
+     through its entry, whose body hands each version the arguments) */
+  if (b->versioned) {
+    int ut_mi[CF_UT_CAP], ut_r[CF_UT_CAP], nut = 0;
+    for (int k = 0; k < c->nclasses; k++)
+      for (int cm = 0; cm < 2; cm++)
+        if (b->k_flags[k] & (cm ? 2 : 1))
+          (void)cf_user_target_once(f, v, call_target(c, v, k, nm, cm ? CT_CMETHOD : 0, NULL), argv, argc, blk, ut_mi, ut_r, &nut);
+  }
   if (b->nwr) {
     const char *ivn = ivar_name_of(name_keep(nm, strlen(nm) - 1));
     for (int i = 0; i < b->nwr; i++)

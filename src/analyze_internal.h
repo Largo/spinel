@@ -28,7 +28,7 @@ __attribute__((noreturn)) void unsupported_feature(Compiler *c, int id, const ch
 void refuse_self_singleton_calls(Compiler *c);
 void unsupported_feature_collect(Compiler *c, int id, const char *msg);
 int defer_refusals(void); /* codegen_util.c: explicit opt-in to runtime refusals */
-int defer_refusals_at(const Compiler *c, int node); /* ...or the node's file's `# spinel: defer-refusals` */
+int defer_refusals_at(const Compiler *c, int node); /* ...for one node (codegen_internal.h) */
 int ie_class_of(Compiler *c, int node);
 int attr_reader_ty(Compiler *c, int cid, const char *name, TyKind *out);
 int ie_poly_classes_at(Compiler *c, int node, int *out, int max);
@@ -159,6 +159,7 @@ int const_path_is_private(Compiler *c, int id);
 int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
+int builtin_exception_lacks(const char *cls, const char *name);   /* no builtin exception class has method name */
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */
 int is_syserr_family_name(const char *n);           /* analyze_util.c */
 int builtin_method_known(const char *cls, const char *m);
@@ -1167,7 +1168,9 @@ int desugar_builtin_enum_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
+void mark_bignum_arm_copies(Compiler *c);
 int revert_widened_builtin_scalar_calls(Compiler *c);
+void unrewrite_cloned_scalar_calls(Compiler *c, int base);
 /* Block iterator the nested-table narrow pass keeps. each / map / zip stay
    on the typed emitter. each_with_index / reduce / inject are rewritten
    onto builtins/enumerable.rb; the copy's own each is what walks the table. */
@@ -1236,6 +1239,7 @@ int desugar_file_constants(Compiler *c);
 int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_object_definers(Compiler *c);
+int desugar_object_singletons(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
@@ -1261,6 +1265,7 @@ int desugar_math_runtime_vis(Compiler *c);
 int desugar_eval_block_self_param(Compiler *c);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
+int desugar_class_eval_aliases_elsewhere(Compiler *c);
 int desugar_class_eval_guard_jump(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
@@ -1608,6 +1613,7 @@ int desugar_enum_method_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
+int desugar_basic_object_defs(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_sclass_self_calls(Compiler *c);
 int desugar_sclass_body_new(Compiler *c);
@@ -1638,6 +1644,7 @@ int desugar_dynamic_method(Compiler *c);
 int desugar_method_call_runtime_name(Compiler *c);
 int desugar_builtin_method_defined_conds(Compiler *c);
 int desugar_engine_branches(Compiler *c);
+int desugar_const_later_alias(Compiler *c);
 void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */

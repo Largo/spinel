@@ -15,13 +15,20 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE 1
 #endif
+/* what mkmf's create_header wrote, its have_func answers among it */
+#ifdef RUBY_EXTCONF_H
+#include RUBY_EXTCONF_H
+#endif
 #include <stdint.h>
 #include <inttypes.h>
 #include <stddef.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <time.h>
+#include <math.h>
+#include <assert.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,11 +57,99 @@ typedef pid_t rb_pid_t;
    RACC_INFO_VERSION) */
 #define STRINGIZE(expr) STRINGIZE0(expr)
 #define STRINGIZE0(expr) #expr
+/* and the widths of the C types, which its preprocessor tests need as numbers */
+#define SIZEOF_SHORT __SIZEOF_SHORT__
+#define SIZEOF_INT __SIZEOF_INT__
+#define SIZEOF_LONG __SIZEOF_LONG__
+#define SIZEOF_LONG_LONG __SIZEOF_LONG_LONG__
+#define SIZEOF_VOIDP __SIZEOF_POINTER__
+#define SIZEOF_VALUE __SIZEOF_POINTER__
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+#define SIZEOF_PTRDIFF_T __SIZEOF_PTRDIFF_T__
+#define SIZEOF_TIME_T __SIZEOF_LONG__
+#if __SIZEOF_LONG__ == 8 || defined(__APPLE__) || _FILE_OFFSET_BITS + 0 == 64
+#define SIZEOF_OFF_T 8
+#else
+#define SIZEOF_OFF_T 4
+#endif
+#define SIZEOF_FLOAT __SIZEOF_FLOAT__
+#define SIZEOF_DOUBLE __SIZEOF_DOUBLE__
+#define SIZEOF_INT8_T 1
+#define SIZEOF_INT16_T 2
+#define SIZEOF_INT32_T 4
+#define SIZEOF_INT64_T 8
+#define SIZEOF_UINT8_T 1
+#define SIZEOF_UINT16_T 2
+#define SIZEOF_UINT32_T 4
+#define SIZEOF_UINT64_T 8
+#define SIZEOF_INTPTR_T __SIZEOF_POINTER__
+#define SIZEOF_UINTPTR_T __SIZEOF_POINTER__
+#define HAVE_LONG_LONG 1
+/* what config.h says of the C library: what every hosted one has, and POSIX's */
+#define HAVE_INTTYPES_H 1
+#define HAVE_LIMITS_H 1
+#define HAVE_STDBOOL_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDIO_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_TIME_H 1
+#ifndef _WIN32
+#define HAVE_FCNTL_H 1
+#define HAVE_GMTIME_R 1
+#define HAVE_SYS_TIME_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_UNISTD_H 1
+#endif
+#define HAVE_PROTOTYPES 1
+#define HAVE_STDARG_PROTOTYPES 1
+#define TOKEN_PASTE(x, y) x##y
+/* prototypes as K&R-aware sources write them, `int f _((int));` */
+#define _(args) args
+#define __(args) args
+/* the headers there are, which ruby/ruby.h says of CRuby's */
+#define HAVE_RUBY_DEFINES_H 1
+#define HAVE_RUBY_ENCODING_H 1
+#define HAVE_RUBY_INTERN_H 1
+#define HAVE_RUBY_IO_H 1
+#define HAVE_RUBY_RE_H 1
+#define HAVE_RUBY_RUBY_H 1
+#define HAVE_RUBY_ST_H 1
+#define HAVE_RUBY_THREAD_H 1
+#define HAVE_RUBY_UTIL_H 1
+#define HAVE_RUBY_VERSION_H 1
+/* Integer is one class (2.4), and no Fixnum and Bignum beside it */
+#define RUBY_INTEGER_UNIFICATION 1
+#define UNREACHABLE __builtin_unreachable()
+#define UNREACHABLE_RETURN(value) return __builtin_unreachable(), (value)
+/* the suffix of a loadable library, as RbConfig says it */
+#ifdef __APPLE__
+#define DLEXT ".bundle"
+#else
+#define DLEXT ".so"
+#endif
+#define DLEXT_MAXLEN (sizeof(DLEXT) - 1)
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
 #define RUBY_PRI_VALUE_MARK "\v"
 #define PRIsVALUE PRIiPTR RUBY_PRI_VALUE_MARK
+#define PRIdVALUE PRIdPTR
+#define PRIuVALUE PRIuPTR
+#define PRIxVALUE PRIxPTR
+#define PRI_LL_PREFIX "ll"
+#define PRI_SIZE_PREFIX "z"
+#define PRIdSIZE PRI_SIZE_PREFIX "d"
+#define PRIiSIZE PRI_SIZE_PREFIX "i"
+#define PRIoSIZE PRI_SIZE_PREFIX "o"
+#define PRIuSIZE PRI_SIZE_PREFIX "u"
+#define PRIxSIZE PRI_SIZE_PREFIX "x"
+#define PRIXSIZE PRI_SIZE_PREFIX "X"
+#define PRI_PTRDIFF_PREFIX "t"
+#define PRIdPTRDIFF PRI_PTRDIFF_PREFIX "d"
+#define PRIiPTRDIFF PRI_PTRDIFF_PREFIX "i"
+#define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
+#define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
 
 #define Qfalse ((VALUE)0x00)
 #define Qnil   ((VALUE)0x08)
@@ -92,6 +187,7 @@ static inline int sp_cext_special_const_p(VALUE v) {
 #define RB_TEST RTEST
 #define RB_FIXNUM_P FIXNUM_P
 #define RB_SYMBOL_P SYMBOL_P
+#define RB_STATIC_SYM_P SYMBOL_P
 #define RB_FLONUM_P FLONUM_P
 #define RB_SPECIAL_CONST_P SPECIAL_CONST_P
 
@@ -113,7 +209,12 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
         : (SIGNED_VALUE)magnitude;
 #endif
 }
+/* (a constant expression for a constant, `case INT2FIX(0):`) */
+#if defined(__GNUC__) && !defined(__cplusplus)
+#define INT2FIX(n) __builtin_choose_expr(__builtin_constant_p(n), (VALUE)(SIGNED_VALUE)(n) << 1 | RUBY_FIXNUM_FLAG, sp_cext_int2fix((SIGNED_VALUE)(n)))
+#else
 #define INT2FIX(n) sp_cext_int2fix((SIGNED_VALUE)(n))
+#endif
 #define LONG2FIX INT2FIX
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
@@ -161,11 +262,11 @@ long long rb_big2ll(VALUE);
 unsigned long long rb_big2ull(VALUE);
 double rb_num2dbl(VALUE);
 #define NUM2DBL(v) rb_num2dbl((VALUE)(v))
-/* CRuby's integer pack flags; rb_integer_pack takes two's complement in the
- * native byte order */
+/* CRuby's integer pack flags */
 enum { INTEGER_PACK_MSWORD_FIRST = 0x01, INTEGER_PACK_LSWORD_FIRST = 0x02,
        INTEGER_PACK_MSBYTE_FIRST = 0x10, INTEGER_PACK_LSBYTE_FIRST = 0x20,
-       INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80 };
+       INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80,
+       INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION = 0x400 };
 int rb_integer_pack(VALUE, void *, size_t, size_t, size_t, int);
 #define ID2SYM(id) (((VALUE)(id) << RUBY_SPECIAL_SHIFT) | RUBY_SYMBOL_FLAG)
 #ifdef SP_CEXT_RECORDER
@@ -218,7 +319,9 @@ VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
-#define CLASS_OF(v) rb_obj_class((VALUE)(v))
+/* a class's own class is its singleton class, which rb_obj_class skips */
+VALUE sp_cext_class_of(VALUE);
+#define CLASS_OF(v) sp_cext_class_of((VALUE)(v))
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_sprintf(const char *, ...);
@@ -227,8 +330,8 @@ VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
 #define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
-/* the class of the value; a singleton class is not told apart */
-#define rb_class_of(v) rb_obj_class((VALUE)(v))
+/* (an object's singleton class is not told apart) */
+#define rb_class_of(v) CLASS_OF(v)
 const char *rb_obj_classname(VALUE);
 VALUE rb_obj_is_kind_of(VALUE, VALUE);
 VALUE rb_class_inherited_p(VALUE, VALUE);
@@ -237,6 +340,10 @@ VALUE rb_class_inherited_p(VALUE, VALUE);
 VALUE rb_path2class(const char *);
 void rb_ext_ractor_safe(bool);
 int rb_scan_args(int, const VALUE *, const char *, ...);
+#define RB_SCAN_ARGS_PASS_CALLED_KEYWORDS 0
+#define RB_SCAN_ARGS_KEYWORDS 1
+#define RB_SCAN_ARGS_LAST_HASH_KEYWORDS 3
+int rb_scan_args_kw(int, int, const VALUE *, const char *, ...);
 
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
@@ -265,20 +372,24 @@ typedef struct rb_data_type_struct {
     void *data;
     VALUE flags;
 } rb_data_type_t;
-#define RUBY_TYPED_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
-#define RUBY_TYPED_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
+#define RUBY_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_TYPED_DEFAULT_FREE RUBY_DEFAULT_FREE
+#define RUBY_TYPED_NEVER_FREE RUBY_NEVER_FREE
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
 
 VALUE rb_data_typed_object_wrap(VALUE, void *, const rb_data_type_t *);
 void *rb_data_typed_object_zalloc(VALUE, size_t, const rb_data_type_t *, VALUE *);
 void *rb_check_typeddata(VALUE, const rb_data_type_t *);
+void **sp_cext_data_slot(VALUE);
 void *sp_cext_data_ptr(VALUE);
 const rb_data_type_t *sp_cext_data_type(VALUE);
 #define TypedData_Wrap_Struct(k,t,p) rb_data_typed_object_wrap((k),(p),(t))
 #define TypedData_Make_Struct(k,T,t,p) ({ VALUE _v; (p)=(T *)rb_data_typed_object_zalloc((k),sizeof(T),(t),&_v); _v; })
 #define TypedData_Get_Struct(v,T,t,p) ((p)=(T *)rb_check_typeddata((v),(t)))
-#define DATA_PTR(v) sp_cext_data_ptr(v)
+/* an lvalue, as in CRuby: extensions assign it */
+#define DATA_PTR(v) (*sp_cext_data_slot((VALUE)(v)))
 #define RTYPEDDATA_DATA(v) DATA_PTR(v)
 #define RTYPEDDATA_TYPE(v) sp_cext_data_type(v)
 char *sp_cext_string_ptr(VALUE);
@@ -303,6 +414,7 @@ VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
+#define rb_str_cat2 rb_str_cat_cstr
 /* a String filled in place through RSTRING_PTR: grown or cut to a length,
    checked writable, or set to the length the extension wrote */
 VALUE rb_str_resize(VALUE, long);
@@ -396,7 +508,50 @@ void rb_fatal(const char *, ...) SP_CEXT_NORETURN;
 #define SP_CEXT_REFUSED(reason)
 #endif
 void *sp_cext_no_layout(VALUE) SP_CEXT_REFUSED("CRuby object layout is not provided by Spinel's C extension layer");
-#define RBASIC(v) sp_cext_no_layout(v)
+/* The flags an extension keeps on an object, FL_USER*, stay with it; its type and FL_FREEZE are filled in at each use. */
+struct RBasic { VALUE flags; const VALUE klass; };
+struct RBasic *sp_cext_basic(VALUE);
+#define RBASIC(v) sp_cext_basic((VALUE)(v))
+#define T_MASK 0x1f
+#define RUBY_T_MASK T_MASK
+#define FL_FREEZE ((VALUE)1 << 11)
+#define FL_USHIFT 12
+#define FL_USER_MASK ((VALUE)0xfffff << FL_USHIFT)
+#define FL_USER0 ((VALUE)1 << FL_USHIFT)
+#define FL_USER1 (FL_USER0 << 1)
+#define FL_USER2 (FL_USER0 << 2)
+#define FL_USER3 (FL_USER0 << 3)
+#define FL_USER4 (FL_USER0 << 4)
+#define FL_USER5 (FL_USER0 << 5)
+#define FL_USER6 (FL_USER0 << 6)
+#define FL_USER7 (FL_USER0 << 7)
+#define FL_USER8 (FL_USER0 << 8)
+#define FL_USER9 (FL_USER0 << 9)
+#define FL_USER10 (FL_USER0 << 10)
+#define FL_USER11 (FL_USER0 << 11)
+#define FL_USER12 (FL_USER0 << 12)
+#define FL_USER13 (FL_USER0 << 13)
+#define FL_USER14 (FL_USER0 << 14)
+#define FL_USER15 (FL_USER0 << 15)
+#define FL_USER16 (FL_USER0 << 16)
+#define FL_USER17 (FL_USER0 << 17)
+#define FL_USER18 (FL_USER0 << 18)
+#define FL_USER19 (FL_USER0 << 19)
+void sp_cext_flags_change(VALUE, VALUE, VALUE);
+#define FL_ABLE(v) (!RB_SPECIAL_CONST_P((VALUE)(v)))
+#define FL_TEST_RAW(v, f) (RBASIC(v)->flags & (f))
+#define FL_TEST(v, f) (FL_ABLE(v) ? FL_TEST_RAW((v), (f)) : (VALUE)0)
+#define FL_ANY(v, f) (FL_TEST((v), (f)) != 0)
+#define FL_ALL(v, f) (FL_TEST((v), (f)) == (f))
+#define FL_SET(v, f) sp_cext_flags_change((VALUE)(v), (f), 0)
+#define FL_UNSET(v, f) sp_cext_flags_change((VALUE)(v), 0, (f))
+#define RB_FL_ABLE FL_ABLE
+#define RB_FL_TEST_RAW FL_TEST_RAW
+#define RB_FL_TEST FL_TEST
+#define RB_FL_ANY FL_ANY
+#define RB_FL_ALL FL_ALL
+#define RB_FL_SET FL_SET
+#define RB_FL_UNSET FL_UNSET
 #define ROBJECT(v) sp_cext_no_layout(v)
 #define RSTRUCT(v) sp_cext_no_layout(v)
 #if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
@@ -406,6 +561,9 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 #endif
 /* as CRuby's ruby.h reaches it through intern.h: jaro_winkler calls st_hash with ruby.h alone */
 #include "ruby/st.h"
+#if defined(SP_CEXT_RECORDER) || defined(SP_CEXT)
+#include "ruby/spinel_api.h"
+#endif
 #ifdef SP_CEXT_DYNAMIC
 #include "ruby/spinel_dynamic.h"
 #endif
@@ -418,5 +576,6 @@ VALUE rb_eval_string(const char *) SP_CEXT_REFUSED("Ruby eval requires the C ext
 
 #ifdef __cplusplus
 }
+#include "ruby/spinel_cxx.h"
 #endif
 #endif

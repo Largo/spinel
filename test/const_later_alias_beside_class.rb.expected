@@ -1,0 +1,23 @@
+["a", "b"]
+"plain"
+"plain"
+"Codec::Reader"
+"strict"
+"strict"
+3
+2
+"Codec::Fault: plain fault: odd"
+true
+[:Fault, :Reader, :Sizes, :Strict]
+["a,b", ",", :quick]
+"quick"
+"quick"
+"Codec::Quick::Reader"
+"strict"
+"strict"
+-3
+2
+"Codec::Quick::Fault: quick fault: odd"
+true
+[:Fault, :Quick, :Reader, :Sizes, :Strict]
+true

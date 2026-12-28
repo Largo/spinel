@@ -1,0 +1,7 @@
+1
+own
+2
+main
+{"max" => 1.5, count: 4}
+["a\n", "a\n", "b\n", "b\n"]
+main

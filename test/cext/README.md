@@ -97,9 +97,8 @@ for its restricted initialization API, build command, import/literal checks
 and the later compiler bridge. `make cext-recorder-test cext-recorder-oracle`
 checks deterministic output and compares the same C fixture against CRuby.
 
-`rb_hash_foreach` takes `ST_CONTINUE` and `ST_STOP`; `ST_DELETE` and
-`ST_REPLACE` raise NotImplementedError, and a Hash that gains or loses a key
-during the walk raises RuntimeError.
+`rb_hash_foreach` takes `ST_CONTINUE`, `ST_STOP` and `ST_DELETE`. As in CRuby
+the callback may delete any keys itself, and a new key raises RuntimeError.
 
 Step 5 adds the compiler bridge and an end-to-end CRuby oracle:
 `make cext-compiler-test`. Generated declarations can be required and the
@@ -131,6 +130,12 @@ with the other packages'. Their CRuby oracle cases are
 `rb_utf8_str_new_static` and `rb_enc_interned_str` work on the bytes and the
 encoding of a shared String; `rb_utf8_str_new_static` copies the bytes. Their
 CRuby oracle case is `test/cext/compiler/string_copies`.
+
+A String in an encoding other than UTF-8 and ASCII-8BIT is bytes with the
+encoding's name: `rb_enc_get`, `rb_enc_associate`, `rb_enc_str_new` and the
+copies carry it, and `rb_str_encode` converts with String#encode's tables
+(`test/cext/compiler/encodings`). `RDATA(v)->data` is read-only, `->dmark` and
+`->dfree` can be assigned (`test/cext/compiler/data_functions`).
 
 `rb_class_of` is `rb_obj_class`: a singleton class is not told apart.
 `rb_intern3` takes a literal name and length, as `rb_intern2` does, and does

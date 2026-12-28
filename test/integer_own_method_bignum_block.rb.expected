@@ -1,0 +1,43 @@
+1180591620717411303426
+1180591620717411303426
+1
+1180591620717411303424
+3541774862152233910275
+3541774862152233910275
+"1180591620717411303425"
+295147905179352825856
+["n1180591620717411303424", 23]
+[1180591620717411303424, 590295810358705651712, 295147905179352825856]
+70
+4
+4
+[4, 10]
+"rescued no 1180591620717411303424"
+1180591620717411303424
+2361183241434822606850
+8
+[:out, 590295810358705651712]
+[:out, 1]
+1
+1180591620717411303424
+1
+7
+"obj"
+[[590295810358705651712], [3], [["obj", 1]]]
+1
+1
+[[1], {k: 2}]
+[1180591620717411303424, 1, 2, [3], "-", {}, nil]
+[1180591620717411303424, 0, 1, [2, 3], "-", {}, 1]
+[1180591620717411303424, 1, 1, [], "-", {k: 7}, nil]
+[1180591620717411303424, 1, 2, [3], "s", {k: 7}, nil]
+[1180591620717411303424, 1, 7]
+[1180591620717411303424, 1, 7]
+[1180591620717411303424, 1, 7]
+[ArgumentError, "wrong number of arguments (given 1, expected 2)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 2)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 2)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 2)"]
+[ArgumentError, "unknown keyword: :z"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1+)"]

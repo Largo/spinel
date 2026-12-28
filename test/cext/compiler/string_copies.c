@@ -33,6 +33,27 @@ static VALUE static_utf8(VALUE self) {
     return out;
 }
 
+/* bytes without an encoding, and bytes in one */
+static VALUE cat(VALUE self, VALUE to, VALUE bytes) {
+    (void)self;
+    return rb_str_cat(to, RSTRING_PTR(bytes), RSTRING_LEN(bytes));
+}
+
+static VALUE cat_utf8(VALUE self, VALUE to, VALUE bytes) {
+    (void)self;
+    return rb_enc_str_buf_cat(to, RSTRING_PTR(bytes), RSTRING_LEN(bytes), rb_utf8_encoding());
+}
+
+static VALUE filled(VALUE self, VALUE bytes) {
+    (void)self;
+    return rb_str_buf_cat(rb_str_buf_new(4), RSTRING_PTR(bytes), RSTRING_LEN(bytes));
+}
+
+static VALUE cmpint(VALUE self, VALUE a, VALUE b) {
+    (void)self;
+    return INT2NUM(rb_cmpint(rb_funcall(a, rb_intern("<=>"), 1, b), a, b));
+}
+
 static VALUE interned(VALUE self, VALUE text) {
     (void)self;
     return rb_enc_interned_str(RSTRING_PTR(text), RSTRING_LEN(text), rb_utf8_encoding());
@@ -70,6 +91,10 @@ void Init_string_copies(void) {
     rb_define_module_function(mod, "replace", replace, 2);
     rb_define_module_function(mod, "dup_of", dup_of, 1);
     rb_define_module_function(mod, "static_utf8", static_utf8, 0);
+    rb_define_module_function(mod, "cat", cat, 2);
+    rb_define_module_function(mod, "cat_utf8", cat_utf8, 2);
+    rb_define_module_function(mod, "filled", filled, 1);
+    rb_define_module_function(mod, "cmpint", cmpint, 2);
     rb_define_module_function(mod, "interned", interned, 1);
     rb_define_module_function(mod, "interned_binary", interned_binary, 1);
     rb_define_module_function(mod, "set_binary", set_binary, 1);

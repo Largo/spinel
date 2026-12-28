@@ -12,7 +12,7 @@ Dir.mktmpdir('spinel-cext-crlf-') do |root|
   compiler = File.join(root, 'cc.rb')
   File.write(compiler, <<~'RUBY')
     if ARGV.include?('--version') then puts 'crlf-cc 1'
-    else $stdout.binmode; print "spinel_cext: #{ARGV.last} \\\r\n #{File.join(File.dirname(ARGV.last), 'answer.h')}\r\n"
+    else File.binwrite(ARGV[ARGV.index('-MF') + 1], "spinel_cext: #{ARGV.last} \\\r\n #{File.join(File.dirname(ARGV.last), 'answer.h')}\r\n")
     end
   RUBY
   cc = Shellwords.join([RbConfig.ruby, compiler])
@@ -135,5 +135,76 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('declarations differ')
   end
+end
+# `require "sample"` finds the package's sample.rb ahead of its extension of
+# that name, `require "sample.so"` the extension; a source with a main of its
+# own, a tool of the package's build, is none of the program's.
+Dir.mktmpdir('spinel-cext-feature-') do |root|
+  lib = File.join(root, 'lib')
+  FileUtils.mkdir_p(lib)
+  File.write(File.join(root, 'sample.c'), "#include <ruby.h>\nstatic VALUE answer(VALUE self) { (void)self; return INT2FIX(41); }\n" \
+                                          "void Init_sample(void) { rb_define_singleton_method(rb_define_module(\"Sample\"), \"answer\", answer, 0); }\n")
+  File.write(File.join(root, 'tool.c'), "#include <stdio.h>\nint main(void) { puts(\"tool\"); return 0; }\n")
+  File.write(File.join(root, 'spin.toml'), "[package]\nname = \"feature-test\"\n[cext.sample]\ninit = \"Init_sample\"\nsources = [\"sample.c\", \"tool.c\"]\nrequire = \"sample\"\n")
+  File.write(File.join(lib, 'sample.rb'), "require \"sample.so\"\nmodule Sample\n  def self.next = answer + 1\nend\n")
+  built = CextBuild.build(CextBuild.recipes(root).fetch(0), cache: File.join(root, 'cache'))
+  {"require \"sample\"\np Sample.answer, Sample.next\n" => "41\n42\n", "require \"sample.so\"\np Sample.answer\n" => "41\n"}.each do |code, want|
+    program = File.join(root, 'program.rb')
+    File.write(program, code)
+    CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program, '-I', built.fetch('include'), '-I', lib, '--link', built.fetch('archive'), '-o', File.join(root, 'program'))
+    got = CextRecord.command(File.join(root, 'program'))
+    raise "#{code}: #{got}" unless got == want
+  end
+end
+# An assembly source that no preprocessor reads (.s) has no headers to fingerprint.
+Dir.mktmpdir('spinel-cext-assembly-') do |root|
+  sources = %w[sample.c word.s].map { |file| File.join(root, file) }
+  File.write(sources[0], "int sample;\n")
+  recipe = {'name' => 'sample', 'init' => 'Init_sample', 'sources' => sources, 'cflags' => [], 'libs' => [], 'require' => 'sample', 'init_imports' => []}
+  keys = %w[7 8].map { |word| File.write(sources[1], "\t.data\n\t.long #{word}\n"); CextBuild.fingerprint(recipe, ENV.fetch('CC', 'cc')) }
+  raise 'an assembly source was not fingerprinted' if keys.uniq.size == 1
+end
+# Two extensions in one program, each with functions, data and a static library of the same names, and with a unit that
+# only registers itself: each has its own of all, as each .so has with CRuby.
+Dir.mktmpdir('spinel-cext-pair-') do |root|
+  manifest = +"[package]\nname = \"pair-test\"\n"
+  {'one' => 3, 'two' => 5}.each do |name, factor|
+    dir = File.join(root, name)
+    FileUtils.mkdir_p(dir)
+    File.write(File.join(dir, 'main.c'), <<~C)
+      #include <ruby.h>
+      extern int units, factor(void), vendored(int);
+      struct state { char padding[FACTOR * 8]; int value; } shared_state = { "", FACTOR };
+      static VALUE scaled(VALUE self, VALUE n) { (void)self; return INT2NUM(vendored(NUM2INT(n)) * factor() + shared_state.value); }
+      static VALUE registered(VALUE self) { (void)self; return INT2NUM(units); }
+      void Init_#{name}(void) {
+        VALUE m = rb_define_module("#{name.capitalize}");
+        rb_define_const(m, "UNITS", INT2NUM(units));
+        rb_define_singleton_method(m, "scaled", scaled, 1);
+        rb_define_singleton_method(m, "registered", registered, 0);
+      }
+    C
+    File.write(File.join(dir, 'helper.c'), "int units;\nint factor(void) { return FACTOR; }\n")
+    File.write(File.join(dir, 'unit.c'), "extern int units;\n__attribute__((constructor)) static void add(void) { units += FACTOR; }\n")
+    File.write(File.join(dir, 'vendored.c'), "int vendored_offset = #{factor} * 100;\nint vendored(int n) { return n + vendored_offset; }\n")
+    CextRecord.command(*Shellwords.split(ENV.fetch('CC', 'cc')), '-c', File.join(dir, 'vendored.c'), '-o', File.join(dir, 'vendored.o'))
+    CextRecord.command('ar', 'rcs', File.join(dir, 'libvendored.a'), File.join(dir, 'vendored.o'))
+    manifest << "[cext.#{name}]\ninit = \"Init_#{name}\"\nsources = #{%w[main helper unit].map { |file| "#{name}/#{file}.c" }}\ncflags = [\"-DFACTOR=#{factor}\"]\nlibs = [\"#{name}/libvendored.a\"]\n"
+  end
+  File.write(File.join(root, 'spin.toml'), manifest)
+  built = CextBuild.recipes(root).map { |recipe| CextBuild.build(recipe, cache: File.join(root, 'cache')) }
+  program = File.join(root, 'program')
+  File.write(program + '.rb', "require 'one'\nrequire 'two'\np One.scaled(1), Two.scaled(1), One::UNITS, Two::UNITS, One.registered, Two.registered\n")
+  [built, built.reverse].each do |order|
+    inputs = order.flat_map { |one| ['-I', one.fetch('include'), '--link', one.fetch('archive'), *one.fetch('libs').flat_map { |lib| ['--link', lib] }] }
+    CextRecord.command(File.join(CextRecord::ROOT, 'bin/spinel'), program + '.rb', *inputs, '-o', program)
+    got = CextRecord.command(program)
+    raise "two extensions in one program: #{got}" unless got == "906\n2510\n3\n5\n3\n5\n"
+  end
+  # (one initializer cannot be told from the other: refused)
+  same = built.map { |one| File.read(Dir[File.join(one.fetch('include'), '*.rb')].first).sub(/Init_\w+/, 'Init_same') }
+  File.write(program + '.rb', same.join)
+  _out, error, status = Open3.capture3(File.join(CextRecord::ROOT, 'bin/spinel'), '-c', program + '.rb', '-o', program + '.c')
+  raise "one initializer twice: #{error}" if status.success? || !error.include?('two C extensions of one name or with one')
 end
 puts 'C extension builder: variants, cache, dependencies and Init refusal passed'

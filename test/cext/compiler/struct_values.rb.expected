@@ -9,3 +9,31 @@ true
 [1, "bytes"]
 [:a, [2]]
 [1, "other"]
+[1, 1, "two", "two", 2]
+[1, 1, 3, 3, false, false, 3]
+[1, 1, 30, 30, true, true, 3]
+["a", "a", "c", "c", false, false, 3]
+[1, 1, nil, nil, false, false, 3]
+[nil, nil, 2.5, 2.5, false, false, 3]
+[nil, nil, nil, nil, true, true, 3]
+2
+offset 2 too large for struct(size:2)
+false
+offset 3 too large for struct(size:3)
+offset -4 too small for struct(size:3)
+#<struct Loud a=nil, b="set">
+#<struct StructValues::Pair type=nil, payload="set">
+#<struct StructValues::Pair type=3, payload="x">
+"struct size differs"
+"3=4/0"
+"3=4/2"
+#<struct StructValues::Point x=0, y=0>
+2
+true
+true
+"StructValues::Point"
+["3=4/1", "string 1", "0=0/1"]
+#<struct StructValues::Point3 x=1, y=2>
+"1=2/0"
+5
+true

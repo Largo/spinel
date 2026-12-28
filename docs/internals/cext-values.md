@@ -196,6 +196,9 @@ defines. Assembly sources are compiled once.
 | `DATA_PTR`, `RTYPEDDATA_TYPE` | an object of a class known to carry data | `sp_cext_data_ptr`, `sp_cext_data_type` |
 | `TypedData_Get_Struct`, `rb_check_typeddata` | the same, when its type is the one asked for | `rb_check_typeddata` |
 
+`rb_ary_entry` stays a call in an extension that writes through `RARRAY_PTR`
+("RARRAY_PTR" below).
+
 An Array element that is an object stays a call: C may take it out of the
 Array and go on using it, so it has to be pinned in the arena, and the arena
 belongs to the thread. No inline accessor reads thread-local state, so they
@@ -234,6 +237,24 @@ define the layout's symbol.
 An extension that declares, takes the address of or redefines one of the
 inlined functions still compiles; through a pointer it calls the bridge or the
 inline copy, which answer alike.
+
+### RARRAY_PTR
+
+An Array holds `sp_RbVal`s, or numbers, so `RARRAY_PTR` answers a buffer of
+VALUEs (`sp_cext_array_view`, `lib/sp_cext.c`). The running C call has one for
+each Array it asked for, until the call is left, and the macro in a loop
+answers the same one. It is filled again only if something ran since that may
+have changed the Array: Ruby code, another thread, a function of the API.
+`sp_cext_views_sync` stands at those places and costs one test while no buffer
+is open.
+
+A buffer that C may write to has a second one beside it with what the Array
+held last. Whatever differs is stored in the Array at the same places, and
+when the call returns or an exception leaves it. That compares the whole
+buffer at each call into Ruby, so it is done only where C may write: the
+recorder follows each use of the macro in the preprocessed source
+(`ArrayPointers`), and `-DSP_CEXT_ARRAY_WRITES(line)` names the lines whose
+pointer is written through, or goes where the recorder does not follow it.
 
 ## Cost
 

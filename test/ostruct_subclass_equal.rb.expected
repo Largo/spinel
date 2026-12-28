@@ -1,0 +1,83 @@
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+true
+false
+true
+false
+false
+false
+false
+true
+false
+false
+false
+true
+true
+false
+true
+true
+false
+true
+true
+0
+1
+true
+true
+1
+1
+true
+false
+[]
+[]
+[#<OpenStruct a=1>]
+1
+[true, true, false, true]
+[true, true, false, false]
+[true, false, false, false]
+[true, false, false, false]
+[true, true, false, false]
+[true, true, false, true]
+[true, false, false, false]
+[true, false, false, false]
+[true, true, false, false]
+[true, true, false, false]
+[true, false, false, false]
+[true, false, false, false]
+[true, false, false, false]
+[true, false, false, false]
+[true, true, false, true]
+[true, true, false, false]
+[true, false, false, false]
+[true, false, false, false]
+[true, true, false, false]
+[true, true, false, true]
+[false, false, true, false]
+[false, false, true, false]
+[false, false, true, false]
+[false, false, true, false]
+[false, false, true, false]
+[false, false, true, false]
+[false, false, true, false]
+[false, false, true, false]
+[true, false, false, false]
+[true, false, false, false]
+[true, false, false, false]
+[true, false, false, false]
+case
+true
+true
+true
+true
+true
+#<OpenStruct in=#<Settings a=1>>
+true
+true

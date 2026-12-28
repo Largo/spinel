@@ -1,0 +1,108 @@
+NameError
+"wrong constant name <a b='%20'>\n"
+NameError
+"wrong constant name A \"quoted\" %s name\n"
+NameError
+"wrong constant name a\"b"
+NameError
+"wrong constant name A\tb"
+NameError
+"uninitialized constant Deep::Missing"
+NameError
+"uninitialized constant Missing"
+NameError
+"wrong constant name A\nb"
+NameError
+"wrong constant name a \"b\"\n"
+NameError
+"wrong constant name <\"%d\n>"
+NameError
+"wrong constant name <\"%d\n>"
+NameError
+"wrong constant name A b"
+NameError
+"wrong constant name A b"
+NameError
+"wrong constant name A b"
+NameError
+"wrong constant name A b"
+NameError
+"wrong constant name a"
+NameError
+"wrong constant name a"
+NameError
+"wrong constant name a"
+NameError
+"wrong constant name a"
+NameError
+"wrong constant name "
+NameError
+"wrong constant name "
+NameError
+"wrong constant name "
+NameError
+"wrong constant name "
+NameError
+"uninitialized constant Bär"
+NameError
+"uninitialized constant Deep::Bär"
+false
+false
+NameError
+"wrong constant name A-b"
+NameError
+"wrong constant name A-b"
+NameError
+"wrong constant name A-b"
+NameError
+"wrong constant name A-b"
+NameError
+"wrong constant name A?"
+NameError
+"wrong constant name A?"
+NameError
+"wrong constant name A?"
+NameError
+"wrong constant name A?"
+NameError
+"wrong constant name Deep:In"
+NameError
+"wrong constant name Deep:In"
+NameError
+"wrong constant name Deep:In"
+NameError
+"wrong constant name Deep:In"
+NameError
+"wrong constant name 9a"
+NameError
+"wrong constant name 9a"
+NameError
+"wrong constant name 9a"
+NameError
+"wrong constant name 9a"
+NameError
+"wrong constant name @a"
+NameError
+"wrong constant name @a"
+NameError
+"wrong constant name @a"
+NameError
+"wrong constant name @a"
+NameError
+"uninitialized constant None"
+NameError
+"uninitialized constant Deep::None"
+false
+false
+NameError
+"wrong constant name Äb\n"
+NameError
+"wrong constant name Äb\n"
+NameError
+"wrong constant name Äb\n"
+NameError
+"wrong constant name Äb\n"
+Deep::In
+true
+Deep
+true

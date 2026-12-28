@@ -3494,6 +3494,26 @@ static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_chk_slow(v);
 }
+/* Marshal.load(from, proc) and Marshal.dump(value, io, limit) of arguments the run time decides, as `Marshal.load(*args)`
+   gives them. A proc, a depth limit and a stream that is no IO are not supported there. */
+static inline sp_RbVal sp_marshal_load_with(sp_RbVal from, sp_RbVal proc) {
+  SP_GC_ROOT_RBVAL(from);
+  if (proc.tag != SP_TAG_NIL) sp_raise_cls("NotImplementedError", "spinel: Marshal.load with a proc the program passes in a splat");
+  const char *s = from.tag == SP_TAG_OBJ && from.cls_id == SP_BUILTIN_IO ? sp_File_read_marshal((sp_File *)from.v.p) : sp_poly_arg_str_chk(from);
+  SP_GC_ROOT(s);
+  return sp_marshal_load(s, (sp_int)sp_str_byte_len(s));
+}
+static inline sp_RbVal sp_marshal_dump_with(sp_RbVal v, sp_RbVal io, sp_RbVal limit) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(io);
+  const int stream = io.tag == SP_TAG_OBJ && io.cls_id == SP_BUILTIN_IO;
+  if (io.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "instance of IO needed");
+  if (limit.tag != SP_TAG_NIL || !(stream || (io.tag == SP_TAG_INT && io.v.i < 0)))
+    sp_raise_cls("NotImplementedError", "spinel: Marshal.dump to other than an IO, or with a depth limit, the program passes in a splat");
+  const char *s = sp_marshal_dump(v);
+  if (!stream) return sp_box_str_new(s);
+  sp_File_write_bin((sp_File *)io.v.p, s);
+  return io;
+}
 /* the strict form at a slot CRuby takes nil in with a meaning of its own
    (chomp's separator): a boxed nil stays nil (NULL) */
 static SP_INLINE const char *sp_poly_arg_str_chk_nil(sp_RbVal v) {
@@ -5599,8 +5619,9 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
      CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
   if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
-  /* (a BasicObject has no Kernel: its names are undefined there) */
-  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  /* (a BasicObject, or an instance of a class below it, has no Kernel: its names are undefined there) */
+  int basic = v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_BASIC_OBJECT ||
+                                      (v.cls_id >= 0 && sp_blank_slate_fn && sp_blank_slate_fn(v.cls_id, m)));
   if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
@@ -9093,6 +9114,7 @@ SP_NORETURN void sp_raise_key_not_found_whole(sp_RbVal key);
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */
 const char *sp_poly_join(sp_RbVal a, const char *sep);  /* mutual recursion below */
+const char *sp_poly_join_by(sp_RbVal a, sp_RbVal sep);
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep);
 /* join on a boxed array (poly value holding any array kind) */
 const char *sp_poly_join(sp_RbVal a, const char *sep);
@@ -9289,8 +9311,14 @@ sp_OpenStruct *sp_OpenStruct_dup(sp_OpenStruct *o, int keep_frozen);
 sp_RbVal sp_OpenStruct_delete_field(sp_OpenStruct *o, sp_sym k);
 /* a member name held boxed: a Symbol, or a String as its Symbol (to_sym) */
 sp_sym sp_OpenStruct_key(sp_RbVal v);
+sp_RbVal sp_OpenStruct_dig(sp_OpenStruct *o, sp_RbVal key);   /* one step of dig */
 sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k);
 sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
+/* b as an OpenStruct over its members where a is an OpenStruct and b an object of a program's subclass of OpenStruct,
+   which holds its own table (builtins/ostruct.rb) and is compared by it; b itself otherwise. sp_ostruct_sub_fn makes
+   the OpenStruct, in a program with such a class. */
+extern sp_RbVal (*sp_ostruct_sub_fn)(sp_RbVal v);
+sp_RbVal sp_ostruct_operand(sp_RbVal a, sp_RbVal b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
 sp_bool sp_OpenStruct_eql(sp_OpenStruct *a, sp_OpenStruct *b);
@@ -10205,6 +10233,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) { re
   }
   /* a Struct's miss is nil for #dig, where #[] raises */
   { sp_RbVal r; if (sp_poly_struct_member(recv, key, 1, &r)) return r; }
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OPENSTRUCT) return sp_OpenStruct_dig((sp_OpenStruct *)recv.v.p, key);
   return sp_poly_index_poly(recv, key);
 }
 /* A dig step that lands on a program object whose class defines #dig hands
@@ -10290,13 +10319,14 @@ static SP_O0_INLINE sp_RbVal sp_poly_delete_key_bytes(sp_RbVal recv, sp_RbVal ke
   if (!bytes) return sp_box_nil();
   return sp_StrPolyHash_delete_value((sp_StrPolyHash *)recv.v.p, bytes);
 }
-/* The kinds Ruby's #dig walks through: Array, Hash, Struct and anything the
-   runtime models as one of those. A String or a number has no #dig. */
+/* The kinds Ruby's #dig walks through: Array, Hash, Struct, OpenStruct and
+   anything the runtime models as one of those. A String or a number has no
+   #dig. */
 static SP_O0_INLINE int sp_poly_diggable(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ) return 0;
   if (v.cls_id >= 0 && sp_obj_is_data_fn && sp_obj_is_data_fn(v.cls_id))
     return 0;              /* Data defines no #dig (Struct does) (#3919) */
-  return sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id) ||
+  return sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id) || v.cls_id == SP_BUILTIN_OPENSTRUCT ||
          v.cls_id >= 0;   /* a user object: its own #dig answers, or NoMethodError does */
 }
 /* Has boxed `v` a #dig the builtin walk answers, as the receiver of the
@@ -16443,6 +16473,20 @@ static SP_INLINE sp_BoundMethod *sp_method_proc_thunk_of(sp_Proc *p) {
   sp_BoundMethod *m = (sp_BoundMethod *)p->cap;
   return m->fn && m->thunk && !m->unbound ? m : NULL;
 }
+/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
+   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
+   block. Only the Method's thunk reads them, and it takes both off their
+   channels first thing (emit_method_tramp_fn); the stamped lanes never
+   look. So they are set only when sp_method_proc_tramp is about to take
+   the thunk, and cleared otherwise: a flag or block set for a lane that
+   does not consume it stayed behind -- through a raise, too -- for the next
+   body entered without one of its own. */
+static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
+  int thunk = m && m->fn && m->thunk && !m->unbound;
+  _sp_proc_kwpos = thunk ? kwpos : 0;
+  _sp_proc_blk = thunk ? blk : NULL;
+  sp_method_proc_tramp((void *)m, n, slots);
+}
 /* Call a boxed callable. A Proc runs; a curried Proc (which a poly slot now
    carries, #3885) takes the arguments and realizes once it has them, the way
    the typed `curry[x]` path does. */
@@ -16463,8 +16507,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_METHOD) {
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
-    _sp_proc_blk = NULL;
-    sp_method_proc_tramp((void *)v.v.p, n, slots);
+    sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, NULL);
     return _sp_proc_poly_ret;
   }
   /* anything else that is not a Proc is CRuby's NoMethodError -- the raw
@@ -16498,20 +16541,6 @@ static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e) {
   return sp_poly_callable_call(pat, 1, a);
 }
 
-/* Enter a bound Method's trampoline with the call's keyword flag (kwpos,
-   as for a proc: 2 the trailing argument is keywords, 1 a positional) and
-   block. Only the Method's thunk reads them, and it takes both off their
-   channels first thing (emit_method_tramp_fn); the stamped lanes never
-   look. So they are set only when sp_method_proc_tramp is about to take
-   the thunk, and cleared otherwise: a flag or block set for a lane that
-   does not consume it stayed behind -- through a raise, too -- for the next
-   body entered without one of its own. */
-static SP_O0_INLINE void sp_bm_enter(sp_BoundMethod *m, sp_int n, sp_int *slots, int kwpos, sp_Proc *blk) {
-  int thunk = m && m->fn && m->thunk && !m->unbound;
-  _sp_proc_kwpos = thunk ? kwpos : 0;
-  _sp_proc_blk = thunk ? blk : NULL;
-  sp_method_proc_tramp((void *)m, n, slots);
-}
 /* A boxed callable called with a block (`slot.call(x) { }`): a bound
    Method enters its thunk with the block, a Proc takes it on the block
    channel as sp_proc_call_blk hands it, and a curried Proc takes it only

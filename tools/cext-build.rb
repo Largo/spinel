@@ -59,7 +59,7 @@ module CextBuild
       feature = doc.get(table, 'require')
       feature = name if feature.empty?
       raise Refusal, "#{table}: require must be a relative feature path" if feature.start_with?('/') || feature.split('/').any? { |p| p.empty? || p == '.' || p == '..' } || feature.include?("\n")
-      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => libs, 'require' => feature, 'init_imports' => init_imports}
+      {'name' => name, 'init' => init, 'sources' => sources, 'cflags' => flags, 'libs' => CextRecord.link_libs(sources, libs), 'require' => feature, 'init_imports' => init_imports}
     end
   end
 
@@ -67,25 +67,35 @@ module CextBuild
     compiler = Shellwords.split(cc)
     raise Refusal, 'empty C compiler command' if compiler.empty?
     flags = recipe.fetch('cflags')
-    CextRecord.validate_flags(flags)
+    cxxflags = recipe['cxxflags']
+    CextRecord.validate_flags(flags + (cxxflags || []))
     inputs = recipe.fetch('sources').dup
     # each source is compiled for the recorder and for the archive, plain and
     # threaded (CextRecord.record): the headers of all four
     defines = []
-    [false, true].each do |threaded|
-      variant = threaded ? ['-DSP_THREADS'] : []
-      shipped = CextRecord.ship_defines(CextRecord.runtime_symbols(threaded))
-      defines << shipped
-      [CextRecord::RECORD_DEFINES, shipped].each do |define|
-        recipe.fetch('sources').each do |source|
-          deps = CextRecord.command(*compiler, *CextRecord.source_flags(source, ['-std=c11', *define, "-I#{CextRecord::ROOT}/include", *flags, *variant]), '-M', '-MT', 'spinel_cext', source)
-          # a continuation ends in CRLF on Windows (the C compiler's output is
-          # read as bytes there), and a backslash-CR would split as a file "\r"
-          inputs.concat(Shellwords.split(deps.partition(':').last.gsub(/\\\r?\n/, ' ')))
+    Dir.mktmpdir('spinel-cext-deps-') do |dir|
+      commands = []
+      [false, true].each do |threaded|
+        variant = threaded ? ['-DSP_THREADS'] : []
+        shipped = CextRecord.ship_defines(CextRecord.runtime_symbols(threaded))
+        defines << shipped
+        [CextRecord::RECORD_DEFINES, shipped].each do |define|
+          recipe.fetch('sources').each do |source|
+            next if File.extname(source) == '.s'   # (not preprocessed: the compiler writes no dependency file)
+            compile = CextRecord.compile_with(compiler, source, [*define, "-I#{CextRecord::ROOT}/include", *variant], flags, cxxflags)
+            commands << [*compile, '-M', '-MT', 'spinel_cext', '-MF', File.join(dir, "#{commands.length}.d"), source]
+          end
         end
       end
+      CextRecord.commands(commands, dir)
+      commands.length.times do |i|
+        # a continuation ends in CRLF on Windows (the C compiler's output is
+        # read as bytes there), and a backslash-CR would split as a file "\r"
+        inputs.concat(Shellwords.split(File.read(File.join(dir, "#{i}.d")).partition(':').last.gsub(/\\\r?\n/, ' ')))
+      end
     end
-    inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*')].select { |p| File.file?(p) })
+    inputs.concat(Dir[File.join(CextRecord::ROOT, 'tools/cext/*.{c,h}')].select { |p| File.file?(p) })
+    inputs.concat(['lib/sp_cext_api.c', *CextRecord::API_CALLERS].map { |file| File.join(CextRecord::ROOT, file) })
     inputs.concat(%w[cext-build.rb cext-record.rb cext-extconf.rb].map { |name| File.join(CextRecord::ROOT, 'tools', name) })
     inputs.concat(recipe.fetch('libs').select { |p| File.file?(p) })
     bytes = JSON.generate(recipe).b
@@ -93,6 +103,9 @@ module CextBuild
     # (what the runtime is decides how the archived objects are compiled)
     bytes << JSON.generate(defines).b
     bytes << CextRecord.command(*compiler, '--version').b
+    if recipe.fetch('sources').any? { |source| CextRecord.cxx?(source) }
+      bytes << JSON.generate(CextRecord.cxx_compiler(compiler)).b << CextRecord.command(*CextRecord.cxx_compiler(compiler), '--version').b
+    end
     inputs.uniq.sort.each do |path|
       bytes << path.b << "\0".b << File.binread(path) << "\0".b
     end
@@ -107,19 +120,22 @@ module CextBuild
     File.open(target + '.lock', 'w') do |lock|
       lock.flock(File::LOCK_EX)
       artifacts = %w[complete extension.a extension_mt.a manifest.json manifest_mt.json]
-      artifacts << File.join('load', recipe.fetch('require') + '.rb')
+      # `require "x"` prefers a Ruby file x.rb of any root over the extension,
+      # and `require "x.so"` is the extension only, as with CRuby's own x.so.
+      artifacts << File.join('load', recipe.fetch('require') + '.so.rb')
       complete = artifacts.all? { |name| File.file?(File.join(target, name)) }
       complete &&= File.read(File.join(target, 'complete')).strip == key
       unless complete
         scratch = Dir.mktmpdir('cext-', cache)
         begin
           plain = nil
+          kept = {}
           [false, true].each do |threaded|
             suffix = threaded ? '_mt' : ''
             manifest = CextRecord.record(name: recipe.fetch('name'), init: recipe.fetch('init'),
-              sources: recipe.fetch('sources'), cflags: recipe.fetch('cflags'), cc: cc, threaded: threaded,
+              sources: recipe.fetch('sources'), cflags: recipe.fetch('cflags'), cxxflags: recipe['cxxflags'], cc: cc, threaded: threaded,
               libs: recipe.fetch('libs'),
-              init_imports: recipe.fetch('init_imports', []),
+              init_imports: recipe.fetch('init_imports', []), kept: kept,
               output: File.join(scratch, "manifest#{suffix}.json"),
               declarations: File.join(scratch, "declarations#{suffix}.rb"),
               object_archive: File.join(scratch, "extension#{suffix}.a"))
@@ -127,18 +143,19 @@ module CextBuild
               raise Refusal, "#{recipe['name']}: threaded and plain extension declarations differ"
             end
             if plain
-              %w[literal_ids funcall_arities ivars evals].each do |field|
+              %w[literal_ids funcall_arities sends open_ids open_sends ivars evals].each do |field|
                 plain[field] = (plain.fetch(field) + manifest.fetch(field)).uniq.sort
               end
               plain['constant_reads'] ||= manifest['constant_reads']
-              plain['spread_sends'] = true if manifest['spread_sends']
+              plain['snippets'] = (plain.fetch('snippets', []) + manifest['snippets']).uniq.sort if manifest['snippets']
+              %w[spread_sends computed_ids computed_ivars ivar_defined].each { |field| plain[field] = true if manifest[field] }
             else
               plain = manifest
             end
           end
           File.write(File.join(scratch, 'manifest.json'), JSON.pretty_generate(plain) + "\n")
           File.write(File.join(scratch, 'declarations.rb'), CextRecord.render(plain))
-          loader = File.join(scratch, 'load', recipe.fetch('require') + '.rb')
+          loader = File.join(scratch, 'load', recipe.fetch('require') + '.so.rb')
           FileUtils.mkdir_p(File.dirname(loader))
           FileUtils.cp(File.join(scratch, 'declarations.rb'), loader)
           File.write(File.join(scratch, 'complete'), key + "\n")
@@ -173,7 +190,7 @@ module CextBuild
       FileUtils.mkdir_p(File.dirname(loader))
       archive = Pathname.new(File.join(out, name + '.a')).relative_path_from(Pathname.new(File.dirname(loader))).to_s
       libs = recipe.fetch('libs').select { |l| l.start_with?('-l') }.map { |l| l.delete_prefix('-l') }.join(';')
-      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.rb'))
+      text = File.read(File.join(result.fetch('include'), recipe.fetch('require') + '.so.rb'))
       text << "__cext_link(#{archive.dump}, #{libs.dump})\n"
       File.write(loader, text)
     end

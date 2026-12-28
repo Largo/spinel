@@ -1,0 +1,18 @@
+undefined method 'as_doc' for an instance of Foo
+undefined method 'from_doc' for class Foo
+undefined method 'as_doc' for an instance of Range
+nil
+nil
+undefined method 'from_doc' for class OpenStruct
+undefined method 'as_doc' for an instance of Time
+undefined method 'from_doc' for class Time
+undefined method 'year_doc' for class Time
+{"foo" => 1}
+[Foo, 3]
+{"r" => [1, 2]}
+{"t" => {a: 1}}
+1
+2
+{"s" => 5}
+7
+2001

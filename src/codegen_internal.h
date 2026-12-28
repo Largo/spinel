@@ -1407,6 +1407,8 @@ int exc_has_user_inspect(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
+/* Does node n stand in a file of a bundled package, or of the builtins (analyze_infer.c)? */
+int node_in_library(const NodeTable *nt, int n);
 /* codegen_call.c: is arg of call id an object whose class has no #coerce? */
 int num_arg_cannot_coerce(Compiler *c, int id, int arg);
 int visible_cls_id(Compiler *c, int k);
@@ -1584,6 +1586,7 @@ void kw_plan(Compiler *c, Scope *m, int kwh, KwPlan *P);
 int kw_plan_error(const KwPlan *P, char *msg, size_t n);
 /* A callee's positional count, keywords apart: required, and all of them. */
 void positional_arity(Compiler *c, Scope *m, int *required, int *total);
+int arity_recv_slot(Compiler *c, const Scope *m);
 void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc, int pos_argc,
                                 const KwPlan *P);
 /* Every argument of a call run ahead of it, in source order, each `**`
@@ -1777,6 +1780,8 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
 int emit_str_split_boxed(Compiler *c, int id, int recv, int argc, const int *argv, const char *r, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
+/* The class of builtins/ostruct.rb that a program's subclasses of OpenStruct stand under, or -1 */
+int ostruct_base_class(Compiler *c);
 void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* The test that boxed value _t<tv> has a freeze of its own ahead of a reopened Object#freeze: the runtime's
    sp_poly_freeze_own_p, or an object of a program class under Module (codegen_poly_plan.c) */
@@ -2117,6 +2122,7 @@ typedef struct {
   jmp_buf recover;     /* per-unit recovery point, armed by the driver */
   int armed;           /* nonzero while a recovery point is live */
   int quiet;           /* record a refusal without printing it (codegen.c decides) */
+  int hush;            /* a deferred refusal here is neither printed nor counted (defer_mark) */
   int probe;           /* silent emittability probe (drop a dynamic-send arm) */
   int deferred_diags;  /* the refusals a deferral took (codegen_util.c) */
   int stmt_deferrals;  /* refusals emit_stmt_or_defer turned into a raise in place */
@@ -2124,7 +2130,7 @@ typedef struct {
 extern CgUnsupState g_unsup;
 int defer_refusals(void);
 void unsupported_feature_in_place(Compiler *c, int id, const char *msg);   /* a deferred refusal its emitter raises (codegen_util.c) */
-/* ...for one node: the switch, or its file's `# spinel: defer-refusals` */
+/* ...for one node: 1 the switch, or its file's `# spinel: defer-refusals`; 2 a copy only a Bignum arm runs */
 int defer_refusals_at(const Compiler *c, int node);
 int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
 /* the refusal of a define_method in a method's body handed a parameter of
@@ -2226,6 +2232,7 @@ int const_path_is_private(Compiler *c, int id);
 int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
+int builtin_exception_lacks(const char *cls, const char *name);
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c */
@@ -2732,6 +2739,9 @@ void emit_pool_fwd_ahead(Compiler *c, int cid);
 /* A run-time-name send's switch over the name, from b[start] (`sp_RbVal _r<t>; switch (_t<t>) {`) to
    the end of b, written once as a function that each send of the same switch calls (switch_share). */
 void dsend_share(Compiler *c, Buf *b, size_t start, int t);
+/* The switch dsend_share is given, from `start` in b, which has narm arms at arm[2k]..arm[2k + 1], each writing _r<t>,
+   in a method of scope sc: the longer arms of a very long one are made functions of their own. */
+void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc, const size_t *arm, int narm);
 /* A block's function `body`, about to go at the end of procs after its parameter
    tables and capture struct (procs[meta_at, +meta_n)), read against the ones written before: the id of one reading the
    same but for its id and temps (those then taken out, the body not to be written), else NULL. */
@@ -2963,6 +2973,7 @@ void emit_ds_param_extract(Compiler *c, Scope *m, int i, int ds_hash_tmp,
 int is_arith_op(const char *op);
 int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
+void mark_bignum_arm_copies(Compiler *c);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
@@ -3194,6 +3205,9 @@ void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) __attribute__((for
    for a class value that is no record class (Object's, Kernel's)? Then the sp_cls_* answer is asked of
    a record class alone (sp_cls_record_p), and another class value takes that method. Asked at call id, or
    with id -1 for the program, by the dispatch that defines sp_cls_record_p (codegen.c) */
+/* ` || (the boxed value in _t<tv> is a class of the program's with a class method of the name)`: nothing where no class
+   has one. */
+void emit_cls_candidates_test(Compiler *c, const char *name, int tv, Buf *b);
 int  cls_record_obj_fallback(Compiler *c, int id, const char *name);
 /* The C test that boxed value _t<tv> is a class value the generated sp_cls_* answer of record-class
    name `name` (members, keyword_init?) answers: any class value, or with cls_record_obj_fallback a
@@ -4123,8 +4137,9 @@ extern CgConvState g_conv;
 /* What a refusal deferred under --defer-refusals rolls back: the text
    written since defer_mark, g_pre's, the conversion hold, the unit state.
    The caller arms g_unsup_recover with its own setjmp in between. */
-typedef struct { jmp_buf outer; Buf *b; size_t len; Buf *pre; size_t pre_len; ConvHold *hold; EmitUnitState *state; int ndiag0; } DeferMark;
-void defer_mark(Compiler *c, DeferMark *m, Buf *b);
+typedef struct { jmp_buf outer; Buf *b; size_t len; Buf *pre; size_t pre_len; ConvHold *hold; EmitUnitState *state;
+               int ndiag0, hush; } DeferMark;
+void defer_mark(Compiler *c, DeferMark *m, Buf *b, int st);
 void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz);
 void defer_done(Compiler *c, DeferMark *m);
 /* an arm emitted under a silent probe (codegen_call.c) */

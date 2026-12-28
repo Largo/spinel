@@ -1,0 +1,26 @@
+NoMethodError: undefined method 'to_i' for class Acc
+42
+NoMethodError: undefined method 'to_i' for module Comparable
+12
+3
+0
+NoMethodError: undefined method '[]' for class Acc
+"idx1"
+NoMethodError: undefined method '[]' for module Comparable
+"2"
+1
+2
+2
+NoMethodError: undefined method 'to_a' for class Acc
+[1]
+[]
+NoMethodError: undefined method 'to_i' for class Acc
+42
+12
+3
+NoMethodError: undefined method '[]' for class Acc
+"idx1"
+"2"
+1
+4
+[4]

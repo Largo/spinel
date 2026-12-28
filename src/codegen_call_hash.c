@@ -1553,6 +1553,15 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      it answers with its own, Object's or Kernel's method
      (ostruct_keeps_method) fall through to their generic handlers. */
   if (recv >= 0 && repr_of(c, recv).as_ty == TY_OPENSTRUCT) {
+    int spread = 0;
+    for (int i = 0; i < argc; i++) spread |= nt_kind(nt, argv[i]) == NK_SplatNode || nt_kind(nt, argv[i]) == NK_KeywordHashNode;
+    if (sp_streq(name, "dig") && argc >= 1 && !spread) {
+      Buf rb = {0};
+      emit_boxed(c, recv, &rb);
+      emit_rooted_key_call(c, "sp_poly_dig_n", rb.p, argv, argc, b);
+      free(rb.p);
+      return 1;
+    }
     const OpenStructArm *arm = find_ostruct_arm(name, argc);
     if (arm) {
       switch (arm->op) {

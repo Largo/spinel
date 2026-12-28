@@ -10377,7 +10377,6 @@ static int param_synthesized(const char *name) {
 /* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
    `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
    callers' arguments (arity_unjudged). */
-static int arity_recv_slot(Compiler *c, const Scope *m);
 static int params_synthesized(Compiler *c, const Scope *m) {
   /* (a def a run-time condition chooses is called through its dispatcher, whose `__cond0, ...` are the callers'
      positionals, passed on to whichever def the condition picked: disp_def_build) */
@@ -12979,13 +12978,15 @@ int emit_unknown_kwarg_raise(Compiler *c, Scope *m, const int *argv, int argc) {
 }
 
 /* 1 when m's first parameter is the receiver slot of an Enumerable copy
-   (desugar_builtins' `__enum_<name>__<k>`, enum_bi on its def): the call
+   (desugar_builtins' `__enum_<name>__<k>`, enum_bi on its def) or of a
+   copy of a method the program gives a scalar class (bx_own): the call
    rewritten onto the copy passes its receiver there. It is judged as a
    required positional, and left out of the count CRuby reports, which is
    the method's own: `[5].pick(*[])` against `def pick(i, j = 0)` is
    "given 0, expected 1..2". */
-static int arity_recv_slot(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "enum_bi", -1) >= 0 &&
+int arity_recv_slot(Compiler *c, const Scope *m) {
+  return m && m->def_node >= 0 &&
+         (nt_int(c->nt, m->def_node, "enum_bi", -1) >= 0 || nt_int(c->nt, m->def_node, "bx_own", 0)) &&
          m->nparams > 0 && is_reopen_self_name(m->pnames[0]);
 }
 

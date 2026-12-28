@@ -1,0 +1,6 @@
+[:store, "x"]
+[:store, 5]
+[:needs, "x"]
+NoMethodError
+NoMethodError
+not loaded

@@ -1,0 +1,684 @@
+size #<Acc 3>: NoMethodError: undefined method 'size' for an instance of Acc
+size #<Acc 4>: NoMethodError: undefined method 'size' for an instance of Sub
+size [5, 3, 9]: 3
+size {a: 1, "b" => 2}: 2
+size "text": 4
+size :sym: 3
+size 2.5: NoMethodError: undefined method 'size' for an instance of Float
+size 1180591620717411303424: 9
+size nil: NoMethodError: undefined method 'size' for nil
+size true: NoMethodError: undefined method 'size' for true
+size 1..4: 4
+length #<Acc 3>: NoMethodError: undefined method 'length' for an instance of Acc
+length #<Acc 4>: NoMethodError: undefined method 'length' for an instance of Sub
+length [5, 3, 9]: 3
+length {a: 1, "b" => 2}: 2
+length "text": 4
+length :sym: 3
+length 7: NoMethodError: undefined method 'length' for an instance of Integer
+length 2.5: NoMethodError: undefined method 'length' for an instance of Float
+length 1180591620717411303424: NoMethodError: undefined method 'length' for an instance of Integer
+length nil: NoMethodError: undefined method 'length' for nil
+length true: NoMethodError: undefined method 'length' for true
+length 1..4: NoMethodError: undefined method 'length' for an instance of Range
+first #<Acc 3>: NoMethodError: undefined method 'first' for an instance of Acc
+first #<Acc 4>: NoMethodError: undefined method 'first' for an instance of Sub
+first [5, 3, 9]: 5
+first {a: 1, "b" => 2}: [:a, 1]
+first "text": NoMethodError: undefined method 'first' for an instance of String
+first :sym: NoMethodError: undefined method 'first' for an instance of Symbol
+first 7: NoMethodError: undefined method 'first' for an instance of Integer
+first 2.5: NoMethodError: undefined method 'first' for an instance of Float
+first 1180591620717411303424: NoMethodError: undefined method 'first' for an instance of Integer
+first nil: NoMethodError: undefined method 'first' for nil
+first true: NoMethodError: undefined method 'first' for true
+first 1..4: 1
+last #<Acc 3>: NoMethodError: undefined method 'last' for an instance of Acc
+last #<Acc 4>: NoMethodError: undefined method 'last' for an instance of Sub
+last [5, 3, 9]: 9
+last {a: 1, "b" => 2}: NoMethodError: undefined method 'last' for an instance of Hash
+last "text": NoMethodError: undefined method 'last' for an instance of String
+last :sym: NoMethodError: undefined method 'last' for an instance of Symbol
+last 7: NoMethodError: undefined method 'last' for an instance of Integer
+last 2.5: NoMethodError: undefined method 'last' for an instance of Float
+last 1180591620717411303424: NoMethodError: undefined method 'last' for an instance of Integer
+last nil: NoMethodError: undefined method 'last' for nil
+last true: NoMethodError: undefined method 'last' for true
+last 1..4: 4
+sort #<Acc 3>: NoMethodError: undefined method 'sort' for an instance of Acc
+sort #<Acc 4>: NoMethodError: undefined method 'sort' for an instance of Sub
+sort [5, 3, 9]: [3, 5, 9]
+sort {a: 1, "b" => 2}: ArgumentError: comparison of Array with Array failed
+sort "text": NoMethodError: undefined method 'sort' for an instance of String
+sort :sym: NoMethodError: undefined method 'sort' for an instance of Symbol
+sort 7: NoMethodError: undefined method 'sort' for an instance of Integer
+sort 2.5: NoMethodError: undefined method 'sort' for an instance of Float
+sort 1180591620717411303424: NoMethodError: undefined method 'sort' for an instance of Integer
+sort nil: NoMethodError: undefined method 'sort' for nil
+sort true: NoMethodError: undefined method 'sort' for true
+sort 1..4: [1, 2, 3, 4]
+min #<Acc 3>: NoMethodError: undefined method 'min' for an instance of Acc
+min #<Acc 4>: NoMethodError: undefined method 'min' for an instance of Sub
+min [5, 3, 9]: 3
+min {a: 1, "b" => 2}: ArgumentError: comparison of Array with Array failed
+min "text": NoMethodError: undefined method 'min' for an instance of String
+min :sym: NoMethodError: undefined method 'min' for an instance of Symbol
+min 7: NoMethodError: undefined method 'min' for an instance of Integer
+min 2.5: NoMethodError: undefined method 'min' for an instance of Float
+min 1180591620717411303424: NoMethodError: undefined method 'min' for an instance of Integer
+min nil: NoMethodError: undefined method 'min' for nil
+min true: NoMethodError: undefined method 'min' for true
+min 1..4: 1
+max #<Acc 3>: NoMethodError: undefined method 'max' for an instance of Acc
+max #<Acc 4>: NoMethodError: undefined method 'max' for an instance of Sub
+max [5, 3, 9]: 9
+max {a: 1, "b" => 2}: ArgumentError: comparison of Array with Array failed
+max "text": NoMethodError: undefined method 'max' for an instance of String
+max :sym: NoMethodError: undefined method 'max' for an instance of Symbol
+max 7: NoMethodError: undefined method 'max' for an instance of Integer
+max 2.5: NoMethodError: undefined method 'max' for an instance of Float
+max 1180591620717411303424: NoMethodError: undefined method 'max' for an instance of Integer
+max nil: NoMethodError: undefined method 'max' for nil
+max true: NoMethodError: undefined method 'max' for true
+max 1..4: 4
+sum #<Acc 3>: NoMethodError: undefined method 'sum' for an instance of Acc
+sum #<Acc 4>: NoMethodError: undefined method 'sum' for an instance of Sub
+sum [5, 3, 9]: 17
+sum {a: 1, "b" => 2}: TypeError: Array can't be coerced into Integer
+sum "text": 453
+sum :sym: NoMethodError: undefined method 'sum' for an instance of Symbol
+sum 7: NoMethodError: undefined method 'sum' for an instance of Integer
+sum 2.5: NoMethodError: undefined method 'sum' for an instance of Float
+sum 1180591620717411303424: NoMethodError: undefined method 'sum' for an instance of Integer
+sum nil: NoMethodError: undefined method 'sum' for nil
+sum true: NoMethodError: undefined method 'sum' for true
+sum 1..4: 10
+to_a #<Acc 3>: NoMethodError: undefined method 'to_a' for an instance of Acc
+to_a #<Acc 4>: NoMethodError: undefined method 'to_a' for an instance of Sub
+to_a [5, 3, 9]: [5, 3, 9]
+to_a {a: 1, "b" => 2}: [[:a, 1], ["b", 2]]
+to_a "text": NoMethodError: undefined method 'to_a' for an instance of String
+to_a :sym: NoMethodError: undefined method 'to_a' for an instance of Symbol
+to_a 7: NoMethodError: undefined method 'to_a' for an instance of Integer
+to_a 2.5: NoMethodError: undefined method 'to_a' for an instance of Float
+to_a 1180591620717411303424: NoMethodError: undefined method 'to_a' for an instance of Integer
+to_a nil: []
+to_a true: NoMethodError: undefined method 'to_a' for true
+to_a 1..4: [1, 2, 3, 4]
+to_s #<Acc 3>: "acc 3"
+to_s #<Acc 4>: "acc 4"
+to_s [5, 3, 9]: "[5, 3, 9]"
+to_s {a: 1, "b" => 2}: "{a: 1, \"b\" => 2}"
+to_s "text": "text"
+to_s :sym: "sym"
+to_s 7: "7"
+to_s 2.5: "2.5"
+to_s 1180591620717411303424: "1180591620717411303424"
+to_s nil: ""
+to_s true: "true"
+to_s 1..4: "1..4"
+total #<Acc 3>: 3
+total #<Acc 4>: 4
+total [5, 3, 9]: NoMethodError: undefined method 'total' for an instance of Array
+total {a: 1, "b" => 2}: NoMethodError: undefined method 'total' for an instance of Hash
+total "text": NoMethodError: undefined method 'total' for an instance of String
+total :sym: NoMethodError: undefined method 'total' for an instance of Symbol
+total 7: NoMethodError: undefined method 'total' for an instance of Integer
+total 2.5: NoMethodError: undefined method 'total' for an instance of Float
+total 1180591620717411303424: NoMethodError: undefined method 'total' for an instance of Integer
+total nil: NoMethodError: undefined method 'total' for nil
+total true: NoMethodError: undefined method 'total' for true
+total 1..4: NoMethodError: undefined method 'total' for an instance of Range
+keys #<Acc 3>: NoMethodError: undefined method 'keys' for an instance of Acc
+keys #<Acc 4>: NoMethodError: undefined method 'keys' for an instance of Sub
+keys [5, 3, 9]: NoMethodError: undefined method 'keys' for an instance of Array
+keys {a: 1, "b" => 2}: [:a, "b"]
+keys "text": NoMethodError: undefined method 'keys' for an instance of String
+keys :sym: NoMethodError: undefined method 'keys' for an instance of Symbol
+keys 7: NoMethodError: undefined method 'keys' for an instance of Integer
+keys 2.5: NoMethodError: undefined method 'keys' for an instance of Float
+keys 1180591620717411303424: NoMethodError: undefined method 'keys' for an instance of Integer
+keys nil: NoMethodError: undefined method 'keys' for nil
+keys true: NoMethodError: undefined method 'keys' for true
+keys 1..4: NoMethodError: undefined method 'keys' for an instance of Range
+values #<Acc 3>: NoMethodError: undefined method 'values' for an instance of Acc
+values #<Acc 4>: NoMethodError: undefined method 'values' for an instance of Sub
+values [5, 3, 9]: NoMethodError: undefined method 'values' for an instance of Array
+values {a: 1, "b" => 2}: [1, 2]
+values "text": NoMethodError: undefined method 'values' for an instance of String
+values :sym: NoMethodError: undefined method 'values' for an instance of Symbol
+values 7: NoMethodError: undefined method 'values' for an instance of Integer
+values 2.5: NoMethodError: undefined method 'values' for an instance of Float
+values 1180591620717411303424: NoMethodError: undefined method 'values' for an instance of Integer
+values nil: NoMethodError: undefined method 'values' for nil
+values true: NoMethodError: undefined method 'values' for true
+values 1..4: NoMethodError: undefined method 'values' for an instance of Range
+upcase #<Acc 3>: NoMethodError: undefined method 'upcase' for an instance of Acc
+upcase #<Acc 4>: NoMethodError: undefined method 'upcase' for an instance of Sub
+upcase [5, 3, 9]: NoMethodError: undefined method 'upcase' for an instance of Array
+upcase {a: 1, "b" => 2}: NoMethodError: undefined method 'upcase' for an instance of Hash
+upcase "text": "TEXT"
+upcase :sym: :SYM
+upcase 7: NoMethodError: undefined method 'upcase' for an instance of Integer
+upcase 2.5: NoMethodError: undefined method 'upcase' for an instance of Float
+upcase 1180591620717411303424: NoMethodError: undefined method 'upcase' for an instance of Integer
+upcase nil: NoMethodError: undefined method 'upcase' for nil
+upcase true: NoMethodError: undefined method 'upcase' for true
+upcase 1..4: NoMethodError: undefined method 'upcase' for an instance of Range
+succ #<Acc 3>: NoMethodError: undefined method 'succ' for an instance of Acc
+succ #<Acc 4>: NoMethodError: undefined method 'succ' for an instance of Sub
+succ [5, 3, 9]: NoMethodError: undefined method 'succ' for an instance of Array
+succ {a: 1, "b" => 2}: NoMethodError: undefined method 'succ' for an instance of Hash
+succ "text": "texu"
+succ :sym: :syn
+succ 7: 8
+succ 2.5: NoMethodError: undefined method 'succ' for an instance of Float
+succ 1180591620717411303424: 1180591620717411303425
+succ nil: NoMethodError: undefined method 'succ' for nil
+succ true: NoMethodError: undefined method 'succ' for true
+succ 1..4: NoMethodError: undefined method 'succ' for an instance of Range
+abs #<Acc 3>: NoMethodError: undefined method 'abs' for an instance of Acc
+abs #<Acc 4>: NoMethodError: undefined method 'abs' for an instance of Sub
+abs [5, 3, 9]: NoMethodError: undefined method 'abs' for an instance of Array
+abs {a: 1, "b" => 2}: NoMethodError: undefined method 'abs' for an instance of Hash
+abs "text": NoMethodError: undefined method 'abs' for an instance of String
+abs :sym: NoMethodError: undefined method 'abs' for an instance of Symbol
+abs 7: 7
+abs 2.5: 2.5
+abs 1180591620717411303424: 1180591620717411303424
+abs nil: NoMethodError: undefined method 'abs' for nil
+abs true: NoMethodError: undefined method 'abs' for true
+abs 1..4: NoMethodError: undefined method 'abs' for an instance of Range
+floor #<Acc 3>: NoMethodError: undefined method 'floor' for an instance of Acc
+floor #<Acc 4>: NoMethodError: undefined method 'floor' for an instance of Sub
+floor [5, 3, 9]: NoMethodError: undefined method 'floor' for an instance of Array
+floor {a: 1, "b" => 2}: NoMethodError: undefined method 'floor' for an instance of Hash
+floor "text": NoMethodError: undefined method 'floor' for an instance of String
+floor :sym: NoMethodError: undefined method 'floor' for an instance of Symbol
+floor 7: 7
+floor 2.5: 2
+floor 1180591620717411303424: 1180591620717411303424
+floor nil: NoMethodError: undefined method 'floor' for nil
+floor true: NoMethodError: undefined method 'floor' for true
+floor 1..4: NoMethodError: undefined method 'floor' for an instance of Range
+reverse #<Acc 3>: NoMethodError: undefined method 'reverse' for an instance of Acc
+reverse #<Acc 4>: NoMethodError: undefined method 'reverse' for an instance of Sub
+reverse [5, 3, 9]: [9, 3, 5]
+reverse {a: 1, "b" => 2}: NoMethodError: undefined method 'reverse' for an instance of Hash
+reverse "text": "txet"
+reverse :sym: NoMethodError: undefined method 'reverse' for an instance of Symbol
+reverse 7: NoMethodError: undefined method 'reverse' for an instance of Integer
+reverse 2.5: NoMethodError: undefined method 'reverse' for an instance of Float
+reverse 1180591620717411303424: NoMethodError: undefined method 'reverse' for an instance of Integer
+reverse nil: NoMethodError: undefined method 'reverse' for nil
+reverse true: NoMethodError: undefined method 'reverse' for true
+reverse 1..4: NoMethodError: undefined method 'reverse' for an instance of Range
+class #<Acc 3>: Acc
+class #<Acc 4>: Sub
+class [5, 3, 9]: Array
+class {a: 1, "b" => 2}: Hash
+class "text": String
+class :sym: Symbol
+class 7: Integer
+class 2.5: Float
+class 1180591620717411303424: Integer
+class nil: NilClass
+class true: TrueClass
+class 1..4: Range
+nil? #<Acc 3>: false
+nil? #<Acc 4>: false
+nil? [5, 3, 9]: false
+nil? {a: 1, "b" => 2}: false
+nil? "text": false
+nil? :sym: false
+nil? 7: false
+nil? 2.5: false
+nil? 1180591620717411303424: false
+nil? nil: true
+nil? true: false
+nil? 1..4: false
+hash_no #<Acc 3>: NoMethodError: undefined method 'hash_no' for an instance of Acc
+hash_no #<Acc 4>: NoMethodError: undefined method 'hash_no' for an instance of Sub
+hash_no [5, 3, 9]: NoMethodError: undefined method 'hash_no' for an instance of Array
+hash_no {a: 1, "b" => 2}: NoMethodError: undefined method 'hash_no' for an instance of Hash
+hash_no "text": NoMethodError: undefined method 'hash_no' for an instance of String
+hash_no :sym: NoMethodError: undefined method 'hash_no' for an instance of Symbol
+hash_no 7: NoMethodError: undefined method 'hash_no' for an instance of Integer
+hash_no 2.5: NoMethodError: undefined method 'hash_no' for an instance of Float
+hash_no 1180591620717411303424: NoMethodError: undefined method 'hash_no' for an instance of Integer
+hash_no nil: NoMethodError: undefined method 'hash_no' for nil
+hash_no true: NoMethodError: undefined method 'hash_no' for true
+hash_no 1..4: NoMethodError: undefined method 'hash_no' for an instance of Range
+ask_me #<Acc 3>: NoMethodError: undefined method 'ask_me' for an instance of Acc
+ask_me #<Acc 4>: [:ask_me, [], nil]
+ask_me [5, 3, 9]: NoMethodError: undefined method 'ask_me' for an instance of Array
+ask_me {a: 1, "b" => 2}: NoMethodError: undefined method 'ask_me' for an instance of Hash
+ask_me "text": NoMethodError: undefined method 'ask_me' for an instance of String
+ask_me :sym: NoMethodError: undefined method 'ask_me' for an instance of Symbol
+ask_me 7: NoMethodError: undefined method 'ask_me' for an instance of Integer
+ask_me 2.5: NoMethodError: undefined method 'ask_me' for an instance of Float
+ask_me 1180591620717411303424: NoMethodError: undefined method 'ask_me' for an instance of Integer
+ask_me nil: NoMethodError: undefined method 'ask_me' for nil
+ask_me true: NoMethodError: undefined method 'ask_me' for true
+ask_me 1..4: NoMethodError: undefined method 'ask_me' for an instance of Range
+freeze #<Acc 3>: #<Acc 3>
+freeze #<Acc 4>: #<Acc 4>
+freeze [5, 3, 9]: [5, 3, 9]
+freeze {a: 1, "b" => 2}: {a: 1, "b" => 2}
+freeze "text": "text"
+freeze :sym: :sym
+freeze 7: 7
+freeze 2.5: 2.5
+freeze 1180591620717411303424: 1180591620717411303424
+freeze nil: nil
+freeze true: true
+freeze 1..4: 1..4
+to_sym #<Acc 3>: NoMethodError: undefined method 'to_sym' for an instance of Acc
+to_sym #<Acc 4>: NoMethodError: undefined method 'to_sym' for an instance of Sub
+to_sym [5, 3, 9]: NoMethodError: undefined method 'to_sym' for an instance of Array
+to_sym {a: 1, "b" => 2}: NoMethodError: undefined method 'to_sym' for an instance of Hash
+to_sym "text": :text
+to_sym :sym: :sym
+to_sym 7: NoMethodError: undefined method 'to_sym' for an instance of Integer
+to_sym 2.5: NoMethodError: undefined method 'to_sym' for an instance of Float
+to_sym 1180591620717411303424: NoMethodError: undefined method 'to_sym' for an instance of Integer
+to_sym nil: NoMethodError: undefined method 'to_sym' for nil
+to_sym true: NoMethodError: undefined method 'to_sym' for true
+to_sym 1..4: NoMethodError: undefined method 'to_sym' for an instance of Range
+even? #<Acc 3>: NoMethodError: undefined method 'even?' for an instance of Acc
+even? #<Acc 4>: NoMethodError: undefined method 'even?' for an instance of Sub
+even? [5, 3, 9]: NoMethodError: undefined method 'even?' for an instance of Array
+even? {a: 1, "b" => 2}: NoMethodError: undefined method 'even?' for an instance of Hash
+even? "text": NoMethodError: undefined method 'even?' for an instance of String
+even? :sym: NoMethodError: undefined method 'even?' for an instance of Symbol
+even? 7: false
+even? 2.5: NoMethodError: undefined method 'even?' for an instance of Float
+even? 1180591620717411303424: true
+even? nil: NoMethodError: undefined method 'even?' for nil
+even? true: NoMethodError: undefined method 'even?' for true
+even? 1..4: NoMethodError: undefined method 'even?' for an instance of Range
+odd? #<Acc 3>: NoMethodError: undefined method 'odd?' for an instance of Acc
+odd? #<Acc 4>: NoMethodError: undefined method 'odd?' for an instance of Sub
+odd? [5, 3, 9]: NoMethodError: undefined method 'odd?' for an instance of Array
+odd? {a: 1, "b" => 2}: NoMethodError: undefined method 'odd?' for an instance of Hash
+odd? "text": NoMethodError: undefined method 'odd?' for an instance of String
+odd? :sym: NoMethodError: undefined method 'odd?' for an instance of Symbol
+odd? 7: true
+odd? 2.5: NoMethodError: undefined method 'odd?' for an instance of Float
+odd? 1180591620717411303424: false
+odd? nil: NoMethodError: undefined method 'odd?' for nil
+odd? true: NoMethodError: undefined method 'odd?' for true
+odd? 1..4: NoMethodError: undefined method 'odd?' for an instance of Range
+to_f #<Acc 3>: NoMethodError: undefined method 'to_f' for an instance of Acc
+to_f #<Acc 4>: NoMethodError: undefined method 'to_f' for an instance of Sub
+to_f [5, 3, 9]: NoMethodError: undefined method 'to_f' for an instance of Array
+to_f {a: 1, "b" => 2}: NoMethodError: undefined method 'to_f' for an instance of Hash
+to_f "text": 0.0
+to_f :sym: NoMethodError: undefined method 'to_f' for an instance of Symbol
+to_f 7: 7.0
+to_f 2.5: 2.5
+to_f 1180591620717411303424: 1.1805916207174113e+21
+to_f nil: 0.0
+to_f true: NoMethodError: undefined method 'to_f' for true
+to_f 1..4: NoMethodError: undefined method 'to_f' for an instance of Range
++ #<Acc 3> 1: [#<Acc 4>, #<Acc 3>]
++ #<Acc 4> 1: [#<Acc 5>, #<Acc 4>]
++ [5, 3, 9] 1: TypeError: no implicit conversion of Integer into Array
++ {a: 1, "b" => 2} 1: NoMethodError: undefined method '+' for an instance of Hash
++ "text" 1: TypeError: no implicit conversion of Integer into String
++ :sym 1: NoMethodError: undefined method '+' for an instance of Symbol
++ 7 1: [8, 7]
++ 2.5 1: [3.5, 2.5]
++ 1180591620717411303424 1: [1180591620717411303425, 1180591620717411303424]
++ nil 1: NoMethodError: undefined method '+' for nil
++ true 1: NoMethodError: undefined method '+' for true
++ 1..4 1: NoMethodError: undefined method '+' for an instance of Range
+<< #<Acc 3> "x": NoMethodError: undefined method '<<' for an instance of Acc
+<< #<Acc 4> "x": NoMethodError: undefined method '<<' for an instance of Sub
+<< [5, 3, 9] "x": [[5, 3, 9, "x"], [5, 3, 9, "x"]]
+<< {a: 1, "b" => 2} "x": NoMethodError: undefined method '<<' for an instance of Hash
+<< "text" "x": ["textx", "textx"]
+<< :sym "x": NoMethodError: undefined method '<<' for an instance of Symbol
+<< 7 "x": TypeError: no implicit conversion of String into Integer
+<< 2.5 "x": NoMethodError: undefined method '<<' for an instance of Float
+<< 1180591620717411303424 "x": TypeError: no implicit conversion of String into Integer
+<< nil "x": NoMethodError: undefined method '<<' for nil
+<< true "x": NoMethodError: undefined method '<<' for true
+<< 1..4 "x": NoMethodError: undefined method '<<' for an instance of Range
+[] #<Acc 3> 1: ["3@1", #<Acc 3>]
+[] #<Acc 4> 1: ["4@1", #<Acc 4>]
+[] [5, 3, 9] 1: [3, [5, 3, 9]]
+[] {a: 1, "b" => 2} 1: [nil, {a: 1, "b" => 2}]
+[] "text" 1: ["e", "text"]
+[] :sym 1: ["y", :sym]
+[] 7 1: [1, 7]
+[] 2.5 1: NoMethodError: undefined method '[]' for an instance of Float
+[] 1180591620717411303424 1: [0, 1180591620717411303424]
+[] nil 1: NoMethodError: undefined method '[]' for nil
+[] true 1: NoMethodError: undefined method '[]' for true
+[] 1..4 1: NoMethodError: undefined method '[]' for an instance of Range
+add #<Acc 3> 5: [8, #<Acc 8>]
+add #<Acc 4> 5: [114, #<Acc 14>]
+add [5, 3, 9] 5: NoMethodError: undefined method 'add' for an instance of Array
+add {a: 1, "b" => 2} 5: NoMethodError: undefined method 'add' for an instance of Hash
+add "text" 5: NoMethodError: undefined method 'add' for an instance of String
+add :sym 5: NoMethodError: undefined method 'add' for an instance of Symbol
+add 7 5: NoMethodError: undefined method 'add' for an instance of Integer
+add 2.5 5: NoMethodError: undefined method 'add' for an instance of Float
+add 1180591620717411303424 5: NoMethodError: undefined method 'add' for an instance of Integer
+add nil 5: NoMethodError: undefined method 'add' for nil
+add true 5: NoMethodError: undefined method 'add' for true
+add 1..4 5: NoMethodError: undefined method 'add' for an instance of Range
+fail_with #<Acc 3> "no": ArgumentError: no
+fail_with #<Acc 4> "no": ArgumentError: no
+fail_with [5, 3, 9] "no": NoMethodError: undefined method 'fail_with' for an instance of Array
+fail_with {a: 1, "b" => 2} "no": NoMethodError: undefined method 'fail_with' for an instance of Hash
+fail_with "text" "no": NoMethodError: undefined method 'fail_with' for an instance of String
+fail_with :sym "no": NoMethodError: undefined method 'fail_with' for an instance of Symbol
+fail_with 7 "no": NoMethodError: undefined method 'fail_with' for an instance of Integer
+fail_with 2.5 "no": NoMethodError: undefined method 'fail_with' for an instance of Float
+fail_with 1180591620717411303424 "no": NoMethodError: undefined method 'fail_with' for an instance of Integer
+fail_with nil "no": NoMethodError: undefined method 'fail_with' for nil
+fail_with true "no": NoMethodError: undefined method 'fail_with' for true
+fail_with 1..4 "no": NoMethodError: undefined method 'fail_with' for an instance of Range
+include? #<Acc 3> 3: NoMethodError: undefined method 'include?' for an instance of Acc
+include? #<Acc 4> 3: NoMethodError: undefined method 'include?' for an instance of Sub
+include? [5, 3, 9] 3: [true, [5, 3, 9]]
+include? {a: 1, "b" => 2} 3: [false, {a: 1, "b" => 2}]
+include? "text" 3: TypeError: no implicit conversion of Integer into String
+include? :sym 3: NoMethodError: undefined method 'include?' for an instance of Symbol
+include? 7 3: NoMethodError: undefined method 'include?' for an instance of Integer
+include? 2.5 3: NoMethodError: undefined method 'include?' for an instance of Float
+include? 1180591620717411303424 3: NoMethodError: undefined method 'include?' for an instance of Integer
+include? nil 3: NoMethodError: undefined method 'include?' for nil
+include? true 3: NoMethodError: undefined method 'include?' for true
+include? 1..4 3: [true, 1..4]
+== #<Acc 3> 7: [false, #<Acc 3>]
+== #<Acc 4> 7: [false, #<Acc 4>]
+== [5, 3, 9] 7: [false, [5, 3, 9]]
+== {a: 1, "b" => 2} 7: [false, {a: 1, "b" => 2}]
+== "text" 7: [false, "text"]
+== :sym 7: [false, :sym]
+== 7 7: [true, 7]
+== 2.5 7: [false, 2.5]
+== 1180591620717411303424 7: [false, 1180591620717411303424]
+== nil 7: [false, nil]
+== true 7: [false, true]
+== 1..4 7: [false, 1..4]
+<=> #<Acc 3> 7: [nil, #<Acc 3>]
+<=> #<Acc 4> 7: [nil, #<Acc 4>]
+<=> [5, 3, 9] 7: [nil, [5, 3, 9]]
+<=> {a: 1, "b" => 2} 7: [nil, {a: 1, "b" => 2}]
+<=> "text" 7: [nil, "text"]
+<=> :sym 7: [nil, :sym]
+<=> 7 7: [0, 7]
+<=> 2.5 7: [-1, 2.5]
+<=> 1180591620717411303424 7: [1, 1180591620717411303424]
+<=> nil 7: [nil, nil]
+<=> true 7: [nil, true]
+<=> 1..4 7: [nil, 1..4]
+ask_it #<Acc 3> 1: NoMethodError: undefined method 'ask_it' for an instance of Acc
+ask_it #<Acc 4> 1: [[:ask_it, [1], nil], #<Acc 4>]
+ask_it [5, 3, 9] 1: NoMethodError: undefined method 'ask_it' for an instance of Array
+ask_it {a: 1, "b" => 2} 1: NoMethodError: undefined method 'ask_it' for an instance of Hash
+ask_it "text" 1: NoMethodError: undefined method 'ask_it' for an instance of String
+ask_it :sym 1: NoMethodError: undefined method 'ask_it' for an instance of Symbol
+ask_it 7 1: NoMethodError: undefined method 'ask_it' for an instance of Integer
+ask_it 2.5 1: NoMethodError: undefined method 'ask_it' for an instance of Float
+ask_it 1180591620717411303424 1: NoMethodError: undefined method 'ask_it' for an instance of Integer
+ask_it nil 1: NoMethodError: undefined method 'ask_it' for nil
+ask_it true 1: NoMethodError: undefined method 'ask_it' for true
+ask_it 1..4 1: NoMethodError: undefined method 'ask_it' for an instance of Range
+concat #<Acc 3> "z": NoMethodError: undefined method 'concat' for an instance of Acc
+concat #<Acc 4> "z": NoMethodError: undefined method 'concat' for an instance of Sub
+concat [5, 3, 9] "z": TypeError: no implicit conversion of String into Array
+concat {a: 1, "b" => 2} "z": NoMethodError: undefined method 'concat' for an instance of Hash
+concat "text" "z": ["textz", "textz"]
+concat :sym "z": NoMethodError: undefined method 'concat' for an instance of Symbol
+concat 7 "z": NoMethodError: undefined method 'concat' for an instance of Integer
+concat 2.5 "z": NoMethodError: undefined method 'concat' for an instance of Float
+concat 1180591620717411303424 "z": NoMethodError: undefined method 'concat' for an instance of Integer
+concat nil "z": NoMethodError: undefined method 'concat' for nil
+concat true "z": NoMethodError: undefined method 'concat' for true
+concat 1..4 "z": NoMethodError: undefined method 'concat' for an instance of Range
+push #<Acc 3> 4: NoMethodError: undefined method 'push' for an instance of Acc
+push #<Acc 4> 4: NoMethodError: undefined method 'push' for an instance of Sub
+push [5, 3, 9] 4: [[5, 3, 9, 4], [5, 3, 9, 4]]
+push {a: 1, "b" => 2} 4: NoMethodError: undefined method 'push' for an instance of Hash
+push "text" 4: NoMethodError: undefined method 'push' for an instance of String
+push :sym 4: NoMethodError: undefined method 'push' for an instance of Symbol
+push 7 4: NoMethodError: undefined method 'push' for an instance of Integer
+push 2.5 4: NoMethodError: undefined method 'push' for an instance of Float
+push 1180591620717411303424 4: NoMethodError: undefined method 'push' for an instance of Integer
+push nil 4: NoMethodError: undefined method 'push' for nil
+push true 4: NoMethodError: undefined method 'push' for true
+push 1..4 4: NoMethodError: undefined method 'push' for an instance of Range
+fetch #<Acc 3> :a: NoMethodError: undefined method 'fetch' for an instance of Acc
+fetch #<Acc 4> :a: NoMethodError: undefined method 'fetch' for an instance of Sub
+fetch [5, 3, 9] :a: TypeError: no implicit conversion of Symbol into Integer
+fetch {a: 1, "b" => 2} :a: [1, {a: 1, "b" => 2}]
+fetch "text" :a: NoMethodError: undefined method 'fetch' for an instance of String
+fetch :sym :a: NoMethodError: undefined method 'fetch' for an instance of Symbol
+fetch 7 :a: NoMethodError: undefined method 'fetch' for an instance of Integer
+fetch 2.5 :a: NoMethodError: undefined method 'fetch' for an instance of Float
+fetch 1180591620717411303424 :a: NoMethodError: undefined method 'fetch' for an instance of Integer
+fetch nil :a: NoMethodError: undefined method 'fetch' for nil
+fetch true :a: NoMethodError: undefined method 'fetch' for true
+fetch 1..4 :a: NoMethodError: undefined method 'fetch' for an instance of Range
+first #<Acc 3> 2: NoMethodError: undefined method 'first' for an instance of Acc
+first #<Acc 4> 2: NoMethodError: undefined method 'first' for an instance of Sub
+first [5, 3, 9] 2: [[5, 3], [5, 3, 9]]
+first {a: 1, "b" => 2} 2: [[[:a, 1], ["b", 2]], {a: 1, "b" => 2}]
+first "text" 2: NoMethodError: undefined method 'first' for an instance of String
+first :sym 2: NoMethodError: undefined method 'first' for an instance of Symbol
+first 7 2: NoMethodError: undefined method 'first' for an instance of Integer
+first 2.5 2: NoMethodError: undefined method 'first' for an instance of Float
+first 1180591620717411303424 2: NoMethodError: undefined method 'first' for an instance of Integer
+first nil 2: NoMethodError: undefined method 'first' for nil
+first true 2: NoMethodError: undefined method 'first' for true
+first 1..4 2: [[1, 2], 1..4]
+join #<Acc 3> "-": NoMethodError: undefined method 'join' for an instance of Acc
+join #<Acc 4> "-": NoMethodError: undefined method 'join' for an instance of Sub
+join [5, 3, 9] "-": ["5-3-9", [5, 3, 9]]
+join {a: 1, "b" => 2} "-": NoMethodError: undefined method 'join' for an instance of Hash
+join "text" "-": NoMethodError: undefined method 'join' for an instance of String
+join :sym "-": NoMethodError: undefined method 'join' for an instance of Symbol
+join 7 "-": NoMethodError: undefined method 'join' for an instance of Integer
+join 2.5 "-": NoMethodError: undefined method 'join' for an instance of Float
+join 1180591620717411303424 "-": NoMethodError: undefined method 'join' for an instance of Integer
+join nil "-": NoMethodError: undefined method 'join' for nil
+join true "-": NoMethodError: undefined method 'join' for true
+join 1..4 "-": NoMethodError: undefined method 'join' for an instance of Range
+delete #<Acc 3> "b": NoMethodError: undefined method 'delete' for an instance of Acc
+delete #<Acc 4> "b": NoMethodError: undefined method 'delete' for an instance of Sub
+delete [5, 3, 9] "b": [nil, [5, 3, 9]]
+delete {a: 1, "b" => 2} "b": [2, {a: 1}]
+delete "text" "b": ["text", "text"]
+delete :sym "b": NoMethodError: undefined method 'delete' for an instance of Symbol
+delete 7 "b": NoMethodError: undefined method 'delete' for an instance of Integer
+delete 2.5 "b": NoMethodError: undefined method 'delete' for an instance of Float
+delete 1180591620717411303424 "b": NoMethodError: undefined method 'delete' for an instance of Integer
+delete nil "b": NoMethodError: undefined method 'delete' for nil
+delete true "b": NoMethodError: undefined method 'delete' for true
+delete 1..4 "b": NoMethodError: undefined method 'delete' for an instance of Range
+dig #<Acc 3> :a: NoMethodError: undefined method 'dig' for an instance of Acc
+dig #<Acc 4> :a: NoMethodError: undefined method 'dig' for an instance of Sub
+dig [5, 3, 9] :a: TypeError: no implicit conversion of Symbol into Integer
+dig {a: 1, "b" => 2} :a: [1, {a: 1, "b" => 2}]
+dig "text" :a: NoMethodError: undefined method 'dig' for an instance of String
+dig :sym :a: NoMethodError: undefined method 'dig' for an instance of Symbol
+dig 7 :a: NoMethodError: undefined method 'dig' for an instance of Integer
+dig 2.5 :a: NoMethodError: undefined method 'dig' for an instance of Float
+dig 1180591620717411303424 :a: NoMethodError: undefined method 'dig' for an instance of Integer
+dig nil :a: NoMethodError: undefined method 'dig' for nil
+dig true :a: NoMethodError: undefined method 'dig' for true
+dig 1..4 :a: NoMethodError: undefined method 'dig' for an instance of Range
+* #<Acc 3> 2: NoMethodError: undefined method '*' for an instance of Acc
+* #<Acc 4> 2: NoMethodError: undefined method '*' for an instance of Sub
+* [5, 3, 9] 2: [[5, 3, 9, 5, 3, 9], [5, 3, 9]]
+* {a: 1, "b" => 2} 2: NoMethodError: undefined method '*' for an instance of Hash
+* "text" 2: ["texttext", "text"]
+* :sym 2: NoMethodError: undefined method '*' for an instance of Symbol
+* 7 2: [14, 7]
+* 2.5 2: [5.0, 2.5]
+* 1180591620717411303424 2: [2361183241434822606848, 1180591620717411303424]
+* nil 2: NoMethodError: undefined method '*' for nil
+* true 2: NoMethodError: undefined method '*' for true
+* 1..4 2: NoMethodError: undefined method '*' for an instance of Range
+** #<Acc 3> 2: NoMethodError: undefined method '**' for an instance of Acc
+** #<Acc 4> 2: NoMethodError: undefined method '**' for an instance of Sub
+** [5, 3, 9] 2: NoMethodError: undefined method '**' for an instance of Array
+** {a: 1, "b" => 2} 2: NoMethodError: undefined method '**' for an instance of Hash
+** "text" 2: NoMethodError: undefined method '**' for an instance of String
+** :sym 2: NoMethodError: undefined method '**' for an instance of Symbol
+** 7 2: [49, 7]
+** 2.5 2: [6.25, 2.5]
+** 1180591620717411303424 2: [1393796574908163946345982392040522594123776, 1180591620717411303424]
+** nil 2: NoMethodError: undefined method '**' for nil
+** true 2: NoMethodError: undefined method '**' for true
+** 1..4 2: NoMethodError: undefined method '**' for an instance of Range
+divmod #<Acc 3> 2: NoMethodError: undefined method 'divmod' for an instance of Acc
+divmod #<Acc 4> 2: NoMethodError: undefined method 'divmod' for an instance of Sub
+divmod [5, 3, 9] 2: NoMethodError: undefined method 'divmod' for an instance of Array
+divmod {a: 1, "b" => 2} 2: NoMethodError: undefined method 'divmod' for an instance of Hash
+divmod "text" 2: NoMethodError: undefined method 'divmod' for an instance of String
+divmod :sym 2: NoMethodError: undefined method 'divmod' for an instance of Symbol
+divmod 7 2: [[3, 1], 7]
+divmod 2.5 2: [[1, 0.5], 2.5]
+divmod 1180591620717411303424 2: [[590295810358705651712, 0], 1180591620717411303424]
+divmod nil 2: NoMethodError: undefined method 'divmod' for nil
+divmod true 2: NoMethodError: undefined method 'divmod' for true
+divmod 1..4 2: NoMethodError: undefined method 'divmod' for an instance of Range
+start_with? #<Acc 3> "te": NoMethodError: undefined method 'start_with?' for an instance of Acc
+start_with? #<Acc 4> "te": NoMethodError: undefined method 'start_with?' for an instance of Sub
+start_with? [5, 3, 9] "te": NoMethodError: undefined method 'start_with?' for an instance of Array
+start_with? {a: 1, "b" => 2} "te": NoMethodError: undefined method 'start_with?' for an instance of Hash
+start_with? "text" "te": [true, "text"]
+start_with? :sym "te": [false, :sym]
+start_with? 7 "te": NoMethodError: undefined method 'start_with?' for an instance of Integer
+start_with? 2.5 "te": NoMethodError: undefined method 'start_with?' for an instance of Float
+start_with? 1180591620717411303424 "te": NoMethodError: undefined method 'start_with?' for an instance of Integer
+start_with? nil "te": NoMethodError: undefined method 'start_with?' for nil
+start_with? true "te": NoMethodError: undefined method 'start_with?' for true
+start_with? 1..4 "te": NoMethodError: undefined method 'start_with?' for an instance of Range
+index #<Acc 3> "x": NoMethodError: undefined method 'index' for an instance of Acc
+index #<Acc 4> "x": NoMethodError: undefined method 'index' for an instance of Sub
+index [5, 3, 9] "x": [nil, [5, 3, 9]]
+index {a: 1, "b" => 2} "x": NoMethodError: undefined method 'index' for an instance of Hash
+index "text" "x": [2, "text"]
+index :sym "x": NoMethodError: undefined method 'index' for an instance of Symbol
+index 7 "x": NoMethodError: undefined method 'index' for an instance of Integer
+index 2.5 "x": NoMethodError: undefined method 'index' for an instance of Float
+index 1180591620717411303424 "x": NoMethodError: undefined method 'index' for an instance of Integer
+index nil "x": NoMethodError: undefined method 'index' for nil
+index true "x": NoMethodError: undefined method 'index' for true
+index 1..4 "x": NoMethodError: undefined method 'index' for an instance of Range
+is_a? #<Acc 3> Integer: [false, #<Acc 3>]
+is_a? #<Acc 4> Integer: [false, #<Acc 4>]
+is_a? [5, 3, 9] Integer: [false, [5, 3, 9]]
+is_a? {a: 1, "b" => 2} Integer: [false, {a: 1, "b" => 2}]
+is_a? "text" Integer: [false, "text"]
+is_a? :sym Integer: [false, :sym]
+is_a? 7 Integer: [true, 7]
+is_a? 2.5 Integer: [false, 2.5]
+is_a? 1180591620717411303424 Integer: [true, 1180591620717411303424]
+is_a? nil Integer: [false, nil]
+is_a? true Integer: [false, true]
+is_a? 1..4 Integer: [false, 1..4]
+respond_to? #<Acc 3> :add: [true, #<Acc 3>]
+respond_to? #<Acc 4> :add: [true, #<Acc 4>]
+respond_to? [5, 3, 9] :add: [false, [5, 3, 9]]
+respond_to? {a: 1, "b" => 2} :add: [false, {a: 1, "b" => 2}]
+respond_to? "text" :add: [false, "text"]
+respond_to? :sym :add: [false, :sym]
+respond_to? 7 :add: [false, 7]
+respond_to? 2.5 :add: [false, 2.5]
+respond_to? 1180591620717411303424 :add: [false, 1180591620717411303424]
+respond_to? nil :add: [false, nil]
+respond_to? true :add: [false, true]
+respond_to? 1..4 :add: [false, 1..4]
+add2 #<Acc 3>: 9
+each_part #<Acc 3>: [:parts, [0, 9, 1, 9]]
+map #<Acc 3>: NoMethodError: undefined method 'map' for an instance of Acc
+each_with_object #<Acc 3>: NoMethodError: undefined method 'each_with_object' for an instance of Acc
+inject #<Acc 3>: NoMethodError: undefined method 'inject' for an instance of Acc
+then #<Acc 3>: false
+bound #<Acc 3>: [:to_s, "acc 9"]
+add2 #<Acc 4>: 110
+each_part #<Acc 4>: [:parts, [0, 10, 1, 10]]
+map #<Acc 4>: NoMethodError: undefined method 'map' for an instance of Sub
+each_with_object #<Acc 4>: NoMethodError: undefined method 'each_with_object' for an instance of Sub
+inject #<Acc 4>: NoMethodError: undefined method 'inject' for an instance of Sub
+then #<Acc 4>: false
+bound #<Acc 4>: [:to_s, "acc 10"]
+add2 [5, 3, 9]: NoMethodError: undefined method 'add' for an instance of Array
+each_part [5, 3, 9]: NoMethodError: undefined method 'each_part' for an instance of Array
+map [5, 3, 9]: [[5], [3], [9]]
+each_with_object [5, 3, 9]: [5, 3, 9]
+inject [5, 3, 9]: 15
+then [5, 3, 9]: false
+bound [5, 3, 9]: [:to_s, "[5, 3, 9]"]
+add2 {a: 1, "b" => 2}: NoMethodError: undefined method 'add' for an instance of Hash
+each_part {a: 1, "b" => 2}: NoMethodError: undefined method 'each_part' for an instance of Hash
+map {a: 1, "b" => 2}: [[[:a, 1]], [["b", 2]]]
+each_with_object {a: 1, "b" => 2}: [[:a, 1], ["b", 2]]
+inject {a: 1, "b" => 2}: TypeError: Array can't be coerced into Integer
+then {a: 1, "b" => 2}: false
+bound {a: 1, "b" => 2}: [:to_s, "{a: 1, \"b\" => 2}"]
+add2 "text": NoMethodError: undefined method 'add' for an instance of String
+each_part "text": NoMethodError: undefined method 'each_part' for an instance of String
+map "text": NoMethodError: undefined method 'map' for an instance of String
+each_with_object "text": NoMethodError: undefined method 'each_with_object' for an instance of String
+inject "text": NoMethodError: undefined method 'inject' for an instance of String
+then "text": false
+bound "text": [:to_s, "text"]
+add2 :sym: NoMethodError: undefined method 'add' for an instance of Symbol
+each_part :sym: NoMethodError: undefined method 'each_part' for an instance of Symbol
+map :sym: NoMethodError: undefined method 'map' for an instance of Symbol
+each_with_object :sym: NoMethodError: undefined method 'each_with_object' for an instance of Symbol
+inject :sym: NoMethodError: undefined method 'inject' for an instance of Symbol
+then :sym: false
+bound :sym: [:to_s, "sym"]
+add2 7: NoMethodError: undefined method 'add' for an instance of Integer
+each_part 7: NoMethodError: undefined method 'each_part' for an instance of Integer
+map 7: NoMethodError: undefined method 'map' for an instance of Integer
+each_with_object 7: NoMethodError: undefined method 'each_with_object' for an instance of Integer
+inject 7: NoMethodError: undefined method 'inject' for an instance of Integer
+then 7: :nxt
+bound 7: [:to_s, "7"]
+add2 2.5: NoMethodError: undefined method 'add' for an instance of Float
+each_part 2.5: NoMethodError: undefined method 'each_part' for an instance of Float
+map 2.5: NoMethodError: undefined method 'map' for an instance of Float
+each_with_object 2.5: NoMethodError: undefined method 'each_with_object' for an instance of Float
+inject 2.5: NoMethodError: undefined method 'inject' for an instance of Float
+then 2.5: false
+bound 2.5: [:to_s, "2.5"]
+add2 1180591620717411303424: NoMethodError: undefined method 'add' for an instance of Integer
+each_part 1180591620717411303424: NoMethodError: undefined method 'each_part' for an instance of Integer
+map 1180591620717411303424: NoMethodError: undefined method 'map' for an instance of Integer
+each_with_object 1180591620717411303424: NoMethodError: undefined method 'each_with_object' for an instance of Integer
+inject 1180591620717411303424: NoMethodError: undefined method 'inject' for an instance of Integer
+then 1180591620717411303424: false
+bound 1180591620717411303424: [:to_s, "1180591620717411303424"]
+add2 nil: NoMethodError: undefined method 'add' for nil
+each_part nil: NoMethodError: undefined method 'each_part' for nil
+map nil: NoMethodError: undefined method 'map' for nil
+each_with_object nil: NoMethodError: undefined method 'each_with_object' for nil
+inject nil: NoMethodError: undefined method 'inject' for nil
+then nil: true
+bound nil: [:to_s, ""]
+add2 true: NoMethodError: undefined method 'add' for true
+each_part true: NoMethodError: undefined method 'each_part' for true
+map true: NoMethodError: undefined method 'map' for true
+each_with_object true: NoMethodError: undefined method 'each_with_object' for true
+inject true: NoMethodError: undefined method 'inject' for true
+then true: false
+bound true: [:to_s, "true"]
+add2 1..4: NoMethodError: undefined method 'add' for an instance of Range
+each_part 1..4: NoMethodError: undefined method 'each_part' for an instance of Range
+map 1..4: [[1], [2], [3], [4]]
+each_with_object 1..4: [1, 2, 3, 4]
+inject 1..4: 13
+then 1..4: false
+bound 1..4: [:to_s, "1..4"]
+20000

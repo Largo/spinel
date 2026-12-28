@@ -827,6 +827,15 @@ static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const ch
       return emit_boxed_result(c, id, recv, name, op, argc, rtext, slot, observe && g_arm.send_split != id, b);
   }
   BopCtx x = { id, recv, argc, rt, name, op, rtext, t0 };
+  /* (typed poly for a class method of the name that turned out unreachable: no dispatch boxes the row's String) */
+  if (rt == TY_POLY && op && op->emit == BOPE_TEMPLATE && op->result == TY_STRING && !bop_returns_handle(op) &&
+      repr_of(c, id).kind == RK_BOXED) {
+    Buf raw = {0};
+    int ok = emit_selected_op(c, &x, observe && g_arm.send_split != id, &raw);
+    if (ok) emit_boxed_text(c, TY_STRING, raw.p ? raw.p : "\"\"", b);
+    free(raw.p);
+    return ok;
+  }
   return emit_selected_op(c, &x, observe && g_arm.send_split != id, b);
 }
 

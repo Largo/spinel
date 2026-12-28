@@ -4766,7 +4766,7 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Evaluate a forwarded block once after the arguments and keep it alive across the loop. */
-static int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
+int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
   Buf pp = {0};
   CgPre saved = cg_pre_enter(b, g_indent);
   int pb = resolve_forwarded_block(c, blk);
@@ -13102,6 +13102,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       int cid = ty_object_class(rt);
       /* (the class the constant names: an alias's is the class it holds) */
       int target = const_node_class_index(c, argv[0]);
+      if (target < 0 && sp_streq(cn, "OpenStruct")) target = comp_queue_base(c, cn);   /* (above a program's subclass: builtins/ostruct.rb) */
       /* an exception-subclass instance walks its carried cls_name chain --
          the class-index fold below answers 0 for builtin targets like
          StandardError, which have no user class index. Exception class names
@@ -17262,7 +17263,8 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
 static void emit_poly_str_array_call(Compiler *c, int id, int recv, const char *fn, const char *name,
                                      TyKind at, Buf *b) {
   Buf eb; memset(&eb, 0, sizeof eb);
-  buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", name);
+  const char *wn = nt_str(c->nt, id, "written_name");   /* (each_char and each_line read as the array) */
+  buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", wn ? wn : name);
   if (repr_as_ty(c, id) == TY_POLY) emit_boxed_text(c, at, eb.p, b);
   else buf_puts(b, eb.p);
   free(eb.p);
@@ -21696,9 +21698,17 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
         /* a program that spawns threads types this call poly (the receiver may
            be a Thread, whose join answers the thread): the boxed form waits on a
            Thread and joins anything else */
+        /* (a boxed separator is converted as emit_op_array_join's, by a receiver with something to join; where the
+           receiver may be a Thread it may be a limit, which stays as it is) */
+        if (argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED) {
+          buf_puts(b, "sp_poly_join_by("); emit_expr(c, recv, b);
+          buf_puts(b, ", "); emit_expr(c, argv[0], b);
+          buf_puts(b, ")"); return 1;
+        }
         const char *jfn = repr_of(c, id).kind == RK_BOXED ? "sp_poly_join_v" : "sp_poly_join";
         buf_printf(b, "%s(sp_poly_ary_chk(", jfn); emit_expr(c, recv, b);
-        buf_puts(b, ", \"join\", 0), "); if (argc >= 1) emit_str_expr_nilable(c, argv[0], b); else buf_puts(b, "sp_str_empty");
+        buf_puts(b, ", \"join\", 0), ");
+        if (argc >= 1) emit_str_expr_nilable(c, argv[0], b); else buf_puts(b, "sp_str_empty");
         buf_puts(b, ")"); return 1;
       }
       break;
@@ -22254,6 +22264,18 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
       free(rb.p); free(ab.p);
     }
     else buf_printf(b, "((void)(%s), (void)(%s), (sp_bool)%d)", r, a, is_ne ? 1 : 0);
+    free(ct.p);
+    return;
+  }
+  /* (an operand that may be an object of the program's subclass of OpenStruct: sp_ostruct_operand reads its members) */
+  if (rt == TY_OPENSTRUCT && !is_equal && (at == TY_POLY || ty_is_object(at)) && ostruct_base_class(c) >= 0) {
+    int t = ++g_tmp;
+    Buf ab; memset(&ab, 0, sizeof ab);
+    if (at == TY_POLY) buf_puts(&ab, a); else emit_boxed_text(c, at, a, &ab);
+    buf_printf(b, "({ %s _t%d = %s; SP_GC_ROOT(_t%d); sp_RbVal _u%d = %s; (sp_bool)%s%s("
+                  "sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_OPENSTRUCT), _u%d); })", cty, t, r, t, t, ab.p,
+               is_ne ? "!" : "", is_eql ? "sp_poly_eql" : "sp_poly_eq", t, t);
+    free(ab.p);
     free(ct.p);
     return;
   }

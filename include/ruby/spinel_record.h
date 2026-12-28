@@ -32,11 +32,18 @@ void rb_define_alias(VALUE, const char *, const char *);
 void rb_define_attr(VALUE, const char *, int, int);
 void rb_include_module(VALUE, VALUE);
 void rb_extend_object(VALUE, VALUE);
+/* functions of these names are the interpreter's own (ruby/spinel_dynamic.h) */
+#define rb_prepend_module sp_cext_prepend_module
+void sp_cext_prepend_module(VALUE, VALUE);
+#define rb_call_super sp_cext_call_super
+VALUE sp_cext_call_super(int, const VALUE *);
 void rb_undef_method(VALUE, const char *);
 void rb_undef_alloc_func(VALUE);
 ID rb_intern(const char *);
 ID rb_intern2(const char *, long);
 #define rb_intern_const rb_intern
+#define CONST_ID(var, str) ((var) = rb_intern(str))
+#define CONST_ID_CACHE(result, str) result rb_intern(str)
 const char *rb_id2name(ID);
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);
@@ -50,11 +57,22 @@ VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 VALUE rb_apply(VALUE, ID, VALUE);
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
-#define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))
+VALUE rb_class_new_instance(int, const VALUE *, VALUE);
 /* StringValue: a String as it is, anything else through its to_str */
 VALUE sp_cext_to_str(VALUE, VALUE);
-#define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : \
-  sp_cext_to_str((v), rb_respond_to((v), rb_intern("to_str")) ? rb_funcall((v), rb_intern("to_str"), 0) : Qundef)))
+VALUE sp_cext_string_value(volatile VALUE *);
+char *sp_cext_string_value_cstr(volatile VALUE *);
+#define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : sp_cext_string_value(&(v))))
+#undef StringValuePtr
+#undef StringValueCStr
+/* (v may be an element through RARRAY_CONST_PTR, or RARRAY_PTR where nothing
+ * else writes: a String converted there does not get into the Array) */
+static inline VALUE sp_cext_string_of(const volatile VALUE *v) {
+    const VALUE s = *v;
+    return RB_TYPE_P(s, T_STRING) ? s : sp_cext_string_value((volatile VALUE *)v);
+}
+#define StringValuePtr(v) RSTRING_PTR(sp_cext_string_of(&(v)))
+#define StringValueCStr(v) sp_cext_string_value_cstr((volatile VALUE *)&(v))
 #define RB_BLOCK_CALL_FUNC_ARGLIST(yielded, data) VALUE yielded, VALUE data, int argc, const VALUE *argv, VALUE blockarg
 typedef VALUE rb_block_call_func(RB_BLOCK_CALL_FUNC_ARGLIST(yielded_arg, callback_arg));
 typedef rb_block_call_func *rb_block_call_func_t;
@@ -70,6 +88,8 @@ int rb_const_defined(VALUE, ID);
 VALUE rb_eval_string(const char *);
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
+VALUE rb_catch_obj(VALUE, rb_block_call_func_t, VALUE);
+void rb_throw_obj(VALUE, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;
 void rb_iter_break_value(VALUE) SP_CEXT_NORETURN;
 
@@ -89,6 +109,9 @@ VALUE sp_cext_check_convert(VALUE, int, const char *, const char *, VALUE);
   rb_type(sp_cc_v_) == sp_cc_t_ && sp_cc_t_ != T_DATA ? sp_cc_v_ : sp_cext_check_convert(sp_cc_v_, sp_cc_t_, (tname), (method), \
     rb_obj_respond_to(sp_cc_v_, rb_intern(method), 1) ? rb_funcall(sp_cc_v_, rb_intern(method), 0) : Qnil); })
 #define rb_check_string_type(v) rb_check_convert_type((v), T_STRING, "String", "to_str")
+VALUE sp_cext_convert_must(VALUE, const char *, const char *, VALUE);
+#define rb_convert_type(v, t, tname, method) ({ VALUE sp_cm_v_ = (v); \
+  sp_cext_convert_must(sp_cm_v_, (tname), (method), rb_check_convert_type(sp_cm_v_, (t), (tname), method)); })
 #define rb_obj_respond_to(obj, id, priv) \
   RTEST(rb_funcall((obj), rb_intern("respond_to?"), 2, ID2SYM(id), (priv) ? Qtrue : Qfalse))
 /* rb_obj_as_string is a macro, not a bridge function, so the scanner sees its to_s as a literal name */

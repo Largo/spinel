@@ -33,7 +33,7 @@ int main(void) {
     assert(SPECIAL_CONST_P(once(&calls)) && calls == 1);
     calls = 0;
     assert(!FLONUM_P(once(&calls)) && calls == 1);
-    rb_io_t io = {42, 0};
+    rb_io_t io = {.fd = 42};
     assert(FPTR_TO_FD(&io) == 42);
     return 0;
 }

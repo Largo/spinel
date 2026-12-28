@@ -127,7 +127,7 @@ const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
             size_t m = (size_t)(p - modifier);
             int integer = conversion && strchr("diuxXo", conversion);
             int real = conversion && strchr("eEfFgGaA", conversion);
-            if (!(integer && ((m == 1 && strchr("lhz", *modifier)) ||
+            if (!(integer && ((m == 1 && strchr("lhzt", *modifier)) ||
                               (m == 2 && (*modifier == 'l' || *modifier == 'h') && modifier[1] == *modifier))) &&
                 !(real && m == 1 && (*modifier == 'L' || *modifier == 'l')))
                 sp_raise_cls("ArgumentError", "unsupported rb_sprintf length");
@@ -141,11 +141,21 @@ const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
         for (int i = 0; i < star; i++) widths[i] = va_arg(args, int);
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
-            if (bytes && strcmp(spec, "%" PRIiPTR) && strcmp(spec, "%+" PRIiPTR))
-                sp_raise_cls("ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
+            sp_cext_views_sync();
             const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
-            append(&out, &length, &capacity, text, sp_str_byte_len(text));
+            /* the width and the precision count its bytes, as a %s's do */
+            const char *const width = spec + 1 + strspn(spec + 1, "-+ #0"), *const point = strchr(width, '.');
+            const long w = *width == '*' ? widths[0] : atol(width);
+            const long most = !point ? -1 : point[1] == '*' ? widths[star - 1] : atol(point + 1);
+            size_t n = sp_str_byte_len(text);
+            if (most >= 0 && (size_t)most < n) n = (size_t)most;
+            const size_t pad = (size_t)labs(w) > n ? (size_t)labs(w) - n : 0;
+            const int left = w < 0 || (memchr(spec, '-', (size_t)(width - spec)) != NULL);
+            const char *const fill = !left && memchr(spec, '0', (size_t)(width - spec)) ? "0" : " ";
+            for (size_t i = 0; !left && i < pad; i++) append(&out, &length, &capacity, fill, 1);
+            append(&out, &length, &capacity, text, n);
+            for (size_t i = 0; left && i < pad; i++) append(&out, &length, &capacity, " ", 1);
             continue;
         }
         char piece[512], *big = NULL; int n;
@@ -162,7 +172,14 @@ const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
             else { (void)short_arg; PIECE(int, va_arg(args, int)); }
             break;
         case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': case 'a': case 'A':
-            if (longs >= 2) PIECE(long double, va_arg(args, long double)); else PIECE(double, va_arg(args, double));
+            if (longs >= 2) { PIECE(long double, va_arg(args, long double)); break; }
+            const double real = va_arg(args, double);
+            if (isfinite(real)) { PIECE(double, real); break; }
+            /* as CRuby writes them, in the width alone */
+            const char *const width = spec + 1 + strspn(spec + 1, "-+ #0"), *const minus = strchr(spec, '-');
+            const int w = *width == '*' ? widths[0] : atoi(width);
+            n = snprintf(piece, sizeof piece, "%*s", minus && minus < width ? -w : w,
+                         isnan(real) ? "NaN" : real < 0 ? "-Inf" : plus ? "+Inf" : "Inf");
             break;
         case 's': {
             const char *text = va_arg(args, const char *);
@@ -192,7 +209,8 @@ SP_WEAK VALUE rb_sprintf(const char *fmt, ...) {
     const char *s = sp_cext_format(fmt, args, &bytes);
     va_end(args);
     SP_GC_ROOT_STR(s);
-    return rb_str_new(s, (long)bytes);
+    /* bytes, as CRuby's are, unless a VALUE's text goes in */
+    return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_utf8_str_new(s, (long)bytes) : rb_str_new(s, (long)bytes);
 }
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);
@@ -200,12 +218,6 @@ void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *message = sp_cext_format(fmt, args, NULL); va_end(args);
     SP_GC_ROOT_STR(message);
     rb_exc_raise(new_exception(name, message));
-}
-/* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
-void rb_warn(const char *fmt, ...) {
-    va_list args; va_start(args, fmt);
-    const char *message = sp_cext_format(fmt, args, NULL); va_end(args);
-    fprintf(stderr, "warning: %s\n", message);
 }
 void rb_warning(const char *fmt, ...) { (void)fmt; }
 void rb_error_arity(int argc, int min, int max) {

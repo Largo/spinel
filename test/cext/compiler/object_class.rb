@@ -31,3 +31,16 @@ p CextObjectClass.of(ClassHash.new) == ClassHash
 [nil, true, false, 7, 1.5, :symbol, "text", [1], {"a" => 2}, Object, ClassScope].each do |value|
   p CextObjectClass.name_of(CextObjectClass.of(value))
 end
+
+[ClassScope::Child, ClassScope, String, child, "text", 1, :sym, nil, 2.5].each { |v| p CextObjectClass.class_of(v) }
+class Counted
+  @@count = 3
+  include CextObjectClass
+  extend CextObjectClass
+  def self.total = @@count
+end
+class CountedMore < Counted; end
+class Uncounted
+  extend CextObjectClass
+end
+p Counted.new.count, Counted.count, CountedMore.count, CountedMore.new.count, Counted.total, Uncounted.count

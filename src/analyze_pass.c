@@ -10627,6 +10627,10 @@ static int pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, i
   return rfe;
 }
 
+/* The type t of lv as the end of the pass keeps it */
+static TyKind pinned_array_ty(const LocalVar *lv, TyKind t) {
+  return lv->poly_array_pin && (ty_is_untyped(t) || ty_is_array(t)) ? TY_POLY_ARRAY : t;
+}
 /* The joins are over, infer_write_reads_widened's too, which read a pinned
    table as the poly array it re-derives and re-boxed its rows' locals. The
    rest of the round reads each slot as its writes derived it, as before, and
@@ -10661,10 +10665,9 @@ static int iwt_local_take(Compiler *c, PinShadow *pins, LocalVar *lv, TyKind new
   /* A pinned poly array (poly_array_pin, a C extension's array producer
      among them) joins a typed array's write as the plain poly scalar, and
      lv_keep_decisions puts the pin back as the pass ends: the slot is where
-     it was, and reporting the join as a change ran the fixpoint to its cap. */
-  TyKind kept = lv->poly_array_pin && (ty_is_untyped(lv->type) || ty_is_array(lv->type))
-              ? TY_POLY_ARRAY : lv->type;
-  return rfe || kept != old;
+     it was, and reporting the join as a change ran the fixpoint to its cap.
+     The write before this one may have left it joined so already. */
+  return rfe || pinned_array_ty(lv, lv->type) != pinned_array_ty(lv, old);
 }
 
 static void pin_shadow_lift(PinShadow *ps) {
@@ -35301,6 +35304,8 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            with g_infer_optimistic cleared, and a receiver still UNKNOWN
            there is genuinely untypable. */
         if (rt0 == TY_UNKNOWN && g_infer_optimistic) return changed | 2;
+        /* (a Bignum's arm runs a copy of the method, which yields big Integers where the method yields machine ones) */
+        if (nt_big_call(nt, id) >= 0) return changed | block_params_box(c, block) | 2;
         int found = -1, ndef = 0, nans = 0;
         /* (the classes whose chain answers the name, or every class while
            the chain memo cannot be trusted) */
@@ -39486,7 +39491,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
     /* a boxed receiver's call keeps its Bignum arm's call of the method's
        copy beside it, out of the tree (bx_big_call): the arm calls it */
     if (nt_kind(nt, it.id) == NK_CallNode) {
-      int bc = (int)nt_int(nt, it.id, "bx_big_call", -1);
+      int bc = nt_big_call(nt, it.id);
       if (bc >= 0) CR_KID(bc);
     }
     while (m > 0) CR_PUSH(kids[--m], inner_self);

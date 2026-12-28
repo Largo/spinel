@@ -22,6 +22,12 @@ static VALUE name_of(VALUE self, VALUE name) {
     (void)self;
     return rb_str_new_cstr(rb_id2name(SYM2ID(name)));
 }
+/* a Symbol taken for the ID it is not */
+static VALUE no_name(VALUE self, VALUE symbol) {
+    (void)self;
+    const char *name = rb_id2name((ID)symbol);
+    return rb_ary_new_from_args(2, name ? Qtrue : Qfalse, rb_sprintf("%s is no name", name));
+}
 static VALUE literal(VALUE self, VALUE receiver) {
     (void)self;
     return rb_funcall(receiver, rb_intern("area"), 0);
@@ -32,5 +38,6 @@ void Init_symbol_ids(void) {
     rb_define_module_function(mod, "call2", call2, 4);
     rb_define_module_function(mod, "iterate", iterate, 2);
     rb_define_module_function(mod, "name_of", name_of, 1);
+    rb_define_module_function(mod, "no_name", no_name, 1);
     rb_define_module_function(mod, "literal", literal, 1);
 }

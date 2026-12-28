@@ -5,6 +5,7 @@
 #include "sp_gc.h"
 #include "sp_alloc.h"
 #include "sp_proc.h"
+#include "sp_cext_kinds.h"
 /* Direct mode: a VALUE that is not an immediate is the address of the Spinel
  * object itself, whose GC header carries a stamp naming its tag and class
  * (the low three bytes of sp_gc_hdr.guard, which only a 64-bit little-endian
@@ -19,14 +20,20 @@ sp_RbVal sp_cext_object_class(sp_RbVal);
 int sp_cext_frozen(sp_RbVal);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
-void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
+int sp_cext_hash_step(sp_RbVal, int, sp_RbVal *, sp_RbVal *);
 int sp_cext_hash_find(sp_RbVal, sp_RbVal, sp_RbVal *);
 void sp_cext_hash_empty(sp_RbVal);
+void sp_cext_hash_drop(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
+sp_RbVal sp_cext_plain_object_sized(size_t extra, void (*finalize)(void *), void (*scan)(void *));
+void *sp_cext_plain_object_tail(void *object);
+void sp_Object_scan(void *object);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
+void sp_cext_raise_hidden(const char *, const char *, sp_RbVal, sp_RbVal) __attribute__((noreturn));
 sp_int sp_cext_object_to_int(sp_RbVal);
 sp_RbVal sp_cext_integer_part(sp_RbVal);
+sp_RbVal sp_cext_str_to_inum(sp_RbVal, sp_int, int);
 /* How NUM2LONG and its kin convert a Rational and a Complex: by the builtin's to_int, by the program's own, sent through
    its stub, not at all where the program undefines it (a TypeError), or, where the compiler cannot send the program's, with
    a NotImplementedError. The generated setup sets it. */
@@ -37,6 +44,7 @@ sp_RbVal sp_cext_hash_get(sp_RbVal, sp_RbVal);
 int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
 void sp_cext_hidden_set(sp_RbVal, sp_sym, sp_RbVal);
+void sp_cext_hidden_put(sp_RbVal, sp_sym, sp_RbVal);
 sp_RbVal sp_cext_freeze(sp_RbVal);
 int sp_cext_ary_delete(sp_RbVal, sp_RbVal *);
 /* an Array whose elements are of one kind, by its box (lib/sp_poly_cold.c) */
@@ -47,7 +55,8 @@ void sp_cext_ary_push(sp_RbVal, sp_RbVal);
 sp_RbVal sp_cext_ary_pop(sp_RbVal);
 void sp_cext_yield_last(sp_Proc *, int);
 double sp_cext_num2dbl(sp_RbVal);
-int sp_cext_integer_pack(sp_RbVal, void *, size_t, size_t);
+int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
+void sp_cext_pack_check(size_t, size_t, size_t, int, int);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);
@@ -55,7 +64,10 @@ sp_RbVal sp_cext_widen_array(sp_RbVal);
 
 /* Internal bridge. The compiler/recorder will use this only for opted-in
  * extensions; an ordinary generated translation unit never includes it. */
-typedef struct {
+/* a method C defines when the program calls one of the extension's: `define` names the program's method that makes the
+ * def, whose function is in `slot` */
+typedef struct { const char *owner, *name, *define; int singleton, arity, slot; } sp_cext_late;
+typedef struct sp_cext_extension {
     void (*init)(void);
     VALUE (**functions)(ANYARGS);
     size_t count;
@@ -63,6 +75,10 @@ typedef struct {
     VALUE *constants;
     size_t constant_count;
     const char *name;   /* the extension's name: its Class.new classes are named by it */
+    const char *const *function_names, *const *constant_names;   /* as recorded; NULL for an allocator, or for the whole list where none was recorded */
+    const sp_cext_late *late;
+    size_t late_count;
+    struct sp_cext_extension *next_late;
 } sp_cext_extension;
 void sp_cext_init(sp_cext_extension *);
 void sp_cext_lock(void);
@@ -76,24 +92,55 @@ extern SP_TLS unsigned sp_cext_cxl_depth;   /* lib/sp_cext_thread.c */
 #endif
 unsigned sp_cext_lock_suspend(void);
 void sp_cext_lock_resume(unsigned);
+void sp_cext_unlocked(void (*)(void *), void *);
+void sp_cext_check_ints(void);
+int sp_cext_wait_fd(int, int, const struct timeval *, const unsigned char *);
 int sp_cext_register_address(VALUE *);
 int sp_cext_unwinding(void);
 void sp_cext_resume_unwind(void);
 typedef struct { int kind, target, exc_top; void *home; } sp_cext_unwind;
 sp_cext_unwind sp_cext_unwind_take(void);
 void sp_cext_unwind_go_on(sp_cext_unwind) __attribute__((noreturn));
+/* the running C method's block, NULL for none; or, its low bit set, the sp_cext_named of a call of an extension that
+   asks a method's name (rb_frame_this_func, RETURN_ENUMERATOR), which has both */
 extern SP_TLS void *sp_cext_current_block;
+typedef struct { const char *name; sp_Proc *block; } sp_cext_named;
+#define SP_CEXT_NAMED(call) ((sp_Proc *)((uintptr_t)(call) | 1))
+static inline const sp_cext_named *sp_cext_named_call(void) {
+    const uintptr_t at = (uintptr_t)sp_cext_current_block;
+    return at & 1 ? (const sp_cext_named *)(at - 1) : NULL;
+}
+static inline sp_Proc *sp_cext_block(void) {
+    const sp_cext_named *call = sp_cext_named_call();
+    return call ? call->block : (sp_Proc *)sp_cext_current_block;
+}
 extern SP_TLS VALUE sp_cext_errinfo;
 void sp_cext_set_errinfo(VALUE);
 /* Operation kinds: send, ivar read/write, constant read, literal eval. */
 extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);
+/* what the API functions of lib/sp_cext_api.c ask the bridge for: a send by a literal name, one whose last argument is
+   the keywords, Ruby code over r and a0..., the C pointer of an object (NULL: it has none), what the running Init knows
+   of a constant (-1: none runs), and the Proc of a C callback and its data */
+int sp_cext_sequence_parts(VALUE, rb_arithmetic_sequence_components_t *);
+VALUE sp_cext_send(VALUE, const char *, int, const VALUE *, sp_Proc *);
+VALUE sp_cext_send_kw(VALUE, const char *, int, const VALUE *);
+VALUE sp_cext_code(const char *, VALUE, int, const VALUE *);
+int sp_cext_const_defined_in_init(VALUE, const char *);
+int sp_cext_init_running(void);
+VALUE sp_cext_attached(VALUE);
+sp_Proc *sp_cext_callback_proc(rb_block_call_func_t, VALUE);
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
+sp_RbVal sp_cext_invoke_named(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *, const char *);
+/* the NoMethodError of a call of a method the extension defines later on, reached before it did */
+void sp_cext_undefined(const sp_cext_extension *, int, sp_RbVal, int, sp_RbVal *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
 extern void *(*sp_cext_class_alloc_fn)(int);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
+/* is class id a class of a bundled package's Ruby whose instances are T_DATA in CRuby? */
+extern int (*sp_cext_c_class_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,
  * rb_iter_break) */
 extern sp_RbVal (*sp_cext_catch_fn)(sp_RbVal, sp_RbVal (*)(void *), void *);
@@ -107,6 +154,8 @@ typedef struct {
     void *cext_data;
     const rb_data_type_t *cext_type;
 } sp_cext_data;
+/* a flag of the type that one object has to itself (sp_cext_rdata) */
+#define SP_CEXT_TYPE_OWN ((VALUE)1 << (sizeof(VALUE) * 8 - 1))
 /* An interpreter that loads an extension at run time (Fluxpinel) has no recorded
  * definitions to bind: it installs this table before the extension's Init_*, and
  * each definition goes to its live class tables. NULL in a compiled program. */
@@ -130,6 +179,7 @@ typedef struct {
     sp_RbVal (*yield)(sp_Proc *block, int argc, const sp_RbVal *argv);
 } sp_cext_host;
 extern const sp_cext_host *sp_cext_live;
+sp_cext_data *sp_cext_data_of(VALUE);
 enum { SP_CEXT_PUBLIC, SP_CEXT_PRIVATE, SP_CEXT_PROTECTED };
 /* the classes of rb_c* and rb_e*, once */
 void sp_cext_builtins_init(void);
@@ -149,13 +199,28 @@ typedef struct { size_t handles, depth; void *block; unsigned lock; } sp_cext_ar
  * goes with it: a thread that waits inside Ruby code C called with the lock
  * held (a to_int, a Hash's default block) leaves its worker to other threads,
  * and what those take and give back must not be counted as its own. */
-typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; unsigned lock; } sp_cext_arena_context;
+typedef struct {
+    void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; unsigned lock;
+    struct sp_cext_views *views;
+} sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
-void sp_cext_arena_context_load(const sp_cext_arena_context *);
+void sp_cext_arena_context_load(sp_cext_arena_context *);
 void sp_cext_arena_context_dispose(sp_cext_arena_context *);
 sp_cext_arena_mark sp_cext_arena_enter(void);
 sp_cext_arena_mark sp_cext_arena_snapshot(void);
 void sp_cext_arena_restore(sp_cext_arena_mark mark);
+void sp_cext_arena_leave(sp_cext_arena_mark mark);
+/* The buffers RARRAY_PTR gave the C calls of this context (lib/sp_cext.c),
+ * NULL while there are none. sp_cext_views_sync stands wherever something
+ * besides C may change an Array or read it whole. */
+extern SP_TLS struct sp_cext_views *sp_cext_views;
+void sp_cext_views_turn(void);
+static inline void sp_cext_views_sync(void) {
+    if (SP_UNLIKELY(sp_cext_views != NULL)) sp_cext_views_turn();
+}
+void sp_cext_view_read(VALUE ary, long i);
+void sp_cext_view_stored(VALUE ary, long i, VALUE item);
+VALUE *sp_cext_array_view(VALUE ary, int writes);   /* NULL: an interpreter's, or outside a C call */
 size_t sp_cext_handle_count(void);
 size_t sp_cext_handle_capacity(void);
 void sp_cext_mark_roots(void);
@@ -171,6 +236,9 @@ void sp_cext_sweep_handles(int full);
 void sp_cext_data_scan(void *object);
 void sp_cext_data_finalize(void *object);
 sp_cext_data *sp_cext_data_new(int cls_id, void *data, const rb_data_type_t *type);
+/* TypedData of class Object, which has no layout of its own: a plain Object that ends in an sp_cext_data */
+sp_RbVal sp_cext_object_data_new(void);
+sp_cext_data *sp_cext_object_data(sp_RbVal object);   /* NULL: another object */
 int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *type);
 
 void sp_cext_exceptions_init(void);
@@ -325,10 +393,10 @@ static inline void sp_cext_call_leave(sp_cext_call *call) {
         sp_cext_current_block = call->mark.block;
     } else {   /* (by its fields: passed whole, the mark would be stored in memory on the path above too) */
         sp_cext_arena_mark mark = {call->mark.handles, call->mark.depth, call->mark.block, call->mark.lock};
-        sp_cext_arena_restore(mark);
+        sp_cext_arena_leave(mark);
     }
 #else
-    sp_cext_arena_restore(call->mark);
+    sp_cext_arena_leave(call->mark);
 #endif
 #ifdef SP_THREADS
     sp_cext_unlock();

@@ -145,7 +145,8 @@ typedef struct {
   const char *insp_meth;                 /* a generator standing for a blockless Enumerable call on
                                             an object with no each (`b.map`): #inspect shows the
                                             call, `#<Enumerator: #<B>:map>`, its receiver insp_src
-                                            and its one argument insp_arg when insp_nargs is 1
+                                            and its one argument insp_arg when insp_nargs is 1,
+                                            the Array of them past that
                                             (sp_enum_set_insp); NULL otherwise */
   sp_RbVal insp_src, insp_arg;
   sp_int insp_nargs;

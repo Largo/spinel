@@ -235,10 +235,12 @@ BUNDLED_CEXT_PKGS := racc
 ifeq ($(SQLITE3_AVAILABLE),yes)
 BUNDLED_CEXT_PKGS += sqlite3
 endif
+# The headers an extension sees (include/ruby.h and what it includes).
+CEXT_HDRS := $(wildcard include/*.h include/ruby/*.h)
 BUNDLED_CEXT_STAMPS := $(foreach p,$(BUNDLED_CEXT_PKGS),packages/$(p)/build/cext/complete)
 BUNDLED_CEXT_LOADERS := packages/racc/racc/cparse.rb packages/sqlite3/sqlite3/sqlite3_native.rb
 define BUNDLED_CEXT_RULE
-packages/$(1)/build/cext/complete: packages/$(1)/spin.toml $$(wildcard packages/$(1)/ext/*.c packages/$(1)/ext/*/*.c packages/$(1)/ext/*/*.h) bin/spinel-cext-build lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a tools/cext-build.rb tools/cext-record.rb tools/cext/recorder.c include/ruby.h include/ruby/spinel_record.h include/ruby/encoding.h
+packages/$(1)/build/cext/complete: packages/$(1)/spin.toml $$(wildcard packages/$(1)/ext/*.c packages/$(1)/ext/*/*.c packages/$(1)/ext/*/*.h) bin/spinel-cext-build lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a tools/cext-build.rb tools/cext-record.rb tools/cext/recorder.c $(CEXT_HDRS) lib/sp_cext_api.c
 	bin/spinel-cext-build --bundle packages/$(1) packages/$(1)/build/cext "$$(CC)"
 endef
 $(foreach p,$(BUNDLED_CEXT_PKGS),$(eval $(call BUNDLED_CEXT_RULE,$(p))))
@@ -373,7 +375,7 @@ build/rbs/%.o: $(RBS_DIR)/src/%.c
 # `spinel` is the single binary: it emits C and then drives cc to link it.
 # (SPINEL itself is defined above, just before the `all` target.)
 
-SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
+SPINEL_HDRS = src/cext_bridge.h lib/sp_cext_kinds.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
 # These tables are included by a single translation unit in each build.
 SPINEL_OBJ_DIRS := build/csrc build/csrc-work build/csrc-trace build/csrc-san
 $(addsuffix /builtin_names.o,$(SPINEL_OBJ_DIRS)): src/builtin_arity.inc src/builtin_method_tables.inc src/core_class_methods.inc src/core_singleton_methods.inc src/package_facts.inc
@@ -879,28 +881,36 @@ cext-runtime: lib/libspinel_cext_rt.a
 build/cext/sp_gc.o: lib/sp_gc.c $(RT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Ilib $< -o $@
-build/cext/sp_cext.o: lib/sp_cext.c lib/sp_cext.h include/ruby.h include/ruby/spinel_direct.h $(RT_HDRS)
+build/cext/sp_cext.o: lib/sp_cext.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-build/cext/sp_poly_cold.o: lib/sp_poly_cold.c $(RT_HDRS) include/ruby.h include/ruby/spinel_direct.h
+build/cext/sp_poly_cold.o: lib/sp_poly_cold.c $(RT_HDRS) $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
 
-build/cext/sp_cext_bridge.o: lib/sp_cext_bridge.c lib/sp_cext.h include/ruby.h include/ruby/spinel_direct.h $(RT_HDRS)
+build/cext/sp_cext_bridge.o: lib/sp_cext_bridge.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
 	@mkdir -p build/cext
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
 
-build/cext/sp_cext_thread.o: lib/sp_cext_thread.c lib/sp_cext.h include/ruby.h include/ruby/spinel_direct.h include/ruby/thread.h $(RT_HDRS)
+build/cext/sp_cext_api.o: lib/sp_cext_api.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
 	@mkdir -p build/cext
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
 
-build/cext/sp_cext_exc.o: lib/sp_cext_exc.c lib/sp_cext.h include/ruby.h include/ruby/spinel_direct.h $(RT_HDRS)
+build/cext/sp_cext_thread.o: lib/sp_cext_thread.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
+	@mkdir -p build/cext
+	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
+
+build/cext/sp_cext_io.o: lib/sp_cext_io.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-build/cext/sp_exc.o: lib/sp_exc.c $(RT_HDRS) include/ruby.h include/ruby/spinel_direct.h
+
+build/cext/sp_cext_exc.o: lib/sp_cext_exc.c lib/sp_cext.h $(CEXT_HDRS) $(RT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) build/cext/sp_poly_cold.o build/cext/sp_gc.o build/cext/sp_exc.o build/cext/sp_cext.o build/cext/sp_cext_exc.o build/cext/sp_cext_bridge.o build/cext/sp_cext_thread.o $(PLATFORM_OBJ)
+build/cext/sp_exc.o: lib/sp_exc.c $(RT_HDRS) $(CEXT_HDRS)
+	@mkdir -p $(@D)
+	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
+lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) build/cext/sp_poly_cold.o build/cext/sp_gc.o build/cext/sp_exc.o build/cext/sp_cext.o build/cext/sp_cext_exc.o build/cext/sp_cext_bridge.o build/cext/sp_cext_api.o build/cext/sp_cext_thread.o build/cext/sp_cext_io.o $(PLATFORM_OBJ)
 	@rm -f $@
 	$(AR_DET) ar rcs $@ $^
 cext-gc-test: lib/libspinel_cext_rt.a
@@ -912,7 +922,7 @@ cext-gc-test: lib/libspinel_cext_rt.a
 # Step 4: standalone build-time recorder; no regular-runtime source changes.
 .PHONY: cext-recorder cext-recorder-test cext-recorder-oracle
 cext-recorder: lib/libspinel_cext_rec.a
-build/cext/recorder.o: tools/cext/recorder.c tools/cext/recorder.h include/ruby.h include/ruby/thread.h include/ruby/spinel_record.h
+build/cext/recorder.o: tools/cext/recorder.c tools/cext/recorder.h $(CEXT_HDRS)
 	@mkdir -p build/cext
 	$(CC) -std=c11 -O0 -DSP_CEXT_RECORDER -Iinclude -Itools/cext -c $< -o $@
 lib/libspinel_cext_rec.a: build/cext/recorder.o
@@ -4261,6 +4271,7 @@ EXC_PRIVATE_RESPONDS_LIMIT ?= 3.9
 # reading it alone would accept the ratio of a program that did not build.
 scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS))
 	@sh test/scale/mixin_dag.sh $(SPINEL_WORK)
+	@sh test/scale/method_name_class_arms.sh $(SPINEL_WORK)
 	@tmp=$$(mktemp -d /tmp/spinel-scale.XXXXXX); \
 	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \
 	  { echo "scale-test: FAIL (test/scale/$$1.sh $$2 failed or wrote no program)"; rm -rf "$$tmp"; exit 1; }; }; \
@@ -5176,10 +5187,12 @@ install: all bin/spin noexc-runtimes
 	install -m 644 lib/libspinel_rt_nogc.a lib/libspinel_rt_mt_nogc.a $(SPNLDIR)/lib/
 	install -m 644 $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a $(SPNLDIR)/lib/
+	@# (the recorder reads what the functions of the C API send)
+	install -m 644 lib/sp_cext_api.c lib/sp_cext_bridge.c lib/sp_cext_io.c $(SPNLDIR)/lib/
 	install -d $(SPNLDIR)/include/ruby $(SPNLDIR)/tools/cext $(SPNLDIR)/tools/spin
-	install -m 644 include/ruby.h $(SPNLDIR)/include/
+	for h in include/*.h; do install -m 644 $$h $(SPNLDIR)/include/; done
 	for h in include/ruby/*.h; do install -m 644 $$h $(SPNLDIR)/include/ruby/; done
-	install -m 644 tools/cext/recorder.c tools/cext/recorder.h $(SPNLDIR)/tools/cext/
+	install -m 644 tools/cext/recorder.c tools/cext/recorder.h tools/cext/extconf-spinel.rb $(SPNLDIR)/tools/cext/
 	install -m 644 tools/cext-record.rb tools/cext-build.rb tools/cext-extconf.rb $(SPNLDIR)/tools/
 	install -m 644 tools/spin/toml.rb $(SPNLDIR)/tools/spin/
 	@# Every lib/*.h is installed, derived from the tree rather than
@@ -5267,12 +5280,18 @@ cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
 	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-compiler-test: skipped (no ruby.h)"; exit 0; fi; \
 	CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb && CC="$(CC)" "$$r" test/cext/api-test.rb
 
+# Popular gems' extensions, fetched from rubygems.org: no CI job runs it.
+.PHONY: cext-gems-test
+cext-gems-test: $(SPINEL) bin/spinel-cext-build lib/libspinel_rt.a lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
+	@r=$$(sh tools/gate-ruby) || { echo "cext-gems-test: skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
+	CC="$(CC)" "$$r" test/cext/gems-test.rb $(GEMS)
+
 # Threaded extensions are an opt-in runtime; ordinary MT objects stay unchanged.
-build/cext-mt/%.o: lib/%.c $(RT_HDRS) lib/sp_cext.h include/ruby.h include/ruby/spinel_direct.h include/ruby/thread.h
+build/cext-mt/%.o: lib/%.c $(RT_HDRS) lib/sp_cext.h $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(MT_DEF) -DSP_CEXT -Iinclude -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
 
-CEXT_MT_MEMBERS = $(RT_MEMBERS) sp_cext sp_cext_exc sp_cext_bridge sp_cext_thread
+CEXT_MT_MEMBERS = $(RT_MEMBERS) sp_cext sp_cext_exc sp_cext_bridge sp_cext_api sp_cext_thread sp_cext_io
 lib/libspinel_cext_rt_mt.a: $(RE_MT_OBJ) $(addprefix build/cext-mt/,$(addsuffix .o,$(CEXT_MT_MEMBERS))) $(PLATFORM_MT_OBJ)
 	$(AR_DET) ar rcs $@ $^
 
@@ -5287,4 +5306,4 @@ cext-threads-test: $(SPINEL) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
 	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-threads-test: skipped (no ruby.h)"; exit 0; fi; \
 	CC="$(CC)" "$$r" test/cext/threads-test.rb
 
-bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h include/ruby/spinel_direct.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
+bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h $(CEXT_HDRS) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a

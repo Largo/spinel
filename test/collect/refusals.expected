@@ -2514,10 +2514,6 @@ spinel: test/reject/class_reopens_mutex_path.rb:3: reopening the builtin class M
 spinel: test/reject/class_reopens_mutex_rooted.rb:5: reopening the builtin class Mutex is not supported
 == test/reject/class_reopens_mutex_rooted.rb [promote] rc=1
 spinel: test/reject/class_reopens_mutex_rooted.rb:5: reopening the builtin class Mutex is not supported
-== test/reject/class_reopens_open_struct.rb [default] rc=1
-spinel: test/reject/class_reopens_open_struct.rb:6: reopening the builtin class OpenStruct is not supported
-== test/reject/class_reopens_open_struct.rb [promote] rc=1
-spinel: test/reject/class_reopens_open_struct.rb:6: reopening the builtin class OpenStruct is not supported
 == test/reject/class_reopens_queue.rb [default] rc=1
 spinel: test/reject/class_reopens_queue.rb:3: reopening the builtin class Queue is not supported
 == test/reject/class_reopens_queue.rb [promote] rc=1
