@@ -19016,6 +19016,16 @@ static int dsend_recv_unsettled(Compiler *c, int n) {
   return vo_walk_run(c, &cfg, n, c);
 }
 
+/* ...or do the class facts, solved ahead of the types, say that it may hold an object of a class of the program's
+   where its type is still a builtin's (`xml.send(n)` where a subclass's own `xml` answers a String, typed first)? */
+static int dsend_recv_holds_object(Compiler *c, int recv) {
+  const ClsSet *set = cls_fact_node(c, recv);
+  if (!set || set->all) return 0;
+  for (int k = cls_set_next(set, -1); k >= 0 && k < c->nclasses; k = cls_set_next(set, k))
+    if (c->classes[k].core_slot < 0 && !comp_class_is_module(c, &c->classes[k]) && !is_builtin_reopen(c->classes[k].name)) return 1;
+  return 0;
+}
+
 /* Can the name or an argument of a send (argv[0..argc)) change the variable
    its receiver recv reads: a local one writes, an instance, class or
    global variable one that runs code or writes it? The receiver is the
@@ -20066,7 +20076,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         /* a receiver whose type is not settled yet may hold an object of
            the program as well: its classes' methods are arms too, as for a
            receiver of no known kind */
-        if (dsend_recv_unsettled(c, recv)) {
+        if (dsend_recv_unsettled(c, recv) || dsend_recv_holds_object(c, recv)) {
           /* (every class's names, in the order the walk gave them: dsn_all_names) */
           char **all = NULL; int nall = 0; const ANameHash *all_seen = NULL, *all_any = NULL;
           if (dsn_all_names(c, &all, &nall, &all_seen, &all_any))
@@ -34299,7 +34309,8 @@ static int sco_own_defs(const ScoIx *ix, const char *k, const char *x, int self_
     const char *t = recv >= 0 || on_self ? sco_class_of(nt, recv, at) : of;
     if (t && !sp_streq(t, k)) continue;
     if (!on_self && recv < 0 && at >= 0 && nt_kind(nt, at) == NK_ClassNode) continue;   /* (an instance method) */
-    if (an == base) { if (sing || sp_streq(cn, "module_function")) return -1; continue; }
+    /* (a bare module_function names nothing: the defs it reaches are a module's, declined above) */
+    if (an == base) { if (sing && !sp_streq(cn, "module_function")) return -1; continue; }
     for (int q = base; q < an; q++)
       if (q == base ? sco_name_may_be(ix, av[q], x) : sym_or_str_literal(nt, av[q]) && sp_streq(sym_or_str_literal(nt, av[q]), x)) return -1;
   }
