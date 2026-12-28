@@ -66704,7 +66704,8 @@ static void an_private_ivar_names(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    int file = nt_file_private_ivars(nt, (int)nt_int(nt, id, "node_file", -1));
+    int fid = (int)nt_int(nt, id, "node_src_file", -1);   /* (the file it is written in, under a marker of another name) */
+    int file = nt_file_private_ivars(nt, fid >= 0 ? fid : (int)nt_int(nt, id, "node_file", -1));
     if (file && k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
         (is_attr_decl_reader(nt_str(nt, id, "name")) || is_attr_decl_writer(nt_str(nt, id, "name"))))
       unsupported_feature(c, id, "an attr_reader or attr_writer in a file with private-ivars: write the method out");
@@ -66714,9 +66715,11 @@ static void an_private_ivar_names(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int own = nm && !strncmp(nm, "@__sp_", 6);
     if (!nm || !(own || file)) continue;
-    char buf[256];
-    snprintf(buf, sizeof buf, "@%c%s%s", SP_IVAR_PRIVATE_MARK, own ? "" : "__sp_", nm + 1);
-    nt_node_set_str(nt, id, "name", buf);
+    size_t cap = strlen(nm) + 8;
+    char *name = sp_xmalloc(cap);
+    snprintf(name, cap, "@%c%s%s", SP_IVAR_PRIVATE_MARK, own ? "" : "__sp_", nm + 1);
+    nt_node_set_str(nt, id, "name", name);
+    free(name);
   }
 }
 /* `alias_method :m, :m` or `alias m m` below m's own def in one body, by which
@@ -66772,6 +66775,7 @@ void analyze_program(Compiler *c) {
   elab_note_method_ids(c);
   an_note_sent_names(c);
   exc_order_note(c);   /* (the class bodies and the queries as written) */
+  note_program_attribute_methods(c);   /* (before any pass reads a class body's declarations) */
   an_private_ivar_names(c);
   an_drop_self_aliases(c);
   g_ty_obj_lca = obj_class_join;
@@ -66786,7 +66790,6 @@ void analyze_program(Compiler *c) {
   lower_row_once(c, LW_DEFINE_METHOD_ZSUPER);
   lower_row_once(c, LW_SYM_PROC_BLOCK);
   lower_row_once(c, LW_FWD_SUPER_TO_REST);
-  note_program_attribute_methods(c);   /* (before any pass reads a class body's declarations) */
   refuse_end_beside_own_at_exit(c);
   double tm_an = sp_timing_now();
   AN_STEP_V("prune_unnamed_methods", prune_unnamed_methods(c));   /* (before any pass reads or copies them) */
