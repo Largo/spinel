@@ -412,6 +412,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
 static int ie_forward_hops;
 static int ie_forward_object;   /* the trace went through a method of Object's */
 static int ie_forward_split;    /* ...or one that picks between instance_eval and a yield by the block's arity */
+static int ie_forward_mixed;    /* ...or one that may do either with the block, which of the two is known at run time alone */
 
 /* Not re-walked per call: a poly receiver re-walks every class's method at every hop, exponential in the hop depth. */
 static struct { int mi, key, val; } *ie_forward_memo;
@@ -642,20 +643,21 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
   int *memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo && *memo != INT_MIN) {
     int val = *memo, *by = ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops));
-    if (by && *by > 0) { ie_forward_object |= *by & 1; ie_forward_split |= *by >> 1; }
+    if (by && *by > 0) { ie_forward_object |= *by & 1; ie_forward_split |= *by >> 1 & 1; ie_forward_mixed |= *by >> 2; }
     if (val >= 0) *rb |= val & 1;
     return val < 0 ? val : val >> 1;
   }
-  int other = 0, object = ie_forward_object, split = ie_forward_split;
-  ie_forward_object = 0;
+  int other = 0, object = ie_forward_object, split = ie_forward_split, mixed = ie_forward_mixed;
+  ie_forward_object = ie_forward_mixed = 0;
   ie_forward_split = s->blk_param[0] && ie_reads_blk_arity(c->nt, s->body, s->blk_param);
   int t = ie_forward_find(c, s->body, s, cls, 0, &other, NULL);
-  if (t == IE_FWD_AMBIG) t = -1;
-  int flags = ie_forward_object | ie_forward_split << 1;
+  if (t == IE_FWD_AMBIG) { t = -1; ie_forward_mixed = 1; }
+  int flags = ie_forward_object | ie_forward_split << 1 | ie_forward_mixed << 2;
   memo = flags ? ie_forward_memo_slot(mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) : NULL;
   if (memo) *memo = flags;
   ie_forward_object |= object;
   ie_forward_split |= split;
+  ie_forward_mixed |= mixed;
   memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo) *memo = t < 0 ? t : 2 * t + other;
   if (t >= 0) *rb |= other;
@@ -667,7 +669,7 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
 static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
   if (ie_forward_hops > 0) return ie_forward_target_at(c, call, cls, cm, name, receiverless, rb);
   int other = 0;
-  ie_forward_object = ie_forward_split = 0;
+  ie_forward_object = ie_forward_split = ie_forward_mixed = 0;
   int t = ie_forward_target_at(c, call, cls, cm, name, receiverless, &other);
   /* (a block with parameters goes to the yield of a method that picks by the arity: it keeps its own self) */
   if (t != -1 && ie_forward_split) {
@@ -1934,6 +1936,37 @@ static int ie_rself_plain_block_call(Compiler *c, int call) {
     if (c->scopes[s].name && c->scopes[s].blk_param && sp_streq(c->scopes[s].name, nm)) return 0;
   return 1;
 }
+/* May a method named `nm` hand its block to an instance_eval or instance_exec, itself or through a method it passes the
+   block on to? Read off the names alone, so that the answer stands while types settle. */
+static int ie_name_rebinds_block(Compiler *c, const char *nm, int depth) {
+  const NodeTable *nt = c->nt;
+  if (depth > 8) return 1;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sc->blk_param || !sp_streq(sc->name, nm)) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, x) {
+      int b = nt_ref(nt, x, "block"), e = b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode ? nt_ref(nt, b, "expression") : -1;
+      if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || comp_scope_of(c, x) != sc) continue;
+      if (e >= 0 && (nt_kind(nt, e) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, e, "name"), sc->blk_param))) continue;
+      const char *to = nt_str(nt, x, "name");
+      if (is_instance_eval_family(to) || (!sp_streq(to, nm) && ie_name_rebinds_block(c, to, depth + 1))) return 1;
+    }
+  }
+  return 0;
+}
+/* Is call's block one a method_missing of the program's takes and may run on another self: a name nothing else answers,
+   and such a method_missing? */
+static int ie_rself_missing_block(Compiler *c, int call) {
+  const char *nm = nt_str(c->nt, call, "name");
+  if (!nm || !ie_rself_name_missing(c, nm) || builtin_some_class_answers_ahead_of(nm, NULL)) return 0;
+  static const NodeTable *of;
+  static int nodes, scopes, ans;
+  if (of != c->nt || nodes != c->nt->count || scopes != c->nscopes) {
+    ans = ie_name_rebinds_block(c, "method_missing", 0);
+    of = c->nt; nodes = c->nt->count; scopes = c->nscopes;
+  }
+  return ans;
+}
 /* Keep the two receiver paths distinct. An iterator's ivars and missing calls can use a
    local in the enclosing body. A lambda takes the receiver when created
    and can outlive that body. 1 is a direct use and 2 an unsupported one. */
@@ -1995,7 +2028,7 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   /* An iterator reads the outer holder. A saved block captures the
      current receiver and can still be rebound when called. */
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
-                (direct || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
+                (direct || nested == IE_IN_ITERATOR || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
   if (missing && nested == IE_IN_ITERATOR) nt_node_set_int((NodeTable *)nt, n, "ie_nested_missing", 1);
   /* A call of a protected method on another receiver is open where self is kind_of its owner: the test is of the
      rebound self, which the call reads at run time (protected_rself_cond) */
@@ -2019,7 +2052,15 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   /* (a call's block: as the call runs it, ahead of the walk below that reads it as any child) */
   int cblk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1;
   /* (a selfish call's own block is left as it was: ie_rself_nested_uses passes it by too) */
+  /* (so is one that a method_missing takes and may hand to an instance_eval of its own, `div.note do title end`) */
   if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && (direct || nested == IE_IN_ITERATOR) && ie_rself_missing_block(c, n)) {
+    /* (a runtime self of its own, build_ie_map: this literal's, where it is yielded to instead. One that
+       cannot have it leaves this one as unsupported as a nested use of self does) */
+    int u = ie_rself_use(c, nt_ref(nt, cblk, "body"), IE_DIRECT) | ie_rself_use(c, nt_ref(nt, cblk, "parameters"), IE_DIRECT);
+    nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+    if (u) { nt_node_set_int((NodeTable *)nt, cblk, "ie_missing_lit", 1); r |= !direct || (u & 2) ? 2 : 1; }
+  }
   else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
     int scope = IE_IN_BLOCK;
     if (ie_rself_iterator(c, cblk)) scope = direct ? IE_INLINE_ITERATOR : nested;
@@ -2800,6 +2841,29 @@ static int ie_builtin_runs_block(const char *nm) {
          is_range_member_walk(nm) || is_str_string_yield(nm) || is_scan_name(nm) || is_zip_name(nm) ||
          is_fallback_block_call(nm) || builtin_answers_ahead_of("Enumerable", nm, NULL);
 }
+/* Makes literal lit read its self at run time, one that two selves may run: 0 for one that uses no self, which runs the
+   same on either. */
+static int ie_runtime_self(Compiler *c, int lit) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, lit, "body");
+  if (body < 0) return 0;
+  if (nt_int(nt, body, "ie_two_selves", 0)) return 1;
+  /* (a literal found to use no self is not walked again until the node
+     table grows: each round asks every such call) */
+  if (nt_int(nt, body, "ie_no_self_at", 0) == nt->count) return 0;
+  if (!ie_rself_use(c, body, 0) && !ie_rself_use(c, nt_ref(nt, lit, "parameters"), 0)) {
+    nt_node_set_int((NodeTable *)nt, body, "ie_no_self_at", nt->count);
+    return 0;
+  }
+  nt_node_set_int((NodeTable *)nt, body, "ie_two_selves", 1);
+  if (!nt_int(nt, body, "ie_rself_lit", 0)) ie_rself_literal(c, lit);
+  return 1;
+}
+/* Call id hands its literal to a method that both yields to its block and hands it to an instance_eval, and picks between
+   the two at run time by what no one block says (`@arity ||= block.arity`): ie_forward_target found no class for it. */
+static void ie_mixed_literal(Compiler *c, int blk) {
+  if (ie_forward_mixed && nt_kind(c->nt, blk) == NK_BlockNode) ie_runtime_self(c, blk);
+}
 /* Boxed-receiver call id of nm, its block literal lit run by instance_eval
    or instance_exec in some class's method of the name (ie_class_value_target):
    can it also run as written? A builtin class answers the name and yields,
@@ -2825,16 +2889,7 @@ static int ie_two_selves(Compiler *c, int id, const char *nm, int lit) {
     for (int k = 0, rb = 0; n < 0 && k < c->nclasses && !two; k++)
       two = call_target(c, id, k, nm, side ? CT_CMETHOD : 0, NULL) >= 0 && ie_forward_target(c, id, k, side, nm, 0, &rb) == -1;
   }
-  /* (a literal found to use no self is not walked again until the node
-     table grows: each round asks every such call) */
-  if (!two || nt_int(nt, body, "ie_no_self_at", 0) == nt->count) return 0;
-  if (!ie_rself_use(c, body, 0) && !ie_rself_use(c, nt_ref(nt, lit, "parameters"), 0)) {
-    nt_node_set_int((NodeTable *)nt, body, "ie_no_self_at", nt->count);
-    return 0;
-  }
-  nt_node_set_int((NodeTable *)nt, body, "ie_two_selves", 1);
-  if (!nt_int(nt, body, "ie_rself_lit", 0)) ie_rself_literal(c, lit);
-  return 1;
+  return two && ie_runtime_self(c, lit);
 }
 /* Does a block nested under n use self? ie_rself_use stops at a
    receiverless call that takes self (`title { self }`) and so does not
@@ -3036,6 +3091,7 @@ void build_ie_map(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int cls, cls_ie = -2, rb = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
     if (recv < 0) {
+      ie_forward_mixed = 0;
       /* receiverless instance_eval/exec inside an instance method: self. */
       cls = ie_implicit_self_class(c, id);
       if (cls == -1) cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, ie_receiverless_self_class(c, id), 0, nm, 1, &rb), blk, &rb, &cls_ie);
@@ -3045,7 +3101,7 @@ void build_ie_map(Compiler *c) {
         if (sc_cm && sc_cm->is_cmethod && sc_cm->class_id >= 0)
           cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, sc_cm->class_id, 1, nm, 1, &rb), blk, &rb, &cls_ie);
       }
-      if (cls == -1) continue;
+      if (cls == -1) { if (pass) ie_mixed_literal(c, blk); continue; }
     }
     else {
       TyKind rt = infer_type(c, recv);
@@ -3086,7 +3142,7 @@ void build_ie_map(Compiler *c) {
         /* not a direct instance_eval/exec: maybe a trampoline method on `cls`? */
         if (!comp_trampoline_kind(c, call_target(c, id, cls, nm, 0, NULL))) {
           cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb, &cls_ie);
-          if (cls == -1) continue;
+          if (cls == -1) { if (pass) ie_mixed_literal(c, blk); continue; }
         }
       }
     }
@@ -3212,6 +3268,12 @@ void build_ie_map(Compiler *c) {
   for (int i = 0; i < pend_n; i++) if (pend[i] != -1) mark_ie_own(c, i, pend[i]);
   for (int i = 0; i < ie_param_n; i++) mark_ie_own(c, ie_param_marks[i][0], ie_param_marks[i][1]);
   ie_param_n = 0;
+  /* (a literal ie_rself_use left to a method_missing, which no class was found for: a runtime self, by default the one
+     of the literal it is written in) */
+  NT_FOREACH_KIND(nt, NK_BlockNode, bl) {
+    int body = nt_int(nt, bl, "ie_missing_lit", 0) ? nt_ref(nt, bl, "body") : -1;
+    if (body >= 0 && body < pend_n && pend[body] == -1) ie_runtime_self(c, bl);
+  }
   free(pend);
 }
 
