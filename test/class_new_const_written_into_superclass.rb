@@ -23,3 +23,28 @@ end
 class Child
   p Class.new(Kit::Node).new.x
 end
+# (...nor what a class above some other class holds, by a write or a class of its own)
+class Other2; end
+Other2::Bin = Replacement
+class Unrelated < Other2
+  class Kit; end
+end
+module Bin
+  class Node; def x = "bin"; end
+end
+class Child
+  p Class.new(Bin::Node).new.x
+end
+class Mixes
+  module Held; module Box; module Node; end; end; end
+  include Held
+end
+module Box
+  class Node; def x = "box"; end
+end
+class Mixed < Mixes
+  p((Class.new(Box::Node) rescue $!.class))
+end
+class Child
+  p Class.new(Box::Node).new.x
+end

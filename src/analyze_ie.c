@@ -1957,15 +1957,17 @@ static int ie_name_rebinds_block(Compiler *c, const char *nm, SpStrSet *seen) {
   return 0;
 }
 /* ...and its answer for each name, kept: a literal is asked about in every round, and each ask read the calls of the
-   methods it reaches. Asked again when a method is made, or a call takes another name (`send(:instance_eval, &b)`). */
+   methods it reaches. Asked again when a method is made, and from round to round, as a pass may write a call out
+   (`send(:instance_eval, &b)`). */
+static unsigned ie_rebinds_round;
 static int ie_name_rebinds_block_kept(Compiler *c, const char *nm) {
   static const NodeTable *of;
   static int scopes;
-  static unsigned renames;
+  static unsigned round;
   static SpStrSet yes, no;
-  if (of != c->nt || scopes != c->nscopes || renames != c->nt->rename_version) {
+  if (of != c->nt || scopes != c->nscopes || round != ie_rebinds_round) {
     sp_strset_free_owned(&yes); sp_strset_free_owned(&no);
-    of = c->nt; scopes = c->nscopes; renames = c->nt->rename_version;
+    of = c->nt; scopes = c->nscopes; round = ie_rebinds_round;
   }
   if (sp_strset_has(&yes, nm)) return 1;
   if (sp_strset_has(&no, nm)) return 0;
@@ -3036,6 +3038,7 @@ static void ie_own_split_blocks(Compiler *c) {
 }
 /* (Re)build the instance_eval/exec node→class map from current receiver types. */
 void build_ie_map(Compiler *c) {
+  ie_rebinds_round++;
   const NodeTable *nt = c->nt;
   ie_map_fit(c);
   /* the rebound marks are read afresh, into their own table until the end

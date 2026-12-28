@@ -44,3 +44,11 @@ module Other
   end
 end
 p Other::Sub.new.a, Other::Sub.new.b
+# ...and a class of the head's name in a namespace no ancestor is
+module Parsers
+  class Lib < OtherBase; end
+end
+class Lib::Case2 < Lib::Case
+  M = Class.new(Lib::XML::Node)
+end
+p Lib::Case2::M.new("m").name
