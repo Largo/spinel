@@ -5943,6 +5943,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int dt = fallback.table;
   int *seen = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int)), nseen = 0;
   size_t *spans = sp_xcalloc((size_t)(narm > 0 ? narm : 1), 2 * sizeof(size_t));   /* (dsend_split_arms) */
+  int *span_arm = sp_xcalloc((size_t)(narm > 0 ? narm : 1), sizeof(int));
   int nspan = 0;
   /* Share one guarded fallback among arms that test the same class.
      Keep the arms until both the predicate and default emit successfully. */
@@ -6018,6 +6019,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     }
     int was_seen = nseen;
     emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, &spans[2 * nspan], b);
+    span_arm[nspan] = arms[k];
     nspan += spans[2 * nspan + 1] > 0;
     if (miss && nseen > was_seen) miss_used = 1;
     if ((miss || only.p) && nseen > was_seen) dflt_label = 1;
@@ -6072,8 +6074,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   if (dt) {
     free(seen); free(mm_left);
     emit_dynamic_send_table_call(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, send_block, b);
-    dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, nspan);
-    free(spans);
+    dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, span_arm, nspan);
+    free(spans); free(span_arm);
     dsend_share(c, b, sw_at, t);
     view_pop(c, dsend_view);
     view_unbind(sv_nargov);
@@ -6143,6 +6145,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       for (int k = 0; k < nmm_left; k++) {
         MtabMark mt_was = mtab_push(c, mm_left[k]);
         emit_dynamic_send_arm(c, mm_left[k], t, mo, seen, &nsk, NULL, &spans[2 * nspan], b);
+        span_arm[nspan] = mm_left[k];
         nspan += spans[2 * nspan + 1] > 0;
         mtab_pop(c, mt_was);
       }
@@ -6205,8 +6208,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
     buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method '%%s'\", sp_sym_to_s(_t%d))); _r%d = sp_box_nil(); } } _r%d; })", t, t, t);
   }
-  dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, nspan);
-  free(spans);
+  dsend_split_arms(c, b, sw_at, t, comp_scope_of(c, id), spans, span_arm, nspan);
+  free(spans); free(span_arm);
   dsend_share(c, b, sw_at, t);
   view_pop(c, dsend_view);
   view_unbind(sv_nargov);

@@ -2842,6 +2842,18 @@ static int dn_local_type(const Scope *sc, const char *nm, char *ty, size_t tsz) 
   if (t) snprintf(ty, tsz, "%s", t);
   return t != NULL;
 }
+/* The type of a parameter that takes `self` of the method sc, an object held by its pointer, into ty; 0 where the code
+   written now is no plain part of sc's function, and its self another */
+static int dn_self_type(Compiler *c, const Scope *sc, const char *nm, char *ty, size_t tsz) {
+  if (!sc || !sp_streq(nm, "self") || sc->class_id < 0 || sc->is_cmethod || g_cg.fn.in_proc_body || !g_cg.self.self ||
+      !sp_streq(g_cg.self.self, "self") || g_cg.self.emitting_class_id != sc->class_id || g_cg.self.ie_class_id >= 0) return 0;
+  Buf t = {0};
+  emit_method_self_ctype(c, sc, &t);
+  int ok = t.len > 1 && t.len < tsz && t.p[t.len - 1] == '*';
+  if (ok) memcpy(ty, t.p, t.len + 1);
+  free(t.p);
+  return ok;
+}
 /* The length of s[0..n) but its #line lines */
 static size_t dn_weight(const char *s, size_t n) {
   size_t w = 0;
@@ -2853,6 +2865,53 @@ static size_t dn_weight(const char *s, size_t n) {
   }
   return w;
 }
+/* The mentions of each local of the compiler's own, `__` and a lowering's name, by its index in names */
+typedef struct { ANameHash names; int *count, cap; } OwnLocals;
+static void own_local_count(const NodeTable *nt, int n, OwnLocals *o) {
+  NodeKind k = nt_kind(nt, n);
+  const char *nm = nt_is_lvar_kind(k) || k == NK_LocalVariableTargetNode ? nt_str(nt, n, "name") : NULL;
+  if (!nm || strncmp(nm, "__", 2) != 0) return;
+  int at = anh_find(&o->names, nm);
+  if (at < 0) {
+    at = o->names.n;
+    anh_add(&o->names, nm);
+    SP_VEC_ENSURE(o->count, o->cap, at + 1, 64);
+    o->count[at] = 0;
+  }
+  o->count[at]++;
+}
+static void own_locals_under(const NodeTable *nt, int n, OwnLocals *o) {
+  if (n < 0) return;
+  own_local_count(nt, n, o);
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) own_locals_under(nt, ch, o);
+}
+static void own_locals_free(OwnLocals *o) { anh_free(&o->names); free(o->count); memset(o, 0, sizeof *o); }
+/* The local at w, one of the site's that the text s[0..n) of arm node `arm` writes, where it is one of the compiler's own
+   that nothing outside the arm mentions and that the text writes first: its value is the arm's alone. NULL for another */
+static LocalVar *dn_own_local(Compiler *c, int arm, const char *s, size_t n, const DnSpan *w) {
+  static OwnLocals all, under;
+  static const NodeTable *of;
+  static unsigned long edits;
+  static int under_arm = -1, of_scope = -1;
+  Scope *sc = arm >= 0 ? comp_scope_of(c, arm) : NULL;
+  const NodeTable *nt = c->nt;
+  char nm[96];
+  if (!sc || w->n < 6 || w->n - 3 >= sizeof nm || memcmp(s + w->at, "lv___", 5) != 0) return NULL;
+  memcpy(nm, s + w->at + 3, w->n - 3); nm[w->n - 3] = 0;
+  size_t j = w->at + w->n;
+  while (j < n && s[j] == ' ') j++;
+  if (j + 1 >= n || s[j] != '=' || s[j + 1] == '=') return NULL;
+  if (of != nt || edits != nt->edits || of_scope != sc->idx) {
+    own_locals_free(&all); under_arm = -1;
+    own_locals_under(nt, sc->def_node >= 0 ? sc->def_node : sc->body, &all);
+    of = nt; edits = nt->edits; of_scope = sc->idx;
+  }
+  if (under_arm != arm) { own_locals_free(&under); own_locals_under(nt, arm, &under); under_arm = arm; }
+  int a = anh_find(&all.names, nm), u = anh_find(&under.names, nm);
+  LocalVar *lv = a >= 0 && u >= 0 && all.count[a] == under.count[u] ? scope_local(sc, nm) : NULL;
+  return lv && !lv->is_cell && !lv->is_param ? lv : NULL;
+}
 /* The parameters a function of the text s[0..n) takes, whose site's own text
    is at[0..start): what it reads of the site, temporaries and locals, each
    with its type as declared there (sig), the names alone (args) and `fn`
@@ -2860,10 +2919,12 @@ static size_t dn_weight(const char *s, size_t n) {
    given: the statements that keep them alive in the function, whose site may
    not after its last mention of them, the call. A site's local whose
    declaration is not in at is then found in sc, and what the text reads must
-   not be written in it: the site reads it after. 0 where the text stays in
+   not be written in it: the site reads it after. But a local of the compiler's
+   own (`__ugr...`, what a lowering holds a value in) that the arm alone, node
+   `arm`, mentions is the function's instead. 0 where the text stays in
    place. */
 static int share_params(Compiler *c, const char *at, size_t start, const Scope *sc, const char *s, size_t n,
-                        const char *fn, Buf *sig, Buf *args, Buf *ks, Buf *roots) {
+                        const char *fn, int arm, Buf *sig, Buf *args, Buf *ks, Buf *roots) {
   /* the names the body declares: a word after a type word or `type *`, before `=`, `;` or `[` */
   DnSet decl = { 0 }; decl.s = s;
   /* (and the labels it defines, `name:` past a `goto name` it jumps by) */
@@ -2948,7 +3009,15 @@ static int share_params(Compiler *c, const char *at, size_t start, const Scope *
       int cap = dn_is(w, t.n, "_cap");
       /* (the heap cell of a local a block captures: read through, its pointer passed in) */
       int cell = roots && t.n > 6 && memcmp(w, "_cell_", 6) == 0;
-      if ((site_var || cap || cell || (roots && dn_temp_name(w, t.n))) && dn_written(s, n, w, t.n)) { ok = 0; break; }
+      if ((site_var || cap || cell || (roots && dn_temp_name(w, t.n))) && dn_written(s, n, w, t.n)) {
+        LocalVar *own = roots && site_var ? dn_own_local(c, arm, s, n, &t) : NULL;
+        if (!own) { ok = 0; break; }
+        const int vol = inlined_local_needs_volatile(c, own);
+        dn_set_add(&par, t.at, t.n);
+        declare_local_named(c, roots, own, own->name, vol);
+        declare_local_named(c, ks, own, "", vol);
+        continue;
+      }
       /* (a block's own arguments are not passed) */
       if (dn_is(w, t.n, "args") || dn_is(w, t.n, "argc")) { ok = 0; break; }
       if (!site_var && !cap && !cell) {
@@ -2958,14 +3027,16 @@ static int share_params(Compiler *c, const char *at, size_t start, const Scope *
            capture struct, scan and parameter tables, a Hash's default-proc helper) */
         if ((t.n > 6 && memcmp(w, "_proc_", 6) == 0) || (t.n > 5 && memcmp(w, "_hdp_", 5) == 0) ||
             (t.n > 5 && memcmp(w, "_bmt_", 5) == 0) ||
-            dn_is(w, t.n, "_sp_iter_collect") || dn_is(w, t.n, "_sp_iter_collect_max")) continue;
+            dn_is(w, t.n, "_sp_iter_collect") || dn_is(w, t.n, "_sp_iter_collect_max") ||
+            (t.n > 9 && memcmp(w, "_sp_proc_", 9) == 0)) continue;
         if (!dn_temp_name(w, t.n)) { ok = 0; break; }
       }
-      char nm[32], ty[160];
+      char nm[96], ty[160];
       if (t.n >= sizeof nm) { ok = 0; break; }
       memcpy(nm, w, t.n); nm[t.n] = 0;
       if (cap) snprintf(ty, sizeof ty, "void *");
-      else if (!dn_decl_type(at, start, nm, ty, sizeof ty) && !dn_local_type(sc, nm, ty, sizeof ty)) { ok = 0; break; }
+      else if (!dn_decl_type(at, start, nm, ty, sizeof ty) && !dn_local_type(sc, nm, ty, sizeof ty) &&
+               !dn_self_type(c, sc, nm, ty, sizeof ty)) { ok = 0; break; }
       /* (a site local or self that holds a value type's object by value: a
          field write through it, `lv_p.iv_x = v`, which dn_written does not
          see, would write the function's copy. Through a pointer, it reaches
@@ -3029,7 +3100,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
   const char *s = b->p + start;
   size_t n = b->len - start - (tl - 2);   /* through the switch's `} ` */
   Buf sig = {0}, args = {0}, ks = {0};
-  if (!share_params(c, b->p, start, NULL, s, n, fn, &sig, &args, &ks, NULL)) { free(sig.p); free(args.p); free(ks.p); return; }
+  if (!share_params(c, b->p, start, NULL, s, n, fn, -1, &sig, &args, &ks, NULL)) { free(sig.p); free(args.p); free(ks.p); return; }
   int id = share_function(c, s, n, sig.p, ks.p, NULL, ret, fn);
   free(ks.p);
   b->len = start; b->p[b->len] = 0;
@@ -3053,7 +3124,7 @@ void dsend_share(Compiler *c, Buf *b, size_t start, int t) {
   switch_share(c, b, start, head, ret, "sp_dsend_");
 }
 /* See codegen_internal.h. */
-void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc, const size_t *arm, int narm) {
+void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc, const size_t *arm, const int *node, int narm) {
   if (g_incremental || b == &g_pbuf.procs || !b->p || !narm || dn_weight(b->p + start, b->len - start) < DSEND_SPLIT_BYTES) return;
   Buf out = {0}, text = {0};
   char ret[24];
@@ -3066,7 +3137,7 @@ void dsend_split_arms(Compiler *c, Buf *b, size_t start, int t, const Scope *sc,
     buf_printf(&text, "sp_RbVal %s = sp_box_nil(); ", ret);
     buf_putn(&text, b->p + lo, hi - lo);
     Buf sig = {0}, args = {0}, ks = {0}, roots = {0};
-    if (share_params(c, b->p, start, sc, text.p, text.len, "sp_dsarm_", &sig, &args, &ks, &roots)) {
+    if (share_params(c, b->p, start, sc, text.p, text.len, "sp_dsarm_", node[k], &sig, &args, &ks, &roots)) {
       int id = share_function(c, text.p, text.len, sig.p, ks.p, roots.p, ret, "sp_dsarm_");
       buf_putn(&out, b->p + from, lo - from);
       buf_printf(&out, "%s = sp_dsarm_%d(%s);", ret, id, args.p ? args.p : "");
