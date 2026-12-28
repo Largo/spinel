@@ -54737,12 +54737,16 @@ static int hpd_mixed_again(const NodeTable *nt, const int *parent, int np, const
   }
   return 0;
 }
-/* Does a call that defines or changes a class method by name, `private_class_method :mn` or an attr_reader in
-   `class << self`, name `mn`? */
+/* Does a call that defines or changes a class method by name, `private_class_method :mn`, an attr_reader in
+   `class << self` or an alias, name `mn`? */
 static int hpd_named_by_call(const NodeTable *nt, const char *mn) {
   static const char *const names[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "alias_method", "define_singleton_method",
     "private_class_method", "public_class_method", NULL };
   size_t n = strlen(mn);
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, x) {
+    int nn = nt_ref(nt, x, "new_name");
+    if (nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode && sp_streq(nt_str(nt, nn, "value"), mn)) return 1;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, x) {
     if (!str_in(nt_str(nt, x, "name"), names)) continue;
     int an = 0; const int *av = nt_call_args(nt, x, &an);

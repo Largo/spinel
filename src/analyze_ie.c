@@ -21,6 +21,7 @@
 #include "value_pos.h"
 #include "builtin_names.h"
 #include "holder.h"
+#include "sp_strtab.h"
 
 /* The instance_eval/exec self map is c->ie_map (compiler.h): for nodes inside
    an instance_eval/exec block, the receiver's class id; -1 elsewhere. Lets
@@ -1938,9 +1939,10 @@ static int ie_rself_plain_block_call(Compiler *c, int call) {
 }
 /* May a method named `nm` hand its block to an instance_eval or instance_exec, itself or through a method it passes the
    block on to? Read off the names alone, so that the answer stands while types settle. */
-static int ie_name_rebinds_block(Compiler *c, const char *nm, int depth) {
+static int ie_name_rebinds_block(Compiler *c, const char *nm, SpStrSet *seen) {
   const NodeTable *nt = c->nt;
-  if (depth > 8) return 1;
+  if (sp_strset_has(seen, nm)) return 0;   /* (asked already: a name that does ends the walk) */
+  sp_strset_add_copy(seen, nm, 64);
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || !sc->blk_param || !sp_streq(sc->name, nm)) continue;
@@ -1949,7 +1951,7 @@ static int ie_name_rebinds_block(Compiler *c, const char *nm, int depth) {
       if (b < 0 || nt_kind(nt, b) != NK_BlockArgumentNode || comp_scope_of(c, x) != sc) continue;
       if (e >= 0 && (nt_kind(nt, e) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, e, "name"), sc->blk_param))) continue;
       const char *to = nt_str(nt, x, "name");
-      if (is_instance_eval_family(to) || (!sp_streq(to, nm) && ie_name_rebinds_block(c, to, depth + 1))) return 1;
+      if (is_instance_eval_family(to) || ie_name_rebinds_block(c, to, seen)) return 1;
     }
   }
   return 0;
@@ -1962,7 +1964,9 @@ static int ie_rself_missing_block(Compiler *c, int call) {
   static const NodeTable *of;
   static int nodes, scopes, ans;
   if (of != c->nt || nodes != c->nt->count || scopes != c->nscopes) {
-    ans = ie_name_rebinds_block(c, "method_missing", 0);
+    SpStrSet seen = {0};
+    ans = ie_name_rebinds_block(c, "method_missing", &seen);
+    sp_strset_free_owned(&seen);
     of = c->nt; nodes = c->nt->count; scopes = c->nscopes;
   }
   return ans;
