@@ -1,4 +1,5 @@
 #include "analyze_internal.h"
+#include "cext_bridge.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
@@ -20709,6 +20710,7 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
              value's type reaches each of them (the dispatch writes it) */
           else if (rt == TY_POLY) {
             TyKind pvt = infer_type(c, sav[1]);
+            int cext_named = c->cext_sets_named && cext_stub_call(c, id);
             for (int k = 0; k < c->nclasses; k++) {
               ClassInfo *pk = &c->classes[k];
               /* a native class has no slot: a write rewritten from an instance_exec literal's `@x` goes in the
@@ -20717,6 +20719,16 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
                   !pk->computed_ivar_set) {
                 pk->computed_ivar_set = 1;
                 changed = 1;
+              }
+              /* an extension's write (rb_ivar_set) can be to any object. Where it also sets names it computes, which
+                 reach every class as well, one of a name that the class does not declare goes in the object's table
+                 with them: a slot in each class of the program would be there for the few whose objects the
+                 extension writes. Its own data classes keep their slots. */
+              if (cext_named && !pk->cext_extension && (poly_ivar_set_class(c, k) || pk->is_native_class) &&
+                  comp_ivar_index(pk, sym) < 0) {
+                if (!pk->computed_ivar_set) { pk->computed_ivar_set = 1; changed = 1; }
+                if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
+                continue;
               }
               if (!poly_ivar_set_class(c, k)) continue;
               /* a class the receiver cannot be keeps its layout; one

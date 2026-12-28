@@ -49923,7 +49923,8 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
   const NodeTable *nt = c->nt;
   const char *bare = vn[0] == '@' ? vn + 1 : vn;
   struct PsbIndex *ix = psb_untraced_index(c);
-  if (ix->any_dyn_ivar_set || anh_has(&ix->untraced_ivars, vn) || anh_has(&ix->untraced_attrs, bare)) return 1;
+  if ((ix->any_dyn_ivar_set && !ivar_compiler_private(vn)) || anh_has(&ix->untraced_ivars, vn) || anh_has(&ix->untraced_attrs, bare))
+    return 1;
   for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
     int w = ivw_shared_node(r);
     if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;

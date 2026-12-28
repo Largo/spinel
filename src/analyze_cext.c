@@ -720,6 +720,7 @@ void desugar_cext_decls(Compiler *c) {
         int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]), takes_block = (kind & CEXT_BLOCK) != 0;
         const char *key = text(c, site, av[1]);
         kind &= ~CEXT_BLOCK;
+        if (kind == CEXT_IVAR_SET_ID) c->cext_sets_named = 1;
         /* (the code of a CEXT_CODE stub where it is not the key itself: the recorder's ARITY) */
         const char *code = ac > 3 && kind == CEXT_CODE ? text(c, site, av[3]) : key;
         const int named = cext_stub_named(kind), fixed = cext_stub_argc(kind);
