@@ -241,7 +241,9 @@ static inline VALUE sp_cext_fast_ary_entry(VALUE v, long i) {
 }
 #undef RARRAY_LEN
 #define RARRAY_LEN(v) sp_cext_fast_array_len((VALUE)(v))
+#ifndef SP_CEXT_ARRAY_WRITES   /* (the function first stores what C wrote through RARRAY_PTR) */
 #define rb_ary_entry sp_cext_fast_ary_entry
+#endif
 
 /* rb_type of an immediate, of a shared String, a general Array or Hash, and
  * of a Bignum; -1 where the function has to say. Check_Type passes a value

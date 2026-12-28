@@ -66,6 +66,17 @@ VALUE cell_next(VALUE self) {
     return LONG2NUM(cell->counter->next());
 }
 
+// RARRAY_PTR is no const pointer: one that only reads, and one that hands the elements on by reference
+VALUE joined(VALUE, VALUE array) {
+    VALUE *p = RARRAY_PTR(array);
+    return rb_str_plus(p[0], p[1]);
+}
+VALUE exchanged(VALUE, VALUE array) {
+    VALUE *p = RARRAY_PTR(array);
+    std::swap(p[0], p[1]);
+    return array;
+}
+
 template <typename T> VALUE sorted(VALUE, VALUE array) {
     Check_Type(array, T_ARRAY);
     std::vector<T> all;
@@ -156,6 +167,8 @@ extern "C" void Init_cxx_api(void) {
     rb_define_method(cell, "next", cell_next, 0);
     rb_define_private_method(cell, "hidden", cell_next, 0);
     rb_define_protected_method(cell, "kept", cell_next, 0);
+    rb_define_module_function(mod, "joined", joined, 1);
+    rb_define_module_function(mod, "exchanged", exchanged, 1);
     rb_define_module_function(mod, "sorted", sorted<double>, 1);
     rb_define_module_function(mod, "whole", sorted<long>, 1);
     rb_define_module_function(mod, "caught", caught, 1);

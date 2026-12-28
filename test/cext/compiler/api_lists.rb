@@ -60,6 +60,7 @@ try("delete_at frozen") { L.ary_delete_at(ICE, 0) }
 try("resize") { [L.ary_resize([1, 2, 3], 5), L.ary_resize([1, 2, 3], 1), L.ary_resize([1, 2, 3], 3), L.ary_resize([1], 0), L.ary_resize([1.5], 2)] }
 try("resize frozen") { L.ary_resize(ICE, 5) }
 try("ptr") { [L.ary_ptr([1, "a", nil]), L.ary_ptr([])] }
+try("ptr again") { L.ary_ptr_again((1..30_000).to_a) { |a| a[0] = "changed" } }
 
 try("check hash") { h = {a: 1}; [L.check_hash_type(h).equal?(h), L.check_hash_type(5), L.check_hash_type(nil), L.check_hash_type(Listy.new), L.check_hash_type([[1, 2]]), L.check_hash_type(Badly.new)] }
 try("Hash") { [L.Hash({a: 1}), L.Hash(nil), L.Hash([]), L.Hash(Listy.new)] }
@@ -79,6 +80,10 @@ try("update_by") { h = {a: 1, b: 2}; [L.hash_update_by(h, {b: 3, c: 4}).equal?(h
 try("update") { h = {a: 1, b: 2}; [L.hash_update(h, {b: 3, c: 4}).equal?(h), h] }
 try("update frozen") { L.hash_update({a: 1}.freeze, {b: 1}) }
 try("bulk_insert") { [L.hash_bulk_insert({}), L.hash_bulk_insert({a: 0})] }
+def numbers = {1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 5}
+6.times { |way| try("foreach change #{way}") { L.hash_foreach_change(numbers, way) } }
+try("foreach yield") { h = numbers; L.hash_foreach_change(h, 6) { |v| h.delete(v); h.delete(v - 1) if v.odd? } }
+try("foreach then add") { h = numbers; L.hash_foreach_change(h, 5) rescue h[6] = 6; h }
 try("foreach delete") { h = {a: 1, b: 2, c: 3, d: 4}; L.hash_foreach_delete(h) }
 
 try("range") { [L.range_new(1, 3, false), L.range_new(1, 3, true), L.range_new("a", "c", false), L.range_new(nil, 3, false), L.range_new(1, nil, false), L.range_new(1.5, 2, true)] }

@@ -141,11 +141,21 @@ const char *sp_cext_format(const char *fmt, va_list args, size_t *bytes) {
         for (int i = 0; i < star; i++) widths[i] = va_arg(args, int);
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
-            if (bytes && strcmp(spec, "%" PRIiPTR) && strcmp(spec, "%+" PRIiPTR))
-                sp_raise_cls("ArgumentError", "unsupported VALUE format");
             VALUE value = va_arg(args, VALUE);
+            sp_cext_views_sync();
             const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
-            append(&out, &length, &capacity, text, sp_str_byte_len(text));
+            /* the width and the precision count its bytes, as a %s's do */
+            const char *const width = spec + 1 + strspn(spec + 1, "-+ #0"), *const point = strchr(width, '.');
+            const long w = *width == '*' ? widths[0] : atol(width);
+            const long most = !point ? -1 : point[1] == '*' ? widths[star - 1] : atol(point + 1);
+            size_t n = sp_str_byte_len(text);
+            if (most >= 0 && (size_t)most < n) n = (size_t)most;
+            const size_t pad = (size_t)labs(w) > n ? (size_t)labs(w) - n : 0;
+            const int left = w < 0 || (memchr(spec, '-', (size_t)(width - spec)) != NULL);
+            const char *const fill = !left && memchr(spec, '0', (size_t)(width - spec)) ? "0" : " ";
+            for (size_t i = 0; !left && i < pad; i++) append(&out, &length, &capacity, fill, 1);
+            append(&out, &length, &capacity, text, n);
+            for (size_t i = 0; left && i < pad; i++) append(&out, &length, &capacity, " ", 1);
             continue;
         }
         char piece[512], *big = NULL; int n;

@@ -97,8 +97,8 @@ for its restricted initialization API, build command, import/literal checks
 and the later compiler bridge. `make cext-recorder-test cext-recorder-oracle`
 checks deterministic output and compares the same C fixture against CRuby.
 
-`rb_hash_foreach` takes `ST_CONTINUE`, `ST_STOP` and `ST_DELETE`, and a Hash
-that gains or loses a key otherwise during the walk raises RuntimeError.
+`rb_hash_foreach` takes `ST_CONTINUE`, `ST_STOP` and `ST_DELETE`. As in CRuby
+the callback may delete any keys itself, and a new key raises RuntimeError.
 
 Step 5 adds the compiler bridge and an end-to-end CRuby oracle:
 `make cext-compiler-test`. Generated declarations can be required and the

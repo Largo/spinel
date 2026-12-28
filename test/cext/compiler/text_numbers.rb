@@ -2,6 +2,7 @@ require_relative "text_numbers"
 
 ["7f1g", "777", "0x1f", "", "zz-", "8", "ffffffffffffffffffff"].each { |s| p TextNumbers.digits(s) }
 ["1.5", "-2.5e3x", "0x1p4", ".5", "", "abc", "1e400", "1_0", "3.14159265358979323846"].each { |s| p TextNumbers.strtod(s) }
+["nan", "inf", "-infinity", " +NaN", "-", "- 1", ".", "-.5", "\t+7e2 ", "0x1p4"].each { |s| p TextNumbers.strtod(s), TextNumbers.plain_strtod(s) }
 p TextNumbers.upper_hex(0x0a), TextNumbers.upper_hex(255)
 
 BIG = "99999999999999999999"

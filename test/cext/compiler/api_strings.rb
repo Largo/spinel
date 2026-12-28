@@ -76,6 +76,10 @@ try("catf") { S.str_catf(+"<", 5) }
 try("catf wide") { S.str_catf(+WIDE, 5) }
 try("catf frozen") { S.str_catf("abc".freeze, 5) }
 try("enc_sprintf") { S.enc_sprintf(:sym).map { |s| [s, s.encoding] } }
+try("value widths") { [S.value_widths("a\u00F1b"), S.value_widths(:symbol), S.value_widths(nil)] }
+try("raise widths") { S.raise_widths("abcdef") }
+try("catf bytes") { ["\xFF\xFE".b, "\xFF".b, +"\u00E9"].map { |s| s = S.str_catf_value(s, "\u00E8"); [s, s.encoding] } }
+try("catf bytes and ASCII") { s = S.str_catf_value("\xFF".b, :abc); [s, s.encoding] }
 try("vsprintf") { [S.vsprintf([1, "a"]), S.vsprintf(WIDE), S.vsprintf(nil)] }
 
 try("find") { %w[UTF-8 utf-8 ASCII-8BIT BINARY US-ASCII ascii].map { |n| S.enc_find(n) } }

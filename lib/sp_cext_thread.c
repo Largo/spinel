@@ -182,6 +182,7 @@ void sp_cext_unlock_fork_child(void) {
 }
 unsigned sp_cext_lock_depth(void) { return cxl_depth; }
 unsigned sp_cext_lock_suspend(void) {
+    sp_cext_views_sync();
     unsigned depth = cxl_depth;
     if (depth) {
         cxl_depth = 0;
@@ -199,7 +200,7 @@ void sp_cext_lock(void) {}
 void sp_cext_unlock(void) {}
 void sp_cext_unlock_fork_child(void) {}
 unsigned sp_cext_lock_depth(void) { return 0; }
-unsigned sp_cext_lock_suspend(void) { return 0; }
+unsigned sp_cext_lock_suspend(void) { sp_cext_views_sync(); return 0; }
 void sp_cext_lock_resume(unsigned depth) { (void)depth; }
 #endif
 

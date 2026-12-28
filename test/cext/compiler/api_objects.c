@@ -72,6 +72,14 @@ static VALUE t_get_kwargs(VALUE self, VALUE hash, VALUE rest) {
     int n = rb_get_kwargs(hash, table, 2, RTEST(rest) ? -3 : 2, v);
     return rb_ary_new_from_args(6, INT2FIX(n), given(v[0]), given(v[1]), given(v[2]), given(v[3]), hash);
 }
+/* m(a, x: nil, y: nil) of a Hash that stands last: rb_get_kwargs empties its own copy */
+static VALUE t_scan_kwargs(int argc, VALUE *argv, VALUE self) {
+    ID table[2] = { rb_intern("x"), rb_intern("y") };
+    VALUE a, options, v[2] = { Qundef, Qundef };
+    rb_scan_args_kw(RB_SCAN_ARGS_LAST_HASH_KEYWORDS, argc, argv, "1:", &a, &options);
+    if (!NIL_P(options)) rb_get_kwargs(options, table, 0, 2, v);
+    return rb_ary_new_from_args(3, a, given(v[0]), given(v[1]));
+}
 static VALUE t_extract_keywords(VALUE self, VALUE hash) {
     VALUE rest = hash, keys = rb_extract_keywords(&rest);
     return rb_ary_new_from_args(2, keys ? keys : Qfalse, rest ? rest : Qfalse);
@@ -125,7 +133,7 @@ void Init_api_objects(void) {
     DEF(to_id, 1); DEF(id2str, 1); DEF(intern_str, 1); DEF(check_id, 1); DEF(check_symbol_cstr, 1);
     DEF(check_funcall, 3); DEF(funcallv_public, 1); DEF(funcallv_private, 1); DEF(funcall_with_block, 2); DEF(funcall_passing_block, 1); DEF(funcallv_kw, 4);
     DEF(method_boundp, 2); DEF(arity, 2); DEF(need_block, 0); DEF(call_init, 2); DEF(call_init_kw, 3); DEF(yield_block, 3);
-    DEF(proc_new, 1); DEF(proc_call_kw, 2); DEF(proc_call_with_block, 3); DEF(get_kwargs, 2); DEF(extract_keywords, 1);
+    DEF(proc_new, 1); DEF(proc_call_kw, 2); DEF(proc_call_with_block, 3); DEF(get_kwargs, 2); DEF(scan_kwargs, -1); DEF(extract_keywords, 1);
     DEF(const_defined, 2); DEF(ivar_foreach, 1); DEF(kinds, 1); DEF(get_other, 1);
     cCounter = rb_define_class_under(m, "Counter", rb_cObject);
     rb_undef_alloc_func(cCounter);

@@ -18,6 +18,12 @@ static VALUE strtod_of(VALUE self, VALUE text) {
     double value = ruby_strtod(StringValueCStr(text), &end);
     return rb_ary_new_from_args(2, DBL2NUM(value), rb_str_new_cstr(end));
 }
+/* ruby/util.h makes strtod that function */
+static VALUE plain_strtod(VALUE self, VALUE text) {
+    char *end;
+    double value = strtod(StringValueCStr(text), &end);
+    return rb_ary_new_from_args(2, DBL2NUM(value), LONG2NUM(end - StringValueCStr(text)));
+}
 static VALUE upper_hex(VALUE self, VALUE byte) {
     char out[2] = {ruby_hexdigits[(NUM2INT(byte) >> 4) + 16], ruby_hexdigits[(NUM2INT(byte) & 15) + 16]};
     return rb_str_new(out, 2);
@@ -36,6 +42,7 @@ void Init_text_numbers(void) {
     VALUE m = rb_define_module("TextNumbers");
     rb_define_module_function(m, "digits", digits, 1);
     rb_define_module_function(m, "strtod", strtod_of, 1);
+    rb_define_module_function(m, "plain_strtod", plain_strtod, 1);
     rb_define_module_function(m, "upper_hex", upper_hex, 1);
     rb_define_module_function(m, "inum", inum, 3);
     rb_define_module_function(m, "inum2", inum2, 1);

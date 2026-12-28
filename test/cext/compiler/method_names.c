@@ -57,6 +57,14 @@ static VALUE two(VALUE self) {
     rb_yield(INT2FIX(2));
     return ID2SYM(rb_intern("two"));
 }
+/* in the functions given to a call as its block, the name and the block are those of the method that gives them */
+static VALUE in_block(RB_BLOCK_CALL_FUNC_ARGLIST(x, data)) {
+    return rb_ary_new3(4, x, data, ID2SYM(rb_frame_this_func()), rb_block_given_p() ? rb_yield(x) : Qnil);
+}
+static VALUE from_blocks(VALUE self, VALUE list) {
+    VALUE mapped = rb_block_call(list, rb_intern("map"), 0, 0, in_block, INT2FIX(1));
+    return rb_ary_new3(3, mapped, rb_proc_new(in_block, INT2FIX(2)), ID2SYM(rb_frame_this_func()));
+}
 static VALUE given(VALUE self) { return rb_block_given_p() ? rb_block_proc() : Qnil; }
 void Init_method_names(void) {
     VALUE k = rb_define_class("CextNames", rb_cObject), m = rb_define_module("CextNamesM");
@@ -69,6 +77,7 @@ void Init_method_names(void) {
     rb_define_method(k, "nested", nested, 1);
     rb_define_method(k, "after_raise", after_raise, 1);
     rb_define_method(k, "given", given, 0);
+    rb_define_method(k, "from_blocks", from_blocks, 1);
     id_times = rb_intern("each_times");
     rb_define_method(k, "slices", slices, 1);
     rb_define_method(k, "times", times, 1);

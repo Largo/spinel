@@ -316,6 +316,7 @@ cruby_oracle('program_modules')
 # The API's functions, called from C one by one: the ones no other extension here names.
 cruby_oracle('api_strings')
 cruby_oracle('api_lists')
+cruby_oracle('array_pointer')
 cruby_oracle('api_numbers', options: ['--int-overflow=promote'])
 cruby_oracle('api_objects')
 cruby_oracle('api_errors', libs: [])

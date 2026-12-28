@@ -56,14 +56,30 @@ static VALUE inspect_list(VALUE list);
 
 /* ---- calls ---- */
 
-SP_WEAK VALUE rb_funcallv_public(VALUE v, ID id, int argc, const VALUE *argv) { return rb_funcallv(v, id, argc, argv); }
+/* A call from outside, which reaches public methods alone: rb_funcall and rb_funcallv call any. A name the class says
+ * nothing of goes on, to a method_missing. */
+static void public_only(VALUE v, ID id, int argc, const VALUE *argv) {
+  const VALUE k = rb_obj_class(v), name = ID2SYM(id);
+  const int module = rb_type(v) == T_CLASS || rb_type(v) == T_MODULE;   /* (its own are a singleton class's) */
+  const char *visibility = module ? ((rb_obj_respond_to)(v, id, 1) ? "private" : NULL)
+    : RTEST(CALL1(k, "protected_method_defined?", name)) ? "protected"
+    : RTEST(CALL1(k, "private_method_defined?", name)) ? "private" : NULL;
+  if (visibility && !(rb_respond_to)(v, id))
+    sp_cext_raise_hidden(visibility, name_of(id), sp_cext_rbval(v), sp_cext_rbval(rb_ary_new_from_values(argc, argv)));
+}
+SP_WEAK VALUE rb_funcallv_public(VALUE v, ID id, int argc, const VALUE *argv) {
+  public_only(v, id, argc, argv);
+  return rb_funcallv(v, id, argc, argv);
+}
 SP_WEAK VALUE rb_funcallv_kw(VALUE v, ID id, int argc, const VALUE *argv, int kw) {
   return kw && argc > 0 && rb_type(argv[argc - 1]) == T_HASH ? sp_cext_send_kw(v, name_of(id), argc, argv) : rb_funcallv(v, id, argc, argv);
 }
 SP_WEAK VALUE rb_funcall_with_block(VALUE v, ID id, int argc, const VALUE *argv, VALUE proc) {
+  public_only(v, id, argc, argv);
   return sp_cext_send(v, name_of(id), argc, argv, block_arg(proc));
 }
 SP_WEAK VALUE rb_funcall_passing_block(VALUE v, ID id, int argc, const VALUE *argv) {
+  public_only(v, id, argc, argv);
   return sp_cext_send(v, name_of(id), argc, argv, current_block());
 }
 VALUE rb_check_funcall(VALUE v, ID id, int argc, const VALUE *argv) {
@@ -504,9 +520,11 @@ SP_WEAK VALUE rb_vsprintf(const char *fmt, va_list ap) {
   return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_utf8_str_new(s, n) : rb_str_new(s, n);
 }
 #define FORMAT(var, fmt) va_list ap; va_start(ap, fmt); VALUE var = rb_vsprintf(fmt, ap); va_end(ap)
-/* the text's bytes go in as they are, but for a VALUE's, whose encoding counts */
+/* the text's bytes go in as they are, but for a VALUE's, whose encoding counts unless v holds bytes of no encoding */
 static VALUE cat_formatted(VALUE v, VALUE s, const char *fmt) {
-  return strstr(fmt, RUBY_PRI_VALUE_MARK) ? rb_str_append(v, s) : rb_str_cat(v, RSTRING_PTR(s), RSTRING_LEN(s));
+  const int bytes = !strstr(fmt, RUBY_PRI_VALUE_MARK) ||
+    (rb_enc_get_index(v) == rb_ascii8bit_encindex() && !ENC_CODERANGE_ASCIIONLY(s) && !ENC_CODERANGE_ASCIIONLY(v));
+  return bytes ? rb_str_cat(v, RSTRING_PTR(s), RSTRING_LEN(s)) : rb_str_append(v, s);
 }
 VALUE rb_str_vcatf(VALUE v, const char *fmt, va_list ap) { return cat_formatted(v, rb_vsprintf(fmt, ap), fmt); }
 VALUE rb_str_catf(VALUE v, const char *fmt, ...) { FORMAT(s, fmt); return cat_formatted(v, s, fmt); }
@@ -653,13 +671,17 @@ VALUE rb_str_encode_ospath(VALUE path) { return path; }   /* a path as the syste
 
 /* ---- Arrays, Hashes, Ranges and other values ---- */
 
-const VALUE *sp_cext_array_const_ptr(VALUE v) {
+/* RARRAY_PTR: the running call's buffer (lib/sp_cext.c), or for an interpreter a copy */
+VALUE *sp_cext_array_ptr(VALUE v, int writes) {
+  VALUE *view = sp_cext_array_view(v, writes);
+  if (view) return view;
   const long n = RARRAY_LEN(v);
   VALUE hold;
   VALUE *p = (VALUE *)sp_cext_allocv(&hold, sizeof *p, (size_t)n + 1);
   for (long i = 0; i < n; i++) p[i] = rb_ary_entry(v, i);
   return p;
 }
+const VALUE *sp_cext_array_const_ptr(VALUE v) { return sp_cext_array_ptr(v, 0); }
 VALUE rb_assoc_new(VALUE a, VALUE b) { return rb_ary_new_from_args(2, a, b); }
 VALUE rb_ary_cat(VALUE v, const VALUE *items, long n) {
   for (long i = 0; i < n; i++) rb_ary_push(v, items[i]);
@@ -1187,7 +1209,8 @@ int st_foreach(st_table *t, st_foreach_callback_func *fn, st_data_t arg) {
       i = (st_index_t)(e - t->entries);
     }
     if (r == ST_STOP) return 0;
-    if (r == ST_DELETE && t->entries[i].live) {
+    /* (still there: fn can have deleted it, or cleared the table) */
+    if (r == ST_DELETE && i < t->used && t->entries[i].live && t->entries[i].key == key) {
       t->entries[i].live = 0;
       t->num_entries--;
     }
@@ -1275,7 +1298,15 @@ static unsigned long scan_bits(const char *p, size_t len, int bits, size_t *retl
 }
 unsigned long ruby_scan_oct(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 3, retlen); }
 unsigned long ruby_scan_hex(const char *p, size_t len, size_t *retlen) { return scan_bits(p, len, 4, retlen); }
-double ruby_strtod(const char *p, char **end) { return strtod(p, end); }
+/* libc's, but a number starts with a digit: not "nan" or "infinity" */
+double ruby_strtod(const char *p, char **end) {
+  const char *s = p;
+  while (rb_isspace(*s)) s++;
+  if (*s == '+' || *s == '-') s++;
+  if (rb_isdigit(s[*s == '.'])) return (strtod)(p, end);
+  if (end) *end = (char *)(uintptr_t)p;
+  return 0.0;
+}
 
 /* where the byte of this place (the lowest 0) stands among the words */
 static size_t word_byte(size_t place, size_t numwords, size_t wordsize, int flags) {

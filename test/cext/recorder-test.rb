@@ -50,6 +50,38 @@ C
 check(late["registered"] == [%w[x two], %w[y two], %w[one one], %w[two two], %w[three three]], "registered functions: #{late["registered"]}")
 check(CextRecord.late_names(late["functions"], late["registered"]) == %w[one two x y], "methods that define methods")
 
+# A pointer of RARRAY_PTR that is only read through, and one that may not be
+def writes?(body, cxx = false)
+  body = body.gsub("PTR", "sp_cext_array_ptr((VALUE)(a), 0 * 12)")
+  lines = CextRecord.array_writes("static VALUE f(VALUE a, VALUE x, long n) { #{body} }", cxx)
+  check([[], [12]].include?(lines), "the lines of #{body}: #{lines}")
+  !lines.empty?
+end
+[
+  "return PTR[n - 1];", "rb_funcallv(a, id, (int)n, PTR);", "return rb_ary_new_from_values(n - 1, PTR + 1);", "memcpy(to, (PTR), n);",
+  "VALUE *p = PTR, *e = p + n; while (p < e) g(*p++);",
+  "VALUE *p; for (p = PTR; n-- > 0; ++p) if (*p == x || (p[1]) <= 2) g(((VALUE)(*p)));",
+  "register VALUE *p; const VALUE *q = PTR; p = PTR; if (!p) return x; p += 2; return p ? *(p + 1) : q[0];",
+  "VALUE *p; if (n) p = PTR; else p = PTR; if (n) p++; return *p;",
+  "const VALUE *p = PTR; g(((char *)(((VALUE)(sp_cext_string_of(&(*(VALUE *)p))) + 8))));"
+].each { |body| check(!writes?(body), "only read: #{body}") }
+[
+  "PTR[0] = x;", "PTR[n] |= x;", "swap(&PTR[0], x);", "g(PTR);", "return PTR;", "memcpy(PTR, from, n);", "s->list = PTR;",
+  "list = PTR;", "x = (VALUE)PTR;", "VALUE *p = PTR; p[0] = x;", "VALUE *p = PTR; *p++ = x;", "VALUE *p = PTR; *(p + 1) = x;",
+  "VALUE *p = PTR; p[1] <<= 2;", "VALUE *p = PTR; (*p)++;", "VALUE *p = PTR; VALUE *q = p; q[1] = x;",
+  "VALUE *p, *q = PTR; p = q + n; *--p = x;", "VALUE *p = PTR; g(&p);", "const VALUE *p = PTR; *(VALUE *)p = x;",
+  "static VALUE *p; p = PTR;", "VALUE *p; if ((p = PTR)) *p = x;", "VALUE *p = PTR; for (; n--; *p++ = x) ;"
+].each { |body| check(writes?(body), "written: #{body}") }
+lines = CextRecord.array_writes(<<~C, false)
+  static VALUE one(VALUE a) { return sp_cext_array_ptr((VALUE)(a), 0 * 3)[0]; }
+  static void two(VALUE a) { VALUE *p = sp_cext_array_ptr((VALUE)(a), 0 * 4); *p = Qnil; p = sp_cext_array_ptr((VALUE)(a), 0 * 5); }
+  static VALUE three(VALUE a) { VALUE *p = sp_cext_array_ptr((VALUE)(a), 0 * 6), *q; for (q = p; *q; p = q) q++; return *p; }
+C
+check(lines == [4, 5], "the lines that write: #{lines}")
+check(!writes?("VALUE *p = PTR; return rb_str_plus(p[0], p[1]);", true) && !writes?("g(PTR[0]);"), "an element by value")
+check(writes?("g(PTR[0]);", true) && writes?("VALUE &first = PTR[0]; first = x;", true), "an element by reference")
+check(writes?("const_cast<VALUE *>(PTR)[0] = x;", true), "a cast of C++")
+
 # Which names go with which calls: [sends, open names, open forms]
 def table(source)
   sends = CextRecord::Sends.new

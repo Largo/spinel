@@ -65,8 +65,8 @@ char *sp_cext_string_value_cstr(volatile VALUE *);
 #define StringValue(v) ((v) = (RB_TYPE_P((v), T_STRING) ? (v) : sp_cext_string_value(&(v))))
 #undef StringValuePtr
 #undef StringValueCStr
-/* (v may be an element of RARRAY_PTR's read-only copy: the bytes are what is
- * asked for, and a String converted there is not put into the Array) */
+/* (v may be an element through RARRAY_CONST_PTR, or RARRAY_PTR where nothing
+ * else writes: a String converted there does not get into the Array) */
 static inline VALUE sp_cext_string_of(const volatile VALUE *v) {
     const VALUE s = *v;
     return RB_TYPE_P(s, T_STRING) ? s : sp_cext_string_value((volatile VALUE *)v);

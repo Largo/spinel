@@ -48,6 +48,16 @@ static VALUE t_str_catf(VALUE self, VALUE s, VALUE n) {
 static VALUE t_enc_sprintf(VALUE self, VALUE v) {
     return rb_ary_new_from_args(2, rb_enc_sprintf(rb_utf8_encoding(), "%s-%d", "a", 5), rb_enc_sprintf(rb_ascii8bit_encoding(), "%" PRIsVALUE "!", v));
 }
+/* the width and the precision of a VALUE count bytes, in each of the functions that format */
+static VALUE t_value_widths(VALUE self, VALUE v) {
+    VALUE s = rb_str_new_cstr("");
+    rb_enc_associate(s, rb_utf8_encoding());
+    rb_str_catf(s, "%10"PRIsVALUE"|%-10"PRIsVALUE"|%.2"PRIsVALUE"|%-6.1"PRIsVALUE"|%*"PRIsVALUE"|%-*"PRIsVALUE"|", v, v, v, v, 7, v, 7, v);
+    rb_str_catf(s, "%*.*"PRIsVALUE"|%.*"PRIsVALUE"|%*"PRIsVALUE"|%+9.3"PRIsVALUE"|%1"PRIsVALUE"|%d", 7, 2, v, -1, v, -7, v, v, v, 5);
+    return rb_ary_new_from_args(2, s, rb_sprintf("<%-9"PRIsVALUE"%09"PRIsVALUE">", v, v));
+}
+static VALUE t_raise_widths(VALUE self, VALUE v) { rb_raise(rb_eArgError, "%.3"PRIsVALUE" and %8"PRIsVALUE, v, v); }
+static VALUE t_str_catf_value(VALUE self, VALUE s, VALUE v) { return rb_str_catf(s, "%s-%"PRIsVALUE, "\xc3\xa9", v); }
 /* a user's variadic function over rb_vsprintf */
 static VALUE formatted(const char *fmt, ...) {
     va_list ap;
@@ -100,6 +110,7 @@ void Init_api_strings(void) {
     DEF_MADE(interned_str); DEF_MADE(usascii_str_new); DEF_MADE(external_str_new); DEF_MADE(locale_str_new); DEF_MADE(filesystem_str_new);
     DEF(str_split, 2); DEF(str_strlen, 1); DEF(str_offset, 2); DEF(str_subseq, 3); DEF(str_cmp, 2); DEF(str_new_static, 0);
     DEF(str_new_cstr, 1); DEF(utf8_str_new_cstr, 1); DEF(str_cat_cstr, 2); DEF(str_format, 2); DEF(str_catf, 2); DEF(enc_sprintf, 1);
+    DEF(value_widths, 1); DEF(raise_widths, 1); DEF(str_catf_value, 2);
     DEF(vsprintf, 1); DEF(enc_find, 1); DEF(to_encoding, 1); DEF(to_encoding_index, 1); DEF(enc_defaults, 0); DEF(enc_compatible, 2);
     DEF(enc_check, 2); DEF(enc_copy, 2); DEF(enc_asciionly, 1); DEF(enc_asciicompat, 1); DEF(enc_mbminlen, 0); DEF(enc_symname, 1);
     DEF(enc_str_new_cstr, 1); DEF(enc_str_buf_cat, 2); DEF(str_conv_enc, 1); DEF(external_with_enc, 1); DEF(string_value_ptr, 1);
