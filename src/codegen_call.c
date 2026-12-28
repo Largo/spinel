@@ -12052,7 +12052,9 @@ const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, vo
   if (is_new) {
     Buf pb; memset(&pb, 0, sizeof pb);
     Buf db; memset(&db, 0, sizeof db);
-    make(c, ud, pd_fn_name(fn), &pb, &db);
+    char name[sizeof *pd_name];   /* (a helper make asks for may move pd_name) */
+    memcpy(name, pd_name[fn], sizeof name);
+    make(c, ud, name, &pb, &db);
     pd_proto[fn] = pb.p; pd_def[fn] = db.p;
   }
   return pd_fn_name(fn);
