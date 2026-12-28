@@ -6409,11 +6409,12 @@ static int emit_value_const_get(Compiler *c, int id, Buf *b) {
   int argc, recv = nt_ref(nt, id, "receiver"), cm = 0;
   const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || recv < 0) return 0;
-  int def = !nt_name_is(nt, id, SYM_CONST_GET);
+  int def = !nt_name_is(nt, id, SYM_CONST_GET), boxed = repr_of(c, id).kind == RK_BOXED, safe = nt_safe_nav(nt, id) && boxed;
   if (!def) nt_arr(nt, id, "cm_arms", &cm);
   int k = ++g_tmp, n = ++g_tmp, h = argc > 1 ? ++g_tmp : 0;
   buf_puts(b, "({ ");
   emit_root_boxed_node(c, recv, k, " ", b);
+  if (safe) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? sp_box_nil() : ({ ", k);
   emit_root_boxed_node(c, argv[0], n, " ", b);
   if (h) { buf_printf(b, "int _t%d = ", h); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
   char args[96], inh[24];
@@ -6425,9 +6426,11 @@ static int emit_value_const_get(Compiler *c, int id, Buf *b) {
     snprintf(kn, sizeof kn, "_t%d", kc);
     buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); if (!sp_const_find_in%s, &_t%d)) { sp_Class %s = sp_unbox_class(_t%d);", r, args, r, kn, k);
     emit_const_missing_arms(c, id, kn, r, b);
-    buf_printf(b, " _t%d = sp_const_get_in%s); } _t%d; })", r, args, r);
+    buf_printf(b, " _t%d = sp_const_get_in%s); } _t%d; ", r, args, r);
   }
-  else buf_printf(b, "%s%s); })", def ? "sp_const_defined_in" : "sp_const_get_in", args);
+  else if (def) buf_printf(b, boxed ? "sp_box_bool(sp_const_defined_in%s)); " : "sp_const_defined_in%s); ", args);
+  else buf_printf(b, "sp_const_get_in%s); ", args);
+  buf_puts(b, safe ? "}); })" : "})");
   return 1;
 }
 
