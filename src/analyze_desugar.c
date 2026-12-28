@@ -26386,31 +26386,58 @@ static int fwd_is_block_arg_expr(Compiler *c, int id) {
   int p = par[id];
   return p >= 0 && nt_kind(nt, p) == NK_BlockArgumentNode && nt_ref(nt, p, "expression") == id;
 }
-/* Is the method's `&blk` name read anywhere in scope `ms` other than as the
-   BlockArgumentNode expression `only`? A `blk.call`, a `blk` handed on as a
-   value keeps the parameter a value; a second forward does not. */
-static int fwd_blk_param_read_elsewhere(Compiler *c, Scope *ms, const char *name, int only) {
+/* The local reads and writes that may name a method's block parameter, by
+   their scope: those of a name some scope's `&blk` has. Asked of each `&blk`
+   forward every round, where walking the reads each time was quadratic. Good
+   for the table and the scope index it was made of. */
+static struct { const Compiler *c; unsigned ver, gen; int n, nscopes, nsyms, *first, *node, *next, ne, ce; unsigned char *named; } blk_uses;
+static void blk_uses_build(Compiler *c) {
+  static const NodeKind kinds[2] = { NK_LocalVariableReadNode, NK_LocalVariableWriteNode };
   const NodeTable *nt = c->nt;
-  /* the reads and writes of the name in ms, off the variable-site index:
-     scanning every node of the program, for each `&blk` forward every
-     round, was a fifth of a large program's second-pass fixpoint round */
-  int key = (int)(ms - c->scopes);
-  static const VsKind kinds[2] = { VS_READ, VS_WRITE };
+  free(blk_uses.first); free(blk_uses.named);
+  blk_uses.c = c; blk_uses.ver = nt->version; blk_uses.gen = comp_scope_index_gen();
+  blk_uses.n = nt->count; blk_uses.nscopes = c->nscopes; blk_uses.nsyms = nt->sym_count; blk_uses.ne = 0;
+  blk_uses.first = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int));   /* (1 + the entry, 0 for none) */
+  blk_uses.named = sp_xcalloc((size_t)nt->sym_count + 1, 1);
+  for (int s = 0; s < c->nscopes; s++) {
+    const char *bp = c->scopes[s].blk_param;
+    if (bp && bp[0]) blk_uses.named[nt_sym_find_raw(nt, bp, strlen(bp))] = 1;
+  }
+  blk_uses.named[SP_SYM_NONE] = 0;
   for (int k = 0; k < 2; k++)
-    for (int e = comp_vsite_first(c, kinds[k], NK_LocalVariableReadNode, name, key); e >= 0; e = comp_vsite_next(c, e)) {
-      int id = comp_vsite_node(c, e);
-      if (id == only || comp_scope_of(c, id) != ms) continue;
-      NodeKind nk = nt_kind(nt, id);
-      if (nk != NK_LocalVariableReadNode && nk != NK_LocalVariableWriteNode) continue;
-      const char *n = nt_str(nt, id, "name");
-      if (!n || !sp_streq(n, name)) continue;
-      /* (another forward of it, `x ? t.find(&blk) : t.find(v, &blk)`, the
-         arms a splat spread into: each becomes a yield in its turn, and the
-         parameter is dropped with the last (fwd_drop_spent_anon_block_param);
-         read as a value there, it was none where the method is inlined) */
-      if (nk == NK_LocalVariableReadNode && fwd_is_block_arg_expr(c, id)) continue;
-      return 1;
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      Scope *s = blk_uses.named[nt_name_sym(nt, id)] ? comp_scope_of(c, id) : NULL;
+      if (!s || !sp_streq(key_name(c, id), nt_str(nt, id, "name"))) continue;
+      if (blk_uses.ne == blk_uses.ce) {
+        blk_uses.ce = blk_uses.ce ? 2 * blk_uses.ce : 256;
+        blk_uses.node = sp_xrealloc(blk_uses.node, sizeof(int) * (size_t)blk_uses.ce);
+        blk_uses.next = sp_xrealloc(blk_uses.next, sizeof(int) * (size_t)blk_uses.ce);
+      }
+      blk_uses.node[blk_uses.ne] = id;
+      blk_uses.next[blk_uses.ne] = blk_uses.first[s - c->scopes];
+      blk_uses.first[s - c->scopes] = ++blk_uses.ne;
     }
+}
+/* Is the method's `&blk`, which `only` names, read anywhere in scope `ms`
+   other than as the BlockArgumentNode expression `only`? A `blk.call`, a
+   `blk` handed on as a value keeps the parameter a value; a second forward
+   does not. */
+static int fwd_blk_param_read_elsewhere(Compiler *c, Scope *ms, int only) {
+  const NodeTable *nt = c->nt;
+  SpSymId name = nt_name_sym(nt, only);
+  if (blk_uses.c != c || !comp_scope_index_is_frozen() || blk_uses.gen != comp_scope_index_gen() || blk_uses.ver != nt->version ||
+      blk_uses.n != nt->count || blk_uses.nscopes != c->nscopes || (int)name > blk_uses.nsyms || !blk_uses.named[name])
+    blk_uses_build(c);
+  for (int e = blk_uses.first[ms - c->scopes]; e; e = blk_uses.next[e - 1]) {
+    int id = blk_uses.node[e - 1];
+    if (id == only || !nt_name_is(nt, id, name) || comp_scope_of(c, id) != ms) continue;
+    /* (another forward of it, `x ? t.find(&blk) : t.find(v, &blk)`, the
+       arms a splat spread into: each becomes a yield in its turn, and the
+       parameter is dropped with the last (fwd_drop_spent_anon_block_param);
+       read as a value there, it was none where the method is inlined) */
+    if (nt_kind(nt, id) == NK_LocalVariableReadNode && fwd_is_block_arg_expr(c, id)) continue;
+    return 1;
+  }
   return 0;
 }
 
@@ -29245,7 +29272,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       int bam_wrap = ms && ms->def_node >= 0 && nt_str(nt, ms->def_node, "bam_sym");
       if (ms && ms->name && !ms->is_proc_form && ms->blk_param && ms->blk_param[0] && xn && sp_streq(xn, ms->blk_param) &&
           !ms->blk_param_value_use && !bam_wrap &&
-          !fwd_blk_param_read_elsewhere(c, ms, xn, ex) &&
+          !fwd_blk_param_read_elsewhere(c, ms, ex) &&
           !fwd_lazy_run_call(c, id) && !fwd_filter_arm(nt, id))
         anon = 1;
     }

@@ -7240,12 +7240,22 @@ static uint64_t *g_bpn; static int g_bpn_cap;
 /* Per scope, the calls with a receiver whose literal block is in it, a chain
    through g_bcall_next: tap_param_recv looks for its block among them. The
    chain of a name (`send`, a method many calls name) runs over the whole
-   program, once per read asked about. */
+   program, once per read asked about. g_bcall_pn: the filter above of the
+   one block's parameters. */
 static int *g_bcall_head, *g_bcall_next, *g_bcall_node, g_bcall_hcap, g_bcall_ncap, g_bcall_ccap;
+static uint64_t *g_bcall_pn; static int g_bcall_pcap;
 static uint64_t bpn_bit(const char *nm) {
   unsigned h = 2166136261u;
   for (const unsigned char *p = (const unsigned char *)nm; *p; p++) h = (h ^ *p) * 16777619u;
   return (uint64_t)1 << (h & 63);
+}
+static uint64_t block_params_bits(Compiler *c, int blk) {
+  uint64_t bits = 0;
+  for (int i = 0; i < 32; i++) {
+    const char *pn = block_param_name(c, blk, i);
+    if (pn) bits |= bpn_bit(pn);
+  }
+  return bits;
 }
 /* whether node is a read of the `&blk` parameter of the def of scope s */
 static int reads_own_blk_param(const NodeTable *nt, const Scope *s, int node) {
@@ -7298,11 +7308,7 @@ static void yields_self_index(Compiler *c) {
   memset(g_bpn, 0, sizeof *g_bpn * (size_t)c->nscopes);
   NT_FOREACH_KIND(nt, NK_BlockNode, blk) {
     Scope *bs = comp_scope_of(c, blk);
-    if (!bs) continue;
-    for (int i = 0; i < 32; i++) {
-      const char *pn = block_param_name(c, blk, i);
-      if (pn) g_bpn[bs - c->scopes] |= bpn_bit(pn);
-    }
+    if (bs) g_bpn[bs - c->scopes] |= block_params_bits(c, blk);
   }
   SP_VEC_ENSURE(g_bcall_head, g_bcall_hcap, c->nscopes, 256);
   for (int q = 0; q < c->nscopes; q++) g_bcall_head[q] = -1;
@@ -7314,7 +7320,9 @@ static void yields_self_index(Compiler *c) {
     if (!bs) continue;
     SP_VEC_ENSURE(g_bcall_next, g_bcall_ncap, nb + 1, 256);
     SP_VEC_ENSURE(g_bcall_node, g_bcall_ccap, nb + 1, 256);
+    SP_VEC_ENSURE(g_bcall_pn, g_bcall_pcap, nb + 1, 256);
     g_bcall_node[nb] = k;
+    g_bcall_pn[nb] = block_params_bits(c, blk);
     g_bcall_next[nb] = g_bcall_head[bs - c->scopes];
     g_bcall_head[bs - c->scopes] = nb++;
   }
@@ -7350,9 +7358,11 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (cap) return cap - 1;
   /* no block of this scope has a parameter of that name: nothing below can find one */
   yields_self_index(c);
-  if (!(g_bpn[sc - c->scopes] & bpn_bit(nm))) return -1;
+  uint64_t bit = bpn_bit(nm);
+  if (!(g_bpn[sc - c->scopes] & bit)) return -1;
   int found = -1, first = g_bcall_head[sc - c->scopes];
   for (int e = first; e >= 0 && found != -2; e = g_bcall_next[e]) {
+    if (!(g_bcall_pn[e] & bit)) continue;
     int q = g_bcall_node[e];
     const char *cn = nt_str(nt, q, "name");
     if (!cn || !(sp_streq(cn, "tap") || sp_streq(cn, "then") || sp_streq(cn, "yield_self"))) continue;
@@ -7362,6 +7372,7 @@ static int tap_param_recv(Compiler *c, int recv) {
   }
   /* a program's method that yields its self: the block parameter at a position a yield passes self is the receiver the same way */
   for (int e = g_yso_nlist ? first : -1; e >= 0 && found != -2; e = g_bcall_next[e]) {
+    if (!(g_bcall_pn[e] & bit)) continue;
     int k = g_bcall_node[e], blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
     const char *cn = nt_str(nt, k, "name"), *sn = NULL;
     if (!cn) continue;
@@ -40265,7 +40276,9 @@ static int bi_loop_body(const NodeTable *nt, int id) {
    the loops around it. A node the walk reaches twice (a subtree two
    parents share) makes the numbering ambiguous, and the round falls back
    to the scan per loop; a body the walk never numbered is scanned on its
-   own. */
+   own. The walk itself starts at the outermost loops that hold a write
+   asked about (bi_rw_loops), mostly none, and only takes the program whole
+   where the way up from such a write is not a single one. */
 enum { BI_OPW, BI_MUL, BI_ADD, BI_RADIX };
 static struct {
   int cap, n;                     /* nodes numbered */
@@ -40322,6 +40335,36 @@ static void bi_rw_cand(int pos, int cut, int node, int kind, int bits, const cha
   bi_rw.ce_kind[k] = (unsigned char)kind; bi_rw.ce_done[k] = 0; bi_rw.ce_bits[k] = (unsigned char)bits;
   bi_rw.ce_l[k] = l; bi_rw.ce_r[k] = r; bi_rw.ce_a[k] = a;
 }
+/* Is node id a write the scan asks about: which question (BI_*), the local
+   it writes and the ones its step reads? */
+typedef struct { int kind, bits; const char *l, *r, *a; } BiAsk;
+static int bi_write_asked(const NodeTable *nt, int id, BiAsk *q) {
+  NodeKind k = nt_kind(nt, id);
+  *q = (BiAsk){ 0, 0, NULL, NULL, NULL };
+  if (k == NK_LocalVariableOperatorWriteNode) {
+    const char *op = nt_str(nt, id, "binary_operator");
+    q->kind = BI_OPW;
+    q->l = nt_str(nt, id, "name");
+    return op && q->l && is_mul_or_pow(op);
+  }
+  if (k != NK_LocalVariableWriteNode || !(q->l = nt_str(nt, id, "name"))) return 0;
+  int v = nt_ref(nt, id, "value"), step = v;
+  if (nt_kind(nt, v) == NK_CallNode) {
+    const char *op = nt_str(nt, v, "name");
+    q->r = bi_local_name(nt, nt_ref(nt, v, "receiver"));
+    int an; const int *argv = nt_call_args(nt, v, &an);
+    q->a = an >= 1 ? bi_local_name(nt, argv[0]) : NULL;
+    if (op && is_mul_or_pow(op)) { q->kind = BI_MUL; return q->r || q->a; }
+    if (op && sp_streq(op, "+") && q->r && q->a) { q->kind = BI_ADD; return 1; }
+  }
+  /* (a parenthesized right side, `n = (n * 256 + 255)`, is the step too) */
+  else if (v < 0 || (step = nt_paren_single(nt, v)) == v) return 0;
+  const char *xn[2] = { NULL, NULL };
+  int other;
+  if (!bi_radix_step_locals(nt, step, xn, &q->bits, &other)) return 0;
+  q->kind = BI_RADIX; q->r = xn[0]; q->a = xn[1];
+  return 1;
+}
 /* Numbers `id`'s subtree from bi_rw.n; `cut` is the number of the nearest
    stop above. A subtree two parents share is numbered at each place, as the
    scan walks it at each, and keeps the numbers of the first: its runs are
@@ -40339,33 +40382,11 @@ static int bi_rw_walk(const NodeTable *nt, int id, int cut) {
   int stop = !ty || nt_is_class_mod_def_kind(k);
   if (!stop && k == NK_LocalVariableWriteNode) {
     const char *dst = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    const char *src = bi_local_name(nt, v);
+    const char *src = bi_local_name(nt, nt_ref(nt, id, "value"));
     if (src && dst) bi_rw_pair(p, cut, dst, src);
-    NodeKind vk = nt_kind(nt, v);
-    if (dst && vk == NK_CallNode) {
-      const char *op = nt_str(nt, v, "name");
-      const char *rname = bi_local_name(nt, nt_ref(nt, v, "receiver"));
-      int an; const int *argv = nt_call_args(nt, v, &an);
-      const char *aname = an >= 1 ? bi_local_name(nt, argv[0]) : NULL;
-      if (op && is_mul_or_pow(op)) { if (rname || aname) bi_rw_cand(p, cut, id, BI_MUL, 0, dst, rname, aname); }
-      else if (op && sp_streq(op, "+") && rname && aname) bi_rw_cand(p, cut, id, BI_ADD, 0, dst, rname, aname);
-      else {
-        int bits = 0;
-        const char *xn[2];
-        int other;
-        if (bi_radix_step_locals(nt, v, xn, &bits, &other)) bi_rw_cand(p, cut, id, BI_RADIX, bits, dst, xn[0], xn[1]);
-      }
-    }
-    /* (a parenthesized right side, `n = (n * 256 + 255)`, is the step too) */
-    else if (dst && v >= 0 && nt_paren_single(nt, v) != v) {
-      int bits = 0;
-      const char *xn[2];
-      int other;
-      if (bi_radix_step_locals(nt, nt_paren_single(nt, v), xn, &bits, &other))
-        bi_rw_cand(p, cut, id, BI_RADIX, bits, dst, xn[0], xn[1]);
-    }
   }
+  BiAsk ask;
+  if (!stop && bi_write_asked(nt, id, &ask)) bi_rw_cand(p, cut, id, ask.kind, ask.bits, ask.l, ask.r, ask.a);
   if (!stop && k == NK_MultiWriteNode) {
     int ln = 0, rn = 0;
     const int *lhs = nt_arr(nt, id, "lefts", &ln);
@@ -40379,11 +40400,6 @@ static int bi_rw_walk(const NodeTable *nt, int id, int cut) {
       if (src && dst) bi_rw_pair(p, cut, dst, src);
     }
   }
-  if (!stop && k == NK_LocalVariableOperatorWriteNode) {
-    const char *op = nt_str(nt, id, "binary_operator");
-    const char *lname = nt_str(nt, id, "name");
-    if (op && lname && is_mul_or_pow(op)) bi_rw_cand(p, cut, id, BI_OPW, 0, lname, NULL, NULL);
-  }
   int sub = stop ? p : cut;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (!bi_rw_walk(nt, _ch, sub)) return 0; }
   if (first) bi_rw.end[id] = bi_rw.n;
@@ -40395,6 +40411,37 @@ static int bi_rw_from(const int *pos, int n, int b) {
   int lo = 0, hi = n;
   while (lo < hi) { int m = (lo + hi) / 2; if (pos[m] < b) lo = m + 1; else hi = m; }
   return lo;
+}
+/* The outermost loop around write `id`, when a loop holds it with no stop
+   between, the only writes a loop asks about; -1 for any other, -2 when the
+   parent map has no single way up. */
+static int bi_top_loop(const NodeTable *nt, int id) {
+  int top = -1;
+  for (int d = 0, p; (p = nt->par[id]) >= 0; id = p) {
+    if (nt->par_nref[id] != 1 || ++d > 1 << 16) return -2;
+    if (bi_loop_body(nt, p) >= 0) top = p;
+    else if (top < 0 && (nt_kind(nt, p) == NK_NONE || nt_is_class_mod_def_kind(nt_kind(nt, p)))) return -1;
+  }
+  return top;
+}
+/* Numbers the subtrees of the loops some asked write is in, and nothing when
+   there is none: a loop that holds no such write asks nothing. 0 when the
+   whole table has to be numbered to tell. */
+static int bi_rw_loops(Compiler *c) {
+  static const NodeKind writes[2] = { NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode };
+  const NodeTable *nt = c->nt;
+  BiAsk ask;
+  (void)comp_parent_map(c);
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, writes[k], id) {
+      if (!bi_write_asked(nt, id, &ask)) continue;
+      int top = bi_top_loop(nt, id);
+      if (top == -2) return 0;
+      if (top >= 0) bi_rw.ref[top] = 1;
+    }
+  for (int id = 0; id < nt->count; id++)
+    if (bi_rw.ref[id] && !bi_rw_walk(nt, id, -1)) return 0;
+  return 1;
 }
 /* One round by one walk; 0 when the round has to scan per loop instead. */
 static int bi_round(Compiler *c) {
@@ -40411,13 +40458,21 @@ static int bi_round(Compiler *c) {
   memset(bi_rw.ref, 0, (size_t)n);
   memset(bi_rw.open, 0, (size_t)n);
   bi_rw.limit = n > (INT_MAX - 1024) / 4 ? INT_MAX : 4 * n + 1024;
-  for (int id = 0; id < n; id++) {
-    bi_rw.pos[id] = -1;
-    { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && _ch < n) bi_rw.ref[_ch] = 1; }
-  }
+  for (int id = 0; id < n; id++) bi_rw.pos[id] = -1;
   bi_rw.n = 0; bi_rw.npe = 0; bi_rw.nce = 0;
-  for (int id = 0; id < n; id++)
-    if (!bi_rw.ref[id] && !bi_rw_walk(nt, id, -1)) return 0;
+  int part = bi_rw_loops(c);
+  if (!part) {
+    memset(bi_rw.ref, 0, (size_t)n);
+    memset(bi_rw.open, 0, (size_t)n);
+    for (int id = 0; id < n; id++) {
+      bi_rw.pos[id] = -1;
+      { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && _ch < n) bi_rw.ref[_ch] = 1; }
+    }
+    bi_rw.n = 0; bi_rw.npe = 0; bi_rw.nce = 0;
+    for (int id = 0; id < n; id++)
+      if (!bi_rw.ref[id] && !bi_rw_walk(nt, id, -1)) return 0;
+  }
+  if (part && !bi_rw.nce) return 1;
   BiPair pairs[BI_MAX_PAIRS];
   /* each radix write's owning loop, the innermost whose body holds it: it
      alone judges the write, its re-entry included (an outer loop resetting
@@ -40438,7 +40493,7 @@ static int bi_round(Compiler *c) {
   for (int id = 0; id < n; id++) {
     int body = bi_loop_body(nt, id);
     if (body < 0) continue;
-    if (bi_rw.pos[body] < 0) { bi_scan_loop_body(c, id, body); continue; }
+    if (bi_rw.pos[body] < 0) { if (!part) bi_scan_loop_body(c, id, body); continue; }
     int b = bi_rw.pos[body], e = bi_rw.end[body], np = -1;
     for (int q = bi_rw_from(bi_rw.ce_pos, bi_rw.nce, b); q < bi_rw.nce && bi_rw.ce_pos[q] < e; q++) {
       if (bi_rw.ce_done[q] || bi_rw.ce_cut[q] >= b) continue;
