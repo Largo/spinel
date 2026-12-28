@@ -1024,7 +1024,7 @@ class DateTime < Date
     m_i = Integer(m)
     s_i = Integer(s)
     sf_r = Rational(sf)
-    of_i = of.to_i
+    of_i = Integer(of.to_i)
     @jd            = jd_i
     # Store the cutover as a Float so #start/#hash/marshal stay consistent
     # (see Date#initialize).

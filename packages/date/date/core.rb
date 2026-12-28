@@ -1567,12 +1567,12 @@ class Date
   def copied_day = @day
 
   # Sets the Julian day and the cutover of a Date allocate made (and
-  # nothing else), without instance_variable_set.
-  # @rbs jd: Integer
-  # @rbs sg: Float
+  # nothing else), without instance_variable_set. A send of a name only the
+  # run gives can call this too, so the conversions, not the parameters, say
+  # what the fields hold.
   def set_jd_start(jd, sg)
-    @jd = jd
-    @start = sg
+    @jd = Integer(jd)
+    @start = Float(sg)
     self
   end
 
