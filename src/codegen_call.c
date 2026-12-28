@@ -10660,13 +10660,33 @@ static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const PolyAr
   free(cb.p); free(pre.p); free(tmps); free(tys); free(hs);
   return 1;
 }
+/* That arm where the call of a copy only it runs is refused (a default of a parameter that has no Bignum form): the arm
+   raises, and the other arms answer */
+static int emit_poly_bigint_copy_arm_or_raise(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp, TyKind ret,
+                                              int tv, int tr, Buf *b) {
+  int bc = nt_big_call(c->nt, id), mi = bc >= 0 ? call_target(c, bc, -1, nt_str(c->nt, bc, "name"), CT_TOP, NULL) : -1;
+  if (mi < 0 || !c->scopes[mi].bignum_arm || !g_unsup.armed || g_unsup.probe || g_unsup.quiet)
+    return emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b);
+  DeferMark dm; defer_mark(c, &dm, b, c->scopes[mi].body);
+  volatile int made = 1;
+  if (setjmp(g_unsup.recover) == 0) made = emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b);
+  else {
+    char dmsg[2600];
+    defer_rollback(c, &dm, dmsg, sizeof dmsg);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) sp_raise_cls(\"NotImplementedError\", \"", tv);
+    emit_c_escaped(b, dmsg);
+    buf_puts(b, "\");\nelse ");
+  }
+  defer_done(c, &dm);
+  return made;
+}
 /* ...and where no copy serves it, the method a C extension defines on Integer: its C takes the box as it is */
 static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp, TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   const int *argv = A->argv, *atmp = A->atmp;
   const TyKind *atmp_ty = A->atmp_ty;
   const unsigned char *atmp_h = A->atmp_h;
-  if (emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b)) return 1;
+  if (emit_poly_bigint_copy_arm_or_raise(c, id, argc, A, blk_tmp, ret, tv, tr, b)) return 1;
   int k = c->n_cext_extensions ? comp_core_class(c, CORE_INTEGER) : -1;
   int mi = k >= 0 ? call_target(c, id, k, nt_str(nt, id, "name"), CT_METHODS, NULL) : -1;
   /* (what the run-time cells choose between, an extension a rescue requires: the class's own) */
@@ -28519,7 +28539,7 @@ static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) 
 }
 static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_cvb_probe_id == id || g_unsup.probe || defer_refusals_at(c, id)) return 0;
+  if (g_cvb_probe_id == id || g_unsup.probe || defer_refusals_at(c, id) == 1) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int on_arm = cvb_builtin_arm_value(nt, recv);
   /* (a call the program made on a constant alias of the builtin, desugar_builtin_class_alias_reads: one refused on
@@ -28641,7 +28661,7 @@ static void emit_boxed_proc_binding(Compiler *c, int id, int recv, int fe, const
    refusal under --defer-refusals is left to the statement's own. */
 static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || g_unsup.probe || defer_refusals_at(c, id)) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || g_unsup.probe || defer_refusals_at(c, id) == 1) return 0;
   const char *name = nt_str(nt, id, "name");
   if (!name || (!sp_streq(name, "binding") && !is_kernel_eval_name(name))) return 0;
   /* (a nil behind `&.` answers nil: the guard comes first, and re-enters here) */

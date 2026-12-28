@@ -815,6 +815,7 @@ typedef struct {
      stored (emit_env_store). */
   int env_host;
   int has_env_child;  /* 1 if some define_method/define_singleton_method scope sets env_host to this scope */
+  int bignum_arm;     /* 1 for a copy only a dispatch's Bignum arm runs (mark_bignum_arm_copies) */
   const char **env_names;
   int nenv_names;
 

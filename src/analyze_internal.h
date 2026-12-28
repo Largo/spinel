@@ -28,7 +28,7 @@ __attribute__((noreturn)) void unsupported_feature(Compiler *c, int id, const ch
 void refuse_self_singleton_calls(Compiler *c);
 void unsupported_feature_collect(Compiler *c, int id, const char *msg);
 int defer_refusals(void); /* codegen_util.c: explicit opt-in to runtime refusals */
-int defer_refusals_at(const Compiler *c, int node); /* ...or the node's file's `# spinel: defer-refusals` */
+int defer_refusals_at(const Compiler *c, int node); /* ...for one node (codegen_internal.h) */
 int ie_class_of(Compiler *c, int node);
 int attr_reader_ty(Compiler *c, int cid, const char *name, TyKind *out);
 int ie_poly_classes_at(Compiler *c, int node, int *out, int max);
@@ -1167,6 +1167,7 @@ int desugar_builtin_enum_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
+void mark_bignum_arm_copies(Compiler *c);
 int revert_widened_builtin_scalar_calls(Compiler *c);
 void unrewrite_cloned_scalar_calls(Compiler *c, int base);
 /* Block iterator the nested-table narrow pass keeps. each / map / zip stay

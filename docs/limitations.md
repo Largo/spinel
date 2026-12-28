@@ -1304,6 +1304,12 @@ asked `===`, `include?`, `member?` or `cover?` about one number, compares
 the ends and the number in place, as `cover?` does. Under `===` the value
 may be boxed too.
 
+A method the program gives Integer, in a reopening or by a module it
+includes, may have a line with no form for a Bignum self (`def below =
+(0...self)`). A call on a known Bignum is refused at compile time. A call on
+a value that only the run knows works for every other Integer, and raises
+NotImplementedError at that line when a Bignum gets there.
+
 A Range of Times (`t1..t2`, `since..`, `..till`) is a Range of its own: it
 keeps the two Times, and its ends, `cover?` / `include?` / `===` (a Time or
 another Range of Times), `==`, `eql?`, `hash`, `min`, `max`, `to_s`,

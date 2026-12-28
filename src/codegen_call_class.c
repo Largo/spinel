@@ -4245,7 +4245,7 @@ static int ctor_defaults_or_defer(Compiler *c, int initm, Buf *out, char *msg, s
     emit_args_filled(c, initm, -1, "", out);
     return 1;
   }
-  DeferMark dm; defer_mark(c, &dm, out);
+  DeferMark dm; defer_mark(c, &dm, out, c->scopes[initm].def_node);
   volatile int ok = 0;
   if (setjmp(g_unsup.recover) == 0) {
     emit_args_filled(c, initm, -1, "", out);

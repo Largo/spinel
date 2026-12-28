@@ -46426,7 +46426,7 @@ static int bx_any_vis(const NodeTable *nt, int id) {
 /* The defs of the modules the body of class node cls includes, each pushed with cls, in the order a later one hides an
    earlier (defined with the qualified names, below) */
 static void bx_include_defs(const NodeTable *nt, int cls, BxSeq *q);
-/* Does a def read a bare constant that some class or module body defines? Only the def's own place tells which
+/* Does some class or module body define the bare constant `name`? Only the place of a def that reads it tells which
    constant that is, where a copy outside it would read the top level's. */
 static int bx_nested_const(const NodeTable *nt, const int *par, const char *name) {
   for (int id = 0; name && id < nt->count; id++) {
@@ -46434,7 +46434,8 @@ static int bx_nested_const(const NodeTable *nt, const int *par, const char *name
     int cp = -1;
     const char *dn = NULL;
     if (k == NK_ClassNode || k == NK_ModuleNode) { cp = nt_ref(nt, id, "constant_path"); dn = cp >= 0 ? nt_str(nt, cp, "name") : NULL; }
-    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) dn = nt_str(nt, id, "name");
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantTargetNode)
+      dn = nt_str(nt, id, "name");
     else if (k == NK_ConstantPathWriteNode) { cp = nt_ref(nt, id, "target"); dn = cp >= 0 ? nt_str(nt, cp, "name") : NULL; }
     if (!dn || !sp_streq(dn, name)) continue;
     if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0) return 1;
@@ -46443,12 +46444,56 @@ static int bx_nested_const(const NodeTable *nt, const int *par, const char *name
   }
   return 0;
 }
-static int bx_reads_nested_const(const NodeTable *nt, const int *par, int id) {
+/* The path of the innermost body around bare read `id` that gives the name itself, by a header or a plain write: the
+   module whose constant the read finds, before any ancestor's. 0 where none does, or the name is private (a path to it
+   raises) */
+static int bx_const_home(NodeTable *nt, int id, char *own, size_t n) {
+  const char *name = nt_str(nt, id, "name");
+  int hdr = -1;
+  char at[CLA_PATH];
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), "private_constant")) continue;
+    int an; const int *av = nt_call_args(nt, d, &an);
+    for (int i = 0; i < an; i++) {
+      const char *s = sym_or_str_literal(nt, av[i]);
+      if (!s || sp_streq(s, name)) return 0;
+    }
+  }
+  for (int from = id, h; cla_cref(nt, from, own, n, &hdr) && hdr >= 0; from = hdr) {
+    static const NodeKind by[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantWriteNode, NK_ConstantTargetNode };
+    for (int k = 0; k < 4; k++) NT_FOREACH_KIND(nt, by[k], d) {
+      const char *dn = nt_str(nt, k < 2 ? nt_ref(nt, d, "constant_path") : d, "name");
+      if (sp_streq(dn, name) && (k < 2 ? cla_owner(nt, d, at, sizeof at) : cla_cref(nt, d, at, sizeof at, &h)) &&
+          sp_streq(at, own)) return 1;
+    }
+  }
+  return 0;
+}
+/* The bare reads of def `def` that only its place tells (bx_nested_const), in its copy `clone` by their paths */
+static void bx_qualify_consts(NodeTable *nt, int def, int clone) {
+  int n = 0, m = 0;
+  int *from = nt_subtree_ids(nt, &def, 1, &n), *to = nt_subtree_ids(nt, &clone, 1, &m);
+  char own[CLA_PATH];
+  for (int i = 0; i < n && n == m; i++) {
+    if (nt_kind(nt, from[i]) != NK_ConstantReadNode || nt_int(nt, from[i], "root_anchored", 0)) continue;
+    const char *name = nt_str(nt, from[i], "name");
+    if (!bx_nested_const(nt, nt_parents(nt), name) || !bx_const_home(nt, from[i], own, sizeof own)) continue;
+    int path = cla_later_path(nt, to[i], own, name), up = nt_ref(nt, path, "parent");
+    nt_node_reset_keep_loc(nt, to[i], "ConstantPathNode");
+    nt_node_set_str(nt, to[i], "name", nt_str(nt, path, "name"));
+    nt_node_set_ref(nt, to[i], "parent", up);
+  }
+  free(from); free(to);
+}
+static int bx_reads_nested_const(NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return 0;
-  if (nt_kind(nt, id) == NK_ConstantReadNode) return bx_nested_const(nt, par, nt_str(nt, id, "name"));
+  if (nt_kind(nt, id) == NK_ConstantReadNode) {
+    char own[CLA_PATH];
+    return bx_nested_const(nt, nt_parents(nt), nt_str(nt, id, "name")) && !bx_const_home(nt, id, own, sizeof own);
+  }
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
-    if (bx_reads_nested_const(nt, par, ch)) return 1;
+    if (bx_reads_nested_const(nt, ch)) return 1;
   return 0;
 }
 
@@ -46776,7 +46821,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
          a Bignum is refused. */
       if (seq.cls[s] < xcount && xnest[seq.cls[s]] && bx_reads_bare_const(nt, def)) shape_ok = 0;
       /* (nor has the copy of a module's method, which is no method of the class, a super to call) */
-      if (mixed && (bx_reads_nested_const(nt, nt_parents(nt), def) || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
+      if (mixed && (bx_reads_nested_const(nt, def) || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
                     nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode))) shape_ok = 0;
       if (!shape_ok) {
         /* A reopen this registration cannot clone (post-splat
@@ -46818,6 +46863,7 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       /* (the def it copies, which stands at a point of the program:
          desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
       nt_node_set_int(nt, clone, "bx_orig_def", def + 1);
+      if (mixed) bx_qualify_consts(nt, def, clone);
       int pn = nt_ref(nt, clone, "parameters");
       if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) continue; nt_node_set_ref(nt, clone, "parameters", pn); }
       int spself = nt_new_node(nt, "RequiredParameterNode"); if (spself < 0) continue;
@@ -47794,6 +47840,52 @@ static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const cha
   if (sc) scope_local_intern(sc, rn);
   comp_stamp_new_scope(c, base, encl);
   return 1;
+}
+
+/* The copies only a dispatch's Bignum arm calls (bx_bignum_arm_call), from no other copy or from one of these: the
+   program wrote no call on a Bignum that runs one, so what of it has no Bignum form refuses no program
+   (defer_refusals_at) */
+void mark_bignum_arm_copies(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ANameHash names = {0};
+  int *copy = NULL, *calls = NULL, n = 0, ccap = 0, cap = 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->class_id >= 0 || sc->is_proc_form || sc->def_node < 0 ||
+        nt_int(nt, sc->def_node, "bx_orig_def", 0) <= 0 || anh_find(&names, sc->name) >= 0) continue;
+    sc->bignum_arm = 1;
+    anh_add(&names, sc->name);
+    SP_VEC_ENSURE(copy, ccap, names.n, 16);
+    copy[names.n - 1] = s;
+  }
+  if (names.n) NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || nt_ref(nt, id, "receiver") >= 0 || anh_find(&names, nm) < 0) continue;
+    if (nt_big_call(nt, (int)nt_int(nt, id, "bx_big_of", -1)) == id) continue;
+    const Scope *in = comp_scope_of(c, id);
+    if (in && in->name && !in->reachable) continue;
+    SP_VEC_ENSURE(calls, cap, n + 1, 32);
+    calls[n++] = id;
+  }
+  for (int again = n > 0; again; ) {
+    again = 0;
+    for (int k = 0; k < n; k++) {
+      Scope *to = &c->scopes[copy[anh_find(&names, nt_str(nt, calls[k], "name"))]];
+      const Scope *in = comp_scope_of(c, calls[k]);
+      if (in && in->is_proc_form && in->pf_source > 0) in = &c->scopes[in->pf_source - 1];
+      if (!to->bignum_arm || (in && in->bignum_arm)) continue;
+      to->bignum_arm = 0;
+      again = 1;
+    }
+  }
+  /* (a yielding one's proc form runs where it does) */
+  for (int k = 0; k < names.n; k++) {
+    int pf = scope_proc_form_of(c, copy[k]);
+    if (pf >= 0) c->scopes[pf].bignum_arm = c->scopes[copy[k]].bignum_arm;
+  }
+  free(copy);
+  free(calls);
+  anh_free(&names);
 }
 
 static struct {
