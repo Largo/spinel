@@ -53268,6 +53268,29 @@ static int cn_cref_def(const NodeTable *nt, const int *parent, int id, const cha
     if (p < 0) return 0;
   }
 }
+/* Could an ancestor of the innermost namespace, `ctx`, hold the head of constant path `k` (`Lib` of `Lib::XML::Node`)
+   ahead of the one the namespaces the call `id` is written in find? They come before any ancestor: one is asked only
+   where the head is found at the top level, and holds it only where the program defines or writes the name in a
+   namespace. Said of every superclass, `Class.new(Lib::XML::Node)` in a class of one took Node for a module. */
+static int cn_ancestor_may_hold(const NodeTable *nt, const int *parent, int id, int k, const char *ctx) {
+  if (!cn_has_ancestors(nt, ctx)) return 0;
+  while (nt_kind(nt, k) == NK_ConstantPathNode && nt_ref(nt, k, "parent") >= 0) k = nt_ref(nt, k, "parent");
+  const char *head = nt_kind(nt, k) == NK_ConstantReadNode ? nt_str(nt, k, "name") : NULL;
+  char at[512], key[512];
+  int is_module = 0;
+  if (!head || !cn_cref_def(nt, parent, id, head, "", at, sizeof at, &is_module)) return 1;
+  if (at[0]) return 0;
+  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], d) {
+    const char *cn = class_def_is_module(nt, d) || class_def_is_class(nt, d) ? class_def_name(nt, d) : NULL;
+    if (!cn || !sp_streq(cn, head)) continue;
+    key[0] = '\0';
+    fwd_ns_key(nt, d, key, sizeof key);
+    if (key[0]) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(nt, w, "name"), head)) return 1;
+  return 0;
+}
 static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k) {
   NodeKind kk = nt_kind(nt, k);
   const char *nm = nt_is_const_ref_kind(kk) ? nt_str(nt, k, "name") : NULL;
@@ -53310,7 +53333,7 @@ static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k
     if (!cn_cref_def(nt, parent, id, nm, qual, cref, sizeof cref, &cref_mod) || cref_mod || !sp_streq(cref, found))
       return 1;
   }
-  return cn_has_ancestors(nt, ctx) || !cn_class_before(nt, found, nm, id);
+  return cn_ancestor_may_hold(nt, parent, id, k, ctx) || !cn_class_before(nt, found, nm, id);
 }
 
 /* `Class.new(M)` with M a module: CRuby raises this TypeError as the call
