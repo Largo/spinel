@@ -1080,12 +1080,14 @@ static inline const FxShape *fx_shape_of(const pm_parameters_node_t *ps, const p
 static inline const FxParam *fx_shape_kw(const FxShape *sh) { return sh->p + sh->npre + sh->nopt + sh->npost; }
 
 /* The keywords of a call that no Hash holds yet: n values, whose names are those of the elements of lit (a call
-   `m(a: 1, b: x)`, fx_kw_flat). map has the place of each among the keywords of the called parameter list, or
-   FX_KW_REST for one that **rest takes (fx_kw_map). */
+   `m(a: 1, b: x)`, fx_kw_flat), or of the keywords of a parameter list (a bare super). map has the place of each
+   among the keywords of the called parameter list, or FX_KW_REST for one that **rest takes (fx_kw_map). */
 typedef struct {
   int n;
   const sp_RbVal *v;          /* rooted by the caller */
   const pm_keyword_hash_node_t *lit;
+  const FxParam *params;      /* NULL with lit */
+  const pm_node_t *at;        /* the node with the record for fx_kw_map */
   const uint8_t *map;
 } FxKwArgs;
 #define FX_KW_REST 255
@@ -1093,6 +1095,7 @@ typedef struct {
 static sp_RbVal fx_eval_symbol(const pm_node_t *n);
 
 static inline sp_sym fx_kw_name(const FxKwArgs *ka, int i) {
+  if (ka->params) return ka->params[i].name;
   return (sp_sym)fx_eval_symbol(((const pm_assoc_node_t *)ka->lit->elements.nodes[i])->key).v.i;
 }
 
@@ -1148,7 +1151,7 @@ static SP_NOINLINE const uint8_t *fx_kw_map_make(FxKwMap *rec, const FxKwArgs *k
 }
 
 static inline const uint8_t *fx_kw_map(const FxKwArgs *ka, const FxShape *sh) {
-  FxKwMap *rec = &fx_side((const pm_node_t *)ka->lit)->kw;
+  FxKwMap *rec = &fx_side(ka->at)->kw;
   if (SP_LIKELY(rec->of == sh->id)) return rec->ok ? rec->map : NULL;
   return fx_kw_map_make(rec, ka, sh);
 }
@@ -3245,7 +3248,7 @@ static SP_NOINLINE sp_RbVal fx_call_kw(FxFrame *f, const pm_call_node_t *c, FxCa
   const sp_sym sym = fx_sym(c->name);
   const pm_node_list_t *args = &c->arguments->arguments;
   int argc = (int)args->size - 1;
-  FxKwArgs ka = { .lit = (const pm_keyword_hash_node_t *)args->nodes[argc], .v = s + 1 + argc };
+  FxKwArgs ka = { .lit = (const pm_keyword_hash_node_t *)args->nodes[argc], .at = args->nodes[argc], .v = s + 1 + argc };
   ka.n = (int)ka.lit->elements.size;
   if (!c->receiver) s[0] = sp_box_nil();
   FxBlock lit;
@@ -4213,15 +4216,115 @@ static void fx_time_copy_super(sp_RbVal self, sp_RbVal from) {
   fx_time_fresh[i] = NULL;
 }
 
+static sp_RbVal fx_super_builtin(FxFrame *f, const pm_node_t *n, const pm_node_t *bnode, const FxEntry *at, int argc,
+                                 sp_RbVal *argv, const void *kw, const void *flagged, const FxBlock *blk);
+
+/* Runs the method above f->method for the super n. ka has keywords that no Hash holds: argv has room for one more. */
+static sp_RbVal fx_super_to(FxFrame *f, const pm_node_t *n, const pm_node_t *bnode, int argc, sp_RbVal *argv, const void *kw,
+                            const void *flagged, FxKwArgs *ka, const FxBlock *blk) {
+  const FxMethod *m = f->method;
+  /* a class value: the entries of its singleton class, which go on with
+     those of Class or Module */
+  FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
+  const FxEntry *at = NULL;
+  FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
+  if (ka) {
+    const pm_parameters_node_t *ps = s && s->kind == FX_M_DEF ? s->def->parameters : NULL;
+    ka->map = ps ? fx_kw_map(ka, fx_shape_of(ps, &s->def->locals)) : NULL;
+    if (ka->map) return fx_invoke_def(s, at, fx_bsub_unview(f->self), argc, argv, ka, blk);
+    argv[argc] = fx_kw_box(ka);
+    kw = argv[argc++].v.p;
+  }
+  L.kwhash = kw;
+  fx_flagged_kw = flagged;
+  if (s) return fx_invoke_at(s, at, f->self, argc, argv, blk);
+  return fx_super_builtin(f, n, bnode, at, argc, argv, kw, flagged, blk);
+}
+
+/* Whether the current values of the parameters sh go on in a bare super one by one: no pattern and no keyword
+   splat is among them, and the names are those of the frame f of the method. */
+static int fx_super_flat(const FxFrame *f, const FxShape *sh) {
+  if (f->names != &f->method->def->locals || sh->kwrest != FX_NO_SLOT || sh->nkw > FX_KW_MAX) return 0;
+  if (sh->any && (sh->rest == FX_NO_SLOT || fx_r2k_used || !fx_plain_array(f->locals[sh->rest]))) return 0;
+  for (uint32_t i = 0; i < sh->npre + sh->nopt + sh->npost; i++)
+    if (sh->p[i].slot == FX_NO_SLOT) return 0;
+  return 1;
+}
+
+/* A bare super with such parameters. */
+static sp_RbVal fx_super_values(FxFrame *f, const pm_node_t *n, const pm_node_t *bnode, const FxFrame *mf, const FxShape *sh,
+                                FxBlock *lit, sp_RbVal *holder) {
+  const sp_PolyArray *rest = sh && sh->rest != FX_NO_SLOT ? (const sp_PolyArray *)mf->locals[sh->rest].v.p : NULL;
+  const int npre = sh ? (int)(sh->npre + sh->nopt) : 0, nrest = rest ? (int)rest->len : 0;
+  const int argc = npre + nrest + (sh ? (int)sh->npost : 0), nkw = sh ? (int)sh->nkw : 0, total = argc + 1 + nkw;
+  SP_GC_SAVE();
+  sp_RbVal buf[total + 1], *argv = &buf[1];   /* (FX_FRAME has the layout) */
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)argv - sizeof(sp_gc_frame_hdr));
+  hdr->nv = total;
+  hdr->np = 0;
+  for (int i = 0; i < npre; i++) argv[i] = mf->locals[sh->p[i].slot];
+  for (int i = 0; i < nrest; i++) argv[npre + i] = rest->data[i];
+  for (int i = npre + nrest; i < argc; i++) argv[i] = mf->locals[sh->p[i - nrest].slot];
+  argv[argc] = sp_box_nil();
+  for (int i = 0; i < nkw; i++) argv[argc + 1 + i] = mf->locals[fx_shape_kw(sh)[i].slot];
+  SP_GC_ROOT_FRAME(*hdr);
+  const FxBlock *blk = bnode ? fx_make_block(f, bnode, lit, holder) : f->block;
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  FxKwArgs ka = { .n = nkw, .v = argv + argc + 1, .params = nkw ? fx_shape_kw(sh) : NULL, .at = n };
+  return fx_super_to(f, n, bnode, argc, argv, NULL, NULL, nkw ? &ka : NULL, blk);
+}
+
+/* super(a, k: v): the arguments and the values of the keywords, with no Hash for them. */
+static sp_RbVal fx_super_kw(FxFrame *f, const pm_node_t *n, const pm_node_list_t *args, const pm_node_t *bnode,
+                            FxBlock *lit, sp_RbVal *holder) {
+  const int argc = (int)args->size - 1;
+  const pm_keyword_hash_node_t *k = (const pm_keyword_hash_node_t *)args->nodes[argc];
+  const int nkw = (int)k->elements.size, total = argc + 1 + nkw;
+  SP_GC_SAVE();
+  sp_RbVal buf[total + 1], *argv = &buf[1];   /* (FX_FRAME has the layout) */
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)argv - sizeof(sp_gc_frame_hdr));
+  hdr->nv = total;
+  hdr->np = 0;
+  for (int i = 0; i < total; i++) argv[i] = sp_box_nil();
+  SP_GC_ROOT_FRAME(*hdr);
+  for (int i = 0; i < total; i++) {
+    if (i == argc) continue;
+    argv[i] = fx_eval(f, i < argc ? args->nodes[i] : fx_kw_value(k, i - 1 - argc));
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  }
+  const FxBlock *blk = bnode ? fx_make_block(f, bnode, lit, holder) : f->block;
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  FxKwArgs ka = { .n = nkw, .v = argv + argc + 1, .lit = k, .at = (const pm_node_t *)k };
+  return fx_super_to(f, n, bnode, argc, argv, NULL, NULL, &ka, blk);
+}
+
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder) {
   SP_GC_SAVE();
-  FX_ARGS(f, forward ? NULL : args, argc, argv, kw, ok);
-  if (!ok) return sp_box_nil();
-  const void *flagged = kw_flagged;   /* (a block argument can run other calls) */
+  int dyn = 0;
+  if (!forward && args) {
+    FxCallCache *cc = &fx_side(n)->call;
+    if (!cc->ready) {
+      const pm_node_t *last = args->arguments.size ? args->arguments.nodes[args->arguments.size - 1] : NULL;
+      cc->dyn = (uint8_t)fx_args_dynamic(args);
+      cc->kwf = !cc->dyn && last && PM_NODE_TYPE_P(last, PM_KEYWORD_HASH_NODE) && fx_kw_flat((const pm_keyword_hash_node_t *)last);
+      cc->ready = 1;
+    }
+    if (cc->kwf) return fx_super_kw(f, n, &args->arguments, bnode, lit, holder);
+    dyn = cc->dyn;
+  }
   if (forward && f->method->kind == FX_M_PROC)
     sp_raise_cls("RuntimeError", "implicit argument passing of super from method defined by define_method() is "
                                  "not supported. Specify all arguments explicitly.");
+  if (forward && f->method->def) {
+    const FxFrame *mf = fx_method_frame(f);   /* a super in a block reads the method's parameters */
+    const pm_parameters_node_t *ps = f->method->def->parameters;
+    const FxShape *sh = ps ? fx_shape_of(ps, &f->method->def->locals) : NULL;
+    if (!sh || fx_super_flat(mf, sh)) return fx_super_values(f, n, bnode, mf, sh, lit, holder);
+  }
+  FX_ARGS_DYN(f, forward ? NULL : args, dyn, argc, argv, kw, ok);
+  if (!ok) return sp_box_nil();
+  const void *flagged = kw_flagged;   /* (a block argument can run other calls) */
   if (forward) {
     argc_spread = sp_PolyArray_new();
     fx_flagged_kw = NULL;
@@ -4234,15 +4337,14 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
      reads the s that the argument wrote */
   const FxBlock *blk = bnode ? fx_make_block(f, bnode, lit, holder) : f->block;
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-  L.kwhash = kw;
-  fx_flagged_kw = flagged;
+  return fx_super_to(f, n, bnode, argc, argv, kw, flagged, NULL, blk);
+}
+
+/* A super with no method of the program above: the builtin one of the name. at is set for an undef. */
+static sp_RbVal fx_super_builtin(FxFrame *f, const pm_node_t *n, const pm_node_t *bnode, const FxEntry *at, int argc,
+                                 sp_RbVal *argv, const void *kw, const void *flagged, const FxBlock *blk) {
   const FxMethod *m = f->method;
-  /* a class value: the entries of its singleton class, which go on with
-     those of Class or Module */
-  FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
-  const FxEntry *at = NULL;
-  FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
-  if (s) return fx_invoke_at(s, at, f->self, argc, argv, blk);
+  const FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
   /* an undef at the entry at: no method after it answers, a builtin one
      neither */
   if (at) {

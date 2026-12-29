@@ -2354,7 +2354,7 @@ static const FxEntry *fx_super_start(const FxClass *c, const FxMethod *m, const 
    two times, each time with the next entries after it. From a method of a
    refinement, super starts at the refined class itself. *found is the
    entry of the answer. */
-static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+static FxMethod *fx_find_super_walk(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
   const FxEntry *e = fx_super_start(c, m, at, gen);
   /* under the name the method was written with: an alias and a copy of
@@ -2381,6 +2381,33 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
     if (c->attached && !fx_entry_meta(e) && fx_builtin_class_has(e->mod, name)) return NULL;
   }
   return NULL;
+}
+
+/* The same, kept for the class, the method and the entry. An entry that is younger than the call (gen) is not seen by
+   it, so an answer serves the calls that are as young as the youngest entry of c. */
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                                   const FxEntry **found) {
+  static struct {
+    uint64_t uid;
+    const FxMethod *m;
+    const FxEntry *at, *found;
+    FxMethod *s;
+    unsigned gen, born;
+  } kept[512];
+  __typeof__(kept[0]) *k = &kept[(c->uid * 2654435769u >> 7 ^ (uintptr_t)m >> 5 ^ (uintptr_t)at >> 6) & 511];
+  if (SP_LIKELY(k->gen == fx_lookup_gen && k->uid == c->uid && k->m == m && k->at == at && gen >= k->born)) {
+    if (k->found) *found = k->found;
+    return k->s;
+  }
+  unsigned born = 0;
+  for (const FxEntry *e = c->chain; e; e = fx_entry_up(e))
+    if (e->born > born) born = e->born;
+  const FxEntry *f = NULL;
+  FxMethod *s = fx_find_super_walk(c, m, at, gen, &f);
+  if (f) *found = f;
+  if (gen < born) return s;
+  *k = (__typeof__(*k)){ .uid = c->uid, .m = m, .at = at, .found = f, .s = s, .gen = fx_lookup_gen, .born = born };
+  return s;
 }
 
 static int fx_is_a(sp_RbVal v, const FxClass *k) {

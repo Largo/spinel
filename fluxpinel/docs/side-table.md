@@ -193,6 +193,11 @@ when only the larger defs were dropped, and 1000 MB before that.
   any other callee, the values become a Hash (`fx_kw_box`) and the general
   path takes the call and raises the errors.
 
+- The node of a super uses the same records: `super(a, k: x)` keeps the
+  forms of its arguments in `FxSide.call` and the map with the node of the
+  keywords; a super with no arguments passes the parameters on one by one
+  and keeps the map in `FxSide.kw` of the super itself.
+
 ### 3.2 Instance variables (`FxIvarCache`)
 
 - A node of `@x` keeps the class id and the slot of its last access. This
