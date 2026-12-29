@@ -15,13 +15,10 @@
    asked for the allocation -- captured here, symbolised only at dump time, so
    nothing allocates on the counted path. execinfo is optional; without it the
    report stays per-type. */
-#if defined(__has_include)
-#  if __has_include(<execinfo.h>)
-#    include <execinfo.h>
-#    define SP_ALLOC_SITE_AVAILABLE 1
-#  endif
-#endif
-#ifndef SP_ALLOC_SITE_AVAILABLE
+#include "sp_execinfo.h"
+#ifdef HAVE_EXECINFO_H
+#  define SP_ALLOC_SITE_AVAILABLE 1
+#else
 #  define SP_ALLOC_SITE_AVAILABLE 0
 #endif
 
@@ -36,6 +33,10 @@ int sp_gc_obj_budget_fixed = 0;
    that survived a collection. 0, the default, leaves it at twice the
    survivors. Scaled by the worker pool as the floor is. */
 static size_t sp_gc_headroom = 0;
+/* SPINEL_GC_GROWTH_PCT: what the adaptive threshold adds to the bytes that
+   survived a collection, as a percentage of them. 100, the default, is the
+   doubling. Unitless, so not scaled by the worker pool. */
+static size_t sp_gc_growth_pct = 100;
 
 const char sp_str_empty_data[] = "\xff";
 /* nil.to_s, true.to_s and false.to_s answer FROZEN Strings in CRuby: a
@@ -128,6 +129,9 @@ void sp_alloc_floors_from_env(void) {
   { const char *h = getenv("SPINEL_GC_HEADROOM_KB");
     long v = (h && *h) ? atol(h) : 0;
     sp_gc_headroom = v > 0 ? (size_t)v * 1024 : 0; }
+  { const char *g = getenv("SPINEL_GC_GROWTH_PCT");
+    long v = (g && *g) ? atol(g) : 0;
+    sp_gc_growth_pct = v > 0 ? (size_t)v : 100; }
   /* Level 2 overrides either floor and the allocator's one-shot check. */
   { const char *st = getenv("SPINEL_GC_STRESS");
     if (st && atoi(st) >= 2) {
@@ -319,7 +323,19 @@ void sp_gc_retune_object(size_t before) {
      count that had itself wrapped. */
   size_t freed = before > live ? before - live : 0;
 
-  size_t next = sp_gc_sat_mul(freed < before / 4 ? before : live, 2);
+  /* The survivors plus SPINEL_GC_GROWTH_PCT of them (twice them by default).
+     A sweep that freed little (a minor cycle that found the old generation
+     full of garbage) counts from the bytes before it. "Little" is less than
+     half of what the factor lets pile up: at the doubling half the heap is
+     garbage when the trigger fires, so a quarter; at 25% a fifth is, so a
+     tenth. (A fixed quarter would call every sweep at 25% unproductive and
+     ratchet the threshold by the factor on each one.) */
+  size_t pct = sp_gc_growth_pct;
+  size_t little = pct == 100 ? before / 4 : before / (100 + pct) * pct / 2;
+  size_t base = freed < little ? before : live;
+  size_t next = pct == 100 ? sp_gc_sat_mul(base, 2)
+              : base + sp_gc_sat_mul(base / 100, pct) + base % 100 * pct / 100;
+  if (next < base) next = (size_t)-1;   /* (saturate, as sp_gc_sat_mul does) */
   /* What a minor cycle calls live holds the garbage it promoted, which only a
      full cycle finds, and doubling that count let the heap run to six times
      the live set (threaded_render: 70 MB live, the next cycle at 420). So the
@@ -462,6 +478,9 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
    the one an allocation would have run, if it is still due */
 void sp_gc_poll_collect(void) {
 #ifndef SP_GC_NONE
+  /* at the end of the stack it is left to the next allocation: an overflow in
+     the collection would leave the world stopped */
+  if (SP_EXPECT(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn(), 0)) return;
 #ifdef SP_THREADS
   if (sp_gc_collection_wanted()) sp_stw_collect();
 #else
@@ -470,7 +489,9 @@ void sp_gc_poll_collect(void) {
 #endif
 }
 
+#ifndef SP_TLS_GROUP
 SP_TLS struct sp_str_lcache_entry sp_str_lcache[SP_STR_LCACHE_SIZE];
+#endif
 #ifdef SP_THREADS
 uintptr_t sp_str_fe_mut_epoch = 0;
 #endif
@@ -490,8 +511,10 @@ void sp_str_lcache_clear(void) {
    what it recycles it can hand back to itself with no atomics at all; the
    sweeper threads and the barrier helpers recycle into their own, which
    the cap bounds. The cap is per thread for the same reason. */
+#ifndef SP_TLS_GROUP
 SP_TLS sp_gc_hdr *sp_polyarr_pool_head = NULL;
 SP_TLS long sp_polyarr_pool_count = 0;
+#endif
 /* The cap is per thread, so threaded it is a fraction of what the one
    process-wide pool held (up to 64k, which a tree benchmark churning tens
    of thousands of arrays a cycle leaned on): 8k a worker bounds thirty
@@ -520,6 +543,25 @@ void sp_PolyArray_pool_recycle(sp_gc_hdr *h) {
   SP_GC_NEXT(h) = sp_polyarr_pool_head;
   sp_polyarr_pool_head = h;
   sp_polyarr_pool_count++;
+}
+
+static SP_TLS int sp_alloc_site_skip = 0;   /* frames between the allocator and the code that asked (sp_alloc_site_now) */
+/* The class pools' fallback path (sp_pool, sp_alloc.h), compiled once rather
+   than in every class's constructor. The first allocation of a program may
+   come here with the slab still undecided, which sp_gc_alloc settles. */
+void *sp_pool_new_fresh(sp_pool *q, size_t sz, void (*scn)(void *)) {
+  if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_site_skip = 1;
+  void *p = sp_gc_alloc(sz, NULL, scn);
+  if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_site_skip = 0;
+  sp_gc_hdr *h = (sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr));
+  h->recycle = q->recycle; h->pooled = 1;
+  sp_slab_set_fin(h);
+  return p;
+}
+void *sp_pool_new(sp_pool *q, size_t sz, void (*scn)(void *)) { return sp_pool_new_inline(q, sz, scn); }
+void sp_pool_push(sp_pool *q, sp_gc_hdr *h) { sp_pool_push_inline(q, h); }
+void *sp_pool_new_at(const sp_pool_ref *r) {
+  return sp_slab_on > 0 ? sp_gc_alloc_sized(r->size, r->scan) : sp_pool_new_inline(r->pool, r->size, r->scan);
 }
 
 /* Non-inline sp_str_alloc, for a TU that cannot include sp_alloc.h.
@@ -663,7 +705,7 @@ typedef struct { void *key; void *site; unsigned long long count, bytes; } sp_Al
 #ifndef SP_ALLOC_STATS
 #define SP_ALLOC_STATS 8192
 #endif
-static sp_AllocStat sp_alloc_stats[SP_ALLOC_STATS];
+static SP_BIG_BSS sp_AllocStat sp_alloc_stats[SP_ALLOC_STATS];
 /* Type names live in their own table: one entry per scan fn, independent of
    how many sites allocate it. */
 typedef struct { void *key; const char *name; } sp_AllocName;
@@ -699,14 +741,15 @@ static sp_AllocStat *sp_alloc_stat_slot(void *key, void *site) {
 }
 /* The frame that asked for this allocation: skip this helper, the counter and
    the allocator itself. */
-static void *sp_alloc_site_now(void) {
+static inline SP_ALWAYS_INLINE void *sp_alloc_site_now(void) {
 #if SP_ALLOC_SITE_AVAILABLE
   if (!sp_alloc_sites_on) return NULL;
-  /* frame 0 is this counter (sp_alloc_site_now inlines into it), frame 1 the
-     allocator, frame 2 the code that asked -- which is what we want. */
+  /* frame 0 is this counter (sp_alloc_site_now is inlined into it), frame 1 the
+     allocator, frame 2 the code that asked -- which is what we want -- or
+     sp_pool_new_fresh, which that code reached by a tail call. */
   void *fr[4];
-  int n = backtrace(fr, 4);
-  return n >= 3 ? fr[2] : (n > 0 ? fr[n - 1] : NULL);
+  int n = backtrace(fr, 4), at = 2 + sp_alloc_site_skip;
+  return n > at ? fr[at] : (n > 0 ? fr[n - 1] : NULL);
 #else
   return NULL;
 #endif

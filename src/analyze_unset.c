@@ -147,6 +147,7 @@ static struct {
   const NodeTable *par_nt, *nt;
   unsigned par_ver, ver;
   unsigned long par_edits, edits;
+  int par_probe, in_probe;
   int par_count, count, par_full;
   int *par;
   DUPos dp;
@@ -273,9 +274,10 @@ static int du_stmt_index(const NodeTable *nt, const int *par, DUPos *dp, int p, 
    the walk down (full). */
 static void du_ensure_par(const NodeTable *nt, int full) {
   unsigned pver = nt->version - nt->str_swap_ver;
-  unsigned long pedits = nt->edits - nt->int_edits;
+  int in_probe = an_nt_in_probe();
+  unsigned long pedits = (in_probe ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
   if (g_du.par && g_du.par_nt == nt && g_du.par_ver == pver &&
-      g_du.par_edits == pedits && g_du.par_count == nt->count && (!full || g_du.par_full))
+      g_du.par_edits == pedits && g_du.par_probe == in_probe && g_du.par_count == nt->count && (!full || g_du.par_full))
     return;
   free(g_du.par); free(g_du.dp.pos); free(g_du.dp.done);
   g_du.par = full ? NULL : sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
@@ -285,7 +287,8 @@ static void du_ensure_par(const NodeTable *nt, int full) {
   g_du.dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   g_du.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int k = 0; k < nt->count; k++) g_du.dp.pos[k] = -1;
-  g_du.par_nt = nt; g_du.par_ver = pver; g_du.par_edits = pedits; g_du.par_count = nt->count;
+  g_du.par_nt = nt; g_du.par_ver = pver; g_du.par_edits = pedits;
+  g_du.par_probe = in_probe; g_du.par_count = nt->count;
 }
 int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
   const NodeTable *nt = c->nt;
@@ -295,8 +298,10 @@ int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
   int can_cache_ans = 0;
   unsigned ag = 0;
   if (use_memo) {
+    int in_probe = an_nt_in_probe();
+    unsigned long nedits = in_probe ? nt->edits : an_nt_net_edits(nt);
     if (g_du.c != c || g_du.nt != nt || g_du.ver != nt->version ||
-        g_du.edits != nt->edits || g_du.count != nt->count) {
+        g_du.edits != nedits || g_du.in_probe != in_probe || g_du.count != nt->count) {
       du_memo_clear();
       if (nt->count > g_du.ans_cap) {
         free(g_du.ans);
@@ -308,7 +313,7 @@ int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
         memset(g_du.ans, 0, (size_t)nt->count);
       }
       g_du.c = c; g_du.nt = nt; g_du.ver = nt->version;
-      g_du.edits = nt->edits; g_du.count = nt->count;
+      g_du.edits = nedits; g_du.in_probe = in_probe; g_du.count = nt->count;
       g_du.ans_gen++;
     }
     const char *rn = nt_str(nt, rd, "name");
@@ -345,19 +350,26 @@ int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
           nt_ref(nt, pat, "predicate") == below) { res = 0; break; }
     }
     if (pk == NK_StatementsNode) {
-      int bn = 0; nt_arr(nt, p, "body", &bn);
+      int bn = 0;
+      const int *b = nt_arr(nt, p, "body", &bn);
+      int at = du_stmt_index(nt, g_du.par, dp, p, cur), near = 0;
+      /* (a copy's locals are written just ahead of their reads, in a list that may hold a thousand copies) */
+      for (int i = at - 1; i >= 0 && i >= at - 8 && !near; i--) near = du_writes(c, b[i], nm, 0);
+      if (near) { res = 0; break; }
       int first = du_first_write(c, p, nm, use_memo);
       /* the read inside or before that write's own statement is not covered */
-      int at = du_stmt_index(nt, g_du.par, dp, p, cur);
       if (at >= 0 && at <= first) first = -1;
       if (first >= 0 && first < bn) { res = 0; break; }   /* a write ahead of the read's statement */
     }
     below = cur;
     cur = p;
   }
+  int end_probe = an_nt_in_probe();
   if (use_memo && !g_du_used_cplan_cur && g_du.ans_gen == ag &&
       can_cache_ans && g_du.ans && rd < g_du.ans_cap &&
-      g_du.ver == nt->version && g_du.edits == nt->edits && g_du.count == nt->count)
+      g_du.ver == nt->version && g_du.in_probe == end_probe &&
+      g_du.edits == (end_probe ? nt->edits : an_nt_net_edits(nt)) &&
+      g_du.count == nt->count)
     g_du.ans[rd] = (unsigned char)(res + 1);
   return res;
 }

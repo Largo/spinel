@@ -216,6 +216,7 @@ int ctor_site_on_cycle(Compiler *c, int id, int initm) {
 
 static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *class_recv,
                                int *have_rt, TyKind *rt_out);
+static int a_self_call_override_takes_block(Compiler *c, int id, const char *name, int mi);
 
 /* A merge block handed to the runtime sees every source, including
    the values it stored at earlier conflicts. */
@@ -295,8 +296,11 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
         tmi = a_block_call_target(c, nid, 0, &cls, NULL, &have_rt, &rt);
         if (have_rt && rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
       }
-      /* (a method of Object's runs in its proc form, a_call_lifts_block) */
-      if (tmi < 0 && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
+      /* (a method of Object's runs in its proc form, a_call_lifts_block; `class A < Object` finds it on A's own chain) */
+      if ((tmi < 0 || (c->scopes[tmi].class_id >= 0 && c->scopes[tmi].class_id == comp_core_class(c, CORE_OBJECT) &&
+                       c->scopes[mi].class_id != c->scopes[tmi].class_id)) && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
+      /* (a top-level def a subclass of self's overrides takes it as a proc) */
+      if (tmi >= 0 && recv < 0 && c->scopes[tmi].class_id < 0 && a_self_call_override_takes_block(c, nid, tn, tmi)) { lifted = 1; break; }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
       if (!c->scopes[tmi].blk_param) continue;
@@ -517,6 +521,40 @@ int an_object_method_reached(Compiler *c, int id, const char *name) {
   return mi >= 0 && c->scopes[mi].class_id == oc ? mi : -1;
 }
 
+/* Does bare call id, whose method is mi, hand its block to an override?
+   self may be an instance of a subclass whose override of the method
+   takes the block (a Phlex component's view_template): the call then
+   dispatches on the runtime class and the block becomes a real proc,
+   which needs cells for what it captures even when the method resolved
+   here ignores its block (#5381). A spurious cell is only a missed
+   optimization. */
+static int a_self_call_override_takes_block(Compiler *c, int id, const char *name, int mi) {
+  Scope *sself = comp_scope_of(c, id);
+  if (!sself || sself->class_id < 0 || sself->is_cmethod) return 0;
+  int nr = -1;
+  const int *resp = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nr) : NULL;
+  if (nr >= 0) {
+    for (int i = 0; i < nr; i++) {
+      int k = resp[2 * i];
+      if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
+      int mk = call_target(c, id, k, name, 0, NULL);
+      if (mk >= 0 && mk != mi && (a_scope_takes_block(&c->scopes[mk]) || (mi >= 0 && c->scopes[mi].class_id < 0))) return 1;
+    }
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && oc != sself->class_id && is_descendant(c, oc, sself->class_id)) {
+      int mk = call_target(c, id, oc, name, 0, NULL);
+      if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
+    }
+    return 0;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
+    int mk = call_target(c, id, k, name, 0, NULL);
+    if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
+  }
+  return 0;
+}
+
 int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -552,6 +590,16 @@ int a_call_lifts_block(Compiler *c, int id) {
     if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && (rt == TY_CLASS || rt == TY_POLY) &&
         cls_fact_may_be_builtin_class(c, recv)) return 1;
   }
+  /* a builtin's name a class below the receiver's overrides is the boxed
+     dispatch's (cplan_sub_over_builtin), its block one proc for every arm.
+     (Once the analysis is over, a pure read: the dispatch asks here with the receiver viewed boxed. Until then the
+     answer the inference keeps, so that a chain of block calls is not read again from its start at each link.) */
+  if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && an_user_defines_or_reads(c, name)) {
+    if (g_scopes_settled) an_pure_read_begin();
+    int over = cplan_sub_over_builtin_rt(c, id, infer_type(c, recv));
+    if (g_scopes_settled) an_pure_read_end();
+    if (over) return 1;
+  }
   if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */
@@ -580,37 +628,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   /* (an object whose class has none runs Object's or Kernel's method) */
   if (mi < 0 && recv >= 0 && have_rt && ty_is_object(cached_rt)) mi = a_block_call_target(c, id, 1, &cls, &class_recv, &have_rt, &cached_rt);
   if (recv < 0) {
-    /* self may be an instance of a subclass whose override of the method
-       takes the block (a Phlex component's view_template): the call then
-       dispatches on the runtime class and the block becomes a real proc,
-       which needs cells for what it captures even when the method resolved
-       here ignores its block (#5381). A spurious cell is only a missed
-       optimization. */
-    Scope *sself = comp_scope_of(c, id);
-    if (sself && sself->class_id >= 0 && !sself->is_cmethod) {
-      int nr = -1;
-      const int *resp = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nr) : NULL;
-      if (nr >= 0) {
-        for (int i = 0; i < nr; i++) {
-          int k = resp[2 * i];
-          if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
-          int mk = call_target(c, id, k, name, 0, NULL);
-          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
-        }
-        int oc = comp_core_class(c, CORE_OBJECT);
-        if (oc >= 0 && oc != sself->class_id && is_descendant(c, oc, sself->class_id)) {
-          int mk = call_target(c, id, oc, name, 0, NULL);
-          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
-        }
-      }
-      else {
-        for (int k = 0; k < c->nclasses; k++) {
-          if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
-          int mk = call_target(c, id, k, name, 0, NULL);
-          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
-        }
-      }
-    }
+    if (a_self_call_override_takes_block(c, id, name, mi)) return 1;
   }
   else {
     /* A constant that names no class is an ordinary VALUE (`CONFIG.each { }`),
@@ -687,6 +705,11 @@ int a_call_lifts_block(Compiler *c, int id) {
           if (npc > 0) return 1;
         }
         int prearm = bn2 == 0 && poly_blk_prearm_name(name);
+        /* ...and with no program method of the name, a walk no earlier pass spliced (the receiver may be an
+           object of a program class) hands its block to the run time as a proc (emit_enum_proc_call) */
+        if (prearm && !nt_safe_nav(nt, id) &&
+            (sp_streq(name, "max_by") || sp_streq(name, "min_by") || sp_streq(name, "find_index") || sp_streq(name, "count")))
+          return 1;
         int nim = -1;
         const int *rim = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nim) : NULL;
         if (nim >= 0) {
@@ -884,6 +907,26 @@ int an_program_names_path_exc(Compiler *c) {
   memo_nt = nt; memo_n = nt->count;
   return memo;
 }
+/* Can the program tell that a boxed Enumerator's walk was left open? Only by an `ensure` that a
+   generator's body runs, so it takes one and something that makes a generator. */
+int an_program_sees_close(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  int ens = 0, gen = an_calls_named_first(c, "to_enum") >= 0 || an_calls_named_first(c, "enum_for") >= 0;
+  for (int id = 0; id < nt->count && !(ens && gen); id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_EnsureNode) ens = 1;
+    else if (nt_is_const_ref_kind(k)) {
+      const char *nm = key_name(c, id);
+      if (nm && sp_streq(nm, "Enumerator")) gen = 1;
+    }
+  }
+  memo = ens && gen;
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 int an_program_makes_dir(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = -1, memo = 0;
@@ -936,7 +979,8 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
                                        "sort_by", "index", "find_index", "rindex", "find", "detect",
                                        "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
-                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk", NULL };
+                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk",
+                                       "take_while", "drop_while", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
@@ -955,8 +999,8 @@ int an_program_makes_collector_enum(Compiler *c) {
     if (!send_copy && (sblk >= 0 || nt_int(nt, id, "dyn_arm", 0))) continue;
     if (send_copy && sblk >= 0 && !fwd_blk) continue;
     int argc = 0; call_args(nt, id, &argc);
-    /* (gsub and gsub! take their pattern) */
-    if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!"))) { memo = 1; break; }
+    /* (gsub and gsub! take their pattern, find its ifnone) */
+    if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!") || sp_streq(nm, "find") || sp_streq(nm, "detect"))) { memo = 1; break; }
     /* (a call of an Enumerable method builtins/ defines is renamed to its
        copy, `__enum_flat_map__0(recv)`, which takes the receiver first) */
     char base[64];
@@ -968,7 +1012,7 @@ int an_program_makes_collector_enum(Compiler *c) {
       nm = base; argc--;
     }
     /* (each_with_object takes its memo) */
-    if (nm && argc == 1 && sp_streq(nm, "each_with_object")) { memo = 1; break; }
+    if (nm && argc == 1 && (sp_streq(nm, "each_with_object") || sp_streq(nm, "find"))) { memo = 1; break; }
     if (argc) continue;
     if (an_blockless_bang_enum_name(nm)) { memo = 1; break; }
     for (int i = 0; nm && names[i]; i++)
@@ -1080,6 +1124,15 @@ const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   if (cut) *cut = 0;
   return o[0] ? o : name;
 }
+/* The Enumerator that `e.each { }` on receiver recv walks: the one behind the to_a hop (enum_each_wrap), or recv itself
+   where it is a Ruby-written builtin's own receiver (`__self`), whose type settled on an Enumerator after the pass that
+   makes the hop; -1 for none */
+int an_enum_each_source(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap")) return nt_ref(nt, recv, "receiver");
+  return nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF) &&
+         infer_type(c, recv) == TY_ENUMERATOR ? recv : -1;
+}
 /* A collector reads the result of its each block. Enumerable's internal
    walks normally only consume elements, but each_with_object passes the
    user's block result back to each and returns the memo separately. */
@@ -1141,8 +1194,8 @@ int an_block_in_collector_arm(Compiler *c, int id) {
   if (!an_each_collector_arm(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (infer_type(c, recv) == TY_POLY) return 1;
-  return nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
-         nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
+  int er = an_enum_each_source(c, recv);
+  return er >= 0 && infer_type(c, er) == TY_ENUMERATOR;
 }
 
 /* Does Ruby throw away every value the literal block of call id answers:
@@ -1299,35 +1352,21 @@ int an_mark_kept_blocks(Compiler *c) {
    A yield whose value is discarded -- a bare `yield` statement -- says nothing
    about the return, and typing on it made `walk` answer Integer where it
    answers nil, and a body ending in a String emit `return char *` from a
-   function typed sp_int (#4145). */
-static int a_subtree_has_yield(const NodeTable *nt, int id, int depth) {
-  if (id < 0 || id >= nt->count || depth > 200) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_YieldNode) return 1;
-  /* a nested block or lambda has its own yield target */
-  if (nt_is_block_kind(k)) return 0;
-  for (int i = 0, _nr = nt_num_refs(nt, id); i < _nr; i++)
-    if (a_subtree_has_yield(nt, nt_ref_at(nt, id, i), depth + 1)) return 1;
-  for (int i = 0, _na = nt_num_arrs(nt, id); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, id, i, &_an);
-    for (int j = 0; j < _an; j++)
-      if (a_subtree_has_yield(nt, _ids[j], depth + 1)) return 1;
-  }
-  return 0;
-}
-
+   function typed sp_int (#4145). A yield in a block
+   the value's call takes (`1.then { yield }`) is left out: the call answers
+   what it answers, and the return follows the body (lowered_ret_open). */
 int a_scope_returns_a_yield(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   /* an explicit `return yield ...` anywhere in the body */
   NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
     if (id >= c->node_cap || c->nscope[id] != mi) continue;
-    if (a_subtree_has_yield(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
+    if (nt_subtree_yields(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
   }
   /* the body's tail, which is the value a method without `return` answers */
   if (m->body >= 0) {
     int bn = 0; const int *bb = nt_arr(nt, m->body, "body", &bn);
-    if (bb && bn > 0 && a_subtree_has_yield(nt, bb[bn - 1], 0)) return 1;
+    if (bb && bn > 0 && nt_subtree_yields(nt, bb[bn - 1], 0)) return 1;
   }
   return 0;
 }
@@ -1422,10 +1461,6 @@ static NtWalkAction mc_body_collect(const NodeTable *nt, int id, int depth, void
   s->v[s->n++] = id;
   return NT_WALK_CONTINUE;
 }
-static int mc_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* Does the body rooted at `root` hold node `target` (nt_subtree_contains)? `bidx` maps a root to its entry in
    `bodies` (-1: not walked yet), for the `nroots` roots the table had. */
 static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx, int nroots,
@@ -1437,7 +1472,7 @@ static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx
     McBody *nb = &(*bodies)[*nbodies];
     memset(nb, 0, sizeof *nb);
     nt_walk_preorder(nt, root, mc_body_collect, nb);
-    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), mc_int_cmp);
+    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), sp_int_cmp);
     bidx[root] = (*nbodies)++;
   }
   const McBody *b = &(*bodies)[bidx[root]];

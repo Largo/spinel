@@ -375,7 +375,9 @@ typedef struct { sp_static_gc_hdr guard; sp_Fiber root; } sp_root_fiber_box;
 _Static_assert(offsetof(sp_root_fiber_box, root) == sizeof(sp_gc_hdr), "padding before the root fiber");
 static SP_TLS sp_root_fiber_box sp_fiber_root_box = { .guard = SP_STATIC_GC_HDR_INIT };
 #define sp_fiber_root (sp_fiber_root_box.root)
-#ifdef SP_THREADS
+#if defined(SP_TLS_GROUP)
+/* sp_fiber_current is a member of sp_tls_group (sp_types.h) */
+#elif defined(SP_THREADS)
 SP_TLS sp_Fiber *sp_fiber_current = NULL;              /* set by sp_fiber_worker_init */
 #else
 SP_TLS sp_Fiber *sp_fiber_current = &sp_fiber_root;    /* extern: read by the generated TU */
@@ -550,7 +552,25 @@ static int sp_fiber_null_fault_here(int sig, siginfo_t *si, void *uctx) {
   uintptr_t pc = sp_fiber_fault_pc(uctx);
   return pc >= sp_fiber_text_lo && pc < sp_fiber_text_hi && !(pc >= sp_fiber_ext_lo && pc < sp_fiber_ext_hi);
 }
+/* A SIGSEGV or SIGBUS a process sent (kill(1), Process.kill, sigqueue), as
+   si_code says on Linux and the BSDs: no fault, neither a stack overflow nor
+   a call on nil, whatever si_addr holds. macOS gives a sent SIGSEGV a fault's
+   code (SEGV_ACCERR); the handler's last resort below ends it there. */
+static int sp_fiber_sig_sent(const siginfo_t *si) {
+  if (!si) return 0;
+#ifdef SI_USER
+  if (si->si_code == SI_USER) return 1;
+#endif
+#ifdef SI_QUEUE
+  if (si->si_code == SI_QUEUE) return 1;
+#endif
+#ifdef SI_TKILL
+  if (si->si_code == SI_TKILL) return 1;
+#endif
+  return 0;
+}
 static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
+  if (sp_fiber_sig_sent(si)) { signal(sig, SIG_DFL); raise(sig); return; }
   sp_Fiber *f = sp_fiber_current;
   char *a = si ? (char *)si->si_addr : NULL;
   /* The thread's own stack ran past its end: the fault lands in the OS guard
@@ -614,7 +634,12 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
                          "whose frames are far larger than -O2's); SPINEL_FIBER_STACK=<bytes> in the environment gives it more\n");
   }
   if (sp_fiber_fault_chain) { sp_fiber_fault_chain(sig); return; }   /* the verifier's report */
+  /* The default disposition, raised: a fault's instruction would fault
+     again when this returns, but a sent signal would not, and the process
+     went on running. Blocked while this runs, the signal ends the process
+     as it returns, in the context it interrupted. */
   signal(sig, SIG_DFL);
+  raise(sig);
 }
 #endif
 void (*sp_stack_overflow_raise_fn)(void) = 0;
@@ -623,8 +648,11 @@ void (*sp_sig_null_raise_fn)(void) = 0;   /* (see sp_fiber_null_fault_here) */
    sp_fiber_ext_end, sp_fiber_text_end), each set by its own object's
    constructor: 0 for one the link left out (lib/textmark/) */
 uintptr_t sp_fiber_text_marks[3];
+#ifndef SP_TLS_GROUP
 SP_TLS char *sp_thread_stack_lo = 0;
 SP_TLS char *sp_thread_stack_hi = 0;
+#endif
+SP_TLS size_t sp_thread_stack_margin = 0;
 
 /* The running thread's stack bounds. A fault just below the low end is this
    stack growing past it -- the OS puts its own guard page there, which is
@@ -701,6 +729,7 @@ static void sp_thread_stack_bounds(char *here) {
 static SP_TLS int sp_fiber_fault_armed = 0;
 /* this thread's sigaltstack buffer; external, so the store is not optimized away */
 SP_TLS void *sp_fiber_altstack;
+#define SP_ALTSTACK_SIZE ((size_t)64 * 1024)
 extern int (*sp_stack_headroom_low_fn)(void);   /* lib/sp_slab.c */
 extern void (*sp_stack_too_deep_fn)(void);
 extern void sp_stack_too_deep(void);            /* lib/sp_exc.c */
@@ -720,7 +749,7 @@ static void sp_fiber_fault_arm(void) {
   /* the alternate stack is per OS thread; workers live as long as the process.
      Its only other reference is the kernel's, so it is kept here too: a leak
      checker (valgrind) reported the buffer as definitely lost. */
-  size_t asz = 64 * 1024;
+  size_t asz = SP_ALTSTACK_SIZE;
   void *as = malloc(asz);
   sp_fiber_altstack = as;
   if (as) { stack_t ss; ss.ss_sp = as; ss.ss_size = asz; ss.ss_flags = 0; sigaltstack(&ss, NULL); }
@@ -762,8 +791,8 @@ void sp_stack_guard_init(void) { sp_fiber_fault_arm(); }
    take malloc and start a collection, ask this first and raise the
    SystemStackError themselves, from a frame of their own, with the margin
    for malloc and for the collector's frames (sp_slab.c, sp_alloc.c). */
-int sp_stack_headroom_low(void) {
-  char here;
+static int sp_stack_left_under(size_t want, size_t over) {   /* want 0: the margin */
+  char *here = (char *)__builtin_frame_address(0);   /* (a local can lie below the last word written) */
   sp_Fiber *f = sp_fiber_current;
   char *lo, *hi;
   size_t margin = SP_STACK_MARGIN;
@@ -774,14 +803,36 @@ int sp_stack_headroom_low(void) {
   } else if (sp_thread_stack_lo && sp_thread_stack_hi) {
     lo = sp_thread_stack_lo;
     hi = sp_thread_stack_hi;
+    if (sp_thread_stack_margin) margin = sp_thread_stack_margin;
   } else {
     return 0;
   }
   /* a frame outside the stack these bounds are of runs on another one (a
      host's thread calling into a C extension, where the bounds are the
      thread that armed the handler's): nothing is known of its room */
-  if (&here < lo || &here >= hi) return 0;
-  return (size_t)(&here - lo) < margin;
+  if (here < lo || here >= hi) return 0;
+  return (size_t)(here - lo) < (want ? want : margin) + over;
+}
+int sp_stack_headroom_low(void) { return sp_stack_left_under(0, 0); }
+int sp_stack_short(size_t n) { return sp_stack_left_under(n, 0); }
+int sp_stack_lacks(size_t frames) { return sp_stack_left_under(0, frames); }
+void sp_stack_ask(size_t frames) { if (sp_stack_lacks(frames)) sp_stack_too_deep(); }
+
+/* Run fn on this thread's alternate signal stack: what a release still has to
+   do where its own stack is too short for it. fn neither raises, parks nor
+   collects. It takes the lower half, since a signal's handler starts at the
+   top where the kernel does not see that the stack is in use. */
+static SP_TLS struct { sp_fiber_ctx back, ctx; void (*fn)(void *); void *arg; } sp_spare;
+static void sp_spare_entry(void) {
+  SP_CTX_ENTERED();
+  sp_spare.fn(sp_spare.arg);
+  sp_ctx_swap(&sp_spare.ctx, &sp_spare.back);
+}
+SP_NOINLINE void sp_on_spare_stack(void (*fn)(void *), void *arg) {
+  if (!sp_fiber_altstack) { fn(arg); return; }
+  sp_spare.fn = fn; sp_spare.arg = arg;
+  sp_ctx_make(&sp_spare.ctx, sp_fiber_altstack, SP_ALTSTACK_SIZE / 2, sp_spare_entry);
+  sp_ctx_swap(&sp_spare.back, &sp_spare.ctx);
 }
 
 /* ---- the stack the program body runs on -------------------------------
@@ -1488,6 +1539,8 @@ static int sp_inj_is_a(int kind, const char *cls, void *obj, const char *err) {
 int sp_fiber_pending_interrupt(const char *err) {
   sp_Fiber *s = sp_fiber_inj_slot(sp_fiber_current);
   if (!s || !SP_INJECT_PEEK(s)) return 0;
+  /* (the classes are matched with the slot held) */
+  if (err && sp_stack_headroom_low()) sp_stack_too_deep();
   int kind = sp_fiber_inject_lock(s), ans = 0;
   if (kind == 2 || kind == 3) {
     ans = sp_inj_is_a(kind, s->inj_cls, s->inj_obj, err);

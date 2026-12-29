@@ -45,9 +45,21 @@ cd "$ROOT" || exit 2
 # emitted.
 # root_conv_arm_method: the roots' conversion method (top-level or Object's) an implicit-conversion bridge's arm calls
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
+# root_conv_class_arm: the same for the #to_int and #to_path bridges' class arms, a top-level def under a condition among them
 # cls_names_itself: whether a class answers a class method `name` of its own, which the runtime's NoMethodError text
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
+# comp_proc_method_redefined: whether the program's own `call`, `[]` or `===` answers on a Proc, a survey the passes and emitters ask
+# ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
+# cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
+# every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
+# desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
+# respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
+# conversion bridges' switch, which no call names.
+# class_eq_arm_scope: the scope of a class's own class method `==`, one arm of the boxed class-value equality
+# switch (sp_class_eq_dispatch), asked once for every class of the program with no call behind it; no call names the
+# class's `==`.
 FUNCS="
+src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
@@ -69,6 +81,7 @@ src/analyze.c:struct_iter_written
 src/analyze.c:synth_to_enum_generators
 src/analyze.c:bsu_own_method
 src/analyze.c:desugar_builtin_method_obj
+src/analyze.c:bam_desugar_receiverless
 src/analyze.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
@@ -82,6 +95,7 @@ src/analyze_pass.c:boxed_store_hash_subclass_evidence
 src/analyze_pass.c:propagate_prep_params
 src/codegen.c:class_has_user_binop
 src/codegen.c:class_gen_valeq
+src/codegen.c:class_eq_arm_scope
 src/codegen.c:emit_obj_cmp_dispatch
 src/codegen.c:emit_class_cmp_user_dispatch
 src/codegen.c:prepare_obj_cmp_dispatch
@@ -117,7 +131,7 @@ src/analyze.c:sg_override_nullable_rets
 src/analyze_pass.c:sg_override_parent
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
-src/analyze.c:oa_copy_name
+src/analyze_obj_array.c:oa_copy_name
 src/codegen.c:builtin_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
@@ -133,25 +147,18 @@ src/analyze_desugar.c:reduce_sym_split_by_owner
 src/analyze_pass.c:bare_call_on_class
 src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
+src/codegen.c:cycle_size_arm
+src/codegen.c:emit_cycle_size_arm
 src/codegen.c:root_conv_arm_method
+src/codegen.c:root_conv_class_arm
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
+src/analyze.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
+. "$ROOT/tools/lib_test.sh"
 bad=0
-for ent in $FUNCS; do
-  f=${ent%%:*}; fn=${ent##*:}
-  [ -f "$f" ] || { echo "siteless-readers-check: $f: no such file"; bad=1; continue; }
-  out=$(awk -v fn="$fn" '
-    !inb && $0 ~ "^(static )?[a-z].*[ *]" fn "[(]" && $0 !~ /;$/ { inb = 1 }
-    inb { printf "%d: %s\n", NR, $0 }
-    inb && /^}/ { inb = 0; found = 1 }
-    END { if (!found) print "0: function not found" }' "$f" | grep -E "$PRIM|function not found")
-  if [ -n "$out" ]; then
-    printf '%s\n' "$out" | while IFS= read -r l; do echo "siteless-readers-check: $f:$fn:$l"; done
-    bad=1
-  fi
-done
+sp_check_c_funcs siteless-readers-check "$FUNCS" "$PRIM" || bad=1
 # the other direction: every function that asks the plan for a method scope with no site is on the list: by CT_SHARED, or
 # structurally, by a literal -1 passed in the position of a parameter named `site` (the reader's site node) of any
 # function that declares one (cplan_implied_target, the display and conversion readers, ...)

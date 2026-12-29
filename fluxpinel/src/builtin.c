@@ -108,13 +108,16 @@ static void fx_bop_init(void) {
 /* Whether v is of a core kind: nil, true, false, an Integer of one word, a
    Float, a Symbol, or a plain String, Array or Hash. A stage of the chain
    of fx_builtin_call for another kind of receiver (a Range, an exception,
-   an IO, an instance of a class of the program, ...) has no answer for it. */
+   an IO, an instance of a class of the program or of a compiled one, ...) has
+   no answer for it. $LOAD_PATH is none either: fx_builtin_call follows what a
+   method does to it (fx_load_path_call). */
 static int fx_core_kind(sp_RbVal v) {
   switch (v.tag) {
   case SP_TAG_INT: case SP_TAG_FLT: case SP_TAG_SYM: case SP_TAG_NIL: case SP_TAG_BOOL: return 1;
   case SP_TAG_OBJ:
     return v.v.p && (v.cls_id == SP_BUILTIN_STRBUF || v.cls_id == SP_BUILTIN_POLY_ARRAY ||
-                     v.cls_id == SP_BUILTIN_POLY_POLY_HASH) && !fx_bsub_tail(v);
+                     v.cls_id == SP_BUILTIN_POLY_POLY_HASH) && !fx_of_subclass(v) &&
+           SP_LIKELY(v.v.p != fx_lp.key);
   default: return 0;
   }
 }
@@ -1407,13 +1410,14 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   if (argc > 2) return 0;
   if (r.tag == SP_TAG_OBJ) {
     /* an object of the program has none of the calls below */
-    if (r.cls_id >= FX_CLS_BASE || fx_bsub_tail(r)) return 0;
+    if (r.cls_id >= FX_CLS_BASE || fx_of_subclass(r)) return 0;
   }
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (argc == 0) {
     if ((s == fx_ops.size || s == fx_ops.length) && r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id) &&
         r.v.p && fx_fast_obj(r, FX_FAST_ARY)) {
+      if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
       *out = sp_box_int(sp_poly_length(r));
       return 1;
     }
@@ -1490,6 +1494,7 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   }
   if (sp_poly_is_array_kind(r.cls_id)) {
     if (!fx_fast_obj(r, FX_FAST_ARY)) return 0;
+    if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
     if (a.tag == SP_TAG_INT && argc == 1 && s == fx_ops.aref) { *out = sp_poly_arr_get_hash(r, a.v.i); return 1; }
     if (a.tag == SP_TAG_INT && argc == 2 && s == fx_ops.aset) {
       sp_poly_arr_set(r, a.v.i, argv[1]);
@@ -1524,7 +1529,7 @@ static int fx_fast_kind_on(sp_RbVal r) {
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (r.tag == SP_TAG_INT) return !(fx_fast_off & FX_FAST_INT);
-  return !fx_bsub_tail(r) && fx_fast_obj(r, FX_FAST_ARY);
+  return !fx_of_subclass(r) && fx_fast_obj(r, FX_FAST_ARY);
 }
 
 /* v === s through fx_fast_call, for a when clause. */
@@ -1577,6 +1582,21 @@ static sp_RbVal fx_strsub_guard_step(void *ctx, int argc, sp_RbVal *argv) {
   const char *a = sp_String_cstr((sp_String *)g->recv.v.p), *b = sp_String_cstr((sp_String *)g->plain.v.p);
   if (sp_str_byte_len(a) != sp_str_byte_len(b) || strcmp(a, b)) sp_raise_cls("RuntimeError", "string modified");
   return r;
+}
+
+/* Whether the each of a Hash is a method of the program, which the methods of
+   Enumerable that Hash does not define call (fx_enum_core): the answer for
+   the class Hash is kept until a method changes. */
+static int fx_hash_each_hooked(sp_RbVal recv) {
+  static unsigned gen;
+  static int known, hooked;
+  if (fx_nweak && fx_singleton_of(recv, 0)) return fx_find_method(fx_lookup_class(recv), sp_sym_intern("each")) != NULL;
+  if (!known || gen != fx_lookup_gen) {
+    hooked = fx_find_method(fx_lookup_class(recv), sp_sym_intern("each")) != NULL;
+    gen = fx_lookup_gen;
+    known = 1;
+  }
+  return hooked;
 }
 
 static int fx_object_fallback_ok(sp_RbVal recv, const char *name);
@@ -1849,6 +1869,16 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     *out = obj;
     return 1;
   }
+  /* dup and clone of an instance of a class of the kernel under Array, Hash
+     or String: the runtime's, which copies the object of the kernel */
+  if (!blk && argc == 0 && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_kernel_bsub(recv) >= 0) {
+    SP_GC_ROOT_RBVAL(recv);
+    sp_RbVal cp;
+    FX_UNLOCKED_ROOT(cp = name[0] == 'd' ? sp_poly_dup(recv, 0) : sp_poly_clone_freeze(recv, -1), SP_GC_ROOT_RBVAL(cp));
+    if (name[0] == 'c') fx_singleton_copy(recv, cp);
+    *out = cp;
+    return 1;
+  }
   if (!core && !blk && fx_bsub_tail(recv)) {
     int ckw = argc == 1 && fx_timesub_of(recv) && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
     if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone"))) {
@@ -1871,7 +1901,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   }
   if (FX_STAGE(fx_eval_block, (recv, name, argc, argv, blk, out))) return 1;
   if (!core && fx_record_first(recv, name, argc, argv, blk, out)) return 1;
-  if (!core && fx_enum_core(recv, name, argc, argv, blk, out)) return 1;
+  if ((!core || (fx_is_hash(recv) && fx_hash_each_hooked(recv))) && fx_enum_core(recv, name, argc, argv, blk, out)) return 1;
   if (!core && fx_env_core(recv, name, argc, argv, blk, out)) return 1;
   if (!core && !fx_data_enum_to_h(recv, name) && fx_record_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_is_rt_proc(recv)) {
@@ -1945,8 +1975,8 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     /* a method that does not read its block, by the table of CRuby's */
     if (fx_block_ignored(recv, name)) {
       if (recv.tag != SP_TAG_CLASS) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
-      *out = fx_send(recv, name, argc, argv);
-      return 1;
+      if (fx_class_core(NULL, recv, name, argc, argv, NULL, out)) return 1;
+      return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
     }
     if (fx_prelude_call(recv, name, argc, argv, blk, out)) return 1;
     /* a method of no builtin, with a hook that takes it */
@@ -2064,9 +2094,38 @@ static int fx_passes_kept(sp_RbVal recv, const char *name) {
 }
 static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
+/* A builtin method of $LOAD_PATH. Its block, or a == of its argument, can run
+   compiled code while the method changes the Array. */
+static SP_COLD SP_NOINLINE int fx_load_path_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv,
+                                                 const FxBlock *blk, sp_RbVal *out) {
+  const void *const kept = fx_flagged_kw;
+  if (kept && !fx_passes_kept(recv, name)) fx_flagged_kw = NULL;
+  fx_load_path_touch();
+  const size_t nl = strlen(name);
+  const int place = nl && (name[nl - 1] == '!' || !strcmp(name, "delete") || !strcmp(name, "delete_if") ||
+                           !strcmp(name, "keep_if") || !strcmp(name, "fill"));
+  const int in = place && !fx_lp.in;
+  if (place && fx_lp.in && fx_lp.in != fx_fs()) fx_lp.loose = 1;   /* (one of another Fiber or Thread is under way) */
+  if (in) {
+    fx_lp.in_at = __builtin_frame_address(0);
+    fx_lp.in = fx_fs();
+  }
+  const int r = fx_builtin_call_k(recv, name, argc, argv, blk, out);
+  if (!r) fx_flagged_kw = kept;
+  if (in) fx_lp.in = NULL;
+  if (r && (place || !strcmp(name, "to_enum") || !strcmp(name, "enum_for")) && out->tag == SP_TAG_OBJ &&
+      out->cls_id == SP_BUILTIN_ENUMERATOR) fx_lp.loose = 1;
+  fx_lp.touched = 1;
+  return r;
+}
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   const void *const kept = fx_flagged_kw;
+  if (SP_UNLIKELY(fx_lp.own != NULL)) {
+    if (recv.v.p == fx_lp.key) return fx_load_path_call(recv, name, argc, argv, blk, out);
+    for (int i = 0; i < argc; i++)
+      if (argv[i].v.p == fx_lp.key) fx_load_path_touch();
+  }
   if (SP_LIKELY(!kept) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
   fx_flagged_kw = NULL;
   if (fx_builtin_call_k(recv, name, argc, argv, blk, out)) return 1;
@@ -2078,7 +2137,7 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
   /* (a File::Stat has the methods of a stream in the table of the runtime) */
   if (SP_UNLIKELY(fx_is_stat(recv)) && !fx_rs_instance("File::Stat", name)) return 0;
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
-  if (argc != ckw || blk || (strcmp(name, "dup") && strcmp(name, "clone")) ||
+  if (argc != ckw || (blk && !fx_block_ignored(recv, name)) || (strcmp(name, "dup") && strcmp(name, "clone")) ||
       !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv) || fx_is_plain_time(recv)))
     return fx_builtin_call_h(recv, name, argc, argv, blk, out);
   /* the copy of an Array, a Hash, a String or a Time runs the initialize_dup or initialize_clone of the program, else its
@@ -2100,7 +2159,7 @@ static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal
     init_copy = sp_sym_intern("initialize_copy");
     dup_sym = sp_sym_intern("dup");
   }
-  if (!fx_builtin_call_h(recv, sp_sym_to_s(dup_sym), 0, NULL, blk, out)) return 0;
+  if (!fx_builtin_call_h(recv, sp_sym_to_s(dup_sym), 0, NULL, NULL, out)) return 0;
   SP_GC_ROOT_RBVAL(*out);
   if (name[0] == 'c') fx_singleton_copy(recv, *out);
   FxClass *lk = fx_lookup_class(*out);
@@ -2459,7 +2518,8 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     /* an object of the kernel: the methods of its class are the rows of
        the table of --ext-class (host.c), before the builtin methods */
     m = fx_find_method(fx_lookup_class(recv), fx_name_sym(name));
-  } else if (fx_reopened_builtins || fx_is_exc(recv) || fx_bsub_tail(recv) || fx_singleton_of(recv, 0)) {
+  } else if (fx_reopened_builtins || fx_is_exc(recv) || fx_bsub_tail(recv) || fx_kernel_bsub(recv) >= 0 ||
+             fx_singleton_of(recv, 0)) {
     /* a reopened builtin class, an exception of a class of the program, an
        instance of a subclass of Array or Hash, or a value with a singleton
        class */
@@ -2558,21 +2618,197 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   fx_no_method_args(recv, name, argc, argv, FX_MISS_METHOD);
 }
 
-/* p v to the object that $stdout holds: its write takes the inspect and a
-   newline, or each of them when it is a write of the program, as CRuby
-   calls a write of one argument. */
-static void fx_p_to(sp_RbVal so, sp_RbVal v, int pp) {
+static void fx_write_line(sp_RbVal so, sp_RbVal str);
+static int fx_writes_by_write(sp_RbVal so);
+
+/* p/pp line to the object that $stdout holds: its write takes the inspect
+   and a newline, or each of them when it is a one-argument write of the
+   program, as CRuby calls a write of one argument. */
+static void fx_p_str_to(sp_RbVal so, const char *s) {
+  SP_GC_ROOT_RBVAL(so);
+  SP_GC_ROOT_STR(s);
   sp_RbVal line[2] = { sp_box_nil(), sp_box_nil() };
   SP_GC_ROOT_RBVAL(line[0]);
   SP_GC_ROOT_RBVAL(line[1]);
-  line[0] = sp_box_str_new(sp_str_dup(pp ? sp_pp_inspect(v) : sp_poly_inspect(v)));
+  line[0] = sp_box_str_new(sp_str_dup(s));
+  if (fx_writes_by_write(so)) { fx_write_line(so, line[0]); return; }
   line[1] = fx_new_string((const uint8_t *)"\n", 1);
-  if (fx_is_fx_object(so)) {
-    fx_send(so, "write", 1, &line[0]);
-    fx_send(so, "write", 1, &line[1]);
-  } else {
-    fx_send(so, "write", 2, line);
+  fx_send(so, "write", 2, line);
+}
+
+/* Kernel#puts, #print, #p and #pp on an object of the program in $stdout, by
+   the calls CRuby's rb_io_puts and rb_io_print make on its write. */
+
+static sp_RbVal fx_text(const char *s) { return fx_new_string((const uint8_t *)s, strlen(s)); }
+/* A String of the bytes of a heap string, which the allocation must not free */
+static sp_RbVal fx_text_of(const char *s) {
+  SP_GC_ROOT_STR(s);
+  return fx_new_string((const uint8_t *)s, sp_str_byte_len(s));
+}
+
+/* Whether puts and putc call the object by their own names: an IO or a
+   StringIO, a BasicObject, or an object with such a method. Another one has
+   Kernel's, which writes by the object's write. */
+static int fx_is_delegator(sp_RbVal so) {
+  if (!fx_is_fx_object(so)) return 0;
+  for (const FxClass *k = fx_class_of(so); k; k = k->super)
+    if (k->cls_id >= FX_CLS_BASE && !strcmp(k->name, "Delegator")) return 1;
+  return 0;
+}
+
+static int fx_has_output(sp_RbVal so, const char *name) {
+  /* a class or a module has a method of its own as a singleton method or one
+     of the program's in Class, Module or Object; Kernel's own is private and
+     would come back here */
+  if (so.tag == SP_TAG_CLASS) return fx_output_method(so, name) != NULL;
+  if (so.tag == SP_TAG_OBJ && !fx_has_kernel(fx_class_of(so))) return 1;   /* a BasicObject */
+  if (!fx_is_fx_object(so))
+    return fx_builtin_responds(so, name) || fx_find_method(fx_lookup_class(so), sp_sym_intern(name)) != NULL;
+  if (fx_find_method(fx_lookup_class(so), sp_sym_intern(name))) return 1;
+  for (const FxClass *k = fx_class_of(so)->super; k; k = k->super)
+    if (k->cls_id < 0 && (!strcmp(k->name, "IO") || !strcmp(k->name, "StringIO"))) return 1;
+  return 0;
+}
+
+static void fx_write1(sp_RbVal so, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  fx_send(so, "write", 1, &v);
+}
+
+/* Whether p, pp and print go by the write or << of so itself: what is no
+   IO and no builtin stream. */
+static int fx_writes_by_write(sp_RbVal so) {
+  if (fx_is_io(so)) return 0;
+  return fx_is_fx_object(so) || so.tag == SP_TAG_CLASS || !fx_builtin_responds(so, "puts");
+}
+
+/* A line and its newline to the write of so: in one call, or in two where the
+   program's write takes one argument, as CRuby's. */
+static void fx_write_line(sp_RbVal so, sp_RbVal str) {
+  sp_RbVal line[2] = { str, sp_box_nil() };
+  SP_GC_ROOT_RBVAL(so);
+  SP_GC_ROOT_RBVAL(line[0]);
+  SP_GC_ROOT_RBVAL(line[1]);
+  line[1] = fx_new_string((const uint8_t *)"\n", 1);
+  sp_sym write = sp_sym_intern("write");
+  sp_RbVal m;
+  int one = fx_output_method(so, "write") && fx_method_value_new(so, sp_box_sym(write), 0, &m) &&
+            fx_method_value_arity((const FxMethodValue *)m.v.p) == 1;
+  if (!one) fx_send(so, "write", 2, line);
+  else { fx_send(so, "write", 1, &line[0]); fx_send(so, "write", 1, &line[1]); }
+}
+
+/* to_s as CRuby's rb_obj_as_string: a result that is no String gives the
+   object's default. */
+static sp_RbVal fx_as_string(sp_RbVal v) {
+  if (fx_is_string(v)) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal s = fx_send(v, "to_s", 0, NULL);
+  if (fx_is_string(s)) return s;
+  if (fx_is_fx_object(v)) return fx_text_of(sp_str_dup(fx_default_to_s(v.cls_id, v.v.p)));
+  /* a builtin value, a class or a module: its class and its address */
+  const void *at = v.tag == SP_TAG_CLASS ? (const void *)fx_class_value(v) : v.v.p;
+  return fx_text_of(sp_sprintf("#<%s:0x%016llx>", sp_poly_class_name(v), (unsigned long long)(uintptr_t)at));
+}
+
+/* Values and Arrays being written, a cycle producing "[...]". */
+typedef struct FxPutsSeen { int tag; const void *p; const struct FxPutsSeen *up; } FxPutsSeen;
+
+static void fx_puts_item(sp_RbVal so, sp_RbVal v, const FxPutsSeen *up) {
+  SP_GC_ROOT_RBVAL(v);
+  if (!fx_is_string(v)) {
+    for (const FxPutsSeen *s = up; s; s = s->up)
+      if (s->tag == v.tag && s->p == v.v.p) {
+        fx_write_line(so, fx_text("[...]"));
+        return;
+      }
+    sp_RbVal ary = fx_try_convert_by(v, "to_ary", "Array", fx_is_array);
+    SP_GC_ROOT_RBVAL(ary);
+    if (fx_is_array(ary)) {
+      for (const FxPutsSeen *s = up; s; s = s->up)
+        if (s->tag == ary.tag && s->p == ary.v.p) {
+          fx_write_line(so, fx_text("[...]"));
+          return;
+        }
+      const FxPutsSeen seen_v = { v.tag, v.v.p, up };
+      const FxPutsSeen seen_a = { ary.tag, ary.v.p, (v.tag == ary.tag && v.v.p == ary.v.p) ? up : &seen_v };
+      /* the elements themselves: no [], size or each of a subclass runs */
+      for (sp_int i = 0; i < sp_poly_length(ary); i++) fx_puts_item(so, sp_poly_arr_get(ary, i), &seen_a);
+      return;
+    }
+    v = v.tag == SP_TAG_NIL ? fx_text("") : fx_as_string(v);
   }
+  const char *s = sp_poly_arg_str_chk(v);
+  size_t len = sp_str_byte_len(s);
+  if (!len) fx_write1(so, fx_text("\n"));
+  else if (s[len - 1] == '\n') fx_write1(so, v);
+  else fx_write_line(so, v);
+}
+
+/* Kernel#puts, #print and #putc on an object of the program that $stdout
+   holds. */
+static int fx_output_to_object(sp_RbVal so, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  int puts = !strcmp(name, "puts"), putc_ = !strcmp(name, "putc");
+  /* a BasicObject has no puts or putc of Kernel's */
+  if ((puts || putc_) && so.tag == SP_TAG_OBJ && !fx_has_kernel(fx_class_of(so)) &&
+      !fx_find_method(fx_lookup_class(so), sp_sym_intern(name))) {
+    if (!fx_method_missing(so, name, argc, argv, NULL, FX_MISS_METHOD, out))
+      fx_no_method_args(so, name, argc, argv, FX_MISS_METHOD);
+    return 1;
+  }
+  /* Delegator inherits Object in Fluxpinel (in CRuby, BasicObject): when its
+     target responds to puts or putc, dispatch publicly to Delegator#method_missing */
+  if ((puts || putc_) && fx_is_delegator(so) &&
+      !fx_find_method(fx_lookup_class(so), sp_sym_intern(name))) {
+    SP_GC_ROOT_RBVAL(so);
+    sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
+    if (sp_poly_truthy(fx_send(so, "respond_to?", 1, &sym))) {
+      *out = fx_send_v(so, name, argc, argv, NULL, 1, NULL);
+      return 1;
+    }
+  }
+  if (!fx_writes_by_write(so) || ((puts || putc_) && fx_has_output(so, name))) return 0;
+  SP_GC_ROOT_RBVAL(so);
+  *out = sp_box_nil();
+  if (puts) {
+    if (!argc) fx_write1(so, fx_text("\n"));
+    for (int i = 0; i < argc; i++) fx_puts_item(so, argv[i], NULL);
+  }
+  else if (putc_) {
+    sp_RbVal c = argv[0];
+    if (fx_is_string(c)) c = sp_box_str_new(sp_str_sub_range(sp_poly_arg_str_chk(c), 0, 1));
+    else {
+      /* a byte, as CRuby's NUM2CHR: #to_int, and RangeError past int */
+      sp_RbVal n = c;
+      /* #to_int is called once; with none, the conversion below raises */
+      if (fx_is_fx_object(c) && !fx_is_integer(c) && fx_check_funcall(c, "to_int", 0, NULL, &n) && !fx_is_integer(n))
+        sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer (%s#to_int gives %s)", fx_class_of(c)->name,
+                                             fx_class_of(c)->name, sp_poly_class_name(n)));
+      sp_int i = sp_poly_arg_int_chk(n);
+      if (i < INT32_MIN || i > INT32_MAX)
+        sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)i, i < 0 ? "small" : "big"));
+      char byte = (char)(i & 0xff);
+      char *raw = sp_str_alloc(1);
+      raw[0] = byte;
+      raw[1] = '\0';
+      sp_str_mark_binary(raw);
+      if ((unsigned char)byte < 0x80) sp_str_mark_ascii7(raw);
+      c = sp_box_str_new(raw);
+    }
+    fx_write1(so, c);
+    *out = argv[0];
+  }
+  else {
+    /* $, between the arguments and $\ after them; no argument is $_ */
+    for (int i = 0; i < argc || (!argc && !i); i++) {
+      sp_RbVal sep = fx_gvar_get("$,");
+      if (i && sep.tag != SP_TAG_NIL) fx_write1(so, sep);
+      fx_write1(so, argc ? argv[i] : fx_gvar_get("$_"));
+    }
+    sp_RbVal end = fx_gvar_get("$\\");
+    if (end.tag != SP_TAG_NIL) fx_write1(so, end);
+  }
+  return 1;
 }
 
 /* The keyword exception: of Integer(), Rational() and Complex(): 0 for
@@ -2919,8 +3155,9 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   /* after `$stdout = obj`, puts, print and p write to obj */
   sp_RbVal so;
   if ((!strcmp(name, "puts") || !strcmp(name, "print")) && fx_gvar_stdout(&so)) {
-    fx_send(so, name, argc, argv);
-    *out = sp_box_nil();
+    SP_GC_ROOT_RBVAL(so);
+    if (fx_output_to_object(so, name, argc, argv, out)) return 1;
+    *out = fx_send(so, name, argc, argv);
     return 1;
   }
   /* a write of stdout parks the thread when stdout is a pipe or a
@@ -2937,25 +3174,39 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     return 1;
   }
   /* putc(ch): one byte of an Integer or the first character of a String
-     to $stdout; answers the argument (sp_File_putc) */
+     to $stdout; returns the argument (sp_File_putc) */
   if (!strcmp(name, "putc") && argc == 1) {
-    if (fx_gvar_stdout(&so)) *out = fx_send(so, "putc", 1, argv);
+    if (fx_gvar_stdout(&so)) {
+      SP_GC_ROOT_RBVAL(so);
+      if (!fx_output_to_object(so, name, argc, argv, out)) *out = fx_send(so, "putc", 1, argv);
+    }
     else FX_UNLOCKED_ROOT(*out = sp_File_putc(sp_io_stdout(), argv[0]), SP_GC_ROOT_RBVAL(*out));
     return 1;
   }
   /* pp prints as p does: Fluxpinel does not wrap a wide value */
   if (!strcmp(name, "p") || !strcmp(name, "pp")) {
     const int pp = name[1] == 'p';
-    if (fx_gvar_stdout(&so)) {
-      SP_GC_ROOT_RBVAL(so);
-      for (int i = 0; i < argc; i++) fx_p_to(so, argv[i], pp);
-    } else {
-      /* the write of a line can wait (a full pipe), so it runs with no
-         walker lock; the text is rooted, as a lock on its way back can
-         collect */
-      for (int i = 0; i < argc; i++) {
-        const char *s = pp ? sp_pp_inspect(argv[i]) : sp_poly_inspect(argv[i]);
-        SP_GC_ROOT_STR(s);
+    for (int i = 0; i < argc; i++) {
+      const char *s = pp ? sp_pp_inspect(argv[i]) : sp_poly_inspect(argv[i]);
+      SP_GC_ROOT_STR(s);
+      if (fx_gvar_stdout(&so)) {
+        SP_GC_ROOT_RBVAL(so);
+        /* pp writes by <<, as CRuby's printer, in one << for the text and one
+           for the newline, and wraps no long line */
+        if (pp && fx_writes_by_write(so)) {
+          sp_RbVal text = fx_text_of(s);
+          SP_GC_ROOT_RBVAL(text);
+          fx_send(so, "<<", 1, &text);
+          sp_RbVal nl = fx_text("\n");
+          SP_GC_ROOT_RBVAL(nl);
+          fx_send(so, "<<", 1, &nl);
+        } else {
+          fx_p_str_to(so, s);
+        }
+      } else {
+        /* the write of a line can wait (a full pipe), so it runs with no
+           walker lock; the text is rooted, as a lock on its way back can
+           collect */
         FX_UNLOCKED(sp_puts_str_line(s));
       }
     }
@@ -2969,4 +3220,11 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     return 1;
   }
   return 0;
+}
+
+/* fx_find_hook, and for a class or a module the methods of Class or Module
+   past its singleton class */
+static FxMethod *fx_output_method(sp_RbVal so, const char *name) {
+  FxMethod *m = fx_find_hook(so, name);
+  return m || so.tag != SP_TAG_CLASS ? m : fx_find_method(fx_class_of(so), sp_sym_intern(name));
 }

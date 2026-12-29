@@ -90,5 +90,5 @@ static SP_INLINE int fx_num_op(int op, sp_RbVal r, sp_RbVal a, sp_RbVal *out) {
    directly: its own [] and []= are the builtin ones. */
 static inline int fx_plain_array(sp_RbVal r) {
   return r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_POLY_ARRAY && r.v.p && !fx_fast_dirty &&
-         fx_fast_obj(r, FX_FAST_ARY) && !fx_bsub_tail(r);
+         fx_fast_obj(r, FX_FAST_ARY) && !fx_of_subclass(r);
 }

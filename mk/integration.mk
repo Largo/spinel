@@ -117,13 +117,14 @@ OPTCARROT_DIR  := build/optcarrot
 OPTCARROT_REPO := https://github.com/mame/optcarrot.git
 OPTCARROT_BRANCH := experiment/spinel
 
+# Shallow-clone a pinned branch or tag when its build directory is absent.
+GIT_CLONE_SHALLOW = if [ ! -d $(1) ]; then git clone --depth=1 --branch=$(2) $(3) $(1); fi
+
 optcarrot: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	@if [ -z "$(OPTCARROT_INT_OVERFLOW_DEFINE)" ]; then \
 	  echo "optcarrot: OPTCARROT_INT_OVERFLOW must be raise, wrap or promote, not '$(OPTCARROT_INT_OVERFLOW)'" >&2; exit 1; \
 	fi
-	@if [ ! -d $(OPTCARROT_DIR) ]; then \
-	  git clone --depth=1 --branch=$(OPTCARROT_BRANCH) $(OPTCARROT_REPO) $(OPTCARROT_DIR); \
-	fi
+	@$(call GIT_CLONE_SHALLOW,$(OPTCARROT_DIR),$(OPTCARROT_BRANCH),$(OPTCARROT_REPO))
 	@ruby $(OPTCARROT_DIR)/tools/pack-for-spinel.rb > build/optcarrot-single.rb
 	@$(SPINEL) $(OPTCARROT_FLAGS) --int-overflow=$(OPTCARROT_INT_OVERFLOW) build/optcarrot-single.rb -c --no-line-map -o build/optcarrot-single.c
 	@$(CC) $(CFLAGS) -DSP_INT_OVERFLOW_MODE_$(OPTCARROT_INT_OVERFLOW_DEFINE) -Ilib build/optcarrot-single.c $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm $(GC_FLAGS) -o build/optcarrot-single
@@ -155,9 +156,7 @@ RUBYBOY_TAG  := v1.7.1
 RUBYBOY_CHECKSUM := 661048662
 
 rubyboy: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@if [ ! -d $(RUBYBOY_DIR) ]; then \
-	  git clone --depth=1 --branch=$(RUBYBOY_TAG) $(RUBYBOY_REPO) $(RUBYBOY_DIR); \
-	fi
+	@$(call GIT_CLONE_SHALLOW,$(RUBYBOY_DIR),$(RUBYBOY_TAG),$(RUBYBOY_REPO))
 	@$(SPINEL) -I $(RUBYBOY_DIR)/lib $(RUBYBOY_DIR)/exe/rubyboy-bench -o build/rubyboy-bench
 	@out=$$($(TIMEOUT60) ./build/rubyboy-bench --frames 600 --count 3 2>&1); \
 	echo "$$out"; \
@@ -169,13 +168,15 @@ rubyboy: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	fi
 
 # ---- Compile time of an application ----
-# CyberTrain's blog generator and the synthetic program of
-# test/scale/held_code_asks.sh, compiled to C. 1c6580ec0 took the generator
-# from seconds to minutes with every leg of the gate green, and the work of
-# optcarrot and rubyboy did not move. The synthetic program holds that one
-# shape; the generator is here for the next one, as ordinary application
-# code (a web framework's code generator): 17300 lines in 52 files, 815
-# defs, 926 blocks and 273 attr names, which its blocks call 622 times.
+# CyberTrain's blog generator and the synthetic programs of
+# test/scale/held_code_asks.sh and test/scale/class_object_path.sh, compiled
+# to C. 1c6580ec0 took the generator from seconds to minutes with every leg
+# of the gate green, and the work of optcarrot and rubyboy did not move.
+# held_code_asks holds that one shape, and class_object_path the one #19424
+# took from seconds to minutes, which the generator does not have. The
+# generator is here for the next one, as ordinary application code (a web
+# framework's code generator): 17300 lines in 52 files, 815 defs, 926 blocks
+# and 273 attr names, which its blocks call 622 times.
 # Optcarrot and rubyboy, two emulators, call none of theirs in a block.
 #
 # compile-time-test, in every gate, runs the compiler the gate has built
@@ -193,6 +194,8 @@ CYBERTRAIN_REV  := caaa64664cad11dfc388ce71ab65ccb2f5b17b86
 CYBERTRAIN_GEN  := -I $(CYBERTRAIN_DIR) $(CYBERTRAIN_DIR)/examples/blog/bin/gen.rb
 COMPILE_CPU_LIMIT ?= 30
 COMPILE_HELD_CODE_N ?= 400
+# (2 CPU seconds; 109 with #19424's walk)
+COMPILE_CLASS_OBJECT_PATH_N ?= 1400
 # (1312.2M units at 2026-12-15, and about half as many again)
 CYBERTRAIN_WORK_LIMIT ?= 2000000000
 
@@ -203,6 +206,8 @@ compile-time-test: $(SPINEL) cybertrain-src
 	@mkdir -p build/compile-time
 	@sh test/scale/held_code_asks.sh $(COMPILE_HELD_CODE_N) > build/compile-time/held_code_asks.rb
 	@sh tools/compile_time_check.sh time $(COMPILE_CPU_LIMIT) "held_code_asks N=$(COMPILE_HELD_CODE_N)" $(SPINEL) build/compile-time/held_code_asks.rb
+	@sh test/scale/class_object_path.sh $(COMPILE_CLASS_OBJECT_PATH_N) > build/compile-time/class_object_path.rb
+	@sh tools/compile_time_check.sh time $(COMPILE_CPU_LIMIT) "class_object_path N=$(COMPILE_CLASS_OBJECT_PATH_N)" $(SPINEL) build/compile-time/class_object_path.rb
 	@sh tools/compile_time_check.sh time $(COMPILE_CPU_LIMIT) "CyberTrain's blog generator" $(SPINEL) $(CYBERTRAIN_GEN)
 	@echo "compile-time-test: pass"
 # (a longer CPU limit, which only ends a run the count would fail anyway)

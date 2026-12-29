@@ -11,6 +11,28 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 
+/* Compact table-driven lookup shared by Array, Range, and boxed receiver
+   dispatch arms (codegen_call_array.c, codegen_call_recv.c). */
+typedef struct {
+  const char *method;
+  uint8_t op;
+  int8_t min_argc;
+  int8_t max_argc; /* < 0 for unbounded */
+  const char *fn;
+  uint8_t flag;
+} CallArmRow;
+
+static inline const CallArmRow *call_arm_find(const CallArmRow *tbl, size_t n, const char *s, int argc) {
+  if (!s) return NULL;
+  for (size_t i = 0; i < n; i++) {
+    if (argc >= tbl[i].min_argc && (tbl[i].max_argc < 0 || argc <= tbl[i].max_argc) &&
+        sp_streq(s, tbl[i].method))
+      return &tbl[i];
+  }
+  return NULL;
+}
+#define CALL_ARM_FIND(tbl, s, argc) call_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (argc))
+
 int array_fill_boxes_handle(Compiler *c, int id, int fill);
 /* main's own `to_s` or `inspect` (cplan_main_text_call): main's text, the
    String sp_poly_to_s answers for main, with no dispatch and no box for its
@@ -25,10 +47,11 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
 int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc);
 int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv);
 int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable *nt);
-int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
+int emit_call_print_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt);
+void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *recv_val, int blk_tmp, Buf *b);
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int cls_reader_is_boxed(Compiler *c, int id);
@@ -60,6 +83,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_marshal_value_call(Compiler *c, int id, Buf *b);   /* codegen_call_module.c */
+int emit_num_step_bad_step(Compiler *c, int id, Buf *b);
 int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_socket_option_cmethod(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv);
@@ -90,7 +114,7 @@ int emit_call_range_literal_arms(Compiler *c, Buf *b, const NodeTable *nt, const
 int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_symbol_misc_arms(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt);
-void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vis, Buf *b);
+void emit_builtin_new_vis_check(Compiler *c, int id, int cls, Buf *b);
 int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, TyKind rt);
 int emit_call_handle_op_arms(Compiler *c, int id, Buf *b, const char *name, int recv);
 int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv);
@@ -104,12 +128,15 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
    for a visible sighting, REFL_ROW where a builtin row made it (a
    method present from the start, version 0, which the row answers) and
    REFL_OWN where the object's own singleton class made it (a method it has
-   from its own def, which no cell of the class at `at_cls` tells). at:
+   from its own def, which no cell of the class at `at_cls` tells), REFL_OBJ
+   where a reopened Object's own method made it on a chain that does not reach
+   Object's table (the plan asks Object, not `at_cls`, of it). at:
    the list call the names answer (its node + 1, 0 for a list no one site
    has), at_cls and at_side the receiver class and side it asks there
    (refl_at, cplan_list_omits). */
-enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4 };
-typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side; } ReflNames;
+enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
+/* slot: v by name, open-addressed (refl_find), once the list is long; hash: each name's sp_strhash */
+typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side, *hash; int *slot, nslot; } ReflNames;
 /* The classes a `k.new(...)` switch gives an ArgumentError arm, grouped by
    message so each message is emitted once. */
 typedef struct { char msg[256]; int *cis; int ncis; } CtorArityArm;
@@ -118,6 +145,9 @@ void emit_bigint_operand(Compiler *c, int node, Buf *b);
 int cmp_operand_may_be_nil(Compiler *c, int id);
 int emit_guard_kind_test(const char *cn, const char *v, Buf *b);
 int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b);
+int kind_query_to_dispatch(Compiler *c, int id, const char *name, TyKind rt);
+int poly_isa_ids(Compiler *c, int cid, int exact, unsigned char *ids);
+int emit_class_tests_or(Compiler *c, int id, Buf *b);
 void emit_pre_root(Compiler *c, TyKind t, int tmp);
 int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b);
 int hoist_boxed_rooted(Compiler *c, int node);
@@ -127,10 +157,11 @@ void emit_ie_param_default(Compiler *c, TyKind t, Buf *b);
 int emit_ie_poly(Compiler *c, int id, Buf *b);
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b);
 int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b);
+const char *ie_bind_fn(const NodeTable *nt, int id);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
-int basicobject_own_method(const char *n);
+/* basicobject_own_method is declared in builtin_names.h. */
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b);
 void emit_poly_cmp_ordered(Compiler *c, const char *fn, int recv, int arg, Buf *b);
 void emit_handle_inspect(Compiler *c, int recv, TyKind rt, Buf *b);
@@ -145,9 +176,8 @@ int emit_int_operand_fail(Compiler *c, int id, int recv, int arg, int is_shift, 
 int exc_subclass_defines_cmp(Compiler *c);
 int obj_cmp_by_identity(TyKind t);
 int object_defines_cmp(Compiler *c);
-int any_class_defines(Compiler *c, const char *qm);
 int any_class_responds(Compiler *c, const char *qm);
-int class_struct_kind(Compiler *c, int cid);
+/* class_struct_kind is declared in compiler.h. */
 int class_value_arms(Compiler *c, int id, const char *qm, CplanPresList *l, int *asked);
 int class_value_arms_yes(const CplanPresList *l);
 void class_value_responds(Compiler *c, const CplanPresList *l, int tv, Buf *b);
@@ -171,6 +201,8 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
+/* Is version cell `cell` an Integer's own global, `static sp_int gv_<cell>`, not a boxed or an optional one? */
+int cell_is_plain_int(Compiler *c, const char *cell);
 void emit_instance_arm_match(Compiler *c, const CplanInstanceArm *a, Buf *b);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
@@ -296,6 +328,7 @@ void emit_call_body(Compiler *c, int id, Buf *b);
 void emit_ffi_callback_arg(Compiler *c, int cbidx, int argnode, Buf *out);
 void emit_ffi_num_arg(Compiler *c, int arg, TyKind at, const char *spec, int dbl, Buf *b);
 int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Buf *));
+void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b);
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name, int argc, const int *argv, Buf *b);
 /* Does a value of class k answer call `call`'s `name` by a `class << self`
    accessor ahead of any class method of the name? And the arms of those
@@ -310,8 +343,8 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
                                int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b);
 int cls_value_sg_accessor_any(Compiler *c, const char *name);
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
-int cls_sg_accessor_any_kept(const char *name);
-void cls_sg_accessor_any_keep(const char *name, int ans);
+int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
+void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
 int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
@@ -324,6 +357,10 @@ int ctor_run_allocates(Compiler *c, int id, CtorRun run);
 int ctor_site_allocates(Compiler *c, int id, int ci, int initm);
 int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rtid, Buf *b);
 void emit_ctor_new_args(Compiler *c, int id, int ci, int initm, const char *rtid, Buf *b);
+/* The ArgumentError a construction `new` (call id of class ci) raises for a
+   count its initialize does not take, written into pre once the arguments
+   have run; 0 where none is raised. */
+int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre);
 void ctor_arity_add(CtorArityArms *g, int ci, const char *msg);
 void ctor_arity_emit(CtorArityArms *g, Buf *b);
 int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t n);
@@ -359,7 +396,7 @@ typedef struct SwitchRtId {
   int tok;            /* the arm context the switch pushed */
   struct SwitchRtId *up;   /* the switch this one is written inside of */
 } SwitchRtId;
-void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int boxed, SwitchRtId *sid, Buf *b);
+void emit_class_value_new_switch(Compiler *c, int id, int recv, int rt2, int kt, int boxed, SwitchRtId *sid, Buf *b);
 /* Once the switch's arms are written into b: pop its arm context and bind
    sid's temp ahead of the switch where an arm wrote it, so no switch
    declares an id nothing reads */
@@ -430,6 +467,8 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain);
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
 typedef struct { int open, arms; ViewMark mark; } PolyKindArms;
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b);
+int poly_kind_arms_wanted(Compiler *c, int id);
+int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b);
 void poly_kind_arms_close(PolyKindArms *pa, Buf *b);
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r);
 void refl_class_private_methods(Compiler *c, int ci, ReflNames *r);
@@ -441,6 +480,8 @@ void refl_module_instance_methods_vis(Compiler *c, int m, int pub, int prot, int
 void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, ReflNames *r);
 void refl_core_instance_methods(Compiler *c, const char *cls, int vm, int inherit, ReflNames *r);
 void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b);
+/* The tables of names those lists read, which finish_program_text writes ahead of the program's text */
+void refl_tables_emit(Buf *out);
 /* How many names of r that array may list: one shown, or one whose
    presence or visibility the run tells (a name the plan then omits counts
    too). */
@@ -454,6 +495,7 @@ void refl_free(ReflNames *r);
    not known ahead of time. */
 int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
                                     const char *inherit, Buf *b);
+int refl_find(const ReflNames *r, const char *m);   /* where r holds m, -1 for none */
 int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);
@@ -492,7 +534,7 @@ void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b);
 int time_num_object(Compiler *c, int node);
 int time_num_boxed(Compiler *c, int node);
 void emit_time_num_boxed(Compiler *c, int node, Buf *b);
-void emit_time_at_sec(Compiler *c, int node, Buf *b);
+void emit_time_at_sec(Compiler *c, int node, int subsec, Buf *b);
 void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Buf *b);
 int emit_clock_id(Compiler *c, int node, int res, Buf *b);
 void emit_math_arg(Compiler *c, int node, Buf *out);
@@ -502,7 +544,6 @@ void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b);
 int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf *b);
 int emit_raise_nomethod_new(Compiler *c, int call, Buf *b);
 int disp_nomethod_out_of_line(Compiler *c, int call);   /* (codegen.c's value scan asks it too) */
-const char *exc_gated_acc_fn(const char *name);
 int hoist_exc_recv(Compiler *c, int recv);
 int ctor_init_takes_block(Compiler *c, int initm);
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);
@@ -588,6 +629,8 @@ int method_node_recv_class(Compiler *c, int recv, int dflt);
 int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *out_ret);
 int method_scope_arity(Compiler *c, int target, int *out);
 int scope_params_node(Compiler *c, int mi);
+/* Is m's parameter i, which has a name, the compiler's own: `__...`, and not one the program's def or define_method wrote? */
+int scope_param_synthesized(Compiler *c, const Scope *m, int i);
 void emit_bm_legacy_ok(Buf *b, int tmp, int argc, const char *arg_sig);
 void emit_int_recv_named(Compiler *c, int recv, const char *name, Buf *b);
 void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b);
@@ -597,6 +640,7 @@ int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, cons
 int emit_reopen_recv_in_order(Compiler *c, int id, int mi, int recv, int boxed, const char *box_fn, size_t at, Buf *b);
 void emit_reopen_self_arg(Compiler *c, int id, int mi, Buf *b);
 int str_fresh_value(Compiler *c, int n);
+int implicit_self_dispatch_cid(Compiler *c, int id, const Scope *self);
 CallPlan implicit_self_plan(Compiler *c, int id, int dispatch_cid);
 
 int emit_send_blind(Compiler *c, int id, Buf *b);

@@ -253,6 +253,25 @@ int prog_load_per_word(const NodeTable *nt, int load) {
 int prog_rescue_runs(const NodeTable *nt, int rescue) {
   return rescue >= 0 && nt_kind(nt, rescue) == NK_RescueNode ? (int)nt_int(nt, rescue, "rescue_runs", -1) : -1;
 }
+/* Is constant write w in a branch that never runs: a rescue clause whose begin raises nothing it catches
+   (prog_rescue_runs), the body of one whose first statement always raises, past that statement, or the arm a constant
+   condition does not take? */
+int prog_const_write_dead(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (nt_is_class_or_mod_kind(nt_kind(nt, w))) return 0;
+  for (int ch = w, a = par[w]; a >= 0; ch = a, a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_RescueNode && ch == nt_ref(nt, a, "statements") && prog_rescue_runs(nt, a) == 0) return 1;
+    if (k == NK_BeginNode && ch == nt_ref(nt, a, "statements") && prog_rescue_runs(nt, nt_ref(nt, a, "rescue_clause")) == 1) return 1;
+    if (!nt_is_cond_kind(k)) continue;
+    int pc = nt_pred_const(nt, nt_ref(nt, a, "predicate"));
+    if (pc < 0) continue;
+    int then = ch == nt_ref(nt, a, "statements"), other = ch == nt_ref(nt, a, k == NK_UnlessNode ? "else_clause" : "subsequent");
+    if ((then && pc == (k == NK_UnlessNode)) || (other && pc == (k != NK_UnlessNode))) return 1;
+  }
+  return 0;
+}
 /* How statement st of a rescued begin's body runs where the begin does
    (`rescue_sure`, prog_note_rescues): PROG_RS_SURE whole, and is left by
    its end; PROG_RS_STARTS for sure, but a raise in it may cut it short
@@ -995,8 +1014,8 @@ void prog_refuse_nested_lambda_returns(Compiler *c) {
      (ruby_version_fold's `const_defined?`). A file named by an autoload has
      no LoadNode: it is refused (prog_refuse_loads) until its own step. One a
      computed require's closed set names is reached by that LoadNode
-     (prog_load_cand), and is never placed at one site: the require may run
-     it first. A require in a rescue clause that never runs (its begin's
+     (prog_load_cand), and is placed at a site only where that require runs
+     after it (prog_cands_run_after): it may run the file first otherwise. A require in a rescue clause that never runs (its begin's
      body raises no LoadError: prog_note_rescues) loads nothing, as one in
      a dead branch, unless an open require may load its file; one that
      names no file warns, unless the clause its begin runs for it catches
@@ -1030,7 +1049,7 @@ static void prog_site_note(void *ud, int load, int in_place) {
   const NodeTable *nt = q->c->nt;
   for (int k = 0; k < prog_load_ncand(nt, load); k++) {   /* a set's files: no one site places them */
     int t = prog_load_cand(nt, load, k);
-    if (t > 0 && t < q->n) { q->nsite[t]++; q->ok[t] = 0; q->spoil[t] = 1; }
+    if (t > 0 && t < q->n) q->spoil[t] = 1;
   }
   q->open |= prog_load_open(nt, load);
   int t = (int)nt_int(nt, load, "target_file", -1);
@@ -1150,8 +1169,9 @@ int prog_stmt_quiet(const NodeTable *nt, int st) {
    marked: per root, 1 << load once its list is marked (prog_rescue_mark_in).
    edits: the program may take a method away or run a definition hook (prog_alias_quiet); may: the walk is inside a
    statement that does not run for sure, where no declaration counts as quiet; definer: the program may give a
-   define_method of its own, whose call may raise. */
-typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits, may, unsure, definer; } LoadSrc;
+   define_method of its own, whose call may raise; safe: the classes a raise names that are no LoadError
+   (prog_raise_ref_safe). */
+typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits, may, unsure, definer; ANameHash safe; } LoadSrc;
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
@@ -1348,6 +1368,56 @@ static int prog_raise_reraises(LoadSrc *s, int n, int a) {
   if (an && bn && sp_streq(an, bn) && !prog_local_rebound(s, a, an, ref)) return !s->bodies && prog_rescue_may_catch_load(s->c, rc);
   return prog_local_may_hold(s, a, an, 8);
 }
+/* May the class constant reference ref names be LoadError or a class below it: is each header of the name a class
+   whose superclass, followed by name to a builtin exception, is another? A name with no such header is a builtin's
+   (`JSON::ParserError` by its path); one given a value, or below an expression, may be any. */
+static int prog_ref_may_be_load_error(Compiler *c, int ref, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_is_const_ref_kind(nt_kind(nt, ref)) ? nt_str(nt, ref, "name") : NULL;
+  if (!name || depth <= 0 || is_load_error_name(name) || elab_source_values_const(c, name)) return 1;
+  int seen = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int cp = nt_ref(nt, k, "constant_path"), sc = nt_ref(nt, k, "superclass");
+    if (cp < 0 || sc < 0 || !sp_streq(nt_str(nt, cp, "name"), name)) continue;
+    if (prog_ref_may_be_load_error(c, sc, depth - 1)) return 1;
+    seen = 1;
+  }
+  if (seen || is_builtin_exception_name(name)) return 0;
+  int pa = nt_kind(nt, ref) == NK_ConstantPathNode ? nt_ref(nt, ref, "parent") : -1;
+  const char *pn = pa >= 0 && nt_is_const_ref_kind(nt_kind(nt, pa)) ? nt_str(nt, pa, "name") : NULL;
+  char qn[128];
+  return !pn || snprintf(qn, sizeof qn, "%s::%s", pn, name) >= (int)sizeof qn || !is_builtin_exception_name(qn);
+}
+/* ...asked of a raise's class once for each name */
+static int prog_raise_ref_safe(LoadSrc *s, int ref) {
+  const char *nm = nt_str(s->c->nt, ref, "name");
+  if (nm && anh_has(&s->safe, nm)) return 1;
+  if (prog_ref_may_be_load_error(s->c, ref, 16)) return 0;
+  anh_add(&s->safe, nm);
+  return 1;
+}
+/* Is call n (a `load` or a `require` by name) one Kernel's private method does not answer: on a constant that is not
+   Kernel, or on self in a class or module body that defines the name itself, beside the method the call is in? */
+static int prog_load_call_own(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, n, "receiver");
+  if (rv < 0) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  if (nt_is_const_ref_kind(nt_kind(nt, rv))) {
+    const char *rn = nt_str(nt, rv, "name");
+    return rn && !sp_streq(rn, "Kernel") && !sp_streq(rn, "Object") && !elab_source_values_const(c, rn);
+  }
+  if (nt_kind(nt, rv) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  int d = par[n], m = 0;
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+  if (d < 0 || par[d] < 0 || nt_kind(nt, par[d]) != NK_StatementsNode || !nt_is_class_or_mod_kind(nt_kind(nt, par[par[d]]))) return 0;
+  const int *v = nt_arr(nt, par[d], "body", &m);
+  for (int i = 0; i < m; i++)
+    if (nt_kind(nt, v[i]) == NK_DefNode && sp_streq(nt_str(nt, v[i], "name"), nm) &&
+        (nt_ref(nt, v[i], "receiver") < 0) == (nt_ref(nt, d, "receiver") < 0)) return 1;
+  return 0;
+}
 static int prog_load_src(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
   if (n < 0 || (s->seen && s->seen[n])) return 0;
@@ -1372,7 +1442,7 @@ static int prog_load_src(LoadSrc *s, int n) {
     const int *av = call_args(nt, n, &ac);
     NodeKind ak = ac ? nt_kind(nt, av[0]) : NK_NilNode;
     const char *sv = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
-    if (is_require_name(nm) || is_load_name(nm) || is_throw_name(nm) ||
+    if (((is_require_name(nm) || is_load_name(nm)) && !prog_load_call_own(s->c, n)) || is_throw_name(nm) ||
         (is_send_family(nm) && (!sv || is_require_name(sv) || is_load_name(sv)))) return 1;
     if (is_raise_alias(nm)) {
       const char *cn = ac ? prog_raise_class(nt, av[0]) : NULL;
@@ -1384,7 +1454,9 @@ static int prog_load_src(LoadSrc *s, int n) {
       if (ak != NK_StringNode && ak != NK_InterpolatedStringNode &&
           ((ref < 0 && prog_raise_reraises(s, n, ac ? av[0] : -1)) || (ref >= 0 && !cn && (s->le || (qn && elab_source_const_opaque(s->c, qn)))) ||
            (cn && (elab_source_const_opaque(s->c, cn) ||
-                   (s->le && !(is_builtin_exception_name(cn) && !is_load_error_name(cn) && !elab_source_writes_const(s->c, cn, 0))))))) return 1;
+                   (s->le && !(is_builtin_exception_name(cn) && !is_load_error_name(cn) && !elab_source_writes_const(s->c, cn, 0)))))) &&
+          /* (a class whose headers give it another builtin exception above it is no LoadError, whatever else may make one) */
+          !(ref >= 0 && prog_raise_ref_safe(s, ref))) return 1;
     }
   }
   return prog_load_src_kids(s, n);
@@ -1747,6 +1819,9 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
        (is_load_how_missing): it raises LoadError whenever the begin runs.
        Nothing before it can raise or leave the begin; a require of no file
        anywhere later in the body may never be reached;
+     - 0: each clause of a begin whose clauses name LoadError alone, where no
+       statement of the body may raise one (prog_load_src), nor a method or
+       a block of the program;
      - 0: a clause that catches the ScriptError family only, where every
        statement of the body is a require of a file that only defines
        things (prog_defines_only: its load runs nothing), so that nothing
@@ -1829,6 +1904,10 @@ static void prog_note_rescues(Compiler *c) {
       int runs = first && raises && (names & PROG_RC_LOAD) && !retry[rc] ? 1 : (quiet || ext) && (names & PROG_RC_SCRIPT) ? 0 : -1;
       if (runs >= 0) nt_node_set_int(nt, rc, "rescue_runs", runs);
     }
+    /* (LoadError alone, which no statement of the body raises: no clause runs) */
+    int never = load && !byval && rc0 >= 0;
+    for (int i = 0; i < m && never; i++) never = !prog_load_src(&src, v[i]);
+    for (int rc = never ? rc0 : -1; rc >= 0; rc = nt_ref(nt, rc, "subsequent")) nt_node_set_int(nt, rc, "rescue_runs", 0);
     src.jumps = 1;
     if (rc0 >= 0) prog_rescue_mark(&src, load, v, m);
     src.jumps = 0;
@@ -1837,6 +1916,7 @@ static void prog_note_rescues(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_RescueModifierNode, rm) prog_rescue_mark_in(&src, 0, nt_ref(nt, rm, "expression"));
   free(retry);
   free(src.marked);
+  anh_free(&src.safe);
   free(src.file);
   free(scc);
 }
@@ -2018,6 +2098,125 @@ static int prog_missing_require_rescued(Compiler *c, const int *parent, ProgCons
   return 0;
 }
 
+int prog_file_of_node(const NodeTable *nt, int node) { return prog_file_of(nt, node); }
+/* The files a load of file t runs, t included: the target of every load in each of them, followed (mark[f] = 1). */
+void prog_load_closure(Compiler *c, int t, unsigned char *mark) {
+  const NodeTable *nt = c->nt;
+  int n = nt_nroots(nt);
+  if (t < 0 || t >= n) return;
+  mark[t] = 1;
+  for (int grew = 1; grew; ) {
+    grew = 0;
+    NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+      int f = prog_file_of(nt, ld), to = (int)nt_int(nt, ld, "target_file", -1);
+      if (f >= 0 && mark[f] && to >= 0 && to < n && !mark[to] && !is_load_how_missing(nt_str(nt, ld, "how"))) {
+        mark[to] = 1; grew = 1;
+      }
+    }
+  }
+}
+/* The gem names Kernel#gem finds (builtins/kernel_gem.rb's __sp_gem_names), or NULL where the helper is not
+   spliced; *n their count */
+static const int *prog_gem_names(const NodeTable *nt, int *n) {
+  *n = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), "__sp_gem_names")) continue;
+    int body = nt_ref(nt, d, "body"), bn = 0;
+    const int *bv = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn == 1 && nt_kind(nt, bv[0]) == NK_ArrayNode) return nt_arr(nt, bv[0], "elements", n);
+  }
+  return NULL;
+}
+/* The name of gem call `id` (`gem "x"`, which desugar_kernel_gem renames __sp_kernel_gem) when it is one no gem
+   answers, a String literal not among Kernel#gem's names; NULL for any other call */
+static const char *prog_missing_gem(const NodeTable *nt, int id) {
+  const char *cn = nt_str(nt, id, "name");
+  if (!cn || !(sp_streq(cn, "gem") || sp_streq(cn, "__sp_kernel_gem"))) return NULL;
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !(nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), "Kernel")))
+    return NULL;
+  int argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  const char *g = argc >= 1 && nt_kind(nt, argv[0]) == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  int gn = 0;
+  const int *gv = g ? prog_gem_names(nt, &gn) : NULL;
+  if (!gv) return NULL;
+  for (int i = 0; i < gn; i++)
+    if (nt_kind(nt, gv[i]) == NK_StringNode && sp_streq(nt_str(nt, gv[i], "content"), g)) return NULL;
+  return g;
+}
+/* Can running the files marked raise a LoadError (a Gem::MissingSpecError included)? A require of no file, a gem
+   no gem answers or one whose name is computed, a require, load or gem left a call (a computed path), or a
+   LoadError the code names. A file of none of these cannot: its requires are compiled in. */
+int prog_files_may_raise_load_error(Compiler *c, const unsigned char *mark) {
+  const NodeTable *nt = c->nt;
+  static const NodeTable *at; static int at_count = -1; static unsigned char *raises;
+  int n = nt_nroots(nt);
+  if (at != nt || at_count != nt->count) {
+    free(raises);
+    raises = sp_xcalloc((size_t)n + 1, 1);
+    at = nt; at_count = nt->count;
+    NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+      int f = prog_file_of(nt, ld);
+      if (f >= 0 && is_load_how_missing(nt_str(nt, ld, "how"))) raises[f] = 1;
+    }
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      int f = prog_file_of(nt, id);
+      const char *cn = nt_str(nt, id, "name");
+      if (f < 0 || raises[f] || !cn) continue;
+      int gem = sp_streq(cn, "gem") || sp_streq(cn, "__sp_kernel_gem");
+      int argc = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if ((gem && (prog_missing_gem(nt, id) || argc < 1 || nt_kind(nt, argv[0]) != NK_StringNode)) ||
+          (nt_ref(nt, id, "receiver") < 0 && (sp_streq(cn, "require") || sp_streq(cn, "require_relative") || sp_streq(cn, "load"))))
+        raises[f] = 1;
+    }
+    const NodeKind ck[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
+    for (int q = 0; q < 2; q++)
+      NT_FOREACH_KIND(nt, ck[q], id) {
+        int f = prog_file_of(nt, id);
+        const char *cn = nt_str(nt, id, "name");
+        if (f >= 0 && cn && (sp_streq(cn, "LoadError") || sp_streq(cn, "MissingSpecError") || sp_streq(cn, "MissingSpecVersionError")))
+          raises[f] = 1;
+      }
+  }
+  for (int f = 0; f < n; f++) if (mark[f] && raises[f]) return 1;
+  return 0;
+}
+/* Is LoadNode ld an autoload of a name written out whose load may raise a LoadError? */
+int prog_autoload_may_raise_load_error(Compiler *c, int ld) {
+  const NodeTable *nt = c->nt;
+  if (!nt_int(nt, ld, "autoload", 0) || !nt_str(nt, ld, "au_name")) return 0;
+  if (is_load_how_missing(nt_str(nt, ld, "how"))) return 1;
+  unsigned char *mark = sp_xcalloc((size_t)nt_nroots(nt) + 1, 1);
+  prog_load_closure(c, (int)nt_int(nt, ld, "target_file", -1), mark);
+  int may = prog_files_may_raise_load_error(c, mark);
+  free(mark);
+  return may;
+}
+/* The constant an autoload whose load runs file f registers, "Owner::Name" (the owner by its last name, none on
+   main), into buf; 0 when no autoload's load runs f */
+int prog_autoload_const_of_file(Compiler *c, int f, char *buf, size_t bn) {
+  const NodeTable *nt = c->nt;
+  int n = nt_nroots(nt);
+  if (f < 0 || f >= n) return 0;
+  unsigned char *mark = sp_xcalloc((size_t)n + 1, 1);
+  int found = 0;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if (!nt_int(nt, ld, "autoload", 0) || !nt_str(nt, ld, "au_name")) continue;
+    memset(mark, 0, (size_t)n + 1);
+    prog_load_closure(c, (int)nt_int(nt, ld, "target_file", -1), mark);
+    if (!mark[f]) continue;
+    const char *ow = nt_str(nt, ld, "au_owner");
+    if (ow && !sp_streq(ow, "Object")) snprintf(buf, bn, "%s::%s", ow, nt_str(nt, ld, "au_name"));
+    else snprintf(buf, bn, "%s", nt_str(nt, ld, "au_name"));
+    found = 1;
+    break;
+  }
+  free(mark);
+  return found;
+}
+
 /* The warning a require of no file gets where the program runs it (seen,
    prog_reach), unless an enclosing rescue clause catches the LoadError it
    raises (prog_missing_require_rescued: the fat-binary fallback,
@@ -2048,8 +2247,30 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
               nt_str(nt, id, "path"));
       exit(1);
     }
-    fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the %s raises LoadError when it runs)\n",
-            file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), nt_str(nt, id, "method"));
+    char au[256];
+    const char *an = nt_int(nt, id, "autoload", 0) ? nt_str(nt, id, "au_name") : NULL, *ow = an ? nt_str(nt, id, "au_owner") : NULL;
+    if (ow) snprintf(au, sizeof au, "%s%s%s", sp_streq(ow, "Object") ? "" : ow, sp_streq(ow, "Object") ? "" : "::", an);
+    if (ow || prog_autoload_const_of_file(c, prog_file_of(nt, id), au, sizeof au))
+      fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the LoadError is raised where %s is first used)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), au);
+    else
+      fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the %s raises LoadError when it runs)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), nt_str(nt, id, "method"));
+  }
+  /* ...and a gem no gem answers (Kernel#gem's Gem::MissingSpecError) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (seen[id] != 1) continue;
+    const char *g = prog_missing_gem(nt, id);
+    if (!g || prog_missing_require_rescued(c, parent, &cs_idx, id)) continue;
+    int r = prog_root_of(c, parent, id);
+    const char *file = r >= 0 ? nt_str(nt, r, "file_path") : nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+    char au[256];
+    if (prog_autoload_const_of_file(c, prog_file_of(nt, id), au, sizeof au))
+      fprintf(stderr, "warning: %s:%lld: could not find gem '%s' (the Gem::MissingSpecError is raised where %s is first used)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), g, au);
+    else
+      fprintf(stderr, "warning: %s:%lld: could not find gem '%s' (the gem raises Gem::MissingSpecError when it runs)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), g);
   }
   free(dstate);
   free(cs_idx.shared.slots);
@@ -2073,7 +2294,7 @@ typedef struct {
   int *in_off;
   ProgLoadEdge *in_edges, *open_edges;
   unsigned char *memo_state, *memo_h;
-  int *memo_val;
+  int *memo_val, *own;
 } ProgEarliestCtx;
 
 static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int *parent, const unsigned char *seen) {
@@ -2084,6 +2305,7 @@ static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int
   ec->memo_state = sp_xcalloc((size_t)n, 1);
   ec->memo_h = sp_xcalloc((size_t)n, 1);
   ec->memo_val = sp_xcalloc((size_t)n, sizeof(int));
+  ec->own = sp_xcalloc((size_t)n, sizeof(int));
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (!seen[id]) continue;
     if (prog_load_open(nt, id)) { nopen++; continue; }
@@ -2116,7 +2338,7 @@ static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int
 
 static void prog_earliest_free(ProgEarliestCtx *ec) {
   free(ec->in_off); free(ec->in_edges); free(ec->open_edges);
-  free(ec->memo_state); free(ec->memo_h); free(ec->memo_val);
+  free(ec->memo_state); free(ec->memo_h); free(ec->memo_val); free(ec->own);
 }
 
 /* The earliest position in the order (pos) at which file f's top level can
@@ -2167,6 +2389,15 @@ static int prog_file_earliest(ProgEarliestCtx *ec, const int *pos, int f, int de
   else ec->memo_state[f] = saved;
   *out_clean = clean; *out_h = max_h;
   return res;
+}
+
+/* prog_file_earliest of file f asked by itself, kept until the order changes (a file in a cycle of requires is
+   not in the walk's own memo) */
+static int prog_file_first(ProgEarliestCtx *ec, const int *pos, int f) {
+  int clean = 1, h = 0;
+  if (f <= 0 || f >= ec->n) return -1;
+  if (!ec->own[f]) ec->own[f] = prog_file_earliest(ec, pos, f, 0, &clean, &h) + 2;
+  return ec->own[f] - 2;
 }
 
 /* The last segment a class header or a superclass names, NULL for another form */
@@ -2419,22 +2650,37 @@ static const ProgMention *prog_mentions(ProgFirstRun *fr, const char *nm) {
    among them, runs only after a way in from outside). INT_MAX where no
    node outside such bodies names it; -1 where it cannot be bounded (a
    name builtin code calls unspelled, a file with no place, a chain too
-   deep). */
-static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm);
+   deep). Here and in the functions below the caller tells apart only the
+   answers between lo and hi: for one of at most lo any such answer will
+   do, for one of at least hi any such, so a way in that cannot change the
+   caller's answer is not walked. */
+static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm, int lo, int hi);
+/* The place of top-level statement `top` of file `file`: its own in the order, or the file's earliest */
+static int prog_stmt_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int top, int file) {
+  int at = top >= 0 ? pos[top] : -1;
+  if (at >= 0) return at;
+  if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
+  return prog_file_first(ec, pos, file);
+}
+/* Where a node of method `def`, which stands under `top` of `file`, can first run: the method's first run, and no
+   earlier than that statement, which makes the method. The statement alone bounds one whose calls are not all seen
+   (one a callback runs, `def inherited(sub)`). */
+static int prog_in_def_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int def, int top, int file,
+                             int lo, int hi) {
+  int at = prog_stmt_first(fr, ec, pos, top, file);
+  if (at >= hi) return at;
+  int r = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, def, "name"), at > lo ? at : lo, hi);
+  return r > at ? r : at;
+}
 /* Where a mention of a name, at node `top`/`file`/`def` as prog_mentions
    keeps them, can first run: its statement's place, or its method's first run */
-static int prog_mention_at(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int top, int file, int def) {
+static int prog_mention_at(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int top, int file, int def,
+                           int lo, int hi) {
   if (def >= 0) {
     if (fr->named && def_never_named(fr->c, fr->named, def)) return INT_MAX;
-    return prog_first_run(fr, ec, pos, nt_str(fr->c->nt, def, "name"));
+    return prog_in_def_first(fr, ec, pos, def, top, file, lo, hi);
   }
-  int at = top >= 0 ? pos[top] : -1;
-  if (at < 0) {
-    if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
-    int clean = 1, h = 0;
-    at = prog_file_earliest(ec, pos, file, 0, &clean, &h);
-  }
-  return at;
+  return prog_stmt_first(fr, ec, pos, top, file);
 }
 /* Can the program reach a class by no name it writes (a const_get, an
    eval, ObjectSpace, a class's subclasses, an object Marshal or YAML
@@ -2457,29 +2703,71 @@ static int prog_reaches_class_unnamed(const NodeTable *nt) {
   }
   return 0;
 }
+/* The least of where the nodes that name nm can run, -1 where one is not bounded */
+static int prog_mentions_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm, int lo, int hi) {
+  /* (by index: a nested call may add a mention and move fr->m) */
+  const ProgMention *m0 = prog_mentions(fr, nm);
+  int mi = (int)(m0 - fr->m), first = INT_MAX;
+  /* (the statements, then the nodes in methods, fewer of which are then worth a walk) */
+  for (int in_def = 0; in_def < 2; in_def++)
+    for (int i = 0; i < fr->m[mi].n && first > lo; i++) {
+      const ProgMention *e = &fr->m[mi];
+      if ((e->def[i] >= 0) != in_def) continue;
+      int at = prog_mention_at(fr, ec, pos, e->top[i], e->file[i], e->def[i], lo, first < hi ? first : hi);
+      if (at < first) first = at;
+    }
+  return first;
+}
+/* Where node id can run (prog_mention_at) */
+static int prog_node_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int id, int lo, int hi) {
+  int d = -1;
+  for (int p = fr->parent[id], k = 0; p >= 0 && k < 256 && d < 0; p = fr->parent[p], k++)
+    if (nt_kind(fr->c->nt, p) == NK_DefNode) d = p;
+  return prog_mention_at(fr, ec, pos, prog_top_stmt_of(fr->c, fr->parent, id), prog_file_of(fr->c->nt, id), d,
+                         lo, hi);
+}
+/* The first run of an `inherited` hook: no earlier than a class statement with a superclass, a mention of Class
+   (`Class.new(Base)`), or a node that names the hook (its def and the classes' statements, which name_mention_nodes
+   lists too, apart). -1 where that is no bound: a class made by no name or by a text. */
+static int prog_inherited_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int lo, int hi) {
+  const NodeTable *nt = fr->c->nt;
+  if (prog_reaches_class_unnamed(nt) || an_calls_named_first(fr->c, "eval") >= 0) return -1;
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ConstantReadNode, NK_ConstantPathNode };
+  int first = INT_MAX, *ms = NULL, nm = name_mention_nodes(fr->c, "inherited", &ms);
+  for (int i = 0; i < nm && first > lo; i++) {
+    NodeKind k = nt_kind(nt, ms[i]);
+    int at = k == NK_ClassNode || k == NK_DefNode ? INT_MAX :
+             prog_node_first(fr, ec, pos, ms[i], lo, first < hi ? first : hi);
+    if (at < first) first = at;
+  }
+  free(ms);
+  for (int k = 0; k < 3; k++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n && first > lo; i++) {
+      if (k ? !sp_streq(nt_str(nt, v[i], "name"), "Class") : nt_ref(nt, v[i], "superclass") < 0) continue;
+      int at = prog_node_first(fr, ec, pos, v[i], lo, first < hi ? first : hi);
+      if (at < first) first = at;
+    }
+  }
+  return first < 0 ? -1 : first;
+}
 /* The first run of an instance's implicit callback (method_missing,
    respond_to_missing?), which no call spells: no earlier than an object
    of a class that defines it can be reached, which is no earlier than a
    mention of the class's name. -1 where that is no bound: a def outside a
    plain class body of the program's own, a class the program may reach
    by no name, the callback named anywhere but its defs. */
-static int prog_instance_callback_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+static int prog_instance_callback_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm,
+                                        int lo, int hi) {
   const NodeTable *nt = fr->c->nt;
+  if (sp_streq(nm, "inherited")) return prog_inherited_first(fr, ec, pos, lo, hi);
   if (!sp_streq(nm, "method_missing") && !sp_streq(nm, "respond_to_missing?")) return -1;
   if (prog_reaches_class_unnamed(nt)) return -1;
   int first = INT_MAX, any = 0;
   /* (a call that spells it, a super in it, runs where its statement or method does) */
-  {
-    const ProgMention *m0 = prog_mentions(fr, nm);
-    int mi = (int)(m0 - fr->m);
-    for (int i = 0; i < fr->m[mi].n && first >= 0; i++) {
-      const ProgMention *e = &fr->m[mi];
-      int at = prog_mention_at(fr, ec, pos, e->top[i], e->file[i], e->def[i]);
-      if (at < 0) first = -1;
-      else if (at < first) first = at;
-    }
-    if (first < 0) return -1;
-  }
+  first = prog_mentions_first(fr, ec, pos, nm, lo, hi);
+  if (first <= lo) return first;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn || !sp_streq(dn, nm)) continue;
@@ -2495,58 +2783,34 @@ static int prog_instance_callback_first(ProgFirstRun *fr, ProgEarliestCtx *ec, c
     if (!cn || is_builtin_class_name(cn)) return -1;
     /* every mention of the class's name but the one the class statement
        opens it with */
-    for (int pass = 0; pass < 2 && first >= 0; pass++) {
+    for (int pass = 0; pass < 2 && first > lo; pass++) {
       int n = 0;
       const int *v = nt_nodes_of_kind(nt, pass ? NK_ConstantPathNode : NK_ConstantReadNode, &n);
-      for (int i = 0; i < n && first >= 0; i++) {
+      for (int i = 0; i < n && first > lo; i++) {
         int id = v[i];
         if (id == cp || !sp_streq(nt_str(nt, id, "name"), cn)) continue;
         int pp = fr->parent[id];
         if (pp >= 0 && nt_kind(nt, pp) == NK_ClassNode && nt_ref(nt, pp, "constant_path") == id) continue;
-        int dd = -1;
-        for (int q = pp, k = 0; q >= 0 && k < 256 && dd < 0; q = fr->parent[q], k++)
-          if (nt_kind(nt, q) == NK_DefNode) dd = q;
-        int at = prog_mention_at(fr, ec, pos, prog_top_stmt_of(fr->c, fr->parent, id), prog_file_of(nt, id), dd);
-        if (at < 0) first = -1;
-        else if (at < first) first = at;
+        int at = prog_node_first(fr, ec, pos, id, lo, first < hi ? first : hi);
+        if (at < first) first = at;
       }
     }
-    if (first < 0) return -1;
+    if (first <= lo) return first;
   }
   return any ? first : -1;
 }
-static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm, int lo, int hi) {
   if (nm && pum_name_is_callback(nm) && fr->depth < 8) {
     for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
     fr->stack[fr->depth++] = nm;
-    int r = prog_instance_callback_first(fr, ec, pos, nm);
+    int r = prog_instance_callback_first(fr, ec, pos, nm, lo, hi);
     fr->depth--;
     return r;
   }
   if (!nm || pum_name_is_callback(nm) || fr->depth >= 8) return -1;
   for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
-  /* (by index: a nested call may add a mention and move fr->m) */
-  const ProgMention *m0 = prog_mentions(fr, nm);
-  int mi = (int)(m0 - fr->m);
   fr->stack[fr->depth++] = nm;
-  int first = INT_MAX;
-  for (int i = 0; i < fr->m[mi].n && first >= 0; i++) {
-    const ProgMention *e = &fr->m[mi];
-    int at;
-    if (e->def[i] >= 0) {
-      if (fr->named && def_never_named(fr->c, fr->named, e->def[i])) continue;
-      at = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, e->def[i], "name"));
-    } else {
-      at = e->top[i] >= 0 ? pos[e->top[i]] : -1;
-      if (at < 0) {
-        if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
-        int clean = 1, h = 0;
-        at = prog_file_earliest(ec, pos, e->file[i], 0, &clean, &h);
-      }
-    }
-    if (at < 0) first = -1;
-    else if (at < first) first = at;
-  }
+  int first = prog_mentions_first(fr, ec, pos, nm, lo, hi);
   fr->depth--;
   return first;
 }
@@ -2556,36 +2820,31 @@ static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos,
    no earlier than the def's statement and the method's first run. A
    method reached only by such a name runs no earlier. -1 where one cannot
    be bounded. */
-static int prog_makers_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const int *makers, int n) {
+static int prog_makers_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const int *makers, int n, int lo) {
   int first = INT_MAX;
-  for (int i = 0; i < n && first >= 0; i++) {
+  for (int i = 0; i < n && first > lo; i++) {
     int d = -1;
     for (int p = fr->parent[makers[i]], k = 0; p >= 0 && k < 256 && d < 0; p = fr->parent[p], k++)
       if (nt_kind(fr->c->nt, p) == NK_DefNode) d = p;
-    int top = prog_top_stmt_of(fr->c, fr->parent, makers[i]), at = top >= 0 ? pos[top] : -1;
-    if (at < 0) {
-      if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
-      int clean = 1, h = 0;
-      at = prog_file_earliest(ec, pos, prog_file_of(fr->c->nt, makers[i]), 0, &clean, &h);
-    }
-    if (at >= 0 && d >= 0) {
-      int r = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, d, "name"));
-      at = r < 0 ? -1 : r > at ? r : at;
-    }
-    if (at < 0) first = -1;
-    else if (at < first) first = at;
+    int top = prog_top_stmt_of(fr->c, fr->parent, makers[i]), file = prog_file_of(fr->c->nt, makers[i]);
+    int at = d >= 0 ? prog_in_def_first(fr, ec, pos, d, top, file, lo, first) : prog_stmt_first(fr, ec, pos, top, file);
+    if (at < first) first = at;
   }
   return first;
 }
 
-static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, const unsigned char *live) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int n = nt_nroots(nt), ncands = 0, capcands = 0;
+/* The loads whose path is computed, with what bounds the first run of each (prog_cand_first) */
+typedef struct {
+  ProgCandLoad *v; int n, cap;
+  ANameHash named; int *makers, nmakers;
+  ProgFirstRun fr; ProgEarliestCtx ec;
+} ProgCands;
+static void prog_cands_init(Compiler *c, const unsigned char *seen, ProgCands *q) {
+  const NodeTable *nt = c->nt;
   const int *parent = comp_parent_map(c);
-  ProgCandLoad *cands = NULL;
-  ANameHash named = {0};
+  memset(q, 0, sizeof *q);
   int names = -1;   /* program_called_names, once a load in a method asks */
-  int nmakers = -2, *makers = NULL;   /* program_name_makers, when names is 0 */
+  q->nmakers = -2;   /* program_name_makers, when names is 0 */
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     int nc = prog_load_ncand(nt, id), open = prog_load_open(nt, id);
     if (!seen[id] || (!nc && !open)) continue;
@@ -2599,20 +2858,72 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
     for (int p = parent[id], d = 0; p >= 0 && d < 256 && def < 0; p = parent[p], d++)
       if (nt_kind(nt, p) == NK_DefNode) def = p;
     if (def >= 0) {
-      if (names < 0) names = program_called_names(c, &named);
-      if (names && def_never_named(c, &named, def)) continue;
-      if (!names && nmakers == -2) nmakers = program_name_makers(c, &makers);
-      if (!names && nmakers < 0) def = -1;
+      if (names < 0) names = program_called_names(c, &q->named);
+      if (names && def_never_named(c, &q->named, def)) continue;
+      if (!names && q->nmakers == -2) q->nmakers = program_name_makers(c, &q->makers);
+      if (!names && q->nmakers < 0) def = -1;
     }
-    SP_VEC_ENSURE(cands, capcands, ncands + 1, 8);
-    cands[ncands++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open, def, def >= 0 && !names };
+    SP_VEC_ENSURE(q->v, q->cap, q->n + 1, 8);
+    q->v[q->n++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open, def, def >= 0 && !names };
   }
-  ProgFirstRun fr = { .c = c, .parent = parent, .seen = seen, .named = names == 0 ? NULL : &named };
+  q->fr = (ProgFirstRun){ .c = c, .parent = parent, .seen = seen, .named = names == 0 ? NULL : &q->named };
+  q->ec.n = nt_nroots(nt);
+}
+static void prog_cands_free(ProgCands *q) {
+  prog_earliest_free(&q->ec);
+  free(q->makers);
+  anh_free(&q->named);
+  for (int i = 0; i < q->fr.nm; i++) { free(q->fr.m[i].top); free(q->fr.m[i].file); free(q->fr.m[i].def); }
+  free(q->fr.m);
+  free(q->v);
+}
+/* The order (pos) changed: what the files' first runs were found from it is asked again */
+static void prog_cands_reorder(ProgCands *q) {
+  if (!q->ec.built) return;
+  memset(q->ec.memo_state, 0, (size_t)q->ec.n);
+  memset(q->ec.own, 0, sizeof(int) * (size_t)q->ec.n);
+}
+/* The earliest position in the order at which q's load ci can run, -1 where none bounds it */
+static int prog_cand_first(ProgCands *q, const int *pos, int ci) {
+  const ProgCandLoad *l = &q->v[ci];
+  int sp = l->ts >= 0 ? pos[l->ts] : -1;
+  if (sp < 0) {
+    if (!q->ec.built) prog_earliest_init(&q->ec, q->fr.c, q->fr.parent, q->fr.seen);
+    sp = prog_file_first(&q->ec, pos, l->from);
+  }
+  /* (one in a method runs no earlier than the method's first call:
+     `Loader.load_named(path)` after the program's own requires leaves
+     them their places) */
+  if (sp >= 0 && l->def >= 0) {
+    int first = prog_first_run(&q->fr, &q->ec, pos, nt_str(q->fr.c->nt, l->def, "name"), sp, INT_MAX);
+    /* (or after a name made at run time can first reach it) */
+    if (l->dyn && first >= 0) {
+      int m = prog_makers_first(&q->fr, &q->ec, pos, q->makers, q->nmakers, sp);
+      first = m < 0 ? -1 : m < first ? m : first;
+    }
+    if (first > sp) sp = first;
+  }
+  return sp;
+}
+/* Does each load of q whose path is computed from a known set that holds file f run after top-level statement
+   stmt? (An open one's files are asked of prog_open_may_run_first.) */
+static int prog_cands_run_after(ProgCands *q, const int *pos, int f, int stmt) {
+  const NodeTable *nt = q->fr.c->nt;
+  if (!pos || stmt < 0 || pos[stmt] < 0) return 0;
+  for (int ci = 0; ci < q->n; ci++) {
+    int names = 0;
+    for (int k = 0; k < q->v[ci].nc && !names; k++) names = prog_load_cand(nt, q->v[ci].id, k) == f;
+    if (names && prog_cand_first(q, pos, ci) <= pos[stmt]) return 0;
+  }
+  return 1;
+}
+
+static void prog_unplace_candidates(Compiler *c, ProgCands *q, const unsigned char *live) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = nt_nroots(nt);
   int *pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   if (!pos) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   for (int i = 0; i < nt->count; i++) pos[i] = -1;
-  ProgEarliestCtx ec = { 0 };
-  ec.n = n;
   for (int again = 1; again; ) {
     int sn = 0, *seq = prog_top_seq(c, &sn, NULL);
     for (int k = 0; k < sn; k++) pos[seq[k]] = k;
@@ -2621,41 +2932,23 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
       int l = prog_load_by(c, f);
       if (l >= 0 && pos[l] < 0) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
     }
-    if (ec.built) memset(ec.memo_state, 0, (size_t)n);
-    for (int ci = 0; ci < ncands; ci++) {
-      int id = cands[ci].id, nc = cands[ci].nc, open = cands[ci].open;
-      int sp = cands[ci].ts >= 0 ? pos[cands[ci].ts] : -1;
-      if (sp < 0) {
-        if (!ec.built) prog_earliest_init(&ec, c, parent, seen);
-        int clean = 1, h = 0;
-        sp = prog_file_earliest(&ec, pos, cands[ci].from, 0, &clean, &h);
-      }
-      /* (one in a method runs no earlier than the method's first call:
-         `Loader.load_named(path)` after the program's own requires leaves
-         them their places) */
-      if (sp >= 0 && cands[ci].def >= 0) {
-        int first = prog_first_run(&fr, &ec, pos, nt_str(nt, cands[ci].def, "name"));
-        /* (or after a name made at run time can first reach it) */
-        if (cands[ci].dyn && first >= 0) {
-          int m = prog_makers_first(&fr, &ec, pos, makers, nmakers);
-          first = m < 0 ? -1 : m < first ? m : first;
-        }
-        if (first > sp) sp = first;
-      }
+    prog_cands_reorder(q);
+    for (int ci = 0; ci < q->n; ci++) {
+      int id = q->v[ci].id, nc = q->v[ci].nc, open = q->v[ci].open, sp = prog_cand_first(q, pos, ci);
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
         int f = open ? k + 1 : prog_load_cand(nt, id, k), l = f > 0 && f < n && (open ? live[f] : 1) ? prog_load_by(c, f) : -1;
         if (l >= 0 && (sp < 0 || pos[l] > sp)) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
       }
     }
+    /* (the order is settled: the statement each open load runs no earlier than, for the load record's order of the
+       files it may load, elab_req_cache_ensure) */
+    for (int ci = 0; !again && ci < q->n; ci++) {
+      int sp = q->v[ci].open ? prog_cand_first(q, pos, ci) : -1;
+      if (q->v[ci].open) nt_node_set_int(nt, q->v[ci].id, "runs_from", sp >= 0 && sp < sn ? seq[sp] : -1);
+    }
     if (again) for (int k = 0; k < sn; k++) pos[seq[k]] = -1;
     free(seq);
   }
-  prog_earliest_free(&ec);
-  free(makers);
-  anh_free(&named);
-  for (int i = 0; i < fr.nm; i++) { free(fr.m[i].top); free(fr.m[i].file); free(fr.m[i].def); }
-  free(fr.m);
-  free(cands);
   free(pos);
 }
 
@@ -2738,7 +3031,9 @@ void prog_settle_files(Compiler *c) {
   /* (an open require, one whose path only the run knows, may run a file first: asked of each file as it is
      placed, prog_open_may_run_first, where the file's own statements, and those of the files it loads, cannot) */
   const int *parent = comp_parent_map(c);
-  prog_unplace_candidates(c, seen, live);
+  ProgCands cands;
+  prog_cands_init(c, seen, &cands);
+  prog_unplace_candidates(c, &cands, live);
   int sn = 0, *seq = q.ntop ? prog_top_seq(c, &sn, NULL) : NULL, *pos = NULL;
   if (seq) {
     pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
@@ -2771,8 +3066,9 @@ void prog_settle_files(Compiler *c) {
   for (int round = 0, again = 1; again && round <= n; round++) {
     int unplaced = 0;
     again = 0;
+    prog_cands_reorder(&cands);
     for (int f = 1; f < n; f++) {
-      if (!live[f] || prog_load_by(c, f) >= 0 || spoil[f]) continue;
+      if (!live[f] || prog_load_by(c, f) >= 0) continue;
       int by = -1, stmt = -1;
       if (nsite[f] == 1 && ok[f]) { by = site[f]; stmt = at[f]; }
       else if (pos && nnest[f] == 1 && nest_sure[f] && pos[nest_at[f]] >= 0) {
@@ -2801,7 +3097,8 @@ void prog_settle_files(Compiler *c) {
           if (q.nf_file[k] == f && (first < 0 || pos[q.nf_at[k]] <= firstpos)) all = 0;   /* may run it first */
         if (all && first >= 0) { by = first; stmt = first; }
       }
-      if (by < 0 || (nopens && prog_open_may_run_first(c, opens, nopens, pos, f, stmt))) { unplaced++; continue; }
+      if (by < 0 || (nopens && prog_open_may_run_first(c, opens, nopens, pos, f, stmt)) ||
+          (spoil[f] && !prog_cands_run_after(&cands, pos, f, stmt))) { unplaced++; continue; }
       nt_node_set_int(nt, nt_root(nt, f), "load_by", by);
       nt_node_set_int(nt, nt_root(nt, f), "load_stmt", stmt);
       again = 1;
@@ -2813,6 +3110,7 @@ void prog_settle_files(Compiler *c) {
       for (int k = 0; k < sn; k++) pos[seq[k]] = k;
     }
   }
+  prog_cands_free(&cands);
   free(opens); free(seq); free(pos);
   free(nnest); free(nest_site); free(nest_at); free(nest_sure); free(spoil); free(q.top_file); free(q.top_load);
   free(q.nf_file); free(q.nf_at); free(q.nf_ok); free(first_site); free(first_at);

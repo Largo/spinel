@@ -32,6 +32,7 @@ int sp_sched_wait_io_timeout_unless(int fd, short events, double seconds, const 
     (void)fd; (void)events; (void)seconds; (void)cancel; abort();
 }
 void sp_raise_cls(const char *cls, const char *message) { (void)cls; (void)message; abort(); }
+void sp_stack_ask(size_t frames) { (void)frames; }
 static int total;
 static void *run(void *unused) {
     (void)unused;

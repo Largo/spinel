@@ -111,10 +111,41 @@ static int fx_string_class(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   return 1;
 }
 
-/* What a fallback: answers for one character: its [] (a Hash, a Proc, a
-   Method, ...), asked by the conversion (sp_str_encode_more). */
-static sp_RbVal fx_str_encode_fallback(sp_RbVal fallback, sp_RbVal ch) {
-  return fx_send(fallback, "[]", 1, &ch);
+/* What the fallback: of an encode gives for the character c, as CRuby asks
+   it: the value of a Hash (its own [], also in a subclass), the call of a
+   Proc or a Method, or the [] of another object. */
+static sp_RbVal fx_str_encode_asked(sp_RbVal fallback, sp_RbVal c) {
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(c);
+  if (fx_is_hash(fallback)) {
+    const FxMethod *own = fx_find_method(fx_lookup_class(fallback), sp_sym_intern("[]"));
+    if (own && own->kind == FX_M_DEF) { fx_hash_core(fallback, "[]", 1, &c, NULL, &v); return v; }
+  }
+  else if (fx_is_rt_proc(fallback) || fx_is_method_value(fallback)) return fx_send(fallback, "call", 1, &c);
+  return fx_send(fallback, "[]", 1, &c);
+}
+
+/* The receiver of the encode that asks, and its length in bytes. */
+static struct { sp_RbVal r; const char *name; size_t len; } fx_str_encoded;
+
+/* A fallback that leaves (a return or a break) is over: the rest of the
+   encode gets empty Strings, and its caller goes on with leaving. One that
+   gives the receiver another length is an error, as in CRuby. */
+static sp_RbVal fx_str_encode_ask(sp_RbVal fallback, sp_RbVal c) {
+  if (L.ctl != FX_CTL_NONE) return sp_box_str_new("");
+  const __typeof__(fx_str_encoded) at = fx_str_encoded;   /* (the fallback can encode too) */
+  sp_RbVal v = fx_str_encode_asked(fallback, c);
+  if (L.ctl != FX_CTL_NONE) return sp_box_str_new("");
+  fx_str_encoded = at;
+  if (sp_str_byte_len(sp_poly_recv_s(at.r, at.name)) != at.len) sp_raise_cls("RuntimeError", "string modified");
+  return v;
+}
+
+/* Whether encode asks v: CRuby takes no notice of a fallback: with no [] */
+static int fx_str_encode_asks(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL) return 0;
+  return fx_is_hash(v) || fx_is_rt_proc(v) || fx_is_method_value(v) ||
+         sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("[]")), sp_box_bool(0)));
 }
 
 /* String#encode(dst = nil, src = nil, **options), as codegen passes them to
@@ -148,10 +179,16 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   SP_GC_ROOT_RBVAL(undef);
   SP_GC_ROOT_RBVAL(replace);
   SP_GC_ROOT_RBVAL(fallback);
+  if (!fx_str_encode_asks(fallback)) fallback = nil;
   int nlm = any_nl ? sp_enc_newline_mode(nl[0], nl[1], nl[2], nl[3], nl[4]) : 0;
   const char *s = sp_poly_recv_s(r, name);
-  if (fallback.tag != SP_TAG_NIL || xml.tag != SP_TAG_NIL) sp_str_encode_more(fallback, fx_str_encode_fallback, xml);
+  fx_str_encoded.r = r;
+  fx_str_encoded.name = name;
+  fx_str_encoded.len = sp_str_byte_len(s);
+  SP_GC_ROOT_RBVAL(r);
+  if (fallback.tag != SP_TAG_NIL || xml.tag != SP_TAG_NIL) sp_str_encode_more(fallback, fx_str_encode_ask, xml);
   const char *t = sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil, invalid, undef, replace);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   return sp_box_str_new(any_nl ? sp_str_newline_apply(t, nlm) : t);
 }
 
@@ -237,7 +274,7 @@ static int fx_str_unicode_normalize(sp_RbVal r, const char *name, int argc, sp_R
   SP_GC_ROOT_RBVAL(form);
   L.kwhash = NULL;
   if (!fx_unicode_normalize_mod) {
-    fx_require_exact(FX_PACKAGES_DIR "/unicode_normalize/unicode_normalize/normalize.rb");
+    fx_require_exact(fx_dir_path(FX_PACKAGES_DIR, "/unicode_normalize/unicode_normalize/normalize.rb"));
     FxConst *k = fx_const_own(L.object, sp_sym_intern("UnicodeNormalize"));
     FxClass *mod = k ? fx_class_value(k->value) : NULL;
     if (!mod) sp_raise_cls("LoadError", "UnicodeNormalize not defined");
@@ -318,7 +355,9 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (FX_IS("encode!")) {
     fx_str_mut(r, name);
     sp_RbVal t = fx_str_encode(r, name, argc, argv);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
     SP_GC_ROOT_RBVAL(t);
+    fx_str_mut(r, name);   /* (a fallback: may freeze it) */
     /* the bytes and the encoding of the answer */
     if (sp_rbval_is_string(r)) sp_String_encode_into((sp_String *)r.v.p, sp_poly_to_s(t));
     else sp_poly_str_become(r, sp_poly_to_s(t));

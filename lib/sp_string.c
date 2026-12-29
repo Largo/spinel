@@ -128,20 +128,6 @@ void sp_String_splice_match(sp_String *s, sp_int start, sp_int len, const char *
 /* String#replace(s): replace entire content. */
 void sp_String_replace(sp_String*s,const char*t){SP_GC_ROOT(s);SP_GC_ROOT_STR(t);if (SP_UNLIKELY(!s)) sp_nil_recv("replace"); if (!t)return;if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}int64_t tl=(int64_t)strlen(t);if(!sp_fd_grow(s,tl))return;memcpy(s->data,t,tl);s->data[tl]='\0';s->len=tl;sp_fd_publish(s);}
 sp_String*sp_String_dup(sp_String*s){SP_GC_ROOT(s);return sp_String_new(s->data);}
-/* The room a growth to `need` bytes takes. A short String gets half as much
-   again: a program keeps those by the hundred thousand (a line per record),
-   and what doubling left unused was a tenth of such a heap. A longer one is
-   a buffer still being built and doubles: each move leaves the old block to
-   the next full cycle (sp_fd_retire), and fewer of them cost less. */
-static int64_t sp_fd_grown_cap(int64_t need, int64_t cap) {
-  if (need < 64) return need + (need >> 1) + 16;
-  /* (twice the room it had, which is what keeps the appends linear; where
-     one append asks for more than that, an eighth past what it asks: twice
-     the need left a page fragment that took its whole body in one append
-     holding nearly half its room unused for as long as it lived) */
-  int64_t twice = cap * 2, fit = need + (need >> 3);
-  return (twice > fit ? twice : fit) + 16;
-}
 /* The first growth past an inline payload (sp_String_new_inline_len) moves
    it to a malloc'd block, which the object now owns: its bytes are counted
    and the finalizer that frees them installed, as sp_String_new_len does
@@ -149,9 +135,9 @@ static int64_t sp_fd_grown_cap(int64_t need, int64_t cap) {
    out of sp_fd_grow so that one still inlines into every append. */
 int sp_fd_grow_inline(sp_String *s, int64_t need){
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = sp_fd_grown_cap(need, s->cap);
+  int64_t new_cap = sp_fd_grow_cap(s, need);
   sp_str_lcache_drop(s->data);
-  char *raw = (char *)malloc(SP_FD_OVH + new_cap);
+  char *raw = sp_fd_alloc(SP_FD_OVH + new_cap);
   if (!raw) return 0;
   char *data = sp_fd_setup(raw);
   /* the whole old room, as the realloc of an outside payload keeps it: a
@@ -167,10 +153,10 @@ int sp_fd_grow_inline(sp_String *s, int64_t need){
 /* sp_fd_grow of a payload outside its handle (lib/sp_string.h). */
 int sp_fd_grow_outside(sp_String *s, int64_t need){
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = sp_fd_grown_cap(need, s->cap);
+  int64_t new_cap = sp_fd_grow_cap(s, need);
   sp_str_lcache_drop_only(s->data);
   char *old = sp_fd_base(s->data);
-  char *raw = (char *)malloc(SP_FD_OVH + new_cap);
+  char *raw = sp_fd_alloc(SP_FD_OVH + new_cap);
   if (!raw) return 0;
   char *data = sp_fd_setup(raw);
   /* the whole old room, as sp_fd_grow_inline copies it */
@@ -297,7 +283,7 @@ const char *sp_hash_key_from_str(const char *data) {
 
 void sp_String_fin(void *p) {
   sp_str_lcache_drop(((sp_String *)p)->data);
-  free(sp_fd_base(((sp_String *)p)->data));
+  sp_fd_free(sp_fd_base(((sp_String *)p)->data), (size_t)((sp_String *)p)->cap + SP_FD_OVH);
 }
 
 SP_NOINLINE sp_String *sp_String_new_static1(unsigned char c) {

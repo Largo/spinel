@@ -458,8 +458,8 @@ expect_nome("toproc_req_kw")   { KwProc.new.method(:req).to_proc.call(1, c: 9) }
 expect_nome("toproc_req_nokw") { KwProc.new.method(:req).to_proc.call(1) }
 
 # A class value that is not a statically-known constant
-# (`self.class.method(:m)` in a class with a subclass) finds the class method
-# on the class the run has, called directly, through a poly slot and through
+# (`self.class.method(:m)` in a class with a subclass) binds the method of the
+# class the run gives, called directly, through a poly slot, or through
 # #to_proc.
 class ClassValueTarget
   def self.cm(a) = a
@@ -469,7 +469,7 @@ class ClassValueTarget
   def poly_proc = (a = [self.class.method(:cm)]; a[0].to_proc.call(3))
 end
 class ClassValueSub < ClassValueTarget; end
-puts "class_value_call: #{ClassValueTarget.new.direct}"
-puts "class_value_toproc: #{ClassValueTarget.new.direct_proc}"
-puts "class_value_poly: #{ClassValueTarget.new.poly}"
-puts "class_value_polyproc: #{ClassValueTarget.new.poly_proc}"
+expect_nome("class_value_call")     { ClassValueTarget.new.direct }
+expect_nome("class_value_toproc")   { ClassValueTarget.new.direct_proc }
+expect_nome("class_value_poly")     { ClassValueTarget.new.poly }
+expect_nome("class_value_polyproc") { ClassValueTarget.new.poly_proc }

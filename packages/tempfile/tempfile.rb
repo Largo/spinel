@@ -289,10 +289,32 @@ class Tempfile
   def to_path = @tmpfile.to_path
   def closed? = @tmpfile.closed?
 
+  # CRuby's Tempfile inherits from DelegateClass(File), whose Delegator
+  # forwards ==, !=, eql? and hash to the wrapped File: tf == tf.open and
+  # tf == tf.to_io return true, and tf.to_io == tf returns false.
+  def ==(other)
+    return true if other.equal?(self)
+    @tmpfile == other
+  end
+
+  def !=(other)
+    return false if other.equal?(self)
+    @tmpfile != other
+  end
+
+  def eql?(other)
+    return true if other.equal?(self)
+    other.eql?(@tmpfile)
+  end
+
+  def hash = @tmpfile.hash
+
   # The IO surface, each method forwarded to the File with the arguments
   # it was given, answering what the File answers.
   def read(*args) = @tmpfile.read(*args)
-  def readpartial(maxlen) = @tmpfile.readpartial(maxlen)
+  def readpartial(maxlen, outbuf = nil)
+    outbuf.nil? ? @tmpfile.readpartial(maxlen) : @tmpfile.readpartial(maxlen, outbuf)
+  end
   def gets(*args, **opts) = @tmpfile.gets(*args, **opts)
   def readline(*args, **opts) = @tmpfile.readline(*args, **opts)
   def readlines(*args, **opts) = @tmpfile.readlines(*args, **opts)
@@ -351,12 +373,16 @@ class Tempfile
   def chown(owner, group) = @tmpfile.chown(owner, group)
   def flock(operation) = @tmpfile.flock(operation)
   def ungetbyte(byte) = @tmpfile.ungetbyte(byte)
-  def sysread(maxlen) = @tmpfile.sysread(maxlen)
+  def sysread(maxlen, outbuf = nil)
+    outbuf.nil? ? @tmpfile.sysread(maxlen) : @tmpfile.sysread(maxlen, outbuf)
+  end
   def syswrite(object) = @tmpfile.syswrite(object)
   def sysseek(offset, whence = IO::SEEK_SET) = @tmpfile.sysseek(offset, whence)
   def read_nonblock(maxlen) = @tmpfile.read_nonblock(maxlen)
   def write_nonblock(object) = @tmpfile.write_nonblock(object)
-  def pread(maxlen, offset) = @tmpfile.pread(maxlen, offset)
+  def pread(maxlen, offset, outbuf = nil)
+    outbuf.nil? ? @tmpfile.pread(maxlen, offset) : @tmpfile.pread(maxlen, offset, outbuf)
+  end
   def pwrite(object, offset) = @tmpfile.pwrite(object, offset)
   def each_codepoint(&block) = @tmpfile.each_codepoint(&block)
   def fdatasync = @tmpfile.fdatasync
@@ -365,7 +391,10 @@ class Tempfile
   def to_i = @tmpfile.to_i
   def pid = @tmpfile.pid
   def internal_encoding = @tmpfile.internal_encoding
-  def set_encoding(external, internal = nil)
+  # (IO#set_encoding refuses the options, `invalid:` and `undef:`)
+  def set_encoding(external, internal = nil, **opts)
+    raise NotImplementedError, "Tempfile#set_encoding with options" unless opts.empty?
+
     internal.nil? ? @tmpfile.set_encoding(external) : @tmpfile.set_encoding(external, internal)
   end
   def close_read = @tmpfile.close_read

@@ -214,8 +214,9 @@ static int sp_net_resolve(const char *host, const char *port,
 #endif
     char buf[NI_MAXHOST];
     if (host) {
-        if (strlen(host) >= sizeof buf) return sp_net_gai_error = EAI_NONAME;   /* longer than any DNS name */
-        strcpy(buf, host);
+        size_t hlen = strlen(host);
+        if (hlen >= sizeof buf) return sp_net_gai_error = EAI_NONAME;   /* longer than any DNS name */
+        memcpy(buf, host, hlen + 1);
         host = buf;
     }
     struct sp_net_resolve_job j = { host, port, hints, res, 0 };
@@ -1055,7 +1056,10 @@ ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, 
     return -1;
 }
 void sp_net_close_rights(void *ctl, size_t ctllen, int peek) {}
-ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen) {
+int sp_net_cmsg_next(void *ctl, size_t ctllen, void **at, int *level, int *type, const char **data, size_t *len) { return 0; }
+size_t sp_net_cmsg_put(void *at, int level, int type, const char *data, size_t len) { return 0; }
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen,
+                           const void *ctl, size_t ctllen) {
     errno = ENOSYS;
     return -1;
 }
@@ -1097,6 +1101,9 @@ ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, 
    Linux installs a set of its own, to be closed too; elsewhere a peeked
    message holds no descriptors of this process, only the sender's bytes. */
 void sp_net_close_rights(void *ctl, size_t ctllen, int peek) {
+#ifndef SCM_RIGHTS   /* lwIP passes no descriptors: there are none to close */
+    (void)ctl; (void)ctllen; (void)peek;
+#else
 #ifndef __linux__
     if (peek) return;
 #else
@@ -1118,15 +1125,56 @@ void sp_net_close_rights(void *ctl, size_t ctllen, int peek) {
             if (rfd >= 0) close(rfd);
         }
     }
+#endif
 }
-/* sa of salen bytes is the destination, or none for salen 0 */
-ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen) {
+/* The control message after *at (the first for NULL) of the ctllen bytes at
+   ctl: 0 when there is none, or a malformed one of no length. Its data is
+   what the buffer holds of it. */
+int sp_net_cmsg_next(void *ctl, size_t ctllen, void **at, int *level, int *type, const char **data, size_t *len) {
+    if (!ctl || !ctllen) return 0;
+    struct msghdr mh;
+    memset(&mh, 0, sizeof mh);
+    mh.msg_control = ctl;
+    mh.msg_controllen = ctllen;
+    struct cmsghdr *c = *at ? CMSG_NXTHDR(&mh, (struct cmsghdr *)*at) : CMSG_FIRSTHDR(&mh);
+    if (!c || !c->cmsg_len) return 0;
+    const char *stop = (const char *)c + c->cmsg_len, *end = (const char *)ctl + ctllen;
+    if (stop > end) stop = end;
+    *at = c;
+    *level = c->cmsg_level;
+    *type = c->cmsg_type;
+    *data = (const char *)CMSG_DATA(c);
+    *len = stop > *data ? (size_t)(stop - *data) : 0;
+    return 1;
+}
+/* Lay a control message out at `at`, aligned for a cmsghdr (NULL only asks):
+   the bytes it takes, padding included */
+size_t sp_net_cmsg_put(void *at, int level, int type, const char *data, size_t len) {
+    size_t room = CMSG_SPACE(len);
+    if (at) {
+        struct cmsghdr *c = at;
+        memset(c, 0, room);
+        c->cmsg_level = level;
+        c->cmsg_type = type;
+        c->cmsg_len = CMSG_LEN(len);
+        if (len) memcpy(CMSG_DATA(c), data, len);
+    }
+    return room;
+}
+/* sa of salen bytes is the destination, or none for salen 0; ctl of ctllen
+   bytes the control messages, or none */
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen,
+                           const void *ctl, size_t ctllen) {
     struct iovec iov = { .iov_base = (void *)(uintptr_t)data, .iov_len = len };
     struct msghdr mh;
     memset(&mh, 0, sizeof mh);
     if (salen) {
         mh.msg_name = (void *)(uintptr_t)sa;
         mh.msg_namelen = (socklen_t)salen;
+    }
+    if (ctllen) {
+        mh.msg_control = (void *)(uintptr_t)ctl;
+        mh.msg_controllen = ctllen;
     }
     mh.msg_iov = &iov;
     mh.msg_iovlen = 1;
@@ -1332,6 +1380,7 @@ static void sp_net_hostent_run(void *p) {
    the answer it would leave behind is freed. */
 static int sp_net_hostent_lookup(struct sp_net_hostent_job *j) {
 #if defined(SP_THREADS) && !defined(_WIN32)
+    sp_offload_ask();
     sp_fiber_defer_inject();
     sp_offload_call(sp_net_hostent_run, j);
     sp_fiber_undefer_inject();
@@ -1405,8 +1454,9 @@ int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktyp
    the caller waits, and the caller's String must not be read then. */
 int sp_net_service_port(const char *service, int socktype) {
     char svc[256];
-    if (!service || strlen(service) >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
-    strcpy(svc, service);
+    size_t slen = service ? strlen(service) : 0;
+    if (!service || slen >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    memcpy(svc, service, slen + 1);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -1488,6 +1538,7 @@ static void sp_net_connect_gave_up(const struct addrinfo *ai) {
 static int sp_net_connect_until(int fd, const struct sockaddr *sa, socklen_t len, double deadline);
 
 static int sp_net_connect_impl(const char *host, int port, int has_timeout, double timeout_s) {
+    SP_STACK_ASK(6144);
     sp_net_connect_failed_len = 0;
     if (has_timeout) sp_net_connect_timed_out = 0;
 

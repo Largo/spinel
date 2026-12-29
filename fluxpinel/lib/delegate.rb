@@ -28,8 +28,18 @@ class Delegator
     has = true
     target = __getobj__ { has = false }
     if has && target.respond_to?(m)
-      target.__send__(m, *args, &block)
+      if target.respond_to?(:public_send)
+        target.public_send(m, *args, &block)
+      else
+        target.__send__(m, *args, &block)
+      end
     else
+      if ::Kernel.private_method_defined?(m)
+        # one the program wrote runs on the delegator; a builtin function on Kernel
+        own = ::Kernel.instance_method(m)
+        return own.bind_call(self, *args, &block) if own.source_location
+        return ::Kernel.__send__(m, *args, &block) if ::Kernel.respond_to?(m)
+      end
       super(m, *args, &block)
     end
   end

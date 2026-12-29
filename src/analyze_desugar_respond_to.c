@@ -260,18 +260,29 @@ static int rtm_hold(Compiler *c, NodeTable *nt, int id, int v, const char *tname
 static int rtm_read(Compiler *c, NodeTable *nt, int id, int lit, const char *tname, int temp) {
   return temp ? an_temp_node(nt, comp_scope_of(c, id), tname, -1) : nt_clone_subtree(nt, lit);
 }
+/* call id becomes `(wr; iff)`, with no wr where it is -1, and the nodes made
+   since `base` stand where it does */
+static void rtm_into_paren(Compiler *c, int id, int base, int wr, int iff) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int stm[2], sn = 0;
+  if (wr >= 0) stm[sn++] = wr;
+  stm[sn++] = iff;
+  int body = ast_stmts(nt, stm, sn);
+  /* the node keeps its id, line and file: the parentheses */
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    c->node_cbody[j] = c->node_cbody[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+}
 static int rtm_bool_of(NodeTable *nt, int pred) {
   int t = nt_new_node(nt, "TrueNode"), f = nt_new_node(nt, "FalseNode");
-  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  if (t < 0 || f < 0 || ys < 0 || ns < 0 || el < 0 || ifn < 0) return -1;
-  nt_node_set_arr(nt, ys, "body", &t, 1);
-  nt_node_set_arr(nt, ns, "body", &f, 1);
-  nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, ifn, "predicate", pred);
-  nt_node_set_ref(nt, ifn, "statements", ys);
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-  return ifn;
+  return t < 0 || f < 0 ? -1 : disp_choose(nt, pred, t, f);
 }
 /* May a call whose receiver is an instance of class cid (-1: any value)
    reach a respond_to_missing? of class or module k: is k on the chain of
@@ -371,7 +382,7 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
        s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *sc = &c->scopes[s];
     if (sc->def_node < 0 || sc->is_cmethod || sc->entry) continue;   /* (a class's own: asked of no instance; a version entry is no def of the program's) */
-    int held = nt_int(c->nt, sc->def_node, "cond_lone", 0);   /* (a held def's entry tests its cell where the call runs, and its else arm is Kernel's false) */
+    int held = nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_LONE);   /* (a held def's entry tests its cell where the call runs, and its else arm is Kernel's false) */
     if (sc->class_id < 0 || (!held && !elab_def_applied(c, sc->def_node))) return 0;
     if (exc && !rtm_exc_may_reach(c, sc->class_id)) continue;
     exc_reach = 1;
@@ -385,7 +396,9 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     if (m.at == ELAB_YES && m.d) continue;
     if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, at))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
-    if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
+    /* (an object's own, or an extend's copy on an object, which answers Kernel's false where the extend has not run:
+       the copy's guard, codegen) */
+    if (held || c->classes[sc->class_id].is_singleton_of) continue;
     if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
     int late = m.n == ELAB_SPAN_ANY && elab_method_late(c, RESPOND_TO_MISSING_NAME);
     /* (one def whose place on the chain the record cannot order, in a module first opened under a condition, say: its
@@ -459,7 +472,7 @@ static int rtm_class_own(Compiler *c, int id, int *hook, int *guard) {
       int own = 0;
       for (int i = 0; i < 6 && sc->class_id >= 0; i++)
         own |= !(is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) && sc->class_id == comp_core_class(c, owners[i]);
-      if (own && !sc->is_cmethod && (sc->entry || sc->def_node < 0 || nt_int(c->nt, sc->def_node, "cond_lone", 0) ||
+      if (own && !sc->is_cmethod && (sc->entry || sc->def_node < 0 || nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_LONE) ||
                                      !elab_def_applied(c, sc->def_node))) sure = 0;
     }
     if (mi >= 0 && !sure) return 0;
@@ -484,8 +497,8 @@ static int rtm_class_own(Compiler *c, int id, int *hook, int *guard) {
   int d = mi >= 0 && !ml.unsure ? c->scopes[mi].def_node : -1;
   /* (a held def, cond_lone, is asked through its entry, which tests its cell where the call runs and answers Kernel's
      false when the def did not run, as rtm_live_at's; one whose body may not run where the call does, its cell) */
-  if (d < 0 || nt_int(c->nt, d, "cond_dispatch", 0)) return 0;
-  if (!nt_int(c->nt, d, "cond_lone", 0) && !elab_def_applied(c, d)) *guard = 1;
+  if (d < 0 || nt_pass_flag(c->nt, d, NT_PF_COND_DISPATCH)) return 0;
+  if (!nt_pass_flag(c->nt, d, NT_PF_COND_LONE) && !elab_def_applied(c, d)) *guard = 1;
   *hook = mi;
   return 1;
 }
@@ -511,7 +524,7 @@ static int rtm_class_value(Compiler *c, int id) {
     int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
     if (mi < 0 && !ml.unsure) continue;
     int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
-    if (d < 0 || nt_int(c->nt, d, "cond_lone", 0) || nt_int(c->nt, d, "cond_dispatch", 0) || !elab_def_applied(c, d)) return 0;
+    if (d < 0 || nt_pass_flag(c->nt, d, NT_PF_COND_LONE) || nt_pass_flag(c->nt, d, NT_PF_COND_DISPATCH) || !elab_def_applied(c, d)) return 0;
     ElabMeet m; const LrDef *out[1];
     elab_call_meet(c, id, k, RESPOND_TO_MISSING_NAME, 1, 0, &m, out, 1);
     if (!(m.at == ELAB_YES && m.d) && !(m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 1 && out[0]) &&
@@ -614,28 +627,8 @@ static int rtm_split_safe_nav(Compiler *c, int id) {
   int q = ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &arg, 1);
   nt_mark_builtin_call(nt, q);
   int nil = nt_new_node(nt, "NilNode");
-  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), iff = nt_new_node(nt, "IfNode");
-  nt_node_set_arr(nt, ys, "body", &nil, 1);
-  nt_node_set_arr(nt, ns, "body", &call, 1);
-  nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, iff, "predicate", q);
-  nt_node_set_ref(nt, iff, "statements", ys);
-  nt_node_set_ref(nt, iff, "subsequent", el);
-  int stm[2], sn = 0;
-  if (wr >= 0) stm[sn++] = wr;
-  stm[sn++] = iff;
-  int body = ast_stmts(nt, stm, sn);
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", body);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    c->node_cbody[j] = c->node_cbody[id];
-    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
-    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
-  }
+  int iff = disp_choose(nt, q, nil, call);
+  rtm_into_paren(c, id, base, wr, iff);
   return call;
 }
 int desugar_respond_to_missing(Compiler *c) {
@@ -659,6 +652,12 @@ int desugar_respond_to_missing(Compiler *c) {
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
         nt_ref(nt, id, "block") >= 0) continue;
     if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
+    /* (defined?'s ask of an object without Kernel, whose class has no respond_to_missing? of its own: none is run) */
+    if (nt_int(nt, id, "defined_ask", 0) && nt_ref(nt, id, "receiver") >= 0) {
+      TyKind dt = infer_type(c, nt_ref(nt, id, "receiver"));
+      int dk = ty_is_object(dt) ? ty_object_class(dt) : -1;
+      if (dk >= 0 && class_is_blank_slate(c, dk) && call_target(c, id, dk, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
+    }
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
     NodeKind k0 = nt_kind(nt, argv[0]);
@@ -733,7 +732,7 @@ int desugar_respond_to_missing(Compiler *c) {
     nt_node_set_ref(nt, mc, "arguments", ma);
     nt_node_set_ref(nt, mc, "block", -1);
     nt_set_ignore_visibility(nt, mc, 1);
-    nt_node_set_str(nt, mc, "send_blind", "1");
+    nt_set_send_blind(nt, mc, 1);
     int orn = nt_new_node(nt, "OrNode");
     nt_node_set_ref(nt, orn, "left", keep);
     int answer = rtm_bool_of(nt, mc), ks[RTM_OWN], nks = 0;
@@ -844,29 +843,8 @@ int desugar_respond_to_flag(Compiler *c) {
       if (recv >= 0) nt_node_set_ref(nt, cp, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
       arm[v] = cp;
     }
-    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-    int el = nt_new_node(nt, "ElseNode"), iff = nt_new_node(nt, "IfNode");
-    nt_node_set_arr(nt, ys, "body", &arm[1], 1);
-    nt_node_set_arr(nt, ns, "body", &arm[0], 1);
-    nt_node_set_ref(nt, el, "statements", ns);
-    nt_node_set_ref(nt, iff, "predicate", av[1]);
-    nt_node_set_ref(nt, iff, "statements", ys);
-    nt_node_set_ref(nt, iff, "subsequent", el);
-    int stm[2], sn = 0;
-    if (rw >= 0) stm[sn++] = rw;
-    stm[sn++] = iff;
-    int body = ast_stmts(nt, stm, sn);
-    /* the node keeps its id, line and file: the parentheses */
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", body);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) {
-      c->nscope[j] = c->nscope[id];
-      c->node_cbody[j] = c->node_cbody[id];
-      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
-      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
-    }
+    int iff = disp_choose(nt, av[1], arm[1], arm[0]);
+    rtm_into_paren(c, id, base, rw, iff);
     changed = 1;
   }
   free(dfd);
@@ -951,7 +929,7 @@ int desugar_respond_to_probe(Compiler *c) {
         nt_node_set_ref(nt, probe, "receiver", recv);
         nt_node_set_str(nt, probe, "name", qm);
         nt_node_set_ref(nt, probe, "arguments", na);
-        nt_node_set_int(nt, probe, "rt_probe", 1);
+        nt_pass_flag_set(nt, probe, NT_PF_RT_PROBE);
         probes[np++] = probe;
       }
     }
@@ -967,7 +945,7 @@ int desugar_respond_to_probe(Compiler *c) {
         nt_node_set_str(nt, probe, "name", qm);
         nt_node_set_ref(nt, probe, "arguments", na);
         nt_node_set_ref(nt, probe, "block", blk);
-        nt_node_set_int(nt, probe, "rt_probe", 1);
+        nt_pass_flag_set(nt, probe, NT_PF_RT_PROBE);
         probes[np++] = probe;
       }
     }
@@ -981,7 +959,7 @@ int desugar_respond_to_probe(Compiler *c) {
         nt_node_set_ref(nt, probe, "receiver", recv);
         nt_node_set_str(nt, probe, "name", qm);
         nt_node_set_ref(nt, probe, "arguments", na);
-        nt_node_set_int(nt, probe, "rt_probe", 1);
+        nt_pass_flag_set(nt, probe, NT_PF_RT_PROBE);
         probes[np++] = probe;
       }
     }

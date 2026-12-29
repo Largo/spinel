@@ -6,6 +6,60 @@
 require_relative "../../kernel/fluxpinel"
 
 module FxKernel
+  # $LOAD_PATH as compiled code reads and changes it
+  class Paths
+    def list = $LOAD_PATH.map { |d| File.basename(d) }
+    def push(d) = ($LOAD_PATH << d).size
+    def drop(d) = $LOAD_PATH.delete(d)
+    def has?(d) = $LOAD_PATH.include?(d)
+    def reverse = $LOAD_PATH.reverse!.size
+    def mark = ($LOAD_PATH[-1] = "/nodir/mark")
+
+    # a list that the kernel keeps between two calls
+    def hold
+      @kept = $LOAD_PATH
+      nil
+    end
+
+    def kept_reverse = @kept.reverse!.size
+    def kept_list = @kept.map { |d| File.basename(d) }
+
+    def kept_change
+      @kept[0] = "/nodir/changed"
+      nil
+    end
+
+    def kept_append
+      @kept[0] << "_end"
+      nil
+    end
+
+    # a list that the kernel holds while the script changes $LOAD_PATH
+    def held(change)
+      lp = $LOAD_PATH
+      change.call
+      lp << "/nodir/held"
+      lp.map { |d| File.basename(d) }.last(3)
+    end
+
+    def held_eval(src)
+      lp = $LOAD_PATH
+      Fluxpinel.eval(src)
+      lp << "/nodir/held"
+      lp.map { |d| File.basename(d) }.last(3)
+    end
+  end
+
+  # a directory of $LOAD_PATH whose to_path, compiled, adds another one
+  class AddingDir
+    def initialize(dir, add) = (@dir, @add = dir, add)
+
+    def to_path
+      $LOAD_PATH << @add unless $LOAD_PATH.include?(@add)
+      @dir
+    end
+  end
+
   class Counter
     attr_reader :name, :n
 
@@ -183,6 +237,16 @@ module FxKernel
   end
   Dot = Data.define(:x, :y)
 
+  # a Struct that holds itself
+  Ring = Struct.new(:v, :nxt)
+
+  #: (untyped) -> Ring
+  def self.record_ring(v)
+    r = Ring.new(v, nil)
+    r.nxt = r
+    r
+  end
+
   #: () -> Box
   def self.record_box = Box.new(3, "b")
 
@@ -346,4 +410,87 @@ FxKernel::STARTED = Thread.new { :started }.value
 # CRuby's Ruby module, which the kernel opens again (test/host/ruby_reopen.rb)
 module Ruby
   def self.kernel_probe(n) = "kernel #{n}"
+end
+
+# builtin modules that compiled code opens again (test/host/builtin_module_reopen.rb):
+# a call of Process.pid does it to Process, with spinel's own Ruby for it
+module FxKernel
+  def self.pids = [Process.pid, Process.ppid]
+end
+
+module GC
+  def self.kernel_mark = :gc
+end
+
+module FileTest
+  def self.kernel_mark = :file_test
+  def self.kernel_sum(a, b = 10) = a + b
+end
+
+# subclasses of builtin classes (test/host/builtin_subclass.rb)
+module FxKernel
+  class Word < String
+    attr_reader :parts
+    def initialize(name, parts)
+      super("#{name}(#{parts.join(' ')})")
+      @parts = parts
+    end
+
+    def count_with(n = 1) = parts.size + n
+    def each_part = parts.each { |x| yield x }
+    def to_s = "word #{super}"
+  end
+
+  class Rows < Array
+    attr_accessor :title
+    def total = sum { |x| x }
+  end
+
+  class Opts < Hash
+    def flag?(k) = self[k] == true
+  end
+
+  def self.word = Word.new("a", %w[one two])
+  def self.word?(x) = x.is_a?(Word) ? x.parts.size : -1
+
+  def self.rows
+    r = Rows.new
+    r << 1 << 2
+    r.title = "t"
+    r
+  end
+
+  def self.opts
+    o = Opts.new
+    o[:v] = true
+    o
+  end
+end
+
+# Marshal in the kernel (test/host/marshal_beside_kernel.rb).
+module FxKernel
+  class Crate
+    attr_reader :item
+
+    def initialize(item) = @item = item
+  end
+
+  def self.dumped(value) = Marshal.dump(value)
+
+  def self.loaded(data) = Marshal.load(data)
+end
+
+# Classes of the kernel with no name (test/host/nameless_kernel_class.rb).
+module FxKernel
+  NAMELESS = [Class.new, Module.new, Struct.new(:a)]
+
+  def self.nameless(i) = NAMELESS[i]
+
+  # a name given at run time, a class made at run time, singleton classes
+  Given = [Class.new][0]
+  def self.given = Given
+  def self.fresh = Class.new { def hi = 1 }
+  def self.tag_singleton = Tag.singleton_class
+  def self.string_singleton = String.singleton_class
+  def self.shown(value) = "#{value.inspect} #{value}"
 end

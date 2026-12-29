@@ -548,7 +548,7 @@ static int fx_hook_missing(sp_RbVal v, const char *name, sp_RbVal *out) {
   if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p || !fx_hook_method(v, "respond_to_missing?") ||
       !fx_hook_method(v, "method_missing"))
     return 0;
-  return fx_check_missing(v, name, 0, NULL, out);
+  return fx_check_missing(v, name, 0, NULL, 0, out);
 }
 
 /* a <=> b, for sort, min, max and their kin with no block. With no <=> in
@@ -571,9 +571,23 @@ static sp_int fx_hook_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   return *comparable ? c.v.i : 0;
 }
 
+/* The <=> that the script gives a class of the kernel; *found says whether there is one. */
+static sp_int fx_script_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable, sp_bool *found) {
+  sp_RbVal c = fx_script_binop_u("<=>", a, b, found);
+  if (!*found) return 0;
+  c = fx_class_cmp_int(c);
+  *comparable = c.tag == SP_TAG_INT;
+  return *comparable ? c.v.i : 0;
+}
+
 static sp_int fx_hook_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
-  if (a.tag == SP_TAG_OBJ && fx_kernel_cls(a.cls_id) && fx_kernel_hooks.cmp)
-    return fx_kernel_hooks.cmp(a, b, comparable);
+  if (a.tag == SP_TAG_OBJ && a.v.p && fx_kernel_cls(a.cls_id)) {
+    sp_bool found = FALSE;
+    sp_int own;
+    FX_HOOKED(own = fx_script_cmp_u(a, b, comparable, &found));
+    if (found) return own;
+    if (fx_kernel_hooks.cmp) return fx_kernel_hooks.cmp(a, b, comparable);
+  }
   sp_int r;
   FX_HOOKED(r = fx_hook_cmp_u(a, b, comparable));
   return r;
@@ -595,6 +609,17 @@ static sp_RbVal fx_hook_to_ary(sp_RbVal v) {
     return fx_kernel_hooks.to_ary(v);
   sp_RbVal r;
   FX_HOOKED(r = fx_hook_to_ary_u(v));
+  return r;
+}
+
+/* Whether v answers a public to_ary, which Array#== asks of an operand that
+   is no Array (sp_obj_has_to_ary_fn). It does not call to_ary. */
+static int fx_hook_has_to_ary(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && fx_kernel_cls(v.cls_id))
+    return fx_kernel_hooks.has_to_ary ? fx_kernel_hooks.has_to_ary(v) : 0;
+  int r;
+  SP_GC_ROOT_RBVAL(v);
+  FX_HOOKED(r = fx_responds_to_conv(v, "to_ary"));
   return r;
 }
 
@@ -658,6 +683,7 @@ static sp_RbVal fx_hook_to_str_u(int cls_id, void *p, int *found) {
 }
 
 static sp_RbVal fx_hook_to_str(int cls_id, void *p, int *found) {
+  if (cls_id < 0) { *found = 1; return sp_box_nil(); }   /* (Array#join asks whether there can be one) */
   if (fx_kernel_cls(cls_id) && fx_kernel_hooks.to_str) return fx_kernel_hooks.to_str(cls_id, p, found);
   sp_RbVal r;
   FX_HOOKED(r = fx_hook_to_str_u(cls_id, p, found));
@@ -805,11 +831,16 @@ static const char *fx_hook_to_path(int cls_id, void *p) {
 /* The conversions of a program object that the runtime asks for by number
    (sp_obj_conv): 0 to_int, 1 to_i, 2 to_f, 3 to_str, 4 to_f of a Numeric
    of the program (TypeError when it has none), 5 to_hash. Answers 0 when
-   the class has no such method; with out, the answer of the call. */
+   the class has no such method; with out, the answer of the call. 10 asks
+   whether the object answers a public to_hash (Hash#==), and 13 asks
+   whether it answers a public to_str (String#==; 2 yes, -1 no), calling
+   neither. */
 static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
   static const char *const names[] = { "to_int", "to_i", "to_f", "to_str", "to_f", "to_hash" };
-  sp_RbVal v = sp_box_obj(p, cls_id);
+  sp_RbVal v = (which == 13 && cls_id == -1) ? *(const sp_RbVal *)p : sp_box_obj(p, cls_id);
   SP_GC_ROOT_RBVAL(v);
+  if (which == 10) return fx_responds_to_conv(v, "to_hash");
+  if (which == 13) return fx_responds_to_conv(v, "to_str") ? 2 : -1;
   if (which == 4 && !fx_is_a(v, fx_builtin("Numeric"))) return 0;
   FxMethod *m = fx_hook_method(v, names[which]);
   if (!m && which == 4)
@@ -826,7 +857,7 @@ static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
 }
 
 static int fx_hook_conv(int cls_id, void *p, int which, sp_RbVal *out) {
-  if (which < 0 || which > 5 || fx_kernel_cls(cls_id)) return 0;
+  if (which < 0 || (which > 5 && which != 10 && which != 13) || (cls_id >= 0 && fx_kernel_cls(cls_id))) return 0;
   int r;
   FX_HOOKED(r = fx_hook_conv_u(cls_id, p, which, out));
   return r;
@@ -841,6 +872,7 @@ static void fx_array_init(void) {
   sp_obj_cmp_hook = fx_hook_cmp;
 #endif
   sp_obj_to_ary_fn = fx_hook_to_ary;
+  sp_obj_has_to_ary_fn = fx_hook_has_to_ary;
   sp_obj_to_a_fn = fx_hook_to_a;
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
