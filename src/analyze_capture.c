@@ -75,7 +75,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
      so a lifted body needs an explicit capture of that parameter. */
   if (an_reads_implicit_block(c->nt, id)) {
     Scope *ys = comp_scope_of(c, id);
-    if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
+    if (ys && scope_yields_by_proc(ys) && ys->blk_param && ys->blk_param[0])
       aname_add(out, ys->blk_param);
   }
   int zs = ty_k == NK_ForwardingSuperNode;
@@ -460,7 +460,10 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
       nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
-  switch (infer_type(c, recv)) {
+  TyKind rt = infer_type(c, recv), kind;
+  /* (an Array subclass instance is walked as the Array it embeds, emit_arysub_call's view) */
+  if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &kind)) rt = kind;
+  switch (rt) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
     case TY_RANGE: return range_enum_redispatch(c, id);
     case TY_ENUMERATOR: case TY_POLY: return 1;
@@ -848,43 +851,99 @@ static int a_dispatch_arm_takes_block(Compiler *c, int call, int cls, const char
   return takes;
 }
 
-/* Does yield-inlined scope `mi` hand its block on to a method that KEEPS it --
-   one taking a real named &block that it is not spliced into? An anonymous `&`
-   is always inlined (it has no name to escape through), so a literal block at
-   its call site is spliced onto the forward and lands on the keeper's call,
-   which materializes it as a proc that outlives the call. A named `&blk`
-   forward straight into a keeper is never inlined in the first place (#3772);
-   one into an anonymous forwarder is, so inlined forwarders are followed a few
-   links deep. */
-static int a_scope_forwards_block_to_keeper(Compiler *c, int mi, int depth) {
+/* Does call id hand its literal block to a method a subclass overrides? It is
+   not spliced then: the cls_id switch calls the proc-form clones with the
+   block as a real proc, whatever the receiver is, self or an object. */
+int a_block_taken_by_class_switch(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[mi];
-  if (!m->blk_param || !m->yields || depth > 4) return 0;
-  for (int nid = comp_scall_first(c, mi); nid >= 0; nid = comp_scall_next(c, nid)) {
-    if (c->nscope[nid] != mi) continue;
-    if (nt_kind(nt, nid) != NK_CallNode) continue;
-    if (!a_call_forwards_blk_param(nt, nid, m)) continue;
-    const char *tn = nt_str(nt, nid, "name");
-    if (!tn) continue;
-    int recv = nt_ref(nt, nid, "receiver");
-    int tmi = -1, cls = -1;
-    if (recv < 0) {
-      tmi = comp_self_call_mi(c, nid, tn);
-      if (!m->is_cmethod) cls = m->class_id;
-    }
-    else {
-      TyKind rt = infer_type(c, recv);
-      if (ty_is_object(rt)) tmi = call_target(c, nid, cls = ty_object_class(rt), tn, 0, NULL);
-    }
-    if (tmi < 0 || tmi == mi) continue;
-    Scope *t = &c->scopes[tmi];
-    if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, nid, cls, tn)) return 1;
-    if (!t->blk_param) continue;
-    if (!t->yields && t->blk_param[0]) return 1;
-    if (a_scope_forwards_block_to_poly(c, tmi)) return 1;
-    if (a_scope_forwards_block_to_keeper(c, tmi, depth + 1)) return 1;
-  }
+  const char *name = nt_str(nt, id, "name");
+  if (nt_kind(nt, id) != NK_CallNode || !name || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
+  int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
+  return mi >= 0 && cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name);
+}
+
+/* Does a call node forwarding a block argument (`&b` or `&`) hand that block
+   to a builtin keeper whose stored closure can outlive the call (Hash.new,
+   Proc.new, proc, lambda, Fiber.new, Enumerator.new, Thread.new, at_exit,
+   trap, Signal.trap, fork, ENV.select!)? */
+static int a_forwarded_builtin_keeps_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (is_proc_literal(c, id) || a_is_fiber_or_gen_create(c, id) ||
+      is_handler_proc_block(c, id))
+    return 1;
+  const char *tn = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!tn || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  if (!rn) return 0;
+  if (is_new_name(tn) && sp_streq(rn, "Hash")) return 1;
+  if (sp_streq(tn, "trap") && sp_streq(rn, "Signal")) return 1;
+  if (sp_streq(rn, "Kernel") &&
+      (is_proc_constructor(tn) || sp_streq(tn, "at_exit") ||
+       sp_streq(tn, "trap") || sp_streq(tn, "fork")))
+    return 1;
   return 0;
+}
+
+/* Does yield-inlined scope `mi` hand its block on to a method or builtin that
+   KEEPS it -- one taking a real named &block that it is not spliced into, or a
+   builtin keeper (Hash.new, Proc.new, at_exit, Fiber.new, ...)? An anonymous
+   `&` is always inlined (it has no name to escape through), so a literal block
+   at its call site is spliced onto the forward and lands on the keeper's call,
+   which materializes it as a proc that outlives the call. A named `&blk`
+   forward straight into a user keeper is not inlined (#3772), while one into a
+   builtin keeper or another yield-inlined forwarder is, so inlined forwarders
+   are followed across the call graph with each scope visited once. */
+static int a_scope_forwards_block_to_keeper(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].blk_param || !c->scopes[mi].yields) return 0;
+  int local[8] = { mi }, *work = local, n = 1, kept = 0;
+  for (int q = 0; q < n && !kept; q++) {
+    int cur = work[q];
+    Scope *m = &c->scopes[cur];
+    for (int nid = comp_scall_first(c, cur); nid >= 0; nid = comp_scall_next(c, nid)) {
+      if (c->nscope[nid] != cur) continue;
+      if (nt_kind(nt, nid) != NK_CallNode) continue;
+      if (!a_call_forwards_blk_param(nt, nid, m)) continue;
+      const char *tn = nt_str(nt, nid, "name");
+      if (!tn) continue;
+      if (a_forwarded_builtin_keeps_block(c, nid)) { kept = 1; break; }
+      int cls = -1, class_recv = 0, have_rt = 0;
+      TyKind rt = TY_UNKNOWN;
+      int tmi = a_block_call_target(c, nid, 1, &cls, &class_recv, &have_rt, &rt);
+      int recv = nt_ref(nt, nid, "receiver");
+      if (tmi < 0 && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode &&
+          m->is_cmethod && m->class_id >= 0)
+        tmi = call_target(c, nid, m->class_id, tn, CT_CMETHOD, NULL);
+      if (tmi < 0) {
+        if (recv >= 0) {
+          if (!have_rt) rt = infer_type(c, recv);
+          if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv))) ||
+              rt == TY_PROC || (rt == TY_METHOD && is_method_block_call(tn))) {
+            kept = 1; break;
+          }
+        }
+        continue;
+      }
+      if (tmi == cur) continue;
+      Scope *t = &c->scopes[tmi];
+      if (cls >= 0 && !t->is_cmethod && a_dispatch_arm_takes_block(c, nid, cls, tn)) { kept = 1; break; }
+      if (!t->blk_param) continue;
+      if (!t->yields && t->blk_param[0]) { kept = 1; break; }
+      if (a_scope_forwards_block_to_poly(c, tmi)) { kept = 1; break; }
+      if (!t->yields) continue;
+      int seen = 0;
+      for (int i = 0; i < n && !seen; i++) seen = work[i] == tmi;
+      if (seen) continue;
+      if (work == local && n == (int)(sizeof local / sizeof *local)) {
+        work = sp_xmalloc((size_t)c->nscopes * sizeof *work);
+        memcpy(work, local, sizeof local);
+      }
+      work[n++] = tmi;
+    }
+  }
+  if (work != local) free(work);
+  return kept;
 }
 
 /* Does the program name Dir (a constant read or path ending in Dir)? Only
@@ -994,11 +1053,13 @@ int an_program_makes_collector_enum(Compiler *c) {
     size_t nml = nm ? strlen(nm) : 0;
     int send_copy = nml > 13 && strncmp(nm, "__enum_", 7) == 0 && sp_streq(nm + nml - 6, "__send");
     int sblk = nt_ref(nt, id, "block");
-    int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_int(nt, sblk, "fwd_yield", 0);
+    int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_pass_flag(nt, sblk, NT_PF_FWD_YIELD);
+    int ba_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockArgumentNode;
     /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
-    if (!send_copy && (sblk >= 0 || nt_int(nt, id, "dyn_arm", 0))) continue;
+    if (!send_copy && ((sblk >= 0 && !ba_blk) || nt_int(nt, id, "dyn_arm", 0))) continue;
     if (send_copy && sblk >= 0 && !fwd_blk) continue;
-    int argc = 0; call_args(nt, id, &argc);
+    int argc = 0; const int *argv = call_args(nt, id, &argc);
+    int splat_only = argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode;
     /* (gsub and gsub! take their pattern, find its ifnone) */
     if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!") || sp_streq(nm, "find") || sp_streq(nm, "detect"))) { memo = 1; break; }
     /* (a call of an Enumerable method builtins/ defines is renamed to its
@@ -1010,10 +1071,11 @@ int an_program_makes_collector_enum(Compiler *c) {
       if (!n || n >= sizeof base || argc < 1) continue;
       memcpy(base, nm + 7, n); base[n] = 0;
       nm = base; argc--;
+      splat_only = argc == 1 && nt_kind(nt, argv[1]) == NK_SplatNode;
     }
     /* (each_with_object takes its memo) */
     if (nm && argc == 1 && (sp_streq(nm, "each_with_object") || sp_streq(nm, "find"))) { memo = 1; break; }
-    if (argc) continue;
+    if (argc && !splat_only) continue;
     if (an_blockless_bang_enum_name(nm)) { memo = 1; break; }
     for (int i = 0; nm && names[i]; i++)
       if (sp_streq(nm, names[i])) { memo = 1; break; }
@@ -1249,11 +1311,9 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
      class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */
   if (mi < 0 && recv >= 0 && sp_streq(name, "new") && infer_type(c, recv) == TY_POLY) return 1;
   if (mi < 0) return 0;
-  /* a yielding method a subclass overrides is not spliced: the cls_id switch
-     calls its proc-form clone with the block as a real proc */
-  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name))
-    return 1;
-  return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi, 0);
+  /* (a subclass overrides it: a_block_taken_by_class_switch) */
+  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name)) return 1;
+  return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi);
 }
 
 /* (does method scope mi's body keep the block it is given, by the

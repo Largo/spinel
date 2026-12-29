@@ -535,6 +535,9 @@ typedef struct {
   uint32_t last_id;
   uint8_t kept;              /* something holds a node outside the defs and the blocks that Procs carry:
                                 the tree stays (fx_ran_drop) */
+  uint8_t of_kernel;         /* its defs are the kernel's own (fx_redefines_compiled): 1 a text the kernel
+                                handed over with Fluxpinel.eval_with, 2 a file the kernel was compiled
+                                from, 3 neither, 0 not asked yet */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
   sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
@@ -848,6 +851,14 @@ static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
 /* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
 static int fx_library_class(const FxClass *k);        /* load.c */
+static int fx_library_code(const pm_node_t *n);
+static int fx_library_source(const FxSource *s);   /* the same of a file */
+/* The code at is about to give class k (its class side for singleton) a method of the name, or to take it away:
+   NotImplementedError where a compiled class has the method (host.c). fx_mixes_compiled: to put the module m in k. */
+enum { FX_OVER_ALL, FX_OVER_BEHIND, FX_OVER_OWN };
+static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const uint8_t *at, int over);
+static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const uint8_t *at, int over);
+static const uint8_t *fx_const_here(void);   /* object.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
 static void fx_bt_land(sp_Exception *e, const char *cls);
@@ -1030,6 +1041,7 @@ static int fx_record_responds(sp_RbVal r, const char *name);
 static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out);
 static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static double fx_time_interval(sp_RbVal v, int inf_ok);
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static void fx_recv_size_attach(sp_Enumerator *e);
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
@@ -1040,6 +1052,13 @@ static int fx_enum_over(sp_RbVal r, const char *name, sp_RbVal *out);   /* iter.
 static void fx_recv_size_attach(sp_Enumerator *e);
 static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_slice_enum(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out);
+static int fx_is_slice_enum(sp_RbVal r);
+static int fx_slice_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
+static int fx_reenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
+static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_RbVal fx_slice_collect_step(void *ctx, int argc, sp_RbVal *argv);
 static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
 static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons);
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
@@ -1245,6 +1264,7 @@ static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal
                                 sp_RbVal *out);
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound);
+static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv);
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
@@ -1460,6 +1480,7 @@ static int fx_range_class(const FxClass *k, const char *name, int argc, sp_RbVal
 static const char *fx_eval_source_name(const FxFrame *f);   /* walk.c */
 static const char *fx_eval_source_name_top(void);
 static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static sp_RbVal fx_for_step(void *ctx, int argc, sp_RbVal *argv);   /* walk.c */
 static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv);   /* load.c */
 /* refinements (walk.c) */
 static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,

@@ -1046,8 +1046,11 @@ static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) 
    locals moves to the heap after the run, into *kept, so that a later run
    under it sees them (Binding#eval); with none, *kept is under, and the
    chain of the scopes does not grow. */
+static int fx_eval_of_kernel;   /* the next text is the kernel's own (fx_api_eval_with_run) */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
+  const int of_kernel = fx_eval_of_kernel;   /* (an eval inside the text is its own) */
+  fx_eval_of_kernel = 0;
   SP_GC_ROOT_STR(src);
   SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
   int n = 0;
@@ -1093,6 +1096,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     if (no) free(key);
     else fx_eval_keep(s, key, klen, hash);
   }
+  s->of_kernel = of_kernel ? 1 : 3;
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
@@ -2664,7 +2668,7 @@ static void fx_require_exact(const char *path) {
 #undef FX_IS
 
 /* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
-static int fx_library_code(const pm_node_t *n) {
+static int fx_library_source(const FxSource *s) {
   /* (the directories as this binary reads them, made once: a moved binary's are under its tree, fx_relocated) */
   static char *dirs[3];
   if (!dirs[0]) {
@@ -2672,11 +2676,12 @@ static int fx_library_code(const pm_node_t *n) {
     dirs[1] = strdup(fx_dir_path(FX_BUILTINS_DIR, "/"));
     dirs[2] = strdup(fx_dir_path(FX_LIB_DIR, "/"));
   }
-  const char *path = fx_source_of(n)->real;
+  const char *path = s->real;
   for (int d = 0; path && d < 3; d++)
     if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
   return 0;
 }
+static int fx_library_code(const pm_node_t *n) { return fx_library_source(fx_source_of(n)); }
 
 /* Whether the class or module k is one of those files: a native class, or
    one with a method from there. */
