@@ -1807,7 +1807,9 @@ void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
  * and when a throw or a raise leaves it: `data` may point to a struct the body
  * filled, which the caller reads next (rb_protect). */
 extern SP_TLS sp_cext_arena_mark sp_catch_cextmark[];
+#ifndef SP_TLS_GROUP
 extern SP_TLS volatile int sp_catch_top;
+#endif
 typedef struct { rb_block_call_func_t fn; VALUE tag, data; } CatchBody;
 static sp_RbVal catch_body(void *p) {
     CatchBody *body = p;
