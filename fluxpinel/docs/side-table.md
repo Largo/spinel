@@ -248,13 +248,16 @@ section 6. Thus these measures stay on hold.
 - **GC.** A record holds only an `FxMethod*` (from malloc), class ids,
   slot numbers, a generation and flags. It holds no GC object, so it needs
   no root. If a record must hold a GC object, it needs marks.
-- **The life of `FxMethod`.** `fx_method_new` (`src/object.c`) allocates
-  with calloc, and no code frees the result. A node cache can keep an old
-  `FxMethod*`:
+- **The life of `FxMethod`.** `fx_method_alloc` (`src/object.c`) takes the
+  methods from blocks that nothing frees. Only the methods of the singleton
+  class of an object end, and a later method then has their memory. A node
+  cache can keep an old `FxMethod*`:
   - The generation check rejects it.
-  - The pointer never points to freed memory.
+  - The pointer always points to a method, old or new.
 
-  Thus the caches need no root and no management of lifetimes.
+  Thus the caches need no root and no management of lifetimes. The fields of
+  a kind of method (`FxMethod.kind`) share their place, so read them only
+  after a look at the kind.
 - **Invalidation.** A definition, an `include` or an `extend` increments
   the generation `fx_lookup_gen`, and thus makes every call cache old. On
   the singleton class of an object, it gives only that class a new number.

@@ -1318,7 +1318,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     for (int i = 0; i < argc; i++)
       *fx_local_c(&f, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
   } else {
-    fx_bind_params(&f, ps, argc, argv, m->r2k && *m->r2k);
+    fx_bind_params(&f, ps, argc, argv, m->def->r2k);
   }
   const pm_node_t *body = def->body;
   sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, body, FX_TP_CALL, FX_TP_RETURN)
@@ -1427,7 +1427,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
     for (int i = 0; i < argc; i++)
       *fx_local_c(&bf, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
   } else
-    fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), mblk);
+    fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (b->node->flags & FX_BLOCK_R2K) != 0, mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
@@ -3643,7 +3643,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
    keywords and **rest. Answers that Hash, or NULL for none. */
 static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *out) {
   f = fx_method_frame(f);   /* a super in a block reads the method's parameters */
-  const pm_parameters_node_t *ps = f->method->def ? fx_def_node(f->method->def)->parameters : NULL;
+  const pm_parameters_node_t *ps = f->method->kind == FX_M_DEF ? fx_def_node(f->method->def)->parameters : NULL;
   if (!ps) return NULL;
   const pm_node_list_t *lists[3] = { &ps->requireds, &ps->optionals, NULL };
   for (int l = 0; lists[l]; l++)

@@ -98,26 +98,90 @@ static void fx_table_put(FxClass *k, int singleton, FxMethod *m) {
 /* Makes m a definition of its own for Method#==. */
 static void fx_method_defn(FxMethod *m) {
   static int last;
-  m->defn.id = ++last;
-  m->defn.hkey = last;
+  m->defn = ++last;
+}
+
+/* The definitions that a Method value has named, by number, as the runtime
+   reads them: two Methods with one id are ==, also as Hash keys. A copy
+   that the runtime makes of a Method keeps the address, so it stays. */
+typedef struct FxDefn {
+  sp_MethodDef d;
+  struct FxDefn *next;
+} FxDefn;
+static struct { FxDefn **at; int cap, n; } fx_defns;
+
+static const sp_MethodDef *fx_method_defn_of(const FxMethod *m) {
+  if (fx_defns.n >= fx_defns.cap) {
+    const int cap = fx_defns.cap ? fx_defns.cap * 2 : 64;
+    FxDefn **at = calloc((size_t)cap, sizeof *at);
+    if (!at) sp_oom_die();
+    for (int i = 0; i < fx_defns.cap; i++)
+      for (FxDefn *e = fx_defns.at[i], *next; e; e = next) {
+        next = e->next;
+        e->next = at[e->d.id & (cap - 1)];
+        at[e->d.id & (cap - 1)] = e;
+      }
+    free(fx_defns.at);
+    fx_defns.at = at;
+    fx_defns.cap = cap;
+  }
+  FxDefn **slot = &fx_defns.at[m->defn & (fx_defns.cap - 1)];
+  for (FxDefn *e = *slot; e; e = e->next)
+    if (e->d.id == m->defn) return &e->d;
+  FxDefn *e = malloc(sizeof *e);
+  if (!e) sp_oom_die();
+  *e = (FxDefn){ .d = { .id = m->defn, .hkey = m->defn }, .next = *slot };
+  *slot = e;
+  fx_defns.n++;
+  return &e->d;
+}
+
+/* The methods are in blocks: a program has many, and only those of the singleton class of an object end. */
+#define FX_METHOD_BLOCK 64
+static FxMethod *fx_methods_free;
+
+static FxMethod *fx_method_alloc(void) {
+  if (!fx_methods_free) {
+    FxMethod *b = malloc(FX_METHOD_BLOCK * sizeof *b);
+    if (!b) sp_oom_die();
+    for (int i = FX_METHOD_BLOCK; i-- > 0; fx_methods_free = &b[i]) b[i].proc = fx_methods_free;
+  }
+  FxMethod *m = fx_methods_free;
+  fx_methods_free = (FxMethod *)m->proc;
+  return m;
+}
+
+static void fx_method_free(FxMethod *m) {
+  if (!m->copied && fx_defns.cap)
+    for (FxDefn **p = &fx_defns.at[m->defn & (fx_defns.cap - 1)]; *p; p = &(*p)->next)
+      if ((*p)->d.id == m->defn) {
+        FxDefn *e = *p;
+        *p = e->next;
+        free(e);
+        fx_defns.n--;
+        break;
+      }
+  m->proc = fx_methods_free;
+  fx_methods_free = m;
 }
 
 static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, FxDef *def,
                                    sp_sym ivar, FxClass *owner) {
-  FxMethod *m = calloc(1, sizeof *m);
-  *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner,
-                   .builtin = FX_NO_SYM, .orig = FX_NO_SYM };
+  FxMethod *m = fx_method_alloc();
+  *m = (FxMethod){ .name = (int32_t)name, .kind = (uint8_t)kind, .owner = owner, .orig = FX_NO_SYM };
+  if (kind == FX_M_DEF) m->def = def;
+  else if (kind == FX_M_READER || kind == FX_M_WRITER) m->ivar = (int32_t)ivar;
+  else if (kind == FX_M_BUILTIN) m->builtin = FX_NO_SYM;
   fx_method_defn(m);
-  if (kind == FX_M_DEF || kind == FX_M_PROC) m->r2k = calloc(1, 1);
   return m;
 }
 
 /* A copy of m with the visibility vis. */
 static FxMethod *fx_method_copy(const FxMethod *m, int vis) {
-  FxMethod *c = malloc(sizeof *c);
+  FxMethod *c = fx_method_alloc();
   ((FxMethod *)m)->copied = 1;
   *c = *m;
-  c->vis = vis;
+  c->vis = (uint8_t)vis;
   return c;
 }
 
@@ -1545,11 +1609,7 @@ static void fx_singletons_reclaim(void) {
       next = e->next;
       free(e);
     }
-    for (int i = 0; i < k->methods.n; i++) {
-      FxMethod *m = k->methods.items[i];
-      if (!m->copied) free(m->r2k);
-      free(m);
-    }
+    for (int i = 0; i < k->methods.n; i++) fx_method_free(k->methods.items[i]);
     for (int i = 0; i < k->nnests; i++) free((void *)k->nests[i]);
     free(k->methods.items);
     free(k->nests);
@@ -5501,21 +5561,6 @@ static int fx_r2k_params(const pm_parameters_node_t *ps) {
   return ps && ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) && !ps->keywords.size &&
          !ps->keyword_rest && !ps->posts.size;
 }
-static const pm_node_t **fx_r2k_blocks;
-static int fx_nr2k_blocks;
-/* Whether Proc#ruby2_keywords flagged the block of node: the flag is for each Proc of the block. (An eval whose
-   text has a block that can take the flag is parsed at each run: fx_eval_keeps_state.) */
-static int fx_r2k_noted(const pm_node_t *node) {
-  for (int i = 0; i < fx_nr2k_blocks; i++)
-    if (fx_r2k_blocks[i] == node) return 1;
-  return 0;
-}
-static void fx_r2k_note(const pm_node_t *node) {
-  if (fx_r2k_noted(node)) return;
-  fx_r2k_blocks = realloc(fx_r2k_blocks, sizeof *fx_r2k_blocks * (size_t)(fx_nr2k_blocks + 1));
-  if (!fx_r2k_blocks) sp_oom_die();
-  fx_r2k_blocks[fx_nr2k_blocks++] = node;
-}
 static int fx_r2k_block(const pm_node_t *node) {
   const pm_node_t *bp = NULL, *body;
   const pm_constant_id_list_t *locals;
@@ -5730,7 +5775,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
     c->orig = m->orig != FX_NO_SYM ? m->orig : m->name;
     /* the copy is a method of k: super goes on from k (fx_find_super), while
        the constants of the body stay those of where it was written */
-    if (!c->lexical) c->lexical = m->owner;
+    if (c->kind == FX_M_DEF && !c->lexical) c->lexical = m->owner;
     c->owner = k;
     c->home = NULL;
   } else {
@@ -5860,9 +5905,11 @@ static void fx_copy_methods(FxClass *src, FxClass *dst, int single) {
   FxClass *now = !old ? NULL : single ? fx_meta_of(dst) : dst;
   for (int i = 0; i < from->n; i++) {
     FxMethod *m = fx_method_copy(from->items[i], from->items[i]->vis);
-    if (!m->lexical) m->lexical = m->owner;
-    if (old && m->lexical == old) m->lexical = now;
-    m->nest = fx_nest_moved(m->nest, old, now);
+    if (m->kind == FX_M_DEF) {
+      if (!m->lexical) m->lexical = m->owner;
+      if (old && m->lexical == old) m->lexical = now;
+      m->nest = fx_nest_moved(m->nest, old, now);
+    }
     if (m->owner == src) m->owner = dst;
     else if (m->owner == src->meta) m->owner = fx_meta_of(dst);
     if (m->home == src) m->home = dst;
@@ -6034,7 +6081,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
       FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
       if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
       else c->owner = dg;
-      if (c->proc) fx_proc_keep(dg, 0, c->proc);
+      if (c->kind == FX_M_PROC) fx_proc_keep(dg, 0, c->proc);
       fx_table_put(dg, 0, c);
     }
     fx_class_changed(dg);
@@ -6052,7 +6099,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
       FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
       if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
       else c->owner = dg;
-      if (c->proc) fx_proc_keep(dg, 0, c->proc);
+      if (c->kind == FX_M_PROC) fx_proc_keep(dg, 0, c->proc);
       fx_table_put(dg, 0, c);
     }
   }
@@ -6176,7 +6223,7 @@ static int fx_inherit_singleton_ok(const char *cls) {
 /* The public copy that module_function makes of m: a method of the singleton class of k, wherever m comes from. */
 static FxMethod *fx_module_copy(FxClass *k, const FxMethod *m) {
   FxMethod *c = fx_method_copy(m, FX_VIS_PUBLIC);
-  if (!c->lexical) c->lexical = m->owner;
+  if (c->kind == FX_M_DEF && !c->lexical) c->lexical = m->owner;
   c->owner = k;
   c->home = NULL;
   return c;
@@ -6683,8 +6730,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   }
   /* ruby2_keywords(*names): a method with a rest parameter and no keywords
      takes the keywords of a call as a flagged Hash at the end of the rest.
-     The flag is that of the definition, which the aliases of the method
-     share. A method of an ancestor, or one that cannot take it, is skipped
+     The flag is that of the def or the block, which the aliases of the
+     method share. A method of an ancestor, or one that cannot take it, is skipped
      with a warning, as in CRuby. */
   if (!strcmp(name, "ruby2_keywords")) {
     if (argc == 0) fx_arity_error(0, 1, 0, 1);
@@ -6704,8 +6751,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         why = "can only set in method defining module";
       } else if (!fx_r2k_eligible(m)) {
         why = "method accepts keywords or post arguments or method does not accept argument splat";
-      } else if (m->r2k) {
-        *m->r2k = 1;
+      } else {
+        if (m->kind == FX_M_DEF) m->def->r2k = 1;
+        else ((pm_node_t *)((FxProc *)m->proc)->b.node)->flags |= FX_BLOCK_R2K;
         fx_r2k_used = 1;
       }
       if (why && fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {

@@ -2904,7 +2904,7 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_poly_truthy(fx_send(r, "frozen?", 0, NULL)))
       sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Proc: %s", sp_poly_inspect(r)));
     if (p->b.node && fx_r2k_block(p->b.node)) {
-      fx_r2k_note(p->b.node);
+      ((pm_node_t *)p->b.node)->flags |= FX_BLOCK_R2K;
       fx_r2k_used = 1;
     } else if (fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
       sp_RbVal msg = sp_box_str_new(sp_sprintf("warning: Skipping set of ruby2_keywords flag for proc (%s)\n", p->b.node
@@ -3041,7 +3041,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->bm.self = recv.v.p;
   mv->bm.name = sp_sym_to_s(name);
   mv->bm.unbound = unbound;
-  mv->bm.definition = m ? &m->defn : NULL;
+  mv->bm.definition = m ? fx_method_defn_of(m) : NULL;
   mv->recv = recv;
   mv->m = m;
   mv->at = NULL;
@@ -3847,7 +3847,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   /* the same method of the same receiver, by its name or an alias */
   if (argc == 1 && !blk && (FX_IS("==") || FX_IS("eql?"))) {
     const FxMethodValue *o = fx_is_method_value(argv[0]) ? (const FxMethodValue *)argv[0].v.p : NULL;
-    *out = sp_box_bool(o && (o->m && mv->m ? o->m->defn.id == mv->m->defn.id : o->m == mv->m && o->name == mv->name) &&
+    *out = sp_box_bool(o && (o->m && mv->m ? o->m->defn == mv->m->defn : o->m == mv->m && o->name == mv->name) &&
                        o->recv.tag == mv->recv.tag &&
                        o->recv.cls_id == mv->recv.cls_id && o->recv.v.i == mv->recv.v.i &&
                        o->bm.unbound == mv->bm.unbound && fx_method_value_owner(o) == fx_method_value_owner(mv));

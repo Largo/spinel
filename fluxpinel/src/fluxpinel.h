@@ -72,52 +72,63 @@ typedef struct {
   const uint8_t *at;          /* the text: the first byte of the def in its source */
   const pm_def_node_t *node;  /* NULL until a use, for a def that fx_defs_drop (load.c) freed */
   uint32_t len;               /* the bytes of the text, for that parse */
-  unsigned gvar_gen : 30;     /* fx_gvar_alias_gen when matches was computed */
+  unsigned gvar_gen : 29;     /* fx_gvar_alias_gen when matches was computed */
   unsigned matches : 2;       /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
+  unsigned r2k : 1;           /* the ruby2_keywords flag, which every method of the def has, as in CRuby */
 } FxDef;
-#define FX_GVAR_GEN_MASK 0x3fffffffu   /* the bits of the generation that gvar_gen has */
+#define FX_GVAR_GEN_MASK 0x1fffffffu   /* the bits of the generation that gvar_gen has */
 
+/* A method of the program. A large program has one for each def, accessor and
+   alias, so the fields of a kind share their place, and a symbol takes the
+   32 bits that its number needs. */
 typedef struct {
-  sp_sym name;
-  FxMethodKind kind;
-  int vis;                    /* FX_VIS_* */
-  FxDef *def;                 /* FX_M_DEF; shared by the copies of the method */
-  sp_sym ivar;                /* FX_M_READER / FX_M_WRITER: "@name" */
-  FxIvarCache ic;             /* FX_M_READER / FX_M_WRITER: the slot of ivar */
-  struct FxClass *owner;    /* the class or module that defines it */
-  struct FxClass *lexical;  /* FX_M_DEF: the cref where the def is written, for
-                                 the constants of the body; NULL for owner */
-  const FxNest *nest;       /* FX_M_DEF: the lexical scopes where the def is
-                                 written; NULL for those of lexical (fx_frame_nest) */
-  struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
-  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id of
-                                 the kernel for a builtin module that it opens again, else 0 */
-  int argc;                   /* FX_M_EXTM: the arity of the row of the table; FX_M_CEXT: the arity that
-                                 rb_define_method gave (-1 argc and argv, -2 an Array) */
-  void *cfn;                  /* FX_M_CEXT: the C function */
-  void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs or the procs of a singleton class root it */
-  sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
-                                 (an alias of one); FX_NO_SYM for the method of its own name */
-  const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
-                                 the class that has it */
-  uint8_t home_single;        /* it is in the singleton class of home */
-  sp_sym orig;                /* an alias: the name of the method it copies
-                                 (Method#original_name); FX_NO_SYM for a method of its own name */
-  unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
-                                 definition (an alias, a module_function copy); NULL for another kind */
-  unsigned char plain_params; /* FX_M_DEF: 1 when the parameters are required ones with plain names and
+  int32_t name;               /* a sp_sym */
+  uint8_t kind;               /* FX_M_* */
+  uint8_t vis;                /* FX_VIS_* */
+  uint8_t plain_params;       /* FX_M_DEF: 1 when the parameters are required ones with plain names and
                                  nothing more, 2 when they are not; 0 not known yet (fx_invoke_at) */
-  unsigned char copied;       /* another FxMethod has its r2k (fx_method_copy) */
-  unsigned char single;       /* a class method of owner: its entry in the ancestors
+  uint8_t single : 1;         /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
-  unsigned char data_to_h;    /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
+  uint8_t home_single : 1;    /* the method is in the singleton class of home */
+  uint8_t copied : 1;         /* another FxMethod has its defn (fx_method_copy) */
+  uint8_t data_to_h : 2;      /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
                                  the class included Enumerable when the alias was
                                  made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
-  unsigned char bound_mod;    /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
+  uint8_t bound_mod : 2;      /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
                                  bound=1, FX_BOUND_CMP is Comparable#== (fx_comparable_eq); 0 otherwise */
-  sp_MethodDef defn;          /* the definition, which an alias shares: two Methods with one
-                                 id are ==, in the interpreter and as Hash keys of the runtime */
+  struct FxClass *owner;      /* the class or module that defines it */
+  int32_t orig;               /* an alias: the name of the method it copies
+                                 (Method#original_name); FX_NO_SYM for a method of its own name */
+  int defn;                   /* the number of the definition, which an alias shares: two Methods with
+                                 one number are == (fx_method_defn_of) */
+  const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
+                                 the class that has it */
+  union {
+    struct {                  /* FX_M_DEF */
+      FxDef *def;             /* shared by the copies of the method */
+      struct FxClass *lexical;   /* the cref where the def is written, for the constants of the body; NULL
+                                    for owner */
+      const FxNest *nest;     /* the lexical scopes where the def is written; NULL for those of lexical
+                                 (fx_frame_nest) */
+    };
+    struct {                  /* FX_M_READER, FX_M_WRITER */
+      int32_t ivar;           /* "@name" */
+      FxIvarCache ic;         /* the slot of ivar */
+    };
+    struct {
+      void *cfn;              /* FX_M_CEXT: the C function */
+      int argc;               /* FX_M_EXTM: the arity of the row of the table; FX_M_CEXT: the arity that
+                                 rb_define_method gave (-1 argc and argv, -2 an Array) */
+      int entry;              /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id
+                                 of the kernel for a builtin module that it opens again, else 0 */
+    };
+    struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
+    void *proc;               /* FX_M_PROC: the FxProc of define_method; L.procs or the procs of a singleton class
+                                 root it. A free FxMethod: the next one (fx_method_free) */
+    int32_t builtin;          /* FX_M_BUILTIN: the builtin method that the entry calls
+                                 (an alias of one); FX_NO_SYM for the method of its own name */
+  };
 } FxMethod;
 
 #define FX_DATA_TO_H_DATA 1
@@ -862,6 +873,9 @@ static FxDef *fx_def_of(const pm_def_node_t *d);   /* load.c */
 static const pm_def_node_t *fx_def_whole(const pm_def_node_t *d);
 /* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
+/* A block or lambda node with the ruby2_keywords flag, for each Proc of it and each method of define_method. (An
+   eval whose text has a block that can take the flag is parsed at each run: fx_eval_keeps_state.) */
+#define FX_BLOCK_R2K ((pm_node_flags_t)0x1000)
 static int fx_library_class(const FxClass *k);        /* load.c */
 static int fx_library_code(const pm_node_t *n);
 static int fx_library_def(const FxDef *d);

@@ -64,6 +64,7 @@ static void fx_host_modules(void) {
       if (fx_process_responds(fx_class_box(k), row->name)) continue;
       sp_sym name = sp_sym_intern(row->name);
       FxMethod *had = fx_table_get(&k->smethods, name);
+      if (had && had->kind != FX_M_EXTM) continue;
       if (had) {   /* another count of arguments, as in fx_host_init */
         int a = had->argc < 0 ? -had->argc - 1 : had->argc, b = row->argc < 0 ? -row->argc - 1 : row->argc;
         had->argc = -((a < b ? a : b) + 1);
