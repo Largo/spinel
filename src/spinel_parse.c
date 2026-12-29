@@ -9070,7 +9070,7 @@ static void sp_au_note_meth(SpSymId name, const pm_node_t *params, const pm_node
   int m = sp_au_new_meth(name);
   /* (g_aur.meth may move while the body is walked: the body is filled apart) */
   SpAuBody b; memset(&b, 0, sizeof b);
-  SpAuWalk in = { &b, m, NULL, 0, closed, 0, own, (unsigned char)ok, def, NULL, NULL };
+  SpAuWalk in = { &b, m, NULL, 0, closed, 0, own, (unsigned char)ok, def, 0, NULL, NULL };
   if (params) pm_visit_node(params, sp_au_reach_visit, &in);
   if (body) pm_visit_node(body, sp_au_reach_visit, &in);
   b.name = name; b.own = own; b.ok = (unsigned char)ok;
@@ -9641,7 +9641,7 @@ static int sp_au_within(const pm_node_t *n, const pm_node_t *of) {
   return of && n->location.start >= of->location.start && n->location.start < of->location.end;
 }
 static void sp_au_stmt_read(SpAuBody *b, const pm_node_t *stmt, const pm_node_t *skip, const pm_node_t *const *stack, int depth) {
-  SpAuWalk w = { b, -1, skip, 1, 0, 0, 0, AU_OWN_ANY, NULL, NULL, NULL };
+  SpAuWalk w = { b, -1, skip, 1, 0, 0, 0, AU_OWN_ANY, NULL, 0, NULL, NULL };
   for (int k = 0; k < depth; k++) {
     pm_node_type_t t = PM_NODE_TYPE(stack[k]);
     if (t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) { sp_au_enter(&w, stack[k]); w.nest++; }
@@ -9901,7 +9901,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     SpGraphFile *r = g->gf[f];
     if (!r || !r->read || !r->src.root) continue;
     g_parser = &r->src.parser;
-    SpAuWalk w = { &g_aur.top[f], -1, NULL, 0, 0, 0, 0, AU_OWN_ANY, NULL, NULL, NULL };
+    SpAuWalk w = { &g_aur.top[f], -1, NULL, 0, 0, 0, 0, AU_OWN_ANY, NULL, 0, NULL, NULL };
     pm_visit_node(r->src.root, sp_au_reach_visit, &w);
   }
   sp_au_index();
