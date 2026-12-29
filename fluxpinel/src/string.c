@@ -114,7 +114,7 @@ static int fx_string_class(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 /* What the fallback: of an encode gives for the character c, as CRuby asks
    it: the value of a Hash (its own [], also in a subclass), the call of a
    Proc or a Method, or the [] of another object. */
-static sp_RbVal fx_str_encode_ask(sp_RbVal fallback, sp_RbVal c) {
+static sp_RbVal fx_str_encode_asked(sp_RbVal fallback, sp_RbVal c) {
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(c);
   if (fx_is_hash(fallback)) {
@@ -123,6 +123,22 @@ static sp_RbVal fx_str_encode_ask(sp_RbVal fallback, sp_RbVal c) {
   }
   else if (fx_is_rt_proc(fallback) || fx_is_method_value(fallback)) return fx_send(fallback, "call", 1, &c);
   return fx_send(fallback, "[]", 1, &c);
+}
+
+/* The receiver of the encode that asks, and its length in bytes. */
+static struct { sp_RbVal r; const char *name; size_t len; } fx_str_encoded;
+
+/* A fallback that leaves (a return or a break) is over: the rest of the
+   encode gets empty Strings, and its caller goes on with leaving. One that
+   gives the receiver another length is an error, as in CRuby. */
+static sp_RbVal fx_str_encode_ask(sp_RbVal fallback, sp_RbVal c) {
+  if (L.ctl != FX_CTL_NONE) return sp_box_str_new("");
+  const __typeof__(fx_str_encoded) at = fx_str_encoded;   /* (the fallback can encode too) */
+  sp_RbVal v = fx_str_encode_asked(fallback, c);
+  if (L.ctl != FX_CTL_NONE) return sp_box_str_new("");
+  fx_str_encoded = at;
+  if (sp_str_byte_len(sp_poly_recv_s(at.r, at.name)) != at.len) sp_raise_cls("RuntimeError", "string modified");
+  return v;
 }
 
 /* Whether encode asks v: CRuby takes no notice of a fallback: with no [] */
@@ -166,8 +182,13 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   if (!fx_str_encode_asks(fallback)) fallback = nil;
   int nlm = any_nl ? sp_enc_newline_mode(nl[0], nl[1], nl[2], nl[3], nl[4]) : 0;
   const char *s = sp_poly_recv_s(r, name);
+  fx_str_encoded.r = r;
+  fx_str_encoded.name = name;
+  fx_str_encoded.len = sp_str_byte_len(s);
+  SP_GC_ROOT_RBVAL(r);
   if (fallback.tag != SP_TAG_NIL || xml.tag != SP_TAG_NIL) sp_str_encode_more(fallback, fx_str_encode_ask, xml);
   const char *t = sp_str_encode(s, argc, argc > 0 ? argv[0] : nil, argc > 1 ? argv[1] : nil, invalid, undef, replace);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   return sp_box_str_new(any_nl ? sp_str_newline_apply(t, nlm) : t);
 }
 

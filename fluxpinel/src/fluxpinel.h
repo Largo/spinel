@@ -1401,6 +1401,9 @@ typedef struct FxTimeSub {
   unsigned char inited;
 } FxTimeSub;
 static FxSubTail *fx_bsub_tail(sp_RbVal v);
+/* Whether v, boxed as an Array, a Hash or a String, is an instance of a
+   subclass of the program or of a kernel: a fast path has no answer for it. */
+#define fx_of_subclass(v) (fx_bsub_tail(v) || fx_kernel_bsub(v) >= 0)
 static FxArraySub *fx_arysub_of(sp_RbVal v);
 static FxHashSub *fx_hashsub_of(sp_RbVal v);
 static FxStrSub *fx_strsub_of(sp_RbVal v);

@@ -108,13 +108,16 @@ static void fx_bop_init(void) {
 /* Whether v is of a core kind: nil, true, false, an Integer of one word, a
    Float, a Symbol, or a plain String, Array or Hash. A stage of the chain
    of fx_builtin_call for another kind of receiver (a Range, an exception,
-   an IO, an instance of a class of the program, ...) has no answer for it. */
+   an IO, an instance of a class of the program or of a compiled one, ...) has
+   no answer for it. $LOAD_PATH is none either: fx_builtin_call follows what a
+   method does to it (fx_load_path_call). */
 static int fx_core_kind(sp_RbVal v) {
   switch (v.tag) {
   case SP_TAG_INT: case SP_TAG_FLT: case SP_TAG_SYM: case SP_TAG_NIL: case SP_TAG_BOOL: return 1;
   case SP_TAG_OBJ:
     return v.v.p && (v.cls_id == SP_BUILTIN_STRBUF || v.cls_id == SP_BUILTIN_POLY_ARRAY ||
-                     v.cls_id == SP_BUILTIN_POLY_POLY_HASH) && !fx_bsub_tail(v);
+                     v.cls_id == SP_BUILTIN_POLY_POLY_HASH) && !fx_of_subclass(v) &&
+           SP_LIKELY(v.v.p != fx_lp.key);
   default: return 0;
   }
 }
@@ -1407,7 +1410,7 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   if (argc > 2) return 0;
   if (r.tag == SP_TAG_OBJ) {
     /* an object of the program has none of the calls below */
-    if (r.cls_id >= FX_CLS_BASE || fx_bsub_tail(r)) return 0;
+    if (r.cls_id >= FX_CLS_BASE || fx_of_subclass(r)) return 0;
   }
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
@@ -1526,7 +1529,7 @@ static int fx_fast_kind_on(sp_RbVal r) {
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (r.tag == SP_TAG_INT) return !(fx_fast_off & FX_FAST_INT);
-  return !fx_bsub_tail(r) && fx_fast_obj(r, FX_FAST_ARY);
+  return !fx_of_subclass(r) && fx_fast_obj(r, FX_FAST_ARY);
 }
 
 /* v === s through fx_fast_call, for a when clause. */

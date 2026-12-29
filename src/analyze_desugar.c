@@ -19279,9 +19279,11 @@ static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, cons
       if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 0;
   int nmm = dsend_recv_mm_classes(c, id, recv, mm, 16, &guard);
   if (nmm == 0) return 1;
-  /* (of a boxed receiver, an instance of such a class leaves the arm for the send's method_missing, which is handed
-     the block there: `goto _sp_dflt`, dsend_miss_init) */
-  return nmm > 0 && guard && ty_is_untyped(infer_type(c, recv));
+  /* (a method_missing that hands on its own block and name to a boxed receiver: an instance of such a class leaves
+     the arm for the send's method_missing, which is handed the block there: `goto _sp_dflt`, dsend_miss_init) */
+  int sc = c->nscope[id];
+  return nmm > 0 && guard && nt_kind(c->nt, blk) == NK_BlockArgumentNode && ty_is_untyped(infer_type(c, recv)) &&
+         sc >= 0 && c->scopes[sc].name && sp_streq(c->scopes[sc].name, METHOD_MISSING_NAME);
 }
 
 /* Stage 5 of the run-time method table (codegen_dsend.c): a send by a

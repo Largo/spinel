@@ -2475,7 +2475,7 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
                             int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   int id;
   if (r.tag == SP_TAG_OBJ) {
-    if (!r.v.p) return 0;
+    if (!r.v.p || fx_kernel_bsub(r) >= 0) return 0;
     const FxSubTail *sub = fx_bsub_tail(r);
     switch (r.cls_id) {
     case SP_BUILTIN_STRBUF: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_POLY_POLY_HASH: case SP_BUILTIN_TIME:

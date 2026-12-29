@@ -37,3 +37,9 @@ hook sp_class_user_to_str_fn
 hook sp_obj_to_json_fn
 hook sp_user_exc_message_fn
 hook sp_user_exc_to_s_fn
+hook sp_cext_dispatch_fn	set only where no compiled program holds the C extension host (fx_cext_setup returns first when sp_cext_live is set)
+hook sp_cext_catch_fn	set only where no compiled program holds the C extension host (fx_cext_setup returns first when sp_cext_live is set)
+hook sp_cext_throw_fn	set only where no compiled program holds the C extension host (fx_cext_setup returns first when sp_cext_live is set)
+hook sp_cext_exception_new_fn	set only where no compiled program holds the C extension host (fx_cext_setup returns first when sp_cext_live is set)
+hook sp_cext_class_lookup_fn	set only where no compiled program holds the C extension host (fx_cext_setup returns first when sp_cext_live is set)
+hook sp_cext_data_class_fn	set only where no compiled program holds the C extension host (fx_cext_setup returns first when sp_cext_live is set)
