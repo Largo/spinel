@@ -3356,7 +3356,7 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
       int is_store = is_store_alias(nm);
       int is_insert = sp_streq(nm, "insert");
       int is_concat = sp_streq(nm, "concat");
-      int is_append = is_array_push_family(nm);
+      int is_append = nt_name_has(nt, id, BN_ARRAY_PUSH_FAMILY);
       if (!is_store && !is_insert && !is_concat && !is_append) continue;
       int recv = nt_ref(nt, id, "receiver");
       if (recv < 0 || nt_kind(nt, recv) != NK_InstanceVariableReadNode) continue;
@@ -7856,6 +7856,8 @@ static int infer_poly_plain_setter(Compiler *c, int id, const char *name, int ar
                                             : (has_writer && !has_user_def);
   TyKind at = owned ? infer_type(c, argv[0]) : TY_UNKNOWN;
   if (at != TY_UNKNOWN) { *out = at; return 1; }
+  /* (the elements of a splat, `o.__send__(name, *args)` over the names of the program, say nothing yet) */
+  if (owned && has_writer && nt_kind(nt, argv[0]) == NK_SplatNode) { *out = TY_POLY; return 1; }
   /* an empty `[]` / `{}` (or a bare Array.new / Hash.new) through an
      attr writer is built at each arm's slot kind, and the value is
      that arm's container, boxed (emit_boxed_writer_arms) */

@@ -887,6 +887,9 @@ void nt_origin_set(NodeTable *nt, int node, int from, char how, int a);
    The face table's rows describe positional calls, and the two halves that
    read it treat the other shapes alike. */
 int nt_call_args_plain(const NodeTable *nt, int id);
+void nt_interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *cap);
+int interp_is_literal_fold(const NodeTable *nt, int id);
+int str_literal_ascii(const NodeTable *nt, int id);
 
 /* ---- synthetic node construction ----
    Append a freshly-typed node and populate its fields, for desugaring AST
@@ -1001,6 +1004,22 @@ static inline int nt_in_program_tree(const NodeTable *nt, const int *par, int id
   int q = id;
   while (par[q] >= 0) q = par[q];
   return nt_kind(nt, q) == NK_ProgramNode;
+}
+/* Splice `ins[0..nins)` into array field `key` of node `id`, replacing `del`
+   elements starting at `pos` (`pos < 0` or `pos > len` appends at the end).
+   Uses a stack buffer for <= 64 elements to avoid transient heap allocations. */
+void nt_arr_splice(NodeTable *nt, int id, const char *key, int pos, int del, const int *ins, int nins);
+/* Replace element `pos` of array field `key` on node `id` (no-op if out of bounds). */
+void nt_arr_replace(NodeTable *nt, int id, const char *key, int pos, int elem);
+static inline void nt_arr_prepend(NodeTable *nt, int id, const char *key, int elem) {
+  nt_arr_splice(nt, id, key, 0, 0, &elem, 1);
+}
+static inline void nt_arr_append(NodeTable *nt, int id, const char *key, int elem) {
+  nt_arr_splice(nt, id, key, -1, 0, &elem, 1);
+}
+/* Insert `elem` at `pos` (`pos < 0` is a no-op; `pos > len` appends). */
+static inline void nt_arr_insert(NodeTable *nt, int id, const char *key, int pos, int elem) {
+  if (pos >= 0) nt_arr_splice(nt, id, key, pos, 0, &elem, 1);
 }
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
@@ -1206,6 +1225,18 @@ static inline int nt_param_repeated(const NodeTable *nt, int id) {
 #define NT_RE_ASCII_8BIT 128       /* PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT */
 #define NT_RE_WINDOWS_31J 256      /* PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J */
 #define NT_RE_UTF_8 512            /* PM_REGULAR_EXPRESSION_FLAGS_UTF_8 */
+/* Map NT_RE_* Prism option flags to the regexp engine's bitmask. */
+static inline int nt_regexp_engine_flags(int pf) {
+  int f = 0;
+  if (pf & NT_RE_IGNORE_CASE) f |= 1;
+  if (pf & NT_RE_EXTENDED) f |= 8;
+  if (pf & NT_RE_MULTI_LINE) f |= 6;
+  if (pf & NT_RE_UTF_8) f |= 16;
+  if (pf & NT_RE_EUC_JP) f |= 16 | 64;
+  if (pf & NT_RE_WINDOWS_31J) f |= 16 | 128;
+  if (pf & NT_RE_ASCII_8BIT) f |= 32;
+  return f;
+}
 /* A range literal that excludes its end (`a...b`). */
 static inline int nt_range_excl(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_RangeNode && (nt_int(nt, id, "flags", 0) & NT_RANGE_EXCLUDE_END) != 0;
@@ -1832,14 +1863,12 @@ int        nt_nodes_equal(const NodeTable *nt, int a, int b);
 
 /* Generic child iteration (for structural walks that don't know field
    names). Ref fields and array-field elements are the node's children. */
-static inline int node_ref_count(const SpNode *nd) {
-  int nh = 0;
-  for (unsigned m = nd->rmask; m; m &= m - 1) nh++;
-  return nh + nd->nr;
+static inline int nt_node_ref_count(const SpNode *nd) {
+  return __builtin_popcount((unsigned)nd->rmask) + (int)nd->nr;
 }
 /* Locate the i-th ref in exact insertion order: returns hot slot 0..NT_HREF_COUNT-1
    or -(cold_idx + 1) for nd->r[cold_idx]. */
-static inline int node_ref_locate(const SpNode *nd, int i) {
+static inline int nt_node_ref_locate(const SpNode *nd, int i) {
   int hbefore = 0;
   for (unsigned m = nd->rmask; m; m &= m - 1) {
     int k = __builtin_ctz(m);
@@ -1850,14 +1879,14 @@ static inline int node_ref_locate(const SpNode *nd, int i) {
   return -(i - hbefore + 1);
 }
 static inline int nt_num_refs(const NodeTable *nt, int id) {
-  return id >= 0 && id < nt->count ? node_ref_count(&nt->nodes[id]) : 0;
+  if (id < 0 || id >= nt->count) return 0;
+  return nt_node_ref_count(&nt->nodes[id]);
 }
-/* ref value, may be -1 */
 static inline int nt_ref_at(const NodeTable *nt, int id, int i) {
-  if (id < 0 || id >= nt->count) return -1;
+  if (id < 0 || id >= nt->count || i < 0) return -1;
   const SpNode *nd = &nt->nodes[id];
-  if (i < 0 || i >= node_ref_count(nd)) return -1;
-  int loc = node_ref_locate(nd, i);
+  if (i >= nt_node_ref_count(nd)) return -1;
+  int loc = nt_node_ref_locate(nd, i);
   return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
 }
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i);

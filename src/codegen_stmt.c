@@ -4086,6 +4086,21 @@ static int const_read_has_effect(Compiler *c, int id) {
   return !an_const_effect_runs_nothing(an_const_read_effect(c, id));
 }
 
+/* Does the builtin class above class cid (or one above it) mix in the builtin module cn, class table entry mod (-1:
+   none): `class SubA < Array` is an Enumerable, `class SubT < Time` a Comparable, a Struct.new class an Enumerable,
+   as is_a? on the same object answers? A program's reopening of the module (`module Comparable; def m`) is still it,
+   and a reopening of the builtin class at the chain's root (`class Time; include M; end`) is that builtin. */
+static int class_builtin_mixes_module(Compiler *c, int cid, int mod, const char *cn) {
+  if (!is_builtin_module_name(cn) || (mod >= 0 && !sp_streq(c->classes[mod].name, cn)) || holder_const(c, -1, cn, NULL)) return 0;
+  int root = cid;
+  while (root >= 0 && c->classes[root].parent >= 0) root = c->classes[root].parent;
+  int top = root >= 0 && class_is_builtin_reopen(c, root) ? builtin_class_id(c->classes[root].name)
+                                                          : class_builtin_parent(c, cid);
+  for (int p = top, g = 0; p < 0 && p != -116 && g < 8; p = builtin_class_parent_id(p), g++)
+    if (builtin_class_mixes_module(p, cn)) return 1;
+  return 0;
+}
+
 int static_isa_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
@@ -4204,6 +4219,7 @@ int static_isa_cond(Compiler *c, int pred) {
   int is_mod = builtin_mod || comp_class_is_module(c, &c->classes[target]);
   /* a module the class (or a superclass) includes */
   if (is_mod && class_mixes_in(c, rcls, builtin_mod ? elab_module_named(c, target_name) : target, 0)) return nilable ? -1 : 1;
+  if (is_mod && class_builtin_mixes_module(c, rcls, target, target_name)) return nilable ? -1 : 1;
   /* a subclass can add any other module (with include, prepend, a module
      that includes it, or an `extend` on one object), so is_a? of a module
      is answered at run time when the class has a subclass */
@@ -5804,22 +5820,7 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
       if (p == bid) { emit_obj_live(c, pt, t, b); return 1; }
     }
   }
-  /* a builtin module that builtin class (or one above it) mixes in:
-     `class SubA < Array` is an Enumerable, `class SubT < Time` a
-     Comparable, as is_a? on the same object answers. A program's
-     reopening of the module (`module Comparable; def m`) is still it, and
-     a reopening of the builtin class at the chain's root (`class Time;
-     include M; end`) is that builtin */
-  if (is_mod && is_builtin_module_name(cn) && (tcid < 0 || sp_streq(c->classes[tcid].name, cn)) &&
-      !holder_const(c, -1, cn, NULL)) {
-    int root = cid;
-    while (root >= 0 && c->classes[root].parent >= 0) root = c->classes[root].parent;
-    int top = root >= 0 && class_is_builtin_reopen(c, root) ? builtin_class_id(c->classes[root].name)
-                                                            : class_builtin_parent(c, cid);
-    for (int p = top, g = 0; p < 0 && p != -116 && g < 8; p = builtin_class_parent_id(p), g++) {
-      if (builtin_class_mixes_module(p, cn)) { emit_obj_live(c, pt, t, b); return 1; }
-    }
-  }
+  if (is_mod && class_builtin_mixes_module(c, cid, tcid, cn)) { emit_obj_live(c, pt, t, b); return 1; }
   /* a builtin module the class has by name (`include IO::WaitReadable`):
      the class, or a subclass whose instance the subject may hold */
   char qb[192];
@@ -22239,17 +22240,7 @@ static void emit_class_definition(Compiler *c, int id, Buf *b, int indent) {
   if (built == 1) emit_class_assign_name(c, ci, class_ruby_name(c, ci), b, indent);
 }
 
-/* Does an operand run nothing and raise nothing, so that a raise after it
-   shows the same whether it ran or not: self, a constant receiver the
-   load record resolves to a program class, or a pure read none of whose
-   operators can raise? */
-int order_operand_inert(Compiler *c, int call, int op, int is_recv) {
-  NodeKind k = nt_kind(c->nt, op);
-  if (k == NK_SelfNode) return 1;
-  if (is_recv && (nt_is_const_ref_kind(k)) &&
-      cplan_const_recv_class(c, call, op, NULL) >= 0) return 1;
-  return subtree_is_pure_read(c, op) && !operand_op_may_raise(c, op);
-}
+/* order_operand_inert is defined in order_plan.c. */
 
 /* The node v runs last when it holds a call that finds no method where it
    runs (cplan_missing_in_order), with run->ids the operands before it, in

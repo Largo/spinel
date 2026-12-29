@@ -5204,6 +5204,26 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
   return v;
 }
 
+static sp_RbVal fx_const_missed_marked(const FxClass *scope, sp_sym name) {
+  FxFrameStack *fs = fx_fs();
+  const FxClass *prev = fs->const_private_ref;
+  const int depth = fs->depth;
+  sp_RbVal v = sp_box_nil();
+  FX_TRY_PUSH();
+  fs->const_private_ref = scope;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_const_missed(scope, name);
+    sp_exc_top--;
+    fs->const_private_ref = prev;
+  } else {
+    FX_TRY_LANDED(depth);
+    fs->const_private_ref = prev;
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  return v;
+}
+
 /* The last value of a read of a constant, by the id of its node, for the
    scopes of the read (at is the class of a path A::B, and scope is NULL
    then). It holds until a constant or an ancestor of any class changes:
@@ -5257,14 +5277,16 @@ static SP_NOINLINE sp_RbVal fx_const_read_path(FxFrame *f, const pm_node_t *n) {
   const FxConstSeen *s = fx_const_slot(n);
   if (SP_LIKELY(fx_const_hit(s, n, NULL, scope))) return s->v;
   /* a private constant goes to the const_missing of the program too, as an absent one */
-  if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
-    fx_const_private_ref = scope;
-    v = fx_const_missed(scope, name);
-    fx_const_private_ref = NULL;
-    return v;
-  }
+  if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing")))
+    return fx_const_missed_marked(scope, name);
   fx_const_check_private(scope, name);
-  if (!fx_const_path(scope, name, &v)) return fx_const_missed(scope, name);
+  const FxClass *priv_owner = NULL;
+  if (!fx_const_path_checked(scope, name, &v, &priv_owner)) return fx_const_missed(scope, name);
+  if (priv_owner) {
+    if (fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing")))
+      return fx_const_missed_marked(scope, name);
+    fx_const_raise_private(priv_owner, name);
+  }
   return fx_const_keep(n, NULL, scope, v);
 }
 
@@ -5328,7 +5350,16 @@ static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n, int share) 
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     /* ||= takes a private constant as undefined, as its defined? does */
     if (kind != 1) fx_const_check_private(scope, name);
-    hit = !fx_const_private(scope, name) && fx_const_path(scope, name, &cur);
+    const FxClass *priv_owner = NULL;
+    hit = !fx_const_private(scope, name) && fx_const_path_checked(scope, name, &cur, &priv_owner);
+    if (hit && priv_owner) {
+      if (fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
+        cur = fx_const_missed_marked(scope, name);
+        if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+      } else {
+        fx_const_raise_private(priv_owner, name);
+      }
+    }
   } else {
     scope = f->cref, name = fx_sym(id);
     hit = fx_const_lookup_frame(f, name, &cur);

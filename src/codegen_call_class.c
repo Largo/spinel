@@ -9883,6 +9883,24 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
                      refl_explicit_vis(&c->classes[u], c->classes[u].vis_names[j]));
         }
       }
+      /* (...and the word or undef of a reopened core ancestor, `module Enumerable; private :min_by; end`, for a name no
+         nearer builtin has a method of) */
+      for (int a = 0; a < 256; a++) {
+        const char *an = builtin_ancestor_at(broot, a);
+        if (!an) break;
+        int u = comp_class_at_ruby_path(c, an);
+        if (u < 0) continue;
+        const int nv = c->classes[u].nvis;
+        for (int j = 0; j < nv + c->classes[u].nundefs; j++) {
+          const char *vn = j < nv ? c->classes[u].vis_names[j] : c->classes[u].undefs[j - nv];
+          int nearer = 0;
+          for (int q = 0; q < a && !nearer; q++) nearer = core_method_vis(builtin_ancestor_at(broot, q), vn, 0, NULL) > 0;
+          if (nearer) continue;
+          buf_puts(&rows, "      if (!strcmp(name, \"");
+          emit_c_escaped(&rows, vn);
+          buf_printf(&rows, "\")) return inherit && (%d & mask) != 0;\n", j < nv ? refl_explicit_vis(&c->classes[u], vn) : 0);
+        }
+      }
       buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 1, &_vo); "
                         "if (_bv > 0 && !_vo) return (_bv & mask) != 0; }\n", broot);
       nrows++;

@@ -12620,7 +12620,14 @@ static const char *sp_str_transcode(const char *s, size_t bl, const char *sn, co
       if (held_rcp) rcp = sp_enc_cps(repl, &rn);
       if (rv.tag != SP_TAG_NIL) {
         size_t fn = 0;
-        uint32_t *fcp = sp_enc_cps(sp_enc_str_arg(rv), &fn);
+        const char *rs = sp_enc_str_arg(rv);
+        if (!strcmp(sp_str_encoding_name(rs), dn) && strncmp(dn, "ISO-2022", 8)) {
+          /* a String in the destination's encoding goes in as it is */
+          sp_fd_append_len(acc, rs, (int64_t)sp_str_byte_len(rs));
+          p += err.skip;
+          continue;
+        }
+        uint32_t *fcp = sp_enc_cps(rs, &fn);
         int ok = fcp != NULL;
         for (size_t i = 0; ok && i < fn; i++) ok = sp_tc_put(&t, &out, fcp[i]);
         free(fcp);

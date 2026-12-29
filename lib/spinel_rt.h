@@ -3645,11 +3645,6 @@ static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
     if (r) return r;
   }
-  /* an open File is its path (File#to_path) */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && !strcmp(sp_io_kind_name((sp_File *)v.v.p), "File")) {
-    const char *r = sp_IO_path((sp_File *)v.v.p);
-    if (r) return r;
-  }
   sp_RbVal pr;
   if (sp_root_conv_fn && !(v.tag == SP_TAG_OBJ && v.cls_id >= 0) && v.tag != SP_TAG_CLASS && sp_root_conv(v, 2, &pr))
     return sp_poly_arg_str_chk(pr);
@@ -13940,6 +13935,10 @@ static SP_O0_INLINE void sp_poly_write_through(sp_RbVal recv, const char *m, int
    the caller roots; then the newline, unless the line ends in one. */
 void sp_poly_puts_line_to(sp_RbVal recv, sp_RbVal line, const char *txt, size_t n);
 void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v);
+/* One argument of p, its inspect text and the newline, through the write of
+   an object of the program's stored in $stdout, as sp_poly_write_through
+   hands puts's line. FALSE, nothing written, for any other $stdout. */
+sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text);
 /* puts with no argument: the newline alone */
 static SP_O0_INLINE void sp_poly_puts_nl_to(sp_RbVal recv) {
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_write((sp_File *)recv.v.p, "\n"); return; }

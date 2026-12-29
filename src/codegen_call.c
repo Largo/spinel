@@ -6586,6 +6586,9 @@ static void const_table_make(Compiler *c, void *ud, const char *fname, Buf *prot
     int k = cv_builtin_class_index(c, builtin_const_owner_at(i));
     if (k >= 0) buf_printf(&opened, " || k.cls_id == %d", k);
   }
+  /* (Socket's are the system's, which the table asks the run time for) */
+  int sk = sp_feature_required("socket") ? comp_class_at_ruby_path(c, "Socket") : -1;
+  if (sk >= 0) buf_printf(&opened, " || k.cls_id == %d", sk);
   buf_printf(def, "/* the program's constants, for a const_get or const_defined? of a class or module and a name only the run gives */\n"
                   "static int sp_const_row_set(int row) {\n  switch (row) {\n%s  default: return 1;\n  }\n}\n"
                   "static sp_RbVal sp_const_row_read(int row) {\n  switch (row) {\n%s  default: return sp_box_nil();\n  }\n}\n"
@@ -10313,11 +10316,13 @@ static int emit_eq_builtin_tail_arms(Compiler *c, int id, const NodeTable *nt, i
     }
   }
   if (recv >= 0 && (ty_is_array(rt) || ty_is_obj_array(rt)) && a0r.kind != RK_BOXED &&
-      (a0 == TY_SYMBOL || a0 == TY_INT || a0 == TY_FLOAT) && !user_defines_or_reads(c, "to_ary")) {
-    if (cplan_core_method(c, -1, CORE_ARRAY, "==") < 0) {
-      emit_voided_operands(c, recv, arg, eq ? 0 : 1, b);
-      return 1;
-    }
+      (a0 == TY_SYMBOL || a0 == TY_INT || a0 == TY_FLOAT) && cplan_core_method(c, -1, CORE_ARRAY, "==") < 0) {
+    if (!user_defines_or_reads(c, "to_ary")) { emit_voided_operands(c, recv, arg, eq ? 0 : 1, b); return 1; }
+    /* (one that may answer to_ary is asked: compared boxed) */
+    buf_printf(b, "((sp_bool)%s", eq ? "" : "!");
+    emit_poly_cmp_ordered(c, "sp_poly_eq", recv, arg, b);
+    buf_puts(b, ")");
+    return 1;
   }
   /* Class against a value no Class is equal to. */
   if (recv >= 0 && ((rt == TY_CLASS && value_never_a_class(c, arg)) ||
@@ -12754,7 +12759,7 @@ void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, Buf *b)
   while (open-- >= 0) buf_puts(b, ")");
 }
 /* See codegen_call_arms.h. */
-void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, int recv_cls, Buf *b) {
+void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, Buf *b) {
   const int masks[3] = { 1, 7, 2 };   /* (public, any, protected: core_bit_of_vis) */
   const char *const pre[3] = { "if (!", "; sp_raise_cls(\"NameError\", sp_sprintf(", " ? (" };
   CplanCells cs[3];
@@ -12765,8 +12770,8 @@ void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int 
     emit_class_cells_answer(c, &cs[k], cs[k].els, b);
     if (k) continue;
     buf_puts(b, ") { ");
-    /* (a boxed receiver's arm names its class as the error's receiver; a static capture's has staged it) */
-    if (recv_cls >= 0) buf_printf(b, "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", recv_cls);
+    /* (NameError#receiver, CRuby's: the class the lookup is in, a class method's its singleton class) */
+    buf_printf(b, sg ? "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); " : "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", ci);
     buf_puts(b, "sp_exc_stage_name(");
     emit_str_literal(b, mn);
     buf_puts(b, ")");
@@ -20712,35 +20717,7 @@ static int text_is_raise_token(const char *txt) {
   return emitted_no_method(txt) || strncmp(txt, "sp_raise_cls(", 13) == 0;
 }
 
-/* Is this call a reader the emitter lowers to a plain field read -- an
-   attr_reader or Struct member on a statically typed user object, with no
-   `def` of the name winning over it? The same test the reader arm makes, so a
-   call this answers for really is `(recv)->iv_x`. */
-int call_is_field_read(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  if (!ty_is_object(rt)) return 0;
-  int cid = ty_object_class(rt);
-  if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, id, cid, nm, 0, &ml)) return 0;
-  /* a read that dispatches on the runtime class is a call */
-  if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, id, cid, nm) != TY_UNKNOWN) return 0;
-  return 1;
-}
-
-/* Emission can also read a node from a previously bound temp. */
-int subtree_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = { .ran = view_ran_first };
-  return order_pure_walk(c, id, &w);
-}
-int subtree_code_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = {0};
-  return order_pure_walk(c, id, &w);
-}
+/* call_is_field_read, subtree_is_pure_read, and subtree_code_is_pure_read are defined in order_plan.c. */
 static int plain_is_attr_call(const char *nm) {
   return is_attr_name(nm);
 }

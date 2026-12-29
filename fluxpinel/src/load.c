@@ -1707,7 +1707,10 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   }
   FxSource *s;
   const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
-  if (err) fx_raise_syntax(err, feature ? feature : real);
+  if (err) {
+    SP_GC_ROOT_STR(err);
+    fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));
+  }
   fx_defs_drop(s);
   s->file = 1;
   s->loaded = 1;
@@ -2187,6 +2190,7 @@ static void fx_gem_of_feature(const char *feature) {
 }
 static int fx_feature_running(const char *feat);
 static sp_RbVal fx_require_lib_run(const char *name);
+static int fx_autoload_provided_in(const char *path, int quiet, int running);
 static sp_RbVal fx_require_lib(const char *name) {
   sp_RbVal r = fx_require_lib_run(name);
   fx_gem_of_feature(name);
@@ -2209,6 +2213,9 @@ static int fx_feature_bundled(const char *name) {
   SP_GC_ROOT_STR(at[1]);
   at[0] = sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)l, name);
   at[1] = sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)top, name, (int)l, name);
+  /* (a require "psych" that raised in one of the files below, which run after the package, runs them again) */
+  if (feats && l == 5 && !strncmp(name, "psych", 5) && !fx_feature_running(at[1]) &&
+      !fx_feature_listed(feats, fx_dir_path(FX_PACKAGES_DIR, "/psych/psych_scalar_scanner.rb"))) return 0;
   for (int i = 0; feats && i < 2; i++) {
     if (fx_feature_listed(feats, at[i]) || fx_feature_running(at[i])) return 1;
     char *real = fx_path_embedded(at[i]) ? NULL : realpath(at[i], NULL);
@@ -2225,7 +2232,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
                                          "io/wait", "rbconfig", "rubygems", "rubygems/version", "rubygems/requirement",
                                          "rubygems/platform", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
-  if (fx_feature_in_path(name) || fx_feature_bundled(name)) return sp_box_bool(0);
+  if (fx_autoload_provided_in(name, 0, 0) || fx_feature_bundled(name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -2279,7 +2286,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (after && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
     if (after && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
-    if (after && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb")), NULL);
+    if (nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb")), NULL);
     /* psych: load and dump objects of the program after the package loads;
        a require after one that raised in them runs them again */
     if (nl == 5 && !strncmp(name, "psych", 5) && fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/psych.rb")), NULL)) ran = 1;
@@ -2416,9 +2423,33 @@ static int fx_autoload_provided_in(const char *path, int quiet, int running) {
   }
   return 0;
 }
-static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0, 0); }
+/* The same for a library that comes with Fluxpinel or with spinel (fx_require_lib_run), which a name that no directory of
+   $LOAD_PATH has names: a require of openssl that runs now provides the file of `autoload :OpenSSL, "openssl"`. */
+static int fx_autoload_lib_provided(const char *path) {
+  if (fx_path_abs(path) || fx_path_explicit_rel(path)) return 0;
+  size_t n = strlen(path), first = strcspn(path, "/");
+  if (n > 3 && !strcmp(path + n - 3, ".rb")) n -= 3;
+  if (first > n) first = n;
+  SP_GC_SAVE();
+  SP_GC_ROOT_STR(path);
+  sp_StrArray *lp = fx_load_path_strings();
+  SP_GC_ROOT(lp);
+  for (sp_int i = 0; lp && i < lp->len; i++) {
+    const char *rd = sp_StrArray_get(lp, i) ? fx_load_path_real(lp, i) : NULL;
+    char *real = rd ? fx_real_path(sp_sprintf("%s/%.*s.rb", rd, (int)n, path)) : NULL;
+    if (real) { free(real); return 0; }
+  }
+  char *real = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)n, path));
+  if (!real) real = fx_real_path(sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)first, path, (int)n, path));
+  if (!real) return 0;
+  sp_StrArray *feats = sp_get_loaded_features();
+  const int provided = (feats && fx_feature_listed(feats, real)) || fx_feature_running(real);
+  free(real);
+  return provided;
+}
+static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0, 0) || fx_autoload_lib_provided(path); }
 /* ...as the autoload is defined: CRuby calls no to_path of $LOAD_PATH there, and a bad entry does not raise */
-static int fx_autoload_provided_quiet(const char *path) { return fx_autoload_provided_in(path, 1, 0); }
+static int fx_autoload_provided_quiet(const char *path) { return fx_autoload_provided_in(path, 1, 0) || fx_autoload_lib_provided(path); }
 
 /* Whether path names the file that the autoload runs, however it is written:
    "./x" and "x" for /dir/x.rb. (No to_path of $LOAD_PATH is called.) Where a
@@ -2456,30 +2487,6 @@ static int fx_autoload_running_here(const FxLoading *p, const char *path) {
     if (s->lock && fx_load_mine(s->fiber) && !strcmp(s->real, p->real)) return 1;
   }
   return 0;
-}
-
-/* Whether the file that an autoload names has run, or runs now. A name that no
-   directory of $LOAD_PATH has is a library that comes with Fluxpinel or with
-   spinel (fx_require_lib_run), so a require of openssl that runs now provides
-   the file of `autoload :OpenSSL, "openssl"`. */
-static int fx_feature_in_path(const char *path) {
-  if (fx_feature_in_path(path)) return 1;
-  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return 0;
-  size_t n = strlen(path), first = strcspn(path, "/");
-  if (n > 3 && !strcmp(path + n - 3, ".rb")) n -= 3;
-  if (first > n) first = n;
-  char *found = fx_load_path_find(path);
-  if (found) {
-    free(found);
-    return 0;
-  }
-  char *real = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)n, path));
-  if (!real) real = fx_real_path(sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)first, path, (int)n, path));
-  if (!real) return 0;
-  sp_StrArray *feats = sp_get_loaded_features();
-  const int provided = (feats && fx_feature_listed(feats, real)) || fx_feature_running(real);
-  free(real);
-  return provided;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
