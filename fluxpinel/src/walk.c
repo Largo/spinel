@@ -2707,13 +2707,14 @@ static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVa
   if (!blk) sp_raise_cls("ArgumentError", "no block given");
   /* a second refine of the same class in the module adds to the first */
   FxClass *r = NULL;
-  for (int i = 0; i < k->nrefines; i++)
-    if (k->refines[i]->refined == c) r = k->refines[i];
+  for (int i = 0; i < k->x->nrefines; i++)
+    if (k->x->refines[i]->x->refined == c) r = k->x->refines[i];
   if (!r) {
     r = fx_class_anon(0, c, f ? f->cref : k);
     fx_class_set_name(r, fx_name_dup(sp_sprintf("#<refinement:%s@%s>", c->name, k->name)));
-    r->refined = c;
-    fx_push_class(&k->refines, &k->nrefines, &k->refines_cap, r);
+    fx_class_more(r)->refined = c;
+    FxClassMore *x = fx_class_more(k);
+    fx_push_class(&x->refines, &x->nrefines, &x->refines_cap, r);
   }
   sp_RbVal rv = fx_class_box(r);
   fx_yield_under(blk, rv, r, 0, NULL);
@@ -2742,12 +2743,12 @@ static int fx_using_call(FxFrame *f, const pm_node_t *n, int has_recv, const cha
   const uint8_t *to = s->end;
   for (const FxFrame *p = f; p; p = p->parent)
     if (p->body) { to = p->body->location.end; break; }
-  for (int i = 0; i < m->nrefines; i++) {
+  for (int i = 0; i < m->x->nrefines; i++) {
     if (s->nusing == s->using_cap) {
       s->using_cap = s->using_cap ? s->using_cap * 2 : 4;
       s->using = realloc(s->using, sizeof *s->using * (size_t)s->using_cap);
     }
-    s->using[s->nusing].r = m->refines[i];
+    s->using[s->nusing].r = m->x->refines[i];
     s->using[s->nusing].from = n->location.end;
     s->using[s->nusing].to = to;
     s->nusing++;
@@ -2781,7 +2782,7 @@ static int fx_refined_call(FxCallCache *cc, const pm_node_t *n, sp_RbVal recv, s
     if (n->location.start < s->using[i].from || n->location.start >= s->using[i].to) continue;
     FxClass *r = s->using[i].r;
     FxMethod *m = fx_table_get(&r->methods, look);
-    if (!m || !fx_is_a(recv, r->refined)) continue;
+    if (!m || !fx_is_a(recv, r->x->refined)) continue;
     if (!dyn) *out = fx_invoke_b(m, recv, argc, argv, blk);
     else if (name[0] == 'r') *out = sp_box_bool(1);
     else if (name[0] == 'm') *out = fx_method_value_make(recv, m, look, NULL, 0);
@@ -3754,7 +3755,7 @@ static sp_RbVal fx_builtin_initialize(sp_RbVal self, int argc, sp_RbVal *argv, c
   else if (fx_timesub_of(self)) { fx_timesub_init(self, argc, argv, blk); return self; }
   else if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self))) fx_record_init(self, argc, argv);
   else if (fx_is_fx_object(self) && fx_queue_kind(fx_class_of(self)) != 1) fx_queue_init(self, argc, argv, blk);
-  else if (self.tag == SP_TAG_CLASS && fx_class_value(self)->mod_class) {
+  else if (self.tag == SP_TAG_CLASS && fx_class_value(self)->x->mod_class) {
     if (argc > 0) fx_arity_error(argc, 0, 0, 0);
     if (blk) {
       sp_RbVal cv = self;

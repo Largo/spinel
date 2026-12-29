@@ -70,7 +70,7 @@ static sp_RbVal fx_cext_data_new(sp_RbVal kv) {
    NULL for the allocator of Object. */
 static const FxClass *fx_cext_alloc_class(const FxClass *k) {
   for (; k; k = k->super)
-    if (k->cext_alloc || k->cext_noalloc) return k;
+    if (k->x->cext_alloc || k->cext_noalloc) return k;
   return NULL;
 }
 
@@ -84,7 +84,7 @@ static sp_RbVal fx_cext_allocate(FxClass *k) {
   if (a->cext_noalloc) sp_raise_cls("TypeError", sp_sprintf("allocator undefined for %s", k->name));
   /* the keywords of `new` are for initialize, after this call */
   const void *kwhash = L.kwhash;
-  sp_RbVal obj = fx_cext_call((VALUE (*)(ANYARGS))a->cext_alloc, 0, NULL, NULL, fx_class_box(k), 0, NULL, NULL);
+  sp_RbVal obj = fx_cext_call((VALUE (*)(ANYARGS))a->x->cext_alloc, 0, NULL, NULL, fx_class_box(k), 0, NULL, NULL);
   L.kwhash = kwhash;
   return obj;
 }
@@ -355,7 +355,7 @@ static void fx_cext_define_method(VALUE owner, const char *name, VALUE (*fn)(ANY
 static void fx_cext_define_alloc(VALUE owner, VALUE (*fn)(VALUE)) {
   int singleton = 0;
   FxClass *k = fx_cext_owner(owner, &singleton);
-  k->cext_alloc = (void *)fn;
+  fx_class_more(k)->cext_alloc = (void *)fn;
   k->cext_noalloc = fn == NULL;
 }
 

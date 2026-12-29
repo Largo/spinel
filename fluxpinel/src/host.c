@@ -113,11 +113,12 @@ static void fx_host_init(void) {
     FxClass *k = L.builtins[i];
     const sp_ext_record *rec = sp_ext_record_of((int)k->cls_id);
     if (!rec) continue;
-    k->ext_rec = rec;
-    k->nmembers = rec->nmembers;
-    k->members = malloc(sizeof *k->members * (size_t)(rec->nmembers > 0 ? rec->nmembers : 1));
-    if (!k->members) sp_raise_cls("NoMemoryError", "failed to allocate the members of a class");
-    for (int j = 0; j < rec->nmembers; j++) k->members[j] = sp_sym_intern(rec->members[j].name);
+    FxClassMore *x = fx_class_more(k);
+    x->ext_rec = rec;
+    x->nmembers = rec->nmembers;
+    x->members = malloc(sizeof *x->members * (size_t)(rec->nmembers > 0 ? rec->nmembers : 1));
+    if (!x->members) sp_raise_cls("NoMemoryError", "failed to allocate the members of a class");
+    for (int j = 0; j < rec->nmembers; j++) x->members[j] = sp_sym_intern(rec->members[j].name);
   }
 #endif
   /* the methods of the table of --ext-class (sp_ext_methods): each class
@@ -160,7 +161,7 @@ static void fx_host_init(void) {
    walker that the kernel reopens (fx_host_builtin_name). -1 for none. */
 static sp_int fx_host_class_id(const FxClass *k) {
   if (fx_kernel_cls(k->cls_id)) return k->cls_id;
-  if (k->cls_id >= FX_CLS_BASE || k->singleton || k->refined) return -1;
+  if (k->cls_id >= FX_CLS_BASE || k->singleton || k->x->refined) return -1;
   for (sp_int id = 0; id < FX_CLS_BASE && *fx_host_class_name(id); id++)
     if (!strcmp(fx_host_class_name(id), k->name)) return id;
   return -1;

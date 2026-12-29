@@ -1290,7 +1290,7 @@ static sp_RbVal fx_run_wrapped(const FxSource *s, FxClass *wrap) {
     }
   }
   FxClass *sc = fx_singleton_of(wself, 1);
-  sc->wrapof = wrap;
+  fx_class_more(sc)->wrapof = wrap;
   fx_include_module(sc, wrap);
   return fx_run_source_in(s, 0, wself, wrap);
 }

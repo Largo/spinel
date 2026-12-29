@@ -28,7 +28,7 @@ static const FxClass *fx_record_of(const FxClass *k) {
 /* A Struct or a Data of the kernel (sp_ext_record_of): its members are
    fields of a C struct, which the thunks of the record read and store. */
 #ifdef FX_EXT_RECORD
-static const sp_ext_record *fx_ext_record(const FxClass *k) { return (const sp_ext_record *)k->ext_rec; }
+static const sp_ext_record *fx_ext_record(const FxClass *k) { return (const sp_ext_record *)k->x->ext_rec; }
 #endif
 
 /* The record class of the object r, of the walker or of the kernel, or
@@ -38,7 +38,7 @@ static const FxClass *fx_record_class(sp_RbVal r) {
 #ifdef FX_EXT_RECORD
   if (fx_is_kernel_object(r)) {
     const FxClass *k = fx_class_by_id(r.cls_id);
-    return k && k->ext_rec ? k : NULL;
+    return k && k->x->ext_rec ? k : NULL;
   }
 #endif
   return NULL;
@@ -47,7 +47,7 @@ static const FxClass *fx_record_class(sp_RbVal r) {
 /* FX_REC_STRUCT or FX_REC_DATA of a record class. */
 static int fx_record_kind(const FxClass *rk) {
 #ifdef FX_EXT_RECORD
-  if (rk->ext_rec) return fx_ext_record(rk)->data ? FX_REC_DATA : FX_REC_STRUCT;
+  if (rk->x->ext_rec) return fx_ext_record(rk)->data ? FX_REC_DATA : FX_REC_STRUCT;
 #endif
   return rk->record;
 }
@@ -62,8 +62,8 @@ static FxClass *fx_class_anon(int is_module, FxClass *super, FxClass *lexical) {
 }
 
 static int fx_rec_index(const FxClass *rk, sp_sym s) {
-  for (int i = 0; i < rk->nmembers; i++)
-    if (rk->members[i] == s) return i;
+  for (int i = 0; i < rk->x->nmembers; i++)
+    if (rk->x->members[i] == s) return i;
   return -1;
 }
 
@@ -71,20 +71,20 @@ static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self);
 
 static sp_RbVal fx_rec_get(sp_RbVal o, const FxClass *rk, int i) {
 #ifdef FX_EXT_RECORD
-  if (rk->ext_rec) return fx_ext_record(rk)->members[i].get(o, 0, NULL);
+  if (rk->x->ext_rec) return fx_ext_record(rk)->members[i].get(o, 0, NULL);
 #endif
-  return fx_ivar_get(o, rk->members[i]);
+  return fx_ivar_get(o, rk->x->members[i]);
 }
 
 static void fx_rec_set(sp_RbVal o, const FxClass *rk, int i, sp_RbVal v) {
 #ifdef FX_EXT_RECORD
-  if (rk->ext_rec) {
+  if (rk->x->ext_rec) {
     if (sp_gc_is_frozen(o.v.p)) fx_raise_frozen(o);
     fx_ext_record(rk)->members[i].set(o, 1, &v);
     return;
   }
 #endif
-  fx_ivar_set(o, rk->members[i], v);
+  fx_ivar_set(o, rk->x->members[i], v);
 }
 
 /* ":a, :b", or "a, b" without the colons, for the messages of CRuby. */
@@ -159,9 +159,10 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
   FxMethod *hook = super->cls_id >= 0 ? fx_find_smethod(super, sp_sym_intern("inherited")) : NULL;
   if (hook) fx_invoke(hook, fx_class_box(super), 1, &kv);
   k->record = kind;
-  k->keyword_init = kw_init;
-  k->members = members;
-  k->nmembers = argc;
+  FxClassMore *x = fx_class_more(k);
+  x->keyword_init = kw_init;
+  x->members = members;
+  x->nmembers = argc;
   for (int i = 0; i < argc; i++) {
     fx_define_method(k, fx_method_new(FX_M_READER, members[i], NULL, members[i], k), 0);
     if (kind == FX_REC_STRUCT)
@@ -175,11 +176,11 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
 /* Data.new takes its members as keywords: the positional form becomes a
    keyword Hash before initialize. */
 static sp_RbVal fx_data_keywords(const FxClass *rk, int argc, sp_RbVal *argv) {
-  if (argc > rk->nmembers)
-    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..%d)", argc, rk->nmembers));
+  if (argc > rk->x->nmembers)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..%d)", argc, rk->x->nmembers));
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
-  for (int i = 0; i < argc; i++) sp_PolyPolyHash_set(h, sp_box_sym(rk->members[i]), argv[i]);
+  for (int i = 0; i < argc; i++) sp_PolyPolyHash_set(h, sp_box_sym(rk->x->members[i]), argv[i]);
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
@@ -189,7 +190,7 @@ static sp_RbVal fx_record_new(FxClass *k, int argc, sp_RbVal *argv, const FxBloc
   sp_RbVal obj = fx_new_object(k), kw = sp_box_nil();
   SP_GC_ROOT_RBVAL(obj);
   SP_GC_ROOT_RBVAL(kw);
-  for (int i = 0; i < rk->nmembers; i++) fx_rec_set(obj, rk, i, sp_box_nil());
+  for (int i = 0; i < rk->x->nmembers; i++) fx_rec_set(obj, rk, i, sp_box_nil());
   if (rk->record == FX_REC_DATA && !(argc == 1 && fx_is_kwhash(argv[0]))) {
     if (argc > 0 && fx_is_kwhash(argv[argc - 1])) fx_gap("Data.new with positional and keyword arguments");
     kw = fx_data_keywords(rk, argc, argv);
@@ -210,7 +211,7 @@ static sp_RbVal fx_record_allocate(FxClass *k, int argc) {
   const FxClass *rk = fx_record_of(k);
   sp_RbVal obj = fx_new_object(k);
   SP_GC_ROOT_RBVAL(obj);
-  for (int i = 0; i < rk->nmembers; i++) fx_rec_set(obj, rk, i, sp_box_nil());
+  for (int i = 0; i < rk->x->nmembers; i++) fx_rec_set(obj, rk, i, sp_box_nil());
   return obj;
 }
 
@@ -220,8 +221,8 @@ static int fx_record_find(const FxClass *rk, sp_RbVal key) {
   if (key.tag == SP_TAG_SYM) return fx_rec_index(rk, (sp_sym)key.v.i);
   if (fx_is_string(key)) return fx_rec_index(rk, sp_sym_intern(sp_poly_recv_s(key, "[]")));
   if (key.tag != SP_TAG_INT) return -1;
-  sp_int i = key.v.i < 0 ? key.v.i + rk->nmembers : key.v.i;
-  return i >= 0 && i < rk->nmembers ? (int)i : -1;
+  sp_int i = key.v.i < 0 ? key.v.i + rk->x->nmembers : key.v.i;
+  return i >= 0 && i < rk->x->nmembers ? (int)i : -1;
 }
 
 /* The member that a keyword names: a Symbol or a String, or for a Struct
@@ -287,15 +288,15 @@ static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv) {
   if (rk->record == FX_REC_DATA) {
     if (argc > (kw ? 1 : 0))
       sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc - kw));
-    int seen[rk->nmembers ? rk->nmembers : 1];
+    int seen[rk->x->nmembers ? rk->x->nmembers : 1];
     memset(seen, 0, sizeof seen);
     sp_PolyArray *unknown = kw ? fx_record_keywords(self, rk, argv[0], seen) : sp_PolyArray_new();
     SP_GC_ROOT(unknown);
     /* a missing keyword is reported before an unknown one */
     sp_PolyArray *missing = sp_PolyArray_new();
     SP_GC_ROOT(missing);
-    for (int i = 0; i < rk->nmembers; i++)
-      if (!seen[i]) sp_PolyArray_push(missing, sp_box_sym(rk->members[i]));
+    for (int i = 0; i < rk->x->nmembers; i++)
+      if (!seen[i]) sp_PolyArray_push(missing, sp_box_sym(rk->x->members[i]));
     if (missing->len)
       sp_raise_cls("ArgumentError", sp_sprintf("missing keyword%s: %s", missing->len > 1 ? "s" : "",
                                                fx_rec_names(missing, 1)));
@@ -305,19 +306,19 @@ static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv) {
   }
   /* a Struct takes keywords with keyword_init: true, or keywords alone
      when keyword_init is not given */
-  if (rk->keyword_init == 1 || (rk->keyword_init == 0 && kw && argc == 1)) {
+  if (rk->x->keyword_init == 1 || (rk->x->keyword_init == 0 && kw && argc == 1)) {
     if (argc > 1 || (argc == 1 && !kw))
       sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
-    int seen[rk->nmembers ? rk->nmembers : 1];
+    int seen[rk->x->nmembers ? rk->x->nmembers : 1];
     memset(seen, 0, sizeof seen);
     if (argc == 1) fx_record_unknown(rk, fx_record_keywords(self, rk, argv[0], seen));
-    for (int i = 0; i < rk->nmembers; i++)
+    for (int i = 0; i < rk->x->nmembers; i++)
       if (!seen[i]) fx_rec_set(self, rk, i, sp_box_nil());
     return;
   }
-  if (argc > rk->nmembers) sp_raise_cls("ArgumentError", "struct size differs");
+  if (argc > rk->x->nmembers) sp_raise_cls("ArgumentError", "struct size differs");
   /* a member with no argument is nil, also in a second initialize */
-  for (int i = 0; i < rk->nmembers; i++) fx_rec_set(self, rk, i, i < argc ? argv[i] : sp_box_nil());
+  for (int i = 0; i < rk->x->nmembers; i++) fx_rec_set(self, rk, i, i < argc ? argv[i] : sp_box_nil());
 }
 
 /* Whether s is a constant path ("Foo", "::Foo::Bar", "Ä"): each name
@@ -364,7 +365,7 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
     if (!k->anon) sp_raise_cls("RuntimeError", "can't change permanent name");
     if (argv[0].tag == SP_TAG_NIL) {
       fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>",
-                                                k->mod_class ? k->mod_class->name : k->is_module ? "Module" : "Class",
+                                                k->x->mod_class ? k->x->mod_class->name : k->is_module ? "Module" : "Class",
                                                 (unsigned long long)(uintptr_t)k)));
       k->tmpname = 0;
     } else {
@@ -425,22 +426,22 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
     return 1;
   }
   /* a record class of the kernel: new is a row of its table, or a gap */
-  if (!rk && k->ext_rec && FX_IS("members") && argc == 0) rk = k;
+  if (!rk && k->x->ext_rec && FX_IS("members") && argc == 0) rk = k;
   if (!rk) return 0;
   if (FX_IS("new") || FX_IS("[]")) { *out = fx_record_new(k, argc, argv, blk); return 1; }
   if (FX_IS("allocate")) { *out = fx_record_allocate(k, argc); return 1; }
   if (FX_IS("members") && argc == 0) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    for (int i = 0; i < rk->nmembers; i++) sp_PolyArray_push(a, sp_box_sym(rk->members[i]));
+    for (int i = 0; i < rk->x->nmembers; i++) sp_PolyArray_push(a, sp_box_sym(rk->x->members[i]));
     *out = sp_box_poly_array(a);
     return 1;
   }
   if (FX_IS("keyword_init?") && argc == 0 && rk->record == FX_REC_STRUCT) {
-    *out = rk->keyword_init == 0 ? sp_box_nil() : sp_box_bool(rk->keyword_init == 1);
+    *out = rk->x->keyword_init == 0 ? sp_box_nil() : sp_box_bool(rk->x->keyword_init == 1);
     return 1;
   }
-  if (FX_IS("inspect") && argc == 0 && rk == k && k->keyword_init == 1) {
+  if (FX_IS("inspect") && argc == 0 && rk == k && k->x->keyword_init == 1) {
     *out = fx_re_str(sp_sprintf("%s(keyword_init: true)", k->name));
     return 1;
   }
@@ -461,13 +462,13 @@ static const char *fx_record_inspect(sp_RbVal self) {
   sp_String *b = sp_String_new(sp_sprintf("#<%s ", kind));
   SP_GC_ROOT(b);
   if (!k->anon) sp_String_append(b, k->name);
-  for (int i = 0; i < rk->nmembers; i++) {
+  for (int i = 0; i < rk->x->nmembers; i++) {
     sp_String_append(b, i ? ", " : k->anon ? "" : " ");
     /* a member that is not a plain identifier shows as a Symbol (:verbose?) */
-    const char *m = sp_sym_to_s(rk->members[i]);
+    const char *m = sp_sym_to_s(rk->x->members[i]);
     int plain = isalpha((unsigned char)m[0]) || m[0] == '_' || (unsigned char)m[0] >= 0x80;
     for (const char *q = m; *q && plain; q++) plain = isalnum((unsigned char)*q) || *q == '_' || (unsigned char)*q >= 0x80;
-    sp_String_append(b, plain ? m : sp_poly_inspect(sp_box_sym(rk->members[i])));
+    sp_String_append(b, plain ? m : sp_poly_inspect(sp_box_sym(rk->x->members[i])));
     sp_String_append(b, "=");
     sp_String_append(b, sp_poly_inspect(fx_rec_get(self, rk, i)));
   }
@@ -479,11 +480,11 @@ static const char *fx_record_inspect(sp_RbVal self) {
 /* The member that s[key] names: an index, a Symbol or a String. */
 static int fx_record_key(const FxClass *rk, sp_RbVal key) {
   if (key.tag == SP_TAG_INT) {
-    sp_int i = key.v.i, n = rk->nmembers;
+    sp_int i = key.v.i, n = rk->x->nmembers;
     if (i < -n)
-      sp_raise_cls("IndexError", sp_sprintf("offset %lld too small for struct(size:%d)", (long long)i, rk->nmembers));
+      sp_raise_cls("IndexError", sp_sprintf("offset %lld too small for struct(size:%d)", (long long)i, rk->x->nmembers));
     if (i >= n)
-      sp_raise_cls("IndexError", sp_sprintf("offset %lld too large for struct(size:%d)", (long long)i, rk->nmembers));
+      sp_raise_cls("IndexError", sp_sprintf("offset %lld too large for struct(size:%d)", (long long)i, rk->x->nmembers));
     return (int)(i < 0 ? i + n : i);
   }
   const char *s = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : fx_is_string(key) ? sp_poly_recv_s(key, "[]")
@@ -497,7 +498,7 @@ static int fx_record_key(const FxClass *rk, sp_RbVal key) {
 static sp_PolyArray *fx_record_values(sp_RbVal self, const FxClass *rk) {
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  for (int i = 0; i < rk->nmembers; i++) sp_PolyArray_push(a, fx_rec_get(self, rk, i));
+  for (int i = 0; i < rk->x->nmembers; i++) sp_PolyArray_push(a, fx_rec_get(self, rk, i));
   return a;
 }
 
@@ -533,12 +534,12 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc == 0 && FX_IS("members")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    for (int i = 0; i < rk->nmembers; i++) sp_PolyArray_push(a, sp_box_sym(rk->members[i]));
+    for (int i = 0; i < rk->x->nmembers; i++) sp_PolyArray_push(a, sp_box_sym(rk->x->members[i]));
     *out = sp_box_poly_array(a);
     return 1;
   }
   /* (the kernel writes the text of its own object) */
-  if (argc == 0 && !rk->ext_rec && (FX_IS("inspect") || FX_IS("to_s"))) {
+  if (argc == 0 && !rk->x->ext_rec && (FX_IS("inspect") || FX_IS("to_s"))) {
     *out = fx_re_str(fx_record_inspect(r));
     return 1;
   }
@@ -549,10 +550,10 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc == 0 && FX_IS("to_h")) {
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
-    for (int i = 0; i < rk->nmembers; i++) {
+    for (int i = 0; i < rk->x->nmembers; i++) {
       v = fx_rec_get(r, rk, i);
-      if (!blk) { sp_PolyPolyHash_set(h, sp_box_sym(rk->members[i]), v); continue; }
-      sp_RbVal pair = fx_y2(blk, sp_box_sym(rk->members[i]), v);
+      if (!blk) { sp_PolyPolyHash_set(h, sp_box_sym(rk->x->members[i]), v); continue; }
+      sp_RbVal pair = fx_y2(blk, sp_box_sym(rk->x->members[i]), v);
       FX_STOP();
       pair = fx_to_h_pair(pair, -1);
       sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));
@@ -564,10 +565,10 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
     if (argv[0].tag == SP_TAG_NIL) {
-      for (int i = 0; i < rk->nmembers; i++) sp_PolyPolyHash_set(h, sp_box_sym(rk->members[i]), fx_rec_get(r, rk, i));
+      for (int i = 0; i < rk->x->nmembers; i++) sp_PolyPolyHash_set(h, sp_box_sym(rk->x->members[i]), fx_rec_get(r, rk, i));
     } else if (fx_is_array(argv[0])) {
       /* more keys than members answer {} */
-      for (sp_int j = 0; sp_poly_length(argv[0]) <= rk->nmembers && j < sp_poly_length(argv[0]); j++) {
+      for (sp_int j = 0; sp_poly_length(argv[0]) <= rk->x->nmembers && j < sp_poly_length(argv[0]); j++) {
         sp_RbVal key = sp_poly_arr_get(argv[0], j);
         sp_RbVal shown;
         int i = data ? fx_record_kw_index(rk, key, &shown) : fx_record_find(rk, key);
@@ -590,7 +591,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         !(eq = !eql && sp_poly_recur_seen(SP_POLY_RECUR_REC_EQ, r.v.p, o.v.p))) {
       eq = 1;
       int mark = eql ? -1 : sp_poly_recur_push(SP_POLY_RECUR_REC_EQ, r.v.p, o.v.p);
-      for (int i = 0; i < rk->nmembers && eq; i++) {
+      for (int i = 0; i < rk->x->nmembers && eq; i++) {
         v = fx_rec_get(o, rk, i);
         sp_RbVal w = fx_rec_get(r, rk, i);
         eq = eql ? sp_poly_eql(w, v) : (w.tag == SP_TAG_CLASS && sp_poly_equal(w, v)) || sp_poly_truthy(fx_send(w, "==", 1, &v));
@@ -602,7 +603,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   }
   if (argc == 0 && FX_IS("hash")) {
     uint64_t h = (uint64_t)fx_class_of(r)->cls_id * 0x9E3779B97F4A7C15ULL;
-    for (int i = 0; i < rk->nmembers; i++) h = h * 31 + (uint64_t)sp_rbval_hash_key(fx_rec_get(r, rk, i));
+    for (int i = 0; i < rk->x->nmembers; i++) h = h * 31 + (uint64_t)sp_rbval_hash_key(fx_rec_get(r, rk, i));
     *out = sp_box_int((sp_int)(h >> 2));
     return 1;
   }
@@ -621,7 +622,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (argc > kw) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc - kw));
     if (!kw) { *out = r; return 1; }
 #ifdef FX_EXT_RECORD
-    if (rk->ext_rec) {
+    if (rk->x->ext_rec) {
       /* a Data whose initialize the program defines: as new of such a class */
       if (!fx_ext_record(rk)->with)
         sp_raise_cls("NotImplementedError", sp_sprintf("the interpreter does not have with of the native %s", rk->name));
@@ -630,7 +631,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     }
 #endif
     v = fx_new_object(fx_class_of(r));
-    for (int i = 0; i < rk->nmembers; i++) fx_rec_set(v, rk, i, fx_rec_get(r, rk, i));
+    for (int i = 0; i < rk->x->nmembers; i++) fx_rec_set(v, rk, i, fx_rec_get(r, rk, i));
     fx_record_unknown(rk, fx_record_keywords(v, rk, argv[0], NULL));
     sp_gc_freeze(v.v.p);
     *out = v;
@@ -643,17 +644,17 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = argv[1];
     return 1;
   }
-  if (argc == 0 && (FX_IS("size") || FX_IS("length"))) { *out = sp_box_int(rk->nmembers); return 1; }
+  if (argc == 0 && (FX_IS("size") || FX_IS("length"))) { *out = sp_box_int(rk->x->nmembers); return 1; }
   if (argc == 0 && !blk && (FX_IS("each") || FX_IS("each_pair"))) {
     sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
-    FxBlock size = { .cfn = fx_record_size_step, .ctx = (void *)(intptr_t)rk->nmembers };
+    FxBlock size = { .cfn = fx_record_size_step, .ctx = (void *)(intptr_t)rk->x->nmembers };
     *out = fx_to_enum_b(r, 1, &meth, &size);
     return 1;
   }
   if (argc == 0 && blk && (FX_IS("each") || FX_IS("each_pair"))) {
-    for (int i = 0; i < rk->nmembers; i++) {
+    for (int i = 0; i < rk->x->nmembers; i++) {
       v = fx_rec_get(r, rk, i);
-      if (name[4]) fx_y1(blk, fx_pair(sp_box_sym(rk->members[i]), v));
+      if (name[4]) fx_y1(blk, fx_pair(sp_box_sym(rk->x->members[i]), v));
       else fx_y1(blk, v);
       FX_STOP();
     }
@@ -663,7 +664,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc == 0 && !blk && (FX_IS("each") || FX_IS("each_pair"))) {
     /* an Enumerator that reads the members when it runs, sized by them */
     sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
-    FxBlock size = { .cfn = fx_record_size_step, .ctx = (void *)(intptr_t)rk->nmembers };
+    FxBlock size = { .cfn = fx_record_size_step, .ctx = (void *)(intptr_t)rk->x->nmembers };
     *out = fx_to_enum_b(r, 1, &meth, &size);
     return 1;
   }
@@ -673,8 +674,8 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     for (int i = 0; i < argc; i++) {
       if (fx_is_range(argv[i])) {
         sp_int beg, end;
-        fx_range_span(argv[i], rk->nmembers, &beg, &end);
-        for (sp_int j = beg; j < end; j++) sp_PolyArray_push(a, j < rk->nmembers ? fx_rec_get(r, rk, (int)j) : sp_box_nil());
+        fx_range_span(argv[i], rk->x->nmembers, &beg, &end);
+        for (sp_int j = beg; j < end; j++) sp_PolyArray_push(a, j < rk->x->nmembers ? fx_rec_get(r, rk, (int)j) : sp_box_nil());
         continue;
       }
       if (argv[i].tag != SP_TAG_INT)
@@ -738,7 +739,7 @@ static int fx_record_responds(sp_RbVal r, const char *name) {
     for (int i = 0; cls[i]; i++)
       if (!strcmp(cls[i], name)) return 1;
     const FxClass *rk = fx_record_of(k);
-    if (k->ext_rec && FX_IS("members")) return 1;
+    if (k->x->ext_rec && FX_IS("members")) return 1;
     if (rk && (FX_IS("members") || (rk->record == FX_REC_STRUCT && FX_IS("keyword_init?"))))
       return 1;
     if (rk && FX_IS("[]")) return 1;
