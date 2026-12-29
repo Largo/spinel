@@ -515,6 +515,13 @@ static int fx_bt_unstarted(const FxTrace *t) {
   return t->kind == FX_TR_TOP && !t->levels && !t->at && !t->body;
 }
 
+/* Whether a backtrace has the same text for two frames. */
+static int fx_bt_same(const FxTrace *a, const FxTrace *b) {
+  return a->at == b->at && a->body == b->body && a->kind == b->kind && a->scope == b->scope &&
+         a->singleton == b->singleton && a->levels == b->levels && a->method == b->method && a->cls == b->cls &&
+         a->bname == b->bname;
+}
+
 /* The backtrace of the frames of s below top, the innermost first, after
    the skip innermost ones: "file:line:in 'label'" for each, as CRuby
    writes a frame. */
@@ -522,15 +529,25 @@ static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
   SP_GC_SAVE();
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
+  struct { const FxTrace *t; const char *text; } made[4] = { { NULL, NULL } };
+  int next = 0;
   for (int d = top - 1 - skip; d >= 0; d--) {
     const FxTrace *t = &s->tr[d];
     if (fx_bt_unstarted(t)) continue;
+    /* (a recursion has the same frames thousands of times: their text is copied) */
+    int k = 0;
+    while (k < 4 && !(made[k].t && fx_bt_same(t, made[k].t))) k++;
+    if (k < 4) { fx_strs_push(a, sp_str_dup(made[k].text)); continue; }
     SP_GC_SAVE();
     const pm_node_t *n = t->at ? t->at : t->body;
     const char *label = fx_bt_label(t);
     SP_GC_ROOT_STR(label);
-    fx_strs_push(a, n ? sp_sprintf("%s:%d:in '%s'", fx_source_of(n)->path, fx_line(n), label)
-                          : sp_sprintf("%s:in '%s'", L.path, label));
+    const char *text = n ? sp_sprintf("%s:%d:in '%s'", fx_source_of(n)->path, fx_line(n), label)
+                         : sp_sprintf("%s:in '%s'", L.path, label);
+    fx_strs_push(a, text);
+    made[next].t = t;
+    made[next].text = text;
+    next = (next + 1) % 4;
   }
   return a;
 }

@@ -1,13 +1,13 @@
 # The stack runs out in Mutex#synchronize, at a wait, or in a look at the
 # pending interrupts. The Mutex is not left locked, and the Queue and the
 # interrupts answer after the SystemStackError. A run that hangs ends at the
-# deadline.
+# deadline, which leaves a stack of 8 MB time for the collections of GC_STRESS.
 require "rbconfig"
 
 class Stop < StandardError; end
 
 Thread.new do
-  sleep 60
+  sleep 240
   puts "hung"
   $stdout.flush
   exit!(1)
