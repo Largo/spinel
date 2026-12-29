@@ -1432,7 +1432,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
       if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
-      else v = body ? fx_eval(&bf, body) : sp_box_nil();
+      else v = body ? fx_run_body(&bf, body, 1) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
     }
@@ -1524,12 +1524,18 @@ static sp_RbVal fx_yield_plain(const FxBlock *b, int argc, const sp_RbVal *argv,
    that a method with a frame of its own yields to runs in the registers of
    the frame it was made in, and leaves its matches there. */
 static int fx_re_block_touches(const pm_node_t *n);
+
+/* Whether a call of the block b has to switch to the registers of its scope. */
+static inline int fx_re_switches(const FxBlock *b) {
+  return (sp_re_frame_top || b->re_home) && !b->cfn && b->node && fx_re_block_touches(b->node);
+}
+
 static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                               const FxEntry *at, unsigned gen) {
   /* (a Symbol block, &:sym or Symbol#to_proc, has no node and no home of its
      own: its call runs in the registers of the method that calls it) */
-  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node || !fx_re_block_touches(b->node)) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
+  if (!fx_re_switches(b)) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
   sp_re_frame lf;
   sp_re_lex_enter(&lf, b->re_home);
   sp_RbVal v = fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
@@ -1542,18 +1548,29 @@ static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int stri
   return fx_yield_at(b, argc, argv, strict, self, definee, sdefs, m, mblk, NULL, fx_methods_gen);
 }
 
+/* fx_yield_plain in the registers of the scope that the block was written in. */
+static SP_NOINLINE sp_RbVal fx_yield_plain_lex(const FxBlock *b, int argc, const sp_RbVal *argv, int spread) {
+  sp_re_frame lf;
+  sp_re_lex_enter(&lf, b->re_home);
+  sp_RbVal v = fx_yield_plain(b, argc, argv, spread);
+  sp_re_frame_pop(&lf);
+  return v;
+}
+
 static sp_RbVal fx_yield_x(const FxBlock *b, int argc, sp_RbVal *argv, int strict) {
-  if (!b->cfn && b->node && !b->lambda && !b->re_home && !sp_re_frame_top && SP_LIKELY(!fx_tp_on)) {
+  if (!b->cfn && b->node && !b->lambda && SP_LIKELY(!fx_tp_on)) {
     uint8_t *k = &fx_side(b->node)->block;
     if (SP_UNLIKELY(!*k)) *k = fx_block_plain(b->node) ? 1 : 2;
     if (*k == 1) {
       const pm_block_node_t *n = (const pm_block_node_t *)b->node;
       const size_t want =
         n->parameters ? ((const pm_block_parameters_node_t *)n->parameters)->parameters->requireds.size : (size_t)argc;
-      if ((size_t)argc == want) return fx_yield_plain(b, argc, argv, 0);
-      if (argc == 1 && want > 1 && !strict && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_POLY_ARRAY &&
-          argv[0].v.p && !fx_bsub_tail(argv[0]))
-        return fx_yield_plain(b, (int)want, argv, 1);
+      const int spread = (size_t)argc != want;
+      if (!spread || (argc == 1 && want > 1 && !strict && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_POLY_ARRAY &&
+                      argv[0].v.p && !fx_bsub_tail(argv[0]))) {
+        if (fx_re_switches(b)) return fx_yield_plain_lex(b, (int)want, argv, spread);
+        return fx_yield_plain(b, (int)want, argv, spread);
+      }
     }
   }
   return fx_yield_in(b, argc, argv, strict, NULL, NULL, 0, NULL, NULL);
@@ -1616,8 +1633,7 @@ static SP_NOINLINE sp_RbVal fx_loop_other(const FxBlock *b, int argc, sp_RbVal *
 }
 
 static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *argv) {
-  if (u->state == 2 || SP_UNLIKELY(b->re_home || sp_re_frame_top || fx_tp_on) || (!u->state && !fx_loop_open(u, b)))
-    return fx_loop_other(b, argc, argv);
+  if (u->state == 2 || SP_UNLIKELY(fx_tp_on) || (!u->state && !fx_loop_open(u, b))) return fx_loop_other(b, argc, argv);
   const int spread = u->want >= 0 && argc != u->want;
   if (spread && (argc != 1 || u->want < 2 || argv[0].tag != SP_TAG_OBJ || argv[0].cls_id != SP_BUILTIN_POLY_ARRAY ||
                  !argv[0].v.p || fx_bsub_tail(argv[0])))
@@ -1660,6 +1676,9 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   L.kwhash = NULL;
   fx_flagged_kw = NULL;
   sp_RbVal v = sp_box_nil();
+  sp_re_frame lf;
+  const int lex = fx_re_switches(b);
+  if (SP_UNLIKELY(lex)) sp_re_lex_enter(&lf, b->re_home);
   if (n->body) {
     v = fx_run_body(bf, n->body, 1);
     while (SP_UNLIKELY(L.ctl == FX_CTL_REDO)) {
@@ -1668,6 +1687,7 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
     }
     if (SP_UNLIKELY(L.ctl != FX_CTL_NONE)) v = fx_yield_left(b, bf, live, v);
   }
+  if (SP_UNLIKELY(lex)) sp_re_frame_pop(&lf);
   fx_frame_exit(bf);
   if (SP_UNLIKELY(bf->env != NULL)) { bf->env = NULL; u->state = 0; }
   return v;
