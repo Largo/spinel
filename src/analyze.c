@@ -2448,7 +2448,8 @@ static void cr_cn_add(CrReachCtx *R, const char *nm) {
 static void cr_reach_bound_with_super(CrReachCtx *R, int t) {
   Compiler *c = R->c;
   cr_live_reach_as(&R->lv, t, 1);
-  if (!cr_scope_has_super(c, t)) return;
+  /* (an instance method's super reaches no class method: one of its name may be the macro that defined it) */
+  if (!cr_scope_has_super(c, t) || !cr_class_side_scope(c, t)) return;
   for (int u = cr_sn_first(R, c->scopes[t].name); u >= 0; u = R->sn_link[u])
     if (!cr_reach_settled(c, u) && c->scopes[u].is_cmethod &&
         cr_class_is_ancestor(c, c->scopes[u].class_id, c->scopes[t].class_id))
@@ -16256,6 +16257,9 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
     if (!nm || !sp_streq(nm, "lazy") || nt_ref(nt, id, "block") >= 0) continue;
     int src = nt_ref(nt, id, "receiver");
     if (src < 0) continue;
+    int indexed, held = lazy_chain_held(nt, id, &indexed);
+    if (held && indexed)
+      lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     /* only a finite source: a typed array, or an array literal */
     TyKind st = infer_type(c, src);
     int finite = ty_is_array(st) ||
@@ -16378,6 +16382,9 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
       node = call;
     }
     if (!hit) continue;
+    /* (one that is held runs nothing yet: the eager form stands only where the second compile cannot hold it) */
+    if (held)
+      lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     /* the chain's first stage is a lazy chain's (lazy_stage): CRuby runs
        its blocks and the later stages' once the chain is forced, which a
        method list in them answers by (pr_in_untyped_block) */
