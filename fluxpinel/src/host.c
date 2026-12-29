@@ -207,11 +207,11 @@ static int fx_host_has(const FxClass *k, int singleton, const char *name) {
    compiled: a file the kernel was compiled from, read as it is (a file that
    changed is a script), a text the kernel handed over, and the libraries
    of spinel and of Fluxpinel. */
-static int fx_host_own_code(const pm_node_t *at) {
+static int fx_host_own_code(const uint8_t *at) {
   if (!at) return 1;
-  FxSource *s = fx_source_of(at);
+  FxSource *s = fx_source_at(at);
   if (!s->of_kernel) s->of_kernel = sp_ext_compiled_source(s->start, (size_t)(s->end - s->start)) ? 2 : 3;
-  return s->of_kernel != 3 || fx_library_code(at);
+  return s->of_kernel != 3 || fx_library_source(s);
 }
 
 /* (of Object and a builtin class, the method alone is compiled) */
@@ -252,7 +252,7 @@ static const char *fx_host_hides_in(const FxClass *k, const char *name) {
    (fx_host_has). over says where the change goes: FX_OVER_ALL in front of
    each method of k, FX_OVER_BEHIND behind the own methods of k (an
    include), and FX_OVER_OWN at the own methods alone (remove_method). */
-static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const pm_node_t *at, int over) {
+static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const uint8_t *at, int over) {
   if (fx_fill) return;
   const char *nm = sp_sym_to_s(name);
   if (k->singleton && k->attached) {   /* the singleton class of a class */
@@ -286,7 +286,7 @@ static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, 
 
 /* The same for a module m that a script puts in k: each method of m, and of
    the modules in m, counts as a definition. */
-static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const pm_node_t *at, int over) {
+static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const uint8_t *at, int over) {
   if (fx_fill || fx_host_own_code(at)) return;
   const FxClass *c = k->singleton && k->attached ? k->attached : k;
   const int singleton = c != k;
@@ -862,11 +862,11 @@ sp_RbVal fx_api_eval_with(sp_RbVal recv, const char *scope, const char *src, sp_
 
 static void fx_host_init(void) {}
 
-static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const pm_node_t *at, int over) {
+static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const uint8_t *at, int over) {
   (void)k, (void)singleton, (void)name, (void)at, (void)over;
 }
 
-static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const pm_node_t *at, int over) {
+static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const uint8_t *at, int over) {
   (void)k, (void)m, (void)at, (void)over;
 }
 

@@ -2668,7 +2668,7 @@ static void fx_require_exact(const char *path) {
 #undef FX_IS
 
 /* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
-static int fx_library_code(const pm_node_t *n) {
+static int fx_library_source(const FxSource *s) {
   /* (the directories as this binary reads them, made once: a moved binary's are under its tree, fx_relocated) */
   static char *dirs[3];
   if (!dirs[0]) {
@@ -2676,11 +2676,12 @@ static int fx_library_code(const pm_node_t *n) {
     dirs[1] = strdup(fx_dir_path(FX_BUILTINS_DIR, "/"));
     dirs[2] = strdup(fx_dir_path(FX_LIB_DIR, "/"));
   }
-  const char *path = fx_source_of(n)->real;
+  const char *path = s->real;
   for (int d = 0; path && d < 3; d++)
     if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
   return 0;
 }
+static int fx_library_code(const pm_node_t *n) { return fx_library_source(fx_source_of(n)); }
 
 /* Whether the class or module k is one of those files: a native class, or
    one with a method from there. */

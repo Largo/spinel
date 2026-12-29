@@ -852,12 +852,13 @@ static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
 static int fx_library_class(const FxClass *k);        /* load.c */
 static int fx_library_code(const pm_node_t *n);
+static int fx_library_source(const FxSource *s);   /* the same of a file */
 /* The code at is about to give class k (its class side for singleton) a method of the name, or to take it away:
    NotImplementedError where a compiled class has the method (host.c). fx_mixes_compiled: to put the module m in k. */
 enum { FX_OVER_ALL, FX_OVER_BEHIND, FX_OVER_OWN };
-static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const pm_node_t *at, int over);
-static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const pm_node_t *at, int over);
-static const pm_node_t *fx_const_here(void);   /* object.c */
+static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const uint8_t *at, int over);
+static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const uint8_t *at, int over);
+static const uint8_t *fx_const_here(void);   /* object.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
 static void fx_bt_land(sp_Exception *e, const char *cls);
