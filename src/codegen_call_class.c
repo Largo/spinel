@@ -10088,8 +10088,13 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         for (int j = 0; j < c->classes[u].nvis; j++) {
           buf_puts(&rows, "      if (!strcmp(name, \"");
           emit_c_escaped(&rows, c->classes[u].vis_names[j]);
-          buf_printf(&rows, "\")) return %s(%d & mask) != 0;\n", u == k ? "" : "inherit && ",
-                     refl_explicit_vis(&c->classes[u], c->classes[u].vis_names[j]));
+          /* (a word that repeats the visibility the method is inherited with makes no method of the class's own) */
+          const char *vn = c->classes[u].vis_names[j];
+          int vis = refl_explicit_vis(&c->classes[u], vn), own = u == k, told = 0;
+          for (int p = c->classes[k].parent; own && !told && p >= 0; p = c->classes[p].parent)
+            for (int q = 0; q < c->classes[p].nvis && !told; q++) told = sp_streq(c->classes[p].vis_names[q], vn);
+          if (own && !told && core_method_vis(broot, vn, 1, NULL) == vis) own = 0;
+          buf_printf(&rows, "\")) return %s(%d & mask) != 0;\n", own ? "" : "inherit && ", vis);
         }
       }
       /* (...and the word or undef of a reopened core ancestor, `module Enumerable; private :min_by; end`, for a name no
