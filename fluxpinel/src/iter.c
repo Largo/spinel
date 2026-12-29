@@ -2875,8 +2875,8 @@ static sp_RbVal fx_curry(sp_RbVal r, int argc, sp_RbVal *argv) {
 
 /* The lines of the source that holds the node n, each with its newline:
    the file, or the String of the eval. */
-static sp_RbVal fx_script_lines(const pm_node_t *n) {
-  const FxSource *s = fx_source_of(n);
+static sp_RbVal fx_script_lines(const uint8_t *at) {
+  const FxSource *s = fx_source_at(at);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (const uint8_t *p = s->start; p < s->end;) {
@@ -2939,7 +2939,7 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (argc == 0 && FX_IS("__fx_script_lines__")) {
-    *out = p->b.node && !p->b.cfn ? fx_script_lines(p->b.node) : sp_box_nil();
+    *out = p->b.node && !p->b.cfn ? fx_script_lines(p->b.node->location.start) : sp_box_nil();
     return 1;
   }
   /* source_location: the file and the line of the block, or nil for a
@@ -3544,7 +3544,7 @@ static int fx_method_value_arity(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
   if (!m || m->kind == FX_M_BUILTIN) return fx_method_value_builtin_arity(mv);
   switch (m->kind) {
-  case FX_M_DEF: return fx_params_arity(m->def->parameters, 1);
+  case FX_M_DEF: return fx_params_arity(fx_def_node(m->def)->parameters, 1);
   case FX_M_READER: return 0;
   case FX_M_WRITER: return 1;
   case FX_M_PROC: return fx_proc_arity(&((FxProc *)m->proc)->b);
@@ -3737,7 +3737,7 @@ static sp_RbVal fx_proc_params(const FxBlock *b, int as_lambda) {
 static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
   sp_PolyArray *a;
-  if (m && m->kind == FX_M_DEF) return fx_params_list(m->def->parameters);
+  if (m && m->kind == FX_M_DEF) return fx_params_list(fx_def_node(m->def)->parameters);
   if (m && m->kind == FX_M_PROC) return fx_block_params(&((FxProc *)m->proc)->b);
   a = sp_PolyArray_new();
   SP_GC_ROOT(a);
@@ -3806,13 +3806,10 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   if (m && m->orig != FX_NO_SYM) sp_String_append(o, sp_sprintf("(%s)", sp_sym_to_s(m->orig)));
   sp_String_append(o, "(");
   if (!m) sp_String_append(o, "*");
-  else if (m->kind == FX_M_DEF) fx_params_text(o, m->def->parameters);
+  else if (m->kind == FX_M_DEF) fx_params_text(o, fx_def_node(m->def)->parameters);
   else if (m->kind == FX_M_WRITER) sp_String_append(o, "_");
   sp_String_append(o, ")");
-  if (m && m->kind == FX_M_DEF) {
-    const pm_node_t *d = (const pm_node_t *)m->def;
-    sp_String_append(o, sp_sprintf(" %s:%d", fx_source_of(d)->path, fx_line(d)));
-  }
+  if (m && m->kind == FX_M_DEF) sp_String_append(o, sp_sprintf(" %s:%d", fx_source_at(m->def->at)->path, fx_line_at(m->def->at)));
   sp_String_append(o, ">");
   return sp_String_cstr(o);
 }
@@ -3913,22 +3910,22 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   /* the lines of the source that holds the def, for the
      RubyVM::InstructionSequence of lib/fluxpinel/irb_script_lines.rb */
   if (FX_IS("__fx_script_lines__")) {
-    *out = mv->m && mv->m->kind == FX_M_DEF ? fx_script_lines((const pm_node_t *)mv->m->def) : sp_box_nil();
+    *out = mv->m && mv->m->kind == FX_M_DEF ? fx_script_lines(mv->m->def->at) : sp_box_nil();
     return 1;
   }
   /* source_location: the file and the line of the def, or of the block of
      define_method; nil for a method with neither */
   if (FX_IS("source_location")) {
-    const pm_node_t *d = mv->m && mv->m->kind == FX_M_DEF ? (const pm_node_t *)mv->m->def : NULL;
+    const uint8_t *d = mv->m && mv->m->kind == FX_M_DEF ? mv->m->def->at : NULL;
     if (mv->m && mv->m->kind == FX_M_PROC && mv->m->proc) {
       const FxBlock *b = &((const FxProc *)mv->m->proc)->b;
-      if (!b->cfn) d = b->node;
+      if (!b->cfn && b->node) d = b->node->location.start;
     }
     if (!d) { *out = sp_box_nil(); return 1; }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_of(d)->path)));
-    sp_PolyArray_push(a, sp_box_int(fx_line(d)));
+    sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_at(d)->path)));
+    sp_PolyArray_push(a, sp_box_int(fx_line_at(d)));
     *out = sp_box_poly_array(a);
     return 1;
   }

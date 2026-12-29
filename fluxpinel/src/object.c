@@ -102,7 +102,7 @@ static void fx_method_defn(FxMethod *m) {
   m->defn.hkey = last;
 }
 
-static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, const pm_def_node_t *def,
+static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, FxDef *def,
                                    sp_sym ivar, FxClass *owner) {
   FxMethod *m = calloc(1, sizeof *m);
   *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner,
@@ -1210,8 +1210,8 @@ static int fx_respond_to_two_args(const FxMethod *m) {
     return fx_proc_arity(&b) != 1;
   }
   if (m->kind == FX_M_WRITER) return 0;
-  if (m->kind != FX_M_DEF || !m->def->parameters) return 1;
-  return fx_params_arity(m->def->parameters, 1) != 1;
+  const pm_parameters_node_t *ps = m->kind == FX_M_DEF ? fx_def_node(m->def)->parameters : NULL;
+  return !ps || fx_params_arity(ps, 1) != 1;
 }
 
 static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, int advertised, sp_RbVal *out) {
@@ -4437,7 +4437,7 @@ extern const char *sp_json_user_answer(sp_RbVal);
 static int fx_json_shim_method(const FxMethod *m) {
   static const char tail[] = "/lib/fluxpinel/json.rb";
   if (m->kind != FX_M_DEF || !m->def) return 0;
-  const char *path = fx_source_of((const pm_node_t *)m->def)->path;
+  const char *path = fx_source_at(m->def->at)->path;
   size_t n = path ? strlen(path) : 0, t = sizeof tail - 1;
   return n >= t && !strcmp(path + n - t, tail);
 }
@@ -4929,7 +4929,7 @@ static int fx_responds_builtin(sp_RbVal r, const char *mn) {
 /* The same for a function that FFI or Fiddle attached to the class k: the hook of a program is not asked. */
 static int fx_ffi_attached_own(FxClass *k, const char *name) {
   const FxMethod *hook = fx_find_smethod(k, sp_sym_intern("__ffi_attached?"));
-  if (hook && !(hook->kind == FX_M_DEF && hook->def && fx_library_code(&hook->def->base))) return 0;
+  if (hook && !(hook->kind == FX_M_DEF && hook->def && fx_library_def(hook->def))) return 0;
   sp_RbVal key;
   return fx_ffi_attached(fx_class_box(k), name, &key) != 0;
 }
@@ -5528,7 +5528,7 @@ static int fx_r2k_block(const pm_node_t *node) {
    post parameter: a def, or a define_method body. */
 static int fx_r2k_eligible(const FxMethod *m) {
   const pm_parameters_node_t *ps = NULL;
-  if (m->kind == FX_M_DEF && m->def) ps = m->def->parameters;
+  if (m->kind == FX_M_DEF && m->def) ps = fx_def_node(m->def)->parameters;
   else if (m->kind == FX_M_PROC && m->proc) {
     const FxBlock *b = &((FxProc *)m->proc)->b;
     return b->node && fx_r2k_block(b->node);

@@ -22,7 +22,7 @@ same fields. But it needs a rewrite of most of the walker:
 
 - `walk.c` names a prism node struct (`pm_*_node_t *`) in about 200
   places, and `fx_eval` has about 170 cases.
-- `FxMethod.def`, `FxBlock.node`, `defined?`, the prelude and the console
+- `FxDef.node`, `FxBlock.node`, `defined?`, the prelude and the console
   keep prism nodes too.
 
 The side table moves one node kind at a time, and the oracle checks each
@@ -82,12 +82,23 @@ so the case makes sure of the kind.
 
 ### 2.1 Defs without a tree
 
-The trees themselves are most of the memory of a large program. After the
-parse of a required file, and before it runs, `fx_defs_drop` (`src/load.c`)
-frees the body of each def. `fx_def_body(d)` answers the body, and at the
-first use parses the def alone again, in its place in the source text, so
-the locations stay the same. The nodes get new ids. The def keeps its body
-in these cases:
+The trees themselves are most of the memory of a large program, and most
+of its defs never run. A method names its def by a small record (`FxDef`):
+the place of the def in the source text, and its node. After the parse of a
+required file, and before it runs, `fx_defs_drop` (`src/load.c`) frees the
+body, the parameters and the list of the local variables of each def, and
+the record has no node. `fx_def_node(r)` answers the node, and at the first
+use parses the def alone again, in its place in the source text, so the
+locations stay the same. The nodes get new ids. So read the node by
+`fx_def_node`, and only for the parameters or the body: the place of a def
+is `FxDef.at`, and its name is that of the method.
+
+The records of the dropped defs of a file are one block of memory. Any
+other def gets its record when it runs (`fx_def_of`). The def node has the
+address of the record, so each run of one def gives its methods one record:
+they share the node, and with it the objects of its literals.
+
+The def keeps its parts in these cases:
 
 - It has no `end` (`def x = 1`), or its `end` is not the first word of its
   line and the def has a `<<`: the text of a heredoc could be behind it.
@@ -102,8 +113,9 @@ The top level of a required file and its class bodies run once. When the
 file has run, `fx_ran_drop` (`src/load.c`) frees their nodes, and the
 chunks of the side table that have no other node. These stay:
 
-- Each def, and each block or lambda that a Proc has: `fx_block_proc`
-  marks its node (`FX_BLOCK_KEPT`), and it can run at any time.
+- Each def that kept its parts, and each block or lambda that a Proc has:
+  `fx_block_proc` marks its node (`FX_BLOCK_KEPT`), and it can run at any
+  time.
 - The node of a class, a module or a block, with no children: it has the
   list of the local variables, which a frame that a Proc or a Binding
   keeps still names.

@@ -65,11 +65,23 @@ typedef struct FxNest {
    the host build it is the first one of the kernel, often a method name. */
 #define FX_NO_SYM ((sp_sym)-1)
 
+/* A def of the program, for the methods that its runs make. Most defs of a
+   large program never run as a method, so the def is its text alone until
+   something reads its node (fx_def_node). It lives to the end. */
+typedef struct {
+  const uint8_t *at;          /* the text: the first byte of the def in its source */
+  const pm_def_node_t *node;  /* NULL until a use, for a def that fx_defs_drop (load.c) freed */
+  uint32_t len;               /* the bytes of the text, for that parse */
+  unsigned gvar_gen : 30;     /* fx_gvar_alias_gen when matches was computed */
+  unsigned matches : 2;       /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
+} FxDef;
+#define FX_GVAR_GEN_MASK 0x3fffffffu   /* the bits of the generation that gvar_gen has */
+
 typedef struct {
   sp_sym name;
   FxMethodKind kind;
   int vis;                    /* FX_VIS_* */
-  const pm_def_node_t *def;   /* FX_M_DEF */
+  FxDef *def;                 /* FX_M_DEF; shared by the copies of the method */
   sp_sym ivar;                /* FX_M_READER / FX_M_WRITER: "@name" */
   FxIvarCache ic;             /* FX_M_READER / FX_M_WRITER: the slot of ivar */
   struct FxClass *owner;    /* the class or module that defines it */
@@ -77,8 +89,6 @@ typedef struct {
                                  the constants of the body; NULL for owner */
   const FxNest *nest;       /* FX_M_DEF: the lexical scopes where the def is
                                  written; NULL for those of lexical (fx_frame_nest) */
-  int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
-  unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
   int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id of
                                  the kernel for a builtin module that it opens again, else 0 */
@@ -839,19 +849,22 @@ static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static FxSource *fx_source_at(const uint8_t *at);
 static int fx_line_at(const uint8_t *at);
 
-/* The body of a def, or NULL. A required file keeps the bodies of its larger
+/* The node of a def with all its parts. A required file keeps most of its
    defs as source text only (fx_defs_drop, load.c), and the first use of one
-   parses it. Read the body here, and not from the node. */
-#define FX_DEF_DROPPED ((pm_node_flags_t)0x4000)   /* prism has no flag of a def node */
-static const pm_node_t *fx_def_body_parse(const pm_def_node_t *d);
-static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
-  if (__builtin_expect(d->base.flags & FX_DEF_DROPPED, 0)) return fx_def_body_parse(d);
-  return d->body;
+   parses it. What asks for the place of a def alone reads FxDef.at. */
+static const pm_def_node_t *fx_def_parse(FxDef *r);
+static inline const pm_def_node_t *fx_def_node(FxDef *r) {
+  return __builtin_expect(r->node != NULL, 1) ? r->node : fx_def_parse(r);
 }
+/* A def node whose equal_loc holds its FxDef (fx_def_of): the walker does not read that place */
+#define FX_DEF_NOTED ((pm_node_flags_t)0x4000)   /* prism has no flag of a def node */
+static FxDef *fx_def_of(const pm_def_node_t *d);   /* load.c */
+static const pm_def_node_t *fx_def_whole(const pm_def_node_t *d);
 /* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
 static int fx_library_class(const FxClass *k);        /* load.c */
 static int fx_library_code(const pm_node_t *n);
+static int fx_library_def(const FxDef *d);
 static int fx_library_source(const FxSource *s);   /* the same of a file */
 /* The code at is about to give class k (its class side for singleton) a method of the name, or to take it away:
    NotImplementedError where a compiled class has the method (host.c). fx_mixes_compiled: to put the module m in k. */

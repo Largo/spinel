@@ -539,6 +539,29 @@ static const char *fx_parse(const char *path, const char *real, char *buf, size_
    Most methods that a large program loads never run (a Rails app calls a small
    part of its gems), and their trees are most of its memory. */
 
+/* The FxDef of a def node, made at the first question. */
+static FxDef *fx_def_of(const pm_def_node_t *d) {
+  if (d->base.flags & FX_DEF_NOTED) return (FxDef *)d->equal_loc.start;
+  FxDef *r = calloc(1, sizeof *r);
+  if (!r) sp_oom_die();
+  r->at = d->base.location.start;
+  r->node = d;
+  pm_def_node_t *w = (pm_def_node_t *)d;
+  w->equal_loc.start = (const uint8_t *)r;
+  w->base.flags |= FX_DEF_NOTED;
+  return r;
+}
+
+/* Whether d has lost its parts to its FxDef: only the name, the receiver and the place are there. */
+static int fx_def_dropped(const pm_def_node_t *d) {
+  return (d->base.flags & FX_DEF_NOTED) && ((const FxDef *)d->equal_loc.start)->node != d;
+}
+
+/* The def node d of a tree, with all its parts. */
+static const pm_def_node_t *fx_def_whole(const pm_def_node_t *d) {
+  return fx_def_dropped(d) ? fx_def_node((FxDef *)d->equal_loc.start) : d;
+}
+
 /* Whether the def can hold a heredoc: `<<` is in its text. */
 static bool fx_shift_seen(const pm_node_t *n) {
   for (const uint8_t *p = n->location.start; p + 1 < n->location.end; p++)
@@ -554,49 +577,76 @@ static bool fx_file_bound(const pm_node_t *n, void *data) {
   return !*(int *)data;
 }
 
+typedef struct {
+  FxSource *s;
+  pm_def_node_t **defs;   /* the defs to drop */
+  size_t n, cap;
+} FxDefsDrop;
+
 static bool fx_defs_drop_visit(const pm_node_t *n, void *data) {
   if (!PM_NODE_TYPE_P(n, PM_DEF_NODE)) return true;
-  FxSource *s = (FxSource *)data;
+  FxDefsDrop *t = (FxDefsDrop *)data;
   pm_def_node_t *d = (pm_def_node_t *)n;
-  if (!d->body) return false;
   /* The text of the def is parsed alone later, so nothing of it may be behind
      its `end`, as the text of a heredoc that starts on the line of the `end`
      is: only blanks are before the `end`, or no `<<` is in the def. */
   const uint8_t *e = d->end_keyword_loc.start;
   if (!e) return false;
-  while (e > s->start && (e[-1] == ' ' || e[-1] == '\t')) e--;
-  if ((e == s->start || e[-1] != '\n') && fx_shift_seen(n)) return false;
+  while (e > t->s->start && (e[-1] == ' ' || e[-1] == '\t')) e--;
+  if ((e == t->s->start || e[-1] != '\n') && fx_shift_seen(n)) return false;
   /* `def (begin; next; end).m`: the jump needs the block around the def */
   if (d->receiver && PM_NODE_TYPE_P(d->receiver, PM_PARENTHESES_NODE)) return false;
+  if ((size_t)(n->location.end - n->location.start) > UINT32_MAX) return false;
   int bound = 0;
-  pm_visit_node(d->body, fx_file_bound, &bound);
+  if (d->body) pm_visit_node(d->body, fx_file_bound, &bound);
+  if (d->parameters && !bound) pm_visit_node((const pm_node_t *)d->parameters, fx_file_bound, &bound);
   if (bound) return false;
-  pm_node_destroy(&s->parser, d->body);
-  d->body = NULL;
-  d->base.flags |= FX_DEF_DROPPED;
+  if (t->n == t->cap) {
+    t->cap = t->cap ? t->cap * 2 : 64;
+    t->defs = realloc(t->defs, sizeof *t->defs * t->cap);
+    if (!t->defs) sp_oom_die();
+  }
+  t->defs[t->n++] = d;
   return false;
 }
 
-/* Frees the bodies of the defs of s, before anything of it runs or keeps a
-   node of it. */
+/* Leaves the defs of s as text, before anything of it runs or keeps a node of
+   it. The node of the def itself goes with the tree of the file (fx_ran_drop);
+   its methods have the FxDef. */
 static void fx_defs_drop(FxSource *s) {
   if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) return;
-  pm_visit_node(s->root, fx_defs_drop_visit, s);
+  FxDefsDrop t = { .s = s };
+  pm_visit_node(s->root, fx_defs_drop_visit, &t);
+  FxDef *r = t.n ? calloc(t.n, sizeof *r) : NULL;
+  if (t.n && !r) sp_oom_die();
+  for (size_t i = 0; i < t.n; i++, r++) {
+    pm_def_node_t *d = t.defs[i];
+    r->at = d->base.location.start;
+    r->len = (uint32_t)(d->base.location.end - r->at);
+    if (d->parameters) pm_node_destroy(&s->parser, (pm_node_t *)d->parameters);
+    if (d->body) pm_node_destroy(&s->parser, d->body);
+    d->parameters = NULL;
+    d->body = NULL;
+    pm_constant_id_list_free(&d->locals);
+    memset(&d->locals, 0, sizeof d->locals);
+    d->equal_loc.start = (const uint8_t *)r;
+    d->base.flags |= FX_DEF_NOTED;
+  }
+  free(t.defs);
 }
 
-/* Parses a dropped body: the def alone, in its place in the source, so the
+/* Parses a def that is text: alone, in its place in the source, so the
    locations are those of the first parse. */
-static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def_node_t *d) {
-  FxSource *s = fx_source_of(&d->base);
-  const uint8_t *from = d->base.location.start;
+static SP_NOINLINE const pm_def_node_t *fx_def_parse(FxDef *r) {
+  FxSource *s = fx_source_at(r->at);
   pm_options_t o;
   memset(&o, 0, sizeof o);
   pm_options_filepath_set(&o, s->path);
-  pm_options_line_set(&o, fx_line(&d->base));
+  pm_options_line_set(&o, fx_line_at(r->at));
   if (s->parser.frozen_string_literal != PM_OPTIONS_FROZEN_STRING_LITERAL_UNSET)
     pm_options_frozen_string_literal_set(&o, s->parser.frozen_string_literal == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED);
   pm_parser_t p;
-  pm_parser_init(&p, from, (size_t)(d->base.location.end - from), &o);
+  pm_parser_init(&p, r->at, r->len, &o);
   pm_constant_pool_free(&p.constant_pool);
   p.constant_pool = L.pool;
   p.node_id = L.node_ids;
@@ -605,23 +655,22 @@ static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def
   L.pool = p.constant_pool;
   fx_side_grow(L.node_ids);
   memset(&p.constant_pool, 0, sizeof p.constant_pool);
-  const pm_statements_node_t *st = ((const pm_program_node_t *)root)->statements;
-  pm_def_node_t *again = st && st->body.size == 1 && PM_NODE_TYPE_P(st->body.nodes[0], PM_DEF_NODE)
-                           ? (pm_def_node_t *)st->body.nodes[0] : NULL;
-  if (!again || !again->body || p.error_list.size || again->locals.size != d->locals.size ||
-      memcmp(again->locals.ids, d->locals.ids, sizeof *d->locals.ids * d->locals.size)) {
-    fprintf(stderr, "fluxpinel: internal error: the def at %s:%d has another second parse\n", s->path, fx_line(&d->base));
+  pm_statements_node_t *st = ((pm_program_node_t *)root)->statements;
+  pm_def_node_t *d = st && st->body.size == 1 && PM_NODE_TYPE_P(st->body.nodes[0], PM_DEF_NODE)
+                       ? (pm_def_node_t *)st->body.nodes[0] : NULL;
+  if (!d || p.error_list.size || d->base.location.start != r->at || d->base.location.end != r->at + r->len) {
+    fprintf(stderr, "fluxpinel: internal error: the def at %s:%d has another second parse\n", s->path, fx_line_at(r->at));
     fflush(stdout);
     _exit(2);
   }
-  pm_def_node_t *def = (pm_def_node_t *)d;
-  def->body = again->body;
-  def->base.flags &= (pm_node_flags_t)~FX_DEF_DROPPED;
-  again->body = NULL;
+  st->body.size = 0;
+  d->equal_loc.start = (const uint8_t *)r;
+  d->base.flags |= FX_DEF_NOTED;
+  r->node = d;
   pm_node_destroy(&p, root);
   pm_parser_free(&p);
   pm_options_free(&o);
-  return def->body;
+  return d;
 }
 
 /* ---- the code of a file that ran ----
@@ -723,7 +772,16 @@ static bool fx_ran_visit(const pm_node_t *cn, void *data) {
   FxRan *r = (FxRan *)data;
   pm_node_t *n = (pm_node_t *)cn;
   switch (PM_NODE_TYPE(n)) {
-    case PM_DEF_NODE:
+    case PM_DEF_NODE: {
+      const pm_def_node_t *d = (const pm_def_node_t *)n;
+      if (fx_def_dropped(d)) {
+        if (d->receiver) pm_visit_node(d->receiver, fx_ran_visit, r);
+        fx_ran_free(n);
+        return false;
+      }
+      pm_visit_node(n, fx_ran_stays_all, r);
+      return false;
+    }
     case PM_POST_EXECUTION_NODE:
       pm_visit_node(n, fx_ran_stays_all, r);
       return false;
@@ -1014,9 +1072,9 @@ static bool fx_class_yield(const pm_node_t *n, void *data) {
   const int was = y->in_class;
   y->in_class = in;
   if (!in) {
-    const pm_def_node_t *d = (const pm_def_node_t *)n;
+    const pm_def_node_t *d = fx_def_whole((const pm_def_node_t *)n);
     if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_class_yield, y);
-    body = fx_def_body(d);
+    body = d->body;
   }
   if (body) pm_visit_node(body, fx_class_yield, y);
   y->in_class = was;
@@ -2682,6 +2740,7 @@ static int fx_library_source(const FxSource *s) {
   return 0;
 }
 static int fx_library_code(const pm_node_t *n) { return fx_library_source(fx_source_of(n)); }
+static int fx_library_def(const FxDef *d) { return fx_library_source(fx_source_at(d->at)); }
 
 /* Whether the class or module k is one of those files: a native class, or
    one with a method from there. */
@@ -2691,7 +2750,7 @@ static int fx_library_class(const FxClass *k) {
   for (int t = 0; t < 2; t++)
     for (int i = 0; i < tables[t]->n; i++) {
       const FxMethod *m = tables[t]->items[i];
-      if (m->kind == FX_M_DEF && m->def && fx_library_code(&m->def->base)) return 1;
+      if (m->kind == FX_M_DEF && m->def && fx_library_def(m->def)) return 1;
     }
   return 0;
 }
