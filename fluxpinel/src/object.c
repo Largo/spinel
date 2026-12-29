@@ -48,7 +48,11 @@ static unsigned fx_methods_gen = 1;
    its change gives the class a new number instead, and the caches go by the
    number of a class, not by its address, which the next singleton class can
    have (fx_singleton_new). */
-static unsigned fx_lookup_gen = 1;
+static _Alignas(8) struct { unsigned consts, lookup; } fx_gens = { 1, 1 };   /* (one word for jit.c, with fx_consts_gen) */
+#define fx_lookup_gen fx_gens.lookup
+/* The same for the calls of compiled code, which also depend on a TracePoint, a refinement and more: one more makes
+   them look again (jh_site_ok, jit.c). */
+static unsigned fx_jit_epoch = 1;
 static uint64_t fx_class_uids;
 
 /* Whether k is the singleton class of an object with no class below it. */
@@ -58,7 +62,7 @@ static inline int fx_class_leaf(const FxClass *k) { return k->singleton && !k->a
 static void fx_class_changed(FxClass *k) {
   fx_methods_gen++;
   if (k && fx_class_leaf(k)) k->uid = ++fx_class_uids;
-  else fx_lookup_gen++;
+  else fx_lookup_gen++, fx_jit_epoch++;
 }
 
 static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
@@ -135,11 +139,14 @@ static int fx_reopened_builtins;
    method of the program: a def, an undef or a remove_method of one of its
    names, and an include or a prepend. fx_fast_call then looks again. */
 static int fx_fast_dirty;
+static void fx_fast_stale(void) { fx_fast_dirty = 1; L.ops = 0; }
 static int fx_fast_name(sp_sym name);
 
 /* the number of singleton classes of an Array or a Hash: fx_fast_call
    leaves a value that has one to the lookup of its methods */
 static int fx_fast_singletons;
+/* 1 once an Array had one: compiled code asks each Array then */
+static int fx_array_singletons;
 
 /* 1 after a require of a feature of the runtime (io/console, ...): it
    gives builtin classes methods that the table of responds.c lacks */
@@ -179,7 +186,7 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   m->single = singleton != 0;
   fx_table_put(c, singleton, m);
   if (!singleton && c->cls_id < 0 && c != L.object) fx_reopened_builtins++;
-  if (!singleton && fx_fast_name(m->name)) fx_fast_dirty = 1;
+  if (!singleton && fx_fast_name(m->name)) fx_fast_stale();
   /* the hook of the class: singleton_method_added for a singleton method of an
      object or a class, else method_added(name) on the class or module */
   if (!singleton) {
@@ -361,7 +368,7 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   fx_redefines_compiled(k, singleton, name, fx_const_here(), FX_OVER_ALL);
   fx_table_put(k, singleton, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
   fx_undef_mark(name);
-  if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
+  if (!singleton && fx_fast_name(name)) fx_fast_stale();
   if (!singleton) {
     sp_RbVal owner;
     if (fx_singleton_owner(k, &owner)) {
@@ -389,7 +396,7 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
     if (k == fx_builtin("Kernel") && fx_kernel_private(sp_sym_to_s(name)) && !fx_undef_in(k, name, singleton)) {
       fx_table_put(k, singleton, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
       fx_undef_mark(name);
-      if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
+      if (!singleton && fx_fast_name(name)) fx_fast_stale();
       return;
     }
     sp_raise_cls("NameError", sp_sprintf("method '%s' not defined in %s", sp_sym_to_s(name), k->name));
@@ -397,7 +404,7 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];
   t->n--;
   fx_class_changed(singleton ? NULL : k);
-  if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
+  if (!singleton && fx_fast_name(name)) fx_fast_stale();
 }
 
 /* Whether an undef hides name from recv: the lookup found no method of
@@ -836,7 +843,7 @@ static void fx_add_module(FxClass *into, FxClass *m, char kind, const FxClass *r
   if (kind == 'p') fx_prepend_module(into, m);
   else fx_include_module(into, m);
   if (recv->cls_id < 0 && recv != L.object) fx_reopened_builtins++;
-  fx_fast_dirty = 1;
+  fx_fast_stale();
 }
 
 /* The builtin hierarchy that Fluxpinel knows: superclass and mixins. A builtin
@@ -1617,9 +1624,11 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   if (sp_poly_is_array_kind(v.cls_id) || v.cls_id == SP_BUILTIN_POLY_POLY_HASH || v.cls_id == SP_BUILTIN_STRBUF) {
     fx_fast_singletons++;
     k->fast = 1;
+    if (v.cls_id == SP_BUILTIN_POLY_ARRAY && !fx_array_singletons) fx_array_singletons = 1, L.ops = 0;
   }
   fx_weak_at(v)->k = k;
   /* (a value of a subclass of String, Array or Hash comes with the id of the builtin class or with its own) */
+  if (!(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) fx_jit_epoch++;   /* (its calls counted on none) */
   *fx_singleton_word(v.cls_id) |= fx_singleton_bit(v.cls_id);
   *fx_singleton_word(base->cls_id) |= fx_singleton_bit(base->cls_id);
   *fx_singleton_word(base->inst_id) |= fx_singleton_bit(base->inst_id);
@@ -2442,7 +2451,7 @@ static int fx_kernel_after(const FxClass *c, const FxMethod *m) {
    until a class gets a constant (fx_consts_gen). The generation also goes
    up when a constant gets another value, becomes private or goes, for the
    cache of the reads (fx_const_seen). */
-static unsigned fx_consts_gen = 1;
+#define fx_consts_gen fx_gens.consts
 static int fx_const_loads;   /* the autoloads that run now: a read can wait for one */
 /* The autoloads whose files run now (marked by fx_hook_mark) */
 static FxLoading *fx_loadings;
@@ -2764,6 +2773,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     k->loading = p;
   }
   fx_const_loads++;
+  fx_consts_gen++;   /* (compiled code keeps no value then) */
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -5812,7 +5822,7 @@ static void fx_extend_include(sp_RbVal obj, FxClass *m) {
   fx_include_module(t, m);
   if (obj.tag == SP_TAG_NIL || obj.tag == SP_TAG_BOOL) {
     fx_reopened_builtins++;
-    fx_fast_dirty = 1;
+    fx_fast_stale();
   }
 }
 
@@ -5971,7 +5981,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   }
   fx_class_changed(NULL);
   fx_consts_gen++;
-  fx_fast_dirty = 1;
+  fx_fast_stale();
   /* (CRuby copies the singleton class before the ivars, and the methods after them) */
   if (!d->is_module) fx_copy_added(dv, &d->smethods);
   sp_RbVal from = fx_ivar_holder(r);

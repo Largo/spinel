@@ -386,7 +386,7 @@ static void fx_cext_undef_method(VALUE owner, const char *name) {
   m->single = singleton != 0;
   fx_table_put(k, singleton, m);
   fx_undef_mark(sym);
-  if (fx_fast_name(sym)) fx_fast_dirty = 1;
+  if (fx_fast_name(sym)) fx_fast_stale();
 }
 
 static void fx_cext_const_set(VALUE owner, const char *name, VALUE value) {

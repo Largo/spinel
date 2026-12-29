@@ -393,7 +393,7 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
    sp_re_frame_pop. A method that can call its block gets no frame for a search
    alone: the registers that the block sets are those of the caller, and the
    frame drops them. */
-static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
+static int fx_re_matches(const FxMethod *m) {
   FxMethod *w = (FxMethod *)m;
   if (!w->matches || w->gvar_gen != fx_gvar_alias_gen) {
     FxReScan sc = { 0, 0, 0, 0, PM_CONSTANT_ID_UNSET, 0 };
@@ -411,7 +411,10 @@ static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
     w->gvar_gen = fx_gvar_alias_gen;
     w->matches = sc.hit || (sc.search && !sc.yields) ? 2 : 1;
   }
-  if (w->matches != 2) return 0;
+  return w->matches;
+}
+static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
+  if (fx_re_matches(m) != 2) return 0;
   sp_re_frame_push_fresh(rf);
   return 1;
 }

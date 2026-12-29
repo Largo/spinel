@@ -2772,6 +2772,7 @@ static int fx_using_call(FxFrame *f, const pm_node_t *n, int has_recv, const cha
     s->using[s->nusing].to = to;
     s->nusing++;
     L.nusing++;
+    fx_jit_epoch++;
   }
   *out = self;
   return 1;

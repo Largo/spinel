@@ -33,6 +33,9 @@ typedef struct {
 typedef struct FxCode {
   const pm_constant_id_list_t *names;   /* of the frame that it was made for */
   int n, ntemps, nconsts;
+  uint8_t kind;                         /* FX_BC_* */
+  int16_t hot;                          /* the runs of it, or of its loops, on the way to machine code */
+  struct FxJit *jit;                    /* jit.c */
   sp_RbVal *consts;                     /* numbers, true, false, nil: no GC roots */
   FxInsn in[];
 } FxCode;
@@ -655,9 +658,9 @@ static FxCode *fx_bc_make(FxFrame *f, const pm_node_t *n, int kind) {
   bc_emit(&b, BC_RET, 0, r, 0, NULL);
   FxCode *k = NULL;
   /* a body that is all tree gains nothing */
-  if (!b.bad && b.n > 2 && b.n > 2 * b.evals) {
+  if (!b.bad && b.n > 2 * b.evals) {
     k = malloc(sizeof *k + sizeof *b.in * (size_t)b.n);
-    *k = (FxCode){ .names = f->names, .n = b.n, .ntemps = b.maxt, .nconsts = b.nk, .consts = b.k };
+    *k = (FxCode){ .names = f->names, .n = b.n, .ntemps = b.maxt, .nconsts = b.nk, .kind = (uint8_t)kind, .consts = b.k };
     memcpy(k->in, b.in, sizeof *b.in * (size_t)b.n);
     fx_bc_bytes += sizeof *k + sizeof *b.in * (size_t)b.n + sizeof *b.k * (size_t)b.nk;
     fx_bc_codes++;
@@ -702,7 +705,22 @@ static SP_NOINLINE void fx_bc_slow_aset(FxFrame *f, const FxInsn *in, sp_RbVal l
   }
 }
 
-static sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *temps);
+static sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *temps, int pc);
+
+/* ---- machine code (jit.c) ---- */
+
+static int fx_jit_run(FxFrame *f, FxCode *k, sp_RbVal *temps, int pc, sp_RbVal *out);
+static int fx_jit_after = 30;
+
+static inline sp_RbVal fx_bc_go(FxFrame *f, const FxCode *k, sp_RbVal *temps) {
+  sp_RbVal v;
+  if (k->hot >= fx_jit_after) {
+    if (fx_jit_run(f, (FxCode *)k, temps, 0, &v)) return v;
+  } else {
+    ((FxCode *)k)->hot++;
+  }
+  return fx_bc_run(f, k, temps, 0);
+}
 
 /* fx_invoke_at for a def with plain parameters whose body has bytecode: one
    root frame for the locals and the temporaries. self and argv are rooted by
@@ -729,7 +747,7 @@ static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, self.tag == SP_TAG_CLASS, 0);
   L.kwhash = NULL;
   fx_flagged_kw = NULL;
-  sp_RbVal v = fx_bc_run(&f, k, slots + nl);
+  sp_RbVal v = fx_bc_go(&f, k, slots + nl);
   if (SP_UNLIKELY(L.ctl != FX_CTL_NONE) && L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   return v;
 }
@@ -829,7 +847,8 @@ static inline int fx_bc_cmp(int op, sp_RbVal l, sp_RbVal r, int *yes) {
   return 1;
 }
 
-static SP_NOINLINE sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *temps) {
+/* Runs k from the instruction pc. */
+static SP_NOINLINE sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *temps, int pc) {
   static const void *const go[BC_COUNT] = {
 #define T(x) [BC_##x] = &&L_##x
     T(MOVE), T(GETUP), T(SETUP), T(SELF), T(IVGET), T(IVSET), T(ADD), T(SUB), T(MUL), T(DIV), T(MOD), T(LT), T(LE), T(GT),
@@ -840,7 +859,7 @@ static SP_NOINLINE sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *tem
   };
   sp_RbVal *base[3] = { f->locals, temps, k->consts };
   int wb = f->heap || f->env;
-  const FxInsn *in = k->in;
+  const FxInsn *in = &k->in[pc];
   sp_RbVal v;
 #define R(x) base[(x) & 3][(x) >> 2]
 #define GO() goto *go[in->op]
@@ -906,7 +925,12 @@ L_ASET: {
     NEXT();
   }
 L_JMP: in = &k->in[in->j]; GO();
-L_LOOP: fx_poll(); RELOAD(); NEXT();
+L_LOOP:
+  fx_poll();
+  RELOAD();
+  if (k->hot < fx_jit_after) ((FxCode *)k)->hot++;
+  else if (fx_jit_run(f, (FxCode *)k, temps, (int)(in + 1 - k->in), &v)) return v;
+  NEXT();
 L_JT: if (sp_poly_truthy(R(in->b))) { in = &k->in[in->j]; GO(); } NEXT();
 L_JF: if (!sp_poly_truthy(R(in->b))) { in = &k->in[in->j]; GO(); } NEXT();
 #define JCMP(o)                                                                   \
@@ -985,7 +1009,7 @@ static SP_NOINLINE sp_RbVal fx_bc_body(FxFrame *f, const FxCode *k) {
   hdr->np = 0;
   for (int i = 0; i < k->ntemps; i++) t[i] = sp_box_nil();
   SP_GC_ROOT_FRAME(*hdr);
-  return fx_bc_run(f, k, t);
+  return fx_bc_go(f, k, t);
 }
 
 static SP_NOINLINE const FxCode *fx_bc_warm(FxFrame *f, const pm_node_t *n, int kind) {

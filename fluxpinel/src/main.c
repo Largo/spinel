@@ -71,6 +71,7 @@
 #include "re.c"
 #include "global.c"
 #include "bc.c"
+#include "jit.c"
 #include "struct.c"
 #include "marshal.c"
 #include "yaml.c"

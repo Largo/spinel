@@ -661,6 +661,9 @@ typedef struct {
   int nbuiltins, builtins_cap;
   FxClass *object;     /* Object: top-level def and constants go here */
   sp_RbVal main;         /* the top-level self; a GC root */
+  /* one word for compiled code, which looks at both after a call (jit.c): the state that the code was made for, or
+     0 to look again (fx_jit_look), and the pending jump */
+  _Alignas(8) unsigned ops;
   FxCtl ctl;
   sp_RbVal ctl_val;      /* the value that the jump carries; a GC root */
   sp_RbVal console;      /* IO.console: the terminal, once opened; a GC root (file.c) */
