@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+# spinel: defer-refusals
 # = delegate -- Support for the Delegation Pattern
 #
 # Documentation by James Edward Gray II and Gavin Sinclair

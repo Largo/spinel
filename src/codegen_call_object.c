@@ -441,9 +441,11 @@ static int emit_between_arm(Compiler *c, int id, Buf *b, const char *name, int r
   if ((rt == TY_POLY || (ty_is_hash(rt) && cplan_hash_comparable(c))) && !user_defines_or_reads(c, name)) {
     int ts = hoist_boxed_rooted(c, recv);
     int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
-    buf_printf(b, "(sp_poly_recv_ck(_t%d, \"%s\"), "
-                  "sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)",
-               ts, name, ts, tlo, ts, thi);
+    /* (boxed where the call is: the builtin's part of a dispatch beside a program's Object#between?) */
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_printf(b, "%s(sp_poly_recv_ck(_t%d, \"%s\"), "
+                  "sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)%s",
+               boxed ? "sp_box_bool(" : "", ts, name, ts, tlo, ts, thi, boxed ? ")" : "");
     c->args_in_call = recv;
     return 1;
   }
@@ -662,7 +664,8 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
     char prq[192];
     const char *prn = const_node_builtin_name(c, recv);
     if (!prn) prn = isa_const_qualname(nt, recv, prq, sizeof prq);
-    ok = prn && (builtin_class_id(prn) != 0 || is_builtin_exception_name(prn));
+    /* (Enumerator::Chain has no id, only a name) */
+    ok = prn && (builtin_class_id(prn) != 0 || is_builtin_exception_name(prn) || builtin_enumerator_flag_field(prn));
   }
   if (!ok) return 0;
   char rq[192];
@@ -671,6 +674,22 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
   if (!cn) return 0;
   Repr at2r = repr_of(c, argv[0]);
   TyKind at2 = at2r.as_ty;
+  /* An IO's handle tells its class (IO, File, a socket, a File::Stat, or nil
+     when it is NULL) at run time, so it is asked, as is_a? asks it. Before
+     the nullable test, which knows only IO and nil. A module the program
+     mixes into a builtin asks the class machinery. */
+  if (at2 == TY_IO && at2r.kind != RK_BOXED) {
+    if (rci >= 0 && builtin_reopen_includes_module(c, rci)) {
+      g_cgp.needs_class_machinery = 1;
+      buf_puts(b, "sp_poly_is_a("); emit_boxed(c, argv[0], b); buf_puts(b, ", ");
+      emit_expr(c, recv, b); buf_puts(b, ")");
+      return 1;
+    }
+    if (rci < 0 || class_is_builtin_class_reopen(c, rci) || class_is_builtin_module_reopen(c, rci)) {
+      buf_puts(b, "sp_io_is_a("); emit_expr(c, argv[0], b); buf_printf(b, ", \"%s\")", cn);
+      return 1;
+    }
+  }
   if (emit_scalar_class_test(c, argv[0], at2, cn, rci, 0, b)) return 1;
   NodeKind ak = nt_kind(nt, argv[0]);
   int is_builtin_open = rci < 0 || class_is_builtin_class_reopen(c, rci);
@@ -715,6 +734,15 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
       buf_printf(b, ", %d)", sp_streq(qn, "Queue") ? -1 : 1);
       return 1;
     }
+  }
+  /* a Chain, a Product and an ArithmeticSequence are Enumerators told apart by a flag, as is_a? asks it */
+  const char *fld = at2 == TY_ENUMERATOR && at2r.kind != RK_BOXED && is_builtin_open
+                      ? builtin_enumerator_flag_field(rci >= 0 ? class_ruby_name(c, rci) : cn) : NULL;
+  if (fld) {
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, argv[0], b);
+    buf_printf(b, "; (sp_bool)(_t%d && _t%d->%s); })", te, te, fld);
+    return 1;
   }
   int yes = ty_matches_class(c, at2, cn, rci, 0);
   if (yes >= 0) {
@@ -864,10 +892,13 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
   int niac; const int *niav = nt_call_args(nt, id, &niac);
   int nbody = nt_ref(nt, nblk, "body");
   int nbn = 0; const int *nbb = nbody >= 0 ? nt_arr(nt, nbody, "body", &nbn) : NULL;
-  /* A class method's own self keeps its ivars; any other non-object has no
-     ivar layout so reads yield nil and writes are refused. */
-  int own_self = nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode &&
+  /* A class method's own self keeps its ivars, and so does main at the top
+     level (`instance_exec { @x }`); any other non-object has no ivar layout
+     so reads yield nil and writes are refused. */
+  int on_main = ie_on_main(c, id);
+  int own_self = (on_main || (nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode)) &&
                  !g_cg.self.ie_nil_ivars && g_cg.self.ie_class_id < 0;
+  int body_cls = on_main ? -1 : -2 - id;   /* (what the ie map says of the body: main's is not rebound) */
   {
     int w = own_self ? -1 : ie_body_ivar_write(nt, nbody);
     if (w < 0 && !own_self) w = ie_body_ivar_write(nt, nt_ref(nt, nblk, "parameters"));
@@ -908,7 +939,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     Buf bb; memset(&bb, 0, sizeof bb);
     char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
     CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_cg.self.emitting_class_id);
-    int dsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+    int dsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
     emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
     view_pop(c, dsnap);
     cg_self_unbind(sv_dsb);
@@ -948,7 +979,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     g_cg.yield.block_param_name = g_cg.yield.block_owner_param_name;
     g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
   }
-  int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+  int nsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
   if (nbn > 0 && vp_first_jump(nt, nbody, VJ_NEXT) >= 0) {
     int tr = ++g_tmp;
     char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
@@ -1162,7 +1193,7 @@ static void emit_ie_obj_body(Compiler *c, int id, const NodeTable *nt, int blk_b
   int last_as_stmt = g_cg.self.ie_discard_value && !scalar_res;
   NodeKind ie_tk = nt_kind(nt, ie_bb[ie_bn - 1]);
   if (ie_tk == NK_NextNode || (ie_tk == NK_BreakNode && !nt_call_has_block_arg(nt, id)) ||
-      (ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
+      (!scalar_res && ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
   int upto = last_as_stmt ? ie_bn : ie_bn - 1;
   int saved_discard = g_cg.self.ie_discard_value; g_cg.self.ie_discard_value = 0;
   int ie_bn_wrap = vp_first_jump(nt, blk_body, VJ_BREAK | VJ_NEXT) >= 0;
@@ -2593,7 +2624,7 @@ static int sn_args_run_late(Compiler *c, int id, int recv) {
 int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   /* Safe navigation &. : nil receiver -> return nil/0; non-nil -> emit conditional */
   {
-    if (recv >= 0 && nt_safe_nav(nt, id)) {
+    if (recv >= 0 && comp_safe_nav(c, id)) {
       int lzsrc = an_lazy_sn_guard_src(c, id);
       if (lzsrc >= 0) recv = lzsrc;
       Repr rrr = repr_of(c, recv);
@@ -4027,20 +4058,21 @@ void emit_exc_user_cls_id(const char *p, Buf *b) {
   buf_printf(b, "sp_exc_user_cls_id(sp_box_obj((void *)%s, SP_BUILTIN_EXCEPTION))", p);
 }
 
-/* A presence flag is read after allocating the result Array, so its receiver
-   must stay live across that allocation. */
+/* A presence test or dynamic ivar lookup reads the receiver after allocating
+   the result Array, so a heap receiver stays rooted across that allocation. */
 int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   ClassInfo *ivc = &c->classes[ivcid];
   int tia = ++g_tmp;
   /* an ivar nothing has set yet is not listed (ivar_set_kind): its
      slot is read off the receiver, held once */
-  int any1 = 0, tracked = 0;
+  int any1 = 0;
   for (int ji = ivc->is_struct ? ivc->nmembers : 0; ji < ivc->nivars; ji++) {
     if (!comp_ivar_on(ivc, ji, IVS_INST)) continue;
     int kind = ivar_set_kind(c, ivcid, ivc->ivars[ji]);
-    any1 |= kind & 1;
-    tracked |= kind == 3;
+    any1 |= (kind & 1) || poly_ivar_unset_marked(c, ivcid, ji);
   }
+  int ranked = (ivar_order(c, ivcid) == IVAR_ORD_RANKS);
+  if (ranked) any1 = 1;
   /* a computed instance_variable_set can reach the class: the names in the
      object's table follow its declared ones (#8219) */
   int tbl = ivc->computed_ivar_set && !ivc->is_value_type;
@@ -4055,7 +4087,8 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
       if (d != ivcid && (!is_descendant(c, d, ivcid) || !c->classes[d].instantiated)) continue;
       reads |= (ivar_order(c, d) == IVAR_ORD_RANKS) | c->classes[d].computed_ivar_set;
       for (int j = 0; j < c->classes[d].nivars; j++)
-        if (comp_ivar_on(&c->classes[d], j, IVS_INST)) reads |= ivar_set_kind(c, d, c->classes[d].ivars[j]) & 1;
+        if (comp_ivar_on(&c->classes[d], j, IVS_INST))
+          reads |= (ivar_set_kind(c, d, c->classes[d].ivars[j]) & 1) || poly_ivar_unset_marked(c, d, j);
     }
     buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b);
     /* (an exception's own class is the one its name keys to) */
@@ -4082,14 +4115,12 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   if (any1 && ivc->is_value_type && !self_ptr) {
     buf_printf(b, "({ sp_%s _t%dv = ", ivc->c_name, tro); emit_expr(c, recv, b);
     buf_printf(b, "; sp_%s *_t%d = &_t%dv;", ivc->c_name, tro, tro);
-    tracked = 0;
   }
   else if (any1 || tbl) { buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b); buf_puts(b, ";"); }
   else { buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");"); }
-  if (tracked || tbl) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
+  if ((any1 || tbl) && !ivc->is_value_type) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tia, " ");
   /* a ranked class lists them in the order they were first assigned */
-  int ranked = (ivar_order(c, ivcid) == IVAR_ORD_RANKS);
   if (ranked) {
     char ob[32]; snprintf(ob, sizeof ob, "_t%d", tro);
     emit_ivar_order_open(c, ivcid, ob, b);

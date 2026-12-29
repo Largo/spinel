@@ -22,6 +22,7 @@
 const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
 
 #define CONST_OBJECT ((sp_Class){-116, NULL})
+#define CONST_BASIC_OBJECT ((sp_Class){SP_BCLS_BASIC_OBJECT, NULL})
 /* Is o Object, as the owner of a row says it? */
 static inline int is_object(sp_Class o) { return o.cls_id == -116 && !o.name; }
 
@@ -135,6 +136,12 @@ static int const_search(const sp_ConstTable *t, sp_Class *k, sp_RbVal name, int 
     if (t->builtin && len < sizeof buf && !memchr(seg, 0, len)) {
       memcpy(buf, seg, len); buf[len] = 0;
       found = t->builtin(at, buf, inherit, def && last, &v);
+    }
+    /* (BasicObject holds its own name, which a class below it sees and Object's constants hide) */
+    if (!found && len == 11 && !memcmp(seg, "BasicObject", len) &&
+        (t->eq(at, CONST_BASIC_OBJECT) || (inherit && !t->is_module(at) && t->le(at, CONST_BASIC_OBJECT) && !t->le(at, CONST_OBJECT)))) {
+      found = 1;
+      v = sp_box_class(CONST_BASIC_OBJECT);
     }
     if (!found) {
       row = const_row(t, at, seg, len, !inherit, past);

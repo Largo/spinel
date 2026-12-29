@@ -2158,7 +2158,7 @@ static int emit_integer_cmethod_arms(Compiler *c, int id, const NodeTable *nt, c
 }
 
 static int emit_marshal_cmethod_arms(Compiler *c, const NodeTable *nt, const char *name,
-                                     int argc, const int *argv, Buf *b) {
+                                     int argc, const int *argv, int dump_limit, Buf *b) {
   enum { MAROP_DUMP2 = MOD_OP_BASE, MAROP_LOAD };
   static const ModArm k_marshal_arms[] = {
     {"dump", MOD_BOXED1,  1, 1, "sp_marshal_dump", 0},
@@ -2166,7 +2166,7 @@ static int emit_marshal_cmethod_arms(Compiler *c, const NodeTable *nt, const cha
     {"load", MAROP_LOAD,  1, 3, NULL,              0},
   };
   extern int marshal_boxed_args(Compiler *c, const char *name, int argc, const int *argv);   /* analyze_infer.c */
-  if (marshal_boxed_args(c, name, argc, argv)) {
+  if (!dump_limit && marshal_boxed_args(c, name, argc, argv)) {   /* (one with a block, which desugar_marshal_dump_to leaves) */
     int t[3];
     buf_puts(b, "({ ");
     for (int i = 0; i < argc; i++) { t[i] = ++g_tmp; emit_root_boxed_node(c, argv[i], t[i], " ", b); }
@@ -2180,6 +2180,13 @@ static int emit_marshal_cmethod_arms(Compiler *c, const NodeTable *nt, const cha
   if (emit_mod_simple_arm(c, arm, argv, b)) return 1;
   switch (arm->op) {
   case MAROP_DUMP2:
+    /* (desugar_marshal_dump_to's call of a depth limit) */
+    if (dump_limit) {
+      buf_puts(b, "({ ");
+      int to = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      buf_printf(b, "sp_marshal_dump_limit(_t%d, ", to); emit_boxed(c, argv[1], b); buf_puts(b, "); })");
+      return 1;
+    }
     /* Marshal.dump(obj, io): evaluate obj before io in Ruby order, GC-rooting both
        across sp_marshal_dump (which allocates and may run user _dump/marshal_dump). */
     if (repr_as_ty(c, argv[1]) == TY_IO) {
@@ -2386,7 +2393,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   case CORE_GC:       if (emit_gc_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
   case CORE_PROCESS:  if (emit_process_mod_arms(c, id, nt, name, argc, argv, b)) return 1; break;
   case CORE_INTEGER:  if (emit_integer_cmethod_arms(c, id, nt, name, argc, argv, b)) return 1; break;
-  case CORE_MARSHAL:  if (emit_marshal_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
+  case CORE_MARSHAL:  if (emit_marshal_cmethod_arms(c, nt, name, argc, argv, (int)nt_int(nt, id, "dump_limit", 0), b)) return 1; break;
   case CORE_WARNING:  if (emit_warning_cmethod_arms(c, nt, name, argc, argv, b)) return 1; break;
   case CORE_MATH:     if (emit_math_cmethod_arms(c, id, name, argc, argv, b)) return 1; break;
   case CORE_DIR:
@@ -3144,7 +3151,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       const char *view = nt_str(nt, id, "enum_yield_view");
       if (view) {
         buf_puts(b, "sp_Enumerator_to_a_yielded("); emit_expr(c, recv, b);
-        buf_printf(b, ", %d)", sp_streq(view, "args")); return 1;
+        buf_printf(b, ", %d)", !sp_streq(view, "first")); return 1;
       }
       buf_puts(b, "sp_Enumerator_to_a("); emit_expr(c, recv, b); buf_puts(b, ")"); return 1;
     }

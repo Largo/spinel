@@ -1147,6 +1147,14 @@ int builtin_enumerable_arity(const char *m, int *out) {
     if (sp_streq(sp_enumerable_arity_tbl[i].m, m)) { *out = sp_enumerable_arity_tbl[i].a; return 1; }
   return 0;
 }
+/* ...of any of them, for a call on an object: the ones a Method's wrapper does not serve too */
+int builtin_enumerable_call_arity(const char *m, int *out) {
+  static const struct { const char *m; int a; } rest[] = {
+    { "chunk", 0 }, { "collect_concat", 0 }, { "cycle", -1 }, { "drop_while", 0 }, { "lazy", 0 }, { "minmax_by", 0 },
+    { "take_while", 0 }, { NULL, 0 } };
+  for (int i = 0; m && rest[i].m; i++) if (sp_streq(rest[i].m, m)) { *out = rest[i].a; return 1; }
+  return builtin_enumerable_arity(m, out);
+}
 const char *builtin_enumerable_arity_name(int i) {
   int n = (int)(sizeof(sp_enumerable_arity_tbl) / sizeof(sp_enumerable_arity_tbl[0])) - 1;
   return (i >= 0 && i < n) ? sp_enumerable_arity_tbl[i].m : NULL;
@@ -1521,6 +1529,91 @@ int is_struct_core_name(const char *n, int kind) {
   const BnTraits *t = bn_lookup(n);
   return t && (BN_TEST(*t, BN_STRUCT_CORE_NAMES) || (kind == 1 && BN_TEST(*t, BN_STRUCT_NAMES)));
 }
+
+/* Enumerable's public instance methods, for respond_to? on a user class
+   that includes the module (served through the __enum_to_a redirect). */
+const char *const enumerable_names[] = {
+    "each", "map", "collect", "select", "filter", "reject", "find",
+    "detect", "find_all", "find_index", "reduce", "inject", "to_a",
+    "entries", "sort", "sort_by", "min", "max", "min_by", "max_by",
+    "minmax", "minmax_by", "sum", "count", "include?", "member?",
+    "first", "take", "drop", "take_while", "drop_while", "tally",
+    "each_with_index", "each_with_object", "each_slice", "each_cons",
+    "each_entry", "flat_map", "collect_concat", "group_by", "partition",
+    "zip", "any?", "all?", "none?", "one?", "chunk", "chunk_while",
+    "slice_when", "slice_before", "slice_after", "filter_map", "uniq",
+    "to_h", "lazy", "cycle", "reverse_each", "to_set", NULL };
+int name_is_enumerable_module_method(const char *m) {
+  return str_in(m, enumerable_names);
+}
+
+/* Comparable's instance methods, for respond_to? on a user class that mixes it
+   in (spinel keys the mixin off the presence of a user `<=>`). */
+const char *const comparable_names[] = {
+    "<", ">", "<=", ">=", "==", "between?", "clamp", NULL };
+
+static const char *const core_method_names[] = {
+#include "core_method_names.inc"
+  NULL };
+/* The names every object answers respond_to? true for: Object's public
+   instance methods, as CRuby lists them. */
+const char *const respond_universal[] = {
+#include "object_public_method_names.inc"
+  NULL };
+/* Object's instance methods, public and private (Kernel's puts, exit,
+   raise, ...). */
+const char *const respond_universal_all[] = {
+#include "object_method_names.inc"
+  NULL };
+
+int core_method_name(const char *n) {
+  /* the table is sorted */
+  int lo = 0, hi = (int)(sizeof core_method_names / sizeof core_method_names[0]) - 2;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    int r = strcmp(n, core_method_names[mid]);
+    if (r == 0) return 1;
+    if (r < 0) hi = mid - 1; else lo = mid + 1;
+  }
+  return 0;
+}
+
+/* Is `n` one of Object's public instance methods, the face every object
+   answers about itself (respond_universal)? */
+int object_public_method_name(const char *n) {
+  return str_in(n, respond_universal);
+}
+
+/* Is `n` one of Object's instance methods, public or private (Kernel's puts,
+   raise, format ...)? The names an object of a plain class answers
+   (respond_universal_all). */
+int object_instance_method_name(const char *n) {
+  return str_in(n, respond_universal_all);
+}
+
+/* Object's private instance methods (entries of respond_universal_all not
+   in respond_universal), NULL-terminated. */
+const char *const *object_private_method_names(void) {
+  static const char *priv[sizeof respond_universal_all / sizeof respond_universal_all[0]];
+  static int built = 0;
+  if (!built) {
+    int n = 0;
+    for (int u = 0; respond_universal_all[u]; u++) {
+      if (!object_public_method_name(respond_universal_all[u]))
+        priv[n++] = respond_universal_all[u];
+    }
+    priv[n] = NULL;
+    built = 1;
+  }
+  return priv;
+}
+
+/* Is `qm` one of Object's private instance methods? Every object but a
+   BasicObject one has them, so they answer respond_to?(qm, true). */
+int object_private_method_name(const char *qm) {
+  return str_in(qm, object_private_method_names());
+}
+
 /* The calls that may set an ivar by a name they are handed: the send
    family, which can call a writer, and instance_variable_set */
 const char *const dyn_ivar_set_names[] = { "send", "__send__", "public_send", "instance_variable_set", NULL };
@@ -2109,7 +2202,7 @@ int builtin_alias_answers_differ(const char *m, int lazy) {
   return 0;
 }
 /* See builtin_names.h. */
-int builtin_answering_classes_under(const char *m, const char *root, const char *base) {
+int builtin_answering_classes_under(const char *m, const char *root, const char *base, const char *base2) {
   if (!bmt_ht_built) bmt_tables_init();
   size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
   int any = 0;
@@ -2117,7 +2210,7 @@ int builtin_answering_classes_under(const char *m, const char *root, const char 
     const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
     if (t->module || !builtin_answers_ahead_of(t->name, m, root)) continue;
     int under = 0;
-    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base);
+    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base) || (base2 && !strcmp(t->ancestors[j], base2));
     if (!under) return 0;
     any = 1;
   }
@@ -3292,13 +3385,13 @@ int builtin_method_names(const char *cls, const char **out, int cap) {
   return n;
 }
 /* The counts a builtin class or module's own class method cls.name takes
-   (Math.sqrt, Integer.sqrt), blockless: 1 where the table proves a bounded
-   range */
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi) {
+   (Math.sqrt, Integer.sqrt), blockless or with a block (Dir.each_child's
+   are proved with one only): 1 where the table proves a bounded range */
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi) {
   const SpAritySpec *r = bi_cspec_core(cls, name);
   if (!r) return 0;
-  *lo = r->min; *hi = r->max;
-  return r->min >= 0 && r->max >= 0;
+  *lo = with_block ? r->blk_min : r->min; *hi = with_block ? r->blk_max : r->max;
+  return *lo >= 0 && *hi >= 0;
 }
 /* See builtin_names.h. (cls's own row where the probe called cls.name itself, else the row of the class on
    its singleton chain that has the method) */
@@ -4140,12 +4233,13 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   static const char *const enum_to_a[] = { "each", "to_a", "deconstruct" };
   /* a conversion method_missing answers (desugar_conv_method_missing): as live as the conversion */
   static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
-                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
+                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" }, *const mmc_to_proc[] = { "to_proc" },
                            *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
-                           *const mmc_to_sym[] = { "to_sym" };
+                           *const mmc_to_sym[] = { "to_sym" }, *const mmc_to_a[] = { "to_a" },
+                           *const mmc_to_ary[] = { "to_ary" };
   static const char *const missing_to_str[] = { "to_ary" };
   static const char *const to_enum_each[] = {
-    "first", "take", "include?", "member?", "lazy",
+    "first", "take", "find", "detect", "take_while", "include?", "member?", "lazy",
     "each_slice", "each_cons", "each_with_index", "find_index",
   };
   static const struct { const char *name; const char *const *protos; int n; } tbl[] = {
@@ -4159,8 +4253,12 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_f",      mmc_to_f,      1 },
     { "__mmc to_str",    mmc_to_str,    1 },
     { "__mmc to_hash",   mmc_to_hash,   1 },
+    { "__mmc to_proc",   mmc_to_proc,   1 },
+    { "__mmc to_hash?",  mmc_to_hash,   1 },
     { "__mmc to_r",      mmc_to_r,      1 },
     { "__mmc to_r?",     mmc_to_r,      1 },
+    { "__mmc to_a",      mmc_to_a,      1 },
+    { "__mmc to_ary",    mmc_to_ary,    1 },
     { "__mmc to_c",      mmc_to_c,      1 },
     { "__mmc to_sym",    mmc_to_sym,    1 },
     { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },

@@ -42,7 +42,8 @@ cd "$ROOT" || exit 2
 # (user_deconstruct_scope). Hash patterns call deconstruct_keys at their own site with the requested keys.
 # cr_live_reach_as: the liveness survey's reach of the parent method a singleton class's method delegates to, the
 # same no-site ask sg_delegate_scope makes (the singleton-override readers above), so that the delegate it names is
-# emitted.
+# emitted. an_enum_stream_behind is both readers' ask where that parent method is Enumerable's, by its helper;
+# an_mixin_behind, by the hidden def that runs the mixin's method.
 # root_conv_arm_method: the roots' conversion method (top-level or Object's) an implicit-conversion bridge's arm calls
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
 # root_conv_class_arm: the same for the #to_int and #to_path bridges' class arms, a top-level def under a condition among them
@@ -50,17 +51,25 @@ cd "$ROOT" || exit 2
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
 # comp_proc_method_redefined: whether the program's own `call`, `[]` or `===` answers on a Proc, a survey the passes and emitters ask
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
+# desugar_conv_to_hash_question: whether a class may be without its to_hash and what it is asked then, for the question
+# Hash#== asks an operand, a survey of the program's classes with no call behind it.
 # cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
 # every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
+# emit_obj_size_dispatch: the size of an object a chain holds (Enumerator::Chain#size), one switch for every class that
+# answers size, asked when the chain's size is; no call names the object's size.
 # desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
 # respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
 # conversion bridges' switch, which no call names.
+# root_display_mi: Object's to_s or inspect for the builtin values that have none of their own, the last arm of the
+# boxed display hook (sp_builtin_display), beside builtin_display_mi's arms; no call names the conversion.
 # class_eq_arm_scope: the scope of a class's own class method `==`, one arm of the boxed class-value equality
 # switch (sp_class_eq_dispatch), asked once for every class of the program with no call behind it; no call names the
 # class's `==`.
 FUNCS="
 src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
+src/analyze.c:an_enum_stream_behind
+src/analyze.c:an_mixin_behind
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -72,17 +81,17 @@ src/codegen.c:obj_arm_calls_own_inspect1
 src/codegen.c:pp_prints_by_rt
 src/codegen.c:user_deconstruct_scope
 src/compiler.c:prog_has_cls_user_display
-src/analyze.c:pdn_lookup
+src/analyze_nullable.c:pdn_lookup
 src/analyze.c:synth_enum_to_a
 src/analyze.c:synth_enum_stream
 src/analyze.c:synth_state_dumps
 src/analyze.c:synth_struct_each
 src/analyze.c:struct_iter_written
 src/analyze.c:synth_to_enum_generators
-src/analyze.c:bsu_own_method
-src/analyze.c:desugar_builtin_method_obj
-src/analyze.c:bam_desugar_receiverless
-src/analyze.c:bam_make_kernel_wrapper
+src/analyze_method_obj.c:bsu_own_method
+src/analyze_method_obj.c:desugar_builtin_method_obj
+src/analyze_method_obj.c:bam_desugar_receiverless
+src/analyze_method_obj.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
 src/analyze_desugar.c:desugar_enum_walk_calls
@@ -127,12 +136,13 @@ src/codegen.c:emit_exc_text_tail
 src/codegen.c:sg_delegate_scope
 src/codegen.c:emit_method
 src/analyze_pass.c:sg_override_ret
-src/analyze.c:sg_override_nullable_rets
+src/analyze_nullable.c:sg_override_nullable_rets
 src/analyze_pass.c:sg_override_parent
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze_obj_array.c:oa_copy_name
 src/codegen.c:builtin_display_mi
+src/codegen.c:root_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
 src/call_plan.c:cplan_bind_attr_helper
@@ -149,11 +159,13 @@ src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/codegen.c:cycle_size_arm
 src/codegen.c:emit_cycle_size_arm
+src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
+src/analyze_method_obj.c:desugar_conv_to_hash_question
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
-src/analyze.c:desugar_conv_method_missing
+src/analyze_method_obj.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
 . "$ROOT/tools/lib_test.sh"

@@ -560,7 +560,7 @@ module JSON
            obj.is_a?(Float) || obj.nil? || true.equal?(obj) || false.equal?(obj) || obj.is_a?(Symbol) || obj.is_a?(Regexp)
       if obj.respond_to?(:to_json)
         # (without keywords the call a #to_json of Object's answers too; a module's own is found by the other alone)
-        return kw.empty? && !obj.is_a?(Module) ? obj.to_json(*args).to_s : obj.to_json(*args, **kw).to_s
+        return kw.empty? && !obj.is_a?(Module) ? obj.to_json(*args) : obj.to_json(*args, **kw)
       end
     end
     args = args + [kw] unless kw.empty?

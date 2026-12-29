@@ -239,7 +239,7 @@ typedef enum {
   BOPE_KERNEL_FLOW,       /* Kernel#caller, #caller_locations, #loop, #catch, #throw, `, #system and #trap (stage 1) */
   BOPE_KERNEL_RAISE,      /* Kernel#raise and #fail (stage 2) */
   BOPE_KERNEL_REQUIRE,    /* Kernel#require and #require_relative that reach codegen (stage 4) */
-  BOPE_CONV_USER_OK,      /* a receiverless implicit conversion, arg(boxed x, user_ok): __kw_hash, __blk_conv (user_ok: a program class may answer by method_missing) */
+  BOPE_CONV_USER_OK,      /* a receiverless implicit conversion, arg(boxed x, user_ok): __kw_hash (user_ok: a program class may answer by method_missing) */
   /* Method and Proc (codegen_call_method.c) */
   BOPE_METHOD_UNBIND,     /* Method#unbind */
   BOPE_METHOD_SUPER_METHOD, /* Method#super_method */
@@ -1163,5 +1163,24 @@ const char *bop_math_poly_c_fn(BopMathOp op);
    expression (`"SP_FLT_PI"` / `"SP_FLT_E"`) when `name` is a built-in Math
    constant, or NULL otherwise. */
 const char *bop_math_const_c_expr(const char *name);
+
+/* The arithmetic operations on two plain numbers, once the kind the operation
+   runs in is known: an Integer's in sp_int, a Float's in sp_float. */
+typedef enum {
+  BARITH_NONE = 0,
+  BARITH_INT_ADD, BARITH_INT_SUB, BARITH_INT_MUL,
+  BARITH_INT_DIV, BARITH_INT_MOD, BARITH_INT_POW,
+  BARITH_FLOAT_ADD, BARITH_FLOAT_SUB, BARITH_FLOAT_MUL, BARITH_FLOAT_DIV,
+  BARITH_FLOAT_MOD, BARITH_FLOAT_MOD_INT, BARITH_FLOAT_POW
+} BopArithOp;
+
+/* The operation of operator `op` run in kind `in` (TY_INT, TY_FLOAT) with a
+   right operand of kind `rhs`, BARITH_NONE for any other kind or operator.
+   Read by the binary operators, the op-assigns and the folds. */
+BopArithOp bop_arith_lookup(TyKind in, TyKind rhs, const char *op);
+/* The runtime function that runs it: an overflow check, Ruby's floored
+   division and modulo, a power that raises for a Complex result. NULL for the
+   four Float operations that are the C operator of the same name. */
+const char *bop_arith_c_fn(BopArithOp op);
 
 #endif

@@ -273,7 +273,7 @@ static int du_stmt_index(const NodeTable *nt, const int *par, DUPos *dp, int p, 
    the tree holds twice open; a read under one of those asks for the map of
    the walk down (full). */
 static void du_ensure_par(const NodeTable *nt, int full) {
-  unsigned pver = nt->version - nt->str_swap_ver;
+  unsigned pver = nt->version;
   int in_probe = an_nt_in_probe();
   unsigned long pedits = (in_probe ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
   if (g_du.par && g_du.par_nt == nt && g_du.par_ver == pver &&
