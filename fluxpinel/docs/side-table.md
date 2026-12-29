@@ -1,10 +1,11 @@
-# Side table of nodes
+# Records of the nodes
 
-The walker keeps one record next to each prism node, in a side table. A
-record holds what the walker finds once and uses again at each run of
-the node: the shape of the arguments of a call, and the caches of a call
-and of an instance variable. This is measure 1 of
-[design.md](design.md), section 3.3.8. The prism tree stays as it is.
+The walker keeps a record with a prism node: the shape of the arguments of
+a call, the caches of a call and of an instance variable, and other things
+that it finds once and uses again at each run of the node. This is measure
+1 of [design.md](design.md), section 3.3.8. The records had a table of
+their own, beside the tree, when this document got its name. They now lie
+in front of the nodes, in the copy of the tree that the walker runs.
 
 ## 1. Background
 
@@ -25,8 +26,8 @@ same fields. But it needs a rewrite of most of the walker:
 - `FxMethod.def`, `FxBlock.node`, `defined?`, the prelude and the console
   keep prism nodes too.
 
-The side table moves one node kind at a time, and the oracle checks each
-step.
+A record is for one node kind, so the change went one kind at a time, and
+the oracle checked each step.
 
 ### 1.1 Speed
 
@@ -42,52 +43,64 @@ counts are the user instructions of `perf stat`.
 CRuby 4.0.9 runs optcarrot at 41 to 56 fps, and fib(32) in 0.22 s.
 Fluxpinel takes about 1.0 s for fib(32).
 
-## 2. The table
+## 2. The copy of the tree
 
-Each prism node gets one record (`FxSide`):
+prism makes each node with a `malloc` of its own, grows each list from 4
+elements by doubling, and keeps what only the parser needs (the scopes, the
+comments, the tokens). So the walker does not run the tree of the parser:
 
-- A prism node has a `node_id`. `PM_NODE_INIT` gives each node the next
-  number (`++parser->node_id`).
-- `pm_parser_init` sets `parser.node_id` to 0. Thus `fx_parse_in`
-  (`src/load.c`) writes the next number of a global count after
-  `pm_parser_init` and before `pm_parse`. After the parse, it reads
-  `parser.node_id` back as the next number of the count. Thus the numbers
-  of two parses never overlap.
-- After the parse, `fx_parse_in` makes sure that `root->node_id` is in
-  the expected range. The write to `parser.node_id` depends on an internal
-  struct of prism, and this check finds a break of that dependency after
-  an update of prism.
-- Only `fx_parse_in` makes a tree that the walker evaluates.
-  `fx_session_state` (`src/console.c`) also parses, but only to see if the
-  input is complete. It discards that tree, so the table does not see it.
+- **The parser takes its memory from an arena** (`fx_arena_on`,
+  `src/tree.c`). The Makefile compiles prism with `PRISM_XALLOCATOR` and
+  the functions of `src/prism_xallocator.h`, which are those of `malloc`
+  when no arena is on. The arena of a thread is on from `pm_parser_init` to
+  the end of `pm_parse`, where no other Ruby code runs. Its first chunk
+  stays for the next parse, and the others go.
+- **`fx_tree_keep` copies the tree** into one block of the exact size: a
+  first walk counts the bytes, and a second one makes the copy, in the
+  order that the walker meets the nodes. A text or a number that the parser
+  made (an escape in a String, a big Integer) goes along. Then
+  `fx_arena_end` frees the rest at once.
+- **The table of the shapes** (`build/tree.inc`) tells the copy which
+  fields of a node point to memory. `tools/tree_gen.rb` makes it from the
+  `config.yml` of prism, so a new prism needs no change here.
+- **The pool of the constants** is the one thing that the parses share.
+  What it took from the arena moves to `malloc` in `fx_arena_off`.
 
-The table is a list of chunks (`L.side`). Each chunk holds 32 records:
+Only `fx_parse_in` and `fx_def_body_parse` make a tree that the walker
+runs. `fx_session_state` (`src/console.c`) also parses, but only to see if
+the input is complete, and discards that tree.
 
-- `fx_side(n)` selects the chunk with `id >> 5`, and the record in the
-  chunk with `id & 31`.
-- A chunk is made at the first use of one of its records
-  (`fx_side_chunk`). Most methods of a large program never run, so their
-  nodes cost a pointer for each 32.
-- The list grows after each parse. A chunk never moves, so
-  an `FxSide*` stays valid across `eval` and `require`.
-- A `node_id` out of the table is a bug. `fx_side(n)` and the check after
-  the parse call `fx_side_broken`, which writes a message and ends the
-  process (`_exit(2)`), as the other fatal checks of the walker do.
+A record (`FxSide`) lies over the start of its node. It is a union of small
+structs, one for each node kind:
 
-A record is a union of small structs, one for each node kind. A chunk has
-a record for each of its nodes, also for a node that needs none (a literal
-or `statements`). Only
-the case of the walker for a kind reads or writes the field of that kind,
-so the case makes sure of the kind.
+- Its last 4 bytes are the `node_id` of the node, which only prism needs.
+  Most records are no larger: the slot of a local variable, a Symbol, the
+  mark of a block.
+- The 4 bytes before are the kind and the flags of the node. No record uses
+  them.
+- Up to 16 bytes before the node are for a larger record: 16 for a call, 8
+  for an instance variable, a Regexp and a node with bytecode.
+  `fx_side_room` gives the count of each kind, and the copy makes the room.
+
+So `fx_side(n)` is a fixed distance from the node, and needs no table and
+no memory for a node that has no record. The tree does not move, so an
+`FxSide*` stays valid. Only the case of the walker for a kind reads or
+writes the field of that kind, so the case makes sure of the kind. For a
+new record, add the kind to `fx_side_room`: with none, the record would
+be bytes of the node before. A build with `-DFX_SIDE_CHECK` stops at a node
+of a kind that is not there:
+
+```sh
+touch src/main.c && make CC="cc -DFX_SIDE_CHECK" build/fluxpinel
+```
 
 ### 2.1 Defs without a tree
 
-The trees themselves are most of the memory of a large program. After the
-parse of a required file, and before it runs, `fx_defs_drop` (`src/load.c`)
-frees the body of each def. `fx_def_body(d)` answers the body, and at the
-first use parses the def alone again, in its place in the source text, so
-the locations stay the same. The nodes get new ids. The def keeps its body
-in these cases:
+The trees themselves are most of the memory of a large program. The copy of
+a required file has no body of a def (`fx_def_drops`, `src/load.c`).
+`fx_def_body(d)` answers the body, and at the first use parses the def
+alone again, in its place in the source text, so the locations stay the
+same. The def keeps its body in these cases:
 
 - It has no `end` (`def x = 1`), or its `end` is not the first word of its
   line and the def has a `<<`: the text of a heredoc could be behind it.
@@ -98,26 +111,31 @@ in these cases:
 
 ### 2.2 The code of a file that ran
 
-The top level of a required file and its class bodies run once. When the
-file has run, `fx_ran_drop` (`src/load.c`) frees their nodes, and the
-chunks of the side table that have no other node. These stay:
+The top level of a required file and its class bodies run once. So the copy
+has more than one block (`FxTree`, `src/tree.c`), and `fx_ran_drop`
+(`src/load.c`) frees some of them when the file has run:
 
-- Each def, and each block or lambda that a Proc has: `fx_block_proc`
-  marks its node (`FX_BLOCK_KEPT`), and it can run at any time.
-- The node of a class, a module or a block, with no children: it has the
-  list of the local variables, which a frame that a Proc or a Binding
-  keeps still names.
-- The whole tree of a file that holds a flip-flop, that raised, or where a
-  NameError was raised: the mark under its source reads the statement.
+- One block stays. It has each def, and the node of each class, module,
+  block and lambda, with no children: the node has the list of the local
+  variables, which a frame that a Proc or a Binding keeps still names.
+- One block is the rest of the code. It goes.
+- One block is the parameters and the body of each block or lambda. It stays
+  when a Proc has the block: `fx_block_proc` marks the node
+  (`FX_BLOCK_KEPT`), and it can run at any time.
+
+The whole tree stays for a file that holds a flip-flop, that raised, or
+where a NameError was raised: the mark under its source reads the
+statement.
 
 So a struct that lives longer than the call must not keep a node, unless
 it is a def or the block of a Proc. A place in the source is a pointer to
 its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as the text stays.
-A cache by node goes into the side table and not into a table by address.
-The main script, a `load`, an `eval` and the prelude keep their trees.
+A cache by node goes into the record of the node, and not into a table by
+address. The main script, a `load`, an `eval` and the prelude keep their trees.
 
-Discourse with its 48 plugins takes 660 MB after the boot. It took 805 MB
-when only the larger defs were dropped, and 1000 MB before that.
+Discourse with its 48 plugins took 1000 MB after the boot with all trees,
+805 MB with no body for the larger defs, and 660 MB with this section, when
+each node still had a block of `malloc` and a table had the records.
 
 ## 3. The records
 
@@ -253,15 +271,17 @@ section 6. Thus these measures stay on hold.
   never moves.
 - **Threads.** Walker code runs under the walker lock (design.md, section
   3.3.5). Thus the caches need no lock of their own.
-- **Repeated `eval`.** Each parse adds numbers and records. `L.sources`
-  keeps each parsed source too, so the table grows at about the same
-  rate as the sources.
-- **The host build and the console.** They use the same walker. The console
-  parses each line, and each parse continues the global count. Thus the
-  numbers do not overlap.
-- **The numbers of prism.** `PM_NODE_INIT` only counts the nodes. Another
-  start value does not change the parse. The count has 32 bits, so an
-  overflow is very unlikely.
+- **The parser in another thread.** A program can call the parser of prism
+  through FFI (the prism gem), with no walker lock. So the arena is a
+  variable of the thread, and a parse with no arena uses `malloc`.
+- **The numbers of the constants.** The reads of a constant share a small
+  cache (`fx_const_seen`, `src/walk.c`) that knows a node by its number, as
+  the memory of a tree that went can have a new node. The copy of a tree
+  gives each such node the next number (`L.node_ids`) as its `node_id`. The
+  count has 32 bits, so an overflow is very unlikely.
+- **The layout of `pm_node_t`.** The record depends on the place of the
+  kind, the flags and the `node_id` in the struct. A static assert next to
+  `FxSide` stops the build when a new prism changes it.
 
 ## 6. Priority and stop conditions
 

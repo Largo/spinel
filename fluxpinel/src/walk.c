@@ -218,9 +218,7 @@ static inline const sp_RbVal *fx_local_hit(FxFrame *f, const pm_node_t *n) {
   FxFrame *g = f;
   for (uint32_t d = r->depth; d; d--)
     if (SP_UNLIKELY(!(g = g->parent))) return NULL;
-  const FxSide *chunk = L.side[n->node_id >> FX_SIDE_BITS];
-  if (SP_UNLIKELY(!chunk)) return NULL;   /* no node of the chunk has a record yet (fx_side) */
-  const size_t i = (size_t)chunk[n->node_id & (FX_SIDE_CHUNK - 1)].local - 1;
+  const size_t i = (size_t)fx_side(n)->local - 1;
   return SP_LIKELY(i < g->names->size && g->names->ids[i] == r->name) ? &g->locals[i] : NULL;
 }
 
@@ -2774,7 +2772,7 @@ static int fx_refined_call(FxCallCache *cc, const pm_node_t *n, sp_RbVal recv, s
   for (int i = s->nusing - 1; i >= 0 && !active; i--)
     active = n->location.start >= s->using[i].from && n->location.start < s->using[i].to;
   if (!active) {
-    cc->no_using = L.nusing;
+    cc->no_using = L.nusing <= UINT16_MAX ? (uint16_t)L.nusing : 0;
     return 0;
   }
   for (int i = s->nusing - 1; i >= 0; i--) {
@@ -6834,12 +6832,11 @@ static SP_NOINLINE sp_RbVal fx_eval_ivar_op_write(FxFrame *f, const pm_node_t *n
 /* A Symbol of the source: the side record of the node keeps it. */
 static SP_NOINLINE sp_RbVal fx_eval_symbol(const pm_node_t *n) {
   FxSide *side = fx_side(n);
-  if (SP_UNLIKELY(!side->symbol.known)) {
+  if (SP_UNLIKELY(!side->symbol)) {
     const pm_string_t *s = &((const pm_symbol_node_t *)n)->unescaped;
-    side->symbol.id = fx_sym_intern_n((const char *)pm_string_source(s), pm_string_length(s));
-    side->symbol.known = 1;
+    side->symbol = (uint32_t)fx_sym_intern_n((const char *)pm_string_source(s), pm_string_length(s)) + 1;
   }
-  return sp_box_sym(side->symbol.id);
+  return sp_box_sym((sp_sym)(side->symbol - 1));
 }
 
 /* The commonest nodes. Each case is a value at hand or a call in tail

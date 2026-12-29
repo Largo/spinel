@@ -159,7 +159,7 @@ case (`push` on a frozen Array), or makes the entry itself
 16th run, and a `while` loop at its first. A node that has no instruction
 runs in the tree walker from inside the bytecode (`BC_EVAL`), so a new
 kind of node works without one. An instruction must keep what the walker
-does: the order of evaluation, the caches of the node in the side table,
+does: the order of evaluation, the caches in the record of the node,
 and the test of `L.ctl` after anything that can run program code
 (`RELOAD`), as a Proc can move the locals.
 

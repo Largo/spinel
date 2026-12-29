@@ -1009,12 +1009,11 @@ static sp_RbVal fx_run_body(FxFrame *f, const pm_node_t *n, int kind) {
 
 /* The node n, a loop or statements, goes with its file (fx_ran_drop). */
 static void fx_bc_free(const pm_node_t *n) {
-  FxSide *chunk = L.side[n->node_id >> FX_SIDE_BITS];
-  FxCode *k = chunk ? chunk[n->node_id & (FX_SIDE_CHUNK - 1)].bc.code : NULL;
-  if (!k) return;
-  free(k->consts);
-  free(k);
-  chunk[n->node_id & (FX_SIDE_CHUNK - 1)].bc.code = NULL;
+  FxSide *s = fx_side(n);
+  if (!s->bc.code) return;
+  free(s->bc.code->consts);
+  free(s->bc.code);
+  s->bc.code = NULL;
 }
 
 /* The statements of a begin. */
