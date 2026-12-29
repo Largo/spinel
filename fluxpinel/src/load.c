@@ -465,13 +465,22 @@ static void fx_warn_texts(sp_PolyArray *texts) {
   }
 }
 
+/* What an eval asks of the tree of its text, before the copy of it. */
+typedef struct {
+  const uint8_t *yield;   /* a yield that no method is around, else NULL (fx_class_yield) */
+  int state;              /* the text is no other eval's: each run needs a parse of its own (fx_eval_keeps_state) */
+} FxEvalSeen;
+static void fx_eval_see(const pm_node_t *root, const char *buf, FxEvalSeen *seen);
+
 /* Parses the bytes of a file into a new source, which starts at the line
    line, inside the scopes scopes (a piece of the console). Answers the
    message of the first syntax error, or NULL. With once, the code of the
    file runs one time: the bodies of its defs stay source text (fx_def_drops),
-   and fx_ran_drop frees the rest of its tree after the run. */
+   and fx_ran_drop frees the rest of its tree after the run. seen is for an
+   eval, whose code runs one time when no other eval can use its tree. */
 static const char *fx_parse_in(const char *path, const char *real, char *buf, size_t len, int line,
-                               const pm_constant_id_list_t *const *scopes, int nscopes, int once, FxSource **out) {
+                               const pm_constant_id_list_t *const *scopes, int nscopes, int once, FxEvalSeen *seen,
+                               FxSource **out) {
   FxSource *s = calloc(1, sizeof *s);
   FxArena arena;
   fx_arena_on(&arena);
@@ -513,7 +522,12 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   sp_PolyArray *warnings = NULL;
   if (s->parser.error_list.size) err = fx_syntax_error_message(s, path);
   else {
-    s->root = fx_tree_keep(&arena, root, once ? &s->tree : NULL, once && s->parser.encoding == PM_ENCODING_UTF_8_ENTRY ? s : NULL);
+    if (seen) {
+      fx_eval_see(root, buf, seen);
+      once = seen->state |= s->parser.warning_list.size != 0;
+    }
+    const bool texts = once && s->parser.encoding == PM_ENCODING_UTF_8_ENTRY;
+    s->root = fx_tree_keep(&arena, root, once ? &s->tree : NULL, texts ? s : NULL);
     warnings = fx_parse_warnings(s, path);
   }
   /* what the parser held goes with the arena; the counts of its lists stay */
@@ -527,7 +541,7 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
 }
 
 static const char *fx_parse(const char *path, const char *real, char *buf, size_t len, FxSource **out) {
-  return fx_parse_in(path, real, buf, len, 1, NULL, 0, 0, out);
+  return fx_parse_in(path, real, buf, len, 1, NULL, 0, 0, NULL, out);
 }
 
 /* ---- defs as source text ----
@@ -836,6 +850,15 @@ static bool fx_class_yield(const pm_node_t *n, void *data) {
   return false;
 }
 
+static void fx_eval_see(const pm_node_t *root, const char *buf, FxEvalSeen *seen) {
+  if (strstr(buf, "yield")) {
+    FxYieldScan y = { 0, NULL };
+    pm_visit_node(root, fx_class_yield, &y);
+    if (y.at) seen->yield = y.at->location.start;
+  }
+  pm_visit_node(root, fx_eval_keeps_state, &seen->state);
+}
+
 /* The SyntaxError of code from path, which SyntaxError#path answers */
 static SP_NORETURN void fx_raise_syntax(const char *err, const char *path) {
   SP_GC_ROOT_STR(err);
@@ -882,31 +905,26 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     char *buf = malloc(len + 1);
     memcpy(buf, src, len);
     buf[len] = 0;
-    const char *err = fx_parse_in(strdup(path), strdup(path), buf, len, line, scopes, n, 0, &s);
+    FxEvalSeen seen = { NULL, 0 };
+    const char *err = fx_parse_in(strdup(path), strdup(path), buf, len, line, scopes, n, 0, &seen, &s);
     free(scopes);
     if (err) {
       free(key);
       fx_raise_syntax(err, path);
     }
-    if (strstr(src, "yield")) {
-      FxYieldScan y = { 0, NULL };
-      pm_visit_node(s->root, fx_class_yield, &y);
-      if (y.at) {
-        free(key);
-        /* its backtrace is the name of the source alone */
-        const char *msg = sp_sprintf("%s:%d: Invalid yield", path, fx_line(y.at));
-        SP_GC_ROOT_STR(msg);
-        sp_PolyArray *bt = sp_PolyArray_new();
-        SP_GC_ROOT(bt);
-        sp_PolyArray_push(bt, sp_box_str_new(sp_str_dup(path)));
-        sp_RbVal av[3] = { fx_class_box(fx_builtin("SyntaxError")), sp_box_str_new(sp_str_dup(msg)), sp_box_poly_array(bt) }, out;
-        SP_GC_ROOT_RBVAL(av[1]);
-        fx_exc_kernel("raise", 3, av, &out);
-      }
+    if (seen.yield) {
+      free(key);
+      /* its backtrace is the name of the source alone */
+      const char *msg = sp_sprintf("%s:%d: Invalid yield", path, fx_line_at(seen.yield));
+      SP_GC_ROOT_STR(msg);
+      sp_PolyArray *bt = sp_PolyArray_new();
+      SP_GC_ROOT(bt);
+      sp_PolyArray_push(bt, sp_box_str_new(sp_str_dup(path)));
+      sp_RbVal av[3] = { fx_class_box(fx_builtin("SyntaxError")), sp_box_str_new(sp_str_dup(msg)), sp_box_poly_array(bt) }, out;
+      SP_GC_ROOT_RBVAL(av[1]);
+      fx_exc_kernel("raise", 3, av, &out);
     }
-    int no = s->parser.warning_list.size != 0;
-    if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
-    if (no) free(key);
+    if (seen.state) free(key);
     else fx_eval_keep(s, key, klen, hash);
   }
   s->of_kernel = of_kernel ? 1 : 3;
@@ -923,6 +941,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     SP_GC_ROOT_RBVAL(v);
     *kept = prog->locals.size ? fx_frame_heap(&top) : under;
   }
+  if (L.ctl == FX_CTL_NONE) fx_ran_drop(s);
   return v;
 }
 
@@ -1523,7 +1542,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     free(xbuf);
   }
   FxSource *s;
-  const char *err = fx_parse_in(feature ? feature : real, real, buf, len, 1, NULL, 0, 1, &s);
+  const char *err = fx_parse_in(feature ? feature : real, real, buf, len, 1, NULL, 0, 1, NULL, &s);
   if (err) {
     SP_GC_ROOT_STR(err);
     fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));

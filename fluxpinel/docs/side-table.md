@@ -127,11 +127,16 @@ The whole tree stays for a file that holds a flip-flop, that raised, or
 where a NameError was raised: the mark under its source reads the
 statement.
 
+The same holds for the text of an eval that no other eval can use again
+(`fx_eval_keeps_state`): one that defines a method or a class, as the code
+that a library generates does. The tree of any other eval stays whole, and
+the next eval of the same text runs it.
+
 So a struct that lives longer than the call must not keep a node, unless
 it is a def or the block of a Proc. A place in the source is a pointer to
 its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as the text stays.
 A cache by node goes into the record of the node, and not into a table by
-address. The main script, a `load`, an `eval` and the prelude keep their trees.
+address. The main script, a `load` and the prelude keep their trees.
 
 Discourse with its 48 plugins took 1000 MB after the boot with all trees,
 805 MB with no body for the larger defs, and 660 MB with this section, when

@@ -144,7 +144,7 @@ static const char *fx_session_run(FxSession *s, char *buf, size_t len, int line)
   SP_GC_SAVE();
   SP_GC_ROOT(s);
   FxSource *src;
-  const char *err = fx_parse_in("(console)", "(console)", buf, len, line, s->scopes, s->nscopes, 0, &src);
+  const char *err = fx_parse_in("(console)", "(console)", buf, len, line, s->scopes, s->nscopes, 0, NULL, &src);
   if (err) return sp_sprintf("%s (SyntaxError)\n" FX_PROMPT, err);
   const pm_program_node_t *prog = (const pm_program_node_t *)src->root;
   FX_FRAME(top, &prog->locals, L.main, L.object);
