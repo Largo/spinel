@@ -1991,10 +1991,12 @@ SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX];
+#endif
 #ifdef SP_CEXT
 SP_TLS sp_cext_arena_mark sp_catch_cextmark[SP_CATCH_STACK_MAX];
 SP_TLS sp_cext_arena_mark *sp_brk_cextmark;
 #endif
+#ifndef SP_TLS_GROUP
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
 #endif

@@ -17,7 +17,9 @@ const char *sp_exc_cur_msg(void);
 void *sp_exc_cur_obj(void);
 void sp_fiber_reraise(const char *, const char *, void *);
 int sp_cext_handled_push(void *);
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_inflight_cause;
+#endif
 void sp_cext_handled_restore(int);
 int sp_cext_exception_p(sp_RbVal);
 sp_RbVal sp_cext_box_exception(void *);

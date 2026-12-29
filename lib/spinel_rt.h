@@ -12458,10 +12458,10 @@ extern SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX]; /* GC-root watermark at
 extern SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX]; /* walk-path depth at entry (see sp_poly_recur_mark) */
 extern SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX]; /* break scopes at entry: a throw leaves the ones above */
 extern SP_TLS volatile int sp_brk_top;
+extern SP_TLS volatile int sp_catch_top;
+#endif
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_catch_cextmark[SP_CATCH_STACK_MAX]; /* C-ext arena, block and lock at entry (see sp_exc_cextmark) */
-#endif
-extern SP_TLS volatile int sp_catch_top;
 #endif
 /* Guard a catch push, like sp_exc_check_depth: the arm's first store is
    sp_catch_tag[sp_catch_top], so this runs in front of it -- which also makes
@@ -12518,9 +12518,9 @@ extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
 extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
+#endif
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark *sp_brk_cextmark; /* C-ext arena, block and lock at scope entry (see sp_exc_cextmark) */
-#endif
 #endif
 /* sp_brk_seq, sp_brk_stack_init, and sp_brk_throw live in lib/sp_exc.c (lib/sp_exc.h). */
 static SP_O0_INLINE sp_int sp_brk_push(void) {
