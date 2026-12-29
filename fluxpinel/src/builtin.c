@@ -2475,10 +2475,19 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   sp_RbVal out;
   FxMethod *m = NULL;
   if (fx_is_fx_object(recv)) {
-    m = fx_find_method(fx_lookup_class(recv), fx_name_sym(name));
+    FxClass *k = fx_lookup_class(recv);
+    m = fx_find_method(k, fx_name_sym(name));
+    if (!m && (m = fx_direct_on_object(k, fx_name_sym(name), 0))) {
+      if (fx_direct_run(m, NULL, recv, argc, argv, blk, caller != NULL, &out)) return out;
+      m = NULL;
+    }
   } else if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     m = k ? fx_find_smethod(k, fx_name_sym(name)) : NULL;
+    if (!m && k && (m = fx_direct_on_class(k, recv, fx_name_sym(name), 0))) {
+      if (fx_direct_run(m, NULL, recv, argc, argv, blk, caller != NULL, &out)) return out;
+      m = NULL;
+    }
     if (!m && k && k->is_module &&
         (!strcmp(name, "append_features") || !strcmp(name, "prepend_features") || !strcmp(name, "extend_object"))) {
       /* the builtin feature methods are private, and an undef hides them */
@@ -2613,6 +2622,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       fx_load_call(NULL, recv, 1, name, argc, argv, &out))
     return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
+  fx_direct_arity(recv, fx_name_sym(name), argc, 0);
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
   FxClass *rk = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : NULL;

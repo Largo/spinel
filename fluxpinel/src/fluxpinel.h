@@ -30,7 +30,9 @@ struct FxClass;
    method of the name, which an entry carries for its visibility only
    (`private :first` in a reopened Array, `private_class_method :new`). */
 typedef enum { FX_M_DEF, FX_M_READER, FX_M_WRITER, FX_M_FFI, FX_M_ENTRY, FX_M_EXTM, FX_M_PROC, FX_M_BUILTIN,
-               FX_M_UNDEF, FX_M_CEXT } FxMethodKind;
+               FX_M_UNDEF, FX_M_CEXT, FX_M_DIRECT } FxMethodKind;
+/* FX_M_DIRECT: no method of the program, but a builtin one that a call runs directly (cfn: its row in direct.c).
+   The cache of a call node has it, and no table of a class */
 /* FX_M_CEXT: a C function of an extension that a require loaded (cext.c) */
 /* FX_M_EXTM: a method of a class of the kernel, called by name through the
    table of --ext-class (sp_ext_send, host.c) */
@@ -211,6 +213,8 @@ typedef struct FxClass {
   uint32_t new_argcs;
   unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a */
   FxMethod *new_init;               /* the initialize of the program, or NULL */
+  unsigned direct_gen;              /* fx_lookup_gen when direct_where was found (fx_direct_where) */
+  uint16_t direct_where;            /* the kind of its instances for the rows of direct.c */
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
                                        the kind of a subclass of one (fx_queue_kind) */
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
@@ -830,8 +834,14 @@ static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static sp_RbVal fx_thread_box(sp_thread *t);   /* fiber.c */
 static sp_RbVal fx_fiber_box_current(void);
-static int fx_class_fast(const FxClass *k, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out);   /* walk.c */
 static int fx_object_fallback_ok(sp_RbVal recv, const char *name);   /* builtin.c */
+/* direct.c: the builtin methods that a call runs directly */
+static FxMethod *fx_direct_on_object(FxClass *k, sp_sym s, int bare);
+static FxMethod *fx_direct_on_class(FxClass *k, sp_RbVal r, sp_sym s, int bare);
+static int fx_direct_where(FxClass *k);
+static void fx_direct_arity(sp_RbVal r, sp_sym s, int argc, int bare);
+static int fx_direct_run(const FxMethod *m, FxFrame *f, sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, int named,
+                         sp_RbVal *out);
 /* A raise, a throw or a jump landed in the C frame at: the method of fx_lp.in
    is over where its own frame was below that one */
 static inline void fx_load_path_landed(const void *at) {

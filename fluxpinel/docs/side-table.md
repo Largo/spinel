@@ -165,11 +165,18 @@ when only the larger defs were dropped, and 1000 MB before that.
   method of the program that a String, an Array or nil answers with, such
   as `blank?`. A method of `Object` counts only when no builtin method of
   the class has the name (`fx_object_fallback_ok`).
-- **The methods of every object.** `fx_object_fast` answers `class`,
-  `itself`, `instance_of?`, `respond_to?`, `send` and their kin for an
-  object of the program whose class does not define them. The answers of
-  `respond_to?` are kept by (class, name), but not for a class with a
-  `respond_to_missing?`.
+- **The builtin methods of an object, a class and Kernel.** The table of
+  `src/direct.c` names the C function of such a method and the kinds of
+  receivers that it serves. When the class of the receiver has no method
+  and no undef of the name, the record keeps the row in the field of the
+  method (a `FxMethod` of the kind `FX_M_DIRECT`), and a hit calls the C
+  function with no look at the name. `fx_send_v` asks the table for a send,
+  a `&:sym` and a call from C. A function that finds a case it does not
+  know (a wrong count of arguments, an odd argument) answers 0 before it
+  changed anything, and the general path takes the call. The build with
+  `FX_FAST_VERIFY` compares the pure rows with the general path.
+- **`respond_to?`.** The answers are kept by (class, name), but not for a
+  class with a `respond_to_missing?`.
 
 ### 3.1.1 Local variables (`FxSide.local`)
 
