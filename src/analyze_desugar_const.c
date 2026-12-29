@@ -2065,7 +2065,7 @@ int desugar_held_const_get(Compiler *c) {
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, recv)) ||
         nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
-    if (an != 1) continue;
+    if (an != 1 || const_get_of_c_name(c, id)) continue;
     const char *cname = sym_or_str_literal(nt, av[0]);
     if (!cname || cname[0] < 'A' || cname[0] > 'Z' || strstr(cname, "::") || scg_any_privatizes(nt, cname, n0) ||
             is_builtin_toplevel_const(cname)) continue;
