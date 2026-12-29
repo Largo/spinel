@@ -6782,7 +6782,7 @@ static void emit_collect_typed_filter_body(Compiler *c, int block, const int *bb
   /* a range's element is counted again, not read from the parameter, which
      the block may have reassigned (to nil too) */
   else if (range_recv && rk && sp_streq(rk, "Int"))
-    buf_printf(g_pre, "sp_IntArray_push(_t%d, sp_%sArray_get(_t%d, _t%d));\n", tres, k, trecv, ti);
+    buf_printf(g_pre, "sp_IntArray_push(_t%d, sp_range_gather_at(_t%d, _t%d));\n", tres, trecv, ti);
   else if (p0 && !boxed_cell && !splat_bound) {
     if (rk && typed_elem_is_handle(array_kind_ty(rk))) {
       int p0_h = use_shadow ? sh_h : (as_handle || (clv0 && repr_of_slot(c, clv0).handle));

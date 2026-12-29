@@ -14004,9 +14004,13 @@ static int cvb_builtin_takes_for(Compiler *c, const ClsSet *rs, const char *bn, 
 }
 /* ...or a call with a splat, whose count is the run's: the rows' class method, or one only CRuby's table has
    (`Enumerator.product`). A Class value is no instance, so there an instance method of the name does not count */
-static int cvb_splat_takes(Compiler *c, const char *bn, const char *m, int cls_typed) {
+static int cvb_splat_takes(Compiler *c, const ClsSet *rs, const char *bn, const char *m, int cls_typed, int prv) {
   if (cvb_builtin_class_side_reopened(c, bn)) return 0;
-  if (cls_typed) return isalpha((unsigned char)m[0]) && cvb_class_value_cmethod(c, bn, m);
+  /* (a send that may call a private method, `File.__send__(:open, *a)`: only a class method the rows have, no
+     Kernel's of the name) */
+  if (cls_typed) return isalpha((unsigned char)m[0]) && cvb_class_value_cmethod(c, bn, m) && (!prv || builtin_cmethod_known(bn, m));
+  /* (File.read beside File#read, where the class itself may arrive) */
+  if (rs && rs->bc && builtin_cmethod_known(bn, m) && !is_new_name(m) && isalpha((unsigned char)m[0])) return 1;
   return cvb_builtin_takes(bn, m) ||
          (!builtin_cmethod_known(bn, m) && isalpha((unsigned char)m[0]) && cvb_class_value_cmethod(c, bn, m) &&
           (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m)));
@@ -14639,9 +14643,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      arguments; plain pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
   int kwh = nt_argv_kwh(nt, argv, argc);
   /* (a splat, `m.sqrt(*a)`: its count is the run's, so an arm is each builtin's class method of the name, which the
-     constant's call, `Math.sqrt(*a)`, checks as CRuby does. On a Class value not a maker's nor a private one's) */
+     constant's call, `Math.sqrt(*a)`, checks as CRuby does. On a Class value not a maker's) */
   int splat = nt_argv_has_splat(nt, argv, argc);
-  if (splat && (kwh >= 0 || reflect || carg || (cls_typed && (prv || tryc || is_new_name(nm))))) return 0;
+  if (splat && (kwh >= 0 || reflect || carg || (cls_typed && (tryc || is_new_name(nm))))) return 0;
   if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && nt_kwh_spreads(nt, kwh) &&
                     (!cls_typed || reflect || carg || is_new_name(nm))) ||
       (!splat && bop_class_answers(nm, argc, 0))) return 0;
@@ -14691,7 +14695,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        Enumerable's: `x.find { ... }` is Enumerable#find, and an arm of Encoding.find with no name was refused) */
     if (bn && !sp_streq(bn, "Enumerator") && has_blk && argc == 0 && !reflect && !carg && !builtin_cmethod_known(bn, nm) &&
         builtin_instance_method_known("Array", nm)) continue;
-    if (bn && (splat ? cvb_splat_takes(c, bn, nm, cls_typed) :
+    if (bn && (splat ? cvb_splat_takes(c, rs0, bn, nm, cls_typed, prv) :
                reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
                /* (a value typed a Class is no instance: a class method its instances share the name of, as
                   Complex.polar with Complex#polar, is the arm) */
