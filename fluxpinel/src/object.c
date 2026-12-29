@@ -409,6 +409,7 @@ static int fx_builtin_module_has(const FxClass *k, sp_sym name);
    looks for it then (fx_math_self). */
 static int fx_math_mixed;
 static FxClass *fx_meta_of(FxClass *k);
+static FxClass *fx_meta_find(const FxClass *k);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static const FxMethodTable *fx_entry_table(const FxEntry *e);
 static int fx_entry_meta(const FxEntry *e);
@@ -426,7 +427,7 @@ static int fx_record_smethod_defined(const FxClass *k, sp_sym name, int inherit)
     return fx_record_smethod_name(k->record, sp_sym_to_s(name)) && !fx_table_get(&k->smethods, name);
   const FxClass *rk = fx_record_of(k);
   if (!rk || !fx_record_smethod_name(rk->record, sp_sym_to_s(name))) return 0;
-  for (const FxEntry *e = fx_meta_of((FxClass *)k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
+  for (const FxEntry *e = fx_meta_find(k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
     if (e->bare) continue;
     if (fx_table_get(fx_entry_table(e), name)) return 0;
     if (fx_record_smethod_has(e->mod, name)) return 1;
@@ -440,7 +441,7 @@ static SP_NOINLINE int fx_undef_in_slow(const FxClass *k, sp_sym name, int singl
   if (singleton) {
     /* the entries of the singleton class, as fx_find_smethod walks them: an
        undef in a module that a class extends is one of them */
-    for (const FxEntry *e = fx_meta_of((FxClass *)k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
+    for (const FxEntry *e = fx_meta_find(k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
       if (e->bare) continue;
       const FxMethod *m = fx_table_get(fx_entry_table(e), name);
       if (m) return m->kind == FX_M_UNDEF;
@@ -1679,6 +1680,15 @@ static FxClass *fx_meta_of(FxClass *k) {
   return m;
 }
 
+/* The singleton class whose entries a lookup in the class methods of k walks.
+   The singleton class of an object that has no class method of its own answers
+   with that of its superclass: one made for the lookup would stay for good,
+   and the object with it (fx_singleton_pin). */
+static FxClass *fx_meta_find(const FxClass *k) {
+  while (!k->meta && fx_singleton_own(k) && !k->smethods.n && k->super) k = k->super;
+  return fx_meta_of((FxClass *)k);
+}
+
 /* The methods of the entry e: the class methods of M for an entry of the
    singleton class of M, else the instance methods of its class or
    module. */
@@ -2266,7 +2276,7 @@ static FxMethod *fx_find_method(const FxClass *c, sp_sym name) {
    Class and Module are not class methods here, since the builtin ones
    come before those that the program gives to Class, Module or Object. */
 static SP_NOINLINE FxMethod *fx_find_smethod_slow(const FxClass *c, sp_sym name) {
-  for (const FxEntry *e = fx_meta_of((FxClass *)c)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
+  for (const FxEntry *e = fx_meta_find(c)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
     if (e->bare) continue;
     FxMethod *m = fx_table_get(fx_entry_table(e), name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
@@ -2390,7 +2400,7 @@ static int fx_is_a(sp_RbVal v, const FxClass *k) {
      that of a class value has Class or Module after it. The entries
      themselves, so the count of the ancestors has no limit. */
   FxClass *sk = v.tag == SP_TAG_CLASS ? fx_class_value(v) : NULL;
-  const FxClass *of = sk ? fx_meta_of(sk) : fx_lookup_class(v);
+  const FxClass *of = sk ? fx_meta_find(sk) : fx_lookup_class(v);
   if (of == k && !k->chain->bare) return 1;
   /* a class can have tens of modules, and the answer is kept as a lookup is */
   static struct { uint64_t of, k; unsigned gen; int is; } kept[4096];

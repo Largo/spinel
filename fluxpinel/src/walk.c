@@ -3726,7 +3726,7 @@ static sp_RbVal fx_super_missing(sp_RbVal self, const char *name, int argc, sp_R
 /* Whether CRuby has a builtin method of name for a super in f. */
 static int fx_super_has(const FxFrame *f, const char *name) {
   const FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
-  return fx_super_has_builtin(sk ? fx_meta_of((FxClass *)sk) : fx_lookup_class(f->self), f->method, f->entry, f->gen, name);
+  return fx_super_has_builtin(sk ? fx_meta_find(sk) : fx_lookup_class(f->self), f->method, f->entry, f->gen, name);
 }
 
 /* super, and super with no arguments, which passes the parameters. Both
@@ -3820,7 +3820,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
      those of Class or Module */
   FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
   const FxEntry *at = NULL;
-  FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
+  FxMethod *s = fx_find_super(sk ? fx_meta_find(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
   if (s) return fx_invoke_at(s, at, f->self, argc, argv, blk);
   /* an undef at the entry at: no method after it answers, a builtin one
      neither */
@@ -6314,7 +6314,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     if (!m) return NULL;
     const FxEntry *at = NULL;
     FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
-    if (fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, mf->entry, mf->gen, &at)) return "super";
+    if (fx_find_super(sk ? fx_meta_find(sk) : fx_lookup_class(f->self), m, mf->entry, mf->gen, &at)) return "super";
     if (at) return NULL;   /* an undef */
     /* the builtin method of the first name of an alias, as the super does;
        a private one counts too */

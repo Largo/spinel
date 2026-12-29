@@ -3016,7 +3016,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     /* the entry that has m now: a prepend after this does not move the
        super of the Method */
     const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
-    const FxEntry *e = (rk ? fx_meta_of((FxClass *)rk) : fx_lookup_class(r))->chain;
+    const FxEntry *e = (rk ? fx_meta_find(rk) : fx_lookup_class(r))->chain;
     while (e && (e->bare || fx_table_get(fx_entry_table(e), s) != m)) e = fx_entry_up(e);
     ((FxMethodValue *)out->v.p)->at = e;
   }
@@ -3121,7 +3121,7 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
     for (int i = 0; module[i]; i++)
       if (!strcmp(mn, module[i])) return fx_builtin("Module");
   }
-  const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk) : NULL) : fx_lookup_class(mv->recv);
+  const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_find(rk) : NULL) : fx_lookup_class(mv->recv);
   if (start) {
     const FxClass *own = fx_builtin_method_owner(start, mv->name, rk != NULL);
     if (own) return own;
@@ -3143,7 +3143,7 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
 static sp_RbVal fx_method_value_super(const FxMethodValue *mv) {
   const FxClass *owner = fx_method_value_owner(mv);
   const FxClass *rk = !mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
-  const FxClass *c = mv->bm.unbound ? (mv->klass ? mv->klass : owner) : rk ? fx_meta_of((FxClass *)rk) : fx_lookup_class(mv->recv);
+  const FxClass *c = mv->bm.unbound ? (mv->klass ? mv->klass : owner) : rk ? fx_meta_find(rk) : fx_lookup_class(mv->recv);
   const FxEntry *found = NULL;
   const FxMethod *s = mv->m ? fx_find_super(c, mv->m, mv->at, fx_methods_gen, &found) : NULL;
   if (s) {
