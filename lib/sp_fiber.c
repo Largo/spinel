@@ -1381,7 +1381,8 @@ static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span
    thread's fiber, then fires it (sp_fiber_fire_inject_if_pending) when that
    thread next runs -- in its own context, so its ensure blocks unwind on its own
    stack. sp_fiber_raise_kill_self raises the kill signal in the running fiber
-   (a thread killing itself).
+   (a Fiber killing itself), sp_fiber_raise_kill_thread the one that ends the
+   whole thread.
    A thread raise is inject==3, NOT 1: the trampoline must not consume it at
    body entry. A Thread#raise that lands before the body has run (the target
    was picked up but not yet started) would otherwise raise ahead of the body's
@@ -1564,6 +1565,10 @@ void sp_fiber_fire_inject_at_check(void){sp_fiber_fire_inject_at(0);}
 /* Lock-free peek for the scheduler's pre-park checks (sp_sched_block etc.). */
 int sp_fiber_inject_pending(sp_Fiber*f){return SP_INJECT_PEEK(f)!=0;}
 SP_NORETURN void sp_fiber_raise_kill_self(void){sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));}
+/* A thread that kills itself (Thread.exit, Thread.current.kill), maybe from
+   inside a Fiber it resumed: aimed at the thread's own fiber, as a kill from
+   another thread is, so each fiber on the way passes it on up. */
+SP_NORETURN void sp_fiber_raise_kill_thread(void){sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));}
 /* A fiber that just terminated cannot release its own stack while still running
    on it; park it in this TLS slot across the final sp_ctx_swap and reclaim it
    immediately at every context-switch landing site (sp_fiber_trampoline,
