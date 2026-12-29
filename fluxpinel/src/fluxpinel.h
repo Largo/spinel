@@ -80,7 +80,8 @@ typedef struct {
   int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
   unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
-  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
+  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id of
+                                 the kernel for a builtin module that it opens again, else 0 */
   int argc;                   /* FX_M_EXTM: the arity of the row of the table; FX_M_CEXT: the arity that
                                  rb_define_method gave (-1 argc and argv, -2 an Array) */
   void *cfn;                  /* FX_M_CEXT: the C function */
@@ -123,15 +124,30 @@ typedef struct {
   sp_sym name;
   sp_RbVal value;         /* marked by the globals hook */
   const char *autoload;   /* the file that defines it, until a read loads it */
-  int loading;            /* the file runs now: the constant is not defined yet */
-  sp_thread *loader;      /* the thread whose read runs the file, until the file ends */
-  int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
-                             and stays marked once its file defines it */
+  struct FxLoading *loading;   /* while the file of the autoload runs, else NULL */
   const uint8_t *at;      /* the start of the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
-  int priv;               /* private_constant */
-  int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
+  uint8_t internal;       /* preloaded runtime constant: loads without Ruby Kernel#require,
+                             and stays marked once its file defines it */
+  uint8_t priv;           /* private_constant */
+  uint8_t provided;       /* the feature was provided when the autoload was set: a module of the name is a new one */
 } FxConst;
+
+/* An autoload whose file runs. The loading fiber holds lock, and reads the
+   constant that the file defines here; for another thread the autoload is
+   still pending until the file has run. */
+typedef struct FxLoading {
+  struct FxLoading *next;
+  struct FxClass *of;         /* the class or module of the constant */
+  sp_mutex *lock;
+  unsigned long long fiber;   /* the loading one (fx_load_mine) */
+  const char *path;           /* the autoload's path, for the loading fiber */
+  char *real;                 /* the file that its require found, NULL until then */
+  uint8_t defined;
+  uint8_t again;              /* autoload was called again with the path: none for autoload? */
+  uint8_t copied;             /* a dup or clone copied this loading entry */
+  FxConst c;
+} FxLoading;
 
 /* One place in the ancestors of a class or a module. The entries of a
    class are a list: the class, the modules that it prepends, the class
@@ -200,7 +216,7 @@ typedef struct FxClass {
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
                                        anonymous module gave it the name */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
-  const char *mask_key;             /* a class of the program's key of a
+  char mask_key[24];                /* a class of the program's key of a
                                        Thread.handle_interrupt mask (fx_class_key) */
   const char **old_names;           /* the names it had before name, which an exception
                                        built under one carries (fx_class_named_any) */
@@ -217,6 +233,8 @@ typedef struct FxClass {
                                        sp_ext_record (host.c), with members and nmembers
                                        above. record stays 0: an object of it is no
                                        FxObject, and new is the kernel's */
+  int kernel_box;                   /* the id that boxes an instance of a class of the kernel under Array, Hash,
+                                       String, Range or Time; 0 until one is seen (fx_hook_bsub_cls) */
   int native;                       /* a native class of a package (native_struct) or its
                                        subclass: an instance is a C struct of the package,
                                        not a FxObject, and keeps its ivars in sp_bivar */
@@ -264,6 +282,56 @@ typedef struct {
    Marshal pass it over. */
 #define FX_IVAR_GONE 1
 static inline int fx_ivar_gone(sp_RbVal v) { return v.tag == SP_TAG_NIL && v.cls_id == FX_IVAR_GONE; }
+
+/* a separator of the segments of a path: "\" too on Windows */
+#ifdef _WIN32
+#define FX_IS_DIR_SEP(c) ((c) == '/' || (c) == '\\')
+#else
+#define FX_IS_DIR_SEP(c) ((c) == '/')
+#endif
+
+/* The length of the root of an absolute path: 1 for "/"; 0 for a relative
+   path. On Windows, the roots of the runtime's File.expand_path (a
+   drive's "C:/", a share's "//server/share/", see sp_file_path_root_len),
+   and 1 for "\" too (the root of the current drive). */
+static inline size_t fx_path_root_len(const char *p) {
+#ifdef _WIN32
+  size_t n = sp_file_path_root_len(p);
+  return n ? n : p[0] == '\\';
+#else
+  return p[0] == '/';
+#endif
+}
+#define fx_path_abs(p) (fx_path_root_len(p) > 0)
+/* The length of a root (rl, from fx_path_root_len) as a path that is only
+   the root spells it: "//server/share" with no separator after it, as
+   File.expand_path does. */
+static inline size_t fx_path_root_shown(const char *p, size_t rl) {
+#ifdef _WIN32
+  return sp_file_path_root_shown(p, rl);
+#else
+  (void)p;
+  return rl;
+#endif
+}
+
+/* "./x" or "../x": a path from the working directory, which a require
+   does not look for in $LOAD_PATH. ".\x" and "..\x" too on Windows, as in
+   CRuby. */
+static inline int fx_path_explicit_rel(const char *p) {
+  return p[0] == '.' && (FX_IS_DIR_SEP(p[1]) || (p[1] == '.' && FX_IS_DIR_SEP(p[2])));
+}
+
+/* The separator of a list of paths (RUBYLIB, GEM_PATH, PATH and the lists
+   of the build): File::PATH_SEPARATOR, ";" on Windows, where ":" is in a
+   drive path. */
+#ifdef _WIN32
+#define FX_PATH_SEP ';'
+#define FX_PATH_SEP_S ";"
+#else
+#define FX_PATH_SEP ':'
+#define FX_PATH_SEP_S ":"
+#endif
 
 struct FxFrame;
 
@@ -324,6 +392,8 @@ typedef struct FxFrameStack {
   FxCextFrame *cext;              /* the innermost C function of an extension that runs */
   uint8_t own;                    /* fiber is a Fiber of the collector, and the stack goes with it (fx_fs_drop) */
   struct FxFrameStack *next_free;
+  int mm_why;                     /* the current fiber's last miss (FX_MISS_*) */
+  int asking;                     /* a to_path of $LOAD_PATH runs (fx_load_path_as) */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -466,11 +536,12 @@ typedef struct {
                                 the tree stays (fx_ran_drop) */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
+  sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
+  unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
                                 while $LOADED_FEATURES names its real path (fx_source_held).
                                 3: a library CRuby has before the program, loaded while the list
                                 was frozen. A file that raised is not loaded. */
-  sp_thread *loader;         /* the thread that runs the file while loaded is 1 */
   struct {                   /* the refinements that `using` made active in this
                                 file, newest last: a call at a byte in
                                 [from, to) sees r */
@@ -549,6 +620,7 @@ typedef struct {
       sp_sym id;        /* a Symbol of the source, once known is set */
       uint8_t known;
     } symbol;
+    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
   };
 } FxSide;
 
@@ -618,8 +690,6 @@ typedef struct {
                             that a later definition replaced, as a call of it
                             can still run; marked by the mark hook */
   int nprocs, procs_cap;
-  int mm_why;            /* why the call of the running method_missing hook
-                            missed (FX_MISS_*), for a super from the hook */
   int nusing;            /* the refinements active in all files: zero means no
                             call looks for one */
   uint64_t *undefs;      /* a bit for each name that an undef entry of a table has (fx_undef_mark):
@@ -638,6 +708,24 @@ static inline sp_RbVal fx_box_str_frozen(const char *s) {
   if (v.tag == SP_TAG_OBJ && v.v.p) sp_String_freeze((sp_String *)v.v.p);
   return v;
 }
+
+/* $LOAD_PATH as the program has it, with the state that tells whether it and
+   the list of the runtime can differ (global.c). key is own, or an address
+   that no value has until the program reads the variable. */
+typedef struct { const void *data; sp_int len; int32_t frozen; } FxListShape;
+static struct {
+  const void *key;
+  sp_PolyArray *own;
+  sp_PolyArray *from;             /* the entries of the two as they were last brought */
+  sp_StrArray *seen;              /* together, own's and the runtime's, */
+  FxListShape own_was, raw_was;   /* and the shapes */
+  char touched;                   /* the program has used own since */
+  char stale;                     /* compiled code has run since */
+  char loose;                     /* an Enumerator that can change own was made */
+  const FxFrameStack *in;         /* a method that changes own as its block runs */
+  const char *in_at;              /* (its thread or fiber, and its C frame), or NULL */
+} fx_lp = { .key = &fx_lp };
+static SP_COLD SP_NOINLINE void fx_load_path_touch(void);
 
 /* The bytes of a String into an Array of Strings. The Array of the runtime
    takes the handle of a String, so the bytes get their handle first. The
@@ -665,13 +753,11 @@ static void fx_park_save(FxPark *p) {
   p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
   p->vcall = L.vcall;
-  p->mm_why = L.mm_why;
 }
 static void fx_park_restore(const FxPark *p) {
   fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
   L.vcall = p->vcall;
-  L.mm_why = p->mm_why;
 }
 
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
@@ -740,6 +826,11 @@ static sp_RbVal fx_thread_box(sp_thread *t);   /* fiber.c */
 static sp_RbVal fx_fiber_box_current(void);
 static int fx_class_fast(const FxClass *k, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out);   /* walk.c */
 static int fx_object_fallback_ok(sp_RbVal recv, const char *name);   /* builtin.c */
+/* A raise, a throw or a jump landed in the C frame at: the method of fx_lp.in
+   is over where its own frame was below that one */
+static inline void fx_load_path_landed(const void *at) {
+  if (SP_UNLIKELY(fx_lp.in != NULL) && fx_lp.in == fx_fs() && fx_lp.in_at < (const char *)at) fx_lp.in = NULL;
+}
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static FxSource *fx_source_at(const uint8_t *at);
 static int fx_line_at(const uint8_t *at);
@@ -831,6 +922,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   if (SP_UNLIKELY(fx_tp_on)) fx_tp_landed(&_fx_landed, &_fx_landed_obj);             \
   fx_fs()->depth = (d);                                                              \
+  fx_load_path_landed(__builtin_frame_address(0));                                   \
   L.kwhash = NULL
 
 /* An entry into the walker from the runtime or the kernel: stmt runs
@@ -865,6 +957,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   } while (0)
 /* time.c: whether v responds to name, private methods too */
 static int fx_responds(sp_RbVal v, const char *name);
+/* object.c: the operator that the script gives a class of the kernel */
+static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);
 /* iter.c: Method values */
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);
@@ -941,6 +1035,7 @@ static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
 static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_blockless_name(const char *name);
 static void fx_exc_from_object(int argc, sp_RbVal *argv);   /* exc.c */
+static int fx_enum_over(sp_RbVal r, const char *name, sp_RbVal *out);   /* iter.c */
 static void fx_recv_size_attach(sp_Enumerator *e);
 static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -971,6 +1066,7 @@ static int fx_process_status_core(sp_RbVal r, const char *name, int argc, sp_RbV
 
 /* file.c */
 static sp_RbVal fx_kernel_open(int argc, sp_RbVal *argv, const FxBlock *blk);
+static const char *fx_path_arg(sp_RbVal v);
 static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_file_responds(sp_RbVal r, const char *name);
@@ -1000,6 +1096,11 @@ static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name);
 /* random.c */
 static int fx_random_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_random_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all);
+static int fx_responds_to_conv(sp_RbVal v, const char *name);
+static const char *fx_default_to_s(int cls_id, void *p);
+static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal));
+static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_past_private);
 static int fx_random_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* ostruct.c */
@@ -1134,6 +1235,7 @@ static int fx_object_no_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
+static int fx_time_eq_cmp(sp_RbVal r, sp_RbVal v, FxMethod *m);
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static int fx_enum_helpers_builtin(void);
@@ -1144,13 +1246,60 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
+/* The libraries and the build kit. The Makefile names their paths
+   (FX_PACKAGES_DIR, FX_BUILTINS_DIR, FX_LIB_DIR, FX_KIT_CONF); a build in
+   a spinel checkout also names the checkout, FX_ROOT, and the path of the
+   binary in it, FX_ROOT_EXE. A binary that moved with the files of its
+   checkout (a copy, or an archive unpacked on another machine) reads the
+   files of the tree it is in: each of the four paths is then the path
+   under that tree when the file is there, else the path of the Makefile
+   (fx_relocated, load.c). */
+#if defined(FX_ROOT) && !defined(FX_EMBED)
+#define FX_RELOCATABLE 1
+static const char *fx_moved_root(void);
+static const char *fx_relocated(const char *path);
+static const char fx_packages_dir_built[] = FX_PACKAGES_DIR, fx_builtins_dir_built[] = FX_BUILTINS_DIR,
+                  fx_lib_dir_built[] = FX_LIB_DIR;
+#undef FX_PACKAGES_DIR
+#undef FX_BUILTINS_DIR
+#undef FX_LIB_DIR
+#define FX_PACKAGES_DIR fx_relocated(fx_packages_dir_built)
+#define FX_BUILTINS_DIR fx_relocated(fx_builtins_dir_built)
+#define FX_LIB_DIR fx_relocated(fx_lib_dir_built)
+#ifdef FX_KIT_CONF
+static const char fx_kit_conf_built[] = FX_KIT_CONF;
+#undef FX_KIT_CONF
+#define FX_KIT_CONF fx_relocated(fx_kit_conf_built)
+#endif
+#endif
+/* dir followed by rel ("/thread_group.rb"): a path made once with malloc and
+   kept, so nothing the collector owns is held while more are made (a String
+   of sp_sprintf, freed by a collection between two comparisons). dir is
+   FX_LIB_DIR or another: kept for good (a literal, or fx_relocated's). */
+#include <pthread.h>
+static const char *fx_dir_path(const char *dir, const char *rel) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static struct { const char *dir, *rel; char *path; } memo[64];
+  static int n;
+  pthread_mutex_lock(&lock);
+  for (int i = 0; i < n; i++)
+    if (!strcmp(memo[i].dir, dir) && !strcmp(memo[i].rel, rel)) { char *p = memo[i].path; pthread_mutex_unlock(&lock); return p; }
+  size_t len = strlen(dir) + strlen(rel) + 1;
+  char *p = malloc(len);
+  if (!p) { fprintf(stderr, "fluxpinel: out of memory\n"); exit(1); }
+  snprintf(p, len, "%s%s", dir, rel);
+  if (n < 64) { memo[n].dir = dir; memo[n].rel = rel; memo[n].path = p; n++; }
+  pthread_mutex_unlock(&lock);
+  return p;
+}
 static void fx_autoload_ran(const char *path);
+static int fx_autoload_running_here(const FxLoading *p, const char *path);
+static int fx_autoload_same(const FxLoading *p, const char *path);
 static int fx_autoload_provided(const char *path);
-static int fx_loaded_wait(int (*held)(const char *), const char *path);
-static int fx_running_elsewhere(void);
 static void fx_feats_mark(void);
 static int fx_lib_in(const char *name, const char *const *list);
 static int fx_feature_in_path(const char *path);
+static int fx_autoload_provided_quiet(const char *path);
 /* The features of --enable and --disable (fx_options of main.c), as ruby
    names them: gems is on unless --disable-gems (then RbConfig and Gem are
    not defined before the program, and a require of rbconfig or rubygems
@@ -1188,6 +1337,8 @@ static FxClass *fx_class_value(sp_RbVal v);
 static sp_RbVal fx_class_box(const FxClass *c);
 static sp_RbVal fx_loop_enum(sp_RbVal recv);   /* walk.c */
 static FxMethod *fx_find_method(const FxClass *c, sp_sym name);
+static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
+static FxMethod *fx_output_method(sp_RbVal so, const char *name);
 static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name);
 static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                   const char *name);

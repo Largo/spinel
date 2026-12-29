@@ -165,7 +165,10 @@ static void fx_fcntl_consts(FxClass *c) {
   static const struct { const char *name; sp_int v; } k[] = {
     { "F_DUPFD", F_DUPFD }, { "F_GETFD", F_GETFD }, { "F_SETFD", F_SETFD }, { "F_GETFL", F_GETFL },
     { "F_SETFL", F_SETFL }, { "F_GETLK", F_GETLK }, { "F_SETLK", F_SETLK }, { "F_SETLKW", F_SETLKW },
-    { "FD_CLOEXEC", FD_CLOEXEC }, { "F_RDLCK", F_RDLCK }, { "F_WRLCK", F_WRLCK }, { "F_UNLCK", F_UNLCK },
+    { "FD_CLOEXEC", FD_CLOEXEC },
+#ifdef F_RDLCK   /* not in the fcntl.h of the Windows shim */
+    { "F_RDLCK", F_RDLCK }, { "F_WRLCK", F_WRLCK }, { "F_UNLCK", F_UNLCK },
+#endif
 #ifdef F_DUPFD_CLOEXEC
     { "F_DUPFD_CLOEXEC", F_DUPFD_CLOEXEC },
 #endif
@@ -469,6 +472,7 @@ static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
     int done[3] = { 0, 0, 0 };
     fx_child_check(opts);
     for (int i = 0; i < 3; i++) sp_PolyArray_push(a, sp_box_int(-1));
+    sp_command_ask();
     for (int i = 0; i < 3; i++) fx_spawn_slot(opts, a, i, owned, done);
     sp_RbVal v = fx_opt_get(opts, "pgroup");
     sp_PolyArray_push(a, v.tag == SP_TAG_BOOL && v.v.i ? sp_box_int(1) : v.tag == SP_TAG_INT ? v : sp_box_nil());
@@ -669,6 +673,7 @@ static sp_int fx_fork_pid(void) {
   int pid;
   FX_UNLOCKED(pid = sp_sched_fork());
   if (pid < 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
+  if (pid == 0) fx_load_forked();
   return pid;
 }
 

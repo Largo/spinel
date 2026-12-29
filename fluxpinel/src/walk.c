@@ -87,7 +87,12 @@ static int fx_line_at(const uint8_t *at) {
   return pm_newline_list_line_column(&p->newline_list, at, p->start_line).line;
 }
 static int fx_line(const pm_node_t *n) {
-  return fx_line_at(n->location.start);
+  const uint8_t *at = n->location.start;
+  if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
+    const pm_call_node_t *c = (const pm_call_node_t *)n;
+    if (c->message_loc.start) at = c->message_loc.start;
+  }
+  return fx_line_at(at);
 }
 
 static void fx_unsupported(const pm_node_t *n, const char *what) {
@@ -1498,12 +1503,13 @@ static sp_RbVal fx_yield_plain(const FxBlock *b, int argc, const sp_RbVal *argv,
 /* $~ in a block is the registers of the scope it was written in: a block
    that a method with a frame of its own yields to runs in the registers of
    the frame it was made in, and leaves its matches there. */
+static int fx_re_block_touches(const pm_node_t *n);
 static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                               const FxEntry *at, unsigned gen) {
   /* (a Symbol block, &:sym or Symbol#to_proc, has no node and no home of its
      own: its call runs in the registers of the method that calls it) */
-  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
+  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node || !fx_re_block_touches(b->node)) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
   sp_re_frame lf;
   sp_re_lex_enter(&lf, b->re_home);
   sp_RbVal v = fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
@@ -1783,11 +1789,14 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 /* Calls a block as a compiled instance_eval or instance_exec of *r does:
    self is *r, and the definee is that of fx_eval_block (a def defines a
    singleton method of an object, and a class method of a class or a
-   module). mblk goes to the block parameter of b. */
-static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int argc, sp_RbVal *argv, const FxBlock *mblk) {
+   module). mod is set for a compiled class_eval, module_eval, class_exec
+   or module_exec (sp_ie_bind_class): a def is then an instance method of
+   the class. mblk goes to the block parameter of b. */
+static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int mod, int argc, sp_RbVal *argv,
+                                  const FxBlock *mblk) {
   FxClass *k = fx_class_value(*r);
   FxClass *definee = k ? k : fx_class_of(*r);
-  int sdefs = k ? 4 : 3;
+  int sdefs = mod && k ? 0 : k ? 4 : 3;
   if (k && k->attached) {
     definee = k->attached;
     sdefs = 1;
@@ -1868,11 +1877,11 @@ static FxProc *fx_proc_dup(FxProc *src) {
    of the caller (blk, or NULL for none). A jump that the call leaves
    pending goes to *ctl. */
 static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, const sp_RbVal *self,
-                                FxCtl *ctl) {
+                                int mod, FxCtl *ctl) {
   L.kwhash = kw == 2 && argc > 0 && fx_is_hash(argv[argc - 1]) ? argv[argc - 1].v.p : NULL;
   /* self: the receiver of a compiled instance_eval or instance_exec, or
      NULL */
-  sp_RbVal r = self ? fx_yield_instance(&p->b, self, argc, argv, blk) : fx_yield_xb(&p->b, argc, argv, blk);
+  sp_RbVal r = self ? fx_yield_instance(&p->b, self, mod, argc, argv, blk) : fx_yield_xb(&p->b, argc, argv, blk);
   *ctl = L.ctl;
   L.ctl = FX_CTL_NONE;
   return r;
@@ -1904,6 +1913,8 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   /* the self that a compiled instance_eval bound (sp_ie_bind): taken
      first, before anything enters another Proc */
   const int bound = sp_ie_rself_bound();
+  /* (set when the binding is that of a compiled class_eval) */
+  const int mod = sp_ie_class_take();
   sp_RbVal iself = sp_ie_rself(sp_box_nil());
   SP_GC_ROOT_RBVAL(iself);  const int kw = _sp_proc_kwpos;
   _sp_proc_kwpos = 0;
@@ -1944,7 +1955,7 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;
-  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, bound ? &iself : NULL, &ctl));
+  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, bound ? &iself : NULL, mod, &ctl));
   if (ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
   if (ctl != FX_CTL_NONE) sp_raise_cls("LocalJumpError", "break from proc-closure");
   sp_proc_ret_set(r);
@@ -2033,7 +2044,7 @@ static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *li
      for it. A to_proc of the program is called; a value with none is a
      TypeError, as is a to_proc that answers no Proc. A Hash's to_proc
      is the lambda of fx_hash_core. */
-  if (fx_find_method(fx_lookup_class(v), fx_name_sym("to_proc")) || fx_is_hash(v)) {
+  if (fx_find_hook(v, "to_proc") || fx_is_hash(v)) {
     sp_RbVal pv = fx_send(v, "to_proc", 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
     pv = fx_proc_in(pv);
@@ -3803,7 +3814,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   sp_RbVal out;
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
-  if (!strcmp(name, "method_missing")) fx_super_of_hook(f->self, argc, argv, L.mm_why);
+  if (!strcmp(name, "method_missing")) fx_super_of_hook(f->self, argc, argv, fx_fs()->mm_why);
   /* an instance of BasicObject with no builtin method of the name above:
      the defaults of Object are not its own */
   if (fx_is_fx_object(f->self) && !fx_is_a(f->self, L.object) && !fx_super_has(f, name))
@@ -3832,6 +3843,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (fx_load_call(n, f->self, 1, name, argc, argv, &out)) return out;
   }
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
+  /* The default Class and Module hooks return nil, including with a block. */
+  if (sk && argc == 1 && (fx_class_hook_name(sk, name) || !strcmp(name, "singleton_method_added")))
+    return sp_box_nil();
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
   if (fx_is_fx_object(f->self)) {
@@ -3937,12 +3951,6 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       fx_send(f->self, "initialize_copy", 1, argv);
     return f->self;
   }
-  /* the hooks of Class and Module do nothing by default: a super from the
-     hook of the program answers nil. inherited is a hook of Class, which
-     a module does not have. */
-  if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      (fx_class_hook_name(fx_class_value(f->self), name) || !strcmp(name, "singleton_method_added")))
-    return sp_box_nil();
   /* the hooks of BasicObject for a singleton method do the same on any
      receiver, but from a method that the program gives to BasicObject
      itself: no hook is after that one */
@@ -5070,12 +5078,15 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *n, const pm_node_t *pa
   FxClass *k = NULL;
   /* an autoload constant loads its file first, so that the body reopens
      the class of the file */
-  const FxConst *pre = fx_const_own(scope, name);
-  const int autoloads = pre && pre->autoload && !pre->loading && !pre->provided &&
-                        (!fx_autoload_provided(pre->autoload) || fx_autoloaded_has(pre->autoload));
+  const FxConst *pre = is_module && !fx_fill ? fx_const_own(scope, name) : NULL;
+  int autoloads = pre && pre->autoload && !pre->loading && !pre->provided;
+  if (autoloads && fx_autoload_provided(pre->autoload)) {
+    pre = fx_const_own(scope, name);
+    autoloads = pre && pre->autoload && fx_autoloaded_has(pre->autoload);
+  }
   FxConst *own = fx_const_find(scope, name, 1);
   /* a module whose autoload file defines no such constant is no new one, as in CRuby (a class is) */
-  if (autoloads && !own && is_module && !fx_fill)
+  if (autoloads && !own)
     sp_raise_cls("NameError", sp_sprintf("uninitialized constant %s%s%s", scope == L.object ? "" : scope->name,
                                          scope == L.object ? "" : "::", cname));
   if (own) {
@@ -5129,7 +5140,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *n, const pm_node_t *pa
   cf.body = body;
   fx_frame_tag(&cf, k->is_module ? FX_TR_MODULE : FX_TR_CLASS, NULL, cname, body, 0, 0);
   if (SP_UNLIKELY(fx_tp_on)) return fx_tp_eval(&cf, n, body, FX_TP_CLASS, FX_TP_END);
-  return fx_eval(&cf, body);
+  sp_re_frame rf;   /* ($~ of a body is its own, and that of the blocks in it) */
+  sp_re_frame_push_fresh(&rf);
+  sp_RbVal v = fx_eval(&cf, body);
+  sp_re_frame_pop(&rf);
+  return v;
 }
 
 /* The singleton class of k as the scope of a body: `class << k`, an
@@ -5161,7 +5176,11 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
     sf.definee = k;
     sf.singleton_defs = 1;
     fx_frame_tag(&sf, FX_TR_SCLASS, NULL, NULL, n->body, 0, 0);
-    return fx_eval(&sf, n->body);
+    sp_re_frame rf;   /* ($~ of a body is its own, and that of the blocks in it) */
+    sp_re_frame_push_fresh(&rf);
+    sp_RbVal v = fx_eval(&sf, n->body);
+    sp_re_frame_pop(&rf);
+    return v;
   }
   /* class << obj: the body runs in the singleton class of the object, and
      its defs are the methods of that class */
@@ -5178,7 +5197,11 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
   FX_FRAME(of, &n->locals, fx_class_box(k), k);
   of.nest = fx_nest(k, fx_frame_nest(f));
   fx_frame_tag(&of, FX_TR_SCLASS, NULL, NULL, n->body, 0, 0);
-  return fx_eval(&of, n->body);
+  sp_re_frame rf;   /* ($~ of a body is its own, and that of the blocks in it) */
+  sp_re_frame_push_fresh(&rf);
+  sp_RbVal v = fx_eval(&of, n->body);
+  sp_re_frame_pop(&rf);
+  return v;
 }
 
 /* The last value of a read of a constant, by the id of its node, for the
@@ -6012,6 +6035,7 @@ static sp_RbVal fx_catch(int argc, sp_RbVal *argv, const FxBlock *blk) {
   sp_catch_top = top;
   sp_brk_top = brk_top;
   fx_fs()->depth = depth;
+  fx_load_path_landed(__builtin_frame_address(0));
   L.ctl = FX_CTL_NONE;
   L.kwhash = NULL;
   return sp_catch_val[top];
@@ -6226,7 +6250,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     /* a call with a receiver, self.x too, asks for a public method, as CRuby */
     int hit;
     if (fx_defined_basic(r, name, 0, &hit)) return hit ? "method" : NULL;
-    return sp_poly_truthy(fx_respond_to(r, name, sp_box_bool(0))) ? "method" : NULL;
+    return sp_poly_truthy(fx_respond_to_as(r, name, sp_box_bool(0), 0)) ? "method" : NULL;
   }
   case PM_YIELD_NODE:
     return f->block ? "yield" : NULL;

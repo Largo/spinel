@@ -107,6 +107,7 @@ typedef struct {
   unsigned char *mod;     /* per class: a module some class includes */
   int round;
   int changed;
+  int leaf;               /* new_sets_ivar: the class whose instance is made */
   int all_ivars_nil;      /* an instance_variable_set the program makes */
   ANameHash dyn;          /* method names a send or a method(:m) reaches: a set,
                              asked once per method of the program */
@@ -219,6 +220,11 @@ static int nf_written_before(NF *f, int rd, ElabVar kind, const char *name) {
 /* The user method call node id reaches (cplan_user_fresh), asked once: the
    plan reads the settled types and tables, which the rounds do not change */
 static int nf_plan(NF *f, int id, int *owner, int *dispatch) {
+  if (!f->pl_mi) {   /* (new_sets_ivar, ahead of the settled types: super and self's methods, by name) */
+    const char *nm = nt_str(f->nt, id, "name");
+    if (nt_is_super_kind(nt_kind(f->nt, id))) return cplan_super_target(f->c, id, comp_scope_of(f->c, id), NULL);
+    return nm ? call_target(f->c, id, f->leaf, nm, 0, NULL) : -1;
+  }
   if (f->pl_mi[id] == -2) {
     const CallPlan p = cplan_user_fresh(f->c, id);
     f->pl_mi[id] = p.dispatch == CP_REFUSE ? -1 : p.mi;
@@ -251,12 +257,14 @@ static int nf_ivar_def_list(NF *f, int st, const char *ivn, int mi, int depth) {
 /* A raise ends no path normally: it writes every ivar. Only raise and fail
    (a throw is caught by the method's caller, which goes on), and only the
    Kernel's: an_call_raises knows a program's own `raise` returns. */
-static int nf_raises(Compiler *c, int n) {
+static int nf_raises(NF *f, int n) {
+  Compiler *c = f->c;
   const NodeTable *nt = c->nt;
   n = nt_paren_single(nt, n);
   if (n >= 0 && nt_kind(nt, n) == NK_StatementsNode) {
     int bn = 0; const int *b = nt_arr(nt, n, "body", &bn);
-    return bn > 0 && nf_raises(c, b[bn - 1]);
+    /* (`return if quiet; raise`: a path ends in the return) */
+    return bn > 0 && vp_first_exit(nt, n, f->rj) < 0 && nf_raises(f, b[bn - 1]);
   }
   return n >= 0 && an_call_raises(c, n);
 }
@@ -268,16 +276,24 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   if (n < 0 || depth > 8) return 0;
+  /* (a return in what runs ahead of the arms or the call, `if (return if quiet; true)`, leaves before any write) */
+  static const char *const ahead[] = { "predicate", "receiver", "arguments" };
+  for (int i = 0; i < 3; i++) {
+    int a = nt_ref(nt, n, ahead[i]);
+    if (a >= 0 && vp_first_exit(nt, a, f->rj) >= 0) return 0;
+  }
   switch (nt_kind(nt, n)) {
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: {
     const char *wn = nt_str(nt, n, "name");
-    if (wn && sp_streq(wn, ivn)) return 1;
+    /* (`@v = (return if quiet; 1)` may leave before its store) */
+    if (wn && sp_streq(wn, ivn) && vp_first_exit(nt, nt_ref(nt, n, "value"), f->rj) < 0) return 1;
     return nf_ivar_def(f, nt_ref(nt, n, "value"), ivn, mi, depth);
   }
   case NK_LocalVariableWriteNode:
     return nf_ivar_def(f, nt_ref(nt, n, "value"), ivn, mi, depth);
   case NK_MultiWriteNode: {
     int ln = 0; const int *l = nt_arr(nt, n, "lefts", &ln);
+    if (vp_first_exit(nt, nt_ref(nt, n, "value"), f->rj) >= 0) return 0;
     for (int i = 0; i < ln; i++) {
       const char *wn = nt_kind(nt, l[i]) == NK_InstanceVariableTargetNode ? nt_str(nt, l[i], "name") : NULL;
       if (wn && sp_streq(wn, ivn)) return 1;
@@ -290,7 +306,13 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
   case NK_BeginNode: {
     int en = nt_ref(nt, n, "ensure_clause");
     if (en >= 0 && nf_ivar_def_list(f, nt_ref(nt, en, "statements"), ivn, mi, depth)) return 1;
-    if (nt_ref(nt, n, "rescue_clause") >= 0) return 0;
+    /* (a rescued error may come before the body's write: each clause writes it too, or raises) */
+    for (int r = nt_ref(nt, n, "rescue_clause"); r >= 0; r = nt_ref(nt, r, "subsequent")) {
+      int xn = 0; const int *xs = nt_arr(nt, r, "exceptions", &xn);
+      for (int i = 0; i < xn; i++) if (vp_first_exit(nt, xs[i], f->rj) >= 0) return 0;
+      int rs = nt_ref(nt, r, "statements");
+      if (!nf_raises(f, rs) && !nf_ivar_def_list(f, rs, ivn, mi, depth)) return 0;
+    }
     return nf_ivar_def_list(f, nt_ref(nt, n, "statements"), ivn, mi, depth);
   }
   case NK_IfNode: case NK_UnlessNode: {
@@ -298,16 +320,18 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
     int st = nt_ref(nt, n, "statements");
     int els = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
     if (st < 0 || els < 0) return 0;
-    return (nf_raises(c, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
-           (nf_raises(c, els) || nf_ivar_def(f, els, ivn, mi, depth));
+    return (nf_raises(f, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
+           (nf_raises(f, els) || nf_ivar_def(f, els, ivn, mi, depth));
   }
   case NK_CaseNode: {
     int els = nt_ref(nt, n, "else_clause");
-    if (els < 0 || !(nf_raises(c, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
+    if (els < 0 || !(nf_raises(f, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
     int wn = 0; const int *w = nt_arr(nt, n, "conditions", &wn);
     for (int i = 0; i < wn; i++) {
+      int cn = 0; const int *cs = nt_arr(nt, w[i], "conditions", &cn);
+      for (int j = 0; j < cn; j++) if (vp_first_exit(nt, cs[j], f->rj) >= 0) return 0;
       int ws = nt_ref(nt, w[i], "statements");
-      if (!nf_raises(c, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
+      if (!nf_raises(f, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
     }
     return 1;
   }
@@ -343,6 +367,15 @@ static int nf_init_sets(NF *f, int k, const char *ivn) {
   for (int i = 0; i < n; i++)
     if (f->c->scopes[ms[i]].body < 0 || !nf_ivar_def_list(f, f->c->scopes[ms[i]].body, ivn, ms[i], 0)) return 0;
   return n > 0;
+}
+
+/* See analyze_internal.h. */
+int new_sets_ivar(Compiler *c, int k, const char *ivn) {
+  NF f;
+  memset(&f, 0, sizeof f);
+  f.c = c; f.nt = c->nt; f.rj = elab_return_jumps(c); f.leaf = k;
+  int mi = call_target(c, -1, k, "initialize", 0, NULL);
+  return mi >= 0 && c->scopes[mi].body >= 0 && nf_ivar_def_list(&f, c->scopes[mi].body, ivn, mi, 0);
 }
 
 /* A write of ivar `ivn` into an instance of class k may store nil: a write
@@ -609,7 +642,8 @@ static int nf_derefs(Compiler *c, int n, const char *nm, int depth) {
   switch (nt_kind(nt, n)) {
   case NK_CallNode: {
     int r = nt_ref(nt, n, "receiver");
-    const char *cn = nt_str(nt, n, "name");
+    /* (as written: nil answers to_a, not the walk put ahead of it) */
+    const char *cn = cplan_call_name(nt, n);
     if (r >= 0 && cn && !nt_safe_nav(nt, n) && nf_is_read_of(nt, r, nm) &&
         nt_kind(nt, nt_paren_single(nt, r)) == NK_LocalVariableReadNode &&
         comp_ntype(c, r) != TY_SYMBOL && !is_nil_method(cn) &&
@@ -1857,7 +1891,7 @@ static void nf_bind_params(NF *f, int id, int mi, const int *av, int an) {
        argument's Array */
     if (nf_elem_tracked(p->type) || p->type == TY_POLY) {
       int a = from == ARG_NODE ? layout_plain_arg(c, m, av, &L, k) : from == ARG_DEFAULT ? dflt
-              : from == ARG_BY_NAME ? ie_kwhash_value(c, kwh, lv_wname(p)) : -1;
+              : from == ARG_BY_NAME ? ie_kwhash_value(c, kwh, lv_wname(c->nt, p)) : -1;
       if (a >= 0 && p->type != TY_POLY && !(p->obj_elem_may_nil & NF_EL_HOLDS) && nf_elem(f, a, 0))
         nf_elem_add(f, &p->obj_elem_may_nil, NF_EL_HOLDS);
       if (a >= 0 && (p->obj_elem_may_nil & NF_EL_STORED)) nf_elem_mark_back(f, a, 0);
@@ -1870,7 +1904,7 @@ static void nf_bind_params(NF *f, int id, int mi, const int *av, int an) {
     }
     else if (from == ARG_DEFAULT) why = dflt >= 0 ? nf_expr(f, dflt) : NFW_OPAQUE;
     else if (from == ARG_BY_NAME) {
-      int a = ie_kwhash_value(c, kwh, lv_wname(p));
+      int a = ie_kwhash_value(c, kwh, lv_wname(c->nt, p));
       why = a >= 0 ? nf_expr(f, a) : dflt >= 0 ? nf_expr(f, dflt) : NFW_OPAQUE;
     }
     else if (from == ARG_REST) continue;   /* the rest Array the layout gathers is never nil */
@@ -2194,6 +2228,12 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
         nf_bind_params(f, id, k, av, an);
       }
     }
+    else if (r >= 0 && an > 0) {
+      /* a String, Integer or Float call that may rebox to NilClass's method
+         binds its arguments into NilClass's method too */
+      int nmi = cplan_nil_scalar_target(c, id, cplan_call_name(nt, id), comp_ntype(c, r));
+      if (nmi >= 0) nf_bind_params(f, id, nmi, av, an);
+    }
     /* an attr writer: its ivar */
     const char *base = NULL;
     if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && (base = setter_base(cn)) != NULL) {
@@ -2323,6 +2363,20 @@ static void nf_free_lists(Compiler *c, int **v, int *n) {
   free(v); free(n);
 }
 
+/* Is read `r` left outside the program's tree: its parents end at neither a
+   file's root nor its own scope's def or body, as the arguments of a call a
+   lowering rewrote do (`c.delete(n) if c`)? Such a read never runs, and the
+   definite-assignment walk, which finds no statement around it, would answer
+   that it may run before any write. */
+static int nf_read_orphaned(Compiler *c, const int *par, int r) {
+  if (!par || r < 0 || r >= c->nt->count) return 0;
+  int q = r;
+  for (int d = 0; par[q] >= 0 && d < c->nt->count; d++) q = par[q];
+  if (nt_kind(c->nt, q) == NK_ProgramNode) return 0;
+  Scope *s = comp_scope_of(c, r);
+  return !s || (q != s->def_node && q != s->body);
+}
+
 void an_nil_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
   NF f;
@@ -2444,6 +2498,7 @@ void an_nil_facts(Compiler *c) {
         const char *nm = nt_str(nt, r, "name");
         LocalVar *lv = nf_local_of(&f, r, nm);
         if (!lv || lv->is_param || lv->is_block_param || !nf_open(lv->obj_may_nil) || !nf_tracked(c, lv->type)) continue;
+        if (nf_read_orphaned(c, comp_parent_map(c), r)) continue;
         if (du_read_maybe_unset(c, r, nm)) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
       }
   }
@@ -2614,10 +2669,9 @@ int nil_fact_block_value(Compiler *c, int id) {
 
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {
   if (cid < 0 || cid >= c->nclasses || !ivn) return 1;
-  const ClassInfo *ci = &c->classes[cid];
-  for (int i = 0; i < ci->n_ivar_obj_may_nil && i < ci->nivars; i++)
-    if (sp_streq(ci->ivars[i], ivn)) return ci->ivar_obj_may_nil[i];
-  return 1;
+  ClassInfo *ci = (ClassInfo *)&c->classes[cid];   /* (its index by name is a cache) */
+  int i = comp_ivar_index(ci, ivn);
+  return i < 0 || i >= ci->n_ivar_obj_may_nil || ci->ivar_obj_may_nil[i];
 }
 
 int nil_elem_fact_node(const Compiler *c, int node) {

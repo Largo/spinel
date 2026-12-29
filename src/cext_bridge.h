@@ -17,4 +17,7 @@ int cext_declares_class(const Compiler *c, const char *name);
 int cext_class_values(const char *const **names);
 void cext_place_operator_symbols(Compiler *c);
 int cext_fixed_call(const Compiler *c, int mi);
+/* 1 where the program has C extensions and the recorder found each one's host closed (cext-record.rb host_facts):
+   a value its C hands back is one it was handed, made, or looked up by a literal name */
+int cext_host_closed(const Compiler *c);
 #endif

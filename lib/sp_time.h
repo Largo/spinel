@@ -20,7 +20,8 @@
    utc_off-seconds offset (Time.new's 7th argument). utc_off is meaningful
    only for kind 2; the positional (sp_Time){sec, ns, kind} initializers used
    throughout leave it zero.
-   A local Time (kind 0) keeps its zone as CRuby does once localtime is
+   A local Time (kind 0) keeps its zone as CRuby does once constructed from
+   local civil fields (Time.local/mktime/new/parse), or once localtime is
    called or a field is first read (sp_time_fix): lfix set, the offset in
    utc_off, the zone's name in lzn (interned for the life of the process,
    whatever its length) and whether it was summer time in ldst,
@@ -69,14 +70,16 @@ sp_Time sp_timev_now(void);
 sp_Time sp_timev_at_int(int64_t sec);
 sp_Time sp_timev_norm(sp_Time t);   /* carry a whole second out of tv_nsec */
 sp_Time sp_timev_add_nsec(sp_Time t, int64_t ns);
+sp_Time sp_timev_add_split(sp_Time t, int64_t sec, int64_t ns);   /* sec seconds and ns nanoseconds, under a second */
+sp_Time sp_timev_add_units(sp_Time t, int64_t n, int64_t ns);   /* n units of ns nanoseconds */
 int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out);
 sp_Time sp_timev_in_zone_i(sp_Time t, int64_t off);
 sp_Time sp_timev_in_zone_s(sp_Time t, const char *z);
 sp_Time sp_timev_at_float(double epoch);
 sp_Time sp_timev_at_div(int64_t num, int64_t den);
 sp_Time sp_timev_parse(const char *s);
-sp_Time sp_timev_parse_in(const char *s, int dz, int64_t doff);
-int sp_time_str_has_zone(const char *s);
+sp_Time sp_timev_parse_in(const char *s, int dz, int64_t doff, int64_t prec);
+int sp_time_str_has_zone(const char *s, int64_t prec);
 /* require "time"'s strict class parsers */
 sp_Time sp_timev_s_httpdate(const char *s);
 sp_Time sp_timev_s_rfc2822(const char *s);
@@ -172,12 +175,13 @@ const char *sp_time_mdump(const sp_Time *t);
 sp_Time *sp_time_mload(const char *s);
 sp_Time *sp_time_norm(const sp_Time *t);
 sp_Time *sp_time_add_nsec(const sp_Time *t, int64_t ns);
+sp_Time *sp_time_add_units(const sp_Time *t, int64_t n, int64_t ns);
 sp_Time *sp_time_in_zone_i(const sp_Time *t, int64_t off);
 sp_Time *sp_time_in_zone_s(const sp_Time *t, const char *z);
 sp_Time *sp_time_at_float(double epoch);
 sp_Time *sp_time_at_div(int64_t num, int64_t den);
 sp_Time *sp_time_parse(const char *s);
-sp_Time *sp_time_parse_in(const char *s, int dz, int64_t doff);
+sp_Time *sp_time_parse_in(const char *s, int dz, int64_t doff, int64_t prec);
 sp_Time *sp_time_s_httpdate(const char *s);
 sp_Time *sp_time_s_rfc2822(const char *s);
 sp_Time *sp_time_s_xmlschema(const char *s);

@@ -365,6 +365,19 @@ static FxMethod *fx_time_user_cmp(sp_RbVal r) {
   return fx_reopened_builtins && !fx_timesub_of(r) ? fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>")) : NULL;
 }
 
+/* Equality of a Time with a program <=>: returns 0 when this pair is
+   already active in an equality comparison, unwinding cleanly on exceptions. */
+static int fx_time_eq_cmp(sp_RbVal r, sp_RbVal v, FxMethod *m) {
+  if (sp_poly_recur_mark_val(SP_POLY_RECUR_TIME_EQ, r.v.p, v)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(v);
+  int mark = sp_poly_recur_push_val(SP_POLY_RECUR_TIME_EQ, r.v.p, v);
+  sp_RbVal c = fx_class_cmp_int(fx_invoke(m, r, 1, &v));
+  int recur = sp_poly_recur_stack[mark].hash_next != 0;
+  sp_poly_recur_pop(mark);
+  return !recur && c.tag == SP_TAG_INT && c.v.i == 0;
+}
+
 /* The order of a Time and an operand for a method of Comparable: 0 and *nil
    set when there is none. */
 static sp_int fx_time_order(sp_RbVal r, sp_RbVal v, int *nil) {
@@ -523,7 +536,10 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME) fx_timesub_check(v);
     int none = 0, eq;
     if (name[0] == 'e') eq = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && sp_time_cmp(t, (sp_Time *)v.v.p) == 0;
-    else eq = fx_time_order(r, v, &none) == 0 && !none;
+    else {
+      FxMethod *cm = fx_time_user_cmp(r);
+      eq = cm ? fx_time_eq_cmp(r, v, cm) : fx_time_order(r, v, &none) == 0 && !none;
+    }
     *out = sp_box_bool(name[0] == '!' ? !eq : eq);
     return 1;
   }
@@ -599,11 +615,11 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && argc == 1 && fx_is_string(argv[0])) {
     /* the zone of `in:` is for a String that has none */
     const char *str = sp_poly_arg_str_chk(argv[0]);
-    if (sp_time_str_has_zone(str)) zone = sp_box_nil();
+    if (sp_time_str_has_zone(str, 9)) zone = sp_box_nil();
     int utc = 0;
     int zobj = fx_is_zone_obj(zone, "local_to_utc");
     int64_t off = zone.tag == SP_TAG_NIL || zobj ? 0 : sp_time_zone_val_off(zone, &utc);
-    t = sp_time_parse_in(str, zobj || utc ? 1 : zone.tag == SP_TAG_NIL ? 0 : 2, off);
+    t = sp_time_parse_in(str, zobj || utc ? 1 : zone.tag == SP_TAG_NIL ? 0 : 2, off, 9);
     if (prec != 9) {
       SP_GC_ROOT(t);
       fx_time_str_precision(t, str, prec);

@@ -132,6 +132,7 @@ const char*sp_str_inspect(const char*s);
 const char *sp_str_quote_unprintable(const char *s, size_t n, int bin);
 sp_bool sp_const_name_p(const char *s);
 sp_bool sp_const_initial_p(const char *s);
+const char *sp_const_path_top(const char *s);   /* Object.const_get("::A::B")'s path, "A::B" */
 sp_bool sp_sym_plain_name_p(const char *p, sp_bool allow_suffix);
 sp_bool sp_sym_simple_p(const char *n);
 const char *sp_sym_inspect_name(const char *name);
@@ -304,7 +305,8 @@ sp_StrArray*sp_str_split_limit(const char*s,const char*sep,sp_int n);
 sp_StrArray*sp_str_split_ws(const char*s);
 sp_StrArray*sp_str_split_ws_limit(const char*s,sp_int n);
 sp_StrArray*sp_str_scan(const char*s,const char*pat);
-sp_int sp_str_scan_at(const char*s,const char*pat,sp_int pos);
+void sp_str_scan_check(const char *s, const char *pat);
+sp_bool sp_str_scan_recheck(const char *s, const char *pat);
 const char*sp_str_gsub(const char*s,const char*pat,const char*rep);
 sp_int sp_str_index(const char*s,const char*sub);
 sp_int sp_str_index_from(const char*s,const char*sub,sp_int start);

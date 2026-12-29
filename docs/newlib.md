@@ -169,11 +169,11 @@ sources makes them read it.
 
 newlib declares calls whose definition it leaves to the board, such as
 `getcwd`, `getuid`, `pipe` and `sigaction`, and leaves out some the
-runtime calls, such as `getline` and `lstat`. `lib/newlib/sp_newlib.c`
+runtime calls, such as `getline`. `lib/newlib/sp_newlib.c`
 defines each one the runtime reaches as a weak function: it fails with
 `ENOSYS`, or answers as a board with no processes, users or signals does
-(`getuid` is 0, `sigprocmask` succeeds, `umask` is 022); `getline` and
-`lstat` call newlib's `__getline` and `stat`. Under picolibc, `getline`
+(`getuid` is 0, `sigprocmask` succeeds, `umask` is 022); `getline`
+calls newlib's `__getline`. Under picolibc, `getline`
 and `getdelim` name an inline reader of `lib/newlib/stdio.h` instead of
 picolibc's, which answers 0 rather than -1 at the end of the stream and can
 write a line's NUL one byte past its buffer.
@@ -184,7 +184,8 @@ them, where the environment does not declare them, so they need no archive:
 timers, and `gai_strerror` where `<netdb.h>` is missing or defines no
 `AI_PASSIVE`, or is lwIP's without `LWIP_NETDB_HAS_GAI_STRERROR`. The three
 read `gettimeofday`, so every clock is the wall clock and `sleep` spins on
-it; `gai_strerror` answers one message.
+it; `gai_strerror` answers one message. `lstat`, which newlib does not
+declare, is one too, and calls `stat`.
 
 Under `SP_NO_SIGNALS`, the runtime calls neither `signal` nor `sigprocmask`
 on the paths every library keeps. A library links without the archive under
@@ -225,6 +226,7 @@ command line wins.
 | `SP_POOL_DEFAULT_MAX` | 64 | 1048576 | freed objects each class keeps for reuse; a sweep frees the rest back to `malloc` |
 | `SP_POLYARR_POOL_MAX` | 64 | 65536 | the same for Arrays of mixed elements |
 | `SP_DYN_SYMS_MAX` | 64 | 8192 | Symbols made at run time |
+| `SP_IO_RBUF_MIN` | 4096 | 16384 | the read buffer of an open socket, in bytes, allocated at its first read |
 | `SP_STR_CHAR_CACHE` | 0 | 1 | the table of one-character Strings |
 
 Past `SP_EXC_STACK_MAX`, a `begin` raises `SystemStackError`, and a

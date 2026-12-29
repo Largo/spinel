@@ -763,7 +763,7 @@ static int live(sp_cext_handle *h, int full) {
         v.cls_id != SP_BUILTIN_REGEX && v.cls_id != SP_BUILTIN_ARGF && v.cls_id != SP_BUILTIN_ENV) || v.tag == SP_TAG_BIGINT) {
         if (!v.v.p) return 0;
         const sp_gc_hdr *hdr = (const sp_gc_hdr *)v.v.p - 1;
-        return hdr->marked == sp_gc_mark_gen || (!full && hdr->old);
+        return hdr->size == 0 || hdr->marked == sp_gc_mark_gen || (!full && hdr->old);   /* (a static header: never stamped, never freed) */
     }
     if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) {
         const char *s = v.v.s;
@@ -784,7 +784,7 @@ static int live(sp_cext_handle *h, int full) {
             return 1;   /* a plain C literal: no marker byte, no owner */
         }
         const sp_gc_hdr *hdr = (const sp_gc_hdr *)owner - 1;
-        return hdr->marked == sp_gc_mark_gen || (!full && hdr->old);
+        return hdr->size == 0 || hdr->marked == sp_gc_mark_gen || (!full && hdr->old);   /* (a static header: never stamped, never freed) */
     }
     /* Heap liveness above is authoritative even on a GC generation wrap;
        an old handle stamp must never retain a pointer the sweep will free.

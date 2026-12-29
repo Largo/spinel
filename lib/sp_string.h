@@ -51,6 +51,22 @@ static inline sp_String*sp_String_freeze(sp_String*s){if(s){if(s->temporarily_lo
 #define SP_FD_HDR (sizeof(sp_str_hdr)+1)   /* header + marker byte */
 #define SP_FD_OVH (sizeof(sp_str_hdr)+2)   /* header + marker + NUL terminator */
 static inline char *sp_fd_base(const char *data){return (char*)data-SP_FD_HDR;}
+/* A payload block, `bytes` long (cap + SP_FD_OVH), and its release; a large
+   one is a mapping on macOS (sp_big_map, lib/sp_gc.h). */
+static inline char *sp_fd_alloc(size_t bytes){
+#ifdef SP_BIG_MAP_MIN
+  if (bytes >= SP_BIG_MAP_MIN) { char *m = (char *)sp_big_map(bytes, 0); if (m) return m; }
+#endif
+  return (char *)malloc(bytes);
+}
+static inline void sp_fd_free(char *raw, size_t bytes){
+#ifdef SP_BIG_MAP_MIN
+  if (bytes >= SP_BIG_MAP_MIN && sp_big_unmap(raw)) return;
+#else
+  (void)bytes;
+#endif
+  free(raw);
+}
 /* The payload's `next` field points to the owning sp_String. A container
    holding the escaped `const char *` uses this link to mark the handle. Without it the mark reaches the bytes and
    stops, the handle goes unreferenced, and sp_String_fin frees the bytes the
@@ -116,11 +132,36 @@ static inline int sp_bytes_all_ascii7_small(const char *t, size_t tl){
    payload out (sp_fd_grow_inline, lib/sp_string.c), off the inlined path. */
 static inline int sp_fd_is_inline(sp_String *s){return sp_fd_base(s->data)==(char*)(s+1);}
 SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
+/* The room a growth to `need` bytes takes. A short String gets half as much
+   again: a program keeps those by the hundred thousand (a line per record),
+   and what doubling left unused was a tenth of such a heap. A longer one is
+   a buffer still being built and doubles: each move leaves the old block to
+   the next full cycle (sp_fd_retire), and fewer of them cost less. An empty String's first growth by
+   SP_FD_EXACT_MIN bytes or more is a copy of a known size (`+"" << s`, a
+   buffer filled once), and gets what it needs and a little over: doubling
+   there gave a 9.1 KB copy an 18.2 KB block, where dup and
+   String.new(s) give it its size. A String that goes on growing doubles from
+   its second growth. A smaller first append keeps the doubling: it is how a
+   builder starts, and the extra growth cost a 100-piece builder 17% more
+   CPU for a few hundred bytes. */
+#define SP_FD_EXACT_MIN 1024
+static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
+  if (s->len == 0 && need >= SP_FD_EXACT_MIN) return need + 16;
+  if (need < 64) return need + (need >> 1) + 16;
+  /* (twice the room it had, which is what keeps the appends linear; where
+     one append asks for more than that, an eighth past what it asks: twice
+     the need left a page fragment that took its whole body in one append
+     holding nearly half its room unused for as long as it lived) */
+  int64_t twice = s->cap * 2, fit = need + (need >> 3);
+  return (twice > fit ? twice : fit) + 16;
+}
 /* An outside payload a growth moved is not freed there: a view of its bytes
    may still be held (a root, a Hash key, a box), and the mark reads the
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
    full cycle's mark reaches no view of it (lib/sp_gc.c). */
 void sp_fd_retire(char *base, size_t bytes);
+/* The bytes the retired lists hold: GC.stat["retired_bytes"]. */
+size_t sp_fd_retired_held(void);
 /* The growth of a payload outside its handle: a fresh block, the old room
    copied, the old block retired. Only the test for room is inline, so an
    append does not carry the allocation (lib/sp_string.c). */
@@ -136,9 +177,8 @@ void sp_String_fin(void *p);
    ahead of sp_gc_alloc precisely because a collection there frees an `s` that
    this stack frame is the only anchor for (roots are explicit -- the C stack is
    not scanned), so `s` may be dangling by the time it comes back. */
-static inline sp_String*sp_String_new_len(const char*s,int64_t len){
-  int64_t cap=(len*2)+16;
-  char*raw=(char*)malloc(SP_FD_OVH+cap);
+static inline sp_String*sp_String_new_len_cap(const char*s,int64_t len,int64_t cap){
+  char*raw=sp_fd_alloc(SP_FD_OVH+cap);
   char*data=sp_fd_setup(raw);
   memcpy(data,s,len);data[len]=0;
   sp_String*r=(sp_String*)sp_gc_alloc(sizeof(sp_String),sp_String_fin,NULL);
@@ -148,6 +188,8 @@ static inline sp_String*sp_String_new_len(const char*s,int64_t len){
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
 }
+/* A new String is born with room to grow: twice its bytes. */
+static inline sp_String*sp_String_new_len(const char*s,int64_t len){return sp_String_new_len_cap(s,len,(len*2)+16);}
 static inline sp_String*sp_String_new(const char*s){return sp_String_new_len(s,(int64_t)strlen(s));}
 /* The empty String a String subclass instance starts with, inside the
    instance (a GC object whose finalizer is sp_String_fin): the handle's
@@ -188,6 +230,13 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
    and no retired block per growth (sp_fd_retire); one that outgrows it
    leaves these bytes unused beside a payload several times their size. */
 #define SP_FD_BUILDER_CAP 54
+/* A copy of a known size (String#b): the bytes and their NUL, rounded to a
+   word, as sp_str_dup sizes dup's copy; a small one still goes inside its
+   handle. Its first growth doubles. */
+static inline sp_String*sp_String_new_exact_len(const char*s,int64_t len){
+  if(sizeof(sp_String)+SP_FD_OVH+(size_t)((len*2)+16)<=SP_FD_INLINE_MAX)return sp_String_new_inline_len(s,len);
+  return sp_String_new_len_cap(s,len,(len+8)&~(int64_t)7);
+}
 /* Foreign code can lend static bytes or a pointer into a managed String.
    The inline constructor copies the bytes before allocating in either case. */
 static inline sp_String *sp_String_from_cstr(const char *s) {
@@ -238,12 +287,15 @@ static inline void sp_String_append(sp_String*s,const char*t){if (SP_UNLIKELY(!s
 /* Binary-safe append: sizes the operand with the header length so an embedded
    NUL is preserved (Ruby String#<< / concat on a marked spinel string). */
 /* Replace the buffer contents in place (the handle stays stable, so every
-   alias and container holding it observes the new value; #3227). */
+   alias and container holding it observes the new value; #3227). A US-ASCII
+   name's copy that takes bytes above ASCII is a UTF-8 String. */
+static inline int sp_str_ascii_name(const char *s);
 static inline void sp_String_set_bin(sp_String*s,const char*t){
   if(!s||!t)return;
   if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
   size_t tl=sp_str_byte_len(t);
   int a7=(tl==0)||sp_str_is_ascii7(t);
+  if(SP_UNLIKELY(s->ascii_name)&&!a7&&!sp_str_ascii_name(t)&&!sp_str_ascii_only(t))s->ascii_name=0;
   s->len=0;
   sp_fd_append_len(s,t,(int64_t)tl);
   if(a7)sp_fd_mark_ascii7(s);
@@ -258,14 +310,19 @@ static inline void sp_String_set_read_bytes(sp_String*s,const char*t){
   s->binary=1;s->enc=0;sp_fd_publish(s);
   if(a7)sp_fd_mark_ascii7(s);
 }
+static inline int sp_str_ascii_name(const char *s);
 /* sp_String_set_bin taking t's encoding as well: a splice whose result
    the compatibility rule made binary (or text) leaves the handle so */
 static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
   if(!s||!t)return;
+  int tbin=sp_str_is_binary(t);
+  int tasc=sp_str_ascii_name(t);
   sp_String_set_bin(s,t);
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  if(sp_str_is_binary(t)){s->binary=1;s->enc=sp_str_enc_tag(t);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
-  else if(s->binary){s->binary=0;s->enc=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  if(tbin){s->binary=1;s->ascii_name=0;s->enc=sp_str_enc_tag(t);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  else if(tasc){s->ascii_name=1;if(s->binary){s->binary=0;s->enc=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}}
+  else if(s->binary){s->binary=0;s->ascii_name=0;s->enc=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  else if(s->ascii_name&&!a7&&!sp_str_ascii_only(s->data)){s->ascii_name=0;}
 }
 /* The encoding `s << t` leaves s in, read before t's tl bytes go in, as
    CRuby's compatibility rule picks it (sp_str_cat_binary): an ASCII-only

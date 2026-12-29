@@ -167,6 +167,13 @@ static sp_Class class_asked(const char *m, sp_RbVal recv, sp_RbVal name) {
   return k;
 }
 
+/* a builtin top-level name the program never writes, which a lookup that reaches Object finds in CRuby */
+static void builtin_unnamed(const sp_ConstTable *t, int inherit, const char *name) {
+  if (!inherit || !t->unnamed(name)) return;
+  sp_raise_cls("NotImplementedError", sp_exc_msg_given(sp_exc_cat(3, SPL("const_get of "), name,
+               SPL(", a builtin constant the program does not name, is not supported"))));
+}
+
 int sp_const_find_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int inherit, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(name);
@@ -174,6 +181,7 @@ int sp_const_find_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, int i
   const char *part = NULL;
   int r = const_search(t, &k, name, inherit, 0, out, &part);
   if (r < 0) no_constant(t, k, part);
+  if (!r) builtin_unnamed(t, inherit, part);
   return r > 0;
 }
 
@@ -183,7 +191,9 @@ sp_RbVal sp_const_get_in(const sp_ConstTable *t, sp_RbVal recv, sp_RbVal name, i
   sp_Class k = class_asked("const_get", recv, name);
   sp_RbVal v = sp_box_nil();
   const char *part = NULL;
-  if (const_search(t, &k, name, inherit, 0, &v, &part) <= 0) no_constant(t, k, part);
+  int r = const_search(t, &k, name, inherit, 0, &v, &part);
+  if (!r) builtin_unnamed(t, inherit, part);
+  if (r <= 0) no_constant(t, k, part);
   return v;
 }
 
