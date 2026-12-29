@@ -674,7 +674,7 @@ static SP_NOINLINE const pm_def_node_t *fx_def_parse(FxDef *r) {
 }
 
 /* ---- the code of a file that ran ----
-   The top level of a required file and its class bodies run once. What can run
+   The top level of a required file or of an eval and its class bodies run once. What can run
    again is a def and a block that a Proc has (FX_BLOCK_KEPT); the rest of the
    tree goes when the file has run. The nodes with a list of local variables
    stay, as a frame that a Proc or a Binding keeps names it. */
@@ -838,7 +838,7 @@ static bool fx_ran_flip(const pm_node_t *n, void *data) {
   return !*(int *)data;
 }
 
-/* The file s ran to its end: frees what no code can reach again. */
+/* The file or the eval s ran to its end: frees what no code can reach again. */
 static void fx_ran_drop(FxSource *s) {
   /* the mark of a NameError reads the statement that raised (fx_mark_note) */
   if (s->kept || (L.bt_node && fx_source_of(L.bt_node) == s)) return;
@@ -1096,6 +1096,24 @@ static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) 
   fx_raise_syntax(err, path);
 }
 
+/* The run of fx_eval_in: the statements of the parsed code s. */
+static SP_NOINLINE sp_RbVal fx_eval_run(const FxSource *s, FxFrame *under, const FxFrame *ctx, FxFrame **kept) {
+  SP_GC_SAVE();
+  const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
+  FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
+  fx_frame_context(&top, ctx);
+  top.parent = under;
+  top.eval_top = 1;
+  /* a backtrace names the frame of an eval after its method, as CRuby does */
+  fx_frame_tag(&top, top.method ? FX_TR_METHOD : FX_TR_TOP, top.method, NULL, NULL, top.self.tag == SP_TAG_CLASS, 0);
+  sp_RbVal v = fx_eval_stmts(&top, prog->statements);
+  if (kept) {
+    SP_GC_ROOT_RBVAL(v);
+    *kept = prog->locals.size ? fx_frame_heap(&top) : under;
+  }
+  return v;
+}
+
 /* Runs the code src in a new scope under the frame under, as a block
    does: it reads and writes the locals of that frame and of the scopes
    around it, and its own new locals stay in it. self, the lexical class
@@ -1120,6 +1138,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   char *key = fx_eval_key(src, len, path, line, scopes, n, &klen);
   const uint64_t hash = fx_eval_hash(key, klen);
   FxSource *s = fx_evals_cap ? fx_eval_slot(fx_evals, fx_evals_cap, key, klen, hash)->s : NULL;
+  int once = 0;   /* no other eval runs this parse */
   if (s) {
     free(scopes);
     free(key);
@@ -1151,23 +1170,17 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     }
     int no = s->parser.warning_list.size != 0;
     if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
-    if (no) free(key);
-    else fx_eval_keep(s, key, klen, hash);
+    if (no) {
+      free(key);
+      once = 1;
+      fx_defs_drop(s);
+    } else {
+      fx_eval_keep(s, key, klen, hash);
+    }
   }
   s->of_kernel = of_kernel ? 1 : 3;
-  SP_GC_SAVE();
-  const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
-  FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
-  fx_frame_context(&top, ctx);
-  top.parent = under;
-  top.eval_top = 1;
-  /* a backtrace names the frame of an eval after its method, as CRuby does */
-  fx_frame_tag(&top, top.method ? FX_TR_METHOD : FX_TR_TOP, top.method, NULL, NULL, top.self.tag == SP_TAG_CLASS, 0);
-  sp_RbVal v = fx_eval_stmts(&top, prog->statements);
-  if (kept) {
-    SP_GC_ROOT_RBVAL(v);
-    *kept = prog->locals.size ? fx_frame_heap(&top) : under;
-  }
+  const sp_RbVal v = fx_eval_run(s, under, ctx, kept);
+  if (once) fx_ran_drop(s);   /* (which allocates nothing of the collector: v needs no root) */
   return v;
 }
 

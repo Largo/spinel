@@ -85,7 +85,7 @@ so the case makes sure of the kind.
 The trees themselves are most of the memory of a large program, and most
 of its defs never run. A method names its def by a small record (`FxDef`):
 the place of the def in the source text, and its node. After the parse of a
-required file, and before it runs, `fx_defs_drop` (`src/load.c`) frees the
+required file or of an eval, and before it runs, `fx_defs_drop` (`src/load.c`) frees the
 body, the parameters and the list of the local variables of each def, and
 the record has no node. `fx_def_node(r)` answers the node, and at the first
 use parses the def alone again, in its place in the source text, so the
@@ -111,7 +111,10 @@ The def keeps its parts in these cases:
 
 The top level of a required file and its class bodies run once. When the
 file has run, `fx_ran_drop` (`src/load.c`) frees their nodes, and the
-chunks of the side table that have no other node. These stay:
+chunks of the side table that have no other node. The same goes for an
+eval whose parse no other eval uses (`fx_eval_in`): one that defines a
+method, or holds a regexp literal. A Rails app has thousands of them, for
+the methods that `class_eval` of a String makes. These stay:
 
 - Each def that kept its parts, and each block or lambda that a Proc has:
   `fx_block_proc` marks its node (`FX_BLOCK_KEPT`), and it can run at any
@@ -126,7 +129,8 @@ So a struct that lives longer than the call must not keep a node, unless
 it is a def or the block of a Proc. A place in the source is a pointer to
 its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as the text stays.
 A cache by node goes into the side table and not into a table by address.
-The main script, a `load`, an `eval` and the prelude keep their trees.
+The main script, a `load`, an eval that the next one of the same text runs
+again, and the prelude keep their trees.
 
 Discourse with its 48 plugins takes 660 MB after the boot. It took 805 MB
 when only the larger defs were dropped, and 1000 MB before that.
