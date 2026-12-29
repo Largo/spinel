@@ -205,6 +205,9 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  uint8_t iv_fit;                   /* the slots that a new instance gets (fx_iv_fit); 0 before the first one */
+  uint8_t iv_want;                  /* those that the last instance used that had too few */
+  uint8_t iv_seen, iv_short;        /* the instances, and those with too few (fx_iv_learn) */
   unsigned new_gen;                 /* fx_lookup_gen when `new` with a count of arguments of new_argcs (a
                                        bit for each) and no block was found to be the plain one:
                                        fx_cext_allocate, then new_init (fx_new_plain); 0 never hits */
@@ -268,20 +271,67 @@ typedef struct FxClass {
 #define FX_REC_STRUCT 1
 #define FX_REC_DATA 2
 
-/* An instance of a Fluxpinel class. It starts like a spinel object (cls_id
-   first), so the runtime reads its class id as it reads an AOT object's. */
-typedef struct {
-  sp_int cls_id;
-  sp_PolyArray *iv;        /* slot i holds the ivar cls->ivars[i] */
-  sp_IntArray *iv_order;   /* slot indices in insertion order when it differs from 0..len-1 */
-} FxObject;
-
-/* The slot of an ivar that remove_instance_variable took: a nil whose class
-   id says so, since the objects of a class share its slots. A read answers
-   nil for it; instance_variables, instance_variable_defined?, inspect and
-   Marshal pass it over. */
+/* The slot of an ivar that remove_instance_variable took, or that no write
+   has made yet: a nil whose class id says so, since the objects of a class
+   share its slots. A read answers nil for it; instance_variables,
+   instance_variable_defined?, inspect and Marshal pass it over. */
 #define FX_IVAR_GONE 1
 static inline int fx_ivar_gone(sp_RbVal v) { return v.tag == SP_TAG_NIL && v.cls_id == FX_IVAR_GONE; }
+static inline sp_RbVal fx_ivar_none(void) {
+  sp_RbVal v = sp_box_nil();
+  v.cls_id = FX_IVAR_GONE;
+  return v;
+}
+
+/* An instance of a Fluxpinel class. It starts like a spinel object (cls_id
+   first), so the runtime reads its class id as it reads an AOT object's. The
+   slots of its ivars stand right after it (fx_iv): slot i holds the ivar
+   cls->ivars[i]. There are as many as the instances before this one used
+   (FxClass.iv_fit), and one at least. An object that needs more, or that got
+   its ivars in another order than that of the slots, has a second block
+   (FxIvMore), whose address takes the place of its last slot. */
+typedef struct {
+  _Alignas(sp_RbVal) sp_int cls_id;
+  uint16_t cap;            /* the slots after the object */
+  uint16_t more;           /* 1: slot cap is the address of the FxIvMore, which has the slots from cap on */
+  uint32_t len;            /* the last slot with an ivar, plus 1 */
+} FxObject;
+
+/* The second block, a payload that fx_obj_fin frees: the slots, then the
+   order of the writes as nord numbers of slots. nord is 0 for an object whose
+   order is that of the slots. */
+typedef struct {
+  _Alignas(sp_RbVal) uint32_t cap;
+  uint32_t nord, ord_cap;
+} FxIvMore;
+
+static inline sp_RbVal *fx_iv(const FxObject *o) { return (sp_RbVal *)(void *)((char *)(uintptr_t)o + sizeof *o); }
+static inline FxIvMore *fx_iv_more(const FxObject *o) { return *(FxIvMore **)(void *)(fx_iv(o) + o->cap); }
+static inline sp_RbVal *fx_more_iv(FxIvMore *m) { return (sp_RbVal *)(void *)((char *)m + sizeof *m); }
+static inline uint32_t *fx_more_ord(FxIvMore *m) { return (uint32_t *)(void *)(fx_more_iv(m) + m->cap); }
+
+/* The place of a slot, or NULL for one that the object has no room for. */
+static inline sp_RbVal *fx_iv_ref(const FxObject *o, uint32_t slot) {
+  if (SP_LIKELY(slot < o->cap)) return fx_iv(o) + slot;
+  if (!o->more || slot - o->cap >= fx_iv_more(o)->cap) return NULL;
+  return fx_more_iv(fx_iv_more(o)) + (slot - o->cap);
+}
+/* What a slot holds: fx_ivar_gone for no ivar. */
+static inline sp_RbVal fx_iv_at(const FxObject *o, uint32_t slot) {
+  const sp_RbVal *p = fx_iv_ref(o, slot);
+  return p ? *p : fx_ivar_none();
+}
+/* The ivars in the order of their writes: for j from 0 to fx_iv_n(o) - 1,
+   fx_iv_nth is the slot, or -1 where an ivar is gone. A call of the program
+   between two steps can change the object, and the numbers stay in range. */
+static inline int fx_iv_n(const FxObject *o) {
+  return o->more && fx_iv_more(o)->nord ? (int)fx_iv_more(o)->nord : (int)o->len;
+}
+static inline int fx_iv_nth(const FxObject *o, int j) {
+  if (j >= fx_iv_n(o)) return -1;
+  if (o->more && fx_iv_more(o)->nord) j = (int)fx_more_ord(fx_iv_more(o))[j];
+  return fx_ivar_gone(fx_iv_at(o, (uint32_t)j)) ? -1 : j;
+}
 
 /* a separator of the segments of a path: "\" too on Windows */
 #ifdef _WIN32

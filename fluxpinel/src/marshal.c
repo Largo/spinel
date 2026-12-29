@@ -34,14 +34,6 @@ static void fx_marshal_time_hooks(const FxClass *k) {
     fx_gap(sp_sprintf("Marshal of %s, a Time subclass with _dump or _load", k->name));
 }
 
-/* The slots of the ivars of an object of the program: o->iv, which has a
-   slot for each ivar that a write made, as instance_variables lists, the
-   slots a remove_instance_variable took aside. */
-static long fx_marshal_slots(const FxClass *c, const FxObject *o) {
-  long n = o->iv ? (long)o->iv->len : 0;
-  return n < c->nivars ? n : c->nivars;
-}
-
 /* Whether sym is one of the internal representation ivars of packages/set. */
 static int fx_set_internal_ivar(sp_sym sym) {
   const char *s = sp_sym_to_s(sym);
@@ -66,9 +58,12 @@ static void fx_marshal_set_dump(sp_mar_buf *b, const FxClass *c, sp_RbVal self, 
     sp_int n = sp_poly_length(data);
     for (sp_int i = 0; i < n; i++) sp_PolyPolyHash_set(h, sp_poly_arr_get(data, i), sp_box_bool(1));
   }
-  long lim = fx_marshal_slots(c, o), extra = 0;
-  for (long i = 0; i < lim; i++)
-    if (!fx_ivar_gone(o->iv->data[i]) && !fx_set_internal_ivar(c->ivars[i])) extra++;
+  const int n = fx_iv_n(o);
+  long extra = 0;
+  for (int j = 0; j < n; j++) {
+    const int i = fx_iv_nth(o, j);
+    if (i >= 0 && !fx_set_internal_ivar(c->ivars[i])) extra++;
+  }
   if (extra) sp_mar_b(b, 'I');
   sp_mar_b(b, 'o');
   sp_mar_sym(b, c->name);
@@ -77,19 +72,11 @@ static void fx_marshal_set_dump(sp_mar_buf *b, const FxClass *c, sp_RbVal self, 
   sp_mar_w(b, fx_hash_box(h));
   if (extra) {
     sp_mar_long(b, extra);
-    if (o->iv && o->iv_order) {
-      for (sp_int j = 0; j < o->iv_order->len; j++) {
-        long i = (long)o->iv_order->data[o->iv_order->start + j];
-        if (i < 0 || i >= lim || fx_ivar_gone(o->iv->data[i]) || fx_set_internal_ivar(c->ivars[i])) continue;
-        sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
-        sp_mar_w(b, o->iv->data[i]);
-      }
-    } else {
-      for (long i = 0; i < lim; i++) {
-        if (fx_ivar_gone(o->iv->data[i]) || fx_set_internal_ivar(c->ivars[i])) continue;
-        sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
-        sp_mar_w(b, o->iv->data[i]);
-      }
+    for (int j = 0; j < n; j++) {
+      const int i = fx_iv_nth(o, j);
+      if (i < 0 || fx_set_internal_ivar(c->ivars[i])) continue;
+      sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
+      sp_mar_w(b, fx_iv_at(o, (uint32_t)i));
     }
   }
 }
@@ -135,28 +122,18 @@ static int fx_marshal_set_load(sp_RbVal into, const sp_PolyArray *a) {
   return 1;
 }
 
-static long fx_marshal_nivars(const FxClass *c, const FxObject *o) {
+static long fx_marshal_nivars(const FxObject *o) {
   long n = 0;
-  for (long i = 0; i < fx_marshal_slots(c, o); i++) n += !fx_ivar_gone(o->iv->data[i]);
+  for (int j = 0; j < fx_iv_n(o); j++) n += fx_iv_nth(o, j) >= 0;
   return n;
 }
 
-static void fx_marshal_ivars(sp_mar_buf *b, const FxClass *c, const FxObject *o, long n) {
-  (void)n;
-  long lim = fx_marshal_slots(c, o);
-  if (o->iv && o->iv_order) {
-    for (sp_int j = 0; j < o->iv_order->len; j++) {
-      long i = (long)o->iv_order->data[o->iv_order->start + j];
-      if (i < 0 || i >= lim || fx_ivar_gone(o->iv->data[i])) continue;
-      sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
-      sp_mar_w(b, o->iv->data[i]);
-    }
-    return;
-  }
-  for (long i = 0; i < lim; i++) {
-    if (fx_ivar_gone(o->iv->data[i])) continue;
+static void fx_marshal_ivars(sp_mar_buf *b, const FxClass *c, const FxObject *o) {
+  for (int j = 0, n = fx_iv_n(o); j < n; j++) {
+    const int i = fx_iv_nth(o, j);
+    if (i < 0) continue;
     sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
-    sp_mar_w(b, o->iv->data[i]);
+    sp_mar_w(b, fx_iv_at(o, (uint32_t)i));
   }
 }
 
@@ -210,7 +187,7 @@ static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
   if (fx_exc_has_holder(e)) hv = fx_ivar_holder(v);
   const FxObject *h = fx_is_fx_object(hv) ? (const FxObject *)hv.v.p : NULL;
   const FxClass *hc = h ? fx_class_of(hv) : NULL;
-  long n = h ? fx_marshal_nivars(hc, h) : 0;
+  long n = h ? fx_marshal_nivars(h) : 0;
   long more = n + (e->cause != NULL);
   for (int i = 0; i < FX_NEXC_FIELDS; i++) more += fx_marshal_exc_field(v, i, &f);
   sp_mar_w_exc_head(b, c->name, e, more);
@@ -223,7 +200,7 @@ static void fx_marshal_exc(sp_mar_buf *b, const FxClass *c, sp_RbVal v) {
     sp_mar_sym(b, "cause");
     sp_mar_w(b, fx_exc_box(e->cause));
   }
-  if (n) fx_marshal_ivars(b, hc, h, n);
+  if (n) fx_marshal_ivars(b, hc, h);
 }
 
 /* The ivars of a loaded exception, from the pairs of a. */
@@ -319,7 +296,7 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   if (fx_is_bsub_class(c)) {
     const FxSubTail *t = fx_bsub_tail(self);
     const FxObject *h = t && fx_is_fx_object(t->ivars) ? (const FxObject *)t->ivars.v.p : NULL;
-    long n = h ? fx_marshal_nivars(c, h) : 0;
+    long n = h ? fx_marshal_nivars(h) : 0;
     if (fx_timesub_of(self)) {
       fx_timesub_check(self);
       for (FxMarActive *a = fx_mar_active; a; a = a->prev)
@@ -333,7 +310,7 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
         if (setjmp(jb) == 0) {
           sp_exc_arm(jb);
           fx_mar_active = &act;
-          fx_marshal_ivars(b, c, h, n);
+          fx_marshal_ivars(b, c, h);
           sp_exc_disarm();
           fx_mar_active = prev;
         } else {
@@ -350,7 +327,7 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
       return 1;
     }
     sp_mar_w_bsub(b, c->name, self, n);
-    if (n) fx_marshal_ivars(b, c, h, n);
+    if (n) fx_marshal_ivars(b, c, h);
     sp_mar_w_bsub_end(b, self);
     return 1;
   }
@@ -359,11 +336,11 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
     fx_marshal_set_dump(b, c, self, o);
     return 1;
   }
-  long n = fx_marshal_nivars(c, o);
+  long n = fx_marshal_nivars(o);
   sp_mar_b(b, 'o');
   sp_mar_sym(b, c->name);
   sp_mar_long(b, n);
-  fx_marshal_ivars(b, c, o, n);
+  fx_marshal_ivars(b, c, o);
   return 1;
 }
 

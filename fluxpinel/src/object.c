@@ -3290,15 +3290,169 @@ static sp_RbVal fx_const_missed(const FxClass *scope, sp_sym name) {
 
 static void fx_obj_scan(void *p) {
   FxObject *o = (FxObject *)p;
-  if (o->iv) sp_gc_mark(o->iv);
-  if (o->iv_order) sp_gc_mark(o->iv_order);
+  const sp_RbVal *iv = fx_iv(o);
+  for (uint32_t i = 0; i < o->cap; i++) sp_mark_rbval(iv[i]);
+  if (!o->more) return;
+  FxIvMore *m = fx_iv_more(o);
+  iv = fx_more_iv(m);
+  for (uint32_t i = 0; i < m->cap; i++) sp_mark_rbval(iv[i]);
+}
+
+static size_t fx_iv_more_size(uint32_t cap, uint32_t ord_cap) {
+  return sizeof(FxIvMore) + sizeof(sp_RbVal) * (size_t)cap + sizeof(uint32_t) * (size_t)ord_cap;
+}
+
+/* The finalizer of an object with a second block. */
+static void fx_obj_fin(void *p) {
+  FxObject *o = (FxObject *)p;
+  if (!o->more) return;
+  FxIvMore *m = fx_iv_more(o);
+  sp_gc_payload_resize(o, fx_iv_more_size(m->cap, m->ord_cap), 0);
+  sp_pl_free(m);
+}
+
+/* The most slots right after an object: it is a slot of 640 bytes then, the
+   largest that CRuby gives one. The ivars after them go to the second block,
+   so one instance with very many does not make each later one as large. */
+#define FX_IV_FIT_MAX 37
+
+/* The slots of the first instance of c: the members of a Struct, or what the
+   instances of the superclass use, whose initialize writes them. The object
+   that holds the ivars of a class value is the only one of its class. */
+static SP_NOINLINE uint32_t fx_iv_fit(FxClass *c) {
+  int n = 0;
+  if (c == L.object) n = 1;
+  else if (fx_record_of(c)) n = fx_record_of(c)->nmembers;
+  else if (!c->singleton) {
+    for (const FxClass *s = c->super; s && s != L.object && !n; s = s->super) n = s->iv_fit;
+  }
+  if (!n) n = 3;
+  return c->iv_fit = (uint8_t)(n > FX_IV_FIT_MAX ? FX_IV_FIT_MAX : n);
+}
+
+/* The object o of c needs a slot more than it has room for: the number of
+   slots to make room for. The class learns from it. Each of the first
+   instances counts, since most classes write the same ivars each time. Later
+   a new size has to come from one instance in eight, so a few that got an ivar
+   more do not make all the others larger. It is the size that the one before
+   this one came to, as this one may still grow. */
+static uint32_t fx_iv_learn(FxClass *c, const FxObject *o, uint32_t slot) {
+  const uint32_t need = slot + 1, fits = need > FX_IV_FIT_MAX ? FX_IV_FIT_MAX : need;
+  const int fresh = c->iv_seen < 8;
+  const uint32_t known = c->iv_fit, room = known > need ? known : fresh ? need + need / 4 + 1 : need + 1;
+  /* (Object is the class of main, whose ivars say nothing of the others) */
+  if (c == L.object) return room;
+  uint32_t fit = known;
+  if (o->len <= (uint32_t)o->cap + o->more) {
+    if (c->iv_short < 255) c->iv_short++;
+    if (!fresh && c->iv_short * 8 >= c->iv_seen) {
+      fit = c->iv_want > fits ? c->iv_want : fits;
+      c->iv_short = 0;
+    }
+    c->iv_want = (uint8_t)fits;
+  } else if (fits > c->iv_want) {
+    c->iv_want = (uint8_t)fits;
+  }
+  if (fresh) fit = fits;
+  if (fit > known) c->iv_fit = (uint8_t)fit;
+  return room;
+}
+
+/* Gives o room for slots slots, and for the order of ord ivars. */
+static void fx_iv_grow(FxObject *o, uint32_t slots, uint32_t ord) {
+  FxIvMore *old = o->more ? fx_iv_more(o) : NULL;
+  /* (the last slot after the object moves to the first block, which gets its place) */
+  const uint32_t near = old ? o->cap : o->cap - 1u, had = old ? old->cap : 1;
+  uint32_t cap = slots > near ? slots - near : 0;
+  if (cap < had) cap = had;
+  if (old && ord < old->ord_cap) ord = old->ord_cap;
+  const size_t size = fx_iv_more_size(cap, ord);
+  FxIvMore *m = (FxIvMore *)sp_pl_alloc(size);
+  *m = (FxIvMore){ .cap = cap, .nord = old ? old->nord : 0, .ord_cap = ord };
+  sp_RbVal *iv = fx_more_iv(m);
+  memcpy(iv, old ? fx_more_iv(old) : fx_iv(o) + near, sizeof *iv * had);
+  for (uint32_t i = had; i < cap; i++) iv[i] = fx_ivar_none();
+  if (m->nord) memcpy(fx_more_ord(m), fx_more_ord(old), sizeof(uint32_t) * m->nord);
+  sp_gc_payload_resize(o, old ? fx_iv_more_size(old->cap, old->ord_cap) : 0, size);
+  o->cap = (uint16_t)near;
+  o->more = 1;
+  *(FxIvMore **)(void *)(fx_iv(o) + near) = m;
+  if (old) {
+    sp_pl_free(old);
+    return;
+  }
+  /* (an object with a C pointer has a finalizer from the start: fx_cext_fin) */
+  sp_gc_hdr *h = (sp_gc_hdr *)(void *)o - 1;
+  if (!h->finalize) {
+    h->finalize = fx_obj_fin;
+    sp_slab_set_fin(h);
+  }
+}
+
+/* Writes the ivar at slot, which c, the class of o, has. */
+static void fx_iv_put(FxClass *c, FxObject *o, uint32_t slot, sp_RbVal v) {
+  sp_gc_wb(o);
+  sp_RbVal *p = fx_iv_ref(o, slot);
+  if (p && !fx_ivar_gone(*p)) {
+    *p = v;
+    return;
+  }
+  /* a new one: after the others in the order of the slots, or in an order of its own */
+  uint32_t nord = o->more ? fx_iv_more(o)->nord : 0;
+  if (!p) fx_iv_grow(o, fx_iv_learn(c, o, slot), 0);
+  if (nord || slot < o->len) {
+    if (!nord)
+      for (uint32_t i = 0; i < o->len; i++) nord += !fx_ivar_gone(fx_iv_at(o, i));
+    if (!o->more || fx_iv_more(o)->ord_cap <= nord) fx_iv_grow(o, 0, nord + 1 + nord / 4);
+    FxIvMore *m = fx_iv_more(o);
+    uint32_t *ord = fx_more_ord(m);
+    if (!m->nord)
+      for (uint32_t i = 0; i < o->len; i++)
+        if (!fx_ivar_gone(fx_iv_at(o, i))) ord[m->nord++] = i;
+    ord[m->nord++] = slot;
+  }
+  if (slot >= o->len) o->len = slot + 1;
+  *fx_iv_ref(o, slot) = v;
+}
+
+/* o with no ivars */
+static void fx_iv_clear(FxObject *o) {
+  for (uint32_t i = 0; i < o->len; i++) *fx_iv_ref(o, i) = fx_ivar_none();
+  o->len = 0;
+  if (o->more) fx_iv_more(o)->nord = 0;
+}
+
+/* The ivars of from, an object of the same class, in place of those of to. */
+static void fx_iv_copy(FxObject *to, const FxObject *from) {
+  sp_gc_wb(to);
+  fx_iv_clear(to);
+  const uint32_t nord = from->more ? fx_iv_more(from)->nord : 0;
+  if ((from->len && !fx_iv_ref(to, from->len - 1)) || (nord && (!to->more || fx_iv_more(to)->ord_cap < nord)))
+    fx_iv_grow(to, from->len, nord);
+  for (uint32_t i = 0; i < from->len; i++) *fx_iv_ref(to, i) = fx_iv_at(from, i);
+  to->len = from->len;
+  if (to->more) fx_iv_more(to)->nord = nord;
+  if (nord) memcpy(fx_more_ord(fx_iv_more(to)), fx_more_ord(fx_iv_more(from)), sizeof(uint32_t) * nord);
 }
 
 static sp_RbVal fx_new_object(FxClass *c) {
-  FxObject *o = (FxObject *)sp_gc_alloc(sizeof *o, NULL, fx_obj_scan);
+  const uint32_t n = SP_LIKELY(c->iv_fit) ? c->iv_fit : fx_iv_fit(c);
+  if (SP_UNLIKELY(c->iv_seen == 255)) {
+    c->iv_seen = 128;
+    c->iv_short /= 2;
+  }
+  c->iv_seen++;
+  const size_t size = sizeof(FxObject) + sizeof(sp_RbVal) * n;
+  /* (a report of the allocations goes by the scan function) */
+  FxObject *o = (FxObject *)(SP_LIKELY(!sp_alloc_report_on) ? sp_gc_alloc_born(size)
+                                                            : sp_gc_alloc(size, NULL, fx_obj_scan));
   o->cls_id = c->inst_id;
-  o->iv = NULL;
-  o->iv_order = NULL;
+  o->cap = (uint16_t)n;
+  o->more = 0;
+  o->len = 0;
+  sp_RbVal *iv = fx_iv(o);
+  for (uint32_t i = 0; i < n; i++) iv[i] = fx_ivar_none();
+  ((sp_gc_hdr *)(void *)o - 1)->scan = fx_obj_scan;
   return sp_box_obj(o, (int)c->inst_id);
 }
 
@@ -3658,20 +3812,7 @@ static sp_RbVal fx_bsub_like(sp_RbVal v) {
   /* the hidden object of the ivars, with the same slots */
   sp_RbVal iv = fx_new_object(k);
   SP_GC_ROOT_RBVAL(iv);
-  const FxObject *from = (const FxObject *)t->ivars.v.p;
-  if (from->iv) {
-    sp_PolyArray *a = sp_PolyArray_new();
-    SP_GC_ROOT(a);
-    for (sp_int i = 0; i < from->iv->len; i++) sp_PolyArray_push(a, from->iv->data[i]);
-    FxObject *to = (FxObject *)iv.v.p;
-    sp_gc_wb(to);
-    to->iv = a;
-    if (from->iv_order) {
-      sp_IntArray *ord = sp_IntArray_dup(from->iv_order);
-      sp_gc_wb(to);
-      to->iv_order = ord;
-    }
-  }
+  fx_iv_copy((FxObject *)iv.v.p, (const FxObject *)t->ivars.v.p);
   sp_gc_wb(c.v.p);
   fx_bsub_tail(c)->ivars = iv;
   return c;
@@ -3895,8 +4036,8 @@ static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name) {
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) return sp_box_nil();
   FxObject *o = (FxObject *)h.v.p;
   int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 0);
-  if (slot < 0 || !o->iv || slot >= o->iv->len || fx_ivar_gone(o->iv->data[slot])) return sp_box_nil();
-  return o->iv->data[slot];
+  sp_RbVal v = slot < 0 ? fx_ivar_none() : fx_iv_at(o, (uint32_t)slot);
+  return fx_ivar_gone(v) ? sp_box_nil() : v;
 }
 
 /* Whether self has the ivar: its slot is there, as instance_variables
@@ -3912,7 +4053,7 @@ static int fx_ivar_defined(sp_RbVal self, sp_sym name) {
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) return 0;
   FxObject *o = (FxObject *)h.v.p;
   int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 0);
-  return slot >= 0 && o->iv && slot < o->iv->len && !fx_ivar_gone(o->iv->data[slot]);
+  return slot >= 0 && !fx_ivar_gone(fx_iv_at(o, (uint32_t)slot));
 }
 
 /* The FrozenError of a write to a frozen value, as CRuby words it. */
@@ -3966,33 +4107,8 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   FxObject *o = (FxObject *)h.v.p;
   /* a frozen object: an ivar, an attr writer or a Struct member */
   if (fx_is_fx_object(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
-  int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 1);
-  int old_len = o->iv ? (int)o->iv->len : 0;
-  int was_absent = slot >= old_len || fx_ivar_gone(o->iv->data[slot]);
-  if (!o->iv) {
-    sp_PolyArray *iv = sp_PolyArray_new();
-    sp_gc_wb(o);
-    o->iv = iv;
-  }
-  /* the slots passed over are gone, not nil: the object has no variable
-     of theirs until a write */
-  sp_RbVal gone = sp_box_nil();
-  gone.cls_id = FX_IVAR_GONE;
-  while (o->iv->len <= slot) sp_PolyArray_push(o->iv, gone);
-  if (was_absent) {
-    if (o->iv_order) {
-      sp_IntArray_push(o->iv_order, slot);
-    } else if (slot != old_len) {
-      sp_IntArray *ord = sp_IntArray_new();
-      SP_GC_ROOT(ord);
-      for (int i = 0; i < old_len; i++)
-        if (!fx_ivar_gone(o->iv->data[i])) sp_IntArray_push(ord, i);
-      sp_IntArray_push(ord, slot);
-      sp_gc_wb(o);
-      o->iv_order = ord;
-    }
-  }
-  sp_PolyArray_set(o->iv, slot, v);
+  FxClass *c = fx_class_by_id(o->cls_id);
+  fx_iv_put(c, o, (uint32_t)fx_ivar_slot(c, name, 1), v);
 }
 
 /* A name as a Symbol or a String, which a to_str gives once. */
@@ -4050,31 +4166,24 @@ static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
     return sp_bivar_remove_obj(sp_bivar_key(self), sp_sym_intern(name), self);
   }
   int slot = o ? fx_ivar_slot(fx_class_by_id(o->cls_id), sp_sym_intern(name), 0) : -1;
-  if (slot < 0 || !o->iv || slot >= o->iv->len || fx_ivar_gone(o->iv->data[slot])) {
+  if (slot < 0 || fx_ivar_gone(fx_iv_at(o, (uint32_t)slot))) {
     fx_bad_name(self, namev, name, sp_sprintf("instance variable %s not defined", name));
   }
-  sp_RbVal v = o->iv->data[slot];
-  sp_RbVal gone = sp_box_nil();
-  gone.cls_id = FX_IVAR_GONE;
-  sp_PolyArray_set(o->iv, slot, gone);
-  if (o->iv_order) {
-    sp_IntArray *ord = o->iv_order;
-    for (sp_int i = 0; i < ord->len; i++) {
-      if (ord->data[ord->start + i] == slot) {
-        for (sp_int j = i + 1; j < ord->len; j++)
-          ord->data[ord->start + j - 1] = ord->data[ord->start + j];
-        ord->len--;
-        break;
-      }
-    }
+  sp_RbVal *p = fx_iv_ref(o, (uint32_t)slot), v = *p;
+  *p = fx_ivar_none();
+  if (o->more && fx_iv_more(o)->nord) {
+    FxIvMore *m = fx_iv_more(o);
+    uint32_t *ord = fx_more_ord(m), i = 0;
+    while (ord[i] != (uint32_t)slot) i++;
+    memmove(ord + i, ord + i + 1, sizeof *ord * (--m->nord - i));
   }
-  /* the last slots gone: the list is shorter, as before their writes */
-  while (o->iv->len > 0 && fx_ivar_gone(o->iv->data[o->iv->len - 1])) o->iv->len--;
+  /* the last slots gone: the next write comes after what is left, as before their writes */
+  while (o->len > 0 && fx_ivar_gone(fx_iv_at(o, o->len - 1))) o->len--;
   return v;
 }
 
 /* Keeps the slot of name in ic, when self is an object of the program
-   that has the slot. Only such an object keeps its ivars in o->iv. */
+   that has the slot. Only such an object keeps its ivars in slots. */
 static void fx_ivar_learn(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
   if (!fx_is_fx_object(self) || fx_is_native_obj(self)) return;
   int slot = fx_ivar_slot(fx_class_by_id(self.cls_id), name, 0);
@@ -4096,8 +4205,7 @@ static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
   }
   if (FX_IC_HIT(self, ic)) {
     const FxObject *o = (const FxObject *)self.v.p;
-    if (!o->iv || ic->slot >= o->iv->len) return sp_box_nil();
-    sp_RbVal v = o->iv->data[ic->slot];
+    sp_RbVal v = fx_iv_at(o, (uint32_t)ic->slot);
     return fx_ivar_gone(v) ? sp_box_nil() : v;
   }
   sp_RbVal v = fx_ivar_get(self, name);
@@ -4108,9 +4216,17 @@ static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
 static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
   if (FX_IC_HIT(self, ic)) {
     FxObject *o = (FxObject *)self.v.p;
-    if (o->iv && ic->slot < o->iv->len && !fx_ivar_gone(o->iv->data[ic->slot]) && !sp_gc_is_frozen(o)) {
-      sp_PolyArray_set(o->iv, ic->slot, v);
-      return;
+    const uint32_t slot = (uint32_t)ic->slot;
+    if (SP_LIKELY(slot < o->cap && !sp_gc_is_frozen(o))) {
+      sp_RbVal *p = fx_iv(o) + slot;
+      /* a new ivar after the others needs no more than its slot (fx_iv_put) */
+      const int more = fx_ivar_gone(*p);
+      if (!more || (slot >= o->len && !o->more)) {
+        sp_gc_wb(o);
+        if (more) o->len = slot + 1;
+        *p = v;
+        return;
+      }
     }
   }
   SP_GC_ROOT_RBVAL(self);
@@ -4221,16 +4337,14 @@ static const char *fx_default_inspect(int cls_id, void *p) {
   sp_String *out = sp_String_new(sp_sprintf("#<%s:0x%016llx", c->name, (unsigned long long)(uintptr_t)p));
   SP_GC_ROOT(out);
   int first = 1;
-  int n = o->iv_order ? (int)o->iv_order->len : (o->iv ? (c->nivars < o->iv->len ? c->nivars : (int)o->iv->len) : 0);
-  for (int j = 0; o->iv && j < n; j++) {
-    int i = o->iv_order ? (j < o->iv_order->len ? (int)o->iv_order->data[o->iv_order->start + j] : -1) : j;
-    if (i < 0 || i >= c->nivars || i >= o->iv->len) continue;
-    if (fx_ivar_gone(o->iv->data[i]) || sp_sym_to_s(c->ivars[i])[0] != '@') continue;
+  for (int j = 0, n = fx_iv_n(o); j < n; j++) {
+    int i = fx_iv_nth(o, j);
+    if (i < 0 || sp_sym_to_s(c->ivars[i])[0] != '@') continue;
     if (only && !fx_ivar_names_has(only, c->ivars[i])) continue;
     sp_String_append(out, first ? " " : ", ");
     sp_String_append(out, sp_sym_to_s(c->ivars[i]));
     sp_String_append(out, "=");
-    sp_String_append(out, sp_poly_inspect(o->iv->data[i]));
+    sp_String_append(out, sp_poly_inspect(fx_iv_at(o, (uint32_t)i)));
     first = 0;
   }
   sp_String_append(out, ">");
@@ -5207,16 +5321,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       FxClass *c = fx_class_by_id(o->cls_id);
       sp_RbVal cp = fx_cext_allocate(c);
       SP_GC_ROOT_RBVAL(cp);
-      if (o->iv) {
-        sp_PolyArray *iv = sp_PolyArray_dup(o->iv);
-        sp_gc_wb(cp.v.p);
-        ((FxObject *)cp.v.p)->iv = iv;
-        if (o->iv_order) {
-          sp_IntArray *ord = sp_IntArray_dup(o->iv_order);
-          sp_gc_wb(cp.v.p);
-          ((FxObject *)cp.v.p)->iv_order = ord;
-        }
-      }
+      if (o->len) fx_iv_copy((FxObject *)cp.v.p, o);
       fx_native_copy(cp);
       sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
       if (name[0] == 'c') fx_singleton_copy(r, cp);
@@ -5277,17 +5382,9 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         FxObject *o = (FxObject *)h.v.p;
         FxClass *c = fx_class_by_id(o->cls_id);
         /* the members of a Struct have slots too, under names with no @ */
-        if (o->iv && o->iv_order) {
-          for (sp_int j = 0; j < o->iv_order->len; j++) {
-            int i = (int)o->iv_order->data[o->iv_order->start + j];
-            if (i >= 0 && i < c->nivars && i < o->iv->len &&
-                sp_sym_to_s(c->ivars[i])[0] == '@' && !fx_ivar_gone(o->iv->data[i]))
-              sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
-          }
-        } else {
-          for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++)
-            if (sp_sym_to_s(c->ivars[i])[0] == '@' && !fx_ivar_gone(o->iv->data[i]))
-              sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
+        for (int j = 0, n = fx_iv_n(o); j < n; j++) {
+          int i = fx_iv_nth(o, j);
+          if (i >= 0 && sp_sym_to_s(c->ivars[i])[0] == '@') sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
         }
       }
       *out = sp_box_poly_array(a);
@@ -5976,21 +6073,18 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   if (!d->is_module) fx_copy_added(dv, &d->smethods);
   sp_RbVal from = fx_ivar_holder(r);
   SP_GC_ROOT_RBVAL(from);
-  if (fx_is_fx_object(from) && ((FxObject *)from.v.p)->iv) {
+  if (fx_is_fx_object(from) && ((FxObject *)from.v.p)->len) {
     sp_RbVal to = fx_ivar_holder(dv);
     SP_GC_ROOT_RBVAL(to);
     /* (a hook can have written an ivar: the copy replaces it) */
-    ((FxObject *)to.v.p)->iv = NULL;
-    ((FxObject *)to.v.p)->iv_order = NULL;
+    fx_iv_clear((FxObject *)to.v.p);
     /* by name, in the order they were made: each class has slots of its own */
     const FxObject *fo = (const FxObject *)from.v.p;
     const FxClass *fc = fx_class_by_id(fo->cls_id);
-    const sp_int n = fo->iv_order ? fo->iv_order->len : fo->iv->len;
-    for (sp_int j = 0; j < n; j++) {
-      const sp_int at = fo->iv_order ? fo->iv_order->data[fo->iv_order->start + j] : j;
-      if (at < 0 || at >= fc->nivars || at >= fo->iv->len || fx_ivar_gone(fo->iv->data[at])) continue;
+    for (int j = 0, n = fx_iv_n(fo); j < n; j++) {
+      const int at = fx_iv_nth(fo, j);
       /* (on the holder: a hook can have frozen the class) */
-      fx_ivar_set(to, fc->ivars[at], fo->iv->data[at]);
+      if (at >= 0) fx_ivar_set(to, fc->ivars[at], fx_iv_at(fo, (uint32_t)at));
     }
   }
   fx_copy_added(dv, &d->methods);

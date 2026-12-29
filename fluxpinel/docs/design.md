@@ -2070,11 +2070,20 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a method that the program gives to Class, Module or Object. A `super`
   in a class method goes along all the entries, and stops at Class or
   Module when the builtin class has the method.
-- **Object.** A `FxObject` is `{ cls_id, sp_PolyArray *iv }` on the spinel
-  heap, allocated with `sp_gc_alloc` and a scan function. It starts with
-  the class id, as an AOT object does. An instance of Object (`main`,
-  `Object.new`) carries an alias id in the Fluxpinel range, so that the runtime
-  sees a user object.
+- **Object.** A `FxObject` on the spinel heap starts with the class id, as
+  an AOT object does. An instance of Object (`main`, `Object.new`) carries
+  an alias id in the Fluxpinel range, so that the runtime sees a user object.
+- **Slots of the ivars.** They stand right after the object, 16 bytes each,
+  so an object of three ivars is one block of 96 bytes. The class knows how
+  many slots its instances use (`FxClass.iv_fit`, `fx_iv_learn`): each of
+  the first eight instances can raise the number, and later only a size that
+  one in eight needs. A Struct starts with the count of its members, and a
+  subclass with the number of its superclass. An object that needs more slots
+  than it got has a second block for the rest (`FxIvMore`), a payload that
+  its finalizer frees. The address of that block takes the place of the last
+  slot after the object. The same block holds the order of the writes when
+  that is not the order of the slots (`instance_variables` lists by it).
+  All reads and writes go through `fx_iv_at` and `fx_iv_put`.
 - **Hooks.** The runtime reaches a user object through function pointers.
   Fluxpinel sets `sp_obj_to_s_fn`, `sp_obj_inspect_fn`, `sp_obj_cls_name_fn`,
   `sp_class_is_module_fn`, `sp_user_binop_hook`, `sp_user_coerce_hook`,

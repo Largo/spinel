@@ -1220,17 +1220,7 @@ static sp_RbVal fx_run_wrapped(const FxSource *s, FxClass *wrap) {
   sp_RbVal wself = fx_new_object(L.object);
   SP_GC_ROOT_RBVAL(wself);
   /* (a clone of main has main's instance variables) */
-  const FxObject *m = (const FxObject *)L.main.v.p;
-  if (m->iv) {
-    sp_PolyArray *iv = sp_PolyArray_dup(m->iv);
-    sp_gc_wb(wself.v.p);
-    ((FxObject *)wself.v.p)->iv = iv;
-    if (m->iv_order) {
-      sp_IntArray *ord = sp_IntArray_dup(m->iv_order);
-      sp_gc_wb(wself.v.p);
-      ((FxObject *)wself.v.p)->iv_order = ord;
-    }
-  }
+  fx_iv_copy((FxObject *)wself.v.p, (const FxObject *)L.main.v.p);
   FxClass *sc = fx_singleton_of(wself, 1);
   sc->wrapof = wrap;
   fx_include_module(sc, wrap);
