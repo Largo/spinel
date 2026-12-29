@@ -170,6 +170,21 @@ and the test of `L.ctl` after anything that can run program code
 - `FX_BC_STAT=1` prints at the end how many bodies were translated, and
   which kinds of nodes ran most often through `BC_EVAL`.
 
+### What holds the memory of a run
+
+A build with `-DFX_CENSUS` writes the objects of the collector at the end
+of the run, when `FX_CENSUS` names a file (`src/census.c`): by kind, by
+class, the Arrays and the Hashes by length, the Strings that are there more
+than once, and how full the chunks of the slab are.
+
+```sh
+touch src/main.c && make CC="cc -DFX_CENSUS" build/fluxpinel
+FX_CENSUS=/dev/stderr build/fluxpinel app.rb
+```
+
+The parse trees, the sources, the methods and the classes are blocks of
+malloc, which the census does not see.
+
 ### make regress
 
 `tools/oracle_agree.txt` names the spinel tests that Fluxpinel answers

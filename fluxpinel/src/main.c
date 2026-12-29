@@ -90,6 +90,7 @@
 #include "binding.c"
 #include "location.c"
 #include "trace.c"
+#include "census.c"
 #include "console.c"
 #include "xpin.c"
 #include "cext.c"
@@ -723,6 +724,9 @@ static void fx_body(void) {
      the drain of the scheduler, as on the paths of exit and of an uncaught
      raise: Fluxpinel always runs the threaded runtime, and a collection in
      a hook after the drain waits for the workers that the drain stopped */
+#ifdef FX_CENSUS
+  fx_census_write();
+#endif
   fx_main_rc = sp_at_exit_run(0);
   /* the threads that still run need the lock to finish */
   fx_lock_set_depth(0);
