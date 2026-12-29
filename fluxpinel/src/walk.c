@@ -1610,6 +1610,8 @@ typedef struct {
   int u##_r2 SP_CLEANUP(_sp_gc_root_pop) = _sp_gc_root_push((void **)&u.bf.env);         \
   (void)u##_r1; (void)u##_r2
 
+static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);   /* jit.c */
+
 /* The first run in a loop: whether the frame can stay. */
 static SP_NOINLINE int fx_loop_open(FxLoop *u, const FxBlock *b) {
   u->state = 2;

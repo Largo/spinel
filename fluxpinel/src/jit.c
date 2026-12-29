@@ -61,7 +61,7 @@ typedef struct {
 typedef struct {
   union {
     struct { uint64_t gens; const FxNest *nest; const FxClass *cref; sp_RbVal v; } k;
-    struct { unsigned epoch; int tag, cls, single; const FxInsn *in; const FxMethod *m; const void *target; FxClass *knew; } c;
+    struct { unsigned epoch; int tag, cls, single, kind; const FxInsn *in; const FxMethod *m; const void *target; FxClass *knew; } c;
   };
 } JSite;
 
@@ -87,7 +87,7 @@ static struct {
   unsigned gen;       /* the number of the state that the code was made for (L.ops), from 1 */
   int off, single;    /* the kinds of values whose operators the program answers, and whether an Array has a singleton class */
   uint32_t free_stub[2 * JS + 1];
-  const uint8_t *enter, *enter_piece, *stub, *event, *leave, *save, *check, *polls, *grow, *roots;   /* the routines (jm_routines) */
+  const uint8_t *enter, *enter_piece, *stub, *event, *leave, *callb, *save, *check, *polls, *grow, *roots;   /* the routines (jm_routines) */
   size_t blocks, codes, stubs, entries;
   FILE *map;
 } jm = { .on = 1 };
@@ -686,8 +686,38 @@ static int j_helper_jump(const void *fn, const FxInsn *in, const void *x) {
   return j_branch(CC_NE, in->j, J.pc + 1, -1);
 }
 
+#ifdef FX_JIT_COUNT
+static size_t jh_count[64];
+static const char *jh_names[64];
+#define JH_COUNT(i, name) (jh_names[i] = name, jh_count[i]++)
+static struct { char k[96]; size_t n; } jh_keys[1 << 14];
+static void jh_key(const char *k) {
+  unsigned h = 5381;
+  for (const char *c = k; *c; c++) h = h * 33 + (unsigned char)*c;
+  for (;; h++) {
+    if (!jh_keys[h & 0x3fff].n) snprintf(jh_keys[h & 0x3fff].k, 96, "%s", k);
+    if (!strcmp(jh_keys[h & 0x3fff].k, k)) { jh_keys[h & 0x3fff].n++; return; }
+  }
+}
+static void jh_key_call(const char *what, sp_RbVal r, const FxInsn *in, const FxMethod *m) {
+  char b[96];
+  const char *cls = r.tag == SP_TAG_CLASS && r.cls_id >= FX_CLS_BASE ? "Class" : fx_class_of(r)->name;
+  const pm_def_node_t *d = m && m->kind == FX_M_DEF ? m->def : NULL;
+  const pm_parameters_node_t *q = d ? d->parameters : NULL;
+  if (m) snprintf(b, sizeof b, "%s/%d kind=%d opt=%d rest=%d key=%d blk=%d post=%d body=%d nl=%d", what, in->x, m->kind, q ? (int)q->optionals.size : 0, q && q->rest, q ? (int)q->keywords.size : 0, q && q->block, q ? (int)q->posts.size : 0, d && d->body ? PM_NODE_TYPE(d->body) : -1, d ? (int)d->locals.size / 8 * 8: 0);
+  else snprintf(b, sizeof b, "%s %s#%s/%d", what, cls, sp_sym_to_s(fx_sym(((const pm_call_node_t *)in->n)->name)), in->x);
+  jh_key(b);
+}
+#else
+#define JH_COUNT(i, name) ((void)0)
+#endif
+
 #define JH_R(x) (*((x) & 2 ? &k->consts[(x) >> 2] : (x) & 1 ? &temps[(x) >> 2] : &f->locals[(x) >> 2]))
-static sp_RbVal jh_binary(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+static sp_RbVal jh_binary(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) { JH_COUNT(0, "jh_binary");
+#ifdef FX_JIT_COUNT
+  { char b[96]; const sp_RbVal l = JH_R(in->b), r = JH_R(in->c); snprintf(b, sizeof b, "binary %d %s %s", in->op, fx_class_of(l)->name, fx_class_of(r)->name); jh_key(b); }
+#endif
+ 
   const sp_RbVal l = JH_R(in->b), r = JH_R(in->c);
   sp_RbVal v;
   if (in->op == BC_AREF) {
@@ -697,7 +727,7 @@ static sp_RbVal jh_binary(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const F
   }
   return fx_bc_slow_op(f, in, l, r);
 }
-static int jh_compare(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+static int jh_compare(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) { JH_COUNT(1, "jh_compare");
   const sp_RbVal l = JH_R(in->b), r = JH_R(in->c);
   int yes;
   if (!fx_bc_cmp(FX_OP_LT + (in->op - BC_JLT), l, r, &yes)) {
@@ -707,11 +737,11 @@ static int jh_compare(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCod
   }
   return yes == in->x;
 }
-static int jh_when(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+static int jh_when(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) { JH_COUNT(2, "jh_when");
   const int hit = fx_when_hit(JH_R(in->b), &JH_R(in->a));
   return L.ctl == FX_CTL_NONE && hit;
 }
-static void jh_aset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+static void jh_aset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) { JH_COUNT(3, "jh_aset");
   const sp_RbVal r = JH_R(in->a), i = JH_R(in->b), x = JH_R(in->c);
   if (i.tag == SP_TAG_INT && fx_plain_array(r)) {
     sp_PolyArray *a = (sp_PolyArray *)r.v.p;
@@ -719,18 +749,18 @@ static void jh_aset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode 
   }
   fx_bc_slow_aset(f, in, r, i, x);
 }
-static sp_RbVal jh_getup(FxFrame *f, const FxInsn *in) { return *fx_local(f, in->n, in->name, in->x); }
-static void jh_setup(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+static sp_RbVal jh_getup(FxFrame *f, const FxInsn *in) { JH_COUNT(4, "jh_getup"); return *fx_local(f, in->n, in->name, in->x); }
+static void jh_setup(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) { JH_COUNT(5, "jh_setup");
   const sp_RbVal v = JH_R(in->b);
   *fx_local(f, in->n, in->name, in->x) = v;   /* (with the write barrier) */
 }
-static sp_RbVal jh_ivget(FxFrame *f, const FxInsn *in) { return fx_ivar_get_c(f->self, fx_sym(in->name), &fx_side(in->n)->ivar); }
-static void jh_ivset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+static sp_RbVal jh_ivget(FxFrame *f, const FxInsn *in) { JH_COUNT(6, "jh_ivget"); return fx_ivar_get_c(f->self, fx_sym(in->name), &fx_side(in->n)->ivar); }
+static void jh_ivset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) { JH_COUNT(7, "jh_ivset");
   f->fs->tr[f->depth].at = in->n;
   fx_ivar_set_c(f->self, fx_sym(in->name), JH_R(in->b), &fx_side(in->n)->ivar);
 }
-static void jh_loop(FxFrame *f, const FxInsn *in) { (void)f; (void)in; fx_poll(); }
-static sp_RbVal jh_constant(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *site) {
+static void jh_loop(FxFrame *f, const FxInsn *in) { JH_COUNT(8, "jh_loop"); (void)f; (void)in; fx_poll(); }
+static sp_RbVal jh_constant(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *site) { JH_COUNT(9, "jh_constant");
   (void)temps;
   f->fs->tr[f->depth].at = in->n;
   const sp_RbVal v = fx_const_read_name(f, in->n);
@@ -743,20 +773,32 @@ static sp_RbVal jh_constant(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite
   }
   return v;
 }
-static sp_RbVal jh_cpath(FxFrame *f, const FxInsn *in) {
+static sp_RbVal jh_cpath(FxFrame *f, const FxInsn *in) { JH_COUNT(10, "jh_cpath");
   f->fs->tr[f->depth].at = in->n;
   return fx_const_read_path(f, in->n);
 }
-static sp_RbVal jh_array(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { (void)f; return fx_bc_array(in->x, &temps[in->b]); }
-static sp_RbVal jh_eval(FxFrame *f, const FxInsn *in) {
+static sp_RbVal jh_array(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { JH_COUNT(11, "jh_array"); (void)f; return fx_bc_array(in->x, &temps[in->b]); }
+static sp_RbVal jh_eval(FxFrame *f, const FxInsn *in) { JH_COUNT(12, "jh_eval");
+#ifdef FX_JIT_COUNT
+  { char b[96]; snprintf(b, sizeof b, "eval %s", pm_node_type_to_str(PM_NODE_TYPE(in->n))); jh_key(b); }
+#endif
+ 
   f->fs->tr[f->depth].at = in->n;
   return fx_eval(f, in->n);
 }
-static sp_RbVal jh_call(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { return fx_bc_call(f, in->n, in->x, &temps[in->b]); }
-static sp_RbVal jh_call_block(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+static sp_RbVal jh_call(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { JH_COUNT(13, "jh_call");
+#ifdef FX_JIT_COUNT
+  jh_key_call("call", ((const pm_call_node_t *)in->n)->receiver ? temps[in->b] : f->self, in, NULL);
+#endif
+  return fx_bc_call(f, in->n, in->x, &temps[in->b]); }
+static sp_RbVal jh_call_block(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { JH_COUNT(14, "jh_call_block");
+#ifdef FX_JIT_COUNT
+  jh_key_call("callb", ((const pm_call_node_t *)in->n)->receiver ? temps[in->b] : f->self, in, NULL);
+#endif
+ 
   return fx_bc_call_block(f, (const pm_call_node_t *)in->n, in->x, &temps[in->b]);
 }
-static sp_RbVal jh_yield(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+static sp_RbVal jh_yield(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { JH_COUNT(15, "jh_yield");
   f->fs->tr[f->depth].at = in->n;
   return fx_bc_yield(f, in->n, in->x, &temps[in->b]);
 }
@@ -1375,6 +1417,15 @@ static int ji_aset(const FxInsn *in) {
 
 static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single);
 
+/* The loops that compiled code runs itself: the block has one frame for all runs, as in fx_loop_yield. */
+enum { JL_TIMES, JL_UPTO, JL_DOWNTO, JL_RANGE, JL_EACH, JL_INDEX, JL_MAP, JL_SELECT, JL_REJECT, JL_ANY, JL_ALL, JL_NONE, JL_FIND, JL_KINDS };
+static const struct { const char *cls, *names[3]; int argc; } jl_kinds[JL_KINDS] = {
+  { "Integer", { "times" }, 0 }, { "Integer", { "upto" }, 1 }, { "Integer", { "downto" }, 1 }, { "Range", { "each" }, 0 },
+  { "Array", { "each" }, 0 }, { "Array", { "each_with_index" }, 0 }, { "Array", { "map", "collect" }, 0 },
+  { "Array", { "select", "filter" }, 0 }, { "Array", { "reject" }, 0 }, { "Array", { "any?" }, 0 }, { "Array", { "all?" }, 0 },
+  { "Array", { "none?" }, 0 }, { "Array", { "find", "detect" }, 0 },
+};
+
 /* The bytecode of the method m when compiled code can call it with argc arguments (fx_bc_of_method), made now when
    there is none yet, or NULL. */
 static const FxCode *j_code_of(const FxMethod *m, int argc) {
@@ -1414,7 +1465,13 @@ static const FxMethod *j_lookup(const pm_call_node_t *c, int tag, int cls) {
 }
 
 /* Whether what the site s counts on is so again after a change of methods anywhere (fx_jit_epoch). */
-static int64_t jh_site_ok(JSite *s) {
+static int j_loop_free(int kind, sp_sym sym);
+static int64_t jh_site_ok(JSite *s) { JH_COUNT(20, "jh_site_ok");
+  if (s->c.kind) {
+    if (!j_loop_free(s->c.kind - 1, fx_sym(((const pm_call_node_t *)s->c.in->n)->name))) return 0;
+    s->c.epoch = fx_jit_epoch;
+    return 1;
+  }
   if (s->c.knew) {
     const FxClass *k = s->c.knew;
     if (fx_tp_on || L.nusing || k->new_gen != fx_lookup_gen || !(k->new_argcs >> s->c.in->x & 1) || k->new_init != s->c.m ||
@@ -1455,7 +1512,11 @@ static void j_at(const pm_node_t *n) {
   m_sti(M_S0, OFF(FxTrace, at), (uintptr_t)n);
 }
 
-static sp_RbVal jh_invoke(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) {
+static sp_RbVal jh_invoke(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) { JH_COUNT(16, "jh_invoke");
+#ifdef FX_JIT_COUNT
+  jh_key_call("invoke", ((const pm_call_node_t *)in->n)->receiver ? temps[in->b] : f->self, in, s->c.m);
+#endif
+ 
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
   sp_RbVal *v = &temps[in->b];
   L.kwhash = NULL;
@@ -1465,19 +1526,23 @@ static sp_RbVal jh_invoke(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const J
   L.kwhash = NULL;
   return r;
 }
-static sp_RbVal jh_new(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) {
+static sp_RbVal jh_new(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) { JH_COUNT(17, "jh_new");
   L.kwhash = NULL;
   f->fs->tr[f->depth].at = in->n;
   const sp_RbVal r = fx_new_plain(s->c.knew, in->x, &temps[in->b + 1], NULL);
   L.kwhash = NULL;
   return r;
 }
-static sp_RbVal jh_allocate(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) {
+static sp_RbVal jh_allocate(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) { JH_COUNT(18, "jh_allocate");
   f->fs->tr[f->depth].at = in->n;
   return temps[in->b] = fx_cext_allocate(s->c.knew);
 }
 /* A call on a value that is no object and no class of the program. */
-static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { JH_COUNT(19, "jh_core");
+#ifdef FX_JIT_COUNT
+  jh_key_call("core", temps[in->b], in, NULL);
+#endif
+ 
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
   L.kwhash = NULL;
   f->fs->tr[f->depth].at = in->n;
@@ -1487,9 +1552,27 @@ static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
 /* Calls the code of a method: self is in M_S0 and M_S2, and the arguments are in the temporaries after in->b. */
 static int j_direct(const FxInsn *in, const JSite *s) {
   m_lea(m_arg[1], M_TMP, (in->b + 1) * (int32_t)sizeof(sp_RbVal));
+  m_imm(M_FAR, 0);
   m_calla(&s->c.target);
   j_state();
   return 0;
+}
+
+/* The same with the block literal of the call (jm.callb). */
+static void j_direct_block(const FxInsn *in, const JSite *s) {
+  m_lea(m_arg[1], M_TMP, (in->b + 1) * (int32_t)sizeof(sp_RbVal));
+  m_imm(M_FAR, (uintptr_t)s);
+  m_call(jm.callb);
+  j_state();
+}
+/* Makes the block literal of the site s, whose call runs from here on (fx_make_block). */
+static uint64_t jh_lit(FxBlock *lit, FxFrame *f, const JSite *s) {
+  FxTrace *t = &f->fs->tr[f->depth];
+  const uint64_t outer = t->call;
+  *lit = (FxBlock){ .node = ((const pm_call_node_t *)s->c.in->n)->block, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth,
+                    .re_home = sp_re_home(), .site = lit, .call = ++L.serial };
+  t->call = lit->call;
+  return outer;
 }
 
 /* The value of one bytecode that is all of a body, for a method that needs no frame: @x, or a constant. */
@@ -1502,22 +1585,22 @@ static const FxInsn *j_small(const FxCode *k) {
 /* A call on an object of the program or on a class of it, as r is one now. */
 static int j_call_own(const FxInsn *in, sp_RbVal r) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
-  const int own = c->receiver != NULL, argc = in->x, slot = BC_TEMP(in->b);
+  const int own = c->receiver != NULL, argc = in->x, slot = BC_TEMP(in->b), block = in->op == BC_CALLB;
   const int32_t d = j_disp(slot);
   const sp_sym sym = fx_sym(c->name);
   const FxMethod *m = j_lookup(c, r.tag, r.cls_id);
   FxClass *knew = NULL;
-  if (fx_bsub_unview(r).cls_id != r.cls_id) return j_helper(jh_call, in, NULL, in->a, 0);
+  if (fx_bsub_unview(r).cls_id != r.cls_id) return j_generic(in);
   if (!m) {
     FxClass *k = own && r.tag == SP_TAG_CLASS && r.cls_id >= FX_CLS_BASE ? fx_class_by_id(r.cls_id) : NULL;
-    if (sym != fx_ops.newm || fx_tp_on || L.nusing || !k || (k->singleton && !k->attached) || fx_find_smethod(k, sym) ||
-        k->new_gen != fx_lookup_gen || argc > 31 || !(k->new_argcs >> argc & 1)) return j_helper(jh_call, in, NULL, in->a, 0);
+    if (block || sym != fx_ops.newm || fx_tp_on || L.nusing || !k || (k->singleton && !k->attached) || fx_find_smethod(k, sym) ||
+        k->new_gen != fx_lookup_gen || argc > 31 || !(k->new_argcs >> argc & 1)) return j_generic(in);
     knew = k;
     m = k->new_init;
   }
   /* an object with a singleton class has methods of its own */
   const int single = r.tag == SP_TAG_OBJ && (*fx_singleton_word(r.cls_id) & fx_singleton_bit(r.cls_id));
-  if (single && fx_singleton_of(r, 0)) return j_helper(jh_call, in, NULL, in->a, 0);
+  if (single && fx_singleton_of(r, 0)) return j_generic(in);
   if (own) {
     m_cmpm32i(M_TMP, d, r.tag);
     j_not(CC_NE);
@@ -1533,6 +1616,7 @@ static int j_call_own(const FxInsn *in, sp_RbVal r) {
   JSite *s = jd_alloc(sizeof *s);
   *s = (JSite){ .c = { .epoch = fx_jit_epoch, .tag = r.tag, .cls = r.cls_id, .single = single, .in = in, .m = m, .knew = knew } };
   const FxCode *k = m && m->kind == FX_M_DEF ? j_code_of(m, argc) : NULL;
+  if (block && !k) return j_generic(in);
   if (single) {
     j_settle();
     m_ld(m_arg[1], own ? M_TMP : M_F, own ? d + 8 : OFF(FxFrame, self) + 8);
@@ -1556,8 +1640,8 @@ static int j_call_own(const FxInsn *in, sp_RbVal r) {
     j_put_value(in->a);
     return J.pc + 1;
   }
-  const FxInsn *small = m->kind == FX_M_DEF ? j_small(k) : NULL;
-  if (r.tag == SP_TAG_OBJ && !argc && (m->kind == FX_M_READER || (small && small->op == BC_IVGET)) && !fx_is_native_obj(r)) {
+  const FxInsn *small = m->kind == FX_M_DEF && !block ? j_small(k) : NULL;
+  if (r.tag == SP_TAG_OBJ && !argc && !block && (m->kind == FX_M_READER || (small && small->op == BC_IVGET)) && !fx_is_native_obj(r)) {
     const int i = fx_ivar_slot(fx_class_by_id(r.cls_id), small ? fx_sym(small->name) : m->ivar, 0);
     const sp_RbVal *now = j_ivar_now(r, i);
     if (now) {
@@ -1580,13 +1664,19 @@ static int j_call_own(const FxInsn *in, sp_RbVal r) {
   j_settle();
   j_epoch(s);
   const uint8_t *to = k ? jm_method(m, k, r.tag == SP_TAG_CLASS) : NULL;
-  if (!to) return j_helper(jh_invoke, in, s, in->a, J_NO_ENV);
+  if (!to) return block ? j_generic(in) : j_helper(jh_invoke, in, s, in->a, J_NO_ENV);
   s->c.target = to;
   j_at(in->n);
   m_ld(M_S0, own ? M_TMP : M_F, own ? d : OFF(FxFrame, self));
   m_ld(M_S2, own ? M_TMP : M_F, own ? d + 8 : OFF(FxFrame, self) + 8);
-  j_direct(in, s);
-  j_unsure(0);
+  if (block) {
+    j_direct_block(in, s);
+    if (!J.c.esc) j_escaped(in->a, 0);
+    j_unsure(J_LOCALS);
+  } else {
+    j_direct(in, s);
+    j_unsure(0);
+  }
   j_put_value(in->a);
   return J.pc + 1;
 }
@@ -1690,7 +1780,7 @@ static int j_call_plain(const FxInsn *in, sp_sym sym, int t) {
 
 static int ji_call(const FxInsn *in) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
-  if (J.chain == JC_ANY || fx_tp_on || L.nusing) return j_helper(jh_call, in, NULL, in->a, 0);
+  if (J.chain == JC_ANY || fx_tp_on || L.nusing) return j_generic(in);
   if (!c->receiver) return j_call_own(in, J.f->self);
   const int op = BC_TEMP(in->b), t = j_type_of(op);
   if (J.wait) return J_WAIT;
@@ -1702,6 +1792,124 @@ static int ji_call(const FxInsn *in) {
   const sp_RbVal r = *j_slot(op);
   if (r.tag == SP_TAG_CLASS ? r.cls_id >= FX_CLS_BASE : fx_is_fx_object(r)) return j_call_own(in, r);
   return j_helper(jh_core, in, NULL, in->a, 0);
+}
+
+/* ---- calls with a block, and yield ---- */
+
+static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, const char *name, int inside);
+static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc);
+static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home);
+static int j_block_params(const pm_node_t *n) {
+  const pm_node_t *p = ((const pm_block_node_t *)n)->parameters;
+  return p ? (int)((const pm_block_parameters_node_t *)p)->parameters->requireds.size : 0;
+}
+
+static int j_loop_kind(const char *cls, const char *name, int argc) {
+  for (int kind = 0; kind < JL_KINDS; kind++) {
+    if (*jl_kinds[kind].cls != *cls || jl_kinds[kind].argc != argc) continue;
+    for (int i = 0; i < 3 && jl_kinds[kind].names[i]; i++)
+      if (!strcmp(jl_kinds[kind].names[i], name)) return kind;
+  }
+  return -1;
+}
+/* Whether the program has no method of its own for the loop kind of the site. */
+static int j_loop_free(int kind, sp_sym sym) {
+  const FxClass *c = fx_builtin(jl_kinds[kind].cls);
+  return !fx_tp_on && !L.nusing && c && !fx_find_method(c, sym) && !fx_undef_in(c, sym, 0) &&
+         (kind < JL_INDEX || !fx_find_method(c, fx_ops.each));
+}
+static int jh_int_range(sp_RbVal v) {
+  const sp_Range *g = (const sp_Range *)v.v.p;
+  return fx_is_range(v) && !fx_bsub_tail(v) && !g->nobeg && !g->noend && (unsigned long long)g->step <= 1 && !g->fe && g->last < INT64_MAX;
+}
+
+static int ji_call_block(const FxInsn *in) {
+  const pm_call_node_t *c = (const pm_call_node_t *)in->n;
+  const int argc = in->x;
+  if (J.chain == JC_ANY || fx_tp_on || L.nusing || !c->block || !PM_NODE_TYPE_P(c->block, PM_BLOCK_NODE) ||
+      PM_NODE_FLAG_P(in->n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) ||
+      (argc && PM_NODE_TYPE_P(c->arguments->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE))) return j_generic(in);
+  if (!c->receiver) return j_call_own(in, J.f->self);
+  const int op = BC_TEMP(in->b), t = j_type_of(op);
+  if (J.wait || (t == J_ANY && !J.first)) return J_WAIT;
+  const sp_RbVal r = *j_slot(op);
+  if (t == J_ANY && (r.tag == SP_TAG_CLASS ? r.cls_id >= FX_CLS_BASE : fx_is_fx_object(r))) return j_call_own(in, r);
+  const sp_sym sym = fx_sym(c->name);
+  const char *name = sp_sym_to_s(sym);
+  const FxCode *k = j_block_code(c->block, J.f);
+  const char *cls = t == J_INT ? "Integer" : t == J_ARY ? "Array" : t == J_ANY && jh_int_range(r) ? "Range" : NULL;
+  const int kind = k && cls ? j_loop_kind(cls, name, argc) : -1;
+  if (kind < 0 || !j_loop_free(kind, sym)) return j_generic(in);
+  if (argc) {
+    if (j_type_of(BC_TEMP(in->b + 1)) != J_INT) return J.wait ? J_WAIT : j_generic(in);
+    const int e = j_g(BC_TEMP(in->b + 1));   /* (the end of the loop is one more) */
+    m_imm(M_S0, INT64_MAX);
+    m_alu(M_CMP, M_S0, e);
+    j_any(CC_EQ);
+    m_neg(M_S0);
+    m_alui(M_SUB, M_S0, 1);
+    m_alu(M_CMP, M_S0, e);
+    j_any(CC_EQ);
+  }
+  JSite *s = jd_alloc(sizeof *s);
+  *s = (JSite){ .c = { .epoch = fx_jit_epoch, .kind = kind + 1, .in = in } };
+  j_settle();
+  if (kind == JL_RANGE) {
+    m_ld(m_arg[0], M_TMP, j_disp(op));
+    m_ld(m_arg[1], M_TMP, j_disp(op) + 8);
+    m_call(jh_int_range);
+    m_test32(M_S0, M_S0);
+    j_any(CC_EQ);
+  }
+  j_epoch(s);
+  const uint8_t *to = jm_loop(c->block, k, kind, name, 0);
+  if (!to) return j_generic(in);
+  j_at(in->n);
+  m_lea(m_arg[1], M_TMP, j_disp(op));
+  m_call(to);
+  j_state();
+  if (!J.c.esc) j_escaped(in->a, 0);
+  j_unsure(J_LOCALS);
+  j_put_value(in->a);
+  return J.pc + 1;
+}
+
+static int ji_yield(const FxInsn *in) {
+  const pm_arguments_node_t *a = ((const pm_yield_node_t *)in->n)->arguments;
+  const int argc = in->x;
+  if (J.chain == JC_ANY || fx_tp_on || L.nusing || (argc && PM_NODE_TYPE_P(a->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE))) return j_generic(in);
+  if (!J.first) return J_WAIT;
+  const FxBlock *b = J.f->block;
+  const FxCode *k = b && !b->cfn && !b->lambda && fx_frame_live(b) ? j_block_code(b->node, b->home) : NULL;
+  if (!k || (argc == 1 && j_block_params(b->node) > 1)) return j_generic(in);
+  m_ld(M_S0, M_F, OFF(FxFrame, block));
+  m_test(M_S0, M_S0);
+  j_not(CC_EQ);
+  m_imm(M_S1, (uintptr_t)b->node);
+  m_alum(M_CMP, M_S1, M_S0, OFF(FxBlock, node));
+  j_not(CC_NE);
+  m_cmpm32i(M_S0, OFF(FxBlock, lambda), 0);
+  j_any(CC_NE);
+  m_ld(M_S1, M_S0, OFF(FxBlock, fs));
+  m_ld(M_S1, M_S1, OFF(FxFrameStack, serial));
+  m_lds32(M_S2, M_S0, OFF(FxBlock, depth));
+  m_ldx(M_S1, M_S1, M_S2);
+  m_alum(M_CMP, M_S1, M_S0, OFF(FxBlock, serial));
+  j_any(CC_NE);
+  m_cmpa32i(&fx_tp_on, 0);
+  j_any(CC_NE);
+  j_settle();
+  const uint8_t *to = jm_yield(b->node, k, argc);
+  if (!to) return j_generic(in);
+  j_at(in->n);
+  m_ld(M_S0, M_F, OFF(FxFrame, block));
+  m_lea(m_arg[1], M_TMP, in->b * (int32_t)sizeof(sp_RbVal));
+  m_call(to);
+  j_state();
+  if (!J.c.esc) j_escaped(in->a, 0);
+  j_unsure(0);
+  j_put_value(in->a);
+  return J.pc + 1;
 }
 
 /* ---- the rest ---- */
@@ -1762,6 +1970,7 @@ static int j_generic(const FxInsn *in) {
   case BC_ASET: return j_helper(jh_aset, in, J.k, -1, 0);
   case BC_CPATH: return j_helper(jh_cpath, in, NULL, in->a, J_LOCALS);
   case BC_ARRAY: return j_helper(jh_array, in, NULL, in->a, J_CTL_OK);
+  case BC_CALL: return j_helper(jh_call, in, NULL, in->a, 0);
   case BC_CALLB: return j_helper(jh_call_block, in, NULL, in->a, J_LOCALS);
   case BC_YIELD: return j_helper(jh_yield, in, NULL, in->a, 0);
   default: return j_helper(jh_eval, in, NULL, in->a, J_LOCALS);
@@ -1796,7 +2005,9 @@ static int j_insn(const FxInsn *in) {
     j_at(in->n);
     return J.pc + 1;
   case BC_RET: return ji_ret(in);
-  case BC_CPATH: case BC_ARRAY: case BC_CALLB: case BC_YIELD: case BC_WHEN: case BC_EVAL: return j_generic(in);
+  case BC_CALLB: return ji_call_block(in);
+  case BC_YIELD: return ji_yield(in);
+  case BC_CPATH: case BC_ARRAY: case BC_WHEN: case BC_EVAL: return j_generic(in);
   default: return ji_binary(in);
   }
 }
@@ -2047,7 +2258,34 @@ static FxJit *j_new(FxCode *k) {
 
 /* ---- the start of a method ---- */
 
-typedef struct { const FxMethod *m; uint32_t next, code, single; } JEntry;
+/* The code that calls a body: as the method m, or the block m (a node), in the way sub. */
+typedef struct { const void *m; uint32_t next, code, sub; } JEntry;
+static const uint8_t *j_entry(const FxJit *j, const void *m, uint32_t sub) {
+  for (uint32_t o = j ? j->entries : 0; o; o = JD(JEntry, o)->next)
+    if (JD(JEntry, o)->m == m && JD(JEntry, o)->sub == sub) return jm.base + JD(JEntry, o)->code;
+  return NULL;
+}
+static void j_entry_add(FxJit *j, const void *m, uint32_t sub, const uint8_t *code) {
+  JEntry *e = jd_alloc(sizeof *e);
+  *e = (JEntry){ .m = m, .next = j->entries, .code = JOFF(code), .sub = sub };
+  j->entries = JOFF(e);
+  jm.entries++;
+}
+
+/* These entries are written in the middle of a compile, whose code is at mc, among the rare paths. */
+typedef struct { __typeof__(J) j; uint8_t *hot; } JSide;
+static void j_side(JSide *v) {
+  v->j = J;
+  v->hot = mc;
+  jm.cold = J.cold;
+}
+static void j_side_end(const JSide *v) {
+  J = v->j;
+  J.cold = jm.cold;
+  mc = v->hot;
+  jw(mc, JM_ROOM);
+  jw(J.cold, JM_ROOM);
+}
 
 static sp_RbVal jh_left(FxFrame *f, sp_RbVal v) {
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
@@ -2064,27 +2302,84 @@ static void jh_grow(FxFrameStack *s) {
 }
 static void jh_poll(void) { fx_poll(); }
 
+/* Pushes the two roots of the frame at M_F and leaves the count of before at the stack pointer (SP_GC_ROOT_FRAME,
+   FX_FRAME). Uses S1, RDI and M_FAR. */
 #define J_TLS(v) ((int32_t)((intptr_t)(uintptr_t)&(v) - (intptr_t)m_thread()))
+static void jf_roots(void) {
+  uint8_t *at;
+  m_ldt32(M_S1, J_TLS(sp_gc_nroots));
+  m_st32(M_SP, 0, M_S1);
+  m_alui(M_CMP, M_S1, SP_GC_STACK_MAX - 2);
+  uint8_t *many = m_jcc(CC_AE);
+  m_lea(RDI, M_LOC, -(int32_t)sizeof(sp_gc_frame_hdr) + 3);
+  m_sttx(J_TLS(sp_gc_roots), M_S1, RDI);
+  m_lea(RDI, M_F, OFF(FxFrame, env));
+  m_sttx(J_TLS(sp_gc_roots) + 8, M_S1, RDI);
+  m_alui(M_ADD, M_S1, 2);
+  m_stt32(J_TLS(sp_gc_nroots), M_S1);
+  at = m_jmp();
+  m_patch(many, mc);
+  m_mov(M_FAR, M_F);
+  m_call(jm.roots);
+  m_patch(at, mc);
+}
+
+/* The place of the frame at M_F in the frame stack (R8), as fx_frame_enter gives it: M_TR is set, and RDI gets its
+   entry for the backtrace. Uses M_S1 and R9. */
+static void jf_enter(void) {
+  enum { S1 = M_S1, T0 = R8, T1 = R9, T3 = RDI };
+  uint8_t *at;
+  m_lds32(S1, T0, OFF(FxFrameStack, depth));
+  m_cmpm32(S1, T0, OFF(FxFrameStack, cap));
+  at = m_jcc(CC_NE);
+  m_mov(M_FAR, T0);
+  m_call(jm.grow);
+  m_patch(at, mc);
+  m_lda(T1, &L.serial);
+  m_alui(M_ADD, T1, 1);
+  m_sta(&L.serial, T1);
+  m_st(M_F, OFF(FxFrame, serial), T1);
+  m_st32(M_F, OFF(FxFrame, depth), S1);
+  m_ld(T3, T0, OFF(FxFrameStack, serial));
+  m_stx(T3, S1, T1);
+  m_lea(T3, S1, 1);
+  m_st32(T0, OFF(FxFrameStack, depth), T3);
+  m_muli(M_TR, S1, sizeof(FxTrace));
+  m_ld(T3, T0, OFF(FxFrameStack, tr));
+  m_alu(M_ADD, T3, M_TR);
+}
+
+/* The end of a frame of size bytes: the roots, the frame stack and the registers of the caller are back. */
+static void jf_leave(int32_t size) {
+  m_ld32(M_S1, M_SP, 0);
+  m_stt32(J_TLS(sp_gc_nroots), M_S1);
+  m_ld(R8, M_F, OFF(FxFrame, fs));
+  m_ld32(M_S1, M_F, OFF(FxFrame, depth));
+  m_st32(R8, OFF(FxFrameStack, depth), M_S1);
+  m_alui(M_ADD, M_SP, size);
+  m_pop(M_TR);
+  m_pop(M_F);
+  m_pop(M_TMP);
+  m_pop(M_LOC);
+  m_ret();
+}
+
 #define JM_FRAME 32   /* below the slots: the count of the roots of the caller, and the header of the root frame */
 
-/* What fx_bc_invoke does, for the method m with the bytecode k: it is called with self in M_S0 and M_S2 and the
-   arguments at m_arg[1], from code whose frame is M_F, and answers as a C function. NULL for a frame that is large,
-   which C makes. */
+/* What fx_bc_invoke does, for the method m with the bytecode k: it is called with self in M_S0 and M_S2, the arguments
+   at m_arg[1] and the block (FxBlock) or 0 in M_FAR, from code whose frame is M_F, and answers as a C function. NULL
+   for a frame that is large, which C makes. */
 static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) {
   const pm_def_node_t *def = m->def;
   const int nl = (int)def->locals.size + 3, total = nl + k->ntemps, argc = def->parameters ? (int)def->parameters->requireds.size : 0;
   if (total > 48) return NULL;
-  /* (this runs in the middle of a compile, whose code is at mc) */
-  const __typeof__(J) kept = J;
-  uint8_t *const hot = mc;
-  jm.cold = J.cold;
-  const uint8_t *code = NULL;
+  JSide v;
+  j_side(&v);
   FxJit *j = j_new((FxCode *)k);
-  for (uint32_t o = j ? j->entries : 0; o && !code; o = JD(JEntry, o)->next)
-    if (JD(JEntry, o)->m == m && JD(JEntry, o)->single == (uint32_t)single) code = jm.base + JD(JEntry, o)->code;
+  const uint8_t *code = j_entry(j, m, (uint32_t)single);
   if (j && !code && j_start(k, 0)) {
     enum { S0 = M_S0, S1 = M_S1, S2 = M_S2 };
-    const int A = m_arg[1], T0 = R8, T1 = R9, T2 = R10, T3 = RDI;
+    const int A = m_arg[1], T0 = R8, T2 = R10, T3 = RDI;
     const int32_t frame = JM_FRAME + total * (int32_t)sizeof(sp_RbVal);
     const int32_t size = frame + (int32_t)((sizeof(FxFrame) + 15) & ~(size_t)15) + 8;
     mc = jm.cold;   /* (away from the piece that is written now) */
@@ -2096,7 +2391,11 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) 
     at = m_jmp();
     for (int i = 0; i < 4; i++) m_patch(slow[i], mc);
     m_push(S1);   /* (and the stack is at a multiple of 16) */
+    m_push(M_FAR);
+    m_push(M_FAR);
     m_call(jm.polls);
+    m_pop(M_FAR);
+    m_pop(M_FAR);
     m_pop(S1);
     m_patch(at, mc);
     m_push(M_LOC);
@@ -2106,6 +2405,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) 
     m_alui(M_SUB, M_SP, size);
     m_ld(T0, M_F, OFF(FxFrame, fs));
     m_lea(M_F, M_SP, frame);
+    m_st(M_F, OFF(FxFrame, block), M_FAR);   /* (a store of an address below takes the register) */
     m_lea(M_LOC, M_SP, JM_FRAME);
     m_lea(M_TMP, M_LOC, nl * (int32_t)sizeof(sp_RbVal));
     /* the frame (fx_frame_init) */
@@ -2126,7 +2426,6 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) 
     m_st32(M_F, OFF(FxFrame, vis), T2);
     m_st32(M_F, OFF(FxFrame, vis_scope), T2);
     m_st(M_F, OFF(FxFrame, parent), T2);
-    m_st(M_F, OFF(FxFrame, block), T2);
     m_lea(S1, M_LOC, (nl - 3) * (int32_t)sizeof(sp_RbVal));
     m_st(M_F, OFF(FxFrame, it), S1);
     m_alui(M_ADD, S1, sizeof(sp_RbVal));
@@ -2142,25 +2441,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) 
     _Static_assert(offsetof(FxFrame, bt_single) == offsetof(FxFrame, bt_scope) + 1 && offsetof(FxFrame, bt_levels) == offsetof(FxFrame, bt_scope) + 2 &&
                    sizeof(FxFrame) >= offsetof(FxFrame, bt_scope) + 4, "one store takes the three bytes");
     m_sti32(M_F, OFF(FxFrame, bt_scope), FX_TR_METHOD | (uint32_t)single << 8);
-    /* its place in the frame stack (fx_frame_enter, fx_frame_tag) */
-    m_lds32(S1, T0, OFF(FxFrameStack, depth));
-    m_cmpm32(S1, T0, OFF(FxFrameStack, cap));
-    at = m_jcc(CC_NE);
-    m_mov(M_FAR, T0);
-    m_call(jm.grow);
-    m_patch(at, mc);
-    m_lda(T1, &L.serial);
-    m_alui(M_ADD, T1, 1);
-    m_sta(&L.serial, T1);
-    m_st(M_F, OFF(FxFrame, serial), T1);
-    m_st32(M_F, OFF(FxFrame, depth), S1);
-    m_ld(T3, T0, OFF(FxFrameStack, serial));
-    m_stx(T3, S1, T1);
-    m_lea(T3, S1, 1);
-    m_st32(T0, OFF(FxFrameStack, depth), T3);
-    m_muli(M_TR, S1, sizeof(FxTrace));
-    m_ld(T3, T0, OFF(FxFrameStack, tr));
-    m_alu(M_ADD, T3, M_TR);
+    jf_enter();
     m_st(T3, OFF(FxTrace, at), T2);
     m_sti(T3, OFF(FxTrace, body), (uintptr_t)def);
     m_ld(S1, M_F, OFF(FxFrame, method));
@@ -2180,22 +2461,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) 
     m_g2x(1, S1);
     for (int i = argc; i < total; i++) m_st16(M_LOC, i * 16, 1);
     m_sti(M_LOC, -(int32_t)sizeof(sp_gc_frame_hdr), (uint64_t)total);   /* nv, and np 0 */
-    /* the roots (SP_GC_ROOT_FRAME, FX_FRAME) */
-    m_ldt32(S1, J_TLS(sp_gc_nroots));
-    m_st32(M_SP, 0, S1);
-    m_alui(M_CMP, S1, SP_GC_STACK_MAX - 2);
-    uint8_t *many = m_jcc(CC_AE);
-    m_lea(T3, M_LOC, -(int32_t)sizeof(sp_gc_frame_hdr) + 3);
-    m_sttx(J_TLS(sp_gc_roots), S1, T3);
-    m_lea(T3, M_F, OFF(FxFrame, env));
-    m_sttx(J_TLS(sp_gc_roots) + 8, S1, T3);
-    m_alui(M_ADD, S1, 2);
-    m_stt32(J_TLS(sp_gc_nroots), S1);
-    at = m_jmp();
-    m_patch(many, mc);
-    m_mov(M_FAR, M_F);
-    m_call(jm.roots);
-    m_patch(at, mc);
+    jf_roots();
     m_stai(&L.kwhash, 0);
     m_stai(&fx_flagged_kw, 0);
     m_call(jm.base + j->entry[0]);
@@ -2205,11 +2471,450 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) 
     m_mov(m_arg[0], M_F);   /* (m_arg[2] is M_S2) */
     m_call(jh_left);
     m_patch(at, mc);
+    jf_leave(size);
+    m_flush((uint8_t *)code, mc);
+    jm.cold = mc;
+    j_entry_add(j, m, (uint32_t)single, code);
+  }
+  j_side_end(&v);
+  return code;
+}
+
+/* ---- blocks ---- */
+
+/* The bytecode of the block node n, written in the scope of the frame home, when compiled code can run it with a frame of its own making, made now when there
+   is none yet, or NULL: a block with none or only plain parameters that does not touch $~ (fx_yield_plain). */
+static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home) {
+  if (!n || !PM_NODE_TYPE_P(n, PM_BLOCK_NODE) || fx_tp_on || L.nusing || !fx_bc_on) return NULL;
+  uint8_t *plain = &fx_side(n)->block;
+  if (!*plain) *plain = fx_block_plain(n) ? 1 : 2;
+  const pm_block_node_t *b = (const pm_block_node_t *)n;
+  if (*plain != 1 || !b->body || !PM_NODE_TYPE_P(b->body, PM_STATEMENTS_NODE) || fx_re_block_touches(n)) return NULL;
+  FxSide *s = fx_side(b->body);
+  if (!s->bc.code && !s->bc.no) {
+    FxFrame f = { .names = &b->locals, .self = home->self, .parent = home };
+    FxCode *k = fx_bc_make(&f, b->body, FX_BC_BLOCK);
+    s = fx_side(b->body);
+    if (!k) s->bc.no = 1;
+    s->bc.code = k;
+  }
+  const FxCode *k = s->bc.code;
+  return k && k->names == &b->locals && k->names->size + 3 + (size_t)k->ntemps <= 40 ? k : NULL;
+}
+
+/* After a run of a block that left a jump (L.ctl): what fx_yield_plain does. */
+static sp_RbVal jh_block_redo(FxFrame *f, const pm_node_t *n, sp_RbVal v) {
+  while (L.ctl == FX_CTL_REDO) {
+    L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
+    v = fx_run_body(f, ((const pm_block_node_t *)n)->body, 1);
+  }
+  return v;
+}
+static sp_RbVal jh_block_left(FxFrame *f, const FxBlock *b, sp_RbVal v) {
+  v = jh_block_redo(f, b->node, v);
+  return L.ctl == FX_CTL_NONE ? v : fx_yield_left(b, f, fx_frame_live(b), v);
+}
+
+/* fx_yield_plain for the block node n with the bytecode k and argc arguments: called with the FxBlock in M_S0 and the
+   arguments at m_arg[1], from code whose frame is M_F. */
+static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
+  const int nl = (int)k->names->size + 3, total = nl + k->ntemps, want = j_block_params(n);
+  JSide v;
+  j_side(&v);
+  FxJit *j = j_new((FxCode *)k);
+  const uint8_t *code = j_entry(j, n, (uint32_t)argc);
+  if (j && !code && j_start(k, 0)) {
+    enum { S0 = M_S0, S1 = M_S1, S2 = M_S2 };
+    const int A = m_arg[1], T0 = R8, H = R9, T2 = R10, T3 = RDI;
+    const int32_t frame = JM_FRAME + total * (int32_t)sizeof(sp_RbVal);
+    const int32_t size = frame + (int32_t)((sizeof(FxFrame) + 15) & ~(size_t)15) + 8;
+    mc = jm.cold;
+    jw(mc, JM_ROOM);
+    code = mc;
+    uint8_t *slow[4], *at;
+    j_polls(slow);
+    at = m_jmp();
+    for (int i = 0; i < 4; i++) m_patch(slow[i], mc);
+    m_push(S1);
+    m_call(jm.polls);
+    m_pop(S1);
+    m_patch(at, mc);
+    m_push(M_LOC);
+    m_push(M_TMP);
+    m_push(M_F);
+    m_push(M_TR);
+    m_alui(M_SUB, M_SP, size);
+    m_st(M_SP, 8, S0);
+    m_ld(T0, M_F, OFF(FxFrame, fs));
+    m_ld(H, S0, OFF(FxBlock, home));
+    m_lea(M_F, M_SP, frame);
+    m_lea(M_LOC, M_SP, JM_FRAME);
+    m_lea(M_TMP, M_LOC, nl * (int32_t)sizeof(sp_RbVal));
+    m_imm(T2, 0);
+    m_st(M_F, OFF(FxFrame, locals), M_LOC);
+    m_sti(M_F, OFF(FxFrame, names), (uintptr_t)k->names);
+    m_ld16(0, H, OFF(FxFrame, self));
+    m_st16(M_F, OFF(FxFrame, self), 0);
+    static const int32_t same[] = { OFF(FxFrame, cref), OFF(FxFrame, nest), OFF(FxFrame, definee), OFF(FxFrame, method),
+                                    OFF(FxFrame, entry), OFF(FxFrame, block), OFF(FxFrame, bt_method), OFF(FxFrame, bt_cls) };
+    for (size_t i = 0; i < sizeof same / sizeof *same; i++) {
+      m_ld(S1, H, same[i]);
+      m_st(M_F, same[i], S1);
+    }
+    m_ld32(S1, H, OFF(FxFrame, gen));
+    m_st32(M_F, OFF(FxFrame, gen), S1);
+    m_ld32(S1, H, OFF(FxFrame, singleton_defs));
+    m_st32(M_F, OFF(FxFrame, singleton_defs), S1);
+    m_st32(M_F, OFF(FxFrame, vis), T2);
+    m_st32(M_F, OFF(FxFrame, vis_scope), T2);
+    m_st(M_F, OFF(FxFrame, parent), H);
+    m_lea(S1, M_LOC, (nl - 3) * (int32_t)sizeof(sp_RbVal));
+    m_st(M_F, OFF(FxFrame, it), S1);
+    m_alui(M_ADD, S1, sizeof(sp_RbVal));
+    m_st(M_F, OFF(FxFrame, anon), S1);
+    m_st32(M_F, OFF(FxFrame, lambda), T2);
+    m_st(M_F, OFF(FxFrame, fs), T0);
+    m_st32(M_F, OFF(FxFrame, heap), T2);
+    m_st(M_F, OFF(FxFrame, flips), T2);
+    m_st32(M_F, OFF(FxFrame, eval_top), T2);
+    m_st(M_F, OFF(FxFrame, env), T2);
+    m_st(M_F, OFF(FxFrame, body), T2);
+    /* (one level more than the home: a program does not write 250 blocks inside of each other) */
+    m_ld32(S0, H, OFF(FxFrame, bt_scope));
+    m_alui(M_AND, S0, 0xffffff);
+    m_alui(M_ADD, S0, 0x10000);
+    m_st32(M_F, OFF(FxFrame, bt_scope), S0);
+    jf_enter();
+    m_st(T3, OFF(FxTrace, at), T2);
+    m_sti(T3, OFF(FxTrace, body), (uintptr_t)n);
+    m_ld(S1, M_F, OFF(FxFrame, bt_method));
+    m_st(T3, OFF(FxTrace, method), S1);
+    m_ld(S1, M_F, OFF(FxFrame, bt_cls));
+    m_st(T3, OFF(FxTrace, cls), S1);
+    m_st(T3, OFF(FxTrace, bname), T2);
+    m_mov(S1, S0);
+    m_shli(S1, 24);
+    m_alui(M_AND, S0, 0xffff00);
+    m_alu(M_OR, S0, S1);
+    m_alui(M_OR, S0, FX_TR_BLOCK);
+    m_st32(T3, OFF(FxTrace, kind), S0);
+    m_st(T3, OFF(FxTrace, call), T2);
+    const int got = argc < want ? argc : want;
+    for (int i = 0; i < got; i++) {
+      m_ld16(0, A, i * 16);
+      m_st16(M_LOC, i * 16, 0);
+    }
+    m_imm(S1, SP_TAG_NIL);
+    m_g2x(1, S1);
+    for (int i = got; i < total; i++) m_st16(M_LOC, i * 16, 1);
+    m_sti(M_LOC, -(int32_t)sizeof(sp_gc_frame_hdr), (uint64_t)total);
+    jf_roots();
+    m_stai(&L.kwhash, 0);
+    m_stai(&fx_flagged_kw, 0);
+    m_call(jm.base + j->entry[0]);
+    m_cmpa32i(&L.ctl, 0);
+    at = m_jcc(CC_EQ);
+    m_mov(m_arg[3], S2);
+    m_mov(m_arg[2], S0);
+    m_ld(m_arg[1], M_SP, 8);
+    m_mov(m_arg[0], M_F);
+    m_call(jh_block_left);
+    m_patch(at, mc);
+    jf_leave(size);
+    m_flush((uint8_t *)code, mc);
+    jm.cold = mc;
+    j_entry_add(j, n, (uint32_t)argc, code);
+  }
+  j_side_end(&v);
+  return code;
+}
+
+/* ---- loops of builtin methods ---- */
+
+typedef struct { const pm_node_t *n; const FxCode *k; const char *cls, *name; int kind, nl, total, want, inside, over_each; } JLoopOf;
+/* On the machine stack, below the slots of the frame. */
+typedef struct { int64_t roots; sp_int i, end; sp_RbVal *recv; sp_RbVal v; int depth; } JLoop;
+#define JL_FRAME 80
+_Static_assert(sizeof(JLoop) <= JL_FRAME - sizeof(sp_gc_frame_hdr), "the loop is below the header of the roots");
+
+/* The frame of the block for a run, with new slots. */
+static void jh_loop_frame(JLoop *lp, FxFrame *f, FxFrame *h, const JLoopOf *of) {
+  sp_RbVal *slots = (sp_RbVal *)((char *)lp + JL_FRAME);
+  for (int i = 0; i < of->total; i++) slots[i] = sp_box_nil();
+  fx_frame_init(f, slots, of->k->names, h->self, h->cref);
+  f->nest = h->nest;
+  f->definee = h->definee;
+  f->singleton_defs = h->singleton_defs;
+  f->method = h->method;
+  f->entry = h->entry;
+  f->gen = h->gen;
+  f->parent = h;
+  f->block = h->block;
+  fx_frame_tag_block(f, h, of->n);
+}
+static void jh_loop_open(JLoop *lp, sp_RbVal *recv, FxFrame *h, const JLoopOf *of, FxFrame *f) {
+  sp_RbVal *slots = (sp_RbVal *)((char *)lp + JL_FRAME);
+  lp->recv = recv;
+  lp->i = 0;
+  switch (of->kind) {
+  case JL_TIMES: lp->end = recv->v.i; break;
+  case JL_UPTO: lp->i = recv->v.i; lp->end = recv[1].v.i + 1; break;
+  case JL_DOWNTO: lp->i = recv->v.i; lp->end = recv[1].v.i - 1; break;
+  case JL_RANGE: {
+    const sp_Range *g = (const sp_Range *)recv->v.p;
+    lp->i = g->first;
+    lp->end = g->excl ? g->last : g->last + 1;
+    break;
+  }
+  }
+  /* two slots more: the Array that the loop makes, and the element of the run */
+  slots[of->total] = slots[of->total + 1] = sp_box_nil();
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));
+  hdr->nv = of->total + 2;
+  hdr->np = 0;
+  f->env = NULL;
+  for (int i = 0; i < of->total; i++) slots[i] = sp_box_nil();
+  lp->roots = sp_gc_nroots;
+  (void)_sp_gc_root_push((void **)((uintptr_t)hdr | (uintptr_t)3));
+  (void)_sp_gc_root_push((void **)&f->env);
+  L.kwhash = NULL;
+  fx_flagged_kw = NULL;
+  lp->depth = of->inside ? fx_fs()->depth : fx_bt_builtin_enter(of->cls, of->name, 0);
+  if (of->over_each && !of->inside) fx_bt_builtin_enter(of->cls, "each", 0);
+  if (of->kind == JL_MAP || of->kind == JL_SELECT || of->kind == JL_REJECT) slots[of->total] = sp_box_poly_array(sp_PolyArray_new());
+  jh_loop_frame(lp, f, h, of);
+}
+/* A Proc has the frame of the last run: the next one gets another. */
+static void jh_loop_again(JLoop *lp, FxFrame *f, const JLoopOf *of) {
+  FxFrame *h = f->parent;
+  fx_frame_exit(f);
+  f->env = NULL;
+  jh_loop_frame(lp, f, h, of);
+}
+/* After a run that left a jump, or changed the state: 0 when the loop goes on with the value lp->v of the run, or 1
+   when it ends with lp->v. */
+static int jh_loop_left(JLoop *lp, FxFrame *f, sp_RbVal v, const JLoopOf *of) {
+  v = jh_block_redo(f, of->n, v);
+  if (!L.ops) fx_jit_look();
+  lp->v = v;
+  switch (L.ctl) {
+  case FX_CTL_NONE: return 0;
+  case FX_CTL_NEXT:
+    L.ctl = FX_CTL_NONE;
+    lp->v = L.ctl_val;
+    return 0;
+  case FX_CTL_BREAK:
+    if (of->inside) break;   /* (fx_jit_loop knows the call that it ends) */
+    L.ctl = FX_CTL_NONE;
+    lp->v = L.ctl_val;
+    return 1;
+  default: break;
+  }
+  {
+    lp->v = sp_box_nil();
+    return 1;
+  }
+}
+/* The elements of an Array go to the parameters. */
+static void jh_loop_spread(FxFrame *f, const sp_RbVal *v, int want, const JLoopOf *of) {
+  if (fx_plain_array(*v)) {
+    const sp_PolyArray *a = (const sp_PolyArray *)v->v.p;
+    for (int i = 0; i < want; i++) f->locals[i] = i < a->len ? a->data[i] : sp_box_nil();
+  } else {
+    sp_RbVal arg = *v;
+    SP_GC_ROOT_RBVAL(arg);
+    for (int i = 0; i < want; i++) f->locals[i] = sp_box_nil();
+    fx_bind_block(f, ((const pm_block_node_t *)of->n)->parameters, 1, &arg, 0, 0, 0, NULL);
+  }
+}
+static void jh_loop_keep(sp_PolyArray *a, sp_RbVal v) { sp_PolyArray_push(a, v); }
+
+/* The loop kind over the block node n with the bytecode k: called with the address of the receiver (and of the
+   arguments after it) in m_arg[1], from code whose frame is M_F, the home of the block. inside: for the C code of the
+   method, which has its entry in the frame stack (fx_jit_loop). */
+static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, const char *name, int inside) {
+  const int nl = (int)k->names->size + 3, total = nl + k->ntemps, want = j_block_params(n);
+  JSide v;
+  j_side(&v);
+  FxJit *j = j_new((FxCode *)k);
+  const uint8_t *code = j_entry(j, n, 0x100u + (uint32_t)(kind * 2 + inside));
+  if (j && !code && j_start(k, 0)) {
+    enum { S0 = M_S0, S1 = M_S1, S2 = M_S2 };
+    const int32_t frame = JL_FRAME + (total + 2) * (int32_t)sizeof(sp_RbVal), acc = total * 16, item = acc + 16;
+    const int32_t size = frame + (int32_t)((sizeof(FxFrame) + 15) & ~(size_t)15) + 8;
+    const int ints = kind <= JL_RANGE;
+    JLoopOf *of = jd_alloc(sizeof *of);
+    *of = (JLoopOf){ n, k, jl_kinds[kind].cls, name, kind, nl, total, want, inside, !strcmp(fx_rs_owner(jl_kinds[kind].cls, name), "Enumerable") };
+    mc = jm.cold;
+    jw(mc, JM_ROOM);
+    code = mc;
+    m_push(M_LOC);
+    m_push(M_TMP);
+    m_push(M_F);
+    m_push(M_TR);
+    m_alui(M_SUB, M_SP, size);
+    m_mov(m_arg[2], M_F);
+    m_mov(m_arg[0], M_SP);
+    m_lea(M_F, M_SP, frame);
+    m_lea(M_LOC, M_SP, JL_FRAME);
+    m_lea(M_TMP, M_LOC, nl * (int32_t)sizeof(sp_RbVal));
+    m_imm(m_arg[3], (uintptr_t)of);
+    m_mov(m_arg[4], M_F);
+    m_call(jh_loop_open);
+    m_lds32(M_TR, M_F, OFF(FxFrame, depth));
+    m_muli(M_TR, M_TR, sizeof(FxTrace));
+    uint8_t *top = mc, *slow[4], *at, *done, *out = NULL, *stop[2] = { NULL, NULL };
+    j_polls(slow);
+    at = m_jmp();
+    for (int i = 0; i < 4; i++) m_patch(slow[i], mc);
+    m_call(jm.polls);
+    m_patch(at, mc);
+    m_ld(S1, M_SP, OFF(JLoop, i));
+    if (ints) {
+      m_alum(M_CMP, S1, M_SP, OFF(JLoop, end));
+    } else {
+      m_ld(S2, M_SP, OFF(JLoop, recv));
+      m_ld(S2, S2, 8);
+      m_alum(M_CMP, S1, S2, OFF(sp_PolyArray, len));
+    }
+    done = m_jcc(kind == JL_DOWNTO ? CC_LE : CC_GE);
+    int got = want < 1 ? 0 : 1;
+    if (ints) {
+      if (got) {
+        m_sti(M_LOC, 0, SP_TAG_INT);
+        m_st(M_LOC, 8, S1);
+      }
+    } else {
+      m_ld(S0, S2, OFF(sp_PolyArray, data));
+      m_mov(S2, S1);
+      m_shli(S2, 4);
+      m_alu(M_ADD, S0, S2);
+      m_ld16(0, S0, 0);
+      if (kind == JL_SELECT || kind == JL_REJECT || kind == JL_FIND || (want > 1 && kind != JL_INDEX)) m_st16(M_LOC, item, 0);
+      if (kind == JL_INDEX) {
+        if (want > 0) m_st16(M_LOC, 0, 0);
+        if (want > 1) {
+          m_sti(M_LOC, 16, SP_TAG_INT);
+          m_st(M_LOC, 24, S1);
+        }
+        got = want < 2 ? want : 2;
+      } else if (want > 1) {
+        got = want;
+      } else if (want) {
+        m_st16(M_LOC, 0, 0);
+      }
+    }
+    if (got < nl - 3) {
+      m_imm(S0, SP_TAG_NIL);
+      m_g2x(1, S0);
+      for (int i = got; i < nl - 3; i++) m_st16(M_LOC, i * 16, 1);
+    }
+    if (want > 1 && !ints && kind != JL_INDEX) {
+      m_mov(m_arg[0], M_F);
+      m_lea(m_arg[1], M_LOC, item);
+      m_imm(m_arg[2], (uint64_t)want);
+      m_imm(m_arg[3], (uintptr_t)of);
+      m_call(jh_loop_spread);
+    }
+    m_lda(S0, &L.serial);
+    m_alui(M_ADD, S0, 1);
+    m_sta(&L.serial, S0);
+    m_st(M_F, OFF(FxFrame, serial), S0);
+    m_ld(S2, M_F, OFF(FxFrame, fs));
+    m_ld(S2, S2, OFF(FxFrameStack, serial));
+    m_lds32(S1, M_F, OFF(FxFrame, depth));
+    m_stx(S2, S1, S0);
+    m_call(jm.base + j->entry[0]);
+    m_cmpai(&L.ops, (int32_t)jm.gen);
+    at = m_jcc(CC_EQ);
+    m_mov(m_arg[3], S2);
+    m_mov(m_arg[2], S0);
+    m_mov(m_arg[1], M_F);
+    m_mov(m_arg[0], M_SP);
+    m_imm(m_arg[4], (uintptr_t)of);
+    m_call(jh_loop_left);
+    m_test32(S0, S0);
+    m_ld(S0, M_SP, OFF(JLoop, v));
+    m_ld(S2, M_SP, OFF(JLoop, v) + 8);
+    out = m_jcc(CC_NE);
+    m_patch(at, mc);
+    /* the value of the run */
+    if (kind == JL_MAP) {
+      m_mov(m_arg[1], S0);
+      m_ld(m_arg[0], M_LOC, acc + 8);
+      m_call(jh_loop_keep);   /* (the value is in two registers: m_arg[1] and S2) */
+    } else if (kind >= JL_SELECT) {
+      /* its truth: nil has the tag 4, false the tag 3 and 0 */
+      m_alui(M_CMP, S0, SP_TAG_NIL);
+      uint8_t *no = m_jcc(CC_EQ);
+      m_alui(M_CMP, S0, SP_TAG_BOOL);
+      uint8_t *yes = m_jcc(CC_NE);
+      m_test32(S2, S2);
+      uint8_t *no2 = m_jcc(CC_EQ);
+      m_patch(yes, mc);
+      const int on = kind == JL_SELECT || kind == JL_ANY || kind == JL_NONE || kind == JL_FIND;   /* a value that is true has work to do */
+      uint8_t *skip = NULL;
+      if (!on) {
+        skip = m_jmp();
+        m_patch(no, mc);
+        m_patch(no2, mc);
+      }
+      if (kind == JL_SELECT || kind == JL_REJECT) {
+        m_ld(m_arg[1], M_LOC, item);
+        m_ld(m_arg[2], M_LOC, item + 8);
+        m_ld(m_arg[0], M_LOC, acc + 8);
+        m_call(jh_loop_keep);
+      } else if (kind == JL_FIND) {
+        m_ld(S0, M_LOC, item);
+        m_ld(S2, M_LOC, item + 8);
+        stop[0] = m_jmp();
+      } else {
+        m_imm(S0, SP_TAG_BOOL);
+        m_imm(S2, kind == JL_ANY);
+        stop[0] = m_jmp();
+      }
+      if (on) {
+        m_patch(no, mc);
+        m_patch(no2, mc);
+      } else {
+        m_patch(skip, mc);
+      }
+    }
+    m_cmpmi(M_F, OFF(FxFrame, env), 0);
+    at = m_jcc(CC_EQ);
+    m_mov(m_arg[0], M_SP);
+    m_mov(m_arg[1], M_F);
+    m_imm(m_arg[2], (uintptr_t)of);
+    m_call(jh_loop_again);
+    m_lea(M_LOC, M_SP, JL_FRAME);
+    m_patch(at, mc);
+    m_ld(S1, M_SP, OFF(JLoop, i));
+    m_alui(kind == JL_DOWNTO ? M_SUB : M_ADD, S1, 1);
+    m_st(M_SP, OFF(JLoop, i), S1);
+    m_patch(m_jmp(), top);
+    m_patch(done, mc);
+    if (kind == JL_MAP || kind == JL_SELECT || kind == JL_REJECT) {
+      m_ld(S0, M_LOC, acc);
+      m_ld(S2, M_LOC, acc + 8);
+    } else if (kind == JL_ANY || kind == JL_ALL || kind == JL_NONE) {
+      m_imm(S0, SP_TAG_BOOL);
+      m_imm(S2, kind != JL_ANY);
+    } else if (kind == JL_FIND) {
+      m_imm(S0, SP_TAG_NIL);
+      m_imm(S2, 0);
+    } else {
+      m_ld(S1, M_SP, OFF(JLoop, recv));
+      m_ld(S0, S1, 0);
+      m_ld(S2, S1, 8);
+    }
+    m_patch(out, mc);
+    if (stop[0]) m_patch(stop[0], mc);
+    /* (the entry of the builtin method is the one below the frame of the block) */
     m_ld32(S1, M_SP, 0);
     m_stt32(J_TLS(sp_gc_nroots), S1);
-    m_ld(T0, M_F, OFF(FxFrame, fs));
-    m_ld32(S1, M_F, OFF(FxFrame, depth));
-    m_st32(T0, OFF(FxFrameStack, depth), S1);
+    m_ld(R8, M_F, OFF(FxFrame, fs));
+    m_ld32(S1, M_SP, OFF(JLoop, depth));
+    m_st32(R8, OFF(FxFrameStack, depth), S1);
     m_alui(M_ADD, M_SP, size);
     m_pop(M_TR);
     m_pop(M_F);
@@ -2218,16 +2923,9 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, int single) 
     m_ret();
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
-    JEntry *e = jd_alloc(sizeof *e);
-    *e = (JEntry){ .m = m, .next = j->entries, .code = JOFF(code), .single = (uint32_t)single };
-    j->entries = JOFF(e);
-    jm.entries++;
+    j_entry_add(j, n, 0x100u + (uint32_t)(kind * 2 + inside), code);
   }
-  J = kept;
-  J.cold = jm.cold;
-  mc = hot;
-  jw(mc, JM_ROOM);
-  jw(J.cold, JM_ROOM);
+  j_side_end(&v);
   return code;
 }
 
@@ -2337,6 +3035,42 @@ static void jm_routines(void) {
   m_call(fx_jit_finish);
   m_alui(M_ADD, M_SP, 8);
   m_ret();
+  /* the call of the target of the site in M_FAR with the block literal of its node, with the rest as for the target */
+  _Static_assert(sizeof(FxBlock) % 16 == 8, "the stack is at a multiple of 16");
+  jm.callb = mc;
+  m_alui(M_SUB, M_SP, sizeof(FxBlock) + 48);
+  m_st(M_SP, sizeof(FxBlock) + 8, M_S0);
+  m_st(M_SP, sizeof(FxBlock) + 16, M_S2);
+  m_st(M_SP, sizeof(FxBlock) + 24, m_arg[1]);
+  m_st(M_SP, sizeof(FxBlock) + 32, M_FAR);
+  m_mov(m_arg[0], M_SP);
+  m_mov(m_arg[1], M_F);
+  m_mov(m_arg[2], M_FAR);
+  m_call(jh_lit);
+  m_st(M_SP, sizeof(FxBlock), M_S0);   /* (the call that ran in the frame before) */
+  m_ld(M_S0, M_SP, sizeof(FxBlock) + 8);
+  m_ld(M_S2, M_SP, sizeof(FxBlock) + 16);
+  m_ld(m_arg[1], M_SP, sizeof(FxBlock) + 24);
+  m_ld(M_S1, M_SP, sizeof(FxBlock) + 32);
+  m_mov(M_FAR, M_SP);
+  m_callm(M_S1, OFF(JSite, c.target));
+  m_ld(M_S1, M_F, OFF(FxFrame, fs));
+  m_ld(M_S1, M_S1, OFF(FxFrameStack, tr));
+  m_alu(M_ADD, M_S1, M_TR);
+  m_ld(M_FAR, M_SP, sizeof(FxBlock));
+  m_st(M_S1, OFF(FxTrace, call), M_FAR);
+  m_cmpa32i(&L.ctl, FX_CTL_BREAK_BLOCK);
+  uint8_t *end = m_jcc(CC_NE);
+  m_lda(M_FAR, &L.ctl_target);
+  m_alu(M_CMP, M_FAR, M_SP);
+  uint8_t *other = m_jcc(CC_NE);
+  m_lda(M_S0, &L.ctl_val);
+  m_lda(M_S2, (const char *)&L.ctl_val + 8);
+  m_stai32(&L.ctl, FX_CTL_NONE);
+  m_patch(end, mc);
+  m_patch(other, mc);
+  m_alui(M_ADD, M_SP, sizeof(FxBlock) + 48);
+  m_ret();
   jm.save = jm_saver(sp_gc_wb_slow);
   jm.check = jm_saver(jh_site_ok);
   jm.polls = jm_saver(jh_poll);
@@ -2427,6 +3161,43 @@ static int fx_jit_run(FxFrame *f, FxCode *k, sp_RbVal *temps, int pc, sp_RbVal *
   return 1;
 }
 
+/* The loop of the builtin method name of r over a block, in machine code when it has many turns or the block is hot:
+   answers whether it ran, and its value or a pending jump. */
+static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (!jm.on || !blk || blk->cfn || blk->lambda || !blk->node || argc > 1 || fx_tp_on || L.nusing || L.ctl != FX_CTL_NONE) return 0;
+  const char *cls = r.tag == SP_TAG_INT ? "Integer" : fx_plain_array(r) ? "Array" : jh_int_range(r) ? "Range" : NULL;
+  if (!cls || (argc && (argv[0].tag != SP_TAG_INT || argv[0].v.i == INT64_MAX || argv[0].v.i == INT64_MIN))) return 0;
+  const sp_Range *g = r.v.p;
+  const sp_int turns = *cls == 'A' ? ((const sp_PolyArray *)r.v.p)->len : *cls == 'R' ? g->last / 2 - g->first / 2
+                       : argc ? 100 : r.v.i;
+  const FxCode *k = PM_NODE_TYPE_P(blk->node, PM_BLOCK_NODE) && ((const pm_block_node_t *)blk->node)->body
+                  ? fx_side(((const pm_block_node_t *)blk->node)->body)->bc.code : NULL;
+  if (turns < (k && k->hot >= fx_jit_after ? 2 : fx_jit_after) || fx_re_switches(blk)) return 0;
+  const int kind = j_loop_kind(cls, name, argc);
+  if (kind < 0 || !fx_frame_live(blk) || !(k = j_block_code(blk->node, blk->home))) return 0;
+  if (!L.ops) fx_jit_look();
+  if (!jm.on) return 0;
+  if (!jm.base || jm.full) return 0;
+  J.cold = jm.cold;
+  mc = jm.hot;
+  J.away = 0;
+  const uint8_t *to = jm_loop(blk->node, k, kind, name, 1);
+  jw_close();
+  if (!to) return 0;
+  sp_RbVal s[2] = { r, argc ? argv[0] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(s[0]);
+  *out = ((sp_RbVal (*)(FxFrame *, sp_RbVal *, const void *))jm.enter)(blk->home, s, to);
+  if (L.ctl == FX_CTL_BREAK) {
+    if (!blk->site || blk->fs->tr[blk->depth].call != blk->call) {
+      L.ctl = FX_CTL_NONE;
+      sp_raise_cls("LocalJumpError", "break from proc-closure");
+    }
+    L.ctl = FX_CTL_BREAK_BLOCK;
+    L.ctl_target = blk->site;
+  }
+  return 1;
+}
+
 static void __attribute__((constructor)) fx_jit_env(void) {
   const char *e = getenv("FX_JIT");
   if (e && *e == '0') jm.on = 0;
@@ -2435,6 +3206,10 @@ static void __attribute__((constructor)) fx_jit_env(void) {
   if (e && *e) fx_jit_after = atoi(e) < 10000 ? atoi(e) : 10000;
 }
 static void __attribute__((destructor)) fx_jit_report(void) {
+#ifdef FX_JIT_COUNT
+  for (int i = 0; i < 1 << 14; i++) if (jh_keys[i].n) { for (char *c = jh_keys[i].k; *c; c++) if (*c == ' ') *c = '_'; fprintf(stderr, "%12zu %s\n", jh_keys[i].n, jh_keys[i].k); }
+  for (int i = 0; i < 64; i++) if (jh_count[i]) fprintf(stderr, "%12zu %s\n", jh_count[i], jh_names[i]);
+#endif
   if (!jm.stat || !jm.base) return;
   fprintf(stderr, "jit: %zu bodies, %zu methods, %zu pieces, %zu stubs, %zu bytes of code, %zu of rare paths, %zu of data, state %u%s\n",
           jm.codes, jm.entries, jm.blocks, jm.stubs, (size_t)(jm.hot - jm.base), (size_t)(jm.cold - jm.hot_end),
@@ -2446,6 +3221,10 @@ static void __attribute__((destructor)) fx_jit_report(void) {
 static void fx_jit_look(void) { L.ops = 1; }
 static int fx_jit_run(FxFrame *f, FxCode *k, sp_RbVal *temps, int pc, sp_RbVal *out) {
   (void)f, (void)k, (void)temps, (void)pc, (void)out;
+  return 0;
+}
+static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  (void)r, (void)name, (void)argc, (void)argv, (void)blk, (void)out;
   return 0;
 }
 

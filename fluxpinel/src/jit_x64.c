@@ -87,6 +87,7 @@ static void m_lda(int r, const void *a) { m_ra(0, 1, 0x8b, r, a, 0); }
 static void m_lda32(int r, const void *a) { m_ra(0, 0, 0x8b, r, a, 0); }
 static void m_sta(const void *a, int r) { m_ra(0, 1, 0x89, r, a, 0); }
 static void m_stai(const void *a, int32_t v) { m_ra(0, 1, 0xc7, 0, a, 4); m_4(v); }
+static void m_stai32(const void *a, int32_t v) { m_ra(0, 0, 0xc7, 0, a, 4); m_4(v); }
 static void m_mov(int d, int s) { if (d != s) m_rr(0, 1, 0x89, s, d); }
 static void m_lea(int r, int b, int32_t d) { m_rm(0, 1, 0x8d, r, b, d); }
 
@@ -130,6 +131,13 @@ static void m_stx(int b, int i, int r) {
   if ((b & 7) == RBP) { m_1(0x44 | (r & 7) << 3); m_1(0xc0 | (i & 7) << 3 | (b & 7)); m_1(0); }
   else { m_1(4 | (r & 7) << 3); m_1(0xc0 | (i & 7) << 3 | (b & 7)); }
 }
+/* r = b[i], of 8 bytes */
+static void m_ldx(int r, int b, int i) {
+  m_1(0x48 | (r >> 3 & 1) << 2 | (i >> 3 & 1) << 1 | (b >> 3 & 1));
+  m_1(0x8b);
+  if ((b & 7) == RBP) { m_1(0x44 | (r & 7) << 3); m_1(0xc0 | (i & 7) << 3 | (b & 7)); m_1(0); }
+  else { m_1(4 | (r & 7) << 3); m_1(0xc0 | (i & 7) << 3 | (b & 7)); }
+}
 static void m_neg(int d) { m_rr(0, 1, 0xf7, 3, d); }
 static void m_shli(int d, int n) { m_rr(0, 1, 0xc1, 4, d); m_1(n); }
 static void m_shri(int d, int n) { m_rr(0, 1, 0xc1, 5, d); m_1(n); }
@@ -165,6 +173,7 @@ static void m_call(const void *fn) {
 }
 static void m_callr(int r) { m_rr(0, 0, 0xff, 2, r); }
 static void m_calla(const void *at) { m_ra(0, 0, 0xff, 2, at, 0); }   /* the function whose address is there */
+static void m_callm(int b, int32_t d) { m_rm(0, 0, 0xff, 2, b, d); }
 static void m_ret(void) { m_1(0xc3); }
 static void m_push(int r) { m_op(0, 0, 0x50 | (r & 7), 0, r); }
 static void m_pop(int r) { m_op(0, 0, 0x58 | (r & 7), 0, r); }

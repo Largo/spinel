@@ -732,6 +732,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = r;
     return 1;
   }
+  if (fx_jit_loop(r, name, argc, argv, blk, out)) return 1;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
@@ -1135,6 +1136,7 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = sp_box_obj(sp_int_step_enum(rng, r.v.i, name, argv[0]), SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  if (fx_jit_loop(r, name, argc, argv, blk, out)) return 1;
   sp_int from = r.v.i, to, step = 1;
   if (argc == 0 && FX_IS("times")) {
     from = 0;
