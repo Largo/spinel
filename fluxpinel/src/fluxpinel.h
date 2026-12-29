@@ -586,6 +586,7 @@ typedef struct {
   uint8_t on_class : 1; /* cls_id is the class that is the receiver itself, and
                            m its singleton method (fx_call_on_class) */
   uint8_t read : 1;     /* a lean call with a receiver and no argument (fx_call_read) */
+  uint8_t kwf : 1;      /* the last argument is keywords that need no Hash (fx_kw_flat) */
   uint8_t op;       /* the operator of a lean call with a receiver and one
                        argument (FX_OP_*), or 0 */
   int cls_id;       /* the class id of the last object of the program that
@@ -596,6 +597,14 @@ typedef struct {
   unsigned gen;     /* fx_lookup_gen of the lookup; 0 never hits */
   FxMethod *m;      /* the method of cls_id, or NULL */
 } FxCallCache;
+
+/* The record of the keywords of a call (fx_kw_map) */
+#define FX_KW_MAX 19
+typedef struct {
+  uint32_t of;      /* the parameter list that the last call bound: FxShape.id */
+  uint8_t ok;       /* it takes exactly these keywords, and map has their places */
+  uint8_t map[FX_KW_MAX];
+} FxKwMap;
 
 typedef struct {
   union {
@@ -627,8 +636,11 @@ typedef struct {
       sp_sym id;        /* a Symbol of the source, once known is set */
       uint8_t known;
     } symbol;
+    struct FxShape *shape;   /* the parameters of a def or a block (fx_shape_of) */
+    FxKwMap kw;         /* the keywords of a call */
   };
 } FxSide;
+_Static_assert(sizeof(FxSide) <= 24, "a record of the side table for each node");
 
 /* The side table is a list of chunks of FX_SIDE_CHUNK records, so that a
    record never moves when the table grows. A chunk is made at the first use of

@@ -179,6 +179,20 @@ when only the larger defs were dropped, and 1000 MB before that.
   its list of names. A node that runs under another list looks the name
   up again.
 
+### 3.1.2 Parameter lists and keywords (`FxSide.shape`, `FxSide.kw`)
+
+- The node of a parameter list keeps an `FxShape`: the counts, and for each
+  parameter the slot in the frame and the node of its default. The first
+  call that needs it makes it (`fx_shape_of`), so `fx_bind_list` binds by
+  index. A def with required parameters alone needs none.
+- The last argument of a call can be keywords alone (`m(1, a: 2, b: x)`,
+  `FxCallCache.kwf`). Then the call keeps the values apart
+  (`fx_call_kw`), and a def gets them in its slots with no Hash. The node
+  of the keywords keeps the places of its names in the list that it bound
+  last (`fx_kw_map`). When the def does not take exactly these names, or for
+  any other callee, the values become a Hash (`fx_kw_box`) and the general
+  path takes the call and raises the errors.
+
 ### 3.2 Instance variables (`FxIvarCache`)
 
 - A node of `@x` keeps the class id and the slot of its last access. This
