@@ -624,9 +624,11 @@ typedef struct {
     };
     uint8_t index_op;   /* the operator of x[i] op= v (fx_op_of) */
     struct {
-      uint8_t block;    /* a block node: 1 for one that fx_yield_plain takes,
+      uint8_t block;    /* a block or a lambda: 1 for one that fx_yield_plain takes,
                            2 for any other; 0 for not known yet */
-      uint8_t re_touch; /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
+      uint8_t re_touch; /* (fx_re_block_touches) 0 not known yet, 1 no, 2 when a quiet method has gone loud, 3 yes */
+      uint8_t want;     /* the count of the parameters, once block is 1 */
+      uint8_t first;    /* 0: their slots are the first ones; 1: the slot of `it` */
     };
     struct {
       struct FxCode *code;   /* a loop, or the statements of a method or a block: the bytecode (bc.c) */
@@ -797,7 +799,7 @@ static struct {
     length, bang, nilp, emptyp, first, last, keyp, pushw,
     newm, isap, kindp, equalp, has_keyp, includep, memberp, del, bytesize, getbyte, setbyte, startp, endp, cmp,
     succ, pred, pos, pow, each, each_wi, map, select, reject, times, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift,
-    klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp;
+    klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp, call, yield, blockp, iexec, ieval;
 } fx_ops;
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
@@ -839,7 +841,7 @@ static int fx_fast_kind_on(sp_RbVal r);
 static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
-static FxFrameStack *fx_fs(void);
+static SP_INLINE FxFrameStack *fx_fs(void);
 static sp_RbVal fx_thread_box(sp_thread *t);   /* fiber.c */
 static sp_RbVal fx_fiber_box_current(void);
 static int fx_class_fast(const FxClass *k, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out);   /* walk.c */
@@ -976,10 +978,15 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   } while (0)
 
 /* A hook of the runtime: as FX_LOCKED from another thread, and a plain
-   call from walker code, which holds the lock already. */
+   call from walker code, which holds the lock already. The builtin method
+   that converts an argument (to_path, to_str) reads its keywords after it. */
 #define FX_HOOKED(stmt)                                                                \
   do {                                                                                 \
-    if (fx_lock_depth()) { stmt; } else FX_LOCKED(stmt);                               \
+    if (fx_lock_depth()) {                                                             \
+      const void *_fx_kw = L.kwhash;                                                   \
+      stmt;                                                                            \
+      L.kwhash = _fx_kw;                                                               \
+    } else FX_LOCKED(stmt);                                                            \
   } while (0)
 /* time.c: whether v responds to name, private methods too */
 static int fx_responds(sp_RbVal v, const char *name);
@@ -1386,8 +1393,9 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
 static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out);
-static int fx_is_fx_object(sp_RbVal v);
-static sp_RbVal fx_bsub_unview(sp_RbVal v);
+static SP_INLINE int fx_is_fx_object(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id >= FX_CLS_BASE && v.v.p;
+}
 static sp_RbVal fx_class_cmp_int(sp_RbVal c);   /* array.c */
 static __attribute__((noreturn)) void fx_range_expected(sp_RbVal g);   /* object.c */
 static int fx_is_kernel_object(sp_RbVal v);
@@ -1434,7 +1442,30 @@ typedef struct FxTimeSub {
   FxSubTail t;
   unsigned char inited;
 } FxTimeSub;
-static FxSubTail *fx_bsub_tail(sp_RbVal v);
+static FxSubTail *fx_bsub_tail_find(sp_RbVal v);
+static sp_RbVal fx_bsub_unview_of(sp_RbVal v);
+static void fx_arysub_scan(void *p);
+static void fx_hashsub_scan(void *p);
+static void fx_strsub_scan(void *p);
+static void fx_timesub_scan(void *p);
+static SP_INLINE int fx_bsub_scan(const void *p) {
+  const sp_gc_hdr *h = (const sp_gc_hdr *)p - 1;
+  return h->scan == fx_arysub_scan || h->scan == fx_strsub_scan || h->scan == fx_hashsub_scan || h->scan == fx_timesub_scan;
+}
+/* The class and the ivars of an instance of a subclass of Array, Hash,
+   String or Time, or NULL for any other value. */
+static SP_INLINE FxSubTail *fx_bsub_tail(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p || (v.cls_id != SP_BUILTIN_STRBUF && v.cls_id != SP_BUILTIN_POLY_ARRAY &&
+      v.cls_id != SP_BUILTIN_POLY_POLY_HASH && v.cls_id != SP_BUILTIN_TIME) || SP_LIKELY(!fx_bsub_scan(v.v.p))) return NULL;
+  return fx_bsub_tail_find(v);
+}
+/* The runtime hands a hook an instance of a class under Array, Hash, String
+   or Time boxed under its class (sp_poly_bsub_obj); the value of the program
+   is the box of its handle. Any other value comes back as it was. */
+static SP_INLINE sp_RbVal fx_bsub_unview(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p || SP_LIKELY(!fx_bsub_scan(v.v.p))) return v;
+  return fx_bsub_unview_of(v);
+}
 /* Whether v, boxed as an Array, a Hash or a String, is an instance of a
    subclass of the program or of a kernel: a fast path has no answer for it. */
 #define fx_of_subclass(v) (fx_bsub_tail(v) || fx_kernel_bsub(v) >= 0)
@@ -1457,7 +1488,17 @@ static void fx_hashsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock 
 static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from);
 static sp_RbVal fx_bsub_new(FxClass *k);
 static sp_RbVal fx_bsub_like(sp_RbVal v);
-static FxClass *fx_singleton_of(sp_RbVal v, int create);
+/* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
+   have no such object, and this spares their values the search of fx_weak. */
+static uint64_t fx_singleton_ids[64];
+static inline uint64_t *fx_singleton_word(sp_int id) { return &fx_singleton_ids[(unsigned)id >> 6 & 63]; }
+static inline uint64_t fx_singleton_bit(sp_int id) { return (uint64_t)1 << ((unsigned)id & 63); }
+static FxClass *fx_singleton_find(sp_RbVal v, int create);
+static SP_INLINE FxClass *fx_singleton_of(sp_RbVal v, int create) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (!create && SP_LIKELY(!(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id)))) return NULL;
+  return fx_singleton_find(v, create);
+}
 static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst);
 static int fx_undef_hit(const FxClass *k, sp_sym name);
 static void fx_set_subclass_compat(FxClass *c);

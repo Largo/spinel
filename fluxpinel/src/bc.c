@@ -670,7 +670,7 @@ static FxCode *fx_bc_make(FxFrame *f, const pm_node_t *n, int kind) {
   bc_emit(&b, BC_RET, 0, r, 0, NULL);
   FxCode *k = NULL;
   /* a body that is all tree gains nothing */
-  if (!b.bad && b.n > 2 && b.n > 2 * b.evals) {
+  if (!b.bad && b.n > 2 * b.evals) {
     k = malloc(sizeof *k + sizeof *b.in * (size_t)b.n);
     *k = (FxCode){ .names = f->names, .n = b.n, .ntemps = b.maxt, .nconsts = b.nk, .consts = b.k };
     memcpy(k->in, b.in, sizeof *b.in * (size_t)b.n);
@@ -717,7 +717,15 @@ static SP_NOINLINE void fx_bc_slow_aset(FxFrame *f, const FxInsn *in, sp_RbVal l
   }
 }
 
-static sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *temps);
+/* The bytecode of a body that runs in a frame with these names now, or NULL: the frame has room for its temporaries. */
+static SP_INLINE const FxCode *fx_bc_ready(const pm_node_t *body, const pm_constant_id_list_t *names, int *ntemps) {
+  *ntemps = 0;
+  if (!body || SP_UNLIKELY(fx_tp_on || L.nusing || fx_fill) || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE)) return NULL;
+  const FxCode *k = fx_side(body)->bc.code;
+  if (!k || SP_UNLIKELY(k->names != names)) return NULL;
+  *ntemps = k->ntemps;
+  return k;
+}
 
 /* fx_invoke_at for a def with plain parameters whose body has bytecode: one
    root frame for the locals and the temporaries. self and argv are rooted by

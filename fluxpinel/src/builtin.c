@@ -1173,6 +1173,11 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.psend = sp_sym_intern("public_send");
   fx_ops.current = sp_sym_intern("current");
   fx_ops.tvget = sp_sym_intern("thread_variable_get");
+  fx_ops.call = sp_sym_intern("call");
+  fx_ops.yield = sp_sym_intern("yield");
+  fx_ops.blockp = sp_sym_intern("block_given?");
+  fx_ops.iexec = sp_sym_intern("instance_exec");
+  fx_ops.ieval = sp_sym_intern("instance_eval");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
   fx_ops.ready = 1;

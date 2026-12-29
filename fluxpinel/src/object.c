@@ -1102,8 +1102,10 @@ static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a) {
   }
 }
 
-static FxClass *fx_class_by_id(sp_int cls_id) {
-  if (cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses) return L.classes[cls_id - FX_CLS_BASE];
+static SP_INLINE FxClass *fx_class_by_id(sp_int cls_id);
+
+/* fx_class_by_id for an id that is not of the table of the program. */
+static SP_NOINLINE FxClass *fx_class_by_other_id(sp_int cls_id) {
   /* a singleton class that the kernel answered: that of the class here */
   if (sp_sclass_id_p(cls_id)) {
     FxClass *base = fx_class_by_id(sp_sclass_base_id(cls_id));
@@ -1129,6 +1131,11 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
     if (name && *name) return fx_builtin(name);
   }
   return NULL;
+}
+
+static SP_INLINE FxClass *fx_class_by_id(sp_int cls_id) {
+  if (SP_LIKELY(cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses)) return L.classes[cls_id - FX_CLS_BASE];
+  return fx_class_by_other_id(cls_id);
 }
 
 static void fx_singleton_pin(const FxClass *k);
@@ -1179,10 +1186,6 @@ __attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
     if (of->attached ? fx_class_inherits(c, of->attached) : fx_class_inherits(k, of)) sp_PolyArray_push(a, fx_class_box(c));
   }
   return sp_box_poly_array(a);
-}
-
-static int fx_is_fx_object(sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ && v.cls_id >= FX_CLS_BASE && v.v.p;
 }
 
 /* X.try_convert(v), as CRuby's rb_check_convert_type makes it: v itself when
@@ -1589,15 +1592,7 @@ static FxClass *fx_singleton_new(FxClass *base) {
   return k;
 }
 
-/* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
-   have no such object, and this spares their values the search of fx_weak. */
-static uint64_t fx_singleton_ids[64];
-static uint64_t *fx_singleton_word(sp_int id) { return &fx_singleton_ids[(unsigned)id >> 6 & 63]; }
-static uint64_t fx_singleton_bit(sp_int id) { return (uint64_t)1 << ((unsigned)id & 63); }
-
-static FxClass *fx_singleton_of(sp_RbVal v, int create) {
-  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
-  if (!create && !(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) return NULL;
+static SP_NOINLINE FxClass *fx_singleton_find(sp_RbVal v, int create) {
   const FxWeak *had = fx_weak_find(v.v.p);
   if (had && had->k) return had->k;
   if (!create) return NULL;
@@ -1729,8 +1724,7 @@ static FxClass **fx_class_kept(sp_RbVal v) {
 
 /* The class of any value. An exception names its class, which can be a
    class of the program. */
-static FxClass *fx_class_of(sp_RbVal v) {
-  if (fx_is_fx_object(v)) return fx_class_by_id(v.cls_id);
+static SP_NOINLINE FxClass *fx_class_of_other(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(v);
     if (k && k->mod_class) return k->mod_class;
@@ -1759,6 +1753,10 @@ static FxClass *fx_class_of(sp_RbVal v) {
     FX_ANCESTRY_UNLOCK();
   }
   return c ? c : L.object;
+}
+
+static SP_INLINE FxClass *fx_class_of(sp_RbVal v) {
+  return fx_is_fx_object(v) ? fx_class_by_id(v.cls_id) : fx_class_of_other(v);
 }
 
 /* The wrap module of the self of a wrapped load (a copy of main that the
@@ -3372,9 +3370,7 @@ __attribute__((used)) sp_int fx_memsize_of(sp_RbVal v) {
   return n;
 }
 
-/* The class and the ivars of an instance of a subclass of Array, Hash,
-   String or Time, or NULL for any other value. */
-static FxSubTail *fx_bsub_tail(sp_RbVal v) {
+static SP_NOINLINE FxSubTail *fx_bsub_tail_find(sp_RbVal v) {
   FxArraySub *a = fx_arysub_of(v);
   if (a) return &a->t;
   FxHashSub *h = fx_hashsub_of(v);
@@ -3385,11 +3381,7 @@ static FxSubTail *fx_bsub_tail(sp_RbVal v) {
   return tm ? &tm->t : NULL;
 }
 
-/* The runtime hands a hook an instance of a class under Array, Hash, String
-   or Time boxed under its class (sp_poly_bsub_obj); the value of the program
-   is the box of its handle. Any other value comes back as it was. */
-static sp_RbVal fx_bsub_unview(sp_RbVal v) {
-  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p) return v;
+static SP_NOINLINE sp_RbVal fx_bsub_unview_of(sp_RbVal v) {
   const sp_gc_hdr *h = (const sp_gc_hdr *)v.v.p - 1;
   if (h->scan == fx_arysub_scan) v.cls_id = SP_BUILTIN_POLY_ARRAY;
   else if (h->scan == fx_hashsub_scan) v.cls_id = SP_BUILTIN_POLY_POLY_HASH;

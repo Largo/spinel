@@ -454,11 +454,11 @@ static int fx_re_quiet(sp_sym s, int callable) {
 }
 
 /* The nodes of a block that leave the registers alone: values that are no Regexp, variables, conditions and loops,
-   and calls of quiet methods. Any other node counts as one that can match. */
+   and calls of quiet methods (touch becomes 1). Any other node counts as one that can match (2). */
 static bool fx_re_visit_block(const pm_node_t *n, void *data) {
   int *touch = data;
   pm_constant_id_t name = PM_CONSTANT_ID_UNSET;
-  if (*touch) return false;
+  if (*touch == 2) return false;
   switch (PM_NODE_TYPE(n)) {
   case PM_STATEMENTS_NODE: case PM_ARGUMENTS_NODE: case PM_PARENTHESES_NODE:
   case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_STRING_NODE:
@@ -466,12 +466,16 @@ static bool fx_re_visit_block(const pm_node_t *n, void *data) {
   case PM_LOCAL_VARIABLE_READ_NODE: case PM_LOCAL_VARIABLE_WRITE_NODE: case PM_LOCAL_VARIABLE_AND_WRITE_NODE:
   case PM_LOCAL_VARIABLE_OR_WRITE_NODE: case PM_IT_LOCAL_VARIABLE_READ_NODE:
   case PM_INSTANCE_VARIABLE_READ_NODE: case PM_INSTANCE_VARIABLE_WRITE_NODE: case PM_INSTANCE_VARIABLE_AND_WRITE_NODE:
-  case PM_INSTANCE_VARIABLE_OR_WRITE_NODE: case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE:
+  case PM_INSTANCE_VARIABLE_OR_WRITE_NODE:
   case PM_IF_NODE: case PM_UNLESS_NODE: case PM_ELSE_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
   case PM_AND_NODE: case PM_OR_NODE: case PM_RETURN_NODE: case PM_NEXT_NODE: case PM_BREAK_NODE:
-  case PM_BLOCK_NODE: case PM_LAMBDA_NODE: case PM_BLOCK_PARAMETERS_NODE: case PM_PARAMETERS_NODE:
+  case PM_BLOCK_NODE: case PM_LAMBDA_NODE: case PM_BLOCK_PARAMETERS_NODE:
   case PM_NUMBERED_PARAMETERS_NODE: case PM_IT_PARAMETERS_NODE: case PM_BLOCK_LOCAL_VARIABLE_NODE:
   case PM_REQUIRED_PARAMETER_NODE: case PM_OPTIONAL_PARAMETER_NODE: case PM_REST_PARAMETER_NODE:
+    return true;
+  /* const_missing, and to_ary for two parameters */
+  case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE: case PM_PARAMETERS_NODE:
+    *touch = 1;
     return true;
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:
     name = ((const pm_local_variable_operator_write_node_t *)n)->binary_operator;
@@ -484,38 +488,43 @@ static bool fx_re_visit_block(const pm_node_t *n, void *data) {
     name = c->name;
     /* (Array#* with a String is a join, which calls to_s) */
     if (!strcmp(sp_sym_to_s(fx_sym(name)), "*") && c->arguments && c->arguments->arguments.size == 1 &&
-        PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_INTEGER_NODE)) return true;
+        PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_INTEGER_NODE)) {
+      *touch = 1;
+      return true;
+    }
     break;
   }
   default: break;
   }
   if (name != PM_CONSTANT_ID_UNSET) {
     const sp_sym m = fx_sym(name);
-    if (strcmp(sp_sym_to_s(m), "*") && fx_re_quiet(m, 1) >= 0) return true;
+    if (strcmp(sp_sym_to_s(m), "*") && fx_re_quiet(m, 1) >= 0) {
+      *touch = 1;
+      return true;
+    }
   }
-  *touch = 1;
+  *touch = 2;
   return false;
 }
 
 /* Called for each method that a class gets. */
 static void fx_re_note_method(const FxMethod *m) {
   if (fx_re_loud || m->kind == FX_M_READER || m->kind == FX_M_WRITER || m->kind == FX_M_UNDEF || fx_re_quiet(m->name, 0) < 0) return;
-  int touch = m->kind != FX_M_DEF || !m->def;
+  int touch = m->kind != FX_M_DEF || !m->def ? 2 : 0;
   if (!touch) pm_visit_child_nodes((const pm_node_t *)m->def, fx_re_visit_block, &touch);
-  if (touch) fx_re_loud = 1;
+  if (touch == 2) fx_re_loud = 1;
 }
 
 /* Whether the block of node n can touch the registers. A call of one that cannot leaves them as they are, which saves
    the switch to those of its home. */
 static int fx_re_block_touches(const pm_node_t *n) {
-  if (fx_re_loud) return 1;
   FxSide *side = fx_side(n);
   if (!side->re_touch) {
     int touch = 0;
     pm_visit_child_nodes(n, fx_re_visit_block, &touch);
-    side->re_touch = touch ? 2 : 1;
+    side->re_touch = (uint8_t)(touch + 1);
   }
-  return side->re_touch == 2;
+  return side->re_touch + fx_re_loud >= 3;
 }
 
 /* ---- Regexp ---- */
