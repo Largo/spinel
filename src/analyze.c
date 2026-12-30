@@ -12829,6 +12829,22 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   return 1;
 }
 
+/* May a method_missing of the program, which can send the name on, be asked for to_proc: by a call of it on a value that
+   may be an object, or by an object passed as a block argument, `map(&proxy)`? */
+static int an_to_proc_sent_on(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return 0;
+  for (int k = an_calls_named_first(c, "to_proc"); k >= 0; k = an_calls_named_next(k)) {
+    int recv = nt_ref(nt, k, "receiver");
+    /* (a call the program writes has a line) */
+    if (recv < 0 || !nt_int(nt, k, "node_line", 0) || nt_int(nt, k, "dyn_arm", 0) || nt_int(nt, k, "stp_poly_else", 0)) continue;
+    TyKind t = infer_type(c, recv);
+    if (t == TY_POLY || ty_is_object(t)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
+    if (nt_ref(nt, ba, "expression") >= 0 && ty_is_object(infer_type(c, nt_ref(nt, ba, "expression")))) return 1;
+  return 0;
+}
 /* `expr.to_proc` over a value only the run time knows (a Symbol read out of an
    Array or a Hash): `(__svq_N = expr; __svq_N.is_a?(Symbol) ?
    lambda { |r, *a| r.public_send(__svq_N, *a) } : __svq_N.to_proc)`, the
@@ -12842,6 +12858,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
   if (ek == NK_SymbolNode || nt_int(nt, id, "stp_poly_else", 0) || infer_type(c, ex) != TY_POLY) return 0;
+  /* (a send of any name has an arm of to_proc in each program. The lambda's own send, of any name to any value, would
+     double the code of the programs that never spell the name) */
+  if (nt_int(nt, id, "dyn_arm", 0) && c->dsn.to_proc_spelled < 2 && !an_to_proc_sent_on(c)) return 0;
   int safe = nt_safe_nav(nt, id);   /* (`v&.to_proc`: nil is no Symbol, and the other arm's `&.` answers it) */
   if (psb_parent_block_arg(nt, id) >= 0) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (what no local holds is desugar_poly_symbol_to_proc's, whose procs each keep their own Symbol, but for the

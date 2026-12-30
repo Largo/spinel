@@ -1,0 +1,5 @@
+call: "A"
+block argument: ["A", "B"]
+held: "A"
+an Array: NoMethodError: undefined method 'to_proc' for an instance of Array
+size: 2

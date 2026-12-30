@@ -18227,6 +18227,8 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
   char **cand = NULL; int ncand = 0, candcap = 0;
   ANameHash cand_set; memset(&cand_set, 0, sizeof cand_set);
   anh_free(&c->dsn.lits); memset(&c->dsn.lits, 0, sizeof c->dsn.lits);
+  int first_ask = !c->dsn.to_proc_spelled;
+  if (first_ask) c->dsn.to_proc_spelled = 1;
   /* Class/module declaration directives (`alias_method :new, :old`,
      `private :m`, `attr_reader :x`, `undef_method :m`, ...) spell method names
      as declaration arguments, not as runtime values that can flow into a
@@ -18299,6 +18301,9 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
       if (a && b && strlen(a) + strlen(b) < sizeof joined) { snprintf(joined, sizeof joined, "%s%s", a, b); v = joined; }
     }
     if (!v || !*v || !dsend_method_name_shaped(v)) continue;
+    /* (as the program stands before a send has arms: the arm of to_proc spells the name itself where it calls a
+       method_missing, and has the helper made that asks one for the conversion, `__mmc to_proc`) */
+    if (first_ask && sp_streq(v, "to_proc") && !conv_hook_is_mm(c, id < c->node_cap ? c->nscope[id] : -1)) c->dsn.to_proc_spelled = 2;
     int skip = is_send_family(v);  /* avoid send-of-send recursion */
     /* the name of a `x.method(:sym)` wrapper, which the Method's own
        `method(:__bam_N)` spells (the maker stamps the literal): no method
