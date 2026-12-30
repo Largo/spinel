@@ -77,10 +77,15 @@ typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size
   void *tsan_fiber;                 /* __tsan fiber handle for this coroutine */
   struct sp_Fiber *caller_fiber;    /* who switched into us (the swap-out target) */
 #endif
-unsigned char asking_name;/* inside a class method name a NoMethodError text asks (sp_nomethod_user_class_name) */}sp_Fiber;
+unsigned char asking_name;/* inside a class method name a NoMethodError text asks (sp_nomethod_user_class_name) */
+int stack_trimmed;                  /* sp_gc_full_runs when the pages below its stack pointer were last given back (sp_fiber_stack_leave) */
+}sp_Fiber;
 /* A thread's fiber is done with its stack once its body has returned and the
    worker has switched off it: the stack goes back to the cache (sp_fiber.c). */
 void sp_fiber_release_stack(sp_Fiber *f);
+/* The cached stacks give their pages back: those no fiber took for a whole
+   full collection's time, or every one of them (GC.start). */
+void sp_stack_cache_trim(int all);
 
 /* The currently-running fiber; the generated TU reads it directly for
    `Fiber.current` and as the implicit receiver of Fiber operations. Per-worker

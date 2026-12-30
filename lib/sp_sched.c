@@ -1240,6 +1240,7 @@ void sp_gc_collect_request(void) {
 #else
   if (sp_gc_collect_fn) { sp_gc_collect_fn(); sp_slab_shrink(); }   /* (--gc=none: nothing to collect) */
 #endif
+  sp_stack_cache_trim(1);
   /* GC.start is a call of the program's, a safe point: what it freed is
      finalized before it returns, after the barrier has lifted */
   sp_fin_run_pending();
