@@ -13246,7 +13246,7 @@ static void emit_strict_args(Compiler *c, int mi, const int *argv, int pos_argc,
       emit_indent(pre, g_indent);
       if (strict >= 0) buf_printf(pre, "%s _t%d = %s;\n", oint_ctype(vt), t, vb.p ? vb.p : oint_nil(vt));
       else {
-        buf_printf(pre, "__typeof__(%s) _t%d = %s;", vb.p ? vb.p : "0", t, vb.p ? vb.p : "0");
+        buf_printf(pre, "__auto_type _t%d = %s;", t, vb.p ? vb.p : "0");
         if (r.kind == RK_BOXED || vt != TY_STR_RANGE)
           emit_operand_root(c, r.kind == RK_BOXED ? TY_POLY : vt, 0, t, pre);
         buf_puts(pre, "\n");
