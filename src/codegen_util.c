@@ -6510,7 +6510,8 @@ const char *bigint_arith_fn(const char *op) {
 /* The class an index-taking Array method was handed instead of an index, or
    NULL when the argument can serve as one. Ruby converts a Float through
    #to_int and takes a Range where the method has a slice form; a String,
-   Symbol, Array, Hash, nil or boolean is a TypeError. A poly argument stays on
+   Symbol, Array, Hash, nil or boolean is a TypeError, and so is a Range of
+   Strings or Times. A poly argument stays on
    the runtime path: its class is not settled here (#3923, #3924, #3925). */
 const char *array_index_bad_class(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -6524,11 +6525,14 @@ const char *array_index_bad_class(Compiler *c, int id) {
   static const char *const IDX[] = { "at", "fetch", "first", "last", "take",
                                      "drop", "insert", "dig", "values_at",
                                      "rotate", "[]", "slice", "[]=", NULL };
-  static const char *const SLICE_OK[] = { "[]", "slice", "[]=", "values_at", NULL };
-  int is_idx = 0, range_ok = 0;
+  /* (slice! reads another misfit where it reads its index) */
+  int is_idx = sp_streq(inm, "slice!") && ic == 1 && nt_kind(nt, iv[0]) != NK_SplatNode &&
+               (repr_as_ty(c, iv[0]) == TY_STR_RANGE || repr_as_ty(c, iv[0]) == TY_TIME_RANGE);
   for (int k = 0; IDX[k]; k++) if (sp_streq(inm, IDX[k])) { is_idx = 1; break; }
   if (!is_idx) return NULL;
-  for (int k = 0; SLICE_OK[k]; k++) if (sp_streq(inm, SLICE_OK[k])) { range_ok = 1; break; }
+  /* (a Range is a span only where it stands alone, not beside a length) */
+  int range_ok = sp_streq(inm, "values_at") || ((is_slice_alias(inm) || sp_streq(inm, "slice!")) && ic == 1) ||
+                 (sp_streq(inm, "[]=") && ic == 2);
   TyKind at4 = repr_as_ty(c, iv[0]);
   if (ty_is_string(at4)) return "String";
   if (at4 == TY_SYMBOL) return "Symbol";
@@ -6536,8 +6540,11 @@ const char *array_index_bad_class(Compiler *c, int id) {
   if (ty_is_hash(at4)) return "Hash";
   if (at4 == TY_NIL) return "nil";
   if (at4 == TY_BOOL) return "Boolean";
-  if ((at4 == TY_RANGE || at4 == TY_FLOAT_RANGE || at4 == TY_STR_RANGE) && !range_ok)
+  if ((at4 == TY_RANGE || at4 == TY_FLOAT_RANGE || at4 == TY_STR_RANGE || at4 == TY_TIME_RANGE) && !range_ok)
     return "Range";
+  /* (the ends of the span it is are the indices) */
+  if (at4 == TY_STR_RANGE) return "String";
+  if (at4 == TY_TIME_RANGE) return "Time";
   return NULL;
 }
 /* A method on a REOPENED builtin whose composed C name would be a runtime

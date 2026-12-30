@@ -15734,7 +15734,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
         /* A mutator checks frozen BEFORE it coerces its arguments, so a frozen
            receiver raises FrozenError however ill-typed the index is
            (core/array/element_set_spec: `a[:foo] = 1` on a frozen array). */
-        int mutates = sp_streq(inm, "[]=") || sp_streq(inm, "insert");
+        int mutates = sp_streq(inm, "[]=") || sp_streq(inm, "insert") || sp_streq(inm, "slice!");
         const char *bid = irr.elem == TY_INT   ? "SP_BUILTIN_INT_ARRAY" :
                           irr.elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY" :
                           irr.elem == TY_STRING   ? "SP_BUILTIN_STR_ARRAY" :

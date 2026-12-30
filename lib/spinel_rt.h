@@ -9808,13 +9808,17 @@ static SP_O0_INLINE sp_RbVal sp_poly_dig_list(sp_RbVal recv, sp_PolyArray *keys)
      across each step. */
   return sp_poly_dig_n(recv, keys->len, keys->data);
 }
-/* A boxed index of an Array or a String that is a Float Range is the
-   Integer Range of its to_int ends (sp_frange_ix); any other is itself. */
+/* A boxed index of an Array or a String that is a Range of other ends than
+   Integers (Floats, Strings, Times, objects) is the Integer Range of its
+   to_int ends, one without to_int CRuby's TypeError; any other is itself. */
 static SP_INLINE sp_bool sp_poly_is_frange(sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p;
+  return v.tag == SP_TAG_OBJ && v.v.p &&
+         (v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+          v.cls_id == SP_BUILTIN_TIME_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE);
 }
+sp_RbVal sp_poly_frange_ix_conv(sp_RbVal v);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_frange_ix(sp_RbVal v) {
-  return sp_poly_is_frange(v) ? sp_box_range(sp_frange_ix(*(sp_FloatRange *)v.v.p)) : v;
+  return sp_poly_is_frange(v) ? sp_poly_frange_ix_conv(v) : v;
 }
 /* Presence check for a Hash reached through a poly value, keyed by a poly key.
    The dispatch mirrors sp_poly_index_poly's storage kinds so `fetch` can tell a

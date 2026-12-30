@@ -2454,6 +2454,8 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_as_ty(c, argv[0]);
   int rx = re >= 0 || k0 == TY_REGEX;
   int sform = argc == 1 && k0 == TY_STRING, rform = argc == 1 && k0 == TY_RANGE;
+  /* (a Range of Strings, Times or objects: each end is an index, or the TypeError) */
+  int oform = argc == 1 && (k0 == TY_STR_RANGE || k0 == TY_TIME_RANGE || k0 == TY_OBJ_RANGE);
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   StrMutOp a0, a1;
   str_mut_hold_as(c, x->id, argv, argc, 0, !(rx || sform || rform), rx && argc == 2 && re < 0, &a0, b);
@@ -2511,11 +2513,13 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
        characters, or nil; one index takes a character, so it must be
        inside, where a span may start at the end ("") */
     int tb = ++g_tmp, tl = ++g_tmp, tn = ++g_tmp, tr = ++g_tmp;
-    int span = argc == 2 || rform;
+    int span = argc == 2 || rform || oform;
     buf_printf(b, " sp_int _t%d, _t%d;", tb, tl);
-    if (rform) {
+    if (rform || oform) {
       int trg = ++g_tmp;
-      buf_printf(b, " sp_Range _t%d = sp_range_ix(", trg); emit_expr(c, argv[0], b); buf_puts(b, ");");
+      buf_printf(b, " sp_Range _t%d = ", trg);
+      if (rform) { buf_puts(b, "sp_range_ix("); emit_expr(c, argv[0], b); buf_puts(b, ");"); }
+      else { buf_puts(b, "*(sp_Range *)sp_poly_frange_ix("); str_mut_boxed(c, &a0, b); buf_puts(b, ").v.p;"); }
       buf_printf(b, " sp_int _t%d = (sp_int)sp_str_length(%s);", tn, cs.p);
       /* a beginless Range starts at the beginning, an endless one runs to
          the end of the String */

@@ -6955,8 +6955,8 @@ sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_re
   if (sp_poly_is_call_aref(recv))
     return recv.cls_id == SP_BUILTIN_PROC ? sp_poly_call_aref_held(recv, idx)
                                           : sp_poly_call_aref(recv, idx);
-  /* a Float Range indexes an Array, a String or a Symbol as the Integer
-     Range of its to_int ends */
+  /* a Range of other ends than Integers indexes an Array, a String or a
+     Symbol as the Integer Range of its to_int ends */
   if (SP_UNLIKELY(sp_poly_is_frange(idx)) &&
       (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM ||
        (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))))
@@ -11069,11 +11069,10 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
     /* a Range selects the run it covers, as the typed values_at does: an
        end past the array reads nil, an endless one stops at the last, and a
        start before the front is CRuby's RangeError. It read as the index 0. */
-    /* (a Float Range's ends are offsets as NUM2LONG reads them, sp_frange_ix, as the typed values_at reads it) */
-    if (idx->data[i].tag == SP_TAG_OBJ && idx->data[i].v.p &&
-        (idx->data[i].cls_id == SP_BUILTIN_RANGE || idx->data[i].cls_id == SP_BUILTIN_FLOAT_RANGE)) {
-      sp_Range r = idx->data[i].cls_id == SP_BUILTIN_FLOAT_RANGE ? sp_frange_ix(*(sp_FloatRange *)idx->data[i].v.p)
-                                                                 : sp_range_ix(*(sp_Range *)idx->data[i].v.p);
+    /* (another Range's ends are offsets as NUM2LONG reads them, sp_poly_frange_ix, as the typed values_at reads it) */
+    sp_RbVal ix = sp_poly_frange_ix(idx->data[i]);
+    if (ix.tag == SP_TAG_OBJ && ix.v.p && ix.cls_id == SP_BUILTIN_RANGE) {
+      sp_Range r = sp_range_ix(*(sp_Range *)ix.v.p);
       sp_int f = r.nobeg ? 0 : r.first;
       if (f < 0) f += alen;
       if (f < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx->data[i])));
@@ -11092,6 +11091,17 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
   return sp_box_poly_array(out);
 }
 
+/* See sp_poly_frange_ix. */
+sp_RbVal sp_poly_frange_ix_conv(sp_RbVal v) {
+  if (v.cls_id == SP_BUILTIN_FLOAT_RANGE) return sp_box_range(sp_frange_ix(*(sp_FloatRange *)v.v.p));
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal lo = sp_poly_range_begin_v(v); SP_GC_ROOT_RBVAL(lo);
+  sp_RbVal hi = sp_poly_range_end_v(v); SP_GC_ROOT_RBVAL(hi);
+  sp_oint b = lo.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_arg_int_chk(lo));
+  sp_oint e = hi.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_arg_int_chk(hi));
+  return sp_box_range(sp_range_new_o(b, e, sp_poly_range_exclude_end_p(v)));
+}
+
 /* Struct#values_at, as CRuby's rb_get_values_at reads each key: a Range
    selects the run it covers (nil past the last member, RangeError for a
    start before the first), anything else is an offset as NUM2LONG reads it
@@ -11105,6 +11115,7 @@ sp_PolyArray *sp_struct_values_at(sp_PolyArray *all, sp_PolyArray *keys) {
     sp_RbVal k = keys->data[i];
     int is_rng = k.tag == SP_TAG_OBJ && k.v.p &&
                  (k.cls_id == SP_BUILTIN_RANGE || k.cls_id == SP_BUILTIN_FLOAT_RANGE);
+    if (!is_rng && sp_poly_is_frange(k)) { k = sp_poly_frange_ix_conv(k); is_rng = 1; }
     if (is_rng) {
       sp_int beg, end; int excl, nobeg, noend;
       if (k.cls_id == SP_BUILTIN_RANGE) {
