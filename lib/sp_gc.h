@@ -715,6 +715,11 @@ void sp_gc_mark_drain(void);
 extern int sp_gc_minor;
 extern int sp_gc_young_probe_on, sp_gc_young_probe_hit;
 extern int sp_gc_age_survivors, sp_gc_age_on, sp_gc_root_phase;
+/* Does this cycle keep whatever an earlier one marked? A minor one does: a
+   survivor is promoted when it is marked, and no minor cycle frees an old
+   object. So a table of roots that only grows has nothing to mark but what was
+   put in since the last cycle. (Aging leaves a survivor young for one more.) */
+static inline int sp_gc_minor_keeps_marked(void) { return sp_gc_minor && !sp_gc_age_on; }
 extern size_t sp_gc_old_live;
 extern size_t sp_gc_young_kept_bytes, sp_gc_npromoted;
 extern int sp_gc_minor_on;
