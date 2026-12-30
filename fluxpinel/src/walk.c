@@ -2871,13 +2871,22 @@ static void fx_gather_pair(FxGather *g, sp_RbVal k, sp_RbVal v) {
   sp_PolyPolyHash_set(g->h, k, v);
 }
 
+/* The Hash of `**v`: v itself, or its to_hash. NULL when a jump leaves the to_hash (L.ctl). */
+static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v);   /* hash.c */
+static sp_RbVal fx_env_hash(void);   /* global.c */
+static sp_PolyPolyHash *fx_spread_hash(sp_RbVal v) {
+  sp_PolyPolyHash *o = fx_is_env(v) && !fx_find_hook(v, "to_hash") ? sp_poly_as_poly_poly_hash(fx_env_hash()) : fx_hash_arg(v);
+  if (!o && L.ctl == FX_CTL_NONE)
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
+  return o;
+}
+
 static void fx_gather_kwsplat(FxGather *g, sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return;
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(v);
-  if (fx_is_fx_object(v)) v = fx_send(v, "to_hash", 0, NULL);
-  sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
-  if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
+  sp_PolyPolyHash *o = fx_spread_hash(v);
+  if (!o) return;
   SP_GC_ROOT(o);
   for (sp_int j = 0; j < SP_HLEN(o); j++) fx_gather_pair(g, o->keys[o->order[j]], o->vals[o->order[j]]);
 }
@@ -5946,6 +5955,13 @@ static inline int fx_lit_frozen_p(const pm_node_t *n, pm_node_flags_t frozen) {
   return PM_NODE_FLAG_P(n, frozen);
 }
 
+/* The text of a part of an interpolated literal that is no String: its to_s, also one that the program gives to a builtin
+   class, and `#<C:0x...>` when that answers no String. */
+static sp_RbVal fx_as_string(sp_RbVal v);   /* builtin.c */
+static inline sp_RbVal fx_part_text(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ || v.tag == SP_TAG_CLASS || SP_UNLIKELY(fx_display_plain) ? fx_as_string(v) : sp_poly_to_s_box(v);
+}
+
 /* fx_interpolate for the usual count of parts: the values stay in the frame, and the bytes of the parts go into the
    String at once. Answers 0 when a break, a next or a return left a part. */
 enum { FX_INTERP_PARTS = 12 };
@@ -6027,7 +6043,7 @@ static int fx_interpolate_few(FxFrame *f, const pm_node_list_t *parts, sp_RbVal 
     if (L.ctl != FX_CTL_NONE) return 0;
     if (fx_is_string(v[i])) continue;
     f->at = p;
-    v[i] = sp_poly_to_s_box(v[i]);
+    v[i] = fx_part_text(v[i]);
   }
   *out = fx_interp_join(parts, v, plain);
   return 1;
@@ -6054,12 +6070,12 @@ static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts) {
     } else if (PM_NODE_TYPE_P(p, PM_EMBEDDED_STATEMENTS_NODE)) {
       v = fx_eval_stmts(f, ((const pm_embedded_statements_node_t *)p)->statements);
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-      if (!fx_is_string(v)) v = sp_poly_to_s_box(v);
+      if (!fx_is_string(v)) v = fx_part_text(v);
     } else if (PM_NODE_TYPE_P(p, PM_EMBEDDED_VARIABLE_NODE)) {
       /* "#@x", "#@@x" and "#$x": as "#{@x}" */
       v = fx_eval(f, ((const pm_embedded_variable_node_t *)p)->variable);
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-      if (!fx_is_string(v)) v = sp_poly_to_s_box(v);
+      if (!fx_is_string(v)) v = fx_part_text(v);
     } else if (PM_NODE_TYPE_P(p, PM_INTERPOLATED_STRING_NODE)) {
       /* a literal adjacent to this one ("a#{x}" "b#{y}"), a part of its
          own kind: it interpolates in turn */
@@ -6102,9 +6118,8 @@ static void fx_hash_spread(sp_PolyPolyHash *h, sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return;
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(v);
-  if (fx_is_fx_object(v)) v = fx_send(v, "to_hash", 0, NULL);
-  sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
-  if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
+  sp_PolyPolyHash *o = fx_spread_hash(v);
+  if (!o) return;
   SP_GC_ROOT(o);
   for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
 }

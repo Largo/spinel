@@ -162,20 +162,37 @@ have for it.
 A name that a function around the stages reads for a core value belongs
 in `fx_name_whole`.
 
-### The backtrace of a fast call
+### The frames and the backtrace
 
-An arm of `fx_fast_call` makes no entry in the backtrace. A call that can
-raise, or that can run a method of the program, goes to the chain in that
-case (`push` on a frozen Array). `fx_kept_call` makes the entry for a stage
-and for a function with `FX_KF_ENTRY`. A function without the flag must
-neither raise nor run a method of the program; it answers `FX_V_STAGE` for
-such a call, before it changes anything. `test/m3/bt_fast_calls.rb` and
-`test/m3/bt_kept_calls.rb` check it.
+A `FxFrame` lives on the C stack, and the frame stack of the fiber
+(`FxFrameStack`, `sp_Fiber.frames`) names it by its depth. A backtrace reads
+the frame itself (`fx_tr`), so a call writes nothing for one but the node
+that it is at (`f->at`). A handler reads the backtrace of an exception after
+the jump, when the frames are gone. So the runtime tells of each jump before
+it makes it (`sp_frames_drop_hook`, `lib/sp_exc_ctx.h`), and the frames that
+go leave what a backtrace says of them in the record of their depth
+(`fx_frames_drop`). A new `longjmp` in `lib/` over frames of the program
+needs a call of `sp_frames_drop` ahead of it. `test/m3/compiled_frames.rb`
+checks the ways out.
+
+A new field of `FxFrame` goes into `fx_frame_init`, and into `jf_frame` of
+`src/jit.c`, which makes the same frame with moves of 16 bytes: the fields
+from `cref` to `flips` come from a record of the method.
+
+A method has registers of its own for `$~` when its body has a Regexp
+literal that sets them, a read of `$~` or `$1`, a call as `match` or `gsub`,
+or an `eval` (`fx_re_visit`, `src/re.c`). A search that can also take a
+Regexp, as `s[x]` or `index`, does not count, because nearly all calls of
+those names have none. When one gets a Regexp in a method without registers,
+it takes some for its own time (`fx_re_in_callers`), so that those of the
+caller stay as they are.
 
 ### The bytecode
 
 `src/bc.c` translates the body of a method, a block or a `begin` at its
-16th run, and a `while` loop at its first. A node that has no instruction
+16th run, and a `while` loop at its first. The body of a method with a
+`rescue` or an `ensure` is a `begin`: its parts have bytecode of their own,
+and the walker holds them together. A node that has no instruction
 runs in the tree walker from inside the bytecode (`BC_EVAL`), so a new
 kind of node works without one. An instruction must keep what the walker
 does: the order of evaluation, the caches in the record of the node,

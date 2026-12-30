@@ -1286,7 +1286,7 @@ static void fx_bc_hash_add(sp_RbVal h, const FxInsn *in, sp_RbVal k, sp_RbVal v)
 }
 
 static inline void fx_bc_to_s(sp_RbVal *v) {
-  if (!fx_is_string(*v)) *v = sp_poly_to_s_box(*v);
+  if (!fx_is_string(*v)) *v = fx_part_text(*v);
 }
 /* The String or the Symbol of an interpolated literal, whose parts are at s without the plain texts. */
 static SP_NOINLINE sp_RbVal fx_bc_strcat(const pm_node_t *n, const sp_RbVal *s) {
