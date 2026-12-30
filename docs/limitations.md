@@ -32,7 +32,11 @@ instance variable rows below). `define_method` with a non-literal name, in a cla
 method body, and `Class.new` with a non-constant superclass are refused at
 compile time; such a `define_method` in a method that only a computed name or
 a call on an unknown receiver may reach raises `NotImplementedError` if it
-runs, with a warning when the program is compiled. In a `method_added` or
+runs, with a warning when the program is compiled. `to_proc` of a Symbol read
+from a variable or a container raises `NotImplementedError` where the program's
+code does not show that a Symbol can be there (one that `b = a; b << :upcase`
+puts into `a`), and so does a `send` of the name `to_proc` where the program
+only computes that name (`"TO_PROC".downcase`). In a `method_added` or
 `singleton_method_added` hook that a class
 defines, or a singleton method that the same class makes one with `alias`, the
 call compiles, runs its arguments and raises `NotImplementedError` where it
@@ -921,7 +925,7 @@ ahead-of-time model:
 | Mixed / non-UTF-8 encodings | `String#encode` / `encode!` convert between UTF-8, ASCII-8BIT, US-ASCII and every other encoding CRuby has a converter for (ISO-8859-*, the Windows and IBM code pages, KOI8, the Mac ones, UTF-16 and UTF-32, Shift_JIS, EUC-JP, ISO-2022-JP, GBK, GB18030, Big5, EUC-KR and their kin, UTF8-MAC) with tables read off CRuby, and with `invalid:`, `undef:`, `replace:`, `fallback:`, `xml:` and the newline options; the errors and their readers are CRuby's. The answer, like that of `force_encoding`, carries the encoding's name (see the next rows). An IO converts as well: the mode (`"r:ISO-8859-1:UTF-8"`, `"r:BOM\|UTF-8"`), `encoding:` and its kin, `IO#set_encoding`, `newline:`, on files, pipes and `IO.popen`, with CRuby's errors and positions. Not there: the converters of the Japanese carriers' variants (`UTF8-DoCoMo`, `SJIS-KDDI`, ...) and of the KDDI and stateless kin of ISO-2022-JP, which raise `NotImplementedError` (the ASCII-compatible ones for more than ASCII). The East Asian tables are large (about 1 MB together), so a compiled program links a group of them only when it names an encoding of the group as a literal or a constant, and all of them when it computes a name. The conversion of an IO (about 95 KB) is linked the same way: a program that opens a file in an encoding only a library or a file names gets `NotImplementedError`, which says so; naming one encoding as a literal links it. An encoding whose name reaches a compiled program only as data, where no call computes one (`Marshal.load`), can be held, read and copied, but not converted | additive: the carriers' tables are open work |
 | `Encoding::Converter` | CRuby's class whole: `new` with names, options, flags or a path, `convert`, `finish`, `primitive_convert` with its limits and flags, `primitive_errinfo`, `last_error`, `insert_output`, `putback`, `replacement`, `convpath`, `search_convpath`, `asciicompat_encoding`. What differs: the replacement of a converter to ISO-2022-JP is kept as UTF-8 text, and `insert_output` of characters other than ASCII's raises `NotImplementedError` for a path with a decorator behind the step to ISO-2022-JP. A broken replacement in a converter to UTF-16 or UTF-32 leaves the error it was to stand for, where CRuby's `convert` never returns. Where CRuby writes characters out of their order, they are in order here: the line feed of a held-back CR comes before the replacement of the bad byte behind it (`"a\r\xFFb"` gives `"a\n?b"`, CRuby `"a?\nb"`), and the opening quote of `xml: :attr` comes before the reference of a first character the destination lacks. `after_output:` goes on behind inserted output, where CRuby answers `:finished` with the rest unread | a converter names its encodings to `new`, so what is said of the tables in the row above holds: a program that holds the class (in a constant or a variable, as an argument or a superclass) links them all |
 | `Encoding.default_external=` / `Encoding.default_internal=` | The getters and `Encoding.find("external")`, `find("filesystem")` and `find("internal")` return what the program assigned, and what is opened or read afterwards follows them: `File.read`, `File.readlines`, `File.foreach`, `File.open` and its reads, a pipe, `IO.popen`, a backtick command and ARGF. STDIN, STDOUT, STDERR and a File opened before the assignment follow the external default between UTF-8 and ASCII-8BIT only, and so do `Dir.pwd`, `Dir.home`, `File.readlink` and the entry names from `Dir`. `ENV` values, `Dir.glob` results and `String#encode` with no argument take no internal encoding, where CRuby's do. `inspect` answers UTF-8 text with a foreign character escaped, where CRuby's follows the defaults. A C extension's `rb_default_internal_encoding` returns NULL | a String is UTF-8 inside; the defaults matter at the edges |
-| Multi-encoding strings | Text is UTF-8, everything else is bytes. A string is ASCII-8BIT when the program ASKED FOR BYTES (`pack`, `String#b`, `Marshal.dump`, `Marshal.load` of a String dumped as ASCII-8BIT, `Random#bytes`, `Integer#chr` naming it, `binread`, `unpack`'s byte directives, the `Base64` decoders, `force_encoding`, `encode` or `encode!` naming it), and UTF-8 otherwise, including what CRuby calls US-ASCII (see below). A string in any other encoding is ASCII-8BIT bytes plus the encoding's name on its handle: slices, copies, joins, `sub`/`gsub`, `split`, `format`, Hash keys and `Marshal` keep the name; `encoding`, `inspect`, `valid_encoding?`, `scrub`, `upcase` and its kin, and the methods that count or cut characters (`length`, `[]`, `[]=`, `chars`, `index`, `reverse`, `tr`, `split`, `ljust`, ...) read the characters of that encoding; joining two strings that cannot be joined raises `Encoding::CompatibilityError`. What still differs in such a string: a regexp and `lines` read its bytes, `succ` counts in bytes, `==` and a Hash hold a string equal to one with the same bytes in ASCII-8BIT or in another of these encodings, a Symbol made of it is UTF-8 unless its name is ASCII only (US-ASCII then, as in CRuby), and appending an ASCII literal to a UTF-16 or UTF-32 string (`s << "x"`) appends its bytes where CRuby raises. A Symbol made of an ASCII-8BIT string follows the same rule, and `format` or `%` given an ASCII-8BIT argument answers ASCII-8BIT also where the argument is ASCII only (CRuby keeps the format's encoding then). The name is read only where a string is ASCII-8BIT, so the string paths of a compiled binary (indexing, regexp, hashing) still assume that there are two representations, and a program that converts nothing pays nothing | one internal representation (matz, 2026-11-15, #11891) stays; the other encodings are data at the boundary. Convert to UTF-8 where the data enters the program |
+| Multi-encoding strings | Text is UTF-8, everything else is bytes. A string is ASCII-8BIT when the program ASKED FOR BYTES (`pack`, `String#b`, `Marshal.dump`, `Marshal.load` of a String dumped as ASCII-8BIT, `Random#bytes`, `Integer#chr` naming it, `binread`, `unpack`'s byte directives, the `Base64` decoders, `force_encoding`, `encode` or `encode!` naming it), and UTF-8 otherwise, including what CRuby calls US-ASCII (see below). A string in any other encoding is ASCII-8BIT bytes plus the encoding's name on its handle: slices, copies, joins, `sub`/`gsub`, `split`, `format`, Hash keys and `Marshal` keep the name; `encoding`, `inspect`, `valid_encoding?`, `scrub`, `upcase` and its kin, and the methods that count or cut characters (`length`, `[]`, `[]=`, `chars`, `index`, `reverse`, `tr`, `split`, `ljust`, ...) read the characters of that encoding; joining two strings that cannot be joined raises `Encoding::CompatibilityError`. A regexp reads the characters of a multibyte encoding (Shift_JIS, EUC-JP, ...) too, and one made from a string has that string's encoding; a subject whose encoding it cannot be matched against raises `Encoding::CompatibilityError`. What still differs in such a string: a regexp has no letters past ASCII in a single-byte encoding (`/[[:alpha:]]/` and `/i` see bytes in ISO-8859-1) and no scripts in a multibyte one (`/\p{Hiragana}/s`), and one that spells a byte past ASCII as an escape (`/\x82\xA0/s`) searches a multibyte string's bytes, `lines` cuts at bytes, `succ` counts in bytes, `==` and a Hash hold a string equal to one with the same bytes in ASCII-8BIT or in another of these encodings, a Symbol made of it is UTF-8 unless its name is ASCII only (US-ASCII then, as in CRuby), and appending an ASCII literal to a UTF-16 or UTF-32 string (`s << "x"`) appends its bytes where CRuby raises. A Symbol made of an ASCII-8BIT string follows the same rule, and `format` or `%` given an ASCII-8BIT argument answers ASCII-8BIT also where the argument is ASCII only (CRuby keeps the format's encoding then). The name is read only where a string is ASCII-8BIT, so the string paths of a compiled binary (indexing, regexp, hashing) still assume that there are two representations, and a program that converts nothing pays nothing | one internal representation (matz, 2026-11-15, #11891) stays; the other encodings are data at the boundary. Convert to UTF-8 where the data enters the program |
 
 - **Integer overflow** -- pick one mode at compile time: `raise` (default,
   `RangeError` on overflow), `wrap`, or `--int-overflow=promote` (auto-bignum).
@@ -1118,8 +1122,13 @@ ahead-of-time model:
   an Integer bit operation stays an unboxed Integer, where a boxed type
   wherever the receiver may be nil would box the bit operations of hot
   code (optcarrot's among them). --int-overflow=promote boxes these calls
-  already and answers as CRuby. But bool and Symbol have
-  no spare value at all.
+  already and answers as CRuby. An Array variable that the program writes
+  nil answers `&`, `|` and `^` as CRuby (`@seen |= x` makes a nil `@seen`
+  true); one that is nil without a write of nil (an instance variable no
+  `initialize` sets, a local whose assignment did not run) and a missing
+  element of an Array of Arrays raise TypeError there (`nil receiver of |
+  where the answer is used as an Array`), for the same reason. But bool and
+  Symbol have no spare value at all.
 - **The order of equal elements after a sort is not CRuby's, and need not
   be** -- CRuby does not guarantee it either: its `sort` and `sort_by` are not
   stable, and the order of elements that compare equal is unspecified. Sorts
@@ -1657,6 +1666,54 @@ cannot hold, as for a typed array. A conflict block
 with a default, keyword or post-rest parameter, into a Hash a call widened for
 such a merge, is refused.
 
+#### A typed array written to a variable that holds a general one is not copied
+
+A variable another write or a store makes a general Array (`$g << "x"`) and
+that is written an Array some other name holds has to hold that same Array.
+The compiler follows the value written back to where its Arrays are built, as
+it does a parameter's argument, and builds them as general Arrays. It does so
+for a local, a global, an ivar, a class variable, a constant (through its path
+too) and an attribute (`o.v = a`, `o.instance_variable_set(:@v, a)`), and
+through what hands the Array on:
+
+* a builtin that answers its receiver (`a.sort_by! { }`, `a.each { }`,
+  `a.push`), the block's value of `then`, `yield` and `&blk`, the value of a
+  proc or lambda called where it is written or through the local it is
+  written to once, and of `method(:id).call(a)`;
+* what a `break`, a `next` or a `throw` brings (`loop { break a }`,
+  `catch(:t) { throw :t, a }`), a fold's memo (`inject(a) { |m, x| m }`,
+  `each_with_object(a)`), and `Thread.new { a }.value` and
+  `Fiber.new { a }.resume`;
+* an attribute read back, `instance_variable_get(:@v)`, and a write used as a
+  value (`$g = b = a`, `$g = (N = a)`);
+* an element taken straight out of a container (`[a].max`, `[a].find { }`,
+  `[[a]].flatten(1)[0]`, `[a].map { |x| x }[0]`, `id(*[a])`, `{ k: a
+  }.transform_values { |v| v }[:k]`).
+
+A typed Hash is followed in the same way.
+
+Where the value cannot be followed, the write would convert it, which makes a
+copy, and a store through either name would not reach the other. Such a write
+is refused at compile time when something else may hold the value, a store
+through one of the names can run after it, and the other name is read after it
+too (a Hash that is not followed is held as it is, and the store raises
+`TypeError` as above):
+
+```ruby
+a = [3, 1, 2]
+$g = Object.new.instance_eval { @v = a; @v }
+$g << "x"
+# spinel: t.rb:2: an Array[Integer] that another name may hold is written to `$g`, which holds a general Array: ...
+```
+
+Build the Array as a general one where it is created, or write a copy of it
+(`dup`). A new value (a literal, `a.map { }`, `a.first(2)`, `a.dup`, the value
+of a method that builds one) is held by the variable alone and is converted. A
+variable whose kinds disagree holds a boxed value, which is no copy: a store
+that the Array it holds cannot take raises `TypeError` as above where that
+Array was not followed, except that an Integer stored into a Float array is
+then stored as a Float.
+
 #### ENV as a value
 
 `ENV` used as a value is ENV itself, held alone (`x = ENV`,
@@ -1930,8 +1987,8 @@ written. A nested class is read as CRuby reads it, the union of its members
 (`[[a][b]]` is `[ab]`), and so are `[[:alpha:]]` and `&&`; `[\[]` holds the
 bracket itself as it does in CRuby.
 
-**A byte escape that starts no character is that byte.** The engine has no
-encodings: `/[\x80]/` matches the byte 0x80, where CRuby refuses a UTF-8
+**A byte escape that starts no character is that byte.** No literal is refused
+for one: `/[\x80]/` matches the byte 0x80, where CRuby refuses a UTF-8
 pattern with `invalid multibyte escape`. It reads the same byte inside a
 nested class or a `&&` intersection, where CRuby answers differently again.
 
@@ -2761,39 +2818,31 @@ nothing for the third name to distinguish. The 7-bit fact itself is not lost --
 spinel keeps it as a bit in the string header, where it makes indexing O(1)
 rather than naming anything.
 
-#### No `Encoding::CompatibilityError` from search methods
+#### `Encoding::CompatibilityError` from joins and searches
 
 CRuby raises `Encoding::CompatibilityError` when a join or a search (`<<`,
 `+`, `include?`, `index`, ...) is handed operands whose encodings are
-incompatible and whose bytes are not all ASCII. Spinel raises it for the
-operations that join the two strings: `<<`, `concat`, `prepend`, `+` and
-interpolation.
+incompatible and whose bytes are not all ASCII, and Spinel raises it too:
 
 ```ruby
 s = +"é"
-s << "\xFF".b            # CRuby and Spinel: Encoding::CompatibilityError
-"é" + "\xFF".b           # CRuby and Spinel: Encoding::CompatibilityError
+s << "\xFF".b            # Encoding::CompatibilityError
+"é" + "\xFF".b           # Encoding::CompatibilityError
+"café".include?("é".b)   # Encoding::CompatibilityError
+"aé".b.sub("é", "x")     # Encoding::CompatibilityError
+"café".include?("f".b)   # true: an ASCII operand goes with every encoding
 ```
 
-The search and replace methods (`include?`, `index`, `start_with?`, `sub`,
-...) return a byte result:
+This holds for `include?`, `index`, `rindex`, `byteindex`, `byterindex`,
+`start_with?`, `end_with?`, `delete_prefix`, `delete_suffix`, `chomp`,
+`partition`, `rpartition`, `split`, `scan`, `sub`, `gsub`, `slice!`, `[]` with
+a String, `tr`, `count`, `delete` and `squeeze`, and for the `!` forms. An
+operand whose bytes are broken in its own encoding is found nowhere, and `sub`,
+`gsub` and `scan` raise CRuby's `RegexpError` for one.
 
-```ruby
-"café".include?("é".b)   # CRuby: Encoding::CompatibilityError
-                         # Spinel: true
-```
-
-The error guards against a byte match that is not a character match, which is
-a real hazard when the two operands are, say, Shift_JIS and UTF-8: the same
-bytes mean different characters. There Spinel raises as CRuby does: a search in
-a string that carries the name of a third encoding, or for one, checks the two.
-UTF-8 and ASCII-8BIT share one byte representation -- ASCII-8BIT is bytes with
-no character interpretation at all, so there is no second interpretation for
-the first one to disagree with. So between these two the search methods return
-a byte result where CRuby raises. Please note one case: a byte search can match a byte inside
-a UTF-8 character: `"é".include?("\xA9".b)` returns true and
-`"é".index("\xA9".b)` returns 1; CRuby raises `Encoding::CompatibilityError`
-for both.
+What does not check its operands: `casecmp` and `casecmp?` compare the bytes
+where CRuby answers `nil`, `upto` counts on, and `lines` and `each_line` cut at
+the bytes of a broken separator.
 
 `String#concat` and `#prepend` given a splat, and `concat` given an Integer
 after a String that is not an ASCII-only literal, stage their operands as
@@ -2806,16 +2855,6 @@ equal bytes are equal strings only when the encodings are comparable -- the
 same encoding, or both operands ASCII only. That matters beyond the comparison
 itself, because it decides whether a Hash keeps a binary blob and a text
 string as one key or two.
-
-The visible consequence of drawing the line there is an asymmetry:
-
-```ruby
-"café".include?("café".b)   # true  -- a byte search
-"café" == "café".b          # false -- CRuby's answer, and the Hash-key rule
-```
-
-CRuby has the same pair; it just answers the first with an exception rather
-than with `true`.
 
 ---
 

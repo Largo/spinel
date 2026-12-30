@@ -1,0 +1,52 @@
+each_slice: true
+each_slice block: true
+each_cons: true
+min_by: true
+sort_by: true
+partition: true
+reduce: true
+zip: true
+first: true
+each_with_index: true
+inject: true
+to_set: true
+sum: true
+group_by: true
+to_a: []
+to_h: {}
+to_h block: {}
+slice_when: true
+chunk_while: true
+array to_h block: {}
+array each_slice: true
+array to_a: []
+&. to_h block: nil
+&. array to_h block: nil
+&. others: [nil, nil, nil, nil]
+each_slice: [[[:x, 1], [:y, 2]]]
+each_slice block: Hash
+each_cons: [[[:x, 1], [:y, 2]]]
+min_by: [:x, 1]
+sort_by: [[:y, 2], [:x, 1]]
+partition: [[[:y, 2]], [[:x, 1]]]
+reduce: [:x, 1]
+zip: [[[:x, 1], 1], [[:y, 2], 2]]
+first: [[:x, 1]]
+each_with_index: [[[:x, 1], 0], [[:y, 2], 1]]
+inject: 3
+to_set: 2
+sum: 3
+group_by: {1 => [[:x, 1]], 2 => [[:y, 2]]}
+to_a: [[:x, 1], [:y, 2]]
+to_h: {x: 1, y: 2}
+to_h block: {1 => :x, 2 => :y}
+slice_when: [[1], [2]]
+chunk_while: [[1, 2]]
+array to_h block: {1 => 1, 2 => 1}
+array each_slice: [[1], [2]]
+array to_a: [1, 2]
+&. to_h block: {1 => :x, 2 => :y}
+&. array to_h block: {1 => 1, 2 => 1}
+&. others: [{x: 1, y: 2}, [[:x, 1], [:y, 2]], {x: 1, y: 2}, [:x, 1]]
+undefined method 'each_slice' for nil
+undefined method 'each_slice' for nil

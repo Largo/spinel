@@ -1,0 +1,290 @@
+0 gsub block: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 gsub: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 gsub hash: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 gsub hash proc: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 sub block: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 sub: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 sub hash: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 gsub! block: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 gsub!: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 sub! block: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 sub!: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 gsub enumerator: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 gsub with_index: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 index: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 rindex: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 scan: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 scan block: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 split: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 split 2: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 partition: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 rpartition: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 include?: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 start_with?: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 end_with?: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 delete_prefix: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 delete_suffix: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 delete_prefix!: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 delete_suffix!: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 chomp: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 tr: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 tr to: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 tr_s: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 count: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 count 2: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 delete: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 squeeze: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 []: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 slice!: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+0 []=: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+1 gsub block: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 gsub: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 gsub hash: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 gsub hash proc: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 sub block: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 sub: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 sub hash: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 gsub! block: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 gsub!: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 sub! block: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 sub!: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 gsub enumerator: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 gsub with_index: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 index: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 rindex: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 scan: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 scan block: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 split: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 split 2: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 partition: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 rpartition: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 include?: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 start_with?: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 end_with?: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 delete_prefix: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 delete_suffix: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 delete_prefix!: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 delete_suffix!: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 chomp: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 tr: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 tr to: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 tr_s: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 count: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 count 2: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 delete: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 squeeze: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 []: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 slice!: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+1 []=: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+2 gsub block: "x\xC3\xA9"
+2 gsub: "x\xC3\xA9"
+2 gsub hash: "x\xC3\xA9"
+2 gsub hash proc: "aa\xC3\xA9"
+2 sub block: "x\xC3\xA9"
+2 sub: "x\xC3\xA9"
+2 sub hash: "x\xC3\xA9"
+2 gsub! block: "x\xC3\xA9"
+2 gsub!: "x\xC3\xA9"
+2 sub! block: "x\xC3\xA9"
+2 sub!: "x\xC3\xA9"
+2 gsub enumerator: ["a"]
+2 gsub with_index: "0\xC3\xA9"
+2 index: [0, nil, 0]
+2 rindex: [0, 0, 0]
+2 scan: ["a"]
+2 scan block: 1
+2 split: ["", "\xC3\xA9"]
+2 split 2: ["", "\xC3\xA9"]
+2 partition: ["", "a", "\xC3\xA9"]
+2 rpartition: ["", "a", "\xC3\xA9"]
+2 include?: true
+2 start_with?: true
+2 end_with?: false
+2 delete_prefix: "\xC3\xA9"
+2 delete_suffix: "a\xC3\xA9"
+2 delete_prefix!: "\xC3\xA9"
+2 delete_suffix!: nil
+2 chomp: "a\xC3\xA9"
+2 tr: "x\xC3\xA9"
+2 tr to: "a\xC3\xA9"
+2 tr_s: "x\xC3\xA9"
+2 count: 1
+2 count 2: 1
+2 delete: "\xC3\xA9"
+2 squeeze: "a\xC3\xA9"
+2 []: "a"
+2 slice!: ["a", "\xC3\xA9"]
+2 []=: "x\xC3\xA9"
+3 gsub block: "abc"
+3 gsub: "abc"
+3 gsub hash: "abc"
+3 gsub hash proc: "abc"
+3 sub block: "abc"
+3 sub: "abc"
+3 sub hash: "abc"
+3 gsub! block: nil
+3 gsub!: nil
+3 sub! block: nil
+3 sub!: nil
+3 gsub enumerator: []
+3 gsub with_index: "abc"
+3 index: [nil, nil, nil]
+3 rindex: [nil, nil, nil]
+3 scan: []
+3 scan block: 0
+3 split: ["abc"]
+3 split 2: ["abc"]
+3 partition: ["abc", "", ""]
+3 rpartition: ["", "", "abc"]
+3 include?: false
+3 start_with?: false
+3 end_with?: false
+3 delete_prefix: "abc"
+3 delete_suffix: "abc"
+3 delete_prefix!: nil
+3 delete_suffix!: nil
+3 chomp: "abc"
+3 tr: "abc"
+3 tr to: "\xC3bc"
+3 tr_s: "abc"
+3 count: 0
+3 count 2: 0
+3 delete: "abc"
+3 squeeze: "abc"
+3 []: nil
+3 slice!: [nil, "abc"]
+3 []=: string not matched
+4 gsub block: "abc"
+4 gsub: "abc"
+4 gsub hash: "abc"
+4 gsub hash proc: "abc"
+4 sub block: "abc"
+4 sub: "abc"
+4 sub hash: "abc"
+4 gsub! block: nil
+4 gsub!: nil
+4 sub! block: nil
+4 sub!: nil
+4 gsub enumerator: []
+4 gsub with_index: "abc"
+4 index: [nil, nil, nil]
+4 rindex: [nil, nil, nil]
+4 scan: []
+4 scan block: 0
+4 split: ["abc"]
+4 split 2: ["abc"]
+4 partition: ["abc", "", ""]
+4 rpartition: ["", "", "abc"]
+4 include?: false
+4 start_with?: false
+4 end_with?: false
+4 delete_prefix: "abc"
+4 delete_suffix: "abc"
+4 delete_prefix!: nil
+4 delete_suffix!: nil
+4 chomp: "abc"
+4 tr: "abc"
+4 tr to: "ébc"
+4 tr_s: "abc"
+4 count: 0
+4 count 2: 0
+4 delete: "abc"
+4 squeeze: "abc"
+4 []: nil
+4 slice!: [nil, "abc"]
+4 []=: string not matched
+5 gsub block: "xax\xC3x\xA9x"
+5 gsub: "xax\xC3x\xA9x"
+5 gsub hash: "xax\xC3x\xA9x"
+5 gsub hash proc: "a\xC3\xA9"
+5 sub block: "xa\xC3\xA9"
+5 sub: "xa\xC3\xA9"
+5 sub hash: "xa\xC3\xA9"
+5 gsub! block: "xax\xC3x\xA9x"
+5 gsub!: "xax\xC3x\xA9x"
+5 sub! block: "xa\xC3\xA9"
+5 sub!: "xa\xC3\xA9"
+5 gsub enumerator: ["", "", "", ""]
+5 gsub with_index: "0a1\xC32\xA93"
+5 index: [0, 1, 0]
+5 rindex: [3, 1, 3]
+5 scan: ["", "", "", ""]
+5 scan block: 4
+5 split: ["a", "\xC3", "\xA9"]
+5 split 2: ["a", "\xC3\xA9"]
+5 partition: ["", "", "a\xC3\xA9"]
+5 rpartition: ["a\xC3\xA9", "", ""]
+5 include?: true
+5 start_with?: true
+5 end_with?: true
+5 delete_prefix: "a\xC3\xA9"
+5 delete_suffix: "a\xC3\xA9"
+5 delete_prefix!: nil
+5 delete_suffix!: nil
+5 chomp: "a\xC3\xA9"
+5 tr: "a\xC3\xA9"
+5 tr to: "\xC3\xA9"
+5 tr_s: "a\xC3\xA9"
+5 count: 0
+5 count 2: 0
+5 delete: "a\xC3\xA9"
+5 squeeze: "a\xC3\xA9"
+5 []: ""
+5 slice!: ["", "a\xC3\xA9"]
+5 []=: "xa\xC3\xA9"
+6 gsub block: ""
+6 gsub: ""
+6 gsub hash: ""
+6 gsub hash proc: ""
+6 sub block: ""
+6 sub: ""
+6 sub hash: ""
+6 gsub! block: nil
+6 gsub!: nil
+6 sub! block: nil
+6 sub!: nil
+6 gsub enumerator: []
+6 gsub with_index: ""
+6 index: [nil, nil, nil]
+6 rindex: [nil, nil, nil]
+6 scan: []
+6 scan block: 0
+6 split: []
+6 split 2: []
+6 partition: ["", "", ""]
+6 rpartition: ["", "", ""]
+6 include?: false
+6 start_with?: false
+6 end_with?: false
+6 delete_prefix: ""
+6 delete_suffix: ""
+6 delete_prefix!: nil
+6 delete_suffix!: nil
+6 chomp: ""
+6 tr: ""
+6 tr to: ""
+6 tr_s: ""
+6 count: 0
+6 count 2: 0
+6 delete: ""
+6 squeeze: ""
+6 []: nil
+6 slice!: [nil, ""]
+6 []=: string not matched
+ivar: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+ivar !: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+attr: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+attr index: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+attr ascii: "\xC3\xA9\xC3\xA9"
+boxed gsub: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+boxed gsub 2: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+boxed sub hash: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+boxed include?: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+boxed scan: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+boxed count: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+mapped: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+ascii mapped: ["x\xC3\xA9", "b\xC3\xA9"]
+kept: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+"\xC3\xA9a\xC3\xA9"
+"bc"
+"a\u0000"

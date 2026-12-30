@@ -1,0 +1,22 @@
+min: true
+max: true
+minmax: [true, true]
+false: false
+open: nil
+held min: true
+held max: true
+held minmax: [true, true]
+cover: true
+to_a: TypeError: can't iterate from TrueClass
+boxed end min: true
+boxed end max: true
+boxed min: true
+boxed max: true
+arrays min: [1]
+arrays max: [2]
+arrays back: nil
+size: TypeError: can't iterate from TrueClass
+no begin: TypeError: can't iterate from NilClass
+object min: V
+object max: V
+object open: nil

@@ -14,6 +14,7 @@
  * itself in an image, so an ASCII argument is taken as it is.
  */
 #include <string.h>
+#include <stdlib.h>
 #include "sp_compat.h"
 #include "sp_types.h"
 #include "sp_alloc.h"
@@ -64,6 +65,11 @@ static sp_int sp_mb_length(const char *s, size_t blen) {
   for (size_t at = 0; at < blen; n++) at += sp_mb_char_width(s, blen, at);
   return n;
 }
+static size_t sp_mb_char_offset(const char *s, sp_int n) {
+  size_t bl = sp_str_byte_len(s), at = 0;
+  for (; n > 0 && at < bl; n--) at += sp_mb_char_width(s, bl, at);
+  return at;
+}
 /* the codes of the characters: a code point in a Unicode encoding, the
    character's bytes as one number in any other */
 static sp_IntArray *sp_mb_codepoints(const char *s) {
@@ -103,12 +109,12 @@ static const char *sp_mb_reverse(const char *s) { MB(s); return sp_mb_out(s, sp_
 static const char *sp_mb_chop(const char *s) { MB(s); return sp_mb_out(s, sp_str_chop(m)); }
 
 /* ---- searches ---- */
-static sp_bool sp_mb_include(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_include(m, v); }
+static sp_bool sp_mb_include(const char *s, const char *a) { MB(s); MB_ARG(v, a); return !sp_str_sub_broken(a) && sp_str_include(m, v); }
 static sp_bool sp_mb_start_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_start_with(m, v); }
 static sp_bool sp_mb_end_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_end_with(m, v); }
-static sp_int sp_mb_index_from(const char *s, const char *a, sp_int start) { MB(s); MB_ARG(v, a); return sp_str_index_from(m, v, start); }
-static sp_int sp_mb_rindex(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_rindex(m, v); }
-static sp_oint sp_mb_rindex_from(const char *s, const char *a, sp_int pos) { MB(s); MB_ARG(v, a); return sp_str_rindex_from(m, v, pos); }
+static sp_int sp_mb_index_from(const char *s, const char *a, sp_int start) { MB(s); MB_ARG(v, a); return sp_str_sub_broken(a) ? -1 : sp_str_index_from(m, v, start); }
+static sp_int sp_mb_rindex(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_sub_broken(a) ? -1 : sp_str_rindex(m, v); }
+static sp_oint sp_mb_rindex_from(const char *s, const char *a, sp_int pos) { MB(s); MB_ARG(v, a); return sp_str_sub_broken(a) ? sp_oint_nil() : sp_str_rindex_from(m, v, pos); }
 static sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
   MB(s); MB_ARG(v, a);
   sp_StrArray *r = sp_mb_out_arr(s, last ? sp_str_rpartition(m, v) : sp_str_partition(m, v));
@@ -118,8 +124,72 @@ static sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
   return r;
 }
 static sp_StrArray *sp_mb_split_limit(const char *s, const char *a, sp_int n) {
+  sp_str_check_valid(a);
+  sp_str_check_valid(s);
   MB(s); MB_ARG(v, a);
   return sp_mb_out_arr(s, sp_str_split_limit(m, v, n));
+}
+
+/* ---- a search for a Regexp ---- */
+#define SP_IMAGE_STEP 16
+#define SP_IMAGE_KEPT 4
+/* A loop over the matches of one String searches once a match: the images of
+   the last few Strings are kept, each by its String's hash, which the String
+   keeps too. */
+static const sp_str_image *sp_mb_image(const char *s, size_t bl) {
+  static SP_TLS sp_str_image kept[SP_IMAGE_KEPT];
+  static SP_TLS unsigned turn;
+  unsigned tag = sp_str_enc_tag(s);
+  uint64_t h = sp_str_hash(s);
+  for (int i = 0; i < SP_IMAGE_KEPT; i++)
+    if (kept[i].bytes && kept[i].hash == h && kept[i].src_len == bl && kept[i].tag == tag) return &kept[i];
+  SP_GC_ROOT_STR(s);
+  const char *img = sp_enc_ops_p->image(s);
+  size_t n = sp_str_byte_len(img), at = 0, to = 0, k = 0;
+  sp_str_image *im = &kept[turn++ % SP_IMAGE_KEPT];
+  free(im->bytes);
+  free(im->marks);
+  im->bytes = (char *)malloc(n + 1);
+  im->marks = (uint32_t (*)[2])malloc((bl / SP_IMAGE_STEP + 1) * sizeof *im->marks);
+  if (!im->bytes || !im->marks) sp_oom_die();
+  memcpy(im->bytes, img, n + 1);
+  im->len = n; im->nmarks = 0; im->hash = h; im->src_len = bl; im->tag = tag;
+  for (; at < bl; k++) {
+    if (k % SP_IMAGE_STEP == 0) { im->marks[im->nmarks][0] = (uint32_t)at; im->marks[im->nmarks++][1] = (uint32_t)to; }
+    at += sp_mb_char_width(s, bl, at);
+    to += sp_utf8_advance(im->bytes + to);
+  }
+  return im;
+}
+/* The character at or ahead of byte `at` of one side (0 the String, 1 its
+   image): its place on that side in *a, and on the other in *b */
+static void sp_mb_image_seek(const sp_str_image *im, const char *s, int side, size_t at, size_t *a, size_t *b) {
+  size_t lo = 0, hi = im->nmarks;
+  while (hi - lo > 1) {
+    size_t mid = (lo + hi) / 2;
+    if (im->marks[mid][side] <= at) lo = mid; else hi = mid;
+  }
+  size_t p = im->marks[lo][0], q = im->marks[lo][1];
+  while (p < im->src_len) {
+    size_t pw = sp_mb_char_width(s, im->src_len, p), qw = sp_utf8_advance(im->bytes + q);
+    if ((side ? q + qw : p + pw) > at) break;
+    p += pw; q += qw;
+  }
+  *a = side ? q : p; *b = side ? p : q;
+}
+static int64_t sp_mb_image_at(const sp_str_image *im, const char *s, int64_t at, int up) {
+  size_t a, b;
+  if (at <= 0) return 0;
+  if ((size_t)at >= im->src_len) return (int64_t)im->len;
+  sp_mb_image_seek(im, s, 0, (size_t)at, &a, &b);
+  return (int64_t)(up && a < (size_t)at ? b + sp_utf8_advance(im->bytes + b) : b);
+}
+static int64_t sp_mb_image_of(const sp_str_image *im, const char *s, int64_t at) {
+  size_t a, b;
+  if (at <= 0) return 0;
+  if ((size_t)at >= im->len) return (int64_t)im->src_len;
+  sp_mb_image_seek(im, s, 1, (size_t)at, &a, &b);
+  return (int64_t)b;
 }
 
 /* ---- character sets ---- */
@@ -170,6 +240,10 @@ static const char *sp_mb_sub(const char *s, const char *pat, const char *rep, in
 
 const struct sp_mb_ops_s sp_mb_ops = {
   .char_width = sp_mb_char_width,
+  .char_offset = sp_mb_char_offset,
+  .image = sp_mb_image,
+  .image_at = sp_mb_image_at,
+  .image_of = sp_mb_image_of,
   .length = sp_mb_length,
   .codepoints = sp_mb_codepoints,
   .ord = sp_mb_ord,

@@ -1,0 +1,44 @@
+map size: 1
+map call: "Q"
+public_send: "Q"
+send: "Q"
+__send__: "Q"
+a String's name: "Q"
+a made name: "Q"
+a made Symbol: "Q"
+&.: "Q"
+nil&.: nil
+literal: "Q"
+method: "Q"
+a Symbol's method: "Q"
+respond_to?: [true, false, false, false, true, true, true, true]
+each 0: "Q"
+each 1: NoMethodError: undefined method 'to_proc' for an instance of String
+each 2: NoMethodError: undefined method 'to_proc' for an instance of Integer
+each 3: NoMethodError: undefined method 'to_proc' for nil
+each 4: "proc q"
+each 5: "hash"
+each 6: "q!"
+each 7: "kq"
+lambda?: true
+arity: -2
+parameters: [[:req], [:rest]]
+as a block: ["A", "B"]
+yielded: ["A", "B"]
+compose: "BA"
+no receiver: ArgumentError: no receiver given
+operator: 3
+arguments: "**a**"
+no such method: NoMethodError: undefined method 'foo' for an instance of Integer
+of the program: "loud x"
+of the program with one: "loud y"
+each keeps its own: ["AB", "ba"]
+each keeps its own in a loop: ["AB", "ba"]
+ivar: "Q"
+attr: "Q"
+global: "Q"
+captured: "Q"
+parameter: ["Q", "ba"]
+a name of several: ["Q", "upcase", 6]
+hash value: "Q"
+unused

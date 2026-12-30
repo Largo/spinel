@@ -28,6 +28,10 @@
 #define SP_RE_F_ENC_EUCJP     64
 #define SP_RE_F_ENC_SJIS      128
 #define SP_RE_F_ENC_BINARY    256  /* BINARY with no //n: a union over a BINARY operand */
+#define SP_RE_F_ENC_NAME      16   /* the bit from which on the number of a String's encoding past the two is */
+/* while Regexp.union joins its operands, past what a Regexp keeps (re_compile takes both off): */
+#define SP_RE_F_UNION_ENC     24   /* the bit from which on the encoding is that an operand fixed, 7 bits */
+#define SP_RE_F_UNION_ASCII   (1u << 31)   /* an operand goes with any encoding that has ASCII */
 
 /* ---- regexp engine ABI (implemented in build/regexp/) ---- */
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
@@ -65,20 +69,48 @@ int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, in
    its pattern, CRuby's TypeError, where the engine read through NULL. The
    runtime searches through these wrappers, never the engine's own entries. */
 SP_NORETURN void sp_re_nil_pattern(void);
+SP_NORETURN void spinel_re_raise_err(int err);
+/* What a Regexp's object starts with: the number of positions a search needs
+   room for, and the kind of its encoding (sp_re_encoding_kind) where that is
+   fixed, else 0 */
+typedef struct { const void *program; int nregs; uint32_t unfrozen, fixed; } sp_re_head;
+/* Whether the engine cannot simply search a subject, BINARY or text, for pat:
+   the two encodings may not go together, or the subject may be of a multibyte
+   one. Two loads ahead of a search. */
+static inline int sp_re_enc_apart(const mrb_regexp_pattern *pat, int binary) {
+  uint32_t k = ((const sp_re_head *)(const void *)pat)->fixed;
+  return binary ? k != 0 || sp_enc_ops_p != NULL : k > 1;
+}
+int sp_re_exec_named(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit,
+                     int64_t gpos, int *captures, int captures_size, int binary, int *attempt);
+static inline int sp_re_exec_named_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
+                                      int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary, int *attempt) {
+  int n = sp_re_exec_named(pat, str, len, start, start_limit, gpos, captures, captures_size, binary, attempt);
+  if (n < 0) spinel_re_raise_err(n);
+  return n;
+}
 static inline int sp_re_exec_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
                                 int *captures, int captures_size, int binary) {
+  int at;
   if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  if (SP_UNLIKELY(sp_re_enc_apart(pat, binary)))
+    return sp_re_exec_named_ck(pat, str, len, start, len, start, captures, captures_size, binary, &at);
   return spinel_re_exec(pat, str, len, start, captures, captures_size, binary);
 }
 static inline int sp_re_exec_range_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
                                       int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary) {
+  int at;
   if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  if (SP_UNLIKELY(sp_re_enc_apart(pat, binary)))
+    return sp_re_exec_named_ck(pat, str, len, start, start_limit, gpos, captures, captures_size, binary, &at);
   return spinel_re_exec_range(pat, str, len, start, start_limit, gpos, captures, captures_size, binary);
 }
 static inline int sp_re_exec_attempt_range_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
                                               int64_t start_limit, int64_t gpos, int *captures, int captures_size,
                                               int binary, int *attempt) {
   if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  if (SP_UNLIKELY(sp_re_enc_apart(pat, binary)))
+    return sp_re_exec_named(pat, str, len, start, start_limit, gpos, captures, captures_size, binary, attempt);
   return re_exec_attempt_range_raw(pat, str, len, start, start_limit, gpos, captures, captures_size, binary, attempt);
 }
 /* the String methods that take a String or a Regexp: nil is neither, and
@@ -92,9 +124,10 @@ static inline const char *sp_re_pattern_src(const char *s) {
 static inline int sp_re_exec_attempt_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
                                         int *captures, int captures_size, int binary, int *attempt) {
   if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
+  if (SP_UNLIKELY(sp_re_enc_apart(pat, binary)))
+    return sp_re_exec_named_ck(pat, str, len, start, len, start, captures, captures_size, binary, attempt);
   return re_exec_attempt(pat, str, len, start, captures, captures_size, binary, attempt);
 }
-SP_NORETURN void spinel_re_raise_err(int err);
 int spinel_re_try(const mrb_regexp_pattern *pat, const char *str, int64_t len, int binary);
 /* named-capture introspection (lib/regexp/re_compile.c) */
 int re_num_named(const mrb_regexp_pattern *pat);
@@ -104,9 +137,8 @@ int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, const int 
 /* The positions a search of pat needs room for, two a group. The arrays that
    take one are sized by it, and hold at least SP_RE_INLINE_CAPS, which is
    what a saved frame keeps without a block of its own. A Regexp's object
-   starts with this, so each search reads the number with one load. */
+   starts with the number, so each search reads it with one load. */
 #define SP_RE_INLINE_CAPS 64
-typedef struct { const void *program; int nregs; } sp_re_head;
 static inline int sp_re_ncaps(const mrb_regexp_pattern *pat) {
   return pat ? ((const sp_re_head *)(const void *)pat)->nregs : SP_RE_INLINE_CAPS;
 }
@@ -218,6 +250,38 @@ static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
   it->hv = 0; it->kept_gen = 0; it->kept_bin = 0; it->snap = NULL;
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
+/* The longest String CRuby keeps inside its object. The registers of a match hold a copy of such a subject and share
+   the bytes of a longer one, so a block's write of a longer one moves it, which gsub and sub! take for a change. */
+#define SP_GSUB_WALK_SNAP 615
+/* The receiver of a block gsub, gsub! or sub! as its loop last read it. A write in place keeps the address, and the
+   payload's write generation tells it. */
+typedef struct {
+  const char *bytes;
+  size_t len;
+  uint32_t gen;
+  int binary;
+} sp_SubjWatch;
+static inline uint32_t sp_subj_gen(const char *s) {
+  return ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD ? sp_str_fd_gen(((const sp_str_hdr *)(const void *)(s - 1)) - 1) : 0;
+}
+static inline sp_SubjWatch sp_subj_watch(sp_String *h) {
+  const char *s = sp_String_cstr(h);
+  sp_SubjWatch w = { s, sp_str_byte_len(s), sp_subj_gen(s), sp_str_is_binary(s) };
+  return w;
+}
+static inline int sp_subj_written(const sp_SubjWatch *w, sp_String *h) {
+  const char *s = sp_String_cstr(h);
+  return s != w->bytes || sp_subj_gen(s) != w->gen;
+}
+const char *sp_subj_reread(sp_SubjWatch *w, sp_String *h, const char *s, sp_int from, sp_int n, sp_String *out, int64_t at);
+/* sp_str_find_from for a String pattern that the block may write: its bytes as they are now, whose count goes to
+   *plen. CRuby compares the encodings again and finds a pattern that has become broken nowhere. */
+static inline sp_int sp_str_find_again(const char *s, sp_int from, sp_int len, sp_String *pat, sp_int *plen) {
+  const char *p = sp_String_cstr(pat);
+  *plen = (sp_int)sp_str_byte_len(p);
+  if (SP_UNLIKELY(!sp_str_is_ascii7(p) || sp_enc_ops_p != NULL) && !sp_str_scan_recheck(s, p)) return -1;
+  return sp_str_find_from(s, from, len, p, *plen);
+}
 const char *sp_re_scan_next_lit(sp_String *pat, sp_re_scan_it *it);
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it);
 int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out);
@@ -265,8 +329,12 @@ const char *sp_re_to_s_str(void *pat);
 sp_int sp_re_options(void *pat);
 sp_bool sp_re_fixed_encoding_p(void *pat);
 int sp_re_encoding_kind(void *pat);
-uint32_t sp_re_union_flag(void *pat);   /* the flags a BINARY operand gives Regexp.union */
-uint32_t sp_re_union_str_flag(const char *s);   /* ...and a BINARY String operand with a high byte */
+uint32_t sp_re_union_str_flag(const char *s);   /* the flags a String in an encoding past UTF-8 with a high byte gives */
+uint32_t sp_re_interp_flag(const char *s);
+uint32_t sp_re_name_flags(uint32_t name);
+unsigned sp_re_enc_name(const void *pat);
+int sp_re_encoding_mode(void *pat);
+const char *sp_re_in_enc(void *pat, const char *s);
 const char *sp_re_union_part(void *pat, uint32_t *flags);
 const char *sp_re_union_part_str(const char *s, uint32_t *flags);
 sp_int sp_re_hash(void *pat);

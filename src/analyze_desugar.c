@@ -9505,7 +9505,8 @@ int desugar_int_enum_with_index(Compiler *c) {
      (c = off; h.select { |k, v| i = c; c = c + 1; ... })
    A `|pair, i|` block takes `pair = [k, v]` first; transform_values,
    transform_keys and an Array's, a Range's or an Enumerator's filter_map, group_by, partition, min_by,
-   max_by, flat_map, find and find_index walk one value. each_with_index
+   max_by, flat_map, find and find_index walk one value, and so do an Array's
+   in-place walks (map!, reject!, sort_by!, ...). each_with_index
    is with_index(0), and `h.transform_values.each { }` is the walk itself.
    A block that breaks leaves the walk with its value. One that redoes keeps
    its shape (its counter would move twice), and so does an offset that is
@@ -9529,6 +9530,7 @@ static int hwi_lwrite(NodeTable *nt, const char *nm, int val, int model) {
   }
   return n;
 }
+static int hwi_boxed_inplace_walk(Compiler *c, const char *m);
 /* Is call id `recv.m.each_with_index { }`, with a block and no argument, on
    the blockless walk `recv.m` of a builtin collection or Enumerator whose
    block's values are its answer (map, select, sort_by, ...), where the
@@ -9536,7 +9538,8 @@ static int hwi_lwrite(NodeTable *nt, const char *nm, int val, int model) {
 static int hwi_value_walk_ty(Compiler *c, int id, int n0, TyKind *st) {
   static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject",
     "sort_by", "filter_map", "flat_map", "collect_concat", "min_by", "max_by", "group_by",
-    "partition", "find_index", "each", NULL };
+    "partition", "find_index", "each", "map!", "collect!", "select!", "filter!", "reject!", "keep_if", "delete_if",
+    "sort_by!", "transform_values!", "transform_keys!", NULL };
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block"), an = 0, safe = nt_safe_nav(nt, id);
   nt_call_args(nt, id, &an);
@@ -9550,7 +9553,8 @@ static int hwi_value_walk_ty(Compiler *c, int id, int n0, TyKind *st) {
   if (!m || !walks[k] || src < 0 || (!safe && sp_streq(m, "each"))) return 0;
   *st = infer_type(c, src);
   if (!ty_is_array(*st) && !ty_is_hash(*st) && *st != TY_RANGE && *st != TY_ENUMERATOR &&
-      !(safe && (*st == TY_POLY || *st == TY_UNKNOWN))) return 0;
+      !(safe && (*st == TY_POLY || *st == TY_UNKNOWN)) &&
+      !(*st == TY_POLY && hwi_boxed_inplace_walk(c, m))) return 0;
   return !program_defines_name(nt, n0, m) && !program_defines_name(nt, n0, "each_with_index") &&
          !program_defines_name(nt, n0, "with_index");
 }
@@ -9565,6 +9569,22 @@ static int hwi_single_walk(const char *m) {
   int k = 0;
   while (walks[k] && !sp_streq(m, walks[k])) k++;
   return walks[k] != NULL;
+}
+/* The in-place calls that do so on an Array: the call with the counter in
+   its block is the plain one, which stores into the Array and answers as its
+   Enumerator's with_index does (reject! and its like nil when nothing went).
+   A boxed receiver may be a Hash, whose select! hands its block two values
+   (hwi_boxed_inplace_walk). */
+static int hwi_inplace_walk(const char *m) {
+  return str_in(m, (const char *const[]){ "map!", "collect!", "select!", "filter!", "reject!", "keep_if", "delete_if",
+                                          "sort_by!", NULL });
+}
+static int hwi_inplace_filter(const char *m) {
+  return hwi_inplace_walk(m) && !is_map_bang_alias(m) && !sp_streq(m, "sort_by!");
+}
+/* map!, collect! and sort_by!, which no Hash has: on a boxed receiver too */
+static int hwi_boxed_inplace_walk(Compiler *c, const char *m) {
+  return hwi_inplace_walk(m) && !hwi_inplace_filter(m) && an_name_binder_free(c, m);
 }
 /* `if nil.equal?(name) then nil else st end` */
 static int hwi_unless_nil(NodeTable *nt, const char *name, const int *st, int n) {
@@ -9644,14 +9664,17 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int pair = ty_is_hash(st) &&
                (sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
                 sp_streq(m, "find_all") || sp_streq(m, "filter_map") || sp_streq(m, "each") ||
-                sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index"));
+                sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index") ||
+                hwi_inplace_filter(m));
     /* (a boxed receiver too: a Hash at run time, since no method of the
        program can take the name; not through `&.`) */
-    int transform = sp_streq(m, "transform_values") || sp_streq(m, "transform_keys");
+    int transform = is_hash_transform(m) || (is_hash_transform_bang(m) && ty_is_hash(st));
     if (transform && !ty_is_hash(st)) transform = st == TY_POLY && !nt_safe_nav(nt, recv) && an_name_binder_free(c, m);
     /* an Array walk that calls its block once per element, in order, and
        answers from those calls -- the counter numbers them as with_index does */
-    int single = transform || ((ty_is_array(st) || st == TY_POLY || st == TY_RANGE || st == TY_ENUMERATOR) && hwi_single_walk(m));
+    int single = transform || ((ty_is_array(st) || st == TY_POLY || st == TY_RANGE || st == TY_ENUMERATOR) && hwi_single_walk(m)) ||
+                 (ty_is_array(st) && hwi_inplace_walk(m)) ||
+                 (st == TY_POLY && !nt_safe_nav(nt, recv) && hwi_boxed_inplace_walk(c, m));
     /* (sort_by is lowered to the walk of the pairs, desugar_sort_by_with_index_at, unless its block breaks) */
     if (sp_streq(m, "sort_by") && st != TY_UNKNOWN && vp_first_jump(nt, body, VJ_BREAK) >= 0 &&
         !sort_by_is_own(c, src)) {
@@ -9661,7 +9684,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (!pair && !single) continue;
     if (sp_streq(nm, "each")) {
       /* h.transform_values.each { } -> h.transform_values { } */
-      if (!transform) continue;
+      if (!transform || is_hash_transform_bang(m)) continue;
       nt_node_set_ref(nt, recv, "block", blk);
       nt_set_itself_call(nt, id);
       nt_node_set_ref(nt, id, "receiver", recv);
@@ -9740,6 +9763,8 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int skips_nil = nt_safe_nav(nt, recv);
     if (!nt_safe_nav(nt, id)) nt_set_safe_nav(nt, recv, 0);
     nt_node_set_ref(nt, recv, "block", blk);
+    /* (it is lowered as the call with a block is, now that it has one: desugar_transform_wait) */
+    if (is_hash_transform_bang(m)) nt_node_set_int(nt, recv, "tf_wait", 1);
     int init = hwi_lwrite(nt, cn, wn == 1 ? wv[0] : hwi_new_int(nt, 0), -1);
     int items[3], ni = 0;
     if (wn == 1 && nt_kind(nt, wv[0]) != NK_IntegerNode) {
@@ -18202,6 +18227,8 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
   char **cand = NULL; int ncand = 0, candcap = 0;
   ANameHash cand_set; memset(&cand_set, 0, sizeof cand_set);
   anh_free(&c->dsn.lits); memset(&c->dsn.lits, 0, sizeof c->dsn.lits);
+  int first_ask = !c->dsn.to_proc_spelled;
+  if (first_ask) c->dsn.to_proc_spelled = 1;
   /* Class/module declaration directives (`alias_method :new, :old`,
      `private :m`, `attr_reader :x`, `undef_method :m`, ...) spell method names
      as declaration arguments, not as runtime values that can flow into a
@@ -18274,6 +18301,9 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
       if (a && b && strlen(a) + strlen(b) < sizeof joined) { snprintf(joined, sizeof joined, "%s%s", a, b); v = joined; }
     }
     if (!v || !*v || !dsend_method_name_shaped(v)) continue;
+    /* (as the program stands before a send has arms: the arm of to_proc spells the name itself where it calls a
+       method_missing, and has the helper made that asks one for the conversion, `__mmc to_proc`) */
+    if (first_ask && sp_streq(v, "to_proc") && !conv_hook_is_mm(c, id < c->node_cap ? c->nscope[id] : -1)) c->dsn.to_proc_spelled = 2;
     int skip = is_send_family(v);  /* avoid send-of-send recursion */
     /* the name of a `x.method(:sym)` wrapper, which the Method's own
        `method(:__bam_N)` spells (the maker stamps the literal): no method
@@ -24205,6 +24235,9 @@ static int cow_slot_operator_calls(Compiler *c, int id, int recv, TyKind rt, con
    such operator, whose op-assign is the two calls whatever the slot) */
 static const ANameHash *g_cow_missing;
 static int opw_mm_misses(Compiler *c, int id, const char *op);
+static int nil_logic_recv(Compiler *c, int recv);
+static int nil_logic_op_write(Compiler *c, int id, int v, const char *op);
+static int nil_logic_attr_op_write(Compiler *c, int k, const char *ivn, TyKind slot, const char *op);
 int desugar_call_op_write(Compiler *c, int settled) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -24280,7 +24313,8 @@ int desugar_call_op_write(Compiler *c, int settled) {
           ClassInfo *oci = &c->classes[ty_object_class(crt)];
           char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
           int oiv = comp_ivar_index(oci, ivn);
-          obj_slot = oiv >= 0 && ty_is_object(ivar_value_ty(oci, oiv));
+          obj_slot = oiv >= 0 && (ty_is_object(ivar_value_ty(oci, oiv)) ||
+                                  nil_logic_attr_op_write(c, ty_object_class(crt), ivn, ivar_value_ty(oci, oiv), op));
         }
         if (!obj_slot) {
           const int *parent = nt_parents_pin(nt);
@@ -24727,12 +24761,21 @@ static int ixw_user_class(Compiler *c, int id, int k) {
   return comp_ary_root(c, k) >= 0 && ixw_builtin_reaches(c, id, k, own_get ? "[]=" : "[]");
 }
 
-static const struct { NodeKind k, plain; const char *read, *write; } opw_vars[] = {
-  { NK_LocalVariableOperatorWriteNode, NK_LocalVariableWriteNode, "LocalVariableReadNode", "LocalVariableWriteNode" },
-  { NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableWriteNode, "InstanceVariableReadNode", "InstanceVariableWriteNode" },
-  { NK_GlobalVariableOperatorWriteNode, NK_GlobalVariableWriteNode, "GlobalVariableReadNode", "GlobalVariableWriteNode" },
-  { NK_ClassVariableOperatorWriteNode, NK_ClassVariableWriteNode, "ClassVariableReadNode", "ClassVariableWriteNode" } };
+static const struct { NodeKind k, plain, get; const char *read, *write; } opw_vars[] = {
+  { NK_LocalVariableOperatorWriteNode, NK_LocalVariableWriteNode, NK_LocalVariableReadNode,
+    "LocalVariableReadNode", "LocalVariableWriteNode" },
+  { NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableWriteNode, NK_InstanceVariableReadNode,
+    "InstanceVariableReadNode", "InstanceVariableWriteNode" },
+  { NK_GlobalVariableOperatorWriteNode, NK_GlobalVariableWriteNode, NK_GlobalVariableReadNode,
+    "GlobalVariableReadNode", "GlobalVariableWriteNode" },
+  { NK_ClassVariableOperatorWriteNode, NK_ClassVariableWriteNode, NK_ClassVariableReadNode,
+    "ClassVariableReadNode", "ClassVariableWriteNode" } };
 enum { OPW_NVARS = sizeof opw_vars / sizeof *opw_vars };
+static int opw_row(NodeKind k) {
+  int v = 0;
+  while (v < OPW_NVARS - 1 && opw_vars[v].k != k) v++;
+  return v;
+}
 /* `v op= x` -> `v = v op x`, at id, of variable kind k */
 static void opw_spell_out(Compiler *c, NodeTable *nt, int id, int k) {
   char *name = name_dup(nt_str(nt, id, "name")), op[64];
@@ -25033,9 +25076,45 @@ static int vow_slot_user_op(Compiler *c, int id, const char *op, VowOps *vo) {
     if (holder_ivar_named(c, cl[i], nt_str(c->nt, id, "name"), side, &h) && vow_user_op(c, id, h.r.as_ty, op, vo)) return 1;
   return 0;
 }
+/* Is op-write id one of nil's logic operators, on a class variable or a global that its plain writes give nil alone? */
+int an_op_write_on_nil(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int seen = 0;
+  if (!str_in(nt_str(nt, id, "binary_operator"), (const char *const[]){ "&", "|", "^", NULL })) return 0;
+  NT_FOREACH_KIND(nt, nt_kind(nt, id) == NK_ClassVariableOperatorWriteNode ? NK_ClassVariableWriteNode : NK_GlobalVariableWriteNode, w) {
+    if (!sp_streq(nt_str(nt, w, "name"), nt_str(nt, id, "name"))) continue;
+    if (nt_kind(nt, nt_ref(nt, w, "value")) != NK_NilNode) return 0;
+    seen = 1;
+  }
+  return seen;
+}
+/* Has the variable's own update no form for op-write id, whose operator is a builtin's (emit_slot_op_assign, and
+   emit_lvar_op_write for a local)? A String has one for `+`, a local's also for `*`, `%` and `<<`; an Array for
+   `+ - | &` with an Array of its kind and for `*` with a count, not for a separator, whose answer is a String; a
+   Proc's composition, a Range's `%` and nil's logic operators have none. The operator is then the call it is. */
+static int vow_no_own_form(Compiler *c, int id, const char *op) {
+  HolderRef h;
+  if (!holder_of_node(c, id, &h)) return 0;
+  NodeKind k = nt_kind(c->nt, id);
+  int local = k == NK_LocalVariableOperatorWriteNode, global = k == NK_GlobalVariableOperatorWriteNode;
+  TyKind t = h.r.as_ty, vt = infer_type(c, nt_ref(c->nt, id, "value"));
+  if (t == TY_STRING) return !is_plus_op(op) && !(local && str_in(op, (const char *const[]){ "*", "%", "<<", NULL }));
+  if (ty_is_array(t)) {
+    if (sp_streq(op, "<<")) return 1;
+    if (sp_streq(op, "*")) return vt == TY_STRING;
+    return (global || (local && sp_streq(op, "|"))) && t != TY_POLY_ARRAY && ty_is_array(vt) && vt != t;
+  }
+  if (t == TY_PROC) return sp_streq(op, "<<") || sp_streq(op, ">>");
+  /* (a variable whose Array a push of another kind made any value: the push widens it where it is built) */
+  if (t == TY_POLY && sp_streq(op, "<<")) return 1;
+  if (t == TY_RANGE) return local && sp_streq(op, "%");
+  return !local && k != NK_InstanceVariableOperatorWriteNode && an_op_write_on_nil(c, id);
+}
 /* `x op= v` on a local, an instance or class variable or a global -> `x = x op v`, where x may hold an object of a class
    of the program's (vow_user_op): the call then goes the way every call does, to the version live where it runs, with
-   its arguments, visibility and answer as any other's. A number, a String or an Array keeps its op-write. */
+   its arguments, visibility and answer as any other's. A number, a String or an Array keeps its op-write where that
+   has the operator (vow_no_own_form), but for `&=`, `|=` and `^=` on an Array variable the program also writes nil
+   (nil_logic_op_write). */
 int desugar_var_op_write_user(Compiler *c) {
   static const struct { NodeKind op; const char *read, *write; } forms[] = {
     { NK_LocalVariableOperatorWriteNode, "LocalVariableReadNode", "LocalVariableWriteNode" },
@@ -25053,7 +25132,8 @@ int desugar_var_op_write_user(Compiler *c) {
       int val = nt_ref(nt, id, "value");
       if (!op0 || !nm0 || val < 0 || defined_operand(nt, id)) continue;
       mtab_push_in(c, id);
-      if (!vow_slot_user_op(c, id, op0, &vo)) continue;
+      if (!vow_slot_user_op(c, id, op0, &vo) && !vow_no_own_form(c, id, op0) &&
+          !nil_logic_op_write(c, id, opw_row(forms[f].op), op0)) continue;
       char *op = name_dup(op0), *nm = name_dup(nm0);   /* (a new node can move the table's strings) */
       int mark = nt->count, rd = fwd_new_node_like(nt, id, forms[f].read);
       nt_node_set_str(nt, rd, "name", nm);
@@ -25156,6 +25236,15 @@ int desugar_to_h_block(Compiler *c) {
     if (mapcall < 0) continue;
     nt_node_set_ref(nt, mapcall, "block", blk);
     nt_node_set_ref(nt, id, "block", -1);              /* and no longer carries the block */
+    /* (nil has a to_h of its own, {} whatever the block: a receiver the program also writes nil is mapped as an empty one) */
+    if (!nt_safe_nav(nt, id) && nil_logic_recv(c, recv)) {
+      int none = nt_new_node(nt, ty_is_hash(rt) ? "HashNode" : "ArrayNode");
+      nt_node_set_arr(nt, none, "elements", NULL, 0);
+      int or_none = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, or_none, "left", recv);
+      nt_node_set_ref(nt, or_none, "right", none);
+      nt_node_set_ref(nt, mapcall, "receiver", or_none);
+    }
     /* a pair that is no pair is refused with Enumerable#to_h's words, which
        name no index, where Array#to_h's name the element's (#NT_PF_TO_H_PAIRS) */
     /* (an Array's blockless each, read through its to_a hop (enum_hop,
@@ -31949,7 +32038,9 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        rerouting it through to_a would answer an Array instead. (A Hash's each_slice or each_cons with a block has
        none, and the type it can have is the one a `break` in the block gives it.) */
     int walked = how == 2 && nt_ref(nt, id, "block") >= 0 && (sub || (ty_is_hash(rt) && is_each_window(nm)));
-    if (comp_ntype(c, id) != TY_UNKNOWN && !walked) continue;
+    /* (behind a `&.` the call has a boxed type for its nil, and a Hash no arm for one of these either) */
+    int nav = nt_safe_nav(nt, id) && ty_is_hash(rt) && (how == 2 || is_run_grouping(nm));
+    if (comp_ntype(c, id) != TY_UNKNOWN && !walked && !nav) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
@@ -70486,9 +70577,31 @@ static int nil_split_body_stmt(const NodeTable *nt, int body, int w) {
   return 0;
 }
 static int nil_split_may_nil(Compiler *c, int n, int depth);
-static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int depth) {
+/* (set while the question is about a nil the program writes: an ivar no initialize writes is then none) */
+static int g_nil_split_written;
+/* Does an attribute assignment, `w.a = nil`, on an object of class cid's hierarchy (or on a value of no known class)
+   write ivar ivn nil? */
+static int nil_logic_setter_nil(Compiler *c, int cid, const char *ivn) {
   const NodeTable *nt = c->nt;
-  if (cid < 0 || !ivn || depth > 2) return 0;
+  char set[300];
+  int recvs[16], n = 0;   /* (typed once the walk is over: typing one can rebuild the index under it) */
+  snprintf(set, sizeof set, "%s=", ivn[0] == '@' ? ivn + 1 : ivn);
+  for (int id = an_calls_named_first(c, set); id >= 0; id = an_calls_named_next(id)) {
+    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_NilNode || nt_ref(nt, id, "receiver") < 0) continue;
+    if (n == (int)(sizeof recvs / sizeof *recvs)) return 1;
+    recvs[n++] = nt_ref(nt, id, "receiver");
+  }
+  for (int i = 0; i < n; i++) {
+    TyKind rt = infer_type(c, recvs[i]);
+    if (ty_is_object(rt) ? nil_split_same_hierarchy(c, ty_object_class(rt), cid) : rt == TY_POLY) return 1;
+  }
+  return 0;
+}
+/* Does some write of ivar ivn in class cid's hierarchy give it a value that may be nil? *set_first: a statement of
+   an initialize writes it on each path. */
+static int nil_split_ivar_written_nil(Compiler *c, int cid, const char *ivn, int depth, int *set_first) {
+  const NodeTable *nt = c->nt;
   /* Snapshot matching write nodes before recursing into nil_split_may_nil,
      whose infer_type calls may mutate nt->version and rebuild ivw_shared_ix. */
   int wstk[16], *ws_ids = wstk, wn_cnt = 0, wn_cap = 16;
@@ -70515,9 +70628,14 @@ static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int dep
   for (int i = 0; i < wn_cnt && !may; i++)
     if (nil_split_may_nil(c, nt_ref(nt, ws_ids[i], "value"), depth + 1)) may = 1;
   if (ws_ids != wstk) free(ws_ids);
-  if (may) return 1;
+  *set_first = in_init;
+  return may || (g_nil_split_written && nil_logic_setter_nil(c, cid, ivn));
+}
+static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int depth) {
+  int in_init = 0;
+  if (cid < 0 || !ivn || depth > 2) return 0;
   /* (no initialize writes it: nil until a setter or another method has run) */
-  return !in_init;
+  return nil_split_ivar_written_nil(c, cid, ivn, depth, &in_init) || (!in_init && !g_nil_split_written);
 }
 static int nil_split_call_arg(const NodeTable *nt, int id, const Scope *s, int k) {
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
@@ -70638,41 +70756,43 @@ static int nil_split_param_handed_nil(Compiler *c, Scope *s, int k, int depth) {
   }
   return 0;
 }
+/* ...a read of local vn in scope s */
+static int nil_split_local_may_nil(Compiler *c, Scope *s, const char *vn, int depth) {
+  const NodeTable *nt = c->nt;
+  LocalVar *lv = s && vn ? scope_local(s, vn) : NULL;
+  if (lv && lv->is_param) {
+    if (lv->obj_nilable) return 1;
+    for (int i = 0; i < s->nparams; i++) {
+      if (!s->pnames[i] || !sp_streq(s->pnames[i], vn)) continue;
+      if (s->pdefault && s->pdefault[i] >= 0 && nt_kind(nt, s->pdefault[i]) == NK_NilNode) return 1;
+      if (nil_split_param_handed_nil(c, s, i, depth)) return 1;
+    }
+  }
+  /* (a local some write of its scope gives a value that may be nil: a copy of such a parameter) */
+  int callv[8], ncallv = 0;
+  for (int w = lv && depth <= 2 ? comp_lvw_first_sc(c, (int)(s - c->scopes), vn) : -1; w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != s) continue;
+    int wv = nt_ref(nt, w, "value");
+    /* (a reader's call, `w = h.wr`, is looked at once the walk is over: its type is inferred, which can
+       rebuild the write index under the walk) */
+    if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode) { if (ncallv < 8) callv[ncallv++] = wv; continue; }
+    if (wv >= 0 && nil_split_may_nil(c, wv, depth + 1)) return 1;
+  }
+  for (int i = 0; i < ncallv; i++) {
+    int cn = 0;
+    (void)nt_call_args(nt, callv[i], &cn);
+    if (cn == 0 && nt_ref(nt, callv[i], "block") < 0 && nil_split_may_nil(c, callv[i], depth + 1)) return 1;
+  }
+  return 0;
+}
 static int nil_split_may_nil(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_NilNode) return 1;
-  if (k == NK_LocalVariableReadNode) {
-    Scope *s = comp_scope_of(c, n);
-    const char *vn = nt_str(nt, n, "name");
-    LocalVar *lv = s && vn ? scope_local(s, vn) : NULL;
-    if (lv && lv->is_param) {
-      if (lv->obj_nilable) return 1;
-      for (int i = 0; i < s->nparams; i++) {
-        if (!s->pnames[i] || !sp_streq(s->pnames[i], vn)) continue;
-        if (s->pdefault && s->pdefault[i] >= 0 && nt_kind(nt, s->pdefault[i]) == NK_NilNode) return 1;
-        if (nil_split_param_handed_nil(c, s, i, depth)) return 1;
-      }
-    }
-    /* (a local some write of its scope gives a value that may be nil: a copy of such a parameter) */
-    int callv[8], ncallv = 0;
-    for (int w = lv && depth <= 2 ? comp_lvw_first_sc(c, (int)(s - c->scopes), vn) : -1; w >= 0; w = comp_lvw_next_sc(c, w)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != s) continue;
-      int wv = nt_ref(nt, w, "value");
-      /* (a reader's call, `w = h.wr`, is looked at once the walk is over: its type is inferred, which can
-         rebuild the write index under the walk) */
-      if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode) { if (ncallv < 8) callv[ncallv++] = wv; continue; }
-      if (wv >= 0 && nil_split_may_nil(c, wv, depth + 1)) return 1;
-    }
-    for (int i = 0; i < ncallv; i++) {
-      int cn = 0;
-      (void)nt_call_args(nt, callv[i], &cn);
-      if (cn == 0 && nt_ref(nt, callv[i], "block") < 0 && nil_split_may_nil(c, callv[i], depth + 1)) return 1;
-    }
-  }
+  if (k == NK_LocalVariableReadNode && nil_split_local_may_nil(c, comp_scope_of(c, n), nt_str(nt, n, "name"), depth)) return 1;
   if (k == NK_InstanceVariableReadNode) {
     Scope *s = comp_scope_of(c, n);
     if (s && nil_split_ivar_may_nil(c, s->class_id, nt_str(nt, n, "name"), depth)) return 1;
@@ -70722,6 +70842,136 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
     }
   }
   return mm_value_may_be_nil(c, n);
+}
+/* NilClass has `&`, `|` and `^` of its own, true or false by the operand, where an Array answers an Array (and has no
+   `^`): `@z |= [1]` with @z nil makes it true. The typed slot holds no true, so a call on a variable typed as an Array
+   that the program also writes nil splits on the receiver as an object's does (desugar_nilable_object_nil_methods),
+   and an op-write of one is spelled out first (desugar_var_op_write_user, desugar_call_op_write). As the release
+   build's guard asks (cplan_ivar_nil_guard_policy_of), only a nil the program writes counts, and not one that the code
+   just ahead of the call replaced or tested. */
+static int nil_logic_name(const char *op) {
+  return op && (sp_streq(op, "&") || sp_streq(op, "|") || sp_streq(op, "^"));
+}
+static int nil_logic_is_var(const NodeTable *nt, int n, NodeKind rk, const char *nm) {
+  const char *nn = nt_kind(nt, n) == rk ? nt_str(nt, n, "name") : NULL;
+  return nn && sp_streq(nn, nm);
+}
+/* Is the variable no nil where test p holds (want 1), or where it fails (want 0)? */
+static int nil_logic_proves(const NodeTable *nt, int p, int want, NodeKind rk, const char *nm) {
+  p = nt_paren_single(nt, p);
+  if (nil_logic_is_var(nt, p, rk, nm)) return want;
+  NodeKind k = nt_kind(nt, p);
+  if ((k == NK_AndNode && want) || (k == NK_OrNode && !want))
+    return nil_logic_proves(nt, nt_ref(nt, p, "left"), want, rk, nm) || nil_logic_proves(nt, nt_ref(nt, p, "right"), want, rk, nm);
+  const char *cn = k == NK_CallNode && nt_ref(nt, p, "arguments") < 0 ? nt_str(nt, p, "name") : NULL;
+  if (!cn) return 0;
+  if (sp_streq(cn, "!")) return nil_logic_proves(nt, nt_ref(nt, p, "receiver"), !want, rk, nm);
+  return sp_streq(cn, "nil?") && !want && nil_logic_is_var(nt, nt_paren_single(nt, nt_ref(nt, p, "receiver")), rk, nm);
+}
+/* the row of opw_vars whose read, or whose write of any form, node n is; -1 */
+static int nil_logic_var_row(const NodeTable *nt, int n) {
+  for (int v = 0; v < OPW_NVARS; v++)
+    if (nt_kind(nt, n) == opw_vars[v].k || nt_kind(nt, n) == opw_vars[v].get) return v;
+  return -1;
+}
+/* does `x = v` or `x ||= v`, any statement of tree n, write the variable nm? */
+static int nil_logic_writes(const NodeTable *nt, int n, const char *nm) {
+  uint32_t t = nt_kind_traits(nt_kind(nt, n));
+  const char *nn = (t & NTK_VAR_SLOT) && nt_ref(nt, n, "value") >= 0 ? nt_str(nt, n, "name") : NULL;
+  if (nn && sp_streq(nn, nm)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (nil_logic_writes(nt, ch, nm)) return 1;
+  return 0;
+}
+static int nil_logic_leaves(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_StatementsNode) {
+    int bn = 0; const int *bs = nt_arr(nt, n, "body", &bn);
+    return bn > 0 && nil_logic_leaves(nt, bs[bn - 1]);
+  }
+  const char *cn = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  return k == NK_ReturnNode || k == NK_NextNode || k == NK_BreakNode || (cn && (is_raise_alias(cn) || sp_streq(cn, "throw")));
+}
+/* Does the code ahead of node id, in the body it stands in, say that the variable is no nil there: `x ||= []` or
+   `x = [..]` before it, `return unless x`, or an `if x` around it? */
+static int nil_logic_set_ahead(Compiler *c, int id, int v, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  NodeKind rk = opw_vars[v].get;
+  for (int n = id, p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_block_kind(k) || k == NK_DefNode || k == NK_LambdaNode || k == NK_WhileNode || k == NK_UntilNode) return 0;
+    if (k == NK_IfNode || k == NK_UnlessNode) {
+      int pred = nt_ref(nt, p, "predicate"), then = nt_ref(nt, p, "statements") == n;
+      if (n != pred && nil_logic_proves(nt, pred, (k == NK_IfNode) == then, rk, nm)) return 1;
+    }
+    if ((k == NK_AndNode || k == NK_OrNode) && nt_ref(nt, p, "right") == n &&
+        nil_logic_proves(nt, nt_ref(nt, p, "left"), k == NK_AndNode, rk, nm)) return 1;
+    if (k != NK_StatementsNode) continue;
+    int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
+    int at = 0;
+    while (at < bn && bs[at] != n) at++;
+    for (int i = at - 1; i >= 0; i--) {
+      int st = nt_paren_single(nt, bs[i]);
+      NodeKind sk = nt_kind(nt, st);
+      const char *sn = (nt_kind_traits(sk) & NTK_VAR_SLOT) ? nt_str(nt, st, "name") : NULL;
+      if (sn && sp_streq(sn, nm)) {
+        NodeKind wk = nt_kind(nt, nt_ref(nt, st, "value"));
+        /* (`x &&= [..]` leaves a nil) */
+        return (wk == NK_ArrayNode || wk == NK_HashNode) && !(nt_kind_traits(sk) & NTK_AND_W);
+      }
+      if ((sk == NK_IfNode && nt_ref(nt, st, "subsequent") < 0) || (sk == NK_UnlessNode && nt_ref(nt, st, "else_clause") < 0))
+        if (nil_logic_leaves(nt, nt_ref(nt, st, "statements")) &&
+            nil_logic_proves(nt, nt_ref(nt, st, "predicate"), sk == NK_UnlessNode, rk, nm)) return 1;
+      if (nil_logic_writes(nt, st, nm)) return 0;
+    }
+  }
+  return 0;
+}
+/* Is the variable of row v (opw_vars) that node id reads or writes one the program writes nil, and may it be nil here? */
+static int nil_logic_var(Compiler *c, int id, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  Scope *s = comp_scope_of(c, id);
+  if (!nm || !s) return 0;
+  int may = 0, set_first, sv = g_nil_split_written;
+  g_nil_split_written = 1;
+  switch (opw_vars[v].plain) {
+    case NK_InstanceVariableWriteNode: may = nil_split_ivar_written_nil(c, s->class_id, nm, 0, &set_first); break;
+    case NK_LocalVariableWriteNode: may = nil_split_local_may_nil(c, s, nm, 0); break;
+    default:
+      NT_FOREACH_KIND(nt, opw_vars[v].plain, w) {
+        const char *wn = nt_str(nt, w, "name");
+        if (!may && wn && sp_streq(wn, nm)) may = nil_split_may_nil(c, nt_ref(nt, w, "value"), 1);
+      }
+  }
+  g_nil_split_written = sv;
+  return may && !nil_logic_set_ahead(c, id, v, nm);
+}
+/* ...the receiver of call id, which has one of the three names */
+static int nil_logic_recv(Compiler *c, int recv) {
+  int v = nil_logic_var_row(c->nt, recv);
+  if (v >= 0) return nil_logic_var(c, recv, v);
+  int sv = g_nil_split_written;
+  g_nil_split_written = 1;
+  int may = nil_split_may_nil(c, recv, 0);
+  g_nil_split_written = sv;
+  return may;
+}
+/* ...the variable of op-write id, of row v */
+static int nil_logic_op_write(Compiler *c, int id, int v, const char *op) {
+  HolderRef h;
+  return nil_logic_name(op) && !g_infer_optimistic && holder_of_node(c, id, &h) &&
+         (ty_is_array(h.r.as_ty) || ty_is_obj_array(h.r.as_ty)) && nil_logic_var(c, id, v);
+}
+/* ...the attribute's ivar ivn of class k, which `recv.attr op= v` stores in */
+static int nil_logic_attr_op_write(Compiler *c, int k, const char *ivn, TyKind slot, const char *op) {
+  if (!nil_logic_name(op) || g_infer_optimistic || !(ty_is_array(slot) || ty_is_obj_array(slot))) return 0;
+  int set_first, sv = g_nil_split_written;
+  g_nil_split_written = 1;
+  int may = nil_split_ivar_written_nil(c, k, ivn, 0, &set_first);
+  g_nil_split_written = sv;
+  return may;
 }
 /* (a method the program defines in NilClass itself: `class NilClass; def write_piece = nil; end`) */
 static int nil_split_prog_name(Compiler *c, int id, const char *nm) {
@@ -70838,10 +71088,11 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
        an Integer or a Float that may be nil takes the split for a NilClass method of the program's, whose
        answer need not fit the number's method's slot) */
     int onum = (rt == TY_INT || rt == TY_FLOAT) && always == 2;
-    if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0 && !differs) continue;
+    int arr = !nilnm && nil_logic_name(nm) && (ty_is_array(rt) || ty_is_obj_array(rt));
+    if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0 && !differs && !arr) continue;
     int k = sk >= 0 ? sk : rt == TY_BIGINT || rt == TY_INT ? comp_core_class(c, CORE_INTEGER)
           : rt == TY_FLOAT ? comp_core_class(c, CORE_FLOAT) : ty_object_class(rt);
-    if (!differs && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
+    if (!differs && !arr && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     int splat = 0;
     for (int i = 0; i < argc; i++) {
@@ -70849,7 +71100,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
     }
     if (splat) continue;
-    if (differs) { /* (a builtin's method, which no class of the program's holds) */ }
+    if (differs || arr) { /* (a builtin's method, which no class of the program's holds) */ }
     else if (nilnm) { }
     else if (always == 2) {
       /* (the class's own method ran with a NULL self where CRuby runs NilClass's) */
@@ -70863,7 +71114,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       if (own && nil_split_served(c, id, nm, argc, argv)) continue;
     }
     /* (a builtin's answer that may be nil, `s[7, 1].empty?`, is told by its representation) */
-    if (!nil_split_may_nil(c, recv, 0) &&
+    if (!(arr ? argc == 1 && nil_logic_recv(c, recv) : nil_split_may_nil(c, recv, 0)) &&
         !(differs && (rt == TY_STRING || ty_is_int_or_float(rt)) && cplan_nil_scalar_value(c, recv, rt))) continue;
     SP_VEC_ENSURE(picks, cpicks, npicks + 1, 16);
     picks[npicks++] = id;

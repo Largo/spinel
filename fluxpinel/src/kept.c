@@ -313,11 +313,15 @@ FX_KEPT_FN(fx_v_str_force_encoding) {
 FX_KEPT_FN(fx_v_sym_name) { *out = sp_box_str_new(sp_sym_name_str((sp_sym)r.v.i)); return 1; }
 FX_KEPT_FN(fx_v_sym_empty) { *out = sp_box_bool(!sp_sym_to_s((sp_sym)r.v.i)[0]); return 1; }
 
-/* Whether the Regexp re matches in the String s: 1 or 0, and -1 for a search that raises. The registers stay. */
+/* Whether the Regexp re matches in the String s: 1 or 0, and -1 for a search that raises or that the runtime has to
+   make. The registers stay. */
 static int fx_v_re_try(sp_RbVal re, sp_RbVal s) {
   const char *t = sp_String_cstr(FX_V_STR(s));
   if (!sp_fd_is_ascii7(FX_V_STR(s)) && !sp_str_valid_encoding(t)) return -1;
-  return spinel_re_try((const mrb_regexp_pattern *)re.v.p, t, FX_V_STR(s)->len, sp_str_is_binary(t));
+  const mrb_regexp_pattern *pat = (const mrb_regexp_pattern *)re.v.p;
+  const int binary = sp_str_is_binary(t);
+  if (sp_re_enc_apart(pat, binary)) return -1;   /* (a String of a multibyte encoding is searched by its characters) */
+  return spinel_re_try(pat, t, FX_V_STR(s)->len, binary);
 }
 FX_KEPT_FN(fx_v_match_p) {
   const int yes = r.cls_id == SP_BUILTIN_REGEX ? fx_v_re_try(r, argv[0]) : fx_v_re_try(argv[0], r);

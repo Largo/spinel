@@ -4148,7 +4148,9 @@ CgLoopPollState g_loop_poll;
    a counter carried from one pass to the next went to the stack and came
    straight back. Either place is a point between two statements. */
 void emit_loop_latch_poll(Buf *b, const char *end) {
-  if (g_cg.loop.sig_latch)
+  /* (a `next` with a slot for its value leaves the block of map, select, ... written inside the loop's body, and the
+     value sits in that slot, which nothing roots: a collection of the poll freed it) */
+  if (g_cg.loop.sig_latch && !g_cg.loop.next_var)
     buf_printf(b, "%s%s%s;%s%s", hc_iter_poll_mark(g_loop_poll.poll_nest, 0), sig_poll_stmt(), hc_mark(),
                hc_iter_poll_mark(g_loop_poll.poll_nest, 1), end);
 }
@@ -5031,13 +5033,13 @@ static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej,
    new key the block stores raises before it is stored
    (sp_hash_iter_check_add); the cleanup pops it on a return, and the pop
    after the loop on the way out of it. Answers the mark's temp. */
-static int emit_hash_iter_push(const char *h, Buf *b, int indent) {
+int emit_hash_iter_push(const char *h, Buf *b, int indent) {
   int tm = ++g_tmp;
   emit_indent(b, indent);
   buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = %s;\n", tm, h);
   return tm;
 }
-static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
+void emit_hash_iter_pop(int tm, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "sp_poly_recur_pop(_t%d);\n", tm);
 }
 

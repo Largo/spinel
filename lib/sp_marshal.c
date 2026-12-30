@@ -602,13 +602,15 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
   if (niv + kw) sp_mar_long(b, niv + kw);
   if (kw) sp_mar_w_kwflag(b);
 }
-/* `/`, the source and the options byte, in an `I` with the encoding as a String's: none for a BINARY one */
+/* `/`, the source and the options byte, in an `I` with the encoding as a String's: none for a BINARY one. `enc` is
+   sp_re_encoding_kind's answer, or for the encoding of a String past those 8 + its tag. */
 void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int enc) {
   if (enc != 2) sp_mar_b(b, 'I');
   sp_mar_b(b, '/'); sp_mar_bytes(b, src, len);
   sp_mar_b(b, (unsigned char)opts);
   if (enc != 2) sp_mar_long(b, 1);
   if (enc < 2) { sp_mar_sym_e(b); sp_mar_b(b, enc == 1 ? 'T' : 'F'); }
+  else if (enc > 8) sp_mar_w_enc_name(b, (unsigned)enc - 8);
   else if (enc > 2) {   /* EUC-JP or Windows-31J */
     const char *en = sp_encoding_mode_name(sp_encoding_mode_of_name(enc == 3 ? "EUC-JP" : "Windows-31J"));
     sp_mar_sym(b, "encoding");
@@ -1321,7 +1323,8 @@ static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
     sp_mar_r_key(r);
     sp_RbVal e = sp_mar_r(r);
     const char *en = sp_rbval_string_bytes(e);
-    ivars = en && !strcasecmp(en, "EUC-JP") ? 3 : en && !strcasecmp(en, "Windows-31J") ? 4 : 0;
+    int mode = en ? sp_encoding_mode_of_name(en) : SP_STR_UTF8;
+    ivars = mode < SP_STR_FOREIGN ? 0 : 8 + mode - SP_STR_FOREIGN + 1;
     if (!ivars || m != 1 || !sp_marshal_v.regexp_new)
       mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
     return r->objs[id] = sp_marshal_v.regexp_new(src, (sp_int)n, opts, ivars);

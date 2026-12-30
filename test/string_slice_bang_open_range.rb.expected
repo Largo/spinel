@@ -14,3 +14,12 @@
 "abcd"
 "x"
 "yz"
+nil
+"abc"
+nil
+nil
+""
+nil
+"a"
+"bc"
+-9223372036854775808..0 out of range

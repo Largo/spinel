@@ -2636,6 +2636,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
              vr.elem != TY_POLY) {
       /* a typed array into a poly-array slot: convert, as emit_assign does
          (the statement form; this is its expression twin, #2834) */
+      refuse_copied_slot_value(c, v);
       buf_printf(b, "sp_PolyArray_from_%s(",
                  vr.elem == TY_INT ? "int_array"
                  : vr.elem == TY_STRING ? "str_array" : "float_array");

@@ -11348,6 +11348,7 @@ int emit_array_into_poly_slot(Compiler *c, TyKind slot, int v, Buf *b) {
   if (conv_reads_shared_storage(c, v))
     unsupported(c, v, "widening a typed array READ into a poly slot "
                       "(the conversion copies, so writes would not be shared)");
+  refuse_copied_slot_value(c, v);
   buf_printf(b, "sp_PolyArray_from_%s_array(", k);
   emit_expr(c, v, b);
   buf_puts(b, ")");

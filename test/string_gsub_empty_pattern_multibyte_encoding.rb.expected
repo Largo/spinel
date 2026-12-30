@@ -1,0 +1,125 @@
+eucjp block: "-b-\x{A4A2}-" EUC-JP
+eucjp index: "-b--\x{A4A2}---" EUC-JP
+eucjp string: "-b-\x{A4A2}-" EUC-JP
+eucjp hash: "-b-\x{A4A2}-" EUC-JP
+eucjp hash proc: "-b-\x{A4A2}-" EUC-JP
+eucjp bang: ["-b-\x{A4A2}-", "-b-\x{A4A2}-"] 
+eucjp sub: "-b\x{A4A2}" EUC-JP
+eucjp sub!: ["-b\x{A4A2}", "-b\x{A4A2}"] 
+eucjp enumerator: "-b--\x{A4A2}-" EUC-JP
+eucjp scan: 3 
+eucjp scan block: 3 
+eucjp split: ["b", "\x{A4A2}"] 
+sjis block: "-\x{955C}-b-\x{82A0}-" Shift_JIS
+sjis index: "-\x{955C}--b---\x{82A0}----" Shift_JIS
+sjis string: "-\x{955C}-b-\x{82A0}-" Shift_JIS
+sjis hash: "-\x{955C}-b-\x{82A0}-" Shift_JIS
+sjis hash proc: "-\x{955C}-b-\x{82A0}-" Shift_JIS
+sjis bang: ["-\x{955C}-b-\x{82A0}-", "-\x{955C}-b-\x{82A0}-"] 
+sjis sub: "-\x{955C}b\x{82A0}" Shift_JIS
+sjis sub!: ["-\x{955C}b\x{82A0}", "-\x{955C}b\x{82A0}"] 
+sjis enumerator: "-\x{955C}--b-\x{82A0}--" Shift_JIS
+sjis scan: 4 
+sjis scan block: 4 
+sjis split: ["\x{955C}", "b", "\x{82A0}"] 
+gb18030 block: "-a-\x{9439FC36}-\x{A4A2}-" GB18030
+gb18030 index: "-a--\x{9439FC36}---\x{A4A2}----" GB18030
+gb18030 string: "-a-\x{9439FC36}-\x{A4A2}-" GB18030
+gb18030 hash: "-a-\x{9439FC36}-\x{A4A2}-" GB18030
+gb18030 hash proc: "-a-\x{9439FC36}-\x{A4A2}-" GB18030
+gb18030 bang: ["-a-\x{9439FC36}-\x{A4A2}-", "-a-\x{9439FC36}-\x{A4A2}-"] 
+gb18030 sub: "-a\x{9439FC36}\x{A4A2}" GB18030
+gb18030 sub!: ["-a\x{9439FC36}\x{A4A2}", "-a\x{9439FC36}\x{A4A2}"] 
+gb18030 enumerator: "-a--\x{9439FC36}-\x{A4A2}--" GB18030
+gb18030 scan: 4 
+gb18030 scan block: 4 
+gb18030 split: ["a", "\x{9439FC36}", "\x{A4A2}"] 
+euckr block: "-\x{C7D1}-z-" EUC-KR
+euckr index: "-\x{C7D1}--z---" EUC-KR
+euckr string: "-\x{C7D1}-z-" EUC-KR
+euckr hash: "-\x{C7D1}-z-" EUC-KR
+euckr hash proc: "-\x{C7D1}-z-" EUC-KR
+euckr bang: ["-\x{C7D1}-z-", "-\x{C7D1}-z-"] 
+euckr sub: "-\x{C7D1}z" EUC-KR
+euckr sub!: ["-\x{C7D1}z", "-\x{C7D1}z"] 
+euckr enumerator: "-\x{C7D1}--z-" EUC-KR
+euckr scan: 3 
+euckr scan block: 3 
+euckr split: ["\x{C7D1}", "z"] 
+utf16 block: "-a-\u3042-" UTF-16LE
+utf16 index: "-a--\u3042---" UTF-16LE
+utf16 string: "-a-\u3042-" UTF-16LE
+utf16 hash: "-a-\u3042-" UTF-16LE
+utf16 hash proc: "-a-\u3042-" UTF-16LE
+utf16 bang: ["-a-\u3042-", "-a-\u3042-"] 
+utf16 sub: "-a\u3042" UTF-16LE
+utf16 sub!: ["-a\u3042", "-a\u3042"] 
+utf16 enumerator: "-a--\u3042-" UTF-16LE
+utf16 scan: 3 
+utf16 scan block: 3 
+utf16 split: ["a", "\u3042"] 
+latin block: "-a-\xE9-" ISO-8859-1
+latin index: "-a--\xE9---" ISO-8859-1
+latin string: "-a-\xE9-" ISO-8859-1
+latin hash: "-a-\xE9-" ISO-8859-1
+latin hash proc: "-a-\xE9-" ISO-8859-1
+latin bang: ["-a-\xE9-", "-a-\xE9-"] 
+latin sub: "-a\xE9" ISO-8859-1
+latin sub!: ["-a\xE9", "-a\xE9"] 
+latin enumerator: "-a--\xE9-" ISO-8859-1
+latin scan: 3 
+latin scan block: 3 
+latin split: ["a", "\xE9"] 
+binary block: "-a-\xC3-\xA9-" ASCII-8BIT
+binary index: "-a--\xC3---\xA9----" ASCII-8BIT
+binary string: "-a-\xC3-\xA9-" ASCII-8BIT
+binary hash: "-a-\xC3-\xA9-" ASCII-8BIT
+binary hash proc: "-a-\xC3-\xA9-" ASCII-8BIT
+binary bang: ["-a-\xC3-\xA9-", "-a-\xC3-\xA9-"] 
+binary sub: "-a\xC3\xA9" ASCII-8BIT
+binary sub!: ["-a\xC3\xA9", "-a\xC3\xA9"] 
+binary enumerator: "-a--\xC3-\xA9--" ASCII-8BIT
+binary scan: 4 
+binary scan block: 4 
+binary split: ["a", "\xC3", "\xA9"] 
+utf8 block: "-a-é-あ-" UTF-8
+utf8 index: "-a--é---あ----" UTF-8
+utf8 string: "-a-é-あ-" UTF-8
+utf8 hash: "-a-é-あ-" UTF-8
+utf8 hash proc: "-a-é-あ-" UTF-8
+utf8 bang: ["-a-é-あ-", "-a-é-あ-"] 
+utf8 sub: "-aéあ" UTF-8
+utf8 sub!: ["-aéあ", "-aéあ"] 
+utf8 enumerator: "-a--é-あ--" UTF-8
+utf8 scan: 4 
+utf8 scan block: 4 
+utf8 split: ["a", "é", "あ"] 
+ascii block: "-a-b-" EUC-JP
+ascii index: "-a--b---" EUC-JP
+ascii string: "-a-b-" EUC-JP
+ascii hash: "-a-b-" EUC-JP
+ascii hash proc: "-a-b-" EUC-JP
+ascii bang: ["-a-b-", "-a-b-"] 
+ascii sub: "-ab" EUC-JP
+ascii sub!: ["-ab", "-ab"] 
+ascii enumerator: "-a--b-" EUC-JP
+ascii scan: 3 
+ascii scan block: 3 
+ascii split: ["a", "b"] 
+none block: "-" EUC-JP
+none index: "-" EUC-JP
+none string: "-" EUC-JP
+none hash: "-" EUC-JP
+none hash proc: "-" EUC-JP
+none bang: ["-", "-"] 
+none sub: "-" EUC-JP
+none sub!: ["-", "-"] 
+none enumerator: "-" EUC-JP
+none scan: 1 
+none scan block: 1 
+none split: [] 
+variable: "-b-\x{A4A2}-" EUC-JP
+boxed: "-\x{955C}-b-\x{82A0}-" Shift_JIS
+ivar: "-\x{955C}-b-\x{82A0}-" Shift_JIS
+attr: "-b-\x{A4A2}-" EUC-JP
+incompatible: incompatible character encodings: UTF-8 and EUC-JP

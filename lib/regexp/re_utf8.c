@@ -65,12 +65,19 @@ ctype_lookup(uint32_t cp, uint32_t *endp)
   return re_ctype_runs32[lo] & RE_CTYPE_IDX_MASK;
 }
 
+#ifdef SP_THREADS
+_Thread_local mrb_bool mrb_re_subject_image;
+#else
+mrb_bool mrb_re_subject_image;
+#endif
+
 /* The types of a codepoint above ASCII: the set of the run it falls in, which
    is the last run starting at or below it, and cntrl from its range. */
 uint16_t
 mrb_re_ctype(uint32_t cp)
 {
   if (cp < RE_CTYPE_MIN) return 0;
+  if (mrb_re_subject_image && cp >= 0x50000 && cp < 0x80000) return RE_CTYPE_WORD | RE_CTYPE_GRAPH | RE_CTYPE_PRINT;
   uint32_t idx = ctype_lookup(cp, NULL);
   uint16_t t = idx < RE_CTYPE_MASK_COUNT
                  ? re_ctype_masks[idx]

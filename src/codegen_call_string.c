@@ -823,8 +823,8 @@ static int emit_str_lit_match_arms(Compiler *c, int id, const NodeTable *nt, con
       buf_printf(&mb, "sp_int _t%d = ", tp); emit_int_expr(c, argv[1], &mb);
       buf_puts(&mb, "; ");
       if (!recv_never_nil(c, recv)) { nil_recv_check(name, tr, &mb); buf_puts(&mb, " "); }
-      buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0), _t%d, _t%d); })",
-                 mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, tr, tp);
+      buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), sp_re_union_str_flag(_t%d)), _t%d, _t%d); })",
+                 mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, ts, tr, tp);
       if (mp && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, mb.p, b);
       else if (mp) buf_puts(b, mb.p);
       else emit_matchdata_as_call(c, id, mb.p, b);
@@ -842,8 +842,8 @@ static int emit_str_lit_match_arms(Compiler *c, int id, const NodeTable *nt, con
       buf_printf(b, "({ const char *_t%d = ", ts); emit_str_expr(c, argv[0], b);
       buf_puts(b, "; ");
       if (tr) { nil_recv_check(mp ? "match?" : "match", tr, b); buf_puts(b, " "); }
-      buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0); ",
-                 ts, ts, ts);
+      buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), sp_re_union_str_flag(_t%d)); ",
+                 ts, ts, ts, ts);
       buf_printf(b, "%s(_t%dp, ", fn, ts);
       if (tr) buf_printf(b, "_t%d); }); })", tr);
       else { emit_expr(c, recv, b); buf_puts(b, "); })"); }
@@ -2454,6 +2454,8 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_as_ty(c, argv[0]);
   int rx = re >= 0 || k0 == TY_REGEX;
   int sform = argc == 1 && k0 == TY_STRING, rform = argc == 1 && k0 == TY_RANGE;
+  /* (a Range of Strings, Times or objects: each end is an index, or the TypeError) */
+  int oform = argc == 1 && (k0 == TY_STR_RANGE || k0 == TY_TIME_RANGE || k0 == TY_OBJ_RANGE);
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   StrMutOp a0, a1;
   str_mut_hold_as(c, x->id, argv, argc, 0, !(rx || sform || rform), rx && argc == 2 && re < 0, &a0, b);
@@ -2467,17 +2469,13 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
        String with its bytes */
     int tk = ++g_tmp;
     buf_puts(b, " "); emit_root_str_node(c, argv[0], 0, tk, "", b);
+    /* (sp_str_include: a zero byte is a character like another) */
     /* the answer is copied before the cut, which can rewrite the bytes the
        key reads when the key is the receiver itself (`s.slice!(s)`) */
     buf_printf(b, " const char *_hit%d = NULL; SP_GC_ROOT_STR(_hit%d);"
-                  " if (_t%d && strstr(%s, _t%d)) { _hit%d = sp_str_dup(_t%d);", tk, tk, tk, cs.p, tk, tk, tk);
-    /* sub would set `$~`, which slice! leaves alone; a program that never
-       reads it has sub record nothing */
-    if (g_cgp.reads_match_regs)
-      buf_printf(b, " sp_String_set_bin(_t%d, sp_str_remove_first(%s, _hit%d)); }", t, cs.p, tk);
-    else
-      buf_printf(b, " sp_String_set_bin(_t%d, sp_str_sub(%s, _hit%d, (&(\"\\xff\")[1]))); }", t, cs.p, tk);
-    buf_printf(b, " _hit%d; })", tk);
+                  " if (_t%d && sp_str_include(%s, _t%d)) { _hit%d = sp_str_dup(_t%d);"
+                  " sp_String_set_bin(_t%d, sp_str_remove_first(%s, _hit%d)); } _hit%d; })",
+               tk, tk, tk, cs.p, tk, tk, tk, t, cs.p, tk, tk);
   }
   else if (rx && argc == 1) {
     /* slice!(/re/): the first match removed (sp_re_match fills
@@ -2510,19 +2508,21 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
        characters, or nil; one index takes a character, so it must be
        inside, where a span may start at the end ("") */
     int tb = ++g_tmp, tl = ++g_tmp, tn = ++g_tmp, tr = ++g_tmp;
-    int span = argc == 2 || rform;
+    int span = argc == 2 || rform || oform;
     buf_printf(b, " sp_int _t%d, _t%d;", tb, tl);
-    if (rform) {
+    if (rform || oform) {
       int trg = ++g_tmp;
-      buf_printf(b, " sp_Range _t%d = sp_range_ix(", trg); emit_expr(c, argv[0], b); buf_puts(b, ");");
+      buf_printf(b, " sp_Range _t%d = ", trg);
+      if (rform) { buf_puts(b, "sp_range_ix("); emit_expr(c, argv[0], b); buf_puts(b, ");"); }
+      else { buf_puts(b, "*(sp_Range *)sp_poly_frange_ix("); str_mut_boxed(c, &a0, b); buf_puts(b, ").v.p;"); }
       buf_printf(b, " sp_int _t%d = (sp_int)sp_str_length(%s);", tn, cs.p);
       /* a beginless Range starts at the beginning, an endless one runs to
          the end of the String */
-      buf_printf(b, " _t%d = _t%d.first == INTPTR_MIN ? 0 : _t%d.first < 0 ? _t%d.first + _t%d : _t%d.first;",
+      buf_printf(b, " _t%d = _t%d.nobeg ? 0 : _t%d.first < 0 ? _t%d.first + _t%d : _t%d.first;",
                  tb, trg, trg, trg, tn, trg);
       buf_printf(b, " _t%d = _t%d.last == INTPTR_MAX ? _t%d - _t%d :"
-                    " (_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - _t%d + (_t%d.excl ? 0 : 1);",
-                 tl, trg, tn, tb, trg, trg, tn, trg, tb, trg);
+                    " _t%d < 0 ? 0 : (_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - _t%d + (_t%d.excl ? 0 : 1);",
+                 tl, trg, tn, tb, tb, trg, trg, tn, trg, tb, trg);
       buf_printf(b, " if (_t%d < 0) _t%d = 0;", tl, tl);
     }
     else {

@@ -1,0 +1,237 @@
+0 gsub block: RegexpError: invalid multibyte character: /\xC3/
+0 gsub: RegexpError: invalid multibyte character: /\xC3/
+0 gsub context: RegexpError: invalid multibyte character: /\xC3/
+0 gsub hash: RegexpError: invalid multibyte character: /\xC3/
+0 gsub hash proc: RegexpError: invalid multibyte character: /\xC3/
+0 sub block: RegexpError: invalid multibyte character: /\xC3/
+0 sub: RegexpError: invalid multibyte character: /\xC3/
+0 sub hash: RegexpError: invalid multibyte character: /\xC3/
+0 gsub! block: RegexpError: invalid multibyte character: /\xC3/
+0 gsub!: RegexpError: invalid multibyte character: /\xC3/
+0 sub! block: RegexpError: invalid multibyte character: /\xC3/
+0 sub!: RegexpError: invalid multibyte character: /\xC3/
+0 gsub enumerator: RegexpError: invalid multibyte character: /\xC3/
+0 scan: RegexpError: invalid multibyte character: /\xC3/
+0 index: [nil, nil, nil]
+0 rindex: [nil, nil]
+0 include?: false
+0 partition: ["aé", "", ""]
+0 rpartition: ["", "", "aé"]
+0 split: ArgumentError: invalid byte sequence in UTF-8
+0 start_with?: false
+0 end_with?: false
+0 delete_prefix: "aé"
+0 delete_suffix: "aé"
+0 tr: ArgumentError: invalid byte sequence in UTF-8
+0 count: ArgumentError: invalid byte sequence in UTF-8
+0 []: nil
+0 slice!: [nil, "aé"]
+0 []=: IndexError: string not matched
+1 gsub block: RegexpError: invalid multibyte character: /\xA9/
+1 gsub: RegexpError: invalid multibyte character: /\xA9/
+1 gsub context: RegexpError: invalid multibyte character: /\xA9/
+1 gsub hash: RegexpError: invalid multibyte character: /\xA9/
+1 gsub hash proc: RegexpError: invalid multibyte character: /\xA9/
+1 sub block: RegexpError: invalid multibyte character: /\xA9/
+1 sub: RegexpError: invalid multibyte character: /\xA9/
+1 sub hash: RegexpError: invalid multibyte character: /\xA9/
+1 gsub! block: RegexpError: invalid multibyte character: /\xA9/
+1 gsub!: RegexpError: invalid multibyte character: /\xA9/
+1 sub! block: RegexpError: invalid multibyte character: /\xA9/
+1 sub!: RegexpError: invalid multibyte character: /\xA9/
+1 gsub enumerator: RegexpError: invalid multibyte character: /\xA9/
+1 scan: RegexpError: invalid multibyte character: /\xA9/
+1 index: [nil, nil, nil]
+1 rindex: [nil, nil]
+1 include?: false
+1 partition: ["aé", "", ""]
+1 rpartition: ["", "", "aé"]
+1 split: ArgumentError: invalid byte sequence in UTF-8
+1 start_with?: false
+1 end_with?: false
+1 delete_prefix: "aé"
+1 delete_suffix: "aé"
+1 tr: ArgumentError: invalid byte sequence in UTF-8
+1 count: ArgumentError: invalid byte sequence in UTF-8
+1 []: nil
+1 slice!: [nil, "aé"]
+1 []=: IndexError: string not matched
+2 gsub block: RegexpError: invalid multibyte character: /\xC3/
+2 gsub: RegexpError: invalid multibyte character: /\xC3/
+2 gsub context: RegexpError: invalid multibyte character: /\xC3/
+2 gsub hash: RegexpError: invalid multibyte character: /\xC3/
+2 gsub hash proc: RegexpError: invalid multibyte character: /\xC3/
+2 sub block: RegexpError: invalid multibyte character: /\xC3/
+2 sub: RegexpError: invalid multibyte character: /\xC3/
+2 sub hash: RegexpError: invalid multibyte character: /\xC3/
+2 gsub! block: RegexpError: invalid multibyte character: /\xC3/
+2 gsub!: RegexpError: invalid multibyte character: /\xC3/
+2 sub! block: RegexpError: invalid multibyte character: /\xC3/
+2 sub!: RegexpError: invalid multibyte character: /\xC3/
+2 gsub enumerator: RegexpError: invalid multibyte character: /\xC3/
+2 scan: RegexpError: invalid multibyte character: /\xC3/
+2 index: [nil, nil, nil]
+2 rindex: [nil, nil]
+2 include?: false
+2 partition: ["abc", "", ""]
+2 rpartition: ["", "", "abc"]
+2 split: ArgumentError: invalid byte sequence in UTF-8
+2 start_with?: false
+2 end_with?: false
+2 delete_prefix: "abc"
+2 delete_suffix: "abc"
+2 tr: ArgumentError: invalid byte sequence in UTF-8
+2 count: ArgumentError: invalid byte sequence in UTF-8
+2 []: nil
+2 slice!: [nil, "abc"]
+2 []=: IndexError: string not matched
+3 gsub block: RegexpError: invalid multibyte character: /\xC3/
+3 gsub: RegexpError: invalid multibyte character: /\xC3/
+3 gsub context: RegexpError: invalid multibyte character: /\xC3/
+3 gsub hash: RegexpError: invalid multibyte character: /\xC3/
+3 gsub hash proc: RegexpError: invalid multibyte character: /\xC3/
+3 sub block: RegexpError: invalid multibyte character: /\xC3/
+3 sub: RegexpError: invalid multibyte character: /\xC3/
+3 sub hash: RegexpError: invalid multibyte character: /\xC3/
+3 gsub! block: RegexpError: invalid multibyte character: /\xC3/
+3 gsub!: RegexpError: invalid multibyte character: /\xC3/
+3 sub! block: RegexpError: invalid multibyte character: /\xC3/
+3 sub!: RegexpError: invalid multibyte character: /\xC3/
+3 gsub enumerator: RegexpError: invalid multibyte character: /\xC3/
+3 scan: RegexpError: invalid multibyte character: /\xC3/
+3 index: [nil, nil, nil]
+3 rindex: [nil, nil]
+3 include?: false
+3 partition: ["", "", ""]
+3 rpartition: ["", "", ""]
+3 split: ArgumentError: invalid byte sequence in UTF-8
+3 start_with?: false
+3 end_with?: false
+3 delete_prefix: ""
+3 delete_suffix: ""
+3 tr: ""
+3 count: ArgumentError: invalid byte sequence in UTF-8
+3 []: nil
+3 slice!: [nil, ""]
+3 []=: IndexError: string not matched
+4 gsub block: RegexpError: invalid multibyte character: /\xC3/
+4 gsub: RegexpError: invalid multibyte character: /\xC3/
+4 gsub context: RegexpError: invalid multibyte character: /\xC3/
+4 gsub hash: RegexpError: invalid multibyte character: /\xC3/
+4 gsub hash proc: RegexpError: invalid multibyte character: /\xC3/
+4 sub block: RegexpError: invalid multibyte character: /\xC3/
+4 sub: RegexpError: invalid multibyte character: /\xC3/
+4 sub hash: RegexpError: invalid multibyte character: /\xC3/
+4 gsub! block: RegexpError: invalid multibyte character: /\xC3/
+4 gsub!: RegexpError: invalid multibyte character: /\xC3/
+4 sub! block: RegexpError: invalid multibyte character: /\xC3/
+4 sub!: RegexpError: invalid multibyte character: /\xC3/
+4 gsub enumerator: RegexpError: invalid multibyte character: /\xC3/
+4 scan: RegexpError: invalid multibyte character: /\xC3/
+4 index: [nil, nil, nil]
+4 rindex: [nil, nil]
+4 include?: false
+4 partition: ["a\xC3", "", ""]
+4 rpartition: ["", "", "a\xC3"]
+4 split: ArgumentError: invalid byte sequence in UTF-8
+4 start_with?: false
+4 end_with?: true
+4 delete_prefix: "a\xC3"
+4 delete_suffix: "a\xC3"
+4 tr: ArgumentError: invalid byte sequence in UTF-8
+4 count: ArgumentError: invalid byte sequence in UTF-8
+4 []: nil
+4 slice!: [nil, "a\xC3"]
+4 []=: IndexError: string not matched
+5 gsub block: RegexpError: invalid multibyte character: /\xC3/
+5 gsub: RegexpError: invalid multibyte character: /\xC3/
+5 gsub context: RegexpError: invalid multibyte character: /\xC3/
+5 gsub hash: RegexpError: invalid multibyte character: /\xC3/
+5 gsub hash proc: RegexpError: invalid multibyte character: /\xC3/
+5 sub block: RegexpError: invalid multibyte character: /\xC3/
+5 sub: RegexpError: invalid multibyte character: /\xC3/
+5 sub hash: RegexpError: invalid multibyte character: /\xC3/
+5 gsub! block: RegexpError: invalid multibyte character: /\xC3/
+5 gsub!: RegexpError: invalid multibyte character: /\xC3/
+5 sub! block: RegexpError: invalid multibyte character: /\xC3/
+5 sub!: RegexpError: invalid multibyte character: /\xC3/
+5 gsub enumerator: RegexpError: invalid multibyte character: /\xC3/
+5 scan: RegexpError: invalid multibyte character: /\xC3/
+5 index: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 rindex: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 include?: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 partition: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 rpartition: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 split: ArgumentError: invalid byte sequence in UTF-8
+5 start_with?: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 end_with?: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 delete_prefix: "a\xC3\xA9"
+5 delete_suffix: "a\xC3\xA9"
+5 tr: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 count: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 []: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 slice!: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+5 []=: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+6 gsub block: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 gsub: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 gsub context: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 gsub hash: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 gsub hash proc: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 sub block: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 sub: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 sub hash: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 gsub! block: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 gsub!: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 sub! block: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 sub!: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 gsub enumerator: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 scan: RegexpError: invalid multibyte character: /x\xE3\x81/
+6 index: [nil, nil, nil]
+6 rindex: [nil, nil]
+6 include?: false
+6 partition: ["aé", "", ""]
+6 rpartition: ["", "", "aé"]
+6 split: ArgumentError: invalid byte sequence in UTF-8
+6 start_with?: false
+6 end_with?: false
+6 delete_prefix: "aé"
+6 delete_suffix: "aé"
+6 tr: ArgumentError: invalid byte sequence in UTF-8
+6 count: ArgumentError: invalid byte sequence in UTF-8
+6 []: nil
+6 slice!: [nil, "aé"]
+6 []=: IndexError: string not matched
+7 gsub block: "a\xC3x"
+7 gsub: "a\xC3x"
+7 gsub context: "a\xC3[b]"
+7 gsub hash: "a\xC3x"
+7 gsub hash proc: "a\xC3bb"
+7 sub block: "a\xC3x"
+7 sub: "a\xC3x"
+7 sub hash: "a\xC3x"
+7 gsub! block: "a\xC3x"
+7 gsub!: "a\xC3x"
+7 sub! block: "a\xC3x"
+7 sub!: "a\xC3x"
+7 gsub enumerator: ["b"]
+7 scan: ArgumentError: invalid byte sequence in UTF-8
+7 index: [2, 2, 2]
+7 rindex: [2, 2]
+7 include?: true
+7 partition: ["a\xC3", "b", ""]
+7 rpartition: ["a\xC3", "b", ""]
+7 split: ArgumentError: invalid byte sequence in UTF-8
+7 start_with?: false
+7 end_with?: true
+7 delete_prefix: "a\xC3b"
+7 delete_suffix: "a\xC3"
+7 tr: ArgumentError: invalid byte sequence in UTF-8
+7 count: ArgumentError: invalid byte sequence in UTF-8
+7 []: "b"
+7 slice!: ["b", "a\xC3"]
+7 []=: "a\xC3x"
+boxed gsub: RegexpError: invalid multibyte character: /\xC3/
+boxed gsub sound: "a\xC31"
+boxed sub: RegexpError: invalid multibyte character: /\xC3/
+ivar: RegexpError: invalid multibyte character: /\xC3/
+global: RegexpError: invalid multibyte character: /\xC3/

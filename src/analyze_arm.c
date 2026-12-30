@@ -214,7 +214,9 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   }
   /* The slot holds successive Ruby values. An array builder is
      separate: before binding, its append may look like an int shift. */
-  if (init >= 0 && (ty_is_array(acc_ty) || ty_is_hash(acc_ty)) && repr_as_ty(c, tail) == TY_BOOL) acc_ty = TY_POLY;
+  if (init >= 0 && (ty_is_array(acc_ty) || ty_is_hash(acc_ty)) &&
+      fold_container_tail_other_kind(c, block, tail, repr_as_ty(c, tail), acc_ty))
+    acc_ty = TY_POLY;
   else if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;
@@ -235,7 +237,7 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
     else if (ty_is_numeric(bt)) acc_ty = fold_accumulator_type(acc_ty, bt);
     /* The binding, result and slot see the same successive values.
        A boxed tail cannot be assigned to a concrete object pointer. */
-    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY || bt == TY_BOOL))
+    else if (init >= 0)
       acc_ty = fold_accumulator_type(acc_ty, br.kind == RK_BOXED ? TY_POLY : bt);
     /* With no seed the accumulator starts at the first element and kept that
        type however the block answered. A body that is an UNRESOLVED call --
@@ -270,6 +272,13 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   /* (and a Hash of another kind than a Hash seed, as the inference has it) */
   if (ty_is_hash(acc_ty) && init >= 0 && ty_is_hash(repr_as_ty(c, tail)) && repr_as_ty(c, tail) != acc_ty)
     acc_ty = TY_POLY;
+  /* (and where the inference boxed both the fold and the block's parameter: what `{ |h, x| h.size }` answers is
+     not seen to be another kind while h is boxed) */
+  if ((ty_is_array(acc_ty) || ty_is_hash(acc_ty)) && init >= 0 && p0_orig && repr_as_ty(c, id) == TY_POLY) {
+    Scope *hsc = comp_scope_of(c, block);
+    LocalVar *hl = hsc ? scope_local(hsc, p0_orig) : NULL;
+    if (hl && hl->type == TY_POLY) acc_ty = TY_POLY;
+  }
   int bacc = 0;
   if (acc_ty == TY_STRING && init >= 0 && p0_orig) {
     Scope *hsc = comp_scope_of(c, block);
