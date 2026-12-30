@@ -20750,14 +20750,24 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
             }
           }
           else {
+            /* The `[]` arm reads the receiver and the arguments as the temps
+               bound here, and those are assigned inside this expression: what
+               it hoists stays in this arm, after them. In the caller's prelude
+               its hold of the receiver ran before the receiver was read, and
+               `o.a.slice(0..1)` sliced whatever the root slot held before (a
+               zero, so the answer was 0). */
             int rmark = g_argov.n;
             view_bind_temp(recv, tsv);
             int tgt_tok = view_push_target(c, id, "[]", TARGET_SWAP);
-            Buf ib; memset(&ib, 0, sizeof ib); emit_call(c, id, &ib);
+            Buf ib, ipre, *sv_pre = g_pre;
+            memset(&ib, 0, sizeof ib); memset(&ipre, 0, sizeof ipre);
+            g_pre = &ipre; emit_call(c, id, &ib); g_pre = sv_pre;
             view_pop(c, tgt_tok);
             view_unbind(rmark);
+            if (ipre.p) buf_printf(b, "({ %s", ipre.p);
             buf_puts(b, ib.p ? ib.p : "sp_box_nil()");
-            free(ib.p);
+            if (ipre.p) buf_puts(b, "; })");
+            free(ib.p); free(ipre.p);
           }
           buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg_args(\"slice\", _t%d, %d, (sp_RbVal[]){", tsv, argc);
           for (int i = 0; i < argc; i++) {
