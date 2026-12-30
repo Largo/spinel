@@ -1,3 +1,4 @@
+# spinel: int64 -- assumes a 64-bit Integer (values or arithmetic past 2^31); not run on a 32-bit target
 # The operands of masked arithmetic (int_mask_wrap.rb) run left to right, as
 # those of any other operator: the left one is read before the right one
 # moves what it read, and when both raise it is the left one's error.
