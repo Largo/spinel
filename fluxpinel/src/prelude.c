@@ -61,7 +61,7 @@ static void fx_prelude_parse(void) {
   char *buf = malloc(len + 1);
   memcpy(buf, fx_prelude_src, len + 1);
   FxSource *s;
-  const char *err = fx_parse("<internal:fluxpinel>", "<internal:fluxpinel>", buf, len, &s);
+  const char *err = fx_parse("<internal:fluxpinel>", "<internal:fluxpinel>", buf, len, FX_SRC_TEXT, &s);
   if (err) {
     fprintf(stderr, "fluxpinel: the prelude does not parse: %s\n", err);
     _exit(2);

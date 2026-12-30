@@ -112,12 +112,43 @@ chunks of the side table that have no other node. These stay:
 
 So a struct that lives longer than the call must not keep a node, unless
 it is a def or the block of a Proc. A place in the source is a pointer to
-its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as the text stays.
+its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as a text keeps its
+addresses. To read the bytes, call `fx_text_need` first (section 2.3).
 A cache by node goes into the side table and not into a table by address.
 The main script, a `load`, an `eval` and the prelude keep their trees.
 
 Discourse with its 48 plugins takes 660 MB after the boot. It took 805 MB
 when only the larger defs were dropped, and 1000 MB before that.
+
+### 2.3 The text of a source
+
+What a source has beside its tree is in `src/text.c`. The parser of prism is
+gone after the parse, with its comments and messages: `FxSource` keeps the
+few fields that are read later.
+
+- **The addresses.** A node has the address of its bytes. So the texts lie in
+  areas of address space of their own, each file on whole pages, and an
+  address is never used again. The start of an area has the source of each
+  page (`fx_source_at`).
+- **The bytes.** When a file has run, only its defs and the blocks that Procs
+  have can be parsed again, or be in the mark under an error. `fx_text_keep`
+  sets the other bytes to zero, but keeps whole lines. The rest goes into a
+  short form (`fx_text_pack`: LZ77, about a third), and the pages go back to
+  the system.
+- **A read.** `fx_text_need(s)` puts the bytes of `s` back in their place.
+  They stay there until the next call at least, and the 256 KB used last stay
+  longer. The bytes are those of the load: the file on the disk is not read
+  again.
+- **Sources with no file.** Evals share texts of 64 KB, which go when they
+  are full.
+- **Nothing else points into a text.** The names of the pool, and the strings
+  of the nodes that prism takes from the text (`PM_STRING_SHARED`), get bytes
+  of their own after each parse.
+- **The lines.** A line takes a byte, its length, and a mark for each 64
+  bytes bounds the search (`fx_line_count`).
+
+A build with `-DFX_TEXT_GUARD` finds a read with no `fx_text_need`
+([development.md](development.md)).
 
 ## 3. The records
 

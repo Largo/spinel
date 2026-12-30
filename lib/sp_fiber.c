@@ -1026,7 +1026,42 @@ void sp_fiber_worker_init(void) {
 }
 sp_Fiber *sp_fiber_worker_root(void) { return &sp_fiber_root; }
 
+/* The pages a stack has below its pointer. A thread that rendered a page three
+   hundred calls deep and then waits for the next request kept a megabyte of
+   them for as long as it lived. They go once per full collection at most, on
+   the way out of the fiber that owns the stack, so a program that switches a
+   lot pays one comparison, and the fiber that goes that deep again faults a
+   few hundred pages in per full collection. SP_STACK_KEEP stays below the
+   pointer: what a short call after the switch uses again. */
+#define SP_STACK_KEEP ((size_t)16 << 10)
+#if defined(MADV_DONTNEED) && !defined(__APPLE__) && !defined(_WIN32) && !defined(__wasi__) && !defined(__EMSCRIPTEN__)
+#define SP_STACK_GIVE_BACK(lo, n) ((void)madvise((lo), (n), MADV_DONTNEED))
+#else
+#define SP_STACK_GIVE_BACK(lo, n) ((void)(lo), (void)(n))   /* (macOS keeps such pages in the footprint) */
+#endif
+static SP_NOINLINE SP_COLD void sp_fiber_stack_trim(sp_Fiber *f) {
+  char *lo, *hi, *sp = (char *)__builtin_frame_address(0);
+  if (f->stack) { lo = f->stack + sp_fiber_guard(); hi = lo + f->stack_size; }
+  else {
+    /* a root fiber: the main thread's may run on a mapping of ours
+       (sp_main_stack_run), any other on the stack of its thread */
+    f->stack_trimmed = sp_gc_full_runs;
+    lo = sp_main_stack_base ? sp_main_stack_base + sp_fiber_guard() : NULL;
+    hi = lo ? sp_main_stack_base + sp_main_stack_map : NULL;
+  }
+  /* (the roots of a fiber that yielded are saved by the one that resumed it,
+     on a stack of its own) */
+  if (sp <= lo || sp >= hi) return;
+  f->stack_trimmed = sp_gc_full_runs;
+  if ((size_t)(sp - lo) <= SP_STACK_KEEP) return;
+  size_t page = sp_fiber_page_size(), n = ((size_t)(sp - lo) - SP_STACK_KEEP) / page * page;
+  if (n) SP_STACK_GIVE_BACK(lo, n);
+}
+static inline void sp_fiber_stack_leave(sp_Fiber *f) {
+  if (SP_UNLIKELY(f->stack_trimmed != sp_gc_full_runs)) sp_fiber_stack_trim(f);
+}
 static void sp_fiber_save_roots(sp_Fiber *f) {
+  sp_fiber_stack_leave(f);
   if (f->stack) sp_gc_wb((void *)f); /* the snapshot may name young objects, and only a scanned fiber follows it now: an old fiber has to be remembered (#4525) */
   if (f->saved_roots_cap < sp_gc_nroots) {
     int nc = sp_gc_nroots > 64 ? (sp_gc_nroots <= INT_MAX / 2 ? sp_gc_nroots * 2 : sp_gc_nroots) : 64;
@@ -1090,7 +1125,7 @@ void sp_fiber_mark_roots(sp_Fiber *f) {
    Set by the fibers hook, which runs before any object is scanned. */
 static sp_Fiber *sp_fiber_collecting = NULL;
 void sp_fiber_mark_chain(sp_Fiber*f){for(sp_Fiber*g=f;g;g=g->resumer){if(g==sp_fiber_current||g==sp_fiber_collecting)continue;if(g->stack)sp_gc_mark(g);/* a root fiber is a worker's native stack, not a heap object */sp_fiber_mark_roots(g);}}
-static void sp_mark_suspended_fibers(void){sp_fiber_collecting=sp_fiber_current;if(sp_fiber_current!=&sp_fiber_root)sp_fiber_mark_roots(&sp_fiber_root);if(sp_fiber_current)sp_fiber_mark_chain(sp_fiber_current->resumer);
+static void sp_mark_suspended_fibers(void){if(!sp_gc_minor)sp_stack_cache_trim(0);sp_fiber_collecting=sp_fiber_current;if(sp_fiber_current!=&sp_fiber_root)sp_fiber_mark_roots(&sp_fiber_root);if(sp_fiber_current)sp_fiber_mark_chain(sp_fiber_current->resumer);
   /* and the fiber a transferred one returns to, suspended in its transfer */
   if(sp_fiber_current&&sp_fiber_current->return_to)sp_fiber_mark_chain(sp_fiber_current->return_to);}
 static void sp_fiber_install_gc_hook(void){if(!sp_gc_mark_suspended_fibers_hook)sp_gc_mark_suspended_fibers_hook=sp_mark_suspended_fibers;}
@@ -1114,7 +1149,9 @@ static void sp_fiber_install_gc_hook(void){if(!sp_gc_mark_suspended_fibers_hook)
  * and cost a system call per thread under the scheduler lock, and the stacks
  * the cache replaces stayed mapped until a sweep, all of them, so the
  * process is smaller with it than without (an 8-thread spawn loop peaked at
- * 25 MB instead of 99).
+ * 25 MB instead of 99). What no fiber took from one full collection to the
+ * next hands its pages back then (sp_stack_cache_trim), and the whole cache
+ * after a GC.start: 32 stacks of threads that went deep held 45 MB.
  *
  * SPINEL_FIBER_STACK_CACHE is how many stacks it keeps (default 32, 0 turns
  * it off). It is off under AddressSanitizer, where a reused stack could hide
@@ -1136,6 +1173,7 @@ static void sp_fiber_install_gc_hook(void){if(!sp_gc_mark_suspended_fibers_hook)
 #endif
 static char  *sp_stk_cache[SP_FIBER_STACK_CACHE_MAX];
 static size_t sp_stk_cache_sz[SP_FIBER_STACK_CACHE_MAX];
+static unsigned char sp_stk_idle[SP_FIBER_STACK_CACHE_MAX];   /* full collections since it came; 2: its pages are given back */
 static int    sp_stk_n = 0;
 static int    sp_stk_lock = 0;
 static int    sp_stk_cap = -1;   /* -1: not read yet */
@@ -1167,6 +1205,7 @@ static char *sp_stack_cache_take(size_t sz) {
       st = sp_stk_cache[i];
       sp_stk_cache[i] = sp_stk_cache[sp_stk_n - 1];
       sp_stk_cache_sz[i] = sp_stk_cache_sz[sp_stk_n - 1];
+      sp_stk_idle[i] = sp_stk_idle[sp_stk_n - 1];
       sp_stk_n--;
       break;
     }
@@ -1180,10 +1219,22 @@ static void sp_stack_cache_give(char *st, size_t sz) {
   int cap = sp_stack_cache_cap(), kept = 0;
   if (cap > 0) {
     sp_stack_cache_lock();
-    if (sp_stk_n < cap) { sp_stk_cache[sp_stk_n] = st; sp_stk_cache_sz[sp_stk_n] = sz; sp_stk_n++; kept = 1; }
+    if (sp_stk_n < cap) { sp_stk_cache[sp_stk_n] = st; sp_stk_cache_sz[sp_stk_n] = sz; sp_stk_idle[sp_stk_n] = 0; sp_stk_n++; kept = 1; }
     sp_stack_cache_unlock();
   }
   if (!kept) munmap(st, g + sz);
+}
+/* Under the barrier of a full collection, or after the one of a GC.start
+   (`all`). */
+void sp_stack_cache_trim(int all) {
+  sp_stack_cache_lock();
+  for (int i = 0; i < sp_stk_n; i++) {
+    if (sp_stk_idle[i] >= 2) continue;
+    if (!all && !sp_stk_idle[i]) { sp_stk_idle[i] = 1; continue; }
+    sp_stk_idle[i] = 2;
+    SP_STACK_GIVE_BACK(sp_stk_cache[i] + sp_fiber_guard(), sp_stk_cache_sz[i]);
+  }
+  sp_stack_cache_unlock();
 }
 void sp_fiber_release_stack(sp_Fiber *f) {
   if (!f || !f->stack || f->stack_released) return;
@@ -1661,7 +1712,7 @@ else{f->state=1;sp_ctx_swap(&f->caller_ctx,&f->ctx);}f->resumer=NULL;sp_fiber_re
    was never resumed, and a fiber entered via #transfer has no resumer to return
    to (its caller_ctx is unset) -- yielding from either would swap to a garbage
    context, so raise instead (matching CRuby's FiberError). */
-sp_RbVal sp_Fiber_yield(sp_RbVal val){SP_GC_ROOT_RBVAL(val);sp_Fiber*f=sp_fiber_current;if(f==&sp_fiber_root||f->transferred){sp_raise_cls("FiberError","attempt to yield on a not resumed fiber");}f->yielded_value=val;f->state=2;SP_TSAN_SWITCH(f->caller_fiber);sp_ctx_swap(&f->ctx,&f->caller_ctx);sp_fiber_reap_dead();if(!f->inject_defer&&SP_INJECT_PEEK(f)&&!sp_fiber_masked(f,f,0))sp_fiber_consume_inject(f);return f->resumed_value;}
+sp_RbVal sp_Fiber_yield(sp_RbVal val){SP_GC_ROOT_RBVAL(val);sp_Fiber*f=sp_fiber_current;if(f==&sp_fiber_root||f->transferred){sp_raise_cls("FiberError","attempt to yield on a not resumed fiber");}f->yielded_value=val;f->state=2;sp_fiber_stack_leave(f);SP_TSAN_SWITCH(f->caller_fiber);sp_ctx_swap(&f->ctx,&f->caller_ctx);sp_fiber_reap_dead();if(!f->inject_defer&&SP_INJECT_PEEK(f)&&!sp_fiber_masked(f,f,0))sp_fiber_consume_inject(f);return f->resumed_value;}
 sp_bool sp_Fiber_alive(sp_Fiber*f){return f->state!=3;}
 /* A main fiber -- the root (no stack of its own) or a Thread's -- is
    blocking; a Fiber.new one only when asked to be. */

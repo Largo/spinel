@@ -6,95 +6,6 @@
 
 #include "fluxpinel.h"
 
-/* The source index: the sources by the pages of their bytes, in a hash
-   table of page numbers with open addressing. Each eval adds a source, and
-   a walk over all of them for the source of a node grew with the count of
-   evals: a program that evals in a loop, or calls a method an eval defined
-   that evals in turn, paid for every eval before (rubish evaluates
-   arithmetic with Kernel.eval, Rails defines methods from Strings). The
-   entry of a page is the chain of the sources with bytes in it: the parse
-   buffers of evals are small and share pages, so a chain has several
-   sources, but no more than a page holds. */
-#define FX_SRC_PAGE_BITS 12
-
-/* The slot of a page key (page number + 1): its own, or the empty one its
-   probe ends at. */
-static size_t fx_srcidx_slot(uintptr_t key) {
-  size_t mask = L.srcidx.cap - 1;
-  size_t i = (size_t)((key * 0x9E3779B97F4A7C15ull) >> 24) & mask;
-  while (L.srcidx.pages[i] && L.srcidx.pages[i] != key) i = (i + 1) & mask;
-  return i;
-}
-
-static void fx_srcidx_grow(void) {
-  size_t ocap = L.srcidx.cap;
-  uintptr_t *op = L.srcidx.pages;
-  FxSrcLink **oc = L.srcidx.chains;
-  L.srcidx.cap = ocap ? ocap * 2 : 1024;
-  L.srcidx.pages = calloc(L.srcidx.cap, sizeof *L.srcidx.pages);
-  L.srcidx.chains = calloc(L.srcidx.cap, sizeof *L.srcidx.chains);
-  for (size_t i = 0; i < ocap; i++) {
-    if (!op[i]) continue;
-    size_t j = fx_srcidx_slot(op[i]);
-    L.srcidx.pages[j] = op[i];
-    L.srcidx.chains[j] = oc[i];
-  }
-  free(op);
-  free(oc);
-}
-
-/* A parsed source joins the index: one link on each page its bytes touch. */
-static void fx_source_index(FxSource *s) {
-  uintptr_t last = (uintptr_t)s->end >> FX_SRC_PAGE_BITS;
-  for (uintptr_t pg = (uintptr_t)s->start >> FX_SRC_PAGE_BITS; pg <= last; pg++) {
-    if ((L.srcidx.n + 1) * 2 > L.srcidx.cap) fx_srcidx_grow();
-    size_t i = fx_srcidx_slot(pg + 1);
-    if (!L.srcidx.pages[i]) {
-      L.srcidx.pages[i] = pg + 1;
-      L.srcidx.n++;
-    }
-    FxSrcLink *l = malloc(sizeof *l);
-    l->s = s;
-    l->next = L.srcidx.chains[i];
-    L.srcidx.chains[i] = l;
-  }
-}
-
-/* The source file that holds the byte at, or the node n by its start: the last
-   answer first (a source lives to the end of the process, so it never
-   dangles), then the chain of the node's page. A node in no source, which
-   should not happen, is the main one's. */
-static FxSource *fx_source_at(const uint8_t *at) {
-  static FxSource *last;
-  FxSource *l = last;
-  if (l && at >= l->start && at <= l->end) return l;
-  if (L.srcidx.cap) {
-    size_t i = fx_srcidx_slot(((uintptr_t)at >> FX_SRC_PAGE_BITS) + 1);
-    for (FxSrcLink *k = L.srcidx.chains[i]; k; k = k->next)
-      if (at >= k->s->start && at <= k->s->end) {
-        last = k->s;
-        return k->s;
-      }
-  }
-  return L.sources[0];
-}
-static FxSource *fx_source_of(const pm_node_t *n) {
-  return fx_source_at(n->location.start);
-}
-
-static int fx_line_at(const uint8_t *at) {
-  const pm_parser_t *p = &fx_source_at(at)->parser;
-  return pm_newline_list_line_column(&p->newline_list, at, p->start_line).line;
-}
-static int fx_line(const pm_node_t *n) {
-  const uint8_t *at = n->location.start;
-  if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
-    const pm_call_node_t *c = (const pm_call_node_t *)n;
-    if (c->message_loc.start) at = c->message_loc.start;
-  }
-  return fx_line_at(at);
-}
-
 static void fx_unsupported(const pm_node_t *n, const char *what) {
   sp_raise_cls("NotImplementedError",
                sp_sprintf("fluxpinel: unsupported %s (%s)", what, pm_node_type_to_str(PM_NODE_TYPE(n))));
@@ -143,6 +54,8 @@ static struct {
   const char *p;
   sp_sym s;
 } fx_name_cache[1024];
+/* (names stand one after the other, at any address: fx_sym_text) */
+static inline size_t fx_name_addr(const char *name) { return (uintptr_t)name ^ (uintptr_t)name >> 10; }
 
 static SP_NOINLINE sp_sym fx_name_sym_slow(const char *name) {
   static struct { const char *text; sp_sym s; } by_text[1024];
@@ -157,7 +70,7 @@ static SP_NOINLINE sp_sym fx_name_sym_slow(const char *name) {
     by_text[k].text = sp_sym_to_s(s);
     by_text[k].s = s;
   }
-  const size_t h = ((uintptr_t)name >> 3) & 1023;
+  const size_t h = fx_name_addr(name) & 1023;
   if (by_text[k].text == name) {
     fx_name_cache[h].p = name;
     fx_name_cache[h].s = s;
@@ -166,7 +79,7 @@ static SP_NOINLINE sp_sym fx_name_sym_slow(const char *name) {
 }
 
 static inline sp_sym fx_name_sym(const char *name) {
-  size_t h = ((uintptr_t)name >> 3) & 1023;
+  size_t h = fx_name_addr(name) & 1023;
   if (fx_name_cache[h].p == name) return fx_name_cache[h].s;
   return fx_name_sym_slow(name);
 }
@@ -286,6 +199,7 @@ static SP_INLINE void fx_frame_init(FxFrame *f, sp_RbVal *slots, const pm_consta
   f->heap = 0;
   f->flips = 0;
   f->eval_top = 0;
+  f->anon_params = 0;
   f->env = NULL;
   f->body = NULL;
   f->bt_method = NULL;
@@ -750,7 +664,7 @@ static int fx_env_live(const FxFrame *f) {
 
 static void fx_env_scan(void *p) {
   FxEnv *e = (FxEnv *)p;
-  for (size_t i = 0; i < e->nslots; i++) sp_mark_rbval(e->slots[i]);
+  for (uint32_t i = 0; i < e->frame.nslots; i++) sp_mark_rbval(e->slots[i]);
   sp_mark_rbval(e->frame.self);
   if (e->frame.parent) sp_gc_mark(e->frame.parent);
   if (e->frame.block && e->frame.block->proc) sp_gc_mark(e->frame.block->proc);
@@ -762,18 +676,25 @@ static sp_RbVal fx_block_proc(const FxBlock *b);
    call for a frame on the C stack copies its slots to the heap, and the
    frame runs on with the heap slots. The parent frames move too, since a
    block reads their locals, and so does the block of the frame, which
-   yield calls: a block literal of the caller becomes a Proc. */
+   yield calls: a block literal of the caller becomes a Proc. The slots of
+   `it` and of the anonymous parameters are bound when the first Proc is
+   made, but for a Proc in a default (anon_params), and nearly always hold
+   nothing. The copy then goes without them. */
 static FxFrame *fx_frame_heap(FxFrame *f) {
+  static const sp_RbVal none[3] = { { .tag = SP_TAG_NIL }, { .tag = SP_TAG_NIL }, { .tag = SP_TAG_NIL } };
   if (f->heap) return f;
   if (f->env) return &f->env->frame;
-  size_t n = f->names->size + 3;
+  size_t n = f->names->size;
+  const sp_RbVal *x = &f->locals[n];
+  const int extra = f->anon_params || x[0].tag != SP_TAG_NIL || x[1].tag != SP_TAG_NIL || x[2].tag != SP_TAG_NIL;
+  if (extra) n += 3;
   FxEnv *e = (FxEnv *)sp_gc_alloc(sizeof *e + sizeof(sp_RbVal) * n, NULL, fx_env_scan);
   memcpy(e->slots, f->locals, sizeof(sp_RbVal) * n);
-  e->nslots = n;
   e->frame = *f;
+  e->frame.nslots = (uint32_t)n;
   e->frame.locals = e->slots;
-  e->frame.it = &e->slots[n - 3];
-  e->frame.anon = &e->slots[n - 2];
+  e->frame.it = extra ? &e->slots[n - 3] : (sp_RbVal *)none;
+  e->frame.anon = e->frame.it + 1;
   e->frame.heap = 1;
   e->frame.env = NULL;
   e->frame.parent = NULL;
@@ -781,8 +702,7 @@ static FxFrame *fx_frame_heap(FxFrame *f) {
   e->stack = f;
   f->env = e;   /* the root of e */
   f->locals = e->slots;
-  f->it = e->frame.it;
-  f->anon = e->frame.anon;
+  if (extra) { f->it = e->frame.it; f->anon = e->frame.anon; }
   /* each can collect, and e can be old by the store */
   if (f->parent) {
     FxFrame *parent = fx_frame_heap(f->parent);
@@ -1000,7 +920,7 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
   if (missing->len)
     sp_raise_cls("ArgumentError", sp_sprintf("missing keyword%s: %s", missing->len > 1 ? "s" : "",
                                              fx_key_list(missing)));
-  sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
+  sp_PolyPolyHash *rest = sp_PolyPolyHash_new_cap(h ? h->len - used->len : 0);
   SP_GC_ROOT(rest);
   for (sp_int i = 0; h && i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];
@@ -1049,6 +969,11 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
      last argument; a Hash literal in that place stays positional */
   const pm_node_t *kr = ps->keyword_rest;
   int fwd = kr && PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE);
+  if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) &&
+              !((const pm_rest_parameter_node_t *)ps->rest)->name) ||
+      (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE) &&
+       !((const pm_keyword_rest_parameter_node_t *)kr)->name))
+    f->anon_params = 1;
   int haskw = ps->keywords.size || fwd || (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE));
   if (kr && PM_NODE_TYPE_P(kr, PM_NO_KEYWORDS_PARAMETER_NODE) && kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
       argv[argc - 1].v.p == kwp && !kept)   /* a flagged Hash of a splat stays positional */
@@ -1072,7 +997,7 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     *fx_local(f, (const pm_node_t *)p, p->name, 0) = v;
   }
   if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
-    sp_PolyArray *a = sp_PolyArray_new();
+    sp_PolyArray *a = sp_PolyArray_new_fit(argc - npost - ai);
     SP_GC_ROOT(a);
     /* a ruby2_keywords method takes the keywords of the call as a flagged Hash at the end */
     int flagkw = r2k && kwp && !npost && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
@@ -3168,6 +3093,7 @@ static int fx_sig_state(int no) {
 
 static void *fx_sig_watch_body(void *arg) {
   (void)arg;
+  sp_thread_tables_release();
   for (;;) {
     char b;
     ssize_t n = read(fx_sig_watch_pipe[0], &b, 1);
@@ -3726,7 +3652,7 @@ static sp_RbVal fx_super_missing(sp_RbVal self, const char *name, int argc, sp_R
 /* Whether CRuby has a builtin method of name for a super in f. */
 static int fx_super_has(const FxFrame *f, const char *name) {
   const FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
-  return fx_super_has_builtin(sk ? fx_meta_of((FxClass *)sk) : fx_lookup_class(f->self), f->method, f->entry, f->gen, name);
+  return fx_super_has_builtin(sk ? fx_meta_find(sk) : fx_lookup_class(f->self), f->method, f->entry, f->gen, name);
 }
 
 /* super, and super with no arguments, which passes the parameters. Both
@@ -3820,7 +3746,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
      those of Class or Module */
   FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
   const FxEntry *at = NULL;
-  FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
+  FxMethod *s = fx_find_super(sk ? fx_meta_find(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
   if (s) return fx_invoke_at(s, at, f->self, argc, argv, blk);
   /* an undef at the entry at: no method after it answers, a builtin one
      neither */
@@ -4771,41 +4697,46 @@ static sp_RbVal fx_new_string_like(const char *src, const uint8_t *p, size_t len
    keeps it for the life of the process, as the loader keeps the tree of
    each source. */
 typedef struct {
-  uint64_t hash;
-  size_t len;
-  uint8_t *bytes;
-  sp_RbVal str;
+  const char *bytes;   /* those of the String, which is frozen; NULL marks a free slot */
+  uint32_t hash, len;
 } FxLit;
 static struct {
   FxLit *v;
   size_t n, cap;   /* cap is 0 or a power of 2 */
+  size_t n_old;    /* how many the last collection marked (fx_lit_mark) */
 } fx_lits;
 
-static uint64_t fx_lit_hash(const uint8_t *p, size_t len) {
+static uint32_t fx_lit_hash(const uint8_t *p, size_t len) {
   uint64_t h = 1469598103934665603ULL;   /* FNV-1a */
   for (size_t i = 0; i < len; i++) h = (h ^ p[i]) * 1099511628211ULL;
-  return h;
+  return (uint32_t)(h ^ h >> 32);
 }
 
-static FxLit *fx_lit_slot(FxLit *v, size_t cap, uint64_t h, const uint8_t *p, size_t len) {
+static FxLit *fx_lit_slot(FxLit *v, size_t cap, uint32_t h, const uint8_t *p, size_t len) {
   for (size_t i = (size_t)h & (cap - 1);; i = (i + 1) & (cap - 1)) {
     FxLit *e = &v[i];
     if (!e->bytes || (e->hash == h && e->len == len && memcmp(e->bytes, p, len) == 0)) return e;
   }
 }
 
+/* The String of an entry: its bytes tell their owner. */
+static inline sp_RbVal fx_lit_str(const FxLit *e) {
+  return sp_box_obj(sp_String_new_shared(e->bytes), SP_BUILTIN_STRBUF);
+}
+
 static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
-  uint64_t h = fx_lit_hash(p, len);
+  uint32_t h = fx_lit_hash(p, len);
   if (fx_lits.cap) {
     const FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
-    if (e->bytes) return e->str;
+    if (e->bytes) return fx_lit_str(e);
   }
   if ((fx_lits.n + 1) * 2 > fx_lits.cap) {
     size_t cap = fx_lits.cap ? fx_lits.cap * 2 : 256;
     FxLit *v = calloc(cap, sizeof *v);
+    if (!v) sp_oom_die();
     for (size_t i = 0; i < fx_lits.cap; i++) {
       const FxLit *o = &fx_lits.v[i];
-      if (o->bytes) *fx_lit_slot(v, cap, o->hash, o->bytes, o->len) = *o;
+      if (o->bytes) *fx_lit_slot(v, cap, o->hash, (const uint8_t *)o->bytes, o->len) = *o;
     }
     FxLit *old = fx_lits.v;
     fx_lits.v = v;
@@ -4817,12 +4748,10 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
   sp_RbVal str = sp_poly_neg_chk(fx_new_string(p, len));
   FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
   e->hash = h;
-  e->len = len;
-  e->bytes = malloc(len + 1);   /* never NULL for len 0: it marks a used slot */
-  if (len) memcpy(e->bytes, p, len);
-  e->str = str;
+  e->len = (uint32_t)len;
+  e->bytes = sp_rbval_string_bytes(str);
   fx_lits.n++;
-  return str;
+  return fx_lit_str(e);
 }
 
 /* Whether the literal n is a BINARY String: a high \x escape in a US-ASCII
@@ -4830,7 +4759,7 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
 static int fx_lit_binary(const pm_node_t *n) {
   if (!fx_other_encodings || PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_UTF8_ENCODING)) return 0;
   return PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_BINARY_ENCODING) ||
-         fx_source_of(n)->parser.encoding == PM_ENCODING_ASCII_8BIT_ENTRY;
+         fx_source_of(n)->encoding == PM_ENCODING_ASCII_8BIT_ENTRY;
 }
 
 static sp_RbVal fx_binary_literal(const pm_string_t *s) {
@@ -4842,10 +4771,13 @@ static sp_RbVal fx_binary_literal(const pm_string_t *s) {
   return sp_box_str_new(d);
 }
 
-/* The collector keeps the Strings of the table (fx_hook_mark). */
+/* The collector keeps the Strings of the table (fx_hook_mark). A program that
+   runs for a while adds none, and a minor collection then has nothing to do. */
 static void fx_lit_mark(void) {
+  if (sp_gc_minor_keeps_marked() && fx_lits.n == fx_lits.n_old) return;
   for (size_t i = 0; i < fx_lits.cap; i++)
-    if (fx_lits.v[i].bytes) sp_mark_rbval(fx_lits.v[i].str);
+    if (fx_lits.v[i].bytes) sp_mark_string(fx_lits.v[i].bytes);
+  fx_lits.n_old = fx_lits.n;
 }
 
 /* v is the String that String#-@ answers for its text, in the table of
@@ -4909,10 +4841,11 @@ static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts) {
   return acc;
 }
 
-/* An Array literal. `*x` spreads x (fx_spread), and a bare `*` the
-   anonymous rest of the method. */
+/* An Array literal, with room for its elements and no more. `*x` spreads x
+   (fx_spread), and a bare `*` the anonymous rest of the method. */
 static sp_RbVal fx_array(FxFrame *f, const pm_array_node_t *n) {
-  sp_PolyArray *a = sp_PolyArray_new();
+  const int splat = PM_NODE_FLAG_P(n, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT);
+  sp_PolyArray *a = splat ? sp_PolyArray_new() : sp_PolyArray_new_fit((sp_int)n->elements.size);
   SP_GC_ROOT(a);
   for (size_t i = 0; i < n->elements.size; i++) {
     const pm_node_t *e = n->elements.nodes[i];
@@ -6313,7 +6246,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     if (!m) return NULL;
     const FxEntry *at = NULL;
     FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
-    if (fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, mf->entry, mf->gen, &at)) return "super";
+    if (fx_find_super(sk ? fx_meta_find(sk) : fx_lookup_class(f->self), m, mf->entry, mf->gen, &at)) return "super";
     if (at) return NULL;   /* an undef */
     /* the builtin method of the first name of an alias, as the super does;
        a private one counts too */
@@ -6724,7 +6657,7 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   case PM_FLIP_FLOP_NODE:
     return fx_flip_flop(f, (const pm_flip_flop_node_t *)n);
   case PM_SOURCE_ENCODING_NODE:
-    return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->parser.encoding->name));
+    return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->encoding->name));
   case PM_SOURCE_FILE_NODE: {
     const pm_string_t *s = &((const pm_source_file_node_t *)n)->filepath;
     if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))
