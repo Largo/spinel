@@ -2075,7 +2075,7 @@ static SP_NOINLINE sp_RbVal jh_core_look(FxFrame *f, const FxInsn *in, sp_RbVal 
   uint64_t key = 0;
   unsigned k;
   if (s->b.miss < 16 && in->x <= 3 && (k = fx_kept_kind(v[0]))) {
-    key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)in->x << 36;
+    key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)in->x << 37;
     for (int i = 0; i < in->x; i++) key |= fx_kept_arg(v[1 + i]) << (40 + 8 * i);
   }
   if (!SP_LIKELY(!fx_tp_on && !L.nusing) || !fx_fast_call(v[0], sym, in->x, v + 1, &out))
@@ -2100,7 +2100,7 @@ static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s)
 #ifdef FX_FAST_VERIFY
   if (fx_fast_verifying) return jh_core_look(f, in, temps, s);
 #endif
-  if (SP_UNLIKELY(e->gen != fx_lookup_gen || fx_tp_on || L.nusing || fx_flagged_kw || fx_kept_kind(v[0]) != (e->key >> 32 & 15)))
+  if (SP_UNLIKELY(e->gen != fx_lookup_gen || fx_tp_on || L.nusing || fx_flagged_kw || fx_kept_kind(v[0]) != (e->key >> 32 & 31)))
     return jh_core_look(f, in, temps, s);
   for (int i = 0; i < in->x; i++) if (SP_UNLIKELY(fx_kept_arg(v[1 + i]) != (e->key >> (40 + 8 * i) & 0xff))) return jh_core_look(f, in, temps, s);
   if (e->how == FX_HOW_PLAIN) {
@@ -2155,7 +2155,7 @@ static int j_core(const FxInsn *in, sp_RbVal r, int t, const sp_RbVal *arg) {
   sp_RbVal argv[3];
   const unsigned k = fx_kept_kind(r);
   int ok = k && argc <= 3 && !fx_trace_shadow_on() && j_kept_value(r, t, &w) && !w.single;
-  uint64_t key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)argc << 36;
+  uint64_t key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)argc << 37;
   for (int i = 0; ok && i < argc; i++) {
     const int s = js(op + 4 * (1 + i));
     argv[i] = arg ? *arg : j_now(op + 4 * (1 + i));

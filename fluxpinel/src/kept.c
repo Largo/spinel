@@ -14,9 +14,10 @@
    program, of a subclass of a builtin class, a value with a singleton class and
    $LOAD_PATH are of none. */
 enum { FX_VK_NONE, FX_VK_INT, FX_VK_FLT, FX_VK_SYM, FX_VK_NIL, FX_VK_TRUE, FX_VK_FALSE, FX_VK_STR, FX_VK_ARY, FX_VK_HASH,
-       FX_VK_RANGE, FX_VK_TIME, FX_VK_REGEX, FX_VK_MATCH, FX_VK_BIG, FX_VK_COUNT };   /* (4 bits of a key) */
+       FX_VK_RANGE, FX_VK_TIME, FX_VK_REGEX, FX_VK_MATCH, FX_VK_BIG, FX_VK_FILE, FX_VK_IO, FX_VK_COUNT };   /* (5 bits of a key) */
 static const char *const fx_vk_class[FX_VK_COUNT] = { NULL, "Integer", "Float", "Symbol", "NilClass", "TrueClass", "FalseClass",
-                                                      "String", "Array", "Hash", "Range", "Time", "Regexp", "MatchData", "Integer" };
+                                                      "String", "Array", "Hash", "Range", "Time", "Regexp", "MatchData", "Integer",
+                                                      "File", "IO" };
 
 /* A builtin method of its own. For a call that it does not take it answers FX_V_STAGE, before it changes anything: the
    stage that has the method takes the call then, with an entry in the backtrace. */
@@ -37,7 +38,7 @@ enum {
 /* The stages of fx_builtin_call_2 for the kinds above, in its order. FX_SG_ITER is fx_iter for a Range, a Time and a
    Regexp; the stages from FX_SG_UPTO to FX_SG_PATTERN are its parts for a value of a core kind (fx_core_kind).
    FX_SG_NONE is a call that the whole chain has to take. */
-enum { FX_SG_SINGLETON, FX_SG_EVAL, FX_SG_RANGE, FX_SG_HASH, FX_SG_ARRAY_HASH, FX_SG_ARRAY, FX_SG_RE, FX_SG_STRING, FX_SG_TIME,
+enum { FX_SG_SINGLETON, FX_SG_EVAL, FX_SG_RANGE, FX_SG_HASH, FX_SG_ARRAY_HASH, FX_SG_ARRAY, FX_SG_RE, FX_SG_STRING, FX_SG_IO, FX_SG_TIME,
        FX_SG_COMPLEX, FX_SG_TO_C, FX_SG_ITER, FX_SG_UPTO, FX_SG_TAP, FX_SG_INJECT, FX_SG_STEP, FX_SG_COLLECT, FX_SG_SEQ,
        FX_SG_INT, FX_SG_STR, FX_SG_PATTERN, FX_SG_CORE, FX_SG_HELPER, FX_SG_COUNT, FX_SG_ROW = FX_SG_COUNT, FX_SG_PRELUDE,
        FX_SG_OBJECT, FX_SG_NEW, FX_SG_NONE };
@@ -65,6 +66,7 @@ static int fx_stage_run(int at, sp_RbVal r, const char *name, int argc, sp_RbVal
   case FX_SG_EVAL: return fx_eval_block(r, name, argc, argv, blk, out);
   case FX_SG_RANGE: return !blk && fx_range_core(r, name, argc, argv, out);
   case FX_SG_TIME: return !blk && fx_time_core(r, name, argc, argv, out);
+  case FX_SG_IO: return fx_io_console(r, name, argc, argv, blk, out) || (!blk && fx_io_core(r, name, argc, argv, out));
   case FX_SG_ITER: return fx_iter(r, name, argc, argv, blk, out);
   case FX_SG_HASH: return fx_hash_core(r, name, argc, argv, blk, out);
   case FX_SG_ARRAY_HASH: return !blk && fx_array_hash(r, name, argc, out);
@@ -99,6 +101,8 @@ static unsigned fx_stage_mask(const char *name, unsigned k) {
     [FX_SG_STEP] = FX_ST_fx_iter_core, [FX_SG_COLLECT] = FX_ST_fx_iter_core, [FX_SG_SEQ] = FX_ST_fx_iter_core,
     [FX_SG_INT] = FX_ST_fx_iter_core, [FX_SG_STR] = FX_ST_fx_iter_core, [FX_SG_PATTERN] = FX_ST_fx_iter_core,
     [FX_SG_CORE] = FX_ST_fx_core, [FX_SG_HELPER] = FX_ST_fx_poly_helper };
+  if (k >= FX_VK_FILE)   /* (the chain asks them all) */
+    return ((1u << FX_SG_COUNT) - 1) & ~((1u << (FX_SG_PATTERN + 1)) - (1u << FX_SG_UPTO)) & ~(1u << FX_SG_RANGE | 1u << FX_SG_TIME);
   const unsigned stages = fx_name_info(name)->stages;
   unsigned m = 0;
   for (int i = 0; i < FX_SG_COUNT; i++)
@@ -836,6 +840,13 @@ static inline unsigned fx_kept_kind(sp_RbVal r) {
     break;
   case SP_BUILTIN_REGEX: k = FX_VK_REGEX; break;
   case SP_BUILTIN_MATCHDATA: k = FX_VK_MATCH; break;
+  case SP_BUILTIN_IO: {
+    const sp_File *f = (const sp_File *)r.v.p;
+    /* (a socket, a File::Stat, whose mode is a word, and the streams of a program with an IO.popen have ways of their own) */
+    if (f->is_sock || (f->mode && (f->mode[0] == 's' || f->mode[0] == 'l')) || L.popens.tag != SP_TAG_NIL) return FX_VK_NONE;
+    k = f->is_file ? FX_VK_FILE : FX_VK_IO;
+    break;
+  }
   default: return FX_VK_NONE;
   }
   if (r.v.p == fx_lp.key || fx_builtin_sub(r)) return FX_VK_NONE;
@@ -872,6 +883,16 @@ static uint16_t fx_kept_row(const char *name) {
   return i;
 }
 
+/* The methods of a stream that fx_kept_call knows: those that no state of the stream or of the program sends another way. */
+static int fx_kept_io_name(const char *name) {
+  static const char *const names[] = { "gets", "each_line", "each", "puts", "write", "print", "<<", "read", "eof?", "eof", "getc", "getbyte",
+                                       "readline", "putc", "flush", "close", "closed?", "fileno", "sync", "sync=", "pos", "tell",
+                                       "seek", "rewind", "lineno", "size", "path", "tty?", "isatty", "each_char", "each_byte", NULL };
+  int i = 0;
+  while (names[i] && strcmp(names[i], name)) i++;
+  return names[i] != NULL;
+}
+
 /* Whether the program has a hook of dup or clone for the class k, which fx_builtin_call_k runs. */
 static int fx_copy_hooked(const FxClass *k, const char *name) {
   const sp_sym own = sp_sym_intern(name[0] == 'd' ? "initialize_dup" : "initialize_clone"), copy = sp_sym_intern("initialize_copy");
@@ -889,6 +910,10 @@ static SP_NOINLINE FxKept fx_kept_make(uint64_t key, unsigned k, sp_RbVal r, sp_
   if (m && m->owner != L.object && !fx_builtin_shadows(r, m, name)) return e;
   /* (the methods of Enumerable go by the each of the program) */
   if (k == FX_VK_HASH && fx_hash_each_hooked(r)) return e;
+  if (k >= FX_VK_FILE) {
+    if (!fx_kept_io_name(name) || strcmp(sp_poly_class_name(r), fx_vk_class[k])) return e;
+    for (int i = 0; i < argc; i++) if (fx_is_hash(argv[i])) return e;   /* (which can be keywords) */
+  }
   /* the arguments that are an object of the program, or an instance of a subclass. A key of a Hash and the argument of
      equal? are not converted: they are as any other there. */
   int object = 0, sub = 0, last = 0;
@@ -1038,7 +1063,7 @@ static inline int fx_kept_stage(const FxKept *e, unsigned k SP_UNUSED, sp_RbVal 
    function of its key can take. */
 static SP_NOINLINE int fx_kept_entry(FxKept e, int fn, sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const FxBlock *blk,
                                        int walker, sp_RbVal *out) {
-  const unsigned k = e.key >> 32 & 15;
+  const unsigned k = e.key >> 32 & 31;
   const char *name = sp_sym_to_s(s);
   int d = -1, yes = FX_V_STAGE;
   if (SP_UNLIKELY(e.how == FX_HOW_SHADOW)) {
@@ -1084,7 +1109,7 @@ static int fx_kept_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const Fx
 #ifdef FX_FAST_VERIFY
   if (fx_fast_verifying) return 0;
 #endif
-  uint64_t key = (uint64_t)(uint32_t)s | (uint64_t)k << 32 | (uint64_t)argc << 36 | (uint64_t)(blk != NULL) << 38;
+  uint64_t key = (uint64_t)(uint32_t)s | (uint64_t)k << 32 | (uint64_t)argc << 37 | (uint64_t)(blk != NULL) << 39;
   for (int i = 0; i < argc; i++) key |= fx_kept_arg(argv[i]) << (40 + 8 * i);
   const size_t h = fx_kept_slot(key);
   const FxKept *at = &fx_kept[h];
