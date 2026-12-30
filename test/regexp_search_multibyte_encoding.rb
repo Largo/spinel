@@ -84,3 +84,7 @@ t("grep") { ["b", sj, "\x83\x62".dup.force_encoding("Shift_JIS")].grep(/b/).size
 long = ("\x83\x62b\x82\xA0" * 200).dup.force_encoding("Shift_JIS")
 t("long") { [long.gsub(/b/, "").size, long.scan(/./).size, long.gsub(/b/) { "" }.bytesize, long.rindex(/b/), long.split(/b/).size, long.index(/b/, 300)] }
 t("written") { x = sj.dup; r = [x.index(/b/)]; x.insert(0, "b"); r << x.index(/b/); x.setbyte(0, 97); r << x.index(/b/); r }
+
+# the clusters of such a String are its characters, boxed or not
+one = "\x83b".dup.force_encoding("Shift_JIS")
+p one.grapheme_clusters.size, one.each_grapheme_cluster.to_a.size, [one, 1][0].grapheme_clusters.map(&:bytes)

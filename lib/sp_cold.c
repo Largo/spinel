@@ -3387,12 +3387,11 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (!s) sp_nil_recv("grapheme_clusters");
-  int bin = sp_str_is_binary(s);
+  if (sp_str_is_binary(s)) return sp_str_chars_poly(s);   /* (as sp_str_gclusters: only Unicode text has others) */
   size_t bl = sp_str_gcluster_end(s, sp_str_byte_len(s));
   for (size_t at = 0; at < bl; ) {
     size_t n = sp_str_gcluster_width(s, bl, at);
-    sp_String *g = bin ? sp_String_name_like(sp_String_from_cbinstr(s + at, n), s) : sp_String_new_inline_len(s + at, n);
-    sp_PolyArray_push(a, sp_box_obj(g, SP_BUILTIN_STRBUF));
+    sp_PolyArray_push(a, sp_box_obj(sp_String_new_inline_len(s + at, n), SP_BUILTIN_STRBUF));
     at += n;
   }
   return a;
