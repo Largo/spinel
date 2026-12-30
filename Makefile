@@ -1195,6 +1195,17 @@ rt-san-check: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $
 	  RT_SAN_SKIP="$(filter-out $(TESTS) $(PKG_TESTS),$(wildcard test/*.rb packages/*/test/*.rb))" \
 	  tools/rt_san_check.sh $(RT_SAN_FILES)
 
+# tools/opseq_probe.rb with its `asan` mode: the generated histories of an
+# Array, a Hash or a String on the runtime rt-san-check builds, the slab
+# allocator off. OPSEQ_ARGS are the probe's own options; RUBY names the ruby
+# that runs it and answers its cases (4.0, as for the other probes). A probe
+# to run by hand, not a gate leg.
+.PHONY: opseq-probe-san
+opseq-probe-san: $(SPINEL) $(SP_RT_SAN_LIB) $(RT_SAN_PKG_OBJS)
+	@RT_SAN_LIB="$(SP_RT_SAN_LIB)" RT_SAN_PKG_OBJS="$(RT_SAN_PKG_OBJS)" \
+	  RT_SAN_CC="$(CC)" RT_SAN_CFLAGS="$(RT_SAN_CFLAGS)" RT_SAN_LDFLAGS="$(LDFLAGS) $(GC_FLAGS)" \
+	  $(or $(RUBY),ruby) tools/opseq_probe.rb --modes $(or $(OPSEQ_MODES),asan) $(OPSEQ_ARGS)
+
 # The .rb files directly in the directories $(1), as tools/corpus.sh lists
 # them. /dev/null keeps a grep that xargs runs on no file from reading its
 # stdin.
