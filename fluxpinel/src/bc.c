@@ -494,10 +494,10 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
   case PM_FORWARDING_SUPER_NODE: {
     /* the parameters of the def, when each has a slot of its own (fx_super_values) */
     const FxMethod *m = b->f->method;
-    const pm_parameters_node_t *ps = m && m->kind == FX_M_DEF ? m->def->parameters : NULL;
-    if (((const pm_forwarding_super_node_t *)n)->block || b->kind != FX_BC_DEF || !m || m->kind != FX_M_DEF || &m->def->locals != b->f->names)
+    const pm_def_node_t *def = m && m->kind == FX_M_DEF ? fx_def_node(m->def) : NULL;
+    if (((const pm_forwarding_super_node_t *)n)->block || b->kind != FX_BC_DEF || !def || &def->locals != b->f->names)
       return bc_eval(b, n, dst);
-    const FxShape *sh = ps ? fx_shape_of(ps, &m->def->locals) : NULL;
+    const FxShape *sh = def->parameters ? fx_shape_of(def->parameters, &def->locals) : NULL;
     const int argc = sh ? (int)(sh->npre + sh->nopt + sh->npost) : 0, nkw = sh ? (int)sh->nkw : 0, base = b->nt;
     int flat = !sh || (!sh->any && sh->kwrest == FX_NO_SLOT && argc + nkw <= 32 && nkw <= FX_KW_MAX);
     for (int i = 0; flat && i < argc + nkw; i++) flat = sh->p[i].slot != FX_NO_SLOT;
@@ -822,9 +822,10 @@ static SP_INLINE const FxCode *fx_bc_ready(const pm_node_t *body, const pm_const
    the caller. */
 static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_RbVal self, int argc, const sp_RbVal *argv) {
   const unsigned gen = fx_methods_gen;
-  const pm_def_node_t *def = m->def;
+  const pm_def_node_t *def = (const pm_def_node_t *)m->def->tree;
   SP_GC_SAVE();
-  fx_poll();
+  /* (while another thread runs, no frame says that the def is in use, so it can go: fx_defs_rest) */
+  if (SP_UNLIKELY(fx_poll())) return fx_invoke_def_late(m, self, argc, (sp_RbVal *)argv, gen);
   const int nl = (int)def->locals.size + 3, total = nl + k->ntemps;
   sp_RbVal buf[total + 1], *slots = &buf[1];
   sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));
@@ -849,9 +850,12 @@ static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_
 
 /* The bytecode of the body of m, when fx_bc_invoke can take the call. */
 static inline const FxCode *fx_bc_of_method(const FxMethod *m, int argc) {
-  const pm_def_node_t *d = m->def;
-  if (m->plain_params != 1 || m->matches != 1 || m->gvar_gen != fx_gvar_alias_gen || (d->base.flags & FX_DEF_DROPPED) || !d->body ||
-      (size_t)argc != (d->parameters ? d->parameters->requireds.size : 0) || !PM_NODE_TYPE_P(d->body, PM_STATEMENTS_NODE) || !fx_bc_on) return NULL;
+  if (m->plain_params != 1) return NULL;   /* (else it is no def) */
+  const FxDef *r = m->def;
+  if (r->matches != 1 || r->gvar_gen != (fx_gvar_alias_gen & FX_GVAR_GEN_MASK) || (r->tree & FX_DEF_RESTS)) return NULL;
+  const pm_def_node_t *d = (const pm_def_node_t *)r->tree;
+  if (!d->body || (size_t)argc != (d->parameters ? d->parameters->requireds.size : 0) ||
+      !PM_NODE_TYPE_P(d->body, PM_STATEMENTS_NODE) || !fx_bc_on) return NULL;
   return fx_side(d->body)->bc.code;
 }
 
@@ -943,10 +947,11 @@ static FxKwArgs fx_bc_super_kw(const FxFrame *f, const pm_node_t *n, int nkw, co
   if (PM_NODE_TYPE_P(n, PM_SUPER_NODE)) {
     const pm_node_list_t *a = &((const pm_super_node_t *)n)->arguments->arguments;
     ka.lit = (const pm_keyword_hash_node_t *)a->nodes[a->size - 1];
-    ka.rec = &fx_side(a->nodes[a->size - 1])->kw;
+    ka.rec = fx_kw_rec(a->nodes[a->size - 1]);
   } else {
-    ka.params = fx_shape_kw(fx_shape_of(f->method->def->parameters, &f->method->def->locals));
-    ka.rec = &fx_side(n)->kw;
+    const pm_def_node_t *def = fx_def_node(f->method->def);
+    ka.params = fx_shape_kw(fx_shape_of(def->parameters, &def->locals));
+    ka.rec = fx_kw_rec(n);
   }
   return ka;
 }
@@ -1188,14 +1193,24 @@ static sp_RbVal fx_run_body(FxFrame *f, const pm_node_t *n, int kind) {
   return fx_bc_body(f, k);
 }
 
-/* The node n, a loop or statements, goes with its file (fx_ran_drop). */
-static void fx_bc_free(const pm_node_t *n) {
-  FxSide *chunk = L.side[n->node_id >> FX_SIDE_BITS];
-  FxCode *k = chunk ? chunk[n->node_id & (FX_SIDE_CHUNK - 1)].bc.code : NULL;
-  if (!k) return;
-  free(k->consts);
-  free(k);
-  chunk[n->node_id & (FX_SIDE_CHUNK - 1)].bc.code = NULL;
+/* Whether the node n, a loop or statements, has machine code, which holds the places of its nodes */
+static bool fx_bc_jitted(const pm_node_t *n) {
+  const FxCode *k = fx_side(n)->bc.code;
+  return k && k->jit;
+}
+
+/* The node n goes: a loop or statements, or parameters (fx_ran_drop, fx_defs_rest). */
+static void fx_code_free(const pm_node_t *n) {
+  if (PM_NODE_TYPE_P(n, PM_PARAMETERS_NODE)) {
+    free(fx_side(n)->shape);
+    fx_side(n)->shape = NULL;
+    return;
+  }
+  FxSide *s = fx_side(n);
+  if (!s->bc.code) return;
+  free(s->bc.code->consts);
+  free(s->bc.code);
+  s->bc.code = NULL;
 }
 
 /* The statements of a begin. */

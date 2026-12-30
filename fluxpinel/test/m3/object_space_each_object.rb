@@ -38,3 +38,17 @@ p ObjectSpace.respond_to?(:each_object)
 rescue TypeError, ArgumentError => e
   puts "#{e.class}: #{e.message}"
 end
+
+# the singleton class of a class is in the list when the class has class methods
+class Plain; end
+class Own; def self.x = 1; end
+class Below < Own; end
+class Hidden; private_class_method :new; end
+module Fn; def self.z = 1; end
+Late = Class.new
+Late.define_singleton_method(:q) { 1 }
+Pair = Struct.new(:a)
+Point = Data.define(:x)
+have = ObjectSpace.each_object(Class).to_a.map(&:inspect)
+p [Own, Below, Hidden, Fn, Late, Pair, Point].map { |c| have.include?("#<Class:#{c}>") }
+p ObjectSpace.each_object(Module).select { |c| c.instance_methods(false).include?(:x) }.map(&:inspect).sort
