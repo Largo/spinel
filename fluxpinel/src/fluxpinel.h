@@ -316,6 +316,18 @@ static inline sp_RbVal *fx_iv_ref(const FxObject *o, uint32_t slot) {
   if (!o->more || slot - o->cap >= fx_iv_more(o)->cap) return NULL;
   return fx_more_iv(fx_iv_more(o)) + (slot - o->cap);
 }
+/* For compiled code: how many bytes after o, an object of the program, a slot
+   lies, or -1 when it does not lie in the object. The number of a slot is the
+   same for all instances of a class id, for good (FxClass.ivars only grows),
+   and the bytes follow from that number alone. But two instances can differ in
+   cap: so code for one slot compares the class id of the box and then slot
+   with o->cap, again after each call, since a write of another ivar can take
+   one from cap (fx_iv_grow). It reads fx_ivar_gone as nil. It can write over
+   an ivar that is there, past sp_gc_is_frozen and sp_gc_wb, and leaves the
+   first write of one to fx_ivar_set_c, which counts it in len. */
+static inline int fx_iv_offset(const FxObject *o, uint32_t slot) {
+  return slot < o->cap ? (int)(sizeof *o + sizeof(sp_RbVal) * slot) : -1;
+}
 /* What a slot holds: fx_ivar_gone for no ivar. */
 static inline sp_RbVal fx_iv_at(const FxObject *o, uint32_t slot) {
   const sp_RbVal *p = fx_iv_ref(o, slot);

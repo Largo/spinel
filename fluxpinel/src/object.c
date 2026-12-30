@@ -3316,15 +3316,68 @@ static void fx_obj_fin(void *p) {
    so one instance with very many does not make each later one as large. */
 #define FX_IV_FIT_MAX 37
 
-/* The slots of the first instance of c: the members of a Struct, or what the
-   instances of the superclass use, whose initialize writes them. The object
-   that holds the ivars of a class value is the only one of its class. */
+/* id joins the n of names, which has FX_IV_FIT_MAX, unless it is there. */
+static int fx_iv_name(sp_sym *names, int n, pm_constant_id_t id) {
+  const sp_sym name = fx_sym(id);
+  for (int i = 0; i < n; i++)
+    if (names[i] == name) return n;
+  if (n < FX_IV_FIT_MAX) names[n++] = name;
+  return n;
+}
+
+/* The ivars that each call of def writes, as far as the outermost statements
+   of its body say, join the n of names. *super is 1 when one of them is a super. */
+static int fx_iv_writes(const pm_def_node_t *def, sp_sym *names, int n, int *super) {
+  const pm_node_t *b = def->body;
+  if (b && PM_NODE_TYPE_P(b, PM_BEGIN_NODE)) b = (const pm_node_t *)((const pm_begin_node_t *)b)->statements;
+  if (!b || !PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) return n;
+  const pm_node_list_t *l = &((const pm_statements_node_t *)b)->body;
+  for (size_t i = 0; i < l->size; i++) {
+    const pm_node_t *e = l->nodes[i];
+    if (PM_NODE_TYPE_P(e, PM_SUPER_NODE) || PM_NODE_TYPE_P(e, PM_FORWARDING_SUPER_NODE)) *super = 1;
+    if (PM_NODE_TYPE_P(e, PM_MULTI_WRITE_NODE)) {
+      const pm_node_list_t *t = &((const pm_multi_write_node_t *)e)->lefts;
+      for (size_t j = 0; j < t->size; j++)
+        if (PM_NODE_TYPE_P(t->nodes[j], PM_INSTANCE_VARIABLE_TARGET_NODE))
+          n = fx_iv_name(names, n, ((const pm_instance_variable_target_node_t *)t->nodes[j])->name);
+    }
+    /* (@a = @b = 1) */
+    while (PM_NODE_TYPE_P(e, PM_INSTANCE_VARIABLE_WRITE_NODE)) {
+      const pm_instance_variable_write_node_t *w = (const pm_instance_variable_write_node_t *)e;
+      n = fx_iv_name(names, n, w->name);
+      e = w->value;
+    }
+  }
+  return n;
+}
+
+/* The slots of the first instance of c: the members of a Struct, or the ivars
+   that its initialize writes, and at least what the instances of the superclass
+   use. The object that holds the ivars of a class value is the only one of its
+   class. */
 static SP_NOINLINE uint32_t fx_iv_fit(FxClass *c) {
   int n = 0;
   if (c == L.object) n = 1;
   else if (fx_record_of(c)) n = fx_record_of(c)->nmembers;
   else if (!c->singleton) {
-    for (const FxClass *s = c->super; s && s != L.object && !n; s = s->super) n = s->iv_fit;
+    static sp_sym init = -1;
+    if (init < 0) init = sp_sym_intern("initialize");
+    sp_sym names[FX_IV_FIT_MAX];
+    const FxMethod *last = NULL;
+    for (const FxClass *s = c; s && s != L.object; s = s->super) {
+      const FxMethod *m = fx_find_method(s, init);
+      if (m && m == last) continue;
+      if (!m || m->kind != FX_M_DEF) break;
+      int super = 0;
+      n = fx_iv_writes(m->def, names, n, &super);
+      if (!super) break;
+      last = m;
+    }
+    for (const FxClass *s = c->super; s && s != L.object; s = s->super) {
+      if (!s->iv_fit) continue;
+      if (n < s->iv_fit) n = s->iv_fit;
+      break;
+    }
   }
   if (!n) n = 3;
   return c->iv_fit = (uint8_t)(n > FX_IV_FIT_MAX ? FX_IV_FIT_MAX : n);
@@ -4197,6 +4250,13 @@ static void fx_ivar_learn(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
    program, which is no native object. */
 #define FX_IC_HIT(self, ic) ((self).tag == SP_TAG_OBJ && (self).cls_id == (ic)->cls_id && (self).cls_id >= FX_CLS_BASE && (self).v.p)
 
+/* (the misses stand apart, so that a hit saves no registers) */
+static SP_NOINLINE sp_RbVal fx_ivar_get_missed(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
+  sp_RbVal v = fx_ivar_get(self, name);
+  fx_ivar_learn(self, name, ic);
+  return v;
+}
+
 static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
   /* an ivar of a class value: that of its hidden object, whose class id is as good for ic */
   if (self.tag == SP_TAG_CLASS && self.cls_id >= FX_CLS_BASE && self.cls_id < FX_CLS_BASE + L.nclasses) {
@@ -4204,24 +4264,27 @@ static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
     if (self.tag == SP_TAG_NIL) return self;
   }
   if (FX_IC_HIT(self, ic)) {
-    const FxObject *o = (const FxObject *)self.v.p;
-    sp_RbVal v = fx_iv_at(o, (uint32_t)ic->slot);
-    return fx_ivar_gone(v) ? sp_box_nil() : v;
+    const sp_RbVal *p = fx_iv_ref((const FxObject *)self.v.p, (uint32_t)ic->slot);
+    return p && !fx_ivar_gone(*p) ? *p : sp_box_nil();
   }
-  sp_RbVal v = fx_ivar_get(self, name);
+  return fx_ivar_get_missed(self, name, ic);
+}
+
+static SP_NOINLINE void fx_ivar_set_missed(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
+  SP_GC_ROOT_RBVAL(self);
+  fx_ivar_set(self, name, v);
   fx_ivar_learn(self, name, ic);
-  return v;
 }
 
 static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
   if (FX_IC_HIT(self, ic)) {
     FxObject *o = (FxObject *)self.v.p;
     const uint32_t slot = (uint32_t)ic->slot;
-    if (SP_LIKELY(slot < o->cap && !sp_gc_is_frozen(o))) {
-      sp_RbVal *p = fx_iv(o) + slot;
+    sp_RbVal *p = fx_iv_ref(o, slot);
+    if (SP_LIKELY(p && !sp_gc_is_frozen(o))) {
       /* a new ivar after the others needs no more than its slot (fx_iv_put) */
       const int more = fx_ivar_gone(*p);
-      if (!more || (slot >= o->len && !o->more)) {
+      if (!more || (slot >= o->len && (!o->more || !fx_iv_more(o)->nord))) {
         sp_gc_wb(o);
         if (more) o->len = slot + 1;
         *p = v;
@@ -4229,9 +4292,7 @@ static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *i
       }
     }
   }
-  SP_GC_ROOT_RBVAL(self);
-  fx_ivar_set(self, name, v);
-  fx_ivar_learn(self, name, ic);
+  fx_ivar_set_missed(self, name, v, ic);
 }
 
 /* ---- the runtime hooks ----

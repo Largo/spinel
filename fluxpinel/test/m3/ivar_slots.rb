@@ -156,3 +156,60 @@ r = Array.new(4) do |k|
   end
 end
 p r.map(&:value)
+
+# one site that reads and writes an ivar near the object and far from it,
+# with objects that lack it, are frozen, or got theirs in another order
+class Site
+  attr_accessor :far
+  def set(v) = @far = v
+  def get = @far
+  def add = @far += 1
+  def fill(n) = n.times { |i| instance_variable_set(:"@p#{i}", i) }
+end
+sites = [0, 2, 3, 12, 50].map { |n| Site.new.tap { |o| o.fill(n) } }
+2.times { p sites.map(&:get) }
+sites.each_with_index { |o, i| o.set(i) if i != 1 }
+sites.each { |o| 3.times { o.add } if o.get }
+p sites.map(&:get), sites.map(&:far), sites.map { |o| o.instance_variables.last }
+sites.each { |o| o.remove_instance_variable(:@far) if o.get }
+p sites.map(&:get)
+sites.last.set("again")
+sites.last.fill(51)
+p sites.last.instance_variables.last(3)
+sites.last.freeze
+begin
+  sites.last.set(1)
+rescue FrozenError => e
+  puts e.class
+end
+p sites.last.get
+
+# the first instances of classes whose initialize says how many ivars there are, or says it wrong
+class First
+  def initialize(a, b)
+    @a, @b = [b, a].reverse
+    @c = @d = @e = a
+    @a = b
+    return if a == 0
+    @f = 6
+  end
+end
+class Second < First
+  def initialize(*)
+    super
+    @g = 7
+    @late = 8 if @f
+  rescue ArgumentError
+    @h = 9
+  end
+end
+class Third < Second; def initialize = @only = 1; end
+class Fourth < First; end
+[First.new(0, 1), First.new(1, 2), Second.new(1), Second.new(1, 2), Third.new, Fourth.new(1, 2)].each do |o|
+  puts o.inspect.sub(/0x\h+/, "0x")
+end
+class Many
+  eval "def initialize; #{(0...45).map { |i| "@m#{i} = #{i}" }.join("; ")}; end"
+  def sum = instance_variables.sum { |n| instance_variable_get(n) }
+end
+p Array.new(3) { Many.new.sum }, Many.new.instance_variables.size
