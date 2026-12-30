@@ -6367,6 +6367,13 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
     if (sp_poly_is_user_obj(b)) return sp_oint_nil();
     return sp_poly_spaceship(a, b);
   }
+  /* so does Time#<=> of a value that is no Time, and String#<=> of true, false, nil and an object of the
+     program's subclass of a builtin class */
+  if ((b.tag == SP_TAG_OBJ || b.tag == SP_TAG_BOOL || b.tag == SP_TAG_NIL) &&
+      (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME))) {
+    sp_bool asked; sp_oint r = sp_poly_str_invcmp(a, b, &asked);
+    if (asked) return r;
+  }
   if (a.tag == b.tag &&
       (a.tag == SP_TAG_NIL || (a.tag == SP_TAG_BOOL && a.v.b == b.v.b)))
     return sp_oint_of(0);
@@ -6478,11 +6485,12 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
 /* The Integer test can come ahead of SP_POLY_NIL_RECV and class ordering
    (in lib/sp_poly_ops.c): they match a nil or a Class receiver only. */
 /* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: a
-   String asks the <=> of a program object the other way (rb_invcmp), as its
-   own <=> does. Raises when that answers none either. */
+   String or a Time asks the <=> of a program object the other way
+   (rb_invcmp), as its own <=> does. Raises when that answers none either. */
 sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
 /* the same for a typed String receiver */
 sp_int sp_str_cmp_other(const char *s, sp_RbVal o);
+sp_oint sp_time_cmp_v(const sp_Time *a, sp_RbVal b);   /* Time#<=> of an operand that may be no Time */
 sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
 static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i < b.v.i; return sp_poly_lt_slow(a, b); }
 sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
@@ -11542,14 +11550,13 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_thread_run(sp_RbVal v) { (void)sp
 #endif
 sp_RbVal sp_poly_thread_status(sp_RbVal v);
 /* A typed Time compared against a boxed operand: a Time in the box
-   compares, anything else is Comparable's failure (#4465). */
-static SP_O0_INLINE int sp_polyv_time_cmp_arg(sp_Time a, sp_RbVal b) {
-  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_timev_cmp(a, *(sp_Time *)b.v.p);
-  sp_raise_cls("ArgumentError", sp_sprintf("comparison of Time with %s failed", sp_cmperr_desc(b)));
-  return 0;
-}
+   compares, an object of the program's is asked for its <=>, anything else
+   is Comparable's failure (#4465). */
 static int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) SP_UNUSED;
-static SP_O0_INLINE int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) { return sp_polyv_time_cmp_arg(*a, b); }
+static SP_O0_INLINE int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) {
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_timev_cmp(*a, *(sp_Time *)b.v.p);
+  return (int)sp_poly_cmp_other(sp_box_time((sp_Time *)a), b);
+}
 /* `join` on a boxed receiver in a program that spawns threads: a Thread is
    waited on and answers itself, as Thread#join does; anything else joins
    as an Array does, the string boxed. */

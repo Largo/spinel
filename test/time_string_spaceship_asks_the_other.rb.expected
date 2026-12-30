@@ -1,0 +1,58 @@
+time, object: -1
+time, less: 1
+time, equal: 0
+time, no answer: nil
+time, float: -1
+time, big: -1
+time, plain: nil
+time, table: -1
+time, list: 1
+time, always: 0
+time, number: nil
+time, string: nil
+time, nil: nil
+time <: true
+time >: false
+time < plain: ArgumentError: comparison of Time with Plain failed
+time == 0: true
+time == 1: false
+time between: true
+string, table: -1
+string, list: 1
+string, plain: nil
+string, number: nil
+string > table: false
+time 0: -1
+boxed time 0: -1
+string 0: -1
+boxed string 0: -1
+time 1: nil
+boxed time 1: nil
+string 1: nil
+boxed string 1: nil
+time 2: nil
+boxed time 2: nil
+string 2: nil
+boxed string 2: nil
+time 3: -1
+boxed time 3: -1
+string 3: -1
+boxed string 3: -1
+time 4: 1
+boxed time 4: 1
+string 4: 1
+boxed string 4: 1
+time 5: nil
+boxed time 5: nil
+string 5: nil
+boxed string 5: nil
+time 6: nil
+boxed time 6: nil
+string 6: nil
+boxed string 6: nil
+send: -1
+method: -1
+arrays: -1
+-1
+1
+0

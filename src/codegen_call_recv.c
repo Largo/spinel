@@ -14273,20 +14273,14 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       emit_expr(c, argv[0], b);
       buf_printf(b, "; sp_time_cmp(_t%d, _t%d) %s 0; })", tt, tu, name);
     }
-    /* a poly operand (a `Time | nil` local past its nil guard, #4465) is
-       checked at run time: a Time compares, anything else raises as below */
-    else if (is_cmp_op(name) && argc == 1 &&
-             (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).untyped ||
-              comp_ty_is_timesub(c, repr_as_ty(c, argv[0])))) {
+    /* any other operand (a `Time | nil` local past its nil guard, #4465) is
+       checked at run time: a Time compares, an object of the program's by its
+       <=>, and anything else raises CRuby's Comparable ArgumentError (its <=>
+       returned nil) */
+    else if (is_cmp_op(name) && argc == 1) {
       int tt = ++g_tmp, tu = ++g_tmp;
       buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; sp_RbVal _t%d = ", tt, r, tu); emit_boxed(c, argv[0], b);
       buf_printf(b, "; sp_poly_time_cmp_arg(_t%d, _t%d) %s 0; })", tt, tu, name);
-    }
-    /* a relational comparison against a non-Time operand: CRuby's Comparable
-       raises ArgumentError (its <=> returned nil). Evaluate the operand first. */
-    else if (is_cmp_op(name) && argc == 1) {
-      buf_printf(b, "({ (void)(%s); (void)(", r); emit_expr_for_effect(c, argv[0], b);
-      buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"comparison of Time with an incompatible value failed\"); 0; })");
     }
     else if (sp_streq(name, "<=>") && argc == 1 && repr_as_ty(c, argv[0]) == TY_TIME) {
       int tt = ++g_tmp, tu = ++g_tmp;
@@ -14294,17 +14288,10 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       emit_expr(c, argv[0], b);
       buf_printf(b, "; (sp_int)sp_time_cmp(_t%d, _t%d); })", tt, tu);
     }
-    /* Time <=> non-Time is nil (poly). A poly operand is checked at runtime. */
+    /* Time <=> non-Time is nil (poly), unless the operand's own <=> answers.
+       A poly operand is checked at runtime. */
     else if (sp_streq(name, "<=>") && argc == 1) {
-      Repr a0tr = repr_of(c, argv[0]);
-      TyKind a0t = a0tr.as_ty;
-      if (a0tr.kind == RK_BOXED || a0t == TY_UNKNOWN || comp_ty_is_timesub(c, a0t)) {
-        int tt = ++g_tmp, tu = ++g_tmp;
-        buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; sp_RbVal _t%d = ", tt, r, tu); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME) ? "
-                      "sp_box_int(sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p)) : sp_box_nil(); })",
-                   tu, tu, tt, tu);
-      }
+      if (time_operand_compares(c, argv[0])) emit_time_spaceship(c, r, argv[0], b);
       else { buf_printf(b, "((void)(%s), (void)(", r); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), sp_box_nil())"); }
     }
     else done = 0;

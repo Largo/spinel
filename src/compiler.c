@@ -4713,6 +4713,22 @@ int comp_timesub_copy_name(Compiler *c, const char *n) {
          !comp_time_reopen_defines(c, n);
 }
 
+/* Whether a String's ordering `n` asks its operand's own <=>, the other way round (rb_invcmp): an instance of the
+   program's subclass of a builtin that is no String, where the class or a descendant defines <=> or the == that
+   Object's <=> asks. Such an operand stays the instance. */
+static int arysub_answers_string_cmp(Compiler *c, int id, const char *n) {
+  if (!sp_streq(n, "<=>") && !is_cmp_op(n) && !sp_streq(n, "between?")) return 0;
+  int an; const int *av = nt_call_args(c->nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    TyKind at = comp_ntype(c, av[i]);
+    if (comp_ty_ary_root(c, at) < 0 || comp_ary_is_str(c, ty_object_class(at))) continue;
+    for (int k = 0; k < c->nclasses; k++)
+      if (is_descendant(c, k, ty_object_class(at)) &&
+          (comp_method_in_chain(c, k, "<=>", NULL) >= 0 || comp_method_in_chain(c, k, "==", NULL) >= 0)) return 1;
+  }
+  return 0;
+}
+
 /* Whether the arguments of call `id`, on a receiver of type rt (-1: none),
    are read as Arrays, so an Array subclass instance among them is its Array
    (#7449): the methods of an Array receiver that compare, combine or copy
@@ -4725,6 +4741,7 @@ int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt, const char *n) {
   if (nt_ref(nt, id, "receiver") < 0)
     return sp_streq(n, "puts") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
   int emb = ty_is_hash(rt) ? 1 : (ty_is_string(rt)) ? 2 : 0;
+  if (emb == 2 && arysub_answers_string_cmp(c, id, n)) return 0;
   return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1, n);
 }
 

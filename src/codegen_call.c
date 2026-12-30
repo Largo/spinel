@@ -9927,6 +9927,13 @@ static int program_timesub_defines_eq(Compiler *c, int id) {
   }
   return 0;
 }
+/* Whether the Time _t<t> == the boxed _t<u>: a Time by its instant, and an object of the program's by its own <=>
+   (Comparable#== over Time#<=>), which sp_poly_eq asks */
+static void emit_time_equal(int t, int u, Buf *b) {
+  buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME %s sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p) == 0",
+             u, u, g_cgp.has_user_binop ? "?" : "&&", t, u);
+  if (g_cgp.has_user_binop) buf_printf(b, " : sp_poly_eq(sp_box_time(_t%d), _t%d)", t, u);
+}
 /* `a != b` on a Time-typed receiver when a Time subclass of the program
    defines ==: box both sides (receiver first) and negate the == that the
    boxed value's class answers (sp_poly_eq_value). */
@@ -10896,13 +10903,13 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; sp_time_cmp(_t%d, _t%d) %s 0; })", tt, tu, eq ? "==" : "!=");
       return 1;
     }
-    if (a0r.kind == RK_BOXED || a0 == TY_UNKNOWN || comp_ty_is_timesub(c, a0)) {
+    if (time_operand_compares(c, argv[0])) {
       int tt = ++g_tmp, tu = ++g_tmp;
       buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
       buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; %s(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME && "
-                    "sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p) == 0); })",
-                 eq ? "" : "!", tu, tu, tt, tu);
+      buf_printf(b, "; %s(", eq ? "" : "!");
+      emit_time_equal(tt, tu, b);
+      buf_puts(b, "); })");
       return 1;
     }
     emit_voided_effects(c, recv, argv[0], eq ? 0 : 1, b);
@@ -24462,10 +24469,15 @@ static int emit_timesub_compare(Compiler *c, int id, Buf *b) {
   /* (a `&.` on nil is nil whatever the method) */
   int boxed = repr_of(c, id).kind == RK_BOXED, safe = nt_safe_nav(nt, id) && boxed;
   if (safe) buf_printf(b, "!_t%d ? sp_box_nil() : ", t);
-  if (!cmp)
-    buf_printf(b, "%s((sp_bool)%s(_t%d ? _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME && "
-                  "sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p) == 0 : sp_poly_nil_p(_t%d))); })",
-               boxed ? "sp_box_bool" : "", ne ? "!" : "", t, u, u, t, u, u);
+  if (!cmp) {
+    buf_printf(b, "%s((sp_bool)%s(_t%d ? ", boxed ? "sp_box_bool" : "", ne ? "!" : "", t);
+    emit_time_equal(t, u, b);
+    buf_printf(b, " : sp_poly_nil_p(_t%d))); })", u);
+  }
+  /* (an operand that is no Time may answer by its own <=>) */
+  else if (g_cgp.has_user_binop)
+    buf_printf(b, "%s(_t%d ? sp_time_cmp_v(_t%d, _t%d) : sp_poly_nil_p(_t%d) ? sp_oint_of(0) : sp_oint_nil()); })",
+               boxed ? "sp_box_oint" : "", t, t, u, u);
   else {
     const char *some = boxed ? "sp_box_int" : "sp_oint_of";
     buf_printf(b, "_t%d && _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME ? "

@@ -5696,13 +5696,14 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
   }
   /* a Time asks the <=> of a program object, 0 for equal (Comparable#== over Time#<=>); one that asks the Time
      back is not equal */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && sp_poly_is_user_obj(b)) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && b.tag == SP_TAG_OBJ && b.v.p &&
+      b.cls_id != SP_BUILTIN_TIME && sp_poly_is_user_obj(sp_poly_bsub_obj(b))) {
     if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return FALSE;
     int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
-    sp_RbVal _u = sp_box_nil();
-    if (!sp_poly_user_cmp("<=>", b, a, &_u)) _u = sp_box_nil();
+    sp_bool asked;
+    sp_oint _r = sp_poly_str_invcmp(a, b, &asked);
     sp_poly_recur_pop(mark);
-    return _u.tag == SP_TAG_INT && _u.v.i == 0;
+    return !_r.nil && _r.v == 0;
   }
   /* (and to a rescued exception, whose class has an == of the program's) */
   { sp_RbVal _u; if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_EXCEPTION && sp_poly_tower_p(a) && sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
@@ -9874,8 +9875,7 @@ sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   sp_bool ok;
   if (has_lo && has_hi) {
     sp_int lh = sp_poly_cmp(lo, hi, &ok);
-    if (!ok)
-      sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(lo), sp_poly_cmp_err_repr(hi)));
+    if (!ok) lh = sp_poly_cmp_other(lo, hi);
     /* CRuby raises only for a STRICT ordering violation: `5.clamp(5, 5)`
        answers 5, not an ArgumentError (equal bounds are a valid, empty
        range). The old wording ("less than or equal to") implied the
@@ -9886,14 +9886,12 @@ sp_RbVal sp_num_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   }
   if (has_lo) {
     sp_int vl = sp_poly_cmp(v, lo, &ok);
-    if (!ok)
-      sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(v), sp_poly_cmp_err_repr(lo)));
+    if (!ok) vl = sp_poly_cmp_other(v, lo);
     if (vl < 0) return lo;
   }
   if (has_hi) {
     sp_int vh = sp_poly_cmp(v, hi, &ok);
-    if (!ok)
-      sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(v), sp_poly_cmp_err_repr(hi)));
+    if (!ok) vh = sp_poly_cmp_other(v, hi);
     if (vh > 0) return hi;
   }
   return v;
@@ -9905,10 +9903,10 @@ sp_bool sp_poly_between(sp_RbVal v, sp_RbVal lo, sp_RbVal hi) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(lo); SP_GC_ROOT_RBVAL(hi);
   sp_bool ok;
   sp_int c = sp_poly_cmp(v, lo, &ok);
-  if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(v), sp_poly_cmp_err_repr(lo)));
+  if (!ok) c = sp_poly_cmp_other(v, lo);
   if (c < 0) return 0;
   c = sp_poly_cmp(v, hi, &ok);
-  if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(v), sp_poly_cmp_err_repr(hi)));
+  if (!ok) c = sp_poly_cmp_other(v, hi);
   return c <= 0;
 }
 
@@ -16757,15 +16755,28 @@ sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
   if (r.nil) return r;
   return sp_oint_of(r.v > 0 ? -1 : r.v < 0 ? 1 : 0);
 }
+/* Whether a's <=> is one that asks b's: a String or a Time beside a program object, one of the program's subclass of a
+   builtin class, true, false or nil */
+static int sp_poly_invcmp_p(sp_RbVal a, sp_RbVal b) {
+  return (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME)) &&
+         (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL || sp_poly_is_user_obj(sp_poly_bsub_obj(b)));
+}
 sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  if (sp_poly_is_user_obj(b) && sp_rbval_is_string(a)) {
+  if (sp_poly_invcmp_p(a, b)) {
     sp_bool asked;
     sp_oint r = sp_poly_str_invcmp(a, b, &asked);
     if (asked && !r.nil) return r.v;
   }
   sp_poly_cmp_fail(a, b);
   return 0;
+}
+/* Time#<=> of an operand that may be no Time */
+sp_oint sp_time_cmp_v(const sp_Time *a, sp_RbVal b) {
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_oint_of(sp_time_cmp(a, (sp_Time *)b.v.p));
+  sp_RbVal v = sp_box_time((sp_Time *)a);
+  sp_bool asked;
+  return sp_poly_invcmp_p(v, b) ? sp_poly_str_invcmp(v, b, &asked) : sp_oint_nil();
 }
 sp_int sp_str_cmp_other(const char *s, sp_RbVal o) {
   SP_GC_ROOT_RBVAL(o);
@@ -24865,12 +24876,9 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
       if (!o.nil) { *ok = TRUE; r = o.v; }
     }
   }
-  /* String#<=> and Time#<=> against a program object, or one of the program's subclass of a builtin class, call that
-     object's <=> (rb_invcmp), and a String's true's, false's or nil's too */
-  if (!*ok && !sp_poly_bsub_ran &&
-      ((sp_rbval_is_string(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL)) ||
-       ((sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME)) &&
-        sp_poly_is_user_obj(sp_poly_bsub_obj(b))))) {
+  /* String#<=> and Time#<=> against a program object, one of the program's subclass of a builtin class, true, false or
+     nil call that object's <=> (rb_invcmp) */
+  if (!*ok && !sp_poly_bsub_ran && sp_poly_invcmp_p(a, b)) {
     sp_bool asked;
     sp_oint o = sp_poly_str_invcmp(a, b, &asked);
     if (asked && !o.nil) { *ok = TRUE; r = o.v; }

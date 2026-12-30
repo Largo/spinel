@@ -3802,6 +3802,8 @@ int emit_op_array_block_index(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_each_index(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b);
+int time_operand_compares(Compiler *c, int arg);
+void emit_time_spaceship(Compiler *c, const char *recv, int arg, Buf *b);
 int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_prepend(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_index_v(Compiler *c, const BopCtx *x, Buf *b);
