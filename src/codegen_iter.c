@@ -4123,7 +4123,9 @@ CgLoopPollState g_loop_poll;
    a counter carried from one pass to the next went to the stack and came
    straight back. Either place is a point between two statements. */
 void emit_loop_latch_poll(Buf *b, const char *end) {
-  if (g_cg.loop.sig_latch)
+  /* (a `next` with a slot for its value leaves the block of map, select, ... written inside the loop's body, and the
+     value sits in that slot, which nothing roots: a collection of the poll freed it) */
+  if (g_cg.loop.sig_latch && !g_cg.loop.next_var)
     buf_printf(b, "%s%s%s;%s%s", hc_iter_poll_mark(g_loop_poll.poll_nest, 0), sig_poll_stmt(), hc_mark(),
                hc_iter_poll_mark(g_loop_poll.poll_nest, 1), end);
 }
