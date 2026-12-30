@@ -18172,6 +18172,7 @@ static int ivar_write_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl)
   if (!nm || !name_is_plain_setter(nm) || !(base = setter_base(nm))) return 0;
   return ivar_attr_call_slots(c, v, sc, base, CT_WRITER, ivn, sl);
 }
+static int no_program_method(Compiler *c, int v);
 /* The class whose ivar an instance_variable_get of a literal name reads (`o.instance_variable_get(:@v)`), on a receiver
    of one class. */
 static int ivar_get_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
@@ -18185,7 +18186,7 @@ static int ivar_get_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
   TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
   int cls = r < 0 ? (sc->is_cmethod ? -1 : sc->class_id) : ty_is_object(rt) ? ty_object_class(rt) : -1;
   int ix = lit && cls >= 0 ? comp_ivar_index(&c->classes[cls], lit) : -1;
-  if (ix < 0) return 0;
+  if (ix < 0 || !no_program_method(c, v)) return 0;
   *ivn = c->classes[cls].ivars[ix];
   sl->one = cls;
   return sl->n = 1;
@@ -19924,7 +19925,6 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth);
 static int widen_level_sources(Compiler *c, int v, TyKind elem, int depth, int level);
 static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int level);
-static int no_program_method(Compiler *c, int v);
 static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth);
 
 /* The named parameters of the literal blocks and the proc and lambda
