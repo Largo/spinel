@@ -215,7 +215,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (FX_IS("empty?")) { *out = sp_box_bool(sp_poly_length(r) == 0); return 1; }
     if (FX_IS("count")) { *out = sp_box_int(sp_poly_length(r)); return 1; }
     /* each and each_with_index with no block: an Enumerator */
-    if (FX_IS("each")) { *out = sp_box_obj(sp_Enumerator_new_from(r), SP_BUILTIN_ENUMERATOR); return 1; }
+    if (FX_IS("each")) { *out = sp_box_obj(sp_enum_ary_each(r, FALSE), SP_BUILTIN_ENUMERATOR); return 1; }
     if (FX_IS("each_with_index")) { *out = sp_box_obj(sp_Enumerator_new_ewi(r, 0), SP_BUILTIN_ENUMERATOR); return 1; }
     /* a mutator with no block: an Enumerator of the call, whose block
        (`a.sort_by!.with_index { }`) changes the receiver */
@@ -226,10 +226,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       fx_recv_size_attach((sp_Enumerator *)out->v.p);
       return 1;
     }
-    if (FX_IS("reverse_each")) {
-      *out = sp_box_obj(sp_Enumerator_new_from_items(sp_poly_to_poly_array(sp_poly_reverse(r))), SP_BUILTIN_ENUMERATOR);
-      return 1;
-    }
+    if (FX_IS("reverse_each")) { *out = sp_box_obj(sp_enum_ary_each(r, TRUE), SP_BUILTIN_ENUMERATOR); return 1; }
     /* any?, all?, none? and one? with no block: the truthy elements */
     if (FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?")) {
       sp_int n = 0, len = sp_poly_length(r);
