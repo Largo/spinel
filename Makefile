@@ -1080,6 +1080,15 @@ SP_RT_MT_LIB = lib/libspinel_rt_mt.a
 MT_DEF = -DSP_THREADS -ftls-model=initial-exec
 $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_LIB),build/mt,$$(COPT),$$(MT_DEF),,$$(PLATFORM_MT_OBJ)))
 
+# The same for a host of C extensions, for `make pgo` of fluxpinel. That gives
+# its flags in COPT, others for each of its two builds, so every run compiles
+# the objects again.
+FX_PGO_LIB = build/fx-pgo/libspinel_cext_rt_mt.a
+$(eval $(call RT_VARIANT_RULES,$(FX_PGO_LIB),build/fx-pgo,$$(COPT),$$(MT_DEF) -DSP_CEXT -Iinclude,$(CEXT_EXTRA_MEMBERS),$$(PLATFORM_MT_OBJ)))
+.PHONY: fx-pgo-again
+fx-pgo-again:
+$(patsubst lib/regexp/%.c,build/fx-pgo/regexp/%.o,$(RE_SRC)) $(patsubst %,build/fx-pgo/%.o,$(RT_MEMBERS) $(CEXT_EXTRA_MEMBERS)): fx-pgo-again
+
 # ---- Runtime variants for --gc=none (-DSP_GC_NONE) ----
 # lib/sp_gc_none.c, in these archives only, defines the markers as nothing for
 # an object built with the collector that links them (a package's native object) (#10699).

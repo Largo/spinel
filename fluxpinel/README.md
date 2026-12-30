@@ -707,8 +707,21 @@ make test
 make optcarrot
 ```
 
+`make pgo` builds the binary again, laid out by a measured run: the C
+compiler puts together what ran often. It takes about six minutes. A Rails page
+then takes 5 to 15 % less time. The run is that of the benchmarks and the tests;
+your own program is a better one. Give it in `PGO_RUN`, as a command that
+starts `build/pgo/fluxpinel` and ends that process normally (`exit!` and a
+signal that kills it lose the counts):
+
+```sh
+make pgo
+make pgo PGO_RUN="$PWD/build/pgo/fluxpinel $HOME/app/load.rb"
+```
+
 `make install PREFIX=dir` builds for `dir` and puts the commands and their
-files there. The install does not read the checkout after that.
+files there. The install does not read the checkout after that. After a
+`make pgo`, `make install PREFIX=dir PGO=1` uses its counts.
 
 ```sh
 make install PREFIX=$HOME/.local/fluxpinel
