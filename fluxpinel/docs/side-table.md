@@ -78,8 +78,10 @@ structs, one for each node kind:
   mark of a block.
 - The 4 bytes before are the kind and the flags of the node. No record uses
   them.
-- Up to 16 bytes before the node are for a larger record: 16 for a call, 8
-  for an instance variable, a Regexp and a node with bytecode.
+- Up to 24 bytes before the node are for a larger record: 16 for a call, 8
+  for an instance variable, a global variable, a Regexp, the parameters of a
+  def or a block, and a node with bytecode, and 24 for the places of the
+  keywords of a call (`FxKwMap`), which no `FxSide` has (`fx_kw_rec`).
   `fx_side_room` gives the count of each kind, and the copy makes the room.
 
 So `fx_side(n)` is a fixed distance from the node, and needs no table and
@@ -136,7 +138,8 @@ a def can become source text once more (`fx_defs_rest`, `src/tree.c`):
   (`FX_BLOCK_KEPT`, `fx_names_held`), a NameError of the file, whose mark
   reads the statement, or a Regexp literal that ran, as the next run must
   answer the same object. A def, a class or an `END` in the body keeps it
-  too.
+  too, and so does machine code (`src/jit.c`), which holds the places of its
+  nodes.
 - Code that has the node of a def in a C variable, and no frame of it, must not
   let another thread run (`fx_poll`): two full collections could pass. Code
   that makes objects meanwhile names the def in `fx_def_in_use`.
