@@ -8016,6 +8016,27 @@ static int emit_hash_sum_seed(Compiler *c, int recv, int seed, TyKind rt, const 
   return 1;
 }
 
+/* `h.value?(nil)`, or of an Integer that can be nil, on an Integer-valued
+   Hash: its nil values are bits beside the numbers, which the search for a
+   number passes over, so a nil needle asks for them. */
+static void emit_hash_nil_value_query(Compiler *c, int recv, int arg, TyKind rt,
+                                      const char *name, const char *hn, Buf *b) {
+  int opt = repr_of(c, arg).kind == RK_OPT;
+  buf_puts(b, "({ ");
+  int th = hold_operand(c, recv, rt, 0, ++g_tmp, operand_may_allocate(c, arg), " ", b), tn = ++g_tmp;
+  Buf pre = {0}, value = {0};
+  emit_split_pre(c, arg, opt ? emit_expr_oint : emit_expr_for_effect, &pre, &value);
+  buf_drain_to(&pre, b);
+  if (opt) buf_printf(b, "sp_oint _t%d = ", tn);
+  else buf_puts(b, "(void)(");
+  buf_puts(b, value.p && value.p[0] ? value.p : opt ? oint_nil(TY_INT) : "0");
+  buf_puts(b, opt ? "; " : "); ");
+  free(value.p);
+  if (!recv_never_nil(c, recv)) { nil_recv_check(name, th, b); buf_puts(b, " "); }
+  if (opt) buf_printf(b, "_t%d.nil ? sp_%sHash_has_nil_value(_t%d) : sp_%sHash_has_value(_t%d, _t%d.v); })", tn, hn, th, hn, th, tn);
+  else buf_printf(b, "sp_%sHash_has_nil_value(_t%d); })", hn, th);
+}
+
 static int emit_hash_value_query(Compiler *c, int id, int recv, int arg, TyKind rt,
                                  const char *name, const char *hn, Buf *b) {
   TyKind hv = ty_hash_val(rt);
@@ -8051,6 +8072,10 @@ static int emit_hash_value_query(Compiler *c, int id, int recv, int arg, TyKind 
                   " sp_RbVal _k, _v; sp_poly_hash_pair(_t%d, _t%d, &_k, &_v);"
                   " if (sp_poly_rb_equal(_v, _t%d)) { _t%d = 1; break; } } _t%d; })",
                ti, ti, th, ti, th, ti, ta, tr, tr);
+    return 1;
+  }
+  if (hv == TY_INT && (repr_of(c, arg).kind == RK_OPT || ty_is_nil_or_void(repr_of(c, arg).ty))) {
+    emit_hash_nil_value_query(c, recv, arg, rt, name, hn, b);
     return 1;
   }
   if (!poly && hash_value_kind_misses(c, arg, rt)) {
