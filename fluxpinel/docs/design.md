@@ -140,8 +140,8 @@ outside the table. Fluxpinel writes these methods by hand:
 - element access and operators (`[]`, `[]=`, `==`, `+`, `length`, `push`),
 - methods with a block (`each`, `map`, `select`, `inject`). The walker
   must call its own blocks, so these methods are walker-native anyway.
-  `src/prelude.rb` writes the rarer ones in Ruby (`each_index`, `fill`,
-  `combination`, `step`). A call takes the prelude only when no C method
+  `src/prelude.rb` writes the rarer ones in Ruby (`rindex`, `fill`,
+  `chunk`, `step`). A call takes the prelude only when no C method
   takes the block (`src/prelude.c`). The prelude does not reopen the
   builtin class, so the other calls keep their speed.
 - bang methods on String (`sub!`, `upcase!`). They change the receiver
@@ -316,7 +316,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
 - **Heap frames.** A Proc can outlive the scope of its block, and every
   Proc comes from `fx_block_proc`. There the home frame moves to the
   heap (`FxEnv`), as an env of mruby does:
-  - The env takes a copy of the frame and of its slots.
+  - The env takes a copy of the frame and of its slots. The slots of `it`
+    and of the anonymous parameters stay out where they hold nothing.
   - The frame on the C stack runs on with the slots of the env. Thus the
     scope and the Proc see one set of variables.
   - The parent frames move too, since a block reads their locals.
@@ -350,15 +351,20 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   handler runs, so each frame stack keeps a record per depth on the heap
   (`FxTrace`): the statement or call under evaluation, the method or
   block, and the kind of frame. A landing (`FX_TRY_LANDED`) reads the
-  records of the unwound frames before it cuts them, and puts the lines
-  (`file:line:in 'A#m'`) on the exception, unless it has them already.
+  records of the unwound frames before it cuts them, and puts a copy
+  (`FxBtFrames`) on the exception, unless it has a backtrace already. The
+  copy names a place in the source and not a node, because the statements
+  of a file go when they have run. The lines (`file:line:in 'A#m'`) are
+  made of it at the first read (`fx_exc_backtrace`, and
+  `sp_exc_frames_fn` for the runtime): most exceptions are rescued and
+  nobody asks for their lines.
   A frozen exception gets no lines, as in the code that spinel emits:
   the runtime raises a frozen exception that has a backtrace as a copy.
   `Kernel#caller` reads the same records, and `Kernel#caller_locations`
   makes a `Thread::Backtrace::Location` of each (`src/location.c`, an
   instance of a native class, as a Binding is), which holds the path,
   the line, the label and the base label of its line.
-  `Exception#backtrace_locations` is nil: a landing keeps the lines only.
+  `Exception#backtrace_locations` makes the same of the copy.
   A builtin method that the walker calls has a record too, with no frame
   (`fx_bt_builtin_enter`): the backtrace has `Array#each` and
   `Kernel#Integer` where CRuby has them, named by the class or module
@@ -537,8 +543,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   names a local, a method or a constant by an id in the constant pool of
   its parser, so all the parsers share one pool (`L.pool`). The pool only
   grows, and an id stays valid.
-- **File of a node.** A source keeps its bytes, and a node points into
-  them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
+- **File of a node.** A source keeps the addresses of its bytes, and a node
+  points into them. Thus Fluxpinel finds the file of a node by the address.
+  The bytes of a file that ran are packed (`src/text.c`,
+  [side-table.md](side-table.md), section 2.3). `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
   unsupported node read it.
 - **Paths.** `require_relative` resolves from the real path of the file of
@@ -2070,11 +2078,25 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a method that the program gives to Class, Module or Object. A `super`
   in a class method goes along all the entries, and stops at Class or
   Module when the builtin class has the method.
-- **Object.** A `FxObject` is `{ cls_id, sp_PolyArray *iv }` on the spinel
-  heap, allocated with `sp_gc_alloc` and a scan function. It starts with
-  the class id, as an AOT object does. An instance of Object (`main`,
-  `Object.new`) carries an alias id in the Fluxpinel range, so that the runtime
-  sees a user object.
+- **Object.** A `FxObject` on the spinel heap starts with the class id, as
+  an AOT object does. An instance of Object (`main`, `Object.new`) carries
+  an alias id in the Fluxpinel range, so that the runtime sees a user object.
+- **Slots of the ivars.** They stand right after the object, 16 bytes each,
+  so an object of three ivars is one block of 96 bytes. The class knows how
+  many slots its instances use (`FxClass.iv_fit`, `fx_iv_learn`): each of the
+  first eight instances can raise the number, and later only a size that one
+  in eight needs. The first instance gets a slot for each ivar that the
+  statements of `initialize` write (`fx_iv_fit` reads the tree of the method,
+  and that of the next one at a `super`), and no fewer than an instance of
+  the superclass; that of a Struct starts with the count of its members. An
+  object that needs more slots than it got has a second block for the rest
+  (`FxIvMore`), a payload that its finalizer frees. The address of that block
+  takes the place of the last slot after the object. The same block holds the
+  order of the writes when that is not the order of the slots
+  (`instance_variables` lists by it). All reads and writes go through
+  `fx_iv_ref` and `fx_iv_put`. The offset of a slot in the object follows
+  from its number, which is the same for all instances of the class
+  (`fx_iv_offset`).
 - **Hooks.** The runtime reaches a user object through function pointers.
   Fluxpinel sets `sp_obj_to_s_fn`, `sp_obj_inspect_fn`, `sp_obj_cls_name_fn`,
   `sp_class_is_module_fn`, `sp_user_binop_hook`, `sp_user_coerce_hook`,
@@ -2144,7 +2166,11 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   is marked once the object is (`FxWeak`, `sp_gc_weak_hook`). A value of
   the class, a Method and a stored backtrace keep the object. C code that
   names such a class for longer than a call calls `fx_singleton_pin`, or
-  `fx_singleton_mark_owner` from its scan function. The ivars of an
+  `fx_singleton_mark_owner` from its scan function (`fx_method_mark` for a
+  method, which can be in the table of another class than its owner). A
+  clone has copies of the methods and constants, with scopes of its own. A
+  def of another class or object in the body of `class << obj` reads its
+  constants there, so it keeps the class (`fx_scope_keep`). The ivars of an
   exception are in the same table. The runtime does not see the singleton class:
   `p obj` prints as the class does. The singleton class of a class M
   (`M.singleton_class`, `fx_meta_of`) is a marker class: a definition
@@ -2203,7 +2229,10 @@ code can hold any of the 12 forms. The walker reads all 12 forms.
 - **Hash.** A Hash literal makes an `sp_PolyPolyHash`. Its entries keep the
   insertion order. `Hash.new(v)` sets the default value. `Hash.new { }`
   sets a C default proc that calls the block, and the hash marks the
-  `FxProc` through `dproc_self` (`src/hash.c`).
+  `FxProc` through `dproc_self` (`src/hash.c`). A Hash that never held an
+  entry has no table. The first entry that is stored makes one of 4 slots,
+  and a table of up to 8 slots grows only when one slot is left. A literal
+  and a copy get the smallest table that holds their entries.
 - **Typed Hash.** A method that reads a typed Hash takes a poly copy
   (`sp_poly_as_poly_poly_hash`). `[]=` and `store` put a pair of the
   kinds of the Hash in place (`sp_poly_set_poly`), and a pair of another
@@ -2214,6 +2243,15 @@ code can hold any of the 12 forms. The walker reads all 12 forms.
   AOT code calls on a boxed Array (`sp_poly_sort`, `sp_poly_splice` and
   others). A mutator works on a poly array and writes the result back
   into a typed one (`sp_poly_arr_writeback`).
+- **Room of an Array.** An `sp_PolyArray` holds its first elements in the
+  object itself, and moves them to a payload when it outgrows it. An AOT
+  program gives each array room for eight. The interpreter sets
+  `sp_polyarr_fit`, and an array whose length is known when it is made has
+  room for exactly that many (`sp_PolyArray_new_fit`): a literal, a rest
+  parameter, the result of `map`, `dup` or `+`. `[]` gets room for one
+  element, since a big application keeps many empty lists; only the `[]`
+  that a method in bytecode gives to a local variable (`BC_LIST`) gets the
+  eight, since most methods fill it at once.
 - **String.** `src/string.c` does the same for String. A mutator reads
   the bytes, calls the C function of the typed String and writes the new
   bytes back into the handle (`sp_poly_str_become`). A bang method with a

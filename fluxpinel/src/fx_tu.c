@@ -72,8 +72,37 @@ static SP_NOINLINE SP_COLD void sp_dyn_syms_grow(void) {
   sp_dyn_cap = nc;
 }
 
-static void sp_mark_dyn_syms(void) {
-  for (int i = 0; i < sp_ndyn; i++) sp_mark_string(sp_dyn_syms[i]);
+/* The text of a new Symbol. It stays for good, so it is no String of the
+   collector, which took a hundred bytes for a name of sixteen and marked each
+   one in every cycle: the bytes stand one after the other in blocks, behind the
+   marker of static bytes. A name with a NUL in it has a header that says its
+   length. */
+static const char *fx_sym_text(const char *s, size_t n) {
+  static char *at;
+  static size_t room;
+  const size_t hdr = n && memchr(s, 0, n) ? sizeof(sp_str_hdr) : 0;
+  const size_t need = hdr + n + 2, pad = hdr ? -(uintptr_t)at & (_Alignof(sp_str_hdr) - 1) : 0;
+  char *p;
+  if (need >= 1024) {
+    p = (char *)malloc(need);
+  } else if (need + pad <= room) {
+    p = at + pad;
+    at += pad + need;
+    room -= pad + need;
+  } else {
+    enum { BLOCK = 32 * 1024 };
+    if ((p = (char *)malloc(BLOCK))) { at = p + need; room = BLOCK - need; }
+  }
+  if (!p) sp_raise_cls("NoMemoryError", "failed to grow the symbol table");
+  if (hdr) {
+    if (n > UINT32_MAX >> 3) sp_raise_cls("NoMemoryError", "failed to grow the symbol table");
+    *(sp_str_hdr *)(void *)p = (sp_str_hdr){ .size = (uint32_t)n + 1, .len = (uint32_t)n };
+    p += hdr;
+  }
+  *p++ = (char)(hdr ? SP_STR_MARKER_STATIC_HDR : SP_STR_MARKER_STATIC);
+  if (n) memcpy(p, s, n);
+  p[n] = 0;
+  return p;
 }
 
 static const char *sp_sym_to_s(sp_sym id) {
@@ -117,9 +146,7 @@ static sp_sym sp_sym_intern_n(const char *s, size_t n) {
     if (sp_str_byte_len(c) == n && (n == 0 || memcmp(c, s, n) == 0)) return (sp_sym)(e - 1);
   }
   if (sp_ndyn >= sp_dyn_cap) sp_dyn_syms_grow();
-  char *d = sp_str_alloc_nogc(n);
-  if (n) memcpy(d, s, n);
-  sp_dyn_syms[sp_ndyn] = d;
+  sp_dyn_syms[sp_ndyn] = fx_sym_text(s, n);
   sp_sym_index[i] = sp_ndyn + 1;
   return (sp_sym)sp_ndyn++;
 }
@@ -445,8 +472,8 @@ static void fx_lock_slice(void) {
               for (int i = 0; i < 20 && SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED) >= w; i++) sp_sleep(0.0001));
 }
 #endif
-static void fx_poll(void) {
-  if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) fx_safepoint();
+static SP_NOINLINE SP_COLD void fx_poll_run(void) {
+  if (SP_SAFEPOINT_POLL()) fx_safepoint();
 #ifdef SP_THREADS
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED))) fx_lock_slice();
 #endif
@@ -454,6 +481,18 @@ static void fx_poll(void) {
   /* a signal that came outside a wait of the runtime: the Proc of its trap
      runs here, and SIGINT or SIGTERM with no trap raises here (main.c) */
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) FX_UNLOCKED(sp_sig_run_pending());
+}
+
+static SP_INLINE int fx_poll_due(void) {
+  int due = SP_SAFEPOINT_POLL() | SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED) |
+            SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
+#ifdef SP_THREADS
+  due |= SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED);
+#endif
+  return due;
+}
+static SP_INLINE void fx_poll(void) {
+  if (SP_UNLIKELY(fx_poll_due())) fx_poll_run();
 }
 
 /* ---- init ---- */
@@ -469,7 +508,6 @@ static void fx_mark_globals(void) {
 #endif
 #ifndef FX_KERNEL
   sp_re_mark_globals();
-  sp_mark_dyn_syms();
 #endif
   /* The objects of a Marshal.load in progress are in a table of the
      reader, which only this call shows to the collector. The code that

@@ -625,8 +625,9 @@ _Static_assert(SP_STR_MARKER_FROZEN < SP_STR_MARKER_RETIRED && SP_STR_MARKER_FRO
 
 /* ---- Typed arrays ---- */
 #define SP_STRARR_INLINE 4
-/* The table an empty Hash ({}, Hash.new) and the buffer an empty Integer or
-   Float Array starts with, before its first growth. A power of two, at
+/* The table an empty typed Hash ({}, Hash.new; the general sp_PolyPolyHash
+   starts with none) and the buffer an empty Integer or Float Array starts
+   with, before its first growth. A power of two, at
    least 4 (the smallest table sp_hash_cap_for sizes). MCU presets set 4: an
    empty {} was ~490 B on a 32-bit part. */
 #ifndef SP_HASH_INIT_CAP
@@ -858,6 +859,8 @@ typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head
 typedef struct{sp_int ndead;sp_int ohead;sp_int*opos;sp_int opos_cap;uint64_t*odead;uint32_t*oslot;sp_int oslot_cap;sp_int wp;}sp_HOrd;
 #define SP_HWALK_MIN_CAP 4096
 #ifdef SP_THREADS
+/* the member of a Hash that holds it: the threaded build has none */
+#define SP_HORD_FIELD
 void sp_hord_shift_cursors(const void *owner, sp_int pos);
 /* Keep the order dense on deletion so concurrent readers never write to it. */
 #define SP_HDENSE(h) ((void)0)
@@ -877,6 +880,7 @@ void sp_hord_shift_cursors(const void *owner, sp_int pos);
 #define SP_HORD_TRIM(h) ((void)0)
 #define sp_hord_free(owner, t, cap) ((void)0)
 #else
+#define SP_HORD_FIELD sp_HOrd ho;
 void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap);
 void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap);
 void sp_hord_kill(void *owner, sp_HOrd *t, sp_int pos, sp_int olen, sp_int cap);
@@ -953,10 +957,10 @@ static inline sp_int sp_hord_walk_slot(void *owner, sp_HOrd *t, const char **key
    index: the head for the first, else the order without tombstones. */
 #define SP_HPOS(h, i) ((i) == 0 ? SP_HHEAD(h) : (SP_HDENSE(h), (i)))
 
-typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_StrIntHash;
-typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_StrStrHash;
-typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_IntStrHash;
-typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_IntIntHash;
+typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HORD_FIELD}sp_StrIntHash;
+typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;SP_HORD_FIELD}sp_StrStrHash;
+typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;SP_HORD_FIELD}sp_IntStrHash;
+typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HORD_FIELD}sp_IntIntHash;
 
 /* Signal table bound (0..64): shared by the trap state in the generated TU
    and the trap machinery in lib/sp_cold.c. */

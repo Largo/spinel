@@ -35,6 +35,7 @@
 
 typedef struct {
   FxObject o;
+  sp_RbVal iv[1];   /* its slots (fx_iv): the other ivars go to a second block */
   sp_cext_data d;
 } FxCextObject;
 
@@ -43,7 +44,10 @@ static void fx_cext_scan(void *p) {
   sp_cext_data_scan(&((FxCextObject *)p)->d);
 }
 
-static void fx_cext_fin(void *p) { sp_cext_data_finalize(&((FxCextObject *)p)->d); }
+static void fx_cext_fin(void *p) {
+  sp_cext_data_finalize(&((FxCextObject *)p)->d);
+  fx_obj_fin(p);
+}
 
 static sp_cext_data *fx_cext_data(sp_RbVal v) {
   if (!fx_is_fx_object(v)) return NULL;
@@ -59,9 +63,8 @@ static sp_RbVal fx_cext_data_new(sp_RbVal kv) {
       sp_raise_cls("NotImplementedError", sp_sprintf("a C pointer in an instance of a subclass of %s", s->name));
   k->cext = 1;
   FxCextObject *o = (FxCextObject *)sp_gc_alloc(sizeof *o, fx_cext_fin, fx_cext_scan);
-  o->o.cls_id = k->inst_id;
-  o->o.iv = NULL;
-  o->o.iv_order = NULL;
+  o->o = (FxObject){ .cls_id = k->inst_id, .cap = 1 };
+  o->iv[0] = fx_ivar_none();
   o->d = (sp_cext_data){ .cls_id = k->inst_id };
   return sp_box_obj(o, (int)k->inst_id);
 }
@@ -197,7 +200,7 @@ static const FxBlock *fx_cext_block(sp_Proc *p, FxBlock *b) {
 static sp_RbVal fx_cext_yield(sp_Proc *p, int argc, const sp_RbVal *argv) {
   sp_RbVal r;
   if (p->fn == (void *)fx_proc_fn) {
-    FX_HOOKED(r = fx_yield_x(&((FxProc *)p->cap)->b, argc, (sp_RbVal *)argv, 0));
+    FX_HOOKED(r = fx_yield(&((FxProc *)p->cap)->b, argc, (sp_RbVal *)argv));
     SP_GC_ROOT_RBVAL(r);
     fx_cext_check_jump();
     return r;
@@ -386,7 +389,7 @@ static void fx_cext_undef_method(VALUE owner, const char *name) {
   m->single = singleton != 0;
   fx_table_put(k, singleton, m);
   fx_undef_mark(sym);
-  if (fx_fast_name(sym)) fx_fast_dirty = 1;
+  if (fx_fast_name(sym)) fx_fast_stale();
 }
 
 static void fx_cext_const_set(VALUE owner, const char *name, VALUE value) {

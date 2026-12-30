@@ -22,7 +22,7 @@ static sp_oint fx_oint(sp_RbVal v) { return v.tag == SP_TAG_INT ? sp_oint_of(v.v
 
 /* The arguments as a new poly array. */
 static sp_PolyArray *fx_ary_args(int argc, sp_RbVal *argv) {
-  sp_PolyArray *a = sp_PolyArray_new();
+  sp_PolyArray *a = sp_PolyArray_new_fit(argc);
   SP_GC_ROOT(a);
   for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
   return a;
@@ -108,12 +108,13 @@ static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_poly_array(sp_PolyArray_dup(sp_poly_to_poly_array(from)));
     return 1;
   }
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  *out = sp_box_poly_array(a);
-  if (argc == 0) return 1;
+  if (argc == 0) { *out = sp_box_poly_array(sp_PolyArray_new_fit(0)); return 1; }
   sp_int n = sp_poly_arg_int_chk(argv[0]);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  /* (a block can stop before a huge size is reached) */
+  sp_PolyArray *a = n <= 1 << 20 ? sp_PolyArray_new_fit(n) : sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  *out = sp_box_poly_array(a);
   FX_LOOP(lp);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal v = argc == 2 ? argv[1] : sp_box_nil();
@@ -883,6 +884,7 @@ static void fx_array_init(void) {
   sp_obj_to_ary_fn = fx_hook_to_ary;
   sp_obj_has_to_ary_fn = fx_hook_has_to_ary;
   sp_obj_to_a_fn = fx_hook_to_a;
+  sp_exc_frames_fn = fx_hook_exc_frames;
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_class_user_to_str_fn = fx_hook_class_to_str;

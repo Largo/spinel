@@ -142,6 +142,24 @@ static int fx_rs_own_of(const char *cls, const char *mn) {
   return row && fx_rs_has(row->inst, row->feat_inst, mn);
 }
 
+/* What a name with no method of the program is for the object r: a miss (FX_CM_MISSING), or a function of Kernel that
+   no class or module below it has (FX_CM_KERNEL). FX_CM_OTHER stands for all the rest. */
+static SP_NOINLINE int fx_miss_kind(sp_RbVal r, sp_sym sym, const char *name) {
+  if (fx_undef_hides(r, sym) || fx_call_special(name) || !strncmp(name, "__fx", 4) || fx_main_like(r) || fx_is_native_obj(r) ||
+      fx_record_of(fx_class_of(r))) return FX_CM_OTHER;
+  if (!fx_is_a(r, L.object)) return fx_basic_only(r, name) && !fx_enumerable_name(name) ? FX_CM_MISSING : FX_CM_OTHER;
+  const int kernel = fx_kernel_private(name) && !fx_enumerable_name(name);
+  for (const FxEntry *e = fx_anc_first(fx_lookup_class(r)); e; e = fx_anc_next(e)) {
+    const FxClass *k = e->mod;
+    if (k->cls_id >= FX_CLS_BASE && !k->native) continue;
+    const FxRespondRow *row = fx_rs_row(k->name);
+    if (!row || (!k->is_module && k != L.object && strcmp(k->name, "BasicObject"))) return FX_CM_OTHER;
+    if (!(kernel && !strcmp(k->name, "Kernel")) &&
+        (fx_rs_in(row->inst, name) || fx_rs_in(row->feat_inst, name) || fx_rs_in(row->priv, name))) return FX_CM_OTHER;
+  }
+  return kernel ? FX_CM_KERNEL : fx_object_method_name(name) ? FX_CM_OTHER : FX_CM_MISSING;
+}
+
 /* Whether the specific feature that supplies a feat_inst method of cls is loaded. */
 static int fx_rs_feat_loaded(const char *cls, const char *mn) {
   if (!strcmp(cls, "IO")) return fx_console_loaded;
@@ -270,7 +288,7 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
     /* a builtin module that the class or module extends, or a superclass
        does: an entry of the singleton class, as fx_find_smethod walks */
     if (k->cls_id >= FX_CLS_BASE)
-      for (const FxEntry *e = fx_meta_of(k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e))
+      for (const FxEntry *e = fx_meta_find(k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e))
         if (!e->bare && fx_builtin_module_has(e->mod, sp_sym_intern(mn))) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);

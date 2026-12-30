@@ -112,12 +112,43 @@ chunks of the side table that have no other node. These stay:
 
 So a struct that lives longer than the call must not keep a node, unless
 it is a def or the block of a Proc. A place in the source is a pointer to
-its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as the text stays.
+its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as a text keeps its
+addresses. To read the bytes, call `fx_text_need` first (section 2.3).
 A cache by node goes into the side table and not into a table by address.
 The main script, a `load`, an `eval` and the prelude keep their trees.
 
 Discourse with its 48 plugins takes 660 MB after the boot. It took 805 MB
 when only the larger defs were dropped, and 1000 MB before that.
+
+### 2.3 The text of a source
+
+What a source has beside its tree is in `src/text.c`. The parser of prism is
+gone after the parse, with its comments and messages: `FxSource` keeps the
+few fields that are read later.
+
+- **The addresses.** A node has the address of its bytes. So the texts lie in
+  areas of address space of their own, each file on whole pages, and an
+  address is never used again. The start of an area has the source of each
+  page (`fx_source_at`).
+- **The bytes.** When a file has run, only its defs and the blocks that Procs
+  have can be parsed again, or be in the mark under an error. `fx_text_keep`
+  sets the other bytes to zero, but keeps whole lines. The rest goes into a
+  short form (`fx_text_pack`: LZ77, about a third), and the pages go back to
+  the system.
+- **A read.** `fx_text_need(s)` puts the bytes of `s` back in their place.
+  They stay there until the next call at least, and the 256 KB used last stay
+  longer. The bytes are those of the load: the file on the disk is not read
+  again.
+- **Sources with no file.** Evals share texts of 64 KB, which go when they
+  are full.
+- **Nothing else points into a text.** The names of the pool, and the strings
+  of the nodes that prism takes from the text (`PM_STRING_SHARED`), get bytes
+  of their own after each parse.
+- **The lines.** A line takes a byte, its length, and a mark for each 64
+  bytes bounds the search (`fx_line_count`).
+
+A build with `-DFX_TEXT_GUARD` finds a read with no `fx_text_need`
+([development.md](development.md)).
 
 ## 3. The records
 
@@ -125,9 +156,11 @@ when only the larger defs were dropped, and 1000 MB before that.
 
 - **The shape of the arguments.** The record keeps `fx_args_dynamic` and
   `fx_has_forwarding` of the arguments. The first run of the node sets
-  them, from the syntax. `FX_ARGS_DYN` takes the shape from the record.
-  The other callers of `FX_ARGS` (super and yield) still call
-  `fx_args_dynamic`.
+  them, from the syntax. A call with a fixed count evaluates its arguments
+  into a C array (`FX_ARGS`). One with a splat, `...` or a `**h` puts them
+  one by one on the C stack as well (`fx_gather`), and its keywords after
+  them with no Hash; only what has no room there, or is no plain Array or
+  Hash with Symbols, goes to an Array and a Hash.
 - **The method.** The record keeps the class id of the last receiver, the
   generation (`fx_lookup_gen`) and the `FxMethod*` (`fx_call_cached`):
   - The cache serves only an object of the program, as the receiver or as
@@ -165,11 +198,35 @@ when only the larger defs were dropped, and 1000 MB before that.
   method of the program that a String, an Array or nil answers with, such
   as `blank?`. A method of `Object` counts only when no builtin method of
   the class has the name (`fx_object_fallback_ok`).
-- **The methods of every object.** `fx_object_fast` answers `class`,
-  `itself`, `instance_of?`, `respond_to?`, `send` and their kin for an
-  object of the program whose class does not define them. The answers of
-  `respond_to?` are kept by (class, name), but not for a class with a
-  `respond_to_missing?`.
+- **The builtin methods of an object, a class and Kernel.** The table of
+  `src/direct.c` names the C function of such a method and the kinds of
+  receivers that it serves. When the class of the receiver has no method
+  and no undef of the name, the record keeps the row in the field of the
+  method (a `FxMethod` of the kind `FX_M_DIRECT`), and a hit calls the C
+  function with no look at the name. `fx_send_v` asks the table for a send,
+  a `&:sym` and a call from C. A function that finds a case it does not
+  know (a wrong count of arguments, an odd argument) answers 0 before it
+  changed anything, and the general path takes the call. The build with
+  `FX_FAST_VERIFY` compares the pure rows with the general path. An
+  exception, a Mutex, a Monitor and a Thread have rows too
+  (`fx_call_on_value`), under the class id of their class.
+- **`respond_to?`.** The answers are kept by (class, name), also the one
+  that a `respond_to_missing?` has the word (`fx_responds_kept`).
+- **`method_missing`.** When the general path had no answer for a name on an
+  object of the program and `respond_to?(name, true)` finds none, the class
+  and the name are kept (`fx_miss_keep`). The record of the node keeps no
+  method then: the next call finds the kept miss (`fx_miss_kept`) and calls
+  `method_missing` directly (`fx_miss_call`).
+
+- **A name with no method.** When the lookup finds none for an object of
+  the program, the second call that no arm answers asks what the name is
+  then (`fx_miss_kind`, `FxCallCache.miss`): a miss, which goes straight to
+  the `method_missing` of the class (`fx_call_missing`), or a function of
+  Kernel that no class or module below Kernel has, which skips the arms of
+  `fx_call_self` ahead of it (`fx_call_kernel`). Both come from the tables
+  of `respond_to?`. An object whose class is under a builtin one takes the
+  general path. The answer goes with the lookup, so `fx_lookup_gen` ends
+  it.
 
 ### 3.1.1 Local variables (`FxSide.local`)
 
@@ -178,6 +235,54 @@ when only the larger defs were dropped, and 1000 MB before that.
   The frame tells whether the record is right: the name at that index of
   its list of names. A node that runs under another list looks the name
   up again.
+
+### 3.1.2 Parameter lists and keywords (`FxSide.shape`, `FxSide.kw`)
+
+- The node of a parameter list keeps an `FxShape`: the counts, and for each
+  parameter the slot in the frame and the node of its default. The first
+  call that needs it makes it (`fx_shape_of`), so `fx_bind_list` binds by
+  index. A def with required parameters alone needs none.
+- The last argument of a call can be keywords alone (`m(1, a: 2, b: x)`,
+  `FxCallCache.kwf`). Then the call keeps the values apart
+  (`fx_call_kw`), and a def gets them in its slots with no Hash. The node
+  of the keywords keeps the places of its names in the list that it bound
+  last (`fx_kw_map`). The body of a `define_method`, the method of a `send`,
+  the block of a Proc that the call runs and that of a `yield` get them in
+  the same way (`fx_call_sent`, `fx_call_proc`, `fx_yield_kw`). When the list
+  does not take exactly these names, or for any other callee, the values
+  become a Hash (`fx_kw_box`) and the general path takes the call and raises
+  the errors. A default of a parameter, or another thread, can run the same
+  node with another callee before the values are in their slots, so
+  `fx_bind_flat` tests the record again.
+
+- The shape keeps whether the body of the def needs a Proc for its `&b`
+  (`fx_block_use`). A def that only calls it, passes it on as `&b` or tests
+  it gets none for a block literal (`fx_block_stays`): the slot holds the
+  mark `fx_own_block`, and the call node goes to the block of the frame.
+  Whatever else can read the slot puts the Proc there first: the copy of
+  the frame to the heap (`fx_frame_heap`), an eval, and a call of a method
+  that the program gives to Proc (`fx_block_param_real`). Each method that
+  gets the block with `&b` may need a Proc: `fx_block_proc` keeps the first
+  one with the block literal, so all of them see the same.
+- The node of a super uses the same records: `super(a, k: x)` keeps the
+  forms of its arguments in `FxSide.call` and the map with the node of the
+  keywords; a super with no arguments passes the parameters on one by one
+  and keeps the map in `FxSide.kw` of the super itself.
+
+### 3.1.3 Global variables (`FxSide.gvar`)
+
+- A read or a write of `$x` keeps the index of its slot in `L.globals`
+  (`fx_gvar_kept`), or -1 for a name that the interpreter answers itself,
+  such as `$stdout`. `fx_gvar_alias_gen` and the name of the slot tell
+  whether the record is right: an `alias $new $old` can move the slots.
+
+### 3.1.4 String literals (`FxSide.lit`)
+
+One text has one frozen String (`fx_frozen_literal`, `src/walk.c`), which a
+table finds by the bytes and keeps for the life of the process. The record
+of the literal keeps the String of the first run, so the later ones hash
+no text. A literal that is not frozen makes a new String at each run and
+keeps none.
 
 ### 3.2 Instance variables (`FxIvarCache`)
 
@@ -192,6 +297,8 @@ when only the larger defs were dropped, and 1000 MB before that.
 - A write through a hit still refuses a frozen object.
 - A miss takes the general path (`fx_ivar_get`, `fx_ivar_set`), and then
   keeps the slot.
+- A new object usually gets its variables in the order of the slots. A
+  write to the slot after its last one appends the value directly.
 
 ### 3.3 Fields that the records do not keep
 

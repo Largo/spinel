@@ -257,6 +257,56 @@ saved. A heap of small nodes marks more than that and keeps the room above.
 surviving bytes plus at most that many KB per worker, still with the floor.
 Object handles and their String payloads contribute to the same count.
 
+A full cycle also runs before its turn when the old generation has outgrown the
+last full cycle's live set (`sp_gc_old_live`). A heap that builds up may grow to
+twice that and 4 MB, since a full cycle finds little to free in it. Where the
+last full cycle found at least half of the promoted bytes dead
+(`sp_gc_old_dies`), the bound is a quarter of the live set and 16 MB
+(`SP_GC_OLD_DEAD_SLACK`). A server promotes a part of each request that it
+answers and drops it later: it had as much dead memory in its old generation as
+live.
+
+A program may keep a table of roots that only grows: interned names, literals.
+Its marker does not have to walk the whole table in a minor cycle. What an
+earlier cycle marked is old by then and stays, so the entries added since are
+enough. `sp_gc_minor_keeps_marked()` says whether the running cycle allows that
+(it does not under aging, where a survivor stays young for one more cycle).
+
+## What goes back to the system
+
+The slab (`lib/sp_slab.c`) is an address range of 4 MB arenas with 256 chunks of
+16 KB each. A chunk holds slots of one size. A chunk with no slot in use can go
+back to the pool, and its pages to the system.
+
+- **After a full cycle** each worker releases its own free chunks, once
+  (`sp_slab_release_worker`). It keeps a reserve per size class: what the class
+  took per cycle since the last release, or what an earlier release kept, less a
+  quarter each time. A chunk that is given back and taken again is a system call
+  and four page faults. For the same reason a worker releases at most once a
+  second (`SPINEL_GC_TRIM_SEC`, as for `malloc_trim` below; `0` has no limit).
+- **After `GC.start` and `Process.warmup`** `sp_slab_shrink` keeps no reserve.
+  It also gives back the free pages of chunks that are partly in use, and the
+  bitmap pages of unused chunks. The threaded build does this under the barrier.
+  On macOS only whole chunks go back.
+- **The pool hands out the chunk with the lowest address** (`sp_slab_pool_take`),
+  so that the end of a heap that shrank stays free.
+- **Huge pages.** An arena is two huge pages of 2 MB. When an eighth of one is
+  given back, that half goes to small pages (`sp_slab_half_pages`). Otherwise the
+  kernel makes it a huge page again in the background, and what was given back is
+  resident once more. A half that is all in use gets huge pages again.
+
+Memory from `malloc` (large objects, buffers of containers) goes back with
+`malloc_trim`, which a full cycle asks for. The trimmer thread runs it at most
+once a second (`SPINEL_GC_TRIM_SEC`). A request that comes sooner waits for its
+turn.
+
+A fiber or a thread keeps its C stack while it is suspended. A deep call leaves
+pages below the stack pointer that hold nothing any more. The first time a fiber
+is switched out after a full cycle, it gives those back, except for the next
+16 KB (`sp_fiber_stack_leave`, `lib/sp_fiber.c`). The stacks of finished fibers
+are kept for new ones. A full cycle lets go of those that were not used since the
+one before, and `GC.start` lets go of all.
+
 ## Threads
 
 Under `SP_THREADS` collection is **stop-the-world**. `sp_stw_collect`

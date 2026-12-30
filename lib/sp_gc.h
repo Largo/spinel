@@ -582,6 +582,7 @@ void  sp_slab_park(void *hdr);           /* a dead header about to be pooled: ou
 void  sp_slab_relive(void *hdr);         /* a pooled header handed out again */
 void  sp_slab_pin(const void *p);        /* a frozen heap string: immortal, as a literal is */
 void  sp_slab_mark_pinned(void);         /* the mark's roots: the pinned Strings in blocks the slab does not own */
+#define SP_SLAB_CHUNK ((size_t)16 << 10)   /* a chunk holds blocks of one size, the first at a multiple of this */
 int   sp_slab_is_live(const void *p);    /* allocated, in some generation */
 int   sp_slab_perm_take(void);           /* the frozen generation: remember the old slots */
 void  sp_slab_perm_drop(void);
@@ -616,6 +617,8 @@ void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), 
 void  sp_slab_release(void);
 void  sp_slab_release_worker(int wid);   /* one worker's lists, by their owner, beside the program */
 void  sp_slab_release_from(int first);   /* the slots from `first` on, under the barrier */
+int   sp_slab_release_due(int wid);      /* the worker has not released since the last collection */
+void  sp_slab_shrink(void);              /* after GC.start: all that holds no object, under the barrier */
 #if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)
 /* SP_NO_SLAB: what each entry point does when the slab is off at run time
    (sp_slab_on 0, no range), said where the compiler can see it, so the
@@ -661,6 +664,8 @@ static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*
 #define sp_slab_release          sp_slab_void_off
 #define sp_slab_release_worker   sp_slab_int_off
 #define sp_slab_release_from     sp_slab_int_off
+#define sp_slab_release_due(wid) ((void)(wid), 0)
+#define sp_slab_shrink           sp_slab_void_off
 #define sp_slab_each_object      sp_slab_each_off
 #define sp_slab_each_string      sp_slab_each_off
 /* the entry points a collector or a container still names with the slab off:
@@ -715,6 +720,11 @@ void sp_gc_mark_drain(void);
 extern int sp_gc_minor;
 extern int sp_gc_young_probe_on, sp_gc_young_probe_hit;
 extern int sp_gc_age_survivors, sp_gc_age_on, sp_gc_root_phase;
+/* Does this cycle keep whatever an earlier one marked? A minor one does: a
+   survivor is promoted when it is marked, and no minor cycle frees an old
+   object. So a table of roots that only grows has nothing to mark but what was
+   put in since the last cycle. (Aging leaves a survivor young for one more.) */
+static inline int sp_gc_minor_keeps_marked(void) { return sp_gc_minor && !sp_gc_age_on; }
 extern size_t sp_gc_old_live;
 extern size_t sp_gc_young_kept_bytes, sp_gc_npromoted;
 extern int sp_gc_minor_on;
@@ -809,6 +819,8 @@ void sp_gc_promote_slot(sp_gc_hdr *head, sp_gc_hdr *tail, size_t bytes);
 void sp_gc_enforce_mem_limit(void);
 extern int sp_gc_trim_wanted;   /* set by a full cycle; the trimmer thread clears it with a malloc_trim */
 extern int sp_gc_trimmer_on;
+extern double sp_gc_trim_every;   /* seconds between two of them */
+extern int sp_gc_full_runs;       /* the full collections so far (GC.stat) */
 /* Collect + re-tune the threshold, assuming exclusive heap access (see
    sp_alloc.c). sp_stw_collect (sp_sched.c, threaded build) stops the world then
    runs sp_gc_collect_retune; the single-threaded allocator calls it directly

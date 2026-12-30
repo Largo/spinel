@@ -26,7 +26,7 @@ static sp_RbVal fx_hash_box(sp_PolyPolyHash *h) {
 
 /* Whether the slot s of h still has the very key k. */
 static int fx_hash_in_slot(const sp_PolyPolyHash *h, sp_int s, sp_RbVal k) {
-  return s < h->cap && h->occ[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
+  return s < h->cap && sp_pph_occ(h)[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
 }
 
 /* The default proc of Hash.new { |h, k| }: it calls the FxProc in self. */
@@ -131,9 +131,7 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (argc == 1) h->default_v = argv[0];
   if (blk) {
     if (argc) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
-    FxBlock b = *blk;
-    b.site = NULL;
-    sp_RbVal p = fx_block_proc(&b);
+    sp_RbVal p = fx_block_proc(blk);
     /* h can be old after the allocation of p */
     sp_gc_wb(h);
     h->dproc = fx_hash_dproc;
@@ -180,47 +178,44 @@ static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
 
 /* Hash#compact! of a Hash of the runtime: the pairs with a value placed
    again by their stored hash, in their order, so no hash method of a key
-   runs. Nothing here allocates on the heap of the collector, so no
-   collection runs while the pairs are only in the C buffers. */
-static void fx_hash_compact_in_place(sp_PolyPolyHash *h) {
-  sp_int n = h->len, w = 0;
-  sp_RbVal *ks = malloc((size_t)(n ? n : 1) * sizeof *ks), *vs = malloc((size_t)(n ? n : 1) * sizeof *vs);
-  sp_int *hv = malloc((size_t)(n ? n : 1) * sizeof *hv);
-  if (!ks || !vs || !hv) { free(ks); free(vs); free(hv); sp_raise_cls("NoMemoryError", "failed to allocate memory"); }
+   runs. With nils, only the entries go whose occ is clear (fx_hash_sift).
+   Nothing here allocates on the heap of the collector, so no collection
+   runs while the pairs are only in the C buffers. */
+static void fx_hash_compact_in_place(sp_PolyPolyHash *h, int nils) {
+  typedef struct { sp_RbVal k, v; sp_int h; } Entry;
+  const sp_int n = SP_HLEN(h);
+  sp_int w = 0;
+  if (!n) return;   /* (an empty one can have no table) */
+  Entry few[8], *es = n <= 8 ? few : malloc((size_t)n * sizeof *es);
+  if (!es) sp_raise_cls("NoMemoryError", "failed to allocate memory");
   for (sp_int i = 0; i < n; i++) {
-    sp_int slot = h->order[i];
-    if (h->vals[slot].tag == SP_TAG_NIL) continue;
-    ks[w] = h->keys[slot];
-    vs[w] = h->vals[slot];
-    hv[w] = h->hs[slot];
-    w++;
+    const sp_int slot = h->order[i];
+    if (sp_pph_occ(h)[slot] && (nils || h->vals[slot].tag != SP_TAG_NIL)) es[w++] = (Entry){ h->keys[slot], h->vals[slot], sp_pph_hs(h)[slot] };
   }
   sp_gc_wb(h);
   for (sp_int i = 0; i < h->cap; i++) {
-    h->occ[i] = FALSE;
+    sp_pph_occ(h)[i] = FALSE;
     h->keys[i] = sp_box_nil();
     h->vals[i] = sp_box_nil();
   }
   h->len = 0;
   for (sp_int i = 0; i < w; i++) {
-    sp_int idx = hv[i] & h->mask;
-    while (h->occ[idx]) idx = (idx + 1) & h->mask;
-    h->keys[idx] = ks[i];
-    h->vals[idx] = vs[i];
-    h->hs[idx] = hv[i];
-    h->occ[idx] = TRUE;
+    sp_int idx = es[i].h & sp_pph_mask(h);
+    while (sp_pph_occ(h)[idx]) idx = (idx + 1) & sp_pph_mask(h);
+    h->keys[idx] = es[i].k;
+    h->vals[idx] = es[i].v;
+    sp_pph_hs(h)[idx] = es[i].h;
+    sp_pph_occ(h)[idx] = TRUE;
     h->order[h->len++] = idx;
   }
-  free(ks);
-  free(vs);
-  free(hv);
+  if (es != few) free(es);
   h->mod_gen++;
 }
 
 /* A Hash that is being walked loses the pairs one by one, which moves the
    places of its walks. */
 static void fx_hash_compact(sp_PolyPolyHash *h) {
-  if (!sp_hash_iter_active(h)) { fx_hash_compact_in_place(h); return; }
+  if (!sp_hash_iter_active(h)) { fx_hash_compact_in_place(h, 0); return; }
   sp_PolyArray *ks = sp_PolyArray_new();
   SP_GC_ROOT(ks);
   for (sp_int i = 0; i < SP_HLEN(h); i++)
@@ -304,6 +299,53 @@ typedef struct {
 
 static void fx_hash_proc_scan(void *p) {
   sp_mark_rbval(((FxHashProc *)p)->hash);
+}
+
+/* transform_values, select and reject with a block (how: 't', 's', 'r'). As in CRuby, they walk a copy of the entries, which
+   keeps compare_by_identity and drops the default, and the copy is the answer: no hash of a key is computed again. */
+static int fx_hash_sift(sp_PolyPolyHash *h, int how, const FxBlock *blk, sp_RbVal *out) {
+  sp_PolyPolyHash *o = fx_hash_dup(h);
+  SP_GC_ROOT(o);
+  o->dproc = NULL;
+  o->dproc_self = NULL;
+  o->default_v = sp_box_nil();
+  sp_int gone = 0;
+  FX_LOOP(lp);
+  const sp_int n = SP_HLEN(o);
+  for (sp_int i = 0; i < n; i++) {
+    const sp_int at = o->order[i];
+    const sp_RbVal y = how == 't' ? fx_ly1(&lp, blk, o->vals[at]) : fx_ly2(&lp, blk, o->keys[at], o->vals[at]);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (how == 't') {
+      sp_gc_wb(o);
+      o->vals[at] = y;
+    } else if (sp_poly_truthy(y) != (how == 's')) {
+      sp_pph_occ(o)[at] = FALSE;   /* (an entry that fx_hash_compact_in_place leaves out) */
+      gone++;
+    }
+  }
+  if (gone) fx_hash_compact_in_place(o, 1);
+  if (gone * 2 > n) o = fx_hash_dup(o);   /* (a table of the size of what is left) */
+  *out = fx_hash_box(o);
+  return 1;
+}
+
+/* transform_keys with a block alone */
+static int fx_hash_rekey(sp_PolyPolyHash *h, const FxBlock *blk, sp_RbVal *out) {
+  sp_PolyPolyHash *o = sp_PolyPolyHash_new();
+  SP_GC_ROOT(o);
+  sp_RbVal v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  FX_LOOP(lp);
+  FX_HASH_WALK(mark, h);
+  for (sp_int s; (s = fx_hash_step(h, mark)) >= 0;) {
+    v = h->vals[s];
+    const sp_RbVal y = fx_ly1(&lp, blk, h->keys[s]);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    sp_PolyPolyHash_set(o, y, v);
+  }
+  *out = fx_hash_box(o);
+  return 1;
 }
 
 /* The builtin [], as CRuby's Hash#to_proc calls it: a subclass's own [] is not sent. */
@@ -400,7 +442,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if ((argc == 1 || argc == 2) && FX_IS("fetch")) {
-    if (sp_PolyPolyHash_has_key(h, argv[0])) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
+    if (sp_PolyPolyHash_try_get(h, argv[0], out)) return 1;
     if (blk) { *out = fx_y1(blk, argv[0]); return 1; }
     if (argc == 2) { *out = argv[1]; return 1; }
     fx_key_missing(r, argv[0]);
@@ -476,12 +518,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (argc == 1 && FX_IS("delete")) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
-    if (sp_PolyPolyHash_has_key(m, argv[0])) {
-      *out = sp_PolyPolyHash_get(m, argv[0]);
-      sp_PolyPolyHash_delete(m, argv[0]);
-    } else {
-      *out = blk ? fx_y1(blk, argv[0]) : sp_box_nil();
-    }
+    const sp_int n = m->len;
+    *out = sp_PolyPolyHash_delete_value(m, argv[0]);
+    if (m->len == n) *out = blk ? fx_y1(blk, argv[0]) : sp_box_nil();
     return 1;
   }
   if (argc == 1 && FX_IS("key")) {
@@ -890,26 +929,8 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = bangname && sp_poly_size_n(r, &(sp_bool){0}) == n0 ? sp_box_nil() : r;
     return 1;
   }
-  if (argc == 0 && (sel || rej || tv || tk)) {
-    sp_PolyPolyHash *o = sp_PolyPolyHash_new();
-    SP_GC_ROOT(o);
-    /* (all but transform_keys walk the Hash as it was at the call, as in CRuby) */
-    sp_PolyPolyHash *w = tk ? h : fx_hash_dup(h);
-    SP_GC_ROOT(w);
-    FX_HASH_WALK(mark, w);
-    for (sp_int s; (s = fx_hash_step(w, mark)) >= 0;) {
-      sp_RbVal k = w->keys[s];
-      SP_GC_ROOT_RBVAL(k);
-      v = w->vals[s];
-      y = tv ? fx_ly1(&lp, blk, v) : tk ? fx_ly1(&lp, blk, k) : fx_ly2(&lp, blk, k, v);
-      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      if (tv) sp_PolyPolyHash_set(o, k, y);
-      else if (tk) sp_PolyPolyHash_set(o, y, v);
-      else if (sp_poly_truthy(y) == sel) sp_PolyPolyHash_set(o, k, v);
-    }
-    *out = fx_hash_box(o);
-    return 1;
-  }
+  if (argc == 0 && (sel || rej || tv)) return fx_hash_sift(h, sel ? 's' : rej ? 'r' : 't', blk, out);
+  if (argc == 0 && tk) return fx_hash_rekey(h, blk, out);
   if (argc == 0 && (FX_IS("each_key") || FX_IS("each_value"))) {
     FX_HASH_WALK(mark, h);
     for (sp_int s; (s = fx_hash_step(h, mark)) >= 0;) {
