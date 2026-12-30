@@ -9368,7 +9368,18 @@ int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
   buf_printf(b, "({ _t%d = sp_PolyArray_new();", t);
+  Buf *sv_pre = g_pre, *out = b;
+  int effects = 0;
+  for (int i = from; i < pos_argc && !effects; i++) effects = subtree_has_side_effect(c, argv[i]);
   for (int i = from; i < pos_argc; i++) {
+    /* What an element with an effect hoists runs at its own push, after the
+       ones before it: `m(f, *g, [h])` built the Array of h ahead of f and
+       g. So does what one hoists that reads what they assign. */
+    int in_place = effects && i > from && subtree_has_side_effect(c, argv[i]);
+    for (int j = from; effects && j < i && !in_place; j++) in_place = read_rebound_by(c, argv[i], argv[j]);
+    Buf epre, epush;
+    memset(&epre, 0, sizeof epre); memset(&epush, 0, sizeof epush);
+    if (in_place) { g_pre = &epre; b = &epush; }
     if (nt_kind(nt, argv[i]) == NK_SplatNode) {
       int inner = nt_ref(nt, argv[i], "expression");
       Buf arr; memset(&arr, 0, sizeof arr);
@@ -9427,11 +9438,17 @@ int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int
       }
       free(arr.p);
     }
-else {
+    else {
       Buf el; memset(&el, 0, sizeof el);
       emit_boxed(c, argv[i], &el);
       buf_printf(b, " sp_PolyArray_push(_t%d, %s);", t, el.p ? el.p : "sp_box_nil()");
       free(el.p);
+    }
+    if (in_place) {
+      g_pre = sv_pre; b = out;
+      if (epre.p) buf_printf(b, " {\n%s%s }", epre.p, epush.p ? epush.p : "");
+      else if (epush.p) buf_puts(b, epush.p);
+      free(epre.p); free(epush.p);
     }
   }
   Buf kel; memset(&kel, 0, sizeof kel);
