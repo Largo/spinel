@@ -188,6 +188,45 @@ and the test of `L.ctl` after anything that can run program code
 - `FX_BC_STAT=1` prints at the end how many bodies were translated, and
   which kinds of nodes ran most often through `BC_EVAL`.
 
+### The compiled code
+
+`src/jit.c` turns the bytecode of a hot body into machine code, on Linux
+with an x86-64 processor; `src/jit_x64.c` writes the instructions. A body
+is hot at its 30th run. The code is made one piece at a time, when it is
+reached first, and each piece is made for the types that the values have
+then (Integer, Float, true or false, nil, Symbol, Array, or any). A piece
+that meets another type goes on in one of at most four further versions,
+and then in one that leaves the instruction to a C function (`JC_ANY`). So
+each instruction has a C function that does what the bytecode does, and a
+new one can start with that alone (`j_generic`).
+
+What the code counts on, and who tells it of a change:
+
+- The method that a call finds: `fx_jit_epoch` counts every change of a
+  method, a constant scope or an ancestor. A call looks at the count, and
+  after a change `jh_site_ok` finds out whether its method is still the one.
+- The operators of numbers, Symbols and Arrays, a TracePoint, and a
+  refinement: `fx_jit_look` makes a new state (`L.ops`), and the frames that
+  run go on in the bytecode at their next look (`j_state`).
+- The locals of the frame: a block, a `binding` or an `eval` can write them.
+  The code knows nothing about them after a call that can do so (`J_LOCALS`,
+  `j_escaped`).
+- The temporaries: a C function can write the arguments of its call, so
+  their types are not known after it (`j_settle`).
+
+The values are in the slots of the frame, which are roots of the
+collector, whenever C code runs.
+
+- `FX_JIT=0` turns it off, to compare the two.
+- `FX_JIT_AFTER=0` compiles each body at its first run. Use it with
+  `FX_BC_AFTER=1` for tests after a change of `src/jit.c`:
+  `FX_BC_AFTER=1 FX_JIT_AFTER=0 make regress`. `make test` has a run with
+  both. Try also a small number as 3: a call then has seen one kind of
+  value before it is compiled, and meets the others later.
+- `FX_JIT_STAT=1` prints at the end how much was compiled.
+- `FX_JIT_MAP=1` writes `/tmp/perf-PID.map`, so that `perf report` shows the
+  Ruby methods.
+
 ### make regress
 
 `tools/oracle_agree.txt` names the spinel tests that Fluxpinel answers

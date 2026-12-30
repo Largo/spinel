@@ -1054,6 +1054,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   for (FxFrame *h = under; h; h = h->parent)
     for (size_t i = 0; h->block && i < h->names->size; i++)
       if (fx_is_own_block(h->locals[i])) fx_block_param_real(h);
+  if (under) fx_frame_heap(under);   /* (compiled code looks at its locals again only when they moved) */
   const int of_kernel = fx_eval_of_kernel;   /* (an eval inside the text is its own) */
   fx_eval_of_kernel = 0;
   SP_GC_ROOT_STR(src);
