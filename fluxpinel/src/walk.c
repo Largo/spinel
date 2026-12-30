@@ -286,6 +286,7 @@ static SP_INLINE void fx_frame_init(FxFrame *f, sp_RbVal *slots, const pm_consta
   f->heap = 0;
   f->flips = 0;
   f->eval_top = 0;
+  f->anon_params = 0;
   f->env = NULL;
   f->body = NULL;
   f->bt_method = NULL;
@@ -750,7 +751,7 @@ static int fx_env_live(const FxFrame *f) {
 
 static void fx_env_scan(void *p) {
   FxEnv *e = (FxEnv *)p;
-  for (size_t i = 0; i < e->nslots; i++) sp_mark_rbval(e->slots[i]);
+  for (uint32_t i = 0; i < e->frame.nslots; i++) sp_mark_rbval(e->slots[i]);
   sp_mark_rbval(e->frame.self);
   if (e->frame.parent) sp_gc_mark(e->frame.parent);
   if (e->frame.block && e->frame.block->proc) sp_gc_mark(e->frame.block->proc);
@@ -762,18 +763,25 @@ static sp_RbVal fx_block_proc(const FxBlock *b);
    call for a frame on the C stack copies its slots to the heap, and the
    frame runs on with the heap slots. The parent frames move too, since a
    block reads their locals, and so does the block of the frame, which
-   yield calls: a block literal of the caller becomes a Proc. */
+   yield calls: a block literal of the caller becomes a Proc. The slots of
+   `it` and of the anonymous parameters are bound when the first Proc is
+   made, but for a Proc in a default (anon_params), and nearly always hold
+   nothing. The copy then goes without them. */
 static FxFrame *fx_frame_heap(FxFrame *f) {
+  static const sp_RbVal none[3] = { { .tag = SP_TAG_NIL }, { .tag = SP_TAG_NIL }, { .tag = SP_TAG_NIL } };
   if (f->heap) return f;
   if (f->env) return &f->env->frame;
-  size_t n = f->names->size + 3;
+  size_t n = f->names->size;
+  const sp_RbVal *x = &f->locals[n];
+  const int extra = f->anon_params || x[0].tag != SP_TAG_NIL || x[1].tag != SP_TAG_NIL || x[2].tag != SP_TAG_NIL;
+  if (extra) n += 3;
   FxEnv *e = (FxEnv *)sp_gc_alloc(sizeof *e + sizeof(sp_RbVal) * n, NULL, fx_env_scan);
   memcpy(e->slots, f->locals, sizeof(sp_RbVal) * n);
-  e->nslots = n;
   e->frame = *f;
+  e->frame.nslots = (uint32_t)n;
   e->frame.locals = e->slots;
-  e->frame.it = &e->slots[n - 3];
-  e->frame.anon = &e->slots[n - 2];
+  e->frame.it = extra ? &e->slots[n - 3] : (sp_RbVal *)none;
+  e->frame.anon = e->frame.it + 1;
   e->frame.heap = 1;
   e->frame.env = NULL;
   e->frame.parent = NULL;
@@ -781,8 +789,7 @@ static FxFrame *fx_frame_heap(FxFrame *f) {
   e->stack = f;
   f->env = e;   /* the root of e */
   f->locals = e->slots;
-  f->it = e->frame.it;
-  f->anon = e->frame.anon;
+  if (extra) { f->it = e->frame.it; f->anon = e->frame.anon; }
   /* each can collect, and e can be old by the store */
   if (f->parent) {
     FxFrame *parent = fx_frame_heap(f->parent);
@@ -1049,6 +1056,11 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
      last argument; a Hash literal in that place stays positional */
   const pm_node_t *kr = ps->keyword_rest;
   int fwd = kr && PM_NODE_TYPE_P(kr, PM_FORWARDING_PARAMETER_NODE);
+  if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) &&
+              !((const pm_rest_parameter_node_t *)ps->rest)->name) ||
+      (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE) &&
+       !((const pm_keyword_rest_parameter_node_t *)kr)->name))
+    f->anon_params = 1;
   int haskw = ps->keywords.size || fwd || (kr && PM_NODE_TYPE_P(kr, PM_KEYWORD_REST_PARAMETER_NODE));
   if (kr && PM_NODE_TYPE_P(kr, PM_NO_KEYWORDS_PARAMETER_NODE) && kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
       argv[argc - 1].v.p == kwp && !kept)   /* a flagged Hash of a splat stays positional */

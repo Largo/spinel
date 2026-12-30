@@ -316,7 +316,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
 - **Heap frames.** A Proc can outlive the scope of its block, and every
   Proc comes from `fx_block_proc`. There the home frame moves to the
   heap (`FxEnv`), as an env of mruby does:
-  - The env takes a copy of the frame and of its slots.
+  - The env takes a copy of the frame and of its slots. The slots of `it`
+    and of the anonymous parameters stay out where they hold nothing.
   - The frame on the C stack runs on with the slots of the env. Thus the
     scope and the Proc see one set of variables.
   - The parent frames move too, since a block reads their locals.

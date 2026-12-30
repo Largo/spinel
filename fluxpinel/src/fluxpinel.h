@@ -466,13 +466,13 @@ typedef struct FxBlock {
   struct FxFrame *home;         /* the frame where the block was written */
   uint64_t serial;                /* home->serial then */
   FxFrameStack *fs;             /* the frame stack of home */
-  int depth;                      /* home->depth; the home is live while
-                                     fs->serial[depth] == serial */
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
   uint64_t call;                  /* the serial of that call; the call runs while
                                      fs->tr[depth].call == call */
-  sp_sym sym;                     /* &:sym */
-  int lambda;
+  int depth;                      /* home->depth; the home is live while
+                                     fs->serial[depth] == serial */
+  int sym : 31;                   /* &:sym, a sp_sym (int: both share one word with every compiler) */
+  unsigned lambda : 1;
   struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
@@ -489,6 +489,9 @@ typedef struct {
   sp_Proc p;
   FxBlock b;
 } FxProc;
+/* A big program keeps tens of thousands of them. With the header of the
+   collector this is a slot of 240 bytes, and past 256 the next one is 320. */
+_Static_assert(sizeof(void *) != 8 || sizeof(sp_gc_hdr) + sizeof(FxProc) <= 240, "a Proc left its slot size");
 
 /* A Method value (obj.method(:name)), or an UnboundMethod
    (Mod.instance_method(:name), Method#unbind) when bm.unbound is set. It
@@ -534,27 +537,14 @@ typedef struct FxFrame {
                                  the method; NULL for a method of a call, whose
                                  entry is the first one of its owner that was
                                  there at the call (gen) */
-  unsigned gen;               /* fx_methods_gen at the call of the method */
-  int singleton_defs;         /* 1: inside class << self; 2: after module_function;
-                                 3: instance_eval of an object, whose singleton
-                                 methods Fluxpinel does not model; 4: instance_eval
-                                 of a class, where only a def is a class method */
-  int vis;                    /* the default visibility of a def here (FX_VIS_*): a
-                                 block frame uses that of its scope (fx_vis_frame) */
-  int vis_scope;              /* a block frame with a scope of its own: a class
-                                 body of Class.new, or a define_method body */
   struct FxFrame *parent;   /* a block frame: the frame of the enclosing scope */
   const FxBlock *block;     /* the block of the method, for yield; NULL for none */
   sp_RbVal *it;               /* the slot of `it` (a rooted slot after the locals) */
   sp_RbVal *anon;             /* [0]: anonymous *rest, [1]: anonymous **kwrest, also
                                  what `...` takes (rooted slots after `it`) */
   uint64_t serial;            /* unique to this frame, for FxBlock.serial */
-  int lambda;                 /* a lambda frame: return leaves it */
-  int depth;                  /* the index of this frame in its frame stack */
   FxFrameStack *fs;         /* the frame stack of the fiber that runs it */
-  int heap;                   /* the frame of a FxEnv */
   uint64_t flips;             /* the flip-flops that are on, in the frame of a method or of an eval (fx_flip_flop) */
-  int eval_top;               /* the first frame of an eval, which has its own flip-flops */
   struct FxEnv *env;        /* a frame on the C stack: its heap copy, once a
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end
@@ -562,6 +552,22 @@ typedef struct FxFrame {
   /* the scope that the label of a block written here tells, also after this frame has ended */
   const FxMethod *bt_method;
   const char *bt_cls;
+  unsigned gen;               /* fx_methods_gen at the call of the method */
+  int depth;                  /* the index of this frame in its frame stack */
+  uint32_t nslots;            /* the frame of a FxEnv: its slots */
+  /* (small ones, together: a Proc keeps a copy of the frame) */
+  uint8_t singleton_defs;     /* 1: inside class << self; 2: after module_function;
+                                 3: instance_eval of an object, whose singleton
+                                 methods Fluxpinel does not model; 4: instance_eval
+                                 of a class, where only a def is a class method */
+  uint8_t vis;                /* the default visibility of a def here (FX_VIS_*): a
+                                 block frame uses that of its scope (fx_vis_frame) */
+  uint8_t vis_scope;          /* a block frame with a scope of its own: a class
+                                 body of Class.new, or a define_method body */
+  uint8_t lambda;             /* a lambda frame: return leaves it */
+  uint8_t heap;               /* the frame of a FxEnv */
+  uint8_t eval_top;           /* the first frame of an eval, which has its own flip-flops */
+  uint8_t anon_params;        /* the parameters take an anonymous rest, which is bound after the defaults */
   uint8_t bt_scope, bt_single, bt_levels;
 } FxFrame;
 
@@ -571,8 +577,7 @@ typedef struct FxFrame {
 typedef struct FxEnv {
   FxFrame frame;            /* first: a pointer to the frame is one to the env */
   FxFrame *stack;           /* the frame on the C stack; valid while that is live */
-  size_t nslots;
-  sp_RbVal slots[];           /* the locals, `it` and the two anonymous slots */
+  sp_RbVal slots[];           /* the locals, then `it` and the two anonymous slots where one holds something */
 } FxEnv;
 
 /* A pending jump out of the statement under evaluation. A break in a
