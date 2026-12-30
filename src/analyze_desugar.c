@@ -9684,7 +9684,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (!pair && !single) continue;
     if (sp_streq(nm, "each")) {
       /* h.transform_values.each { } -> h.transform_values { } */
-      if (!transform) continue;
+      if (!transform || is_hash_transform_bang(m)) continue;
       nt_node_set_ref(nt, recv, "block", blk);
       nt_set_itself_call(nt, id);
       nt_node_set_ref(nt, id, "receiver", recv);
