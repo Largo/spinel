@@ -15,7 +15,10 @@ grep -E 'Tests:|scale-test|gate:' gate.log
 ```
 
 The gate does not compile and run again a program whose C has not changed
-since a passing run; `make gate-full` runs everything.
+since a passing run; `make gate-full` runs everything. A stored pass belongs
+to the environment it was earned in: a run under another `SPINEL_*` setting
+of the runtime (`SPINEL_GC_STRESS=2 make test-corpus`), another `TZ` or
+another locale runs its tests instead of reusing them.
 
 **For the fastest `make gate` runs, gate several branches as one batch.**
 Base them on the same `master` commit and gate them one after another in the
