@@ -268,7 +268,7 @@ static int fx_d_same(const FxDirectCall *c, sp_RbVal *out) {
   return 1;
 }
 
-/* the same of a BasicObject.new */
+/* the same of a BasicObject.new and a Fiber */
 static int fx_d_basic_same(const FxDirectCall *c, sp_RbVal *out) {
   *out = sp_box_bool(c->argv[0].tag == SP_TAG_OBJ && c->argv[0].v.p == c->r.v.p);
   return 1;
@@ -631,9 +631,11 @@ static const FxDirect fx_directs[] = {
   { "==", fx_d_same, NULL, OBJ_, PURE_, 0, 1, 1 },
   { "==", fx_d_rec_eq, NULL, REC_, 0, 0, 1, 1 },
   { "==", fx_d_basic_same, "BasicObject", VAL_, PURE_, 0, 1, 1 },
+  { "==", fx_d_basic_same, "Fiber", VAL_, PURE_, 0, 1, 1 },
   { "==", fx_d_class_same, NULL, CLS_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_same, NULL, OBJ_ | REC_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_basic_same, "BasicObject", VAL_, PURE_, 0, 1, 1 },
+  { "equal?", fx_d_basic_same, "Fiber", VAL_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_class_same, NULL, CLS_, PURE_, 0, 1, 1 },
   { "eql?", fx_d_same, NULL, OBJ_, PURE_, 0, 1, 1 },
   { "eql?", fx_d_rec_eq, NULL, REC_, 0, 1, 1, 1 },

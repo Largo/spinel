@@ -864,11 +864,16 @@ static inline const FxCode *fx_bc_of_method(const FxMethod *m, int argc) {
   return fx_side(d->body)->bc.code;
 }
 
+/* Whether a call c with no receiver, in a method of the builtin value r, can be one of its own methods (fx_call_run). */
+static inline int fx_bc_own(const pm_call_node_t *c, const FxCallCache *cc, sp_RbVal r) {
+  return !cc->special && r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && fx_sym(c->name) != fx_ops.blockp;
+}
 static SP_NOINLINE sp_RbVal fx_bc_call_slow(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, int argc, sp_RbVal *s) {
   const sp_sym sym = fx_sym(c->name);
   sp_RbVal v;
   int tried = 0;
-  if (!c->receiver || SP_UNLIKELY(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) || !(tried = 1, fx_fast_call(s[0], sym, argc, s + 1, &v)))
+  if (SP_UNLIKELY(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) || (!c->receiver && !fx_bc_own(c, cc, f->self)) ||
+      !(tried = 1, fx_fast_call(c->receiver ? s[0] : f->self, sym, argc, s + 1, &v)))
     v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), s[0], argc, s + 1, NULL, NULL, tried);
   L.kwhash = NULL;
   return v;
@@ -929,7 +934,10 @@ static SP_NOINLINE sp_RbVal fx_bc_call_block(FxFrame *f, const pm_call_node_t *c
   L.kwhash = kw;
   fx_flagged_kw = NULL;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;
-  sp_RbVal v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), s[0], argc, s + 1, kw, blk, 0);
+  sp_RbVal v;
+  const int core = c->receiver && blk && !kw && !fx_tp_on && !L.nusing;
+  if (!core || !fx_kept_call(s[0], sym, argc, s + 1, blk, 1, &v))
+    v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), s[0], argc, s + 1, kw, blk, core);
   L.kwhash = NULL;
   v = fx_catch_break(f, outer, &lit, v);
   if (c->receiver && PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && argc > 0) return s[argc];
