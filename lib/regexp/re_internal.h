@@ -346,6 +346,9 @@ typedef struct mrb_regexp_pattern {
 #define RE_FLAG_NOENCODING    32  /* Regexp::NOENCODING: //n */
 #define RE_FLAG_ENC_EUCJP     64  /* internal (spinel): //e (EUC-JP) */
 #define RE_FLAG_ENC_SJIS      128 /* internal (spinel): //s (Windows-31J) */
+#define RE_FLAG_ENC_NAME      16  /* internal (spinel): the bit from which on
+                                     the number of the encoding a String that
+                                     is the source has, past the five above */
 #define RE_FLAG_ENC_BINARY    256 /* internal: BINARY with no //n of its own, as
                                      a BINARY String's pattern or a union over
                                      a BINARY operand */
@@ -591,6 +594,15 @@ enum re_ctype {
 #ifdef RE_UNICODE_CTYPE
 /* The types of a codepoint above ASCII, as the bits above. */
 uint16_t mrb_re_ctype(uint32_t cp);
+/* Set while the subject is a String of a multibyte encoding as the runtime
+   hands it over, each character as a codepoint of planes 5 to 7, where
+   Unicode has none: CRuby takes such a character for a word character, a
+   printable and a graphic one, and for no other type. */
+#ifdef SP_THREADS
+extern _Thread_local mrb_bool mrb_re_subject_image;
+#else
+extern mrb_bool mrb_re_subject_image;
+#endif
 
 /* Whether a class holds a codepoint above ASCII, or a byte tagged
    RE_CLASS_BYTE, through the brackets in it and the utf8_any catch-all. The

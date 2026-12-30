@@ -3,6 +3,7 @@
  * Moved out of spinel_rt.h so this layer compiles once into
  * libspinel_rt.a. It calls the regexp engine (re_*) and the shared string
  * heap / arrays; sp_sprintf / sp_raise_cls resolve at the final link. */
+#include <ctype.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -952,8 +953,7 @@ const char *sp_str_slice_re(mrb_regexp_pattern *pat, const char *s, const char *
    (sp_str_byte_to_char); counted as UTF-8, "\xc3\xa9" was one character
    and rindex, index(re, start) and MatchData#begin answered early. */
 static sp_int sp_re_char_index(const char *s, size_t byteoff) {
-  if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return (sp_int)byteoff;
-  return sp_str_count_chars(s, byteoff);
+  return sp_str_byte_to_char(s, (sp_int)byteoff);
 }
 /* Find the rightmost match of `pat` in `str[0..bl)` whose attempt starts at or
    before byte offset `start` (with \G anchored at `start`, matching CRuby).
@@ -1176,7 +1176,7 @@ mrb_regexp_pattern *sp_poly_as_pattern(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
     if (!s) s = "";
   }
   if (!s) return NULL;
-  return re_compile(s, (int64_t)sp_str_byte_len(s), 0);
+  return re_compile(s, (int64_t)sp_str_byte_len(s), sp_re_union_str_flag(s));
 }
 /* The text of a String or Symbol accepted as a regexp subject. */
 static const char *sp_poly_subject(sp_RbVal v) {
@@ -1610,15 +1610,14 @@ static SP_INLINE int sp_re_scan_ready(mrb_regexp_pattern *pat, sp_re_scan_it *it
   return 0;
 }
 /* The bytes a block gsub, gsub! or sub! reads on from, once its block has written the receiver h: CRuby raises for a
-   changed length, and for any write of a String past SP_GSUB_WALK_SNAP bytes (force_encoding writes none). `s` is
-   what the loop read before. CRuby copies the n bytes from `from` on, ahead of the match, to the result only now;
-   the loop did ahead of the block, so that they end at byte `at` of `out`, and they are copied over. */
+   changed length, and for any write of a String past SP_GSUB_WALK_SNAP bytes. `s` is what the loop read before.
+   CRuby copies the n bytes from `from` on, ahead of the match, to the result only now; the loop did ahead of the
+   block, so that they end at byte `at` of `out`, and they are copied over. */
 const char *sp_subj_reread(sp_SubjWatch *w, sp_String *h, const char *s, sp_int from, sp_int n, sp_String *out, int64_t at) {
   const char *cur = sp_String_cstr(h);
   size_t len = sp_str_byte_len(cur);
   int bin = sp_str_is_binary(cur);
-  if (len != w->len || (len > SP_GSUB_WALK_SNAP && (bin == w->binary || memcmp(cur, s, len) != 0)))
-    sp_raise_cls("RuntimeError", "string modified");
+  if (len != w->len || len > SP_GSUB_WALK_SNAP) sp_raise_cls("RuntimeError", "string modified");
   int was = w->binary;
   *w = sp_subj_watch(h);
   if (bin != was) {
@@ -1818,6 +1817,8 @@ static sp_StrArray *re_split(mrb_regexp_pattern *pat, const char *str, sp_int li
     return arr;
   }
   sp_re_check_subject(str);
+  /* (an empty pattern splits into characters with no search, which a Regexp of ASCII has none of in UTF-16) */
+  if (SP_UNLIKELY(!marks && sp_re_source_len(pat) == 0 && sp_str_mb(str))) return sp_str_split_limit(str, sp_str_empty, limit);
 
   int64_t field_start = 0, search_pos = 0, count = 0;
   int nc = sp_re_ncaps(pat);
@@ -2040,9 +2041,15 @@ static const uint8_t SP_RE_META_ESC[256] = {
   ['|']  = '|', ['}']  = '}',
 };
 
+/* The bytes of the character at byte i of src, where one can hold the byte of a metacharacter (`\x83\x7C`, whose
+   second byte is `|`, in Shift_JIS); else 1 */
+static inline size_t sp_re_char_step(const char *src, size_t n, size_t i) {
+  return SP_UNLIKELY(sp_str_mb(src)) ? sp_str_char_width(src, n, i) : 1;
+}
 static void sp_re_append_escaped_bytes(sp_String *b, const char *src, size_t in_len) {
-  size_t run = 0;
-  for (size_t i = 0; i < in_len; i++) {
+  size_t run = 0, w;
+  for (size_t i = 0; i < in_len; i += w) {
+    if ((w = sp_re_char_step(src, in_len, i)) > 1) continue;
     uint8_t esc_ch = SP_RE_META_ESC[(unsigned char)src[i]];
     if (esc_ch) {
       if (i > run) sp_fd_append_len(b, src + run, (int64_t)(i - run));
@@ -2059,9 +2066,10 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
      it -- which stayed invisible while a NUL-free prefix needed no escaping
      at all and the function returned `src` untouched */
   size_t in_len = sp_str_byte_len(src);
-  size_t extra = 0;
-  for (size_t i = 0; i < in_len; i++) {
-    extra += (SP_RE_META_ESC[(unsigned char)src[i]] != 0);
+  size_t extra = 0, w;
+  for (size_t i = 0; i < in_len; i += w) {
+    w = sp_re_char_step(src, in_len, i);
+    extra += (w == 1 && SP_RE_META_ESC[(unsigned char)src[i]] != 0);
   }
   if (extra == 0) {
     return sp_str_dup(src);   /* a new String, as CRuby answers, never the argument */
@@ -2069,7 +2077,8 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
   if (extra > SIZE_MAX - in_len) sp_oom_die();
   char *buf = sp_str_alloc(in_len + extra);
   size_t j = 0, run = 0;
-  for (size_t i = 0; i < in_len; i++) {
+  for (size_t i = 0; i < in_len; i += w) {
+    if ((w = sp_re_char_step(src, in_len, i)) > 1) continue;
     uint8_t esc_ch = SP_RE_META_ESC[(unsigned char)src[i]];
     if (esc_ch) {
       size_t rlen = i - run;
@@ -2081,6 +2090,111 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
   }
   if (in_len > run) memcpy(buf + j, src + run, in_len - run);
   return sp_str_bin_like(src, buf);
+}
+/* The text of a Regexp whose source is in a multibyte encoding: its image, which the engine reads as UTF-8 */
+static char *sp_re_text_image(const char *src, int64_t len, unsigned name, int64_t *out_len) {
+  if (!sp_enc_ops_p->multibyte(name)) return NULL;
+  char *s = sp_str_alloc((size_t)len);
+  memcpy(s, src, (size_t)len);
+  sp_str_mark_binary(s);
+  sp_str_enc_set(s, name);
+  const char *img = sp_enc_ops_p->image(s);
+  size_t n = sp_str_byte_len(img);
+  char *r = (char *)malloc(n + 1);
+  if (!r) sp_oom_die();
+  memcpy(r, img, n + 1);
+  *out_len = (int64_t)n;
+  return r;
+}
+extern char *(*re_text_image)(const char *src, int64_t len, unsigned name, int64_t *out_len);   /* lib/regexp/re_spinel.c */
+/* Whether the source writes a byte past ASCII as an escape, `\xE9` or `\351` (which in a multibyte encoding is part of
+   a character that an image holds as one), or with `property` a character property, `\p{Alpha}`: either gives the
+   Regexp the encoding its source has though that is ASCII */
+static int sp_re_escapes(const char *p, size_t len, int property) {
+  const char *e = p + len;
+  for (; p + 2 < e; p++) {
+    if (*p != '\\') continue;
+    p++;
+    if (*p == 'x' && isxdigit((unsigned char)p[1]) && p[1] > '7' && isxdigit((unsigned char)p[2])) return 1;
+    if ((*p == '2' || *p == '3') && p[1] >= '0' && p[1] <= '7' && p[2] >= '0' && p[2] <= '7') return 1;
+    if (property && (*p == 'p' || *p == 'P') && p[1] == '{') return 1;
+  }
+  return 0;
+}
+/* The flags of a Regexp in the encoding of a String's tag `name`, 0 for BINARY */
+uint32_t sp_re_name_flags(uint32_t name) {
+  if (name) re_text_image = sp_re_text_image;
+  return SP_RE_F_ENC_BINARY | SP_RE_F_FIXEDENCODING | name << SP_RE_F_ENC_NAME;
+}
+/* The flags of a Regexp made from the String s, which has a String's encoding past UTF-8 where s is not all ASCII: it
+   is BINARY, or it has s's own, whose number the flags hold from bit SP_RE_F_ENC_NAME on. */
+static uint32_t sp_re_str_enc_flag(const char *s) {
+  if (!s || !sp_str_is_binary(s) || (sp_str_ascii_only(s) && !sp_re_escapes(s, sp_str_byte_len(s), 1))) return 0;
+  return sp_re_name_flags(sp_str_enc_tag(s));
+}
+/* ...of Regexp.new(s) or s taken as a pattern, which CRuby refuses where s is broken */
+uint32_t sp_re_union_str_flag(const char *s) {
+  if (s) sp_str_pat_check(s, s);
+  return sp_re_str_enc_flag(s);
+}
+/* ...of a Regexp literal with the text s, which had parts put in */
+uint32_t sp_re_interp_flag(const char *s) {
+  if (s && sp_str_sub_broken(s)) sp_raise_cls("ArgumentError", "invalid multibyte character");
+  return sp_re_str_enc_flag(s);
+}
+/* A text of the Regexp vpat, in the encoding the Regexp has */
+const char *sp_re_in_enc(void *vpat, const char *s) {
+  if (sp_re_encoding_kind(vpat) != 2) return s;
+  sp_str_mark_binary((char *)s);
+  unsigned name = sp_re_enc_name(vpat);
+  if (name) sp_str_enc_set((char *)s, name);
+  return s;
+}
+/* The number of the Regexp's encoding as a String's (sp_str_encoding_mode_of) */
+int sp_re_encoding_mode(void *vpat) {
+  int k = sp_re_encoding_kind(vpat);
+  unsigned name = sp_re_enc_name(vpat);
+  return name ? SP_STR_FOREIGN + (int)name - 1 : k == 2 ? SP_STR_BINARY : k == 1 ? SP_STR_UTF8 : SP_STR_US_ASCII;
+}
+/* CRuby's rb_reg_prepare_enc for a subject that a Regexp may not be able to read: a Regexp of a fixed encoding goes
+   with no subject past ASCII of another, and none goes with UTF-16 and its like. */
+static void sp_re_check_enc(const mrb_regexp_pattern *pat, const char *str) {
+  void *vpat = (void *)pat;
+  unsigned tag = sp_str_enc_tag(str);
+  int k = sp_re_encoding_kind(vpat), sm = sp_str_encoding_mode_of(str);
+  const char *sn = sm == SP_STR_BINARY ? "BINARY (ASCII-8BIT)" : sp_encoding_mode_name(sm);
+  const char *pn = k == 4 ? "Windows-31J" : k == 3 ? "EUC-JP" : sp_encoding_mode_name(sp_re_encoding_mode(vpat));
+  if (k == 2 && !sp_re_enc_name(vpat)) pn = "BINARY (ASCII-8BIT)";
+  if (!(tag && !sp_enc_ops_p->ascii_compat(tag)) &&
+      (!sp_re_fixed_encoding_p(vpat) || !strcmp(sn, pn) || sp_str_ascii_only(str))) return;
+  sp_raise_cls("Encoding::CompatibilityError",
+               sp_sprintf("incompatible encoding regexp match (%s regexp with %s string)", pn, sn));
+}
+int re_exec_image(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit,
+                  int64_t gpos, int *captures, int captures_size, int *attempt);   /* lib/regexp/re_spinel.c */
+/* re_exec_attempt_range_raw where the encodings of the Regexp and of the subject have to be looked at (sp_re_enc_apart).
+   A subject in a multibyte encoding is searched in its image, whose characters the engine can tell, and the positions
+   found are taken back to the subject's bytes. */
+int sp_re_exec_named(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit,
+                     int64_t gpos, int *captures, int captures_size, int binary, int *attempt) {
+  sp_re_check_enc(pat, str);
+  /* (an ASCII subject reads the same in each, and a Regexp of a multibyte encoding is compiled for characters) */
+  int chars = binary && sp_str_mb(str) && !sp_re_escapes(sp_re_source((void *)pat), sp_re_source_len((void *)pat), 0);
+  if (!chars) {
+    unsigned name = sp_re_enc_name(pat);
+    if (name && sp_enc_ops_p->multibyte(name)) binary = 0;
+    return re_exec_attempt_range_raw(pat, str, len, start, start_limit, gpos, captures, captures_size, binary, attempt);
+  }
+  if (start < 0 || start > len) { *attempt = -1; return 0; }
+  const sp_str_image *im = SP_MB(image)(str, (size_t)len);
+  int64_t from = SP_MB(image_at)(im, str, start, 1), limit = SP_MB(image_at)(im, str, start_limit, start_limit >= start && start_limit < len ? 0 : 1);
+  if (limit < from) limit = from;
+  int n = re_exec_image(pat, im->bytes, (int64_t)im->len, from, limit, SP_MB(image_at)(im, str, gpos, 1), captures, captures_size, attempt);
+  if (n > 0) {
+    for (int i = 0; i < n && i < captures_size; i++) if (captures[i] >= 0) captures[i] = (int)SP_MB(image_of)(im, str, captures[i]);
+    if (*attempt >= 0) *attempt = (int)SP_MB(image_of)(im, str, *attempt);
+  }
+  return n;
 }
 /* Regexp.union over a runtime array (elements known only at run time, e.g. an
    Array held in a variable). Each element joins by alternation: a String is
@@ -2102,7 +2216,7 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
     sp_RbVal v = sp_PolyArray_get(a, i);
     if (sp_rbval_is_string(v)) {
       const char *s = sp_rbval_string_bytes(v);
-      flags |= sp_re_union_str_flag(s);
+      flags |= sp_re_str_enc_flag(s);
       if (i > 0) sp_fd_append_len(b, "|", 1);
       if (s) sp_re_append_escaped_bytes(b, s, sp_str_byte_len(s));
     }
@@ -2188,11 +2302,32 @@ sp_PolyArray *sp_re_match_data(mrb_regexp_pattern *pat, const char *str) {
    holding one rendered short. They belong on this side anyway: the engine is
    a port from mruby-regexp and these are spinel's own surface.
    `literal` is whether the text is one a /.../ literal can hold: a source
-   that goes into another one, as Regexp.union's operands do, keeps its `/`. */
-static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n, bool literal, int bin) {
+   that goes into another one, as Regexp.union's operands do, keeps its `/`.
+   `codes` is whether a character past ASCII is written by its number, as
+   #inspect does for an encoding other than UTF-8 and #to_s does not. */
+static void sp_re_append_escaped_source(sp_String *b, void *vpat, const char *src, size_t n, bool literal, bool codes) {
   size_t run = 0;
+  unsigned name = sp_re_enc_name(vpat);
+  int mb = name && sp_enc_ops_p->multibyte(name);
+  codes = codes && sp_re_encoding_kind(vpat) == 2;
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)src[i];
+    size_t w = mb && c >= 0x80 ? sp_enc_ops_p->char_width(name, src + i, n - i) : 1;
+    if (w > 1) {
+      if (codes) {
+        if (i > run) sp_fd_append_len(b, src + run, (int64_t)(i - run));
+        sp_fd_append_len(b, "\\x{", 3);
+        for (size_t k = 0; k < w; k++) {
+          char hex[4];
+          snprintf(hex, sizeof hex, "%02X", (unsigned char)src[i + k]);
+          sp_fd_append_len(b, hex, 2);
+        }
+        sp_fd_append_len(b, "}", 1);
+        run = i + w;
+      }
+      i += w - 1;
+      continue;
+    }
     /* a literal `/` is escaped, unless it already is: by an ODD run of
        backslashes before it, as `\\/` is an escaped backslash and a bare
        slash (CRuby's rb_reg_desc); read by the one byte before it, the
@@ -2200,6 +2335,12 @@ static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n,
     if (c == '/' && literal) {
       size_t bs = 0;
       while (bs < i && src[i - 1 - bs] == '\\') bs++;
+      /* (the last of them may be the second byte of a character) */
+      if (mb && bs > 0 && bs < i && (unsigned char)src[i - 1 - bs] >= 0x80) {
+        size_t at = 0;
+        while (at < i - bs) at += sp_enc_ops_p->char_width(name, src + at, n - at);
+        bs -= at > i - bs;
+      }
       if (bs % 2 == 0) {
         if (i > run) sp_fd_append_len(b, src + run, (int64_t)(i - run));
         sp_fd_append_len(b, "\\/", 2);
@@ -2210,9 +2351,9 @@ static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n,
     /* CRuby renders a byte that is neither printable nor one of the five
        whitespace controls as \xNN: measured, what it leaves raw is 0x09-0x0D,
        0x20-0x7E, and everything above ASCII (a multi-byte character stays
-       itself; a byte of a BINARY pattern is none). A NUL rendered raw would also end any C string the text is
+       itself, but in the number #inspect gives it). A NUL rendered raw would also end any C string the text is
        handed to. */
-    if (c < 0x09 || (c > 0x0D && c < 0x20) || c == 0x7F || (bin && c >= 0x80)) {
+    if (c < 0x09 || (c > 0x0D && c < 0x20) || c == 0x7F || (codes && c >= 0x80)) {
       if (i > run) sp_fd_append_len(b, src + run, (int64_t)(i - run));
       char hex[8];
       snprintf(hex, sizeof hex, "\\x%02X", c);
@@ -2229,13 +2370,13 @@ const char *sp_re_inspect_str(void *vpat) {
   uint32_t f = sp_re_raw_flags(vpat);
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
   sp_String_append(b, "/");
-  sp_re_append_escaped_source(b, sp_re_source(vpat), sp_re_source_len(vpat), true, sp_re_encoding_kind(vpat) == 2);
+  sp_re_append_escaped_source(b, vpat, sp_re_source(vpat), sp_re_source_len(vpat), true, true);
   sp_String_append(b, "/");
   if (f & SP_RE_F_DOTALL)     sp_String_append(b, "m");
   if (f & SP_RE_F_IGNORECASE) sp_String_append(b, "i");
   if (f & SP_RE_F_EXTENDED)   sp_String_append(b, "x");
   if (f & SP_RE_F_NOENCODING) sp_String_append(b, "n");
-  return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
+  return sp_re_in_enc(vpat, b->data);
 }
 
 static void sp_re_append_to_s(sp_String *b, void *vpat, bool literal) {
@@ -2255,7 +2396,7 @@ static void sp_re_append_to_s(sp_String *b, void *vpat, bool literal) {
   }
   hdr[n++] = ':';
   sp_fd_append_len(b, hdr, n);
-  sp_re_append_escaped_source(b, src, len, literal, sp_re_encoding_kind(vpat) == 2);
+  sp_re_append_escaped_source(b, vpat, src, len, literal, false);
   sp_fd_append_len(b, ")", 1);
 }
 
@@ -2263,14 +2404,9 @@ static const char *sp_re_to_s_form(void *vpat, bool literal) {
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
   sp_re_append_to_s(b, vpat, literal);
   /* a BINARY Regexp's form is BINARY, as CRuby's */
-  return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
+  return sp_re_in_enc(vpat, b->data);
 }
 const char *sp_re_to_s_str(void *vpat) { return sp_re_to_s_form(vpat, true); }
-/* A String operand of Regexp.union that is BINARY and not all ASCII makes the
-   union BINARY, as a BINARY Regexp operand does (sp_re_union_flag) */
-uint32_t sp_re_union_str_flag(const char *s) {
-  return (s && sp_str_is_binary(s) && !sp_str_ascii_only(s)) ? (SP_RE_F_ENC_BINARY | SP_RE_F_FIXEDENCODING) : 0;
-}
 /* One operand of a fixed-argument Regexp.union, as the emitter builds it: the
    text it joins by, with the flags it gives the union added to *flags */
 const char *sp_re_union_part(void *pat, uint32_t *flags) {
@@ -2278,7 +2414,7 @@ const char *sp_re_union_part(void *pat, uint32_t *flags) {
   return sp_re_to_s_form(pat, false);
 }
 const char *sp_re_union_part_str(const char *s, uint32_t *flags) {
-  *flags |= sp_re_union_str_flag(s);
+  *flags |= sp_re_str_enc_flag(s);
   return sp_re_escape(s);
 }
 

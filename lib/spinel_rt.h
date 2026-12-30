@@ -1590,13 +1590,18 @@ static SP_O0_INLINE const char *sp_re_source_str(void *pat) {
   if (!s) return sp_str_empty;
   const char *r = sp_str_from_bytes(s, (size_t)sp_re_source_len(pat));
   /* a BINARY Regexp's text is BINARY, as CRuby's */
-  return sp_re_encoding_kind(pat) == 2 ? sp_str_as_binary(r) : r;
+  return sp_re_in_enc(pat, r);
 }
 sp_int sp_re_options(void *pat);
 sp_bool sp_re_fixed_encoding_p(void *pat);
 int sp_re_encoding_kind(void *pat);
 uint32_t sp_re_union_flag(void *pat);
 uint32_t sp_re_union_str_flag(const char *s);
+uint32_t sp_re_interp_flag(const char *s);
+uint32_t sp_re_name_flags(uint32_t name);
+unsigned sp_re_enc_name(const void *pat);
+int sp_re_encoding_mode(void *pat);
+const char *sp_re_in_enc(void *pat, const char *s);
 const char *sp_re_union_part(void *pat, uint32_t *flags);
 const char *sp_re_union_part_str(const char *s, uint32_t *flags);
 sp_bool sp_re_eq(void *a, void *b);
@@ -2736,8 +2741,10 @@ static inline sp_String *sp_interp_string(sp_RbVal value, int *neutral) {
         *neutral = !sp_str_is_binary(name) && sp_str_ascii_only(name);
         return sp_String_new_fresh(name);
       }
-      *neutral = 1;
-      return sp_String_new_fresh(sp_poly_to_s(value));
+      /* (a Regexp's text can be in an encoding past UTF-8) */
+      const char *shown = sp_poly_to_s(value);
+      *neutral = !sp_str_is_binary(shown) || sp_str_ascii_only(shown);
+      return sp_String_new_fresh(shown);
     }
     if (!sp_strface_b_box(text)) {
       *neutral = 1;
@@ -3525,7 +3532,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);
-  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), sp_re_union_str_flag(s)));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
@@ -4993,6 +5000,7 @@ static SP_O0_INLINE sp_bool sp_poly_enc_pred(sp_RbVal v, const char *meth) {
 }
 static SP_O0_INLINE sp_RbVal sp_re_encoding_box(void *pat) {
   int k = sp_re_encoding_kind(pat);
+  if (SP_UNLIKELY(sp_re_enc_name(pat))) return sp_box_encoding((sp_Encoding){ sp_encoding_mode_name(sp_re_encoding_mode(pat)) });
   return sp_box_encoding(k == 4 ? sp_encoding_windows_31j()
                          : k == 3 ? sp_encoding_euc_jp()
                          : k == 2 ? sp_encoding_binary()

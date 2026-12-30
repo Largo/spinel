@@ -841,9 +841,15 @@ const char*sp_str_byteslice_range_len(const char*s,sp_int bl,sp_int lo,sp_int hi
    that falls inside a character, past its first byte, is an IndexError.
    Either end of the String is a boundary, and a BINARY String has one at
    every byte. */
+static int sp_str_inside_mb_char(const char *s, size_t bl, size_t pos) {
+  if (SP_LIKELY(!sp_str_mb(s))) return 0;
+  size_t at = 0;
+  while (at < pos) at += sp_str_char_width(s, bl, at);
+  return at != pos;
+}
 void sp_str_byte_pos_check(const char*s,sp_int bl,sp_int pos){
-  if(pos<=0||pos>=bl||sp_str_is_binary(s))return;
-  if(((unsigned char)s[pos]&0xC0)==0x80)
+  if(pos<=0||pos>=bl)return;
+  if(sp_str_is_binary(s)?sp_str_inside_mb_char(s,(size_t)bl,(size_t)pos):((unsigned char)s[pos]&0xC0)==0x80)
     sp_raise_cls("IndexError",sp_sprintf("offset %lld does not land on character boundary",(long long)pos));
 }
 /* CRuby's str_check_beg_len: a byte span of `s` checked and clipped as
@@ -1390,6 +1396,7 @@ size_t sp_utf8_byte_offset(const char*s,sp_int char_idx){
   { size_t fb;
     if (sp_str_fixed_width(s, &fb)) { size_t off = (size_t)char_idx; return off > fb ? fb : off; } }
   if (sp_str_is_binary(s)) {
+    if (sp_str_mb(s)) return SP_MB(char_offset)(s, char_idx);
     size_t bl = sp_str_byte_len(s), off = (size_t)char_idx;
     return off > bl ? bl : off;
   }
@@ -2037,20 +2044,27 @@ sp_oint sp_str_rindex_from(const char *s, const char *sub, sp_int pos) {
   return last && !sp_str_sub_broken(sub) ? sp_oint_of(sp_str_units_between(s, s, last)) : sp_oint_nil();
 }
 /* byteindex/byterindex: like index/rindex but the result and the start/pos
-   arguments are BYTE offsets, not codepoint indices. Byte-oriented throughout
-   (sp_bytestr), so no utf8 walk is needed. nil on miss. */
+   arguments are BYTE offsets, not codepoint indices. Byte-oriented throughout,
+   so no utf8 walk is needed: only in the multibyte encodings can valid bytes
+   be found inside a character. nil on miss. */
 static int sp_str_byte_needle_ok(const char *s, const char *sub) {
   sp_str_search_enc(s, sub);
   return sp_str_valid_encoding(sub);
 }
-sp_oint sp_str_byteindex(const char*s,const char*sub){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();const char*f=sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub));return f?sp_oint_of((sp_int)(f-s)):sp_oint_nil();}
-sp_oint sp_str_byteindex_from(const char*s,const char*sub,sp_int start){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");sp_int bl=(sp_int)sp_str_byte_len(s);if(start<0)start+=bl;if(start<0||start>bl)return sp_oint_nil();sp_str_byte_pos_check(s,bl,start);if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();const char*f=sp_bytestr(s+start,(size_t)(bl-start),sub,sp_str_byte_len(sub));return f?sp_oint_of((sp_int)(f-s)):sp_oint_nil();}
+sp_oint sp_str_byteindex(const char*s,const char*sub){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();sp_int f=sp_str_find_from(s,0,(sp_int)sp_str_byte_len(s),sub,(sp_int)sp_str_byte_len(sub));return f>=0?sp_oint_of(f):sp_oint_nil();}
+sp_oint sp_str_byteindex_from(const char*s,const char*sub,sp_int start){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");sp_int bl=(sp_int)sp_str_byte_len(s);if(start<0)start+=bl;if(start<0||start>bl)return sp_oint_nil();sp_str_byte_pos_check(s,bl,start);if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();sp_int f=sp_str_find_from(s,start,bl,sub,(sp_int)sp_str_byte_len(sub));return f>=0?sp_oint_of(start+f):sp_oint_nil();}
+/* The last sub that begins at a character and ends by byte `limit` of s */
+static sp_oint sp_str_byte_rfind(const char *s, size_t limit, const char *sub, size_t sl) {
+  const char *last = sp_rbytestr(s, limit, sub, sl);
+  while (last && sp_str_inside_mb_char(s, sp_str_byte_len(s), (size_t)(last - s)))
+    last = sp_rbytestr(s, (size_t)(last - s) + sl - 1, sub, sl);
+  return last ? sp_oint_of((sp_int)(last - s)) : sp_oint_nil();
+}
 sp_oint sp_str_byterindex(const char *s, const char *sub) {
   if (!s) sp_nil_recv("byterindex");
   if (!sub) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   if (!sp_str_byte_needle_ok(s, sub)) return sp_oint_nil();
-  const char *last = sp_rbytestr(s, sp_str_byte_len(s), sub, sp_str_byte_len(sub));
-  return last ? sp_oint_of((sp_int)(last - s)) : sp_oint_nil();
+  return sp_str_byte_rfind(s, sp_str_byte_len(s), sub, sp_str_byte_len(sub));
 }
 sp_oint sp_str_byterindex_from(const char *s, const char *sub, sp_int pos) {
   if (!s) sp_nil_recv("byterindex");
@@ -2064,9 +2078,7 @@ sp_oint sp_str_byterindex_from(const char *s, const char *sub, sp_int pos) {
   size_t sl = sp_str_byte_len(sub);
   size_t hn = (size_t)bl, boff = (size_t)pos;
   if (sl > hn) return sp_oint_nil();
-  size_t limit = boff <= hn - sl ? boff + sl : hn;
-  const char *last = sp_rbytestr(s, limit, sub, sl);
-  return last ? sp_oint_of((sp_int)(last - s)) : sp_oint_nil();
+  return sp_str_byte_rfind(s, boff <= hn - sl ? boff + sl : hn, sub, sl);
 }
 /* start/len are codepoint indices/counts. */
 /* The String a one-byte character c of s reads as: a BINARY string's own, or

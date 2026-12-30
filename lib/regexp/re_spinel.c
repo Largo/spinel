@@ -244,8 +244,9 @@ typedef struct sp_re_record {
    source and flags are two of these with one record, so `equal?` and
    `object_id` are each object's own while the compiled program is made
    once. The record stays while a Regexp points at it. */
-typedef struct { sp_re_record *rec; int nregs; uint32_t unfrozen; } sp_re_obj;   /* sp_re_head in sp_re.h */
-_Static_assert(offsetof(sp_re_obj, nregs) == sizeof(void *), "sp_re_head");
+typedef struct { sp_re_record *rec; int nregs; uint32_t unfrozen, fixed; } sp_re_obj;   /* sp_re_head in sp_re.h */
+_Static_assert(offsetof(sp_re_obj, nregs) == sizeof(void *) &&
+               offsetof(sp_re_obj, fixed) == sizeof(void *) + 2 * sizeof(int), "sp_re_head");
 static inline sp_re_record *re_rec(const void *vpat) {
   return vpat ? ((const sp_re_obj *)vpat)->rec : NULL;
 }
@@ -335,6 +336,16 @@ static void re_record_free(sp_re_record *r) {
   mrb_re_free(&re_mrb, &r->pat);
 }
 
+/* sp_re_encoding_kind's answer for the flags f */
+static int re_flags_kind(uint32_t f) {
+  if (f & RE_FLAG_ENC_EUCJP) return 3;
+  if (f & RE_FLAG_ENC_SJIS)  return 4;
+  if (f & RE_FLAG_ENC_BINARY) return 2;
+  if (f & RE_FLAG_NOENCODING)
+    return (f & RE_FLAG_FIXEDENCODING) ? 2 : 0;
+  return (f & RE_FLAG_FIXEDENCODING) ? 1 : 0;
+}
+
 /* A new Regexp of the record r, which the caller has counted (r->nobj)
    under the lock */
 static mrb_regexp_pattern *re_obj_new(sp_re_record *r) {
@@ -342,8 +353,15 @@ static mrb_regexp_pattern *re_obj_new(sp_re_record *r) {
   o->rec = r;
   o->nregs = r->pat.num_captures > RE_FIXED_CAPTURES ? r->pat.num_captures * 2 : RE_FIXED_CAPTURES * 2;
   o->unfrozen = 0;
+  o->fixed = (r->pat.flags & RE_FLAG_FIXEDENCODING) ? (uint32_t)re_flags_kind(r->pat.flags) : 0;
   return (mrb_regexp_pattern *)o;
 }
+
+/* The text a source in an encoding of multibyte characters is compiled from,
+   malloc'd: the runtime sets it ahead of the first such flags, whose byte
+   from RE_FLAG_ENC_NAME on names the encoding (sp_re_union_str_flag). NULL
+   for an encoding of one-byte characters. */
+char *(*re_text_image)(const char *src, int64_t len, unsigned name, int64_t *out_len);
 
 mrb_regexp_pattern *re_compile(const char *pattern, mrb_int len, uint32_t flags) {
   for (mrb_int i = 0; i < len; i++) {
@@ -365,10 +383,15 @@ mrb_regexp_pattern *re_compile(const char *pattern, mrb_int len, uint32_t flags)
   r->source_len = (uint32_t)len;
   r->key_flags = flags;
   r->hash = h;
+  char *image = NULL;
+  int64_t ilen = 0;
+  if ((flags >> RE_FLAG_ENC_NAME) && re_text_image) image = re_text_image(r->source, len, flags >> RE_FLAG_ENC_NAME, &ilen);
   re_compiling = r;
-  mrb_re_compile(&re_mrb, &r->pat, pattern, len, flags, FALSE);
+  if (image) mrb_re_compile(&re_mrb, &r->pat, image, ilen, flags & (RE_FLAG_ENC_BINARY - 1), FALSE);
+  else mrb_re_compile(&re_mrb, &r->pat, r->source, len, flags, FALSE);
   re_compiling = NULL;
   re_strs_release();
+  if (image) { r->pat.flags |= flags; free(image); }
   if (r->pat.num_named) {
     r->names = (char **)mrb_calloc(NULL, r->pat.num_named, sizeof(char *));
     for (uint16_t i = 0; i < r->pat.num_named; i++) {
@@ -380,7 +403,7 @@ mrb_regexp_pattern *re_compile(const char *pattern, mrb_int len, uint32_t flags)
   }
   /* another thread may have compiled the same pattern meanwhile */
   re_tab_lock();
-  hit = re_tab_get(pattern, len, flags, h);
+  hit = re_tab_get(r->source, len, flags, h);
   if (hit) hit->nobj++;
   else { re_tab_put(r); r->nobj = 1; }
   re_tab_unlock();
@@ -413,6 +436,16 @@ __attribute__((noreturn)) void spinel_re_raise_err(int err) {
   const char *m = err == RE_OVER_STEP_LIMIT ? "step limit over (MRB_REGEXP_STEP_LIMIT)"
                                             : "stack limit over (MRB_REGEXP_STACK_LIMIT)";
   re_raise_msg(m, strlen(m));
+}
+
+/* The search in the image of a subject (lib/sp_re.c, sp_re_exec_named),
+   which is UTF-8 */
+int re_exec_image(const mrb_regexp_pattern *pat, const char *str, mrb_int len, mrb_int start, mrb_int start_limit,
+                  mrb_int gpos, int *captures, int captures_size, int *attempt) {
+  mrb_re_subject_image = TRUE;
+  int n = re_exec_attempt_range_raw(pat, str, len, start, start_limit, gpos, captures, captures_size, 0, attempt);
+  mrb_re_subject_image = FALSE;
+  return n;
 }
 
 int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, mrb_int len, mrb_int start,
@@ -613,19 +646,19 @@ bool sp_re_fixed_encoding_p(void *vpat) {
 /* 0 = US-ASCII, 1 = UTF-8, 2 = ASCII-8BIT (BINARY), 3 = EUC-JP, 4 = Windows-31J. */
 int sp_re_encoding_kind(void *vpat) {
   sp_re_record *r = re_rec(vpat);
-  uint32_t f = r ? r->pat.flags : 0;
-  if (f & RE_FLAG_ENC_EUCJP) return 3;
-  if (f & RE_FLAG_ENC_SJIS)  return 4;
-  if (f & RE_FLAG_ENC_BINARY) return 2;
-  if (f & RE_FLAG_NOENCODING)
-    return (f & RE_FLAG_FIXEDENCODING) ? 2 : 0;
-  return (f & RE_FLAG_FIXEDENCODING) ? 1 : 0;
+  return re_flags_kind(r ? r->pat.flags : 0);
+}
+/* The number of the encoding past those that a String the Regexp is made from
+   gave it, 0 for none (its kind is BINARY's) */
+unsigned sp_re_enc_name(const void *vpat) {
+  sp_re_record *r = re_rec(vpat);
+  return r ? r->pat.flags >> RE_FLAG_ENC_NAME : 0;
 }
 /* The flags a Regexp.union takes from one Regexp operand: a BINARY one makes
    the union BINARY and fixed, with no //n of its own (options 16), as CRuby's
    rb_reg_s_union answers. */
 uint32_t sp_re_union_flag(void *vpat) {
-  return sp_re_encoding_kind(vpat) == 2 ? (RE_FLAG_ENC_BINARY | RE_FLAG_FIXEDENCODING) : 0;
+  return sp_re_encoding_kind(vpat) == 2 ? (RE_FLAG_ENC_BINARY | RE_FLAG_FIXEDENCODING | sp_re_enc_name(vpat) << RE_FLAG_ENC_NAME) : 0;
 }
 /* Regexp#== / #eql? is source, mix options, fixed_encoding? and encoding:
    /ab/ and /ab/i differ (#3631); /a/ == /a/n is true, /a/ == /a/u is false.
@@ -637,7 +670,7 @@ bool sp_re_eq(void *a, void *b) {
   return la == lb && memcmp(sp_re_source(a), sp_re_source(b), la) == 0 &&
          (sp_re_options(a) & 7) == (sp_re_options(b) & 7) &&
          sp_re_fixed_encoding_p(a) == sp_re_fixed_encoding_p(b) &&
-         sp_re_encoding_kind(a) == sp_re_encoding_kind(b);
+         sp_re_encoding_kind(a) == sp_re_encoding_kind(b) && sp_re_enc_name(a) == sp_re_enc_name(b);
 }
 bool sp_re_casefold_p(void *vpat) {
   sp_re_record *r = re_rec(vpat);

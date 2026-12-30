@@ -111,10 +111,11 @@ static inline void sp_str_split_push(sp_StrArray*a,const char*p,size_t n){
 const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn);   /* byte-wise substring search; lib/sp_str.c, also used by lib/sp_str_cold.c */
 /* CRuby's rb_enc_check, which a search for the String sub in s starts with:
    two encodings and bytes past 127 in both are
-   Encoding::CompatibilityError. Two loads where the encodings are the same
-   and the program has no other than UTF-8 and BINARY. */
+   Encoding::CompatibilityError. Two loads where sub is known to be ASCII and
+   the program has no encoding past UTF-8 and BINARY. */
 void sp_str_search_check(const char *s, const char *sub);   /* lib/sp_str.c */
 static inline void sp_str_search_enc(const char *s, const char *sub) {
+  if (SP_LIKELY(sp_str_is_ascii7(sub) && sp_enc_ops_p == NULL)) return;
   if (SP_UNLIKELY(sp_str_is_binary(s) != sp_str_is_binary(sub) || sp_enc_ops_p != NULL)) sp_str_search_check(s, sub);
 }
 /* Whether the bytes of the String sub are not valid in its encoding: CRuby's
@@ -230,8 +231,24 @@ char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a subst
 /* lib/sp_str_mb.c: the methods on a String in a multibyte encoding
    (sp_str_mb), reached through the hook that makes such Strings, so that a
    program without them does not link them */
+/* The image of a String that is searched for a Regexp: UTF-8, with one
+   character for each of the String's, and where each SP_IMAGE_STEP-th begins
+   in the String and in the image */
+typedef struct {
+  char *bytes;
+  size_t len;
+  uint32_t (*marks)[2];
+  size_t nmarks;
+  uint64_t hash;     /* of the String it was made from, with its byte length and encoding */
+  size_t src_len;
+  unsigned tag;
+} sp_str_image;
 struct sp_mb_ops_s {
   size_t (*char_width)(const char *s, size_t blen, size_t at);
+  size_t (*char_offset)(const char *s, sp_int n);                                  /* where the n-th character begins */
+  const sp_str_image *(*image)(const char *s, size_t blen);
+  int64_t (*image_at)(const sp_str_image *im, const char *s, int64_t at, int up);  /* a byte's place in the image: that of its character, or of the next (up) where `at` is inside one */
+  int64_t (*image_of)(const sp_str_image *im, const char *s, int64_t at);          /* ...and back */
   sp_int (*length)(const char *s, size_t blen);
   sp_IntArray *(*codepoints)(const char *s);
   sp_int (*ord)(const char *s);
