@@ -137,8 +137,9 @@ a def can become source text once more (`fx_defs_rest`, `src/tree.c`):
   reads the statement, or a Regexp literal that ran, as the next run must
   answer the same object. A def, a class or an `END` in the body keeps it
   too.
-- Code that has the node of a def in a C variable, and no frame yet, must not
-  let another thread run (`fx_poll`): two full collections could pass.
+- Code that has the node of a def in a C variable, and no frame of it, must not
+  let another thread run (`fx_poll`): two full collections could pass. Code
+  that makes objects meanwhile names the def in `fx_def_in_use`.
 
 ### 2.2 The code of a file that ran
 

@@ -2306,7 +2306,11 @@ static int fx_autoload_lib_provided(const char *path) {
   free(real);
   return provided;
 }
-static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0, 0) || fx_autoload_lib_provided(path); }
+static int fx_autoload_provided(const char *path) {
+  path = sp_sprintf("%s", path);   /* (a to_path of $LOAD_PATH can take the autoload away) */
+  SP_GC_ROOT_STR(path);
+  return fx_autoload_provided_in(path, 0, 0) || fx_autoload_lib_provided(path);
+}
 /* ...as the autoload is defined: CRuby calls no to_path of $LOAD_PATH there, and a bad entry does not raise */
 static int fx_autoload_provided_quiet(const char *path) { return fx_autoload_provided_in(path, 1, 0) || fx_autoload_lib_provided(path); }
 

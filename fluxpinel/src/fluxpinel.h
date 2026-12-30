@@ -986,6 +986,8 @@ static const pm_def_node_t *fx_def_parse(FxDef *r);
 static inline const pm_def_node_t *fx_def_node(FxDef *r) {
   return __builtin_expect(!(r->tree & FX_DEF_RESTS), 1) ? (const pm_def_node_t *)r->tree : fx_def_parse(r);
 }
+/* The def whose node C code reads while it makes objects, with no call of the def around it: it stays (fx_defs_rest) */
+static FxDef *fx_def_in_use;
 /* The record of a def node: the copy of a tree has its address in equal_loc,
    which the walker does not read (fx_tree_copy, tree.c) */
 static inline FxDef *fx_def_of(const pm_def_node_t *d) { return (FxDef *)(uintptr_t)d->equal_loc.start; }

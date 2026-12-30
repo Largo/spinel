@@ -3741,7 +3741,12 @@ static sp_RbVal fx_proc_params(const FxBlock *b, int as_lambda) {
 static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
   sp_PolyArray *a;
-  if (m && m->kind == FX_M_DEF) return fx_params_list(fx_def_node(m->def)->parameters);
+  if (m && m->kind == FX_M_DEF) {
+    fx_def_in_use = m->def;
+    const sp_RbVal v = fx_params_list(fx_def_node(m->def)->parameters);
+    fx_def_in_use = NULL;
+    return v;
+  }
   if (m && m->kind == FX_M_PROC) return fx_block_params(&((FxProc *)m->proc)->b);
   a = sp_PolyArray_new();
   SP_GC_ROOT(a);
@@ -3810,7 +3815,11 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   if (m && m->orig != FX_NO_SYM) sp_String_append(o, sp_sprintf("(%s)", sp_sym_to_s(m->orig)));
   sp_String_append(o, "(");
   if (!m) sp_String_append(o, "*");
-  else if (m->kind == FX_M_DEF) fx_params_text(o, fx_def_node(m->def)->parameters);
+  else if (m->kind == FX_M_DEF) {
+    fx_def_in_use = m->def;
+    fx_params_text(o, fx_def_node(m->def)->parameters);
+    fx_def_in_use = NULL;
+  }
   else if (m->kind == FX_M_WRITER) sp_String_append(o, "_");
   sp_String_append(o, ")");
   if (m && m->kind == FX_M_DEF)

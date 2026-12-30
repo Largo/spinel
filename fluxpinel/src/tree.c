@@ -602,15 +602,20 @@ static void fx_def_drop(const FxDefTree *t, char *mem) {
   t->def->again = 1;
 }
 
+static void fx_def_used(FxDef *r) {
+  if (r->tree != FX_DEF_RESTS) r->tree &= ~FX_DEF_RESTS;
+}
+
 /* A full collection, whose marks are complete: all other threads stand still. */
 static void fx_defs_rest(void) {
   if (!fx_def_trees.n) return;
+  if (fx_def_in_use) fx_def_used(fx_def_in_use);
   /* a def that runs now is in use, also when the call is an old one */
   for (int i = 0; i < L.fstacks_cap; i++) {
     const FxFrameStack *s = L.fstacks[i].fs;
     for (int k = 0; s && k < s->depth; k++) {
       const FxMethod *m = s->tr[k].method;
-      if (m && m->kind == FX_M_DEF && m->def->tree != FX_DEF_RESTS) m->def->tree &= ~FX_DEF_RESTS;
+      if (m && m->kind == FX_M_DEF) fx_def_used(m->def);
     }
   }
   size_t keep = 0;
