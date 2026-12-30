@@ -1,0 +1,93 @@
+utf-16le gsub: "\u6100\u6200aa" UTF-16LE true
+utf-16le sub: "\u6100\u6200aa" UTF-16LE true
+utf-16le gsub!: "\u6100\u6200" UTF-16LE true
+utf-16le sub!: "\u6100\u6200" UTF-16LE true
+utf-16le mixed: "\u6100\u6200aa" UTF-16LE true
+utf-16le: 1 turns
+utf-16le absent gsub: "\u6100\u6200a" UTF-16LE true
+utf-16le absent sub: "\u6100\u6200a" UTF-16LE true
+utf-16le absent gsub!: "\u6100\u6200a" UTF-16LE true
+utf-16le absent sub!: "\u6100\u6200a" UTF-16LE true
+utf-16le absent mixed: "\u6100\u6200a" UTF-16LE true
+utf-16le absent: 0 turns
+utf-16be gsub: "aa\u6100\u6261" UTF-16BE true
+utf-16be sub: "aa\u6100\u6261" UTF-16BE true
+utf-16be gsub!: "\u6100\u6261" UTF-16BE true
+utf-16be sub!: "\u6100\u6261" UTF-16BE true
+utf-16be mixed: "aa\u6100\u6261" UTF-16BE true
+utf-16be: 1 turns
+utf-32le gsub: "abb\u3042bb" UTF-32LE true
+utf-32le sub: "abb\u3042b" UTF-32LE true
+utf-32le gsub!: "a\u3042" UTF-32LE true
+utf-32le sub!: "a\u3042b" UTF-32LE true
+utf-32le mixed: "abb\u3042bb" UTF-32LE true
+utf-32le: 2 turns
+shift_jis ascii gsub: "\x{8362}bb\x{8362}" Shift_JIS true
+shift_jis ascii sub: "\x{8362}bb\x{8362}" Shift_JIS true
+shift_jis ascii gsub!: "\x{8362}\x{8362}" Shift_JIS true
+shift_jis ascii sub!: "\x{8362}\x{8362}" Shift_JIS true
+shift_jis ascii mixed: "\x{8362}bb\x{8362}" Shift_JIS true
+shift_jis ascii: 1 turns
+shift_jis char gsub: "\x{8362}\x{8362}b\x{8362}\x{8362}" Shift_JIS true
+shift_jis char sub: "\x{8362}\x{8362}b\x{8362}" Shift_JIS true
+shift_jis char gsub!: "b" Shift_JIS true
+shift_jis char sub!: "b\x{8362}" Shift_JIS true
+shift_jis char mixed: "\x{8362}\x{8362}b\x{8362}\x{8362}" Shift_JIS true
+shift_jis char: 2 turns
+euc-jp gsub: "\x{A4A2}\x{A2A4}b\x{A2A2}\x{A2A2}" EUC-JP true
+euc-jp sub: "\x{A4A2}\x{A2A4}b\x{A2A2}\x{A2A2}" EUC-JP true
+euc-jp gsub!: "\x{A4A2}\x{A2A4}b" EUC-JP true
+euc-jp sub!: "\x{A4A2}\x{A2A4}b" EUC-JP true
+euc-jp mixed: "\x{A4A2}\x{A2A4}b\x{A2A2}\x{A2A2}" EUC-JP true
+euc-jp: 1 turns
+euc-jp ascii gsub: "\x{A4A2}\x{A2A4}bb\x{A2A2}" EUC-JP true
+euc-jp ascii sub: "\x{A4A2}\x{A2A4}bb\x{A2A2}" EUC-JP true
+euc-jp ascii gsub!: "\x{A4A2}\x{A2A4}\x{A2A2}" EUC-JP true
+euc-jp ascii sub!: "\x{A4A2}\x{A2A4}\x{A2A2}" EUC-JP true
+euc-jp ascii mixed: "\x{A4A2}\x{A2A4}bb\x{A2A2}" EUC-JP true
+euc-jp ascii: 1 turns
+utf-16le and text gsub: incompatible character encodings: UTF-16LE and UTF-8
+utf-16le and text sub: incompatible character encodings: UTF-16LE and UTF-8
+utf-16le and text gsub!: incompatible character encodings: UTF-16LE and UTF-8
+utf-16le and text sub!: incompatible character encodings: UTF-16LE and UTF-8
+utf-16le and text mixed: incompatible character encodings: UTF-16LE and UTF-8
+utf-16le and text: no turns
+text and utf-16le gsub: incompatible character encodings: UTF-8 and UTF-16LE
+text and utf-16le sub: incompatible character encodings: UTF-8 and UTF-16LE
+text and utf-16le gsub!: incompatible character encodings: UTF-8 and UTF-16LE
+text and utf-16le sub!: incompatible character encodings: UTF-8 and UTF-16LE
+text and utf-16le mixed: incompatible character encodings: UTF-8 and UTF-16LE
+text and utf-16le: no turns
+euc-jp and text gsub: incompatible character encodings: EUC-JP and UTF-8
+euc-jp and text sub: incompatible character encodings: EUC-JP and UTF-8
+euc-jp and text gsub!: incompatible character encodings: EUC-JP and UTF-8
+euc-jp and text sub!: incompatible character encodings: EUC-JP and UTF-8
+euc-jp and text mixed: incompatible character encodings: EUC-JP and UTF-8
+euc-jp and text: no turns
+latin and bytes gsub: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin and bytes sub: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin and bytes gsub!: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin and bytes sub!: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin and bytes mixed: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin and bytes: no turns
+latin gsub: "a\xE9\xE9a\xE9\xE9" ISO-8859-1 true
+latin sub: "a\xE9\xE9a\xE9" ISO-8859-1 true
+latin gsub!: "aa" ISO-8859-1 true
+latin sub!: "aa\xE9" ISO-8859-1 true
+latin mixed: "a\xE9\xE9a\xE9\xE9" ISO-8859-1 true
+latin: 2 turns
+text gsub: "aéébéé" UTF-8 true
+text sub: "aéébé" UTF-8 true
+text gsub!: "ab" UTF-8 true
+text sub!: "abé" UTF-8 true
+text mixed: "aéébéé" UTF-8 true
+text: 2 turns
+bytes gsub: "a\xE9\x00b\x00b" ASCII-8BIT true
+bytes sub: "a\xE9\x00b\x00b" ASCII-8BIT true
+bytes gsub!: "a\xE9" ASCII-8BIT true
+bytes sub!: "a\xE9" ASCII-8BIT true
+bytes mixed: "a\xE9\x00b\x00b" ASCII-8BIT true
+bytes: 1 turns
+3002
+6004
+true
