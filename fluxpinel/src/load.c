@@ -482,6 +482,7 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   uint8_t *at;
   FxText *text = fx_text_put(buf, len, kind != FX_SRC_TEXT, &at);
   free(buf);
+  if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();   /* (fx_parse_cut is for a text that needs more) */
   FxArena arena;
   fx_arena_on(&arena);
   pm_options_t options;
@@ -598,6 +599,13 @@ static bool fx_def_drops(const FxSource *s, const pm_def_node_t *d) {
   return !bound;
 }
 
+/* Whether the stack could run out in the parse that fx_def_node makes of r, for code that cannot stop there. A level of
+   prism takes a byte of the text or more, and up to 1.4 KB of the stack. */
+static int fx_def_short(const FxDef *r) {
+  const size_t levels = r->len < PRISM_DEPTH_MAXIMUM ? r->len : PRISM_DEPTH_MAXIMUM;
+  return r->tree == FX_DEF_RESTS && sp_stack_short(SP_STACK_MARGIN + levels * 1400);
+}
+
 /* The node of a def that rests (fx_defs_rest), or that is its text: then the
    def is parsed alone, in its place in the source, so the locations are those
    of the first parse. */
@@ -612,6 +620,7 @@ static SP_NOINLINE const pm_def_node_t *fx_def_parse(FxDef *r) {
   pm_options_line_set(&o, fx_line_at(r->at));
   if (s->frozen_literals != PM_OPTIONS_FROZEN_STRING_LITERAL_UNSET)
     pm_options_frozen_string_literal_set(&o, s->frozen_literals == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED);
+  if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();   /* (fx_parse_cut is for a def that needs more) */
   pm_parser_t p;
   FxArena arena;
   fx_arena_on(&arena);

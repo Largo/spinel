@@ -33,8 +33,10 @@ static SP_TLS FxArena *fx_arena;
 
 /* One chunk stays for the next parse: most files and defs take no other one. */
 static FxChunk *fx_chunk_kept;
+static FxChunk *fx_chunks_cut;   /* those of a parse that did not end (fx_parse_cut) */
 
 static FxChunk *fx_chunk_new(FxArena *a, size_t bytes) {
+  sp_stack_touch(4096);   /* (an overflow comes here, and not in malloc) */
   FxChunk *c = malloc(sizeof *c + bytes);
   if (!c) sp_oom_die();
   c->next = a->chunks;
@@ -91,12 +93,27 @@ void *fx_pm_realloc(void *p, size_t size) {
 
 void fx_pm_free(void *p) {
   FxArena *a = fx_arena;
+  if (a && p == (void *)L.pool.buckets) return;   /* (fx_arena_off does it: L.pool has the table until the parse is over) */
   if (a && p && p == (void *)a->last) a->at = a->last, a->last = NULL;
   else if (!a || (p && !fx_arena_chunk(a, p))) free(p);
 }
 
+static void fx_arena_end(FxArena *a) {
+  for (FxChunk *c = a->chunks, *next; c; c = next) {
+    next = c->next;
+    if (!next && !fx_chunk_kept) fx_chunk_kept = c;   /* (the first one) */
+    else free(c);
+  }
+  a->chunks = NULL;
+}
+
 /* From here to fx_arena_off, the parser of this thread takes its memory from a. */
 static void fx_arena_on(FxArena *a) {
+  if (fx_chunks_cut) {
+    FxArena cut = { .chunks = fx_chunks_cut };
+    fx_chunks_cut = NULL;
+    fx_arena_end(&cut);
+  }
   *a = (FxArena){ .chunks = fx_chunk_kept };
   fx_chunk_kept = NULL;
   if (a->chunks) a->at = (char *)a->chunks->bytes;
@@ -114,17 +131,24 @@ static void fx_arena_off(FxArena *a, pm_constant_pool_t *pool) {
   char *t = malloc(bytes);
   if (!t) sp_oom_die();
   memcpy(t, pool->buckets, bytes);
+  free(L.pool.buckets);
   pool->buckets = (pm_constant_pool_bucket_t *)(void *)t;
   pool->constants = (pm_constant_t *)(void *)(t + buckets);
 }
 
-static void fx_arena_end(FxArena *a) {
-  for (FxChunk *c = a->chunks, *next; c; c = next) {
-    next = c->next;
-    if (!next && !fx_chunk_kept) fx_chunk_kept = c;   /* (the first one) */
-    else free(c);
+/* A stack that runs out in a parse raises SystemStackError by a jump out of it, past fx_arena_off. The names that the
+   parse added have their bytes in the arena or in its source. They came last, so the table without them is the one that
+   was there before. (This runs in the fault handler: no malloc and no free.) */
+static void (*fx_overflow_raise)(void);
+static void fx_parse_cut(void) {
+  const FxArena *a = fx_arena;
+  if (a) {
+    fx_arena = NULL;
+    fx_chunks_cut = a->chunks;
+    for (uint32_t i = 0; i < L.pool.capacity; i++)
+      if (L.pool.buckets[i].id > L.pool.size) L.pool.buckets[i] = (pm_constant_pool_bucket_t){ 0 };
   }
-  a->chunks = NULL;
+  fx_overflow_raise();
 }
 
 /* ---- the shape of a node ---- */

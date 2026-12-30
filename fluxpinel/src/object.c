@@ -109,41 +109,6 @@ static void fx_method_defn(FxMethod *m) {
   m->defn = ++last;
 }
 
-/* The definitions that a Method value has named, by number, as the runtime
-   reads them: two Methods with one id are ==, also as Hash keys. A copy
-   that the runtime makes of a Method keeps the address, so it stays. */
-typedef struct FxDefn {
-  sp_MethodDef d;
-  struct FxDefn *next;
-} FxDefn;
-static struct { FxDefn **at; int cap, n; } fx_defns;
-
-static const sp_MethodDef *fx_method_defn_of(const FxMethod *m) {
-  if (fx_defns.n >= fx_defns.cap) {
-    const int cap = fx_defns.cap ? fx_defns.cap * 2 : 64;
-    FxDefn **at = calloc((size_t)cap, sizeof *at);
-    if (!at) sp_oom_die();
-    for (int i = 0; i < fx_defns.cap; i++)
-      for (FxDefn *e = fx_defns.at[i], *next; e; e = next) {
-        next = e->next;
-        e->next = at[e->d.id & (cap - 1)];
-        at[e->d.id & (cap - 1)] = e;
-      }
-    free(fx_defns.at);
-    fx_defns.at = at;
-    fx_defns.cap = cap;
-  }
-  FxDefn **slot = &fx_defns.at[m->defn & (fx_defns.cap - 1)];
-  for (FxDefn *e = *slot; e; e = e->next)
-    if (e->d.id == m->defn) return &e->d;
-  FxDefn *e = malloc(sizeof *e);
-  if (!e) sp_oom_die();
-  *e = (FxDefn){ .d = { .id = m->defn, .hkey = m->defn }, .next = *slot };
-  *slot = e;
-  fx_defns.n++;
-  return &e->d;
-}
-
 /* The methods are in blocks: a program has many, and only those of the singleton class of an object end. */
 #define FX_METHOD_BLOCK 64
 static FxMethod *fx_methods_free;
@@ -160,15 +125,6 @@ static FxMethod *fx_method_alloc(void) {
 }
 
 static void fx_method_free(FxMethod *m) {
-  if (!m->copied && fx_defns.cap)
-    for (FxDefn **p = &fx_defns.at[m->defn & (fx_defns.cap - 1)]; *p; p = &(*p)->next)
-      if ((*p)->d.id == m->defn) {
-        FxDefn *e = *p;
-        *p = e->next;
-        free(e);
-        fx_defns.n--;
-        break;
-      }
   m->proc = fx_methods_free;
   fx_methods_free = m;
 }
@@ -187,7 +143,6 @@ static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, FxDef *def,
 /* A copy of m with the visibility vis. */
 static FxMethod *fx_method_copy(const FxMethod *m, int vis) {
   FxMethod *c = fx_method_alloc();
-  ((FxMethod *)m)->copied = 1;
   *c = *m;
   c->vis = (uint8_t)vis;
   c->special = 0;   /* (an alias gives it another name) */
@@ -1590,6 +1545,25 @@ static void fx_singleton_pin(const FxClass *k) {
 static void fx_singleton_mark_owner(const FxClass *k) {
   if (fx_singleton_own(k)) sp_mark_rbval(k->x->of);
 }
+/* The same for a value that has m. An alias and a copy with another visibility are in the table of home, and not of owner. */
+static void fx_method_mark(const FxMethod *m) {
+  fx_singleton_mark_owner(m->owner);
+  if (m->home) fx_singleton_mark_owner(m->home);
+}
+
+/* The constants of a def are looked up through the scopes of the body that it is written in (FxMethod.lexical, .nest). When
+   that is the body of `class << o`, they go with o, and a method of another class still needs them. The scope then stays for
+   good, or as long as that class when it is the singleton class of an object itself. */
+static int fx_scope_own(const FxClass *k) { return k && fx_singleton_own(k); }
+static void fx_scope_keep(FxClass *of, const FxClass *scope) {
+  if (scope == of || !fx_scope_own(scope)) return;
+  if (!fx_singleton_own(of) || (of->x->scope && of->x->scope != scope)) fx_singleton_pin(scope);
+  else fx_class_more(of)->scope = scope;
+}
+static void fx_method_scope_keep(FxClass *of, const FxMethod *m) {
+  fx_scope_keep(of, m->lexical);
+  if (m->nest) fx_scope_keep(of, m->nest->klass);
+}
 
 static void fx_hook_mark_class(int64_t cls_id) {
   if (cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses) fx_singleton_mark_owner(L.classes[cls_id - FX_CLS_BASE]);
@@ -1630,6 +1604,7 @@ static int fx_hook_weak(int op, int full) {
       for (int j = 0; j < k->x->nprocs; j++) sp_gc_mark(k->x->procs[j]);
       /* the class of a clone goes on to that of its origin (fx_singleton_copy) */
       if (k->super) fx_singleton_mark_owner(k->super);
+      if (k->x->scope) fx_singleton_mark_owner(k->x->scope);
     }
     return found;
   }
@@ -6454,6 +6429,24 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   return dv;
 }
 
+/* The constants and the methods of sg copied into dg, the singleton class of a clone. As in fx_copy_methods the scope of the
+   class copied moves: the methods of the clone look up their constants there, and sg can go with its object. */
+static void fx_singleton_table_copy(const FxClass *sg, FxClass *dg) {
+  fx_copy_vars(&dg->consts, &dg->nconsts, &dg->consts_cap, sg->consts, sg->nconsts);
+  fx_copy_autoloads(dg);
+  for (int i = 0; i < sg->methods.n; i++) {
+    FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
+    /* (an alias has the class of its method as its owner: its super goes on from there) */
+    if (!c->home || c->owner == sg) c->owner = dg;
+    if (c->home) c->home = dg;
+    if (c->lexical == sg) c->lexical = dg;
+    c->nest = fx_nest_moved(c->nest, sg, dg);
+    if (c->kind == FX_M_DEF) fx_method_scope_keep(dg, c);
+    if (c->kind == FX_M_PROC) fx_proc_keep(dg, 0, c->proc);
+    fx_table_put(dg, 0, c);
+  }
+}
+
 /* The singleton class of src copied onto dst, as clone does: the methods
    (each a copy owned by the new singleton class) and the modules the
    singleton class includes, with no link to the singleton class of src. */
@@ -6478,13 +6471,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     fx_class_set_super(dg, sg->super);
     for (int i = n - 1; i > at; i--)
       if (!fx_class_inherits(sg->super, mods[i])) fx_include_module(dg, mods[i]);
-    for (int i = 0; i < sg->methods.n; i++) {
-      FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
-      if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
-      else c->owner = dg;
-      if (c->kind == FX_M_PROC) fx_proc_keep(dg, 0, c->proc);
-      fx_table_put(dg, 0, c);
-    }
+    fx_singleton_table_copy(sg, dg);
     fx_class_changed(dg);
   } else if (at > 0) {
     /* CRuby's layout when the source singleton class has prepended modules: the clone's singleton class is empty
@@ -6496,13 +6483,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     /* otherwise an independent copy: the included modules (an include adds right after the class, so the last of
        them goes first) and the methods, each a copy owned by the new class */
     for (int i = n - 1; i > at; i--) fx_include_module(dg, mods[i]);
-    for (int i = 0; i < sg->methods.n; i++) {
-      FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
-      if (c->home) c->home = dg;   /* (an alias: its super goes on from the class of the method) */
-      else c->owner = dg;
-      if (c->kind == FX_M_PROC) fx_proc_keep(dg, 0, c->proc);
-      fx_table_put(dg, 0, c);
-    }
+    fx_singleton_table_copy(sg, dg);
   }
   free(mods);
   /* the ivars of the singleton class, a holder of their own */

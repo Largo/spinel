@@ -116,6 +116,8 @@ A def keeps its nodes in these cases:
 
 - It has no `end` (`def x = 1`), or its `end` is not the first word of its
   line and the def has a `<<`: the text of a heredoc could be behind it.
+- It goes over more than one line, and a `<<` stands before it on its first
+  line: the text of a heredoc could be between that line and the body.
 - Its receiver is in parentheses: a `next` in there needs the block around
   the def.
 - It holds a flip-flop, whose number counts those of the file, or a

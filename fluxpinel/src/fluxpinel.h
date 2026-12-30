@@ -98,7 +98,6 @@ typedef struct {
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
   uint8_t home_single : 1;    /* the method is in the singleton class of home */
-  uint8_t copied : 1;         /* another FxMethod has its defn (fx_method_copy) */
   uint8_t data_to_h : 2;      /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
                                  the class included Enumerable when the alias was
                                  made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
@@ -108,7 +107,7 @@ typedef struct {
   int32_t orig;               /* an alias: the name of the method it copies
                                  (Method#original_name); FX_NO_SYM for a method of its own name */
   int defn;                   /* the number of the definition, which an alias shares: two Methods with
-                                 one number are == (fx_method_defn_of) */
+                                 one number are == (FxMethodValue.defn) */
   const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
                                  the class that has it */
   union {
@@ -226,6 +225,8 @@ typedef struct {
   sp_RbVal of;                      /* the object, not kept alive by this; nil once it is freed */
   void **procs;                     /* the Procs of its methods (FxMethod.proc), instead of L.procs */
   int nprocs, procs_cap;
+  const struct FxClass *scope;      /* that of another object, whose body has the def of a method of this one: it
+                                       stays as long as this one (fx_scope_keep) */
   struct FxClass *next_dead;        /* the next class whose object is freed, or whose memory waits for a new one */
   const char **old_names;           /* the names it had before name, which an exception
                                        built under one carries (fx_class_named_any) */
@@ -563,6 +564,7 @@ _Static_assert(sizeof(void *) != 8 || sizeof(sp_gc_hdr) + sizeof(FxProc) <= 240,
    method, which a call sends by name. */
 typedef struct {
   sp_BoundMethod bm;
+  sp_MethodDef defn;      /* that of m, for bm.definition: the runtime compares the numbers in it */
   sp_RbVal recv;          /* nil when unbound */
   const FxMethod *m;
   const struct FxEntry *at; /* the entry of the ancestors where method() found m:

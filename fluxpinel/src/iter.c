@@ -3156,7 +3156,7 @@ static void fx_method_value_scan(void *p) {
   if (mv->proc) sp_gc_mark(mv->proc);
   if (mv->klass) fx_singleton_mark_owner(mv->klass);
   if (mv->bowner) fx_singleton_mark_owner(mv->bowner);
-  if (mv->m) fx_singleton_mark_owner(mv->m->owner);
+  if (mv->m) fx_method_mark(mv->m);
 }
 
 /* obj.method(:name), and public_method when public_only is 1: answers 0
@@ -3208,7 +3208,8 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->bm.self = recv.v.p;
   mv->bm.name = sp_sym_to_s(name);
   mv->bm.unbound = unbound;
-  mv->bm.definition = m ? fx_method_defn_of(m) : NULL;
+  mv->defn = (sp_MethodDef){ .id = m ? m->defn : 0, .hkey = m ? m->defn : 0 };
+  mv->bm.definition = m ? &mv->defn : NULL;
   mv->recv = recv;
   mv->m = m;
   mv->at = NULL;
@@ -4063,6 +4064,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     SP_GC_ROOT_RBVAL(r);
     FxMethodValue *cp = (FxMethodValue *)sp_gc_alloc(sizeof *cp, NULL, fx_method_value_scan);
     *cp = *(const FxMethodValue *)r.v.p;
+    if (cp->bm.definition) cp->bm.definition = &cp->defn;
     cp->proc = NULL;
     if (FX_IS("clone")) {
       FxClass *sg = fx_singleton_of(r, 0);

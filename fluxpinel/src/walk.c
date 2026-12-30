@@ -798,6 +798,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     FxMethod *sm = fx_method_new(FX_M_DEF, name, fx_def_of(def), 0, k);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
+    fx_method_scope_keep(k, sm);
     fx_define_method(k, sm, single);
     return;
   }
@@ -811,6 +812,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     FxMethod *sm = fx_method_new(FX_M_DEF, name, fx_def_of(def), 0, sk);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
+    fx_method_scope_keep(sk, sm);
     fx_define_method(sk, sm, 0);
     return;
   }
@@ -822,6 +824,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   FxMethod *m = fx_method_new(FX_M_DEF, name, fx_def_of(def), 0, k);
   m->lexical = f->cref;
   m->nest = fx_frame_nest(f);
+  fx_method_scope_keep(k, m);
   /* after module_function: a private instance method and a public copy
      for the module */
   if (f->singleton_defs == 2) {

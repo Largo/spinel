@@ -2041,6 +2041,7 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   const pm_node_t *last = in->x ? c->arguments->arguments.nodes[c->arguments->arguments.size - 1] : NULL;
   const int hash = in->op == BC_CALLB && last && !cc->kwf && PM_NODE_TYPE_P(last, PM_KEYWORD_HASH_NODE);
   const int def = m && m->kind == FX_M_DEF;
+  if (def && fx_def_short(m->def)) return j_generic(in);   /* (a raise from here would leave half of a piece, see j_short) */
   JHow how = { .argc = in->x, .single = w->tag == SP_TAG_CLASS && !made, .hash = (uint8_t)hash, .block = (uint8_t)block };
   FxKwArgs ka;
   if (in->op == BC_CALLB && cc->kwf) {
@@ -2435,6 +2436,7 @@ static int ji_super(const FxInsn *in) {
   if (!J.first) return J_WAIT;
   const FxEntry *at;
   const FxMethod *up = j_super_of(&w, m, f->entry, f->gen, &at);
+  if (up && up->kind == FX_M_DEF && fx_def_short(up->def)) return j_generic(in);   /* (as in j_call_method) */
   JHow how = { .entry = at, .argc = (uint8_t)argc, .gap = nkw != 0, .single = r.tag == SP_TAG_CLASS, .hash = (uint8_t)hash, .block = 1 };
   FxKwArgs ka;
   const FxShape *sh = nkw && up && up->kind == FX_M_DEF ? fx_method_shape(up) : NULL;
@@ -2829,7 +2831,7 @@ static void j_block(int pc, int chain) {
 
 /* Whether the stack has the room that a compile takes. An overflow jumps out of the frame that made it, and would leave
    half of a piece, so the interpreter goes on with what little there is. */
-static int j_short(void) { return sp_stack_short((size_t)32 << 10); }
+static int j_short(void) { return sp_stack_short(SP_STACK_MARGIN + ((size_t)32 << 10)); }   /* (at the margin an allocation raises) */
 
 #define JM_ROOM ((size_t)16 << 10)   /* more than one instruction and its rare paths take */
 static int j_room(size_t n) {
@@ -4090,7 +4092,7 @@ static void fx_jit_look(void) {
   if (fx_fast_dirty) fx_fast_recheck();
   const int off = fx_fast_off & (FX_FAST_INT | FX_FAST_FLT | FX_FAST_SYM | FX_FAST_ARY);
   if (!jm.gen || off != jm.off || fx_array_singletons != jm.single || fx_re_loud != jm.loud) {
-    if (j_short()) sp_stack_too_deep();   /* (before the change, which the next look makes) */
+    if (sp_stack_short((size_t)32 << 10)) sp_stack_too_deep();   /* (before the change, which the next look makes) */
     jm.off = off;
     jm.single = fx_array_singletons;
     jm.loud = fx_re_loud;
