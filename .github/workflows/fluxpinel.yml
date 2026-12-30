@@ -38,17 +38,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Two jobs, each with a build of its own: in one the checks took 25 to 30
-  # minutes, which is the limit. test-host is the longest check.
+  # Jobs with a build of their own: in one the checks took 25 to 30 minutes,
+  # which is the limit. test-host is the longest check. The ARM64 job is
+  # there for the machine code that Fluxpinel writes (src/jit_a64.c): make
+  # test and make regress run it, test-host adds nothing to it.
   check:
-    name: ubuntu-latest / ${{ matrix.checks }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} / ${{ matrix.checks }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       # one run shows every check that a push breaks
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         checks: [test and regress, test-host]
+        include:
+          - os: ubuntu-24.04-arm
+            checks: test and regress
     steps:
       - uses: actions/checkout@v6
         with:
