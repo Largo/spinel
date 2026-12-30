@@ -74,13 +74,14 @@ echo "perf-diff: against ${SHA:0:9} ($REFSP)"
 # compared. One program keeps one core busy, so the two modes run side by
 # side.
 OC=${PERF_DIFF_OPTCARROT:-}
-status=0
+status=0 ran=0
 worse() { [ "$1" -le "$status" ] || status=$1; }
 # (instr_diff.sh answers 2 when it skipped the one program it was given)
 optcarrot() {
   INSTR_DIFF_ALL=1 INSTR_DIFF_IGNORE='^fps: ' INSTR_DIFF_FLAGS=$1 tools/instr_diff.sh "$REFSP" "$NEW" "$OC" > "$2" 2>&1
 }
 if [ -n "$OC" ] && [ -f "$OC" ]; then
+  ran=1
   if [ "$JOBS" -gt 1 ]; then
     optcarrot "" "$T/raise" & pid=$!
     optcarrot --int-overflow=wrap "$T/wrap"; worse $?
@@ -96,11 +97,13 @@ fi
 # shellcheck disable=SC2086
 set -- ${PERF_DIFF_PROGS-benchmark/bm_*.rb}
 if [ $# -gt 0 ]; then
+  ran=1
   # (a name that is no file, an unmatched pattern too, is an error there)
   tools/instr_diff.sh "$REFSP" "$NEW" "$@"; worse $?
 else
   echo "perf-diff: no benchmark compared (PERF_DIFF_PROGS is empty)"
 fi
+[ "$ran" = 1 ] || worse 2   # nothing was compared
 case $status in
   0) echo "perf-diff: pass";;
   1) echo "perf-diff: FAIL: remove the cost, or accept it in a commit message of the change with a line 'Perf-accept: <program> <reason>'";;
