@@ -1,0 +1,110 @@
+[-2, 1, 7.75, nil, "a b", :c]
+{9 => 1}
+{"-2" => -2, "1" => 1, "7.75" => 7.75, "nil" => nil, "\"a b\"" => "a b", ":c" => :c}
+{-2 => Integer, 1 => Integer, 7.75 => Float, nil => NilClass, "a b" => String, c: Symbol}
+{"-2" => -2, "1" => 1, "7.75" => 7.75, "" => nil, "a b" => "a b", "c" => :c}
+{Integer => 1, Float => 7.75, NilClass => nil, String => "a b", Symbol => :c}
+{9 => nil}
+[9]
+{9 => 2}
+seen 9
+seen -2
+seen 1
+seen 7.75
+seen nil
+seen "a b"
+seen :c
+{-2 => 1, 1 => 1, 7.75 => 1, 0 => 0, "a b" => 1, c: 1}
+7
+{1 => -2, 2 => 1, 3 => 7.75, 4 => nil, 5 => "a b", 6 => :c}
+6
+stop at 7.75
+wrong element type Integer at 0 (expected array)
+wrong array length at 0 (expected 2, was 3)
+[1, :t]
+[:s]
+{1 => 1, t: 1}
+{"s" => :s}
+{"t" => 1}
+{"S" => "s"}
+{9 => 1, 0.5 => 1}
+{"1.5" => 1.5, "2.5" => 2.5}
+{1 => 1, 2 => 1}
+{"" => nil, "3" => 3}
+{4 => 3}
+{2 => 1, v: "k", 5.5 => nil}
+{2 => 1, v: "k", 5.5 => nil}
+{2 => 3, c: 1}
+{1 => "x"}
+{2 => 3, c: 1}
+{"x" => 1}
+{2 => 1, c: 1}
+{"x" => 1}
+["2", "c"]
+{3 => 2, 1 => :c}
+2 3
+:c 1
+{0 => 0}
+:c
+{[1, "x"] => 1}
+wrong element type Integer (expected array)
+element has wrong array length (expected 2, was 1)
+{"b" => "c"}
+{1 => "a", s: "z"}
+{k13: "x", k2: "bc"}
+{"x" => :k13, "bc" => :k2}
+{2 => 1, y: "x"}
+{1 => 0, "x" => 0}
+{3 => 1, 4 => 1, c: 1}
+{3 => 2, 4 => 2, c: 2}
+nil
+{}
+{3 => 3, 4 => 3, c: 3}
+[{3 => 4, 4 => 4, c: 4}, {1 => 4, "x" => 4}]
+{1 => 5, "x" => 5}
+{"1" => 6, "x" => 6}
+{3 => 7, 4 => 7, c: 7}
+{3 => 8, 4 => 8, c: 8, 1 => 8, "x" => 8}
+{3 => 1, 4 => 1, c: 1}
+{"1" => 1, "x" => "x"}
+{3 => 0, 4 => 0, c: 0}
+{3 => 1, 4 => 1, c: 1}
+[{3 => 1, 4 => 1, c: 1}, {"1" => 1, "x" => "x"}]
+9
+{3 => "3", 4 => "4", c: "c"}
+[{3 => 1, 4 => 1, c: 1}, {"1" => 1, "x" => "x"}]
+{3 => 1, 4 => 1, c: 1}
+{1 => 1, "x" => 1}
+{3 => 1, 4 => 1, c: 1}
+{1 => 1, "x" => 1}
+{3 => 1, 4 => 1, c: 1}
+{"3" => 3, "4" => 4, "c" => :c}
+{1 => 2, "x" => 2}
+{1 => 3, "x" => 3}
+{3 => 4, 4 => 4, c: 4}
+{1 => 5, "x" => 5}
+{3 => 6, 4 => 6, d: 6}
+{1 => 7, "x" => 7}
+{3 => 8, 4 => 8, e: 8}
+{1 => 9, "x" => 9}
+{3 => 1, 4 => 1, c: 1}
+{"1" => 1, "x" => "x"}
+{3 => 2, 4 => 2, c: 2}
+an Array
+{1 => 1, 2 => 1}
+{a: 1}
+an Array
+{"s" => 1}
+an Array
+{1.5 => 1}
+an Array
+{s: 1, 1 => 1}
+{1 => 1, 2 => 1, 3 => 1}
+{}
+{1 => 1, 2 => 1}
+{a: 1}
+an Integer
+"undefined method 'to_h' for an instance of Integer"
+"undefined method 'to_h' for an instance of String"
+"undefined method 'to_h' for an instance of Symbol"
+"undefined method 'to_h' for an instance of Float"

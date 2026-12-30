@@ -803,6 +803,14 @@ static double sp_gc_stat_now(void);
    boundary, four of them per collection. */
 #define SP_GC_MK_PH(bucket)   do { if (sp_gc_ph_on) { double _t = sp_gc_stat_now(); (bucket) += _t - mk_t; mk_t = _t; } } while (0)
 
+/* the tail list (below, after the write barrier it stands beside) */
+#ifdef SP_GC_TAIL
+static void sp_gc_tail_walk(void);
+static void sp_gc_tail_next(void);
+#else
+#define sp_gc_tail_walk() ((void)0)
+#define sp_gc_tail_next() ((void)0)
+#endif
 void sp_gc_mark_all(void){if(!sp_gc_mark_stack){sp_gc_mark_stack=(void**)malloc(sizeof(void*)*SP_GC_MARK_STACK_MAX);if(sp_gc_mark_stack)sp_gc_mark_cap=SP_GC_MARK_STACK_MAX;}sp_gc_mark_bot=sp_gc_mark_top=0;if(sp_gc_verify)sp_gc_verify_snapshot();int vd=sp_gc_verify;
   double mk_t = sp_gc_ph_on ? sp_gc_stat_now() : 0.0;
   /* An object a C root names directly is one some runtime function holds in
@@ -852,6 +860,8 @@ else{void*obj=*e;if(obj)sp_gc_mark(obj);}}
       if(vd){sp_gc_dbg_phase="pinned";sp_gc_dbg_ctx=sp_gc_pinned[pi];}
       if(ph->scan) ph->scan(sp_gc_pinned[pi]);
     }
+    if(vd){sp_gc_dbg_phase="tail";sp_gc_dbg_ctx=NULL;}
+    sp_gc_tail_walk();
     if(vd){sp_gc_dbg_phase="minor-drain";sp_gc_dbg_ctx=NULL;}
   }
   sp_gc_mark_drain_all();
@@ -996,6 +1006,66 @@ void sp_gc_wb_slow(void *obj) {
   else sp_gc_rem_overflow = 1;
 #endif
 }
+#ifdef SP_GC_TAIL
+/* ---- the tail list ----
+   The remembered set records a HOLDER, and a minor mark scans every recorded
+   holder whole. For a container that only had entries added at its end that
+   is the wrong price: a Hash of a million String keys that took a few
+   thousand more since the last collection was walked slot by slot, and each
+   old key's header read (a cache miss) to learn that it is old -- over half
+   the time of filling such a Hash.
+
+   A holder whose store is an append records itself here instead, with the
+   lowest place it appended to since the last collection and the function
+   that marks what it holds from there on (its "tail"). The minor mark calls
+   that and leaves the rest of the holder alone: every pointer an old holder
+   held when the last collection ended is old, since the mark promotes what
+   it reaches (the same premise the remembered set's clear after every cycle
+   stands on).
+
+   What keeps it sound is that it claims nothing about the stores it did not
+   see. Any other store into the holder still takes sp_gc_wb and has the
+   holder scanned whole, as before; a holder already recorded there, young,
+   or pinned is covered without an entry, which every append asks again; and
+   whatever moves an entry to a lower place (sp_hord_compact) takes sp_gc_wb
+   for a holder on the list. An entry appended and deleted again before the
+   collection is at no live place and is not marked, where a list of the
+   appended pointers would keep it, promoted, until the next full
+   collection.
+
+   The list empties in every collection, between the mark and the sweep. A
+   minor frees no old object and a full mark does not walk the list, so no
+   entry is read after its holder is freed.
+
+   Not in the threaded build, whose appends keep sp_gc_wb. */
+_Static_assert((SP_GC_TAIL_MAX & (SP_GC_TAIL_MAX - 1)) == 0 && SP_GC_TAIL_MAX <= 65536, "the tail table's size is a power of two");
+sp_gc_tail_ent sp_gc_tail_tab[SP_GC_TAIL_MAX];
+static uint16_t sp_gc_tail_used[SP_GC_TAIL_MAX];   /* the table's places that hold one */
+static int sp_gc_ntail = 0;
+/* obj is old and not on the remembered set, and its place in the table does
+   not hold it (sp_gc_wb_append) */
+void sp_gc_wb_append_slow(void *obj, sp_int place, sp_gc_tail_fn tail) {
+  sp_gc_hdr *h = (sp_gc_hdr *)obj - 1;
+  if (h->pinned) return;   /* the minor mark scans it whole in every cycle */
+  sp_gc_tail_ent *e = sp_gc_tail_at(obj);
+  /* Aging keeps a survivor young for a second look, and only a recorded
+     holder is asked whether it still reaches one (the young probe). A frozen
+     holder has to be thawed. A place that is taken has no room. Each takes
+     the whole-object barrier, which then covers the holder the same way. */
+  if (sp_gc_age_on || h->marked == sp_gc_perm_gen || e->obj) { sp_gc_wb_slow(obj); return; }
+  *e = (sp_gc_tail_ent){ obj, place, tail };
+  sp_gc_tail_used[sp_gc_ntail++] = (uint16_t)(e - sp_gc_tail_tab);
+}
+static void sp_gc_tail_walk(void) {
+  for (int i = 0; i < sp_gc_ntail; i++) {
+    const sp_gc_tail_ent *e = &sp_gc_tail_tab[sp_gc_tail_used[i]];
+    e->tail(e->obj, e->from);
+  }
+}
+static void sp_gc_tail_next(void) {
+  while (sp_gc_ntail) sp_gc_tail_tab[sp_gc_tail_used[--sp_gc_ntail]].obj = NULL;
+}
+#endif
 /* Object-threshold retune, installed by sp_alloc.c. Running it INSIDE every
    collection (not only on the object-triggered wrapper) keeps the trigger
    tracking the live size whichever heap initiated the collect; the old
@@ -1267,6 +1337,7 @@ static SP_NOINLINE void sp_gc_verify_gen_run(void) {
       sp_gc_hdr *ph=(sp_gc_hdr*)sp_gc_pinned[pi]-1;
       if(ph->scan) ph->scan(sp_gc_pinned[pi]);
     }
+    sp_gc_tail_walk();   /* the tails the minor marked, for the same reason */
     sp_gc_mark_drain();
     /* the sweep keeps what this mark reached: the ivar tables too */
     sp_gc_weak_mark(0, sp_gc_mark_drain);
@@ -2143,6 +2214,9 @@ static void sp_gc_collect_body(void){
      record -- the one failure mode of this design, silent until it is a use
      after free. Off unless SPINEL_GC_VERIFY_GEN is set. */
   if(!full && SP_GC_VERIFY_GEN) sp_gc_verify_gen_run();
+  /* The tail list has been walked by every mark of this collection that
+     walks it; it starts over here, before the sweep runs a finalizer. */
+  sp_gc_tail_next();
   /* Drop pinned holders that are about to be freed, while the marks are final
      and before any sweep runs -- an entry naming freed memory would be
      dereferenced on the next minor cycle. What a cycle can free decides the

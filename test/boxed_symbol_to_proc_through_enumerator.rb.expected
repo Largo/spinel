@@ -1,0 +1,28 @@
+1
+["no a"]
+[Proc]
+["M"]
+"M"
+"M"
+"M"
+["M"]
+"M"
+["M"]
+"M"
+NoMethodError: undefined method 'to_proc' for an instance of String
+"M"
+nil
+NoMethodError: undefined method 'to_proc' for an instance of String
+NoMethodError: undefined method 'to_proc' for nil
+"M"
+nil
+1
+{1 => 4}
+{1 => 4}
+{b: 4}
+{A: 4}
+["a"]
+:a
+[-1]
+["a"]
+{a: 4}

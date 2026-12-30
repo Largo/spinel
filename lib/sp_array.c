@@ -95,8 +95,10 @@ sp_IntArray*sp_IntArray_slice_range(sp_IntArray*a,sp_int start,sp_int end_,sp_in
 
    And a FROZEN receiver raises before the truncation, not after: every other
    mutator here checks, but replace did not, so `[1, 2].freeze.replace([3, 4])`
-   quietly rewrote it. */
-void sp_IntArray_replace(sp_IntArray*dst,sp_IntArray*src){if(dst==src)return;if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_INT_ARRAY);return;}dst->len=0;dst->start=0;sp_IntArray_drop_nilbits(dst);if(src->len>SP_TCAP(dst))sp_IntArray_set_cap(dst,src->len);memcpy(dst->data,src->data+src->start,sizeof(sp_int)*src->len);dst->len=src->len;ia_bits_copy(dst,0,src,0,src->len);}
+   quietly rewrote it. The check comes ahead of the self guard, as CRuby looks
+   at the receiver before its source: a frozen array replaced with itself
+   raises too. */
+void sp_IntArray_replace(sp_IntArray*dst,sp_IntArray*src){if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_INT_ARRAY);return;}if(dst==src)return;if (SP_UNLIKELY(!src)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");dst->len=0;dst->start=0;sp_IntArray_drop_nilbits(dst);if(src->len>SP_TCAP(dst))sp_IntArray_set_cap(dst,src->len);memcpy(dst->data,src->data+src->start,sizeof(sp_int)*src->len);dst->len=src->len;ia_bits_copy(dst,0,src,0,src->len);}
 /* The cold start-past-the-end splice: nil up to `s`, then the source. Kept
    apart so the splice's in-range path below is unchanged. */
 #define SP_DEFINE_SPLICE_GAP(T, E, PUSH_NIL, PUSH_ELEM) \
@@ -806,7 +808,7 @@ sp_IntArray*sp_IntArray_uniq(sp_IntArray*a){SP_GC_ROOT(a);sp_IntArray*b=sp_IntAr
   if (SP_UNLIKELY(SP_MAY_NIL(a))) {for(sp_int i=0;i<a->len;i++){sp_oint o=sp_IntArray_oget(a,i);if(!ia_include_o(b,o))sp_IntArray_push_o(b,o);}return b;}
   for(sp_int i=0;i<a->len;i++){int found=0;for(sp_int j=0;j<b->len;j++){if(b->data[b->start+j]==a->data[a->start+i]){found=1;break;}}if(!found)sp_IntArray_push(b,a->data[a->start+i]);}
   return b;}
-sp_IntArray*sp_IntArray_intersect(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+sp_IntArray*sp_IntArray_intersect(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);if(!a)return r;if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   if (sp_setop_hashes(b->len, a->len)) {
     sp_iset in_b; sp_iset_init(&in_b, b->len);
     sp_iset_add_all(&in_b, b);
@@ -822,7 +824,7 @@ sp_IntArray*sp_IntArray_intersect(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {for(sp_int i=0;i<a->len;i++){sp_oint v=sp_IntArray_oget(a,i);if(ia_include_o(b,v)&&!ia_include_o(r,v))sp_IntArray_push_o(r,v);}return r;}
   for(sp_int i=0;i<a->len;i++){sp_int v=a->data[a->start+i];if(sp_IntArray_include(b,v)&&!sp_IntArray_include(r,v))sp_IntArray_push(r,v);}
   return r;}
-sp_bool sp_IntArray_intersect_p(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+sp_bool sp_IntArray_intersect_p(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); if (a->len==0||b->len==0)return 0;
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {
     sp_oint a0 = sp_IntArray_oget(a, 0), b0 = sp_IntArray_oget(b, 0);
     if (a0.nil == b0.nil && (a0.nil || a0.v == b0.v)) return 1;
@@ -845,7 +847,7 @@ sp_bool sp_IntArray_intersect_p(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC
   }
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {for(sp_int i=0;i<a->len;i++)if(ia_include_o(b,sp_IntArray_oget(a,i)))return 1;return 0;}
   for(sp_int i=0;i<a->len;i++)if(sp_IntArray_include(b,a->data[a->start+i]))return 1;return 0;}
-sp_IntArray*sp_IntArray_union(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);
+sp_IntArray*sp_IntArray_union(sp_IntArray*a,sp_IntArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_IntArray*r=sp_IntArray_new();SP_GC_ROOT(r);if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {
     sp_iset seen; sp_iset_init(&seen, n);
@@ -1060,7 +1062,7 @@ sp_ofloat sp_FloatArray_max_o(sp_FloatArray*a){if (SP_UNLIKELY(!a)) sp_nil_recv(
    CRuby's NaN/Infinity arms, is sp_float_sum_step in sp_array.h -- shared with
    the boxed fold so the two cannot drift. */
 sp_float sp_FloatArray_sum(sp_FloatArray*a,sp_float init){sp_float s=init,c=0.0;for(sp_int i=0;i<a->len;i++)sp_float_sum_step(&s,&c,a->data[i]);return a->len?s+c:init;}
-void sp_FloatArray_replace(sp_FloatArray*dst,sp_FloatArray*src){if(dst==src)return;if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_FLT_ARRAY);return;}dst->len=0;sp_FloatArray_drop_nilbits(dst);if(dst->head>0)SP_FA_REBASE(dst);if(src->len>SP_TCAP(dst))sp_FloatArray_set_cap(dst,src->len);memcpy(dst->data,src->data,sizeof(sp_float)*src->len);dst->len=src->len;fa_bits_copy(dst,0,src,0,src->len);}
+void sp_FloatArray_replace(sp_FloatArray*dst,sp_FloatArray*src){if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_FLT_ARRAY);return;}if(dst==src)return;if (SP_UNLIKELY(!src)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");dst->len=0;sp_FloatArray_drop_nilbits(dst);if(dst->head>0)SP_FA_REBASE(dst);if(src->len>SP_TCAP(dst))sp_FloatArray_set_cap(dst,src->len);memcpy(dst->data,src->data,sizeof(sp_float)*src->len);dst->len=src->len;fa_bits_copy(dst,0,src,0,src->len);}
 /* a[start, len] / a[start..end] for FloatArray. Same negative-start and
    length-clamping semantics as sp_IntArray_slice. */
 sp_FloatArray*sp_FloatArray_slice(sp_FloatArray*a,sp_int start,sp_int len){SP_GC_ROOT(a);if(start<0)start+=a->len;if(start<0)start=0;if(start>=a->len||len<=0)return sp_FloatArray_new();if(len>a->len-start)len=a->len-start;sp_FloatArray*b=sp_FloatArray_new_cap(len);memcpy(b->data,a->data+start,sizeof(sp_float)*(size_t)len);b->len=len;fa_bits_copy(b,0,a,start,len);return b;}
@@ -1222,7 +1224,7 @@ static void sp_fset_add_all(sp_fset *t, sp_FloatArray *a) {
     for (sp_int i = 0; i < a->len; i++) sp_fset_add(t, d[i]);
   }
 }
-sp_FloatArray*sp_FloatArray_intersect(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+sp_FloatArray*sp_FloatArray_intersect(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);if(!a)return r;if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   if (sp_setop_hashes(b->len, a->len)) {
     sp_fset in_b; sp_fset_init(&in_b, b->len); sp_fset_add_all(&in_b, b);
     if (SP_UNLIKELY(SP_MAY_NIL(a))) {
@@ -1234,7 +1236,7 @@ sp_FloatArray*sp_FloatArray_intersect(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROO
     return r;
   }
   for(sp_int i=0;i<a->len;i++){sp_ofloat v=sp_FloatArray_oget(a,i);if(fa_include_o(b,v)&&!fa_include_o(r,v))sp_FloatArray_push_o(r,v);}return r;}
-sp_bool sp_FloatArray_intersect_p(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+sp_bool sp_FloatArray_intersect_p(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); if (a->len==0||b->len==0)return 0;
   if (SP_UNLIKELY(SP_MAY_NIL(a) || SP_MAY_NIL(b))) {
     sp_ofloat a0 = sp_FloatArray_oget(a, 0), b0 = sp_FloatArray_oget(b, 0);
     if (a0.nil == b0.nil && (a0.nil || a0.v == b0.v)) return 1;
@@ -1255,7 +1257,7 @@ sp_bool sp_FloatArray_intersect_p(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a)
     return any;
   }
   for(sp_int i=0;i<a->len;i++)if(fa_include_o(b,sp_FloatArray_oget(a,i)))return 1;return 0;}
-sp_FloatArray*sp_FloatArray_union(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);
+sp_FloatArray*sp_FloatArray_union(sp_FloatArray*a,sp_FloatArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_FloatArray*r=sp_FloatArray_new();SP_GC_ROOT(r);if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {
     sp_fset seen; sp_fset_init(&seen, n);
@@ -1422,7 +1424,7 @@ sp_PtrArray*sp_PtrArray_shuffle(sp_PtrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)
 void *sp_PtrArray_sample(sp_PtrArray*a){SP_GC_ROOT(a);if(a->len<=0)return NULL;return a->data[sp_krand_below(a->len)];}
 
 /* ============================= sp_StrArray ============================ */
-void sp_StrArray_replace(sp_StrArray*dst,sp_StrArray*src){if(dst==src)return;if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_STR_ARRAY);return;} sp_gc_wb((void*)dst);dst->len=0;SP_ARR_REBASE(dst);if(src->len>dst->cap){sp_gc_hdr*h=(sp_gc_hdr*)((char*)dst-sizeof(sp_gc_hdr));void*nd;if(dst->data==dst->inline_data){nd=sp_pl_alloc(sizeof(sp_strelem)*src->len);if(!nd){perror("malloc");exit(1);}}
+void sp_StrArray_replace(sp_StrArray*dst,sp_StrArray*src){if(dst->frozen){sp_raise_frozen_array_at(dst,SP_BUILTIN_STR_ARRAY);return;}if(dst==src)return;if (SP_UNLIKELY(!src)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); sp_gc_wb((void*)dst);dst->len=0;SP_ARR_REBASE(dst);if(src->len>dst->cap){sp_gc_hdr*h=(sp_gc_hdr*)((char*)dst-sizeof(sp_gc_hdr));void*nd;if(dst->data==dst->inline_data){nd=sp_pl_alloc(sizeof(sp_strelem)*src->len);if(!nd){perror("malloc");exit(1);}}
 else{sp_gc_bytes_sub(sizeof(sp_strelem)*dst->cap);h->size-=sizeof(sp_strelem)*dst->cap;nd=sp_pl_realloc(dst->data,sizeof(sp_strelem)*src->len);if(!nd){perror("realloc");exit(1);}}dst->data=(sp_strelem*)nd;dst->cap=src->len;h->size+=sizeof(sp_strelem)*dst->cap;sp_gc_bytes_add(sizeof(sp_strelem)*dst->cap);}memcpy(dst->data,src->data,sizeof(sp_strelem)*src->len);dst->len=src->len;}
 sp_strelem sp_StrArray_pop_e(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("pop"); if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return NULL;}if (a->len<=0)return NULL;return a->data[--a->len];}
 sp_strelem sp_StrArray_shift_e(sp_StrArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("shift"); if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return NULL;}if (a->len<=0)return NULL;sp_strelem v=a->data[0];if(SP_LIKELY(a->head<INT32_MAX)){a->data++;a->cap--;a->head++;a->len--;}else memmove(a->data,a->data+1,(size_t)(--a->len)*sizeof(sp_strelem));return v;}
@@ -1595,7 +1597,7 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
 sp_bool sp_StrArray_include_e(sp_StrArray*a,sp_strelem v){SP_GC_ROOT(a);SP_GC_ROOT(v);if (SP_UNLIKELY(!a)) sp_nil_recv("include?");for(sp_int i=0;i<a->len;i++)if(sp_str_eq(SP_SEB(a->data[i]),SP_SEB(v)))return TRUE;return FALSE;}
 /* the same asked with bytes, which is not an element */
 sp_bool sp_StrArray_include(sp_StrArray*a,const char*v){SP_GC_ROOT(a);SP_GC_ROOT_STR(v);if (SP_UNLIKELY(!a)) sp_nil_recv("include?");for(sp_int i=0;i<a->len;i++)if(sp_str_eq(SP_SEB(a->data[i]),v))return TRUE;return FALSE;}
-sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();SP_GC_ROOT(r);if(!a||!b)return r;
+sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();SP_GC_ROOT(r);if(!a)return r;if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   if (sp_setop_hashes(b->len, a->len)) {
     sp_sset in_b; sp_sset_init(&in_b, b->len, 1);
     sp_sset_add_all(&in_b, b);
@@ -1604,7 +1606,7 @@ sp_StrArray*sp_StrArray_intersect(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_
     return r;
   }
   for(sp_int i=0;i<a->len;i++){sp_strelem v=a->data[i];if(sp_StrArray_include_e(b,v)&&!sp_StrArray_include_e(r,v))sp_StrArray_push_e(r,v);}return r;}
-sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b||a->len==0||b->len==0)return 0;
+sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array"); if (a->len==0||b->len==0)return 0;
   if (a->data[0] == b->data[0] || sp_str_eq(SP_SEB(a->data[0]), SP_SEB(b->data[0]))) return 1;
   sp_StrArray *small = a->len <= b->len ? a : b;
   sp_StrArray *large = a->len <= b->len ? b : a;
@@ -1616,7 +1618,7 @@ sp_bool sp_StrArray_intersect_p(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC
     return any;
   }
   for(sp_int i=0;i<a->len;i++)if(sp_StrArray_include_e(b,a->data[i]))return 1;return 0;}
-sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);sp_StrArray*r=sp_StrArray_new();
+sp_StrArray*sp_StrArray_union(sp_StrArray*a,sp_StrArray*b){SP_GC_ROOT(a);SP_GC_ROOT(b);if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");sp_StrArray*r=sp_StrArray_new();
   sp_int n = (a ? a->len : 0) + (b ? b->len : 0);
   if (n > SP_SETOP_LINEAR) {
     sp_sset seen; sp_sset_init(&seen, n, 1);
@@ -1964,7 +1966,8 @@ const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) {
 sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_IntArray *r = n > 0 ? sp_IntArray_new_cap(n) : sp_IntArray_new();
@@ -1976,7 +1979,8 @@ sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
 sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_StrArray *r = sp_StrArray_new();
@@ -1991,7 +1995,8 @@ sp_StrArray *sp_StrArray_concat(sp_StrArray *a, sp_StrArray *b) {
 sp_FloatArray *sp_FloatArray_concat(sp_FloatArray *a, sp_FloatArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");
-  sp_int al = a->len, bl = b ? b->len : 0;
+  if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
+  sp_int al = a->len, bl = b->len;
   if (bl > SP_ARY_MAX_SIZE - al) sp_ary_size_too_big();
   sp_int n = al + bl;
   sp_FloatArray *r = n > 0 ? sp_FloatArray_new_cap(n) : sp_FloatArray_new();

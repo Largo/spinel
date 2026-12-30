@@ -1075,9 +1075,7 @@ static int nf_call(NF *f, int v) {
    element may be nil because the program stores a nil it writes into the
    Array -- the nils cplan_nil arms a builtin call for, not one the
    analysis cannot bound -- or leaves a gap a write past the end fills with
-   nil (array_mutation_stores, strict: a pointer Array has no run-time flag
-   to catch a gap the mark misses, as an Integer Array's may_nil does),
-   through any name of it. A block parameter an iteration over such an
+   nil (array_mutation_stores), through any name of it. A block parameter an iteration over such an
    Array binds, and an element a read or a pick takes out of it, may then
    be nil (NFW_ELEM_NIL). An Array built by pushes or a map of values that
    cannot be nil is unmarked, so a hot loop over it pays for no test. */
@@ -1479,7 +1477,7 @@ static void nf_elem_writes(NF *f) {
     /* a boxed receiver stores into whichever Array it holds */
     if (recv < 0 || !(nf_elem_tracked(comp_ntype(c, recv)) || comp_ntype(c, recv) == TY_POLY)) continue;
     int from, to, elems;
-    int g = array_mutation_stores(c, id, 1, &from, &to, &elems);
+    int g = array_mutation_stores(c, id, &from, &to, &elems);
     if (g < 0) continue;
     int why = g;
     int an; const int *av = nt_call_args(nt, id, &an);

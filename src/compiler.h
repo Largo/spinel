@@ -268,18 +268,14 @@ typedef struct {
 } SlotWhy;
 
 /* The bits of nullable_int_elem / ivar_nullable_int_elem. NIE_MARKED types
-   the elements read out (an oint where it is set). NIE_REACH: a nil can be in
-   the array at run time through some other name of it -- a store through a
-   parameter it was passed as, a local assigned from it, what a method
-   answered, or a gap a write past the end left -- which the mark of this
-   name does not see; the loop read hc_index_in_range proves in range asks
-   it (repr elem_nil_reach) before it reads the element untested. NIE_STORED:
-   such a nil can be stored THROUGH this name, so the names it was assigned
-   or bound from reach it too (mark_elem_slot). NIE_GAP: the nil stored
-   through this name is shown (a nil-able value, a write past the end
-   index_write_gaps shows), so those names are typed for it too
-   (nie_alias_bits). */
-enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4, NIE_GAP = 8 };
+   the elements read out (an oint where it is set). NIE_STORED: a nil can be
+   stored THROUGH this name -- a nil-able value, a gap a write past the end
+   leaves -- so every other name of the array, the ones it was assigned or
+   bound from too, can read it (mark_elem_slot, mark_elem_flow). NIE_REACH: a
+   nil can be in the array at run time through some other name of it; the loop
+   read hc_index_in_range proves in range asks it (repr elem_nil_reach) before
+   it reads the element untested. */
+enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4 };
 /* The literal indices of a rest's elements whose stores are kept apart
    (LocalVar.rest_elem_at): the first REST_ELEM_HEAD and the last
    REST_ELEM_TAIL. ELEM_ANY: an index not known, or past them. */

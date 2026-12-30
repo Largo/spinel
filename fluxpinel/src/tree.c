@@ -302,7 +302,11 @@ static void fx_def_place(FxCopy *c, enum pm_node_type kind, size_t at) {
 static void fx_def_note(FxCopy *c, const pm_node_t *n, pm_def_node_t *copy) {
   FxDef *r = c->def ? c->def : (FxDef *)(void *)fx_part_get(c, FX_PART_STAYS, sizeof *r);
   if (copy) {
-    if (!c->def) *r = (FxDef){ .at = n->location.start, .len = (uint32_t)(n->location.end - n->location.start) };
+    if (!c->def) {
+      const int arity = n->flags & FX_DEF_DROPS ? (int)n->node_id : FX_DEF_ASK;
+      *r = (FxDef){ .at = n->location.start, .len = (uint32_t)(n->location.end - n->location.start) & FX_DEF_LEN_MAX,
+                    .arity = arity < -127 || arity > 127 ? FX_DEF_ASK : arity };
+    }
     r->tree = n->flags & FX_DEF_DROPS ? FX_DEF_RESTS : (uintptr_t)copy;
     copy->equal_loc.start = (const uint8_t *)r;
     copy->base.flags &= (pm_node_flags_t)~FX_DEF_DROPS;
@@ -324,6 +328,7 @@ static pm_node_t *fx_tree_copy(FxCopy *c, const pm_node_t *n, uint32_t own, uint
     case PM_DEF_NODE: {
       pm_def_node_t *d = (pm_def_node_t *)n;
       if (!c->copies && c->s && fx_def_drops(c->s, d)) {
+        d->base.node_id = (uint32_t)fx_params_arity(d->parameters, 1);   /* (for fx_def_note, in the second walk) */
         d->parameters = NULL;
         d->body = NULL;
         d->locals = (pm_constant_id_list_t){ 0 };
