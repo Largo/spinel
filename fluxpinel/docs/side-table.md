@@ -65,6 +65,11 @@ comments, the tokens). So the walker does not run the tree of the parser:
   `config.yml` of prism, so a new prism needs no change here.
 - **The pool of the constants** is the one thing that the parses share.
   What it took from the arena moves to `malloc` in `fx_arena_off`.
+- **A stack that runs out in a parse** raises SystemStackError by a jump out
+  of it (`fx_parse_cut`). So the pool keeps its old table until the parse is
+  over, and loses the names of a parse that did not end. Code that cannot
+  be left in the middle asks `fx_def_short` before `fx_def_node` of a def
+  that may have no node yet, as `src/jit.c` does.
 
 Only `fx_parse_in` and `fx_def_parse` make a tree that the walker
 runs. `fx_session_state` (`src/console.c`) also parses, but only to see if
