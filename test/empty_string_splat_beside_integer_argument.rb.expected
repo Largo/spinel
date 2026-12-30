@@ -1,0 +1,60 @@
+[]
+values_at: []
+values_at i: []
+values_at f: []
+values_at q: []
+values_at 1: ["b"]
+values_at const: []
+first: "a"
+last: "c"
+pop: "c"
+shift: "a"
+rotate: ["b", "c", "a"]
+flatten: [1, 2]
+cycle: [1, 2, 3, 1, 2]
+round: 2
+to_s: "16"
+to_i: 16
+digits: [6, 1]
+permutation: 6
+at: ArgumentError: wrong number of arguments (given 0, expected 1)
+at const: ArgumentError: wrong number of arguments (given 0, expected 1)
+fetch: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+take: ArgumentError: wrong number of arguments (given 0, expected 1)
+take const: ArgumentError: wrong number of arguments (given 0, expected 1)
+drop: ArgumentError: wrong number of arguments (given 0, expected 1)
+[]: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+slice: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+string slice: ArgumentError: wrong number of arguments (given 0, expected 1..2)
+dig: ArgumentError: wrong number of arguments (given 0, expected 1+)
+delete_at: ArgumentError: wrong number of arguments (given 0, expected 1)
+step: [1, 2, 3]
+range step: [1, 2, 3]
+range first: 1
+range last: 3
+min: 1
+center: "  hello  "
+chr: "A"
+insert: ["a", "b", "c"]
+fill: [0, 0, 0]
+union: [1, 2, 3]
+each_slice: [[1, 2], [3]]
+each_slice const: [["a", "b"], ["c"]]
+first 1: ["a"]
+[] 1: "b"
+fetch 1: "b"
+not empty: TypeError: no implicit conversion of String into Integer
+not empty take: TypeError: no implicit conversion of String into Integer
+not empty permutation: TypeError: no implicit conversion of String into Integer
+each_slice block: [[1, 2], [3]]
+each_cons block: [[1, 2], [2, 3]]
+permutation block: [[1, 2], [2, 1]]
+upto block: [1, 2]
+max block: 1
+sum block: 12
+mixed union: [1, "a"]
+difference: [1, 1, 2]
+intersection: [1.5, 2.5]
+union misfit: TypeError: no implicit conversion of String into Array
+cycle const: ["a", "b", "c", "a"]
+each_slice const block: [["a", "b"], ["c"]]

@@ -6534,6 +6534,9 @@ const char *array_index_bad_class(Compiler *c, int id) {
   int range_ok = sp_streq(inm, "values_at") || ((is_slice_alias(inm) || sp_streq(inm, "slice!")) && ic == 1) ||
                  (sp_streq(inm, "[]=") && ic == 2);
   TyKind at4 = repr_as_ty(c, iv[0]);
+  /* (a splat types as its elements and may hold none: `a.values_at(*names)`
+     is [] for an empty names. Each element converts at run time.) */
+  if (nt_kind(nt, iv[0]) == NK_SplatNode) return NULL;
   if (ty_is_string(at4)) return "String";
   if (at4 == TY_SYMBOL) return "Symbol";
   if (ty_is_array(at4) || ty_is_obj_array(at4)) return "Array";

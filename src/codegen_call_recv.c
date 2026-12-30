@@ -3978,6 +3978,8 @@ static int emit_array_operand_misfit(Compiler *c, int id, const char *name, int 
       argc < 1) return 0;
   int bad = -1;
   for (int ai = 0; ai < argc; ai++) {
+    /* (a splat types as its elements, and may hold none) */
+    if (nt_kind(c->nt, argv[ai]) == NK_SplatNode) return 0;
     TyKind at = repr_as_ty(c, argv[ai]);
     if (conv_to_ary_misfit(c, at)) { bad = ai; break; }
   }
@@ -8760,7 +8762,8 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
    getbyte (emit_scalar_recv_arms's String chain; answers 1 when a branch
    was taken) */
 static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv, const char *r, int handle) {
-  TyKind index = argc == 1 && is_slice_alias(name) ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
+  /* (a splat types as its elements, and gives no index where it holds none) */
+  TyKind index = argc == 1 && is_slice_alias(name) && nt_kind(c->nt, argv[0]) != NK_SplatNode ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
   if ((is_slice_alias(name)) && argc == 1 && re_lit_index(c, argv[0]) >= 0) {
     /* s[/re/] -> the matched substring, or nil (NULL) on no match */
     buf_printf(b, "(sp_re_match(%s, %s) >= 0 ? sp_re_match_str : NULL)", re_pat_name(re_lit_index(c, argv[0])), r);

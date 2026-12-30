@@ -11071,8 +11071,12 @@ static int splat_blk_other_local(Compiler *c, int id, int blk) {
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
          (!an_call_blk_is_own_param(c, id) || an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name")));
 }
-/* `step(*args, &b)`, `upto(*args, &b)`, `downto(*args, &b)`: a walk by the numbers given, b a local? */
+/* `step(*args, &b)`, `upto(*args, &b)`, `downto(*args, &b)`: a walk by the numbers given, b a local? (A written block is
+   copied for each count these names take) */
 static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
+  static const char *const written[] = { "step", "upto", "downto", "each_slice", "each_cons", "combination",
+                                         "permutation", "repeated_combination", "repeated_permutation", "max", "min", "sum", NULL };
+  if (nt_kind(nt, blk) == NK_BlockNode) return str_in(name, written);
   int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
          (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
@@ -27686,7 +27690,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "slice", 1, 2, 2 }, { "byteslice", 1, 2, 0 }, { "rotate", 0, 1, 0 },
     /* (CRuby takes 2, 3 or 5: its table records no maximum for the gap) */
     { "bytesplice", 2, 5, 0 },
-    { "digits", 0, 1, 0 }, { "pow", 1, 2, 0 }, { "sample", 0, 1, 0 },
+    { "digits", 0, 1, 0 }, { "pow", 1, 2, 0 }, { "sample", 0, 1, 0 }, { "permutation", 0, 1, 0 },
     { "pop", 0, 1, 0 }, { "shift", 0, 1, 0 }, { "round", 0, 1, 0 },
     { "floor", 0, 1, 0 }, { "ceil", 0, 1, 0 }, { "truncate", 0, 1, 0 },
     { "max", 0, 1, 0 }, { "min", 0, 1, 0 },
@@ -27773,6 +27777,25 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
 static int splat_find_name(const char *name) {
   return sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "rfind");
 }
+/* Does every write give constant r an Array, Hash, String, number or Range
+   literal, frozen or not (`DAYS = %w[mon tue].freeze`)? It is a receiver as
+   a local that holds one is, and no class. */
+static int splat_const_literal(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  const char *key = const_node_class_ref(c, r) == CLASS_REF_NONE ? const_key_at(c, r) : NULL;
+  int w = key ? const_writes_head(c, key) : -1;
+  if (w < 0) return 0;
+  for (; w >= 0; w = const_writes_next(c, w)) {
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    const char *vn = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+    if (vn && sp_streq(vn, "freeze") && nt_ref(nt, v, "receiver") >= 0)
+      v = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+    NodeKind k = nt_kind(nt, v);
+    if (k != NK_ArrayNode && k != NK_HashNode && k != NK_StringNode && k != NK_IntegerNode && k != NK_FloatNode &&
+        k != NK_RangeNode) return 0;
+  }
+  return 1;
+}
 /* The counts CRuby's tables give every class with a builtin instance
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
@@ -27814,7 +27837,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     if (hi) *hi = 3;
     return 1;
   }
-  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && !splat_const_literal(c, r)) {
     const char *cn = const_recv_builtin_name(c, r);
     /* (a reopening of the builtin takes the name only where it defines it) */
     int ci = cn ? const_node_class_index(c, r) : -1;
@@ -27866,7 +27889,8 @@ static int splat_value_or_block_name(const char *name) {
    method of the name may stand before. */
 static int splat_recv_builtin_const(Compiler *c, int id) {
   int r = nt_ref(c->nt, id, "receiver");
-  return r >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, r)) && !nt_name_is(c->nt, r, SYM_KERNEL) && const_recv_builtin_name(c, r) != NULL;
+  return r >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, r)) && !nt_name_is(c->nt, r, SYM_KERNEL) &&
+         const_recv_builtin_name(c, r) != NULL && !splat_const_literal(c, r);
 }
 /* Does call id name the module itself (`Kernel.raise(*a)`), which no singleton method of the program's answers? A def of
    the name in some class of the program is not asked: the call kept its splat for one, and the C call took the Array for
