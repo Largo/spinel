@@ -2481,6 +2481,8 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       if (fx_direct_run(m, NULL, recv, argc, argv, blk, caller != NULL, &out)) return out;
       m = NULL;
     }
+    if (!m && fx_miss_kept(k, fx_name_sym(name)) && fx_miss_call(recv, fx_name_sym(name), argc, argv, blk, FX_MISS_METHOD, &out))
+      return out;
   } else if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     m = k ? fx_find_smethod(k, fx_name_sym(name)) : NULL;

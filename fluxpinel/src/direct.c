@@ -119,9 +119,9 @@ static int fx_d_is_a(const FxDirectCall *c, sp_RbVal *out) {
 
 static int fx_d_respond_to(const FxDirectCall *c, sp_RbVal *out) {
   const int all = c->argc == 2 && sp_poly_truthy(c->argv[1]);
-  if (all || c->argv[0].tag != SP_TAG_SYM) *out = fx_respond_to(c->r, c->argv[0], sp_box_bool(all));
-  else if (c->r.tag == SP_TAG_CLASS) *out = sp_box_bool(fx_builtin_responds_kept(fx_class_value(c->r), 1, c->r, c->argv));
-  else *out = sp_box_bool(fx_object_responds(fx_lookup_class(c->r), c->r, c->argv));
+  const FxClass *k = fx_class_value(c->r);
+  if (c->argv[0].tag != SP_TAG_SYM) *out = fx_respond_to(c->r, c->argv[0], sp_box_bool(all));
+  else *out = sp_box_bool(fx_responds_kept(k ? k : fx_lookup_class(c->r), k != NULL, c->r, (sp_sym)c->argv[0].v.i, all));
   return 1;
 }
 

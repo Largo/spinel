@@ -177,8 +177,13 @@ when only the larger defs were dropped, and 1000 MB before that.
   `FX_FAST_VERIFY` compares the pure rows with the general path. An
   exception, a Mutex, a Monitor and a Thread have rows too
   (`fx_call_on_value`), under the class id of their class.
-- **`respond_to?`.** The answers are kept by (class, name), but not for a
-  class with a `respond_to_missing?`.
+- **`respond_to?`.** The answers are kept by (class, name), also the one
+  that a `respond_to_missing?` has the word (`fx_responds_kept`).
+- **`method_missing`.** When the general path had no answer for a name on an
+  object of the program and `respond_to?(name, true)` finds none, the class
+  and the name are kept (`fx_miss_keep`). The next call calls
+  `method_missing` directly, and the record of its node has `fx_missing` as
+  the method.
 
 ### 3.1.1 Local variables (`FxSide.local`)
 

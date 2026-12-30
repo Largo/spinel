@@ -1931,6 +1931,7 @@ static int fx_ffi_attached_call(sp_RbVal r, const char *name, int argc, sp_RbVal
   return 1;
 }
 
+static void fx_miss_keep(sp_RbVal r, sp_sym s);
 /* The hook of a missing method: method_missing(:name, *args) of the
    receiver, with the block of the call. Answers 0 when the program
    defines no method_missing for the receiver. why (FX_MISS_*) is the
@@ -1946,6 +1947,7 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   int object = fx_object_method_name(name) && !fx_basic_only(r, name) && !fx_undef_hides(r, sp_sym_intern(name));
   FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
+  if (why == FX_MISS_METHOD || why == FX_MISS_VCALL) fx_miss_keep(r, sp_sym_intern(name));
   SP_GC_SAVE();
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
@@ -1954,6 +1956,38 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
   fx_fs()->mm_why = why;
   *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
+  return 1;
+}
+
+/* The names that the chain of the builtin methods had no answer for, by the class of the object. The chain looks at
+   the arguments too, so a name counts only when no such method exists at all, as respond_to?(name, true) tells. */
+static struct { uint64_t uid; unsigned gen; sp_sym name; } fx_misses[256];
+#define FX_MISS_AT(k, s) (&fx_misses[((k)->uid * 2654435769u >> 7 ^ (size_t)(s) * 2654435761u) & 255])
+static void fx_miss_keep(sp_RbVal r, sp_sym s) {
+  /* (main and an object with the functions of Math answer more to a call with no receiver) */
+  if (!fx_is_fx_object(r) || fx_is_native_obj(r) || fx_main_like(r) || fx_is_a(r, fx_builtin("Math"))) return;
+  FxClass *k = fx_lookup_class(r);
+  if ((fx_direct_where(k) != 1 && fx_is_a(r, L.object)) || fx_responds_own(r, s, 1, 1) != 2) return;
+  FX_MISS_AT(k, s)->uid = k->uid;
+  FX_MISS_AT(k, s)->gen = fx_lookup_gen;
+  FX_MISS_AT(k, s)->name = s;
+}
+static int fx_miss_kept(const FxClass *k, sp_sym s) {
+  return FX_MISS_AT(k, s)->uid == k->uid && FX_MISS_AT(k, s)->gen == fx_lookup_gen && FX_MISS_AT(k, s)->name == s;
+}
+
+/* fx_method_missing of a kept miss. The cache of a call node has fx_missing as its method then. */
+static FxMethod fx_missing = { .kind = FX_M_UNDEF };
+static int fx_miss_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const FxBlock *blk, int why, sp_RbVal *out) {
+  static sp_sym hook = -1;
+  if (hook < 0) hook = sp_sym_intern("method_missing");
+  FxMethod *m = fx_find_method(fx_lookup_class(r), hook);
+  sp_RbVal args[8];
+  if (!m || argc >= 8) return 0;
+  args[0] = sp_box_sym(s);
+  for (int i = 0; i < argc; i++) args[i + 1] = argv[i];   /* (rooted by the caller) */
+  fx_fs()->mm_why = why;
+  *out = fx_invoke_b(m, r, argc + 1, args, blk);
   return 1;
 }
 
@@ -4988,12 +5022,11 @@ static int fx_ffi_attached_own(FxClass *k, const char *name) {
 /* defined? and public_method do not take the hook for a name that is a
    private or protected method: hook_past_private is 0 for them. */
 static int fx_complex_lacks(const char *mn);   /* responds.c */
-static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_past_private) {
-  const char *mn = fx_name_arg(a);
-  sp_sym s = sp_sym_intern(mn);
+/* The answer with no hook: 0 or 1, or 2 when the hook has the word. */
+static int fx_responds_own(sp_RbVal r, sp_sym s, int all, int hook_past_private) {
+  const char *mn = sp_sym_to_s(s);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
-  if (r.tag == SP_TAG_CLASS && !pm && fx_record_smethod_defined(fx_class_value(r), s, 1))
-    return sp_box_bool(1);
+  if (r.tag == SP_TAG_CLASS && !pm && fx_record_smethod_defined(fx_class_value(r), s, 1)) return 1;
   /* an undef of the name hides the builtin answers, and the hook still runs for it, as in CRuby */
   const int hidden = !pm && fx_undef_hides(r, s);
   if (!pm && !hidden) pm = fx_find_method(fx_lookup_class(r), s);
@@ -5004,17 +5037,64 @@ static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_
     sp_RbVal key;
     yes = fx_ffi_attached(r, mn, &key) != 0;
   }
-  if (yes) return sp_box_bool(1);
+  if (yes) return 1;
   if (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn)))) {
-    if (sp_poly_truthy(all)) return sp_box_bool(1);
-    if (!hook_past_private) return sp_box_bool(0);
+    if (all) return 1;
+    if (!hook_past_private) return 0;
   }
-  FxMethod *m = fx_find_hook(r, "respond_to_missing?");
-  if (!m) return sp_box_bool(0);
-  SP_GC_SAVE();
-  sp_RbVal args[2] = { sp_box_sym(s), sp_box_bool(sp_poly_truthy(all)) };
-  SP_GC_ROOT_RBVAL(args[1]);
-  return sp_box_bool(sp_poly_truthy(fx_invoke(m, r, 2, args)));
+  return 2;
+}
+
+/* The word of respond_to_missing?. */
+static FxMethod *fx_responds_hook(sp_RbVal r) {
+  static sp_sym hook = -1;
+  if (hook < 0) hook = sp_sym_intern("respond_to_missing?");
+  FxMethod *m = r.tag == SP_TAG_CLASS && fx_class_value(r) ? fx_find_smethod(fx_class_value(r), hook) : NULL;
+  return m ? m : fx_find_method(fx_lookup_class(r), hook);
+}
+static int fx_responds_ask(sp_RbVal r, sp_sym s, int all) {
+  FxMethod *m = fx_responds_hook(r);
+  if (!m) return 0;
+  sp_RbVal args[2] = { sp_box_sym(s), sp_box_bool(all) };
+  return sp_poly_truthy(fx_invoke(m, r, 2, args));
+}
+
+/* fx_responds_own of an object of the program, of a value of a builtin class, or of a class (on_class), kept for its
+   class k as a lookup is, then the hook. A library that adds to the builtin answers raises fx_lookup_gen too; the
+   class methods of an FFI library come from its tables, so they are not kept. */
+static int fx_responds_kept(const FxClass *k, int on_class, sp_RbVal r, sp_sym s, int all) {
+  static struct { uint64_t uid; unsigned gen; sp_sym name; uint8_t how, yes; } kept[2048];
+  static sp_sym ffi = -1;
+  if (ffi < 0) ffi = sp_sym_intern("__ffi_call");
+  /* (main has private methods of its own) */
+  const int how = on_class * 2 + all + (all && !on_class && fx_main_like(r) ? 4 : 0);
+  const size_t i = (k->uid * 2654435769u >> 7 ^ (size_t)s * 2654435761u ^ (size_t)how) & 2047;
+  int yes;
+  if (kept[i].gen == fx_lookup_gen && kept[i].uid == k->uid && kept[i].name == s && kept[i].how == how) {
+    yes = kept[i].yes;
+  } else {
+    yes = fx_responds_own(r, s, all, 1);
+    if (yes == 2 && !fx_responds_hook(r)) yes = 0;
+    if (!on_class || !fx_find_smethod(k, ffi)) {
+      kept[i].uid = k->uid;
+      kept[i].gen = fx_lookup_gen;
+      kept[i].name = s;
+      kept[i].how = (uint8_t)how;
+      kept[i].yes = (uint8_t)yes;
+    }
+  }
+  return yes < 2 ? yes : fx_responds_ask(r, s, all);
+}
+
+static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_past_private) {
+  const sp_sym s = a.tag == SP_TAG_SYM ? (sp_sym)a.v.i : sp_sym_intern(fx_name_arg(a));
+  const int inc = sp_poly_truthy(all);
+  if (hook_past_private && fx_is_fx_object(r)) {
+    FxClass *k = fx_lookup_class(r);
+    if (fx_direct_where(k)) return sp_box_bool(fx_responds_kept(k, 0, r, s, inc));
+  }
+  const int yes = fx_responds_own(r, s, inc, hook_past_private);
+  return sp_box_bool(yes < 2 ? yes : fx_responds_ask(r, s, inc));
 }
 
 static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) { return fx_respond_to_as(r, a, all, 1); }

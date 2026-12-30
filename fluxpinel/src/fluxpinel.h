@@ -1157,6 +1157,9 @@ static int fx_responds_to_conv(sp_RbVal v, const char *name);
 static const char *fx_default_to_s(int cls_id, void *p);
 static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal));
 static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_past_private);
+static int fx_responds_kept(const FxClass *k, int on_class, sp_RbVal r, sp_sym s, int all);
+static int fx_responds_own(sp_RbVal r, sp_sym s, int all, int hook_past_private);
+static int fx_is_a(sp_RbVal v, const FxClass *k);
 static int fx_random_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* ostruct.c */
