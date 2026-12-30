@@ -629,7 +629,7 @@ static void fx_ran_drop(FxSource *s) {
   if (!t) return;
   /* the mark of a NameError reads the statement that raised (fx_mark_note) */
   if (s->kept || (L.bt_node && fx_source_of(L.bt_node) == s)) fx_tree_free(t);
-  else fx_tree_ran(t);
+  else if (fx_tree_ran(t)) s->root = NULL;
 }
 
 /* Gives the new frame top the context of the frame ctx: the lexical

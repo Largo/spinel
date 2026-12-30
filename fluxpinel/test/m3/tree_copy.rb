@@ -11,6 +11,18 @@ p Once::Broken::MSG, Once::Broken::DONE, Once::Broken::HELD.local_variable_get(:
 o = Once::Asg.new
 p o.run("on 2026/12"), o.run("on 1999/01"), o.run("none"), Once::AT_LINE, Once::RX, Once::RX.match?("P/PLAIN7\u00c9")
 
+# files where only a Binding holds something, and where nothing does
+require_relative "lib_tree_copy/bound"
+require_relative "lib_tree_copy/plain"
+junk = 200.times.map { |i| eval("a = #{i}; class Object; q = to_s; q.size; end; def junk#{i}(z) = [z, #{i}]; a") }
+GC.start
+no, with = Bound::NoLocals::WHERE, Bound::WithLocals::WHERE
+p junk.sum, no.local_variables.size - no.local_variables.uniq.size, no.receiver, no.eval("d = 4; [d, self, Module.nesting]")
+p with.local_variables.first(2), with.eval("b << a + 5; b"), with.eval("[a, self]"), with.source_location[1]
+with.local_variable_set(:a, 9)
+with.local_variable_set(:fresh, 1)
+p with.eval("[a, b.size, fresh]"), PlainOnce::LIST, PlainOnce::A.new.go, PlainOnce.on
+
 # an eval that makes a method or a class: its defs stay, and so do its blocks that something holds
 class Made; end
 made = 5.times.map do |i|

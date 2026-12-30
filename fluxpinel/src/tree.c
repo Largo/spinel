@@ -151,19 +151,21 @@ typedef struct { uint16_t size, first, n; } FxNodeShape;    /* the bytes of a no
    nodes go when the file has run (fx_ran_drop). The copy of such a file has
    more than one block:
 
-   - The block that stays: each def as a whole, and the node itself of each
-     class, module, block and lambda, whose list of local variables a frame
-     names that a Proc or a Binding keeps.
+   - The block that stays: each def as a whole.
+   - One block for the nodes that frames name: the program and each class,
+     module, block and lambda, with the lists of their local variables, and
+     the body node of a class. It stays when a Proc has one of the blocks, or
+     when a frame of the file is on the heap for a Proc or a Binding.
    - One block for the code that runs once.
    - One block for the parameters and the body of each block and lambda: it
      stays when a Proc has the block (FX_BLOCK_KEPT).
 
    Any other tree is one block, and stays. */
 
-enum { FX_PART_STAYS, FX_PART_ONCE, FX_PARTS };
+enum { FX_PART_STAYS, FX_PART_ONCE, FX_PART_FRAMES, FX_PARTS };
 
 /* A block of memory of the copy. Also a class, a module and the program, with
-   no memory: the node stays, and its children go with the part around it. */
+   no memory: the node is in FX_PART_FRAMES, and its children go with the part around it. */
 typedef struct {
   char *mem;              /* the free bytes start here, while the copy is made */
   size_t size;
@@ -257,9 +259,9 @@ static void fx_body_place(FxCopy *c, enum pm_node_type kind, size_t at) {
 static pm_node_t *fx_tree_copy(FxCopy *c, const pm_node_t *n, uint32_t own, uint32_t in) {
   const enum pm_node_type kind = PM_NODE_TYPE(n);
   const FxNodeShape *shape = &fx_node_shapes[kind];
-  const pm_node_t *body = NULL;   /* the body of a class: its own node stays too, as the frame of the class has it */
+  const pm_node_t *body = NULL;   /* the body of a class, whose own node the frame of the class has */
   uint32_t part = 0;
-  bool stays = false, code = false;
+  bool frame = false, code = false;
   if (kind == PM_FLIP_FLOP_NODE) c->flip = true;
   if (in != FX_PART_STAYS) switch (kind) {
     case PM_DEF_NODE: {
@@ -273,18 +275,18 @@ static pm_node_t *fx_tree_copy(FxCopy *c, const pm_node_t *n, uint32_t own, uint
     }
     case PM_POST_EXECUTION_NODE: own = in = FX_PART_STAYS; break;
     case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
-      own = FX_PART_STAYS;
+      own = FX_PART_FRAMES;
       in = part = fx_part_new(c);
       break;
-    case PM_CLASS_NODE: stays = true; body = ((const pm_class_node_t *)n)->body; break;
-    case PM_MODULE_NODE: stays = true; body = ((const pm_module_node_t *)n)->body; break;
-    case PM_SINGLETON_CLASS_NODE: stays = true; body = ((const pm_singleton_class_node_t *)n)->body; break;
-    case PM_PROGRAM_NODE: stays = true; body = (const pm_node_t *)((const pm_program_node_t *)n)->statements; break;
+    case PM_CLASS_NODE: frame = true; body = ((const pm_class_node_t *)n)->body; break;
+    case PM_MODULE_NODE: frame = true; body = ((const pm_module_node_t *)n)->body; break;
+    case PM_SINGLETON_CLASS_NODE: frame = true; body = ((const pm_singleton_class_node_t *)n)->body; break;
+    case PM_PROGRAM_NODE: frame = true; body = (const pm_node_t *)((const pm_program_node_t *)n)->statements; break;
     case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE: code = own != FX_PART_STAYS; break;
     default: break;
   }
-  if (stays) {
-    own = FX_PART_STAYS;
+  if (frame) {
+    own = FX_PART_FRAMES;
     part = fx_part_new(c);
   }
   const size_t room = fx_tree_room(kind);
@@ -309,7 +311,7 @@ static pm_node_t *fx_tree_copy(FxCopy *c, const pm_node_t *n, uint32_t own, uint
         pm_node_t *k;
         memcpy(&k, from, sizeof k);   /* (the field can have the type of one node kind) */
         if (!k) break;
-        k = fx_tree_copy(c, k, k == body ? FX_PART_STAYS : in, in);
+        k = fx_tree_copy(c, k, k == body ? FX_PART_FRAMES : in, in);
         if (dst) memcpy(dst, &k, sizeof k);
         break;
       }
@@ -402,11 +404,27 @@ static void fx_tree_body_ran(pm_node_t *b) {
   }
 }
 
+/* Whether a frame on the heap or a Proc has the node n of FX_PART_FRAMES. */
+static bool fx_frame_node_held(const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+    case PM_BLOCK_NODE: return n->flags & FX_BLOCK_KEPT || fx_names_held(&((const pm_block_node_t *)n)->locals);
+    case PM_LAMBDA_NODE: return n->flags & FX_BLOCK_KEPT || fx_names_held(&((const pm_lambda_node_t *)n)->locals);
+    case PM_PROGRAM_NODE: return fx_names_held(&((const pm_program_node_t *)n)->locals);
+    case PM_CLASS_NODE: return fx_names_held(&((const pm_class_node_t *)n)->locals);
+    case PM_MODULE_NODE: return fx_names_held(&((const pm_module_node_t *)n)->locals);
+    default: return fx_names_held(&((const pm_singleton_class_node_t *)n)->locals);
+  }
+}
+
 /* The code of the tree t ran to its end: frees what no code can reach again.
-   What can run again is a def, and a block that a Proc has. */
-static void fx_tree_ran(FxTree *t) {
+   What can run again is a def, and a block that a Proc has. Answers whether
+   the program node went too. */
+static bool fx_tree_ran(FxTree *t) {
   FxPart *parts = t->parts;
-  for (uint32_t i = FX_PARTS; i < t->nparts; i++) {
+  bool held = false;
+  for (uint32_t i = FX_PARTS; i < t->nparts && !held; i++) held = fx_frame_node_held(parts[i].node);
+  if (held) parts[FX_PART_FRAMES].mem = NULL;
+  for (uint32_t i = FX_PARTS; held && i < t->nparts; i++) {
     pm_node_t *n = parts[i].node;
     switch (PM_NODE_TYPE(n)) {
       case PM_BLOCK_NODE:
@@ -442,6 +460,7 @@ static void fx_tree_ran(FxTree *t) {
     if (parts[t->codes[i].part].mem) fx_bc_free(t->codes[i].n);
   for (uint32_t i = FX_PART_ONCE; i < t->nparts; i++) free(parts[i].mem);
   fx_tree_free(t);
+  return !held;
 }
 
 /* ---- the body of a def that rests ----
@@ -508,7 +527,7 @@ static bool fx_body_held(const FxBody *b, char *mem) {
     switch (PM_NODE_TYPE(n)) {
       case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE: break;
       case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
-        if (n->flags & (FX_BLOCK_KEPT | FX_BLOCK_NAMED)) return true;
+        if (fx_frame_node_held(n)) return true;
         break;
       default:
         if (fx_side(n)->re) return true;

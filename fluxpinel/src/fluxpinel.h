@@ -889,7 +889,14 @@ static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
 }
 /* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
-#define FX_BLOCK_NAMED ((pm_node_flags_t)0x1000)   /* a frame on the heap has the names of its locals (fx_frame_heap) */
+/* The names of the locals of a frame are a list in the node of its code. A
+   frame on the heap holds it for longer than the code runs (fx_frame_heap),
+   so the node has to stay. The capacity of the list tells it: a list in the
+   copy of a tree has the capacity that it needs. */
+static inline void fx_names_hold(const pm_constant_id_list_t *l) {
+  if (l->capacity == l->size) ((pm_constant_id_list_t *)l)->capacity = l->size + 1;
+}
+static inline int fx_names_held(const pm_constant_id_list_t *l) { return l->capacity != l->size; }
 static int fx_library_class(const FxClass *k);        /* load.c */
 static int fx_library_code(const pm_node_t *n);
 static int fx_library_source(const FxSource *s);   /* the same of a file */

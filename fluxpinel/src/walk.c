@@ -763,8 +763,7 @@ static sp_RbVal fx_block_proc(const FxBlock *b);
 static FxFrame *fx_frame_heap(FxFrame *f) {
   if (f->heap) return f;
   if (f->env) return &f->env->frame;
-  const FxTrace *tr = &f->fs->tr[f->depth];
-  if (tr->kind == FX_TR_BLOCK && tr->body) ((pm_node_t *)tr->body)->flags |= FX_BLOCK_NAMED;
+  fx_names_hold(f->names);
   size_t n = f->names->size + 3;
   FxEnv *e = (FxEnv *)sp_gc_alloc(sizeof *e + sizeof(sp_RbVal) * n, NULL, fx_env_scan);
   memcpy(e->slots, f->locals, sizeof(sp_RbVal) * n);
@@ -1337,7 +1336,7 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
     *locals = &l->locals, *params = l->parameters, *body = l->body;
   } else if (PM_NODE_TYPE_P(n, PM_POST_EXECUTION_NODE)) {
     /* END { }: a block with no parameter and no local of its own */
-    static const pm_constant_id_list_t none;
+    static pm_constant_id_list_t none;   /* (fx_names_hold writes to it) */
     *locals = &none, *params = NULL, *body = (const pm_node_t *)((const pm_post_execution_node_t *)n)->statements;
   } else {
     const pm_block_node_t *b = (const pm_block_node_t *)n;

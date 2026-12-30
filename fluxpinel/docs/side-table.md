@@ -123,7 +123,7 @@ can become source text once more (`fx_bodies_rest`, `src/tree.c`):
   the pages of the defs.
 - The body stays when something has a node of it: a frame of the def on any
   stack, a Proc or a Binding of a block in it (`FX_BLOCK_KEPT`,
-  `FX_BLOCK_NAMED`), a NameError of the file, whose mark reads the
+  `fx_names_held`), a NameError of the file, whose mark reads the
   statement, or a Regexp literal that ran, as the next run must answer the
   same object. A def, a class or an `END` in the body keeps it too.
 
@@ -133,9 +133,12 @@ The top level of a required file and its class bodies run once. So the copy
 has more than one block (`FxTree`, `src/tree.c`), and `fx_ran_drop`
 (`src/load.c`) frees some of them when the file has run:
 
-- One block stays. It has each def, and the node of each class, module,
-  block and lambda, with no children: the node has the list of the local
-  variables, which a frame that a Proc or a Binding keeps still names.
+- One block has the defs. It stays.
+- One block has the nodes that frames name: the program and each class,
+  module, block and lambda, with no children. Such a node has the list of
+  the local variables. The block goes, unless a Proc has one of the blocks,
+  or a frame of the file is on the heap for a Proc or a Binding
+  (`fx_names_hold`).
 - One block is the rest of the code. It goes.
 - One block is the parameters and the body of each block or lambda. It stays
   when a Proc has the block: `fx_block_proc` marks the node
