@@ -21425,6 +21425,12 @@ static int operand_local_rebound_by(Compiler *c, int x, int after) {
   return 0;
 }
 
+static int operand_binds_as_value(NodeKind k);
+/* A value computed where it stands: neither a variable's or a constant's
+   read nor a literal that is built in place. */
+static int operand_is_computed(NodeKind k) {
+  return operand_binds_as_value(k) && !repr_var_read_kind(k) && !nt_kind_is_constant(k) && k != NK_SelfNode;
+}
 /* An operand emit_operands_in_order cannot bind, the `u`th, renders where
    its arm puts it. An Array or Hash literal builds into g_pre, ahead of the
    whole call, so a local read anywhere in an operand to its left read what
@@ -21456,16 +21462,25 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
        of it (`@s.upcase + (@s += "b")`, `(@s += "a") + (@s += "b")`) */
     NodeKind k = nt_kind(nt, operand[i]);
     if (subtree_has_side_effect(c, operand[i]) && subtree_has_side_effect(c, operand[u])) { last = i; continue; }
-    if (k == NK_CallNode) {
+    if (operand_is_computed(k)) {
       for (int j = u; j < nop && last < i; j++)
         if (read_rebound_by(c, operand[i], operand[j])) last = i;
       continue;
     }
     if (!literal && i < first_arg) continue;
-    if (nt_kind_is_constant(nt_kind(nt, operand[i])) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
-    if (!literal && nt_kind(nt, operand[i]) != NK_LocalVariableReadNode) continue;
+    if (nt_kind_is_constant(k) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
+    if (!literal && k != NK_LocalVariableReadNode) continue;
     for (int j = u; j < nop && last < i; j++)
       if (operand_local_rebound_by(c, operand[i], operand[j])) last = i;
+  }
+  /* The write runs into a temp too where an operand after it has an effect
+     or reads what it assigned: `x.sub((@s = "m"), @s.upcase)` passed both in
+     one C call. */
+  for (int j = u + 1; !literal && j < nop && operand_binds_as_value(nt_kind(nt, operand[j - 1])); j++) {
+    int after = subtree_has_side_effect(c, operand[j]);
+    for (int i = u; i < j && !after; i++)
+      after = subtree_has_side_effect(c, operand[i]) && read_rebound_by(c, operand[j], operand[i]);
+    if (after && last < j - 1) last = j - 1;
   }
   if (last < 0) return 0;
   int saved_argov = g_argov.n;
@@ -22105,9 +22120,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
            bound where its arm leaves the order to C: the checked Integer
            `+ - *` take the left first themselves. */
         else if (k != NK_LocalVariableReadNode && os) {
-          if (os->at == OPA_HOLD)
+          if (os->at != OPA_INLINE)
             for (int j = i + 1; j < nop && !state_read; j++) state_read = read_rebound_by(c, opnd, operand[j]);
-          else if (os->at == OPA_INLINE && prev_drop && !in_order_arith)
+          if (os->at != OPA_HOLD && prev_drop && !in_order_arith)
             for (int j = 0; j < i && !state_read; j++)
               state_read = order_may_drop_state(c, operand[j]) && read_rebound_by(c, opnd, operand[j]);
         }
@@ -22201,7 +22216,8 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     held_for_group = 1;
   }
   if (unb >= 0) {
-    if (!ncand && !nheld_value) {
+    /* (held values bind with the rest below, but not beside a literal) */
+    if (!ncand && (!nheld_value || unb_lit)) {
       int done = emit_operands_before_unbound(c, id, operand, nop, nrecv, unb, b);
       if (done || !nheld) return done;
     }
