@@ -15214,6 +15214,7 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   int hop = own ? -1 : an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1);
   if (hop >= 0) {
     nt_mark_builtin_call(nt, hop);   /* (the members, whatever a to_h or to_a of the program's answers) */
+    nt_node_set_int(nt, hop, "struct_walk", 1);   /* (demr_index_walk_obj) */
     if (!wix) nt_node_set_str(nt, id, "name", "each");
     *changed = 1;
     return 1;
@@ -15363,6 +15364,21 @@ static int demr_str_array_end_alias(Compiler *c, NodeTable *nt, int id, DemrRecv
   return 0;
 }
 
+/* `o.each.with_index { }`, and an each_slice, each_cons, each_entry, reverse_each or each_with_index in its place, answers
+   what that walk answers, its receiver. Where o is an object of the program's, the walk reads the Array of what its each
+   yields, or an Enumerator over it (enum_source_helper), and a Struct's own walk its members (demr_rewrite_struct_iter): o,
+   the object under that, or -1. */
+static int demr_index_walk_obj(const NodeTable *nt, int id) {
+  int w = nt_ref(nt, id, "block") >= 0 && !nt_safe_nav(nt, id) ? nt_ref(nt, id, "receiver") : -1;
+  const char *wn = w >= 0 && nt_kind(nt, w) == NK_CallNode && nt_ref(nt, w, "block") < 0 && !nt_safe_nav(nt, w) ? nt_str(nt, w, "name") : NULL;
+  if (!wn || !(is_each_window(wn) || str_in(wn, (const char *const[]){ "each", "each_pair", "each_entry", "reverse_each", "each_with_index", NULL })))
+    return -1;
+  int h = nt_ref(nt, w, "receiver");
+  const char *hn = h >= 0 && nt_kind(nt, h) == NK_CallNode ? nt_str(nt, h, "name") : NULL;
+  return hn && (sp_streq(hn, "__enum_to_a") || sp_streq(hn, "__to_enum#each") || nt_int(nt, h, "struct_walk", 0)) ?
+         nt_ref(nt, h, "receiver") : -1;
+}
+
 /* Phase 1: blockless `e.with_object(memo)` on an Enumerator and
    `hash.{map,each,collect}.{with_index,with_object}` chains. */
 static int demr_rewrite_with_chain(Compiler *c, NodeTable *nt, int id, const char *nm,
@@ -15397,8 +15413,10 @@ static int demr_rewrite_with_chain(Compiler *c, NodeTable *nt, int id, const cha
      completion and preserves any `break <v>` value:
      (__hwi = h; __hwi.to_a.each.with_index { }) with enum_self_result = __hwi.
      Capturing h once before the block runs ensures reassigning h inside the
-     block still returns the original Hash. */
-  if (sp_streq(nm, "with_index") && sp_streq(wrn, "each") && nt_ref(nt, id, "block") >= 0) {
+     block still returns the original Hash. (A Struct's each_pair walks its
+     members' Hash, and answers the Struct: demr_index_walk_obj) */
+  if (sp_streq(nm, "with_index") && sp_streq(wrn, "each") && nt_ref(nt, id, "block") >= 0 &&
+      nt_int(nt, id, "enum_self_result", -1) < 0) {
     int base = nt->count;
     int inner = nt_new_node(nt, "CallNode");
     int st = nt_new_node(nt, "StatementsNode");
@@ -16299,6 +16317,10 @@ static int demr_rewrite_step_kw(Compiler *c, NodeTable *nt, int id, DemrRecvTy *
 static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const char *nm,
                                    DemrRecvTy *rty, DemrPass *ctx, int *changed) {
   if (!nm || !nm[0]) return 0;
+  if (is_with_index_alias(nm) && nt_int(nt, id, "enum_self_result", -1) < 0) {
+    int obj = demr_index_walk_obj(nt, id);
+    if (obj >= 0) { nt_node_set_int(nt, id, "enum_self_result", obj); *changed = 1; }
+  }
   /* 1. Rewrites that run ahead of explicit class-method `self.m` receiver drop. */
   switch (nm[0]) {
   case 'w':

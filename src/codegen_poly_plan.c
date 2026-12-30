@@ -648,13 +648,14 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     return;
   }
   if (a->kind == PA_SYNTH_ENUM) {
+    /* (named over the Struct: a walk of it with a block answers the Struct) */
     if (sp_streq(name, "each_with_index"))
-      buf_printf(b, " case %d: _t%d = sp_box_obj(sp_Enumerator_new_ewi(sp_obj_struct_values_fn(_t%d), 0), "
-                    "SP_BUILTIN_ENUMERATOR); break;", k, tr, tv);
+      buf_printf(b, " case %d: _t%d = sp_box_obj(sp_enum_with_src(sp_Enumerator_new_ewi(sp_obj_struct_values_fn(_t%d), 0), _t%d, "
+                    "SPL(\"each_with_index\")), SP_BUILTIN_ENUMERATOR); break;", k, tr, tv, tv);
     else
-    buf_printf(b, " case %d: _t%d = sp_box_obj(sp_Enumerator_new_from(%s(_t%d)), "
-                  "SP_BUILTIN_ENUMERATOR); break;",
-               k, tr, is_each_name(name) ? "sp_obj_struct_values_fn" : "sp_obj_to_h_fn", tv);
+      buf_printf(b, " case %d: _t%d = sp_box_obj(sp_enum_with_src(sp_Enumerator_new_from(%s(_t%d)), _t%d, SPL(\"%s\")), "
+                    "SP_BUILTIN_ENUMERATOR); break;",
+                 k, tr, is_each_name(name) ? "sp_obj_struct_values_fn" : "sp_obj_to_h_fn", tv, tv, name);
     if (g_plan_check) pa_observe(PA_SYNTH_ENUM, k, mi, TY_ENUMERATOR, PC_SAME);
     return;
   }

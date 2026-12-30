@@ -9763,6 +9763,11 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int skips_nil = nt_safe_nav(nt, recv);
     if (!nt_safe_nav(nt, id)) nt_set_safe_nav(nt, recv, 0);
     nt_node_set_ref(nt, recv, "block", blk);
+    /* (a Struct's each_pair walks its members' Hash, and answers the Struct, which is read again for that:
+       demr_index_walk_obj) */
+    int obj = pair && sp_streq(m, "each") && nt_int(nt, src, "struct_walk", 0) ? nt_ref(nt, src, "receiver") : -1;
+    if (obj >= 0 && (wn == 0 || nt_kind(nt, wv[0]) == NK_IntegerNode || nt_kind(nt, obj) == NK_LocalVariableReadNode))
+      nt_node_set_int(nt, recv, "enum_self_result", obj);
     /* (it is lowered as the call with a block is, now that it has one: desugar_transform_wait) */
     if (is_hash_transform_bang(m)) nt_node_set_int(nt, recv, "tf_wait", 1);
     int init = hwi_lwrite(nt, cn, wn == 1 ? wv[0] : hwi_new_int(nt, 0), -1);
@@ -47153,6 +47158,8 @@ static void bec_cache_sync(Compiler *c, NodeTable *nt, int n0) {
         /* grep/grep_v return an Array blockless, never an Enumerator. */
         const char *ern = (er >= 0 && er < n0) ? nt_str(nt, er, "name") : NULL;
         if (ern && (sp_streq(ern, "grep") || sp_streq(ern, "grep_v"))) continue;
+        /* with_index's block takes what each_with_index yields and an index: no block of the inner call's */
+        if (ni > 0 && ern && sp_streq(ern, "each_with_index")) continue;
         if (er >= 0 && er < n0 && nt_kind(nt, er) == NK_CallNode && nt_ref(nt, er, "block") < 0)
           ad->bec.chained[er] = 1;
       }

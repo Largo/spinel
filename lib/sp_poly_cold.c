@@ -18919,6 +18919,16 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
     sp_RbVal r = sp_enum_with_index_bang(e, items, mapped, &done);
     if (done) return r;
   }
+  /* an Enumerator's each_with_index or with_index hands the block's values on to that Enumerator's walk, whose answer it
+     answers (`e.each_with_index.with_index { }`): the walk's own items are the firsts of these pairs */
+  if (m && (!strcmp(m, "each_with_index") || !strncmp(m, "with_index", 10)) && e->source.tag == SP_TAG_OBJ &&
+      e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p) {
+    sp_Enumerator *src = (sp_Enumerator *)e->source.v.p;
+    if (src->gen) return sp_enum_walk_result(src);
+    sp_PolyArray *own = sp_PolyArray_new_cap(items->len); SP_GC_ROOT(own);
+    for (sp_int i = 0; i < items->len; i++) sp_PolyArray_push(own, sp_poly_arr_get(items->data[i], 0));
+    return sp_enum_with_index_kept(src, own, mapped);
+  }
   int keep = m && (!strcmp(m, "select") || !strcmp(m, "filter") || !strcmp(m, "find_all"));
   int drop = m && !strcmp(m, "reject");
   /* sort_by answers the elements in the order of their keys, the block's
