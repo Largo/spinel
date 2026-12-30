@@ -13,8 +13,21 @@
 # bin/spinel, the plain compiler, and its C is compiled with the same
 # flags, since most of the runtime is spinel_rt.h's inline code in the
 # program's own translation unit, then linked against those objects and
-# run twice: as it is; and with SPINEL_GC_STRESS=2, which collects at every
-# allocation and poisons what dies.
+# run three times: as it is; with SPINEL_GC_STRESS=2, which collects at
+# every allocation and poisons what dies; and with SPINEL_GC_SLAB=0
+# SPINEL_GC_STRESS=1, where every block is a malloc of its own and dies in
+# a free. The slab hands out slots of a few sizes from memory the sanitizer
+# never sees, so in the first two runs a write past the end of a small
+# object lands in the slot's slack or in its neighbour unreported, and a
+# use after the sweep is seen only by the poison; the third run gives each
+# block its red zone and the sanitizer's own report of a use after free,
+# with both stacks. RT_SAN_RUNS names the runs to make ("d g2 s0", all
+# three, by default).
+#
+# A file named with .c in place of .rb is a host in C, as
+# test/gc-stress/lost.c is: it is built and run as a program's C is.
+# `make rt-san-slab-test` runs test/rt-san/past_end.c so and requires the
+# report from the third run alone.
 #
 # A run is made as `make test` makes it (RUN_ONE_TEST in the Makefile): from
 # the repository root, with the program's .args on its command line and its
@@ -61,6 +74,9 @@ if [ "${1-}" = "--one" ]; then
     local c=$1 bin=$2 opt="" mtdef="" rtlib=$RT_SAN_LIB objs=$RT_SAN_PKG_OBJS mtld="" xlibs
     xlibs=$(sed -n 's|^/\* SPINEL_LINK: \(.*\) \*/$|\1|p' "$c" | tr '\n' ' ')
     [ -f "$f.opt" ] && opt=$(cat "$f.opt")
+    # a host in C links the runtime alone: the packages call what only a
+    # compiled program defines
+    case $f in *.c) objs="" ;; esac
     if grep -q SPINEL_USES_THREADS "$c"; then
       mtdef=$RT_SAN_MT_DEF rtlib=$RT_SAN_MT_LIB objs=$RT_SAN_PKG_MT_OBJS mtld=-lpthread
     fi
@@ -72,17 +88,14 @@ if [ "${1-}" = "--one" ]; then
     $RT_SAN_CC $RT_SAN_CFLAGS $opt $mtdef -Ilib -c "$c" -o "$bin.o" > "$bin.log" 2>&1 &&
       $RT_SAN_CC $RT_SAN_CFLAGS "$bin.o" $objs $rtlib $RT_SAN_LDFLAGS -lm $mtld $xlibs -o "$bin" >> "$bin.log" 2>&1
   }
-  # run binary as run name `r`, SPINEL_GC_STRESS=$3 (empty: unset)
+  # run binary as run name `r`, SPINEL_GC_STRESS=$3 and SPINEL_GC_SLAB=$4
+  # (empty: unset, whatever the caller's environment holds)
   run() {
-    local bin=$1 r=$2 st=$3 rc
+    local bin=$1 r=$2 st=$3 slab=$4 rc
     # shellcheck disable=SC2086
-    if [ -n "$st" ]; then
-      SPINEL_GC_STRESS=$st ASAN_OPTIONS="$RT_SAN_ASAN:log_path=$d.$r.san" UBSAN_OPTIONS="$RT_SAN_UBSAN:log_path=$d.$r.san" \
-        "$RT_SAN_TIMEOUT_BIN" "$RT_SAN_TIMEOUT" "$bin" $args < "$stdinf" > "$d.$r.out" 2> "$d.$r.err"
-    else
-      env -u SPINEL_GC_STRESS ASAN_OPTIONS="$RT_SAN_ASAN:log_path=$d.$r.san" UBSAN_OPTIONS="$RT_SAN_UBSAN:log_path=$d.$r.san" \
-        "$RT_SAN_TIMEOUT_BIN" "$RT_SAN_TIMEOUT" "$bin" $args < "$stdinf" > "$d.$r.out" 2> "$d.$r.err"
-    fi
+    env -u SPINEL_GC_STRESS -u SPINEL_GC_SLAB ${st:+SPINEL_GC_STRESS=$st} ${slab:+SPINEL_GC_SLAB=$slab} \
+      ASAN_OPTIONS="$RT_SAN_ASAN:log_path=$d.$r.san" UBSAN_OPTIONS="$RT_SAN_UBSAN:log_path=$d.$r.san" \
+      "$RT_SAN_TIMEOUT_BIN" "$RT_SAN_TIMEOUT" "$bin" $args < "$stdinf" > "$d.$r.out" 2> "$d.$r.err"
     rc=$?
     # a report: an error in the sanitizers' log (one per process, named by
     # its pid; a warning alone is none), or the stress check's text, which
@@ -115,16 +128,24 @@ if [ "${1-}" = "--one" ]; then
     fi
     rm -f "$d.$r.out" "$d.$r.err"
   }
-  if ! "$RT_SAN_SPINEL" -c --no-line-map "$f" -o "$d.d.c" > "$d.d.cerr" 2>&1; then
-    echo "d $f: $(tail -n 1 "$d.d.cerr")" > "$d.d.left"
-    rm -f "$d.d.cerr"
-  else
-    rm -f "$d.d.cerr"
+  # a host in C is its own C, under the name a program's C has (the
+  # reports' frames are told from the runtime's by it)
+  case $f in
+    *.c) cp "$f" "$d.d.c"; : > "$d.d.cerr" ;;
+    *) "$RT_SAN_SPINEL" -c --no-line-map "$f" -o "$d.d.c" > "$d.d.cerr" 2>&1 || echo "d $f: $(tail -n 1 "$d.d.cerr")" > "$d.d.left" ;;
+  esac
+  rm -f "$d.d.cerr"
+  if [ ! -f "$d.d.left" ]; then
     if ! build "$d.d.c" "$d.d.bin"; then
       { echo "d $f"; cat "$d.d.bin.log"; } > "$d.d.nobuild"
     else
-      run "$d.d.bin" d ""
-      run "$d.d.bin" g2 2
+      for r in $RT_SAN_RUNS; do
+        case $r in
+          d) run "$d.d.bin" d "" "" ;;
+          g2) run "$d.d.bin" g2 2 "" ;;
+          s0) run "$d.d.bin" s0 1 0 ;;
+        esac
+      done
     fi
     rm -f "$d.d.bin.log"
   fi
@@ -148,6 +169,10 @@ SUMMARY=""
 : "${RT_SAN_CFLAGS:=-O0 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fsanitize-recover=address}"
 : "${RT_SAN_MT_DEF:=-DSP_THREADS -ftls-model=initial-exec}"
 : "${RT_SAN_PKG_OBJS:=}" "${RT_SAN_PKG_MT_OBJS:=}" "${RT_SAN_LDFLAGS:=}" "${RT_SAN_SKIP:=}"
+: "${RT_SAN_RUNS:=d g2 s0}"
+for r in $RT_SAN_RUNS; do
+  case $r in d|g2|s0) ;; *) echo "rt-san-check: RT_SAN_RUNS names no run $r (d, g2, s0)" >&2; exit 2 ;; esac
+done
 if [ -n "$SUMMARY" ]; then
   LOGS=$SUMMARY
 else
@@ -170,7 +195,7 @@ else
   export RT_SAN_ASAN="halt_on_error=0:detect_leaks=0:allocator_may_return_null=1:detect_stack_use_after_return=0:handle_segv=0:handle_sigbus=0:use_sigaltstack=0${ASAN_OPTIONS:+:$ASAN_OPTIONS}"
   export RT_SAN_UBSAN="print_stacktrace=1:report_error_type=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
   export RT_SAN_LOGS=$LOGS RT_SAN_SPINEL RT_SAN_LIB RT_SAN_MT_LIB RT_SAN_TIMEOUT_BIN RT_SAN_TIMEOUT RT_SAN_CC RT_SAN_CFLAGS \
-    RT_SAN_MT_DEF RT_SAN_PKG_OBJS RT_SAN_PKG_MT_OBJS RT_SAN_LDFLAGS
+    RT_SAN_MT_DEF RT_SAN_PKG_OBJS RT_SAN_PKG_MT_OBJS RT_SAN_LDFLAGS RT_SAN_RUNS
   # the programs, in the order their logs are numbered, and those skipped
   if [ $# -gt 0 ]; then
     printf '%s\n' "$@" > "$LOGS/list"
@@ -201,6 +226,7 @@ runname() {
   case $1 in
     d) echo default ;;
     g2) echo "SPINEL_GC_STRESS=2" ;;
+    s0) echo "SPINEL_GC_SLAB=0 SPINEL_GC_STRESS=1" ;;
   esac
 }
 count() { find "$LOGS" -name "$1" | wc -l | tr -d ' '; }
@@ -277,7 +303,7 @@ i=0
 while IFS= read -r f; do
   i=$((i + 1))
   key=$(printf %06d "$i")
-  for r in d g2; do
+  for r in d g2 s0; do
     log=$LOGS/$key.$r.report
     [ -f "$log" ] || continue
     sites_of "$log" | while IFS="$TAB" read -r site what tag; do
