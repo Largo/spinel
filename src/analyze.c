@@ -44516,7 +44516,7 @@ static int pw_widen_array_pushes_and_splices(Compiler *c) {
     int recv = nt_ref(nt, u, "receiver");
     if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
     /* a splice: two index arguments, or a Range index */
-    if (an == 2 && infer_type(c, av[0]) != TY_RANGE) continue;
+    if (an == 2 && !ty_is_range(infer_type(c, av[0]))) continue;
     int val = av[an - 1];
     TyKind vt = infer_type(c, val), src = vt;
     if (ty_is_object(vt)) {
@@ -45288,6 +45288,15 @@ static void vt_drop_boxed_fact_classes(Compiler *c, int node) {
     c->classes[q].is_value_type = 0;
 }
 
+/* An end of a Range of objects: an index by that Range has the runtime convert it with the program's to_int, whose
+   switch takes an object by its pointer (cplan_conv_bridge_hook), so a class that has one keeps the pointer layout */
+static void vt_drop_range_end(Compiler *c, int end) {
+  if (end < 0 || !ty_is_object(comp_ntype(c, end))) return;
+  int q = ty_object_class(comp_ntype(c, end));
+  if (q >= 0 && q < c->nclasses && (c->has_conv_mm || comp_method_in_class(c, q, "to_int") >= 0))
+    c->classes[q].is_value_type = 0;
+}
+
 /* freeze/frozen? reaching a class's instances needs the GC-header frozen bit, which a by-value struct doesn't have:
    force heap representation and mark the class so codegen guards its ivar stores. A poly-receiver freeze can hit
    any boxable instance, so it marks every class. */
@@ -45687,6 +45696,14 @@ static void an_phase_value_types(Compiler *c) {
            that class's pointers holds it, narrow_object_arrays) */
         else if (et == TY_POLY && ty_k == NK_ArrayNode) vt_drop_boxed_fact_classes(c, els[k]);
       }
+    }
+    if (ty_k == NK_RangeNode) {
+      vt_drop_range_end(c, nt_ref(c->nt, id, "left"));
+      vt_drop_range_end(c, nt_ref(c->nt, id, "right"));
+    }
+    if (ty_k == NK_CallNode && comp_ntype(c, id) == TY_OBJ_RANGE && is_new_name(nt_str(c->nt, id, "name"))) {
+      int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+      for (int k = 0; k < an && k < 2; k++) vt_drop_range_end(c, av[k]);
     }
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(c->nt, id, "name");

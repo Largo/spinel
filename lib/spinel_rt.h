@@ -9676,6 +9676,7 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_array_fill_frange(sp_FloatRange f, sp_in
   if (!b.nil && b.v < -*n) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_frange_inspect(f)));
   return sp_array_fill_range(sp_range_new_o(b, e, f.excl), n);
 }
+sp_int sp_array_fill_orange(sp_RbVal v, sp_int *n);   /* ...and over one whose ends have a to_int of their own (lib/sp_poly_cold.c) */
 /* fill(value, x) with x boxed: a Range is the span (sp_array_fill_range);
    anything else is a start filled through to *n. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_array_fill_span(sp_RbVal v, sp_int *n) {
@@ -9683,6 +9684,8 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_array_fill_span(sp_RbVal v, sp_int *n) {
     return sp_array_fill_range(*(sp_Range *)v.v.p, n);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
     return sp_array_fill_frange(*(sp_FloatRange *)v.v.p, n);
+  if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE))
+    return sp_array_fill_orange(v, n);
   sp_oint o = sp_array_fill_offset_arg(v, 0);
   return o.nil ? 0 : o.v;
 }
@@ -9886,6 +9889,11 @@ sp_RbVal sp_poly_frange_ix_conv(sp_RbVal v);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_frange_ix(sp_RbVal v) {
   return sp_poly_is_frange(v) ? sp_poly_frange_ix_conv(v) : v;
 }
+sp_Range sp_poly_range_ix(sp_RbVal v);   /* ...of a Range known to be one, unboxed */
+/* ...as an index of recv: of the characters or elements read, of the bytes, of an Array or a String stored in, and of
+   values_at */
+enum { SP_RANGE_IX_CHARS, SP_RANGE_IX_BYTES, SP_RANGE_IX_STORE, SP_RANGE_IX_SPLICE, SP_RANGE_IX_VALUES };
+sp_Range sp_poly_range_ix_in(sp_RbVal v, sp_RbVal recv, int how);
 /* Presence check for a Hash reached through a poly value, keyed by a poly key.
    The dispatch mirrors sp_poly_index_poly's storage kinds so `fetch` can tell a
    present key (return the value) from an absent one (default / KeyError) --

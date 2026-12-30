@@ -1952,7 +1952,7 @@ static int emit_poly_array_aref(Compiler *c, int id, int recv, int argc, const i
                                 TyKind rt, TyKind a0, Buf *b) {
   const NodeTable *nt = c->nt;
   if (argc != 1) return 0;
-  if (nt_kind(nt, argv[0]) == NK_RangeNode) {
+  if (range_index_by_ends(c, argv[0])) {
     /* arr[a..b] / arr[a...b] -> subarray */
     int rn = argv[0];
     int excl = nt_range_excl(nt, rn);
@@ -3365,7 +3365,7 @@ static int emit_kind_array_index(Compiler *c, int id, Buf *b, const NodeTable *n
                                  const char *name, int recv, int argc, const int *argv,
                                  TyKind rt, TyKind a0, const char *k) {
   if (argc != 1) return 0;
-  if (sp_streq(name, "[]") && nt_kind(nt, argv[0]) == NK_RangeNode) {
+  if (sp_streq(name, "[]") && range_index_by_ends(c, argv[0])) {
     int rn = argv[0];
     int excl = nt_range_excl(nt, rn);
     int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
@@ -8919,7 +8919,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
   }
   else if ((is_slice_alias(name)) && argc == 1 &&
            repr_as_ty(c, argv[0]) == TY_RANGE &&
-           nt_kind(c->nt, argv[0]) != NK_RangeNode) {
+           !range_index_by_ends(c, argv[0])) {
     /* a Range VALUE (variable / expression): slice through the runtime
        bounds (the literal form keeps its specialized arm below) */
     int trg2 = ++g_tmp;
@@ -8928,7 +8928,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
                r, trg2, trg2, trg2);
   }
   else if ((is_slice_alias(name)) && argc == 1 &&
-           nt_kind(c->nt, argv[0]) == NK_RangeNode) {
+           range_index_by_ends(c, argv[0])) {
     /* s[a..b] / s[a...b]; beginless/endless ranges use 0 / length */
     int rn = argv[0];
     int excl = nt_range_excl(c->nt, rn);

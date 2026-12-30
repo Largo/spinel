@@ -1413,9 +1413,9 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     }
     if (sp_streq(name, "[]")) {
       /* arr[start, len] and arr[i] / arr[range] by an Integer or Range index
-         are the rows'; a literal RangeNode of another kind of range (a
-         Float or String one) is a subarray too. */
-      if (argc == 1 && nt_kind(nt, argv[0]) == NK_RangeNode)
+         are the rows'; another kind of range (a Float or String one, or one
+         of the program's objects) is a subarray too. */
+      if (argc == 1 && (nt_kind(nt, argv[0]) == NK_RangeNode || ty_is_range(a0)))
         { *out = rt; return 1; }
       /* a boxed index that may be a Range: an element or a subarray, boxed */
       if (argc == 1 && a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
@@ -1559,14 +1559,14 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if ((sp_streq(name, "slice") && argc == 1 && (nt_ref(nt, id, "block") < 0 || call_unused_block(c, id) >= 0)) ||
         (sp_streq(name, "slice!") && argc == 1)) {
       if (a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
-      { *out = infer_type(c, argv[0]) == TY_RANGE ? rt : ty_array_elem(rt); return 1; }
+      { *out = ty_is_range(infer_type(c, argv[0])) ? rt : ty_array_elem(rt); return 1; }
     }
     /* a[i] = v -> v's type (== element type); a[range] = v / a[s,l] = v is a
        splice and returns the RHS as written. The poly-array splice emitter
        yields the RHS BOXED (its `_t` temp is an sp_RbVal), so a poly receiver
        infers TY_POLY; a typed receiver's emitter yields the raw RHS value. */
     if (sp_streq(name, "[]=") && argc == 2) {
-      if (infer_type(c, argv[0]) == TY_RANGE || infer_type(c, argv[0]) == TY_FLOAT_RANGE)
+      if (ty_is_range(infer_type(c, argv[0])))
         { *out = rt == TY_POLY_ARRAY ? TY_POLY : splice_value_type(c, argv[1]); return 1; }
       { *out = ty_array_elem(rt); return 1; }
     }

@@ -1350,7 +1350,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     /* string-surface methods over the symbol's name; succ re-interns a symbol,
        index/slice yield a substring (or nil), the predicates yield a bool. */
     if ((is_slice_alias(name)) && argc == 1 &&
-        nt_kind(c->nt, argv[0]) == NK_RangeNode) {
+        range_index_by_ends(c, argv[0])) {
       /* :s[a..b] / :s[a...b] over the name; a beginless/endless bound is 0 /
          the name length. The name is materialized once to avoid re-evaluating
          the receiver for an endless range. */
@@ -1842,7 +1842,9 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   emit_op_string_slice(c, &arm, b);
   view_unwind(v);
   if (!two) {
-    buf_printf(b, "; }\nelse if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) { _t%d = ", ta, ta, tr);
+    /* (a frozen receiver raises, in either form, ahead of the conversion of a Range's ends) */
+    buf_printf(b, "; }\nelse if ((_t%d = sp_poly_is_frange(_t%d) && !sp_String_is_frozen(_t%d) ? sp_poly_frange_ix_conv(_t%d) : _t%d)"
+                  ".tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) { _t%d = ", ta, ta, th, ta, ta, ta, tr);
     v = bind_boxed_index_arm(c, arg, ta, TY_RANGE);
     emit_op_string_slice(c, &arm, b);
     view_unwind(v);

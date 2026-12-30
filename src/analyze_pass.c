@@ -9423,6 +9423,8 @@ static int iwcu_classify_aset_fill(Compiler *c, const NodeTable *nt, const IwcuE
       int k0 = nt_paren_single(nt, argv[0]);
       if (k0 >= 0 && nt_kind(nt, k0) == NK_LocalVariableReadNode) k0 = held_index_key(c, k0);
       if (k0 >= 0 && nt_kind(nt, k0) == NK_RangeNode) st->kt = TY_RANGE;
+      /* (a Range of other ends is an index like any other, and a key of its own kind) */
+      else if (ty_is_range(st->kt) && !recv_hash_like(c, recv)) st->kt = TY_RANGE;
     }
     if (st->kt == TY_RANGE && !recv_hash_like(c, recv)) {
       st->is_splice = 1;
@@ -17451,7 +17453,7 @@ static int widen_stored_rows(Compiler *c, int call, int shape, TyKind elem, int 
   const NodeTable *nt = c->nt;
   int a = nt_ref(nt, call, "arguments"), an = 0, ch = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  int splice = shape == ROWS_INDEX && (an == 3 || (an == 2 && infer_type(c, av[0]) == TY_RANGE));
+  int splice = shape == ROWS_INDEX && (an == 3 || (an == 2 && ty_is_range(infer_type(c, av[0]))));
   for (int k = shape == ROWS_FROM1 ? 1 : shape == ROWS_INDEX ? an - 1 : 0; k < (shape == ROWS_FILL ? an > 0 : an); k++) {
     int arg = nt_paren_single(nt, av[k]);
     if (arg < 0) continue;
@@ -22616,7 +22618,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       ch |= nt_kind(nt, r) == NK_SelfNode
               ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
               : widen_boxed_array_sources(c, r, elem, depth + 1);
-      if (infer_type(c, av[0]) == TY_RANGE) return ch;
+      if (ty_is_range(infer_type(c, av[0]))) return ch;
     }
     /* (`h.fetch(k) { a }`: or its block's value) */
     if (nt_ref(nt, v, "block") >= 0) ch |= widen_block_answers(c, v, elem, depth, 0);
@@ -27281,7 +27283,7 @@ static int builtin_may_hand_out(Compiler *c, int x) {
   /* (`a.first(2)`, `rows[0, 2]`: a part of the receiver is new) */
   if (ty_is_array(rt) || ty_is_hash(rt)) {
     int what = elem_hand_on(c, x);
-    return what == HO_NONE ? !(is_aref_name(nm) && argc == 1 && infer_type(c, av[0]) == TY_RANGE) : what == HO_ELEM;
+    return what == HO_NONE ? !(is_aref_name(nm) && argc == 1 && ty_is_range(infer_type(c, av[0]))) : what == HO_ELEM;
   }
   return nt_ref(nt, x, "block") >= 0 || ty_is_untyped(rt) || ty_is_object(rt) || rt == TY_PROC || rt == TY_METHOD ||
          rt == TY_THREAD || rt == TY_FIBER || rt == TY_QUEUE;

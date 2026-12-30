@@ -11053,6 +11053,35 @@ sp_RbVal sp_poly_frange_ix_conv(sp_RbVal v) {
   sp_oint e = hi.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_arg_int_chk(hi));
   return sp_box_range(sp_range_new_o(b, e, sp_poly_range_exclude_end_p(v)));
 }
+sp_Range sp_poly_range_ix(sp_RbVal v) { return *(sp_Range *)sp_poly_frange_ix_conv(v).v.p; }
+static sp_int range_ix_len(sp_RbVal recv, int how) {
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_MATCHDATA && recv.v.p) return sp_MatchData_length((sp_MatchData *)recv.v.p);
+  if (!sp_poly_face_str_ok(recv)) return sp_poly_length(recv);
+  const char *s = sp_poly_recv_s(recv, "[]");
+  return how == SP_RANGE_IX_BYTES ? (sp_int)sp_str_byte_len(s) : sp_str_length(s);
+}
+/* CRuby reads the receiver's length ahead of the conversions (rb_range_beg_len),
+   and a to_int can change it: the ends then stand for offsets into the length
+   read before. An end past it is cut to it, but for a store in an Array and
+   for values_at. The RangeError of a store and of values_at names the Range as
+   it is (a frozen Array's FrozenError comes first, from the store). */
+sp_Range sp_poly_range_ix_in(sp_RbVal v, sp_RbVal recv, int how) {
+  SP_GC_ROOT_RBVAL(recv);
+  sp_int n = range_ix_len(recv, how);
+  sp_Range r = sp_poly_range_ix(v);
+  sp_int now = range_ix_len(recv, how);
+  sp_int b = r.nobeg ? 0 : r.first < 0 ? r.first + n : r.first;
+  if (how >= SP_RANGE_IX_STORE && (b < 0 || (how == SP_RANGE_IX_SPLICE && b > n)) &&
+      !(how == SP_RANGE_IX_STORE && sp_poly_frozen(recv)))
+    sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(v)));
+  if (now == n) return r;
+  sp_int e = r.noend ? n : (r.last < 0 ? r.last + n : r.last) + (r.excl || r.last == INTPTR_MAX ? 0 : 1);
+  int cut = how != SP_RANGE_IX_STORE && how != SP_RANGE_IX_VALUES;
+  if (b < 0) b -= now;
+  else if (cut && b > n) b = INTPTR_MAX;
+  if (cut && e > n) e = n;
+  return sp_range_new(b, e < b ? b : e, 1);
+}
 
 /* Struct#values_at, as CRuby's rb_get_values_at reads each key: a Range
    selects the run it covers (nil past the last member, RangeError for a
@@ -13537,6 +13566,12 @@ sp_int sp_array_fill_range(sp_Range r0, sp_int *n) {
   if (s >= max || e - s > max - s) sp_raise_cls("ArgumentError", "argument too big");
   *n = e;
   return s;
+}
+sp_int sp_array_fill_orange(sp_RbVal v, sp_int *n) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_Range r = sp_poly_range_ix(v);
+  if (!r.nobeg && r.first < -*n) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(v)));
+  return sp_array_fill_range(r, n);
 }
 
 sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys) {

@@ -13197,7 +13197,7 @@ static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const cha
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
     }
     if (sp_streq(name, "[]") && argc == 1 &&
-        (comp_ntype(c, argv[0]) == TY_RANGE ||
+        (ty_is_range(comp_ntype(c, argv[0])) ||
          (nt_kind(nt, argv[0]) == NK_RangeNode)))
       { *out = TY_POLY_ARRAY; return 1; }   /* md[range] (#2532) */
     /* a boxed key that may be a Range answers an Array of groups for one

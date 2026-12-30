@@ -5353,7 +5353,7 @@ int struct_member_idx_float(Compiler *c, ClassInfo *sc, int keynode) {
 /* Whether index argument `n` is a Range (`a[1..2]`, `a[r]`): the call
    reads or stores a slice, not one element. */
 int an_range_index(Compiler *c, int n) {
-  return n >= 0 && (nt_kind(c->nt, nt_paren_single(c->nt, n)) == NK_RangeNode || infer_type(c, n) == TY_RANGE);
+  return n >= 0 && (nt_kind(c->nt, nt_paren_single(c->nt, n)) == NK_RangeNode || ty_is_range(infer_type(c, n)));
 }
 /* Is node n in a `def self.m` written in its class: a class method whose
    self is that class (or a subclass), not a module method an `extend`
@@ -10386,7 +10386,7 @@ static int read_makes_string(Compiler *c, int n) {
   if (untyped && g_infer_optimistic) { c->send_name_waits++; return 0; }   /* (a Hash with a Range key, a class's own `[]`) */
   if (an == 2) return untyped || !boxed_slice_may_be_element(c, 1);
   TyKind at = an == 1 ? infer_type(c, av[0]) : TY_POLY;
-  if (an == 1 && (nt_kind(nt, av[0]) == NK_RangeNode || at == TY_RANGE || at == TY_REGEX)) return untyped || !boxed_slice_may_be_element(c, 0);
+  if (an == 1 && (nt_kind(nt, av[0]) == NK_RangeNode || ty_is_range(at) || at == TY_REGEX)) return untyped || !boxed_slice_may_be_element(c, 0);
   if (at == TY_UNKNOWN && g_infer_optimistic) c->send_name_waits++;
   return 0;
 }
