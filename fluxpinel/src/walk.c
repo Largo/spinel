@@ -143,6 +143,8 @@ static struct {
   const char *p;
   sp_sym s;
 } fx_name_cache[1024];
+/* (names stand one after the other, at any address: fx_sym_text) */
+static inline size_t fx_name_addr(const char *name) { return (uintptr_t)name ^ (uintptr_t)name >> 10; }
 
 static SP_NOINLINE sp_sym fx_name_sym_slow(const char *name) {
   static struct { const char *text; sp_sym s; } by_text[1024];
@@ -157,7 +159,7 @@ static SP_NOINLINE sp_sym fx_name_sym_slow(const char *name) {
     by_text[k].text = sp_sym_to_s(s);
     by_text[k].s = s;
   }
-  const size_t h = ((uintptr_t)name >> 3) & 1023;
+  const size_t h = fx_name_addr(name) & 1023;
   if (by_text[k].text == name) {
     fx_name_cache[h].p = name;
     fx_name_cache[h].s = s;
@@ -166,7 +168,7 @@ static SP_NOINLINE sp_sym fx_name_sym_slow(const char *name) {
 }
 
 static inline sp_sym fx_name_sym(const char *name) {
-  size_t h = ((uintptr_t)name >> 3) & 1023;
+  size_t h = fx_name_addr(name) & 1023;
   if (fx_name_cache[h].p == name) return fx_name_cache[h].s;
   return fx_name_sym_slow(name);
 }
