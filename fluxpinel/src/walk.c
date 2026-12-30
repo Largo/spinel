@@ -3285,7 +3285,7 @@ static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
              fx_direct_hit(cc, r) && fx_direct_run(cc->m, f, r, argc, argv, blk, c->receiver != NULL, &v)) {
   } else if (fx_call_block(f, c, cc, sym, name, recv, argc, argv, blk, &v)) {
   } else if (fx_call_missing(c, cc, r, sym, argc, argv, blk, &v)) {
-  } else if (own && (fx_fast_call(r, sym, argc, argv, &v) || fx_core_call(r, sym, name, argc, argv, NULL, &v))) {
+  } else if (own && fx_fast_call(r, sym, argc, argv, &v)) {
   } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (blk && !kw && c->receiver && fx_kept_call(recv, sym, argc, argv, blk, 1, &v)) {
   } else if (argc == 1 && !blk && !kw && c->receiver && recv.tag != SP_TAG_CLASS &&

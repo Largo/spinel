@@ -1470,7 +1470,13 @@ static const FxMethod *j_lookup(const pm_call_node_t *c, int tag, int cls) {
 /* Whether what the site s counts on is so again after a change of methods anywhere (fx_jit_epoch). */
 static int j_loop_free(int kind, sp_sym sym);
 static const FxMethod *j_super_of(int tag, int cls, const FxMethod *m, const FxEntry *entry, unsigned gen, const FxEntry **at);
+static int j_plain_free(int t, sp_sym sym);
 static int64_t jh_site_ok(JSite *s) {
+  if (s->c.kind == -2) {
+    if (!j_plain_free(s->c.cls, fx_sym(((const pm_call_node_t *)s->c.in->n)->name))) return 0;
+    s->c.epoch = fx_jit_epoch;
+    return 1;
+  }
   if (s->c.kind < 0) {
     const FxEntry *at;
     if (fx_tp_on || L.nusing || (s->c.tag == SP_TAG_OBJ && (*fx_singleton_word(s->c.cls) & fx_singleton_bit(s->c.cls))) ||
@@ -1689,18 +1695,39 @@ static int j_call_own(const FxInsn *in, sp_RbVal r) {
   return J.pc + 1;
 }
 
+/* Whether the program has no method and no undef of the name for the builtin class c. */
+static int j_unmade(const FxClass *c, sp_sym sym) {
+  return !fx_tp_on && !L.nusing && c && !fx_find_method(c, sym) && !fx_undef_in(c, sym, 0);
+}
+/* The same for the class or the classes of the values of type t. */
+static int j_plain_free(int t, sp_sym sym) {
+  static const char *const of[J_TYPES] = { NULL, "Integer", "Float", "TrueClass", "NilClass", "Symbol", "Array" };
+  return j_unmade(fx_builtin(of[t]), sym) && (t != J_BOOL || j_unmade(fx_builtin("FalseClass"), sym));
+}
+
 /* A call with no argument on a value of type t that compiled code answers itself, or 0. */
 static int j_call_plain(const FxInsn *in, sp_sym sym, int t) {
-  static const int kind[J_TYPES] = { 0, FX_FAST_INT, FX_FAST_FLT, FX_FAST_TRUE | FX_FAST_FALSE, FX_FAST_NIL, FX_FAST_SYM, FX_FAST_ARY };
-  const int op = BC_TEMP(in->b);
-  if (in->x || (jm.off & kind[t])) return 0;
-  if (sym == fx_ops.nilp || (sym == fx_ops.bang && t != J_BOOL)) {
+  const int op = BC_TEMP(in->b), nilp = sym == fx_ops.nilp, bang = sym == fx_ops.bang;
+  int yes = nilp || bang;
+  if (t == J_INT) {
+    yes |= sym == fx_ops.evenp || sym == fx_ops.oddp || sym == fx_ops.zerop || sym == fx_ops.succ || sym == fx_ops.pred ||
+           sym == fx_ops.neg || sym == fx_ops.pos || sym == fx_ops.to_i || sym == fx_ops.to_f;
+  } else if (t == J_FLT) {
+    yes |= sym == fx_ops.neg || sym == fx_ops.pos || sym == fx_ops.to_f;
+  } else if (t == J_ARY) {
+    yes |= sym == fx_ops.size || sym == fx_ops.length || sym == fx_ops.emptyp;
+  }
+  if (in->x || !yes || !j_plain_free(t, sym)) return 0;
+  JSite *s = jd_alloc(sizeof *s);
+  *s = (JSite){ .c = { .epoch = fx_jit_epoch, .cls = t, .kind = -2, .in = in } };
+  j_epoch(s);
+  if (nilp || (bang && t != J_BOOL)) {
     const int n = j_alloc();
     m_imm(n, t == J_NIL);
     j_def(in->a, J_BOOL, n);
     return J.pc + 1;
   }
-  if (sym == fx_ops.bang) {
+  if (bang) {
     const int b = j_g(op), n = j_alloc();
     m_mov(n, b);
     m_alui(M_XOR, n, 1);
@@ -3275,7 +3302,7 @@ static int jm_open(void) {
 /* Brings the kinds of values up to date that compiled code computes with. */
 static void fx_jit_look(void) {
   if (fx_fast_dirty) fx_fast_recheck();
-  const int off = fx_fast_off & (FX_FAST_INT | FX_FAST_FLT | FX_FAST_SYM | FX_FAST_ARY | FX_FAST_NIL | FX_FAST_TRUE | FX_FAST_FALSE);
+  const int off = fx_fast_off & (FX_FAST_INT | FX_FAST_FLT | FX_FAST_SYM | FX_FAST_ARY);
   if (!jm.gen || off != jm.off || fx_array_singletons != jm.single) {
     jm.off = off;
     jm.single = fx_array_singletons;
