@@ -1,0 +1,53 @@
+u a: /(?-mix:b)|(?-mix:a)/ US-ASCII false 0
+a u: /(?-mix:a)|(?-mix:b)/ US-ASCII false 0
+u é: /(?-mix:b)|é/ UTF-8 true 16
+u bin: ArgumentError: incompatible encodings: UTF-8 and ASCII-8BIT
+é bin: ArgumentError: incompatible encodings: UTF-8 and ASCII-8BIT
+bin é: ArgumentError: incompatible encodings: ASCII-8BIT and UTF-8
+é bin re: ArgumentError: incompatible encodings: UTF-8 and ASCII-8BIT
+bin re é: ArgumentError: incompatible encodings: ASCII-8BIT and UTF-8
+n é: /(?-mix:b)|é/ UTF-8 true 16
+n a: /(?-mix:b)|(?-mix:a)/ US-ASCII false 0
+n escape a: /(?-mix:\xE9)|a/ ASCII-8BIT true 16
+n escape é: ArgumentError: incompatible encodings: ASCII-8BIT and UTF-8
+s a: /(?-mix:b)|(?-mix:a)/ US-ASCII false 0
+s s: /(?-mix:b)|(?-mix:b)/ US-ASCII false 0
+s u: ArgumentError: incompatible encodings: Windows-31J and UTF-8
+s é: ArgumentError: incompatible encodings: Windows-31J and UTF-8
+s e: ArgumentError: incompatible encodings: Windows-31J and EUC-JP
+s sj: ArgumentError: incompatible encodings: Windows-31J and Shift_JIS
+s wj: /(?-mix:b)|\x{8362}/ Windows-31J true 16
+s escape a: /(?-mix:\x83\x62)|a/ Windows-31J true 16
+s escape wj: /(?-mix:\x83\x62)|\x{8362}/ Windows-31J true 16
+e escape a: /(?-mix:\xA4\xA2)|(?-mix:a)/ EUC-JP true 16
+e euc: /\x{A4A2}|(?-mix:b)/ EUC-JP true 16
+property a: /(?-mix:\p{L})|a/ UTF-8 true 16
+property bin: ArgumentError: incompatible encodings: UTF-8 and ASCII-8BIT
+ascii utf16: ArgumentError: ASCII incompatible encoding: UTF-16LE
+utf16 ascii: ArgumentError: ASCII incompatible encoding: UTF-16LE
+utf16 é: ArgumentError: incompatible encodings: UTF-16LE and UTF-8
+é utf16: ArgumentError: incompatible encodings: UTF-16LE and UTF-8
+ascii é utf16: ArgumentError: ASCII incompatible encoding: UTF-16LE
+ascii of others: /x|y|z/ US-ASCII false 0
+fixed bin ascii: /(?-mix:b)|x/ US-ASCII false 0
+one: /b/ Windows-31J true 16
+strings: ArgumentError: incompatible encodings: Shift_JIS and ISO-8859-1
+strings same: /\x{8362}b|\x{8362}b/ Shift_JIS true 16
+strings ascii: /x|\xE9/ ISO-8859-1 true 16
+mixed: ArgumentError: incompatible encodings: Windows-31J and UTF-8
+mixed back: ArgumentError: incompatible encodings: UTF-8 and Windows-31J
+mixed ascii: /(?-mix:b)|z/ US-ASCII false 0
+splat: ArgumentError: incompatible encodings: Shift_JIS and UTF-8
+type first: TypeError: no implicit conversion of Integer into String
+boxed é bin: ArgumentError: incompatible encodings: UTF-8 and ASCII-8BIT
+boxed é e: ArgumentError: incompatible encodings: UTF-8 and EUC-JP
+boxed ascii e: /x|(?-mix:b)/ US-ASCII false 0
+boxed ascii utf16: ArgumentError: ASCII incompatible encoding: UTF-16LE
+boxed ascii bin: /x|\xE9/ ASCII-8BIT true 16
+boxed symbol: TypeError: no implicit conversion of Symbol into String
+boxed array: ArgumentError: incompatible encodings: Shift_JIS and UTF-8
+boxed array of one: /\xE9/ ISO-8859-1 true 16
+"a--"
+1
+"\x{8362}-"
+1

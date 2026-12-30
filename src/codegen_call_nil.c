@@ -922,6 +922,10 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   else if (sk >= 0) {
     if (!cplan_has_method(c, id, sk, cplan_call_name(nt, id), 0) || !cplan_nil_answer_served(c, id)) return 0;
   }
+  /* (and a Hash's to_h, the Hash itself, whose NULL stayed nil) */
+  else if (ty_is_hash(rt) && sp_streq(cplan_call_name(nt, id), "to_h")) {
+    if (!cplan_nil_answer_served(c, id)) return 0;
+  }
   else {
   int walk = nil_enum_walk(nt, id);
   if (!(ty_is_object(rt) || (walk && rt == TY_IO)) || class_is_exc_subclass(c, ty_object_class(rt)) ||

@@ -1591,13 +1591,17 @@ static SP_O0_INLINE const char *sp_re_source_str(void *pat) {
   if (!s) return sp_str_empty;
   const char *r = sp_str_from_bytes(s, (size_t)sp_re_source_len(pat));
   /* a BINARY Regexp's text is BINARY, as CRuby's */
-  return sp_re_encoding_kind(pat) == 2 ? sp_str_as_binary(r) : r;
+  return sp_re_in_enc(pat, r);
 }
 sp_int sp_re_options(void *pat);
 sp_bool sp_re_fixed_encoding_p(void *pat);
 int sp_re_encoding_kind(void *pat);
-uint32_t sp_re_union_flag(void *pat);
 uint32_t sp_re_union_str_flag(const char *s);
+uint32_t sp_re_interp_flag(const char *s);
+uint32_t sp_re_name_flags(uint32_t name);
+unsigned sp_re_enc_name(const void *pat);
+int sp_re_encoding_mode(void *pat);
+const char *sp_re_in_enc(void *pat, const char *s);
 const char *sp_re_union_part(void *pat, uint32_t *flags);
 const char *sp_re_union_part_str(const char *s, uint32_t *flags);
 sp_bool sp_re_eq(void *a, void *b);
@@ -2737,8 +2741,10 @@ static inline sp_String *sp_interp_string(sp_RbVal value, int *neutral) {
         *neutral = !sp_str_is_binary(name) && sp_str_ascii_only(name);
         return sp_String_new_fresh(name);
       }
-      *neutral = 1;
-      return sp_String_new_fresh(sp_poly_to_s(value));
+      /* (a Regexp's text can be in an encoding past UTF-8) */
+      const char *shown = sp_poly_to_s(value);
+      *neutral = !sp_str_is_binary(shown) || sp_str_ascii_only(shown);
+      return sp_String_new_fresh(shown);
     }
     if (!sp_strface_b_box(text)) {
       *neutral = 1;
@@ -3526,7 +3532,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);
-  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), sp_re_union_str_flag(s)));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
@@ -4185,12 +4191,14 @@ static inline int sp_poly_is_range_kind(int cls_id);
 sp_RbVal sp_range_initialize_poly(sp_RbVal r, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x);   /* lib/sp_poly_cold.c */
 static sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b);
 /* A Range of objects compares its ends and its members by <=>: a Hash's or an Array's own (a Hash's is
-   Object's, 0 for an equal Hash, unless the program gives it one), else sp_poly_cmp's */
+   Object's, 0 for an equal Hash, unless the program gives it one), true's and false's the same way,
+   else sp_poly_cmp's */
 static SP_O0_INLINE SP_UNUSED sp_int sp_orange_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
-  if (a.tag == SP_TAG_OBJ && a.v.p && (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id))) {
+  if (a.tag == SP_TAG_BOOL ||
+      (a.tag == SP_TAG_OBJ && a.v.p && (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id)))) {
     /* (the program's own, where it reopens the class with one) */
     sp_int pc;
-    if (sp_builtin_cmp_fn && sp_builtin_cmp_fn(a, b, &pc, ok)) return pc;
+    if (a.tag == SP_TAG_OBJ && sp_builtin_cmp_fn && sp_builtin_cmp_fn(a, b, &pc, ok)) return pc;
     sp_oint c = sp_poly_spaceship(a, b);
     *ok = !c.nil;
     return c.v;
@@ -4992,6 +5000,7 @@ static SP_O0_INLINE sp_bool sp_poly_enc_pred(sp_RbVal v, const char *meth) {
 }
 static SP_O0_INLINE sp_RbVal sp_re_encoding_box(void *pat) {
   int k = sp_re_encoding_kind(pat);
+  if (SP_UNLIKELY(sp_re_enc_name(pat))) return sp_box_encoding((sp_Encoding){ sp_encoding_mode_name(sp_re_encoding_mode(pat)) });
   return sp_box_encoding(k == 4 ? sp_encoding_windows_31j()
                          : k == 3 ? sp_encoding_euc_jp()
                          : k == 2 ? sp_encoding_binary()
@@ -6366,6 +6375,13 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
     if (sp_poly_is_user_obj(b)) return sp_oint_nil();
     return sp_poly_spaceship(a, b);
   }
+  /* so does Time#<=> of a value that is no Time, and String#<=> of true, false, nil and an object of the
+     program's subclass of a builtin class */
+  if ((b.tag == SP_TAG_OBJ || b.tag == SP_TAG_BOOL || b.tag == SP_TAG_NIL) &&
+      (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME))) {
+    sp_bool asked; sp_oint r = sp_poly_str_invcmp(a, b, &asked);
+    if (asked) return r;
+  }
   if (a.tag == b.tag &&
       (a.tag == SP_TAG_NIL || (a.tag == SP_TAG_BOOL && a.v.b == b.v.b)))
     return sp_oint_of(0);
@@ -6477,11 +6493,12 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
 /* The Integer test can come ahead of SP_POLY_NIL_RECV and class ordering
    (in lib/sp_poly_ops.c): they match a nil or a Class receiver only. */
 /* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: a
-   String asks the <=> of a program object the other way (rb_invcmp), as its
-   own <=> does. Raises when that answers none either. */
+   String or a Time asks the <=> of a program object the other way
+   (rb_invcmp), as its own <=> does. Raises when that answers none either. */
 sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
 /* the same for a typed String receiver */
 sp_int sp_str_cmp_other(const char *s, sp_RbVal o);
+sp_oint sp_time_cmp_v(const sp_Time *a, sp_RbVal b);   /* Time#<=> of an operand that may be no Time */
 sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
 static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i < b.v.i; return sp_poly_lt_slow(a, b); }
 sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b);   /* lib/sp_poly_ops.c */
@@ -8385,6 +8402,7 @@ sp_bool sp_nmin_next(sp_nmin_walk *s, sp_int *a, sp_int *b);
 sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id, int dyn);
 sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id, int dyn);
 void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id, int dyn);
+void sp_PtrArray_replace(sp_PtrArray *dst, sp_PtrArray *src);
 /* min/max over an object array; empty -> NULL (the object-typed nil). */
 void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int dyn, int want_max);
 /* delete, include?, index and count over an object array: each element,
@@ -9849,13 +9867,17 @@ static SP_O0_INLINE sp_RbVal sp_poly_dig_list(sp_RbVal recv, sp_PolyArray *keys)
      across each step. */
   return sp_poly_dig_n(recv, keys->len, keys->data);
 }
-/* A boxed index of an Array or a String that is a Float Range is the
-   Integer Range of its to_int ends (sp_frange_ix); any other is itself. */
+/* A boxed index of an Array or a String that is a Range of other ends than
+   Integers (Floats, Strings, Times, objects) is the Integer Range of its
+   to_int ends, one without to_int CRuby's TypeError; any other is itself. */
 static SP_INLINE sp_bool sp_poly_is_frange(sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p;
+  return v.tag == SP_TAG_OBJ && v.v.p &&
+         (v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+          v.cls_id == SP_BUILTIN_TIME_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE);
 }
+sp_RbVal sp_poly_frange_ix_conv(sp_RbVal v);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_frange_ix(sp_RbVal v) {
-  return sp_poly_is_frange(v) ? sp_box_range(sp_frange_ix(*(sp_FloatRange *)v.v.p)) : v;
+  return sp_poly_is_frange(v) ? sp_poly_frange_ix_conv(v) : v;
 }
 /* Presence check for a Hash reached through a poly value, keyed by a poly key.
    The dispatch mirrors sp_poly_index_poly's storage kinds so `fetch` can tell a
@@ -10531,6 +10553,7 @@ typedef struct {
   sp_int pos;
 } sp_hash_cursor;
 sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
+sp_int sp_poly_hash_walk_next(sp_RbVal hash, int mark, sp_int *len);   /* lib/sp_poly_cold.c */
 int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
 /* The [key, value] Array of a Hash entry; the caller keeps both rooted */
 sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value);
@@ -10913,6 +10936,7 @@ static SP_O0_INLINE sp_Time *sp_time_at_args(sp_RbVal args) { return sp_time_ref
 /* Time.at(*args, **kw) with its keywords boxed (sp_poly_cold.c) */
 sp_Time *sp_time_at_args_kw(sp_RbVal args, sp_RbVal kw);
 sp_RbVal sp_poly_to_h_m(sp_RbVal v);
+sp_RbVal sp_poly_to_h_open(sp_RbVal v);
 /* Hash[*args]: the splatted list is Hash[]'s argument list. One argument is
    a Hash (copied) or a list of pairs; an even count alternates keys and
    values, which pair up into the list sp_poly_to_h_m reads. */
@@ -11590,14 +11614,13 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_thread_run(sp_RbVal v) { (void)sp
 #endif
 sp_RbVal sp_poly_thread_status(sp_RbVal v);
 /* A typed Time compared against a boxed operand: a Time in the box
-   compares, anything else is Comparable's failure (#4465). */
-static SP_O0_INLINE int sp_polyv_time_cmp_arg(sp_Time a, sp_RbVal b) {
-  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_timev_cmp(a, *(sp_Time *)b.v.p);
-  sp_raise_cls("ArgumentError", sp_sprintf("comparison of Time with %s failed", sp_cmperr_desc(b)));
-  return 0;
-}
+   compares, an object of the program's is asked for its <=>, anything else
+   is Comparable's failure (#4465). */
 static int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) SP_UNUSED;
-static SP_O0_INLINE int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) { return sp_polyv_time_cmp_arg(*a, b); }
+static SP_O0_INLINE int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) {
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_timev_cmp(*a, *(sp_Time *)b.v.p);
+  return (int)sp_poly_cmp_other(sp_box_time((sp_Time *)a), b);
+}
 /* `join` on a boxed receiver in a program that spawns threads: a Thread is
    waited on and answers itself, as Thread#join does; anything else joins
    as an Array does, the string boxed. */
@@ -13312,6 +13335,7 @@ SP_UNUSED sp_PolyArray *sp_orange_to_a(const sp_ObjRange *r);
 /* A walk by succ one member at a time, as range_each_func does: an endless
    Range runs until the block breaks. The begin must answer succ. */
 sp_RbVal sp_orange_walk_start(const sp_ObjRange *r);
+void sp_orange_size_ck(const sp_ObjRange *r);
 /* 2 for a member equal to an inclusive end: it is the last, and its succ is
    not called, as range_each_func stops (that succ may raise or not advance) */
 static SP_O0_INLINE SP_UNUSED int sp_orange_walk_on(const sp_ObjRange *r, sp_RbVal v) {

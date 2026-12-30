@@ -1,0 +1,24 @@
+"\x04\bI/\b\x83bb\x10\x06:\rencoding\"\x0EShift_JIS"
+[/\x{8362}b/, true, #<Encoding:Shift_JIS>, true, 16]
+"\x04\bI/\x06\xE9\x11\x06:\rencoding\"\x0FISO-8859-1"
+[/\xE9/i, true, #<Encoding:ISO-8859-1>, true, 17]
+"\x04\bI/\a\xA4\xA2\x10\x06:\rencoding\"\vEUC-JP"
+[/\x{A4A2}/, true, #<Encoding:EUC-JP>, true, 16]
+"\x04\bI/\a\x83b\x10\x06:\rencoding\"\x10Windows-31J"
+[/\x{8362}/, true, #<Encoding:Windows-31J>, true, 16]
+"\x04\bI/\x0E\\p{Alpha}\x10\x06:\rencoding\"\x0FISO-8859-1"
+[/\p{Alpha}/, true, #<Encoding:ISO-8859-1>, true, 16]
+"\x04\bI/\x06b\x00\x06:\x06EF"
+[/b/, true, #<Encoding:US-ASCII>, false, 0]
+"\x04\b/\x06\xE9\x10"
+[/\xE9/, true, #<Encoding:BINARY (ASCII-8BIT)>, true, 16]
+"\x04\bI/\x06b\x10\x06:\rencoding\"\x10Windows-31J"
+[/b/, true, #<Encoding:Windows-31J>, true, 16]
+"\x04\bI/\r\\x83\\x62\x10\x06:\rencoding\"\x10Windows-31J"
+[/\x83\x62/, true, #<Encoding:Windows-31J>, true, 16]
+"\x04\bI/\r\\xA4\\xA2\x10\x06:\rencoding\"\vEUC-JP"
+[/\xA4\xA2/, true, #<Encoding:EUC-JP>, true, 16]
+[/\x{8362}b/, "\xE9", /\xE9/, nil]
+0
+"ax"
+"incompatible encoding regexp match (ISO-8859-1 regexp with UTF-8 string)"

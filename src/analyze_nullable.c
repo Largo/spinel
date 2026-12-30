@@ -5862,10 +5862,11 @@ static int wnh_call_target(Compiler *c, int call) {
   return ty_is_object(rt) ? call_target(c, call, ty_object_class(rt), cn, 0, NULL) : -1;
 }
 /* Can value v be a nil the program writes: a nil leaf of it, a call of a
-   method that has a path answering nil, a local one of whose writes is such a
-   value, or a parameter a call or a yield passes one? What only a builtin may answer (an
-   element read past the end) says no: a Hash is not boxed for that. Asked
-   before the nil marks settle.
+   method that has a path answering nil, a yield to a block that has one, a
+   local one of whose writes is such a value, or a parameter a call or a
+   yield passes one? What only a builtin may answer (an element read past the
+   end) says no: a Hash is not boxed for that. Asked before the nil marks
+   settle.
    The methods (by scope) and the locals already walked are not walked again,
    which ends a cycle; a walk that found no nil leaves them marked for the next
    key, one that found some starts over. */
@@ -5979,6 +5980,17 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
     int targets[CPT_MAX], n = cplan_entries(c, v, targets, CPT_MAX);
     for (int q = 0; q < n; q++) if (targets[q] >= 0 && targets[q] < c->nscopes && nil_key_method(k, targets[q])) return 1;
     return 0;
+  }
+  /* (a yield answers what the blocks of its method do: Enumerable#group_by
+     of builtins/ stores `groups[yield(x)]`) */
+  if (nt_kind(nt, v) == NK_YieldNode) {
+    YieldAsk ask;   /* (a recursive call's block ends in that yield: `m(n - 1) { yield }`) */
+    if (!yield_ask_enter(&ask, c->nscope[v], YA_NIL_KEY)) return 0;
+    int n, *tails = yield_value_tails(c, v, &n), hit = 0;
+    for (int q = 0; q < n && !hit; q++) hit = for_each_value_position(nt, tails[q], NIL_KEY_VP, nil_key_leaf, k);
+    yield_ask_leave(&ask);
+    free(tails);
+    return hit;
   }
   if (nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
   const char *nm = nt_str(nt, v, "name");

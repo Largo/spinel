@@ -1,0 +1,42 @@
+append: ["xx", "abb"]
+append !: ["xx", "xx"]
+append to the parameter: ["xxab", "abb"]
+upcase!: ["Aab", "A"]
+sub: ["aqAab", "aq"]
+sub!: ["zab", "zab", "aq"]
+clear: "xxaxbx"
+replace: "xax"
+shorter: "xxxaxbx"
+broken: "xaé"
+other encoding: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+ivar: "xx"
+attr: "xx"
+global: "xx"
+element: "xx"
+boxed: "xx"
+boxed parameter: "xx"
+by a method: "xx"
+enumerator: "01"
+scan: ["a", "ab"]
+equal?: [true, true]
+kept: ["az", "az"]
+literal frozen?: "truetrueb"
+literal write: FrozenError: can't modify frozen String: "a"
+regexp frozen?: "falsefalseb"
+regexp write: "axaxb"
+encoding: "aASCII-8BIT"
+encoding of a literal: "aUTF-8"
+sub encoding: "aASCII-8BIT"
+sub! encoding: "aASCII-8BIT"
+Shift_JIS: "aShift_JIS"
+*rest: "a1ASCII-8BIT"
+it: "aASCII-8BIT"
+_1: "aASCII-8BIT"
+&:sym: "aB"
+&proc: "aASCII-8BIT"
+two: "a[#<Encoding:BINARY (ASCII-8BIT)>, nil]"
+default: "aASCII-8BIT"
+boxed encoding: ["aASCII-8BIT"]
+boxed regexp: ["aUTF-8"]
+boxed rest: ["aASCII-8BIT"]
+$&: "aUTF-8"

@@ -6100,6 +6100,15 @@ static TyKind an_bop_arg_type(const void *ud, int i) {
   return infer_type(a->c, a->argv[i]);
 }
 
+/* A set operation's operand: a splat of values that are no Arrays gives
+   operands the run converts or refuses (`a.union(*names)`), and none where
+   it is empty. */
+static TyKind an_bop_setop_type(const void *ud, int i) {
+  const AnBopArgs *a = ud;
+  TyKind t = an_bop_arg_type(ud, i);
+  return nt_kind(a->c->nt, a->argv[i]) == NK_SplatNode && t != TY_UNKNOWN && !ty_is_array(t) ? TY_POLY : t;
+}
+
 /* An empty literal seed still carries its container kind. */
 static TyKind an_bop_seed_type(const void *ud, int i) {
   const AnBopArgs *a = ud;
@@ -6173,7 +6182,8 @@ TyKind an_bop_result(Compiler *c, const BuiltinOp *op, TyKind rt, int id, int ar
     if (at != TY_UNKNOWN && at != TY_NIL && at != (rt == TY_INT_ARRAY ? TY_INT : TY_FLOAT) && an_delete_asks_open_eq(c, id, rt, argv[0])) return TY_POLY;
   }
   AnBopArgs a = { c, argv };
-  BopArgKind arg_of = op->result == BOPR_ARRAY_SUM_SEED ? an_bop_seed_type : an_bop_arg_type;
+  BopArgKind arg_of = op->result == BOPR_ARRAY_SUM_SEED ? an_bop_seed_type
+                    : op->result == BOPR_ARRAY_SETOP ? an_bop_setop_type : an_bop_arg_type;
   return bop_result_args(op, rt, argc, arg_of, &a, an_bop_facts(c, op, id));
 }
 

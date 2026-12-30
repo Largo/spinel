@@ -1172,7 +1172,8 @@ int emit_hash_has_value(Compiler *c, int recv, int arg, TyKind rt, const char *h
 
 /* to_a / entries: the [key, value] pairs. The pairs loop reads the table's
    length, so a receiver that can be nil (NULL) is answered ahead of it:
-   nil.to_a is [], and nil has no entries (#9347). */
+   nil.to_a is [], and nil has no entries (#9347), nor the method a to_a the
+   compiler made stands under (`@h.each_slice(2)`). */
 int emit_op_hash_to_a(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
@@ -1184,7 +1185,8 @@ int emit_op_hash_to_a(Compiler *c, const BopCtx *x, Buf *b) {
   int th = ++g_tmp;
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b);
   buf_printf(b, "; _t%d == NULL ? ", th);
-  if (sp_streq(x->name, "entries")) buf_puts(b, "(sp_nil_recv(\"entries\"), (sp_PolyArray *)NULL)");
+  const char *lacks = sp_streq(x->name, "entries") ? x->name : made_to_a_caller(c, x->id);
+  if (lacks && !is_nil_method(lacks)) buf_printf(b, "(sp_nil_recv(\"%s\"), (sp_PolyArray *)NULL)", lacks);
   else buf_puts(b, "sp_PolyArray_new()");
   buf_puts(b, " : ");
   int slot = view_bind_temp(recv, th);

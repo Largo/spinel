@@ -1986,11 +1986,15 @@ class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
    it takes so that an error or a refused allocation leaves nothing the
    pattern's release would not find, then complemented and unioned into `id`.
    That can move the table: a caller holding a pointer into it takes it again.
-   A positive property populates `id` directly. */
+   A positive property populates `id` directly.
+
+   A property fixes the pattern to the encoding it is written in, as in
+   CRuby: /\p{Alpha}/ is a UTF-8 pattern, where /[[:alpha:]]/ is none. */
 static void
 class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
                    mrb_bool *negated)
 {
+  if (!c->synthetic && !(c->orig_flags & RE_FLAG_NOENCODING)) c->pat->flags |= RE_FLAG_FIXEDENCODING;
   mrb_bool neg = next_char(c) == 'P';
   next_char(c);  /* '{' */
   if (peek(c) == '^') {

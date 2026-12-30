@@ -1,0 +1,13 @@
+Array.new, global: "Q"
+Array.new, map: 3
+Array.new, block: "Q"
+Array() of either: "Q"
+*: "Q"
+fill: "Q"
+unshift, value: "Q"
+push, splat: "Q"
+map!: "Q"
+cycle: ["ba", "AB"]
+product: "Q"
+Integer: NoMethodError: undefined method 'to_proc' for an instance of Integer
+nil: NoMethodError: undefined method 'to_proc' for nil

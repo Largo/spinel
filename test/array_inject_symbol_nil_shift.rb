@@ -1,3 +1,4 @@
+# spinel: int64 -- assumes a 64-bit Integer (values or arithmetic past 2^31); not run on a 32-bit target
 # inject and reduce given an operator's name call it on each element as
 # CRuby does: a nil in an Integer or a Float Array raises what the operator
 # raises for it (it was added as 0), and a shift takes any count, a negative

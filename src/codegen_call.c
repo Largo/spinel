@@ -5496,6 +5496,12 @@ static int hash_member_hop(Compiler *c, int n) {
   int r = nt_ref(nt, n, "receiver");
   return r >= 0 && ty_is_hash(repr_as_ty(c, r)) ? r : -1;
 }
+/* The Hash a made to_a hop stands in front of, boxed for the blockless Enumerator maker `name`, which nil does not
+   have */
+static void emit_hop_hash_boxed(Compiler *c, int hash, const char *name, Buf *b) {
+  if (recv_never_nil(c, hash)) { emit_boxed(c, hash, b); return; }
+  buf_puts(b, "sp_poly_hop_recv("); emit_boxed(c, hash, b); buf_printf(b, ", \"%s\")", name);
+}
 /* The receiver a blockless Enumerator maker boxes as its source */
 void emit_enum_maker_source(Compiler *c, int recv, Buf *b) {
   int r = irange_member_hop(c, recv);
@@ -9927,6 +9933,13 @@ static int program_timesub_defines_eq(Compiler *c, int id) {
   }
   return 0;
 }
+/* Whether the Time _t<t> == the boxed _t<u>: a Time by its instant, and an object of the program's by its own <=>
+   (Comparable#== over Time#<=>), which sp_poly_eq asks */
+static void emit_time_equal(int t, int u, Buf *b) {
+  buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME %s sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p) == 0",
+             u, u, g_cgp.has_user_binop ? "?" : "&&", t, u);
+  if (g_cgp.has_user_binop) buf_printf(b, " : sp_poly_eq(sp_box_time(_t%d), _t%d)", t, u);
+}
 /* `a != b` on a Time-typed receiver when a Time subclass of the program
    defines ==: box both sides (receiver first) and negate the == that the
    boxed value's class answers (sp_poly_eq_value). */
@@ -10896,13 +10909,13 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; sp_time_cmp(_t%d, _t%d) %s 0; })", tt, tu, eq ? "==" : "!=");
       return 1;
     }
-    if (a0r.kind == RK_BOXED || a0 == TY_UNKNOWN || comp_ty_is_timesub(c, a0)) {
+    if (time_operand_compares(c, argv[0])) {
       int tt = ++g_tmp, tu = ++g_tmp;
       buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
       buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; %s(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME && "
-                    "sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p) == 0); })",
-                 eq ? "" : "!", tu, tu, tt, tu);
+      buf_printf(b, "; %s(", eq ? "" : "!");
+      emit_time_equal(tt, tu, b);
+      buf_puts(b, "); })");
       return 1;
     }
     emit_voided_effects(c, recv, argv[0], eq ? 0 : 1, b);
@@ -15721,7 +15734,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
         /* A mutator checks frozen BEFORE it coerces its arguments, so a frozen
            receiver raises FrozenError however ill-typed the index is
            (core/array/element_set_spec: `a[:foo] = 1` on a frozen array). */
-        int mutates = sp_streq(inm, "[]=") || sp_streq(inm, "insert");
+        int mutates = sp_streq(inm, "[]=") || sp_streq(inm, "insert") || sp_streq(inm, "slice!");
         const char *bid = irr.elem == TY_INT   ? "SP_BUILTIN_INT_ARRAY" :
                           irr.elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY" :
                           irr.elem == TY_STRING   ? "SP_BUILTIN_STR_ARRAY" :
@@ -16549,7 +16562,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       /* (an object of a Hash subclass, behind its to_a hop, is walked as the Hash it is) */
       if (nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) && hash_or_sub_node(c, nt_ref(nt, recv, "receiver")))
-        emit_boxed(c, nt_ref(nt, recv, "receiver"), b);
+        emit_hop_hash_boxed(c, nt_ref(nt, recv, "receiver"), name, b);
       else emit_enum_maker_source(c, recv, b);
       buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
@@ -16703,7 +16716,9 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       nt_name_is(nt, recv, SYM_TO_A) &&
       hash_or_sub_node(c, nt_ref(nt, recv, "receiver"))) {
     int th = ++g_tmp, te = ++g_tmp;
-    buf_puts(b, "({ "); emit_root_boxed_node(c, nt_ref(nt, recv, "receiver"), th, " ", b);
+    Buf hb = {0}; emit_hop_hash_boxed(c, nt_ref(nt, recv, "receiver"), name, &hb);
+    buf_puts(b, "({ "); emit_root_rbval(b, th, hb.p, " ");
+    free(hb.p);
     buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_%s(_t%d, ", te, sp_streq(name, "each_slice") ? "slices" : "cons", th);
     emit_int_expr(c, argv[0], b);
     buf_printf(b, "); sp_enum_with_src(_t%d, _t%d, _t%d->meth); })", te, th, te);
@@ -21518,6 +21533,12 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
               (subtree_has_side_effect(c, operand[i]) && read_rebound_by(c, operand[j], operand[i]));
     if (after && last < j - 1) last = j - 1;
   }
+  /* One with an effect runs into a temp as well once an operand before it
+     does: the arm reads that operand's temp beside it in one C call, and
+     `(o.a = t).sub!("a", (o.a << s; "Z"))` read the bytes of the String
+     before they moved where C (clang) takes the left one first. */
+  for (int j = u; !literal && last >= 0 && j < nop; j++)
+    if (last < j && operand_binds_as_value(nt_kind(nt, operand[j])) && subtree_has_side_effect(c, operand[j])) last = j;
   if (last < 0) return 0;
   int saved_argov = g_argov.n;
   emit_args_before(c, operand, last + 1, operand + last + 1, nop - last - 1, g_pre);
@@ -23218,7 +23239,13 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
   }
   /* (a fetch's default that can only raise, `1 / x`, acts too: its error
      is the call's, on a hit as on a miss) */
-  if ((!subtree_has_side_effect(c, argv[1]) && (store || !operand_op_may_raise(c, argv[1]))) || arg_ran_first(argv[1], 0)) return 0;
+  /* (a Range literal is no operand emit_operands_in_order binds, and a store
+     on a boxed receiver passes the two to one C call, which ran the ends of
+     the Range ahead of a receiver that runs code) */
+  int range_key = store && nt_kind(nt, argv[0]) == NK_RangeNode && repr_of(c, recv).kind == RK_BOXED &&
+                  subtree_has_side_effect(c, recv);
+  if ((!subtree_has_side_effect(c, argv[1]) && !range_key && (store || !operand_op_may_raise(c, argv[1]))) ||
+      arg_ran_first(argv[1], 0)) return 0;
   /* (a store's value goes to the call as its argument; only a key that
      runs code ahead of a value that does is held, and the value itself
      stays where the store takes it: its statements no longer run first) */
@@ -24462,10 +24489,15 @@ static int emit_timesub_compare(Compiler *c, int id, Buf *b) {
   /* (a `&.` on nil is nil whatever the method) */
   int boxed = repr_of(c, id).kind == RK_BOXED, safe = nt_safe_nav(nt, id) && boxed;
   if (safe) buf_printf(b, "!_t%d ? sp_box_nil() : ", t);
-  if (!cmp)
-    buf_printf(b, "%s((sp_bool)%s(_t%d ? _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME && "
-                  "sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p) == 0 : sp_poly_nil_p(_t%d))); })",
-               boxed ? "sp_box_bool" : "", ne ? "!" : "", t, u, u, t, u, u);
+  if (!cmp) {
+    buf_printf(b, "%s((sp_bool)%s(_t%d ? ", boxed ? "sp_box_bool" : "", ne ? "!" : "", t);
+    emit_time_equal(t, u, b);
+    buf_printf(b, " : sp_poly_nil_p(_t%d))); })", u);
+  }
+  /* (an operand that is no Time may answer by its own <=>) */
+  else if (g_cgp.has_user_binop)
+    buf_printf(b, "%s(_t%d ? sp_time_cmp_v(_t%d, _t%d) : sp_poly_nil_p(_t%d) ? sp_oint_of(0) : sp_oint_nil()); })",
+               boxed ? "sp_box_oint" : "", t, t, u, u);
   else {
     const char *some = boxed ? "sp_box_int" : "sp_oint_of";
     buf_printf(b, "_t%d && _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME ? "
