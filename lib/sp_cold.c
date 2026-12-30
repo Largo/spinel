@@ -10704,6 +10704,7 @@ sp_bool sp_str_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int cp
 const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrHash *h) {SP_GC_ROOT_STR(pat);SP_GC_ROOT(h);SP_GC_ROOT_STR(str);
   if (!pat) sp_re_nil_pattern();
   if (!str) return str;
+  sp_str_pat_check(str, pat);
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
   const char *found = sp_bytestr(str, slen, pat, plen);
   if (!found) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
@@ -10730,6 +10731,7 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
 const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStrHash *h) {SP_GC_ROOT_STR(pat);SP_GC_ROOT(h);SP_GC_ROOT_STR(str);
   if (!pat) sp_re_nil_pattern();
   if (!str) return str;
+  sp_str_pat_check(str, pat);
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
   const char *rep = (h && sp_StrStrHash_has_key(h, pat)) ? sp_StrStrHash_get(h, pat) : &("\xff" "")[1];
   if (!rep) rep = &("\xff" "")[1];
@@ -11907,16 +11909,42 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
   return s ? s : &("\xff" "")[1];
 }
 
+/* The next match, for a gsub or sub with a Hash: of the Regexp pat, or of the String `lit` */
+static inline int re_hash_search(mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos,
+                                 int *caps, int ncaps, int bin) {
+  if (!lit) return sp_re_exec_ck(pat, str, slen, pos, caps, ncaps, bin);
+  sp_int n = (sp_int)sp_str_byte_len(lit), at = sp_str_find_from(str, (sp_int)pos, (sp_int)slen, lit, n);
+  if (at < 0) return 0;
+  caps[0] = (int)(pos + at);
+  caps[1] = caps[0] + (int)n;
+  return 2;
+}
+static void re_hash_last_match(mrb_regexp_pattern *pat, const char *lit, const char *str, const int *caps, int n) {
+  if (!lit) sp_re_set_last_match(pat, str, caps, n);
+  else if (n > 0) sp_re_set_lit_match(str, caps[0], caps[1]);
+  else sp_re_clear_last_match();
+}
+/* The text a boxed Hash has for the match, which a default proc is handed in the encoding of str */
+static const char *re_hash_repl(sp_PolyPolyHash *ph, const char *str, int from, size_t mlen, int bin) {
+  if (SP_UNLIKELY(bin && sp_enc_ops_p != NULL)) {
+    const char *key = sp_str_substr(str, from, (sp_int)mlen);
+    SP_GC_ROOT_STR(key);
+    return sp_PolyPolyHash_repl(ph, key);
+  }
+  return sp_PolyPolyHash_repl_bytes(ph, str + from, mlen, bin);
+}
+
 /* String#gsub(regex, hash) -- per-match hash lookup form. CRuby's
  * semantics: each matched substring is looked up as a key in the
  * hash; the value (if present) is the replacement, otherwise the
  * matched substring is dropped (CRuby returns "", not the match).
  * Used by html_escape / json_escape idioms (gsub(/[&<>]/, ESCAPES)). */
-static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);
-  sp_re_check_subject(str);
+static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT_STR(str);SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(lit);
+  if (lit) sp_str_pat_check(str, lit);
+  else sp_re_check_subject(str);
   /* (a nil pattern raises before the scratch below is taken: the raise
      would jump past its free) */
-  if (!pat) sp_re_nil_pattern();
+  if (!pat && !lit) sp_re_nil_pattern();
   int64_t slen = (int64_t)sp_str_byte_len(str);
   const int str_bin = sp_str_is_binary(str) ? 1 : 0;
   /* malloc scratch (realloc-safe); exact-sized string emitted below. */
@@ -11929,7 +11957,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   int out_non_ascii = 0;
   int matched = 0;
   int64_t pos = 0;
-  const int ncaps = sp_re_ncaps(pat);
+  const int ncaps = lit ? 2 : sp_re_ncaps(pat);
   SP_RE_CAPS(caps, ncaps);
   SP_RE_CAPS(lastcaps, ncaps);   /* the last match, for `$~` */
   int lastn = 0;
@@ -11957,13 +11985,13 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     } \
   } while (0)
   while (pos <= slen) {
-    int n = sp_re_exec_ck(pat, str, slen, pos, caps, ncaps, str_bin);
+    int n = re_hash_search(pat, lit, str, slen, pos, caps, ncaps, str_bin);
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
     if (sp_re_track_last) { lastn = n > ncaps ? ncaps : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
     size_t before = (size_t)(caps[0] - pos);
     size_t mlen = (size_t)(caps[1] - caps[0]);
-    const char *rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
+    const char *rep = ph ? re_hash_repl(ph, str, caps[0], mlen, str_bin)
                          : re_gsub_str_hash_lookup(h, str + caps[0], mlen, str_bin);
     if (!rep) rep = &("\xff" "")[1];
     size_t rlen = sp_str_byte_len(rep);
@@ -11982,19 +12010,22 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     if (caps[0] == caps[1]) {
       /* Zero-width match: keep the source char at this position and step
          past it (see sp_re_gsub for the rationale). */
+      size_t w = 1;   /* (a search by a Regexp goes on at the next character by itself) */
       if (caps[1] < slen) {
-        if (olen + 1 >= cap) GSH_GROW((olen * 2) + 64);
-        GSH_ENC_STEP(str + caps[1], 1, str_bin);
-        out[olen++] = str[caps[1]];
+        if (lit) w = sp_str_char_width(str, (size_t)slen, (size_t)caps[1]);
+        if (olen + w >= cap) GSH_GROW((olen * 2) + 64);
+        GSH_ENC_STEP(str + caps[1], w, str_bin);
+        memcpy(out + olen, str + caps[1], w);
+        olen += w;
       }
-      pos = caps[1] + 1;
+      pos = caps[1] + (int64_t)w;
     } else {
       pos = caps[1];
     }
   }
   if (!matched) {
     if (out != out_sb) free(out);
-    if (sp_re_track_last) sp_re_set_last_match(pat, str, lastcaps, 0);
+    if (sp_re_track_last) re_hash_last_match(pat, lit, str, lastcaps, 0);
     char *res = sp_str_alloc((size_t)slen);
     if (slen > 0) memcpy(res, str, (size_t)slen);
     if (st == 1) sp_str_bin_like(str, res);
@@ -12010,7 +12041,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   }
   #undef GSH_ENC_STEP
   #undef GSH_GROW
-  if (sp_re_track_last) sp_re_set_last_match(pat, str, lastcaps, lastn);
+  if (sp_re_track_last) re_hash_last_match(pat, lit, str, lastcaps, lastn);
   char *res = sp_str_alloc(olen);
   memcpy(res, out, olen);
   if (out != out_sb) free(out);
@@ -12021,26 +12052,27 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   return res;
 }
 const char *sp_re_gsub_str_str_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h) {
-  return re_gsub_hash(pat, str, h, NULL);
+  return re_gsub_hash(pat, NULL, str, h, NULL);
 }
 const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_PolyPolyHash *h) {
-  return re_gsub_hash(pat, str, NULL, h);
+  return re_gsub_hash(pat, NULL, str, NULL, h);
 }
 /* Issue #910: sub(regex, hash) -- same lookup semantics as
    sp_re_gsub_str_str_hash but only the first match. */
-static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);
-  sp_re_check_subject(str);
+static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *lit, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);SP_GC_ROOT_STR(lit);
+  if (lit) sp_str_pat_check(str, lit);
+  else sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
-  const int ncaps = sp_re_ncaps(pat);
+  const int ncaps = lit ? 2 : sp_re_ncaps(pat);
   SP_RE_CAPS(caps, ncaps);
   int str_bin = sp_str_is_binary(str) ? 1 : 0;
-  int n = sp_re_exec_ck(pat, str, slen, 0, caps, ncaps, str_bin);
+  int n = re_hash_search(pat, lit, str, slen, 0, caps, ncaps, str_bin);
   if (n <= 0 || caps[0] < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
   size_t mlen = (size_t)(caps[1] - caps[0]);
   /* a missing key answers the hash's DEFAULT, which is what Hash.new("?")
      exists for; hard-coding "" dropped it (#3824) */
-  const char *rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
+  const char *rep = ph ? re_hash_repl(ph, str, caps[0], mlen, str_bin)
                        : re_gsub_str_hash_lookup(h, str + caps[0], mlen, str_bin);
   if (!rep) rep = &("\xff" "")[1];
   /* a value's to_s is a new String, held across the allocations below */
@@ -12048,7 +12080,7 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   size_t rlen = sp_str_byte_len(rep);
   size_t rest = (size_t)(slen - caps[1]);
   size_t total = (size_t)caps[0] + rlen + rest;
-  if (sp_re_track_last) sp_re_set_last_match(pat, str, caps, n);
+  if (sp_re_track_last) re_hash_last_match(pat, lit, str, caps, n);
   char *out = sp_str_alloc_raw(total + 1);
   memcpy(out, str, (size_t)caps[0]);
   memcpy(out + caps[0], rep, rlen);
@@ -12058,10 +12090,13 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrS
   return sp_str_bin_cat_like(str, rep, out);   /* as the receiver + the replacement, as sp_re_sub's */
 }
 const char *sp_re_sub_str_str_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h) {
-  return re_sub_hash(pat, str, h, NULL);
+  return re_sub_hash(pat, NULL, str, h, NULL);
 }
 const char *sp_re_sub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_PolyPolyHash *h) {
-  return re_sub_hash(pat, str, NULL, h);
+  return re_sub_hash(pat, NULL, str, NULL, h);
+}
+const char *sp_str_sub_poly_hash(const char *lit, const char *str, sp_PolyPolyHash *h, int once) {
+  return once ? re_sub_hash(NULL, lit, str, NULL, h) : re_gsub_hash(NULL, lit, str, NULL, h);
 }
 /* msg: an explicit second argument overrides the SIG<name> message (only the
    Integer-signal form accepts one, matching CRuby); NULL keeps the default. */

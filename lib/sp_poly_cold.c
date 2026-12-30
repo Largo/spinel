@@ -11960,6 +11960,7 @@ void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   if (!re && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
   const char *cur = sp_poly_to_s(e->source);
   const char *s = sp_str_keep(cur); SP_GC_ROOT_STR(s);
+  if (!re) sp_str_pat_check(s, sp_poly_to_s(pat));
   sp_String *out = sp_String_new("");
   sp_String_begin_like(out, s);
   w->pat = pat; w->re = re; w->bang = e->meth[4] == '!';
@@ -25409,18 +25410,17 @@ const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
     return sp_re_gsub_poly_hash(pat, str, sp_poly_hash_recv(r, "gsub", 0));
   return sp_re_gsub(pat, str, sp_poly_arg_str_chk(r));
 }
-/* String#sub / gsub with a String pattern and a replacement only the run types: a Hash's value for each match (by
-   the pattern escaped, as sp_poly_pat_gsub_v reads one), else the replacement String */
+/* String#sub / gsub with a String pattern and a replacement only the run types: a Hash's value for each match, else
+   the replacement String */
 const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once) {
   /* CRuby's order: the receiver, the replacement's conversion, then the pattern */
   if (!str) sp_nil_recv(once ? "sub" : "gsub");
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id)) {
     if (!pattern) sp_re_nil_pattern();
     SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern); SP_GC_ROOT_RBVAL(r);
-    const char *es = sp_re_escape(pattern);
-    mrb_regexp_pattern *re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
+    sp_PolyPolyHash *h = sp_poly_hash_recv(r, once ? "sub" : "gsub", 0);
     sp_re_sub_matched = 0;
-    return once ? sp_re_sub_v(re, str, r) : sp_re_gsub_v(re, str, r);
+    return sp_str_sub_poly_hash(pattern, str, h, once);
   }
   SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern);
   const char *rs = sp_poly_arg_str_chk(r);
@@ -25506,8 +25506,10 @@ const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once
   mrb_regexp_pattern *re = NULL;
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX && pat.v.p) re = (mrb_regexp_pattern *)pat.v.p;
   else if (sp_rbval_is_string(pat)) {
-    const char *es = sp_re_escape(sp_poly_recv_s(pat, once ? "sub" : "gsub"));
-    re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
+    const char *ps = sp_poly_recv_s(pat, once ? "sub" : "gsub");
+    if (r.tag != SP_TAG_OBJ || !r.v.p || !sp_poly_is_hash_kind(r.cls_id))
+      return once ? sp_str_sub(s, ps, sp_poly_arg_str_chk(r)) : sp_str_gsub(s, ps, sp_poly_arg_str_chk(r));
+    return sp_str_sub_poly_hash(ps, s, sp_poly_hash_recv(r, once ? "sub" : "gsub", 0), once);
   }
   else sp_scan_bad_pattern(pat);
   return once ? sp_re_sub_v(re, s, r) : sp_re_gsub_v(re, s, r);

@@ -2814,39 +2814,29 @@ nothing for the third name to distinguish. The 7-bit fact itself is not lost --
 spinel keeps it as a bit in the string header, where it makes indexing O(1)
 rather than naming anything.
 
-#### No `Encoding::CompatibilityError` from search methods
+#### `Encoding::CompatibilityError` from joins and searches
 
 CRuby raises `Encoding::CompatibilityError` when a join or a search (`<<`,
 `+`, `include?`, `index`, ...) is handed operands whose encodings are
-incompatible and whose bytes are not all ASCII. Spinel raises it for the
-operations that join the two strings: `<<`, `concat`, `prepend`, `+` and
-interpolation.
+incompatible and whose bytes are not all ASCII, and Spinel raises it too:
 
 ```ruby
 s = +"é"
-s << "\xFF".b            # CRuby and Spinel: Encoding::CompatibilityError
-"é" + "\xFF".b           # CRuby and Spinel: Encoding::CompatibilityError
+s << "\xFF".b            # Encoding::CompatibilityError
+"é" + "\xFF".b           # Encoding::CompatibilityError
+"café".include?("é".b)   # Encoding::CompatibilityError
+"aé".b.sub("é", "x")     # Encoding::CompatibilityError
+"café".include?("f".b)   # true: an ASCII operand goes with every encoding
 ```
 
-The search and replace methods (`include?`, `index`, `start_with?`, `sub`,
-...) return a byte result:
+This holds for `include?`, `index`, `rindex`, `byteindex`, `byterindex`,
+`start_with?`, `end_with?`, `delete_prefix`, `delete_suffix`, `chomp`,
+`partition`, `rpartition`, `split`, `scan`, `sub`, `gsub`, `slice!`, `[]` with
+a String, `tr`, `count`, `delete` and `squeeze`, and for the `!` forms.
 
-```ruby
-"café".include?("é".b)   # CRuby: Encoding::CompatibilityError
-                         # Spinel: true
-```
-
-The error guards against a byte match that is not a character match, which is
-a real hazard when the two operands are, say, Shift_JIS and UTF-8: the same
-bytes mean different characters. There Spinel raises as CRuby does: a search in
-a string that carries the name of a third encoding, or for one, checks the two.
-UTF-8 and ASCII-8BIT share one byte representation -- ASCII-8BIT is bytes with
-no character interpretation at all, so there is no second interpretation for
-the first one to disagree with. So between these two the search methods return
-a byte result where CRuby raises. Please note one case: a byte search can match a byte inside
-a UTF-8 character: `"é".include?("\xA9".b)` returns true and
-`"é".index("\xA9".b)` returns 1; CRuby raises `Encoding::CompatibilityError`
-for both.
+What does not check its operands: `casecmp` and `casecmp?` compare the bytes
+where CRuby answers `nil`, `upto` counts on, and `lines` and `each_line` cut at
+the bytes of a broken separator.
 
 `String#concat` and `#prepend` given a splat, and `concat` given an Integer
 after a String that is not an ASCII-only literal, stage their operands as
@@ -2859,16 +2849,6 @@ equal bytes are equal strings only when the encodings are comparable -- the
 same encoding, or both operands ASCII only. That matters beyond the comparison
 itself, because it decides whether a Hash keeps a binary blob and a text
 string as one key or two.
-
-The visible consequence of drawing the line there is an asymmetry:
-
-```ruby
-"café".include?("café".b)   # true  -- a byte search
-"café" == "café".b          # false -- CRuby's answer, and the Hash-key rule
-```
-
-CRuby has the same pair; it just answers the first with an exception rather
-than with `true`.
 
 ---
 

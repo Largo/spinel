@@ -2276,6 +2276,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   int tkm = !once && block_may_set_match(c, block) ? ++g_tmp : 0;
   if (tkm) { emit_indent(g_pre, g_indent); emit_kept_match(tkm, g_pre); buf_puts(g_pre, "\n"); }
   if (tsm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s_t%d = 0;\n", transform->match_decl ? "" : "int ", tsm); }
+  /* a String pattern that is broken or of an encoding the subject's bytes do not go with raises ahead of the search */
+  if (tnd) {
+    emit_indent(g_pre, g_indent);
+    if (polypat) buf_printf(g_pre, "if (_t%d) ", tnd);
+    buf_printf(g_pre, "sp_str_pat_check(_t%d, _t%d);\n", ts, tnd);
+  }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
   if (polypat) {
     emit_indent(g_pre, g_indent + 1);

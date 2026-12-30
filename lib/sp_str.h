@@ -109,11 +109,21 @@ static inline void sp_str_split_push(sp_StrArray*a,const char*p,size_t n){
 }
 
 const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn);   /* byte-wise substring search; lib/sp_str.c, also used by lib/sp_str_cold.c */
+/* CRuby's rb_enc_check, which a search for the String sub in s starts with:
+   two encodings and bytes past 127 in both are
+   Encoding::CompatibilityError. Two loads where the encodings are the same
+   and the program has no other than UTF-8 and BINARY. */
+void sp_str_search_check(const char *s, const char *sub);   /* lib/sp_str.c */
+static inline void sp_str_search_enc(const char *s, const char *sub) {
+  if (SP_UNLIKELY(sp_str_is_binary(s) != sp_str_is_binary(sub) || sp_enc_ops_p != NULL)) sp_str_search_check(s, sub);
+}
+/* What sub and gsub ask of a String pattern before they search s */
+static inline void sp_str_pat_check(const char *s, const char *pat) { sp_str_search_enc(s, pat); }
 /* The String pattern of a block gsub or sub looked for in s from byte `from`
    on: how far past it the match begins, or -1. By byte counts, as the forms
    without a block search, since strstr ends the pattern and the subject at a
-   NUL. Where Strings past the two encodings are about, the two must be
-   compatible and a match begins at a character, not inside one. */
+   NUL. Where Strings past the two encodings are about, a match begins at a
+   character, not inside one. */
 sp_int sp_str_find_from_named(const char *s, sp_int from, sp_int len, const char *pat, sp_int plen);   /* lib/sp_str.c */
 static inline sp_int sp_str_find_from(const char *s, sp_int from, sp_int len, const char *pat, sp_int plen) {
   if (SP_UNLIKELY(sp_enc_ops_p != NULL)) return sp_str_find_from_named(s, from, len, pat, plen);
@@ -240,7 +250,6 @@ struct sp_mb_ops_s {
   const char *(*sub)(const char *s, const char *pat, const char *rep, int all);
 };
 #define SP_MB(method) sp_enc_ops_p->mb->method
-void sp_str_search_check(const char *s, const char *sub);   /* rb_enc_check of a method's argument */
 int sp_str_tag_step(int st, const char *part);   /* the encoding name of a BINARY result built in pieces, a part at a time */
 void sp_str_tag_end(char *r, int st);            /* ...given to the result */
 int sp_str_format_tag0(const char *fmt);                   /* the steps over a format and its arguments */
