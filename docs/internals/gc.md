@@ -185,6 +185,14 @@ A minor mark traces young objects through roots and the old holders
 recorded by the write barrier. A full mark traces the whole reachable
 heap. `SPINEL_GC_MINOR=0` makes every mark full.
 
+A recorded holder is scanned whole. A Hash that only took new entries
+since the last collection is recorded with the place of the first of them
+instead (`sp_gc_wb_append`, "the tail list" in `lib/sp_gc.c`), and a minor
+mark scans it from there on: the entries are appended to the Hash's order,
+and all that stood in it before is old. The list has `SP_GC_TAIL_MAX` places
+(1024), indexed by the Hash's address; a Hash that finds its place taken is
+recorded whole. In the threaded build every one is.
+
 Marks use a 26-bit generation stamp (`sp_gc_mark_gen`). On wrap,
 the collector clears the heap's stamps before it reuses them.
 

@@ -4,6 +4,7 @@
  * spinel_rt.h. sp_gc_alloc / sp_mark_string / sp_str_hash / sp_str_eq /
  * sp_inspect_container are lib-visible. */
 #include "sp_hash.h"
+#include "sp_hash_scan.h"
 
 /* D3b-ii: a nil VALUE of an Integer-valued typed hash is a bit per slot
    (sp_types.h `vnil`, NULL until the first nil value). The test is one
@@ -72,6 +73,13 @@ static sp_int sp_hord_compact_next(sp_int next, const void *arg) {
 /* The order without its tombstones: the live places move down in order. The
    places move, so opos is let go (a delete builds it again). */
 void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap) {
+#ifdef SP_GC_TAIL
+  /* An entry that was appended since the last collection may now go below
+     the place its Hash told the collector to mark from (the tail list,
+     lib/sp_gc.c): the whole Hash is scanned instead. One that is not on that
+     list has no such place. */
+  if (sp_gc_tail_at(owner)->obj == owner) sp_gc_wb(owner);
+#endif
   char *o = (char *)order;
   sp_int olen = len + t->ndead, j = 0;
   sp_hash_iter_relocate(owner, sp_hord_compact_next, &(sp_hord_move){t, olen});
@@ -213,7 +221,6 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_INT_ROOT(k)               ((void)0)
 #define SP_HK_INT_WB(h)                 ((void)0)
 #define SP_HK_INT_CHECK_KEY(k)          ((void)0)
-#define SP_HK_INT_OWN_KEY(h, k)         ((void)0)
 #define SP_HK_INT_ARR_TYPE              sp_IntArray
 #define SP_HK_INT_ARR_NEW_CAP(n)        sp_IntArray_new_cap(n)
 #define SP_HK_INT_KEYS_FILL(a, h) \
@@ -224,6 +231,38 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     } \
   } while (0)
 #define SP_HK_INT_BOX(k)                sp_box_int(k)
+
+/* ---- The barriers of a set (T##_set, T##_set_nil, T##_set_e) ----
+   A Hash's new entry goes on at the end of its order, so where the key or
+   the value is a String its store takes the append barrier (the tail list,
+   lib/sp_gc.c): the next minor collection marks the entries from the lowest
+   place appended to since the last one, and not the whole table for each
+   key it was given. A store into an entry that is already there can put a
+   young String at any place and takes sp_gc_wb (EOVER), as does every other
+   writer of these tables; an Integer is no pointer and takes nothing.
+
+   ISET and ESET stand at the top of the set of an Integer-valued and a
+   String-valued Hash, the append barrier just before a new entry is stored.
+   (Where that closes the order up first, sp_hord_compact has the Hash
+   scanned whole.) Without the tail list (the threaded build, --gc=none) a
+   set records its Hash before it stores anything, as it always did. */
+#ifdef SP_GC_TAIL
+#define SP_HTAIL_APPEND_WB(T, h)        sp_gc_wb_append((h), SP_HOLEN(h), T##_scan_tail)
+#define SP_HK_STR_ISET_WB(h)            ((void)0)
+#define SP_HASH_ESET_WB(h)              ((void)0)
+#define SP_HASH_EOVER_WB(h)             sp_gc_wb((void *)(h))
+#define SP_HK_STR_OWN_KEY_SET(h, k)     ((k) = sp_hash_key_str(k))
+#else
+#define SP_HTAIL_APPEND_WB(T, h)        ((void)0)
+#define SP_HK_STR_ISET_WB(h)            sp_gc_wb((void *)(h))
+#define SP_HASH_ESET_WB(h)              sp_gc_wb((void *)(h))
+#define SP_HASH_EOVER_WB(h)             ((void)0)
+#define SP_HK_STR_OWN_KEY_SET(h, k)     SP_HK_STR_OWN_KEY(h, k)
+#endif
+#define SP_HK_STR_IAPPEND_WB(T, h)      SP_HTAIL_APPEND_WB(T, h)
+#define SP_HK_INT_ISET_WB(h)            ((void)0)
+#define SP_HK_INT_IAPPEND_WB(T, h)      ((void)0)
+#define SP_HK_INT_OWN_KEY_SET(h, k)     ((void)0)
 
 /* ---- Shared probe / metadata ops (common to all 4 typed hashes) ----
    Hashing and comparing keys allocate nothing, so pure lookups (_slot,
@@ -467,7 +506,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     SP_GC_ROOT(h); \
     SP_HK_##KK##_ROOT(k); \
     SP_HK_##KK##_CHECK_KEY(k); \
-    SP_HK_##KK##_WB(h); \
+    SP_HK_##KK##_ISET_WB(h); \
     if (h->len * 2 >= h->cap) T##_grow(h); \
     sp_int idx; \
     for (;;) { \
@@ -488,7 +527,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       sp_hash_iter_check_add(h); \
       if (kf) break; \
-      SP_HK_##KK##_OWN_KEY(h, k); \
+      SP_HK_##KK##_OWN_KEY_SET(h, k); \
       /* a mutation that raced the key copy moved its hash off the probed \
          bucket: probe again with the copy's own hash. The probe above \
          compared the pre-copy bytes, so a copy under the same hash \
@@ -505,6 +544,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       break; \
     } \
+    SP_HK_##KK##_IAPPEND_WB(T, h); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
     h->vals[idx] = v; \
@@ -515,7 +555,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     SP_GC_ROOT(h); \
     SP_HK_##KK##_ROOT(k); \
     SP_HK_##KK##_CHECK_KEY(k); \
-    SP_HK_##KK##_WB(h); \
+    SP_HK_##KK##_ISET_WB(h); \
     if (h->len * 2 >= h->cap) T##_grow(h); \
     sp_int idx; \
     for (;;) { \
@@ -533,7 +573,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       sp_hash_iter_check_add(h); \
       if (kf) break; \
-      SP_HK_##KK##_OWN_KEY(h, k); \
+      SP_HK_##KK##_OWN_KEY_SET(h, k); \
       if (SP_HK_##KK##_HASH_VAL(k) != hv) continue; \
       idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
       while (SP_HK_##KK##_OCC(h, idx)) { \
@@ -548,6 +588,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       break; \
     } \
     if (!h->vnil) h->vnil = sp_nilbits_new(h, h->cap); \
+    SP_HK_##KK##_IAPPEND_WB(T, h); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
     h->vals[idx] = 0; \
@@ -1143,7 +1184,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     SP_GC_ROOT(v); \
     SP_HK_##KK##_CHECK_KEY(k); \
     ENV_SET(h, k, v); \
-    sp_gc_wb((void *)h); \
+    SP_HASH_ESET_WB(h); \
     if (h->len * 2 >= h->cap) T##_grow(h); \
     sp_int idx; \
     for (;;) { \
@@ -1152,6 +1193,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
       while (SP_HK_##KK##_OCC(h, idx)) { \
         if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          SP_HASH_EOVER_WB(h); \
           h->vals[idx] = v; \
           return; \
         } \
@@ -1159,11 +1201,12 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       sp_hash_iter_check_add(h); \
       if (kf) break; \
-      SP_HK_##KK##_OWN_KEY(h, k); \
+      SP_HK_##KK##_OWN_KEY_SET(h, k); \
       if (SP_HK_##KK##_HASH_VAL(k) != hv) continue; \
       idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
       while (SP_HK_##KK##_OCC(h, idx)) { \
         if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          SP_HASH_EOVER_WB(h); \
           h->vals[idx] = v; \
           return; \
         } \
@@ -1171,6 +1214,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       break; \
     } \
+    SP_HTAIL_APPEND_WB(T, h); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
     h->vals[idx] = v; \
@@ -1553,10 +1597,29 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 
 void sp_StrIntHash_scan(void *p) {
   sp_StrIntHash *h = (sp_StrIntHash *)p;
-  for (sp_int i = 0; i < h->cap; i++) {
-    if (h->keys[i]) sp_mark_string(h->keys[i]);
+  const char **keys = h->keys;
+  sp_int cap = h->cap, i = 0;
+  if (cap >= SP_HSCAN_MIN_CAP) {
+    for (sp_int n = cap - SP_HSCAN_AHEAD; i < n; i++) {
+      sp_hscan_ahead_key(keys[i + SP_HSCAN_AHEAD]);
+      if (keys[i]) sp_mark_string(keys[i]);
+    }
+  }
+  for (; i < cap; i++) {
+    if (keys[i]) sp_mark_string(keys[i]);
   }
 }
+
+#ifdef SP_GC_TAIL
+/* What a minor collection marks of a Hash on the tail list: the keys at the
+   live places from `from` on. A tombstone's key is let go, as a walk of the
+   order passes it over. */
+static void sp_StrIntHash_scan_tail(void *p, sp_int from) {
+  sp_StrIntHash *h = (sp_StrIntHash *)p;
+  sp_int olen = SP_HOLEN(h);
+  for (sp_int i = SP_HNEXT(h, from); i < olen; i = SP_HNEXT(h, i + 1)) sp_mark_string(h->order[i]);
+}
+#endif
 
 SP_HASH_DEFINE_INT_VAL(sp_StrIntHash, STR, sp_StrIntHash_scan)
 
@@ -1589,10 +1652,25 @@ static sp_strelem sp_StrStrHash_env_copy(sp_strelem v) {
 
 void sp_StrStrHash_scan(void *p) {
   sp_StrStrHash *h = (sp_StrStrHash *)p;
-  for (sp_int i = 0; i < h->cap; i++) {
-    if (h->keys[i]) {
-      sp_mark_string(h->keys[i]);
-      sp_strelem_mark(h->vals[i]);
+  const char **keys = h->keys;
+  sp_strelem *vals = h->vals;
+  sp_int cap = h->cap, i = 0;
+  if (cap >= SP_HSCAN_MIN_CAP) {
+    for (sp_int n = cap - SP_HSCAN_AHEAD; i < n; i++) {
+      if (keys[i + SP_HSCAN_AHEAD]) {
+        sp_hscan_ahead_key(keys[i + SP_HSCAN_AHEAD]);
+        sp_hscan_ahead_val(vals[i + SP_HSCAN_AHEAD]);
+      }
+      if (keys[i]) {
+        sp_mark_string(keys[i]);
+        sp_strelem_mark(vals[i]);
+      }
+    }
+  }
+  for (; i < cap; i++) {
+    if (keys[i]) {
+      sp_mark_string(keys[i]);
+      sp_strelem_mark(vals[i]);
     }
   }
   if (h->default_v) sp_strelem_mark(h->default_v);
@@ -1622,8 +1700,28 @@ void sp_StrStrHash_scan(void *p) {
 #define SP_STRSTR_IS_ENV(h)    sp_StrStrHash_is_env(h)
 #define SP_NO_IS_ENV(h)        0
 
+#ifdef SP_GC_TAIL
+static void sp_StrStrHash_scan_tail(void *p, sp_int from);
+#endif
+
 SP_HASH_DEFINE_STR_VAL(sp_StrStrHash, STR, sp_StrStrHash_scan, SP_STRSTR_IS_ENV,
                        SP_STRSTR_ENV_SET, SP_STRSTR_ENV_DEL, SP_STRSTR_ENV_CLR)
+
+#ifdef SP_GC_TAIL
+/* The same with each entry's value, found by its key's slot: the key is the
+   pointer the order holds, and its hash is read from its own header (a
+   stored key is frozen and keeps it), so the probe allocates nothing. */
+static void sp_StrStrHash_scan_tail(void *p, sp_int from) {
+  sp_StrStrHash *h = (sp_StrStrHash *)p;
+  sp_int olen = SP_HOLEN(h);
+  for (sp_int i = SP_HNEXT(h, from); i < olen; i = SP_HNEXT(h, i + 1)) {
+    const char *k = h->order[i];
+    sp_mark_string(k);
+    sp_int idx = sp_StrStrHash_slot_ord(h, k);
+    if (idx >= 0) sp_strelem_mark(h->vals[idx]);
+  }
+}
+#endif
 
 sp_StrStrHash *sp_StrStrHash_invert(sp_StrStrHash *h) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("invert");
@@ -1694,14 +1792,37 @@ sp_StrStrHash *sp_StrStrHash_invert(sp_StrStrHash *h) {
 
 void sp_IntStrHash_scan(void *p) {
   sp_IntStrHash *h = (sp_IntStrHash *)p;
-  for (sp_int i = 0; i < h->cap; i++) {
-    if (h->used[i]) sp_strelem_mark(h->vals[i]);
+  sp_strelem *vals = h->vals;
+  sp_int cap = h->cap, i = 0;
+  if (cap >= SP_HSCAN_MIN_CAP) {
+    for (sp_int n = cap - SP_HSCAN_AHEAD; i < n; i++) {
+      if (h->used[i + SP_HSCAN_AHEAD]) sp_hscan_ahead_val(vals[i + SP_HSCAN_AHEAD]);
+      if (h->used[i]) sp_strelem_mark(vals[i]);
+    }
+  }
+  for (; i < cap; i++) {
+    if (h->used[i]) sp_strelem_mark(vals[i]);
   }
   if (h->default_v) sp_strelem_mark(h->default_v);
 }
 
+#ifdef SP_GC_TAIL
+static void sp_IntStrHash_scan_tail(void *p, sp_int from);
+#endif
+
 SP_HASH_DEFINE_STR_VAL(sp_IntStrHash, INT, sp_IntStrHash_scan, SP_NO_IS_ENV,
                        SP_NO_ENV_SET, SP_NO_ENV_DEL, SP_NO_ENV_CLR)
+
+#ifdef SP_GC_TAIL
+static void sp_IntStrHash_scan_tail(void *p, sp_int from) {
+  sp_IntStrHash *h = (sp_IntStrHash *)p;
+  sp_int olen = SP_HOLEN(h);
+  for (sp_int i = SP_HNEXT(h, from); i < olen; i = SP_HNEXT(h, i + 1)) {
+    sp_int idx = sp_IntStrHash_slot_ord(h, h->order[i]);
+    if (idx >= 0) sp_strelem_mark(h->vals[idx]);
+  }
+}
+#endif
 
 /* ---- 4. sp_IntIntHash ---- */
 

@@ -217,6 +217,7 @@ command line wins.
 | `SP_GC_STACK_MAX` | 256 | 65536 | the in-place GC root table; deeper roots spill to the heap |
 | `SP_GC_REMEMBERED_MAX` | 256 | 65536 | the remembered set; an overflow takes a full collection |
 | `SP_GC_PINNED_MAX` | 128 | 16384 | pinned objects; an overflow takes a full collection |
+| `SP_GC_TAIL_MAX` | 16 | 1024 | a power of two: Hashes that took new entries since the last collection and are marked from those on; one that finds its place taken is scanned whole |
 | `SP_GC_THRESHOLD_INIT` | 16 KB | 256 KB | bytes allocated before the first collection |
 | `SP_GC_MARK_STACK_MAX` | 1024 | 65536 | the mark stack's first allocation, in entries; it grows on demand |
 | `SP_MAX_WORKERS` | 1 | 256 | per-worker run queues |
