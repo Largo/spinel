@@ -70,6 +70,7 @@ typedef struct {
 enum { JS_CALL, JS_NEW, JS_SUPER, JS_FREE, JS_ISA, JS_LOOP };
 typedef struct {
   union {
+    struct { FxKept e; const char *name; unsigned miss; } b;   /* a method of a builtin class (jh_core) */
     struct { uint64_t gens; const FxNest *nest; const FxClass *cref; sp_RbVal v; } k;
     struct {
       unsigned epoch;           /* fx_jit_epoch when all this was so */
@@ -158,6 +159,7 @@ static struct {
   uint8_t gs[16], xs[16];   /* the slot of each register, plus 1 */
   uint32_t pin, xpin;   /* the registers of the instruction */
   int rr, xr;
+  int spare;   /* the first of the temporaries that the call of an operator takes, or -1 */
   int pc, chain, first, wait;   /* first: the values of the frame are those of this instruction; wait: a type is not known */
   uint8_t *cold;
   int away;             /* mc is among the rare paths, where a stub follows the code */
@@ -682,8 +684,8 @@ static void j_settle(void) {
   const FxInsn *in = &J.k->in[J.pc];
   j_flush();
   j_drop();
-  if (in->op != BC_CALL && in->op != BC_CALLB && in->op != BC_YIELD && in->op != BC_SUPER) return;
-  for (int s = J.j->nl + in->b; s < J.j->nl + J.j->nt; s++) J.c.t[s] = J_ANY, J.h[s] = 0;
+  const int from = in->op == BC_CALL || in->op == BC_CALLB || in->op == BC_YIELD || in->op == BC_SUPER ? in->b : J.spare;
+  if (from >= 0) for (int s = J.j->nl + from; s < J.j->nl + J.j->nt; s++) J.c.t[s] = J_ANY, J.h[s] = 0;
 }
 /* What a call that ran program code can have changed. */
 static void j_unsure(int flags) {
@@ -721,6 +723,11 @@ static int j_helper_jump(const void *fn, const FxInsn *in, const void *x) {
   return j_branch(CC_NE, in->j, J.pc + 1, -1);
 }
 
+
+static int j_call_op(const FxInsn *in, int at, int to);
+static int j_is_call(const FxInsn *in);
+static int j_same(const FxInsn *in, int lt, int op);
+static int ji_truth(const FxInsn *in, int want);
 
 #define JH_R(x) (*((x) & 2 ? &k->consts[(x) >> 2] : (x) & 1 ? &temps[(x) >> 2] : &f->locals[(x) >> 2]))
 /* A Hash that is no instance of a subclass, whose [] and []= are the builtin ones. */
@@ -1292,6 +1299,16 @@ static int ji_binary(const FxInsn *in) {
       j_def(in->a, J_BOOL, n);
       return J.pc + 1;
     }
+  } else if (J.chain != JC_ANY) {
+    const int cc = j_same(in, lt, op), next = cc < 0 && lt == J_ANY && j_is_call(in) ? j_call_op(in, in->x, in->a) : 0;
+    if (next) return next;
+    if (cc >= 0) {
+      const int n = j_alloc();
+      m_set(cc, M_S0);
+      m_mov(n, M_S0);
+      j_def(in->a, J_BOOL, n);
+      return J.pc + 1;
+    }
   }
   return j_generic(in);
 }
@@ -1302,7 +1319,22 @@ static int ji_compare(const FxInsn *in) {
   const int lt = j_type_of(in->b), rt = lt == J_ANY ? J_ANY : j_type_of(in->c);
   if (J.wait) return J_WAIT;
   const int ints = lt == J_INT && rt == J_INT && !(jm.off & FX_FAST_INT);
-  if (!ints && !(lt == J_FLT && rt == J_FLT && op <= FX_OP_GE && !(jm.off & FX_FAST_FLT))) return j_generic(in);
+  if (!ints && !(lt == J_FLT && rt == J_FLT && op <= FX_OP_GE && !(jm.off & FX_FAST_FLT))) {
+    if (J.chain == JC_ANY) return j_generic(in);
+    const int same = j_same(in, lt, op);
+    if (same >= 0) {
+      const int cc = in->x ? same : M_CC_NOT(same);
+      if (!J.first) return j_branch(cc, in->j, J.pc + 1, -1);
+      const sp_RbVal l = j_now(in->b), r = j_now(in->c);
+      return j_branch(cc, in->j, J.pc + 1, (l.tag == r.tag && (l.tag == SP_TAG_NIL || l.v.i == r.v.i)) == (in->x == (op == FX_OP_EQ)));
+    }
+    if (lt == J_ANY && in->a && j_is_call(in)) {
+      const int v = BC_TEMP(in->a - 1), next = j_call_op(in, in->a, v);
+      if (next > 0 && next == J.pc + 1) return ji_truth(&(FxInsn){ .b = (uint16_t)v, .j = in->j }, in->x);
+      if (next) return next;
+    }
+    return j_generic(in);
+  }
   int taken = -1;
   if (J.first) {
     int yes;
@@ -1401,7 +1433,10 @@ static void j_element(int a, int op) {
 static int ji_aref(const FxInsn *in) {
   const int at = j_type_of(in->b), it = at == J_ARY ? j_type_of(in->c) : J_ANY;
   if (J.wait) return J_WAIT;
-  if (at != J_ARY || it != J_INT) return j_generic(in);
+  if (at != J_ARY || it != J_INT) {
+    const int next = at == J_ANY && j_is_call(in) ? j_call_op(in, in->x, in->a) : 0;
+    return next ? next : j_generic(in);
+  }
   /* the element that is read now, or a likely one */
   const sp_RbVal *now = NULL;
   const sp_RbVal av = *j_slot(in->b);
@@ -1758,14 +1793,55 @@ static sp_RbVal jh_allocate(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const
   f->fs->tr[f->depth].at = in->n;
   return temps[in->b] = fx_cext_allocate(s->c.w.k);
 }
-/* A call on a value that is no object and no class of the program, and whose class has no method of the program for it. */
-static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+/* A call on a value that is no object and no class of the program, and whose class has no method of the program for it. The
+   site keeps the answer of fx_kept_call for the kinds of the receiver and of the arguments. */
+static SP_NOINLINE sp_RbVal jh_core_look(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
+  const sp_sym sym = fx_sym(c->name);
   sp_RbVal *v = &temps[in->b], out;
+  uint64_t key = 0;
+  unsigned k;
+  if (s->b.miss < 16 && in->x <= 3 && (k = fx_kept_kind(v[0]))) {
+    key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)in->x << 36;
+    for (int i = 0; i < in->x; i++) key |= fx_kept_arg(v[1 + i]) << (40 + 8 * i);
+  }
+  if (!SP_LIKELY(!fx_tp_on && !L.nusing) || !fx_fast_call(v[0], sym, in->x, v + 1, &out))
+    return fx_bc_call_slow(f, c, &fx_side(in->n)->call, in->x, v);
+  if (key) {
+    const FxKept *at = &fx_kept[fx_kept_slot(key)];
+    if (at->key != key) at = &fx_kept[fx_kept_slot(key) ^ 1];
+    if (at->key == key && at->gen == fx_lookup_gen && at->how != FX_HOW_CHAIN && at->how != FX_HOW_SHADOW &&
+        (at->how == FX_HOW_PLAIN || at->stage != FX_SG_NEW)) {
+      s->b.e = *at;
+      s->b.name = sp_sym_to_s(sym);
+      s->b.miss++;
+    }
+  }
+  return out;
+}
+static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
+  sp_RbVal *v = &temps[in->b], out;
+  const FxKept *e = &s->b.e;
   L.kwhash = NULL;
   f->fs->tr[f->depth].at = in->n;
-  if (SP_LIKELY(!fx_tp_on && !L.nusing) && fx_fast_call(v[0], fx_sym(c->name), in->x, v + 1, &out)) return out;
-  return fx_bc_call_slow(f, c, &fx_side(in->n)->call, in->x, v);
+#ifdef FX_FAST_VERIFY
+  if (fx_fast_verifying) return jh_core_look(f, in, temps, s);
+#endif
+  if (SP_UNLIKELY(e->gen != fx_lookup_gen || fx_tp_on || L.nusing || fx_flagged_kw || fx_kept_kind(v[0]) != (e->key >> 32 & 15)))
+    return jh_core_look(f, in, temps, s);
+  for (int i = 0; i < in->x; i++) if (SP_UNLIKELY(fx_kept_arg(v[1 + i]) != (e->key >> (40 + 8 * i) & 0xff))) return jh_core_look(f, in, temps, s);
+  if (e->how == FX_HOW_PLAIN) {
+    const int yes = fx_kept_fn(e, v[0], s->b.name, in->x, v + 1, NULL, &out);
+    if (SP_LIKELY(yes > 0)) return out;
+    if (!yes) return fx_bc_call_slow(f, (const pm_call_node_t *)in->n, &fx_side(in->n)->call, in->x, v);
+  }
+  if (fx_kept_entry(*e, e->how == FX_HOW_FN, v[0], (sp_sym)(uint32_t)e->key, in->x, v + 1, NULL, 1, &out)) return out;
+  return fx_bc_call_slow(f, (const pm_call_node_t *)in->n, &fx_side(in->n)->call, in->x, v);
+}
+static int j_core(const FxInsn *in) {
+  JSite *s = jd_alloc(sizeof *s);
+  memset(s, 0, sizeof *s);
+  return j_helper(jh_core, in, s, in->a, 0);
 }
 
 /* The block of the call at the site s, into *lit when the call has to make one (fx_make_block). *outer: the call that
@@ -2159,7 +2235,7 @@ static int ji_call(const FxInsn *in) {
   if (J.wait) return J_WAIT;
   if (t != J_ANY && !j_made(t, fx_sym(c->name))) {
     const int next = j_call_plain(in, fx_sym(c->name), t);
-    return next ? next : j_helper(jh_core, in, NULL, in->a, 0);
+    return next ? next : j_core(in);
   }
   if (!J.first) return J_WAIT;
   const sp_RbVal r = j_now(op);
@@ -2170,7 +2246,53 @@ static int ji_call(const FxInsn *in) {
     const JRecv w = { .tag = r.tag, .cls = r.cls_id };
     if (r.tag != SP_TAG_BOOL) j_guard(&w, M_TMP, j_disp(op), op, t);
   }
-  return j_helper(jh_core, in, NULL, in->a, 0);
+  return j_core(in);
+}
+
+/* The operator in as a call, from the temporaries that are free for it (bc_spare). Answers 0 for one that has none. */
+static int j_call_op(const FxInsn *in, int at, int to) {
+  if (!at || !J.first || J.chain == JC_ANY || fx_tp_on || L.nusing || !PM_NODE_TYPE_P(in->n, PM_CALL_NODE)) return 0;
+  const sp_RbVal r = j_now(in->b);
+  FxInsn *c = jd_alloc(sizeof *c);
+  *c = (FxInsn){ .op = BC_CALL, .x = 1, .a = (uint16_t)to, .b = (uint16_t)(at - 1), .n = in->n };
+  J.spare = at - 1;
+  ji_move(&(FxInsn){ .op = BC_MOVE, .a = BC_TEMP(at - 1), .b = in->b });
+  ji_move(&(FxInsn){ .op = BC_MOVE, .a = BC_TEMP(at), .b = in->c });
+  const int next = j_call_found(c, r);
+  return next ? next : fx_is_fx_object(r) || r.tag == SP_TAG_CLASS ? j_generic(c) : j_core(c);
+}
+/* Whether the operator in is a call: its operands are no numbers, and no fast path knows them. */
+static int j_is_call(const FxInsn *in) {
+  const sp_RbVal r = J.first ? j_now(in->b) : sp_box_nil();
+  return r.tag == SP_TAG_CLASS || (r.tag == SP_TAG_OBJ && !(in->op == BC_AREF && jh_hash(r)));
+}
+/* == or != with a Symbol, nil, true or false on the left, which no method of the program answers: the condition, or -1. */
+static int j_same(const FxInsn *in, int lt, int op) {
+  if ((op != FX_OP_EQ && op != FX_OP_NE) || (lt != J_SYM && lt != J_NIL && lt != J_BOOL) || !j_plain_free(lt, fx_ops.eq) ||
+      (op == FX_OP_NE && !j_plain_free(lt, fx_ops.ne))) return -1;
+  j_plain_site(in, lt, fx_ops.eq);
+  if (op == FX_OP_NE) j_plain_site(in, lt, fx_ops.ne);
+  const int s = js(in->c), rt = j_const(in->c) ? j_type(J.k->consts[in->c >> 2]) : s >= 0 ? J.c.t[s] : J_ANY;
+  if (rt == lt && lt != J_NIL) {
+    const int l = j_g(in->b), r = j_g(in->c);
+    m_alu(M_CMP, l, r);
+  } else if (rt != J_ANY) {
+    m_imm(M_S0, rt != lt);
+    m_test32(M_S0, M_S0);
+  } else {
+    /* the same tag, and the same number behind it */
+    m_ld32(M_S0, j_base(in->c), j_disp(in->c));
+    m_alui(M_XOR, M_S0, j_tag[lt]);
+    if (lt != J_NIL) {
+      const int l = j_g(in->b);
+      if (lt == J_BOOL) m_ld32(M_S1, j_base(in->c), j_disp(in->c) + 8);
+      else m_ld(M_S1, j_base(in->c), j_disp(in->c) + 8);
+      m_alu(M_XOR, M_S1, l);
+      m_alu(M_OR, M_S0, M_S1);
+    }
+    m_test(M_S0, M_S0);
+  }
+  return op == FX_OP_EQ ? CC_EQ : CC_NE;
 }
 
 /* `when` of a case. */
@@ -2628,6 +2750,7 @@ static void j_piece(int pc, int chain) {
     J.pin = J.xpin = 0;
     J.exit = NULL;
     J.wait = 0;
+    J.spare = -1;
     jw(mc, JM_ROOM);
     jw(J.cold, JM_ROOM);
     if (!j_room(2 * JM_ROOM)) {

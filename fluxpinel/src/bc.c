@@ -25,7 +25,8 @@ enum {
 #define BC_MAX_OPERAND 16000
 
 typedef struct {
-  uint8_t op, x;      /* x: the count of the arguments, the depth of a local, or the outcome a jump waits for */
+  uint8_t op, x;      /* x: the count of the arguments, the depth of a local, or the outcome a jump waits for. An operator
+                         has the place of bc_spare in x, and in a when it jumps. */
   uint16_t a, b, c;
   union { int32_t j; uint32_t name; };   /* a jump, or the name of an operator or a local */
   const pm_node_t *n;
@@ -193,6 +194,18 @@ static int bc_stmts(FxBc *b, const pm_statements_node_t *s, int dst) {
   return bc_expr(b, s->body.nodes[s->body.size - 1], dst);
 }
 
+/* The first of two temporaries that are free at an operator, plus 1, or 0: compiled code calls a method of the program for
+   it from there. */
+static int bc_spare(FxBc *b, const pm_node_t *n, int l, int r, int d) {
+  int t = b->nt;
+  if ((l & 3) == 1 && l >> 2 >= t) t = (l >> 2) + 1;
+  if ((r & 3) == 1 && r >> 2 >= t) t = (r >> 2) + 1;
+  if ((d & 3) == 1 && d >> 2 >= t) t = (d >> 2) + 1;
+  if (t > 40 || !PM_NODE_TYPE_P(n, PM_CALL_NODE)) return 0;
+  if (t + 2 > b->maxt) b->maxt = t + 2;
+  return t + 1;
+}
+
 /* Jumps to the place of chain when the truth of n is want, and goes on when not. */
 static void bc_cond(FxBc *b, const pm_node_t *n, int want, int *chain) {
   const int mark = b->nt;
@@ -226,7 +239,7 @@ static void bc_cond(FxBc *b, const pm_node_t *n, int want, int *chain) {
     if (op < FX_OP_LT || op > FX_OP_NE) break;
     int l = bc_held(b, c->receiver, c->arguments->arguments.nodes[0]);
     int r = bc_expr(b, c->arguments->arguments.nodes[0], BC_ANY);
-    int at = bc_emit(b, BC_JLT + (op - FX_OP_LT), 0, l, r, n);
+    int at = bc_emit(b, BC_JLT + (op - FX_OP_LT), bc_spare(b, n, l, r, 0), l, r, n);
     b->in[at].x = (uint8_t)want;
     bc_jump(b, at, chain);
     b->nt = mark;
@@ -281,6 +294,7 @@ static int bc_while(FxBc *b, const pm_node_t *n, const pm_node_t *pred, const pm
 static int bc_binary(FxBc *b, int op, int l, int r, int d, const pm_node_t *n, uint32_t name) {
   int at = bc_emit(b, op == FX_OP_AREF ? BC_AREF : BC_ADD + (op - FX_OP_ADD), d, l, r, n);
   b->in[at].name = name;
+  b->in[at].x = (uint8_t)bc_spare(b, n, l, r, d);
   return d;
 }
 
