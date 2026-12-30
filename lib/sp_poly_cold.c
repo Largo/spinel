@@ -3599,7 +3599,12 @@ static sp_RbVal sp_elems_to_h(sp_RbVal a) {
 static sp_RbVal sp_box_empty_hash(void) { return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH); }
 
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);   /* fwd: drain an enumerator */
-sp_RbVal sp_poly_to_h_m(sp_RbVal v)
+static sp_RbVal sp_poly_to_h_as(sp_RbVal v, int open);
+sp_RbVal sp_poly_to_h_m(sp_RbVal v) { return sp_poly_to_h_as(v, 0); }
+/* ...as a Hash the program stores a key of another kind into (widen_boxed_to_h): the general one for pairs whose
+   keys are all Symbols too */
+sp_RbVal sp_poly_to_h_open(sp_RbVal v) { return sp_poly_to_h_as(v, 1); }
+static sp_RbVal sp_poly_to_h_as(sp_RbVal v, int open)
 { v = sp_arr_res(v);
   /* an Enumerator's pairs, as Enumerable#to_h reads them */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_elems_to_h(sp_box_poly_array(sp_enum_to_a_boxed(v)));
@@ -3647,7 +3652,7 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
     if (conv) v = sp_box_poly_array(conv);
     sp_int n = sp_poly_length(v);
     if (n == 0) return sp_box_empty_hash();
-    int all_sym = 1;
+    int all_sym = !open;
     for (sp_int i = 0; i < n && all_sym; i++) {
       sp_RbVal pair = sp_poly_arr_get(v, i);
       /* CRuby's messages, as sp_poly_to_h_val raises them */

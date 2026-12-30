@@ -10862,6 +10862,7 @@ static SP_O0_INLINE sp_Time *sp_time_at_args(sp_RbVal args) { return sp_time_ref
 /* Time.at(*args, **kw) with its keywords boxed (sp_poly_cold.c) */
 sp_Time *sp_time_at_args_kw(sp_RbVal args, sp_RbVal kw);
 sp_RbVal sp_poly_to_h_m(sp_RbVal v);
+sp_RbVal sp_poly_to_h_open(sp_RbVal v);
 /* Hash[*args]: the splatted list is Hash[]'s argument list. One argument is
    a Hash (copied) or a list of pairs; an even count alternates keys and
    values, which pair up into the list sp_poly_to_h_m reads. */

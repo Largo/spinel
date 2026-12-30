@@ -9966,9 +9966,7 @@ static int iwcu_local_slot(Compiler *c, const NodeTable *nt, int id, int recv, i
                                          splice_store_elem(st->is_splice, st->vt));
   }
   if (lv && lv->type == TY_POLY &&
-      (lv->is_block_param || (!lv->is_param && (st->is_merge || (st->kt != TY_INT &&
-                                                                 st->kt != TY_FLOAT &&
-                                                                 st->kt != TY_RANGE)))) &&
+      (lv->is_block_param || (!lv->is_param && (st->is_merge || st->kt != TY_RANGE))) &&
       st->is_idx_write && !st->is_push && !st->is_splice && st->kt != TY_UNKNOWN &&
       st->vt != TY_UNKNOWN && !g_infer_optimistic) {
     *changed |= widen_boxed_store_hash_sources(c, recv, st->kt, st->vt, 0);
@@ -20272,6 +20270,16 @@ static int widen_boxed_writer_hashes(Compiler *c, int v, int *done) {
 static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
+/* `h = pairs.min_by(2) { }.to_h; h[7] = 1`: the Hash to_h builds from a boxed value's pairs is made at run time,
+   where Symbol keys alone make a Symbol-keyed one. The general one takes the store. */
+static int widen_boxed_to_h(Compiler *c, int v, int recv, int argc, TyKind hk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (recv < 0 || argc || hk == TY_SYMBOL || hk == TY_UNKNOWN || nt_ref(nt, v, "block") >= 0 ||
+      nt_int(nt, v, "to_h_open", 0) || !sp_streq(nt_str(nt, v, "name"), "to_h") || infer_type(c, recv) != TY_POLY ||
+      !no_program_method(c, v)) return 0;
+  nt_node_set_int(nt, v, "to_h_open", 1);
+  return 1;
+}
 static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   TyKind vt = infer_type(c, v);
@@ -20341,6 +20349,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
       return rr >= 0 ? widen_boxed_store_hash_sources(c, rr, hk, hv, depth + 1)
                      : widen_reopen_self_hashes(c, comp_scope_of(c, v), hk, hv, depth);
     }
+    if (widen_boxed_to_h(c, v, rr, ran, hk)) return 1;
     /* (a call's value: a block's, each body of a method defined again, the methods a dispatch can run) */
     int done = 0, ch = widen_boxed_call_head(c, v, &bk, depth, &done);
     return done ? ch : widen_boxed_call_tail(c, v, &bk, depth);

@@ -1,0 +1,13 @@
+{a: 1, b: 2, 7 => 9}
+9
+1
+{y: 2, "s" => :t}
+{x: 1, nil => 0}
+{y: 2, [1] => 2}
+{x: 1, 1.5 => 1}
+{k: 1, z: 2}
+{k: 1}
+{k: 1}
+{}
+{x: 1, new: 3}
+wrong element type Integer at 0 (expected array)
