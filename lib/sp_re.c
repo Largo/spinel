@@ -336,6 +336,20 @@ void sp_re_frame_push(sp_re_frame *f) {
      try-entry depth, and a fiber switch swaps it, so the entries follow the
      frame. */
   sp_re_save_into(f);
+#ifndef SP_GC_NONE
+  int n = sp_gc_nroots;
+  if (SP_LIKELY(n + 15 <= SP_GC_STACK_MAX)) {   /* all at once: a method that can match does this on every call */
+    void ***at = &sp_gc_roots[n];
+    for (int i = 0; i < 10; i++) at[i] = (void **)((uintptr_t)&f->captures[i] | (uintptr_t)2);
+    at[10] = (void **)((uintptr_t)&f->last_str | (uintptr_t)2);
+    at[11] = (void **)((uintptr_t)&f->match_str | (uintptr_t)2);
+    at[12] = (void **)((uintptr_t)&f->match_pre | (uintptr_t)2);
+    at[13] = (void **)((uintptr_t)&f->match_post | (uintptr_t)2);
+    at[14] = (void **)&f->box;
+    sp_gc_nroots = n + 15;
+    return;
+  }
+#endif
   for (int i = 0; i < 10; i++) _sp_gc_root_push((void **)((uintptr_t)&f->captures[i] | (uintptr_t)2));
   _sp_gc_root_push((void **)((uintptr_t)&f->last_str | (uintptr_t)2));
   _sp_gc_root_push((void **)((uintptr_t)&f->match_str | (uintptr_t)2));

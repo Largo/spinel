@@ -87,6 +87,7 @@
 #include "ostruct.c"
 #include "complex.c"
 #include "encoding.c"
+#include "kept.c"
 #include "host.c"
 #include "binding.c"
 #include "location.c"
@@ -95,6 +96,8 @@
 #include "console.c"
 #include "xpin.c"
 #include "cext.c"
+#include "direct.c"
+#include "jit.c"
 #include "gem_dirs.h"
 
 static int fx_irb;   /* --irb */

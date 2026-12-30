@@ -129,7 +129,7 @@ static sp_RbVal fx_thread_backtrace(sp_RbVal r, int locs, int argc, sp_RbVal *ar
   }
   sp_RbVal all = !fs ? sp_box_poly_array(sp_PolyArray_new())
                  : locs ? fx_locations_build(fs, fs->depth, 0, -1)
-                        : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(fs, fs->depth, 0), SP_BUILTIN_STR_ARRAY));
+                        : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(fs, fs->depth, 0, -1), SP_BUILTIN_STR_ARRAY));
   if (argc == 0) return all;
   SP_GC_ROOT_RBVAL(all);
   sp_RbVal av[2] = { argv[0], argc == 2 ? argv[1] : sp_box_nil() };
@@ -577,7 +577,7 @@ static sp_int fx_toenum_size_fn(void *cap, sp_int argc, sp_int *args) {
   SP_GC_ROOT(a);
   for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(a, d->args->data[i]);
   if (d->kw) L.kwhash = a->data[a->len - 1].v.p;
-  sp_RbVal r = fx_yield_x(&d->size->b, (int)a->len, a->data, 1);
+  sp_RbVal r = fx_yield_xb(&d->size->b, (int)a->len, a->data, NULL);
   L.kwhash = NULL;
   sp_proc_ret_set(r);
   return 0;

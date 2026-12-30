@@ -224,6 +224,8 @@ sp_StrArray *sp_raise_site_trace(void);
 /* Exception#backtrace: the stored one, made from the raise point's frame on
    the first read (sp_Exception.raise_site), or NULL for none */
 sp_StrArray *sp_exc_backtrace(sp_Exception *e);
+extern const struct sp_raise_site_s sp_raise_site_frames;
+extern void (*sp_exc_frames_fn)(sp_Exception *);
 /* set by sp_exc_backtrace_arg for an Array of Thread::Backtrace::Location,
    taken by the #set_backtrace it is given to */
 extern SP_TLS int sp_exc_bt_arg_locations;
