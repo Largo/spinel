@@ -1966,6 +1966,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n", tseen, tseen, tseen, tseen);
   emit_indent(g_pre, g_indent); emit_root_new(g_pre, "sp_PolyArray", tres, "\n");
+  int mark = bang ? 0 : emit_poly_walk_mark(c, block, trecv);
   emit_indent(g_pre, g_indent);
   if (bang) buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
   else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d || _t%d < _t%d->len; _t%d++) {\n", ti, tend, ti, tarr, ti);
@@ -1999,6 +2000,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   if (tpair && !bang) snprintf(vals, sizeof vals, "sp_enum_step_item(_t%d, %s)", tpair, es);
   buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_PolyArray_push(_t%d, %s);\n", tseen, tkey, tres, tpair && !bang ? vals : es);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (mark) emit_hash_iter_pop(mark, g_pre, g_indent);
   if (bang) {
     int tm = ++g_tmp, tn = ++g_tmp;
     emit_indent(g_pre, g_indent);
@@ -2560,9 +2562,13 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
      is an Array of any kind (to_a would copy a typed one), its length and
      elements read at each step as the typed walks read them: a block that
      pushes onto it or pops it changes what is summed */
-  buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); "
-                "for (sp_int _t%d = 0; _t%d < sp_poly_index_len(_t%d); _t%d++) { ",
-             tacc, tacc, tacc, tacc, ti, ti, ta, ti);
+  buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); ",
+             tacc, tacc, tacc, tacc);
+  /* (a Hash takes no new key while the block runs) */
+  int sum_body = nt_ref(c->nt, block, "body");
+  if (sum_body >= 0 && subtree_may_change_object(c, sum_body))
+    buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = sp_poly_walk_mark(_t%d); ", ++g_tmp, tr);
+  buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_index_len(_t%d); _t%d++) { ", ti, ti, ta, ti);
   int sum_view = view_push_iteration(c, block, TY_POLY, -1);
   /* a block of any other shape than plain requireds binds the element by
      the proc distribution */
@@ -5281,9 +5287,22 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   /* Build the receiver expression first: it may push prelude decls (for a
      literal source) that must precede this statement. */
   Buf rb; memset(&rb, 0, sizeof rb);
+  /* a boxed Hash whose block may store into it or delete from it is walked
+     an entry at a time (sp_poly_open_window): no new key is added, and an
+     entry the block deleted is not met */
+  int tbox = 0, tmark = 0, tat = 0;
   if (poly_src) {
+    int bbody = block >= 0 ? nt_ref(nt, block, "body") : -1;
     Buf bx; memset(&bx, 0, sizeof bx); emit_boxed(c, arr, &bx);
-    buf_printf(&rb, "sp_poly_ewi_items(%s)", bx.p ? bx.p : "sp_box_nil()"); free(bx.p);
+    if (bbody >= 0 && (!is_each || repr_of(c, id).kind == RK_BOXED) && subtree_may_change_object(c, bbody)) {
+      tbox = ++g_tmp; tat = ++g_tmp;
+      emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tbox, bx.p, "\n");
+      tmark = emit_poly_walk_mark(c, block, tbox);
+      emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = sp_poly_hash_walk_at(_t%d, _t%d);\n", tat, tbox, tmark);
+      buf_printf(&rb, "_t%d >= 0 ? sp_PolyArray_new() : sp_poly_ewi_items(_t%d)", tat, tbox);
+    }
+    else buf_printf(&rb, "sp_poly_ewi_items(%s)", bx.p ? bx.p : "sp_box_nil()");
+    free(bx.p);
   }
   else emit_expr(c, arr, &rb);
   emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", ta, rb.p ? rb.p : ""); free(rb.p);
@@ -5346,7 +5365,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   if (is_map) {
     int mboxed = 0;
     ewi_block_value_ty(c, block, block_stmts, block_n, repr_of(c, id).elem, &mboxed);
-    fresh = !mboxed && block_n > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
+    fresh = !tbox && !mboxed && block_n > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
             map_fills_fresh(c, block, rk, repr_of(c, id).elem, block_stmts[block_n - 1]);
     emit_indent(g_pre, g_indent);
     if (fresh) {
@@ -5358,7 +5377,9 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   }
 
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++, _t%d++) {\n", ti, ti, k, ta, ti, tidx);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; ", ti);
+  if (tbox) buf_printf(g_pre, "(_t%d >= 0 && sp_poly_open_window(_t%d, &_t%d, &_t%d, 1, 1, _t%d)) || ", tat, tbox, tat, ti, ta);
+  buf_printf(g_pre, "_t%d < sp_%sArray_length(_t%d); _t%d++, _t%d++) {\n", ti, k, ta, ti, tidx);
   int din = g_indent + 1;
 
   int tpair = 0;
@@ -5484,6 +5505,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
 
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }
+  if (tbox) emit_hash_iter_pop(tmark, g_pre, g_indent);
 
   if (fold_view >= 0) view_pop(c, fold_view);
 
@@ -5494,6 +5516,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   }
   else if (is_cnt) { snprintf(res, sizeof res, "_t%d", tcnt); res_t = TY_INT; }
   else if (is_any || is_all || is_none) { snprintf(res, sizeof res, "_t%d", tflag); res_t = TY_BOOL; }
+  else if (tbox) { snprintf(res, sizeof res, "_t%d", tbox); res_t = TY_POLY; }
   else { snprintf(res, sizeof res, "_t%d", ta); res_t = rt; }   /* each -> receiver */
   /* A call the node types boxed -- a user class that also defines map,
      select, count... makes the name poly (#6293) -- answers the result
@@ -5661,7 +5684,9 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   else if (kt == TY_POLY) buf_puts(g_pre, kb.p ? kb.p : "sp_box_nil()");
   else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, kt, kb.p ? kb.p : "0", &bx); buf_puts(g_pre, bx.p ? bx.p : ""); free(bx.p); }
   buf_puts(g_pre, ");\n"); free(kb.p);
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_IntArray_push(_t%d, _t%d);\n", tidx, ti);
+  emit_indent(g_pre, g_indent + 1);
+  if (walk && open_walk_live()) buf_printf(g_pre, "sp_IntArray_push(_t%d, sp_%sArray_length(_t%d) - 1);\n", tidx, k, tvals);
+  else buf_printf(g_pre, "sp_IntArray_push(_t%d, _t%d);\n", tidx, ti);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tvals) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_IntArray_length(_t%d);\n", tn, tidx); }
   emit_indent(g_pre, g_indent);

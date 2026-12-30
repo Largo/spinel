@@ -1948,6 +1948,7 @@ void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
 int emit_hash_iter_push(const char *h, Buf *b, int indent);
+int emit_poly_walk_mark(Compiler *c, int block, int box);
 void emit_hash_iter_pop(int tm, Buf *b, int indent);
 int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent);
 void emit_hash_walk_end(int mark, Buf *b, int indent);
@@ -2720,6 +2721,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b);
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
 int open_walk_of(int recv);
+int open_walk_live(void);
 void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);
 int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b);

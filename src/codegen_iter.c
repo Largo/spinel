@@ -5039,6 +5039,16 @@ int emit_hash_iter_push(const char *h, Buf *b, int indent) {
   buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = %s;\n", tm, h);
   return tm;
 }
+/* The same frame, into g_pre, for a walk of the boxed value _t<box> whose
+   block may change an object: a Hash there takes no new key while it runs
+   (sp_poly_walk_mark). Answers the mark's temp, or 0 when the block changes
+   none. */
+int emit_poly_walk_mark(Compiler *c, int block, int box) {
+  int body = nt_ref(c->nt, block, "body");
+  if (body < 0 || !subtree_may_change_object(c, body)) return 0;
+  char push[48]; snprintf(push, sizeof push, "sp_poly_walk_mark(_t%d)", box);
+  return emit_hash_iter_push(push, g_pre, g_indent);
+}
 void emit_hash_iter_pop(int tm, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "sp_poly_recur_pop(_t%d);\n", tm);
 }

@@ -18495,8 +18495,38 @@ sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) { v = sp_arr_res
   return sp_poly_to_a_arr(v);
 }
 
+int sp_poly_walk_mark(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_hash_kind(v.cls_id)) return sp_poly_recur_save();
+  const int mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, v.v.p, NULL);
+  (void)sp_poly_hash_dense_len(v);   /* (the gaps deleted entries left are closed before the first step) */
+  return mark;
+}
+sp_int sp_poly_hash_walk_at(sp_RbVal v, int mark) {
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id)) return mark;
+  return sp_poly_range_endless(v) ? 0 : -1;
+}
+/* The window of a Hash's walk: the entries the last one shares with it (each_cons), then the ones the Hash has next */
+static int sp_poly_hash_window(sp_RbVal h, int mark, sp_int step, sp_int n, sp_PolyArray *a) {
+  const sp_int keep = a->len > step ? a->len - step : 0;
+  if (keep) memmove(a->data, a->data + step, (size_t)keep * sizeof(sp_RbVal));
+  a->len = keep;
+  while (a->len < n) {
+    sp_int len, at = sp_poly_hash_walk_next(h, mark, &len);
+    if (at >= len) break;
+    sp_poly_recur_stack[mark].hash_next = at + 1;
+    sp_RbVal k, v;
+    sp_poly_hash_pair(h, at, &k, &v);
+    sp_PolyArray_push(a, sp_poly_entry_pair(k, v));
+  }
+  return a->len > keep;
+}
+
 int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_PolyArray *a) {
   SP_GC_ROOT_RBVAL(r); SP_GC_ROOT(a);
+  if (sp_poly_is_hash_kind(r.cls_id)) {
+    if (i) *i = 0;
+    return sp_poly_hash_window(r, (int)*at, step, n, a);
+  }
   a->len = 0;
   for (sp_int j = 0; j < n; j++) sp_PolyArray_push(a, sp_poly_each_elem_slow(r, *at + j));
   *at += step;

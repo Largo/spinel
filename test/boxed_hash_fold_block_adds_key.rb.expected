@@ -1,0 +1,42 @@
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+#<RuntimeError: can't add a new key into hash during iteration>
+{a: 1, b: 2}
+[[:a, 1], [:b, 2]]
+[[:a, 1], [:b, 2]]
+[[:b, 2], [:d, 4]]
+{a: 1, b: 2, d: 4}
+select: {a: 1} {a: 1, b: 2, n: 1}
+reject: {b: 2} {a: 1, b: 2, n: 1}
+store_old: 8 {a: 1, b: 7}
+break: 3 {a: 1, b: 2, n: 1}
+next: [[:b, 2], [:a, 1]] {a: 1, b: 2, n: 1}
+raise: 4 {a: 1, b: 2, n: 1}
+deleted: [:a] {a: 1}
+deleted_first: [[:c, 3], [:b, 2], [:a, 1]] {b: 2, c: 3}
+deleted_index: [[:a, 1, 0]] {a: 1}
+nested: 6 {a: 1, b: 2}
+nested_add: RuntimeError can't add a new key into hash during iteration {a: 1, b: 2}
+[[:a, 1, 0], [:b, 2, 1]]
+[:a, :b]
+{a: 1, b: 2, n: 1}
+3
+[3, 2, 1]
+[[0, 3], [1, 1], [2, 2]]
+1
+[4, 3, 2, 1]
+[[0, 1], [1, 2], [2, 3], [3, 4]]
+[:b, 1]
+[[:b, 1]]
+[[0, [:b, 1]]]
+[1, 2, 3, 1, 2, 0, 1, 2, 2, 3, 4, 1, 2, 3, 4, 0, 1, 2, 3, [:b, 1], 0]
+[5, 6]

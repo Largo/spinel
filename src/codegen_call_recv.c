@@ -5873,7 +5873,7 @@ static int emit_redispatch_poly_array(Compiler *c, int id, int recv, int ta, Buf
 /* A boxed receiver re-entered as an Array may be an endless Range, which
    lists no items. The loop of the re-entry that can walk it a window at a
    time (open_walk_of) keeps in the Array only the items of its turn. */
-static struct { int recv, box, arr, at, used; } g_open_walk = { -1, 0, 0, 0, 0 };
+static struct { int recv, box, arr, at, used, live; } g_open_walk = { -1, 0, 0, 0, 0, 0 };
 /* The walk of `recv` for a loop that begins each turn with emit_open_window,
    or 0 when the receiver is no re-entered box */
 int open_walk_of(int recv) {
@@ -5881,6 +5881,9 @@ int open_walk_of(int recv) {
   g_open_walk.used = 1;
   return g_open_walk.box;
 }
+/* Is it one that ends, a Hash's whose block may change it: an item's place in
+   the window is then not its place among the items */
+int open_walk_live(void) { return g_open_walk.live; }
 /* The condition of such a loop up to its test of the length: for an endless
    Range the next n items are put in the Array, and the index is set to 0
    (ti 0: the loop has not declared it) */
@@ -5890,17 +5893,37 @@ void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n)
   if (ti) buf_printf(b, "&_t%d", ti); else buf_puts(b, "NULL");
   buf_printf(b, ", %s, %s, _t%d))", step, n, g_open_walk.arr);
 }
+/* The value of a walk whose frame is `mark` (emit_poly_walk_mark), its loop
+   maybe within the text: the walk is over once the value is there. is_void:
+   the caller drops the value. */
+static void emit_walked_value(int mark, int is_void, Buf *val, Buf *b) {
+  if (!mark) { buf_drain_to(val, b); return; }
+  int tv = is_void ? 0 : ++g_tmp;
+  if (is_void) buf_puts(b, "({ (void)(");
+  else buf_printf(b, "({ __auto_type _t%d = (", tv);
+  buf_puts(b, val->p ? val->p : "0");
+  buf_printf(b, "); sp_poly_recur_pop(_t%d); ", mark);
+  if (is_void) buf_puts(b, "0; })"); else buf_printf(b, "_t%d; })", tv);
+  free(val->p);
+  memset(val, 0, sizeof *val);
+}
 /* The re-entry of a block call `id` on the box `recv` (C text) as the Array
    _t<ta> that `conv` makes of it. The Array is written after the call is
    emitted: only then is it known whether the loop walks an endless Range,
-   and with one that does not `conv` raises for it. */
+   and with one that does not `conv` raises for it. is_void: the caller drops
+   the value. */
 static void emit_open_redispatch(Compiler *c, int id, int recv, const char *box, const char *conv,
-                                 const char *name, int ta, int typed_face, Buf *b) {
+                                 const char *name, int ta, int typed_face, int is_void, Buf *b) {
   int tw = ++g_tmp, tk = ++g_tmp;
   Buf inner = {0}, val = {0};
   Buf *sv_pre = g_pre;
   __typeof__(g_open_walk) sv = g_open_walk;
+  /* a Hash takes no new key while a block that may store one runs, and the
+     windows follow the entries it deletes */
+  int block = nt_ref(c->nt, id, "block"), body = nt_ref(c->nt, block, "body");
+  int live = body >= 0 && subtree_may_change_object(c, body);
   g_open_walk.recv = recv; g_open_walk.box = tw; g_open_walk.arr = ta; g_open_walk.at = tk; g_open_walk.used = 0;
+  g_open_walk.live = live;
   g_pre = &inner;
   if (typed_face) {
     view_bind_temp(recv, ta);
@@ -5913,19 +5936,24 @@ static void emit_open_redispatch(Compiler *c, int id, int recv, const char *box,
   }
   else emit_redispatch_poly_array(c, id, recv, ta, &val);
   g_pre = sv_pre;
-  int used = g_open_walk.used;
+  int used = g_open_walk.used, mark = 0;
   g_open_walk = sv;
   emit_indent(g_pre, g_indent);
-  if (used) {
+  if (used || live) {
     emit_root_rbval(g_pre, tw, box, "\n");
+    if (live) mark = emit_poly_walk_mark(c, block, tw);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_int _t%d = sp_poly_range_endless(_t%d) ? 0 : -1;\n", tk, tw);
+  }
+  if (used) {
+    if (live) buf_printf(g_pre, "sp_int _t%d = sp_poly_hash_walk_at(_t%d, _t%d);\n", tk, tw, mark);
+    else buf_printf(g_pre, "sp_int _t%d = sp_poly_range_endless(_t%d) ? 0 : -1;\n", tk, tw);
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "_t%d >= 0 ? sp_PolyArray_new() : %s(_t%d, \"%s\")", tk, conv, tw, name);
   }
+  else if (live) emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "%s(_t%d, \"%s\")", conv, tw, name);
   else emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "%s(%s, \"%s\")", conv, box, name);
   buf_drain_to(&inner, g_pre);
-  buf_drain_to(&val, b);
+  emit_walked_value(mark, is_void, &val, b);
 }
 
 /* Emit a pointer-array receiver with optional `sp_nil_recv_named` guard. */
@@ -6274,6 +6302,8 @@ static int emit_poly_array_filter(Compiler *c, int id, Buf *b, const NodeTable *
     buf_printf(g_pre, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, tbox);
   }
   PolyWalkRegion region = emit_poly_walk_open(c, recv, g_pre, g_indent);
+  /* (find_all is each's own walk; select and reject go through a copy of the Hash) */
+  int mark = pf_fa ? emit_poly_walk_mark(c, fblock, tbox) : 0;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (_t%d.tag != SP_TAG_NIL ? sp_poly_arr_len_ex(_t%d) : _t%d->len); _t%d++) {\n",
              ti, ti, twalk, twalk, trecv, ti);
@@ -6310,6 +6340,7 @@ static int emit_poly_array_filter(Compiler *c, int id, Buf *b, const NodeTable *
              keep_truthy ? "" : "!", cb.p ? cb.p : "0", tres, es);
   free(cb.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (mark) emit_hash_iter_pop(mark, g_pre, g_indent);
   emit_poly_walk_close(c, &region, twalk, g_pre, g_indent);
   if (pf_sel || pf_rej) buf_printf(b, "sp_poly_kept_result(_t%d, _t%d)", tbox, tres);
   else buf_printf(b, "_t%d", tres);
@@ -6506,7 +6537,7 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     Buf rb = expr_buf(c, recv);
     emit_poly_iter_recv_reject(c, id, name, &rb, g_pre, g_indent);   /* before the conversion through to_a */
     if (blk >= 0) {
-      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_arr_recv", name, ta, 0, b);
+      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_arr_recv", name, ta, 0, 0, b);
       free(rb.p);
       return 1;
     }
@@ -6565,12 +6596,24 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     }
     if (blk >= 0 && (is_each_window(name) || sp_streq(name, "sort_by"))) {
       Buf vb = {0};
-      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_enum_recv_arr", name, ta, 1, &vb);
+      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_enum_recv_arr", name, ta, 1, ret_recv, &vb);
       free(rb.p);
       if (ret_recv) buf_printf(b, "({ (void)(%s); _t%d; })", vb.p ? vb.p : "0", tbox);
       else buf_puts(b, vb.p ? vb.p : "0");
       free(vb.p);
       return 1;
+    }
+    int bbody = blk >= 0 ? nt_ref(nt, blk, "body") : -1, mark = 0;
+    if (bbody >= 0 && subtree_may_change_object(c, bbody)) {
+      int tw = tbox;
+      if (!tw) {
+        tw = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        emit_root_rbval(g_pre, tw, rb.p, "\n");
+        free(rb.p); memset(&rb, 0, sizeof rb);
+        buf_printf(&rb, "_t%d", tw);
+      }
+      mark = emit_poly_walk_mark(c, blk, tw);
     }
     emit_indent(g_pre, g_indent);
     if (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
@@ -6582,13 +6625,15 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     view_bind_temp(recv, ta);
     int fv = view_push_typed_face(c, recv, TY_POLY_ARRAY, 0);
     int sv_rd = g_poly_redispatch_id; g_poly_redispatch_id = id;
+    Buf vb = {0};
+    emit_call(c, id, &vb);
     if (ret_recv) {
-      Buf vb = {0};
-      emit_call(c, id, &vb);
-      buf_printf(b, "({ (void)(%s); _t%d; })", vb.p ? vb.p : "0", tbox);
-      free(vb.p);
+      Buf dv = {0};
+      emit_walked_value(mark, 1, &vb, &dv);
+      buf_printf(b, "({ (void)(%s); _t%d; })", dv.p ? dv.p : "0", tbox);
+      free(dv.p);
     }
-    else emit_call(c, id, b);
+    else emit_walked_value(mark, 0, &vb, b);
     g_poly_redispatch_id = sv_rd;
     view_pop(c, fv);
     view_unbind(g_argov.n - 1);
