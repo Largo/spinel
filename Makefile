@@ -1150,7 +1150,7 @@ tsan-archive: $(SP_RT_MT_TSAN_LIB)
 # instrumented -O1 compile of a test took three times as long, and the
 # precompiled header saved nothing of it. COPT's defines are kept and its
 # -O and -g replaced. Not built by default and not a gate leg: the pass
-# compiles every program once and runs it twice.
+# compiles every program once and runs it three times.
 RT_SAN_DIR = build/rt-san
 # -fsanitize-recover=address: a run goes on past a report (halt_on_error=0
 # in the script), so one report does not hide the ones after it
@@ -1182,18 +1182,37 @@ RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
 $(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
 -include $(RT_DEPS)
 
+# what tools/rt_san_check.sh reads: the paths and flags of this build
+RT_SAN_ENV = RT_SAN_SPINEL="$(CURDIR)/$(SPINEL)" RT_SAN_TIMEOUT_BIN="$(CURDIR)/$(SPINEL_TIMEOUT)" \
+	  RT_SAN_LIB="$(SP_RT_SAN_LIB)" RT_SAN_MT_LIB="$(SP_RT_MT_SAN_LIB)" \
+	  RT_SAN_PKG_OBJS="$(RT_SAN_PKG_OBJS)" RT_SAN_PKG_MT_OBJS="$(RT_SAN_PKG_MT_OBJS)" \
+	  RT_SAN_CC="$(CC)" RT_SAN_CFLAGS="$(RT_SAN_CFLAGS)" RT_SAN_MT_DEF="$(MT_DEF)" \
+	  RT_SAN_LDFLAGS="$(LDFLAGS) $(GC_FLAGS)"
 # The programs `make test` leaves out on this host and in this mode (the
 # complement of its TESTS and PKG_TESTS, a short list) go to the script by
 # name, so it runs the same selection and says what it skipped.
 .PHONY: rt-san-check
 rt-san-check: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $(RT_SAN_PKG_OBJS) $(RT_SAN_PKG_MT_OBJS)
-	@RT_SAN_SPINEL="$(CURDIR)/$(SPINEL)" RT_SAN_TIMEOUT_BIN="$(CURDIR)/$(SPINEL_TIMEOUT)" \
-	  RT_SAN_LIB="$(SP_RT_SAN_LIB)" RT_SAN_MT_LIB="$(SP_RT_MT_SAN_LIB)" \
-	  RT_SAN_PKG_OBJS="$(RT_SAN_PKG_OBJS)" RT_SAN_PKG_MT_OBJS="$(RT_SAN_PKG_MT_OBJS)" \
-	  RT_SAN_CC="$(CC)" RT_SAN_CFLAGS="$(RT_SAN_CFLAGS)" RT_SAN_MT_DEF="$(MT_DEF)" \
-	  RT_SAN_LDFLAGS="$(LDFLAGS) $(GC_FLAGS)" \
+	@$(RT_SAN_ENV) \
 	  RT_SAN_SKIP="$(filter-out $(TESTS) $(PKG_TESTS),$(wildcard test/*.rb packages/*/test/*.rb))" \
 	  tools/rt_san_check.sh $(RT_SAN_FILES)
+
+# The check of the check: a host in C that writes one byte past a small
+# object and reads one the roots lost. rt-san-check's two runs on the slab
+# must not see either (the slab's slots are memory the sanitizer does not
+# watch: the reason for the third run), and the run with the slab off must
+# report both.
+.PHONY: rt-san-slab-test
+rt-san-slab-test: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $(RT_SAN_PKG_OBJS) $(RT_SAN_PKG_MT_OBJS)
+	@ok=1; \
+	out=$$($(RT_SAN_ENV) RT_SAN_RUNS="d g2" tools/rt_san_check.sh test/rt-san/past_end.c 2>&1); rc=$$?; \
+	if [ $$rc -ne 0 ]; then echo "rt-san-slab-test: FAIL (a run on the slab reported, exit $$rc: the host no longer shows what the slab hides)"; echo "$$out" | head -5; ok=0; fi; \
+	out=$$($(RT_SAN_ENV) tools/rt_san_check.sh test/rt-san/past_end.c 2>&1); rc=$$?; \
+	for kind in heap-buffer-overflow heap-use-after-free; do \
+	  if [ $$rc -ne 1 ] || ! echo "$$out" | grep "$$kind in main" | grep -q 'SPINEL_GC_SLAB=0 SPINEL_GC_STRESS=1'; then \
+	    echo "rt-san-slab-test: FAIL (no $$kind from the run with the slab off, exit $$rc)"; echo "$$out" | head -5; ok=0; fi; \
+	done; \
+	if [ $$ok -eq 1 ]; then echo "rt-san-slab-test: pass"; else exit 1; fi
 
 # tools/opseq_probe.rb with its `asan` mode: the generated histories of an
 # Array, a Hash or a String on the runtime rt-san-check builds, the slab
