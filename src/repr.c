@@ -396,6 +396,8 @@ static int node_is_oint_call_builtin(Compiler *c, const NodeTable *nt, int node,
   if (sp_streq(nm, "instance_variable_set") && an == 2 && r >= 0)
     return av && (nt_kind(nt, av[1]) == NK_NilNode || node_has_oint_form_ctx(c, av[1], ctx));
   if (ctx.sn_skip == node && rt == TY_POLY && an_poly_dispatch_nullable(c, node, nm)) return 1;
+  /* (a String's byte search in that guard is the String's own row, which answers the oint) */
+  if (ctx.sn_skip == node && rt == TY_POLY && an >= 1 && (sp_streq(nm, "byteindex") || sp_streq(nm, "byterindex"))) return 1;
   if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt)) ||
        (rt == TY_EXCEPTION && exc_attr_written((Compiler *)c, nm, an))) && ctx.sn_skip != node) {
     if (nullable_int_value_for(c, node, ctx.pd_skip == node ? node : -1)) return 1;
