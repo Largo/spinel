@@ -4828,8 +4828,8 @@ static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *a
   const sp_Range *g = r.v.p;
   const sp_int turns = *cls == 'A' ? ((const sp_PolyArray *)r.v.p)->len : *cls == 'R' ? g->last / 2 - g->first / 2
                        : argc ? 100 : r.v.i;
-  const FxCode *k = PM_NODE_TYPE_P(blk->node, PM_BLOCK_NODE) && ((const pm_block_node_t *)blk->node)->body
-                  ? fx_side(((const pm_block_node_t *)blk->node)->body)->bc.code : NULL;
+  const pm_node_t *body = PM_NODE_TYPE_P(blk->node, PM_BLOCK_NODE) ? ((const pm_block_node_t *)blk->node)->body : NULL;
+  const FxCode *k = body && PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE) ? fx_side(body)->bc.code : NULL;   /* (one with a rescue has another record) */
   if (turns < (k && k->hot >= fx_jit_after ? 2 : fx_jit_after)) return 0;
   const int kind = j_loop_kind(cls, name, argc);
   if (kind < 0 || !fx_frame_live(blk) || !(k = j_block_code(blk->node, blk->home, JK_REGS | (JL_ONE(kind) ? JK_PAIR : 0)))) return 0;
