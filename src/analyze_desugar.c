@@ -79038,8 +79038,9 @@ static int pdl_needs_callee(const NodeTable *nt, int node) {
     if (pdl_needs_callee(nt, child)) return 1;
   return 0;
 }
-/* Does a default read a local an earlier default writes, one no parameter binds (`def n(a = (y = 10), b = y)`)?
-   Each default spelled at the call site declares its own locals, so b read nil there. */
+/* Does a default read what an earlier default writes: a local (`def n(a = (y = 10), b = y)`), a parameter before it
+   (`def n(a, b = (a += 1), c = a)`) or the parameter that has that default (`c = b`)? Each default spelled at the call
+   site declares its own locals, so a later one read nil there, or the marker of an omitted argument. */
 static int pdl_reads_earlier_default_local(const NodeTable *nt, const int *ps, int np) {
   const char *names[64]; int nn = 0;
   for (int i = 0; i < np; i++) {
@@ -79050,15 +79051,9 @@ static int pdl_reads_earlier_default_local(const NodeTable *nt, const int *ps, i
     if (nn && pdl_body_reads(nt, v, names, nn)) return 1;
     int n0 = nn;
     pdl_collect_writes(nt, v, names, 64, &nn);
-    if (nn == 64) return 1;   /* the list is full: a later write may be missing */
-    for (int j = n0; j < nn; ) {
-      int is_param = 0;
-      for (int q = 0; q < np && !is_param; q++) {
-        const char *pq = nt_str(nt, ps[q], "name");
-        is_param = pq && sp_streq(pq, names[j]);
-      }
-      if (is_param) names[j] = names[--nn]; else j++;
-    }
+    if (nn >= 63) return 1;   /* the list is full: a later write may be missing */
+    const char *own = nt_str(nt, ps[i], "name");
+    if (nn > n0 && own) names[nn++] = own;
   }
   return 0;
 }
