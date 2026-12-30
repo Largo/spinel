@@ -86,14 +86,17 @@ static int fx_line_at(const uint8_t *at) {
   const pm_parser_t *p = &fx_source_at(at)->parser;
   return pm_newline_list_line_column(&p->newline_list, at, p->start_line).line;
 }
-static int fx_line(const pm_node_t *n) {
+/* Where the line of n is: a call over several lines is at its name */
+static const uint8_t *fx_line_place(const pm_node_t *n) {
   const uint8_t *at = n->location.start;
   if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
     const pm_call_node_t *c = (const pm_call_node_t *)n;
     if (c->message_loc.start) at = c->message_loc.start;
   }
-  return fx_line_at(at);
+  return at;
 }
+
+static int fx_line(const pm_node_t *n) { return fx_line_at(fx_line_place(n)); }
 
 static void fx_unsupported(const pm_node_t *n, const char *what) {
   sp_raise_cls("NotImplementedError",
@@ -426,7 +429,7 @@ static void fx_frame_tag_block(FxFrame *f, const FxFrame *h, const pm_node_t *bo
 }
 
 /* The scope of a class body, or of a block in no method. A heap String. */
-static const char *fx_bt_scope(const FxTrace *t) {
+static const char *fx_bt_scope(const FxBtFrame *t) {
   /* (the name that the class statement has, which for C = A::B is C) */
   switch (t->scope) {
     case FX_TR_CLASS: return sp_sprintf("<class:%s>", t->cls);
@@ -439,7 +442,7 @@ static const char *fx_bt_scope(const FxTrace *t) {
 /* The label of a frame in a backtrace, as CRuby writes it: "A#m", "A.m",
    "block in A#m", "block (2 levels) in A#m", "<class:A>", "<module:A>",
    "singleton class" and "<main>". A heap String. */
-static const char *fx_bt_label(const FxTrace *t) {
+static const char *fx_bt_label(const FxBtFrame *t) {
   SP_GC_SAVE();
   const char *in;
   switch (t->kind) {
@@ -515,35 +518,37 @@ static int fx_bt_unstarted(const FxTrace *t) {
   return t->kind == FX_TR_TOP && !t->levels && !t->at && !t->body;
 }
 
-/* Whether a backtrace has the same text for two frames. */
-static int fx_bt_same(const FxTrace *a, const FxTrace *b) {
-  return a->at == b->at && a->body == b->body && a->kind == b->kind && a->scope == b->scope &&
-         a->singleton == b->singleton && a->levels == b->levels && a->method == b->method && a->cls == b->cls &&
-         a->bname == b->bname;
+static FxBtFrame fx_bt_frame(const FxTrace *t) {
+  const pm_node_t *n = t->at ? t->at : t->body;
+  return (FxBtFrame){ n ? fx_line_place(n) : NULL, t->method, t->cls, t->bname, t->kind, t->singleton, t->levels, t->scope };
 }
 
-/* The backtrace of the frames of s below top, the innermost first, after
-   the skip innermost ones: "file:line:in 'label'" for each, as CRuby
-   writes a frame. */
-static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
+/* Whether a backtrace has the same text for two frames. */
+static int fx_bt_same(const FxBtFrame *a, const FxBtFrame *b) {
+  return a->at == b->at && a->kind == b->kind && a->scope == b->scope && a->singleton == b->singleton &&
+         a->levels == b->levels && a->method == b->method && a->cls == b->cls && a->bname == b->bname;
+}
+
+/* The lines of the frames f, the innermost first: "file:line:in 'label'" for each, as CRuby writes a frame; at most
+   len of them (-1 for all). */
+static sp_StrArray *fx_bt_lines(const FxBtFrames *f, sp_int len) {
   SP_GC_SAVE();
+  SP_GC_ROOT(f);
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
-  struct { const FxTrace *t; const char *text; } made[4] = { { NULL, NULL } };
+  struct { const FxBtFrame *t; const char *text; } made[4] = { { NULL, NULL } };
   int next = 0;
-  for (int d = top - 1 - skip; d >= 0; d--) {
-    const FxTrace *t = &s->tr[d];
-    if (fx_bt_unstarted(t)) continue;
+  for (int d = f->depth - 1; d >= 0 && a->len != len; d--) {
+    const FxBtFrame *t = &f->tr[d];
     /* (a recursion has the same frames thousands of times: their text is copied) */
     int k = 0;
     while (k < 4 && !(made[k].t && fx_bt_same(t, made[k].t))) k++;
     if (k < 4) { fx_strs_push(a, sp_str_dup(made[k].text)); continue; }
     SP_GC_SAVE();
-    const pm_node_t *n = t->at ? t->at : t->body;
     const char *label = fx_bt_label(t);
     SP_GC_ROOT_STR(label);
-    const char *text = n ? sp_sprintf("%s:%d:in '%s'", fx_source_of(n)->path, fx_line(n), label)
-                         : sp_sprintf("%s:in '%s'", L.path, label);
+    const char *text = t->at ? sp_sprintf("%s:%d:in '%s'", fx_source_at(t->at)->path, fx_line_at(t->at), label)
+                             : sp_sprintf("%s:in '%s'", L.path, label);
     fx_strs_push(a, text);
     made[next].t = t;
     made[next].text = text;
@@ -551,6 +556,26 @@ static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
   }
   return a;
 }
+
+/* The backtrace of the frames of s below top after the skip innermost ones, at most len lines. */
+static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip, sp_int len) {
+  return fx_bt_lines((const FxBtFrames *)fx_bt_frames(s, top - skip).v.p, len);
+}
+
+/* The backtrace of e, or NULL: the lines of the frames that a landing kept are made at the first read. */
+static sp_StrArray *fx_exc_backtrace(sp_Exception *e) {
+  if (!e->backtrace && e->raise_site == &sp_raise_site_frames && e->has_bt_locs && e->bt_locs.tag == SP_TAG_OBJ &&
+      e->bt_locs.cls_id != SP_BUILTIN_POLY_ARRAY) {
+    SP_GC_ROOT(e);
+    sp_StrArray *bt = fx_bt_lines((const FxBtFrames *)e->bt_locs.v.p, -1);
+    sp_gc_wb(e);
+    e->backtrace = bt;
+  }
+  return e->backtrace;
+}
+
+/* The runtime reads the backtrace (sp_exc_backtrace), from any thread */
+static void fx_hook_exc_frames(sp_Exception *e) { FX_HOOKED(fx_exc_backtrace(e)); }
 
 /* The path and line of the innermost frame of s below top after the skip
    innermost ones, as fx_bt_build lists it: NULL when there is none. The
@@ -577,43 +602,42 @@ static int fx_bt_top_builtin(const FxFrameStack *s, int top, const char *name) {
   return 0;
 }
 
+static void fx_exc_set_locs(sp_Exception *e, sp_RbVal locs) {
+  sp_gc_wb(e);
+  e->bt_locs = locs;
+  e->has_bt_locs = 1;
+}
+
 /* At a landing (FX_TRY_LANDED): the backtrace of the frames that the
    raise unwound, read before the landing cuts them. It goes on the
    exception, when it has none yet (a raise of a caught exception keeps
    its own). The runtime raises by name with no object: fx_caught_obj
-   makes the object later and takes the trace from L.bt. e is the object
+   makes the object later and takes the trace from L.bt_locs. e is the object
    of the landed exception, or NULL for a raise by name. */
 static void fx_bt_land(sp_Exception *e, const char *cls) {
   /* a raise by name that an inner landing raised again (fx_reraise): the
      trace of that landing has the frames that are cut by now */
-  int keep = L.bt_keep && L.bt_keep == cls && !e && L.bt;
+  int keep = L.bt_keep && L.bt_keep == cls && !e && L.bt_locs.tag != SP_TAG_NIL;
   L.bt_keep = NULL;
   if (keep) return;
-  L.bt = NULL;
   L.bt_locs = sp_box_nil();
   L.bt_node = NULL;
   /* a frozen exception takes no trace, as in the code of spinel: the
      runtime raises a frozen exception that has one as a copy */
-  if (e && (e->backtrace || sp_gc_is_frozen(e))) return;
+  if (e && (e->backtrace || e->raise_site == &sp_raise_site_frames || sp_gc_is_frozen(e))) return;
   SP_GC_SAVE();
   if (e) { SP_GC_ROOT(e); }
   FxFrameStack *s = fx_fs();
-  sp_StrArray *bt = fx_bt_build(s, s->depth, 0);
-  SP_GC_ROOT(bt);
-  sp_RbVal locs = fx_bt_frames(s);
-  SP_GC_ROOT_RBVAL(locs);
+  sp_RbVal locs = fx_bt_frames(s, s->depth);
   /* the node of the innermost frame, the first line of the trace, for the
      mark of a NameError (fx_mark_note) */
   const FxTrace *t = s->depth ? &s->tr[s->depth - 1] : NULL;
   const pm_node_t *n = t ? (t->at ? t->at : t->body) : NULL;
   if (e) {
-    sp_Exception_set_backtrace(e, bt);
-    sp_gc_wb(e);
-    e->bt_locs = locs;
-    e->has_bt_locs = 1;
+    fx_exc_set_locs(e, locs);
+    e->raise_site = &sp_raise_site_frames;
     fx_mark_note(e, n);
   } else {
-    L.bt = bt;
     L.bt_locs = locs;
     L.bt_node = n;
   }
@@ -664,12 +688,6 @@ static void fx_bt_raise_end(FxFrameStack *s) {
   fx_defer_release(s);
 }
 
-static void fx_exc_set_locs(sp_Exception *e, sp_RbVal locs) {
-  sp_gc_wb(e);
-  e->bt_locs = locs;
-  e->has_bt_locs = 1;
-}
-
 /* A raise of the exception v, which has no backtrace, calls the
    set_backtrace of the program where the class has one, as CRuby does. The
    backtrace of the program, where the class has one, says whether v has
@@ -685,14 +703,14 @@ static void fx_bt_raise(sp_RbVal v) {
   const sp_sym read = fx_name_sym("backtrace");
   FxMethod *g = fx_find_method(k, read);
   if (g && g->kind == FX_M_BUILTIN) g = NULL;
-  if (!g && (e->backtrace || fx_undef_in(k, read, 0))) return;
+  if (!g && (fx_exc_backtrace(e) || fx_undef_in(k, read, 0))) return;
   SP_GC_ROOT_RBVAL(v);
   FxFrameStack *s = fx_fs();
   const FxTrace *t = s->depth ? &s->tr[s->depth - 1] : NULL;
   fx_mark_note(e, t ? (t->at ? t->at : t->body) : NULL);
-  sp_RbVal bt = sp_box_obj(fx_bt_build(s, s->depth, 0), SP_BUILTIN_STR_ARRAY);
+  sp_RbVal bt = sp_box_obj(fx_bt_build(s, s->depth, 0, -1), SP_BUILTIN_STR_ARRAY);
   SP_GC_ROOT_RBVAL(bt);
-  sp_RbVal locs = fx_bt_frames(s);
+  sp_RbVal locs = fx_bt_frames(s, s->depth);
   SP_GC_ROOT_RBVAL(locs);
   const int depth = s->depth;
   volatile int told = 0;
@@ -2472,6 +2490,8 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
       if (r.cls_id == SP_BUILTIN_THREAD && fx_is_waiter_thread(r)) return 0;
       id = sub ? -2000000 - (int)sub->inst_id : -1000100 + r.cls_id;
       break;
+    /* (the id of the class, which no value of a class above has) */
+    case SP_BUILTIN_EXCEPTION: case SP_BUILTIN_MUTEX: id = fx_class_of(r)->cls_id; break;
     default: return 0;
     }
     if (fx_nweak && fx_singleton_of(r, 0)) return 0;
@@ -2484,6 +2504,7 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
     FxMethod *m = fx_find_method(fx_lookup_class(r), sym);
     /* (a method of Object comes after the builtin ones: fx_send_v runs it when CRuby has none of the name) */
     if (m && (m->owner == L.object ? !fx_object_fallback_ok(r, sp_sym_to_s(sym)) : fx_builtin_shadows(r, m, sp_sym_to_s(sym)))) m = NULL;
+    if (!m && (id > -1000000 || r.cls_id == SP_BUILTIN_THREAD)) m = fx_direct_on_value(fx_class_of(r), r, sym);
     cc->on_class = 0;
     cc->m = m;
     cc->cls_id = id;
@@ -2531,6 +2552,7 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
     }
     return 0;
   }
+  if (m->kind == FX_M_DIRECT) return fx_direct_run(m, f, r, argc, argv, blk, 1, out);
   if (fx_vis_denied(m, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self)) return 0;
   *out = fx_invoke_b(m, r, argc, argv, blk);
   return 1;
@@ -3352,7 +3374,7 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     if (argc == 1 && (fx_is_range(argv[0]) || (argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_FLOAT_RANGE))) {
       SP_GC_ROOT_RBVAL(argv[0]);
       sp_RbVal all = locs ? fx_locations_build(f->fs, f->fs->depth, 0, -1)
-                          : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(f->fs, f->fs->depth, 0), SP_BUILTIN_STR_ARRAY));
+                          : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(f->fs, f->fs->depth, 0, -1), SP_BUILTIN_STR_ARRAY));
       SP_GC_ROOT_RBVAL(all);
       *out = fx_send(all, "[]", 1, argv);
       return 1;
@@ -3366,8 +3388,7 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     }
     if (start > f->fs->depth) { *out = sp_box_nil(); return 1; }
     if (locs) { *out = fx_locations_build(f->fs, f->fs->depth, (int)start, len); return 1; }
-    sp_StrArray *a = fx_bt_build(f->fs, f->fs->depth, (int)start);
-    if (len >= 0 && a->len > len) a->len = len;
+    sp_StrArray *a = fx_bt_build(f->fs, f->fs->depth, (int)start, len);
     *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
     return 1;
   }
@@ -5812,16 +5833,11 @@ static sp_Exception *fx_caught_obj(FxCaught *c) {
   if (c->msg && !sp_exc_msg_empty_given(c->msg) && e->msg) c->msg = e->msg;
   c->obj = e;
   /* the backtrace that the landing read (fx_bt_land) for a raise by name */
-  if (!e->backtrace && L.bt && !sp_gc_is_frozen(e)) {
-    sp_Exception_set_backtrace(e, L.bt);
-    if (L.bt_locs.tag != SP_TAG_NIL) {
-      sp_gc_wb(e);
-      e->bt_locs = L.bt_locs;
-      e->has_bt_locs = 1;
-    }
+  if (!e->backtrace && L.bt_locs.tag != SP_TAG_NIL && !sp_gc_is_frozen(e)) {
+    fx_exc_set_locs(e, L.bt_locs);
+    e->raise_site = &sp_raise_site_frames;
     fx_mark_note(e, L.bt_node);
   }
-  L.bt = NULL;
   L.bt_locs = sp_box_nil();
   L.bt_node = NULL;
   if (!e->cause) {

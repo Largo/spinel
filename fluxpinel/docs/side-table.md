@@ -174,7 +174,9 @@ when only the larger defs were dropped, and 1000 MB before that.
   a `&:sym` and a call from C. A function that finds a case it does not
   know (a wrong count of arguments, an odd argument) answers 0 before it
   changed anything, and the general path takes the call. The build with
-  `FX_FAST_VERIFY` compares the pure rows with the general path.
+  `FX_FAST_VERIFY` compares the pure rows with the general path. An
+  exception, a Mutex, a Monitor and a Thread have rows too
+  (`fx_call_on_value`), under the class id of their class.
 - **`respond_to?`.** The answers are kept by (class, name), but not for a
   class with a `respond_to_missing?`.
 

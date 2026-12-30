@@ -883,6 +883,7 @@ static void fx_array_init(void) {
   sp_obj_to_ary_fn = fx_hook_to_ary;
   sp_obj_has_to_ary_fn = fx_hook_has_to_ary;
   sp_obj_to_a_fn = fx_hook_to_a;
+  sp_exc_frames_fn = fx_hook_exc_frames;
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_class_user_to_str_fn = fx_hook_class_to_str;

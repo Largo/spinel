@@ -23,7 +23,8 @@ enum {
   FX_DW_BUILTIN = 32,  /* a builtin class or module itself */
   FX_DW_RECCLS = 64,   /* a class of Struct.new or Data.define itself */
   FX_DW_EXCCLS = 128,  /* a class of exceptions itself */
-  FX_DW_VALUE = 256    /* a value of the builtin class `on` */
+  FX_DW_VALUE = 256,   /* a value of the builtin class `on` */
+  FX_DW_EXC = 512      /* an exception */
 };
 #define FX_DW_RECORD (FX_DW_STRUCT | FX_DW_DATA)
 #define FX_DW_CLASSES (FX_DW_CLASS | FX_DW_BUILTIN)
@@ -60,7 +61,6 @@ typedef struct FxDirect {
   uint8_t flags, op;
   int8_t min, max;           /* the counts of arguments; max -1: no limit */
 } FxDirect;
-
 
 static const FxClass *fx_d_comparable(void) {
   static const FxClass *k;
@@ -215,7 +215,7 @@ static int fx_d_ivar_slot(const FxDirectCall *c, sp_sym *name) {
 }
 
 static int fx_d_ivar_get(const FxDirectCall *c, sp_RbVal *out) {
-  if (c->r.tag == SP_TAG_CLASS) {
+  if (!fx_is_fx_object(c->r)) {
     FX_D_ENTER(c);
     *out = fx_ivar_get(c->r, fx_ivar_name(c->r, c->argv[0]));
     return 1;
@@ -228,7 +228,7 @@ static int fx_d_ivar_get(const FxDirectCall *c, sp_RbVal *out) {
 }
 
 static int fx_d_ivar_defined(const FxDirectCall *c, sp_RbVal *out) {
-  if (c->r.tag == SP_TAG_CLASS) {
+  if (!fx_is_fx_object(c->r)) {
     FX_D_ENTER(c);
     *out = sp_box_bool(fx_ivar_defined(c->r, fx_ivar_name(c->r, c->argv[0])));
     return 1;
@@ -241,7 +241,7 @@ static int fx_d_ivar_defined(const FxDirectCall *c, sp_RbVal *out) {
 }
 
 static int fx_d_ivar_set(const FxDirectCall *c, sp_RbVal *out) {
-  if (c->r.tag == SP_TAG_CLASS) {
+  if (!fx_is_fx_object(c->r)) {
     FX_D_ENTER(c);
     fx_ivar_set(c->r, fx_ivar_name(c->r, c->argv[0]), c->argv[1]);
   } else {
@@ -457,6 +457,29 @@ static int fx_d_fiber_get(const FxDirectCall *c, sp_RbVal *out) {
   return 1;
 }
 
+static int fx_d_exc(const FxDirectCall *c, sp_RbVal *out) {
+  FX_D_ENTER(c);
+  return fx_exc_core(c->r, c->d->name, c->argc, c->argv, out);
+}
+
+static int fx_d_synchronize(const FxDirectCall *c, sp_RbVal *out) {
+  FX_D_ENTER(c);
+  if (!c->blk && c->d->on[0] == 'T') sp_raise_cls("ThreadError", "must be called with a block");
+  if (!c->blk) sp_raise_cls("LocalJumpError", "no block given (yield)");
+  *out = fx_synchronize((sp_mutex *)c->r.v.p, c->blk);
+  return 1;
+}
+
+/* a method that the generated table of the runtime's functions has (fx_bop_find) */
+static int fx_d_bop(const FxDirectCall *c, sp_RbVal *out) {
+  const fx_bop_fn fn = fx_bop_find(c->r, c->d->name, c->argc, c->argv);
+  if (!fn) return 0;
+  FX_D_ENTER(c);
+  *out = fn(c->r, c->argv);
+  fx_bop_mark();
+  return 1;
+}
+
 /* ---- the functions of Kernel, on self ---- */
 
 static int fx_d_block_given(const FxDirectCall *c, sp_RbVal *out) {
@@ -523,24 +546,26 @@ static int fx_d_convert(const FxDirectCall *c, sp_RbVal *out) {
 #define REC_ FX_DW_RECORD
 #define CLS_ FX_DW_CLASSES
 #define PURE_ FX_DF_PURE
+#define EXC_ FX_DW_EXC
+#define VAL_ FX_DW_VALUE
 /* The rows of one name are together: the first one whose where, on and flags fit the receiver counts. */
 static const FxDirect fx_directs[] = {
-  { "nil?", fx_d_false, NULL, ANY_, PURE_, 0, 0, 0 },
-  { "!", fx_d_false, NULL, ANY_, PURE_, 0, 0, 0 },
-  { "itself", fx_d_itself, NULL, ANY_, PURE_, 0, 0, 0 },
-  { "class", fx_d_class, NULL, ANY_, PURE_, 0, 0, 0 },
+  { "nil?", fx_d_false, NULL, ANY_ | EXC_, PURE_, 0, 0, 0 },
+  { "!", fx_d_false, NULL, ANY_ | EXC_, PURE_, 0, 0, 0 },
+  { "itself", fx_d_itself, NULL, ANY_ | EXC_, PURE_, 0, 0, 0 },
+  { "class", fx_d_class, NULL, ANY_ | EXC_, PURE_, 0, 0, 0 },
   { "frozen?", fx_d_frozen, NULL, ANY_, PURE_, 0, 0, 0 },
   { "object_id", fx_d_object_id, NULL, ANY_, PURE_, 0, 0, 0 },
   { "__id__", fx_d_object_id, NULL, ANY_, PURE_, 0, 0, 0 },
   { "hash", fx_d_hash, NULL, OBJ_ | CLS_, PURE_, 0, 0, 0 },
   { "hash", fx_d_record, NULL, REC_, 0, 0, 0, 0 },
-  { "is_a?", fx_d_is_a, NULL, ANY_, PURE_, 0, 1, 1 },
-  { "kind_of?", fx_d_is_a, NULL, ANY_, PURE_, 0, 1, 1 },
-  { "instance_of?", fx_d_is_a, NULL, ANY_, PURE_, 1, 1, 1 },
+  { "is_a?", fx_d_is_a, NULL, ANY_ | EXC_, PURE_, 0, 1, 1 },
+  { "kind_of?", fx_d_is_a, NULL, ANY_ | EXC_, PURE_, 0, 1, 1 },
+  { "instance_of?", fx_d_is_a, NULL, ANY_ | EXC_, PURE_, 1, 1, 1 },
   { "respond_to?", fx_d_respond_to, NULL, ANY_, 0, 0, 1, 2 },
-  { "tap", fx_d_tap, NULL, ANY_, FX_DF_BLOCK, 1, 0, 0 },
-  { "then", fx_d_tap, NULL, ANY_, FX_DF_BLOCK, 0, 0, 0 },
-  { "yield_self", fx_d_tap, NULL, ANY_, FX_DF_BLOCK, 0, 0, 0 },
+  { "tap", fx_d_tap, NULL, ANY_ | EXC_, FX_DF_BLOCK, 1, 0, 0 },
+  { "then", fx_d_tap, NULL, ANY_ | EXC_, FX_DF_BLOCK, 0, 0, 0 },
+  { "yield_self", fx_d_tap, NULL, ANY_ | EXC_, FX_DF_BLOCK, 0, 0, 0 },
   { "method", fx_d_method, NULL, ANY_, 0, 0, 1, 1 },
   { "public_method", fx_d_method, NULL, ANY_, 0, 1, 1, 1 },
   { "send", fx_d_send, NULL, ANY_, FX_DF_BLOCK | FX_DF_KW, 0, 1, -1 },
@@ -557,9 +582,9 @@ static const FxDirect fx_directs[] = {
   { "define_singleton_method", fx_d_singleton, NULL, OBJ_ | REC_, FX_DF_BLOCK, 0, 1, 2 },
   { "to_enum", fx_d_to_enum, NULL, ANY_, FX_DF_BLOCK, 0, 0, -1 },
   { "enum_for", fx_d_to_enum, NULL, ANY_, FX_DF_BLOCK, 0, 0, -1 },
-  { "instance_variable_get", fx_d_ivar_get, NULL, ANY_, 0, 0, 1, 1 },
-  { "instance_variable_set", fx_d_ivar_set, NULL, ANY_, 0, 0, 2, 2 },
-  { "instance_variable_defined?", fx_d_ivar_defined, NULL, ANY_, 0, 0, 1, 1 },
+  { "instance_variable_get", fx_d_ivar_get, NULL, ANY_ | EXC_, 0, 0, 1, 1 },
+  { "instance_variable_set", fx_d_ivar_set, NULL, ANY_ | EXC_, 0, 0, 2, 2 },
+  { "instance_variable_defined?", fx_d_ivar_defined, NULL, ANY_ | EXC_, 0, 0, 1, 1 },
   { "instance_variables", fx_d_object_core, NULL, ANY_, PURE_, 0, 0, 0 },
   { "remove_instance_variable", fx_d_object_core, NULL, OBJ_ | REC_, 0, 0, 1, 1 },
 
@@ -592,6 +617,7 @@ static const FxDirect fx_directs[] = {
   { "clone", fx_d_copy, NULL, OBJ_ | REC_, FX_DF_KW, 1, 0, 1 },
   { "to_s", fx_d_display, NULL, OBJ_, 0, 't', 0, 0 },
   { "to_s", fx_d_record, NULL, REC_, 0, 0, 0, 0 },
+  { "to_s", fx_d_exc, NULL, EXC_, 0, 0, 0, 0 },
   { "to_s", fx_d_name, NULL, CLS_, PURE_, 0, 0, 0 },
   { "inspect", fx_d_display, NULL, OBJ_, 0, 'i', 0, 0 },
   { "inspect", fx_d_record, NULL, REC_, 0, 0, 0, 0 },
@@ -600,6 +626,7 @@ static const FxDirect fx_directs[] = {
   { "[]", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 1, 1 },
   { "[]", fx_d_fiber_get, "Fiber", FX_DW_BUILTIN, 0, 0, 1, 1 },
   { "[]=", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 2, 2 },
+  { "[]=", fx_d_bop, "Thread", VAL_, 0, 0, 2, 2 },
   { "to_a", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 0, 0 },
   { "values", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 0, 0 },
   { "size", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 0, 0 },
@@ -633,6 +660,27 @@ static const FxDirect fx_directs[] = {
   { "class_variable_get", fx_d_reflect, NULL, CLS_, 0, 0, 1, 1 },
   { "class_variable_defined?", fx_d_reflect, NULL, CLS_, 0, 0, 1, 1 },
 
+  { "message", fx_d_exc, NULL, EXC_, 0, 0, 0, 0 },
+  { "backtrace", fx_d_exc, NULL, EXC_, 0, 0, 0, 0 },
+  { "backtrace_locations", fx_d_exc, NULL, EXC_, 0, 0, 0, 0 },
+  { "synchronize", fx_d_synchronize, "Thread::Mutex", VAL_, FX_DF_BLOCK, 0, 0, 0 },
+  { "synchronize", fx_d_synchronize, "Monitor", VAL_, FX_DF_BLOCK, 0, 0, 0 },
+  { "mon_synchronize", fx_d_synchronize, "Monitor", VAL_, FX_DF_BLOCK, 0, 0, 0 },
+  { "lock", fx_d_bop, "Thread::Mutex", VAL_, 0, 0, 0, 0 },
+  { "unlock", fx_d_bop, "Thread::Mutex", VAL_, 0, 0, 0, 0 },
+  { "try_lock", fx_d_bop, "Thread::Mutex", VAL_, 0, 0, 0, 0 },
+  { "locked?", fx_d_bop, "Thread::Mutex", VAL_, 0, 0, 0, 0 },
+  { "owned?", fx_d_bop, "Thread::Mutex", VAL_, 0, 0, 0, 0 },
+  { "enter", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "exit", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "try_enter", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "mon_enter", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "mon_exit", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "mon_try_enter", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "mon_locked?", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "mon_owned?", fx_d_bop, "Monitor", VAL_, 0, 0, 0, 0 },
+  { "key?", fx_d_bop, "Thread", VAL_, 0, 0, 1, 1 },
+
   { "block_given?", fx_d_block_given, NULL, FX_DW_SELF, FX_DF_PRIVATE | FX_DF_FRAME, 0, 0, 0 },
   { "__method__", fx_d_method_name, NULL, FX_DW_SELF, FX_DF_PRIVATE | FX_DF_FRAME, 0, 0, 0 },
   { "caller_locations", fx_d_kernel_frame, NULL, FX_DW_SELF, FX_DF_PRIVATE | FX_DF_FRAME, 0, 0, 2 },
@@ -656,6 +704,8 @@ static const FxDirect fx_directs[] = {
 #undef REC_
 #undef CLS_
 #undef PURE_
+#undef EXC_
+#undef VAL_
 #define FX_NDIRECTS ((int)(sizeof fx_directs / sizeof *fx_directs))
 
 /* ---- the lookup ---- */
@@ -669,7 +719,6 @@ static struct {
   uint8_t at[512];
 } fx_dt;
 _Static_assert(FX_NDIRECTS < 256, "a row has an index of a byte");
-
 
 static SP_NOINLINE void fx_direct_init(void) {
   if (!fx_ops.ready) fx_ops_init();
@@ -727,6 +776,11 @@ static FxMethod *fx_direct_on_object(FxClass *k, sp_sym s, int bare) {
   return where ? fx_direct_find(where, k, s, bare) : NULL;
 }
 
+/* The same for the value r of the class k that is no object of the program. */
+static FxMethod *fx_direct_on_value(const FxClass *k, sp_RbVal r, sp_sym s) {
+  return fx_undef_hides(r, s) ? NULL : fx_direct_find(fx_is_exc(r) ? FX_DW_EXC : FX_DW_VALUE, k, s, 0);
+}
+
 /* The same for the class or module k itself, the value r, which has no singleton method of the name. */
 static FxMethod *fx_direct_on_class(FxClass *k, sp_RbVal r, sp_sym s, int bare) {
   if (k->singleton || (bare && k->cls_id < FX_CLS_BASE)) return NULL;
@@ -740,10 +794,10 @@ static FxMethod *fx_direct_on_class(FxClass *k, sp_RbVal r, sp_sym s, int bare) 
   return m;
 }
 
-/* Runs the row that m stands for. Answers 0 when the chain has to take the call. */
 #ifdef FX_FAST_VERIFY
 static void fx_direct_check(const FxDirect *d, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal out);
 #endif
+/* Runs the row that m stands for. Answers 0 when the chain has to take the call. */
 static int fx_direct_run(const FxMethod *m, FxFrame *f, sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, int named,
                          sp_RbVal *out) {
   const FxDirect *d = (const FxDirect *)m->cfn;

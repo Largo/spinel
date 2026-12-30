@@ -784,7 +784,7 @@ static sp_RbVal fx_fork(const FxBlock *blk) {
     sp_at_exit_errinfo = sp_exc_ending_obj(cls, c.msg, e, sp_pending_cause);
     sp_pending_cause = NULL;
     L.ctl = FX_CTL_NONE;
-    fx_child_exit(st, sig, report, c.msg, e->backtrace);
+    fx_child_exit(st, sig, report, c.msg, fx_exc_backtrace(e));
   }
   L.ctl = FX_CTL_NONE;
   fx_child_exit(st, sig, NULL, NULL, NULL);

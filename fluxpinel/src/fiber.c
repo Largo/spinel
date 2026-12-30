@@ -129,7 +129,7 @@ static sp_RbVal fx_thread_backtrace(sp_RbVal r, int locs, int argc, sp_RbVal *ar
   }
   sp_RbVal all = !fs ? sp_box_poly_array(sp_PolyArray_new())
                  : locs ? fx_locations_build(fs, fs->depth, 0, -1)
-                        : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(fs, fs->depth, 0), SP_BUILTIN_STR_ARRAY));
+                        : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(fs, fs->depth, 0, -1), SP_BUILTIN_STR_ARRAY));
   if (argc == 0) return all;
   SP_GC_ROOT_RBVAL(all);
   sp_RbVal av[2] = { argv[0], argc == 2 ? argv[1] : sp_box_nil() };

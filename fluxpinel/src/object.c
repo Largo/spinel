@@ -1743,6 +1743,13 @@ static FxClass *fx_class_of(sp_RbVal v) {
   if (sub) return fx_class_by_id(sub->inst_id);
   int ksub = fx_kernel_bsub(v);
   if (ksub >= 0) return fx_class_by_id(ksub);
+  /* An exception has the id of a builtin class, or the string that its class of the program had as its name. The
+     names that a class had stay with it (old_names), so an answer stays right. */
+  const sp_Exception *e = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION ? (const sp_Exception *)v.v.p : NULL;
+  static struct { const char *name; int id; FxClass *k; } excs[64];
+  const size_t at = e ? (e->cls_id ? (unsigned)e->cls_id : (uintptr_t)e->cls_name >> 4) & 63 : 0;
+  if (e && excs[at].k && (e->cls_id ? excs[at].id == e->cls_id : !excs[at].id && excs[at].name == e->cls_name))
+    return excs[at].k;
   FxClass **kept = fx_class_kept(v);
   if (kept && *kept) return *kept;
   const char *name = sp_poly_class_name(v);
@@ -1756,6 +1763,11 @@ static FxClass *fx_class_of(sp_RbVal v) {
     const char *own = v.v.p ? ((const sp_Exception *)v.v.p)->cls_name : NULL;
     c = fx_class_named_any(own ? own : name);
     FX_ANCESTRY_UNLOCK();
+  }
+  if (e && c && (e->cls_id || e->cls_name == c->name)) {
+    excs[at].name = e->cls_name;
+    excs[at].id = e->cls_id;
+    excs[at].k = c;
   }
   return c ? c : L.object;
 }
@@ -4882,7 +4894,6 @@ static void fx_hook_mark(void) {
   if (fx_lp.from) sp_gc_mark(fx_lp.from);
   if (fx_lp.seen) sp_gc_mark(fx_lp.seen);
   for (int i = 0; i < L.nprocs; i++) sp_gc_mark(L.procs[i]);
-  if (L.bt) sp_gc_mark(L.bt);
   fx_feats_mark();
   sp_mark_rbval(L.bt_locs);
   sp_mark_rbval(L.tp_self);
