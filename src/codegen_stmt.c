@@ -2797,7 +2797,12 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     const char *fn = sp_streq(op, "&") ? "intersect" : (sp_streq(op, "|") ? "union" : "difference");
     size_t pre_mark = g_pre ? g_pre->len : 0;
     Buf rb; memset(&rb, 0, sizeof rb);
-    if (vt == TY_UNKNOWN) buf_puts(&rb, "NULL");
+    /* An rhs with no kind of its own is an empty `[]` or a bare `Array.new`:
+       the slot lends it its kind. It is not passed as NULL, which is nil to
+       the helper: sp_*Array_difference raises the TypeError of `a - nil`. */
+    if (vt == TY_UNKNOWN) {
+      if (!emit_empty_literal_as(c, v, t, &rb)) { free(rb.p); return 0; }
+    }
     else if (conv) { buf_printf(&rb, "%s(", conv); emit_expr(c, v, &rb); buf_puts(&rb, ")"); }
     else emit_expr(c, v, &rb);
     char tn[32];
