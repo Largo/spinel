@@ -9158,6 +9158,12 @@ const char *sp_int_codepoint_to_str(sp_int n) {
    does; `"".b << 231` is [231], not the UTF-8 [195, 167] (#5538). */
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n) {
   if (recv && sp_str_is_binary(recv)) {
+    /* (one in an encoding past the two takes the character that has the
+       number there: "\u3042" for 0x3042 in UTF-16, for 0x82a0 in Shift_JIS) */
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_enc_tag(recv)) {
+      const char *r = sp_enc_ops_p->chr(n, sp_str_encoding_mode_of(recv));
+      if (r) return r;
+    }
     if (n < 0 || n > 255) sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)n));
     return sp_bin_char((unsigned char)n);
   }

@@ -475,14 +475,19 @@ static void interp_emit_cap(Buf *b, const InterpPlan *pl) {
       buf_printf(b, " + _l%d", pl->wp[k].tmp);
 }
 
-static int interp_emit_parts(Buf *b, const InterpPlan *pl, const InterpPlan *tail, int rid, int wpid) {
+/* headless: the parts are joined in bytes that are no String yet, a stack
+   buffer or the middle of the result's */
+static int interp_emit_parts(Buf *b, const InterpPlan *pl, const InterpPlan *tail, int rid, int wpid, int headless) {
   const WPart *wp = pl->wp;
   int nwp = pl->nwp;
   Buf lits = pl->lits;
 
   /* The result's encoding, part by part as CRuby picks it: the first part's,
      taken over by a later part's high bytes (sp_str_enc_step). Only a String
-     part can be binary; without one the result is UTF-8. */
+     part can be binary; without one the result is UTF-8. The step reads the
+     name of an encoding past UTF-8 and BINARY in the Strings' headers, and
+     sp_str_enc_step_ri is the one for bytes that have none. */
+  const char *step = headless ? "sp_str_enc_step_ri" : "sp_str_enc_step_i";
   int eid = -1;
   for (int k = 0; k < nwp && eid < 0; k++)
     if (wp[k].kind == WK_DYN || wp[k].kind == WK_COMPLETED || wp[k].kind == WK_REPEAT || wp[k].kind == WK_SEGMENT)
@@ -500,14 +505,14 @@ static int interp_emit_parts(Buf *b, const InterpPlan *pl, const InterpPlan *tai
   if (eid >= 0) buf_printf(b, "int _e%d = %d; ", eid, lead_lit || pl->single_expression ? 0 : -1);
   for (int k = 0; k < nwp; k++) {
     if (eid >= 0 && wp[k].kind == WK_LIT && wp[k].lit_len > 0 && !(lead_lit && k == lead))
-      buf_printf(b, "_e%d = sp_str_enc_step_i(_e%d, _t%d, (size_t)(_t%d - _t%d), \"%.*s\", %ld, 0); ",
-                 eid, eid, rid, wpid, rid, wp[k].lit_esc_len, (lits.p ? lits.p : "") + wp[k].lit_off,
+      buf_printf(b, "_e%d = %s(_e%d, _t%d, (size_t)(_t%d - _t%d), \"%.*s\", %ld, 0); ",
+                 eid, step, eid, rid, wpid, rid, wp[k].lit_esc_len, (lits.p ? lits.p : "") + wp[k].lit_off,
                  wp[k].lit_len);
     else if (eid >= 0 && (wp[k].kind == WK_DYN || wp[k].kind == WK_COMPLETED || wp[k].kind == WK_REPEAT)) {
       if (wp[k].neutral >= 0) buf_printf(b, "if (!_t%d) ", wp[k].neutral);
       int t = wp[k].tmp;
-      buf_printf(b, "_e%d = sp_str_enc_step_i(_e%d, _t%d, (size_t)(_t%d - _t%d), _t%d, ",
-                 eid, eid, rid, wpid, rid, t);
+      buf_printf(b, "_e%d = %s(_e%d, _t%d, (size_t)(_t%d - _t%d), _t%d, ",
+                 eid, wp[k].kind == WK_COMPLETED ? "sp_str_enc_step_ri" : step, eid, rid, wpid, rid, t);
       if (wp[k].kind == WK_REPEAT) buf_printf(b, "_l%d ? _u%d : 0, ", t, t);
       else buf_printf(b, "_l%d, ", t);
       if (wp[k].kind == WK_COMPLETED) buf_printf(b, "_bin%d); ", wp[k].tmp);
@@ -535,8 +540,8 @@ static int interp_emit_parts(Buf *b, const InterpPlan *pl, const InterpPlan *tai
       case WK_SEGMENT: {
         int segment = ++g_tmp;
         buf_printf(b, "char *_t%d = _t%d; ", segment, wpid);
-        int enc = interp_emit_parts(b, tail, NULL, segment, wpid);
-        buf_printf(b, "_e%d = sp_str_enc_step_i(_e%d, _t%d, (size_t)(_t%d - _t%d), _t%d, (size_t)(_t%d - _t%d), ",
+        int enc = interp_emit_parts(b, tail, NULL, segment, wpid, 1);
+        buf_printf(b, "_e%d = sp_str_enc_step_ri(_e%d, _t%d, (size_t)(_t%d - _t%d), _t%d, (size_t)(_t%d - _t%d), ",
                    eid, eid, rid, segment, rid, segment, wpid, segment);
         if (enc < 0) buf_puts(b, "0); ");
         else buf_printf(b, "_e%d == 1); ", enc);
@@ -568,7 +573,7 @@ static int interp_emit_completed(Compiler *c, int id, Buf *b) {
              start, start, start, start);
   buf_printf(b, "_t%d = _heap%d ? _heap%d : _small%d; ", start, start, start, start);
   buf_printf(b, "char *_t%d = _t%d; ", cursor, start);
-  int encoding = interp_emit_parts(b, &segment, NULL, start, cursor);
+  int encoding = interp_emit_parts(b, &segment, NULL, start, cursor, 1);
   buf_printf(b, "_l%d = (size_t)(_t%d - _t%d); _bin%d = ",
              start, cursor, start, start);
   if (encoding >= 0) buf_printf(b, "_e%d == 1; ", encoding);
@@ -673,19 +678,27 @@ void emit_interp(Compiler *c, int id, Buf *b) {
   buf_puts(b, "; ");
   buf_printf(b, "char *_t%d = sp_str_alloc_raw(_cap%d + 1); ", rid, rid);
   buf_printf(b, "char *_t%d = _t%d; ", wpid, rid);
-  int eid = interp_emit_parts(b, &pl, tail_id >= 0 ? &tail : NULL, rid, wpid);
+  int eid = interp_emit_parts(b, &pl, tail_id >= 0 ? &tail : NULL, rid, wpid, 0);
   buf_printf(b, "*_t%d = 0; sp_str_set_len(_t%d, (size_t)(_t%d - _t%d)); ", wpid, rid, wpid, rid);
   if (eid >= 0) {
     /* a BINARY result keeps the encoding name its parts' rule picks
-       (sp_str_cat_tagn: bytes in an encoding past the two) */
+       (sp_str_cat_tagn: bytes in an encoding past the two). It takes the
+       length of the parts for that of all Strings joined, which a repeated
+       one and a completed segment are not (sp_str_cat_tagp). */
     int nd = 0;
+    const char *tagger = "sp_str_cat_tagn";
+    for (int s = 0; s < 2; s++) {
+      const InterpPlan *q = s ? &tail : &pl;
+      for (int k = 0; (!s || tail_id >= 0) && k < q->nwp; k++)
+        if (q->wp[k].kind == WK_COMPLETED || q->wp[k].kind == WK_REPEAT) tagger = "sp_str_cat_tagp";
+    }
     buf_printf(b, "if (_e%d == 1) { sp_str_mark_binary(_t%d); ", eid, rid);
     for (int s = 0; s < 2; s++) {
       const InterpPlan *q = s ? &tail : &pl;
       for (int k = 0; (!s || tail_id >= 0) && k < q->nwp; k++)
-        if (q->wp[k].kind == WK_DYN) {
+        if (q->wp[k].kind == WK_DYN || q->wp[k].kind == WK_REPEAT) {
           if (nd++) buf_puts(b, ", ");
-          else buf_printf(b, "sp_str_cat_tagn(_t%d, (const char *const[]){ ", rid);
+          else buf_printf(b, "%s(_t%d, (const char *const[]){ ", tagger, rid);
           buf_printf(b, "_t%d", q->wp[k].tmp);
         }
     }

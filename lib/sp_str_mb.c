@@ -25,11 +25,11 @@
 const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *val, int range_form);  /* lib/sp_cold.c */
 
 /* Whether the characters of s are not its bytes: a multibyte encoding, and
-   not only ASCII in one that has it. */
+   not only ASCII in one that has it (an empty String has none that are not). */
 int sp_str_mb_p(const char *s) {
   if (!s || !sp_str_is_binary(s)) return 0;
   unsigned tag = sp_str_enc_tag(s);
-  return tag && sp_enc_ops_p->multibyte(tag) && !sp_str_ascii_only(s);
+  return tag && sp_enc_ops_p->multibyte(tag) && sp_str_byte_len(s) && !sp_str_ascii_only(s);
 }
 /* (ASCII with a name reads as text, so that it meets an image as one) */
 static const char *sp_mb_in(const char *s) {
