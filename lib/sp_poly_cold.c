@@ -11364,9 +11364,14 @@ sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m) {
 }
 
 /* The length and the element i of a boxed Array as they are now, which an
-   Enumerator over it reads as it is walked (sp_enum_ary_new) */
-sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_length(a) : sp_poly_arr_len(a); }
+   Enumerator over it reads as it is walked (sp_enum_ary_new); the
+   interpreter makes one over a bounded Integer Range this way too */
+sp_int sp_enum_ary_len(sp_RbVal a) {
+  if (a.cls_id == SP_BUILTIN_RANGE) return sp_range_count(*(const sp_Range *)a.v.p);
+  return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_length(a) : sp_poly_arr_len(a);
+}
 sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) {
+  if (a.cls_id == SP_BUILTIN_RANGE) return sp_box_int(((const sp_Range *)a.v.p)->first + i);
   return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_each_elem(a, i) : sp_poly_arr_get(sp_arr_res(a), i);
 }
 /* Is pair still the Hash h's entry i: its key and its value, each the same by its box */
@@ -18636,14 +18641,20 @@ static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items,
 
 int sp_frange_enum_p(const sp_Enumerator *e);
 static void sp_srange_each_gen(sp_Fiber *f);
+/* (a copy for the runtime, also of one that #next has started: sp_Enumerator_clone raises for that) */
+static sp_Enumerator *sp_enum_copy_unfrozen(sp_Enumerator *e) {
+  sp_Enumerator *d = sp_Enumerator_dup(e);
+  d->frozen = FALSE;
+  return d;
+}
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
   /* a Float Range's (sp_frange_enum_named): the same walk under the name */
   if (sp_frange_enum_p(e)) return sp_frange_enum_named(e->source, m);
   /* ...and a bounded String Range's (sp_srange_each) */
   if (e && e->gen == sp_srange_each_gen) return sp_srange_enum_named(e->source, m);
   if (!e || e->gen || e->fib || e->live || (e->str_tail && !sp_enum_str(e)->has_ary) || e->walk_buf || e->is_product || e->is_bsearch) return e;
-  sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
-  n->meth = m; n->cursor = 0; n->peeked = FALSE;
+  sp_Enumerator *n = sp_Enumerator_rewind(sp_enum_copy_unfrozen(e));
+  n->meth = m;
   return n;
 }
 static int sp_enum_bang_name(const char *m) {
@@ -18908,6 +18919,14 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p) {
     sp_Range *r = (sp_Range *)arr.v.p;
     if (r->noend && !r->fe) return sp_range_rev_noend_enum(arr);
+    /* (up to Float::INFINITY, CRuby lists the elements first) */
+    if (r->fe && (r->nobeg || r->fend == HUGE_VAL)) {
+      sp_Enumerator *e = r->nobeg ? sp_enum_raise_lazy("TypeError", "can't iterate from NilClass")
+                                  : sp_enum_raise_lazy("RangeError", "cannot convert endless range to an array");
+      e->source = arr; e->has_src = TRUE; e->meth = SPL("reverse_each");
+      e->size = sp_box_float(HUGE_VAL);
+      return e;
+    }
     if (r->nobeg && !r->fe && (r->step == 0 || r->step == 1) && !(r->excl && r->last == INTPTR_MIN)) {
       sp_endless_range_cap *cap = (sp_endless_range_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
       SP_GC_ROOT(cap);
@@ -19023,6 +19042,14 @@ sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n) {
 
 sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool cons) {
   SP_GC_ROOT(e);
+  /* one over an Array groups the Array's elements as it is walked */
+  if (n > 0 && SP_UNLIKELY(e && e->str_tail) && !e->live && sp_enum_str(e)->has_ary && sp_enum_str(e)->ary_kind == SP_ENUM_ARY_EACH &&
+      e->meth && (!strcmp(e->meth, "each") || !strcmp(e->meth, "each_entry"))) {
+    const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
+    sp_Enumerator *w = sp_enum_ary_new(sp_enum_str(e)->ary, cons ? SP_ENUM_ARY_CONS : SP_ENUM_ARY_SLICES, n, m);
+    w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+    return w;
+  }
   sp_Enumerator *r = sp_Enumerator_regroup(e, n, cons);
   if (e && r) {
     sp_gc_wb(r);
@@ -19045,6 +19072,7 @@ static sp_Enumerator *sp_regroup_walked(sp_Enumerator *src, sp_RbVal v, sp_int n
   }
   if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
   sp_Enumerator *r = sp_Enumerator_regroup_over(src, n, cons, v); SP_GC_ROOT(r);
+  if (SP_UNLIKELY(src->str_tail)) sp_enum_ary_lay(src);
   if (src->items && !src->gen && !src->endless) {
     sp_int len = src->items->len;
     r->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
@@ -19093,6 +19121,7 @@ static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_b
     if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
     SP_GC_ROOT_RBVAL(a);
     sp_Enumerator *src = sp_Enumerator_new_from(a); SP_GC_ROOT(src);
+    if (SP_UNLIKELY(src->str_tail)) sp_enum_ary_lay(src);
     sp_int len = src->items ? src->items->len : 0;
     e = sp_Enumerator_regroup_over(src, n, cons, v);
     e->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
@@ -19194,18 +19223,27 @@ sp_Enumerator *sp_enum_fed_source(sp_Enumerator *e, sp_Enumerator *src) {
   if (e->gen_result.tag != SP_TAG_OBJ) {
     if (src->gen_result.tag == SP_TAG_NIL && !src->fed_end) return src;
     if (!src->meth || !strcmp(src->meth, "each_with_object")) return src;
-    sp_Enumerator *d = sp_Enumerator_dup_unfrozen(src);
+    sp_Enumerator *d = sp_enum_copy_unfrozen(src);
     d->gen_result = sp_box_nil(); d->fed_end = FALSE;
     return d;
   }
   sp_PolyArray *els = sp_PolyArray_new(); SP_GC_ROOT(els);
   for (sp_int i = 0; i < e->items->len; i++) sp_PolyArray_push(els, sp_poly_arr_get(e->items->data[i], 0));
-  sp_Enumerator *d = sp_Enumerator_dup_unfrozen(src);
+  sp_Enumerator *d = sp_enum_copy_unfrozen(src);
   sp_gc_wb((void *)d);
   d->items = els; d->gen_result = e->gen_result; d->fed_end = FALSE;
   return d;
 }
 
+/* A method whose answer is made of the items and of what its block answers (sp_enum_value_walk_stop) */
+static int sp_enum_by_values(const char *m) {
+  static const char *const names[] = {
+    "map", "collect", "flat_map", "collect_concat", "select", "filter", "find_all", "filter_map", "reject", "sort_by",
+    "partition", "group_by", "min_by", "max_by", "minmax_by"
+  };
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcmp(m, names[i])) return 1;
+  return 0;
+}
 /* What a materialized Enumerator of a walk that answers by its block's
    values (a blockless map, select, group_by, ...) answers once #next has
    run past its end: the walk over its items with each block value the one
@@ -19214,8 +19252,11 @@ sp_Enumerator *sp_enum_fed_source(sp_Enumerator *e, sp_Enumerator *src) {
    is its receiver's. */
 sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
   *ok = 0;
-  if (!e || !e->meth || !e->items || e->gen || e->live) return sp_box_nil();
+  if (!e || !e->meth || e->gen || e->live) return sp_box_nil();
   const char *m = e->meth;
+  /* (one made without its items whose answer is made of them: sp_enum_ary_late) */
+  if (!e->items && e->str_tail && sp_enum_by_values(m)) sp_enum_ary_lay(e);
+  if (!e->items) return sp_box_nil();
   sp_PolyArray *it = e->items;
   SP_GC_ROOT(e); SP_GC_ROOT(it);
   sp_int n = it->len;
@@ -25307,6 +25348,7 @@ static sp_bool sp_enum_size_raises(const sp_Enumerator *e) {
   if (e->size_nil || sp_enum_meth_sizeless(e)) return FALSE;   /* (no size to compute) */
   if (e->gen == sp_enum_cmp_raise_gen) return TRUE;
   if (e->gen != sp_enum_raise_gen) return FALSE;
+  if (e->size.tag == SP_TAG_FLT) return FALSE;   /* (made with its size: reverse_each of a Range up to infinity) */
   const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
   return strcmp(cap->cls, "NoMethodError") != 0 && strncmp(cap->msg, "wrong number", 12) != 0;
 }

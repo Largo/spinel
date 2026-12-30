@@ -1643,8 +1643,23 @@ static const char *fx_argf_gets(const char *sep, sp_int limit, int chomp) {
 
 /* The methods of ARGF: the lines (gets, readline, readlines, each_line),
    read, eof?, filename and file, lineno, argv, and close and skip. */
+static int fx_argf_responds(sp_RbVal r, const char *name) {
+  static const char *const own[] = { "each", "each_line", "gets", "readline", "readlines", "read", "eof?", "eof",
+                                     "filename", "path", "file", "lineno", "lineno=", "argv", "close", "skip",
+                                     "closed?", NULL };
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ARGF) return 0;
+  return fx_enumerable_listed(name) || fx_lib_in(name, own);
+}
 static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ARGF) return 0;
+  /* the methods of Enumerable run each_line as far as they read */
+  if (!FX_IS("to_a") && fx_enumerable_listed(name)) {
+    sp_RbVal lines = sp_box_sym(sp_sym_intern("each_line"));
+    lines = fx_to_enum(r, 1, &lines);
+    SP_GC_ROOT_RBVAL(lines);
+    *out = fx_send_b(lines, name, argc, argv, blk);
+    return 1;
+  }
   int kw = argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash;
   if (!blk && (FX_IS("gets") || FX_IS("readline") || FX_IS("readlines") || FX_IS("to_a") ||
                FX_IS("each_line") || FX_IS("each") || FX_IS("each_string"))) {

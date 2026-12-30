@@ -13,6 +13,12 @@
 # values it wants sets the stop flag: each then leaves the source, after
 # the block got the last value.
 #
+# A step of several values (yield 1, 2) goes through the stages as one
+# Array, and the packed flag of the run says so: map, filter_map, flat_map,
+# take_while and drop_while give their block the values apart, the other
+# stages and the block of each the Array. A with_index without a block packs
+# the value with its index in the same way.
+#
 # The methods of Enumerable that this file does not write (sum, sort,
 # count ...) make the Array of all the values first (fx_enum_core of
 # src/iter.c).
@@ -21,6 +27,13 @@ class Enumerator
   class Lazy < Enumerator
     SKIP = Object.new
     Many = Struct.new(:vals)
+    # One of the values of a Many that is several values itself.
+    Pack = Struct.new(:vals)
+
+    # The state of one run of each.
+    class Run
+      attr_accessor :stop, :packed
+    end
 
     # What the block of Lazy.new(source) { |yielder, *values| } writes to.
     class Yielder
@@ -36,12 +49,26 @@ class Enumerator
       end
 
       def yield(*vs)
-        @vals << (vs.size > 1 ? vs : vs[0])
+        @vals << (vs.size > 1 ? Pack.new(vs) : vs[0])
         nil
       end
 
       def to_proc
         method(:yield).to_proc
+      end
+    end
+
+    # with_object(memo) without a block as a source: it gives the value and
+    # the memo as two values, and its each answers the memo.
+    class WithObject
+      def initialize(lazy, memo)
+        @lazy = lazy
+        @memo = memo
+      end
+
+      def each
+        @lazy.each { |*vs| yield(vs.size > 1 ? vs : vs[0], @memo) }
+        @memo
       end
     end
 
@@ -124,10 +151,10 @@ class Enumerator
       @__fx_size = size
       @__fx_sized = !size.nil?
       return unless blk
-      @__fx_makers = [lambda do |_stop|
+      @__fx_makers = [lambda do |run|
         lambda do |v|
           y = Yielder.new
-          v.is_a?(Array) ? blk.call(y, *v) : blk.call(y, v)
+          run.packed ? blk.call(y, *v) : blk.call(y, v)
           y.vals.empty? ? SKIP : Many.new(y.vals)
         end
       end]
@@ -143,9 +170,9 @@ class Enumerator
     end
 
     # A Lazy on a new source (the slices, the windows, the runs of this one).
-    def __fx_resource(source, label, args)
+    def __fx_resource(source, label, args, size = nil)
       nxt = Lazy.allocate
-      nxt.__fx_set(source, [], self, label, args, nil)
+      nxt.__fx_set(source, [], self, label, args, size)
       nxt
     end
 
@@ -164,25 +191,27 @@ class Enumerator
     def each(&blk)
       return self unless blk
       return @__fx_source.each(&blk) if @__fx_makers.empty?
-      stop = [false]
-      stages = @__fx_makers.map { |m| m.call(stop) }
-      return nil if stop[0]
+      run = Run.new
+      stages = @__fx_makers.map { |m| m.call(run) }
+      return nil if run.stop
       @__fx_source.each do |*xs|
-        __fx_push(stages, 0, xs.size > 1 ? xs : xs[0], blk, stop)
-        break if stop[0]
+        run.packed = xs.size > 1
+        __fx_push(stages, 0, run.packed ? xs : xs[0], blk, run)
+        break if run.stop
       end
       nil
     end
 
-    def __fx_push(stages, i, v, blk, stop)
+    def __fx_push(stages, i, v, blk, run)
       n = stages.size
       while i < n
         v = stages[i].call(v)
-        return if v.equal?(SKIP)
-        if v.is_a?(Many)
+        return if SKIP.equal?(v)
+        if Many === v
           v.vals.each do |w|
-            __fx_push(stages, i + 1, w, blk, stop)
-            break if stop[0]
+            run.packed = Pack === w
+            __fx_push(stages, i + 1, run.packed ? w.vals : w, blk, run)
+            break if run.stop
           end
           return
         end
@@ -195,7 +224,13 @@ class Enumerator
 
     def map(&b)
       raise ArgumentError, "tried to call lazy map without a block" unless b
-      __fx_stage(:map, [], :same) { |_| ->(v) { b.call(v) } }
+      __fx_stage(:map, [], :same) do |run|
+        lambda do |v|
+          next b.call(v) unless run.packed
+          run.packed = false
+          b.call(*v)
+        end
+      end
     end
     alias collect map
 
@@ -204,6 +239,7 @@ class Enumerator
       __fx_stage(:select, [], nil) { |_| ->(v) { b.call(v) ? v : SKIP } }
     end
     alias filter select
+    alias find_all select
 
     def reject(&b)
       raise ArgumentError, "tried to call lazy reject without a block" unless b
@@ -212,14 +248,21 @@ class Enumerator
 
     def filter_map(&b)
       raise ArgumentError, "tried to call lazy filter_map without a block" unless b
-      __fx_stage(:filter_map, [], nil) { |_| ->(v) { b.call(v) || SKIP } }
+      __fx_stage(:filter_map, [], nil) do |run|
+        lambda do |v|
+          next b.call(v) || SKIP unless run.packed
+          run.packed = false
+          b.call(*v) || SKIP
+        end
+      end
     end
 
     def flat_map(&b)
       raise ArgumentError, "tried to call lazy flat_map without a block" unless b
-      __fx_stage(:flat_map, [], nil) do |_|
+      __fx_stage(:flat_map, [], nil) do |run|
         lambda do |v|
-          r = b.call(v)
+          r = run.packed ? b.call(*v) : b.call(v)
+          run.packed = false
           if r.is_a?(Array) then Many.new(r)
           elsif r.is_a?(Lazy) then Many.new(r.force)
           elsif r.respond_to?(:to_ary)
@@ -238,10 +281,10 @@ class Enumerator
 
     def take_while(&b)
       raise ArgumentError, "tried to call lazy take_while without a block" unless b
-      __fx_stage(:take_while, [], nil) do |stop|
+      __fx_stage(:take_while, [], nil) do |run|
         lambda do |v|
-          next v if b.call(v)
-          stop[0] = true
+          next v if run.packed ? b.call(*v) : b.call(v)
+          run.stop = true
           SKIP
         end
       end
@@ -249,20 +292,20 @@ class Enumerator
 
     def drop_while(&b)
       raise ArgumentError, "tried to call lazy drop_while without a block" unless b
-      __fx_stage(:drop_while, [], nil) do |_|
+      __fx_stage(:drop_while, [], nil) do |run|
         dropping = true
-        ->(v) { dropping &&= b.call(v); dropping ? SKIP : v }
+        ->(v) { dropping &&= run.packed ? b.call(*v) : b.call(v); dropping ? SKIP : v }
       end
     end
 
     def take(n)
       raise ArgumentError, "attempt to take negative size" if n < 0
-      __fx_stage(:take, [n], ->(s) { s < n ? s : n }) do |stop|
+      __fx_stage(:take, [n], ->(s) { s < n ? s : n }) do |run|
         left = n
-        stop[0] = true if left == 0
+        run.stop = true if left == 0
         lambda do |v|
           left -= 1
-          stop[0] = true if left <= 0
+          run.stop = true if left <= 0
           v
         end
       end
@@ -278,21 +321,34 @@ class Enumerator
 
     def with_index(offset = 0, &b)
       offset ||= 0
-      __fx_stage(:with_index, offset == 0 ? [] : [offset], :same) do |_|
+      __fx_stage(:with_index, [offset], :same) do |run|
         i = offset - 1
-        if b then ->(v) { b.call(v, i += 1); v }
-        else ->(v) { [v, i += 1] }
+        if b then ->(v) { run.packed = false; b.call(v, i += 1); v }
+        else ->(v) { run.packed = true; [v, i += 1] }
         end
       end
     end
 
-    def each_with_index(&b)
-      __fx_stage(:each_with_index, [], :same) do |_|
+    # With a block it is the end of the chain, with_index is a stage of it.
+    def each_with_index
+      if block_given?
         i = -1
-        if b then ->(v) { b.call(v, i += 1); v }
-        else ->(v) { [v, i += 1] }
-        end
+        return each { |*vs| yield(vs.size > 1 ? vs : vs[0], i += 1) }
       end
+      __fx_stage(:each_with_index, [0], :same) do |run|
+        j = -1
+        ->(v) { run.packed = true; [v, j += 1] }
+      end
+    end
+
+    def each_with_object(memo, &b)
+      return __fx_resource(WithObject.new(self, memo), :each_with_object, [memo], :same) unless b
+      WithObject.new(self, memo).each(&b)
+    end
+
+    def with_object(memo, &b)
+      return __fx_resource(WithObject.new(self, memo), :with_object, [memo], :same) unless b
+      WithObject.new(self, memo).each(&b)
     end
 
     def compact
@@ -312,11 +368,25 @@ class Enumerator
     end
 
     def grep(pat, &b)
-      __fx_stage(:grep, [pat], nil) { |_| ->(v) { pat === v ? (b ? b.call(v) : v) : SKIP } }
+      __fx_stage(:grep, [pat], nil) do |run|
+        lambda do |v|
+          next SKIP unless pat === v
+          next v unless b
+          run.packed = false
+          b.call(v)
+        end
+      end
     end
 
     def grep_v(pat, &b)
-      __fx_stage(:grep_v, [pat], nil) { |_| ->(v) { pat === v ? SKIP : (b ? b.call(v) : v) } }
+      __fx_stage(:grep_v, [pat], nil) do |run|
+        lambda do |v|
+          next SKIP if pat === v
+          next v unless b
+          run.packed = false
+          b.call(v)
+        end
+      end
     end
 
     def zip(*others, &b)
@@ -341,14 +411,18 @@ class Enumerator
       end
     end
 
-    def each_slice(n)
+    def each_slice(n, &b)
       raise ArgumentError, "invalid slice size" if n <= 0
-      __fx_resource(Slices.new(self, n), :each_slice, [n])
+      return __fx_resource(Slices.new(self, n), :each_slice, [n]) unless b
+      Slices.new(self, n).each(&b)
+      self
     end
 
-    def each_cons(n)
+    def each_cons(n, &b)
       raise ArgumentError, "invalid size" if n <= 0
-      __fx_resource(Windows.new(self, n), :each_cons, [n])
+      return __fx_resource(Windows.new(self, n), :each_cons, [n]) unless b
+      Windows.new(self, n).each(&b)
+      self
     end
 
     def chunk_while(&b)
@@ -402,25 +476,33 @@ class Enumerator
     def find_index(*args)
       i = 0
       each do |*vs|
-        v = vs.size > 1 ? vs : vs[0]
-        return i if args.empty? ? yield(v) : v == args[0]
+        return i if args.empty? ? yield(*vs) : (vs.size > 1 ? vs : vs[0]) == args[0]
         i += 1
       end
       nil
     end
 
     def any?(*pat)
-      each { |v| return true if pat.empty? ? (block_given? ? yield(v) : v) : pat[0] === v }
+      each do |*vs|
+        v = vs.size > 1 ? vs : vs[0]
+        return true if pat.empty? ? (block_given? ? yield(*vs) : v) : pat[0] === v
+      end
       false
     end
 
     def all?(*pat)
-      each { |v| return false unless pat.empty? ? (block_given? ? yield(v) : v) : pat[0] === v }
+      each do |*vs|
+        v = vs.size > 1 ? vs : vs[0]
+        return false unless pat.empty? ? (block_given? ? yield(*vs) : v) : pat[0] === v
+      end
       true
     end
 
     def none?(*pat)
-      each { |v| return false if pat.empty? ? (block_given? ? yield(v) : v) : pat[0] === v }
+      each do |*vs|
+        v = vs.size > 1 ? vs : vs[0]
+        return false if pat.empty? ? (block_given? ? yield(*vs) : v) : pat[0] === v
+      end
       true
     end
 
@@ -470,6 +552,14 @@ class Enumerator
 
     def peek
       __fx_external.peek
+    end
+
+    def next_values
+      __fx_external.next_values
+    end
+
+    def peek_values
+      __fx_external.peek_values
     end
 
     def rewind

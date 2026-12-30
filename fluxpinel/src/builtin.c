@@ -1060,12 +1060,11 @@ static int fx_builtin_responds(sp_RbVal r, const char *name) {
   if (fx_is_hash(r)) lists[nl++] = hsh;
   if (fx_is_binding(r) && fx_binding_responds(name)) return 1;
   if (fx_is_location(r) && fx_location_responds(name)) return 1;
+  if (fx_argf_responds(r, name)) return 1;
   if (fx_ostruct_responds(r, name)) return 1;
   for (int l = 0; l < nl; l++)
     for (int i = 0; lists[l][i]; i++)
       if (!strcmp(lists[l][i], name)) return 1;
-  for (size_t i = 0; i < sizeof fx_poly_helpers / sizeof fx_poly_helpers[0]; i++)
-    if (!strcmp(fx_poly_helpers[i].name, name)) return 1;
   const char *fam, *var;
   fx_kind_of(r, &fam, &var);
   if (!fam) return 0;
@@ -1430,7 +1429,7 @@ static int fx_enumerable_name(const char *name);
    of Fluxpinel takes it for: the Array of the elements takes it. */
 static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   static const char *const names[] = { "max", "min", "minmax", "sort", "tally", "uniq", "zip", "drop", "none?",
-                                       "one?", "all?", "any?", "reverse_each", NULL };
+                                       "one?", "all?", "any?", "reverse_each", "sum", "inject", "reduce", NULL };
   if (recv.tag != SP_TAG_OBJ || recv.cls_id != SP_BUILTIN_ENUMERATOR || !recv.v.p) return 0;
   int i = 0;
   while (names[i] && strcmp(name, names[i])) i++;

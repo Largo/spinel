@@ -22,7 +22,5 @@ S = Struct.new(:a, :b)
   t { r.partition }
   t { r.group_by }
 end
-# an Array has no transform_keys, so a chain over such an Enumerator raises here
-t { [1].enum_for(:transform_keys).with_object([]) }
 # a chain does not pass by an each of the program
 t { A[1, 2].enum_for(:partition).with_object(:m).to_a }

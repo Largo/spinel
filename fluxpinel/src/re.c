@@ -1111,6 +1111,7 @@ static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
   while (fx_seq_next(&s, &v)) {
     if (fx_when_hit(argv[0], &v) != keep) continue;
     w = blk ? fx_y1(blk, v) : v;
+    if (L.ctl != FX_CTL_NONE && s.walk) fx_walk_leave(s.src);
     FX_STOP();
     sp_PolyArray_push(a, w);
   }
