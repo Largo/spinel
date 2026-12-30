@@ -10385,10 +10385,12 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   if (!rs.p) emit_expr(c, recv, &rs);
   const char *r = rs.p ? rs.p : "";
   /* start_with? / end_with? with a splat among the candidates, or a later one
-     with an effect, which runs also where one before it matches */
+     with an effect, which runs also where one before it matches. (One that
+     ran into a temp ahead of the call, emit_operands_in_order, has run.) */
   int affix = rt == TY_STRING && name && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?"));
   int gathers = affix && nt_argv_has_splat(nt, argv, argc);
-  for (int a = 1; affix && a < argc && !gathers; a++) gathers = subtree_has_side_effect(c, argv[a]);
+  for (int a = 1; affix && a < argc && !gathers; a++)
+    gathers = subtree_has_side_effect(c, argv[a]) && !arg_ran_first(argv[a], 0) && !subtree_is_pure_read(c, argv[a]);
   if (gathers) {
     int tr = ++g_tmp, ta = ++g_tmp;
     buf_puts(b, "({ "); emit_root_cstr(b, tr, r, " ");

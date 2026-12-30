@@ -22158,7 +22158,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
         else if (k != NK_LocalVariableReadNode && os) {
           if (os->at != OPA_INLINE)
             for (int j = i + 1; j < nop && !state_read; j++) state_read = read_rebound_by(c, opnd, operand[j]);
-          if (os->at != OPA_HOLD && prev_drop && !in_order_arith)
+          if (os->at == OPA_INLINE && prev_drop && !in_order_arith)
             for (int j = 0; j < i && !state_read; j++)
               state_read = order_may_drop_state(c, operand[j]) && read_rebound_by(c, opnd, operand[j]);
         }
@@ -22251,6 +22251,12 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     observable = 2;
     held_for_group = 1;
   }
+  /* start_with? and end_with? stop at the first candidate that matches; one
+     after it with an effect runs all the same, so it goes ahead of them. */
+  if (observable == 1 && argc > 1 && nrecv == 1 && repr_as_ty(c, recv) == TY_STRING && op_name &&
+      (sp_streq(op_name, "start_with?") || sp_streq(op_name, "end_with?")))
+    for (int i = nrecv + 1; i < nop; i++)
+      if (obs[i] == 1 && subtree_has_side_effect(c, operand[i])) observable = 2;
   if (unb >= 0) {
     /* (held values bind with the rest below, but not beside a literal: a
        call with no receiver, whose arms have no nil one to refuse, takes the
