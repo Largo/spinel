@@ -61,3 +61,14 @@ try { walk({ "a" => 1, "b" => 2 }, "a") }
 def again(h) = h.map { |k, v| h.rehash }
 try { again({ 1 => 2 }) }
 try { again({ "a" => 1 }) }
+
+# a Hash that lost entries before the walk: the gaps they left count for nothing
+def gap(h) = h.tap { |x| x.delete(1); x.delete(3) }
+def runs(h, log)
+  [h.map { |k, v| log << k; [k, v] }, h.flat_map { |k, v| log << k; [k] }, h.filter_map { |k, v| log << k; v if k },
+   h.to_h { |k, v| log << k; [v, k] }]
+end
+[{ 1 => 2, 3 => 4, 5 => 6, 7 => 8 }, { 1 => :a, "k" => 2, 3 => nil, 4 => 5 }, { 1 => 2, 3 => 4, "x" => 1 }].each do |h|
+  log = []
+  p runs(gap(h), log), log
+end

@@ -6701,6 +6701,9 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
     snprintf(mark, sizeof mark, "_t%d ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d.v.p, NULL) : sp_poly_recur_save()",
              thash2, trecv2);
     tmark2 = emit_hash_iter_push(mark, g_pre, g_indent);
+    /* (the gaps that deleted entries left are closed first: a step closes them, and takes the cursor back by as many) */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d) (void)sp_poly_hash_walk_next(_t%d, _t%d, &_t%d);\n", thash2, trecv2, tmark2, tn2);
   }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); ",
