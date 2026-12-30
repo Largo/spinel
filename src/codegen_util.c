@@ -689,6 +689,20 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
     const char *sc = nt_str(nt, id, "content");
     return (sc && nt_str_len(nt, id, "content") > strlen(sc)) ? NT_WALK_STOP : NT_WALK_SKIP;
   }
+  /* A write that computes what it stores: `s += "b"` calls `+`, which builds
+     a new String (an Array, a Bignum), and a compound write of an element or
+     an attribute calls the methods of its object, a Hash's `[]=` grows it. A
+     plain write of an unfrozen literal builds the variable's own String.
+     Beside such an operand a new String was left without a root:
+     `x.tr((s += "b"), "#{a}#{b}")`. */
+  uint32_t wt = nt_kind_traits(k);
+  if (wt & NTK_ASSIGN_W) {
+    if (wt & (NTK_INDEX_W | NTK_CALL_W)) return NT_WALK_STOP;
+    Repr r = repr_of(c, id);
+    int word = (r.kind == RK_SCALAR || r.kind == RK_OPT) && !r.big && (ty_is_int_or_float(r.as_ty) || r.as_ty == TY_BOOL);
+    if ((wt & NTK_OP_W) && !word) return NT_WALK_STOP;
+    if (r.as_ty == TY_STRING && nt_kind(nt, nt_ref(nt, id, "value")) == NK_StringNode) return NT_WALK_STOP;
+  }
   /* A Rational literal past sp_int is built as the big Rational each time it
      is read (sp_box_brat); any other is an sp_Rational value, boxed each
      time it is read where --int-overflow=promote holds it boxed
@@ -6451,6 +6465,31 @@ int range_float_begin(Compiler *c, int recv) {
 }
 const char *int_arith_fn(const char *op) {
   return bop_arith_c_fn(bop_arith_lookup(TY_INT, TY_INT, op));
+}
+/* The operand whose low bits are all its operator reads, while that operator
+   emits it (analyze_raise.c, "mask-wrap"): `e` of `e & 0xff`, and each
+   operand of an operator that is itself written wrapping. A node id, the
+   expression inside its parentheses; -1 for none, and for an operand
+   another holder may read as well (an_low_bits_operand). It names one node, and
+   only the emitter of that node's own operator answers to it, so it may
+   stay set while the operand's own operands are emitted. */
+static int g_low_bits_of = -1;
+/* See codegen_internal.h. */
+int low_bits_ask(Compiler *c, int on, int operand) {
+  int was = g_low_bits_of;
+  if (on) g_low_bits_of = an_low_bits_operand(c, operand);
+  return was;
+}
+void low_bits_done(int was) { g_low_bits_of = was; }
+int low_bits_read(int id) { return id >= 0 && g_low_bits_of == id; }
+int low_bits_wrap(Compiler *c, int id) {
+  if (g_wrap_mode || g_promote_mode) return 0;
+  /* (a marked one was allowed when it was marked) */
+  if (an_int_wraps_under_mask(c, id)) return 1;
+  return low_bits_read(id) && decide_node(c->nt, id, "mask-wrap", NULL);
+}
+const char *int_wrap_fn(const char *op) {
+  return sp_streq(op, "+") ? "sp_int_low_add" : sp_streq(op, "-") ? "sp_int_low_sub" : sp_streq(op, "*") ? "sp_int_low_mul" : NULL;
 }
 const char *bigint_arith_fn(const char *op) {
   if (sp_streq(op, "+"))  return "sp_bigint_add";

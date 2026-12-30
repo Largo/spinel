@@ -51,10 +51,15 @@ static VALUE wait_fd(VALUE self, VALUE io, VALUE events, VALUE seconds) {
     if (ready < 0) rb_sys_fail("rb_wait_for_single_fd");
     return INT2NUM(ready);
 }
+/* (a descriptor that was open: the select(2) CRuby waits with on macOS looks at none past the end of the process's
+   table, and says of 1000 that nothing is ready) */
 static VALUE wait_bad(VALUE self) {
     struct timeval none = { 0, 0 };
+    int fds[2];
+    if (rb_pipe(fds) < 0) rb_sys_fail("pipe");
+    close(fds[0]); close(fds[1]);
     errno = 0;
-    int ready = rb_wait_for_single_fd(1000, RB_WAITFD_IN, &none);
+    int ready = rb_wait_for_single_fd(fds[0], RB_WAITFD_IN, &none);
     return rb_ary_new_from_args(2, INT2NUM(ready), errno == EBADF ? Qtrue : Qfalse);
 }
 static VALUE wait_io(VALUE self, VALUE io, VALUE events, VALUE seconds) { return rb_io_wait(io, events, seconds); }

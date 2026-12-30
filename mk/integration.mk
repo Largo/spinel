@@ -147,6 +147,38 @@ optcarrot: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	  exit 1; \
 	fi
 
+# ---- Run cost against a reference ----
+# The frame rate above is printed and judged by nobody: it swings by several
+# percent from run to run, and an upstream sync once took a quarter of it
+# with every leg green. perf-diff counts instead (tools/perf_diff.sh): this
+# tree's compiler against the one of REF (default: the merge-base with
+# origin/master, built once and kept in build/costref/<sha> as gate-costs
+# does), by the instructions and the allocations of optcarrot, in the raise
+# and the wrap Integer mode, and of PERF_PROGS. It needs valgrind, and fails
+# when a program's instructions rise by more than INSTR_DIFF_PCT percent
+# (tools/instr_diff.sh). A cost that is meant is accepted by a line
+# `Perf-accept: <program> <reason>` in a commit message of REF..HEAD.
+# It wants the whole of `all`, as the reference is built: a benchmark that
+# requires a bundled package links that package's objects. (The Makefile
+# has a REF of its own, HEAD~1, which is cident's: only one given to make
+# counts here.)
+#   make perf-diff [REF=rev] [PERF_PROGS='benchmark/bm_fib.rb ...'] [PERF_DIFF_JOBS=2]
+# instr-diff-test runs the tool on this tree's compiler against itself, which
+# must pass, and against the same compiler at -O 0, which must not; its
+# other answers are held by test/tools_instr_diff.rb, which needs no valgrind.
+PERF_PROGS ?= $(wildcard benchmark/bm_*.rb)
+PERF_DIFF_JOBS ?= 2
+.PHONY: perf-diff instr-diff-test
+perf-diff: all
+	@$(call GIT_CLONE_SHALLOW,$(OPTCARROT_DIR),$(OPTCARROT_BRANCH),$(OPTCARROT_REPO))
+	@mkdir -p build/perf-diff
+	@ruby $(OPTCARROT_DIR)/tools/pack-for-spinel.rb > build/perf-diff/optcarrot.rb
+	@PERF_DIFF_OPTCARROT=build/perf-diff/optcarrot.rb PERF_DIFF_PROGS="$(PERF_PROGS)" PERF_DIFF_JOBS="$(PERF_DIFF_JOBS)" \
+	  PERF_DIFF_COPT="$(COPT)" tools/perf_diff.sh $(if $(filter file,$(origin REF)),,$(REF))
+instr-diff-test: $(SPINEL) $(SP_RT_LIB)
+	@SPINEL="$(SPINEL)" bash tools/instr_diff_test.sh live
+gate-props: instr-diff-test
+
 # ---- Rubyboy integration test ----
 # Rubyboy is a Game Boy emulator. Its headless benchmark prints the checksum of
 # the final frame, which CRuby prints too for the same number of frames.

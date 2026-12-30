@@ -4556,7 +4556,7 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
       int t = ++g_tmp;
       Buf vb; memset(&vb, 0, sizeof vb); emit_expr(c, v, &vb);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "__typeof__(%s) _t%d = %s;", vb.p ? vb.p : "0", t, vb.p ? vb.p : "0");
+      buf_printf(g_pre, "__auto_type _t%d = %s;", t, vb.p ? vb.p : "0");
       if (vr.kind == RK_BOXED || vt != TY_STR_RANGE)
         emit_operand_root(c, vr.kind == RK_BOXED ? TY_POLY : vt, 0, t, g_pre);
       buf_puts(g_pre, "\n");

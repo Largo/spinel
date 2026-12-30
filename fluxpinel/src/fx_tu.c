@@ -278,6 +278,12 @@ static int fx_lock_depth(void);
    back from a Mutex#lock left the Mutex locked: who gives the lock up has
    touched more than who takes it back. */
 static void fx_lock_room(size_t n) { for (size_t at = 4096; at <= n; at += 4096) sp_stack_touch(at); }
+/* The holder of the lock before can have written machine code (jit.c): an ARM processor forgets what it has read of it. */
+#ifdef __aarch64__
+#define FX_CODE_SEEN() __asm__ volatile("isb")
+#else
+#define FX_CODE_SEEN() ((void)0)
+#endif
 static void fx_lock(void) {
   if (!fx_walker_lock) return;
   fx_lock_adopt();
@@ -288,6 +294,7 @@ static void fx_lock(void) {
     fx_lock_room(8192);
     if (t && !is_main && t->nheld == t->held_cap) sp_Mutex_reserve();
     if (!owner && sp_Mutex_try_lock(fx_walker_lock)) {
+      FX_CODE_SEEN();
 #ifdef FX_KERNEL
       if (SP_UNLIKELY(fx_load_path_used) && fx_lock_depth() == 1) fx_load_path_enter();
 #endif
@@ -337,6 +344,7 @@ static void fx_lock(void) {
     SP_ATOMIC_FETCH_ADD(&fx_lock_turns, 1, __ATOMIC_RELEASE);
     SP_ATOMIC_FETCH_SUB(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
     fx_lock_slice_at = fx_mono_now();   /* the new holder's quantum starts */
+    FX_CODE_SEEN();
   }
   if (in_trap) t->in_trap = in_trap;
 #ifdef FX_KERNEL

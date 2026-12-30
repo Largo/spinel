@@ -11733,6 +11733,12 @@ static int emit_bigint_arith_call(Compiler *c, const char *name, int recv, int a
 
 static void emit_int_arith_call(Compiler *c, int id, const char *name, int recv, int arg0, Buf *b) {
   int isdivmod = is_div_or_mod(name);
+  /* An answer only a mask reads (analyze_raise.c, "mask-wrap") is the
+     wrapping `+ - *`, which reads no more than the low bits of its own
+     operands; and `% 2**k` reads no more of its receiver. */
+  int wrap = is_add_sub_mul(name) && low_bits_wrap(c, id);
+  int low_recv = wrap || (sp_streq(name, "%") && repr_as_ty(c, recv) == TY_INT && an_low_bits_pow2(c, arg0));
+  const char *fn = wrap ? int_wrap_fn(name) : int_arith_fn(name);
   NodeKind rk0 = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
   NodeKind ak0 = nt_kind(c->nt, arg0);
   if (rk0 == NK_CallNode && nt_name_is(c->nt, recv, SYM_AREF) &&
@@ -11742,19 +11748,25 @@ static void emit_int_arith_call(Compiler *c, int id, const char *name, int recv,
       (isdivmod || !(oint_kind(repr_as_ty(c, arg0)) && cmp_operand_may_be_nil(c, arg0)))) {
     int trr = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", trr);
+    int was = low_bits_ask(c, wrap, arg0);
     if (isdivmod) emit_int_divisor(c, arg0, b); else emit_scalar_operand(c, arg0, "0", b);
+    low_bits_done(was);
     buf_puts(b, "; ");
-    emit_int_divmod_open(c, id, name, int_arith_fn(name), arg0, b);
+    emit_int_divmod_open(c, id, name, fn, arg0, b);
     emit_scalar_operand_op(c, recv, name, b);
     buf_printf(b, ", _t%d); })", trr);
     return;
   }
-  emit_int_divmod_open(c, id, name, int_arith_fn(name), arg0, b);
+  emit_int_divmod_open(c, id, name, fn, arg0, b);
+  int was = low_bits_ask(c, low_recv, recv);
   emit_scalar_operand_op(c, recv, name, b); buf_puts(b, ", ");
+  low_bits_done(was);
+  was = low_bits_ask(c, wrap, arg0);
   if (isdivmod) emit_int_divisor(c, arg0, b);
   else if (oint_kind(repr_as_ty(c, arg0)) && cmp_operand_may_be_nil(c, arg0))
     emit_oint_unwrap_ck(c, arg0, TY_INT, g_ck_opnd, b);
   else emit_scalar_operand(c, arg0, "0", b);
+  low_bits_done(was);
   buf_puts(b, ")");
 }
 
@@ -21447,6 +21459,12 @@ static int operand_local_rebound_by(Compiler *c, int x, int after) {
   return 0;
 }
 
+static int operand_binds_as_value(NodeKind k);
+/* A value computed where it stands: neither a variable's or a constant's
+   read nor a literal that is built in place. */
+static int operand_is_computed(NodeKind k) {
+  return operand_binds_as_value(k) && !repr_var_read_kind(k) && !nt_kind_is_constant(k) && k != NK_SelfNode;
+}
 /* An operand emit_operands_in_order cannot bind, the `u`th, renders where
    its arm puts it. An Array or Hash literal builds into g_pre, ahead of the
    whole call, so a local read anywhere in an operand to its left read what
@@ -21472,11 +21490,33 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
      values passes them to C as they stand */
   if (!literal && (first_arg == 0 || !ty_runs_no_code(repr_as_ty(c, operand[0])))) return 0;
   int last = -1;
-  for (int i = literal ? 0 : first_arg; i < u; i++) {
-    if (nt_kind_is_constant(nt_kind(nt, operand[i])) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
-    if (!literal && nt_kind(nt, operand[i]) != NK_LocalVariableReadNode) continue;
+  for (int i = 0; i < u; i++) {
+    /* a value computed from what a later operand rebinds, or by code that
+       has an effect of its own, the receiver's too: no arm takes a snapshot
+       of it (`@s.upcase + (@s += "b")`, `(@s += "a") + (@s += "b")`) */
+    NodeKind k = nt_kind(nt, operand[i]);
+    if (subtree_has_side_effect(c, operand[i]) && subtree_has_side_effect(c, operand[u])) { last = i; continue; }
+    if (operand_is_computed(k)) {
+      for (int j = u; j < nop && last < i; j++)
+        if (read_rebound_by(c, operand[i], operand[j])) last = i;
+      continue;
+    }
+    if (!literal && i < first_arg) continue;
+    if (nt_kind_is_constant(k) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
+    if (!literal && k != NK_LocalVariableReadNode) continue;
     for (int j = u; j < nop && last < i; j++)
       if (operand_local_rebound_by(c, operand[i], operand[j])) last = i;
+  }
+  /* The write runs into a temp too where an operand after it has an effect
+     or reads what it assigned: `x.sub((@s = "m"), @s.upcase)` passed both in
+     one C call. Or where that operand is a new object and the write
+     allocates: C may build the object first, and it has no root there. */
+  for (int j = u + 1; !literal && j < nop && operand_binds_as_value(nt_kind(nt, operand[j - 1])); j++) {
+    int after = subtree_has_side_effect(c, operand[j]), fresh = operand_allocates_beside(c, operand[j]);
+    for (int i = u; i < j && !after; i++)
+      after = (fresh && operand_may_allocate(c, operand[i])) ||
+              (subtree_has_side_effect(c, operand[i]) && read_rebound_by(c, operand[j], operand[i]));
+    if (after && last < j - 1) last = j - 1;
   }
   if (last < 0) return 0;
   int saved_argov = g_argov.n;
@@ -21959,6 +21999,9 @@ static void ooo_emit_bindings(Compiler *c, OooBind *binds, int nb, Buf *ob, Buf 
   for (int i = 0; i < nb; i++) {
     if (!binds[i].pre.p) continue;
     int inl = i > 0 && (order_runs_code(c, binds[i].node) || operand_hoists_effect(c, binds[i].node));
+    /* (nor may it read what an operand bound before it changes) */
+    for (int j = 0; j < i && !inl; j++)
+      inl = order_may_drop_state(c, binds[j].node) && read_rebound_by(c, binds[i].node, binds[j].node);
     if (!inl) { buf_puts(g_pre, binds[i].pre.p); free(binds[i].pre.p); binds[i].pre.p = NULL; }
   }
   buf_puts(b, "({ ");
@@ -22076,6 +22119,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     for (int i = 0; i < nop; i++)
       if (!view_head_held(c, operand[i]) && order_may_drop_state(c, operand[i])) effects++;
   }
+  const char *op_name = nt_str(nt, id, "name");
+  int in_order_arith = nop == 2 && op_name && is_add_sub_mul(op_name) &&
+                       repr_as_ty(c, operand[0]) == TY_INT && repr_as_ty(c, operand[1]) == TY_INT;
   int observable = 0, converts = 0, ncand = 0, unb = -1, unb_lit = 0, held_for_group = 0;
   int cand[nmax], obs[nmax];
   unsigned char at[nmax];
@@ -22104,6 +22150,18 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (ord_exact) {
       if (ord) {
         if (raw_state_read) state_read = (os && os->at == OPA_HOLD) || prev_drop;
+        /* a value computed from such reads, `(@n + c) - (@n += 5)`: the
+           write is hoisted ahead of the call, its left operand with it. One
+           after the code that rebinds what it reads, `bump ^ (@n - c)`, is
+           bound where its arm leaves the order to C: the checked Integer
+           `+ - *` take the left first themselves. */
+        else if (k != NK_LocalVariableReadNode && os) {
+          if (os->at != OPA_INLINE)
+            for (int j = i + 1; j < nop && !state_read; j++) state_read = read_rebound_by(c, opnd, operand[j]);
+          if (os->at == OPA_INLINE && prev_drop && !in_order_arith)
+            for (int j = 0; j < i && !state_read; j++)
+              state_read = order_may_drop_state(c, operand[j]) && read_rebound_by(c, opnd, operand[j]);
+        }
         if (k == NK_LocalVariableReadNode) {
           if (os && os->at == OPA_HOLD) local_read = 1;
           for (int j = 0; !local_read && j < i; j++)
@@ -22193,8 +22251,17 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     observable = 2;
     held_for_group = 1;
   }
+  /* start_with? and end_with? stop at the first candidate that matches; one
+     after it with an effect runs all the same, so it goes ahead of them. */
+  if (observable == 1 && argc > 1 && nrecv == 1 && repr_as_ty(c, recv) == TY_STRING && op_name &&
+      (sp_streq(op_name, "start_with?") || sp_streq(op_name, "end_with?")))
+    for (int i = nrecv + 1; i < nop; i++)
+      if (obs[i] == 1 && subtree_has_side_effect(c, operand[i])) observable = 2;
   if (unb >= 0) {
-    if (!ncand && !nheld_value) {
+    /* (held values bind with the rest below, but not beside a literal: a
+       call with no receiver, whose arms have no nil one to refuse, takes the
+       operands before it here) */
+    if (!ncand && (!nheld_value || (unb_lit && nrecv == 0))) {
       int done = emit_operands_before_unbound(c, id, operand, nop, nrecv, unb, b);
       if (done || !nheld) return done;
     }
