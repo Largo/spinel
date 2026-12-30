@@ -1,0 +1,22 @@
+true: [true]
+false: [false]
+exclusive: []
+any step: [[true], [true], [true]]
+block: [true]
+exclusive block: []
+%: [true]
+next: true
+map: [true]
+inspect: #<Enumerator: true..true:step(1)>
+no step: ArgumentError: step is required for non-numeric ranges
+Even: 1
+Array: [[1]]
+Symbol: [:a]
+local: [true]
+boxed: [true]
+boxed block: [true]
+boxed, no step: ArgumentError: step is required for non-numeric ranges
+Struct member: [true]
+overlap?: [true, false, false]
+cover?: [true, false, true]
+min and max: [true, true, nil]

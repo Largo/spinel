@@ -14318,14 +14318,14 @@ sp_bool sp_orange_overlap_v(sp_RbVal a, sp_RbVal o) {
   if (sp_orange_empty_region(ab, oe, ox) || sp_orange_empty_region(ob, ae, ax)) return FALSE;
   if (ab.tag != SP_TAG_NIL && ob.tag != SP_TAG_NIL) {
     sp_bool ok = FALSE;
-    sp_int c = sp_poly_cmp(ab, ob, &ok);
+    sp_int c = sp_orange_cmp(ab, ob, &ok);
     if (!ok) return FALSE;
     if (c == 0) return TRUE;
   }
   else if (ab.tag == SP_TAG_NIL && ob.tag == SP_TAG_NIL) {
     if (ae.tag == SP_TAG_NIL && oe.tag == SP_TAG_NIL) return TRUE;
     sp_bool ok = FALSE;
-    (void)sp_poly_cmp(ae, oe, &ok);
+    (void)sp_orange_cmp(ae, oe, &ok);
     return ok;
   }
   return !sp_orange_empty_region(ab, ae, ax) && !sp_orange_empty_region(ob, oe, ox);
@@ -19663,6 +19663,8 @@ sp_Enumerator *sp_poly_step_noarg(sp_RbVal v)
   if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE))
     return sp_aseq_new(v, sp_box_nil(), sp_box_nil(), SP_ASEQ_RANGE);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE) return sp_srange_stepped_enum(v, 1, SPL("step"), 0);
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE))
+    sp_raise_cls("ArgumentError", "step is required for non-numeric ranges");
   sp_raise_nomethod(sp_nomethod_msg_args("step", v, 0, (sp_RbVal[]){sp_box_nil()}));
   return NULL;
 }
@@ -25219,11 +25221,11 @@ sp_RbVal sp_orange_max(const sp_ObjRange *r) {
 int sp_orange_empty_region(sp_RbVal b, sp_RbVal e, int excl) {
   if (b.tag == SP_TAG_NIL || e.tag == SP_TAG_NIL) return 0;
   sp_bool ok = FALSE;
-  sp_int c = sp_poly_cmp(b, e, &ok);
+  sp_int c = sp_orange_cmp(b, e, &ok);
   return !ok || c > 0 || (excl && c == 0);
 }
 int sp_orange_step_cmp(sp_RbVal a, sp_RbVal b) {
-  sp_bool ok = FALSE; sp_int c = sp_poly_cmp(a, b, &ok);
+  sp_bool ok = FALSE; sp_int c = sp_orange_cmp(a, b, &ok);
   return !ok ? 2 : c < 0 ? -1 : c > 0;
 }
 sp_RbVal sp_poly_hash_merge_arg(sp_RbVal v) {
