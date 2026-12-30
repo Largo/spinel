@@ -742,9 +742,9 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
 
 /* each_index, cycle, uniq, combination, bsearch and bsearch_index with a block, on an Array. */
 static int fx_ary_walk(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  const int find = argc == 0 && (FX_IS("bsearch") || FX_IS("bsearch_index"));
   sp_RbVal v = sp_box_nil(), y;
-  if (find) {
+  if (FX_IS("bsearch") || FX_IS("bsearch_index")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
     sp_int lo = 0, hi = sp_poly_length(r), found = -1;
     FX_LOOP(lp);
     while (lo < hi) {
@@ -755,7 +755,7 @@ static int fx_ary_walk(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (y.tag == SP_TAG_BOOL && y.v.b) { found = mid; side = -1; }
       else if (y.tag == SP_TAG_BOOL || y.tag == SP_TAG_NIL) side = 1;
       else if (y.tag == SP_TAG_INT) side = (y.v.i > 0) - (y.v.i < 0);
-      else if (y.tag == SP_TAG_FLT) side = y.v.f == 0 ? 0 : y.v.f > 0 ? 1 : -1;
+      else if (y.tag == SP_TAG_FLT && y.v.f == y.v.f) side = y.v.f == 0 ? 0 : y.v.f > 0 ? 1 : -1;   /* (NaN raises below) */
       else if (fx_is_a(y, fx_builtin("Numeric"))) {
         SP_GC_ROOT_RBVAL(y);
         sp_RbVal zero = sp_box_int(0);
@@ -769,13 +769,15 @@ static int fx_ary_walk(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = found < 0 ? sp_box_nil() : name[7] ? sp_box_int(found) : sp_poly_arr_get(r, found);
     return 1;
   }
-  if (argc == 0 && FX_IS("each_index")) {
+  if (FX_IS("each_index")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
     FX_LOOP(lp);
     for (sp_int i = 0; i < sp_poly_length(r); i++) { fx_ly1(&lp, blk, sp_box_int(i)); FX_STOP(); }
     *out = r;
     return 1;
   }
-  if (argc <= 1 && FX_IS("cycle")) {
+  if (FX_IS("cycle")) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
     const int endless = argc == 0 || argv[0].tag == SP_TAG_NIL;
     const sp_int times = endless ? 1 : sp_poly_arg_int_chk(fx_index_end(argv[0]));
     FX_LOOP(lp);
@@ -784,7 +786,8 @@ static int fx_ary_walk(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = sp_box_nil();
     return 1;
   }
-  if (argc == 0 && FX_IS("uniq")) {
+  if (FX_IS("uniq")) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
     sp_PolyArray *acc = sp_PolyArray_new();
     SP_GC_ROOT(acc);
     sp_PolyPolyHash *seen = sp_PolyPolyHash_new();
@@ -803,7 +806,8 @@ static int fx_ary_walk(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = sp_box_poly_array(acc);
     return 1;
   }
-  if (argc == 1 && FX_IS("combination")) {
+  if (FX_IS("combination")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     /* the elements as they are now: the block can change the receiver */
     const sp_int k = sp_poly_arg_int_chk(fx_index_end(argv[0])), n = sp_poly_length(r);
     *out = r;
@@ -1298,8 +1302,10 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 /* String#each_char: one String per UTF-8 character. String#each_grapheme_cluster:
    one per match of \X (re.c). */
 static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
-  if (!fx_is_string(r) || argc != 0 || !blk) return 0;
+  if (!fx_is_string(r) || !blk) return 0;
   const int byte = FX_IS("each_byte"), line = FX_IS("each_line");
+  if (byte && argc) fx_arity_error(argc, 0, 0, 0);
+  if (argc) return 0;
   if (!byte && !line && !FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
   SP_GC_ROOT_RBVAL(r);
   FX_LOOP(lp);

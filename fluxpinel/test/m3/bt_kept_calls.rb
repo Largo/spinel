@@ -80,3 +80,20 @@ h = { a: 1 }
   t { h.delete(:b) { deep } }
   t { {}.freeze.delete(:a) }
 end
+
+# two Strings that do not go together, after calls of the same names on ones that do
+def join(a, b)
+  t { a + b }
+  t { a.dup << b }
+end
+def search(a, b)
+  t { a.include?(b) }
+  t { a.start_with?(b) }
+  t { a.end_with?(b) }
+end
+latin = "é".encode("ISO-8859-1")
+2.times do
+  [["é", "é"], ["é", "a".b], ["a", "\xff".b], [latin, "é"], ["\xff".b, latin], [latin, latin]].each { |a, b| join(a, b); search(a, b) }
+  join("é", "\xff".b)
+end
+p "é" + "a".b, ("a" + "\xff".b).encoding.name, "a\xff".b.include?("a"), "aé".start_with?("a".b)

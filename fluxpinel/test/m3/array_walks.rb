@@ -83,3 +83,23 @@ class Hash
   def [](k) = "<#{old_aref(k)}>"
 end
 p({ "a" => 1 }["a"])
+
+# a wrong count of arguments, which the method itself tells
+def count_error
+  yield
+rescue ArgumentError => e
+  puts "#{e.message} in #{e.backtrace[0][/(\w+)'\z/, 1]}"
+end
+count_error { [1].each_index(5) { } }
+count_error { [1].cycle(1, 2) { } }
+count_error { [1].uniq(1) { } }
+count_error { [1].combination { } }
+count_error { [1].combination(1, 2) { } }
+count_error { [1].bsearch(1) { } }
+count_error { [1].bsearch_index(1) { } }
+count_error { "a".each_byte(1) { } }
+begin
+  [1].bsearch { Float::NAN }
+rescue ArgumentError => e
+  puts e.message
+end

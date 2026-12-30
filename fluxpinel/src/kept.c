@@ -170,9 +170,12 @@ FX_KEPT_FN(fx_v_flt_to_i) {
   *out = sp_box_int((sp_int)r.v.f);
   return 1;
 }
-/* (a number asks the == of any other argument: FX_KF_ARG_EQ) */
-FX_KEPT_FN(fx_v_false) { *out = sp_box_bool(0); return 1; }
-FX_KEPT_FN(fx_v_true) { *out = sp_box_bool(1); return 1; }
+/* a number asks the == of any other argument: FX_KF_ARG_EQ tells it for the class, and a singleton class is in no key */
+FX_KEPT_FN(fx_v_num_other) {
+  if (argv[0].tag == SP_TAG_OBJ && fx_singleton_of(argv[0], 0)) return FX_V_STAGE;
+  *out = sp_box_bool(name[0] == '!');
+  return 1;
+}
 /* the operators of an Integer with a Float, while the program has none for either */
 #define FX_V_MIXED(fn, answer) FX_KEPT_FN(fn) {                                      \
     const sp_RbVal a = argv[0];                                                     \
@@ -222,18 +225,31 @@ FX_KEPT_FN(fx_v_str_order) {
   *out = sp_box_bool(c < 0 || (c == 0 && name[1]));
   return 1;
 }
+/* Whether the Strings a and b go together in any case: of one encoding, or one of the two has only ASCII. For other ones the
+   stage tells, which has the entry for the error. */
+static inline int fx_v_str_with(sp_RbVal a, sp_RbVal b) {
+  const sp_String *x = FX_V_STR(a), *y = FX_V_STR(b);
+  if (SP_LIKELY(x->binary == y->binary && x->enc == y->enc)) return 1;
+  return !x->enc && !y->enc && (sp_fd_is_ascii7(x) || sp_fd_is_ascii7(y));
+}
 FX_KEPT_FN(fx_v_str_append) {
-  /* a frozen receiver raises */
+  /* a frozen receiver raises. (So do two encodings, but CRuby shows no entry of << for them.) */
   if (sp_String_is_frozen(FX_V_STR(r))) return FX_V_STAGE;
   *out = sp_poly_str_shl_builtin(r, argv[0]);
   return 1;
 }
-FX_KEPT_FN(fx_v_str_add) { *out = sp_poly_add(r, argv[0]); return 1; }
+FX_KEPT_FN(fx_v_str_add) {
+  if (!fx_v_str_with(r, argv[0])) return FX_V_STAGE;
+  *out = sp_poly_add(r, argv[0]);
+  return 1;
+}
 FX_KEPT_FN(fx_v_str_include) {
+  if (!fx_v_str_with(r, argv[0])) return FX_V_STAGE;
   *out = sp_box_bool(sp_str_include(sp_String_cstr(FX_V_STR(r)), sp_String_cstr(FX_V_STR(argv[0]))));
   return 1;
 }
 FX_KEPT_FN(fx_v_str_affix) {
+  if (!fx_v_str_with(r, argv[0])) return FX_V_STAGE;
   *out = sp_box_bool(sp_poly_str_affix(r, name[0] == 's', 1, argv));
   return 1;
 }
@@ -597,18 +613,18 @@ static const struct FxKeptRow {
   { "==", fx_v_word_eq, FX_K_WORD | FX_K(SYM), FX_A_ANY, 1, 0, FX_KF_CHECK | FX_KF_ANY },
   { "==", fx_v_str_eq, FX_K(STR), FX_A_STR | FX_A_WORD, 1, 0, FX_KF_CHECK },
   { "==", fx_v_num_eq, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
-  { "==", fx_v_false, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
+  { "==", fx_v_num_other, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
   { "==", fx_v_ary_eq, FX_K(ARY), FX_A_ARY | FX_A_STR | FX_A_HASH | FX_A_WORD, 1, 0, FX_KF_ENTRY },
   { "eql?", fx_v_eql, FX_K_VALUE | FX_K(STR), FX_A_STR | FX_A_WORD, 1, 0, FX_KF_CHECK },
   { "===", fx_v_word_eq, FX_K_WORD | FX_K(SYM), FX_A_ANY, 1, 0, FX_KF_CHECK | FX_KF_ANY },
   { "===", fx_v_str_eq, FX_K(STR), FX_A_STR | FX_A_WORD, 1, 0, FX_KF_CHECK },
   { "===", fx_v_num_eq, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
-  { "===", fx_v_false, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
+  { "===", fx_v_num_other, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
   { "===", fx_v_range_cover, FX_K(RANGE), FX_A_INT, 1, 0, FX_KF_CHECK },
   { "!=", fx_v_word_ne, FX_K_WORD | FX_K(SYM), FX_A_ANY, 1, 0, FX_KF_CHECK | FX_KF_ANY },
   { "!=", fx_v_str_ne, FX_K(STR), FX_A_STR | FX_A_WORD, 1, 0, FX_KF_CHECK },
   { "!=", fx_v_num_eq, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
-  { "!=", fx_v_true, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
+  { "!=", fx_v_num_other, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
   { "!=", fx_v_ary_eq, FX_K(ARY), FX_A_ARY | FX_A_STR | FX_A_HASH | FX_A_WORD, 1, 0, FX_KF_ENTRY },
   { "<=>", fx_v_str_cmp, FX_K(STR), FX_A_STR, 1, 0, FX_KF_CHECK },
   { "even?", fx_v_int_even, FX_K(INT), 0, 0, 0, FX_KF_CHECK },

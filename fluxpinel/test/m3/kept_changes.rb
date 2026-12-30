@@ -73,6 +73,14 @@ def s.replace(*) = :single
 def s.<=>(_) = 0
 p s.replace("b"), order(s, "b"), order(+"a", "b")
 
+# a number asks the == of any other argument: one of a singleton class too, after a plain value of the same class
+def same(a, b) = [a == b, a != b, a === b]
+yes = [+"x", [1], { a: 1 }].each { |x| def x.==(_) = true }
+3.times do
+  p same(1, "x"), same(1.5, [1]), same(1, { a: 1 }), same(1, nil), same("x", yes[0]), same("y", yes[0])
+  yes.each { |x| p same(1, x), same(1.5, x) }
+end
+
 # a builtin class with a method of the program, after the calls above are warm
 class Array
   alias dig_of_ruby dig

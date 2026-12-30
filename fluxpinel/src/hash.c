@@ -302,7 +302,6 @@ static void fx_hash_proc_scan(void *p) {
   sp_mark_rbval(((FxHashProc *)p)->hash);
 }
 
-/* The builtin [], as CRuby's Hash#to_proc calls it: a subclass's own [] is not sent. */
 /* transform_values, select and reject with a block (how: 't', 's', 'r'). As in CRuby, they walk a copy of the entries, which
    keeps compare_by_identity and drops the default, and the copy is the answer: no hash of a key is computed again. */
 static int fx_hash_sift(sp_PolyPolyHash *h, int how, const FxBlock *blk, sp_RbVal *out) {
@@ -350,6 +349,7 @@ static int fx_hash_rekey(sp_PolyPolyHash *h, const FxBlock *blk, sp_RbVal *out) 
   return 1;
 }
 
+/* The builtin [], as CRuby's Hash#to_proc calls it: a subclass's own [] is not sent. */
 static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_hash_proc_step(void *ctx, int argc, sp_RbVal *argv) {
   if (argc != 1) fx_arity_error(argc, 1, 0, 0);

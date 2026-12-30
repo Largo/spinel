@@ -184,3 +184,7 @@ p early([1, 2, 3]), [1, 2].each { break 9 }, "ab".each_char.to_a, "ab".each_byte
 p [[1, 2], [3]].sum([]), ["a", "b"].inject(:+), [1, 2, 3].inject(:*), [1, 2.5].inject(2, :+), (1..4).inject(:+), %w[b a].map(&:to_sym)
 class Integer; def *(o) = "times"; end
 p [1, 2].inject(:*), [2].map(&:-@)
+
+# the groups of a match by a Range, which can start past the last one
+md = /b(.)/.match("abc")
+2.times { p md[0..1], md[1..], md[2..9], md[3..9], md[-1..1], md[3..9].nil?, md[3..9] == nil }
