@@ -472,8 +472,8 @@ static void fx_lock_slice(void) {
               for (int i = 0; i < 20 && SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED) >= w; i++) sp_sleep(0.0001));
 }
 #endif
-static void fx_poll(void) {
-  if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) fx_safepoint();
+static SP_NOINLINE SP_COLD void fx_poll_run(void) {
+  if (SP_SAFEPOINT_POLL()) fx_safepoint();
 #ifdef SP_THREADS
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED))) fx_lock_slice();
 #endif
@@ -481,6 +481,18 @@ static void fx_poll(void) {
   /* a signal that came outside a wait of the runtime: the Proc of its trap
      runs here, and SIGINT or SIGTERM with no trap raises here (main.c) */
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) FX_UNLOCKED(sp_sig_run_pending());
+}
+
+static SP_INLINE int fx_poll_due(void) {
+  int due = SP_SAFEPOINT_POLL() | SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED) |
+            SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
+#ifdef SP_THREADS
+  due |= SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED);
+#endif
+  return due;
+}
+static SP_INLINE void fx_poll(void) {
+  if (SP_UNLIKELY(fx_poll_due())) fx_poll_run();
 }
 
 /* ---- init ---- */

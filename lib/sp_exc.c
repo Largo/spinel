@@ -1669,6 +1669,10 @@ SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
 #endif
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
+/* the site of an exception whose raise an interpreter in the process
+   unwound: sp_exc_frames_fn sets its backtrace when it is first read */
+const sp_raise_site_t sp_raise_site_frames = { NULL, 0, NULL };
+void (*sp_exc_frames_fn)(sp_Exception *) = NULL;
 SP_TLS int sp_exc_bt_arg_locations = 0;
 SP_TLS void *sp_exc_bt_arg_locs = NULL;
 SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s) {
@@ -1697,6 +1701,7 @@ static void sp_exc_bt_from_frames(sp_Exception *e);
 sp_StrArray *sp_exc_backtrace(sp_Exception *e) {
   if (!e) return NULL;
   if (!e->backtrace && e->bt_frames) sp_exc_bt_from_frames(e);
+  if (!e->backtrace && e->raise_site == &sp_raise_site_frames && sp_exc_frames_fn) sp_exc_frames_fn(e);
   if (!e->backtrace && e->raise_site) {
     SP_GC_ROOT(e);
     sp_StrArray *bt = sp_raise_site_format(e->raise_site);

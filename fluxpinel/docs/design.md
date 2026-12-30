@@ -140,8 +140,8 @@ outside the table. Fluxpinel writes these methods by hand:
 - element access and operators (`[]`, `[]=`, `==`, `+`, `length`, `push`),
 - methods with a block (`each`, `map`, `select`, `inject`). The walker
   must call its own blocks, so these methods are walker-native anyway.
-  `src/prelude.rb` writes the rarer ones in Ruby (`each_index`, `fill`,
-  `combination`, `step`). A call takes the prelude only when no C method
+  `src/prelude.rb` writes the rarer ones in Ruby (`rindex`, `fill`,
+  `chunk`, `step`). A call takes the prelude only when no C method
   takes the block (`src/prelude.c`). The prelude does not reopen the
   builtin class, so the other calls keep their speed.
 - bang methods on String (`sub!`, `upcase!`). They change the receiver
@@ -351,15 +351,20 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   handler runs, so each frame stack keeps a record per depth on the heap
   (`FxTrace`): the statement or call under evaluation, the method or
   block, and the kind of frame. A landing (`FX_TRY_LANDED`) reads the
-  records of the unwound frames before it cuts them, and puts the lines
-  (`file:line:in 'A#m'`) on the exception, unless it has them already.
+  records of the unwound frames before it cuts them, and puts a copy
+  (`FxBtFrames`) on the exception, unless it has a backtrace already. The
+  copy names a place in the source and not a node, because the statements
+  of a file go when they have run. The lines (`file:line:in 'A#m'`) are
+  made of it at the first read (`fx_exc_backtrace`, and
+  `sp_exc_frames_fn` for the runtime): most exceptions are rescued and
+  nobody asks for their lines.
   A frozen exception gets no lines, as in the code that spinel emits:
   the runtime raises a frozen exception that has a backtrace as a copy.
   `Kernel#caller` reads the same records, and `Kernel#caller_locations`
   makes a `Thread::Backtrace::Location` of each (`src/location.c`, an
   instance of a native class, as a Binding is), which holds the path,
   the line, the label and the base label of its line.
-  `Exception#backtrace_locations` is nil: a landing keeps the lines only.
+  `Exception#backtrace_locations` makes the same of the copy.
   A builtin method that the walker calls has a record too, with no frame
   (`fx_bt_builtin_enter`): the backtrace has `Array#each` and
   `Kernel#Integer` where CRuby has them, named by the class or module
