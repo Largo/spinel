@@ -4101,6 +4101,15 @@ sp_RbVal sp_poly_hash_slice(sp_RbVal v, int n, sp_RbVal *keys)
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+/* A Hash some loop is walking keeps its table, where the walk's place moves with the entries that go: what work has no
+   longer is deleted here, and the writeback stores the rest over the entries that stay. 0: no loop walks it. */
+static int sp_poly_hash_writeback_walked(sp_RbVal orig, sp_PolyPolyHash *work) {
+  if (SP_LIKELY(!sp_hash_iter_active(orig.v.p))) return 0;
+  sp_PolyArray *ks = sp_poly_keys(orig); SP_GC_ROOT(ks);
+  for (sp_int i = 0; i < ks->len; i++)
+    if (!sp_PolyPolyHash_has_key(work, ks->data[i])) sp_poly_delete_key(orig, ks->data[i]);
+  return 1;
+}
 /* (the typed hash may be an old object: a default that holds a reference is stored behind the
    barrier, as each entry is by its _set; a result left empty stores the default alone. The
    barrier follows the conversion of a String default, which allocates) */
@@ -4143,10 +4152,11 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       default: break;
     }
   }
+  int walked = sp_poly_hash_writeback_walked(orig, work);
   switch (orig.cls_id) {
     case SP_BUILTIN_STR_INT_HASH: {
       sp_StrIntHash *h = (sp_StrIntHash *)orig.v.p;
-      sp_StrIntHash_clear(h);
+      if (!walked) sp_StrIntHash_clear(h);
       if (with_default) { h->default_nil = work->default_v.tag == SP_TAG_NIL; h->default_v = h->default_nil ? 0 : sp_poly_to_i(work->default_v); }
       for (sp_int i = 0; i < SP_HLEN(work); i++) {
         sp_int j = work->order[i];
@@ -4156,7 +4166,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     }
     case SP_BUILTIN_STR_STR_HASH: {
       sp_StrStrHash *h = (sp_StrStrHash *)orig.v.p;
-      sp_StrStrHash_clear(h);
+      if (!walked) sp_StrStrHash_clear(h);
       if (with_default) { sp_String *d = sp_String_new_shared(sp_poly_to_s_or_nil(work->default_v)); sp_gc_wb((void *)h); h->default_v = d; }
       for (sp_int i = 0; i < SP_HLEN(work); i++) {
         sp_int j = work->order[i];
@@ -4166,7 +4176,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     }
     case SP_BUILTIN_INT_STR_HASH: {
       sp_IntStrHash *h = (sp_IntStrHash *)orig.v.p;
-      sp_IntStrHash_clear(h);
+      if (!walked) sp_IntStrHash_clear(h);
       if (with_default) { sp_String *d = sp_String_new_shared(sp_poly_to_s_or_nil(work->default_v)); sp_gc_wb((void *)h); h->default_v = d; }
       for (sp_int i = 0; i < SP_HLEN(work); i++) {
         sp_int j = work->order[i];
@@ -4176,7 +4186,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     }
     case SP_BUILTIN_INT_INT_HASH: {
       sp_IntIntHash *h = (sp_IntIntHash *)orig.v.p;
-      sp_IntIntHash_clear(h);
+      if (!walked) sp_IntIntHash_clear(h);
       if (with_default) { h->default_nil = work->default_v.tag == SP_TAG_NIL; h->default_v = h->default_nil ? 0 : sp_poly_to_i(work->default_v); }
       for (sp_int i = 0; i < SP_HLEN(work); i++) {
         sp_int j = work->order[i];
@@ -4186,7 +4196,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     }
     case SP_BUILTIN_STR_POLY_HASH: {
       sp_StrPolyHash *h = (sp_StrPolyHash *)orig.v.p;
-      sp_StrPolyHash_clear(h);
+      if (!walked) sp_StrPolyHash_clear(h);
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
@@ -4208,7 +4218,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
     }
     case SP_BUILTIN_SYM_POLY_HASH: {
       sp_SymPolyHash *h = (sp_SymPolyHash *)orig.v.p;
-      sp_SymPolyHash_clear(h);
+      if (!walked) sp_SymPolyHash_clear(h);
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
@@ -25384,6 +25394,9 @@ sp_RbVal sp_poly_kept_result(sp_RbVal orig, sp_PolyArray *kept) {
 sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut) {
   if (mut && v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && sp_gc_is_frozen(v.v.p))
     sp_raise_frozen_hash_at(v.v.p, v.cls_id);
+  /* (the copy rehash is asked of is one no loop walks) */
+  if (mut && v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && strcmp(m, "rehash") == 0)
+    sp_hash_iter_check_change(v.v.p, "rehash during iteration");
   return sp_poly_as_pp_hash(v, m);
 }
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {

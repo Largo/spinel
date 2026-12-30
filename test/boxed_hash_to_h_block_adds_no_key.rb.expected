@@ -16,3 +16,25 @@ RuntimeError: can't add a new key into hash during iteration
 {a: 1, b: 2}
 {1 => 2, 3 => 4, 9 => 9}
 NoMethodError: undefined method 'push' for an instance of Hash
+[[1, 2, 2], [5, 6, 2]]
+[1, 5]
+[["a", 1, 1], ["b", 2, 1]]
+["a", "b"]
+[["a", "x", 1]]
+["a"]
+[[1, "x", 1], [2, "y", 1]]
+[1, 2]
+[[:a, 1, 1]]
+[:a]
+[["a", 1, 2], ["b", :z, 2]]
+["a", "b"]
+[2, 6]
+[nil, 2]
+1
+5
+{1 => 2, 5 => 6}
+a
+b
+{"b" => 2}
+RuntimeError: rehash during iteration
+RuntimeError: rehash during iteration

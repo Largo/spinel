@@ -42,3 +42,22 @@ try { w.h }
 def grow(list) = list.to_h { |k, v| list.push([9, 9]) if list.size < 4; [k, v] }
 try { grow([[1, 2], [3, 4]]) }
 try { grow({ 1 => 2 }) }
+
+# a call that only takes entries out may run in the block, and the walk goes on
+# with the ones that are left; rehash may not
+def drop(h, x) = h.map { |k, v| h.delete_if { |a, b| a == x }; [k, v, h.size] }
+def keep(h, x) = h.flat_map { |k, v| h.select! { |a, b| a != x }; [k] }
+def pack(h) = h.map { |k, v| h.compact!; v }
+[[{ 1 => 2, 3 => 4, 5 => 6 }, 3], [{ "a" => 1, "b" => 2 }, "a"], [{ "a" => "x", "b" => "y" }, "b"],
+ [{ 1 => "x", 2 => "y" }, 1], [{ a: 1, b: "z" }, :b], [{ "a" => 1, "b" => :z }, "q"]].each do |h, x|
+  try { drop(h.dup, x) }
+  try { keep(h.dup, x) }
+end
+try { pack({ 1 => 2, 3 => nil, 5 => 6 }) }
+try { pack({ "a" => nil, "b" => 2 }) }
+def walk(h, x) = h.each { |k, v| puts k; h.reject! { |a, b| a == x } }
+try { walk({ 1 => 2, 3 => 4, 5 => 6 }, 3) }
+try { walk({ "a" => 1, "b" => 2 }, "a") }
+def again(h) = h.map { |k, v| h.rehash }
+try { again({ 1 => 2 }) }
+try { again({ "a" => 1 }) }
