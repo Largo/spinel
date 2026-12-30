@@ -196,6 +196,7 @@ void sp_enum_direct_generate(sp_Fiber *fiber);
 sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size);
 sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
 sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e);
+void sp_enum_ary_lay(sp_Enumerator *e);
 static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {
   if (source && source->gen == sp_enum_direct_generate) return sp_enum_fresh_direct_run(source);
   /* (one over an Array lays its items out again if the Array has changed:
@@ -232,6 +233,8 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
                                              sp_RbVal feed, sp_RbVal *out) {
   if (!source) return SP_ENUM_RUN_DONE;
   if (source->gen) return sp_enum_run_resume(source, fiber, feed, out);
+  /* (one over an Array that was made without its items lays them out now) */
+  if (SP_UNLIKELY(!source->items && source->str_tail)) sp_enum_ary_lay(source);
   sp_PolyArray *items = source->items;
   if (!items) return SP_ENUM_RUN_DONE;
   if (*cursor >= items->len) {
@@ -337,6 +340,7 @@ enum { SP_ENUM_ARY_PAIRS = SP_ENUM_DER_PAIRS, SP_ENUM_ARY_SLICES = SP_ENUM_DER_S
    changed since (sp_enum_ary_walk), and a #next run reads the Array a step
    at a time (sp_enum_ary_pull) (lib/sp_enum_str.c) */
 sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, const char *meth);
+extern sp_bool sp_enum_ary_late;         /* ...made without its items, which sp_enum_ary_lay lays out when they are read */
 /* #next (peek: #peek) of an Enumerator with e->str_tail set: 1 and its item
    in *out when it is an each or reverse_each over an Array, 0 for the
    materialized paths to answer */

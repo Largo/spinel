@@ -6019,6 +6019,11 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
     d->frozen = e->frozen;
     return d;
   }
+  /* (a materialized one, whose walk is its cursor) */
+  if (e && !e->gen && !e->is_bsearch && !e->is_chain && !e->is_product && (e->cursor > 0 || e->peeked || e->gen_finished)) {
+    if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
+    return sp_Enumerator_rewind(sp_Enumerator_dup(e));
+  }
   if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
   if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
@@ -6726,6 +6731,18 @@ int sp_enum_collector_number(const char *meth);   /* sp_poly_cold.c */
 sp_RbVal sp_enum_collected(int op, sp_PolyArray *items, sp_RbVal memo);
 sp_RbVal sp_enum_collect_memo(int op);
 void sp_enum_collect_answer(int op, sp_PolyArray *items, sp_RbVal memo, sp_RbVal v, sp_Enumerator *source, sp_Fiber *fiber);
+/* select, group_by, find, drop_while, each_entry... give their block one Array of the values of a step; map, filter_map,
+   take_while and find_index give it the values */
+static sp_bool sp_enum_packs_steps(const char *m) {
+  static const char *const apart[] = {
+    "map", "collect", "flat_map", "collect_concat", "filter_map", "take_while", "find_index"
+  };
+  for (size_t i = 0; i < sizeof apart / sizeof apart[0]; i++) if (!strcmp(m, apart[i])) return FALSE;
+  return TRUE;
+}
+static sp_RbVal sp_enum_step_packed(int pair, sp_RbVal v) {
+  return pair == SP_PAIR_EACH ? sp_yield_array_item(v) : sp_yield_one(v);
+}
 /* A blockless map, group_by... over an Enumerator: the source's own steps. Each element is kept with the block's answer
    to it (index 1 while one waits for it), and the last step answers what the method makes of them (arg, its number);
    each_entry's, which collects nothing, yields each step as one item and answers the source. The source's own
@@ -6747,7 +6764,8 @@ static sp_EnumRunStep sp_enum_named_pull(sp_EnumDirect *direct, sp_RbVal feed, s
     sp_EnumRunStep step = sp_enum_derived_pull(run, sp_box_nil(), out);
     if (step == SP_ENUM_RUN_YIELD) {
       sp_RbVal value = *out; SP_GC_ROOT_RBVAL(value);
-      sp_PolyArray_push(items, sp_enum_step_item(run->walk->yields_pair, value));
+      if (run->cons) *out = value = sp_enum_step_packed(run->walk->yields_pair, value);
+      sp_PolyArray_push(items, run->cons ? value : sp_enum_step_item(run->walk->yields_pair, value));
       run->index = 1;
       return step;
     }
@@ -6756,7 +6774,7 @@ static sp_EnumRunStep sp_enum_named_pull(sp_EnumDirect *direct, sp_RbVal feed, s
   }
   sp_EnumRunStep step = sp_enum_derived_pull(run, sp_box_nil(), out);
   if (step == SP_ENUM_RUN_YIELD) {
-    *out = sp_enum_step_item(run->walk->yields_pair, *out);
+    *out = sp_enum_step_packed(run->walk->yields_pair, *out);
     return step;
   }
   *out = sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
@@ -6786,6 +6804,7 @@ static sp_EnumRunStep sp_enum_while_pull(sp_EnumDirect *direct, sp_RbVal feed, s
   }
   while (run->index != 2) {
     if (sp_enum_derived_pull(run, sp_box_nil(), &value) != SP_ENUM_RUN_YIELD) { run->index = 2; break; }
+    if (run->cons) value = sp_enum_step_packed(run->walk->yields_pair, value);
     if (run->exhausted) { sp_PolyArray_push(kept, value); continue; }
     run->index = 1;
     *out = value;
@@ -6799,9 +6818,9 @@ sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
   if (!e) return e;
   int kind = sp_enum_while_kind(meth);
   sp_Enumerator *w = sp_enum_derived(e, kind >= 0 ? sp_enum_while_pull : sp_enum_named_pull,
-                                     kind >= 0 ? kind : sp_enum_collector_number(meth), FALSE, sp_box_nil());
+                                     kind >= 0 ? kind : sp_enum_collector_number(meth), sp_enum_packs_steps(meth), sp_box_nil());
   w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = meth;
-  w->yields_pair = kind < 0 && sp_enum_collector_number(meth) < 0 ? 0 : e->yields_pair;   /* (each_entry packs its steps) */
+  w->yields_pair = sp_enum_packs_steps(meth) ? 0 : e->yields_pair;
   return w;
 }
 /* (its size is the source's, asked for when it is) */
@@ -6830,7 +6849,7 @@ static sp_EnumRunStep sp_enum_entries_pull(sp_EnumDirect *direct, sp_RbVal feed,
     if (step == SP_ENUM_RUN_RETURN) *out = value;
     return step;
   }
-  *out = sp_enum_step_item(run->walk->yields_pair, value);
+  *out = sp_enum_step_packed(run->walk->yields_pair, value);
   return SP_ENUM_RUN_YIELD;
 }
 
@@ -6998,7 +7017,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
     return r;
   }
-  sp_PolyArray *src = e ? e->items : NULL;
+  sp_PolyArray *src = !e ? NULL : SP_UNLIKELY(e->str_tail) ? sp_enum_ary_walk(e)->items : e->items;
+  SP_GC_ROOT(src);
   sp_int n = src ? src->len : 0;
   /* Root the source enumerator (a temp `arr.each` is otherwise unreachable): the
      sp_PolyArray_new below can collect it and free src mid-loop -> use-after-free

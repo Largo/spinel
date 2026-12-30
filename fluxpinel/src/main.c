@@ -767,6 +767,7 @@ static const char *fx_exe_path(const char *argv0) {
 
 int main(int argc, char **argv) {
   fx_proctitle_init(argc, argv);
+  sp_enum_ary_late = TRUE;   /* (fx_seq_open reads the Array, not a copy) */
   fx_exe_real = fx_exe_path(argv[0]);
 #if defined(FX_KERNEL_PROGRAM) && defined(FX_PROGRAM_NAME)
   /* the program is the kernel of the binary: no option, as below for a
