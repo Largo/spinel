@@ -2415,6 +2415,20 @@ static void emit_default_proc_set_arm(Compiler *c, int id, int recv, int arg0, R
   }
 }
 
+/* x.default_proc = v, x of a kind only the run time knows: v is the answer */
+static void emit_default_proc_set_boxed(Compiler *c, int id, int recv, int arg0, Buf *b) {
+  int th = ++g_tmp, tv = ++g_tmp;
+  Buf call = {0};
+  buf_puts(&call, "({ ");
+  emit_root_boxed_node(c, recv, th, " ", &call);
+  emit_root_boxed_node(c, arg0, tv, " ", &call);
+  buf_printf(&call, "sp_poly_set_default_proc(_t%d, _t%d); })", th, tv);
+  Repr r = repr_of(c, id);
+  if (r.kind == RK_BOXED || r.as_ty == TY_UNKNOWN) buf_puts(b, call.p);
+  else emit_unbox_text(c, r.as_ty, call.p, b);
+  free(call.p);
+}
+
 static int emit_op_not_arm(Compiler *c, int id, const NodeTable *nt, int recv, TyKind rt, Buf *b) {
   if (ty_is_object(rt)) {
     int bmi = cplan_method_target(c, id, ty_object_class(rt), "!", 0, NULL);
@@ -2615,6 +2629,10 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       emit_default_proc_set_arm(c, id, recv, argv[0], hrr, b);
       return 1;
     }
+  }
+  if (ok == OPK_DEFAULT_PROC_SET && argc == 1 && rt == TY_POLY && (g_arm.builtin_arm || !user_defines_or_reads(c, name))) {
+    emit_default_proc_set_boxed(c, id, recv, argv[0], b);
+    return 1;
   }
   if (ty_is_string(rt) && emit_builtin_op_stage(c, id, recv, TY_STRING, name, 7, b)) return 1;
   if (rt == TY_POLY && argc == 0 && mutator0_block_droppable(c, id) &&

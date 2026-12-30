@@ -1,0 +1,14 @@
+"q"
+"q"
+5
+{a: 1, q: 5}
+"q"
+"qq"
+["q", [{a: 1}, {a: 2}]]
+["q", {k: {a: 1}}]
+nil
+nil
+wrong default_proc type Integer (expected Proc)
+can't modify frozen Hash: {"a" => 1}
+undefined method 'default_proc=' for an instance of Array
+default_proc takes two arguments (2 for 1)

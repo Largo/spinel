@@ -9273,11 +9273,15 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
 static void iwcu_classify_default_proc(Compiler *c, const NodeTable *nt, int recv, int *changed) {
   if (recv < 0) return;
   recv = store_recv_target(c, recv);
-  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return;
-  const char *dpnm = nt_str(nt, recv, "name");
+  const char *dpnm = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
   Scope *dpsc = dpnm ? comp_scope_of(c, recv) : NULL;
   LocalVar *dplv = dpsc ? scope_local(dpsc, dpnm) : NULL;
-  if (!dplv || dplv->is_param || dplv->is_block_param || !ty_is_hash(dplv->type)) return;
+  if (!dplv || dplv->is_param || dplv->is_block_param || !ty_is_hash(dplv->type)) {
+    /* (a Hash another variable, a container or a caller holds: built for values of any class where it is made) */
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_hash(rt) || rt == TY_POLY) *changed |= widen_hash_arg_for_store(c, recv, TY_UNKNOWN, TY_POLY);
+    return;
+  }
   TyKind kt2 = ty_hash_key(dplv->type);
   TyKind want2 = kt2 == TY_SYMBOL ? TY_SYM_POLY_HASH
                : kt2 == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
@@ -27727,14 +27731,14 @@ int infer_array_params(Compiler *c) {
   if (!elig) return 0;
   /* Genuinely array-only names may override a caller-side hash widening
      (a param that receives push() is an array, not a hash); names Hash also
-     answers (compact, flatten, each_with_index, each_with_object, zip) only
+     answers (shift, compact, flatten, each_with_index, each_with_object, zip) only
      fill a parameter that is still UNKNOWN, so a hash-typed caller wins. */
   static const char *const arr_only_meths[] = {
-    "push","pop","shift","unshift","concat","transpose",
+    "push","pop","unshift","concat","transpose",
     "combination","permutation",NULL
   };
   static const char *const arr_or_hash_meths[] = {
-    "flatten","compact","each_with_index","each_with_object","zip",NULL
+    "shift","flatten","compact","each_with_index","each_with_object","zip",NULL
   };
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {

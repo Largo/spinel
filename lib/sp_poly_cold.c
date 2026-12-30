@@ -23185,6 +23185,28 @@ sp_Proc *sp_poly_default_proc_arg(sp_RbVal v) {
   return NULL;
 }
 
+/* Hash#default_proc= on a Hash whose kind only the run time knows. The three
+   general kinds hold a default proc. One of a single kind of value holds no
+   other its proc may answer: the analysis builds each Hash the call can reach
+   as a general one, and one it could not follow is refused. */
+sp_RbVal sp_poly_set_default_proc(sp_RbVal h, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(h);
+  SP_GC_ROOT_RBVAL(v);
+  if (h.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(h.cls_id)) sp_raise_nomethod(sp_nomethod_msg("default_proc=", h));
+  sp_Proc *p = sp_poly_default_proc_arg(v);
+  if (sp_gc_is_frozen(h.v.p)) sp_raise_frozen_hash_at(h.v.p, h.cls_id);
+#define SP_SET_DPROC(T, fn) do { T *x = (T *)h.v.p; sp_gc_wb((void *)x); x->dproc = p ? fn : NULL; \
+    x->dproc_self = (void *)p; x->default_v = sp_box_nil(); } while (0)
+  switch (h.cls_id) {
+    case SP_BUILTIN_STR_POLY_HASH: SP_SET_DPROC(sp_StrPolyHash, sp_dyn_str_hash_dproc); break;
+    case SP_BUILTIN_SYM_POLY_HASH: SP_SET_DPROC(sp_SymPolyHash, sp_dyn_sym_hash_dproc); break;
+    case SP_BUILTIN_POLY_POLY_HASH: SP_SET_DPROC(sp_PolyPolyHash, sp_dyn_hash_dproc); break;
+    default: sp_raise_unrouted("NotImplementedError", "spinel: Hash#default_proc= is not supported on a Hash of one kind of value");
+  }
+#undef SP_SET_DPROC
+  return v;
+}
+
 sp_PolyArray *sp_proc_source_location(sp_Proc *p) {
   /* (a block parameter no block was passed to is nil, which has no such method) */
   if (!p) { sp_raise_nomethod(sp_nomethod_msg("source_location", sp_box_nil())); return NULL; }
