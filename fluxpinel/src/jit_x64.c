@@ -18,7 +18,12 @@ enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, 
 #define M_S1 RCX
 #define M_S2 RDX
 #define M_FAR R11
-#define M_GPOOL ((1u << RSI) | (1u << RDI) | (1u << R8) | (1u << R9) | (1u << R10) | (1u << R14) | (1u << RBP))
+#ifdef FX_JIT_FP   /* (a profile that follows the frame pointers) */
+#define JIT_RBP 0
+#else
+#define JIT_RBP (1u << RBP)
+#endif
+#define M_GPOOL ((1u << RSI) | (1u << RDI) | (1u << R8) | (1u << R9) | (1u << R10) | (1u << R14) | JIT_RBP)
 #define M_XPOOL 0xfffcu   /* xmm0 and xmm1 are free for any operation */
 static const uint8_t m_arg[6] = { RDI, RSI, RDX, RCX, R8, R9 };
 

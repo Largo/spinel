@@ -3815,6 +3815,8 @@ static void fx_time_copy_super(sp_RbVal self, sp_RbVal from) {
   fx_time_fresh[i] = NULL;
 }
 
+static sp_RbVal fx_super_go(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *argv, const FxBlock *blk, const pm_node_t *bnode);
+
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
                                 const pm_node_t *bnode, FxBlock *lit, sp_RbVal *holder) {
   SP_GC_SAVE();
@@ -3838,6 +3840,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   L.kwhash = kw;
   fx_flagged_kw = flagged;
+  return fx_super_go(f, n, argc, argv, blk, bnode);
+}
+
+/* The super n after its arguments and its block, with L.kwhash set. */
+static sp_RbVal fx_super_go(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *argv, const FxBlock *blk, const pm_node_t *bnode) {
+  const void *const kw = L.kwhash;
+  const void *const flagged = fx_flagged_kw;
   const FxMethod *m = f->method;
   /* a class value: the entries of its singleton class, which go on with
      those of Class or Module */

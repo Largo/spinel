@@ -13,7 +13,8 @@ enum {
   BC_MOVE, BC_GETUP, BC_SETUP, BC_SELF, BC_IVGET, BC_IVSET,
   BC_ADD, BC_SUB, BC_MUL, BC_DIV, BC_MOD, BC_LT, BC_LE, BC_GT, BC_GE, BC_EQ, BC_NE, BC_AND, BC_OR, BC_XOR, BC_SHL, BC_SHR,
   BC_AREF, BC_ASET, BC_JMP, BC_LOOP, BC_JT, BC_JF, BC_JLT, BC_JLE, BC_JGT, BC_JGE, BC_JEQ, BC_JNE,
-  BC_CALL, BC_CALLB, BC_YIELD, BC_JNIL, BC_WHEN, BC_CONSTANT, BC_CPATH, BC_ARRAY, BC_EVAL, BC_AT, BC_RET, BC_COUNT
+  BC_CALL, BC_CALLB, BC_YIELD, BC_JNIL, BC_WHEN, BC_CONSTANT, BC_CPATH, BC_ARRAY, BC_EVAL, BC_AT, BC_RET,
+  BC_SUPER, BC_STRING, BC_REGEXP, BC_COUNT
 };
 
 /* An operand is an index and one of three spaces: a local of the frame, a
@@ -441,6 +442,46 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
     b->in[at].x = (uint8_t)argc;
     return d;
   }
+  case PM_SUPER_NODE: {
+    const pm_super_node_t *u = (const pm_super_node_t *)n;
+    const int argc = u->arguments ? (int)u->arguments->arguments.size : 0;
+    if (u->block || argc > 32 || fx_args_dynamic(u->arguments) || !b->f->method) return bc_eval(b, n, dst);
+    const int base = b->nt;
+    bc_args(b, u->arguments, argc);
+    b->nt = mark;
+    const int d = bc_out(b, dst), at = bc_emit(b, BC_SUPER, d, base, 0, n);
+    b->in[at].x = (uint8_t)argc;
+    return d;
+  }
+  case PM_FORWARDING_SUPER_NODE: {
+    /* the parameters of the def, when they are required and optional ones (fx_zsuper_args) */
+    const FxMethod *m = b->f->method;
+    const pm_parameters_node_t *ps = m && m->kind == FX_M_DEF ? m->def->parameters : NULL;
+    if (((const pm_forwarding_super_node_t *)n)->block || b->kind != FX_BC_DEF || !m || m->kind != FX_M_DEF || &m->def->locals != b->f->names ||
+        (ps && (ps->rest || ps->posts.size || ps->keywords.size || ps->keyword_rest || ps->requireds.size + ps->optionals.size > 32)))
+      return bc_eval(b, n, dst);
+    const int argc = ps ? (int)(ps->requireds.size + ps->optionals.size) : 0, base = b->nt;
+    for (int i = 0; i < argc; i++) {
+      const int nr = (int)ps->requireds.size;
+      const pm_node_t *q = i < nr ? ps->requireds.nodes[i] : ps->optionals.nodes[i - nr];
+      if (i < nr && !PM_NODE_TYPE_P(q, PM_REQUIRED_PARAMETER_NODE)) { b->nt = mark; return bc_eval(b, n, dst); }
+      const pm_constant_id_t name = i < nr ? ((const pm_required_parameter_node_t *)q)->name : ((const pm_optional_parameter_node_t *)q)->name;
+      const int slot = bc_slot(b, name, 0);
+      if (slot < 0) { b->nt = mark; return bc_eval(b, n, dst); }
+      bc_put(b, BC_LOCAL(slot), bc_temp(b));
+    }
+    b->nt = mark;
+    const int d = bc_out(b, dst), at = bc_emit(b, BC_SUPER, d, base, 0, n);
+    b->in[at].x = (uint8_t)argc;
+    return d;
+  }
+  case PM_STRING_NODE: {
+    if (fx_lit_binary(n)) return bc_eval(b, n, dst);
+    const int d = bc_out(b, dst), at = bc_emit(b, BC_STRING, d, 0, 0, n);
+    b->in[at].x = fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN) != 0;
+    return d;
+  }
+  case PM_REGULAR_EXPRESSION_NODE: { const int d = bc_out(b, dst); bc_emit(b, BC_REGEXP, d, 0, 0, n); return d; }
   case PM_SELF_NODE: { int d = bc_out(b, dst); bc_emit(b, BC_SELF, d, 0, 0, n); return d; }
   case PM_LOCAL_VARIABLE_READ_NODE: {
     const pm_local_variable_read_node_t *r = (const pm_local_variable_read_node_t *)n;
@@ -833,6 +874,22 @@ static SP_NOINLINE sp_RbVal fx_bc_yield(FxFrame *f, const pm_node_t *n, int argc
   return v;
 }
 
+/* super without a block of its own, after its arguments. */
+static SP_NOINLINE sp_RbVal fx_bc_super(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *argv) {
+  const pm_arguments_node_t *a = PM_NODE_TYPE_P(n, PM_SUPER_NODE) ? ((const pm_super_node_t *)n)->arguments : NULL;
+  SP_GC_SAVE();
+  if (!f->method) fx_unsupported(n, "super outside a method");
+  L.kwhash = a && argc && PM_NODE_TYPE_P(a->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE) ? argv[argc - 1].v.p : NULL;
+  fx_flagged_kw = NULL;
+  const sp_RbVal v = fx_super_go(f, n, argc, argv, f->block, NULL);
+  L.kwhash = NULL;
+  return v;
+}
+static inline sp_RbVal fx_bc_string(const pm_node_t *n, int frozen) {
+  const pm_string_t *s = &((const pm_string_node_t *)n)->unescaped;
+  return frozen ? fx_frozen_literal(pm_string_source(s), pm_string_length(s)) : fx_new_string(pm_string_source(s), pm_string_length(s));
+}
+
 static SP_NOINLINE sp_RbVal fx_bc_array(int n, const sp_RbVal *s) {
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
@@ -854,7 +911,8 @@ static SP_NOINLINE sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *tem
     T(MOVE), T(GETUP), T(SETUP), T(SELF), T(IVGET), T(IVSET), T(ADD), T(SUB), T(MUL), T(DIV), T(MOD), T(LT), T(LE), T(GT),
     T(GE), T(EQ), T(NE), T(AND), T(OR), T(XOR), T(SHL), T(SHR), T(AREF), T(ASET), T(JMP), T(LOOP), T(JT), T(JF), T(JLT),
     T(JLE), T(JGT), T(JGE), T(JEQ), T(JNE), T(CALL), T(CALLB), T(YIELD), T(JNIL), T(WHEN),
-    T(CONSTANT), T(CPATH), T(ARRAY), T(EVAL), T(AT), T(RET)
+    T(CONSTANT), T(CPATH), T(ARRAY), T(EVAL), T(AT), T(RET),
+    T(SUPER), T(STRING), T(REGEXP)
 #undef T
   };
   sp_RbVal *base[3] = { f->locals, temps, k->consts };
@@ -960,6 +1018,20 @@ L_YIELD:
   f->fs->tr[f->depth].at = in->n;
   v = fx_bc_yield(f, in->n, in->x, &temps[in->b]);
   RELOAD();
+  SET(in->a, v);
+  NEXT();
+L_SUPER:
+  f->fs->tr[f->depth].at = in->n;
+  v = fx_bc_super(f, in->n, in->x, &temps[in->b]);
+  RELOAD();
+  SET(in->a, v);
+  NEXT();
+L_STRING:
+  v = fx_bc_string(in->n, in->x);
+  SET(in->a, v);
+  NEXT();
+L_REGEXP:
+  v = fx_re_literal(f, in->n);
   SET(in->a, v);
   NEXT();
 L_JNIL: if (R(in->b).tag == SP_TAG_NIL) { in = &k->in[in->j]; GO(); } NEXT();
