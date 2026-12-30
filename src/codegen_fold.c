@@ -3501,9 +3501,11 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   if (comp_safe_nav(c, ck) && g_cg.arm.sn_skip != ck && prr.kind == RK_BOXED) return -1;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn < 1) return -1;
+  /* (an empty block answers nil, which cuts no run) */
+  if (bn < 1 && !is_sb && !is_sa) return -1;
   const char *p0n = block_param_name(c, block, 0);
-  if (!p0n && !adjacent) return -1;
+  /* (a block of no parameters, `{ true }`, binds nothing) */
+  if (!p0n && !adjacent && !block_takes_no_values(c, block)) return -1;
   const char *p1n = p0n ? block_param_name(c, block, 1) : NULL;
   const char *p0 = p0n ? rename_local(p0n) : NULL;
   const char *p1 = p1n ? rename_local(p1n) : NULL;
@@ -3585,8 +3587,10 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
              ti, ti, live_array ? "sp_poly_arr_len" : "sp_PolyArray_length", ta, ti);
   if (is_ck) {
     int tk = ++g_tmp;
-    emit_indent(g_pre, g_indent + 1);
-    emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    if (p0) {
+      emit_indent(g_pre, g_indent + 1);
+      emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    }
     Buf kb; memset(&kb, 0, sizeof kb);
     /* a `next <key>` answers the key through a slot the body writes */
     if (vp_first_jump(c->nt, body, VJ_NEXT) >= 0) {
@@ -3648,10 +3652,12 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
        element (flushing the current run first); slice_after closes the run
        after a true element */
     int tc = ++g_tmp;
-    emit_indent(g_pre, g_indent + 1);
-    emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    if (p0) {
+      emit_indent(g_pre, g_indent + 1);
+      emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    }
     Buf cb; memset(&cb, 0, sizeof cb);
-    if (!emit_block_cond_next(c, block, g_indent + 1, &cb)) {
+    if (bn > 0 && !emit_block_cond_next(c, block, g_indent + 1, &cb)) {
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
       int save = g_indent; g_indent += 1;
       int arm = step_arm_begin();
