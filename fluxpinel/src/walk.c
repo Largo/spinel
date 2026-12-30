@@ -86,14 +86,13 @@ static int fx_line_at(const uint8_t *at) {
   const pm_parser_t *p = &fx_source_at(at)->parser;
   return pm_newline_list_line_column(&p->newline_list, at, p->start_line).line;
 }
-static int fx_line(const pm_node_t *n) {
-  const uint8_t *at = n->location.start;
-  if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
-    const pm_call_node_t *c = (const pm_call_node_t *)n;
-    if (c->message_loc.start) at = c->message_loc.start;
-  }
-  return fx_line_at(at);
+/* The place whose line is that of n: the name of a call. */
+static const uint8_t *fx_line_place(const pm_node_t *n) {
+  if (PM_NODE_TYPE_P(n, PM_CALL_NODE) && ((const pm_call_node_t *)n)->message_loc.start)
+    return ((const pm_call_node_t *)n)->message_loc.start;
+  return n->location.start;
 }
+static int fx_line(const pm_node_t *n) { return fx_line_at(fx_line_place(n)); }
 
 static void fx_unsupported(const pm_node_t *n, const char *what) {
   sp_raise_cls("NotImplementedError",
