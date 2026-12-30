@@ -1155,10 +1155,9 @@ static void fx_bind_flat(FxFrame *f, const FxShape *sh, const FxKwArgs *ka) {
 }
 
 /* The value of the Symbol key s in h, or NULL. */
-static const sp_RbVal *fx_hash_sym_at(const sp_PolyPolyHash *h, sp_sym s) {
+static const sp_RbVal *fx_hash_sym_at(sp_PolyPolyHash *h, sp_sym s) {
   for (sp_int i = 0; i < SP_HLEN(h); i++) {
-    const sp_int at = h->order[i];
-    if (h->keys[at].tag == SP_TAG_SYM && (sp_sym)h->keys[at].v.i == s) return &h->vals[at];
+    if (h->keys[i].tag == SP_TAG_SYM && (sp_sym)h->keys[i].v.i == s) return &h->vals[i];
   }
   return NULL;
 }
@@ -1175,7 +1174,7 @@ static SP_NOINLINE __attribute__((noreturn)) void fx_missing_keywords(const FxSh
 static SP_NOINLINE __attribute__((noreturn)) void fx_unknown_keywords(const sp_PolyPolyHash *rest) {
   sp_PolyArray *unknown = sp_PolyArray_new();
   SP_GC_ROOT(unknown);
-  for (sp_int i = 0; i < rest->len; i++) sp_PolyArray_push(unknown, rest->keys[rest->order[i]]);
+  for (sp_int i = 0; i < rest->len; i++) sp_PolyArray_push(unknown, rest->keys[i]);
   sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown->len > 1 ? "s" : "", fx_key_list(unknown)));
 }
 
@@ -1203,10 +1202,10 @@ static void fx_bind_keywords(FxFrame *f, const FxShape *sh, sp_RbVal kw) {
     sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
     SP_GC_ROOT(rest);
     for (sp_int i = 0; more && i < SP_HLEN(h); i++) {
-      const sp_RbVal k = h->keys[h->order[i]];
+      const sp_RbVal k = h->keys[i];
       uint32_t j = k.tag == SP_TAG_SYM ? 0 : sh->nkw;
       while (j < sh->nkw && kp[j].name != (sp_sym)k.v.i) j++;
-      if (j == sh->nkw) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
+      if (j == sh->nkw) sp_PolyPolyHash_set(rest, k, h->vals[i]);
     }
     if (sh->kwrest == FX_NO_SLOT) fx_unknown_keywords(rest);
     FX_BIND(f, sh->kwrest, sp_box_obj(rest, SP_BUILTIN_POLY_POLY_HASH));
@@ -2801,7 +2800,7 @@ static void fx_gather_kwsplat(FxGather *g, sp_RbVal v) {
   sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
   if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
   SP_GC_ROOT(o);
-  for (sp_int j = 0; j < SP_HLEN(o); j++) fx_gather_pair(g, o->keys[o->order[j]], o->vals[o->order[j]]);
+  for (sp_int j = 0; j < SP_HLEN(o); j++) fx_gather_pair(g, o->keys[j], o->vals[j]);
 }
 
 /* The keywords become the Hash that is the last argument, for a callee with no parameters for them. */
@@ -6014,7 +6013,7 @@ static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
       if (fx_is_fx_object(v)) v = fx_send(v, "to_hash", 0, NULL);
       sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
       if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
-      for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
+      for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[j], o->vals[j]);
       continue;
     }
     const pm_assoc_node_t *a = (const pm_assoc_node_t *)e;

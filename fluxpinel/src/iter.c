@@ -41,7 +41,7 @@ static sp_int fx_hash_step(sp_PolyPolyHash *h, int mark) {
   const sp_int i = sp_poly_recur_stack[mark].hash_next;
   if (i >= n) return -1;
   sp_poly_recur_stack[mark].hash_next = i + 1;
-  return h->order[i];
+  return i;
 }
 
 /* The caller roots a FxSeq with this, after fx_seq_open. */
@@ -649,7 +649,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
       sp_PolyArray *a = sp_PolyArray_new();
       SP_GC_ROOT(a);
-      for (sp_int i = 0; i < SP_HLEN(h); i++) sp_PolyArray_push(a, name[5] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
+      for (sp_int i = 0; i < SP_HLEN(h); i++) sp_PolyArray_push(a, name[5] == 'k' ? h->keys[i] : h->vals[i]);
       e = sp_Enumerator_new_from_items(a);
     } else e = sp_Enumerator_new_from_items(fx_seq_array(r));
     SP_GC_ROOT(e);

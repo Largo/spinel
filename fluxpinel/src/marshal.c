@@ -112,8 +112,7 @@ static int fx_marshal_set_load(sp_RbVal into, const sp_PolyArray *a) {
   const FxMethod *join = fx_find_method(fx_set_base(fx_class_of(into)), sp_sym_intern("join_member"));
   if (!join) sp_raise_cls("TypeError", "Set without join_member in Marshal.load");
   for (sp_int j = 0; j < SP_HLEN(h); j++) {
-    sp_int slot = h->order[j];
-    sp_RbVal k = h->keys[slot], val = h->vals[slot];
+    sp_RbVal k = h->keys[j], val = h->vals[j];
     SP_GC_ROOT_RBVAL(k);
     if (val.tag != SP_TAG_BOOL || !val.v.b)
       sp_raise_cls("RuntimeError", sp_sprintf("expect true as Set value: %s", sp_poly_class_name(val)));
@@ -619,10 +618,10 @@ static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (kw) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
       for (sp_int i = 0; i < SP_HLEN(h); i++) {
-        sp_RbVal k = h->keys[h->order[i]];
+        sp_RbVal k = h->keys[i];
         if (k.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)k.v.i), "freeze"))
           sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
-        e.freeze = sp_poly_truthy(h->vals[h->order[i]]);
+        e.freeze = sp_poly_truthy(h->vals[i]);
       }
     }
     SP_GC_ROOT_RBVAL(e.proc);

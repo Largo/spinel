@@ -6,6 +6,9 @@
 #   make gems   install the gems of the Gemfile, which the tests need,
 #               into the Ruby that runs make
 #   make        build build/fluxpinel
+#   make pgo    build it again, laid out by a measured run (PGO_RUN), which
+#               makes it faster; takes some minutes. make install with PGO=1
+#               then does the same with what it installs
 #   make test-cext
 #               build the C extension of the gem of test/cext with xpin ext
 #               and run it (also a part of make test)
@@ -635,12 +638,43 @@ $(PRISM_LIB): src/prism_xallocator.h $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.
 	done
 	$(AR) rcs $@ $(BUILD)/prism/*.o
 
+# The binary $(1), with the flags $(2) and the runtime of spinel $(3).
+fx_binary = $(CC) $(CFLAGS) $(2) $(FX_STATIC_CFLAGS) $$(cat $(BUILD)/off.flags) -o $(1) src/main.c \
+	  $(if $(NATIVE_FLAGS),$$($(FX_STATIC_SED) $(NATIVE_FLAGS))) $(subst $(RT_ARCHIVE),$(3),$(FX_LINK_LIBS)) $(CEXT_LIBS) $(FX_STATIC_LDFLAGS)
+
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
                     $(BUILD)/stage_names.inc $(BUILD)/tree.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
                     $(BUILD)/prefix_mode $(BUILD)/spinel_path $(BUILD)/static_mode $(FX_STATIC_ARCHIVES) $(PRISM_LIB)
-	$(CC) $(CFLAGS) $(FX_STATIC_CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
-	  $(if $(NATIVE_FLAGS),$$($(FX_STATIC_SED) $(NATIVE_FLAGS))) $(subst $(RT_ARCHIVE),$(CEXT_ARCHIVE),$(FX_LINK_LIBS)) $(CEXT_LIBS) $(FX_STATIC_LDFLAGS)
+	$(call fx_binary,$@,,$(CEXT_ARCHIVE))
 	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev
+
+# The binary again, laid out by a measured run: what ran often lies together,
+# and what did not run lies apart. PGO_RUN is that run: commands that start
+# $(PGO_DIR)/fluxpinel, a slow binary that counts. The counts of a second
+# `make pgo` add up with those of the first, until `make clean`. The next
+# `make` after a change of a source builds without them again. pgo-use is the
+# second half, for a build that has the counts of another one: make install,
+# where a function that reads PREFIX differs and goes without (a warning).
+PGO_DIR = $(abspath $(BUILD))/pgo
+PGO_RUN ?= $(RUBY) tools/pgo_train.rb $(PGO_DIR)/fluxpinel
+PGO_RT = build/fx-pgo/libspinel_cext_rt_mt.a
+PGO_CLANG = $(shell $(CC) --version 2>/dev/null | grep -i clang)
+PGO_GEN = -fprofile-update=atomic $(if $(PGO_CLANG),-fprofile-instr-generate=$(PGO_DIR)/%4m.profraw,-fprofile-generate=$(PGO_DIR))
+PGO_USE = $(if $(PGO_CLANG),-fprofile-instr-use=$(PGO_DIR)/all.profdata,-fprofile-use=$(PGO_DIR) -fprofile-correction -Wno-missing-profile -Wno-error=coverage-mismatch)
+pgo_runtime = MAKEFLAGS= $(MAKE) -C $(SPINEL) -j$(SPINEL_JOBS) $(PGO_RT) CC="$(CC)" COPT="-O2 $(1)"
+pgo: $(BUILD)/fluxpinel
+	@test "$(THREADS)$(CEXT)" = 11 || { echo "make pgo: needs THREADS=1 and CEXT=1"; exit 1; }
+	mkdir -p $(PGO_DIR)
+	$(call pgo_runtime,$(PGO_GEN))
+	$(call fx_binary,$(PGO_DIR)/fluxpinel,$(PGO_GEN),$(SPINEL)/$(PGO_RT))
+	$(PGO_RUN)
+	$(if $(PGO_CLANG),llvm-profdata merge -o $(PGO_DIR)/all.profdata $(PGO_DIR)/*.profraw)
+	$(MAKE) pgo-use
+pgo-use: $(BUILD)/fluxpinel
+	@test -d $(PGO_DIR) || { echo "no counts in $(PGO_DIR): run make pgo first"; exit 1; }
+	$(call pgo_runtime,$(PGO_USE))
+	$(call fx_binary,$(PGO_DIR)/fluxpinel,$(PGO_USE),$(SPINEL)/$(PGO_RT))
+	mv $(PGO_DIR)/fluxpinel $(BUILD)/fluxpinel
 
 # xpin ext on the gem of test/cext, and the C extension that it builds.
 test-cext: $(BUILD)/fluxpinel $(NAMES) ensure-kit
@@ -957,6 +991,7 @@ KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc stage_names.inc
 install:
 	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
 	$(MAKE) BUILD=$(INSTALL_BUILD) PREFIX=$(PREFIX) all
+	$(if $(filter 1,$(PGO)),$(MAKE) BUILD=$(INSTALL_BUILD) PREFIX=$(PREFIX) PGO_DIR=$(PGO_DIR) pgo-use)
 	mkdir -p $(INSTALL_TO)/bin $(INSTALL_HOME)/spinel
 	cp $(INSTALL_BUILD)/fluxpinel $(INSTALL_TO)/bin/fluxpinel
 	for n in xpin ruby irb; do ln -sf fluxpinel $(INSTALL_TO)/bin/$$n; done
@@ -1106,5 +1141,5 @@ deps:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-cext park-audit guideline-audit host test-host test-embed test-valgrind oracle agree regress select-agree measure census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
+.PHONY: all pgo pgo-use test test-cext park-audit guideline-audit host test-host test-embed test-valgrind oracle agree regress select-agree measure census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
         clean FORCE
