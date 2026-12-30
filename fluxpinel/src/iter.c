@@ -2258,7 +2258,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (!blk && argc == 0 && fx_blockless_name(name)) return 0;
   /* each_with_index { } and its kin answer the receiver, as CRuby does;
      each_with_object answers the memo */
-  sp_RbVal v = fx_send_b(a, FX_IS("each_entry") ? "each" : name, argc, argv, blk);
+  sp_RbVal v = fx_send_members(a, FX_IS("each_entry") ? "each" : name, argc, argv, blk);
   *out = blk && ((!strncmp(name, "each_", 5) && !FX_IS("each_with_object")) || FX_IS("reverse_each")) ? r : v;
   return 1;
 }
