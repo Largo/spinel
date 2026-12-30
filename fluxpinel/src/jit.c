@@ -656,10 +656,14 @@ static void j_escaped(int dst, int yes) {
   j_back(&v);
 }
 
-/* Everything a call in C can read is in its slot, and no register has a value. */
+/* Everything a call can read is in its slot, and no register has a value. The receiver and the arguments of a call of
+   the program belong to who takes it: C code can write other values there. */
 static void j_settle(void) {
+  const FxInsn *in = &J.k->in[J.pc];
   j_flush();
   j_drop();
+  if (in->op != BC_CALL && in->op != BC_CALLB && in->op != BC_YIELD && in->op != BC_SUPER) return;
+  for (int s = J.j->nl + in->b; s < J.j->nl + J.j->nt; s++) J.c.t[s] = J_ANY, J.h[s] = 0;
 }
 /* What a call that ran program code can have changed. */
 static void j_unsure(int flags) {
@@ -1916,10 +1920,8 @@ static int ji_super(const FxInsn *in) {
 static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, const char *name, int inside);
 static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc);
 static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home);
-static int j_block_params(const pm_node_t *n) {
-  const pm_node_t *p = ((const pm_block_node_t *)n)->parameters;
-  return p ? (int)((const pm_block_parameters_node_t *)p)->parameters->requireds.size : 0;
-}
+/* (fx_block_plain has looked at the block) */
+static int j_block_params(const pm_node_t *n) { return fx_side(n)->want; }
 
 static int j_loop_kind(const char *cls, const char *name, int argc) {
   for (int kind = 0; kind < JL_KINDS; kind++) {
@@ -1944,7 +1946,7 @@ static int ji_call_block(const FxInsn *in) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
   const int argc = in->x;
   if (J.chain == JC_ANY || fx_tp_on || L.nusing || !c->block || !PM_NODE_TYPE_P(c->block, PM_BLOCK_NODE) ||
-      PM_NODE_FLAG_P(in->n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) ||
+      PM_NODE_FLAG_P(in->n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) || fx_side(in->n)->call.kwf ||
       (argc && PM_NODE_TYPE_P(c->arguments->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE))) return j_generic(in);
   if (!c->receiver) return j_call_own(in, J.f->self);
   const int op = BC_TEMP(in->b), t = j_type_of(op);
@@ -2789,14 +2791,15 @@ static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
     m_alui(M_OR, S0, FX_TR_BLOCK);
     m_st32(T3, OFF(FxTrace, kind), S0);
     m_st(T3, OFF(FxTrace, call), T2);
-    const int got = argc < want ? argc : want;
+    const int got = argc < want ? argc : want, first = fx_side(n)->first ? nl - 3 : 0;
     for (int i = 0; i < got; i++) {
       m_ld16(0, A, i * 16);
-      m_st16(M_LOC, i * 16, 0);
+      m_st16(M_LOC, (first + i) * 16, 0);
     }
     m_imm(S1, SP_TAG_NIL);
     m_g2x(1, S1);
-    for (int i = got; i < total; i++) m_st16(M_LOC, i * 16, 1);
+    for (int i = 0; i < total; i++)
+      if (i < first || i >= first + got) m_st16(M_LOC, i * 16, 1);
     m_sti(M_LOC, -(int32_t)sizeof(sp_gc_frame_hdr), (uint64_t)total);
     jf_roots();
     m_stai(&L.kwhash, 0);
@@ -2968,11 +2971,12 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
       m_alum(M_CMP, S1, S2, OFF(sp_PolyArray, len));
     }
     done = m_jcc(kind == JL_DOWNTO ? CC_LE : CC_GE);
+    const int first = fx_side(n)->first ? nl - 3 : 0;   /* (`it` is after the locals) */
     int got = want < 1 ? 0 : 1;
     if (ints) {
       if (got) {
-        m_sti(M_LOC, 0, SP_TAG_INT);
-        m_st(M_LOC, 8, S1);
+        m_sti(M_LOC, first * 16, SP_TAG_INT);
+        m_st(M_LOC, first * 16 + 8, S1);
       }
     } else {
       m_ld(S0, S2, OFF(sp_PolyArray, data));
@@ -2982,7 +2986,7 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
       m_ld16(0, S0, 0);
       if (kind == JL_SELECT || kind == JL_REJECT || kind == JL_FIND || (want > 1 && kind != JL_INDEX)) m_st16(M_LOC, item, 0);
       if (kind == JL_INDEX) {
-        if (want > 0) m_st16(M_LOC, 0, 0);
+        if (want > 0) m_st16(M_LOC, first * 16, 0);
         if (want > 1) {
           m_sti(M_LOC, 16, SP_TAG_INT);
           m_st(M_LOC, 24, S1);
@@ -2991,9 +2995,10 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
       } else if (want > 1) {
         got = want;
       } else if (want) {
-        m_st16(M_LOC, 0, 0);
+        m_st16(M_LOC, first * 16, 0);
       }
     }
+    if (first) got = 0;
     if (got < nl - 3) {
       m_imm(S0, SP_TAG_NIL);
       m_g2x(1, S0);
