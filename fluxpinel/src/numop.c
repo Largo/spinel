@@ -3,13 +3,28 @@
    other calls of these names. */
 
 static SP_NOINLINE SP_COLD void fx_ops_init(void);   /* builtin.c */
+static int fx_kept_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const FxBlock *blk, int walker, sp_RbVal *out);   /* kept.c */
 
 /* The kinds of receiver of fx_fast_kinds (builtin.c), as the bits of fx_fast_off:
    a bit is set while the program answers a name of the kind in place of the
    builtin method. */
-enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_STR = 32,
-       FX_FAST_NIL = 64, FX_FAST_TRUE = 128, FX_FAST_FALSE = 256, FX_FAST_KINDS = 9 };
+enum { FX_FAST_INT = 1, FX_FAST_FLT = 2, FX_FAST_SYM = 4, FX_FAST_ARY = 8, FX_FAST_HASH = 16, FX_FAST_KINDS = 5 };
 static int fx_fast_off;
+
+/* Whether the value v of a builtin class, on the heap, is an instance of a
+   subclass: fx_of_subclass, with one test for a plain one. */
+static inline int fx_builtin_sub(sp_RbVal v) {
+  /* (a value of another class can have no header) */
+#define FX_SUB_SCAN(fn) (((const sp_gc_hdr *)v.v.p - 1)->scan == (fn))
+  switch (v.cls_id) {
+  case SP_BUILTIN_STRBUF: if (FX_SUB_SCAN(fx_strsub_scan)) return 1; break;
+  case SP_BUILTIN_POLY_ARRAY: if (FX_SUB_SCAN(fx_arysub_scan)) return 1; break;
+  case SP_BUILTIN_POLY_POLY_HASH: if (FX_SUB_SCAN(fx_hashsub_scan)) return 1; break;
+  case SP_BUILTIN_TIME: if (FX_SUB_SCAN(fx_timesub_scan)) return 1; break;
+  }
+#undef FX_SUB_SCAN
+  return SP_UNLIKELY(fx_kernel_hooks.bsub_cls != NULL) && fx_kernel_bsub(v) >= 0;
+}
 
 /* Whether fx_fast_call answers for the Array or the Hash r, of the kind
    bit: a value with a singleton class can have its own [], << or size. */

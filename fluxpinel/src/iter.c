@@ -228,11 +228,18 @@ static sp_RbVal fx_pair(sp_RbVal a, sp_RbVal b) {
   return sp_box_poly_array(p);
 }
 
-/* a <=> b as a C int, through the methods of the program. */
+/* a <=> b through the methods of the program. */
+static sp_RbVal fx_spaceship(sp_RbVal a, sp_RbVal b) {
+  sp_RbVal c;
+  if (!fx_fast_call(a, fx_ops.cmp, 1, &b, &c)) c = fx_send(a, "<=>", 1, &b);
+  return fx_class_cmp_int(c);
+}
+
+/* a <=> b as a C int. */
 static sp_int fx_cmp(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
-  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
+  sp_RbVal c = fx_spaceship(a, b);
   if (c.tag == SP_TAG_NIL) fx_cmp_failed(a, b);
   return c.v.i;
 }
@@ -2108,14 +2115,15 @@ static int fx_inject_sym(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   FxSeq s;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
-  const char *op = sp_sym_to_s((sp_sym)argv[argc - 1].v.i);
+  const sp_sym op = (sp_sym)argv[argc - 1].v.i;
   sp_RbVal a = argc == 2 ? argv[0] : sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(v);
   int have = argc == 2;
   while (fx_seq_next(&s, &v)) {
     if (!have) { a = v; have = 1; continue; }
-    a = fx_send(a, op, 1, &v);
+    sp_RbVal y;
+    a = fx_fast_call(a, op, 1, &v, &y) ? y : fx_send(a, sp_sym_to_s(op), 1, &v);
   }
   *out = a;
   return 1;
@@ -2137,7 +2145,7 @@ static int fx_is_orange(sp_RbVal r) {
 
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_orange_cmp(sp_RbVal a, sp_RbVal b) {
-  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
+  sp_RbVal c = fx_spaceship(a, b);
   return c.tag == SP_TAG_NIL ? 2 : (int)c.v.i;
 }
 
@@ -4176,7 +4184,7 @@ static int fx_is_overlap_range(sp_RbVal v) {
 
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_range_cmp(sp_RbVal a, sp_RbVal b) {
-  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
+  sp_RbVal c = fx_spaceship(a, b);
   return c.tag == SP_TAG_NIL ? 2 : (int)c.v.i;
 }
 

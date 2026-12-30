@@ -1778,6 +1778,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   if (!b->node) {
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
     if (argc == 1) L.kwhash = NULL;
+    sp_RbVal v;
+    if (!as->blk && !L.kwhash && fx_fast_call(argv[0], b->sym, argc - 1, argv + 1, &v)) return v;
     return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, as->blk, 2, NULL);
   }
   /* a home on the heap outlives its scope; one on the C stack does not */
@@ -3163,27 +3165,7 @@ static int fx_call_special(const char *name) {
   return 0;
 }
 
-static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
-static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_math_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, const sp_RbVal *argv, sp_RbVal *out);
-
-/* The commonest calls with a block, straight to the function of iter.c
-   that the chain of fx_builtin_call ends in: each, each_with_index, map,
-   select and reject of an Array, and Integer#times. The entries of the
-   backtrace are the ones of fx_send_v. */
-static int fx_fast_iter(sp_RbVal r, sp_sym s, const char *name, const FxBlock *blk, sp_RbVal *out) {
-  if (r.tag == SP_TAG_INT) {
-    if (s != fx_ops.times || !fx_fast_kind_on(r)) return 0;
-    int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter("Integer", name, 0);
-    return fx_int_iter(r, name, 0, NULL, blk, out);
-  }
-  if (r.cls_id != SP_BUILTIN_POLY_ARRAY || !r.v.p || !(s == fx_ops.each || s == fx_ops.map || s == fx_ops.each_wi ||
-      s == fx_ops.select || s == fx_ops.reject) || !fx_fast_kind_on(r)) return 0;
-  int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter("Array", name, 0);
-  /* a method of Enumerable walks the each of the receiver */
-  if (s == fx_ops.each_wi) fx_bt_builtin_enter("Array", "each", 0);
-  return fx_seq_iter(r, name, 0, NULL, blk, out);
-}
 
 /* Whether the cache cc has the method of the receiver r, as fx_call_cached and fx_call_on_class fill it */
 static inline int fx_direct_hit(const FxCallCache *cc, sp_RbVal r) {
@@ -3305,12 +3287,10 @@ static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   } else if (fx_call_missing(c, cc, r, sym, argc, argv, blk, &v)) {
   } else if (own && (fx_fast_call(r, sym, argc, argv, &v) || fx_core_call(r, sym, name, argc, argv, NULL, &v))) {
   } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
-  } else if (blk && !kw && !argc && c->receiver && (recv.tag == SP_TAG_OBJ || recv.tag == SP_TAG_INT) &&
-             fx_fast_iter(recv, sym, name, blk, &v)) {
+  } else if (blk && !kw && c->receiver && fx_kept_call(recv, sym, argc, argv, blk, 1, &v)) {
   } else if (argc == 1 && !blk && !kw && c->receiver && recv.tag != SP_TAG_CLASS &&
              (sym == fx_ops.isap || sym == fx_ops.kindp || sym == fx_ops.respondp) &&
              fx_call_cached(f, c, cc, sym, recv, argc, argv, blk, &v)) {
-  } else if (!cc->special && !kw && c->receiver && fx_core_call(recv, sym, name, argc, argv, blk, &v)) {
   } else if (recv.tag == SP_TAG_CLASS && !blk && !kw && c->receiver && fx_math_call(recv, sym, name, argc, argv, &v)) {
   } else if (cc->special && !blk && !kw && fx_eval_string_call(f, r, sym, argc, argv, &v)) {
   } else if (cc->special && (!c->receiver || fx_is_kernel(recv)) && !blk &&
@@ -5531,10 +5511,88 @@ static inline int fx_lit_frozen_p(const pm_node_t *n, pm_node_flags_t frozen) {
   return PM_NODE_FLAG_P(n, frozen);
 }
 
+/* fx_interpolate for the usual count of parts: the values stay in the frame, and the bytes of the parts go into the
+   String at once. Answers 0 when a break, a next or a return left a part. */
+enum { FX_INTERP_PARTS = 12 };
+static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts);
+static int fx_interpolate_few(FxFrame *f, const pm_node_list_t *parts, sp_RbVal *out) {
+  SP_GC_SAVE();
+  const int n = (int)parts->size;
+  sp_RbVal v[FX_INTERP_PARTS];
+  int plain = 1;
+  for (int i = 0; i < n; i++) {
+    const pm_node_t *p = parts->nodes[i];
+    v[i] = sp_box_nil();
+    _sp_gc_root_push((void **)((uintptr_t)&v[i] | (uintptr_t)1));   /* (up to the end of the function) */
+    switch (PM_NODE_TYPE(p)) {
+    case PM_STRING_NODE:
+      if (!fx_lit_binary(p)) continue;
+      v[i] = fx_binary_literal(&((const pm_string_node_t *)p)->unescaped);
+      plain = 0;
+      continue;
+    case PM_EMBEDDED_STATEMENTS_NODE: v[i] = fx_eval_stmts(f, ((const pm_embedded_statements_node_t *)p)->statements); break;
+    /* "#@x", "#@@x" and "#$x": as "#{@x}" */
+    case PM_EMBEDDED_VARIABLE_NODE: v[i] = fx_eval(f, ((const pm_embedded_variable_node_t *)p)->variable); break;
+    /* a literal adjacent to this one ("a#{x}" "b#{y}"), a part of its own kind: it interpolates in turn */
+    case PM_INTERPOLATED_STRING_NODE: v[i] = fx_interpolate(f, &((const pm_interpolated_string_node_t *)p)->parts); break;
+    default: fx_unsupported(p, "interpolation part");
+    }
+    if (L.ctl != FX_CTL_NONE) return 0;
+    if (!fx_is_string(v[i])) v[i] = sp_poly_to_s_box(v[i]);
+  }
+  size_t len = 0;
+  for (int i = 0; i < n; i++) {
+    if (v[i].tag == SP_TAG_NIL) { len += pm_string_length(&((const pm_string_node_t *)parts->nodes[i])->unescaped); continue; }
+    const sp_String *s = (const sp_String *)v[i].v.p;
+    len += (size_t)s->len;
+    plain &= !s->binary;
+  }
+  if (!plain) {
+    /* a part of another encoding: the rules of String#+ tell the one of the answer */
+    *out = fx_new_string(NULL, 0);
+    SP_GC_ROOT_RBVAL(*out);
+    for (int i = 0; i < n; i++) {
+      if (v[i].tag == SP_TAG_NIL) {
+        const pm_string_t *s = &((const pm_string_node_t *)parts->nodes[i])->unescaped;
+        v[i] = fx_new_string(pm_string_source(s), pm_string_length(s));
+      }
+      *out = sp_poly_add(*out, v[i]);
+    }
+    return 1;
+  }
+  char *d = sp_str_alloc(len), *to = d;
+  int ascii = 1;
+  for (int i = 0; i < n; i++) {
+    const char *from;
+    size_t k;
+    if (v[i].tag == SP_TAG_NIL) {
+      const pm_string_t *s = &((const pm_string_node_t *)parts->nodes[i])->unescaped;
+      from = (const char *)pm_string_source(s);
+      k = pm_string_length(s);
+      ascii = ascii && sp_bytes_all_ascii7_small(from, k);
+    } else {
+      sp_String *s = (sp_String *)v[i].v.p;
+      from = sp_String_cstr(s);
+      k = (size_t)s->len;
+      ascii = ascii && (!k || sp_fd_is_ascii7(s));
+    }
+    memcpy(to, from, k);
+    to += k;
+  }
+  *to = 0;
+  if (ascii) sp_str_mark_ascii7(d);
+  *out = sp_box_str_new(d);
+  return 1;
+}
+
 /* As CRuby does, a part that is not a String converts with to_s when it
    is evaluated, and the parts join after the last one: a String part
    shows a change that a later part makes to it. */
 static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts) {
+  if (parts->size <= FX_INTERP_PARTS) {
+    sp_RbVal out;
+    return fx_interpolate_few(f, parts, &out) ? out : sp_box_nil();
+  }
   sp_PolyArray *vals = sp_PolyArray_new();
   SP_GC_ROOT(vals);
   sp_RbVal acc = sp_box_nil(), v = sp_box_nil();
