@@ -17,6 +17,9 @@ complex/complex#==/1	the row answers false for an object of the program; CRuby a
 complex/complex#fdiv/1	tools/bop_gen.c skips the row with an Integer or Float argument ($e of no single kind); the row that fits raises TypeError
 enumerator/enumerator#enum_for/0
 enumerator/enumerator#first/0	the row resumes the generator fiber; a slice Enumerator runs its predicate in the caller context so return exits the enclosing method
+enumerator/enumerator#first/1	the row resumes the generator fiber; the walker runs the method behind the Enumerator in the caller context, and stops it at the last value
+enumerator/enumerator#size/0	the row answers nil by the name of the method (to_enum(:find) { 5 }); CRuby asks the block of to_enum
+enumerator/enumerator#take/1	as first/1
 float_range/float_range#first/0	the row raises TypeError (can't iterate from Float); CRuby answers the begin
 float_range/float_range#minmax/0	the row raises TypeError (can't iterate from Float); CRuby answers the begin and the end
 io/io#close/0	the row closes the handle only; the close of an IO of IO.popen waits for the child too, which sets $?
