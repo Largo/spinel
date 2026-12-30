@@ -97,6 +97,20 @@ static int fx_exc_is(sp_RbVal v, const char *name) {
   return 0;
 }
 
+/* Whether an instance of the exception class k only takes a message: no class above it is one that fx_exc_init
+   knows by its name. */
+static int fx_exc_plain(FxClass *k) {
+  static const char *const more[] = { "KeyError", "NoMatchingPatternKeyError", "FrozenError", "NameError", "UncaughtThrowError",
+                                      "SystemExit", "SignalException", "SystemCallError", NULL };
+  if (!k->exc_plain) {
+    k->exc_plain = 1;
+    for (const FxClass *c = k; c; c = c->super)
+      for (int i = 0; more[i]; i++)
+        if (!strcmp(c->name, more[i])) k->exc_plain = 2;
+  }
+  return k->exc_plain == 1;
+}
+
 /* Raises for a keyword of kw that is not in keys, as CRuby does. */
 static void fx_exc_keys_only(sp_PolyPolyHash *kw, const char *const *keys) {
   const char *list = NULL;
@@ -116,6 +130,10 @@ static void fx_exc_keys_only(sp_PolyPolyHash *kw, const char *const *keys) {
 
 /* Exception#initialize: an optional message. */
 static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
+  if (argc <= 1 && fx_exc_plain(fx_class_of(v))) {
+    if (argc) fx_exc_set_msg((sp_Exception *)v.v.p, argv[0]);
+    return;
+  }
   sp_PolyPolyHash *kw = NULL;
   /* the keywords that the class takes; the Hash of any other class is its message */
   static const char *const recv_only[] = { "receiver", NULL }, *const recv_key[] = { "receiver", "key", NULL };
@@ -272,7 +290,9 @@ static sp_RbVal fx_exc_alloc(FxClass *k) {
 static sp_RbVal fx_exc_new(FxClass *k, int argc, sp_RbVal *argv, const FxBlock *blk) {
   sp_RbVal v = fx_exc_alloc(k);
   SP_GC_ROOT_RBVAL(v);
-  FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
+  static sp_sym name = FX_NO_SYM;
+  if (name == FX_NO_SYM) name = sp_sym_intern("initialize");
+  FxMethod *init = fx_find_method(k, name);
   if (init) fx_invoke_b(init, v, argc, argv, blk);
   else fx_exc_init(v, argc, argv);
   return v;
@@ -340,10 +360,14 @@ static void fx_exc_given_bt(sp_RbVal e, int argc, sp_RbVal *argv) {
 }
 
 /* The exception of a raise of the class klass: the klass.exception of the
-   program, where it has one, else klass.new. argv[1] is the message. */
+   program, where it has one, else the builtin one, which does not ask for
+   the new of the program. argv[1] is the message. */
 static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv) {
-  const char *name = fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")) ? "exception" : "new";
-  return fx_send(klass, name, argc >= 2 ? 1 : 0, argv + 1);
+  if (fx_exception_seen && fx_own_method(klass, fx_name_sym("exception")))
+    return fx_send(klass, "exception", argc >= 2 ? 1 : 0, argv + 1);
+  FxClass *k = fx_class_value(klass);
+  if (fx_kernel_cls(k->cls_id)) return fx_send(klass, "new", argc >= 2 ? 1 : 0, argv + 1);
+  return fx_exc_new(k, argc >= 2 ? 1 : 0, argv + 1, NULL);
 }
 
 /* Raises the exception that a raise of a, an exception or its class, gives.
@@ -463,7 +487,7 @@ static sp_sym fx_mark_key(void) {
 
 /* Notes n as the node of the raise of e, when e is a NameError. */
 static void fx_mark_note(sp_Exception *e, const pm_node_t *n) {
-  if (!e || !n || !sp_exc_cls_matches(e->cls_name, "NameError")) return;
+  if (!e || !n || fx_exc_plain(fx_class_of(fx_exc_box(e))) || !sp_exc_cls_matches(e->cls_name, "NameError")) return;
   SP_GC_ROOT(e);
   fx_source_of(n)->kept = 1;
   sp_RbVal v = sp_box_int((sp_int)(intptr_t)n);
@@ -656,7 +680,8 @@ static const char *fx_exc_detailed(sp_RbVal r, sp_Exception *e, int hl) {
 static const char *fx_exc_full(sp_Exception *e, const char *d, int bottom) {
   SP_GC_ROOT(e);
   SP_GC_ROOT_STR(d);
-  sp_StrArray *bt = e->backtrace && e->backtrace->len ? e->backtrace : NULL;
+  sp_StrArray *bt = fx_exc_backtrace(e);
+  if (bt && !bt->len) bt = NULL;
   const char *first;
   if (bt) {
     first = sp_StrArray_get(bt, 0);
@@ -760,7 +785,7 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   /* the backtrace and Thread::Backtrace::Location array that the landing of
      the raise attached (fx_bt_land) or that set_backtrace set, else nil. */
   if (argc == 0 && FX_IS("backtrace")) {
-    *out = e->backtrace ? sp_box_obj(e->backtrace, SP_BUILTIN_STR_ARRAY) : sp_box_nil();
+    *out = sp_box_nullable_obj((void *)fx_exc_backtrace(e), SP_BUILTIN_STR_ARRAY);
     return 1;
   }
   if (argc == 0 && FX_IS("backtrace_locations")) {

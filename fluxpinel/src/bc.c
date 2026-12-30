@@ -863,6 +863,9 @@ static sp_RbVal fx_bc_call(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *s
       return k ? fx_bc_invoke(cc->m, k, self, argc, s + 1) : fx_invoke_b(cc->m, self, argc, s + 1, NULL);
     }
   }
+  sp_RbVal v;
+  if (cc->m && cc->m->kind == FX_M_DIRECT && !cc->special && !fx_tp_on && !L.nusing && fx_direct_hit(cc, self) &&
+      fx_direct_run(cc->m, f, self, argc, s + 1, NULL, c->receiver != NULL, &v)) return v;
   return fx_bc_call_slow(f, c, cc, argc, s);
 }
 

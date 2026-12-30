@@ -1403,7 +1403,7 @@ static const struct { const char *cls, *names[3]; int argc; } jl_kinds[JL_KINDS]
    its slot, with constants for the rest, 2 by fx_bind_params, 0 when the call is an error or C has to do it. */
 static int j_binds(const FxMethod *m, int argc, int kw) {
   const pm_parameters_node_t *ps = m->def->parameters;
-  if (!m->plain_params) ((FxMethod *)m)->plain_params = fx_plain_params(ps) ? 1 : 2;
+  if (!m->plain_params) ((FxMethod *)m)->plain_params = fx_plain_params(ps, &m->def->locals) ? 1 : 2;
   const int nr = ps ? (int)ps->requireds.size : 0, no = ps ? (int)ps->optionals.size : 0;
   if (m->plain_params == 1) return argc == nr;
   const int np = (int)ps->posts.size, rest = ps->rest != NULL || (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE));
@@ -2475,7 +2475,7 @@ static void jf_leave(int32_t size) {
   m_ret();
 }
 
-static void jh_bind(FxFrame *f, sp_RbVal *args, int argc) { fx_bind_params(f, f->method->def->parameters, argc, args, 0); }
+static void jh_bind(FxFrame *f, sp_RbVal *args, int argc) { fx_bind_list(f, f->method->def->parameters, argc, args, NULL, 0, 0, f->block); }
 
 #define JM_FRAME 32   /* below the slots: the count of the roots of the caller, and the header of the root frame */
 

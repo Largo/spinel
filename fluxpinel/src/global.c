@@ -43,6 +43,7 @@ enum { FX_IO_READABLE = 1, FX_IO_PRIORITY = 2, FX_IO_WRITABLE = 4 };
 /* The name that an alias stands for: the aliases of CRuby, then those of
    the program (alias $new $old). */
 static const char *fx_gvar_canon(const char *name) {
+  if (((name[1] | 32) >= 'a' && (name[1] | 32) <= 'z' && name[1] != 'P') || name[1] == '_') goto program;
   if (FX_IS("$-v") || FX_IS("$-w")) return "$VERBOSE";
   if (FX_IS("$-d")) return "$DEBUG";
   if (FX_IS("$PROGRAM_NAME")) return "$0";
@@ -51,6 +52,7 @@ static const char *fx_gvar_canon(const char *name) {
   if (FX_IS("$>")) return "$stdout";
   if (FX_IS("$-0")) return "$/";
   if (FX_IS("$-F")) return "$;";
+program:
   if (L.ngvar_aliases) {
     sp_sym s = sp_sym_intern(name);
     for (int i = 0; i < L.ngvar_aliases; i++)
@@ -501,6 +503,25 @@ static int fx_gvar_stdout(sp_RbVal *out) {
   return 1;
 }
 
+/* The slot of the global s that the node n reads or writes, when the program has assigned it and its name is one
+   that fx_gvar_get and fx_gvar_set do nothing else for; else NULL. The record of the node keeps the place: an alias
+   can move the slots. */
+static FxConst *fx_gvar_kept(const pm_node_t *n, sp_sym s) {
+  FxSide *kept = fx_side(n);
+  if (kept->gvar.gen == fx_gvar_alias_gen + 1) {
+    if (kept->gvar.at < 0) return NULL;
+    if (kept->gvar.at < L.nglobals && L.globals[kept->gvar.at].name == s) return &L.globals[kept->gvar.at];
+  }
+  const char *name = sp_sym_to_s(s);
+  FxConst *g = NULL;
+  int own = (((name[1] | 32) >= 'a' && (name[1] | 32) <= 'z') || name[1] == '_') && !strcmp(fx_gvar_canon(name), name) &&
+            !FX_IS("$stdout") && !FX_IS("$stderr") && !FX_IS("$VERBOSE") && !FX_IS("$LOAD_PATH") && !FX_IS("$LOADED_FEATURES");
+  if (own && !(g = fx_gvar_slot(s))) return NULL;
+  kept->gvar.gen = fx_gvar_alias_gen + 1;
+  kept->gvar.at = g ? (int)(g - L.globals) : -1;
+  return g;
+}
+
 /* The global variable nodes. */
 static sp_RbVal fx_gvar_eval(FxFrame *f, const pm_node_t *n) {
   switch (PM_NODE_TYPE(n)) {
@@ -510,6 +531,8 @@ static sp_RbVal fx_gvar_eval(FxFrame *f, const pm_node_t *n) {
     const pm_global_variable_write_node_t *w = (const pm_global_variable_write_node_t *)n;
     sp_RbVal v = fx_eval(f, w->value);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    FxConst *g = fx_gvar_kept(n, fx_sym(w->name));
+    if (g) return g->value = v;
     SP_GC_ROOT_RBVAL(v);
     fx_gvar_set(sp_sym_to_s(fx_sym(w->name)), v);
     return v;

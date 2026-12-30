@@ -165,11 +165,20 @@ when only the larger defs were dropped, and 1000 MB before that.
   method of the program that a String, an Array or nil answers with, such
   as `blank?`. A method of `Object` counts only when no builtin method of
   the class has the name (`fx_object_fallback_ok`).
-- **The methods of every object.** `fx_object_fast` answers `class`,
-  `itself`, `instance_of?`, `respond_to?`, `send` and their kin for an
-  object of the program whose class does not define them. The answers of
-  `respond_to?` are kept by (class, name), but not for a class with a
-  `respond_to_missing?`.
+- **The builtin methods of an object, a class and Kernel.** The table of
+  `src/direct.c` names the C function of such a method and the kinds of
+  receivers that it serves. When the class of the receiver has no method
+  and no undef of the name, the record keeps the row in the field of the
+  method (a `FxMethod` of the kind `FX_M_DIRECT`), and a hit calls the C
+  function with no look at the name. `fx_send_v` asks the table for a send,
+  a `&:sym` and a call from C. A function that finds a case it does not
+  know (a wrong count of arguments, an odd argument) answers 0 before it
+  changed anything, and the general path takes the call. The build with
+  `FX_FAST_VERIFY` compares the pure rows with the general path. An
+  exception, a Mutex, a Monitor and a Thread have rows too
+  (`fx_call_on_value`), under the class id of their class.
+- **`respond_to?`.** The answers are kept by (class, name), but not for a
+  class with a `respond_to_missing?`.
 
 - **A name with no method.** When the lookup finds none for an object of
   the program, the second call that no arm answers asks what the name is
@@ -215,6 +224,13 @@ when only the larger defs were dropped, and 1000 MB before that.
   keywords; a super with no arguments passes the parameters on one by one
   and keeps the map in `FxSide.kw` of the super itself.
 
+### 3.1.3 Global variables (`FxSide.gvar`)
+
+- A read or a write of `$x` keeps the index of its slot in `L.globals`
+  (`fx_gvar_kept`), or -1 for a name that the interpreter answers itself,
+  such as `$stdout`. `fx_gvar_alias_gen` and the name of the slot tell
+  whether the record is right: an `alias $new $old` can move the slots.
+
 ### 3.2 Instance variables (`FxIvarCache`)
 
 - A node of `@x` keeps the class id and the slot of its last access. This
@@ -228,6 +244,8 @@ when only the larger defs were dropped, and 1000 MB before that.
 - A write through a hit still refuses a frozen object.
 - A miss takes the general path (`fx_ivar_get`, `fx_ivar_set`), and then
   keeps the slot.
+- A new object usually gets its variables in the order of the slots. A
+  write to the slot after its last one appends the value directly.
 
 ### 3.3 Fields that the records do not keep
 

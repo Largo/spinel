@@ -94,6 +94,7 @@
 #include "console.c"
 #include "xpin.c"
 #include "cext.c"
+#include "direct.c"
 #include "gem_dirs.h"
 
 static int fx_irb;   /* --irb */

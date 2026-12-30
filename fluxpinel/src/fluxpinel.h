@@ -30,7 +30,9 @@ struct FxClass;
    method of the name, which an entry carries for its visibility only
    (`private :first` in a reopened Array, `private_class_method :new`). */
 typedef enum { FX_M_DEF, FX_M_READER, FX_M_WRITER, FX_M_FFI, FX_M_ENTRY, FX_M_EXTM, FX_M_PROC, FX_M_BUILTIN,
-               FX_M_UNDEF, FX_M_CEXT } FxMethodKind;
+               FX_M_UNDEF, FX_M_CEXT, FX_M_DIRECT } FxMethodKind;
+/* FX_M_DIRECT: no method of the program, but a builtin one that a call runs directly (cfn: its row in direct.c).
+   The cache of a call node has it, and no table of a class */
 /* FX_M_CEXT: a C function of an extension that a require loaded (cext.c) */
 /* FX_M_EXTM: a method of a class of the kernel, called by name through the
    table of --ext-class (sp_ext_send, host.c) */
@@ -211,6 +213,9 @@ typedef struct FxClass {
   uint32_t new_argcs;
   unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a */
   FxMethod *new_init;               /* the initialize of the program, or NULL */
+  unsigned direct_gen;              /* fx_lookup_gen when direct_where was found (fx_direct_where) */
+  uint8_t exc_plain;              /* an exception class (fx_exc_plain): 1 yes, 2 no, 0 not asked yet */
+  uint16_t direct_where;            /* the kind of its instances for the rows of direct.c */
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
                                        the kind of a subclass of one (fx_queue_kind) */
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
@@ -360,6 +365,24 @@ typedef struct {
   uint64_t call;                  /* the serial of the call of the frame that has a
                                      block literal now (FxBlock.call); 0 for none */
 } FxTrace;
+
+/* What a trace that outlives its frames keeps of a FxTrace: the place in the source and not the node, which
+   goes with the statements of a file that has run (fx_ran_drop). */
+typedef struct {
+  const uint8_t *at;              /* where the line is; NULL for a frame with no node */
+  const FxMethod *method;
+  const char *cls, *bname;
+  uint8_t kind, singleton, levels, scope;
+} FxBtFrame;
+
+/* The frames that a raise unwinds, the outermost first. The lines of the backtrace and the Locations are made of
+   them only when they are read (fx_exc_backtrace, fx_bt_locations), so a raise makes one object. It is boxed to
+   live in the exception. */
+typedef struct {
+  sp_int cls_id;
+  int depth;
+  FxBtFrame tr[];
+} FxBtFrames;
 
 /* A C function of an extension that runs (cext.c): what rb_call_super,
    rb_block_given_p and rb_scan_args ask of its call. */
@@ -643,6 +666,10 @@ typedef struct {
     } symbol;
     struct FxShape *shape;   /* the parameters of a def or a block (fx_shape_of) */
     FxKwMap kw;         /* the keywords of a call */
+    struct {
+      unsigned gen;     /* a global variable: fx_gvar_alias_gen + 1 when at was found (fx_gvar_kept) */
+      int at;           /* its index in L.globals, or -1 for a name that the interpreter answers */
+    } gvar;
   };
 } FxSide;
 _Static_assert(sizeof(FxSide) <= 24, "a record of the side table for each node");
@@ -695,11 +722,10 @@ typedef struct {
                             its entry when it ends; a rescue cuts the entries of
                             the frames that a raise unwound */
   FxFrameStack *main_fs;   /* the stack of the frames of a root fiber */
-  const char *bt_keep; /* a raise by name is raised again: its next landing keeps bt. The runtime can take
+  const char *bt_keep; /* a raise by name is raised again: its next landing keeps bt_locs. The runtime can take
                           the raise with no landing, so this is the class name, to tell a later raise by */
-  sp_StrArray *bt;     /* the backtrace of a raise by name that landed, for the
-                          exception object that fx_caught_obj makes */
-  sp_RbVal bt_locs;    /* and its Thread::Backtrace::Location array */
+  sp_RbVal bt_locs;    /* the frames of a raise by name that landed (FxBtFrames), for the
+                          exception object that fx_caught_obj makes; nil for none */
   const pm_node_t *bt_node;   /* and the node of its raise, for the mark of a NameError */
   sp_RbVal tp_self;    /* trace.c: the self of the statement that runs, and its fiber */
   const FxFrameStack *tp_fs;
@@ -865,8 +891,15 @@ static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static SP_INLINE FxFrameStack *fx_fs(void);
 static sp_RbVal fx_thread_box(sp_thread *t);   /* fiber.c */
 static sp_RbVal fx_fiber_box_current(void);
-static int fx_class_fast(const FxClass *k, sp_sym sym, sp_RbVal r, int argc, sp_RbVal *argv, sp_RbVal *out);   /* walk.c */
 static int fx_object_fallback_ok(sp_RbVal recv, const char *name);   /* builtin.c */
+/* direct.c: the builtin methods that a call runs directly */
+static FxMethod *fx_direct_on_object(FxClass *k, sp_sym s, int bare);
+static FxMethod *fx_direct_on_value(const FxClass *k, sp_RbVal r, sp_sym s);
+static FxMethod *fx_direct_on_class(FxClass *k, sp_RbVal r, sp_sym s, int bare);
+static int fx_direct_where(FxClass *k);
+static void fx_direct_arity(sp_RbVal r, sp_sym s, int argc, int bare);
+static int fx_direct_run(const FxMethod *m, FxFrame *f, sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, int named,
+                         sp_RbVal *out);
 /* A raise, a throw or a jump landed in the C frame at: the method of fx_lp.in
    is over where its own frame was below that one */
 static inline void fx_load_path_landed(const void *at) {
@@ -1053,6 +1086,7 @@ static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
 static FxConst *fx_gvar_slot(sp_sym s);
+static FxConst *fx_gvar_kept(const pm_node_t *n, sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);
 static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w);
@@ -1545,7 +1579,8 @@ static int fx_binding_responds(const char *name);
 static void fx_location_init(void);
 static int fx_is_location(sp_RbVal v);
 static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_int len);
-static sp_RbVal fx_bt_frames(const FxFrameStack *s);
+static sp_RbVal fx_bt_frames(const FxFrameStack *s, int top);
+static sp_StrArray *fx_exc_backtrace(sp_Exception *e);
 static sp_RbVal fx_bt_locations(sp_Exception *e);
 static int fx_each_caller_location(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_location_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
