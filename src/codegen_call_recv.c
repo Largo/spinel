@@ -8078,7 +8078,11 @@ static void emit_hash_nil_value_query(Compiler *c, int recv, int arg, TyKind rt,
   buf_puts(b, opt ? "; " : "); ");
   free(value.p);
   if (!recv_never_nil(c, recv)) { nil_recv_check(name, th, b); buf_puts(b, " "); }
-  if (opt) buf_printf(b, "_t%d.nil ? sp_%sHash_has_nil_value(_t%d) : sp_%sHash_has_value(_t%d, _t%d.v); })", tn, hn, th, hn, th, tn);
+  if (opt) {
+    buf_printf(b, "_t%d.nil ? sp_%sHash_has_nil_value(_t%d) : ", tn, hn, th);
+    emit_elem_entry(b, 1, rt, hn, "has_value", "");
+    buf_printf(b, "(_t%d, _t%d.v); })", th, tn);
+  }
   else buf_printf(b, "sp_%sHash_has_nil_value(_t%d); })", hn, th);
 }
 
