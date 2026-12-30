@@ -2070,11 +2070,25 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a method that the program gives to Class, Module or Object. A `super`
   in a class method goes along all the entries, and stops at Class or
   Module when the builtin class has the method.
-- **Object.** A `FxObject` is `{ cls_id, sp_PolyArray *iv }` on the spinel
-  heap, allocated with `sp_gc_alloc` and a scan function. It starts with
-  the class id, as an AOT object does. An instance of Object (`main`,
-  `Object.new`) carries an alias id in the Fluxpinel range, so that the runtime
-  sees a user object.
+- **Object.** A `FxObject` on the spinel heap starts with the class id, as
+  an AOT object does. An instance of Object (`main`, `Object.new`) carries
+  an alias id in the Fluxpinel range, so that the runtime sees a user object.
+- **Slots of the ivars.** They stand right after the object, 16 bytes each,
+  so an object of three ivars is one block of 96 bytes. The class knows how
+  many slots its instances use (`FxClass.iv_fit`, `fx_iv_learn`): each of the
+  first eight instances can raise the number, and later only a size that one
+  in eight needs. The first instance gets a slot for each ivar that the
+  statements of `initialize` write (`fx_iv_fit` reads the tree of the method,
+  and that of the next one at a `super`), and no fewer than an instance of
+  the superclass; that of a Struct starts with the count of its members. An
+  object that needs more slots than it got has a second block for the rest
+  (`FxIvMore`), a payload that its finalizer frees. The address of that block
+  takes the place of the last slot after the object. The same block holds the
+  order of the writes when that is not the order of the slots
+  (`instance_variables` lists by it). All reads and writes go through
+  `fx_iv_ref` and `fx_iv_put`. The offset of a slot in the object follows
+  from its number, which is the same for all instances of the class
+  (`fx_iv_offset`).
 - **Hooks.** The runtime reaches a user object through function pointers.
   Fluxpinel sets `sp_obj_to_s_fn`, `sp_obj_inspect_fn`, `sp_obj_cls_name_fn`,
   `sp_class_is_module_fn`, `sp_user_binop_hook`, `sp_user_coerce_hook`,
@@ -2217,6 +2231,15 @@ code can hold any of the 12 forms. The walker reads all 12 forms.
   AOT code calls on a boxed Array (`sp_poly_sort`, `sp_poly_splice` and
   others). A mutator works on a poly array and writes the result back
   into a typed one (`sp_poly_arr_writeback`).
+- **Room of an Array.** An `sp_PolyArray` holds its first elements in the
+  object itself, and moves them to a payload when it outgrows it. An AOT
+  program gives each array room for eight. The interpreter sets
+  `sp_polyarr_fit`, and an array whose length is known when it is made has
+  room for exactly that many (`sp_PolyArray_new_fit`): a literal, a rest
+  parameter, the result of `map`, `dup` or `+`. `[]` gets room for one
+  element, since a big application keeps many empty lists; only the `[]`
+  that a method in bytecode gives to a local variable (`BC_LIST`) gets the
+  eight, since most methods fill it at once.
 - **String.** `src/string.c` does the same for String. A mutator reads
   the bytes, calls the C function of the typed String and writes the new
   bytes back into the handle (`sp_poly_str_become`). A bang method with a

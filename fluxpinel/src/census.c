@@ -41,7 +41,7 @@ typedef struct { FxCensusTab kinds, classes, strs, iv, lens, hashes, big, procs;
 
 static const char *fx_census_kind(const sp_gc_hdr *h) {
   static const struct { void (*scan)(void *); const char *name; } t[] = {
-    { fx_obj_scan, "object" }, { sp_PolyArray_scan, "Array or ivars" }, { sp_PolyPolyHash_scan, "Hash" }, { fx_proc_scan, "Proc" },
+    { fx_obj_scan, "object" }, { sp_PolyArray_scan, "Array" }, { sp_PolyPolyHash_scan, "Hash" }, { fx_proc_scan, "Proc" },
     { fx_env_scan, "frame of a Proc" }, { fx_hashsub_scan, "Hash subclass" }, { NULL, "String or numbers" },
   };
   for (size_t i = 0; i < sizeof t / sizeof *t; i++)
@@ -59,9 +59,9 @@ static void fx_census_obj(void *hp, void *arg) {
   if (h->scan == fx_obj_scan) {
     FxObject *o = p;
     FxClass *k = fx_class_by_id(o->cls_id);
-    size_t iv = o->iv ? ((sp_gc_hdr *)o->iv - 1)->size : 0;
-    fx_census_add(&c->classes, (uint64_t)(uintptr_t)k, 0, k ? k->name : "?", slot + iv, o->iv ? (size_t)o->iv->len : 0);
-    if (o->iv) fx_census_add(&c->iv, (uint64_t)o->iv->len, 0, "ivars", iv, (size_t)o->iv->cap);
+    fx_census_add(&c->classes, (uint64_t)(uintptr_t)k, 0, k ? k->name : "?", slot, (size_t)o->len);
+    fx_census_add(&c->iv, o->len, o->more, "ivars (1: a second block)", slot,
+                  o->cap + (o->more ? fx_iv_more(o)->cap : 0));
   } else if (h->scan == sp_PolyArray_scan) {
     sp_PolyArray *a = p;
     fx_census_add(&c->lens, (uint64_t)(a->len > 32 ? 1000 : a->len), 0, "len", slot, (size_t)a->cap);
@@ -105,7 +105,7 @@ static void fx_census_write(void) {
   sp_slab_each_object(1, 1, fx_census_obj, &c);
   fx_census_table(f, "kinds (scan function, 1: a finalizer)", &c.kinds, 60);
   fx_census_table(f, "classes (x: ivars)", &c.classes, 70);
-  fx_census_table(f, "ivar arrays by length (x: cap)", &c.iv, 40);
+  fx_census_table(f, "objects by ivars (x: slots)", &c.iv, 40);
   fx_census_table(f, "all PolyArrays by length (x: cap)", &c.lens, 40);
   fx_census_table(f, "Hashes by length (x: cap)", &c.hashes, 40);
   fx_census_table(f, "long Arrays by length and Integers in them (x: cap)", &c.big, 30);

@@ -24145,7 +24145,7 @@ sp_PolyArray *sp_PolyArray_permutation(sp_PolyArray *a, sp_int k) {
 sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *a) {
   if (!a) return NULL;
   SP_GC_ROOT(a);
-  sp_PolyArray *b = a->len > 0 ? sp_PolyArray_new_cap(a->len) : sp_PolyArray_new();
+  sp_PolyArray *b = sp_PolyArray_new_cap(a->len);
   while (SP_UNLIKELY(b->cap < a->len)) sp_PolyArray_grow_to(b, a->len);
   if (a->len > 0) {
     memcpy(b->data, a->data, (size_t)a->len * sizeof(sp_RbVal));
@@ -24192,7 +24192,7 @@ sp_PolyArray *sp_PolyArray_concat(sp_PolyArray *a, sp_PolyArray *b) {
   sp_int an = a->len, bn = b ? b->len : 0;
   if (bn > SP_ARY_MAX_SIZE - an) sp_ary_size_too_big();
   sp_int total = an + bn;
-  sp_PolyArray *r = total > 0 ? sp_PolyArray_new_cap(total) : sp_PolyArray_new();
+  sp_PolyArray *r = sp_PolyArray_new_cap(total);
   an = a->len; bn = b ? b->len : 0;
   if (bn > SP_ARY_MAX_SIZE - an) sp_ary_size_too_big();
   total = an + bn;
