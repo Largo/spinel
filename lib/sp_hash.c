@@ -245,6 +245,15 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HWB_PTR(h)                   sp_gc_wb((void *)(h))
 #define SP_HWB_NONE(h)                  ((void)0)
 
+/* The lookup and the set take the hash of the key (a read of the word its
+   header keeps) and the probe into their own code: with every use of
+   sp_str_hash in this file counted, gcc made it a call. */
+#if SP_HAS_ATTRIBUTE(flatten) || (!defined(SP_PORTABLE) && SP_GNUC_PREREQ(4, 1))
+#define SP_HASH_FLAT __attribute__((flatten))
+#else
+#define SP_HASH_FLAT
+#endif
+
 /* ---- What the four dense Hashes share (lib/sp_hash_index.h) ----
    A "place" is an entry's index in order[] and vals[]; what _slot answers is
    one. Each live entry of h, at place i: */
@@ -313,11 +322,26 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     SP_HASH_WALK_PLACE(h, k, SP_HK_##KK##_NONE(k)); \
     return T##_find(h, k, SP_HK_##KK##_HASH_VAL(k), &at); \
   } \
-  static inline sp_int T##_slot(T *h, SP_HK_##KK##_TYPE k) { \
+  static SP_NOINLINE sp_int T##_slot_rest(const T *h, SP_HK_##KK##_TYPE k, uint64_t hv) { \
     sp_int at; \
+    return T##_find32(h, k, hv, &at); \
+  } \
+  /* (the first word of the chain answers most lookups in a small table: the
+     rest of the search is a call, so that this one saves few registers) */ \
+  static SP_ALWAYS_INLINE inline sp_int T##_slot_small(const T *h, SP_HK_##KK##_TYPE k) { \
+    uint64_t hv = SP_HK_##KK##_HASH_VAL(k); \
+    uint32_t m = (uint32_t)h->mask, w = ((const uint32_t *)h->index)[(uint32_t)hv & m]; \
+    if (!w) return -1; \
+    if (((w ^ (uint32_t)(hv >> 32)) & ~m) == 0) { \
+      sp_int p = (sp_int)(w & m) - 1; \
+      if (SP_LIKELY(SP_HK_##KK##_EQ(h->order[p], k))) return p; \
+    } \
+    return T##_slot_rest(h, k, hv); \
+  } \
+  static SP_HASH_FLAT sp_int T##_slot(T *h, SP_HK_##KK##_TYPE k) { \
     if (!h) return -1; \
     if (h->cap >= SP_HWALK_MIN_CAP || SP_HIX_WIDE(h->cap)) return T##_slot_big(h, k); \
-    return T##_find32(h, k, SP_HK_##KK##_HASH_VAL(k), &at); \
+    return T##_slot_small(h, k); \
   } \
   sp_int T##_find_slot(const T *h, SP_HK_##KK##_TYPE k) { \
     if (!h || SP_HK_##KK##_NONE(k)) return -1; \
@@ -790,7 +814,7 @@ static void sp_hash_close_up(void *owner, void *order, void *vals, uint64_t *vni
     if (SP_UNLIKELY(!h)) sp_nil_recv("[]"); \
     return T##_slot(h, k); \
   } \
-  static inline void T##_store(T *h, SP_HK_##KK##_TYPE k, sp_int v, int isnil) { \
+  static SP_NOINLINE void T##_store(T *h, SP_HK_##KK##_TYPE k, sp_int v, int isnil) { \
     SP_GC_ROOT(h); \
     SP_HK_##KK##_ROOT(k); \
     SP_HK_##KK##_CHECK_KEY(k); \
@@ -825,7 +849,18 @@ static void sp_hash_close_up(void *owner, void *order, void *vals, uint64_t *vni
     } else h->vals[p] = v; \
     SP_HV_NIL_PUT(h, p, isnil); \
   } \
-  void T##_set(T *h, SP_HK_##KK##_TYPE k, sp_int v) { T##_store(h, k, v, 0); } \
+  /* A key that is there takes the value with no root and no barrier. */ \
+  void T##_set(T *h, SP_HK_##KK##_TYPE k, sp_int v) { \
+    if (!SP_HK_##KK##_NONE(k)) { \
+      sp_int p = T##_slot(h, k); \
+      if (p >= 0) { \
+        h->vals[p] = v; \
+        if (SP_UNLIKELY(h->vnil != NULL)) sp_nilbit_clr(h->vnil, p); \
+        return; \
+      } \
+    } \
+    T##_store(h, k, v, 0); \
+  } \
   void T##_set_nil(T *h, SP_HK_##KK##_TYPE k) { T##_store(h, k, 0, 1); } \
   sp_bool T##_has_value(T *h, sp_int v) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("value?"); \
@@ -930,7 +965,7 @@ static void sp_hash_close_up(void *owner, void *order, void *vals, uint64_t *vni
     *out = h->vals[p]; \
     return TRUE; \
   } \
-  void T##_set_e(T *h, SP_HK_##KK##_TYPE k, sp_strelem v) { \
+  SP_HASH_FLAT void T##_set_e(T *h, SP_HK_##KK##_TYPE k, sp_strelem v) { \
     SP_GC_ROOT(h); \
     SP_HK_##KK##_ROOT(k); \
     SP_GC_ROOT(v); \
