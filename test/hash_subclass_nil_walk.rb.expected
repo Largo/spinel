@@ -1,0 +1,18 @@
+each_slice: NoMethodError
+each_slice_block: NoMethodError
+each_cons: NoMethodError
+zip: NoMethodError
+sort: NoMethodError
+each_entry: NoMethodError
+chunk_while: NoMethodError
+[]
+[[[1, 2]]]
+[[1, 2]]
+{1 => 2}
+[[[1, 2]]]
+[[[1, 2], 1]]
+[[1, 2]]
+[1, 2]
+{1 => 2}
+[[[1, 2]]]
+[[1, 2]]

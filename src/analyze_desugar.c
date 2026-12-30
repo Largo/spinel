@@ -71084,6 +71084,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT)) continue;
+    /* (the to_a put ahead of a walk is no call of the program's: nil lacks the walk's method, made_to_a_caller) */
+    if (nt_int(nt, id, "made_to_a", 0) && !nt_int(nt, id, "to_set", 0)) continue;
     /* (an aliased call renamed in place: nil's arm keeps the name written, where the program gives nil a method of
        it) */
     const char *nilnm = nt_str(nt, id, "nil_name");
