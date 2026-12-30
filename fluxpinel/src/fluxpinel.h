@@ -213,9 +213,9 @@ typedef struct FxClass {
   uint8_t iv_seen, iv_short;        /* the instances, and those with too few (fx_iv_learn) */
   unsigned new_gen;                 /* fx_lookup_gen when `new` with a count of arguments of new_argcs (a
                                        bit for each) and no block was found to be the plain one:
-                                       fx_cext_allocate, then new_init (fx_new_plain); 0 never hits */
+                                       fx_cext_allocate, then new_init (fx_new_plain); fx_new_ready asks it */
   uint32_t new_argcs;
-  unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a */
+  unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a (fx_eqq_ready) */
   FxMethod *new_init;               /* the initialize of the program, or NULL */
   unsigned direct_gen;              /* fx_lookup_gen when direct_where was found (fx_direct_where) */
   uint8_t exc_plain;              /* an exception class (fx_exc_plain): 1 yes, 2 no, 0 not asked yet */
@@ -1613,6 +1613,10 @@ static void fx_timesub_copy_init(sp_RbVal dst_v, sp_RbVal src_v);
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
 static void fx_timesub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_is_bsub_class(const FxClass *k);
+static int fx_class_plain(FxClass *k, sp_sym name);
+static FxMethod *fx_class_reopened(FxClass *k, sp_sym sym, const char *name);
+static int fx_new_ready(FxClass *k, int argc);
+static int fx_eqq_ready(FxClass *k);
 static sp_RbVal fx_bsub_copy(sp_RbVal v, int clone);
 static sp_RbVal fx_bsub_copy_kw(sp_RbVal v, int clone, sp_RbVal kw);
 static void fx_arysub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);

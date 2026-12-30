@@ -2953,7 +2953,7 @@ static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   if (m && !c->receiver && m->owner == module) return 0;
   if (!m) {
     if (sym == fx_ops.newm) {
-      if (k->new_gen != fx_lookup_gen || argc > 31 || !(k->new_argcs >> argc & 1) || (blk && !k->new_init)) return 0;
+      if (!fx_new_ready(k, argc) || (blk && !k->new_init)) return 0;
       *out = fx_new_plain(k, argc, argv, blk);
       return 1;
     }
@@ -3513,7 +3513,7 @@ static const FxMethod *fx_call_def(const FxFrame *f, const pm_call_node_t *c, Fx
     FxClass *k = r.cls_id >= FX_CLS_BASE ? fx_cache_on_class(cc, sym, r, !c->receiver) : NULL;
     if (!k) return NULL;
     if (!cc->m) {
-      if (sym != fx_ops.newm || k->new_gen != fx_lookup_gen || argc > 31 || !(k->new_argcs >> argc & 1)) return NULL;
+      if (sym != fx_ops.newm || !fx_new_ready(k, argc)) return NULL;
       *made = k;
       return k->new_init && k->new_init->kind == FX_M_DEF ? k->new_init : NULL;
     }

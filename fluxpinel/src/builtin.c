@@ -1331,8 +1331,8 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     return 1;
   } else if (r.tag == SP_TAG_CLASS) {
     /* k === x of a class with no === of its own: is_a? (FxClass.eqq_gen) */
-    const FxClass *k = s == fx_ops.eqq ? fx_class_value(r) : NULL;
-    if (!k || k->eqq_gen != fx_lookup_gen) return 0;
+    FxClass *k = s == fx_ops.eqq ? fx_class_value(r) : NULL;
+    if (!k || !fx_eqq_ready(k)) return 0;
     *out = sp_box_bool(fx_is_a(a, k));
     return 1;
   }
@@ -2197,6 +2197,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     m = k ? fx_find_smethod(k, fx_name_sym(name)) : NULL;
+    if (!m && k) m = fx_class_reopened(k, fx_name_sym(name), name);
     if (!m && k && (m = fx_direct_on_class(k, recv, fx_name_sym(name), 0))) {
       if (fx_direct_run(m, NULL, recv, argc, argv, blk, caller != NULL, &out)) return out;
       m = NULL;

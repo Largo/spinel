@@ -21,6 +21,7 @@
 #define JV_MAX 4     /* the versions of one piece for one kind of start */
 #define JC_ANY 7     /* the chain of an instruction that takes any type */
 #define JC_LAST 3    /* the last chain that looks at the types */
+#define JC_AGAIN 4   /* the first of the chains for an instruction whose code counted on methods that have changed */
 
 /* What is known of a value. */
 enum { J_ANY, J_INT, J_FLT, J_BOOL, J_NIL, J_SYM, J_ARY, J_TYPES };
@@ -432,7 +433,7 @@ static void j_else(uint8_t *at, int chain) {
   }
   m_patch(at, J.exit);
 }
-static void j_not(int cc) { j_else(m_jcc(cc), J.chain < JC_LAST ? J.chain + 1 : JC_ANY); }
+static void j_not(int cc) { j_else(m_jcc(cc), J.chain == JC_LAST ? JC_ANY : J.chain + 1); }
 static void j_any(int cc) { j_else(m_jcc(cc), JC_ANY); }
 
 /* The best of the pieces at pc for the state now, or NULL when a new one is better. n: the pieces that there are. */
@@ -1769,9 +1770,7 @@ static int64_t jh_site_ok(JSite *s) {
     break;
   }
   case JS_NEW: {
-    const FxClass *k = w->k;
-    if (fx_tp_on || L.nusing || k->new_gen != fx_lookup_gen || !(k->new_argcs >> s->c.argc & 1) || k->new_init != s->c.m ||
-        fx_find_smethod(k, fx_ops.newm) || (s->c.m && !j_same_way(s))) return 0;
+    if (fx_tp_on || L.nusing || !fx_new_ready(w->k, s->c.argc) || w->k->new_init != s->c.m || (s->c.m && !j_same_way(s))) return 0;
     break;
   }
   case JS_SUPER: {
@@ -1784,7 +1783,7 @@ static int64_t jh_site_ok(JSite *s) {
     if (!j_unmade(w->k, s->c.sym)) return 0;
     break;
   case JS_ISA:   /* (with no sym, a when: Module#=== is asked) */
-    if (s->c.sym ? !j_unmade(w->k, s->c.sym) : s->c.of->eqq_gen != fx_lookup_gen) return 0;
+    if (s->c.sym ? !j_unmade(w->k, s->c.sym) : !fx_eqq_ready((FxClass *)s->c.of)) return 0;
     if (j_is_a(w, s->c.of) != s->c.yes) return 0;
     break;
   default:
@@ -1807,7 +1806,7 @@ static void j_epoch(JSite *s) {
   m_test(M_FAR, M_FAR);
   m_patch(m_jcc(CC_NE), back);
   J.cold = mc;
-  j_stub(J.pc, JC_ANY, NULL);
+  j_stub(J.pc, J.chain < JC_AGAIN ? JC_AGAIN : J.chain + 1, at);   /* (the test above goes there at once from then on) */
   mc = J.cold;
   j_back(&v);
 }
@@ -2186,9 +2185,9 @@ static int j_call_found(const FxInsn *in, sp_RbVal r) {
     const int s = js(BC_TEMP(in->b)), next = j_call_asks(in, r, &w, sym, s >= 0 ? J.c.t[s] : J_ANY);
     if (next) return next;
   }
-  if (r.tag == SP_TAG_CLASS && c->receiver && sym == fx_ops.newm && w.k->new_gen == fx_lookup_gen && r.cls_id >= FX_CLS_BASE) {
+  if (r.tag == SP_TAG_CLASS && c->receiver && sym == fx_ops.newm && r.cls_id >= FX_CLS_BASE) {
     const int argc = (int)(c->arguments ? c->arguments->arguments.size : 0);
-    if (argc <= 31 && (w.k->new_argcs >> argc & 1)) return j_call_method(in, r, &w, w.k->new_init, 1);
+    if (fx_new_ready(w.k, argc)) return j_call_method(in, r, &w, w.k->new_init, 1);
   }
   return 0;
 }
@@ -2416,7 +2415,7 @@ static int ji_when(const FxInsn *in) {
   FxClass *k = fx_class_value(j_now(p));
   const sp_RbVal r = j_now(v);
   JRecv w;
-  if (!k || k->eqq_gen != fx_lookup_gen || !j_recv(r, &w) || w.single) return j_generic(in);
+  if (!k || !j_recv(r, &w) || w.single || !fx_eqq_ready(k)) return j_generic(in);
   const int s = js(v);
   j_guard(&w, j_base(v), j_disp(v), v, s >= 0 ? J.c.t[s] : J_ANY);
   return j_isa(in, &w, k, 0, p) ? in->j : J.pc + 1;
@@ -2591,7 +2590,7 @@ static int j_block_arg(const FxInsn *in) {
   ok[1] = m_jcc(CC_EQ);
   m_alui(M_CMP, M_S0, SP_TAG_OBJ);
   j_any(CC_NE);
-  m_ld32(M_S0, M_TMP, j_disp(op) + 4);
+  m_lds32(M_S0, M_TMP, j_disp(op) + 4);
   m_alui(M_CMP, M_S0, SP_BUILTIN_PROC);
   ok[2] = m_jcc(CC_EQ);
   m_alui(M_CMP, M_S0, SP_BUILTIN_METHOD);

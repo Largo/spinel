@@ -6782,7 +6782,7 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
   if (argc == 1 && !strcmp(name, "===")) {
     /* no test before this line took the call: the next one is answered by fx_fast_call */
     const sp_sym eqq = sp_sym_intern("===");
-    if (k == fx_class_value(r) && !fx_find_smethod(k, eqq) && !fx_undef_hides(r, eqq) && !fx_undef_in(fx_class_of(r), eqq, 0))
+    if (k == fx_class_value(r) && fx_class_plain(k, eqq))
       k->eqq_gen = fx_lookup_gen;
     *out = sp_box_bool(fx_is_a(argv[0], k));
     return 1;
@@ -7039,6 +7039,51 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
     return 1;
   }
   return 0;
+}
+
+/* Whether the program has no method of the name for the class k itself, and no undef of it. */
+static int fx_class_plain(FxClass *k, sp_sym name) {
+  const sp_RbVal r = fx_class_box(k);
+  int gone;
+  return !fx_module_method(k, name, &gone) && !fx_undef_hides(r, name) && !fx_undef_in(fx_class_of(r), name, 0);
+}
+/* The method that the program gives to Class or Module over the builtin one, for a call on k that found no singleton method
+   of the program: NULL when there is none, and for a name that the builtin class of k has itself, as File.open. */
+static FxMethod *fx_class_reopened(FxClass *k, sp_sym sym, const char *name) {
+  int gone;
+  FxMethod *m = fx_reopened_builtins ? fx_module_method(k, sym, &gone) : NULL;
+  if (!m) return NULL;
+  const FxClass *b = k;
+  while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
+  return b && (fx_rs_sing_owner_name(b->name, name) || fx_kernel_cls(b->cls_id)) ? NULL : m;
+}
+/* Whether an instance of k is a FxObject with nothing of a builtin class in it, so that the `new` of fx_class_core comes to
+   its end with any arguments. */
+static int fx_class_simple(FxClass *k) {
+  if (k->cls_id < FX_CLS_BASE || k->is_module || k->singleton || k->attached || k->native || fx_is_exc_class(k) ||
+      fx_is_module_subclass(k) || fx_is_bsub_class(k) || fx_is_set_class(k) || fx_queue_kind(k) != 1) return 0;
+  for (const FxClass *s = k; s != L.object; s = s->super)
+    if (!s || s->cls_id < FX_CLS_BASE || !strcmp(s->name, "Enumerator::Lazy") || !strcmp(s->name, "Enumerator::Chain")) return 0;
+  return 1;
+}
+/* Whether `new` of k with argc arguments is the plain one (FxClass.new_gen). After a change of methods only what can
+   change is looked at again. */
+static int fx_new_ready(FxClass *k, int argc) {
+  if (k->new_gen != fx_lookup_gen) {
+    if (!k->new_argcs && !fx_class_simple(k)) return 0;
+    if (!fx_class_plain(k, fx_ops.newm)) return 0;
+    if (fx_class_simple(k)) k->new_argcs = ~(uint32_t)0;
+    k->new_init = fx_find_method(k, sp_sym_intern("initialize"));
+    k->new_gen = fx_lookup_gen;
+  }
+  return argc < 32 && (k->new_argcs >> argc & 1);
+}
+/* The same for k === x (FxClass.eqq_gen). */
+static int fx_eqq_ready(FxClass *k) {
+  if (k->eqq_gen == fx_lookup_gen) return 1;
+  if ((!k->eqq_gen && !fx_class_simple(k)) || !fx_class_plain(k, fx_ops.eqq)) return 0;
+  k->eqq_gen = fx_lookup_gen;
+  return 1;
 }
 
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
@@ -7344,10 +7389,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
       /* every test before this line let the call go: the next one with as many arguments starts here (fx_new_plain) */
-      const sp_sym snew = sp_sym_intern("new");
-      if (!blk && !lazy && !k->native && k->cls_id >= FX_CLS_BASE &&
-          !fx_find_smethod(k, snew) && !fx_undef_hides(r, snew) && !fx_undef_in(fx_class_of(r), snew, 0)) {
-        if (k->new_gen != fx_lookup_gen) k->new_argcs = 0;
+      if (!blk && !lazy && !k->native && k->cls_id >= FX_CLS_BASE && fx_class_plain(k, sp_sym_intern("new"))) {
         k->new_gen = fx_lookup_gen;
         k->new_argcs |= argc < 32 ? (uint32_t)1 << argc : 0;
         k->new_init = init;
