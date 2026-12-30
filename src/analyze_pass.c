@@ -190,6 +190,9 @@ static void wrn_ensure(Compiler *c) {
     wrn_build(c);
 }
 static int recv_has_array_write(Compiler *c, int recv);
+typedef int (*AttrWriterCallFn)(Compiler *c, int call, void *ctx);
+static int attr_writes_each(Compiler *c, int cls, const char *ivn, AttrWriterCallFn fn, void *ctx);
+static int attr_write_value(Compiler *c, int w);
 
 /* The class owning the slot an `@x` receiver names. Ivar slots are per-class
    (comp_ivar_index is a flat per-class table, and a subclass interns its own),
@@ -517,6 +520,12 @@ static int rhaw_getter_class_has_array(Compiler *c, int recv, int k, const char 
   return 0;
 }
 
+/* (an attribute's writer is a write of the ivar too: `o.v = [1, 2]`) */
+static int attr_write_is_array(Compiler *c, int w, void *ctx) {
+  (void)ctx;
+  int v = attr_write_value(c, w);
+  return v >= 0 && ty_is_array(infer_type(c, v));
+}
 static int recv_has_array_write_depth(Compiler *c, int recv, int depth, RhawSeen *seen) {
   const NodeTable *nt = c->nt;
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
@@ -594,6 +603,8 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth, RhawSeen
         }
       }
     }
+    if (oci >= 0 && call_attr_target(c, -1, oci, gname, CT_ATTR, NULL) &&
+        attr_writes_each(c, oci, ivn, attr_write_is_array, NULL) > 0) { free(attr_ks); return 1; }
     free(attr_ks);
     /* A hand-written getter (`def list = @list`) is the same READER: its
        evidence is the array written into the ivar it returns, by its own
@@ -679,7 +690,7 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth, RhawSeen
       }
     }
   }
-  return 0;
+  return is_ivar && rcls >= 0 && attr_writes_each(c, rcls, rnm, attr_write_is_array, NULL) > 0;
 }
 /* The same for a global, a class variable or a constant, which has no such index: its type, or a write of a literal `[]`,
    which gives it none yet */
@@ -3136,7 +3147,6 @@ static int attr_dyn_call_sets(Compiler *c, int call, int cls, const char *ivn, c
    its value plainly is one more call for fn; 0 after the last. A class
    with no writer has only those dynamic calls: an instance_variable_set
    sets its ivar all the same. */
-typedef int (*AttrWriterCallFn)(Compiler *c, int call, void *ctx);
 /* The calls of a writer's name by the classes the class facts say their
    receiver may hold, kept on the Compiler (c->attr_call_ix) while the node
    table, the class table and the facts are the ones it was made over. Per
@@ -3282,6 +3292,11 @@ static int attr_op_writes(Compiler *c, int cls, const char *name, AttrWriterCall
       if (got) return got;
     }
   return 0;
+}
+/* Both of them: every write of the ivar made through the attribute. */
+static int attr_writes_each(Compiler *c, int cls, const char *ivn, AttrWriterCallFn fn, void *ctx) {
+  int got = attr_writer_calls(c, cls, ivn, fn, ctx);
+  return got ? got : attr_op_writes(c, cls, ivn + 1, fn, ctx);
 }
 static int attr_writer_call_any(Compiler *c, int call, void *ctx) { (void)c; (void)call; (void)ctx; return 1; }
 /* May an attribute's ivar `ivn` of class `cls` be set other than by the
@@ -8243,7 +8258,7 @@ static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw
     changed |= widen_boxed_array_sources(c, nt_ref(nt, wi, "value"), elem, 0);
   }
   BoxedIvarStore x = { TY_UNKNOWN, elem, 0, changed };
-  attr_writer_calls(c, cls, inm, boxed_ivar_attr_write, &x);
+  attr_writes_each(c, cls, inm, boxed_ivar_attr_write, &x);
   return x.ch;
 }
 /* ...and its hashes: a key or value an index write stores through the
@@ -8271,8 +8286,10 @@ static int widen_boxed_ivar_hash_value(Compiler *c, int v, TyKind kt, TyKind vt)
   return changed;
 }
 /* The value the call w of an attribute writer (attr_writer_calls) stores: its argument, the last one of a send or an
-   instance_variable_set; -1 where a splat hides it */
+   instance_variable_set, the right side of an `o.v ||= x`; -1 where a splat hides it */
 static int attr_write_value(Compiler *c, int w) {
+  NodeKind k = nt_kind(c->nt, w);
+  if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) return nt_ref(c->nt, w, "value");
   int an = 0;
   const int *av = nt_call_args(c->nt, w, &an);
   int at = nt_name_has(c->nt, w, BN_DYN_IVAR_SET_NAME) ? 1 : 0;
@@ -8299,7 +8316,7 @@ static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw,
     changed |= widen_boxed_ivar_hash_value(c, nt_ref(nt, wi, "value"), kt, vt);
   }
   BoxedIvarStore x = { kt, vt, 1, changed };
-  attr_writer_calls(c, cls, inm, boxed_ivar_attr_write, &x);
+  attr_writes_each(c, cls, inm, boxed_ivar_attr_write, &x);
   return x.ch;
 }
 /* the parameter a merge!'s or replace's receiver reads, one the body never
@@ -22178,7 +22195,7 @@ static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, i
     }
     BoxedNamedWalk x = { *bk, depth, 0 };
     slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
-    if (!bk->is_hash) attr_writer_calls(c, icls, ivn, boxed_attr_write, &x);
+    attr_writes_each(c, icls, ivn, boxed_attr_write, &x);
     /* (a Struct member its own initialize sets through super: the value it hands, `super(x.bytes)`) */
     if (struct_member_set_by_super(c, icls, ivi)) struct_super_member_each(c, icls, ivi, boxed_super_value, &x);
     ch |= x.ch;
