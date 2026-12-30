@@ -20024,7 +20024,7 @@ static int widen_hash_elems_of_stores(Compiler *c, int recv, TyKind hk, TyKind h
       ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, call, "value"), hk, hv, depth + 1);
       continue;
     }
-    if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, 0, &from, &to, &elems) < 0) continue;
+    if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, &from, &to, &elems) < 0) continue;
     const int *args = nt_call_args(nt, call, &argc);
     for (int j = from; j < to && j < argc; j++) {
       int arg = args[j];

@@ -1642,6 +1642,11 @@ static int bw_local_owner(Compiler *c, const LocalVar *lv, int *ix) {
    constant's, an `||=`). */
 enum { BW_GEN, BW_SLOT, BW_FRESH, BW_OTHER };
 typedef struct { int dst, kind, sid, node; } BwEdge;
+/* What a graph is built for: the slots the general Array may take (0), where
+   a typed Array goes (bw_sites_held_typed), or that with the Array a call
+   answers or a literal is followed into the slot it is bound to as well
+   (elem_flow_build: the nil marks walk from the call into the method) */
+enum { BW_Q_TYPED = 1, BW_Q_ELEMS = 2 };
 typedef struct {
   Compiler *c;
   int *loff, *ioff, nl, n;
@@ -1658,7 +1663,7 @@ typedef struct {
   ANameIndex lvix;     /* a local's name: its slot (v, -1 once dropped), of those the pass could move at the first drop */
   int lvix_built;
   int ivset_any;       /* an ivar is written by a name computed at run time */
-  int query;           /* built for bw_sites_held_typed (bw_graph_build) */
+  int query;           /* BW_Q_ (bw_graph_build) */
 } BwGraph;
 
 /* The value positions a binding takes a value's Arrays from (bw_bind) and
@@ -1892,7 +1897,7 @@ static const char *bw_enum_copy_call(Compiler *c, int cl, int n, int *argc, int 
 /* The receiver a call of a builtin Enumerable method's copy hands on as its
    value (`__enum_each_with_index__0(@buf) { }`, whose row answers the
    receiver, bop_answers_recv): the receiver's node, or -1 */
-static int bw_copy_answered_recv(Compiler *c, int v) {
+int bw_copy_answered_recv(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
   /* (so does a writer's call, `(ctx.k = a)`, whose value is its argument) */
@@ -1966,6 +1971,7 @@ static void bw_bind_one(BwGraph *g, int dst, int v) {
      parameter's binding converts */
   int fresh = ty_is_prim_array(vt) && is_fresh_array(c, v) && (g->to_param || vk == NK_ArrayNode);
   bw_edge(g, dst, fresh ? BW_FRESH : BW_OTHER, -1, v);
+  if (g->query == BW_Q_ELEMS) g->modeled[v] = 1;
 }
 typedef struct { BwGraph *g; int dst; } BwBindLeaves;
 static int bw_bind_leaf(const VpLeaf *lf, void *ud) {
@@ -2014,7 +2020,7 @@ static void bw_bind_params(BwGraph *g, int mi, const int *av, int an) {
    Array, whose push stores its argument as an element), or by its type, an
    object of a program class (the facts keep a builtin part for some reads
    the type proves, an element of an Array of the program's objects)? */
-static int bw_recv_user_only(Compiler *c, int cl) {
+int bw_recv_user_only(Compiler *c, int cl) {
   int rv = nt_ref(c->nt, cl, "receiver");
   if (rv < 0 || !cls_fact_may_hold_any_builtin(c, rv)) return 1;
   TyKind t = infer_type(c, rv);
@@ -2509,7 +2515,8 @@ static int bw_method_value_safe(BwReads *r, int mi) {
   if (r->ret[mi] == 2 || r->ret[mi] == 3) return 0;   /* (unsafe, or being asked: a cycle is not proved safe) */
   r->ret[mi] = 3;
   const char *mn = c->scopes[mi].name;
-  int ok = mn && !r->any && !bw_entered_unseen(&c->scopes[mi]) && !bw_name_reached_unseen(c, mn);
+  int ok = mn && ((r->g->query == BW_Q_ELEMS && bw_enum_copy_of(c, mi)) ||
+                  (!r->any && !bw_entered_unseen(&c->scopes[mi]) && !bw_name_reached_unseen(c, mn)));
   bw_index_callers(r);
   for (int q = 0; ok && q < r->ncalls; q++) {
     const BwCaller *k = &r->calls[q];
@@ -2518,8 +2525,10 @@ static int bw_method_value_safe(BwReads *r, int mi) {
          value goes there unseen, but where the call is this getter's, whose
          value its ivar's edge is -- and only there: the call's other uses,
          a box another target takes it into or a builtin's arm beside a
-         program method's, still count, as a direct read's do) */
-      if ((r->modeled[k->call] && !bw_getter_modeled(c, k->call, mi)) || !bw_value_safe(r, k->call)) ok = 0;
+         program method's, still count, as a direct read's do. BW_Q_ELEMS
+         sees each method a listed call may run.) */
+      if ((r->g->query == BW_Q_ELEMS ? k->mi < 0 : r->modeled[k->call] && !bw_getter_modeled(c, k->call, mi)) ||
+          !bw_value_safe(r, k->call)) ok = 0;
   }
   /* an `x.m ||= v` (and `&&=`, `+=`) calls m for its value too */
   for (int id = 0; ok && id < nt->count && id < c->node_cap; id++) {
@@ -2812,8 +2821,8 @@ static int bw_is_plain_nonarray_lit(NodeKind k) {
 
 /* Builds widen_bound_from_general_slots' graph from the types as they
    stand: the slots, the ones that may move (in) and the bindings. query:
-   for bw_sites_held_typed, which follows where a typed Array goes rather
-   than which slots the general Array may take (bw_dst) */
+   BW_Q_, which follows where a typed Array goes rather than which slots
+   the general Array may take (bw_dst) */
 static void bw_graph_build(Compiler *c, BwGraph *g, int query) {
   const NodeTable *nt = c->nt;
   memset(g, 0, sizeof *g);
@@ -3117,6 +3126,8 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
     for (int mi = 0; mi < c->nscopes; mi++) {
       if (!bw_has_param_in(g, mi)) continue;
       const char *mn = c->scopes[mi].name;
+      /* (no Symbol of the program spells the copy of a builtin's method) */
+      if (g->query == BW_Q_ELEMS && bw_enum_copy_of(c, mi)) continue;
       if (any || bw_entered_unseen(&c->scopes[mi]) || bw_name_reached_unseen(c, mn)) bw_drop_params(g, mi);
     }
     /* an attribute reader or writer such a call may enter: its ivar keeps its type */
@@ -3254,7 +3265,7 @@ void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok) {
   /* the re-narrow changed types the plan's held answers read */
   cplan_targets_drop();
   BwGraph g;
-  bw_graph_build(c, &g, 1);
+  bw_graph_build(c, &g, BW_Q_TYPED);
   /* the bindings of each slot, both ways */
   int *head = sp_xmalloc(sizeof(int) * ((size_t)g.n + 1)), *next = sp_xmalloc(sizeof(int) * ((size_t)g.ne * 2 + 1));
   for (int i = 0; i <= g.n; i++) head[i] = -1;
@@ -3330,6 +3341,83 @@ void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok) {
   for (int k = 0; k < ns; k++) free(held[k]);
   free(held); free(bad); free(any); free(work); free(vok); free(head); free(next);
   bw_graph_free(&g);
+}
+
+/* The slots of `f`'s graph (elem_flow_build) */
+int elem_flow_local(const ElemFlow *f, int scope, int k) { return f->loff[scope] + k; }
+int elem_flow_ivar(const ElemFlow *f, int cls, int iv) { return f->nl + f->gid[f->ioff[cls] + iv]; }
+
+/* The nil marks' question of the same graph (mark_elem_flow): which slots
+   hold an Integer or Float Array only the slots bound to them hold too, and
+   which share theirs with a place no edge follows -- an element of an Array
+   or a Hash, a Struct's member, a global, what a Method object or a lambda is
+   handed. The graph denies by default, so a use nothing here names makes a
+   slot such a one. */
+void elem_flow_build(Compiler *c, ElemFlow *f) {
+  const NodeTable *nt = c->nt;
+  memset(f, 0, sizeof *f);
+  BwGraph g;
+  cplan_targets_drop();
+  bw_graph_build(c, &g, BW_Q_ELEMS);
+  /* (the scan asks only the slots of an Integer or Float Array) */
+  char *num = sp_xcalloc((size_t)g.n + 1, 1);
+  f->lost = sp_xcalloc((size_t)g.n + 1, 1);
+  for (int i = 0; i < c->nscopes; i++)
+    for (int k = 0; k < c->scopes[i].nlocals; k++) {
+      const LocalVar *lv = &c->scopes[i].locals[k];
+      int id = g.loff[i] + k;
+      num[id] = (char)ty_is_num_array(lv->type);
+      /* (a numbered parameter or `it` is bound by no node) */
+      if (num[id] && lv->name && (is_numbered_param_name(lv->name) || sp_streq(lv->name, "it"))) f->lost[id] = 1;
+    }
+  for (int i = 0; i < c->nclasses; i++)
+    for (int k = 0; k < c->classes[i].nivars; k++)
+      if (ty_is_num_array(c->classes[i].ivar_types[k])) num[bw_ivar_id(&g, i, k)] = 1;
+  for (int i = 0; i < g.n; i++) {
+    if (num[i] && !g.in[i]) f->lost[i] = 1;
+    if (!num[i]) g.in[i] = 0;
+  }
+  f->e = sp_xmalloc(sizeof *f->e * ((size_t)g.ne + 1));
+  f->val = sp_xmalloc(sizeof *f->val * ((size_t)g.ne + 1));
+  int cap = 0;
+  for (int i = 0; i < g.ne; i++) {
+    const BwEdge *e = &g.e[i];
+    int d = e->dst >= 0 && num[e->dst] ? e->dst : -1;
+    if (e->kind == BW_SLOT) {
+      if (!num[e->sid]) continue;
+      if (d < 0) f->lost[e->sid] = 1;
+      else { f->e[f->ne].dst = d; f->e[f->ne++].src = e->sid; }
+    }
+    /* (a splat's element, or what else no node shows) */
+    else if (d >= 0 && e->node < 0) f->lost[d] = 1;
+    else if (d >= 0) { f->val[f->nval].dst = d; f->val[f->nval++].src = e->node; }
+  }
+  /* the scan is asked about each value no slot read shows: a literal, a
+     call's */
+  static const NodeKind vk[] = { NK_ArrayNode, NK_CallNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, vk[q], id) {
+      if (id >= c->node_cap || !ty_is_num_array(infer_type(c, id))) continue;
+      SP_VEC_ENSURE(f->out, cap, f->nout + 1, 64);
+      f->out[f->nout++] = id;
+    }
+  char *ok = sp_xcalloc((size_t)f->nout + 1, 1), *gone = sp_xcalloc((size_t)nt->count + 1, 1);
+  bw_graph_deny(&g, f->out, f->nout, ok);
+  int no = 0;
+  for (int i = 0; i < f->nout; i++) if (!ok[i]) gone[f->out[no++] = f->out[i]] = 1;
+  f->nout = no;
+  /* (`h = [a = [1, 2]]`: bound to a, and gone from there) */
+  for (int i = 0; i < f->nval; i++) if (gone[f->val[i].src]) f->lost[f->val[i].dst] = 1;
+  for (int i = 0; i < g.n; i++) if (num[i] && !g.in[i]) f->lost[i] = 1;
+  f->n = g.n; f->nl = g.nl;
+  f->loff = g.loff; f->ioff = g.ioff; f->gid = g.gid;
+  g.loff = g.ioff = g.gid = NULL;
+  free(num); free(ok); free(gone);
+  bw_graph_free(&g);
+}
+void elem_flow_free(ElemFlow *f) {
+  free(f->lost); free(f->e); free(f->val); free(f->out); free(f->loff); free(f->ioff); free(f->gid);
+  memset(f, 0, sizeof *f);
 }
 
 /* A slot bound from an ivar the passes above widened after the fixpoint
