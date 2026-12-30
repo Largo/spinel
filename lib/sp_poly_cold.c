@@ -9459,10 +9459,10 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p)
     return sp_poly_range_count_ck(*(sp_Range *)v.v.p, "size");
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE) { *none = TRUE; return 0; }
-  /* ...and so is a Range of the program's objects' (a beginless one cannot
-     be iterated): its length read 0 */
+  /* ...and so is a Range of the program's objects' (one that cannot be
+     iterated raises): its length read 0 */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) {
-    if (((sp_ObjRange *)v.v.p)->first.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    sp_orange_size_ck((sp_ObjRange *)v.v.p);
     *none = TRUE; return 0;
   }
   if (v.tag == SP_TAG_BIGINT) return sp_bigint_int_size((sp_Bigint *)v.v.p);
@@ -15334,9 +15334,8 @@ static sp_int sp_class_value_new_int_arg(sp_RbVal v) {
    table is the generated unit's own state */
 /* Two program objects, or true and false, as a Range's ends: whether they
    compare. Object's <=> is 0 for the same object; a class with its own is
-   asked even then. */
+   asked even then (the program may give TrueClass one). */
 sp_bool sp_range_obj_ends_ok(sp_RbVal f, sp_RbVal l) {
-  if (f.tag == SP_TAG_BOOL || l.tag == SP_TAG_BOOL) return f.tag == l.tag && f.v.b == l.v.b;
   /* (an end of a blank-slate class without <=> has nothing to compare
      with, even itself: CRuby's NoMethodError for the call) */
   if (sp_blank_slate_fn && f.tag == SP_TAG_OBJ && f.cls_id >= 0 && sp_blank_slate_fn(f.cls_id, "<=>"))
@@ -15345,9 +15344,8 @@ sp_bool sp_range_obj_ends_ok(sp_RbVal f, sp_RbVal l) {
      otherwise: a Hash's or an Array's, or a program subclass's of a
      builtin, `class R < Array; def <=>(o) = nil; end`, which the
      comparison below dispatches) */
-  if (f.v.p == l.v.p && (f.cls_id < 0 || !sp_obj_cmp_hook) &&
-      !(f.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(f.cls_id) || sp_poly_is_array_kind(f.cls_id) ||
-                                (sp_bsub_cls_fn && sp_bsub_cls_fn(f) >= 0))))
+  if (f.tag == SP_TAG_OBJ && l.tag == SP_TAG_OBJ && f.v.p == l.v.p && (f.cls_id < 0 || !sp_obj_cmp_hook) &&
+      !(sp_poly_is_hash_kind(f.cls_id) || sp_poly_is_array_kind(f.cls_id) || (sp_bsub_cls_fn && sp_bsub_cls_fn(f) >= 0)))
     return TRUE;
   /* (by <=>, a Hash's or an Array's own: sp_orange_cmp) */
   sp_bool ok = FALSE;
@@ -18525,16 +18523,20 @@ sp_bool sp_orange_cover(const sp_ObjRange *r, sp_RbVal v) {
   return sp_orange_le(v, r->last, (int)r->excl);
 }
 
-static int sp_orange_end_container(sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id));
+static int sp_orange_end_unwalked(sp_RbVal v) {
+  return v.tag == SP_TAG_BOOL ||
+         (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id)));
 }
 sp_bool sp_orange_include(const sp_ObjRange *r, sp_RbVal v) {
   SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(v);
   int fo = r->first.tag == SP_TAG_OBJ && r->first.cls_id >= 0;
   int lo = r->last.tag == SP_TAG_OBJ && r->last.cls_id >= 0;
-  /* a Hash or an Array has no succ: include? is Enumerable's, whose walk cannot start */
-  if (!fo && !lo && (sp_orange_end_container(r->first) || sp_orange_end_container(r->last)))
-    sp_raise_cls("TypeError", sp_sprintf("can't iterate from %s", sp_poly_class_name(r->first)));
+  /* a Hash, an Array, true and false have no succ: include? is Enumerable's, whose walk cannot start, and
+     which an open end is refused before */
+  if (!fo && !lo && (sp_orange_end_unwalked(r->first) || sp_orange_end_unwalked(r->last)))
+    sp_raise_cls("TypeError", r->first.tag == SP_TAG_NIL || r->last.tag == SP_TAG_NIL
+                                  ? "cannot determine inclusion in beginless/endless ranges"
+                                  : sp_sprintf("can't iterate from %s", sp_poly_class_name(r->first)));
   if ((!fo && !lo) || sp_orange_end_linear(r->first) || sp_orange_end_linear(r->last) ||
       sp_orange_end_to_int(r->first) || sp_orange_end_to_int(r->last))
     return !(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover(r, v);
@@ -25247,6 +25249,10 @@ sp_RbVal sp_orange_walk_start(const sp_ObjRange *r) {
   if (sp_obj_succ_hook && r->first.tag == SP_TAG_OBJ && r->first.cls_id >= 0) sp_obj_succ_hook(r->first, 1, &ok);
   if (!ok) sp_raise_cls("TypeError", sp_sprintf("can't iterate from %s", sp_poly_class_name(r->first)));
   return r->first;
+}
+/* Range#size of one: it has none, and CRuby raises where the begin has no succ to count from */
+void sp_orange_size_ck(const sp_ObjRange *r) {
+  if (r->first.tag != SP_TAG_INT && r->first.tag != SP_TAG_BIGINT) sp_orange_walk_start(r);
 }
 sp_RbVal sp_orange_walker(const sp_ObjRange *r) {
   SP_GC_ROOT(r);

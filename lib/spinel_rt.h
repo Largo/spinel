@@ -4184,12 +4184,14 @@ static inline int sp_poly_is_range_kind(int cls_id);
 sp_RbVal sp_range_initialize_poly(sp_RbVal r, int argc, sp_RbVal f, sp_RbVal l, sp_RbVal x);   /* lib/sp_poly_cold.c */
 static sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b);
 /* A Range of objects compares its ends and its members by <=>: a Hash's or an Array's own (a Hash's is
-   Object's, 0 for an equal Hash, unless the program gives it one), else sp_poly_cmp's */
+   Object's, 0 for an equal Hash, unless the program gives it one), true's and false's the same way,
+   else sp_poly_cmp's */
 static SP_O0_INLINE SP_UNUSED sp_int sp_orange_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
-  if (a.tag == SP_TAG_OBJ && a.v.p && (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id))) {
+  if (a.tag == SP_TAG_BOOL ||
+      (a.tag == SP_TAG_OBJ && a.v.p && (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id)))) {
     /* (the program's own, where it reopens the class with one) */
     sp_int pc;
-    if (sp_builtin_cmp_fn && sp_builtin_cmp_fn(a, b, &pc, ok)) return pc;
+    if (a.tag == SP_TAG_OBJ && sp_builtin_cmp_fn && sp_builtin_cmp_fn(a, b, &pc, ok)) return pc;
     sp_oint c = sp_poly_spaceship(a, b);
     *ok = !c.nil;
     return c.v;
@@ -13262,6 +13264,7 @@ SP_UNUSED sp_PolyArray *sp_orange_to_a(const sp_ObjRange *r);
 /* A walk by succ one member at a time, as range_each_func does: an endless
    Range runs until the block breaks. The begin must answer succ. */
 sp_RbVal sp_orange_walk_start(const sp_ObjRange *r);
+void sp_orange_size_ck(const sp_ObjRange *r);
 /* 2 for a member equal to an inclusive end: it is the last, and its succ is
    not called, as range_each_func stops (that succ may raise or not advance) */
 static SP_O0_INLINE SP_UNUSED int sp_orange_walk_on(const sp_ObjRange *r, sp_RbVal v) {

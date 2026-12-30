@@ -1528,8 +1528,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_OBJ_RANGE, "to_a", 0, 0, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_orange_to_a($r)", 0 },
   { TY_OBJ_RANGE, "entries", 0, 0, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_orange_to_a($r)", 0 },
   /* Range#size counts no members of a non-numeric Range: nil, or the
-     TypeError of a beginless one; count walks them */
-  { TY_OBJ_RANGE, "size", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; if (_t$T->first.tag == SP_TAG_NIL) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); sp_box_nil(); })", 0 },
+     TypeError of one that cannot be walked; count walks them */
+  { TY_OBJ_RANGE, "size", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "(sp_orange_size_ck($r), sp_box_nil())", 0 },
   { TY_OBJ_RANGE, "minmax", 0, 0, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_PolyArray *_r$T = sp_PolyArray_new(); SP_GC_ROOT(_r$T); sp_PolyArray_push(_r$T, sp_orange_min(_t$T)); sp_PolyArray_push(_r$T, sp_orange_max(_t$T)); _r$T; })", 0 },
   { TY_OBJ_RANGE, "count", 0, 0, BF_NONE, TY_INT, BOPE_TEMPLATE, "(sp_int)sp_orange_to_a($r)->len", 0 },
   { TY_OBJ_RANGE, "freeze", 0, 0, BF_ANY, TY_OBJ_RANGE, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; _t$T->unfrozen = 0; _t$T; })", 0 },
