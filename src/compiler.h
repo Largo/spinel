@@ -1663,6 +1663,11 @@ typedef struct {
                         RescueModifierNode elides setjmp, or RescueNode belongs
                         to an elided BeginNode (analyze_raise.c) */
   int node_elide_setjmp_n;
+  unsigned char *node_mask_wrap; /* [node_mask_wrap_n] 1 for an Integer `+ - *`,
+                        unary minus or `<<` by a literal whose answer only a mask
+                        reads, so it is computed wrapping
+                        (analyze_raise.c, an_int_wraps_under_mask) */
+  int node_mask_wrap_n;
   int *cls_fact;    /* [cls_fact_n] per node: the index in cls_pool of the
                        set of user classes its value can hold (analyze_cls.c,
                        #8530); 0 is every class. Read through cls_fact_node. */

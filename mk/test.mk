@@ -49,10 +49,15 @@ endif
 # keeps alive, as the typed Integer Array it is outside promote; promote boxes
 # its elements, and a boxed Array literal still takes the sixteen-element
 # buffer an empty one does.
+# int_mask_wrap_unmasked pins the RangeError of the products a mask does not
+# read alone (a mask past the word, `>>` or `/` between), and
+# int_mask_wrap_const_unknown that of a mask not known here; promote answers
+# them through a Bignum and wrap at the wrapped product. What a mask does
+# read answers alike in all three modes (int_mask_wrap.rb).
 # pow_typed_negative_base_raises pins the Math::DomainError a typed negative
 # Rational or Integer base raises for a fractional power; promote boxes those
 # values, and a boxed base returns CRuby's Complex.
-RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_hash_capacity.rb test/float_to_r_bounded.rb test/rational_string_overflow.rb test/int_overflow_raises.rb test/int_overflow_op_assign.rb test/poly_int_overflow_raises.rb test/str_to_i_overflow.rb test/string_to_i_overflow_raises.rb test/bounded_counter_unchecked_add.rb test/float_to_int_out_of_range.rb test/bigrational_to_i_out_of_range.rb test/float_to_int_boundary.rb test/poly_call_legacy_abi_gate.rb test/poly_call_fast_abi_gate.rb test/poly_method_return_kinds.rb test/int_min_overflow_raises.rb test/poly_int_gcd_lcm_overflow_raises.rb test/masgn_boxed_ivar_slot_mismatch.rb test/array_index_sum_overflow.rb test/joint_guard_key_overflow.rb test/range_count_past_word_raises.rb test/range_first_n_past_word_raises.rb test/range_each_endless_past_word_raises.rb test/int_shr_negative_literal_raises.rb test/int_overflow_const_divisor.rb
+RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_hash_capacity.rb test/float_to_r_bounded.rb test/rational_string_overflow.rb test/int_overflow_raises.rb test/int_overflow_op_assign.rb test/poly_int_overflow_raises.rb test/str_to_i_overflow.rb test/string_to_i_overflow_raises.rb test/bounded_counter_unchecked_add.rb test/float_to_int_out_of_range.rb test/bigrational_to_i_out_of_range.rb test/float_to_int_boundary.rb test/poly_call_legacy_abi_gate.rb test/poly_call_fast_abi_gate.rb test/poly_method_return_kinds.rb test/int_min_overflow_raises.rb test/poly_int_gcd_lcm_overflow_raises.rb test/masgn_boxed_ivar_slot_mismatch.rb test/array_index_sum_overflow.rb test/joint_guard_key_overflow.rb test/range_count_past_word_raises.rb test/range_first_n_past_word_raises.rb test/range_each_endless_past_word_raises.rb test/int_shr_negative_literal_raises.rb test/int_overflow_const_divisor.rb test/int_mask_wrap_unmasked.rb test/int_mask_wrap_const_unknown.rb
 ifeq ($(SPINEL_INT_OVERFLOW),promote)
 TESTS := $(filter-out $(RAISE_MODE_PINS),$(TESTS))
 # Drive the spinel front-end and the C compile in promote mode so the test
@@ -953,8 +958,8 @@ test-run: decisions-test
 # would be named by no bisect. A key holds the whole of a long name.
 # Each kind also has its row in the table in tools/README.md.
 DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
-DECISION_KINDS = aon-get bake-table case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
-                 pd-hoist pow-int push-slot root-context root-elide root-frame
+DECISION_KINDS = aon-get bake-table case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root mask-wrap nn-inb nn-read \
+                 no-alloc pd-hoist pow-int push-slot root-context root-elide root-frame
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	@SPINEL="$(SPINEL)" DECISION_KINDS="$(DECISION_KINDS)" DECISION_TESTS="$(DECISION_TESTS)" \
 	  TIMEOUT10="$(TIMEOUT10)" TIMEOUT60="$(TIMEOUT60)" sh tools/decisions_test.sh

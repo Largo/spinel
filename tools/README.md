@@ -830,6 +830,82 @@ calls): repr_diff reports `ivar Holder @buf: c=const char * -> c=sp_String
 *`, c_costs a new snapshot copy inside the loop of `sp_Holder_run`, and
 alloc_diff the bytes going from 1,000,091 to 202,000,123.
 
+## Speed gate: instr_diff and `make perf-diff`
+
+The cost tools report; this one fails. A merge of upstream once took a
+quarter of optcarrot's frame rate with every test green: the tests compare
+answers, and the frame rate `make optcarrot` prints swings by several
+percent from run to run, so nobody reads it. Executed instructions do not
+swing. `tools/instr_diff.sh` builds each program with two compilers through
+the driver, runs each binary under valgrind (cachegrind without its cache
+simulation) and compares the counts:
+
+```
+tools/instr_diff.sh REF_SPINEL NEW_SPINEL PROGS...
+make perf-diff [REF=rev] [PERF_PROGS='benchmark/bm_fib.rb ...']
+```
+
+`make perf-diff` is the gate. It compares this tree's compiler with the one
+of `REF` (default: the merge-base with origin/master), which it builds once
+in `build/costref/<sha>` as gate-costs does, over optcarrot's 180 frames in
+the raise and the wrap Integer mode and over `benchmark/bm_*.rb`. It needs
+valgrind. Its output is one table per run,
+
+```
+  program                     ref             new   change   allocs    bytes
+  build/perf-diff/optcarrot.rb   2621848201   2621848201    +0.0%    +0.0%    +0.0%
+```
+
+then a `FAIL` line for each program that is over a threshold, the largest
+changes either way, and what was skipped. It exits 1 when a program
+
+- executes more than 1% and 100,000 instructions more (`INSTR_DIFF_PCT`,
+  `INSTR_DIFF_MIN`),
+- allocates more than 2% and 1000 allocations or 64 KiB more
+  (`INSTR_DIFF_ALLOC_PCT`; the totals of `SPINEL_ALLOC_REPORT`, as
+  alloc_diff reads them), or
+- cannot be compared because of the change: only the new compiler does not
+  build it, or the two binaries print (to either stream) or exit
+  differently. The faster of two programs that do different work is not
+  the better one.
+
+A program whose source reads the clock, draws random numbers or starts
+threads is skipped (alloc_diff's rule), as is one the reference compiler
+does not build. When nothing at all was compared, the run exits 2 instead
+of passing: a valgrind that does not start looks like that.
+
+The threshold is not a noise margin. The same binary run five times, and
+the same source built twice, gave counts at most 1,131 instructions apart
+in billions (optcarrot in both modes and six benchmarks, on a machine busy
+with other builds); what is left follows the clock, the digits of a `fps:`
+line. One percent is where a rise is taken for a cost. Building optcarrot
+with `--no-inline-hot` against the default, the kind of loss the frame
+rate hid, reads +10.7% (2,621,876,339 to 2,901,990,275 instructions).
+
+When it fails, either remove the cost or accept it where the reviewer
+sees it, in the message of a commit of the change:
+
+```
+Perf-accept: optcarrot the bounds check on the sprite table is the fix
+Perf-accept: bm_csv_process.rb the row keeps its own copy now, see the PR
+```
+
+The program is named by its path, its file name or that without `.rb`; a
+line without a reason accepts nothing. The gate prints each line it used.
+
+Two limits. A count is not a time: fewer instructions can run no faster
+(cache misses, branches), so a fall proves nothing and a rise is what the
+gate is for. And a count means something only beside another one taken on
+the same machine with the same C compiler, libc and valgrind, which is why
+both sides are built and run each time and no number is kept in the tree.
+To see where a rise comes from, build the program with both compilers and
+compare `valgrind --tool=callgrind` profiles with `callgrind_annotate`.
+
+`.github/workflows/perf-diff.yml` runs the gate on a pull request, on
+optcarrot and ten benchmarks. `tools/instr_diff_test.sh` holds the tool's
+answers: `mock` with stand-in compilers (test/tools_instr_diff.rb), `live`
+with the real compiler and valgrind (`make instr-diff-test`).
+
 ## emit_trace
 
 Which emitters produced a call's C, and which arm of the call chain took
@@ -1063,6 +1139,7 @@ file, no compiler, a bad option). This is a contract.
 | `hc-cobound` | a loop proved over its index reads every other array at that index in place, behind one test ahead of the loop that each reaches as far as the loop runs with no nil below (the loop is emitted twice); denied, the loop is emitted once, every such read checked |
 | `hc-joint` | a run of consecutive in-place element updates (`a[i] op= x`) on arrays a loop caches tests every index, and each right-hand side that may be nil, ahead of the run, then stores each element in place (the run is emitted twice); denied, each update keeps its own tests |
 | `index-sum` | an index `x + c` or `x - c` read or stored in a loop that holds the array's header is summed wrapped, its checked sum taken again only where the bounds compare fails (#8782); denied, the sum is checked first |
+| `mask-wrap` | an Integer `+`, `-`, `*`, unary minus or `<<` by a literal whose answer only a mask known at compile time reads (`(a * b) & 0xff`, `% 2**32`) is computed wrapping, with no overflow check; denied, it is the checked operator, and so are the operators under it |
 | `bake-table` | a constant table whose value the compiler works out is data of the program, its Arrays made from that data as the constant is assigned (`--bake=0` for all of them, [baked tables](../docs/internals/baked-tables.md)); denied, the statement builds the table as written |
 
 Not keyed, because the other answer is not simply the slower one: the

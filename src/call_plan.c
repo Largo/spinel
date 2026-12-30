@@ -20008,7 +20008,7 @@ const char *cplan_scalar_op_name(CplanScalarOp op) {
     [CSOP_EQ] = "==", [CSOP_NE] = "!=", [CSOP_LT] = "<", [CSOP_LE] = "<=", [CSOP_GT] = ">", [CSOP_GE] = ">=",
     [CSOP_NEG] = "-@",
     [CSOP_POW] = "**", [CSOP_CMP] = "<=>", [CSOP_BAND] = "&", [CSOP_BOR] = "|", [CSOP_BXOR] = "^",
-    [CSOP_SHL] = "<<", [CSOP_SHR] = ">>",
+    [CSOP_SHL] = "<<", [CSOP_SHR] = ">>", [CSOP_INVERT] = "~",
   };
   return (unsigned)op < (unsigned)(sizeof N / sizeof N[0]) ? N[op] : NULL;
 }
@@ -20069,6 +20069,42 @@ CplanScalarOp cplan_scalar_operator(Compiler *c, int id) {
     }
   }
   return cplan_kept_value_call(c, id, name) ? op : CSOP_NONE;
+}
+/* See call_plan.h. */
+CplanScalarOp cplan_int_bit_operator(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return CSOP_NONE;
+  const char *name = view_call_name(c, id);
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (!name || recv < 0 || argc != 1 || !cplan_plain_scalar(c, recv) || repr_as_ty(c, recv) != TY_INT) return CSOP_NONE;
+  CplanScalarOp op = cplan_scalar_op_kind(name, 1);
+  if ((op < CSOP_BAND || op > CSOP_SHR) && op != CSOP_POW) return CSOP_NONE;
+  if (nt_arg_shape(nt_kind(nt, argv[0])) != 0 || !cplan_plain_scalar(c, argv[0]) || repr_as_ty(c, argv[0]) != TY_INT)
+    return CSOP_NONE;
+  return cplan_kept_value_call(c, id, name) ? op : CSOP_NONE;
+}
+/* An Integer of a word, or one that can hold nil beside its value. */
+static int cplan_word_int(Compiler *c, int n) {
+  Repr r = repr_of(c, n);
+  return (r.kind == RK_SCALAR || r.kind == RK_OPT) && r.as_ty == TY_INT && !r.big;
+}
+/* See call_plan.h. */
+CplanScalarOp cplan_low_bits_operator(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return CSOP_NONE;
+  const char *name = view_call_name(c, id);
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (!name || recv < 0 || argc > 1 || !cplan_word_int(c, recv)) return CSOP_NONE;
+  if (argc == 1 && (nt_arg_shape(nt_kind(nt, argv[0])) != 0 || !cplan_word_int(c, argv[0]))) return CSOP_NONE;
+  CplanScalarOp op = argc == 0 && sp_streq(name, "~") ? CSOP_INVERT : cplan_scalar_op_kind(name, argc);
+  switch (op) {
+  case CSOP_ADD: case CSOP_SUB: case CSOP_MUL: case CSOP_NEG: case CSOP_INVERT:
+  case CSOP_BAND: case CSOP_BOR: case CSOP_BXOR: case CSOP_SHL:
+    return cplan_kept_value_call(c, id, name) ? op : CSOP_NONE;
+  default: return CSOP_NONE;
+  }
 }
 /* See call_plan.h. */
 CplanObjectTest cplan_object_test(Compiler *c, int id) {

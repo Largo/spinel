@@ -53,6 +53,31 @@ A Float converted to an `Integer` outside the signed 64-bit range (`1e300.round`
 (Bignum promotion pending)`) in every mode but `promote`, which answers the bignum
 as CRuby does.
 
+One shape does not raise, because nothing is lost there: arithmetic whose
+answer is masked at once.
+
+```ruby
+h = (k * 0xcc9e2d51) & 0xffffffff                         # a hash step
+s = (s * 6364136223846793005 + 1) % 2**48                 # a generator
+a = (a + x) & 0xff                                        # an 8-bit register
+```
+
+CRuby computes the product as a Bignum and the mask brings it back into the
+word. The low bits of an exact answer depend only on the low bits of the
+operands for `+`, `-`, `*`, unary `-`, `<<` by a literal, `&`, `|`, `^` and
+`~`, so when such an expression is the direct operand of `& M` (or `M &`),
+`M` from 0 to the largest word Integer, or of `% P`, `P` a power of two, it is
+computed wrapping and the answer is CRuby's, with no check and no
+`RangeError`. `M` and `P` have to be known when the program is compiled: a
+literal, a constant the program writes once with a literal
+(`MASK = 0xffffffff`), or `+`, `-`, `<<` and `**` of such
+(`(1 << 32) - 1`, `2**48`). Everything else keeps the check: a mask that is
+negative or past the word (its answer can be a Bignum), a mask in a variable,
+`>>`, `/`, `**` or a method call between the arithmetic and the mask (they
+read the high bits), a `<<` by a count that is not a literal, and a value that
+was stored in a variable first and masked later. `spinel bisect` knows each
+such operator as the decision `mask-wrap`.
+
 ### `wrap`
 
 `wrap` skips the overflow check entirely, so arithmetic is plain C wraparound.
