@@ -10706,10 +10706,10 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
   if (!str) return str;
   sp_str_pat_check(str, pat);
   size_t slen = sp_str_byte_len(str), plen = sp_str_byte_len(pat);
-  const char *found = sp_bytestr(str, slen, pat, plen);
-  if (!found) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
+  sp_int at = sp_str_find_from(str, 0, (sp_int)slen, pat, (sp_int)plen);
+  if (at < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
-  size_t before = (size_t)(found - str);
+  size_t before = (size_t)at;
   if (sp_re_track_last) sp_re_set_lit_match(str, (sp_int)before, (sp_int)(before + plen));
   const char *rep = (h && sp_StrStrHash_has_key(h, pat)) ? sp_StrStrHash_get(h, pat) : &("\xff" "")[1];
   size_t rlen = sp_str_byte_len(rep);
@@ -10718,7 +10718,7 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
   char *out = sp_str_alloc_raw(total + 1);
   memcpy(out, str, before);
   memcpy(out + before, rep, rlen);
-  memcpy(out + before + rlen, found + plen, rest);
+  memcpy(out + before + rlen, str + before + plen, rest);
   sp_str_bin_cat_like(str, rep, out);
   out[total] = 0;
   sp_str_set_len(out, total);
@@ -10737,9 +10737,8 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   if (!rep) rep = &("\xff" "")[1];
   SP_GC_ROOT_STR(rep);
   size_t rlen = sp_str_byte_len(rep), n = 0;
-  int bin = sp_str_is_binary(str);
-  if (plen == 0) { for (size_t i = 0; i < slen; i++) if (bin || ((unsigned char)str[i] & 0xC0) != 0x80) n++; n++; }
-  else for (const char *q = sp_bytestr(str, slen, pat, plen); q; q = sp_bytestr(q + plen, slen - (size_t)(q + plen - str), pat, plen)) n++;
+  if (plen == 0) { for (size_t i = 0; i < slen; i += sp_str_char_width(str, slen, i)) n++; n++; }
+  else for (sp_int at = 0, k; (k = sp_str_find_from(str, at, (sp_int)slen, pat, (sp_int)plen)) >= 0; at += k + (sp_int)plen) n++;
   if (n == 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
   size_t total = slen + n * rlen - (plen ? n * plen : 0);
@@ -10748,21 +10747,23 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   SP_GC_ROOT_STR(out);
   size_t o = 0, last = 0;
   if (plen == 0) {
-    for (size_t i = 0; i < slen; i++) {
-      if (bin || ((unsigned char)str[i] & 0xC0) != 0x80) { memcpy(out + o, rep, rlen); o += rlen; last = i; }
-      out[o++] = str[i];
+    for (size_t i = 0; i < slen;) {
+      size_t w = sp_str_char_width(str, slen, i);
+      memcpy(out + o, rep, rlen); o += rlen;
+      memcpy(out + o, str + i, w); o += w;
+      i += w;
     }
     memcpy(out + o, rep, rlen); o += rlen; last = slen;
   }
   else {
-    const char *p = str;
-    for (const char *q = sp_bytestr(p, slen, pat, plen); q; q = sp_bytestr(p, slen - (size_t)(p - str), pat, plen)) {
-      memcpy(out + o, p, (size_t)(q - p)); o += (size_t)(q - p);
+    size_t at = 0;
+    for (sp_int k; (k = sp_str_find_from(str, (sp_int)at, (sp_int)slen, pat, (sp_int)plen)) >= 0;) {
+      memcpy(out + o, str + at, (size_t)k); o += (size_t)k;
       memcpy(out + o, rep, rlen); o += rlen;
-      last = (size_t)(q - str);
-      p = q + plen;
+      last = at + (size_t)k;
+      at = last + plen;
     }
-    memcpy(out + o, p, slen - (size_t)(p - str)); o += slen - (size_t)(p - str);
+    memcpy(out + o, str + at, slen - at); o += slen - at;
   }
   out[o] = 0;
   sp_str_set_len(out, o);

@@ -12069,8 +12069,7 @@ void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v) {
   if (w->en == w->st) {
     sp_int cn = 1;
     if (w->st < w->len) {
-      if (!sp_str_is_binary(cur)) cn = (sp_int)sp_utf8_advance(cur + w->st);
-      if (cn > w->len - w->st) cn = w->len - w->st;
+      cn = (sp_int)sp_str_char_width(cur, (size_t)w->len, (size_t)w->st);
       sp_enum_gsub_walk_sub(w, cur, w->st, cn);
     }
     w->pos = w->en + cn;

@@ -1667,26 +1667,26 @@ static SP_INLINE int sp_re_scan_str_search(const char *pat, sp_re_scan_it *it, i
   if (!it->started) sp_str_scan_check(h->data, pat);
   else if (it->pos <= h->len || it->found) sound = sp_str_scan_recheck(h->data, pat);
   it->started = 1;
-  const char *str = h->data, *f = NULL;
-  size_t pl = sp_str_byte_len(pat), len = (size_t)h->len;
-  if (sound && it->pos <= h->len) f = pl ? sp_bytestr(str + it->pos, len - (size_t)it->pos, pat, pl) : str + it->pos;
-  if (!f) {
+  const char *str = h->data;
+  sp_int pl = (sp_int)sp_str_byte_len(pat), len = (sp_int)h->len, f = -1;
+  if (sound && it->pos <= h->len) f = sp_str_find_from(str, (sp_int)it->pos, len, pat, pl);
+  if (f < 0) {
     it->pos = h->len + 1;
     if (!sp_re_track_last) return 0;
     /* (the last match stands while the String and the pattern are the ones that made it) */
     if (it->found && it->last_gen == sp_re_last_gen && sp_re_scan_subject_same(it) &&
-        (size_t)(sp_re_caps[1] - sp_re_caps[0]) == pl && memcmp(str + sp_re_caps[0], pat, pl) == 0) return 0;
+        sp_re_caps[1] - sp_re_caps[0] == pl && memcmp(str + sp_re_caps[0], pat, (size_t)pl) == 0) return 0;
     sp_re_clear_last_match();
     if (sound && it->found && it->last_pos <= h->len) {
-      f = pl ? sp_bytestr(str + it->last_pos, len - (size_t)it->last_pos, pat, pl) : str + it->last_pos;
-      if (f) sp_re_set_lit_match(str, (sp_int)(f - str), (sp_int)(f - str) + (sp_int)pl);
+      f = sp_str_find_from(str, (sp_int)it->last_pos, len, pat, pl);
+      if (f >= 0) sp_re_set_lit_match(str, (sp_int)it->last_pos + f, (sp_int)it->last_pos + f + pl);
     }
     return 0;
   }
-  caps[0] = (int)(f - str); caps[1] = caps[0] + (int)pl;
+  caps[0] = (int)(it->pos + f); caps[1] = caps[0] + (int)pl;
   it->found = 1;
   if (sp_re_track_last) sp_re_scan_record_match(NULL, it, h, str, caps, 1);
-  it->pos = pl ? caps[1] : f < str + len && !sp_str_is_binary(str) ? caps[0] + sp_utf8_advance(f) : caps[0] + 1;
+  it->pos = pl ? caps[1] : caps[0] < len ? caps[0] + (int64_t)sp_str_char_width(str, (size_t)len, (size_t)caps[0]) : caps[0] + 1;
   it->data = h->data; it->len = h->len;
   return 1;
 }

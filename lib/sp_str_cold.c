@@ -1278,11 +1278,6 @@ static void sp_str_rep_names_ck(const char *rep) {
     sp_raise_cls("IndexError", sp_sprintf("undefined group name reference: %.*s", (int)(end - name), name));
   }
 }
-/* The bytes an empty pattern steps over at s: a character, or a byte of a binary String */
-static size_t sp_str_empty_step(const char *s, size_t left, int binary) {
-  int n = binary ? 1 : sp_utf8_advance(s);
-  return n < 1 ? 1 : (size_t)n > left ? left : (size_t)n;
-}
 static char *sp_str_rep_expand(const char *rep, const char *match, size_t mlen, size_t *olen) {
   size_t rl = sp_str_byte_len(rep);
   if (!rep || !memchr(rep, '\\', rl)) return NULL;
@@ -1319,7 +1314,7 @@ static const char *sp_str_sub_context(const char *s, const char *pat, const char
   size_t pl = sp_str_byte_len(pat), sl = sp_str_byte_len(s), rl = sp_str_byte_len(rep);
   size_t at = 0, m = 0, last = 0, ol = 0, cap = 0;
   char *out = NULL;
-  int hit = 0, binary = sp_str_is_binary(s);
+  int hit = 0;
   while (m <= sl) {
     if (pl) {
       const char *f = sp_bytestr(s + m, sl - m, pat, pl);
@@ -1342,7 +1337,7 @@ static const char *sp_str_sub_context(const char *s, const char *pat, const char
     if (once) break;
     if (pl) m = at;
     else if (m >= sl) break;
-    else m += sp_str_empty_step(s + m, sl - m, binary);
+    else m += sp_str_char_width(s, sl, m);
   }
   if (!hit) {
     if (sp_re_track_last) sp_re_clear_last_match();
@@ -1383,9 +1378,8 @@ const char *sp_str_gsub(const char *s, const char *pat, const char *rep) {
     if (!out) sp_oom_die();
     size_t ol = 0;
     memcpy(out + ol, rp, rl); ol += rl;
-    int binary = sp_str_is_binary(s);
     for (size_t i = 0; i < sl;) {
-      size_t n = sp_str_empty_step(s + i, sl - i, binary);
+      size_t n = sp_str_char_width(s, sl, i);
       memcpy(out + ol, s + i, n); ol += n;
       memcpy(out + ol, rp, rl); ol += rl;
       i += n;
