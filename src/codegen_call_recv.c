@@ -1836,14 +1836,14 @@ static int to_h_enumerable_words(Compiler *c, int id) {
 }
 /* to_h on an Array of Integers, Floats or Strings: no element is a pair, so
    the call raises CRuby's TypeError, or answers {} when the Array is empty.
-   A program with a def, alias or define_method of to_h in a class or module
-   keeps the path it had. */
+   A call that reaches a to_h of the program's (Array reopened with one) is
+   that method's; one another class defines is not in question here. */
 static int emit_scalar_array_conversion(Compiler *c, int id, int recv, TyKind rt,
                                   const char *name, int argc, Buf *b) {
   if (emit_scalar_array_transpose(c, id, recv, rt, name, argc, b)) return 1;
   if (!ty_is_prim_array(rt) ||
       !sp_streq(name, "to_h") || argc != 0 || nt_ref(c->nt, id, "block") >= 0 ||
-      an_user_recv_defines_method(c, "to_h"))
+      cplan_user(c, id).mi >= 0)
     return 0;
   /* (the pairs a Hash's, a Range's or an Enumerator's block form mapped are
      refused with Enumerable#to_h's words, NT_PF_TO_H_PAIRS) */
