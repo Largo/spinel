@@ -2042,7 +2042,7 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
    runs the frame has no entry in the frame stack, as after fx_yield. */
 #define FX_LOOP_SLOTS 8
 typedef struct {
-  int state;                  /* 0: no frame; 1: the frame stands; 2: every run goes to fx_yield */
+  int state;                  /* 0: not looked at; 1: the frame stands; 2: every run goes to fx_yield; 3: no frame */
   const FxSide *rec;          /* of the block */
   const pm_constant_id_list_t *locals;
   const pm_node_t *body;
@@ -2074,7 +2074,7 @@ static SP_NOINLINE int fx_loop_open(FxLoop *u, const FxBlock *b) {
   if (u->rec->block == 2 || u->locals->size > FX_LOOP_SLOTS) return 0;
   for (int i = 1; i < FX_LOOP_SLOTS + 4; i++) u->buf[i] = sp_box_nil();
   FX_LOOP_HDR(u)->nv = (int)u->locals->size + 3;
-  u->state = 0;
+  u->state = 3;   /* (a run of compiled code leaves it so, and the next one looks at nothing again) */
   return 1;
 }
 
@@ -2118,7 +2118,7 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   fx_fill_nil(slots + i, slots + ns);
   fx_poll();
   FxFrameStack *s = fx_fs();
-  if (SP_LIKELY(u->state && bf->fs == s && bf->depth == s->depth && bf->parent == h)) {
+  if (SP_LIKELY(u->state == 1 && bf->fs == s && bf->depth == s->depth && bf->parent == h)) {
     s->serial[s->depth] = bf->serial = ++L.serial;
     s->tr[s->depth++] = u->tr;
     bf->singleton_defs = h->singleton_defs;
@@ -2143,7 +2143,7 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   }
   if (SP_UNLIKELY(lex)) sp_re_frame_pop(&lf);
   fx_frame_exit(bf);
-  if (SP_UNLIKELY(bf->env != NULL)) { bf->env = NULL; u->state = 0; }
+  if (SP_UNLIKELY(bf->env != NULL)) { bf->env = NULL; u->state = 3; }
   return v;
 }
 
