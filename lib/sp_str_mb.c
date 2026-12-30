@@ -288,7 +288,8 @@ static const char *sp_mb_squeeze_n(const char *s, const char **a, sp_int n) {
 }
 static const char *sp_mb_tr(const char *s, const char *from, const char *to, int squeeze) {
   MB(s); MB_ARG(f, from); MB_ARG(t, to);
-  return sp_mb_out(sp_mb_of(s, to), squeeze ? sp_str_tr_s(m, f, t) : sp_str_tr(m, f, t));
+  const char *r = squeeze ? sp_str_tr_s(m, f, t) : sp_str_tr(m, f, t);
+  return sp_str_tr_hit ? sp_mb_out(sp_mb_of(s, to), r) : sp_str_dup(s);
 }
 
 /* ---- the rest ---- */
@@ -304,8 +305,15 @@ static const char *sp_mb_chomp(const char *s) { MB(s); return sp_mb_out(s, sp_st
 static const char *sp_mb_sub(const char *s, const char *pat, const char *rep, int all) {
   MB(s); MB_ARG(p, pat);
   if (!sp_str_include(m, p)) return sp_str_dup(s);   /* (rep has no part in the answer) */
-  MB_ARG(r, rep);
-  return sp_mb_out(sp_mb_of(s, rep), all ? sp_str_gsub(m, p, r) : sp_str_sub(m, p, r));
+  /* two encodings go together where the bytes of s that are kept are ASCII, and the answer is in rep's then */
+  const char *own;
+  SP_GC_ROOT_STR(rep);
+  if (sp_str_subst_mixed(s, rep, &own)) sp_str_subst_kept(s, rep, all, pat, sp_str_subst_next);
+  const char *r = sp_mb_in(rep);
+  SP_GC_ROOT_STR(r);
+  r = all ? sp_str_gsub(m, p, r) : sp_str_sub(m, p, r);
+  /* (the bytes of a BINARY rep are the answer's as they are) */
+  return own == rep && !sp_str_mb_p(rep) && sp_str_is_binary(rep) ? sp_str_bin_like(rep, (char *)r) : sp_mb_out(own, r);
 }
 
 const struct sp_mb_ops_s sp_mb_ops = {

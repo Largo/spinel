@@ -206,6 +206,7 @@ sp_int sp_re_match(mrb_regexp_pattern *pat, const char *str);
 sp_int sp_re_match_at(mrb_regexp_pattern *pat, const char *str, sp_int pos);
 sp_bool sp_re_start_with(mrb_regexp_pattern *pat, const char *str);
 sp_int sp_re_match_next(mrb_regexp_pattern *pat, const char *str, sp_int pos);
+sp_bool sp_re_subst_next(const void *pat, const char *s, sp_int from, sp_int *b, sp_int *e);   /* a sp_subst_next (sp_str.h) */
 sp_int sp_re_match_next_kept(mrb_regexp_pattern *pat, const char *str, const char *kept, sp_int pos);
 sp_int sp_re_rindex(mrb_regexp_pattern *pat, const char *str);
 sp_StrArray *sp_re_rpartition(mrb_regexp_pattern *pat, const char *str);

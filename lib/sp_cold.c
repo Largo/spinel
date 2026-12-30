@@ -10733,10 +10733,9 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
   memcpy(out, str, before);
   memcpy(out + before, rep, rlen);
   memcpy(out + before + rlen, str + before + plen, rest);
-  sp_str_bin_cat_like(str, rep, out);
   out[total] = 0;
   sp_str_set_len(out, total);
-  return out;
+  return sp_str_subst_like(str, rep, out, 0, pat, sp_str_subst_next);
 }
 /* gsub(string, hash): every occurrence of the literal pattern replaced by
    the hash's value for it ("" when absent or nil), $~ the last occurrence.
@@ -10782,7 +10781,7 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   out[o] = 0;
   sp_str_set_len(out, o);
   if (sp_re_track_last) sp_re_set_lit_match(str, (sp_int)last, (sp_int)(last + plen));
-  return sp_str_bin_cat_like(str, rep, out);
+  return sp_str_subst_like(str, rep, out, 1, pat, sp_str_subst_next);
 }
 /* Array#sum with a String initial value: concatenation fold ("abc" from
    ["a","b","c"].sum("")), CRuby's + on each element. */
@@ -11976,14 +11975,16 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
   SP_RE_CAPS(caps, ncaps);
   SP_RE_CAPS(lastcaps, ncaps);   /* the last match, for `$~` */
   int lastn = 0;
-  int name = 0;   /* the encoding name the replacements bring (sp_str_tag_step) */
+  /* the encoding where there are any past the two, by its name (sp_str_tag_step) */
+  int name = SP_UNLIKELY(sp_enc_ops_p != NULL) ? sp_str_tag_step_n(0, str, 0, str) : 0;
   #define GSH_GROW(need) do { size_t _nc = (need); \
     if (out == out_sb) { char *_o = (char *)malloc(_nc); memcpy(_o, out, olen); out = _o; } \
     else out = (char *)realloc(out, _nc); \
     cap = _nc; } while (0)
-  #define GSH_ENC_STEP(part, plen, pbin) do { \
-    int _pb = (pbin); size_t _pl = (plen); \
-    if (SP_UNLIKELY(_pb != st && _pl > 0)) { \
+  #define GSH_ENC_STEP(part, plen, of) do { \
+    int _pb = sp_str_is_binary(of) ? 1 : 0; size_t _pl = (plen); \
+    if (SP_UNLIKELY(name)) name = sp_str_tag_step_n(name, (part), _pl, (of)); \
+    else if (SP_UNLIKELY(_pb != st && _pl > 0)) { \
       if (sp_bytes_non_ascii((part), _pl)) { \
         if (!out_non_ascii && enc_scanned < olen) { \
           out_non_ascii = sp_bytes_non_ascii(out + enc_scanned, olen - enc_scanned); \
@@ -12012,13 +12013,12 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
     size_t rlen = sp_str_byte_len(rep);
     if (olen + before + rlen >= cap) GSH_GROW(((olen + before + rlen) * 2) + 64);
     if (before > 0) {
-      GSH_ENC_STEP(str + pos, before, str_bin);
+      GSH_ENC_STEP(str + pos, before, str);
       memcpy(out + olen, str + pos, before);
       olen += before;
     }
     if (rlen > 0) {
-      GSH_ENC_STEP(rep, rlen, sp_str_is_binary(rep) ? 1 : 0);
-      if (SP_UNLIKELY(sp_enc_ops_p != NULL)) name = sp_str_tag_step(name, rep);
+      GSH_ENC_STEP(rep, rlen, rep);
       memcpy(out + olen, rep, rlen);
       olen += rlen;
     }
@@ -12029,7 +12029,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
       if (caps[1] < slen) {
         if (lit) w = sp_str_char_width(str, (size_t)slen, (size_t)caps[1]);
         if (olen + w >= cap) GSH_GROW((olen * 2) + 64);
-        GSH_ENC_STEP(str + caps[1], w, str_bin);
+        GSH_ENC_STEP(str + caps[1], w, str);
         memcpy(out + olen, str + caps[1], w);
         olen += w;
       }
@@ -12050,7 +12050,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
   if (pos < slen) {
     size_t rest = (size_t)(slen - pos);
     if (olen + rest >= cap) GSH_GROW(olen + rest + 1);
-    GSH_ENC_STEP(str + pos, rest, str_bin);
+    GSH_ENC_STEP(str + pos, rest, str);
     memcpy(out + olen, str + pos, rest);
     olen += rest;
   }
@@ -12060,9 +12060,9 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
   char *res = sp_str_alloc(olen);
   memcpy(res, out, olen);
   if (out != out_sb) free(out);
-  if (st == 1) {   /* the receiver's encoding, or the one its replacements took it to */
+  if (name ? name & 1 : st) {   /* the receiver's encoding, or the one its replacements took it to */
     sp_str_mark_binary(res);
-    if (str_bin) sp_str_bin_like(str, res); else sp_str_tag_end(res, name);
+    sp_str_tag_end(res, name);
   }
   return res;
 }
@@ -12102,7 +12102,7 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *lit, const c
   memcpy(out + caps[0] + rlen, str + caps[1], rest);
   out[total] = 0;
   sp_str_set_len(out, total);
-  return sp_str_bin_cat_like(str, rep, out);   /* as the receiver + the replacement, as sp_re_sub's */
+  return lit ? sp_str_subst_like(str, rep, out, 0, lit, sp_str_subst_next) : sp_str_subst_like(str, rep, out, 0, pat, sp_re_subst_next);
 }
 const char *sp_re_sub_str_str_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h) {
   return re_sub_hash(pat, NULL, str, h, NULL);
