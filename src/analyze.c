@@ -12841,13 +12841,12 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
-  /* (an arm of a send by a run-time name is that send's: dyn_send_arms) */
-  if (ek == NK_SymbolNode || nt_int(nt, id, "stp_poly_else", 0) ||
-      nt_int(nt, id, "dyn_arm", 0) || infer_type(c, ex) != TY_POLY) return 0;
+  if (ek == NK_SymbolNode || nt_int(nt, id, "stp_poly_else", 0) || infer_type(c, ex) != TY_POLY) return 0;
   int safe = nt_safe_nav(nt, id);   /* (`v&.to_proc`: nil is no Symbol, and the other arm's `&.` answers it) */
   if (psb_parent_block_arg(nt, id) >= 0) return 0;   /* (`&expr.to_proc`: the block argument's) */
-  /* (what no local holds is desugar_poly_symbol_to_proc's, whose procs each keep their own Symbol) */
-  if (ek != NK_LocalVariableReadNode && an_program_symbol_in_value(c)) return 0;
+  /* (what no local holds is desugar_poly_symbol_to_proc's, whose procs each keep their own Symbol, but for the
+     receiver of a send by a run-time name, which the send holds for its arms) */
+  if (ek != NK_LocalVariableReadNode && !nt_int(nt, id, "dyn_arm", 0) && an_program_symbol_in_value(c)) return 0;
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
   /* (a program's own Symbol#to_proc is the one the call runs) */
@@ -12900,7 +12899,8 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   int body = nt_new_node(nt, "StatementsNode");
   int stm[2] = { w, ifn };
   nt_node_set_arr(nt, body, "body", stm, 2);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  /* (an arm of a send by a run-time name stays that send's: dyn_send_arms) */
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", body);
   for (int j = base; line && j < nt->count; j++)
     if (nt_int(nt, j, "node_line", 0) == 0) nt_node_set_int(nt, j, "node_line", line);
@@ -32725,12 +32725,32 @@ static int psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, PsbS
   s->obusy = busy;
   return 1;
 }
+/* The receiver a builtin's Method wrapper takes (`__bam_r`) is the one of the captures that name the wrapper,
+   `a[0].method(:to_proc)`; a boxed one stands in an Array of its own */
+static void psb_bam_receivers(Compiler *c, int si, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *wn = c->scopes[si].name;
+  if (bam_poly_wrapper(c, si)) {
+    if (!elems) return;
+    elems >>= 4;
+  }
+  for (int k = an_calls_named_first(c, "method"); k >= 0; k = an_calls_named_next(k)) {
+    int recv = nt_ref(nt, k, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, k, &an);
+    if (recv >= 0 && an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), wn))
+      psb_collect(c, recv, elems, s, depth + 1);
+  }
+}
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int si = psb_node_scope(c, node);
   if (si < 0 || si >= c->nscopes) return;
   const Scope *sc = &c->scopes[si];
   if (!sc->name || sc->def_node < 0) return;
+  if (sp_streq(vn, "__bam_r") && (bam_poly_wrapper(c, si) || bam_recv_wrapper(c, si))) {
+    psb_bam_receivers(c, si, elems, s, depth);
+    return;
+  }
   int pn = nt_ref(nt, sc->def_node, "parameters");
   int rn = 0; const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
   int pos = -1, optional = 0;
@@ -33109,6 +33129,9 @@ static void psb_collect_named(Compiler *c, const char *name, int elems, PsbSyms 
   for (int k = name[0] == '$' ? 0 : 3, e = k + 3; k < e; k++)
     NT_FOREACH_KIND(nt, kinds[k], w)
       if (sp_streq(nt_str(nt, w, "name"), name)) psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
+  /* (what `$a, b = v` gives it is not followed) */
+  NT_FOREACH_KIND(nt, name[0] == '$' ? NK_GlobalVariableTargetNode : NK_ClassVariableTargetNode, w)
+    if (sp_streq(nt_str(nt, w, "name"), name)) { psb_unread(s); break; }
 }
 
 /* The builtins that answer a part of the receiver, or a container of its parts: the part of the receiver at the path
