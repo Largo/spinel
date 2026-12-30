@@ -11075,7 +11075,7 @@ static int splat_blk_other_local(Compiler *c, int id, int blk) {
    copied for each count these names take) */
 static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
   static const char *const written[] = { "step", "upto", "downto", "each_slice", "each_cons", "combination",
-                                         "permutation", "repeated_combination", "repeated_permutation", "max", "min", "sum", NULL };
+                                         "permutation", "repeated_combination", "repeated_permutation", "sum", NULL };
   if (nt_kind(nt, blk) == NK_BlockNode) return str_in(name, written);
   int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
