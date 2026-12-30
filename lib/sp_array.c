@@ -2763,19 +2763,23 @@ static void sp_static_owns(void *p) {
   sp_gc_hdr *h = SP_STATIC_HDR(p);
   if (h->old) return;
   SP_FWD_LOCK();
-  sp_static_add(&sp_static_own, p);
+  if (!h->old) sp_static_add(&sp_static_own, p);
   h->old = 1;
   SP_ATOMIC_STORE(&sp_gc_static, &sp_static_gc_ops, __ATOMIC_RELEASE);
   SP_FWD_UNLOCK();
 }
 /* The typed array p forwards to pa from now on: the entry goes in before
    the scanner that looks it up, and the scanner before the caller's write
-   barrier, which skips an object without one. */
+   barrier, which skips an object without one. The answer is the general
+   Array it forwards to: pa, or another thread's, which stored a value of
+   another kind at the same time and was first (its own scanner would be
+   the forward's then, which scans without end). */
 int sp_arr_fwd_any;
-void sp_typed_fwd_put(void *p, void *pa) {
+void *sp_typed_fwd_put(void *p, void *pa) {
   sp_arr_fwd_any = 1;
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr));
   SP_FWD_LOCK();
+  if (SP_UNLIKELY(h->scan == sp_typed_fwd_scan)) { SP_FWD_UNLOCK(); return sp_typed_fwd_get(p); }
   if ((sp_fwd_used + 1) * 2 > sp_fwd_cap) {
     size_t nc = sp_fwd_cap ? sp_fwd_cap * 2 : 16, live = 0;
     sp_fwd_ent *nt = (sp_fwd_ent *)calloc(nc, sizeof *nt);
@@ -2794,12 +2798,13 @@ void sp_typed_fwd_put(void *p, void *pa) {
   while (sp_fwd_tab[i].key && sp_fwd_tab[i].key != p) i = (i + 1) & (sp_fwd_cap - 1);
   if (!sp_fwd_tab[i].key) sp_fwd_used++;
   sp_fwd_tab[i].key = p; sp_fwd_tab[i].val = pa; sp_fwd_tab[i].scan = h->scan;
-  SP_FWD_UNLOCK();
   h->scan = sp_typed_fwd_scan;
+  SP_FWD_UNLOCK();
   if (SP_UNLIKELY(sp_tarr_static(p))) {
     sp_static_owns(p);
     SP_FWD_LOCK(); sp_static_add(&sp_static_fwd, p); SP_FWD_UNLOCK();
   }
+  return pa;
 }
 /* (from the typed array's finalizer) */
 static void sp_typed_fwd_drop(void *p) {

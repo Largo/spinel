@@ -21474,7 +21474,7 @@ sp_RbVal sp_arr_forward(sp_RbVal v) {
   int frozen = sp_typed_arr_frozen(v);
   sp_PolyArray *pa = sp_poly_to_poly_array(v);
   pa->frozen = frozen;
-  sp_typed_fwd_put(v.v.p, pa);
+  pa = (sp_PolyArray *)sp_typed_fwd_put(v.v.p, pa);
   sp_gc_wb(v.v.p);
   return sp_box_poly_array(pa);
 }
