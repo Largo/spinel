@@ -2940,7 +2940,7 @@ static int fx_is_block_given(const FxMethod *m, int argc) {
    (FxClass.new_gen): the end of its arm. */
 static sp_RbVal fx_new_plain(FxClass *k, int argc, sp_RbVal *argv, const FxBlock *blk) {
   FxMethod *init = k->new_init;
-  sp_RbVal obj = fx_cext_allocate(k);
+  sp_RbVal obj = fx_new_alloc(k);
   SP_GC_ROOT_RBVAL(obj);
   if (init) fx_invoke_b(init, obj, argc, argv, blk);
   else if (argc > 0)
@@ -3603,7 +3603,7 @@ static SP_INLINE sp_RbVal fx_call_flat(FxFrame *f, const pm_call_node_t *c, FxCa
     v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), s[0], argc, s + 1, L.kwhash, blk, 0);
   } else if (made) {
     SP_GC_SAVE();
-    v = fx_cext_allocate(made);
+    v = fx_new_alloc(made);
     _sp_gc_root_push((void **)((uintptr_t)&v | (uintptr_t)1));
     fx_invoke_def(m, NULL, v, argc, s + 1, ka, blk);
   } else if (b) {

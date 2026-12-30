@@ -866,6 +866,10 @@ static sp_RbVal jh_constant(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite
   return v;
 }
 static sp_RbVal jh_array(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { (void)f; return fx_bc_array(in->x, &temps[in->b]); }
+static void jh_spread(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  f->fs->tr[f->depth].at = in->n;
+  fx_bc_spread(temps[in->a >> 2], temps[in->b >> 2], in->x);
+}
 static sp_RbVal jh_regexp(FxFrame *f, const FxInsn *in) { return fx_re_literal(f, in->n); }
 static sp_RbVal jh_eval(FxFrame *f, const FxInsn *in) {
   f->fs->tr[f->depth].at = in->n;
@@ -1861,7 +1865,7 @@ static sp_RbVal jh_new(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSit
 }
 static sp_RbVal jh_allocate(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) {
   f->fs->tr[f->depth].at = in->n;
-  return temps[in->b] = fx_cext_allocate(s->c.w.k);
+  return temps[in->b] = fx_new_alloc(s->c.w.k);
 }
 /* A call on a value that is no object and no class of the program, and whose class has no method of the program for it. The
    site keeps the answer of fx_kept_call for the kinds of the receiver and of the arguments. */
@@ -2863,6 +2867,7 @@ static int j_insn(const FxInsn *in) {
     return J.pc + 1;
   case BC_WHEN: return ji_when(in);
   case BC_ARRAY: case BC_EVAL: return j_generic(in);
+  case BC_SPREAD: return j_helper(jh_spread, in, NULL, -1, 0);
   default: return ji_binary(in);
   }
 }
@@ -2883,7 +2888,7 @@ static void jl_uses(const FxInsn *in, uint32_t *use, uint32_t *def) {
   case BC_SETUP: case BC_IVSET: case BC_JT: case BC_JF: case BC_JNIL: case BC_RET: *use = jl_bit(in->b); break;
   case BC_ASET: *use = jl_bit(in->a) | jl_bit(in->b) | jl_bit(in->c); break;
   case BC_JLT: case BC_JLE: case BC_JGT: case BC_JGE: case BC_JEQ: case BC_JNE: *use = jl_bit(in->b) | jl_bit(in->c); break;
-  case BC_WHEN: *use = jl_bit(in->a) | jl_bit(in->b); break;
+  case BC_WHEN: case BC_SPREAD: *use = jl_bit(in->a) | jl_bit(in->b); break;
   case BC_CALL: *use = jl_range(in->b, in->x + 1); *def = jl_bit(in->a); break;
   case BC_CALLB: *use = jl_range(in->b, in->x + 1 + (bc_block_value(((const pm_call_node_t *)in->n)->block) != NULL)); *def = jl_bit(in->a); break;
   case BC_YIELD: case BC_ARRAY: *use = jl_range(in->b, in->x); *def = jl_bit(in->a); break;

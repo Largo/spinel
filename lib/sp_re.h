@@ -95,6 +95,7 @@ static inline int sp_re_exec_attempt_ck(const mrb_regexp_pattern *pat, const cha
   return re_exec_attempt(pat, str, len, start, captures, captures_size, binary, attempt);
 }
 SP_NORETURN void spinel_re_raise_err(int err);
+int spinel_re_try(const mrb_regexp_pattern *pat, const char *str, int64_t len, int binary);
 /* named-capture introspection (lib/regexp/re_compile.c) */
 int re_num_named(const mrb_regexp_pattern *pat);
 const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);

@@ -14,7 +14,7 @@ enum {
   BC_ADD, BC_SUB, BC_MUL, BC_DIV, BC_MOD, BC_LT, BC_LE, BC_GT, BC_GE, BC_EQ, BC_NE, BC_AND, BC_OR, BC_XOR, BC_SHL, BC_SHR,
   BC_AREF, BC_ASET, BC_JMP, BC_LOOP, BC_JT, BC_JF, BC_JLT, BC_JLE, BC_JGT, BC_JGE, BC_JEQ, BC_JNE,
   BC_CALL, BC_CALLB, BC_YIELD, BC_JNIL, BC_WHEN, BC_CONSTANT, BC_CPATH, BC_ARRAY, BC_EVAL, BC_AT, BC_RET,
-  BC_SUPER, BC_STRING, BC_REGEXP, BC_COUNT
+  BC_SUPER, BC_STRING, BC_REGEXP, BC_SPREAD, BC_COUNT
 };
 
 /* An operand is an index and one of three spaces: a local of the frame, a
@@ -454,14 +454,31 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
   case PM_ARRAY_NODE: {
     const pm_node_list_t *e = &((const pm_array_node_t *)n)->elements;
     if (e->size > 32) return bc_eval(b, n, dst);
-    for (size_t i = 0; i < e->size; i++) if (PM_NODE_TYPE_P(e->nodes[i], PM_SPLAT_NODE)) return bc_eval(b, n, dst);
+    size_t plain = 0;   /* the elements before the first splat */
+    while (plain < e->size && !PM_NODE_TYPE_P(e->nodes[plain], PM_SPLAT_NODE)) plain++;
+    for (size_t i = plain; i < e->size; i++)
+      if (PM_NODE_TYPE_P(e->nodes[i], PM_SPLAT_NODE) && !((const pm_splat_node_t *)e->nodes[i])->expression) return bc_eval(b, n, dst);
     const int base = b->nt;
-    for (size_t i = 0; i < e->size; i++) {
+    for (size_t i = 0; i < plain; i++) {
       const int t = bc_temp(b), m = b->nt;
       bc_expr(b, e->nodes[i], t);
       b->nt = m;
     }
     b->nt = mark;
+    if (plain < e->size) {   /* then the Array gets the others one by one, as in fx_array */
+      const int a = bc_temp(b), at = bc_emit(b, BC_ARRAY, a, base, 0, n);
+      b->in[at].x = plain ? (uint8_t)plain : BC_LIST;
+      for (size_t i = plain; i < e->size; i++) {
+        const int splat = PM_NODE_TYPE_P(e->nodes[i], PM_SPLAT_NODE), t = bc_temp(b);
+        bc_expr(b, splat ? ((const pm_splat_node_t *)e->nodes[i])->expression : e->nodes[i], t);
+        const int to = bc_emit(b, BC_SPREAD, a, t, 0, n);
+        b->in[to].x = (uint8_t)splat;
+        b->nt = mark + 1;
+      }
+      if (dst < 0) return a;
+      b->nt = mark;
+      return bc_put(b, a, dst);
+    }
     int d = bc_out(b, dst), at = bc_emit(b, BC_ARRAY, d, base, 0, n);
     b->in[at].x = (uint8_t)e->size;
     return d;
@@ -987,6 +1004,11 @@ static inline sp_RbVal fx_bc_string(const pm_node_t *n, int frozen) {
 
 /* An Array literal of n elements, which has room for just these; or for BC_LIST
    the `[]` of a local variable, which has the room of any new Array. */
+/* The elements after the first splat of an Array literal. */
+static void fx_bc_spread(sp_RbVal a, sp_RbVal v, int splat) {
+  if (splat) fx_spread((sp_PolyArray *)a.v.p, v);
+  else sp_PolyArray_push((sp_PolyArray *)a.v.p, v);
+}
 static SP_NOINLINE sp_RbVal fx_bc_array(int n, const sp_RbVal *s) {
   if (n == BC_LIST) return sp_box_poly_array(sp_PolyArray_new());
   sp_PolyArray *a = sp_PolyArray_new_fit(n);
@@ -1010,7 +1032,7 @@ static SP_NOINLINE sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *tem
     T(GE), T(EQ), T(NE), T(AND), T(OR), T(XOR), T(SHL), T(SHR), T(AREF), T(ASET), T(JMP), T(LOOP), T(JT), T(JF), T(JLT),
     T(JLE), T(JGT), T(JGE), T(JEQ), T(JNE), T(CALL), T(CALLB), T(YIELD), T(JNIL), T(WHEN),
     T(CONSTANT), T(CPATH), T(ARRAY), T(EVAL), T(AT), T(RET),
-    T(SUPER), T(STRING), T(REGEXP)
+    T(SUPER), T(STRING), T(REGEXP), T(SPREAD)
 #undef T
   };
   sp_RbVal *base[3] = { f->locals, temps, k->consts };
@@ -1161,6 +1183,11 @@ L_CPATH:
 L_ARRAY:
   v = fx_bc_array(in->x, &temps[in->b]);
   SET(in->a, v);
+  NEXT();
+L_SPREAD:
+  f->fs->tr[f->depth].at = in->n;
+  fx_bc_spread(R(in->a), R(in->b), in->x);
+  RELOAD();
   NEXT();
 L_EVAL:
   if (SP_UNLIKELY(fx_bc_stat)) fx_bc_kinds[PM_NODE_TYPE(in->n)]++;

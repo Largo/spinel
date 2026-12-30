@@ -147,9 +147,9 @@ static FxFfiCallback *fx_ffi_callback_find(const FxClass *k, const char *name) {
   return NULL;
 }
 
-/* How a call of a function with blocking: false goes: as any other, by libffi with the walker lock kept, or also with no
-   libffi, for one whose arguments and result are all integers and pointers (fx_ffi_quick). */
-enum { FX_FQ_NONE, FX_FQ_LIBFFI, FX_FQ_DIRECT };
+/* How a call of a function with blocking: false goes (fx_ffi_quick): as any other, by libffi with the walker lock kept,
+   or also with no libffi, for one whose arguments and result are all integers and pointers, or one value of the program. */
+enum { FX_FQ_NONE, FX_FQ_LIBFFI, FX_FQ_DIRECT, FX_FQ_VALUE };
 enum { FX_FQ_ARGS = 6 };
 
 typedef struct FxFfi {
@@ -997,6 +997,7 @@ static int fx_native_decl(const char *name, int argc, sp_RbVal *argv) {
 /* The FX_FQ_* of a function with blocking: false. */
 static uint8_t fx_ffi_quick_kind(const FxFfi *x) {
   if (x->nargs > FX_FQ_ARGS) return FX_FQ_NONE;
+  if (x->nargs == 1 && x->args[0] == FX_FT_ANY && x->ret == FX_FT_ANY) return FX_FQ_VALUE;
 #if defined(__x86_64__) || defined(__aarch64__)
   uint8_t how = sizeof(void *) == 8 ? FX_FQ_DIRECT : FX_FQ_LIBFFI;
 #else
@@ -1383,6 +1384,10 @@ static int fx_ffi_out;
 /* A call of a function with blocking: false. It keeps the walker lock, so no other thread can be in a C function: one that
    holds a lock of the library, and waits for the walker lock in a callback, would never end. */
 static sp_RbVal fx_ffi_quick(const FxFfi *x, sp_RbVal *argv) {
+  if (x->quick == FX_FQ_VALUE) {
+    union { void *p; sp_RbVal (*fn)(sp_RbVal); } f = { .p = x->fn };
+    return f.fn(argv[0]);
+  }
   FxFfiSlot slots[FX_FQ_ARGS];
   union { ffi_arg w; float f; double d; void *p; sp_RbVal v; uint64_t u; } r;
   if (x->quick == FX_FQ_DIRECT) {

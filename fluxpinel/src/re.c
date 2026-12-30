@@ -268,7 +268,7 @@ static int fx_re_is_match_gvar(const char *name) {
 /* Reads a node of a method body into the FxReScan data. A nested def has
    its own frame. */
 static bool fx_re_visit(const pm_node_t *n, void *data) {
-  static const char *const names[] = { "=~", "!~", "match", "match?", "last_match", "scan", "gsub", "gsub!", "sub",
+  static const char *const names[] = { "=~", "!~", "match", "last_match", "scan", "gsub", "gsub!", "sub",
                                        "sub!", "grep", "grep_v", NULL };
   /* the searches that set the registers for a Regexp alone */
   static const char *const searches[] = { "index", "rindex", "byteindex", "byterindex", "[]", "slice", "slice!",
@@ -363,6 +363,16 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
     return true;
   case PM_CALL_NODE: {
     const char *s = sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name));
+    /* match? sets nothing, and neither does a literal that is its receiver or its argument alone */
+    if (!strcmp(s, "match?")) {
+      const pm_call_node_t *c = (const pm_call_node_t *)n;
+      const pm_arguments_node_t *a = c->arguments;
+      if (c->receiver && !PM_NODE_TYPE_P(c->receiver, PM_REGULAR_EXPRESSION_NODE)) pm_visit_node(c->receiver, fx_re_visit, sc);
+      for (size_t i = 0; a && i < a->arguments.size; i++)
+        if (!PM_NODE_TYPE_P(a->arguments.nodes[i], PM_REGULAR_EXPRESSION_NODE)) pm_visit_node(a->arguments.nodes[i], fx_re_visit, sc);
+      if (c->block) pm_visit_node(c->block, fx_re_visit, sc);
+      return false;
+    }
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
     if (sc->has_blk_param && (!strcmp(s, "binding") || !strcmp(s, "eval"))) sc->yields = 1;

@@ -14,9 +14,9 @@
    program, of a subclass of a builtin class, a value with a singleton class and
    $LOAD_PATH are of none. */
 enum { FX_VK_NONE, FX_VK_INT, FX_VK_FLT, FX_VK_SYM, FX_VK_NIL, FX_VK_TRUE, FX_VK_FALSE, FX_VK_STR, FX_VK_ARY, FX_VK_HASH,
-       FX_VK_RANGE, FX_VK_TIME, FX_VK_REGEX, FX_VK_MATCH, FX_VK_COUNT };   /* (4 bits of a key) */
+       FX_VK_RANGE, FX_VK_TIME, FX_VK_REGEX, FX_VK_MATCH, FX_VK_BIG, FX_VK_COUNT };   /* (4 bits of a key) */
 static const char *const fx_vk_class[FX_VK_COUNT] = { NULL, "Integer", "Float", "Symbol", "NilClass", "TrueClass", "FalseClass",
-                                                      "String", "Array", "Hash", "Range", "Time", "Regexp", "MatchData" };
+                                                      "String", "Array", "Hash", "Range", "Time", "Regexp", "MatchData", "Integer" };
 
 /* A builtin method of its own. For a call that it does not take it answers FX_V_STAGE, before it changes anything: the
    stage that has the method takes the call then, with an entry in the backtrace. */
@@ -103,7 +103,7 @@ static unsigned fx_stage_mask(const char *name, unsigned k) {
   unsigned m = 0;
   for (int i = 0; i < FX_SG_COUNT; i++)
     if (stages & of[i]) m |= 1u << i;
-  if (k <= FX_VK_HASH) return m;
+  if (k <= FX_VK_HASH || k == FX_VK_BIG) return m;
   /* (the names of these three stages are in no list) */
   m &= ~((1u << (FX_SG_PATTERN + 1)) - (1u << FX_SG_UPTO));
   return m | 1u << FX_SG_ITER | (k == FX_VK_RANGE ? 1u << FX_SG_RANGE : k == FX_VK_TIME ? 1u << FX_SG_TIME : 0);
@@ -193,6 +193,14 @@ FX_V_MIXED(fx_v_num_lt, sp_box_bool(sp_poly_lt(r, a)))
 FX_V_MIXED(fx_v_num_le, sp_box_bool(sp_poly_le(r, a)))
 FX_V_MIXED(fx_v_num_gt, sp_box_bool(sp_poly_gt(r, a)))
 FX_V_MIXED(fx_v_num_ge, sp_box_bool(sp_poly_ge(r, a)))
+/* two Integers of which one is a Bignum, or a Bignum and a Float */
+FX_KEPT_FN(fx_v_big_order) {
+  const sp_RbVal a = argv[0];
+  *out = sp_box_bool(name[0] == '<' ? (name[1] ? sp_poly_le(r, a) : sp_poly_lt(r, a)) : name[1] ? sp_poly_ge(r, a) : sp_poly_gt(r, a));
+  return 1;
+}
+FX_KEPT_FN(fx_v_big_eq) { *out = sp_poly_eq_value(r, argv[0], name[0] == '!'); return 1; }
+FX_KEPT_FN(fx_v_big_cmp) { *out = sp_box_int(sp_poly_lt(r, argv[0]) ? -1 : sp_poly_gt(r, argv[0])); return 1; }
 
 /* Symbol */
 FX_KEPT_FN(fx_v_sym_to_s) { *out = sp_box_obj(sp_sym_to_s_new((sp_sym)r.v.i), SP_BUILTIN_STRBUF); return 1; }
@@ -287,6 +295,36 @@ FX_KEPT_FN(fx_v_str_aset) {
   if (name[0] == 'i') { *out = sp_poly_insert(r, argv[0].v.i, argv[1]); return 1; }
   sp_poly_arr_widen_and_set(r, argv[0].v.i, argv[1]);
   *out = argv[1];
+  return 1;
+}
+/* A copy with the bytes alone */
+FX_KEPT_FN(fx_v_str_b) { *out = sp_box_obj(sp_String_binary_copy(sp_String_cstr(FX_V_STR(r))), SP_BUILTIN_STRBUF); return 1; }
+FX_KEPT_FN(fx_v_str_force_encoding) {
+  if (argv[0].tag != SP_TAG_ENCODING || sp_String_is_frozen(FX_V_STR(r))) return FX_V_STAGE;   /* (which can raise) */
+  sp_String_force_encoding(FX_V_STR(r), sp_force_encoding_mode(argv[0]));
+  *out = r;
+  return 1;
+}
+FX_KEPT_FN(fx_v_sym_name) { *out = sp_box_str_new(sp_sym_name_str((sp_sym)r.v.i)); return 1; }
+FX_KEPT_FN(fx_v_sym_empty) { *out = sp_box_bool(!sp_sym_to_s((sp_sym)r.v.i)[0]); return 1; }
+
+/* Whether the Regexp re matches in the String s: 1 or 0, and -1 for a search that raises. The registers stay. */
+static int fx_v_re_try(sp_RbVal re, sp_RbVal s) {
+  const char *t = sp_String_cstr(FX_V_STR(s));
+  if (!sp_fd_is_ascii7(FX_V_STR(s)) && !sp_str_valid_encoding(t)) return -1;
+  return spinel_re_try((const mrb_regexp_pattern *)re.v.p, t, FX_V_STR(s)->len, sp_str_is_binary(t));
+}
+FX_KEPT_FN(fx_v_match_p) {
+  const int yes = r.cls_id == SP_BUILTIN_REGEX ? fx_v_re_try(r, argv[0]) : fx_v_re_try(argv[0], r);
+  if (yes < 0) return FX_V_STAGE;
+  *out = sp_box_bool(yes);
+  return 1;
+}
+/* sub! and gsub! that find nothing */
+FX_KEPT_FN(fx_v_str_subst) {
+  if (!FX_V_IS_STR(argv[1]) || sp_String_is_frozen(FX_V_STR(r)) || fx_v_re_try(argv[0], r)) return FX_V_STAGE;
+  sp_re_clear_last_match();
+  *out = sp_box_nil();
   return 1;
 }
 FX_KEPT_FN(fx_v_str_split) {
@@ -581,12 +619,12 @@ FX_KEPT_FN(fx_v_upto) { return fx_v_count(r, r.v.i, argv[0].v.i, name[0] == 'u' 
 #define FX_K_NUM (FX_K(INT) | FX_K(FLT))
 #define FX_K_COLL (FX_K(STR) | FX_K(ARY) | FX_K(HASH))
 #define FX_K_VALUE (FX_K_NUM | FX_K_WORD | FX_K(SYM))
-#define FX_K_ALL (FX_K_VALUE | FX_K_COLL | FX_K(RANGE) | FX_K(TIME) | FX_K(REGEX) | FX_K(MATCH))
+#define FX_K_ALL (FX_K_VALUE | FX_K_COLL | FX_K(RANGE) | FX_K(TIME) | FX_K(REGEX) | FX_K(MATCH) | FX_K(BIG))
 
 /* The kinds of the first argument that a row takes, by tag; FX_A_STR is a plain String, FX_A_ANY any builtin value. */
 enum { FX_A_INT = 1 << SP_TAG_INT, FX_A_FLT = 1 << SP_TAG_FLT, FX_A_SYM = 1 << SP_TAG_SYM, FX_A_CLASS = 1 << SP_TAG_CLASS,
-       FX_A_STR = 1 << 10, FX_A_ARY = 1 << 11, FX_A_HASH = 1 << 12, FX_A_RANGE = 1 << 13,
-       FX_A_NOT_NUM = 1 << SP_TAG_NIL | 1 << SP_TAG_BOOL | FX_A_SYM, FX_A_WORD = FX_A_NOT_NUM | FX_A_INT | FX_A_FLT, FX_A_ANY = 0xffff };
+       FX_A_STR = 1 << 10, FX_A_ARY = 1 << 11, FX_A_HASH = 1 << 12, FX_A_RANGE = 1 << 13, FX_A_REGEX = 1 << 14,
+       FX_A_BIG = 1 << SP_TAG_BIGINT, FX_A_NOT_NUM = 1 << SP_TAG_NIL | 1 << SP_TAG_BOOL | FX_A_SYM, FX_A_WORD = FX_A_NOT_NUM | FX_A_INT | FX_A_FLT, FX_A_ANY = 0xffff };
 
 /* The rows of one name stay together. blk: 0 for a call with no block, 1 with one, 2 for either. */
 static const struct FxKeptRow {
@@ -601,18 +639,20 @@ static const struct FxKeptRow {
   { "kind_of?", fx_v_is_a, FX_K_ALL, FX_A_CLASS, 1, 0, FX_KF_CHECK },
   { "equal?", fx_v_equal, FX_K_ALL, FX_A_ANY, 1, 0, FX_KF_CHECK | FX_KF_ANY },
   { "itself", fx_v_self, FX_K_ALL, 0, 0, 0, FX_KF_CHECK },
-  { "frozen?", fx_v_frozen, FX_K_VALUE | FX_K_COLL, 0, 0, 0, FX_KF_CHECK },
+  { "frozen?", fx_v_frozen, FX_K_VALUE | FX_K_COLL | FX_K(BIG), 0, 0, 0, FX_KF_CHECK },
   { "freeze", fx_v_freeze, FX_K_VALUE | FX_K_COLL, 0, 0, 0, 0 },
   { "hash", fx_v_hash, FX_K_VALUE | FX_K(STR), 0, 0, 0, FX_KF_CHECK },
   { "hash", fx_v_hash, FX_K(ARY) | FX_K(HASH), 0, 0, 0, FX_KF_ENTRY },
-  { "dup", fx_v_self, FX_K_VALUE, 0, 0, 0, FX_KF_CHECK },
+  { "dup", fx_v_self, FX_K_VALUE | FX_K(BIG), 0, 0, 0, FX_KF_CHECK },
   { "dup", fx_v_dup, FX_K_COLL, 0, 0, 0, 0 },
   { "dup", fx_v_time_dup, FX_K(TIME), 0, 0, 0, 0 },
-  { "clone", fx_v_self, FX_K_VALUE, 0, 0, 0, FX_KF_CHECK },
+  { "clone", fx_v_self, FX_K_VALUE | FX_K(BIG), 0, 0, 0, FX_KF_CHECK },
   { "clone", fx_v_dup, FX_K_COLL, 0, 0, 0, 0 },
   { "==", fx_v_word_eq, FX_K_WORD | FX_K(SYM), FX_A_ANY, 1, 0, FX_KF_CHECK | FX_KF_ANY },
   { "==", fx_v_str_eq, FX_K(STR), FX_A_STR | FX_A_WORD, 1, 0, FX_KF_CHECK },
   { "==", fx_v_num_eq, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
+  { "==", fx_v_big_eq, FX_K(BIG), FX_A_INT | FX_A_FLT | FX_A_BIG, 1, 0, FX_KF_CHECK },
+  { "==", fx_v_big_eq, FX_K(INT), FX_A_BIG, 1, 0, FX_KF_CHECK },
   { "==", fx_v_num_other, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
   { "==", fx_v_ary_eq, FX_K(ARY), FX_A_ARY | FX_A_STR | FX_A_HASH | FX_A_WORD, 1, 0, FX_KF_ENTRY },
   { "eql?", fx_v_eql, FX_K_VALUE | FX_K(STR), FX_A_STR | FX_A_WORD, 1, 0, FX_KF_CHECK },
@@ -626,6 +666,8 @@ static const struct FxKeptRow {
   { "!=", fx_v_num_eq, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
   { "!=", fx_v_num_other, FX_K_NUM, FX_A_STR | FX_A_NOT_NUM, 1, 0, FX_KF_CHECK | FX_KF_ARG_EQ },
   { "!=", fx_v_ary_eq, FX_K(ARY), FX_A_ARY | FX_A_STR | FX_A_HASH | FX_A_WORD, 1, 0, FX_KF_ENTRY },
+  { "<=>", fx_v_big_cmp, FX_K(BIG), FX_A_INT | FX_A_BIG, 1, 0, FX_KF_CHECK },
+  { "<=>", fx_v_big_cmp, FX_K(INT), FX_A_BIG, 1, 0, FX_KF_CHECK },
   { "<=>", fx_v_str_cmp, FX_K(STR), FX_A_STR, 1, 0, FX_KF_CHECK },
   { "even?", fx_v_int_even, FX_K(INT), 0, 0, 0, FX_KF_CHECK },
   { "odd?", fx_v_int_odd, FX_K(INT), 0, 0, 0, FX_KF_CHECK },
@@ -653,12 +695,20 @@ static const struct FxKeptRow {
   { "-", fx_v_num_sub, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
   { "*", fx_v_num_mul, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
   { "/", fx_v_num_div, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
+  { "<", fx_v_big_order, FX_K(BIG), FX_A_INT | FX_A_FLT | FX_A_BIG, 1, 0, FX_KF_CHECK },
+  { "<", fx_v_big_order, FX_K(INT), FX_A_BIG, 1, 0, FX_KF_CHECK },
   { "<", fx_v_num_lt, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
   { "<", fx_v_str_order, FX_K(STR), FX_A_STR, 1, 0, FX_KF_CHECK | FX_KF_CMP },
+  { "<=", fx_v_big_order, FX_K(BIG), FX_A_INT | FX_A_FLT | FX_A_BIG, 1, 0, FX_KF_CHECK },
+  { "<=", fx_v_big_order, FX_K(INT), FX_A_BIG, 1, 0, FX_KF_CHECK },
   { "<=", fx_v_num_le, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
   { "<=", fx_v_str_order, FX_K(STR), FX_A_STR, 1, 0, FX_KF_CHECK | FX_KF_CMP },
+  { ">", fx_v_big_order, FX_K(BIG), FX_A_INT | FX_A_FLT | FX_A_BIG, 1, 0, FX_KF_CHECK },
+  { ">", fx_v_big_order, FX_K(INT), FX_A_BIG, 1, 0, FX_KF_CHECK },
   { ">", fx_v_num_gt, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
   { ">", fx_v_str_order, FX_K(STR), FX_A_STR, 1, 0, FX_KF_CHECK | FX_KF_CMP },
+  { ">=", fx_v_big_order, FX_K(BIG), FX_A_INT | FX_A_FLT | FX_A_BIG, 1, 0, FX_KF_CHECK },
+  { ">=", fx_v_big_order, FX_K(INT), FX_A_BIG, 1, 0, FX_KF_CHECK },
   { ">=", fx_v_num_ge, FX_K_NUM, FX_A_INT | FX_A_FLT, 1, 0, FX_KF_CHECK },
   { ">=", fx_v_str_order, FX_K(STR), FX_A_STR, 1, 0, FX_KF_CHECK | FX_KF_CMP },
   { "length", fx_v_str_length, FX_K(STR), 0, 0, 0, FX_KF_CHECK },
@@ -670,6 +720,14 @@ static const struct FxKeptRow {
   { "empty?", fx_v_str_empty, FX_K(STR), 0, 0, 0, FX_KF_CHECK },
   { "empty?", fx_v_ary_empty, FX_K(ARY), 0, 0, 0, FX_KF_CHECK },
   { "empty?", fx_v_hash_empty, FX_K(HASH), 0, 0, 0, FX_KF_CHECK },
+  { "empty?", fx_v_sym_empty, FX_K(SYM), 0, 0, 0, FX_KF_CHECK },
+  { "name", fx_v_sym_name, FX_K(SYM), 0, 0, 0, FX_KF_CHECK },
+  { "b", fx_v_str_b, FX_K(STR), 0, 0, 0, FX_KF_CHECK },
+  { "force_encoding", fx_v_str_force_encoding, FX_K(STR), FX_A_ANY, 1, 0, FX_KF_CHANGE },
+  { "match?", fx_v_match_p, FX_K(STR), FX_A_REGEX, 1, 0, FX_KF_CHECK },
+  { "match?", fx_v_match_p, FX_K(REGEX), FX_A_STR, 1, 0, FX_KF_CHECK },
+  { "sub!", fx_v_str_subst, FX_K(STR), FX_A_REGEX, 2, 0, FX_KF_CHANGE },
+  { "gsub!", fx_v_str_subst, FX_K(STR), FX_A_REGEX, 2, 0, FX_KF_CHANGE },
   { "encoding", fx_v_str_encoding, FX_K(STR), 0, 0, 0, FX_KF_CHECK },
   { "encoding", fx_v_sym_encoding, FX_K(SYM), 0, 0, 0, FX_KF_CHECK },
   { "<<", fx_v_str_append, FX_K(STR), FX_A_STR, 1, 0, FX_KF_CHANGE },
@@ -755,6 +813,7 @@ static inline unsigned fx_kept_kind(sp_RbVal r) {
   case SP_TAG_FLT: return FX_VK_FLT;
   case SP_TAG_SYM: return FX_VK_SYM;
   case SP_TAG_NIL: return FX_VK_NIL;
+  case SP_TAG_BIGINT: return FX_VK_BIG;
   case SP_TAG_BOOL: return r.v.b ? FX_VK_TRUE : FX_VK_FALSE;
   case SP_TAG_OBJ: break;
   default: return FX_VK_NONE;
@@ -802,6 +861,7 @@ static uint16_t fx_kept_arg_bit(uint64_t a) {
   case FX_ARG_BUILTIN | -SP_BUILTIN_POLY_ARRAY: return FX_A_ARY;
   case FX_ARG_BUILTIN | -SP_BUILTIN_POLY_POLY_HASH: return FX_A_HASH;
   case FX_ARG_BUILTIN | -SP_BUILTIN_RANGE: return FX_A_RANGE;
+  case FX_ARG_BUILTIN | -SP_BUILTIN_REGEX: return FX_A_REGEX;
   default: return a <= 10 ? (uint16_t)(1u << (a - 1)) : 0;
   }
 }

@@ -7070,13 +7070,23 @@ static int fx_class_simple(FxClass *k) {
    change is looked at again. */
 static int fx_new_ready(FxClass *k, int argc) {
   if (k->new_gen != fx_lookup_gen) {
-    if (!k->new_argcs && !fx_class_simple(k)) return 0;
+    const int simple = fx_class_simple(k);
+    /* (a subclass of Array, Hash, String or Time with an initialize of the program) */
+    const int bsub = !simple && k->cls_id >= FX_CLS_BASE && !k->is_module && !k->singleton && !k->attached && !k->native &&
+                     fx_is_bsub_class(k);
+    if (!k->new_argcs && !simple && !bsub) return 0;
     if (!fx_class_plain(k, fx_ops.newm)) return 0;
-    if (fx_class_simple(k)) k->new_argcs = ~(uint32_t)0;
     k->new_init = fx_find_method(k, sp_sym_intern("initialize"));
+    if (bsub && !k->new_init) return 0;
+    if (simple || bsub) k->new_argcs = ~(uint32_t)0;
+    k->new_bsub = (uint8_t)bsub;
     k->new_gen = fx_lookup_gen;
   }
   return argc < 32 && (k->new_argcs >> argc & 1);
+}
+/* The new instance of k for such a `new`. */
+static sp_RbVal fx_new_alloc(FxClass *k) {
+  return k->new_bsub ? fx_bsub_new(k) : fx_cext_allocate(k);
 }
 /* The same for k === x (FxClass.eqq_gen). */
 static int fx_eqq_ready(FxClass *k) {
