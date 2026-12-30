@@ -1815,7 +1815,8 @@ endif
 #     built: the content of both runtime archives, every bundled package
 #     object and build/spinel-timeout, every header under lib/ and
 #     packages/, `$(CC) --version` and -dumpmachine, the OS and
-#     architecture, LD_LIBRARY_PATH/LIBRARY_PATH, and the PCH directory and
+#     architecture, LD_LIBRARY_PATH/LIBRARY_PATH, the environment the
+#     runtime and the bundled packages read (below), and the PCH directory and
 #     the flags the PCH files are built with. The PCH files themselves are
 #     not hashed: gcc writes different bytes for the same header, flags and
 #     compiler on every build, so hashing them made every fresh checkout,
@@ -1839,8 +1840,13 @@ endif
 #     local file it requires for those identifiers, and `# spinel: no-cache` in
 #     a test opts out anything the scan does not see. The environment that a
 #     bundled package reads for the program (optparse's POSIXLY_CORRECT, pp's
-#     COLUMNS; RC_ENV there) is part of the fingerprint instead. A test without
-#     .expected compares against CRuby's run and is never cached either.
+#     COLUMNS; RC_ENV there) is part of the fingerprint instead, and so is the
+#     environment the runtime reads in every program: each exported SPINEL_*,
+#     RUBY_THREAD_*, LANG, LC_* and TZ (RC_ENV_ERE there), so a run under
+#     SPINEL_GC_STRESS=2 has passes of its own. `make env-drift-check` fails
+#     when the runtime reads a name the fingerprint does not cover. A test
+#     without .expected compares against CRuby's run and is never cached
+#     either.
 # A reused pass leaves <test>.ok.cached beside the .ok, so
 # `ls build/test-results/*.cached | wc -l` counts what was skipped.
 # GATE_CACHE=0 (or `make gate-full`) runs everything. The entries live in
@@ -1854,29 +1860,74 @@ RESULT_CACHE_HARNESS := 2
 # to recipes. Fingerprint the paths the compiler and test program will use.
 # Leave inherited paths alone: expanding $ORIGIN here would lose the dollar.
 result_cache_path = $(if $(filter environment,$(origin $(1))),,$(1)='$(subst ','\'',$($(1)))')
+# The fingerprint takes the environment a test will run in from its own
+# (tools/result_cache.sh, RC_ENV and RC_ENV_ERE). $(shell ...) has the
+# environment make was started in, but before GNU Make 4.4 not what make
+# adds to it for a recipe: a variable given on the command line
+# (`make test SPINEL_GC_STRESS=2`), and SPINEL_SHELL, which win32.mk exports
+# for the runtime. Those are handed over by name.
+RESULT_CACHE_ENV_NAMES := SPINEL_% RUBY_THREAD_% LANG LC_% TZ POSIXLY_CORRECT COLUMNS
+result_cache_env = $(foreach v,$(sort $(filter $(RESULT_CACHE_ENV_NAMES),$(.VARIABLES))),$(if $(filter command,$(firstword $(origin $(v)))),$(v)='$(subst ','\'',$($(v)))')) \
+  $(if $(filter file,$(origin SPINEL_SHELL)),SPINEL_SHELL='$(subst ','\'',$(SPINEL_SHELL))')
 result_cache_fp = $(shell RC_CC="$(CC)" $(call result_cache_path,LIBRARY_PATH) \
-  $(call result_cache_path,LD_LIBRARY_PATH) tools/result_cache.sh fp $(1))
+  $(call result_cache_path,LD_LIBRARY_PATH) $(result_cache_env) tools/result_cache.sh fp $(1))
 RESULT_CACHE_FP = $(if $(filter 0,$(GATE_CACHE)),off,$(eval RESULT_CACHE_FP := $(call result_cache_fp,$(SP_RT_LIB) $(SP_RT_MT_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(SPINEL_TIMEOUT) -- pch $(PCH_ROOT) $(PCH_FLAGS)))$(RESULT_CACHE_FP))
 # result-cache-env-test: a cached pass is not reused under another value of
-# the environment a bundled package reads. Unset and set POSIXLY_CORRECT, and
-# a COLUMNS, each give their own fingerprint; a variable no package reads
-# leaves it alone. (An empty POSIXLY_CORRECT is not compared: macOS's /bin/sh,
-# bash 3.2 in POSIX mode, rewrites any value to "y", and the tests it starts
-# see that same "y".)
-.PHONY: result-cache-env-test
+# the environment a bundled package or the runtime reads. Unset and set
+# POSIXLY_CORRECT, and a COLUMNS, each give their own fingerprint, and so do
+# a SPINEL_GC_STRESS, a TZ and an LC_ALL (which tools/result_cache.sh sets
+# for itself: the caller's is the one that counts); a variable neither reads
+# leaves it alone, and so does SPINEL_INT_OVERFLOW, which picks the lane and
+# reaches a test through its C and its compile line. (An empty
+# POSIXLY_CORRECT is not compared: macOS's /bin/sh, bash 3.2 in POSIX mode,
+# rewrites any value to "y", and the tests it starts see that same "y".)
+# A variable on make's command line is in a test's environment too, so it
+# has to give the fingerprint that the same variable in make's own
+# environment gives: result-cache-fp-print is asked both ways, and without
+# the variable.
+.PHONY: result-cache-env-test result-cache-fp-print
+result-cache-fp-print:
+	@echo '$(call result_cache_fp,-- t)'
 result-cache-env-test: export LIBRARY_PATH := /_spinel_link$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
 result-cache-env-test: export LD_LIBRARY_PATH := /_spinel_load$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
 result-cache-env-test:
 	@actual=$$(RC_CC="$(CC)" tools/result_cache.sh fp -- t) && [ "$$actual" = "$(call result_cache_fp,-- t)" ] || \
-	  { echo "result-cache-env-test: FAIL (make and the recipe disagree on library paths)"; exit 1; }
-	@fp() { env -u POSIXLY_CORRECT -u COLUMNS "$$@" sh tools/result_cache.sh fp -- t; }; \
+	  { echo "result-cache-env-test: FAIL (make and the recipe disagree on library paths or on the environment)"; exit 1; }
+	@fp() { env -u POSIXLY_CORRECT -u COLUMNS -u SPINEL_GC_STRESS -u TZ -u LC_ALL "$$@" sh tools/result_cache.sh fp -- t; }; \
 	base=$$(fp) && on=$$(fp POSIXLY_CORRECT=1) && \
-	cols=$$(fp COLUMNS=40) && other=$$(fp SPINEL_RESULT_CACHE_ENV_TEST=1) || { echo "result-cache-env-test: FAIL (fp failed)"; exit 1; }; \
+	cols=$$(fp COLUMNS=40) && other=$$(fp RESULT_CACHE_ENV_TEST=1) && \
+	stress=$$(fp SPINEL_GC_STRESS=1) && tz=$$(fp TZ=UTC) && lc=$$(fp LC_ALL=C) && \
+	lane=$$(fp SPINEL_INT_OVERFLOW=promote) || { echo "result-cache-env-test: FAIL (fp failed)"; exit 1; }; \
 	n=$$(printf '%s\n' "$$base" "$$on" "$$cols" | sort -u | wc -l); \
 	if [ $$n -ne 3 ]; then echo "result-cache-env-test: FAIL (POSIXLY_CORRECT unset/set and COLUMNS share a fingerprint)"; exit 1; fi; \
+	n=$$(printf '%s\n' "$$base" "$$stress" "$$tz" "$$lc" | sort -u | wc -l); \
+	if [ $$n -ne 4 ]; then echo "result-cache-env-test: FAIL (SPINEL_GC_STRESS, TZ or LC_ALL left the fingerprint as it was: a pass would be replayed under another setting of the runtime)"; exit 1; fi; \
 	if [ "$$other" != "$$base" ]; then echo "result-cache-env-test: FAIL (an unrelated variable changed the fingerprint)"; exit 1; fi; \
+	if [ "$$lane" != "$$base" ]; then echo "result-cache-env-test: FAIL (SPINEL_INT_OVERFLOW, which no test binary reads, changed the fingerprint)"; exit 1; fi
+	+@plain=$$($(MAKE) -s --no-print-directory result-cache-fp-print) && \
+	arg=$$($(MAKE) -s --no-print-directory result-cache-fp-print SPINEL_RESULT_CACHE_ENV_TEST=1) && \
+	env=$$(SPINEL_RESULT_CACHE_ENV_TEST=1 $(MAKE) -s --no-print-directory result-cache-fp-print) && \
+	[ -n "$$plain" ] || { echo "result-cache-env-test: FAIL (result-cache-fp-print failed)"; exit 1; }; \
+	if [ "$$arg" = "$$plain" ] || [ "$$arg" != "$$env" ]; then \
+	  echo "result-cache-env-test: FAIL (a variable on make's command line reaches the tests and not the fingerprint)"; exit 1; fi; \
 	echo "result-cache-env-test: pass"
 gate-props: result-cache-env-test
+
+# result-cache-link-check: this tree's own link line leaves the result cache
+# on. A word of it that link_word in tools/run_one_test.sh does not list turns
+# the cache off for every test, and nothing fails: every run then compiles
+# and runs the whole corpus. common.mk's --push-state pair around -lcrypt did
+# that on Linux until it was listed. Words given by hand (LDFLAGS, GC_FLAGS or
+# TEST_LD on the command line or in the environment) are the caller's own.
+RESULT_CACHE_LINK_WORDS = $(if $(filter-out file undefined,$(origin LDFLAGS) $(origin GC_FLAGS) $(origin TEST_LD)),,$(TEST_LDFLAGS) $(GC_FLAGS))
+.PHONY: result-cache-link-check
+result-cache-link-check:
+	@for arg in $(RESULT_CACHE_LINK_WORDS); do \
+	  TEST_HOST_OS="$(TEST_HOST_OS)" TEST_SINGLE_INVOKE="$(TEST_SINGLE_INVOKE)" sh tools/run_one_test.sh --check-link-word "$$arg" || { \
+	    echo "result-cache-link-check: FAIL (the link line has $$arg, which turns the result cache off for every test; list it in link_word of tools/run_one_test.sh if it names no file)"; exit 1; }; \
+	done; \
+	echo "result-cache-link-check: pass"
+gate-props: result-cache-link-check
 # The OpenSSL keg the Makefile finds with no brew on PATH (a `brew` that fails
 # stands in for that), among empty kegs under two scratch prefixes, a and b:
 # openssl@3, else the unversioned keg, else the last versioned one, else none.

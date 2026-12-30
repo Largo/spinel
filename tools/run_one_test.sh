@@ -27,8 +27,46 @@ is_indirect_opt() {
   esac
 }
 
+# link_word WORD: what one word of the link line means for this test. A word
+# that can bring in an input the result key does not hash (a file a linker
+# option names, a library by path, an object outside the bundled ones) turns
+# the result cache off (cacheable=0), and one the PCH was not built for
+# drops the PCH. The words listed are the ones this tree's own link line
+# has on some host, which name no file: one that is missing here turns the
+# cache off for every test on that host and nothing fails, as Linux's
+# --push-state pair around -lcrypt did (result-cache-link-check).
+link_word() {
+  if is_indirect_opt "$1"; then
+    pchuse=""; cacheable=0
+  else
+    case "$1" in
+      -Wl,-rpath,@loader_path|-Wl,-rpath,@loader_path/*|-Wl,-rpath,@executable_path|-Wl,-rpath,@executable_path/*)
+        case "$1" in
+          -Wl,-rpath,@*,*) cacheable=0 ;;
+          *) [ "$TEST_HOST_OS" = Darwin ] || cacheable=0 ;;
+        esac ;;
+      -l:*|-l*/*) cacheable=0 ;;
+      -l?*|-L?*|-fuse-ld=bfd|-fuse-ld=gold|-fuse-ld=lld|-fuse-ld=mold) ;;
+      -static) [ -z "$TEST_SINGLE_INVOKE" ] || pchuse="" ;;
+      -Wl,-dead_strip|-Wl,--gc-sections|-Wl,--no-gc-sections|-Wl,--as-needed|-Wl,--no-as-needed|-Wl,--stack,8388608) ;;
+      -Wl,--push-state|-Wl,--push-state,--as-needed|-Wl,--push-state,--no-as-needed|-Wl,--pop-state) ;;
+      -Wl,*) cacheable=0 ;;
+      *) cacheable=0; [ -z "$TEST_SINGLE_INVOKE" ] || pchuse="" ;;
+    esac
+  fi
+}
+
 if [ "${1:-}" = "--check-local-cflag" ]; then
   is_local_cflag "${2:-}"
+  exit $?
+fi
+
+# 0 when WORD on the link line leaves a test cacheable
+if [ "${1:-}" = "--check-link-word" ]; then
+  cacheable=1; pchuse=""
+  TEST_HOST_OS=${TEST_HOST_OS:-}; TEST_SINGLE_INVOKE=${TEST_SINGLE_INVOKE:-}
+  link_word "${2:-}"
+  [ "$cacheable" = 1 ]
   exit $?
 fi
 
@@ -174,23 +212,7 @@ perl tools/test_c_metadata.pl < "$cfile" > "$tmpdir/cmeta" && \
     is_local_cflag "$arg" || { pchuse=""; cacheable=0; }
   done
   for arg in $TEST_LDFLAGS $xlibs $GC_FLAGS; do
-    if is_indirect_opt "$arg"; then
-      pchuse=""; cacheable=0
-    else
-      case "$arg" in
-        -Wl,-rpath,@loader_path|-Wl,-rpath,@loader_path/*|-Wl,-rpath,@executable_path|-Wl,-rpath,@executable_path/*)
-          case "$arg" in
-            -Wl,-rpath,@*,*) cacheable=0 ;;
-            *) [ "$TEST_HOST_OS" = Darwin ] || cacheable=0 ;;
-          esac ;;
-        -l:*|-l*/*) cacheable=0 ;;
-        -l?*|-L?*|-fuse-ld=bfd|-fuse-ld=gold|-fuse-ld=lld|-fuse-ld=mold) ;;
-        -static) [ -z "$TEST_SINGLE_INVOKE" ] || pchuse="" ;;
-        -Wl,-dead_strip|-Wl,--gc-sections|-Wl,--no-gc-sections|-Wl,--as-needed|-Wl,--no-as-needed|-Wl,--stack,8388608) ;;
-        -Wl,*) cacheable=0 ;;
-        *) cacheable=0; [ -z "$TEST_SINGLE_INVOKE" ] || pchuse="" ;;
-      esac
-    fi
+    link_word "$arg"
   done
 
   if [ "${GATE_CACHE:-1}" != 0 ] && [ "$cacheable" = 1 ] && [ -f "$src.expected" ]; then
