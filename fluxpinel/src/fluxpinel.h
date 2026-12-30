@@ -427,6 +427,7 @@ typedef struct {
   sp_Proc p;
   FxBlock b;
 } FxProc;
+static FxProc *fx_own_block;   /* what a block parameter with no Proc holds (fx_block_stays, walk.c) */
 
 /* A Method value (obj.method(:name)), or an UnboundMethod
    (Mod.instance_method(:name), Method#unbind) when bm.unbound is set. It

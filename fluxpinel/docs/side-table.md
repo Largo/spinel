@@ -203,6 +203,13 @@ when only the larger defs were dropped, and 1000 MB before that.
   any other callee, the values become a Hash (`fx_kw_box`) and the general
   path takes the call and raises the errors.
 
+- The shape keeps whether the body of the def needs a Proc for its `&b`
+  (`fx_block_use`). A def that only calls it, passes it on as `&b` or tests
+  it gets none for a block literal (`fx_block_stays`): the slot holds the
+  mark `fx_own_block`, and the call node goes to the block of the frame.
+  Whatever else can read the slot puts the Proc there first: the copy of
+  the frame to the heap (`fx_frame_heap`), an eval, and a call of a method
+  that the program gives to Proc (`fx_block_param_real`).
 - The node of a super uses the same records: `super(a, k: x)` keeps the
   forms of its arguments in `FxSide.call` and the map with the node of the
   keywords; a super with no arguments passes the parameters on one by one
