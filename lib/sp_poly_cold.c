@@ -27072,7 +27072,9 @@ sp_PolyArray *sp_Object_ivars(sp_Object *o){
 /* Marshal's records of a Regexp and a bare object (sp_marshal_vt's plain_dump, regexp_new, plain_new, plain_set) */
 void sp_marv_plain_dump(sp_mar_buf *b, sp_RbVal v) {
   if (v.cls_id == SP_BUILTIN_REGEX) {
-    sp_mar_w_regexp(b, sp_re_source(v.v.p), (size_t)sp_re_source_len(v.v.p), (int)sp_re_options(v.v.p), sp_re_encoding_kind(v.v.p));
+    unsigned name = sp_re_enc_name(v.v.p);
+    sp_mar_w_regexp(b, sp_re_source(v.v.p), (size_t)sp_re_source_len(v.v.p), (int)sp_re_options(v.v.p),
+                    name ? 8 + (int)name : sp_re_encoding_kind(v.v.p));
     return;
   }
   SP_GC_ROOT_RBVAL(v);
@@ -27091,7 +27093,12 @@ sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded) 
   SP_GC_ROOT_STR(s);
   uint32_t f = sp_re_opts_to_flags(opts);
   if (!encoded && (opts & 48) == 16) f |= SP_RE_F_ENC_BINARY;
-  if (encoded > 2) f |= encoded == 3 ? SP_RE_F_ENC_EUCJP : SP_RE_F_ENC_SJIS;
+  if (encoded > 8) {
+    /* (a //e or //s Regexp writes the bytes past ASCII as escapes) */
+    const char *en = sp_encoding_mode_name(SP_STR_FOREIGN + encoded - 9);
+    int literal = !strcmp(en, "EUC-JP") ? SP_RE_F_ENC_EUCJP : !strcmp(en, "Windows-31J") ? SP_RE_F_ENC_SJIS : 0;
+    f |= literal && sp_str_ascii_only(s) ? (uint32_t)literal : sp_re_name_flags((uint32_t)encoded - 8);
+  }
   return sp_box_obj(re_compile(s, (int64_t)len, f), SP_BUILTIN_REGEX);
 }
 sp_RbVal sp_marv_plain_new(const char *cls) {
