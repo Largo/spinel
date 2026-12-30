@@ -22250,8 +22250,10 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     held_for_group = 1;
   }
   if (unb >= 0) {
-    /* (held values bind with the rest below, but not beside a literal) */
-    if (!ncand && (!nheld_value || unb_lit)) {
+    /* (held values bind with the rest below, but not beside a literal: a
+       call with no receiver, whose arms have no nil one to refuse, takes the
+       operands before it here) */
+    if (!ncand && (!nheld_value || (unb_lit && nrecv == 0))) {
       int done = emit_operands_before_unbound(c, id, operand, nop, nrecv, unb, b);
       if (done || !nheld) return done;
     }

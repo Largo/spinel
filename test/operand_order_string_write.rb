@@ -28,6 +28,8 @@ class T
   def global = "say".gsub(($g = "a"), $g.succ) + $g
   def chained = "abcabc".sub("a") { |m| (@s = "Z") + m }.sub((@s = "b"), @s.upcase)
   def center = sm.center((@n = 8), (@s = "-")) + @s
+  def prefix = @s.upcase.start_with?((@s = "A"), (@s += "q")).to_s + @s
+  def suffix(t = "x") = "ab".end_with?("b", (t = "q")).to_s + t
   def in_place
     q = "z"
     hs = +"bb"
@@ -60,6 +62,6 @@ end
 
 puts T.new.local("ab")
 puts T.new.a_local
-%i[ivar two_writes literal translate global chained center in_place].each { |m| puts "#{m} #{T.new.send(m)}" }
+%i[ivar two_writes literal translate global chained center prefix suffix in_place].each { |m| puts "#{m} #{T.new.send(m)}" }
 %i[interpolated appended compared receiver argument in_parentheses either both].each { |m| puts "#{m} #{T.new.send(m)}" }
 %i[ternary ternary_of_ints ternary_of_floats ternary_equal ternary_after plain same_string].each { |m| puts "#{m} #{T.new.send(m)}" }
