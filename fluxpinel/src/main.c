@@ -71,7 +71,6 @@
 #include "re.c"
 #include "global.c"
 #include "bc.c"
-#include "jit.c"
 #include "struct.c"
 #include "marshal.c"
 #include "yaml.c"
@@ -96,6 +95,7 @@
 #include "xpin.c"
 #include "cext.c"
 #include "direct.c"
+#include "jit.c"
 #include "gem_dirs.h"
 
 static int fx_irb;   /* --irb */

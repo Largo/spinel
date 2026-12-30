@@ -295,17 +295,24 @@ static void bc_args(FxBc *b, const pm_arguments_node_t *a, int argc) {
   }
 }
 
-/* The arguments of a call with plain keywords, whose values follow the others (fx_call_kw). Answers the count. */
-static int bc_args_kw(FxBc *b, const pm_arguments_node_t *a) {
+/* The arguments of a call with plain keywords, whose values follow the others (fx_call_kw), after gap free slots.
+   Answers the count. */
+static int bc_args_kw(FxBc *b, const pm_arguments_node_t *a, int gap) {
   const int npos = (int)a->arguments.size - 1;
   const pm_keyword_hash_node_t *k = (const pm_keyword_hash_node_t *)a->arguments.nodes[npos];
   bc_args(b, a, npos);
+  while (gap-- > 0) bc_temp(b);
   for (int i = 0; i < (int)k->elements.size; i++) {
     const int t = bc_temp(b), mark = b->nt;
     bc_expr(b, fx_kw_value(k, i), t);
     b->nt = mark;
   }
   return npos + (int)k->elements.size;
+}
+
+/* expr of the block `&expr` of a call, or NULL. */
+static inline const pm_node_t *bc_block_value(const pm_node_t *block) {
+  return block && PM_NODE_TYPE_P(block, PM_BLOCK_ARGUMENT_NODE) ? ((const pm_block_argument_node_t *)block)->expression : NULL;
 }
 
 static int bc_case(FxBc *b, const pm_case_node_t *c, int dst) {
@@ -459,32 +466,33 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
     const pm_super_node_t *u = (const pm_super_node_t *)n;
     const int argc = u->arguments ? (int)u->arguments->arguments.size : 0;
     if (u->block || argc > 32 || fx_args_dynamic(u->arguments) || !b->f->method) return bc_eval(b, n, dst);
-    const int base = b->nt;
-    bc_args(b, u->arguments, argc);
+    const pm_node_t *last = argc ? u->arguments->arguments.nodes[argc - 1] : NULL;
+    const int base = b->nt, nkw = last && PM_NODE_TYPE_P(last, PM_KEYWORD_HASH_NODE) && fx_kw_flat((const pm_keyword_hash_node_t *)last)
+                                  ? (int)((const pm_keyword_hash_node_t *)last)->elements.size : 0;
+    if (nkw) bc_args_kw(b, u->arguments, 1);
+    else bc_args(b, u->arguments, argc);
     b->nt = mark;
-    const int d = bc_out(b, dst), at = bc_emit(b, BC_SUPER, d, base, 0, n);
-    b->in[at].x = (uint8_t)argc;
+    const int d = bc_out(b, dst), at = bc_emit(b, BC_SUPER, d, base, nkw, n);
+    b->in[at].x = (uint8_t)(nkw ? argc - 1 : argc);
     return d;
   }
   case PM_FORWARDING_SUPER_NODE: {
-    /* the parameters of the def, when they are required and optional ones (fx_zsuper_args) */
+    /* the parameters of the def, when each has a slot of its own (fx_super_values) */
     const FxMethod *m = b->f->method;
     const pm_parameters_node_t *ps = m && m->kind == FX_M_DEF ? m->def->parameters : NULL;
-    if (((const pm_forwarding_super_node_t *)n)->block || b->kind != FX_BC_DEF || !m || m->kind != FX_M_DEF || &m->def->locals != b->f->names ||
-        (ps && (ps->rest || ps->posts.size || ps->keywords.size || ps->keyword_rest || ps->requireds.size + ps->optionals.size > 32)))
+    if (((const pm_forwarding_super_node_t *)n)->block || b->kind != FX_BC_DEF || !m || m->kind != FX_M_DEF || &m->def->locals != b->f->names)
       return bc_eval(b, n, dst);
-    const int argc = ps ? (int)(ps->requireds.size + ps->optionals.size) : 0, base = b->nt;
-    for (int i = 0; i < argc; i++) {
-      const int nr = (int)ps->requireds.size;
-      const pm_node_t *q = i < nr ? ps->requireds.nodes[i] : ps->optionals.nodes[i - nr];
-      if (i < nr && !PM_NODE_TYPE_P(q, PM_REQUIRED_PARAMETER_NODE)) { b->nt = mark; return bc_eval(b, n, dst); }
-      const pm_constant_id_t name = i < nr ? ((const pm_required_parameter_node_t *)q)->name : ((const pm_optional_parameter_node_t *)q)->name;
-      const int slot = bc_slot(b, name, 0);
-      if (slot < 0) { b->nt = mark; return bc_eval(b, n, dst); }
-      bc_put(b, BC_LOCAL(slot), bc_temp(b));
+    const FxShape *sh = ps ? fx_shape_of(ps, &m->def->locals) : NULL;
+    const int argc = sh ? (int)(sh->npre + sh->nopt + sh->npost) : 0, nkw = sh ? (int)sh->nkw : 0, base = b->nt;
+    int flat = !sh || (!sh->any && sh->kwrest == FX_NO_SLOT && argc + nkw <= 32);
+    for (int i = 0; flat && i < argc + nkw; i++) flat = sh->p[i].slot != FX_NO_SLOT;
+    if (!flat) return bc_eval(b, n, dst);
+    for (int i = 0; i < argc + nkw; i++) {
+      if (i == argc) bc_temp(b);
+      bc_put(b, BC_LOCAL((int)sh->p[i].slot), bc_temp(b));
     }
     b->nt = mark;
-    const int d = bc_out(b, dst), at = bc_emit(b, BC_SUPER, d, base, 0, n);
+    const int d = bc_out(b, dst), at = bc_emit(b, BC_SUPER, d, base, nkw, n);
     b->in[at].x = (uint8_t)argc;
     return d;
   }
@@ -656,15 +664,16 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       if (cc->dyn || cc->fwd || argc > 32) return bc_eval(b, n, dst);
       /* a block, keywords or &. : what fx_call_full does after the arguments. &. on nil is nil, with no
          arguments evaluated */
-      if (c->block && PM_NODE_TYPE_P(c->block, PM_BLOCK_ARGUMENT_NODE)) bc_walked(b, c->block);
       const int base = bc_temp(b), m = b->nt;
       int nil = -1, end = -1;
       if (c->receiver) bc_expr(b, c->receiver, base);
       b->nt = m;
       if (PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION)) bc_jump(b, bc_emit(b, BC_JNIL, 0, base, 0, n), &nil);
       int given = argc;
-      if (cc->kwf) given = bc_args_kw(b, c->arguments);
+      if (cc->kwf) given = bc_args_kw(b, c->arguments, 0);
       else bc_args(b, c->arguments, argc);
+      const pm_node_t *e = bc_block_value(c->block);
+      if (e) bc_expr(b, e, bc_temp(b));   /* (after the arguments) */
       b->nt = mark;
       const int d = bc_out(b, dst), at = bc_emit(b, BC_CALLB, d, base >> 2, 0, n);
       b->in[at].x = (uint8_t)given;
@@ -878,7 +887,8 @@ static sp_RbVal fx_bc_call(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *s
 static SP_NOINLINE sp_RbVal fx_bc_call_block(FxFrame *f, const pm_call_node_t *c, int argc, sp_RbVal *s) {
   SP_GC_SAVE();
   FxCallCache *cc = &fx_side((const pm_node_t *)c)->call;
-  if (cc->kwf) return fx_call_kw(f, c, cc, s);
+  sp_RbVal *bv = bc_block_value(c->block) ? &s[1 + argc] : NULL;
+  if (cc->kwf) return fx_call_kw(f, c, cc, s, bv);
   const sp_sym sym = fx_sym(c->name);
   const void *kw = argc && PM_NODE_TYPE_P(c->arguments->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE) ? s[argc].v.p : NULL;
   if (!c->receiver) s[0] = sp_box_nil();
@@ -886,7 +896,7 @@ static SP_NOINLINE sp_RbVal fx_bc_call_block(FxFrame *f, const pm_call_node_t *c
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
   const uint64_t outer = f->fs->tr[f->depth].call;
-  const FxBlock *blk = fx_make_block(f, c->block, &lit, &holder);
+  const FxBlock *blk = bv ? fx_block_of(f, c->block, *bv, &lit, bv) : fx_make_block(f, c->block, &lit, &holder);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   L.kwhash = kw;
   fx_flagged_kw = NULL;
@@ -908,13 +918,29 @@ static SP_NOINLINE sp_RbVal fx_bc_yield(FxFrame *f, const pm_node_t *n, int argc
   return v;
 }
 
-/* super without a block of its own, after its arguments. */
-static SP_NOINLINE sp_RbVal fx_bc_super(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *argv) {
+/* The keywords of the super n that no Hash holds: the values are at v. */
+static FxKwArgs fx_bc_super_kw(const FxFrame *f, const pm_node_t *n, int nkw, const sp_RbVal *v) {
+  FxKwArgs ka = { .n = nkw, .v = v };
+  if (PM_NODE_TYPE_P(n, PM_SUPER_NODE)) {
+    const pm_node_list_t *a = &((const pm_super_node_t *)n)->arguments->arguments;
+    ka.lit = (const pm_keyword_hash_node_t *)a->nodes[a->size - 1];
+    ka.rec = &fx_side(a->nodes[a->size - 1])->kw;
+  } else {
+    ka.params = fx_shape_kw(fx_shape_of(f->method->def->parameters, &f->method->def->locals));
+    ka.rec = &fx_side(n)->kw;
+  }
+  return ka;
+}
+
+/* super without a block of its own, after its arguments: argc ones, then with nkw keywords a free slot and their values. */
+static SP_NOINLINE sp_RbVal fx_bc_super(FxFrame *f, const pm_node_t *n, int argc, int nkw, sp_RbVal *argv) {
   const pm_arguments_node_t *a = PM_NODE_TYPE_P(n, PM_SUPER_NODE) ? ((const pm_super_node_t *)n)->arguments : NULL;
   SP_GC_SAVE();
   if (!f->method) fx_unsupported(n, "super outside a method");
-  const void *const kw = a && argc && PM_NODE_TYPE_P(a->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE) ? argv[argc - 1].v.p : NULL;
-  const sp_RbVal v = fx_super_to(f, n, NULL, argc, argv, kw, NULL, NULL, f->block);
+  FxKwArgs ka;
+  if (nkw) ka = fx_bc_super_kw(f, n, nkw, argv + argc + 1);
+  const void *const kw = !nkw && a && argc && PM_NODE_TYPE_P(a->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE) ? argv[argc - 1].v.p : NULL;
+  const sp_RbVal v = fx_super_to(f, n, NULL, argc, argv, kw, NULL, nkw ? &ka : NULL, f->block);
   L.kwhash = NULL;
   return v;
 }
@@ -1055,7 +1081,7 @@ L_YIELD:
   NEXT();
 L_SUPER:
   f->fs->tr[f->depth].at = in->n;
-  v = fx_bc_super(f, in->n, in->x, &temps[in->b]);
+  v = fx_bc_super(f, in->n, in->x, in->c, &temps[in->b]);
   RELOAD();
   SET(in->a, v);
   NEXT();

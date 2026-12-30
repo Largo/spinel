@@ -2478,6 +2478,8 @@ static sp_RbVal fx_proc_in(sp_RbVal v) {
   return w;
 }
 
+static const FxBlock *fx_block_of(FxFrame *f, const pm_node_t *bn, sp_RbVal v, FxBlock *lit, sp_RbVal *holder);
+
 /* The block that a call passes: a block literal (into *lit), `&expr` or
    `&`. *holder roots the Proc of `&expr`. Answers NULL for no block, and
    also when a jump is pending. */
@@ -2492,9 +2494,13 @@ static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *li
   }
   const pm_node_t *e = ((const pm_block_argument_node_t *)bn)->expression;
   if (!e) return f->block;   /* def m(&) ... n(&) */
-  sp_RbVal v = fx_eval(f, e);
-  if (fx_is_own_block(v)) return fx_block_param_frame(f, e)->block;
-  if (L.ctl != FX_CTL_NONE) return NULL;
+  const sp_RbVal v = fx_eval(f, e);
+  return L.ctl == FX_CTL_NONE ? fx_block_of(f, bn, v, lit, holder) : NULL;
+}
+
+/* The same for `&expr`, once its value v is there. */
+static const FxBlock *fx_block_of(FxFrame *f, const pm_node_t *bn, sp_RbVal v, FxBlock *lit, sp_RbVal *holder) {
+  if (fx_is_own_block(v)) return fx_block_param_frame(f, ((const pm_block_argument_node_t *)bn)->expression)->block;
   *holder = v;
   if (v.tag == SP_TAG_NIL) return NULL;
   if (v.tag == SP_TAG_SYM) {
@@ -3527,7 +3533,7 @@ static SP_INLINE sp_RbVal fx_call_flat(FxFrame *f, const pm_call_node_t *c, FxCa
 
 /* A call whose last argument is plain keywords (FxCallCache.kwf). s has the receiver, the arguments before them and
    the value of each, all rooted. */
-static SP_NOINLINE sp_RbVal fx_call_kw(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_RbVal *s) {
+static SP_NOINLINE sp_RbVal fx_call_kw(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_RbVal *s, sp_RbVal *bv) {
   SP_GC_SAVE();
   const pm_node_list_t *args = &c->arguments->arguments;
   const int argc = (int)args->size - 1;
@@ -3538,7 +3544,7 @@ static SP_NOINLINE sp_RbVal fx_call_kw(FxFrame *f, const pm_call_node_t *c, FxCa
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
   const uint64_t outer = f->fs->tr[f->depth].call;
-  const FxBlock *blk = fx_make_block(f, c->block, &lit, &holder);
+  const FxBlock *blk = bv ? fx_block_of(f, c->block, *bv, &lit, bv) : fx_make_block(f, c->block, &lit, &holder);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   return fx_catch_break(f, outer, &lit, fx_call_flat(f, c, cc, s, argc, &ka, blk));
 }
@@ -3632,7 +3638,7 @@ static sp_RbVal fx_call_kw_args(FxFrame *f, const pm_call_node_t *c, FxCallCache
     s[i] = fx_eval(f, i <= npos ? args->nodes[i - 1] : fx_kw_value(k, i - 1 - npos));
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   }
-  return fx_call_kw(f, c, cc, s);
+  return fx_call_kw(f, c, cc, s, NULL);
 }
 
 /* A call with a splat, `...` or a `**h`. */
