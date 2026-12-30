@@ -75,3 +75,9 @@ end
 p 20.times.map { |i| k = Class.new; k.class_eval("def same(a = #{i})\n  [a, /s/]\nend"); k.new.same.first }.sum
 GC.start
 p m.one(1).first, c.call, o.single(2)
+
+# a heredoc that starts before the def on its line has its text in the def
+eval("p [<<~A, def beside(x)\n  some (text\nA\n  [x, :beside]\nend\n]")
+Made.class_eval("LETTER = <<~A; def after_text(x)\n p :not_code\nA\n [x, 1]\nend\n")
+Made.class_eval("class << self; def in_self(x)\n [x, <<~B]\n in \#{x}\n B\nend; end\nLIST = [0] << def shifted(x)\n [x, 2]\nend\n")
+p beside(1), m.after_text(1), Made::LETTER, Made.in_self(2), m.shifted(3), Made::LIST

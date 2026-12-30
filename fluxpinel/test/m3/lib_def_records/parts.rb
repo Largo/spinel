@@ -130,4 +130,10 @@ module Parts
   if SEEN.empty?
     def self.never(a) a end
   end
+
+  TEXT = <<~A; def self.after_text(x)
+    p :not_code
+  A
+    [x, TEXT]
+  end
 end

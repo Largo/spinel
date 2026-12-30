@@ -584,6 +584,11 @@ static bool fx_def_drops(const FxSource *s, const pm_def_node_t *d) {
   if (!e) return false;
   while (e > s->start && (e[-1] == ' ' || e[-1] == '\t')) e--;
   if ((e == s->start || e[-1] != '\n') && fx_shift_seen(&d->base)) return false;
+  /* Nor may text of another be in it: a heredoc that starts before the def on its first line */
+  const uint8_t *def = d->base.location.start, *nl = memchr(def, '\n', (size_t)(d->base.location.end - def));
+  if (nl)
+    for (const uint8_t *q = def; q > s->start && q[-1] != '\n'; q--)
+      if (q[-1] == '<' && q - 1 > s->start && q[-2] == '<' && *q != ' ' && *q != '=') return false;
   /* `def (begin; next; end).m`: the jump needs the block around the def */
   if (d->receiver && PM_NODE_TYPE_P(d->receiver, PM_PARENTHESES_NODE)) return false;
   if ((size_t)(d->base.location.end - d->base.location.start) > UINT32_MAX) return false;

@@ -88,3 +88,4 @@ class Parts::Watch
 end
 p Parts::Watch.instance_method(:taken).parameters == Parts::Watch.instance_method(:nothing_with).parameters
 p fork { exit!(Parts::Up.new.none(1) == :none ? 0 : 1) }.then { Process.wait(_1); $?.exitstatus } if Process.respond_to?(:fork)
+p Parts.after_text(1)
