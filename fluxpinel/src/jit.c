@@ -1578,6 +1578,17 @@ static void j_element(int a, int op) {
 }
 
 /* a, b = v */
+/* A next, break or return that leaves the block or the part of a body by L.ctl. */
+static sp_RbVal jh_leave(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+  f->fs->tr[f->depth].at = in->n;
+  return fx_jump_with(f, (FxCtl)in->x, JH_R(in->b));
+}
+static int ji_leave(const FxInsn *in) {
+  j_c(jh_leave, in, J.k);
+  m_alui(M_ADD, M_SP, 8);
+  m_ret();
+  return J_STOP;
+}
 static int ji_unpack(const FxInsn *in) {
   const int n = in->x, at = j_type_of(in->b);
   if (J.wait) return J_WAIT;
@@ -3112,6 +3123,7 @@ static int j_insn(const FxInsn *in) {
   case BC_ARRAY: case BC_EVAL: return j_generic(in);
   case BC_SPREAD: return j_helper(jh_spread, in, NULL, -1, 0);
   case BC_UNPACK: return ji_unpack(in);
+  case BC_LEAVE: return ji_leave(in);
   default: return ji_binary(in);
   }
 }
@@ -3129,7 +3141,9 @@ static void jl_uses(const FxInsn *in, uint32_t *use, uint32_t *def) {
   *use = *def = 0;
   switch (in->op) {
   case BC_MOVE: *use = jl_bit(in->b); *def = jl_bit(in->a); break;
-  case BC_SETUP: case BC_IVSET: case BC_JT: case BC_JF: case BC_JNIL: case BC_RET: *use = jl_bit(in->b); break;
+  case BC_SETUP: case BC_IVSET: case BC_JT: case BC_JF: case BC_JNIL: case BC_RET: case BC_LEAVE:
+    *use = jl_bit(in->b);
+    break;
   case BC_ASET: *use = jl_bit(in->a) | jl_bit(in->b) | jl_bit(in->c); break;
   case BC_JLT: case BC_JLE: case BC_JGT: case BC_JGE: case BC_JEQ: case BC_JNE: *use = jl_bit(in->b) | jl_bit(in->c); break;
   case BC_WHEN: case BC_SPREAD: *use = jl_bit(in->a) | jl_bit(in->b); break;
@@ -3156,7 +3170,7 @@ static void jl_live(FxJit *j, const FxCode *k) {
     more = 0;
     for (int i = k->n - 1; i >= 0; i--) {
       const FxInsn *in = &k->in[i];
-      uint32_t use, def, out = in->op == BC_RET || in->op == BC_JMP || i + 1 == k->n ? 0 : j->pc[i + 1].live;
+      uint32_t use, def, out = in->op == BC_RET || in->op == BC_LEAVE || in->op == BC_JMP || i + 1 == k->n ? 0 : j->pc[i + 1].live;
       if (jl_jumps(in->op)) {
         out |= j->pc[in->j].live;
         j->pc[in->j].site |= 1;

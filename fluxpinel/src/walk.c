@@ -5693,9 +5693,8 @@ static sp_RbVal fx_jump_value(FxFrame *f, const pm_arguments_node_t *args) {
   return sp_box_poly_array(a);
 }
 
-static sp_RbVal fx_jump(FxFrame *f, FxCtl kind, const pm_arguments_node_t *args) {
-  sp_RbVal v = fx_jump_value(f, args);
-  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+/* A next, break or return with the value v, which the callers find in L.ctl. */
+static sp_RbVal fx_jump_with(FxFrame *f, FxCtl kind, sp_RbVal v) {
   L.ctl_val = v;
   L.ctl = kind;
   if (kind == FX_CTL_RETURN) {
@@ -5714,6 +5713,10 @@ static sp_RbVal fx_jump(FxFrame *f, FxCtl kind, const pm_arguments_node_t *args)
     L.ctl_target = t;
   }
   return sp_box_nil();
+}
+static sp_RbVal fx_jump(FxFrame *f, FxCtl kind, const pm_arguments_node_t *args) {
+  const sp_RbVal v = fx_jump_value(f, args);
+  return L.ctl == FX_CTL_NONE ? fx_jump_with(f, kind, v) : sp_box_nil();
 }
 
 /* ---- literals ---- */

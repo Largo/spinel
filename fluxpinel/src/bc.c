@@ -14,7 +14,7 @@ enum {
   BC_ADD, BC_SUB, BC_MUL, BC_DIV, BC_MOD, BC_LT, BC_LE, BC_GT, BC_GE, BC_EQ, BC_NE, BC_AND, BC_OR, BC_XOR, BC_SHL, BC_SHR,
   BC_AREF, BC_ASET, BC_JMP, BC_LOOP, BC_JT, BC_JF, BC_JLT, BC_JLE, BC_JGT, BC_JGE, BC_JEQ, BC_JNE,
   BC_CALL, BC_CALLB, BC_YIELD, BC_JNIL, BC_WHEN, BC_CONSTANT, BC_CPATH, BC_ARRAY, BC_EVAL, BC_AT, BC_RET,
-  BC_SUPER, BC_STRING, BC_REGEXP, BC_SPREAD, BC_DEFIV, BC_UNPACK, BC_COUNT
+  BC_SUPER, BC_STRING, BC_REGEXP, BC_SPREAD, BC_DEFIV, BC_UNPACK, BC_LEAVE, BC_COUNT
 };
 
 /* An operand is an index and one of three spaces: a local of the frame, a
@@ -73,6 +73,10 @@ static int bc_emit(FxBc *b, int op, int a, int x, int y, const pm_node_t *n) {
   if (b->n == b->cap) b->in = realloc(b->in, sizeof *b->in * (size_t)(b->cap = b->cap ? b->cap * 2 : 32));
   b->in[b->n] = (FxInsn){ .op = (uint8_t)op, .a = (uint16_t)a, .b = (uint16_t)x, .c = (uint16_t)y, .n = n };
   return b->n++;
+}
+static void bc_emit_x(FxBc *b, int op, int a, int x, int count, const pm_node_t *n) {
+  const int at = bc_emit(b, op, a, x, 0, n);   /* (which can move b->in) */
+  b->in[at].x = (uint8_t)count;
 }
 static int bc_temp(FxBc *b) {
   if (b->nt >= BC_MAX_OPERAND) b->bad = 1;
@@ -202,19 +206,20 @@ static int bc_multi(FxBc *b, const pm_multi_write_node_t *w, int dst) {
       bc_expr(b, e->nodes[i], t);
       b->nt = top;
     }
-    if (dst != BC_VOID) b->in[bc_emit(b, BC_ARRAY, out, base, 0, w->value)].x = (uint8_t)m;
+    if (dst != BC_VOID) bc_emit_x(b, BC_ARRAY, out, base, m, w->value);
   } else {
     if (dst == BC_VOID) out = bc_temp(b);
     bc_expr(b, w->value, out);
     b->nt = base;
     for (int i = 0; i < m; i++) bc_temp(b);
-    if (m) b->in[bc_emit(b, BC_UNPACK, BC_TEMP(base), out, 0, n)].x = (uint8_t)m;
+    if (m) bc_emit_x(b, BC_UNPACK, BC_TEMP(base), out, m, n);
   }
   for (int i = 0; i < nl; i++) {
     const pm_node_t *t = w->lefts.nodes[i];
     const int from = i < m ? BC_TEMP(base + i) : bc_const(b, sp_box_nil());
     if (PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE)) {
-      b->in[bc_emit(b, BC_IVSET, 0, from, 0, t)].name = ((const pm_instance_variable_target_node_t *)t)->name;
+      const int at = bc_emit(b, BC_IVSET, 0, from, 0, t);
+      b->in[at].name = ((const pm_instance_variable_target_node_t *)t)->name;
       continue;
     }
     const pm_local_variable_target_node_t *l = (const pm_local_variable_target_node_t *)t;
@@ -743,7 +748,10 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       else if (to >= 0) bc_put(b, bc_const(b, sp_box_nil()), to);
       bc_jump(b, bc_emit(b, BC_JMP, 0, 0, 0, NULL), brk ? &b->loop->brk : &b->loop->next);
     } else {
-      return bc_eval(b, n, dst);
+      const int r = v ? bc_expr(b, v, BC_ANY) : bc_const(b, sp_box_nil());
+      bc_emit_x(b, BC_LEAVE, 0, r, PM_NODE_TYPE_P(n, PM_RETURN_NODE)  ? FX_CTL_RETURN
+                                   : PM_NODE_TYPE_P(n, PM_BREAK_NODE) ? FX_CTL_BREAK
+                                                                      : FX_CTL_NEXT, n);
     }
     b->nt = mark;
     return dst >= 0 ? dst : bc_const(b, sp_box_nil());
@@ -1121,7 +1129,7 @@ static SP_NOINLINE sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *tem
     T(GE), T(EQ), T(NE), T(AND), T(OR), T(XOR), T(SHL), T(SHR), T(AREF), T(ASET), T(JMP), T(LOOP), T(JT), T(JF), T(JLT),
     T(JLE), T(JGT), T(JGE), T(JEQ), T(JNE), T(CALL), T(CALLB), T(YIELD), T(JNIL), T(WHEN),
     T(CONSTANT), T(CPATH), T(ARRAY), T(EVAL), T(AT), T(RET),
-    T(SUPER), T(STRING), T(REGEXP), T(SPREAD), T(DEFIV), T(UNPACK)
+    T(SUPER), T(STRING), T(REGEXP), T(SPREAD), T(DEFIV), T(UNPACK), T(LEAVE)
 #undef T
   };
   sp_RbVal *base[3] = { f->locals, temps, k->consts };
@@ -1296,6 +1304,9 @@ L_EVAL:
   NEXT();
 L_AT: f->fs->tr[f->depth].at = in->n; NEXT();
 L_RET: return R(in->b);
+L_LEAVE:
+  f->fs->tr[f->depth].at = in->n;
+  return fx_jump_with(f, (FxCtl)in->x, R(in->b));
 }
 
 /* fx_eval of the body n of a method or a block, or of a loop, which kind
