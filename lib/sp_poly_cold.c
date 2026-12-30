@@ -2831,55 +2831,10 @@ sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h)
   }
 }
 
-static inline sp_int sp_StrIntHash_find_slot(const sp_StrIntHash *h, const char *k)
-{
-  if (!h || !k) return -1;
-  sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-  while (h->keys[idx]) {
-    if (sp_str_probe_eq(h->keys[idx], k)) return idx;
-    idx = (idx + 1) & h->mask;
-  }
-  return -1;
-}
-
-static inline sp_int sp_StrStrHash_find_slot(const sp_StrStrHash *h, const char *k)
-{
-  if (!h || !k) return -1;
-  sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-  while (h->keys[idx]) {
-    if (sp_str_probe_eq(h->keys[idx], k)) return idx;
-    idx = (idx + 1) & h->mask;
-  }
-  return -1;
-}
-
-static inline sp_int sp_IntStrHash_find_slot(const sp_IntStrHash *h, sp_int k)
-{
-  if (!h) return -1;
-  sp_int idx = _sp_istr_idx(h->mask, k);
-  while (h->used[idx]) {
-    if (h->keys[idx] == k) return idx;
-    idx = (idx + 1) & h->mask;
-  }
-  return -1;
-}
-
 /* the slot of a key the order holds, for SP_HORD_BUILD */
-#define SP_STRSTR_FIND(h, k) sp_StrStrHash_find_slot((h), (k))
-#define SP_INTSTR_FIND(h, k) sp_IntStrHash_find_slot((h), (k))
 #define SP_STRPOLY_FIND(h, k) sp_StrPolyHash_find_slot((h), (k))
 #define SP_SYMPOLY_FIND(h, k) sp_SymPolyHash_find_slot((h), (k))
 #define SP_POLYPOLY_FIND(h, s) (s)
-static inline sp_int sp_IntIntHash_find_slot(const sp_IntIntHash *h, sp_int k)
-{
-  if (!h) return -1;
-  sp_int idx = _sp_istr_idx(h->mask, k);
-  while (h->used[idx]) {
-    if (h->keys[idx] == k) return idx;
-    idx = (idx + 1) & h->mask;
-  }
-  return -1;
-}
 
 static inline int sp_poly_is_prim_hash_kind(int cls_id)
 {
@@ -7360,76 +7315,18 @@ sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
   return sp_box_nil();
 }
 
+/* (the value is not rooted between the delete and its box: nothing allocates) */
 static sp_RbVal sp_StrStrHash_delete_value(sp_StrStrHash *h, const char *k) {
   if (SP_UNLIKELY(!h || !k)) return sp_box_nil();
-  if (SP_UNLIKELY(((sp_gc_hdr *)((char *)h - sizeof(sp_gc_hdr)))->finalize != sp_StrStrHash_fin)) {
-    /* ENV write-through or subclass finalizer: keep sp_StrStrHash_delete path. */
-    SP_GC_ROOT(h); SP_GC_ROOT_STR(k);
-    if (!sp_StrStrHash_has_key(h, k)) return sp_box_nil();
-    sp_strelem e = sp_StrStrHash_get_e(h, k);
-    SP_GC_ROOT(e);
-    sp_StrStrHash_delete(h, k);
-    return e ? SP_SEBOX(e) : sp_box_nil();
-  }
-  sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-  while (h->keys[idx]) {
-    if (sp_str_probe_eq(h->keys[idx], k)) {
-      sp_strelem removed = h->vals[idx];
-      SP_HORD_DROP(h, idx, h->keys[idx], SP_STRSTR_FIND);
-      h->keys[idx] = NULL;
-      h->vals[idx] = NULL;
-      h->len--;
-      sp_int j = (idx + 1) & h->mask;
-      while (h->keys[j]) {
-        sp_int nj = (sp_int)(sp_str_hash(h->keys[j]) & h->mask);
-        if ((j > idx && (nj <= idx || nj > j)) || (j < idx && nj <= idx && nj > j)) {
-          h->keys[idx] = h->keys[j];
-          h->vals[idx] = h->vals[j];
-          SP_HORD_MOVED(h, idx, j);
-          h->keys[j] = NULL;
-          h->vals[j] = NULL;
-          idx = j;
-        }
-        j = (j + 1) & h->mask;
-      }
-      SP_HORD_TRIM(h);
-      return removed ? SP_SEBOX(removed) : sp_box_nil();
-    }
-    idx = (idx + 1) & h->mask;
-  }
-  return sp_box_nil();
+  if (SP_UNLIKELY(sp_StrStrHash_env_p(h)) && !sp_StrStrHash_has_key(h, k)) return sp_box_nil();
+  sp_strelem removed = sp_StrStrHash_delete_e(h, k);
+  return removed ? SP_SEBOX(removed) : sp_box_nil();
 }
 
 static sp_RbVal sp_IntStrHash_delete_value(sp_IntStrHash *h, sp_int k) {
   if (SP_UNLIKELY(!h)) return sp_box_nil();
-  sp_int idx = _sp_istr_idx(h->mask, k);
-  while (h->used[idx]) {
-    if (h->keys[idx] == k) {
-      sp_strelem removed = h->vals[idx];
-      SP_HORD_DROP(h, idx, k, SP_INTSTR_FIND);
-      h->used[idx] = FALSE;
-      h->vals[idx] = NULL;
-      h->len--;
-      sp_int j = (idx + 1) & h->mask;
-      while (h->used[j]) {
-        sp_int nj = _sp_istr_idx(h->mask, h->keys[j]);
-        if ((j > idx && (nj <= idx || nj > j)) || (j < idx && nj <= idx && nj > j)) {
-          h->keys[idx] = h->keys[j];
-          h->vals[idx] = h->vals[j];
-          SP_HORD_MOVED(h, idx, j);
-          h->used[idx] = TRUE;
-          h->used[j] = FALSE;
-          h->vals[j] = NULL;
-          idx = j;
-        }
-        j = (j + 1) & h->mask;
-      }
-      SP_HORD_TRIM(h);
-      return removed ? SP_SEBOX(removed) : sp_box_nil();
-    }
-    idx = (idx + 1) & h->mask;
-  }
-  return sp_box_nil();
+  sp_strelem removed = sp_IntStrHash_delete_e(h, k);
+  return removed ? SP_SEBOX(removed) : sp_box_nil();
 }
 
 static sp_RbVal sp_hash_remove_entry(sp_RbVal recv, sp_RbVal key) {
@@ -18644,52 +18541,22 @@ sp_RbVal sp_poly_compact_val(sp_RbVal v) {
     switch (v.cls_id) {
       case SP_BUILTIN_STR_INT_HASH: {
         sp_StrIntHash *x = (sp_StrIntHash *)v.v.p;
-        if (!x->vnil) keep = x->len;
-        else if (x->cap <= SP_HASH_INIT_CAP || x->len * 4 >= x->cap) {
-          for (sp_int i = 0; i < x->cap; i++) if (x->keys[i] && !sp_nilbit_get(x->vnil, i)) keep++;
-        } else {
-          for (sp_int i = 0; i < SP_HLEN(x); i++) {
-            sp_int idx = sp_StrIntHash_find_slot(x, x->order[i]);
-            if (idx >= 0 && !sp_nilbit_get(x->vnil, idx)) keep++;
-          }
-        }
+        for (sp_int i = 0; i < SP_HLEN(x); i++) if (!x->vnil || !sp_nilbit_get(x->vnil, i)) keep++;
         break;
       }
       case SP_BUILTIN_INT_INT_HASH: {
         sp_IntIntHash *x = (sp_IntIntHash *)v.v.p;
-        if (!x->vnil) keep = x->len;
-        else if (x->cap <= SP_HASH_INIT_CAP || x->len * 4 >= x->cap) {
-          for (sp_int i = 0; i < x->cap; i++) if (x->used[i] && !sp_nilbit_get(x->vnil, i)) keep++;
-        } else {
-          for (sp_int i = 0; i < SP_HLEN(x); i++) {
-            sp_int idx = sp_IntIntHash_find_slot(x, x->order[i]);
-            if (idx >= 0 && !sp_nilbit_get(x->vnil, idx)) keep++;
-          }
-        }
+        for (sp_int i = 0; i < SP_HLEN(x); i++) if (!x->vnil || !sp_nilbit_get(x->vnil, i)) keep++;
         break;
       }
       case SP_BUILTIN_STR_STR_HASH: {
         sp_StrStrHash *x = (sp_StrStrHash *)v.v.p;
-        if (x->cap <= SP_HASH_INIT_CAP || x->len * 4 >= x->cap) {
-          for (sp_int i = 0; i < x->cap; i++) if (x->keys[i] && x->vals[i]) keep++;
-        } else {
-          for (sp_int i = 0; i < SP_HLEN(x); i++) {
-            sp_int idx = sp_StrStrHash_find_slot(x, x->order[i]);
-            if (idx >= 0 && x->vals[idx]) keep++;
-          }
-        }
+        for (sp_int i = 0; i < SP_HLEN(x); i++) if (x->vals[i]) keep++;
         break;
       }
       case SP_BUILTIN_INT_STR_HASH: {
         sp_IntStrHash *x = (sp_IntStrHash *)v.v.p;
-        if (x->cap <= SP_HASH_INIT_CAP || x->len * 4 >= x->cap) {
-          for (sp_int i = 0; i < x->cap; i++) if (x->used[i] && x->vals[i]) keep++;
-        } else {
-          for (sp_int i = 0; i < SP_HLEN(x); i++) {
-            sp_int idx = sp_IntStrHash_find_slot(x, x->order[i]);
-            if (idx >= 0 && x->vals[idx]) keep++;
-          }
-        }
+        for (sp_int i = 0; i < SP_HLEN(x); i++) if (x->vals[i]) keep++;
         break;
       }
       case SP_BUILTIN_STR_POLY_HASH: {

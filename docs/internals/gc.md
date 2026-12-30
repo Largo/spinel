@@ -454,6 +454,13 @@ past a 13-byte object and reads an object it lost (test/rt-san/past_end.c)
 must pass the two runs on the slab unseen and be reported twice by the
 third.
 
+On macOS a block of 32 KB or more is a mapping of its own (`sp_big_map`,
+lib/sp_slab.c), an object's list link in front of its header included, and
+the threaded runtime keeps its thread-local state in one variable. No other
+system compiles either, so `make macos-paths-test` builds the runtime with
+`-DSP_MACOS_PATHS` on Linux and runs a few programs on it, as they are, with
+`SPINEL_GC_STRESS=1` and with `SPINEL_GC_FREEZE=1`.
+
 ## The generational mark, and why it is opt-in
 
 There **is** a write barrier now, and `SPINEL_GC_MINOR=1` turns on the mark

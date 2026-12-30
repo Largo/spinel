@@ -28,6 +28,7 @@
 #include <pwd.h>     /* getpwnam for File.expand_path("~user") */
 #include "sp_alloc.h"   /* sp_str_alloc / sp_str_set_len / sp_raise_cls */
 #include "sp_array.h"   /* sp_StrArray for Dir.glob */
+#include "sp_hash_index.h"
 #include "sp_hash.h"    /* sp_StrIntHash for Dir.glob(sort: false) */
 #include <dirent.h>
 #if defined(_WIN32)
@@ -11886,19 +11887,19 @@ static inline uint64_t sp_bytes_str_hash(const char *m, size_t mlen, int m_bin, 
 static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *m, size_t mlen, int m_bin) {
   if (!h) return &("\xff" "")[1];
   sp_strelem res = h->default_v;
-  if (h->len > 0 && h->keys) {
+  if (h->len > 0) {
     int hi = 0;
-    uint64_t hk = sp_bytes_str_hash(m, mlen, m_bin, &hi);
-    sp_int idx = (sp_int)(hk & (uint64_t)h->mask);
-    while (h->keys[idx]) {
-      const char *sk = h->keys[idx];
+    uint64_t hk = sp_bytes_str_hash(m, mlen, m_bin, &hi), w;
+    for (sp_int x = (sp_int)(hk & (uint64_t)h->mask); (w = sp_hix_get(h->index, h->cap, x)); x = (x + 1) & h->mask) {
+      if (!sp_hix_tagged(h->cap, w, hk)) continue;
+      sp_int p = sp_hix_place(h->cap, w);
+      const char *sk = h->order[p];
       if (sp_str_byte_len(sk) == mlen && (mlen == 0 || memcmp(sk, m, mlen) == 0)) {
         if (!hi || (sp_str_is_binary(sk) ? 1 : 0) == m_bin) {
-          res = h->vals[idx];
+          res = h->vals[p];
           break;
         }
       }
-      idx = (idx + 1) & h->mask;
     }
   }
   const char *s = SP_SEB(res);

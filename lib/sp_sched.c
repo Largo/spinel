@@ -168,7 +168,7 @@ static pthread_mutex_t g_reg_lock = PTHREAD_MUTEX_INITIALIZER;
    and helper held all of it resident. Called first thing in a thread, while the
    tables are still zeros, which is what the pages read as when they come back.
    musl and macOS leave them untouched until used. */
-#if defined(__linux__) && defined(__GLIBC__)
+#if defined(__linux__) && defined(__GLIBC__) && !defined(SP_TLS_GROUP)
 extern SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX], sp_catch_stack[SP_CATCH_STACK_MAX];   /* lib/sp_exc.c */
 static void sp_thread_table_release(void *table, size_t len) {
   uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);

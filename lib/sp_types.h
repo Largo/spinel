@@ -137,8 +137,10 @@ struct sp_str_lcache_entry {
    function that uses several of them asks for one address. Elsewhere they stay variables of their own, a register
    and a constant away. The scalars are first, within reach of a load's immediate offset, and the big tables last.
    All of it is zero at the start, so that it takes no room in the binary: a variable that starts otherwise
-   (sp_unwind_target, sp_last_exc_cls) stays out. */
-#if defined(SP_THREADS) && defined(__APPLE__) && defined(__MACH__)
+   (sp_unwind_target, sp_last_exc_cls) stays out.
+   -DSP_MACOS_PATHS builds the group on another system too, and the mappings of large blocks (sp_gc.h), so that a
+   machine without macOS runs that code (make macos-paths-test). */
+#if defined(SP_THREADS) && ((defined(__APPLE__) && defined(__MACH__)) || defined(SP_MACOS_PATHS))
 # define SP_TLS_GROUP 1
 # ifndef SP_GC_STACK_MAX
 #  define SP_GC_STACK_MAX 65536   /* as in sp_gc.h */
@@ -855,11 +857,22 @@ typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head
    the first key of the order is looked up by its own pointer, which is how
    a walk starts (sp_hord_walk_slot). Not in the threaded build, whose
    readers must not write. */
-typedef struct{sp_int ndead;sp_int ohead;sp_int*opos;sp_int opos_cap;uint64_t*odead;uint32_t*oslot;sp_int oslot_cap;sp_int wp;}sp_HOrd;
+/* A dense Hash (sp_StrIntHash, sp_StrStrHash, sp_IntStrHash, sp_IntIntHash;
+   lib/sp_hash_index.h) keeps each entry's value at its key's place of the
+   order, so of the above it has the tombstones and the walk's place alone.
+   Its order has room for cap / 2 entries, tombstones among them. */
+#define SP_HORD_DEAD sp_int ndead;sp_int ohead;uint64_t*odead;sp_int wp;
+typedef struct{SP_HORD_DEAD}sp_HDead;
+typedef struct{union{sp_HDead dead;struct{SP_HORD_DEAD};};sp_int*opos;sp_int opos_cap;uint32_t*oslot;sp_int oslot_cap;}sp_HOrd;
 #define SP_HWALK_MIN_CAP 4096
+typedef struct sp_StrIntHash sp_StrIntHash;
+typedef struct sp_StrStrHash sp_StrStrHash;
+typedef struct sp_IntStrHash sp_IntStrHash;
+typedef struct sp_IntIntHash sp_IntIntHash;
 #ifdef SP_THREADS
 /* the member of a Hash that holds it: the threaded build has none */
 #define SP_HORD_FIELD
+#define SP_HDEAD_FIELD
 void sp_hord_shift_cursors(const void *owner, sp_int pos);
 /* Keep the order dense on deletion so concurrent readers never write to it. */
 #define SP_HDENSE(h) ((void)0)
@@ -880,15 +893,24 @@ void sp_hord_shift_cursors(const void *owner, sp_int pos);
 #define sp_hord_free(owner, t, cap) ((void)0)
 #else
 #define SP_HORD_FIELD sp_HOrd ho;
+#define SP_HDEAD_FIELD sp_HDead ho;
 void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap);
 void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap);
-void sp_hord_kill(void *owner, sp_HOrd *t, sp_int pos, sp_int olen, sp_int cap);
-sp_int sp_hord_next(const sp_HOrd *t, sp_int i, sp_int olen);
+void sp_hord_kill(void *owner, sp_HDead *t, sp_int pos, sp_int olen, sp_int cap);
+sp_int sp_hord_next(const uint64_t *odead, sp_int i, sp_int olen);
 void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
-#define SP_HDENSE(h) ((void)(SP_UNLIKELY((h)->ho.ndead != 0) ? sp_hord_compact((h), (h)->order, sizeof *(h)->order, (h)->len, &(h)->ho, (h)->cap) : (void)0))
+/* (a dense Hash moves its values and its index with the order; each function
+   takes the `ho` of its own kind, so a wrong one does not compile) */
+void sp_StrIntHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
+void sp_StrStrHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
+void sp_IntStrHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
+void sp_IntIntHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
+#define SP_HCOMPACT_OF(h) _Generic((h), sp_StrIntHash *: sp_StrIntHash_compact, sp_StrStrHash *: sp_StrStrHash_compact, \
+                                   sp_IntStrHash *: sp_IntStrHash_compact, sp_IntIntHash *: sp_IntIntHash_compact, default: sp_hord_compact)
+#define SP_HDENSE(h) ((void)(SP_UNLIKELY((h)->ho.ndead != 0) ? SP_HCOMPACT_OF(h)((h), (h)->order, sizeof *(h)->order, (h)->len, &(h)->ho, (h)->cap) : (void)0))
 #define SP_HOLEN(h) ((h)->len + (h)->ho.ndead)
 #define SP_HHEAD(h) ((h)->ho.ohead)
-#define SP_HNEXT(h, i) ((h)->ho.ndead ? sp_hord_next(&(h)->ho, (i), SP_HOLEN(h)) : (i))
+#define SP_HNEXT(h, i) ((h)->ho.ndead ? sp_hord_next((h)->ho.odead, (i), SP_HOLEN(h)) : (i))
 /* whether the slot's entry is at a live place p of the order, which holds
    `ent` for it (the key, or the slot of a PolyPolyHash) */
 #define SP_HOPOS_OK(h, p, ent) ((p) >= 0 && (p) < SP_HOLEN(h) && \
@@ -910,7 +932,7 @@ void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
 #define SP_HORD_DROP(h, idx, ent, FIND) do { \
     sp_int _op = (h)->ho.opos_cap == (h)->cap ? (h)->ho.opos[idx] : -1; \
     if (!SP_HOPOS_OK(h, _op, ent)) { SP_HORD_BUILD(h, FIND); _op = (h)->ho.opos[idx]; } \
-    sp_hord_kill((h), &(h)->ho, _op, SP_HOLEN(h), (h)->cap); \
+    sp_hord_kill((h), &(h)->ho.dead, _op, SP_HOLEN(h), (h)->cap); \
   } while (0)
 /* opos built from the order: FIND(h, ent) is the slot of the entry the order
    holds as ent (-1 for none). */
@@ -956,10 +978,16 @@ static inline sp_int sp_hord_walk_slot(void *owner, sp_HOrd *t, const char **key
    index: the head for the first, else the order without tombstones. */
 #define SP_HPOS(h, i) ((i) == 0 ? SP_HHEAD(h) : (SP_HDENSE(h), (i)))
 
-typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HORD_FIELD}sp_StrIntHash;
-typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;SP_HORD_FIELD}sp_StrStrHash;
-typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;SP_HORD_FIELD}sp_IntStrHash;
-typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HORD_FIELD}sp_IntIntHash;
+/* The dense Hashes (lib/sp_hash_index.h): order[p] and vals[p] are the key and
+   the value of the entry at place p, in insertion order, and index finds the
+   place of a key; index is in the block that starts at order. A place a
+   delete took is a tombstone until the order is closed up: its key and value
+   are 0 and nothing in the index names it. vnil is a bit per place (NULL in
+   the String-valued ones, whose nil is a NULL value). */
+struct sp_StrIntHash{const char**order;sp_int*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HDEAD_FIELD};
+struct sp_StrStrHash{const char**order;sp_strelem*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;uint64_t*vnil;SP_HDEAD_FIELD};
+struct sp_IntStrHash{sp_int*order;sp_strelem*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;uint64_t*vnil;SP_HDEAD_FIELD};
+struct sp_IntIntHash{sp_int*order;sp_int*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HDEAD_FIELD};
 
 /* Signal table bound (0..64): shared by the trap state in the generated TU
    and the trap machinery in lib/sp_cold.c. */
