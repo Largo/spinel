@@ -1,0 +1,11 @@
+[0, 0, 0.0, 0, 0]
+[33, 33, 16.5, 33, 33]
+[66, 66, 33.0, 66, 98]
+[99, 99, 49.5, 67, 99]
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of String into Integer
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+2147483647
+[1, 2]
+[19900, 39800, 59700]

@@ -8,14 +8,14 @@
 
 module SQLite3
   module Native # :nodoc:
-    native_func :malloc, [:int], :int, "sp_ffi_malloc"
-    native_func :calloc, [:int], :int, "sp_ffi_calloc"
-    native_func :free, [:int], :void, "sp_ffi_free"
-    native_func :strlen, [:int], :int, "sp_ffi_strlen"
-    native_func :read_bytes, [:int, :int], :cbinstr, "sp_ffi_read_bytes"
-    native_func :write_bytes, [:int, :string, :int, :int], :void, "sp_ffi_write_bytes"
-    native_func :get_int, [:int, :int], :int, "sp_ffi_get_int"
-    native_func :put_int, [:int, :int, :int], :void, "sp_ffi_put_int"
+    native_func :malloc, [:int], :int, "sp_ffi_malloc", blocking: false
+    native_func :calloc, [:int], :int, "sp_ffi_calloc", blocking: false
+    native_func :free, [:int], :void, "sp_ffi_free", blocking: false
+    native_func :strlen, [:int], :int, "sp_ffi_strlen", blocking: false
+    native_func :read_bytes, [:int, :int], :cbinstr, "sp_ffi_read_bytes", blocking: false
+    native_func :write_bytes, [:int, :string, :int, :int], :void, "sp_ffi_write_bytes", blocking: false
+    native_func :get_int, [:int, :int], :int, "sp_ffi_get_int", blocking: false
+    native_func :put_int, [:int, :int, :int], :void, "sp_ffi_put_int", blocking: false
 
     ffi_lib "sqlite3"
 
@@ -37,14 +37,14 @@ module SQLite3
 
     ffi_func :sqlite3_open_v2, [:str, :long, :int, :str], :int
     ffi_func :sqlite3_close_v2, [:long], :int
-    ffi_func :sqlite3_errmsg, [:long], :str
-    ffi_func :sqlite3_errcode, [:long], :int
-    ffi_func :sqlite3_error_offset, [:long], :int
+    ffi_func :sqlite3_errmsg, [:long], :str, blocking: false
+    ffi_func :sqlite3_errcode, [:long], :int, blocking: false
+    ffi_func :sqlite3_error_offset, [:long], :int, blocking: false
     ffi_func :sqlite3_extended_result_codes, [:long, :int], :int
-    ffi_func :sqlite3_changes, [:long], :int
-    ffi_func :sqlite3_total_changes, [:long], :int
-    ffi_func :sqlite3_last_insert_rowid, [:long], :int64
-    ffi_func :sqlite3_get_autocommit, [:long], :int
+    ffi_func :sqlite3_changes, [:long], :int, blocking: false
+    ffi_func :sqlite3_total_changes, [:long], :int, blocking: false
+    ffi_func :sqlite3_last_insert_rowid, [:long], :int64, blocking: false
+    ffi_func :sqlite3_get_autocommit, [:long], :int, blocking: false
     ffi_func :sqlite3_interrupt, [:long], :void
     ffi_func :sqlite3_busy_timeout, [:long, :int], :int
     ffi_func :sqlite3_busy_handler, [:long, :busy_callback, :long], :int
@@ -64,44 +64,44 @@ module SQLite3
     ffi_func :sqlite3_finalize, [:long], :int
     ffi_func :sqlite3_step, [:long], :int
     ffi_func :sqlite3_reset, [:long], :int
-    ffi_func :sqlite3_clear_bindings, [:long], :int
-    ffi_func :sqlite3_db_handle, [:long], :long
-    ffi_func :sqlite3_sql, [:long], :str
+    ffi_func :sqlite3_clear_bindings, [:long], :int, blocking: false
+    ffi_func :sqlite3_db_handle, [:long], :long, blocking: false
+    ffi_func :sqlite3_sql, [:long], :str, blocking: false
     ffi_func :sqlite3_expanded_sql, [:long], :long
     ffi_func :sqlite3_free, [:long], :void
-    ffi_func :sqlite3_stmt_status, [:long, :int, :int], :int
-    ffi_func :sqlite3_bind_parameter_index, [:long, :str], :int
-    ffi_func :sqlite3_bind_parameter_count, [:long], :int
-    ffi_func :sqlite3_bind_parameter_name, [:long, :int], :str
-    ffi_func :sqlite3_bind_null, [:long, :int], :int
-    ffi_func :sqlite3_bind_int64, [:long, :int, :int64], :int
-    ffi_func :sqlite3_bind_double, [:long, :int, :double], :int
-    ffi_func :sqlite3_bind_text, [:long, :int, :binstr, :int, :long], :int
-    ffi_func :sqlite3_bind_blob, [:long, :int, :binstr, :int, :long], :int
-    ffi_func :sqlite3_column_count, [:long], :int
-    ffi_func :sqlite3_column_name, [:long, :int], :str
-    ffi_func :sqlite3_column_decltype, [:long, :int], :str
-    ffi_func :sqlite3_column_database_name, [:long, :int], :str
-    ffi_func :sqlite3_column_type, [:long, :int], :int
-    ffi_func :sqlite3_column_int64, [:long, :int], :int64
-    ffi_func :sqlite3_column_double, [:long, :int], :double
-    ffi_func :sqlite3_column_text, [:long, :int], :long
-    ffi_func :sqlite3_column_blob, [:long, :int], :long
-    ffi_func :sqlite3_column_bytes, [:long, :int], :int
+    ffi_func :sqlite3_stmt_status, [:long, :int, :int], :int, blocking: false
+    ffi_func :sqlite3_bind_parameter_index, [:long, :str], :int, blocking: false
+    ffi_func :sqlite3_bind_parameter_count, [:long], :int, blocking: false
+    ffi_func :sqlite3_bind_parameter_name, [:long, :int], :str, blocking: false
+    ffi_func :sqlite3_bind_null, [:long, :int], :int, blocking: false
+    ffi_func :sqlite3_bind_int64, [:long, :int, :int64], :int, blocking: false
+    ffi_func :sqlite3_bind_double, [:long, :int, :double], :int, blocking: false
+    ffi_func :sqlite3_bind_text, [:long, :int, :binstr, :int, :long], :int, blocking: false
+    ffi_func :sqlite3_bind_blob, [:long, :int, :binstr, :int, :long], :int, blocking: false
+    ffi_func :sqlite3_column_count, [:long], :int, blocking: false
+    ffi_func :sqlite3_column_name, [:long, :int], :str, blocking: false
+    ffi_func :sqlite3_column_decltype, [:long, :int], :str, blocking: false
+    ffi_func :sqlite3_column_database_name, [:long, :int], :str, blocking: false
+    ffi_func :sqlite3_column_type, [:long, :int], :int, blocking: false
+    ffi_func :sqlite3_column_int64, [:long, :int], :int64, blocking: false
+    ffi_func :sqlite3_column_double, [:long, :int], :double, blocking: false
+    ffi_func :sqlite3_column_text, [:long, :int], :long, blocking: false
+    ffi_func :sqlite3_column_blob, [:long, :int], :long, blocking: false
+    ffi_func :sqlite3_column_bytes, [:long, :int], :int, blocking: false
 
-    ffi_func :sqlite3_value_type, [:long], :int
-    ffi_func :sqlite3_value_int64, [:long], :int64
-    ffi_func :sqlite3_value_double, [:long], :double
-    ffi_func :sqlite3_value_text, [:long], :long
-    ffi_func :sqlite3_value_blob, [:long], :long
-    ffi_func :sqlite3_value_bytes, [:long], :int
-    ffi_func :sqlite3_aggregate_context, [:long, :int], :long
-    ffi_func :sqlite3_result_null, [:long], :void
-    ffi_func :sqlite3_result_int64, [:long, :int64], :void
-    ffi_func :sqlite3_result_double, [:long, :double], :void
-    ffi_func :sqlite3_result_text, [:long, :binstr, :int, :long], :void
-    ffi_func :sqlite3_result_blob, [:long, :binstr, :int, :long], :void
-    ffi_func :sqlite3_result_error, [:long, :str, :int], :void
+    ffi_func :sqlite3_value_type, [:long], :int, blocking: false
+    ffi_func :sqlite3_value_int64, [:long], :int64, blocking: false
+    ffi_func :sqlite3_value_double, [:long], :double, blocking: false
+    ffi_func :sqlite3_value_text, [:long], :long, blocking: false
+    ffi_func :sqlite3_value_blob, [:long], :long, blocking: false
+    ffi_func :sqlite3_value_bytes, [:long], :int, blocking: false
+    ffi_func :sqlite3_aggregate_context, [:long, :int], :long, blocking: false
+    ffi_func :sqlite3_result_null, [:long], :void, blocking: false
+    ffi_func :sqlite3_result_int64, [:long, :int64], :void, blocking: false
+    ffi_func :sqlite3_result_double, [:long, :double], :void, blocking: false
+    ffi_func :sqlite3_result_text, [:long, :binstr, :int, :long], :void, blocking: false
+    ffi_func :sqlite3_result_blob, [:long, :binstr, :int, :long], :void, blocking: false
+    ffi_func :sqlite3_result_error, [:long, :str, :int], :void, blocking: false
 
     ffi_func :sqlite3_backup_init, [:long, :str, :long, :str], :long
     ffi_func :sqlite3_backup_step, [:long, :int], :int

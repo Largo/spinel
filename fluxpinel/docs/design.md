@@ -716,6 +716,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   of `docs/FFI.md`. A `:ptr` is an `SP_BUILTIN_FOREIGN_PTR` box, which the
   collector does not follow, and NULL is nil. An `:int_array` or a
   `:float_array` argument is a C copy of the Array for the call.
+- **`blocking: false`** says that a C function answers at once, so its call
+  keeps the walker lock (`fx_ffi_quick`). With integers and pointers alone it
+  also needs no libffi. While another thread is in a C function with the
+  lock given up, the call goes the usual way: the library can have a lock of
+  its own that the other thread holds.
 - **Runtime functions.** An `ffi_func` with no `ffi_lib` can name a
   function of the runtime (`sp_net_shell_capture`). Fluxpinel links with
   `-rdynamic`, so `dlsym` finds the runtime functions in the binary.

@@ -793,8 +793,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     if (!strcmp(name, "nil?")) { *out = sp_box_bool(r.tag == SP_TAG_NIL); return 1; }
     /* dup and clone of an immediate value: the value */
     if ((!strcmp(name, "dup") || !strcmp(name, "clone")) &&
-        (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL || r.tag == SP_TAG_INT || r.tag == SP_TAG_FLT || r.tag == SP_TAG_SYM ||
-         sp_poly_is_rat_kind(r) || fx_is_complex(r))) {
+        (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL || r.tag == SP_TAG_INT || r.tag == SP_TAG_BIGINT || r.tag == SP_TAG_FLT ||
+         r.tag == SP_TAG_SYM || sp_poly_is_rat_kind(r) || fx_is_complex(r))) {
       *out = r;
       return 1;
     }
@@ -1329,8 +1329,8 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
     return 1;
   } else if (r.tag == SP_TAG_CLASS) {
     /* k === x of a class with no === of its own: is_a? (FxClass.eqq_gen) */
-    const FxClass *k = s == fx_ops.eqq ? fx_class_value(r) : NULL;
-    if (!k || k->eqq_gen != fx_lookup_gen) return 0;
+    FxClass *k = s == fx_ops.eqq ? fx_class_value(r) : NULL;
+    if (!k || !fx_eqq_ready(k)) return 0;
     *out = sp_box_bool(fx_is_a(a, k));
     return 1;
   }
@@ -1440,7 +1440,7 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
-  *out = fx_send(a, name, argc, argv);
+  *out = fx_send_members(a, name, argc, argv, NULL);
   return 1;
 }
 
@@ -2195,6 +2195,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     m = k ? fx_find_smethod(k, fx_name_sym(name)) : NULL;
+    if (!m && k) m = fx_class_reopened(k, fx_name_sym(name), name);
     if (!m && k && (m = fx_direct_on_class(k, recv, fx_name_sym(name), 0))) {
       if (fx_direct_run(m, NULL, recv, argc, argv, blk, caller != NULL, &out)) return out;
       m = NULL;
@@ -2301,6 +2302,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
               (fx_is_fx_object(recv) && !fx_is_native_obj(recv) && !fx_record_of(fx_class_of(recv)));
   int priv = fx_kernel_private(name) && (plain || fx_rs_lacks(recv, name));
   if (check && priv) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+  if ((priv || fx_is_kernel(recv)) && fx_is_a(recv, fx_builtin("Kernel")) && fx_kernel_by_name(recv, name, argc, argv, blk, 0, &out)) return out;
   /* fork { }: the self of any method of the program (an instance, a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);

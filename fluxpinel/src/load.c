@@ -988,8 +988,8 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
    binding, the code runs under the frame of the call, with its self, its
    lexical class and the block of its method, as in CRuby. With a Binding,
    it runs under the frames of the Binding (binding.c). */
-static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv) {
-  if (argc > 4) fx_arity_error(argc, 1, 3, 0);
+static sp_RbVal fx_eval_string(FxFrame *f, sp_RbVal self, int argc, sp_RbVal *argv) {
+  if (!argc || argc > 4) fx_arity_error(argc, 1, 3, 0);
   const char *src = sp_poly_arg_str_chk(argv[0]);
   const char *path = argc >= 3 && argv[2].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[2]) : NULL;
   int line = argc >= 4 && argv[3].tag != SP_TAG_NIL ? (int)sp_poly_arg_int_chk(argv[3]) : 1;
@@ -1000,6 +1000,7 @@ static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv) {
   }
   /* a change of the default visibility inside the code stays in it, and the code starts with the caller's */
   FxFrame ctx = *f;
+  ctx.self = self;
   ctx.vis = fx_scope_vis(f);
   ctx.vis_scope = 1;
   return fx_eval_in(f, &ctx, src, path ? path : fx_eval_source_name(f), line, NULL);

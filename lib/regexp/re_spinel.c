@@ -399,6 +399,12 @@ void re_free(mrb_regexp_pattern *pat) {
   if (last) re_record_free(r);
 }
 
+/* Whether pat matches in str: 1, 0, or a negative number for a search that spinel_re_exec raises for */
+int spinel_re_try(const mrb_regexp_pattern *pat, const char *str, mrb_int len, int binary) {
+  const int n = mrb_re_exec(&re_mrb, re_prog(pat), str, len, 0, NULL, 0, (mrb_bool)(binary != 0));
+  return n > 0 ? 1 : n;
+}
+
 /* A search that stops at one of the engine's limits has no answer to give:
    what it found by then is neither a shorter nor a later match. mruby raises
    RegexpError there, and so does this; the engine used to answer no match. */

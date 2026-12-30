@@ -196,6 +196,7 @@ static SP_INLINE void fx_frame_init(FxFrame *f, sp_RbVal *slots, const pm_consta
   f->lambda = 0;
   f->depth = fx_frame_enter(L.serial);
   f->fs = L.fs;   /* fx_frame_enter made it the one of this fiber */
+  f->fs->tr[f->depth].frame = f;
   f->heap = 0;
   f->flips = 0;
   f->eval_top = 0;
@@ -1524,6 +1525,10 @@ static sp_RbVal fx_run_part(FxFrame *f, const pm_statements_node_t *s);
 struct FxCode;
 static SP_INLINE const struct FxCode *fx_bc_ready(const pm_node_t *body, const pm_constant_id_list_t *names, int *ntemps);
 static inline sp_RbVal fx_bc_go(FxFrame *f, const struct FxCode *k, sp_RbVal *temps);
+static SP_INLINE const struct FxCode *fx_bc_hot(const pm_node_t *body);
+static int fx_jit_invoke(const struct FxCode *k, const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                         const FxBlock *blk, sp_RbVal *out);   /* jit.c */
+static int fx_jit_yield(const struct FxCode *k, const FxBlock *b, int argc, sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk);
 
@@ -1545,6 +1550,7 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
 /* fx_invoke_at for a method that is no def, no accessor and no
    define_method: one of the kernel, of FFI or of a C extension, or a builtin one under a
    name of the program (an alias). */
+static int fx_kernel_by_name(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, int mv, sp_RbVal *out);
 static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv, blk);
   if (m->kind == FX_M_ENTRY) return fx_entry_invoke(m->entry, argc, argv);
@@ -1606,6 +1612,7 @@ static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at
       if (argc != 2) fx_arity_error(argc, 2, 0, 0);
       return sp_box_bool(0);
     }
+    if (fx_kernel_by_name(self, name, argc, argv, blk, 0, &out)) return out;
     fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   }
 }
@@ -1615,10 +1622,12 @@ static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at
 static SP_INLINE sp_RbVal fx_invoke_def_of(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                            const FxKwArgs *ka, const FxBlock *blk, const unsigned gen) {
   SP_GC_SAVE();
-  fx_poll();
-  sp_RbVal me = self;
+  sp_RbVal me = self, made;
   SP_GC_ROOT_RBVAL(me);
   const pm_def_node_t *def = fx_def_node(m->def);
+  const struct FxCode *hot = ka ? NULL : fx_bc_hot(def->body);
+  if (hot && fx_jit_invoke(hot, m, at, me, argc, argv, blk, &made)) return made;
+  if (SP_UNLIKELY(fx_poll())) def = fx_def_node(m->def);   /* (while another thread runs the def can go) */
   /* $~ is local to the method: the caller's registers come back on exit */
   sp_re_frame rf;
   int rx = fx_re_frame_enter(m, &rf);
@@ -1686,16 +1695,24 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   return m->kind == FX_M_DEF ? fx_invoke_def(m, at, self, argc, argv, NULL, blk) : fx_invoke_proc(m, at, self, argc, argv, NULL, blk);
 }
 
+/* The body of a block or a lambda, NULL for none that machine code runs. */
+static inline const pm_node_t *fx_block_body(const pm_node_t *n) {
+  return PM_NODE_TYPE_P(n, PM_BLOCK_NODE)    ? ((const pm_block_node_t *)n)->body
+         : PM_NODE_TYPE_P(n, PM_LAMBDA_NODE) ? ((const pm_lambda_node_t *)n)->body : NULL;
+}
+
 /* fx_invoke_at for a method of define_method, with ka as in fx_invoke_def. */
 static sp_RbVal fx_invoke_proc(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxKwArgs *ka, const FxBlock *blk) {
   const unsigned gen = fx_methods_gen;   /* ahead of the poll, as in fx_invoke_def_of */
   SP_GC_SAVE();
-  fx_poll();
-  sp_RbVal me = self;
+  sp_RbVal me = self, made;
   SP_GC_ROOT_RBVAL(me);
   /* the body is a lambda: a strict arity, and a return ends the method */
   FxBlock b = ((FxProc *)m->proc)->b;
+  const struct FxCode *hot = ka || b.cfn || !b.node ? NULL : fx_bc_hot(fx_block_body(b.node));
+  if (hot && fx_jit_invoke(hot, m, at, me, argc, argv, blk, &made)) return made;
+  fx_poll();
   b.lambda = 1;
   return fx_yield_as(&b, argc, argv, 1, &(FxAs){ .self = &me, .m = m, .blk = blk, .at = at, .ka = ka, .gen = gen });
 }
@@ -1843,16 +1860,29 @@ static SP_NOINLINE sp_RbVal fx_yield_left(const FxBlock *b, const FxFrame *bf, i
   }
 }
 
+/* The count of the names of |(a, b)|, the only parameter of a block, whose slots are the first ones, or 0. */
+static size_t fx_block_pair(const pm_parameters_node_t *ps, const pm_constant_id_list_t *names) {
+  if (!ps || ps->requireds.size != 1 || !PM_NODE_TYPE_P(ps->requireds.nodes[0], PM_MULTI_TARGET_NODE) || ps->optionals.size ||
+      ps->rest || ps->posts.size || ps->keywords.size || ps->keyword_rest || ps->block) return 0;
+  const pm_multi_target_node_t *t = (const pm_multi_target_node_t *)ps->requireds.nodes[0];
+  if (t->rest || t->rights.size || t->lefts.size < 2) return 0;
+  for (size_t i = 0; i < t->lefts.size; i++)
+    if (!PM_NODE_TYPE_P(t->lefts.nodes[i], PM_REQUIRED_PARAMETER_NODE) ||
+        PM_NODE_FLAG_P(t->lefts.nodes[i], PM_PARAMETER_FLAGS_REPEATED_PARAMETER) || i >= names->size ||
+        names->ids[i] != ((const pm_required_parameter_node_t *)t->lefts.nodes[i])->name) return 0;
+  return t->lefts.size;
+}
+
 /* Whether the arguments of a call of the block or the lambda n go one by one to slots in a row, FxSide.want of them
-   from FxSide.first on: no parameters, plain required ones, numbered ones or `it`. */
+   from FxSide.first on: no parameters, plain required ones, numbered ones or `it`. Answers FxSide.block. */
 static SP_NOINLINE int fx_block_plain(const pm_node_t *n) {
   FxSide *s = fx_side(n);
   s->block = 2;
-  if (PM_NODE_TYPE_P(n, PM_POST_EXECUTION_NODE)) return 0;
+  if (PM_NODE_TYPE_P(n, PM_POST_EXECUTION_NODE)) return 2;
   const pm_constant_id_list_t *locals;
   const pm_node_t *params, *body;
   fx_block_parts(n, &locals, &params, &body);
-  size_t want = 0;
+  size_t want = 0, pair = 0;
   if (params && PM_NODE_TYPE_P(params, PM_IT_PARAMETERS_NODE)) {
     want = 1;
     s->first = 1;
@@ -1861,17 +1891,16 @@ static SP_NOINLINE int fx_block_plain(const pm_node_t *n) {
     for (size_t i = 0; i < want; i++) {
       const char name[2] = { '_', (char)('1' + i) };
       const pm_constant_t *c = i < locals->size ? pm_constant_pool_id_to_constant(&L.pool, locals->ids[i]) : NULL;
-      if (!c || c->length != 2 || memcmp(c->start, name, 2)) return 0;
+      if (!c || c->length != 2 || memcmp(c->start, name, 2)) return 2;
     }
   } else if (params) {
     const pm_parameters_node_t *ps = ((const pm_block_parameters_node_t *)params)->parameters;
-    if (!fx_plain_params(ps, locals)) return 0;
-    want = ps ? ps->requireds.size : 0;
+    if (!fx_plain_params(ps, locals) && !(pair = fx_block_pair(ps, locals))) return 2;
+    want = pair ? pair : ps ? ps->requireds.size : 0;
   }
-  if (want > 255) return 0;
+  if (want > 255) return 2;
   s->want = (uint8_t)want;
-  s->block = 1;
-  return 1;
+  return s->block = pair ? 3 : 1;
 }
 
 /* Whether fx_yield_plain takes a call of the block b, whose record is s. The arguments past the parameters of a
@@ -1880,6 +1909,9 @@ static SP_NOINLINE int fx_block_plain(const pm_node_t *n) {
    another count, which raises or spreads. */
 static SP_INLINE int fx_block_takes(const FxBlock *b, const FxSide *s, int argc, const sp_RbVal *argv, int *spread) {
   *spread = 0;
+  if (SP_UNLIKELY(s->block == 3))
+    return *spread = argc == 1 && !b->lambda && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_POLY_ARRAY && argv[0].v.p &&
+                     !fx_bsub_tail(argv[0]);
   if (argc == s->want) return 1;
   if (b->lambda) return 0;
   if (argc != 1 || !s->want || argv[0].tag != SP_TAG_OBJ) return 1;
@@ -1924,10 +1956,13 @@ static sp_RbVal fx_yield_plain(const FxBlock *b, const FxSide *s, int argc, cons
    that a method with a frame of its own yields to runs in the registers of
    the frame it was made in, and leaves its matches there. */
 static int fx_re_block_touches(const pm_node_t *n);
+static int fx_re_loud;   /* re.c */
 
 /* Whether a call of the block b has to switch to the registers of its scope. */
 static inline int fx_re_switches(const FxBlock *b) {
-  return (sp_re_frame_top || b->re_home) && !b->cfn && b->node && fx_re_block_touches(b->node);
+  if (!(sp_re_frame_top || b->re_home) || b->cfn || !b->node) return 0;
+  const int touch = fx_side(b->node)->re_touch;
+  return touch ? touch + fx_re_loud >= 3 : fx_re_block_touches(b->node);
 }
 
 /* A call of the block b in the registers of the scope it was written in. A Symbol block, &:sym or Symbol#to_proc,
@@ -1942,15 +1977,45 @@ static SP_NOINLINE sp_RbVal fx_yield_lex(const FxBlock *b, const FxSide *s, int 
   return v;
 }
 
+/* A call of the block b in machine code, for a body with the hot bytecode k: answers whether it ran. spread: the count of
+   the parameters that take the elements of the one argument, an Array, or 0. The caller roots argv. */
+static sp_RbVal *fx_spread_to(sp_RbVal *to, sp_RbVal v, int want) {
+  const sp_PolyArray *a = (const sp_PolyArray *)v.v.p;
+  for (int i = 0; i < want; i++) to[i] = i < a->len ? a->data[i] : sp_box_nil();
+  return to;
+}
+static int fx_yield_hot(const struct FxCode *k, const FxBlock *b, int argc, sp_RbVal *argv, int spread, sp_RbVal *out) {
+  if (!fx_frame_live(b) && !b->home->heap) return 0;
+  if (!spread) return fx_jit_yield(k, b, argc, argv, out);
+  sp_RbVal to[4];
+  if (spread > 4) return 0;
+  fx_spread_to(to, argv[0], spread);
+  SP_GC_SAVE();
+  for (int i = 0; i < spread; i++) (void)_sp_gc_root_push(SP_GC_ENTRY_RBVAL(to[i]));
+  return fx_jit_yield(k, b, spread, to, out);
+}
+/* The same in the registers of the scope that the block was written in. */
+static SP_NOINLINE int fx_yield_hot_lex(const struct FxCode *k, const FxBlock *b, int argc, sp_RbVal *argv, int spread, sp_RbVal *out) {
+  sp_re_frame lf;
+  sp_re_lex_enter(&lf, b->re_home);
+  const int ran = fx_yield_hot(k, b, argc, argv, spread, out);
+  sp_re_frame_pop(&lf);
+  return ran;
+}
+
 /* Calls the block b. as is NULL for one with nothing replaced. */
 static sp_RbVal fx_yield_as(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const FxAs *as) {
   static const FxAs none;
   if (b->cfn || !b->node) return fx_yield_run(b, argc, argv, strict, as ? as : &none);
   const FxSide *s = fx_side(b->node);
   int spread = 0;
-  if ((SP_UNLIKELY(!s->block) && !fx_block_plain(b->node)) || s->block != 1 || SP_UNLIKELY(fx_tp_on) ||
+  if ((SP_UNLIKELY(!s->block) ? fx_block_plain(b->node) : s->block) == 2 || SP_UNLIKELY(fx_tp_on) ||
       !fx_block_takes(b, s, argc, argv, &spread)) s = NULL;
-  if (fx_re_switches(b)) return fx_yield_lex(b, s, argc, argv, spread, strict, as);
+  const int lex = fx_re_switches(b);
+  sp_RbVal v;
+  const struct FxCode *hot = s && !as ? fx_bc_hot(fx_block_body(b->node)) : NULL;
+  if (hot && (lex ? fx_yield_hot_lex : fx_yield_hot)(hot, b, argc, argv, spread ? s->want : 0, &v)) return v;
+  if (lex) return fx_yield_lex(b, s, argc, argv, spread, strict, as);
   return s ? fx_yield_plain(b, s, argc, argv, spread, as) : fx_yield_run(b, argc, argv, strict, as ? as : &none);
 }
 
@@ -2006,7 +2071,7 @@ static SP_NOINLINE int fx_loop_open(FxLoop *u, const FxBlock *b) {
   if (!u->rec->block) fx_block_plain(b->node);
   const pm_node_t *params;
   fx_block_parts(b->node, &u->locals, &params, &u->body);
-  if (u->rec->block != 1 || u->locals->size > FX_LOOP_SLOTS) return 0;
+  if (u->rec->block == 2 || u->locals->size > FX_LOOP_SLOTS) return 0;
   for (int i = 1; i < FX_LOOP_SLOTS + 4; i++) u->buf[i] = sp_box_nil();
   FX_LOOP_HDR(u)->nv = (int)u->locals->size + 3;
   u->state = 0;
@@ -2024,6 +2089,14 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   int spread;
   if (u->state == 2 || SP_UNLIKELY(fx_tp_on) || (!u->state && !fx_loop_open(u, b)) ||
       !fx_block_takes(b, u->rec, argc, argv, &spread)) return fx_loop_other(b, argc, argv);
+  const struct FxCode *hot = u->body ? fx_bc_hot(u->body) : NULL;
+  const int lex = fx_re_switches(b);
+  if (hot) {
+    SP_GC_SAVE();
+    for (int i = 0; i < argc; i++) (void)_sp_gc_root_push(SP_GC_ENTRY_RBVAL(argv[i]));
+    sp_RbVal v;
+    if ((lex ? fx_yield_hot_lex : fx_yield_hot)(hot, b, argc, argv, spread ? u->rec->want : 0, &v)) return v;
+  }
   const pm_constant_id_list_t *locals = u->locals;
   const int want = u->rec->want;
   FxFrame *h = b->home, *bf = &u->bf;
@@ -2059,7 +2132,6 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   fx_flagged_kw = NULL;
   sp_RbVal v = sp_box_nil();
   sp_re_frame lf;
-  const int lex = fx_re_switches(b);
   if (SP_UNLIKELY(lex)) sp_re_lex_enter(&lf, b->re_home);
   if (u->body) {
     v = fx_run_body(bf, u->body, 1);
@@ -2872,7 +2944,7 @@ static int fx_is_block_given(const FxMethod *m, int argc) {
    (FxClass.new_gen): the end of its arm. */
 static sp_RbVal fx_new_plain(FxClass *k, int argc, sp_RbVal *argv, const FxBlock *blk) {
   FxMethod *init = k->new_init;
-  sp_RbVal obj = fx_cext_allocate(k);
+  sp_RbVal obj = fx_new_alloc(k);
   SP_GC_ROOT_RBVAL(obj);
   if (init) fx_invoke_b(init, obj, argc, argv, blk);
   else if (argc > 0)
@@ -2912,7 +2984,7 @@ static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   if (m && !c->receiver && m->owner == module) return 0;
   if (!m) {
     if (sym == fx_ops.newm) {
-      if (k->new_gen != fx_lookup_gen || argc > 31 || !(k->new_argcs >> argc & 1) || (blk && !k->new_init)) return 0;
+      if (!fx_new_ready(k, argc) || (blk && !k->new_init)) return 0;
       *out = fx_new_plain(k, argc, argv, blk);
       return 1;
     }
@@ -2985,7 +3057,7 @@ static int fx_cache_on_value(FxCallCache *cc, sp_sym sym, sp_RbVal r) {
     FxMethod *m = fx_find_method(fx_lookup_class(r), sym);
     /* (a method of Object comes after the builtin ones: fx_send_v runs it when CRuby has none of the name) */
     if (m && (m->owner == L.object ? !fx_object_fallback_ok(r, sp_sym_to_s(sym)) : fx_builtin_shadows(r, m, sp_sym_to_s(sym)))) m = NULL;
-    if (!m && (id > -1000000 || r.cls_id == SP_BUILTIN_THREAD)) m = fx_direct_on_value(fx_class_of(r), r, sym);
+    if (!m && (id > -1000000 || r.cls_id == SP_BUILTIN_THREAD || r.cls_id == SP_BUILTIN_FIBER)) m = fx_direct_on_value(fx_class_of(r), r, sym);
     cc->on_class = 0;
     cc->m = m;
     cc->cls_id = id;
@@ -3124,7 +3196,7 @@ static int fx_is_kernel(sp_RbVal v) {
    same as with no receiver. require and binding have arms of their own
    (fx_load_call, fx_binding_call). */
 static int fx_kernel_frame_call(FxFrame *f, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (argc >= 1 && !strcmp(name, "eval")) { *out = fx_eval_string(f, argc, argv); return 1; }
+  if (argc >= 1 && !strcmp(name, "eval")) { *out = fx_eval_string(f, fx_class_box(fx_builtin("Kernel")), argc, argv); return 1; }
   if (!strcmp(name, "caller") || !strcmp(name, "caller_locations") || !strcmp(name, "block_given?"))
     return fx_kernel_block(f, name, argc, argv, NULL, out);
   return fx_fiber_kernel(name, argc, argv, out);
@@ -3224,7 +3296,7 @@ static int fx_using_call(FxFrame *f, const pm_node_t *n, int has_recv, const cha
     s->using[s->nusing].to = to;
     s->nusing++;
     L.nusing++;
-    fx_jit_epoch++;
+    fx_jit_note(NULL, FX_NO_SYM);
   }
   *out = self;
   return 1;
@@ -3420,9 +3492,9 @@ static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
              fx_direct_hit(cc, r) && fx_direct_run(cc->m, f, r, argc, argv, blk, c->receiver != NULL, &v)) {
   } else if (fx_call_block(f, c, cc, sym, name, recv, argc, argv, blk, &v)) {
   } else if (fx_call_missing(c, cc, r, sym, argc, argv, blk, &v)) {
-  } else if (own && fx_fast_call(r, sym, argc, argv, &v)) {
+  } else if (own && !tried_fast && fx_fast_call(r, sym, argc, argv, &v)) {
   } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
-  } else if (blk && !kw && c->receiver && fx_kept_call(recv, sym, argc, argv, blk, 1, &v)) {
+  } else if (blk && !tried_fast && !kw && c->receiver && fx_kept_call(recv, sym, argc, argv, blk, 1, &v)) {
   } else if (argc == 1 && !blk && !kw && c->receiver && recv.tag != SP_TAG_CLASS &&
              (sym == fx_ops.isap || sym == fx_ops.kindp || sym == fx_ops.respondp) &&
              fx_call_cached(f, c, cc, sym, recv, argc, argv, blk, &v)) {
@@ -3473,7 +3545,7 @@ static const FxMethod *fx_call_def(const FxFrame *f, const pm_call_node_t *c, Fx
     FxClass *k = r.cls_id >= FX_CLS_BASE ? fx_cache_on_class(cc, sym, r, !c->receiver) : NULL;
     if (!k) return NULL;
     if (!cc->m) {
-      if (sym != fx_ops.newm || k->new_gen != fx_lookup_gen || argc > 31 || !(k->new_argcs >> argc & 1)) return NULL;
+      if (sym != fx_ops.newm || !fx_new_ready(k, argc)) return NULL;
       *made = k;
       return k->new_init && k->new_init->kind == FX_M_DEF ? k->new_init : NULL;
     }
@@ -3537,7 +3609,7 @@ static SP_INLINE sp_RbVal fx_call_flat(FxFrame *f, const pm_call_node_t *c, FxCa
     v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), s[0], argc, s + 1, L.kwhash, blk, 0);
   } else if (made) {
     SP_GC_SAVE();
-    v = fx_cext_allocate(made);
+    v = fx_new_alloc(made);
     _sp_gc_root_push((void **)((uintptr_t)&v | (uintptr_t)1));
     fx_invoke_def(m, NULL, v, argc, s + 1, ka, blk);
   } else if (b) {
@@ -4355,7 +4427,7 @@ static sp_RbVal fx_call_kernel(FxFrame *f, const char *name, sp_sym s, int why, 
   /* loop with no block (`loop(&nil)`): an Enumerator of self */
   if (!blk && !argc && !strcmp(name, "loop")) return fx_loop_enum(self);
   /* Kernel#eval needs the frame of the call for its locals */
-  if (argc >= 1 && !blk && !strcmp(name, "eval")) return fx_eval_string(f, argc, argv);
+  if (argc >= 1 && !blk && !strcmp(name, "eval")) return fx_eval_string(f, self, argc, argv);
   /* to_enum and enum_for of self (`return to_enum(:each) unless block_given?`) */
   if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum_b(self, argc, argv, blk);
   /* class_eval "src" and its kin in a class body */
@@ -4390,6 +4462,49 @@ static sp_RbVal fx_call_kernel(FxFrame *f, const char *name, sp_sym s, int why, 
     fx_no_method(self, name, why);
   }
   fx_no_method_args(self, name, argc, argv, why);
+}
+
+/* The frame of the program that runs now, under the builtin methods; NULL in a fiber that has none. */
+static FxFrame *fx_frame_now(int *depth) {
+  const FxFrameStack *s = fx_fs();
+  int d = s->depth - 1;
+  while (d >= 0 && !s->tr[d].frame) d--;
+  *depth = d;
+  return d < 0 ? NULL : s->tr[d].frame;
+}
+
+/* A function of Kernel that reads the frame of its call (eval, binding, block_given?, ...), or that takes a block for
+   its own (catch, lambda, ...), in a call with no node: by send, through an alias or a super, or, where mv is set, of
+   a Method. The frame is the one that runs now. Answers 0 for another name. */
+static int fx_kernel_by_name(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, int mv,
+                             sp_RbVal *out) {
+  static const char *const names[] = { "eval", "binding", "block_given?", "iterator?", "local_variables", "__method__",
+                                       "__callee__", "__dir__", "caller", "caller_locations", "proc", "lambda", "loop",
+                                       "catch", "at_exit", "trap", NULL };
+  int i = 0, d;
+  while (names[i] && strcmp(names[i], name)) i++;
+  FxFrame *f = names[i] ? fx_frame_now(&d) : NULL;
+  if (!f) return 0;
+  if (i == 0) {
+    *out = fx_eval_string(f, self, argc, argv);
+    return 1;
+  }
+  const pm_node_t *at = f->fs->tr[d].at;
+  if (i == 1) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    if (mv) sp_raise_cls("RuntimeError", "Cannot create Binding object for non-Ruby caller");
+    *out = fx_binding_new(f, sp_re_home(), at ? fx_source_of(at)->path : "", at ? fx_line(at) : 0);
+    return 1;
+  }
+  if (argc && i < 8) fx_arity_error(argc, 0, 0, 0);
+  if (i == 7) return at && fx_load_call(at, self, 1, name, 0, NULL, out);
+  if (mv && blk && !strcmp(name, "lambda") && !blk->lambda)
+    sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+  if (!blk && !argc && !strcmp(name, "loop")) {
+    *out = fx_loop_enum(self);
+    return 1;
+  }
+  return fx_kernel_block(f, name, argc, argv, blk, out);
 }
 
 /* The arguments that a bare super passes: the current values of the parameters, in order, with *rest spread, then
@@ -4811,6 +4926,7 @@ static sp_RbVal fx_super_builtin(FxFrame *f, const pm_node_t *n, const pm_node_t
   /* a function of Kernel (warn, puts, ...): the super of a method of a
      module that Kernel or Object prepends, as prism's polyfill of warn; a
      BasicObject has no Kernel */
+  if (!fx_basic_only(f->self, name) && fx_super_has(f, name) && fx_kernel_by_name(f->self, name, argc, argv, blk, 0, &out)) return out;
   if ((!blk || fx_kernel_drops_block(name)) && !fx_basic_only(f->self, name)) {
     if (fx_kernel(name, argc, argv, &out)) return out;
     if ((!strcmp(name, "require") || !strcmp(name, "load")) &&
@@ -5577,9 +5693,8 @@ static sp_RbVal fx_jump_value(FxFrame *f, const pm_arguments_node_t *args) {
   return sp_box_poly_array(a);
 }
 
-static sp_RbVal fx_jump(FxFrame *f, FxCtl kind, const pm_arguments_node_t *args) {
-  sp_RbVal v = fx_jump_value(f, args);
-  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+/* A next, break or return with the value v, which the callers find in L.ctl. */
+static sp_RbVal fx_jump_with(FxFrame *f, FxCtl kind, sp_RbVal v) {
   L.ctl_val = v;
   L.ctl = kind;
   if (kind == FX_CTL_RETURN) {
@@ -5598,6 +5713,10 @@ static sp_RbVal fx_jump(FxFrame *f, FxCtl kind, const pm_arguments_node_t *args)
     L.ctl_target = t;
   }
   return sp_box_nil();
+}
+static sp_RbVal fx_jump(FxFrame *f, FxCtl kind, const pm_arguments_node_t *args) {
+  const sp_RbVal v = fx_jump_value(f, args);
+  return L.ctl == FX_CTL_NONE ? fx_jump_with(f, kind, v) : sp_box_nil();
 }
 
 /* ---- literals ---- */

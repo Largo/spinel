@@ -126,6 +126,8 @@ static void m_cmpa(int r, const void *a) { m_ra(0, 1, 0x3b, r, a, 0); }
 static void m_cmpa32(int r, const void *a) { m_ra(0, 0, 0x3b, r, a, 0); }
 static void m_test(int a, int b) { m_rr(0, 1, 0x85, b, a); }
 static void m_test32(int a, int b) { m_rr(0, 0, 0x85, b, a); }
+/* the word of 32 bits less 1, and the flags of it */
+static void m_decm32(int b, int32_t d) { m_rm(0, 0, 0x83, M_SUB, b, d); m_1(1); }
 static void m_cmpm16i(int b, int32_t d, int v) {   /* v is below 65536 */
   m_rm(0x66, 0, 0x81, 7, b, d);
   m_1(v);
@@ -133,7 +135,6 @@ static void m_cmpm16i(int b, int32_t d, int v) {   /* v is below 65536 */
 }
 static void m_testm32i(int b, int32_t d, uint32_t v) { m_rm(0, 0, 0xf7, 0, b, d); m_4(v); }
 static void m_mul(int d, int s) { m_rr(0, 1, 0x0faf, d, s); }
-static void m_muli(int d, int s, int32_t v) { m_rr(0, 1, 0x69, d, s); m_4(v); }
 /* the value of r goes to the word i of the array at b */
 static void m_stx(int b, int i, int r) {
   m_1(0x48 | (r >> 3 & 1) << 2 | (i >> 3 & 1) << 1 | (b >> 3 & 1));
@@ -150,6 +151,11 @@ static void m_ldx(int r, int b, int i) {
 }
 static void m_neg(int d) { m_rr(0, 1, 0xf7, 3, d); }
 static void m_shli(int d, int n) { m_rr(0, 1, 0xc1, 4, d); m_1(n); }
+static void m_muli(int d, int s, int32_t v) {
+  if (v & (v - 1)) { m_rr(0, 1, 0x69, d, s); m_4(v); return; }
+  if (d != s) m_mov(d, s);
+  m_shli(d, __builtin_ctz((unsigned)v));
+}
 static void m_shri(int d, int n) { m_rr(0, 1, 0xc1, 5, d); m_1(n); }
 static void m_sari(int d, int n) { m_rr(0, 1, 0xc1, 7, d); m_1(n); }
 /* the quotient of M_S0 by r goes to M_S0 and the rest to M_S2, both towards 0 */
@@ -174,6 +180,11 @@ static void m_patch(uint8_t *at, const uint8_t *to) {
   memcpy(at, &rel, 4);
 }
 #define M_JMP_LEN 5
+/* n bytes that do nothing */
+static void m_pad(int n) {
+  static const uint8_t nops[6][5] = { { 0 }, { 0x90 }, { 0x66, 0x90 }, { 0x0f, 0x1f, 0 }, { 0x0f, 0x1f, 0x40, 0 }, { 0x0f, 0x1f, 0x44, 0, 0 } };
+  for (; n > 0; n -= 5) for (int i = 0; i < (n < 5 ? n : 5); i++) m_1(nops[n < 5 ? n : 5][i]);
+}
 static uint8_t *m_jmp_at(uint8_t *patch) { return patch - 1; }   /* the start of the jump of m_jmp */
 static void m_jmpr(int r) { m_rr(0, 0, 0xff, 4, r); }
 static void m_call(const void *fn) {
