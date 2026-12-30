@@ -266,7 +266,14 @@ static int fx_d_same(const FxDirectCall *c, sp_RbVal *out) {
   return 1;
 }
 
-/* != (op 0), === (op 1) and <=> (op 2) of Object, from the == of the class: identity where it has none */
+/* the same of a BasicObject.new */
+static int fx_d_basic_same(const FxDirectCall *c, sp_RbVal *out) {
+  *out = sp_box_bool(c->argv[0].tag == SP_TAG_OBJ && c->argv[0].v.p == c->r.v.p);
+  return 1;
+}
+
+/* != (op 0), === (op 1) and <=> (op 2) of Object, from the == of the class: where it has none, that of a Struct and a
+   Data, or identity */
 static int fx_d_by_eq(const FxDirectCall *c, sp_RbVal *out) {
   int same = fx_is_fx_object(c->argv[0]) && c->argv[0].v.p == c->r.v.p;
   if (!same || !c->d->op) {
@@ -276,6 +283,9 @@ static int fx_d_by_eq(const FxDirectCall *c, sp_RbVal *out) {
     if (m) {
       FX_D_ENTER(c);
       same = sp_poly_truthy(fx_invoke(m, c->r, 1, c->argv));
+    } else if (!same && fx_record_of(k)) {
+      FX_D_ENTER(c);
+      same = fx_record_eq(c->r, c->argv[0], fx_record_class(c->r), 0);
     }
   }
   *out = c->d->op == 0 ? sp_box_bool(!same) : c->d->op == 1 ? sp_box_bool(same) : same ? sp_box_int(0) : sp_box_nil();
@@ -354,6 +364,21 @@ static int fx_d_compare(const FxDirectCall *c, sp_RbVal *out) {
 static int fx_d_record(const FxDirectCall *c, sp_RbVal *out) {
   FX_D_ENTER(c);
   return fx_record_core(c->r, c->d->name, c->argc, c->argv, c->blk, out);
+}
+
+/* s[key], s[key] = v, and == and eql? (op 1) of a Struct or a Data */
+static int fx_d_rec_at(const FxDirectCall *c, sp_RbVal *out) {
+  const FxClass *rk = fx_record_class(c->r);
+  FX_D_ENTER(c);
+  const int i = fx_record_key(rk, c->argv[0]);
+  if (c->argc == 2) fx_rec_set(c->r, rk, i, c->argv[1]);
+  *out = c->argc == 2 ? c->argv[1] : fx_rec_get(c->r, rk, i);
+  return 1;
+}
+static int fx_d_rec_eq(const FxDirectCall *c, sp_RbVal *out) {
+  FX_D_ENTER(c);
+  *out = sp_box_bool(fx_record_eq(c->r, c->argv[0], fx_record_class(c->r), c->d->op));
+  return 1;
 }
 
 /* ---- a class or a module ---- */
@@ -444,6 +469,17 @@ static int fx_d_new_object(const FxDirectCall *c, sp_RbVal *out) {
 static int fx_d_thread_current(const FxDirectCall *c, sp_RbVal *out) {
   (void)c;
   *out = fx_thread_box(sp_Thread_current());
+  return 1;
+}
+static int fx_d_time_now(const FxDirectCall *c, sp_RbVal *out) {
+  (void)c;
+  *out = sp_box_time(sp_time_now());
+  return 1;
+}
+static int fx_d_clock(const FxDirectCall *c, sp_RbVal *out) {
+  if (c->argv[0].tag != SP_TAG_INT) return 0;
+  FX_D_ENTER(c);
+  *out = fx_clock(c->d->name, c->argc, c->argv);
   return 1;
 }
 static int fx_d_fiber_current(const FxDirectCall *c, sp_RbVal *out) {
@@ -590,17 +626,19 @@ static const FxDirect fx_directs[] = {
 
   { "==", fx_d_compare, NULL, OBJ_, FX_DF_CMP, '=', 1, 1 },
   { "==", fx_d_same, NULL, OBJ_, PURE_, 0, 1, 1 },
-  { "==", fx_d_record, NULL, REC_, 0, 0, 1, 1 },
+  { "==", fx_d_rec_eq, NULL, REC_, 0, 0, 1, 1 },
+  { "==", fx_d_basic_same, "BasicObject", VAL_, PURE_, 0, 1, 1 },
   { "==", fx_d_class_same, NULL, CLS_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_same, NULL, OBJ_ | REC_, PURE_, 0, 1, 1 },
+  { "equal?", fx_d_basic_same, "BasicObject", VAL_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_class_same, NULL, CLS_, PURE_, 0, 1, 1 },
   { "eql?", fx_d_same, NULL, OBJ_, PURE_, 0, 1, 1 },
-  { "eql?", fx_d_record, NULL, REC_, 0, 0, 1, 1 },
+  { "eql?", fx_d_rec_eq, NULL, REC_, 0, 1, 1, 1 },
   { "eql?", fx_d_class_same, NULL, CLS_, PURE_, 0, 1, 1 },
-  { "!=", fx_d_by_eq, NULL, OBJ_, 0, 0, 1, 1 },
+  { "!=", fx_d_by_eq, NULL, OBJ_ | REC_, 0, 0, 1, 1 },
   { "!=", fx_d_class_same, NULL, CLS_, PURE_, 1, 1, 1 },
-  { "===", fx_d_by_eq, NULL, OBJ_, 0, 1, 1, 1 },
-  { "<=>", fx_d_by_eq, NULL, OBJ_, 0, 2, 1, 1 },
+  { "===", fx_d_by_eq, NULL, OBJ_ | REC_, 0, 1, 1, 1 },
+  { "<=>", fx_d_by_eq, NULL, OBJ_ | REC_, 0, 2, 1, 1 },
   { "<=>", fx_d_class_order, NULL, CLS_, PURE_, '=', 1, 1 },
   { "<", fx_d_compare, NULL, OBJ_, FX_DF_CMP, '<', 1, 1 },
   { "<", fx_d_class_order, NULL, CLS_, PURE_, '<', 1, 1 },
@@ -623,9 +661,9 @@ static const FxDirect fx_directs[] = {
   { "inspect", fx_d_record, NULL, REC_, 0, 0, 0, 0 },
   { "inspect", fx_d_name, NULL, CLS_, PURE_, 2, 0, 0 },
 
-  { "[]", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 1, 1 },
+  { "[]", fx_d_rec_at, NULL, FX_DW_STRUCT, 0, 0, 1, 1 },
   { "[]", fx_d_fiber_get, "Fiber", FX_DW_BUILTIN, 0, 0, 1, 1 },
-  { "[]=", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 2, 2 },
+  { "[]=", fx_d_rec_at, NULL, FX_DW_STRUCT, 0, 0, 2, 2 },
   { "[]=", fx_d_bop, "Thread", VAL_, 0, 0, 2, 2 },
   { "to_a", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 0, 0 },
   { "values", fx_d_record, NULL, FX_DW_STRUCT, 0, 0, 0, 0 },
@@ -650,6 +688,8 @@ static const FxDirect fx_directs[] = {
   { "new", fx_d_new_object, "Object", FX_DW_BUILTIN, 0, 0, 0, 0 },
   { "current", fx_d_thread_current, "Thread", FX_DW_BUILTIN, 0, 0, 0, 0 },
   { "current", fx_d_fiber_current, "Fiber", FX_DW_BUILTIN, 0, 0, 0, 0 },
+  { "now", fx_d_time_now, "Time", FX_DW_BUILTIN, 0, 0, 0, 0 },
+  { "clock_gettime", fx_d_clock, "Process", FX_DW_BUILTIN, 0, 0, 1, 2 },
   { "allocate", fx_d_allocate, NULL, CLS_, 0, 0, 0, 0 },
   { "ancestors", fx_d_reflect, NULL, CLS_, PURE_, 0, 0, 0 },
   { "instance_method", fx_d_reflect, NULL, CLS_, 0, 0, 1, 1 },
@@ -814,6 +854,16 @@ static int fx_direct_run(const FxMethod *m, FxFrame *f, sp_RbVal r, int argc, sp
 #else
   return d->fn(&c, out);
 #endif
+}
+
+/* The row for the name s on the value r, past the methods that the program has for it: for a super, and for an entry
+   that has only a name or a visibility (FX_M_BUILTIN). */
+static int fx_direct_past(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (r.tag == SP_TAG_CLASS) return 0;
+  FxClass *k = fx_lookup_class(r);
+  const int where = fx_is_fx_object(r) ? fx_direct_where(k) : fx_is_exc(r) ? FX_DW_EXC : FX_DW_VALUE;
+  const FxMethod *m = where ? fx_direct_find(where, k, s, 0) : NULL;
+  return m && fx_direct_run(m, NULL, r, argc, argv, blk, 0, out);
 }
 
 /* Raises for a call that the chain has no answer for, where the method is there and does not take so many

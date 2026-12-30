@@ -133,6 +133,8 @@ typedef struct {
   unsigned stages;
   uint16_t kept;     /* the first row of the name in fx_kept_rows (kept.c), or the count of the rows */
   uint8_t whole;     /* fx_kept_call leaves the name to the whole chain */
+  uint8_t dup;       /* the name is dup */
+  uint8_t object, priv, enumerable;   /* fx_object_method_name, fx_kernel_private and fx_enumerable_name */
   /* the rows below first are for another receiver than one of the variant
      first_var (fx_kind_of) */
   const char *first_var;
@@ -167,6 +169,7 @@ static int fx_name_whole(const char *name) {
   return 0;
 }
 
+static int fx_enumerable_listed(const char *name);
 /* (the entry is good until the next call: another name can take its place) */
 static FxNameInfo *fx_name_info(const char *name) {
   static FxNameInfo kept[4096];
@@ -182,9 +185,18 @@ static FxNameInfo *fx_name_info(const char *name) {
   i->rows = fx_bop_find_rows(name, &i->nrows);
   i->whole = (uint8_t)fx_name_whole(name);
   i->kept = fx_kept_row(name);
+  i->dup = !strcmp(name, "dup");
+  i->object = (uint8_t)fx_object_method_listed(name);
+  i->priv = (uint8_t)fx_kernel_private_listed(name);
+  i->enumerable = (uint8_t)fx_enumerable_listed(name);
+  i->owner_cls = NULL;
   i->first_var = NULL;
   return i;
 }
+
+static int fx_object_method_name(const char *name) { return fx_name_info(name)->object; }
+static int fx_kernel_private(const char *name) { return fx_name_info(name)->priv; }
+static int fx_enumerable_name(const char *name) { return fx_name_info(name)->enumerable; }
 
 /* The first row of the index with this name; *n is the count of them. */
 static const FxBop **fx_bop_rows(const char *name, int *n) {
@@ -2055,7 +2067,7 @@ static sp_RbVal fx_send_b(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
    of such a name is a gap of Fluxpinel, which a top-level def must not
    take. */
 /* Whether name is a method of Enumerable in CRuby. */
-static int fx_enumerable_name(const char *name) {
+static int fx_enumerable_listed(const char *name) {
   static const char *const enumerable[] = {
     "all?", "any?", "chain", "chunk", "chunk_while", "collect", "collect_concat", "compact", "count", "cycle",
     "detect", "drop", "drop_while", "each_cons", "each_entry", "each_slice", "each_with_index",

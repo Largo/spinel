@@ -1715,9 +1715,9 @@ static int fx_hook_bsub_cls(sp_RbVal v);
    and fx_builtin answers its first class of a name. An instance of a
    subclass of Array, Hash or String (fx_bsub_tail) is not asked here. */
 static FxClass **fx_class_kept(sp_RbVal v) {
-  static FxClass *kept[14];
+  static FxClass *kept[19];
   switch (v.tag) {
-  case SP_TAG_INT: return &kept[0];
+  case SP_TAG_INT: case SP_TAG_BIGINT: return &kept[0];
   case SP_TAG_FLT: return &kept[1];
   case SP_TAG_SYM: return &kept[2];
   case SP_TAG_NIL: return &kept[3];
@@ -1732,6 +1732,11 @@ static FxClass **fx_class_kept(sp_RbVal v) {
     case SP_BUILTIN_REGEX: return &kept[11];
     case SP_BUILTIN_PROC: return &kept[12];
     case SP_BUILTIN_TIME: return &kept[13];
+    case SP_BUILTIN_MATCHDATA: return &kept[14];
+    case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE: return &kept[15];
+    case SP_BUILTIN_FIBER: return &kept[16];
+    case SP_BUILTIN_THREAD: return fx_is_waiter_thread(v) ? NULL : &kept[17];
+    case SP_BCLS_BASIC_OBJECT: return &kept[18];
     }
   }
   return NULL;
@@ -1860,7 +1865,7 @@ static __attribute__((noreturn)) void fx_no_super(sp_RbVal self, const char *nam
 /* Whether name is a method of Object or Kernel in CRuby. Such a call does
    not miss in CRuby, so when Fluxpinel has no such builtin, the call is a
    gap of Fluxpinel and not one for method_missing. */
-static int fx_object_method_name(const char *name) {
+static int fx_object_method_listed(const char *name) {
   static const char *const names[] = {
     "!", "!=", "!~", "<=>", "==", "===", "Array", "Complex",
     "Float", "Hash", "Integer", "Rational", "String", "__callee__", "__dir__", "__id__",
@@ -2060,7 +2065,7 @@ static int fx_basic_private(const char *name) {
   return 0;
 }
 
-static int fx_kernel_private(const char *name) {
+static int fx_kernel_private_listed(const char *name) {
   for (int i = 0; fx_kernel_private_names[i]; i++)
     if (!strcmp(name, fx_kernel_private_names[i])) return 1;
   return 0;

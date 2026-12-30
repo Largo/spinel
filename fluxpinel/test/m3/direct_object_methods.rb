@@ -245,3 +245,14 @@ hid = Class.new { private def away = 1 }.new
 rescue NameError => e
   p e.name, e.receiver.equal?(hid.class)
 end
+
+# a BasicObject.new
+none = BasicObject.new
+nun = BasicObject.new
+3.times { p none.equal?(none), none.equal?(nun), none.equal?(1), none == none, none == nun, none != nun, !none }
+def none.==(o) = :single
+p none == nun, nun == none, none.equal?(none)
+class BasicObject; def ==(o) = :reopened; end
+p nun == nun, nun.equal?(nun)
+class BasicObject; def equal?(o) = :again; end
+p nun.equal?(nun)
