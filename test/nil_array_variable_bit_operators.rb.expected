@@ -1,0 +1,48 @@
+true
+false
+true
+"set"
+false
+false
+true
+true
+NoMethodError: undefined method '+' for nil
+NoMethodError: undefined method '-' for nil
+NoMethodError: undefined method '<<' for nil
+[1, 2, 3]
+[2]
+3
+"set"
+[1, 2, 3]
+[2, 3]
+[2, 3, 4]
+[3, 4]
+[3, 4, 9]
+[3, 4, 9]
+true
+false
+["a", "b", "c"]
+["c"]
+true
+[1, :a, nil, :b]
+true
+[[1], [2], [3]]
+true
+true
+[1, 2, 3]
+[3]
+[3]
+true
+[1, 2]
+true
+true
+[1, 2]
+true
+[5, 1]
+true
+[1, 7]
+true
+0
+2
+3
+4

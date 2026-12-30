@@ -12231,6 +12231,9 @@ SP_NORETURN void sp_raise_float_cmp(sp_float with) {
 SP_NORETURN void sp_raise_nil_bitop(const char *op) {
   sp_raise_cls("TypeError", sp_sprintf("nil receiver of %s where the answer is used as an Integer (nil %s x is true or false)", op, op));
 }
+SP_NORETURN void sp_raise_nil_setop(const char *op) {
+  sp_raise_cls("TypeError", sp_sprintf("nil receiver of %s where the answer is used as an Array (nil %s x is true or false)", op, op));
+}
 SP_NORETURN void sp_raise_nil_to_int(int of_wording) {
   sp_raise_cls("TypeError", of_wording == 2 ? (sizeof(off_t) == sizeof(long) ? "no implicit conversion from nil to integer"
                                                                               : "no implicit conversion from nil")

@@ -12913,6 +12913,7 @@ static void sp_eqlset_init_cap(sp_EqlSet *s, sp_int est) {
 
 sp_PolyArray *sp_PolyArray_intersect_eql(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
+  if (SP_UNLIKELY(!a)) sp_raise_nil_setop("&");
   if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   if (!a || !a->len || !b->len) return sp_PolyArray_new();
   if (a->len <= SP_ARRAY_SMALL_LEN && b->len <= SP_ARRAY_SMALL_LEN) {
@@ -16994,6 +16995,7 @@ void sp_eqlset_grow(sp_EqlSet *s) {
 
 sp_PolyArray *sp_PolyArray_union_eql(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
+  if (SP_UNLIKELY(!a)) sp_raise_nil_setop("|");
   if (SP_UNLIKELY(!b)) sp_raise_cls("TypeError", "no implicit conversion of nil into Array");
   sp_int na = a ? a->len : 0, nb = b->len;
   if (na + nb <= SP_ARRAY_SMALL_LEN) {

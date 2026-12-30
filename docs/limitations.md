@@ -1118,8 +1118,13 @@ ahead-of-time model:
   an Integer bit operation stays an unboxed Integer, where a boxed type
   wherever the receiver may be nil would box the bit operations of hot
   code (optcarrot's among them). --int-overflow=promote boxes these calls
-  already and answers as CRuby. But bool and Symbol have
-  no spare value at all.
+  already and answers as CRuby. An Array variable that the program writes
+  nil answers `&`, `|` and `^` as CRuby (`@seen |= x` makes a nil `@seen`
+  true); one that is nil without a write of nil (an instance variable no
+  `initialize` sets, a local whose assignment did not run) and a missing
+  element of an Array of Arrays raise TypeError there (`nil receiver of |
+  where the answer is used as an Array`), for the same reason. But bool and
+  Symbol have no spare value at all.
 - **The order of equal elements after a sort is not CRuby's, and need not
   be** -- CRuby does not guarantee it either: its `sort` and `sort_by` are not
   stable, and the order of elements that compare equal is unspecified. Sorts

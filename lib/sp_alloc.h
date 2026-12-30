@@ -875,6 +875,8 @@ static inline sp_float  sp_ofloat_val(sp_ofloat o, const char *op) { if (SP_UNLI
 /* the receiver of & | ^, which NilClass answers true or false: no Integer
    slot holds that, so the nil is a TypeError naming the operator */
 SP_NORETURN SP_COLD void sp_raise_nil_bitop(const char *op);
+/* ...and of | and & where the slot holds an Array */
+SP_NORETURN SP_COLD void sp_raise_nil_setop(const char *op);
 static inline sp_int    sp_oint_bitrecv(sp_oint o, const char *op) { if (SP_UNLIKELY(o.nil)) sp_raise_nil_bitop(op); return o.v; }
 /* a strict Integer ARGUMENT (an index, a count, a width): the conversion TypeError */
 static inline sp_int    sp_oint_arg(sp_oint o)                     { if (SP_UNLIKELY(o.nil)) sp_raise_nil_to_int(0); return o.v; }
