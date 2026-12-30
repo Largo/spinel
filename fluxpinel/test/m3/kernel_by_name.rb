@@ -40,7 +40,7 @@ t { p send(:__callee__) }
 t { p ["1+1", "2+3"].map(&method(:eval)) }
 t { i = 0; send(:loop) { i += 1; break if i > 3 }; p i }
 class Bar
-  define_method(:zz) { send(:eval, "[self.class, y]") }
+  define_method(:zz) { q = 6; send(:eval, "[self.class, q]") }
   alias_method :my_eval, :eval
   def q(s) = my_eval(s)
   def r(s) = (z = 9; my_eval(s))
