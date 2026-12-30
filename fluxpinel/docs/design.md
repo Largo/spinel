@@ -199,7 +199,8 @@ This gives these risks:
   `src/types.c`, `src/sp_xalloc.c` and `src/builtin_names.c` of spinel. When these files use
   more of the analysis, `bop_gen` needs a stand-in for each new symbol
   (`builtin_class_id`, `g_one_string`). The console depends on the internal
-  structs of prism (`src/load.c`). The build of Fluxpinel finds each break.
+  structs of prism (`src/load.c`), and the copy of a tree on the layout of
+  its nodes (`src/tree.c`). The build of Fluxpinel finds each break.
 - **The binary keeps every wrapper.** The table of wrappers names each
   one, so the linker keeps each wrapper and the runtime functions that it
   calls, whatever the kernel uses. Fluxpinel alone is about 6 MB.
@@ -819,13 +820,12 @@ work that each call does again on each run:
 The walker has these measures against the costs. Measures 4 and 5 are
 on hold ([side-table.md](side-table.md), section 4):
 
-1. **A side table of the nodes.** Each prism node has one record
-   (`FxSide`) in a side table, and `fx_side` finds it by the node id. The
-   parses number their nodes with one count, so a node id is unique in
-   the process. A record keeps what the walker resolves once, such as
-   the cache fields of the measures below. The prism tree stays as it
-   is. [side-table.md](side-table.md) describes the table and its
-   records.
+1. **A record for a node.** The walker runs a copy of the prism tree, and
+   the copy has room for a record (`FxSide`) right before each node of a
+   kind that keeps one. A record keeps what the walker resolves once, such
+   as the cache fields of the measures below. The structs of the nodes are
+   those of prism. [side-table.md](side-table.md) describes the copy and
+   the records.
 2. **Symbols, no strings.** The walker interns each name once. A
    lookup compares Symbols and does no `strcmp` and no `sp_sym_intern`.
    Builtin dispatch after `fx_fast_call` compares the name as a C
@@ -935,6 +935,7 @@ builds in two stages.
 | `responds.inc` | `pregen/` | `pregen/` |
 | `prelude.inc` | `pregen/` | `pregen/` |
 | `stage_names.inc` | `pregen/` | `pregen/` |
+| `tree.inc` | `pregen/` | `pregen/` |
 | the engine flags (`RUBY_VERSION` and its kin) | `pregen/` | `pregen/` |
 | `off.flags` | `pregen/` | `tools/bop_report.rb` |
 | `native.flags` | not used (`FFI=0`) | `tools/native_link.rb` |
@@ -942,7 +943,7 @@ builds in two stages.
 
 - **`make pregen`** writes `pregen/` from a build with CRuby. Only a
   CRuby makes `responds.inc`: the table holds the methods of its builtin
-  classes. `prelude.inc` and the engine flags are the same on each
+  classes. `prelude.inc`, `tree.inc` and the engine flags are the same on each
   machine. Git does not track `pregen/`; the source archive carries it.
 - **`off.flags` of the first stage** is the list of the machine that ran
   `make pregen`. The second stage makes the list again with the compiler
@@ -1033,7 +1034,7 @@ The build kit is the set of files that such a build needs.
 | The runtime of spinel | the headers of `lib`, the runtime archive of the interpreter and the one of a program with no thread, the headers of prism |
 | The source of Fluxpinel | `src/*.c` and `src/*.h`, `kernel/fluxpinel.rb` |
 | The tools | `tools/entry_gen.rb`, `tools/ivar_gen.rb`, `tools/c_box.rb`, `tools/embed_gen.rb` |
-| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `stage_names.inc`, `gem_dirs.h`, `libprism.a` |
+| The generated files | `bop_gen_out.c`, `off.flags`, `native.flags`, `prelude.inc`, `responds.inc`, `stage_names.inc`, `tree.inc`, `gem_dirs.h`, `libprism.a` |
 
 - **`kit.conf` names each part.** The Makefile writes the file: a line
   `name=value` for each path, and for the flags of the compile and of the
@@ -2074,7 +2075,10 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   singleton class. An entry of a singleton class reads the singleton
   method table of its class (`fx_entry_table`). The lookup of a class
   method (`fx_find_smethod`) goes along the entries up to the last
-  singleton class. A builtin method of Class or Module comes next, then
+  singleton class. Most classes are never asked for their singleton
+  class, and a lookup does not make it: `fx_class_walk` reads the
+  singleton method table of the class itself, then goes on to the
+  superclass. A builtin method of Class or Module comes next, then
   a method that the program gives to Class, Module or Object. A `super`
   in a class method goes along all the entries, and stops at Class or
   Module when the builtin class has the method.
@@ -2170,7 +2174,9 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   method, which can be in the table of another class than its owner). A
   clone has copies of the methods and constants, with scopes of its own. A
   def of another class or object in the body of `class << obj` reads its
-  constants there, so it keeps the class (`fx_scope_keep`). The ivars of an
+  constants there, so it keeps the class (`fx_scope_keep`). The singleton
+  class of such a class pins it, so a lookup of a class method makes none
+  (`fx_class_walk`): a server extends objects at each request. The ivars of an
   exception are in the same table. The runtime does not see the singleton class:
   `p obj` prints as the class does. The singleton class of a class M
   (`M.singleton_class`, `fx_meta_of`) is a marker class: a definition

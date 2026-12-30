@@ -286,9 +286,9 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
     /* a Struct or Data: `S`, the class, and the name and value of each member */
     sp_mar_b(b, 'S');
     sp_mar_sym(b, c->name);
-    sp_mar_long(b, rk->nmembers);
-    for (int i = 0; i < rk->nmembers; i++) {
-      sp_mar_sym(b, sp_sym_to_s(rk->members[i]));
+    sp_mar_long(b, rk->x->nmembers);
+    for (int i = 0; i < rk->x->nmembers; i++) {
+      sp_mar_sym(b, sp_sym_to_s(rk->x->members[i]));
       sp_mar_w(b, fx_rec_get(self, rk, i));
     }
     return 1;
@@ -406,13 +406,13 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
   const FxClass *rk = fx_is_fx_object(into) ? fx_record_of(fx_class_of(into)) : NULL;
   if (rk) {
     /* the members of a Struct or Data, in order and by name */
-    if (a->len / 2 != rk->nmembers)
+    if (a->len / 2 != rk->x->nmembers)
       sp_raise_cls("TypeError", sp_sprintf("struct %s not compatible (struct size differs)", fx_class_of(into)->name));
-    for (int i = 0; i < rk->nmembers; i++) {
+    for (int i = 0; i < rk->x->nmembers; i++) {
       sp_sym got = (sp_sym)a->data[2 * i].v.i;
-      if (got != rk->members[i])
+      if (got != rk->x->members[i])
         sp_raise_cls("TypeError", sp_sprintf("struct %s not compatible (:%s for :%s)", fx_class_of(into)->name,
-                                             sp_sym_to_s(got), sp_sym_to_s(rk->members[i])));
+                                             sp_sym_to_s(got), sp_sym_to_s(rk->x->members[i])));
       fx_rec_set(into, rk, i, a->data[2 * i + 1]);
     }
     if (rk->record == FX_REC_DATA) sp_gc_freeze(into.v.p);

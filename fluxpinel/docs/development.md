@@ -177,7 +177,7 @@ such a call, before it changes anything. `test/m3/bt_fast_calls.rb` and
 16th run, and a `while` loop at its first. A node that has no instruction
 runs in the tree walker from inside the bytecode (`BC_EVAL`), so a new
 kind of node works without one. An instruction must keep what the walker
-does: the order of evaluation, the caches of the node in the side table,
+does: the order of evaluation, the caches in the record of the node,
 and the test of `L.ctl` after anything that can run program code
 (`RELOAD`), as a Proc can move the locals.
 
@@ -229,7 +229,8 @@ collector, whenever C code runs.
   Ruby methods.
 - `-DFX_JIT_FAR` puts the machine code far from the program, where an address
   takes a register (`M_FAR`). Try it after a change of what holds a value in
-  that register.
+  that register. The usual place is before the program: behind it the heap of
+  malloc grows, and a map in its way makes a malloc fail (`jm_open`).
 
 ### A read of the text of a source
 

@@ -154,16 +154,16 @@ static FX_TP_COLD sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const 
    is the self of the statement that runs, for the raise event. */
 static FX_TP_COLD sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t from) {
   SP_GC_SAVE();
-  static const pm_node_t *around;
-  static const FxFrame *around_f;
-  const pm_node_t *outer = around;
-  const FxFrame *outer_f = around_f;
+  /* the statement around it, by its place: after a raise its node can be gone (fx_defs_rest) */
+  typedef struct { const FxFrame *f; pm_location_t loc; const uint8_t *place; } FxAround;
+  static FxAround around;
+  const FxAround outer = around;
   sp_RbVal self = L.tp_self, v = sp_box_nil();
   SP_GC_ROOT_RBVAL(self);
   const FxFrameStack *self_fs = L.tp_fs;
   int last = 0;
-  if (outer_f == f && outer && outer->location.start <= s->base.location.start && s->base.location.end <= outer->location.end)
-    last = fx_line(outer);
+  if (outer.f == f && outer.loc.start <= s->base.location.start && s->base.location.end <= outer.loc.end)
+    last = fx_line_at(outer.place);
   const int own = fx_library_code((const pm_node_t *)s);
   for (size_t i = from; i < s->body.size; i++) {
     const pm_node_t *n = s->body.nodes[i];
@@ -178,13 +178,11 @@ static FX_TP_COLD sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s
       }
       last = line;
     }
-    around = n;
-    around_f = f;
+    around = (FxAround){ f, n->location, fx_line_place(n) };
     v = fx_eval(f, n);
     if (L.ctl != FX_CTL_NONE) break;
   }
   around = outer;
-  around_f = outer_f;
   L.tp_self = self;
   L.tp_fs = self_fs;
   return v;
@@ -216,7 +214,7 @@ static int fx_tp_builtin_call(const pm_node_t *n, sp_RbVal self, sp_sym sym) {
   const FxMethod *m = k ? fx_find_smethod(k, sym) : fx_find_method(fx_lookup_class(self), sym);
   if (!strcmp(k ? k->name : fx_class_of(self)->name, "TracePoint")) return 0;
   if (!m) return 1;   /* a miss gives no event: __fire__ finds no method */
-  return m->kind != FX_M_PROC && (m->kind != FX_M_DEF || fx_library_code((const pm_node_t *)m->def));
+  return m->kind != FX_M_PROC && (m->kind != FX_M_DEF || fx_library_def(m->def));
 }
 
 static FX_TP_COLD sp_RbVal fx_tp_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,
