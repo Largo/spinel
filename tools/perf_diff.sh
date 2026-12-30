@@ -56,7 +56,7 @@ REFSP=${REF_SPINEL:-}
 if [ -z "$REFSP" ]; then
   # the path is the last line gate_costs.sh prints when asked for the
   # reference alone; what it says on the way goes to the reader
-  out=$(GATE_COST_REF_ONLY=1 GATE_COST_JOBS=$JOBS GATE_COST_COPT=${PERF_DIFF_COPT:-} tools/gate_costs.sh "$SHA") || { [ -z "$out" ] || echo "$out" >&2; exit 2; }
+  out=$(env GATE_COST_REF_ONLY=1 GATE_COST_JOBS="$JOBS" ${PERF_DIFF_COPT+"GATE_COST_COPT=$PERF_DIFF_COPT"} tools/gate_costs.sh "$SHA") || { [ -z "$out" ] || echo "$out" >&2; exit 2; }
   REFSP=$(printf '%s\n' "$out" | tail -n 1)
 fi
 [ -x "$REFSP" ] || { echo "perf-diff: no reference compiler at ${REFSP:-build/costref/$SHA}" >&2; exit 2; }

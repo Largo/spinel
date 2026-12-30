@@ -44,16 +44,16 @@ REFT=$ROOT/build/costref/$SHA
 mkdir -p "$ROOT/build/costref"
 exec 8>"$REFT.lock"
 perl -MFcntl=:flock -e 'open(my $fh, ">&=", 8) or die; flock($fh, LOCK_EX) or die' || exit 2
-# GATE_COST_COPT: the COPT the reference has to be built with, kept in its
-# .done. The C these reports read does not depend on it, so they take the
+# GATE_COST_COPT: the COPT the reference has to be built with (an empty one is
+# one too), kept in its .done. The C these reports read does not depend on it, so they take the
 # reference as it is; the instructions tools/perf_diff.sh counts do.
 COPT_WANT=${GATE_COST_COPT:-}
 if [ ! -x "$REFT/bin/spinel" ] || [ ! -f "$REFT/.done" ] ||
-   { [ -n "$COPT_WANT" ] && [ "$(cat "$REFT/.done")" != "$COPT_WANT" ]; }; then
+   { [ -n "${GATE_COST_COPT+set}" ] && [ "$(cat "$REFT/.done")" != "$COPT_WANT" ]; }; then
   git worktree remove --force "$REFT" > /dev/null 2>&1; rm -rf "$REFT"
   git worktree add --detach "$REFT" "$SHA" > /dev/null 2>&1 || { echo "gate-costs: cannot check out ${SHA:0:9}" >&2; exit 2; }
   [ -d "$ROOT/vendor" ] && [ ! -d "$REFT/vendor" ] && cp -rL "$ROOT/vendor" "$REFT/vendor"
-  ( cd "$REFT" && make -j"$JOBS" -s all ${COPT_WANT:+"COPT=$COPT_WANT"} > "$REFT.build.log" 2>&1 ) || { echo "gate-costs: reference build failed (see $REFT.build.log)" >&2; exit 2; }
+  ( cd "$REFT" && make -j"$JOBS" -s all ${GATE_COST_COPT+"COPT=$COPT_WANT"} > "$REFT.build.log" 2>&1 ) || { echo "gate-costs: reference build failed (see $REFT.build.log)" >&2; exit 2; }
   printf '%s\n' "$COPT_WANT" > "$REFT/.done"
   # keep the three newest references
   ls -dt "$ROOT"/build/costref/*/ 2>/dev/null | tail -n +4 | while read -r d; do

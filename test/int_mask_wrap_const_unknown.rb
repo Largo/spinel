@@ -38,7 +38,8 @@ check("a computed constant") { computed(7) }
 check("a negative constant") { negative(7) }
 check("a constant past the word") { wide(7) }
 check("a constant written in two places") { either(7) }
-check("a constant of each class") { A.new.low(7) + B.new.low(7) }
+check("a constant of one class") { A.new.low(7) }
+check("a constant of another class") { B.new.low(7) }
 check("a parameter") { param(7, 0xff) }
 check("a local") { local(7) }
 check("% 2**48 - 1") { not_a_power(7) }
