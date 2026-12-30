@@ -7041,6 +7041,9 @@ static sp_RbVal fx_begin(FxFrame *f, const pm_begin_node_t *b) {
   SP_GC_ROOT_RBVAL(v);
   const int depth = fx_fs()->depth;
   FxCaught c = { NULL, NULL, NULL };
+  /* (an object raised with no message, of raise C or a killed Fiber, has none to read later, so c keeps the text of
+     the raise, which the landing roots in its own scope only) */
+  SP_GC_ROOT_STR(c.msg);
   sp_Exception *exc = NULL;
   SP_GC_ROOT(exc);
   FX_TRY_PUSH();
