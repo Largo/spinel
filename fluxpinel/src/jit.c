@@ -59,9 +59,9 @@ typedef struct {
 typedef struct {
   int tag, cls;
   int sub;             /* the class id of an instance of a subclass of String, Array or Hash, or 0 */
-  int32_t sub_at;      /* where the object has it */
+  int32_t sub_at;      /* where the object has it, or 0 for a class whose values have none */
   int single;          /* values of the kind have singleton classes, so each is asked */
-  const void *scan;    /* what tells such an instance from a value of the class itself, or NULL */
+  const void *scan;    /* what tells such an instance from a value of the class itself */
   FxClass *k;
 } JRecv;
 
@@ -1529,10 +1529,12 @@ static int j_recv(sp_RbVal r, JRecv *w) {
     case SP_BUILTIN_REGEX: case SP_BUILTIN_PROC: case SP_BUILTIN_FIBER: break;
     default: return 0;
     }
-    if (w->sub_at) w->scan = (const void *)((const sp_gc_hdr *)r.v.p - 1)->scan;
-    const FxSubTail *t = fx_bsub_tail(r);
-    if (t) w->sub = (int)t->inst_id;
-    w->sub_at += OFF(FxSubTail, inst_id);
+    if (w->sub_at) {
+      const FxSubTail *t = fx_bsub_tail(r);
+      if (t) w->sub = (int)t->inst_id;
+      w->scan = (const void *)((const sp_gc_hdr *)r.v.p - 1)->scan;
+      w->sub_at += OFF(FxSubTail, inst_id);
+    }
     w->k = fx_class_of(r);
   }
   if (!w->k) return 0;
@@ -1558,7 +1560,7 @@ static void j_guard(const JRecv *w, int b, int32_t d, int op, int t) {
   if (w->tag != SP_TAG_OBJ && w->tag != SP_TAG_CLASS) return;
   m_cmpm32i(b, d + 4, w->cls);
   j_not(CC_NE);
-  if (w->scan) {
+  if (w->sub_at) {
     m_ld(M_S1, b, d + 8);
     m_test(M_S1, M_S1);
     j_not(CC_EQ);
