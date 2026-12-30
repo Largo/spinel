@@ -798,8 +798,8 @@ TyKind repr_opt_kind(const Compiler *c, int node) {
   return r.kind == RK_OPT ? r.as_ty : TY_UNKNOWN;
 }
 
-/* A Symbol or a boolean is an integer in C, so a C slot of an Integer's or a Float's takes one as it is and
-   holds its number. No typed Array of numbers holds it: the store is the checked one, which raises. */
+/* A Symbol or a boolean is an integer in C, so the C slot of an Integer or a Float takes one as it is and
+   holds its number. No typed Array or Hash of numbers holds it: the store is the checked one, which raises. */
 int repr_elem_foreign_scalar(TyKind elem, TyKind value) {
   return ty_is_int_or_float(elem) && (value == TY_SYMBOL || value == TY_BOOL);
 }
@@ -1663,6 +1663,8 @@ int repr_values_fit(Compiler *c, Repr source, Repr dest) {
   int fc = repr_store_class(c, from), tc = repr_store_class(c, to);
   if (from == TY_NIL) return 0;   /* see store_nil_fits */
   if (fc == SC_NONE) return 0;
+  /* (a Symbol's number is no Integer, nor an Integer a Symbol) */
+  if (from == TY_SYMBOL || to == TY_SYMBOL) return 0;
   if (fc == SC_ARITH && tc == SC_ARITH) return from != TY_FLOAT || to == TY_FLOAT;
   if (ty_is_object(from) && ty_is_object(to) && fc == SC_PTR && tc == SC_PTR)
     return is_descendant(c, ty_object_class(from), ty_object_class(to));

@@ -1,0 +1,9 @@
+:q
+{"b" => 1.5, "a" => :q}
+cannot store Symbol as a value of a hash Spinel typed with Integer values (the hash was not widened for this store)
+{1 => 1, zz: 1}
+cannot store TrueClass as a value of a hash Spinel typed with Integer values (the hash was not widened for this store)
+cannot store Symbol into an Array[Integer]: a typed array holds one kind of element
+-1
+false
+0

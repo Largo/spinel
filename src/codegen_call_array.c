@@ -2840,6 +2840,9 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (typed_elem_is_handle(rt)) emit_typed_elem_hold(c, argv[1], rt, tvn, b);
         else if (g_promote_mode && hvt == TY_INT && decl_type == TY_BIGINT)
           buf_printf(b, "sp_poly_hval_i(sp_box_bigint(%s))", tvn);
+        else if (!is_poly_hash && repr_elem_foreign_scalar(hvt, decl_type)) {
+          buf_printf(b, "sp_poly_hval_%c(", hvt == TY_INT ? 'i' : 'f'); emit_boxed_text(c, decl_type, tvn, b); buf_puts(b, ")");
+        }
         else if (!is_poly_hash) emit_coerce_text(c, argv[1], decl_type, hvt, CO_HOLD, tvn, "a Hash element store", b);
         else buf_printf(b, "_t%d", tv);
         /* For poly-hash receivers the expression returns the boxed value

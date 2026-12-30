@@ -25790,6 +25790,9 @@ static void emit_hash_store_val(Compiler *c, int val, TyKind rt, Buf *b) {
     buf_puts(b, "sp_poly_hval_i("); emit_boxed(c, val, b); buf_puts(b, ")");
   }
   else if (vboxed && hvt == TY_FLOAT) { buf_puts(b, "sp_poly_hval_f("); emit_expr(c, val, b); buf_puts(b, ")"); }
+  else if (repr_elem_foreign_scalar(hvt, repr_as_ty(c, val))) {
+    buf_printf(b, "sp_poly_hval_%c(", hvt == TY_INT ? 'i' : 'f'); emit_boxed(c, val, b); buf_puts(b, ")");
+  }
   else emit_coerce(c, val, hvt, CO_HOLD, "a Hash element store", b);
 }
 
