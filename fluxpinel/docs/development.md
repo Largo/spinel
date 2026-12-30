@@ -170,6 +170,17 @@ and the test of `L.ctl` after anything that can run program code
 - `FX_BC_STAT=1` prints at the end how many bodies were translated, and
   which kinds of nodes ran most often through `BC_EVAL`.
 
+### A read of the text of a source
+
+A build with `-DFX_TEXT_GUARD` packs the text of each source right after its
+parse, and takes the access to its pages away (`src/text.c`). A read of the
+bytes with no `fx_text_need` before it then crashes. Run `make regress` with it
+after a change of what reads the text:
+
+```sh
+touch src/main.c && make CC="cc -DFX_TEXT_GUARD" build/fluxpinel
+```
+
 ### What holds the memory of a run
 
 A build with `-DFX_CENSUS` writes the objects of the collector at the end

@@ -2876,16 +2876,18 @@ static sp_RbVal fx_curry(sp_RbVal r, int argc, sp_RbVal *argv) {
 }
 
 /* The lines of the source that holds the node n, each with its newline:
-   the file, or the String of the eval. */
+   the file, or the String of the eval. A line of a file that no code can
+   run again is empty (fx_text_keep). */
 static sp_RbVal fx_script_lines(const pm_node_t *n) {
   const FxSource *s = fx_source_of(n);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  for (const uint8_t *p = s->start; p < s->end;) {
-    const uint8_t *nl = memchr(p, '\n', (size_t)(s->end - p));
-    const uint8_t *q = nl ? nl + 1 : s->end;
-    sp_PolyArray_push(a, fx_new_string(p, (size_t)(q - p)));
-    p = q;
+  fx_text_need(s);
+  size_t from = 0, to;
+  for (size_t i = 0; (to = fx_line_end(s, &i, from)) > from; from = to) {
+    const uint8_t *p = s->start + from;
+    const int gone = s->cut && !*p;
+    sp_PolyArray_push(a, gone ? fx_new_string((const uint8_t *)"\n", 1) : fx_new_string(p, to - from));
   }
   return sp_box_poly_array(a);
 }
