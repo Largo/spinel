@@ -245,10 +245,10 @@ static sp_RbVal fx_y2(const FxBlock *b, sp_RbVal v, sp_RbVal w) {
 static sp_RbVal fx_pair(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
-  sp_PolyArray *p = sp_PolyArray_new();
-  SP_GC_ROOT(p);
-  sp_PolyArray_push(p, a);
-  sp_PolyArray_push(p, b);
+  sp_PolyArray *p = sp_PolyArray_new_fit(2);
+  p->data[0] = a;
+  p->data[1] = b;
+  p->len = 2;
   return sp_box_poly_array(p);
 }
 
@@ -912,7 +912,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (k = fx_collector_kind(name))) {
-    acc = sp_PolyArray_new();
+    /* (map answers as many as the receiver has, unless the block changes it) */
+    acc = k == 1 && s.hash ? sp_PolyArray_new_fit(s.hash->len)
+        : k == 1 && fx_is_array(s.src) ? sp_PolyArray_new_fit(sp_poly_length(s.src)) : sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
       y = fx_ly1(&lp, blk, v);
       FX_STOP();
@@ -3037,16 +3039,18 @@ static sp_RbVal fx_curry(sp_RbVal r, int argc, sp_RbVal *argv) {
 }
 
 /* The lines of the source that holds the node n, each with its newline:
-   the file, or the String of the eval. */
+   the file, or the String of the eval. A line of a file that no code can
+   run again is empty (fx_text_keep). */
 static sp_RbVal fx_script_lines(const pm_node_t *n) {
   const FxSource *s = fx_source_of(n);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  for (const uint8_t *p = s->start; p < s->end;) {
-    const uint8_t *nl = memchr(p, '\n', (size_t)(s->end - p));
-    const uint8_t *q = nl ? nl + 1 : s->end;
-    sp_PolyArray_push(a, fx_new_string(p, (size_t)(q - p)));
-    p = q;
+  fx_text_need(s);
+  size_t from = 0, to;
+  for (size_t i = 0; (to = fx_line_end(s, &i, from)) > from; from = to) {
+    const uint8_t *p = s->start + from;
+    const int gone = s->cut && !*p;
+    sp_PolyArray_push(a, gone ? fx_new_string((const uint8_t *)"\n", 1) : fx_new_string(p, to - from));
   }
   return sp_box_poly_array(a);
 }
@@ -3177,7 +3181,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     /* the entry that has m now: a prepend after this does not move the
        super of the Method */
     const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
-    const FxEntry *e = (rk ? fx_meta_of((FxClass *)rk) : fx_lookup_class(r))->chain;
+    const FxEntry *e = (rk ? fx_meta_find(rk) : fx_lookup_class(r))->chain;
     while (e && (e->bare || fx_table_get(fx_entry_table(e), s) != m)) e = fx_entry_up(e);
     ((FxMethodValue *)out->v.p)->at = e;
   }
@@ -3282,7 +3286,7 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
     for (int i = 0; module[i]; i++)
       if (!strcmp(mn, module[i])) return fx_builtin("Module");
   }
-  const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk) : NULL) : fx_lookup_class(mv->recv);
+  const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_find(rk) : NULL) : fx_lookup_class(mv->recv);
   if (start) {
     const FxClass *own = fx_builtin_method_owner(start, mv->name, rk != NULL);
     if (own) return own;
@@ -3304,7 +3308,7 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
 static sp_RbVal fx_method_value_super(const FxMethodValue *mv) {
   const FxClass *owner = fx_method_value_owner(mv);
   const FxClass *rk = !mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
-  const FxClass *c = mv->bm.unbound ? (mv->klass ? mv->klass : owner) : rk ? fx_meta_of((FxClass *)rk) : fx_lookup_class(mv->recv);
+  const FxClass *c = mv->bm.unbound ? (mv->klass ? mv->klass : owner) : rk ? fx_meta_find(rk) : fx_lookup_class(mv->recv);
   const FxEntry *found = NULL;
   const FxMethod *s = mv->m ? fx_find_super(c, mv->m, mv->at, fx_methods_gen, &found) : NULL;
   if (s) {

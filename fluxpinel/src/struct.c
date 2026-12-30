@@ -73,10 +73,10 @@ static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self);
    are 0, 1, 2 and so on; NULL when that is not so. */
 static inline sp_RbVal *fx_rec_cell(sp_RbVal o, const FxClass *rk, int i) {
   if (!fx_is_fx_object(o)) return NULL;
-  const sp_PolyArray *iv = ((const FxObject *)o.v.p)->iv;
   const FxClass *k = fx_class_by_id(o.cls_id);
-  if (!iv || i >= iv->len || i >= k->nivars || k->ivars[i] != rk->members[i] || k->native || fx_ivar_gone(iv->data[i])) return NULL;
-  return &iv->data[i];
+  if (i >= k->nivars || k->ivars[i] != rk->members[i] || k->native) return NULL;
+  sp_RbVal *cell = fx_iv_ref((const FxObject *)o.v.p, (uint32_t)i);
+  return cell && !fx_ivar_gone(*cell) ? cell : NULL;
 }
 
 static sp_RbVal fx_rec_get(sp_RbVal o, const FxClass *rk, int i) {
@@ -89,8 +89,10 @@ static sp_RbVal fx_rec_get(sp_RbVal o, const FxClass *rk, int i) {
 }
 
 static void fx_rec_set(sp_RbVal o, const FxClass *rk, int i, sp_RbVal v) {
-  if (fx_rec_cell(o, rk, i) && !sp_gc_is_frozen(o.v.p)) {
-    sp_PolyArray_set(((FxObject *)o.v.p)->iv, i, v);
+  sp_RbVal *cell = fx_rec_cell(o, rk, i);
+  if (cell && !sp_gc_is_frozen(o.v.p)) {
+    sp_gc_wb(o.v.p);
+    *cell = v;
     return;
   }
 #ifdef FX_EXT_RECORD
@@ -204,11 +206,10 @@ static sp_RbVal fx_record_fill(FxClass *k, const FxClass *rk, int argc, const sp
   const sp_RbVal obj = fx_new_object(k);
   SP_GC_ROOT_RBVAL(obj);
   const int n = rk->nmembers;
-  if (n && k->nivars >= n && !k->native && !memcmp(k->ivars, rk->members, sizeof *rk->members * (size_t)n)) {
-    sp_PolyArray *iv = sp_PolyArray_new();
-    sp_gc_wb(obj.v.p);
-    ((FxObject *)obj.v.p)->iv = iv;
-    for (int i = 0; i < n; i++) sp_PolyArray_push(iv, i < argc ? argv[i] : sp_box_nil());
+  FxObject *o = (FxObject *)obj.v.p;
+  if (n && k->nivars >= n && !k->native && n <= o->cap && !memcmp(k->ivars, rk->members, sizeof *rk->members * (size_t)n)) {
+    for (int i = 0; i < n; i++) fx_iv(o)[i] = i < argc ? argv[i] : sp_box_nil();
+    o->len = (uint32_t)n;
   } else {
     for (int i = 0; i < n; i++) fx_rec_set(obj, rk, i, i < argc ? argv[i] : sp_box_nil());
   }

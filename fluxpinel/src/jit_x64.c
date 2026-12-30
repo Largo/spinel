@@ -126,6 +126,11 @@ static void m_cmpa(int r, const void *a) { m_ra(0, 1, 0x3b, r, a, 0); }
 static void m_cmpa32(int r, const void *a) { m_ra(0, 0, 0x3b, r, a, 0); }
 static void m_test(int a, int b) { m_rr(0, 1, 0x85, b, a); }
 static void m_test32(int a, int b) { m_rr(0, 0, 0x85, b, a); }
+static void m_cmpm16i(int b, int32_t d, int v) {   /* v is below 65536 */
+  m_rm(0x66, 0, 0x81, 7, b, d);
+  m_1(v);
+  m_1(v >> 8);
+}
 static void m_testm32i(int b, int32_t d, uint32_t v) { m_rm(0, 0, 0xf7, 0, b, d); m_4(v); }
 static void m_mul(int d, int s) { m_rr(0, 1, 0x0faf, d, s); }
 static void m_muli(int d, int s, int32_t v) { m_rr(0, 1, 0x69, d, s); m_4(v); }

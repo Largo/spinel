@@ -222,8 +222,8 @@ static int fx_d_ivar_get(const FxDirectCall *c, sp_RbVal *out) {
   }
   sp_sym name;
   const int slot = fx_d_ivar_slot(c, &name);
-  const sp_PolyArray *iv = ((FxObject *)c->r.v.p)->iv;
-  *out = slot < 0 || !iv || slot >= iv->len || fx_ivar_gone(iv->data[slot]) ? sp_box_nil() : iv->data[slot];
+  const sp_RbVal *p = slot >= 0 ? fx_iv_ref((const FxObject *)c->r.v.p, (uint32_t)slot) : NULL;
+  *out = !p || fx_ivar_gone(*p) ? sp_box_nil() : *p;
   return 1;
 }
 
@@ -235,8 +235,8 @@ static int fx_d_ivar_defined(const FxDirectCall *c, sp_RbVal *out) {
   }
   sp_sym name;
   const int slot = fx_d_ivar_slot(c, &name);
-  const sp_PolyArray *iv = ((FxObject *)c->r.v.p)->iv;
-  *out = sp_box_bool(slot >= 0 && iv && slot < iv->len && !fx_ivar_gone(iv->data[slot]));
+  const sp_RbVal *p = slot >= 0 ? fx_iv_ref((const FxObject *)c->r.v.p, (uint32_t)slot) : NULL;
+  *out = sp_box_bool(p && !fx_ivar_gone(*p));
   return 1;
 }
 
@@ -248,8 +248,10 @@ static int fx_d_ivar_set(const FxDirectCall *c, sp_RbVal *out) {
     sp_sym name;
     const int slot = fx_d_ivar_slot(c, &name);
     FxObject *o = (FxObject *)c->r.v.p;
-    if (slot >= 0 && !sp_gc_is_frozen(o) && o->iv && slot < o->iv->len && !fx_ivar_gone(o->iv->data[slot])) {
-      sp_PolyArray_set(o->iv, slot, c->argv[1]);
+    sp_RbVal *p = slot >= 0 ? fx_iv_ref(o, (uint32_t)slot) : NULL;
+    if (p && !sp_gc_is_frozen(o) && !fx_ivar_gone(*p)) {
+      sp_gc_wb(o);
+      *p = c->argv[1];
     } else {
       FX_D_ENTER(c);
       fx_ivar_set(c->r, name, c->argv[1]);

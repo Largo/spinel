@@ -193,6 +193,7 @@ static void jw_close(void) {
 
 /* The bits of a GC header that the write barrier and a store look at, in the word that has them. */
 static uint32_t jh_old, jh_dirty, jh_frozen;
+static uint32_t jh_lambda;   /* FxBlock.lambda in the word after depth */
 static int32_t jh_off;
 static void jh_init(void) {
   sp_gc_hdr h;
@@ -203,6 +204,10 @@ static void jh_init(void) {
   BITS(h.dirty = 1, jh_dirty);
   BITS(h.frozen = 1, jh_frozen);
 #undef BITS
+  FxBlock b;
+  memset(&b, 0, sizeof b);
+  b.lambda = 1;
+  memcpy(&jh_lambda, (const char *)&b + offsetof(FxBlock, depth) + 4, 4);
 }
 
 static int js(int op) {
@@ -1054,7 +1059,7 @@ static int ji_setup(const FxInsn *in) {
   if (j_heap(in->b)) {   /* (the locals on the heap need the write barrier) */
     m_cmpmi(M_S0, OFF(FxFrame, env), 0);
     j_any(CC_NE);
-    m_cmpm32i(M_S0, OFF(FxFrame, heap), 0);
+    m_testm32i(M_S0, OFF(FxFrame, heap), 0xff);
     j_any(CC_NE);
   }
   m_ld(M_S0, M_S0, OFF(FxFrame, locals));
@@ -1077,19 +1082,17 @@ static int j_self(void) {
   return 1;
 }
 
-/* The slot i of the instance variables of the object at obj: M_S0 gets the address of the slots. The object has
-   the slot, or the instruction goes on for any type. */
-static void j_ivars(int obj, int i) {
-  m_ld(M_S0, obj, OFF(FxObject, iv));
-  m_test(M_S0, M_S0);
-  j_any(CC_EQ);
-  m_cmpmi(M_S0, OFF(sp_PolyArray, len), i);
-  j_any(CC_LE);
+/* The slot i of the instance variables of the object at M_S0, at j_iv(i) from it. It lies in the object itself, or the
+   instruction goes on for any type. */
+static void j_ivars(int i) {
+  m_cmpm16i(M_S0, OFF(FxObject, cap), i);
+  j_any(CC_BE);
 }
+static int32_t j_iv(int i) { return (int32_t)(sizeof(FxObject) + sizeof(sp_RbVal) * (size_t)i); }
 /* The value that it has now, or NULL. */
 static const sp_RbVal *j_ivar_now(sp_RbVal v, int i) {
   const FxObject *o = (const FxObject *)v.v.p;
-  return i >= 0 && o->iv && i < o->iv->len ? &o->iv->data[i] : NULL;
+  return i >= 0 && i < o->cap ? fx_iv(o) + i : NULL;
 }
 
 static int ji_ivget(const FxInsn *in) {
@@ -1098,9 +1101,8 @@ static int ji_ivget(const FxInsn *in) {
   const sp_RbVal *now = j_ivar_now(J.f->self, i);
   if (!now || J.chain == JC_ANY) return j_helper(jh_ivget, in, NULL, in->a, J_NO_ENV);
   m_ld(M_S0, M_F, OFF(FxFrame, self) + 8);
-  j_ivars(M_S0, i);
-  m_ld(M_S0, M_S0, OFF(sp_PolyArray, data));
-  j_load(M_S0, i * (int32_t)sizeof(sp_RbVal), in->a, now, 1);
+  j_ivars(i);
+  j_load(M_S0, j_iv(i), in->a, now, 1);
   return J.pc + 1;
 }
 
@@ -1116,24 +1118,35 @@ static void j_array_wb(int r) {
   m_patch(at, mc);
 }
 
-/* The value of op goes to the slot i of the instance variables of the object at M_S0. */
-static void j_ivar_put(int i, int op) {
+/* The value of op goes to the slot i of the instance variables of the object at M_S0. now: the value there now. An
+   object that has none there gets it as its last one (fx_ivar_set_c), when the object of now has none too. */
+static void j_ivar_put(int i, int op, const sp_RbVal *now) {
   m_testm32i(M_S0, jh_off, jh_frozen);
   j_any(CC_NE);
-  j_ivars(M_S0, i);
-  m_ld(M_S2, M_S0, OFF(sp_PolyArray, data));
-  m_cmpm32i(M_S2, i * (int32_t)sizeof(sp_RbVal) + 4, FX_IVAR_GONE);
-  j_any(CC_EQ);
+  j_ivars(i);
+  m_cmpm32i(M_S0, j_iv(i) + 4, FX_IVAR_GONE);
+  if (fx_ivar_gone(*now)) {
+    uint8_t *has = m_jcc(CC_NE);
+    m_cmpm32i(M_S0, OFF(FxObject, len), i);
+    j_any(CC_A);
+    m_cmpm16i(M_S0, OFF(FxObject, more), 0);
+    j_any(CC_NE);
+    m_sti32(M_S0, OFF(FxObject, len), (uint32_t)i + 1);
+    m_patch(has, mc);
+  } else {
+    j_any(CC_EQ);
+  }
   if (j_heap(op)) j_array_wb(M_S0);
-  j_store(M_S2, i * (int32_t)sizeof(sp_RbVal), op);
+  j_store(M_S0, j_iv(i), op);
 }
 
 static int ji_ivset(const FxInsn *in) {
   if (!j_self()) return j_helper(jh_ivset, in, J.k, -1, 0);
   const int i = fx_ivar_slot(fx_class_by_id(J.f->self.cls_id), fx_sym(in->name), 0);
-  if (!j_ivar_now(J.f->self, i) || J.chain == JC_ANY) return j_helper(jh_ivset, in, J.k, -1, 0);
+  const sp_RbVal *now = j_ivar_now(J.f->self, i);
+  if (!now || J.chain == JC_ANY) return j_helper(jh_ivset, in, J.k, -1, 0);
   m_ld(M_S0, M_F, OFF(FxFrame, self) + 8);
-  j_ivar_put(i, in->b);
+  j_ivar_put(i, in->b, now);
   return J.pc + 1;
 }
 
@@ -1723,7 +1736,7 @@ static int j_made(int t, sp_sym sym) {
 
 /* Whether a value of the kind w is a k, as fx_is_a answers it. */
 static int j_is_a(const JRecv *w, const FxClass *k) {
-  const FxClass *of = w->tag == SP_TAG_CLASS ? fx_meta_of(w->k) : w->k;
+  const FxClass *of = w->tag == SP_TAG_CLASS ? fx_meta_find(w->k) : w->k;
   for (const FxEntry *e = of->chain; e; e = fx_entry_up(e)) if (e->mod == k && !e->bare) return 1;
   return 0;
 }
@@ -2091,9 +2104,8 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
     if (now) {
       j_epoch(s);
       m_ld(M_S0, base, d + 8);
-      j_ivars(M_S0, i);
-      m_ld(M_S0, M_S0, OFF(sp_PolyArray, data));
-      j_load(M_S0, i * (int32_t)sizeof(sp_RbVal), in->a, now, 1);
+      j_ivars(i);
+      j_load(M_S0, j_iv(i), in->a, now, 1);
       return J.pc + 1;
     }
   }
@@ -2105,10 +2117,11 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   if (m->kind == FX_M_WRITER && in->x == 1 && w->tag == SP_TAG_OBJ && w->cls >= FX_CLS_BASE && !fx_is_native_obj(r) &&
       PM_NODE_FLAG_P(in->n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE)) {   /* (whose value is not read) */
     const int i = fx_ivar_slot(w->k, m->ivar, 0);
-    if (j_ivar_now(r, i)) {
+    const sp_RbVal *now = j_ivar_now(r, i);
+    if (now) {
       j_epoch(s);
       m_ld(M_S0, base, d + 8);
-      j_ivar_put(i, BC_TEMP(in->b + 1));
+      j_ivar_put(i, BC_TEMP(in->b + 1), now);
       return J.pc + 1;
     }
   }
@@ -2395,7 +2408,7 @@ static int ji_when(const FxInsn *in) {
 /* What super finds from the method m in the frame of a value of the kind w (fx_super_to). */
 static const FxMethod *j_super_of(const JRecv *w, const FxMethod *m, const FxEntry *entry, unsigned gen, const FxEntry **at) {
   *at = NULL;
-  return fx_find_super(w->tag == SP_TAG_CLASS ? fx_meta_of(w->k) : w->k, m, entry, gen, at);
+  return fx_find_super(w->tag == SP_TAG_CLASS ? fx_meta_find(w->k) : w->k, m, entry, gen, at);
 }
 static sp_RbVal jh_super(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
   f->fs->tr[f->depth].at = in->n;
@@ -2601,7 +2614,7 @@ static int ji_yield(const FxInsn *in) {
   m_imm(M_S1, (uintptr_t)b->node);
   m_alum(M_CMP, M_S1, M_S0, OFF(FxBlock, node));
   j_not(CC_NE);
-  m_cmpm32i(M_S0, OFF(FxBlock, lambda), 0);
+  m_testm32i(M_S0, OFF(FxBlock, depth) + 4, jh_lambda);
   j_any(CC_NE);
   m_ld(M_S1, M_S0, OFF(FxBlock, fs));
   m_ld(M_S1, M_S1, OFF(FxFrameStack, serial));
@@ -3000,6 +3013,19 @@ static FxJit *j_new(FxCode *k) {
 
 /* ---- the start of a method ---- */
 
+/* The bytes at the end of a frame, which two stores of 32 bits and one of 16 take. */
+#define J_BYTE(a, b, n) _Static_assert(offsetof(FxFrame, a) == offsetof(FxFrame, b) + n, "the bytes of a frame are in a row")
+J_BYTE(vis, singleton_defs, 1);
+J_BYTE(vis_scope, singleton_defs, 2);
+J_BYTE(lambda, singleton_defs, 3);
+J_BYTE(eval_top, heap, 1);
+J_BYTE(anon_params, heap, 2);
+J_BYTE(bt_scope, heap, 3);
+J_BYTE(bt_single, heap, 4);
+J_BYTE(bt_levels, heap, 5);
+#undef J_BYTE
+_Static_assert(sizeof(FxFrame) >= offsetof(FxFrame, bt_single) + 4, "the last store ends in the frame");
+
 /* The code that calls a body: as the method m, or the block m (a node), in the way sub. */
 /* The arguments that code binds: argc ones, then the values of ka.n keywords, whose places are in map. */
 typedef struct {
@@ -3178,6 +3204,8 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
   const uint32_t way = (uint32_t)single | (uint32_t)argc << 1 | (uint32_t)how->hash << 9 | (uint32_t)how->block << 10 |
                        (uint32_t)(entry != NULL) << 11 | (uint32_t)nkw << 12 | (uint32_t)how->gap << 18 | (uint32_t)re << 31;
   if (total > 48) return NULL;
+  /* (the singleton class of an object goes with it, and its methods and entries then stand for others) */
+  if ((m->owner && fx_singleton_own(m->owner)) || (entry && fx_singleton_own(entry->holder))) return NULL;
   JBind now = { .argc = argc, .gap = how->gap }, *b = NULL;
   if (nkw) {
     now.ka = *how->ka;
@@ -3240,24 +3268,18 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     m_sti(M_F, OFF(FxFrame, entry), (uintptr_t)entry);
     m_st32(M_F, OFF(FxFrame, gen), S1);
     m_st32(M_F, OFF(FxFrame, singleton_defs), T2);
-    m_st32(M_F, OFF(FxFrame, vis), T2);
-    m_st32(M_F, OFF(FxFrame, vis_scope), T2);
     m_st(M_F, OFF(FxFrame, parent), T2);
     m_lea(S1, M_LOC, (nl - 3) * (int32_t)sizeof(sp_RbVal));
     m_st(M_F, OFF(FxFrame, it), S1);
     m_alui(M_ADD, S1, sizeof(sp_RbVal));
     m_st(M_F, OFF(FxFrame, anon), S1);
-    m_st32(M_F, OFF(FxFrame, lambda), T2);
     m_st(M_F, OFF(FxFrame, fs), T0);
-    m_st32(M_F, OFF(FxFrame, heap), T2);
     m_st(M_F, OFF(FxFrame, flips), T2);
-    m_st32(M_F, OFF(FxFrame, eval_top), T2);
     m_st(M_F, OFF(FxFrame, env), T2);
     m_st(M_F, OFF(FxFrame, body), T2);
     m_st(M_F, OFF(FxFrame, bt_cls), T2);
-    _Static_assert(offsetof(FxFrame, bt_single) == offsetof(FxFrame, bt_scope) + 1 && offsetof(FxFrame, bt_levels) == offsetof(FxFrame, bt_scope) + 2 &&
-                   sizeof(FxFrame) >= offsetof(FxFrame, bt_scope) + 4, "one store takes the three bytes");
-    m_sti32(M_F, OFF(FxFrame, bt_scope), FX_TR_METHOD | (uint32_t)single << 8);
+    m_sti32(M_F, OFF(FxFrame, heap), (uint32_t)(sh && sh->anon) << 16 | (uint32_t)FX_TR_METHOD << 24);
+    m_sti32(M_F, OFF(FxFrame, bt_single), (uint32_t)single);
     jf_enter();
     m_st(T3, OFF(FxTrace, at), T2);
     m_sti(T3, OFF(FxTrace, body), (uintptr_t)def);
@@ -3484,19 +3506,16 @@ static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
     m_ld32(S1, H, OFF(FxFrame, gen));
     m_st32(M_F, OFF(FxFrame, gen), S1);
     m_ld32(S1, H, OFF(FxFrame, singleton_defs));
+    m_alui(M_AND, S1, 0xff);
     m_st32(M_F, OFF(FxFrame, singleton_defs), S1);
-    m_st32(M_F, OFF(FxFrame, vis), T2);
-    m_st32(M_F, OFF(FxFrame, vis_scope), T2);
     m_st(M_F, OFF(FxFrame, parent), H);
     m_lea(S1, M_LOC, (nl - 3) * (int32_t)sizeof(sp_RbVal));
     m_st(M_F, OFF(FxFrame, it), S1);
     m_alui(M_ADD, S1, sizeof(sp_RbVal));
     m_st(M_F, OFF(FxFrame, anon), S1);
-    m_st32(M_F, OFF(FxFrame, lambda), T2);
     m_st(M_F, OFF(FxFrame, fs), T0);
     m_st32(M_F, OFF(FxFrame, heap), T2);
     m_st(M_F, OFF(FxFrame, flips), T2);
-    m_st32(M_F, OFF(FxFrame, eval_top), T2);
     m_st(M_F, OFF(FxFrame, env), T2);
     m_st(M_F, OFF(FxFrame, body), T2);
     /* (one level more than the home: a program does not write 250 blocks inside of each other) */

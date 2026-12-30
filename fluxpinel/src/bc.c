@@ -67,6 +67,7 @@ typedef struct {
 
 #define BC_ANY  (-1)   /* the value, wherever it is */
 #define BC_VOID (-2)   /* no value */
+#define BC_LIST 255    /* x of a BC_ARRAY: the `[]` of a local variable (fx_bc_array) */
 
 static int bc_emit(FxBc *b, int op, int a, int x, int y, const pm_node_t *n) {
   if (b->n == b->cap) b->in = realloc(b->in, sizeof *b->in * (size_t)(b->cap = b->cap ? b->cap * 2 : 32));
@@ -534,6 +535,9 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
     if (s < 0 || w->depth > 255) return bc_eval(b, n, dst);
     if (!w->depth) {
       bc_expr(b, w->value, BC_LOCAL(s));
+      /* `list = []`: most methods fill it, and few keep it */
+      if (PM_NODE_TYPE_P(w->value, PM_ARRAY_NODE) && b->in[b->n - 1].op == BC_ARRAY && !b->in[b->n - 1].x)
+        b->in[b->n - 1].x = BC_LIST;
       b->nt = mark;
       return bc_put(b, BC_LOCAL(s), dst);
     }
@@ -964,10 +968,13 @@ static inline sp_RbVal fx_bc_string(const pm_node_t *n, int frozen) {
   return frozen ? fx_frozen_literal(pm_string_source(s), pm_string_length(s)) : fx_new_string(pm_string_source(s), pm_string_length(s));
 }
 
+/* An Array literal of n elements, which has room for just these; or for BC_LIST
+   the `[]` of a local variable, which has the room of any new Array. */
 static SP_NOINLINE sp_RbVal fx_bc_array(int n, const sp_RbVal *s) {
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  for (int i = 0; i < n; i++) sp_PolyArray_push(a, s[i]);
+  if (n == BC_LIST) return sp_box_poly_array(sp_PolyArray_new());
+  sp_PolyArray *a = sp_PolyArray_new_fit(n);
+  memcpy(a->data, s, sizeof *s * (size_t)n);
+  a->len = n;
   return sp_box_poly_array(a);
 }
 

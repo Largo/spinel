@@ -26,7 +26,7 @@ static sp_RbVal fx_hash_box(sp_PolyPolyHash *h) {
 
 /* Whether the slot s of h still has the very key k. */
 static int fx_hash_in_slot(const sp_PolyPolyHash *h, sp_int s, sp_RbVal k) {
-  return s < h->cap && h->occ[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
+  return s < h->cap && sp_pph_occ(h)[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
 }
 
 /* The default proc of Hash.new { |h, k| }: it calls the FxProc in self. */
@@ -185,26 +185,27 @@ static void fx_hash_compact_in_place(sp_PolyPolyHash *h, int nils) {
   typedef struct { sp_RbVal k, v; sp_int h; } Entry;
   const sp_int n = SP_HLEN(h);
   sp_int w = 0;
+  if (!n) return;   /* (an empty one can have no table) */
   Entry few[8], *es = n <= 8 ? few : malloc((size_t)n * sizeof *es);
   if (!es) sp_raise_cls("NoMemoryError", "failed to allocate memory");
   for (sp_int i = 0; i < n; i++) {
     const sp_int slot = h->order[i];
-    if (h->occ[slot] && (nils || h->vals[slot].tag != SP_TAG_NIL)) es[w++] = (Entry){ h->keys[slot], h->vals[slot], h->hs[slot] };
+    if (sp_pph_occ(h)[slot] && (nils || h->vals[slot].tag != SP_TAG_NIL)) es[w++] = (Entry){ h->keys[slot], h->vals[slot], sp_pph_hs(h)[slot] };
   }
   sp_gc_wb(h);
   for (sp_int i = 0; i < h->cap; i++) {
-    h->occ[i] = FALSE;
+    sp_pph_occ(h)[i] = FALSE;
     h->keys[i] = sp_box_nil();
     h->vals[i] = sp_box_nil();
   }
   h->len = 0;
   for (sp_int i = 0; i < w; i++) {
-    sp_int idx = es[i].h & h->mask;
-    while (h->occ[idx]) idx = (idx + 1) & h->mask;
+    sp_int idx = es[i].h & sp_pph_mask(h);
+    while (sp_pph_occ(h)[idx]) idx = (idx + 1) & sp_pph_mask(h);
     h->keys[idx] = es[i].k;
     h->vals[idx] = es[i].v;
-    h->hs[idx] = es[i].h;
-    h->occ[idx] = TRUE;
+    sp_pph_hs(h)[idx] = es[i].h;
+    sp_pph_occ(h)[idx] = TRUE;
     h->order[h->len++] = idx;
   }
   if (es != few) free(es);
@@ -319,7 +320,7 @@ static int fx_hash_sift(sp_PolyPolyHash *h, int how, const FxBlock *blk, sp_RbVa
       sp_gc_wb(o);
       o->vals[at] = y;
     } else if (sp_poly_truthy(y) != (how == 's')) {
-      o->occ[at] = FALSE;   /* (an entry that fx_hash_compact_in_place leaves out) */
+      sp_pph_occ(o)[at] = FALSE;   /* (an entry that fx_hash_compact_in_place leaves out) */
       gone++;
     }
   }

@@ -205,6 +205,7 @@ static char *fx_read_file(const char *path, size_t *len) {
     errno = EISDIR;
     return NULL;
   }
+  setvbuf(fp, NULL, _IONBF, 0);   /* (one read into buf) */
   fseek(fp, 0, SEEK_END);
   long n = ftell(fp);
   fseek(fp, 0, SEEK_SET);
@@ -306,7 +307,7 @@ static __attribute__((noinline)) FxSide *fx_side_chunk(uint32_t i) {
 
 /* The bytes of the line li (from 0) of the source, with its newline when it
    has one, in *len; the end of the source for a line past the last. */
-static const uint8_t *fx_source_line(const FxSource *s, int li, size_t *len) {
+static const uint8_t *fx_source_line(const pm_parser_t *s, int li, size_t *len) {
   const uint8_t *p = s->start;
   for (int i = 0; i < li; i++) {
     const uint8_t *nl = memchr(p, '\n', (size_t)(s->end - p));
@@ -356,7 +357,7 @@ static int fx_rich_err_cmp(const void *a, const void *b) {
 /* A line of the source, after its gutter: the text with its newline, or a
    newline after a last line that has none; nothing for the empty line after
    a trailing newline, whose newline the caller adds. */
-static void fx_msg_source_line(FxMsgBuf *b, const FxSource *s, int li) {
+static void fx_msg_source_line(FxMsgBuf *b, const pm_parser_t *s, int li) {
   size_t len;
   const uint8_t *p = fx_source_line(s, li, &len);
   fx_msg_add(b, (const char *)p, len);
@@ -369,8 +370,7 @@ static void fx_msg_source_line(FxMsgBuf *b, const FxSource *s, int li) {
    where more are left out, the lines with an error marked ">", and under
    each a caret at the error's column with a tilde for each further column
    of its span and the error's words. */
-static const char *fx_syntax_error_message(const FxSource *s, const char *path) {
-  const pm_parser_t *pr = &s->parser;
+static const char *fx_syntax_error_message(const pm_parser_t *pr, const char *path) {
   int n = (int)pr->error_list.size, m = 0;
   FxRichErr *e = malloc(sizeof *e * (size_t)(n > 0 ? n : 1));
   for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)pr->error_list.head; d && m < n;
@@ -378,7 +378,7 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
     pm_line_column_t a = pm_newline_list_line_column(&pr->newline_list, d->location.start, 0);
     pm_line_column_t z = pm_newline_list_line_column(&pr->newline_list, d->location.end, 0);
     size_t len;
-    const uint8_t *lp = fx_source_line(s, a.line, &len);
+    const uint8_t *lp = fx_source_line(pr, a.line, &len);
     size_t text = len && lp[len - 1] == '\n' ? len - 1 : len;
     int cs = (int)a.column, ce = z.line == a.line ? (int)z.column : (int)text;
     if (ce <= cs) ce = cs + 1;
@@ -393,8 +393,8 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
   /* the last line that is shown as context: the empty line after a
      trailing newline is not, though an error's own line always is */
   int final_line = 0;
-  for (const uint8_t *p = s->start; p < s->end; p++) if (*p == '\n') final_line++;
-  if (final_line > 0 && s->end > s->start && s->end[-1] == '\n') final_line--;
+  for (const uint8_t *p = pr->start; p < pr->end; p++) if (*p == '\n') final_line++;
+  if (final_line > 0 && pr->end > pr->start && pr->end[-1] == '\n') final_line--;
   int first_disp = e[0].li > 2 ? e[0].li - 2 : 0;
   int last_disp = e[n - 1].li + 2 < final_line ? e[n - 1].li + 2 : final_line;
   if (last_disp < e[n - 1].li) last_disp = e[n - 1].li;
@@ -412,16 +412,16 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
     }
     for (int l = first_context; l < li; l++) {
       fx_msg_append(&b, sp_sprintf("  %*d | ", width, l + pr->start_line));
-      fx_msg_source_line(&b, s, l);
+      fx_msg_source_line(&b, pr, l);
     }
     if (idx == window_end) {
       fx_msg_append(&b, sp_sprintf("> %*d | ", width, li + pr->start_line));
-      fx_msg_source_line(&b, s, li);
+      fx_msg_source_line(&b, pr, li);
       for (window_end = idx + 1; window_end < n && e[window_end].li == li; window_end++) {}
     }
     size_t len;
-    const uint8_t *lp = fx_source_line(s, li, &len);
-    if (lp == s->end) fx_msg_append(&b, "\n");   /* the empty line at the end has no newline of its own */
+    const uint8_t *lp = fx_source_line(pr, li, &len);
+    if (lp == pr->end) fx_msg_append(&b, "\n");   /* the empty line at the end has no newline of its own */
     fx_msg_append(&b, "  ");
     fx_msg_repeat(&b, ' ', width + 1);
     fx_msg_append(&b, "| ");
@@ -437,7 +437,7 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
     for (int count = 0; count < 2 && last_line < last_context; count++) {
       ++last_line;
       fx_msg_append(&b, sp_sprintf("  %*d | ", width, last_line + pr->start_line));
-      fx_msg_source_line(&b, s, last_line);
+      fx_msg_source_line(&b, pr, last_line);
     }
   }
   free(e);
@@ -446,79 +446,104 @@ static const char *fx_syntax_error_message(const FxSource *s, const char *path) 
   return r;
 }
 
-/* Parses the bytes of a file into a new source, which starts at the line
-   line, inside the scopes scopes (a piece of the console). Answers the
-   message of the first syntax error, or NULL. */
 /* The warnings of the parser for a source with no error, as CRuby gives
    them: each one goes to Warning.warn as "path:line: warning: message\n",
    so a program that defines Warning.warn gets them, and the Warning of
    Fluxpinel writes them to $stderr (lib/fluxpinel/warning.rb). prism
    tells which ones are for -w only: $VERBOSE false leaves those out, and
    $VERBOSE nil leaves all of them out. A source of Fluxpinel itself (the
-   prelude) gives none. A Warning.warn that raises ends the load of the
-   file, as in CRuby. */
-static void fx_parse_warnings(const FxSource *s, const char *path) {
-  if (!s->parser.warning_list.size || !L.object || path[0] == '<') return;
+   prelude) gives none. Answers their texts, or NULL for none. */
+static sp_PolyArray *fx_parse_warnings(const pm_parser_t *p, const char *path) {
+  if (!p->warning_list.size || !L.object || path[0] == '<') return NULL;
   sp_RbVal verbose = fx_gvar_get("$VERBOSE");
-  if (verbose.tag == SP_TAG_NIL) return;
+  if (verbose.tag == SP_TAG_NIL) return NULL;
   int all = sp_poly_truthy(verbose);
-  SP_GC_SAVE();
-  sp_RbVal warning = sp_box_nil(), msg = sp_box_nil();
-  const char *text = NULL;
-  SP_GC_ROOT_RBVAL(warning);
-  SP_GC_ROOT_RBVAL(msg);
-  SP_GC_ROOT_STR(text);
-  for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)s->parser.warning_list.head; d;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (const pm_diagnostic_t *d = (const pm_diagnostic_t *)p->warning_list.head; d;
        d = (const pm_diagnostic_t *)d->node.next) {
     if (d->level == PM_WARNING_LEVEL_VERBOSE && !all) continue;
-    if (warning.tag == SP_TAG_NIL && !fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return;
-    int line = (int)pm_newline_list_line_column(&s->parser.newline_list, d->location.start, s->parser.start_line).line;
-    text = sp_sprintf("%s:%d: warning: %s\n", path, line, d->message);
-    msg = fx_new_string((const uint8_t *)text, strlen(text));
+    int line = (int)pm_newline_list_line_column(&p->newline_list, d->location.start, p->start_line).line;
+    const char *text = sp_sprintf("%s:%d: warning: %s\n", path, line, d->message);
+    SP_GC_ROOT_STR(text);
+    sp_PolyArray_push(a, fx_new_string((const uint8_t *)text, strlen(text)));
+  }
+  return a;
+}
+
+/* A Warning.warn that raises ends the load of the file, as in CRuby. */
+static void fx_parse_warn(sp_PolyArray *texts) {
+  SP_GC_SAVE();
+  SP_GC_ROOT(texts);
+  sp_RbVal warning = sp_box_nil();
+  SP_GC_ROOT_RBVAL(warning);
+  if (!texts->len || !fx_const_lookup(L.object, sp_sym_intern("Warning"), &warning)) return;
+  for (sp_int i = 0; i < texts->len; i++) {
+    sp_RbVal msg = texts->data[i];
     fx_send_v(warning, "warn", 1, &msg, NULL, 0, NULL);
     if (L.ctl != FX_CTL_NONE) return;
   }
 }
 
+/* What a source is: a text with no file (an eval), a file whose tree stays, or a file that runs once, whose defs and
+   code go when they are not needed (fx_defs_drop, fx_ran_drop) */
+typedef enum { FX_SRC_TEXT, FX_SRC_FILE, FX_SRC_ONCE } FxSourceKind;
+
+/* Parses the bytes of a file into a new source, which starts at the line
+   line, inside the scopes scopes (a piece of the console). Answers the
+   message of the first syntax error, or NULL. It frees buf: the source has
+   its bytes in a place that they keep (text.c). */
 static const char *fx_parse_in(const char *path, const char *real, char *buf, size_t len, int line,
-                               const pm_constant_id_list_t *const *scopes, int nscopes, FxSource **out) {
-  FxSource *s = calloc(1, sizeof *s);
-  s->path = path;
-  s->real = real;
-  s->start = (const uint8_t *)buf;
-  s->end = (const uint8_t *)buf + len;
-  pm_options_filepath_set(&s->options, path);
-  pm_options_line_set(&s->options, line);
+                               const pm_constant_id_list_t *const *scopes, int nscopes, FxSourceKind kind,
+                               FxSource **out) {
+  uint8_t *at;
+  FxText *text = fx_text_put(buf, len, kind != FX_SRC_TEXT, &at);
+  free(buf);
+  pm_options_t options;
+  pm_parser_t parser;
+  memset(&options, 0, sizeof options);
+  pm_options_filepath_set(&options, path);
+  pm_options_line_set(&options, line);
   /* The default, and --enable=frozen-string-literal: prism marks each
      plain literal frozen, as the magic comment does, in every file and
      eval */
-  if (fx_frozen_literals) pm_options_frozen_string_literal_set(&s->options, true);
-  fx_options_scopes(&s->options, scopes, nscopes);
-  pm_parser_init(&s->parser, (const uint8_t *)buf, len, &s->options);
+  if (fx_frozen_literals) pm_options_frozen_string_literal_set(&options, true);
+  fx_options_scopes(&options, scopes, nscopes);
+  pm_parser_init(&parser, at, len, &options);
   /* the parser takes the shared pool, and gives it back grown */
+  const uint32_t names = L.nsources > 0 ? L.pool.size : 0;
   if (L.nsources > 0) {
-    pm_constant_pool_free(&s->parser.constant_pool);
-    s->parser.constant_pool = L.pool;
-    fx_scopes_rebind(&s->parser, scopes, nscopes);
+    pm_constant_pool_free(&parser.constant_pool);
+    parser.constant_pool = L.pool;
+    fx_scopes_rebind(&parser, scopes, nscopes);
   }
   /* the nodes continue the count of the parses before, so that a node id
      selects one record of the side table. pm_parser_init sets the count
      to 0, so the start goes in after it */
-  s->parser.node_id = s->first_id = L.node_ids;
-  s->root = pm_parse(&s->parser);
-  if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
+  parser.node_id = L.node_ids;
+  pm_node_t *root = pm_parse(&parser);
+  if (parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
   /* the start depends on a field of the parser of prism: stop if a new
      prism counts in another way */
-  if (s->root->node_id <= L.node_ids || s->root->node_id > s->parser.node_id) fx_side_broken(s->root->node_id);
-  L.node_ids = s->last_id = s->parser.node_id;
+  if (root->node_id <= L.node_ids || root->node_id > parser.node_id) fx_side_broken(root->node_id);
+  FxSource *s = fx_source_new(&parser.newline_list);
+  s->path = path;
+  s->real = real;
+  s->start = at;
+  s->end = at + len;
+  s->text = text;
+  s->root = root;
+  s->first_id = L.node_ids;
+  L.node_ids = s->last_id = parser.node_id;
   fx_side_grow(L.node_ids);
-  L.pool = s->parser.constant_pool;
-  /* the list of the lines starts with room for a guess */
-  pm_newline_list_t *nl = &s->parser.newline_list;
-  if (nl->size && nl->size < nl->capacity) {
-    size_t *fit = realloc(nl->offsets, nl->size * sizeof *fit);
-    if (fit) { nl->offsets = fit; nl->capacity = nl->size; }
-  }
+  L.pool = parser.constant_pool;
+  memset(&parser.constant_pool, 0, sizeof parser.constant_pool);
+  fx_names_keep(names, s->start, s->end);
+  if (kind != FX_SRC_ONCE) fx_strings_keep(root);
+  s->encoding = parser.encoding;
+  s->start_line = parser.start_line;
+  s->frozen_literals = parser.frozen_string_literal;
+  s->warned = parser.warning_list.size != 0;
   if (L.nsources == L.sources_cap) {
     L.sources_cap = L.sources_cap ? L.sources_cap * 2 : 8;
     L.sources = realloc(L.sources, sizeof *L.sources * (size_t)L.sources_cap);
@@ -526,13 +551,25 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
   L.sources[L.nsources++] = s;
   fx_source_index(s);
   *out = s;
-  if (s->parser.error_list.size) return fx_syntax_error_message(s, path);
-  fx_parse_warnings(s, path);
-  return NULL;
+  /* what the parser has beside the tree goes: the comments, the messages, the scopes, and a word for each line */
+  SP_GC_SAVE();
+  const char *err = parser.error_list.size ? fx_syntax_error_message(&parser, path) : NULL;
+  SP_GC_ROOT_STR(err);
+  sp_PolyArray *warnings = err ? NULL : fx_parse_warnings(&parser, path);
+  pm_parser_free(&parser);
+  pm_options_free(&options);
+  /* (a source with an error never runs, and nobody but IRB reads a text with no file again) */
+  if (text != fx_texts.shared && (err || kind == FX_SRC_TEXT)) fx_text_ran(text);
+#ifdef FX_TEXT_GUARD
+  if (kind != FX_SRC_ONCE) { fx_text_ran(text); fx_text_trim(0); }
+#endif
+  if (warnings) fx_parse_warn(warnings);
+  return err;
 }
 
-static const char *fx_parse(const char *path, const char *real, char *buf, size_t len, FxSource **out) {
-  return fx_parse_in(path, real, buf, len, 1, NULL, 0, out);
+static const char *fx_parse(const char *path, const char *real, char *buf, size_t len, FxSourceKind kind,
+                            FxSource **out) {
+  return fx_parse_in(path, real, buf, len, 1, NULL, 0, kind, out);
 }
 
 /* ---- defs as source text ----
@@ -554,49 +591,62 @@ static bool fx_file_bound(const pm_node_t *n, void *data) {
   return !*(int *)data;
 }
 
-static bool fx_defs_drop_visit(const pm_node_t *n, void *data) {
-  if (!PM_NODE_TYPE_P(n, PM_DEF_NODE)) return true;
-  FxSource *s = (FxSource *)data;
-  pm_def_node_t *d = (pm_def_node_t *)n;
-  if (!d->body) return false;
+static bool fx_def_drops(const FxSource *s, const pm_def_node_t *d) {
+  if (!d->body || s->encoding != PM_ENCODING_UTF_8_ENTRY) return false;
   /* The text of the def is parsed alone later, so nothing of it may be behind
      its `end`, as the text of a heredoc that starts on the line of the `end`
      is: only blanks are before the `end`, or no `<<` is in the def. */
   const uint8_t *e = d->end_keyword_loc.start;
   if (!e) return false;
   while (e > s->start && (e[-1] == ' ' || e[-1] == '\t')) e--;
-  if ((e == s->start || e[-1] != '\n') && fx_shift_seen(n)) return false;
+  if ((e == s->start || e[-1] != '\n') && fx_shift_seen(&d->base)) return false;
   /* `def (begin; next; end).m`: the jump needs the block around the def */
   if (d->receiver && PM_NODE_TYPE_P(d->receiver, PM_PARENTHESES_NODE)) return false;
   int bound = 0;
   pm_visit_node(d->body, fx_file_bound, &bound);
-  if (bound) return false;
-  pm_node_destroy(&s->parser, d->body);
-  d->body = NULL;
-  d->base.flags |= FX_DEF_DROPPED;
+  return !bound;
+}
+
+static bool fx_defs_drop_visit(const pm_node_t *n, void *data) {
+  if (!PM_NODE_TYPE_P(n, PM_DEF_NODE)) {
+    fx_string_keep(n, 0);
+    return true;
+  }
+  pm_def_node_t *d = (pm_def_node_t *)n;
+  if (fx_def_drops((const FxSource *)data, d)) {
+    pm_node_destroy(NULL, d->body);   /* (it does not use the parser) */
+    d->body = NULL;
+    d->base.flags |= FX_DEF_DROPPED;
+  }
+  fx_strings_keep(n);
   return false;
 }
 
 /* Frees the bodies of the defs of s, before anything of it runs or keeps a
-   node of it. */
+   node of it. The strings of the nodes that stay leave its text. */
 static void fx_defs_drop(FxSource *s) {
-  if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) return;
   pm_visit_node(s->root, fx_defs_drop_visit, s);
+#ifdef FX_TEXT_GUARD
+  fx_text_ran(s->text);
+  fx_text_trim(0);
+#endif
 }
 
 /* Parses a dropped body: the def alone, in its place in the source, so the
    locations are those of the first parse. */
 static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def_node_t *d) {
   FxSource *s = fx_source_of(&d->base);
-  const uint8_t *from = d->base.location.start;
+  const uint8_t *from = d->base.location.start, *to = d->base.location.end;
+  const uint32_t names = L.pool.size;
+  fx_text_need(s);
   pm_options_t o;
   memset(&o, 0, sizeof o);
   pm_options_filepath_set(&o, s->path);
   pm_options_line_set(&o, fx_line(&d->base));
-  if (s->parser.frozen_string_literal != PM_OPTIONS_FROZEN_STRING_LITERAL_UNSET)
-    pm_options_frozen_string_literal_set(&o, s->parser.frozen_string_literal == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED);
+  if (s->frozen_literals != PM_OPTIONS_FROZEN_STRING_LITERAL_UNSET)
+    pm_options_frozen_string_literal_set(&o, s->frozen_literals == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED);
   pm_parser_t p;
-  pm_parser_init(&p, from, (size_t)(d->base.location.end - from), &o);
+  pm_parser_init(&p, from, (size_t)(to - from), &o);
   pm_constant_pool_free(&p.constant_pool);
   p.constant_pool = L.pool;
   p.node_id = L.node_ids;
@@ -618,6 +668,8 @@ static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def
   def->body = again->body;
   def->base.flags &= (pm_node_flags_t)~FX_DEF_DROPPED;
   again->body = NULL;
+  fx_names_keep(names, from, to);
+  fx_strings_keep(def->body);
   pm_node_destroy(&p, root);
   pm_parser_free(&p);
   pm_options_free(&o);
@@ -634,6 +686,8 @@ typedef struct {
   uint32_t first;      /* the first chunk of the side table that has only nodes of this file */
   uint32_t n;          /* and the count of them */
   uint8_t *stays;      /* a node of the chunk stays */
+  FxPlace *place;      /* the places in the text of the code that stays */
+  size_t nplaces, places_cap;
 } FxRan;
 
 static void fx_ran_stays(FxRan *r, const pm_node_t *n) {
@@ -641,9 +695,25 @@ static void fx_ran_stays(FxRan *r, const pm_node_t *n) {
   if (c >= r->first && c - r->first < r->n) r->stays[c - r->first] = 1;
 }
 
-static bool fx_ran_stays_all(const pm_node_t *n, void *data) {
-  fx_ran_stays((FxRan *)data, n);
+static bool fx_ran_stays_visit(const pm_node_t *n, void *data) {
+  FxRan *r = (FxRan *)data;
+  FxPlace *p = &r->place[r->nplaces - 1];
+  fx_ran_stays(r, n);
+  /* (the code in a heredoc is behind the node that has it) */
+  if (n->location.start < p->from) p->from = n->location.start;
+  if (n->location.end > p->to) p->to = n->location.end;
   return true;
+}
+
+/* The node n and all under it stay, and so does their text. */
+static void fx_ran_stays_all(const pm_node_t *n, FxRan *r) {
+  if (r->nplaces == r->places_cap) {
+    r->places_cap = r->places_cap ? r->places_cap * 2 : 16;
+    r->place = realloc(r->place, sizeof *r->place * r->places_cap);
+    if (!r->place) sp_oom_die();
+  }
+  r->place[r->nplaces++] = (FxPlace){ n->location.start, n->location.end };
+  pm_visit_node(n, fx_ran_stays_visit, r);
 }
 
 /* Frees one node, whose children are gone. */
@@ -716,7 +786,7 @@ static void fx_ran_body(pm_node_t *b, FxRan *r) {
     g->else_clause = NULL;
     g->ensure_clause = NULL;
   } else {
-    pm_visit_node(b, fx_ran_stays_all, r);
+    fx_ran_stays_all(b, r);
   }
 }
 
@@ -726,11 +796,11 @@ static bool fx_ran_visit(const pm_node_t *cn, void *data) {
   switch (PM_NODE_TYPE(n)) {
     case PM_DEF_NODE:
     case PM_POST_EXECUTION_NODE:
-      pm_visit_node(n, fx_ran_stays_all, r);
+      fx_ran_stays_all(n, r);
       return false;
     case PM_BLOCK_NODE: {
       pm_block_node_t *b = (pm_block_node_t *)n;
-      if (n->flags & FX_BLOCK_KEPT) { pm_visit_node(n, fx_ran_stays_all, r); return false; }
+      if (n->flags & FX_BLOCK_KEPT) { fx_ran_stays_all(n, r); return false; }
       fx_ran_stays(r, n);
       pm_visit_child_nodes(n, fx_ran_visit, r);
       b->parameters = b->body = NULL;
@@ -738,7 +808,7 @@ static bool fx_ran_visit(const pm_node_t *cn, void *data) {
     }
     case PM_LAMBDA_NODE: {
       pm_lambda_node_t *b = (pm_lambda_node_t *)n;
-      if (n->flags & FX_BLOCK_KEPT) { pm_visit_node(n, fx_ran_stays_all, r); return false; }
+      if (n->flags & FX_BLOCK_KEPT) { fx_ran_stays_all(n, r); return false; }
       fx_ran_stays(r, n);
       pm_visit_child_nodes(n, fx_ran_visit, r);
       b->parameters = b->body = NULL;
@@ -781,14 +851,14 @@ static bool fx_ran_flip(const pm_node_t *n, void *data) {
   return !*(int *)data;
 }
 
-/* The file s ran to its end: frees what no code can reach again. */
-static void fx_ran_drop(FxSource *s) {
+/* Frees what no code of s can reach again. Answers whether it did. */
+static int fx_ran_drop_tree(FxSource *s) {
   /* the mark of a NameError reads the statement that raised (fx_mark_note) */
-  if (s->kept || (L.bt_node && fx_source_of(L.bt_node) == s)) return;
+  if (s->kept || (L.bt_node && fx_source_of(L.bt_node) == s)) return 0;
   /* a flip-flop counts those before it in the file (fx_flip_bit) */
   int flip = 0;
   pm_visit_node(s->root, fx_ran_flip, &flip);
-  if (flip) return;
+  if (flip) return 0;
   const uint32_t from = (s->first_id >> FX_SIDE_BITS) + 1, to = s->last_id >> FX_SIDE_BITS;
   FxRan r = { .first = from, .n = to > from ? to - from : 0 };
   r.stays = calloc(r.n + 1, 1);
@@ -800,6 +870,18 @@ static void fx_ran_drop(FxSource *s) {
       L.side[r.first + i] = NULL;
     }
   free(r.stays);
+#ifdef FX_KERNEL
+  if (!s->of_kernel) (void)fx_host_own_code(s->start);   /* (it reads the whole text) */
+#endif
+  fx_text_keep(s, r.place, r.nplaces);
+  free(r.place);
+  return 1;
+}
+
+/* The file s ran to its end. */
+static void fx_ran_drop(FxSource *s) {
+  fx_ran_drop_tree(s);
+  fx_text_ran(s->text);
 }
 
 /* Gives the new frame top the context of the frame ctx: the lexical
@@ -1047,6 +1129,7 @@ static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) 
    locals moves to the heap after the run, into *kept, so that a later run
    under it sees them (Binding#eval); with none, *kept is under, and the
    chain of the scopes does not grow. */
+static const char *fx_source_name(const char *path);
 static int fx_eval_of_kernel;   /* the next text is the kernel's own (fx_api_eval_with_run) */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
@@ -1075,7 +1158,8 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     char *buf = malloc(len + 1);
     memcpy(buf, src, len);
     buf[len] = 0;
-    const char *err = fx_parse_in(strdup(path), strdup(path), buf, len, line, scopes, n, &s);
+    const char *name = fx_source_name(path);
+    const char *err = fx_parse_in(name, name, buf, len, line, scopes, n, FX_SRC_TEXT, &s);
     free(scopes);
     if (err) {
       free(key);
@@ -1097,7 +1181,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
         fx_exc_kernel("raise", 3, av, &out);
       }
     }
-    int no = s->parser.warning_list.size != 0;
+    int no = s->warned;
     if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
     if (no) free(key);
     else fx_eval_keep(s, key, klen, hash);
@@ -1185,7 +1269,7 @@ static void fx_fill_kernel(void) {
     char *buf = fx_read_file(*f, &len);
     if (!buf) continue;
     FxSource *s;
-    if (fx_parse(*f, *f, buf, len, &s)) continue;
+    if (fx_parse(*f, *f, buf, len, FX_SRC_FILE, &s)) continue;
     s->file = 1;
     const int depth = fx_fs()->depth;
     fx_fill = 1;
@@ -1226,17 +1310,7 @@ static sp_RbVal fx_run_wrapped(const FxSource *s, FxClass *wrap) {
   sp_RbVal wself = fx_new_object(L.object);
   SP_GC_ROOT_RBVAL(wself);
   /* (a clone of main has main's instance variables) */
-  const FxObject *m = (const FxObject *)L.main.v.p;
-  if (m->iv) {
-    sp_PolyArray *iv = sp_PolyArray_dup(m->iv);
-    sp_gc_wb(wself.v.p);
-    ((FxObject *)wself.v.p)->iv = iv;
-    if (m->iv_order) {
-      sp_IntArray *ord = sp_IntArray_dup(m->iv_order);
-      sp_gc_wb(wself.v.p);
-      ((FxObject *)wself.v.p)->iv_order = ord;
-    }
-  }
+  fx_iv_copy((FxObject *)wself.v.p, (const FxObject *)L.main.v.p);
   FxClass *sc = fx_singleton_of(wself, 1);
   sc->wrapof = wrap;
   fx_include_module(sc, wrap);
@@ -1286,9 +1360,9 @@ static sp_RbVal fx_run_source(const FxSource *s) {
 
 /* Parses the main program from the source buf. A syntax error ends
    Fluxpinel, as it ends ruby. */
-static FxSource *fx_parse_main(const char *path, const char *real, char *buf, size_t len) {
+static FxSource *fx_parse_main(const char *path, const char *real, char *buf, size_t len, FxSourceKind kind) {
   FxSource *s;
-  const char *err = fx_parse(path, real, buf, len, &s);
+  const char *err = fx_parse(path, real, buf, len, kind, &s);
   if (err) {
     /* as ruby reports it: the path, the first line of the message with the
        class, then the lines of the source */
@@ -1327,7 +1401,7 @@ static void fx_run_main_source(const FxSource *s) {
 }
 
 static void fx_load_main_src(const char *path, const char *real, char *buf, size_t len) {
-  fx_run_main_source(fx_parse_main(path, real, buf, len));
+  fx_run_main_source(fx_parse_main(path, real, buf, len, FX_SRC_TEXT));
 }
 
 /* The directory of a path, as a new C string. The root stays: the
@@ -1518,6 +1592,14 @@ static void fx_feats_seen(sp_StrArray *feats) {
 static FxPathIndex fx_sources_index;
 static const char *fx_source_real(int i) { return L.sources[i]->real ? L.sources[i]->real : ""; }
 
+/* The path of an eval, in memory that stays. Most evals name the file that they are in, and many are in one file. */
+static const char *fx_source_name(const char *path) {
+  while (fx_sources_index.n < L.nsources) fx_path_index_add(&fx_sources_index, fx_source_real);
+  for (int i = fx_path_index_first(&fx_sources_index, path); i >= 0; i = fx_sources_index.next[i])
+    if (!strcmp(fx_source_real(i), path)) return L.sources[i]->real;
+  return strdup(path);
+}
+
 /* The sources whose file runs now */
 static FxSource **fx_running;
 static int fx_nrunning, fx_crunning;
@@ -1525,6 +1607,11 @@ static void fx_running_add(FxSource *s) {
   if (fx_nrunning == fx_crunning)
     fx_running = realloc(fx_running, sizeof *fx_running * (size_t)(fx_crunning = fx_crunning ? fx_crunning * 2 : 16));
   fx_running[fx_nrunning++] = s;
+}
+/* The collector keeps their locks (fx_hook_mark). */
+static void fx_running_mark(void) {
+  for (int i = 0; i < fx_nrunning; i++)
+    if (fx_running[i]->lock) sp_gc_mark(fx_running[i]->lock);
 }
 /* (by the source: another thread can start a file after it) */
 static void fx_running_remove(const FxSource *s) {
@@ -1716,7 +1803,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
     free(xbuf);
   }
   FxSource *s;
-  const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
+  const char *err = fx_parse(feature ? feature : real, real, buf, len, FX_SRC_ONCE, &s);
   if (err) {
     SP_GC_ROOT_STR(err);
     fx_raise_syntax(err, sp_str_dup_external(feature ? feature : real));
@@ -1738,6 +1825,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   } else {
     FX_TRY_LANDED(depth);
     fx_running_remove(s);
+    fx_text_ran(s->text);
     s->loaded = 0;
     fx_source_unlock(s);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
@@ -1765,8 +1853,11 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_ran_drop(s);
   fx_gem_patch(s->real);
   /* the feature path now names this file: an earlier file that the same
-     path named (a link pointed elsewhere then) is no longer held by it */
-  for (int i = 0; i < L.nsources; i++) {
+     path named (a link pointed elsewhere then) is no longer held by it.
+     There is none while each path is the real one. */
+  static int linked;
+  if (s->path != s->real && strcmp(s->path, s->real)) linked = 1;
+  for (int i = 0; linked && i < L.nsources; i++) {
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }
@@ -2547,7 +2638,7 @@ static void fx_autoload_ran(const char *path) {
   const char *src = sp_sprintf("module RbConfig\n  def self.ruby = \"%s\"\nend\n", lit);
   free(lit);
   FxSource *s;
-  const char *err = fx_parse("(rbconfig)", "(rbconfig)", strdup(src), strlen(src), &s);
+  const char *err = fx_parse("(rbconfig)", "(rbconfig)", strdup(src), strlen(src), FX_SRC_TEXT, &s);
   if (err) sp_raise_cls("SyntaxError", err);
   fx_run_source(s);
 }
@@ -2603,7 +2694,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     if (!buf) sp_raise_load_error(path);
     char *real = fx_real_path(path);
     FxSource *s;
-    const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
+    const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, FX_SRC_FILE, &s);
     if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* the wrap is the module given, else a module of its own; self is a copy
@@ -2611,6 +2702,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     FxClass *wrap = fx_class_value(argv[1]);
     if (!wrap || !wrap->is_module) wrap = fx_class_anon(1, NULL, NULL);
     fx_run_wrapped(s, wrap);
+    fx_text_ran(s->text);
     *out = L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     return 1;
   }
@@ -2625,13 +2717,14 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     char *real = fx_real_path(path);
     if (fx_cext_declarations(buf)) fx_raise_cext(real ? real : strdup(path), buf, path);
     FxSource *s;
-    const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
+    const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, FX_SRC_FILE, &s);
     if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* a load inside a wrapped load keeps the wrap and its self */
     FxClass *inner = fx_wrap_of(self);
     if (inner) fx_run_source_in(s, 0, self, inner);
     else fx_run_source(s);
+    fx_text_ran(s->text);
     *out = L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     return 1;
   }

@@ -630,6 +630,7 @@ static const char *fx_mark_text(const sp_Exception *e, int hl) {
   if (!t) return NULL;
   const FxSource *src = fx_source_of(t);
   if (!src->file) return NULL;
+  fx_text_need(src);
   const uint8_t *from, *to;
   if (!fx_mark_span(t, src, &from, &to)) return NULL;
   if (memchr(from, '\n', (size_t)(to - from))) return NULL;

@@ -172,11 +172,11 @@ static int fx_enumerable_listed(const char *name);
 /* (the entry is good until the next call: another name can take its place) */
 static FxNameInfo *fx_name_info(const char *name) {
   static FxNameInfo kept[4096];
-  size_t h = ((uintptr_t)name >> 3 ^ (uintptr_t)name >> 15) & 4095;
+  size_t h = fx_name_addr(name) & 4095;
   if (SP_LIKELY(kept[h].name == name)) return &kept[h];
   /* a literal of the walker: the text of its Symbol has the entry */
   name = sp_sym_to_s(fx_name_sym(name));
-  h = ((uintptr_t)name >> 3 ^ (uintptr_t)name >> 15) & 4095;
+  h = fx_name_addr(name) & 4095;
   if (kept[h].name == name) return &kept[h];
   FxNameInfo *i = &kept[h];
   i->name = name;
