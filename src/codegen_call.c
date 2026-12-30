@@ -21450,7 +21450,18 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
      values passes them to C as they stand */
   if (!literal && (first_arg == 0 || !ty_runs_no_code(repr_as_ty(c, operand[0])))) return 0;
   int last = -1;
-  for (int i = literal ? 0 : first_arg; i < u; i++) {
+  for (int i = 0; i < u; i++) {
+    /* a value computed from what a later operand rebinds, or by code that
+       has an effect of its own, the receiver's too: no arm takes a snapshot
+       of it (`@s.upcase + (@s += "b")`, `(@s += "a") + (@s += "b")`) */
+    NodeKind k = nt_kind(nt, operand[i]);
+    if (subtree_has_side_effect(c, operand[i]) && subtree_has_side_effect(c, operand[u])) { last = i; continue; }
+    if (k == NK_CallNode) {
+      for (int j = u; j < nop && last < i; j++)
+        if (read_rebound_by(c, operand[i], operand[j])) last = i;
+      continue;
+    }
+    if (!literal && i < first_arg) continue;
     if (nt_kind_is_constant(nt_kind(nt, operand[i])) && subtree_has_side_effect(c, operand[i])) { last = i; continue; }
     if (!literal && nt_kind(nt, operand[i]) != NK_LocalVariableReadNode) continue;
     for (int j = u; j < nop && last < i; j++)
@@ -21937,6 +21948,9 @@ static void ooo_emit_bindings(Compiler *c, OooBind *binds, int nb, Buf *ob, Buf 
   for (int i = 0; i < nb; i++) {
     if (!binds[i].pre.p) continue;
     int inl = i > 0 && (order_runs_code(c, binds[i].node) || operand_hoists_effect(c, binds[i].node));
+    /* (nor may it read what an operand bound before it changes) */
+    for (int j = 0; j < i && !inl; j++)
+      inl = order_may_drop_state(c, binds[j].node) && read_rebound_by(c, binds[i].node, binds[j].node);
     if (!inl) { buf_puts(g_pre, binds[i].pre.p); free(binds[i].pre.p); binds[i].pre.p = NULL; }
   }
   buf_puts(b, "({ ");
@@ -22054,6 +22068,9 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     for (int i = 0; i < nop; i++)
       if (!view_head_held(c, operand[i]) && order_may_drop_state(c, operand[i])) effects++;
   }
+  const char *op_name = nt_str(nt, id, "name");
+  int in_order_arith = nop == 2 && op_name && is_add_sub_mul(op_name) &&
+                       repr_as_ty(c, operand[0]) == TY_INT && repr_as_ty(c, operand[1]) == TY_INT;
   int observable = 0, converts = 0, ncand = 0, unb = -1, unb_lit = 0, held_for_group = 0;
   int cand[nmax], obs[nmax];
   unsigned char at[nmax];
@@ -22082,6 +22099,18 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
     if (ord_exact) {
       if (ord) {
         if (raw_state_read) state_read = (os && os->at == OPA_HOLD) || prev_drop;
+        /* a value computed from such reads, `(@n + c) - (@n += 5)`: the
+           write is hoisted ahead of the call, its left operand with it. One
+           after the code that rebinds what it reads, `bump ^ (@n - c)`, is
+           bound where its arm leaves the order to C: the checked Integer
+           `+ - *` take the left first themselves. */
+        else if (k != NK_LocalVariableReadNode && os) {
+          if (os->at == OPA_HOLD)
+            for (int j = i + 1; j < nop && !state_read; j++) state_read = read_rebound_by(c, opnd, operand[j]);
+          else if (os->at == OPA_INLINE && prev_drop && !in_order_arith)
+            for (int j = 0; j < i && !state_read; j++)
+              state_read = order_may_drop_state(c, operand[j]) && read_rebound_by(c, opnd, operand[j]);
+        }
         if (k == NK_LocalVariableReadNode) {
           if (os && os->at == OPA_HOLD) local_read = 1;
           for (int j = 0; !local_read && j < i; j++)

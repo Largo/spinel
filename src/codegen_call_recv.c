@@ -513,9 +513,12 @@ int elem_nil_marked(Compiler *c, int recv, TyKind rt) {
    the extreme of the values, compared in place, with no array built. The
    array was a fresh allocation per call, and in a hot loop (an edit
    distance's `[ins, del, sub].min`) its garbage grew the heap to twice what
-   the program kept. Each element runs once, in order. The first of equal
-   values wins, as in CRuby. A NaN raises the ArgumentError that CRuby
-   raises, and the message names the extreme so far. */
+   the program kept. Each element runs once, in order: what an element
+   hoists (`@a += 6` as a value) goes ahead of the whole expression, unless
+   an element before it runs code or reads what it changes; then it runs in
+   the element's place. The first of equal values wins, as in CRuby. A NaN
+   raises the ArgumentError that CRuby raises, and the message names the
+   extreme so far. */
 static int emit_literal_minmax(Compiler *c, int id, const char *name, int recv, TyKind rt, Buf *b) {
   const NodeTable *nt = c->nt;
   if ((!ty_is_num_array(rt)) || nt_kind(nt, recv) != NK_ArrayNode ||
@@ -530,12 +533,24 @@ static int emit_literal_minmax(Compiler *c, int id, const char *name, int recv, 
   int flo = et == TY_FLOAT;
   const char *ct = flo ? "sp_float" : "sp_int";
   int base = g_tmp + 1; g_tmp += en + 1;
+  Buf pre[8], val[8], *outer = g_pre;
+  memset(pre, 0, sizeof pre);
+  memset(val, 0, sizeof val);
+  int in_place = 0;
+  for (int e = 0; e < en; e++) {
+    if (outer) g_pre = &pre[e];
+    if (flo) emit_float_expr(c, el[e], &val[e]);
+    else emit_int_expr(c, el[e], &val[e]);
+    for (int j = 0; j < e && pre[e].len && !in_place; j++)
+      in_place = order_runs_code(c, el[j]) || read_rebound_by(c, el[j], el[e]);
+  }
+  g_pre = outer;
   buf_puts(b, "({");
   for (int e = 0; e < en; e++) {
-    buf_printf(b, " %s _t%d = ", ct, base + e);
-    if (flo) emit_float_expr(c, el[e], b);
-    else emit_int_expr(c, el[e], b);
-    buf_puts(b, ";");
+    if (pre[e].len) buf_puts(in_place ? b : outer, pre[e].p);
+    buf_printf(b, " %s _t%d = %s;", ct, base + e, val[e].p ? val[e].p : "0");
+    free(pre[e].p);
+    free(val[e].p);
   }
   int m = base + en;
   buf_printf(b, " %s _t%d = _t%d;", ct, m, base);
