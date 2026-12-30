@@ -526,7 +526,10 @@ static void tb_ran(TbRun *e, const char *cls, const char *meth, int meta) {
 /* `n` operations' worth of work */
 static inline void tb_work(TbRun *e, long long n, int node) {
   e->r->steps += n;
-  if (e->r->steps > e->lim.steps) tb_fail(e, "more work than the limit", node);
+  if (e->r->steps > e->lim.steps) {
+    e->r->steps = e->lim.steps;   /* (the work asked for is not done) */
+    tb_fail(e, "more work than the limit", node);
+  }
 }
 
 /* `n` more elements allocated (and, each written once at least, that much
@@ -634,6 +637,7 @@ static TbVal tb_int_bin(TbRun *e, int sub, long long a, long long b, int node) {
   case B_POW: {
     if (b < 0) tb_fail(e, "a negative power of an Integer", node);
     long long acc = 1, base = a; int over = 0;
+    if (b > 1) tb_work(e, (64 - __builtin_clzll((unsigned long long)b)) / 4, node);
     for (long long n = b; n > 0 && !over; n >>= 1) {
       if (n & 1) over |= __builtin_mul_overflow(acc, base, &acc);
       if (n > 1 && __builtin_mul_overflow(base, base, &base)) {
@@ -976,6 +980,7 @@ static long long tb_span(long long lo, long long hi, int excl) {
 static TbVal tb_yield(TbRun *e, int bi, TbVal v0, TbVal v1, int nv, int node) {
   const TbBlk *b = &e->blk[bi];
   for (int i = 0; i < b->nloc; i++) e->val[b->loc[i]] = tb_nil();
+  tb_work(e, b->nloc / 4, node);
   if (b->np == 2 && nv == 1) {
     if (v0.k == TB_ARR) {
       const TbArr *a = &e->r->arr[v0.u.a];
@@ -985,7 +990,6 @@ static TbVal tb_yield(TbRun *e, int bi, TbVal v0, TbVal v1, int nv, int node) {
   }
   if (b->np >= 1) e->val[b->ps[0]] = v0;
   if (b->np == 2) e->val[b->ps[1]] = v1;
-  (void)node;
   return b->body >= 0 ? tb_run(e, b->body) : tb_nil();
 }
 

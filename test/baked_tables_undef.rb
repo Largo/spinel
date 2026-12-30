@@ -13,6 +13,15 @@ class Array
   private(*[:transpose, :zip])
   private_class_method :new
 end
+Array.class_eval { private :flatten }
+module Hiding
+  def self.included(base)
+    base.send(:private, :last)
+  end
+end
+class Array
+  include Hiding
+end
 begin
   COMPACTED = [[7, 8]].map { |r| r.compact }
   p COMPACTED
@@ -56,4 +65,16 @@ begin
   p MADE
 rescue NoMethodError => e
   puts "new: #{e.class}"
+end
+begin
+  FLAT = [[7, 8], [9]].map { |r| r }.flatten
+  p FLAT
+rescue NoMethodError => e
+  puts "flatten: #{e.class}"
+end
+begin
+  LASTS = [7, 8, 9].last(2)
+  p LASTS
+rescue NoMethodError => e
+  puts "last: #{e.class}"
 end

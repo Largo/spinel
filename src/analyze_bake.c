@@ -24,6 +24,10 @@ long long g_opt_bake_bytes = 32LL << 20;
    are always allowed; past them it must be smaller than the data. */
 #define BAKE_PROG_FREE 1024
 #define BAKE_DEPTH 64   /* Arrays inside Arrays, at most */
+/* The tables of files that may run a second time, at most: the program
+   keeps the code as written beside each of these, and with a thousand of
+   them the C compiler takes several times longer. */
+#define BAKE_AGAIN 200
 
 static BakedTable *g_baked;
 static int g_nbaked, g_cbaked;
@@ -31,6 +35,7 @@ static int *g_baked_of;        /* by node: 1 + the index in g_baked, or 0 */
 static int g_baked_of_n;
 static long long g_baked_bytes;   /* table data decided so far */
 static long long g_bake_steps;    /* operations left for the constants to come */
+static int g_nagain;              /* tables decided so far in files that may run again */
 static void bake_asked_free(void);
 
 const BakedTable *an_baked_table(int node) {
@@ -49,7 +54,7 @@ void an_bake_free(void) {
   for (int i = 0; i < g_nbaked; i++) baked_table_free(&g_baked[i]);
   free(g_baked); free(g_baked_of);
   g_baked = NULL; g_baked_of = NULL;
-  g_nbaked = g_cbaked = g_baked_of_n = 0;
+  g_nbaked = g_cbaked = g_baked_of_n = g_nagain = 0;
   g_baked_bytes = 0;
   bake_asked_free();
 }
@@ -308,6 +313,56 @@ static int bake_method_changed(Compiler *c, const int *par, const TbRan *x) {
   return ch;
 }
 
+/* ---- the files that may run a second time ----
+   A required file whose top level raises is not loaded, and the next
+   require of it runs it again. The program is there to do that only where
+   something may catch the exception, or where it is raised apart from the
+   main program's course: a require in a `begin`, a method, a block. From a
+   require that stands plainly at a file's top level or in a class body
+   there, it goes on to the require of that file, and from the main program
+   it ends the process. */
+
+/* The file whose top level load `id` stands plainly in, or -1 */
+static int bake_load_plain(const NodeTable *nt, const int *par, int id) {
+  int a = id;
+  for (; par[a] >= 0; a = par[a])
+    switch (nt_kind(nt, par[a])) {
+    case NK_ProgramNode: case NK_StatementsNode: case NK_ParenthesesNode:
+    case NK_ClassNode: case NK_ModuleNode:
+    case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: break;
+    default: return -1;
+    }
+  for (int f = 0; f < nt_nroots(nt); f++) if (nt_root(nt, f) == a) return f;
+  return -1;
+}
+
+/* By file: may its top level run a second time? */
+static unsigned char *bake_again_files(const NodeTable *nt, const int *par) {
+  int n = nt_nroots(nt), all = 0, more = 1;
+  unsigned char *again = sp_xcalloc((size_t)n + 1, 1);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (require_is_computed(nt, id)) { all = 1; break; }
+  NT_FOREACH_KIND(nt, NK_LoadNode, id) {
+    all |= prog_load_open(nt, id);
+    int t = (int)nt_int(nt, id, "target_file", -1);
+    if (t > 0 && t < n && !again[t]) again[t] = bake_load_plain(nt, par, id) < 0;
+    for (int k = 0; k < prog_load_ncand(nt, id); k++) {
+      t = prog_load_cand(nt, id, k);
+      if (t > 0 && t < n) again[t] = 1;
+    }
+  }
+  if (all) memset(again + 1, 1, (size_t)n);
+  /* what such a file requires runs again with it */
+  while (more && !all) {
+    more = 0;
+    NT_FOREACH_KIND(nt, NK_LoadNode, id) {
+      int t = (int)nt_int(nt, id, "target_file", -1);
+      if (t <= 0 || t >= n || again[t]) continue;
+      if (again[bake_load_plain(nt, par, id)]) again[t] = more = 1;
+    }
+  }
+  return again;
+}
+
 /* Does the program change a core method the run took? */
 static int bake_ran_changed(Compiler *c, const int *par, const TbResult *r, const char **which) {
   for (int i = 0; i < r->nran; i++)
@@ -315,7 +370,7 @@ static int bake_ran_changed(Compiler *c, const int *par, const TbResult *r, cons
   return 0;
 }
 
-static int bake_one(Compiler *c, const int *par, int w) {
+static int bake_one(Compiler *c, const int *par, int w, const unsigned char *again) {
   const NodeTable *nt = c->nt;
   LocalVar *lv = comp_const_at(c, w);
   int v = nt_ref(nt, w, "value");
@@ -372,13 +427,22 @@ static int bake_one(Compiler *c, const int *par, int w) {
   if (ok && t.nprog > BAKE_PROG_FREE && t.nprog > t.niv + t.nfv - loose) {
     ok = 0; bake_trace(c, w, lv->name, "as written", "more of it in general Arrays than in Integer and Float arrays", v);
   }
-  long long bytes = 8 * (t.niv + t.nfv + t.nprog) + 12LL * (t.niruns + t.nfruns);
+  /* (each list is written with an element more than it has: bake_list) */
+  long long bytes = (t.nir ? 8 * (t.niv + 1) + 4 * (3LL * t.niruns + 1) : 0) + (t.nfr ? 4 * (3LL * t.nfruns + 1) : 0) +
+                    (t.nfv ? 8 * (t.nfv + 1) : 0) + (t.prog ? 8 * (t.nprog + 1) : 0);
+  int root = w;
+  while (par[root] >= 0) root = par[root];
+  for (int f = 1; f < nt_nroots(nt); f++) if (nt_root(nt, f) == root) t.again = again[f];
+  if (ok && t.again && g_nagain >= BAKE_AGAIN) {
+    ok = 0; bake_trace(c, w, lv->name, "as written", "one of many tables in files that may run again", v);
+  }
   if (ok && bytes > room) { ok = 0; bake_trace(c, w, lv->name, "as written", "more table data than --bake allows", v); }
   if (ok && !decide_node(nt, w, "bake-table", lv->name)) ok = 0;
   if (!ok) { baked_table_free(&t); return 0; }
   t.node = w; t.index = g_nbaked;
   if (g_nbaked == g_cbaked) { g_cbaked = g_cbaked * 2 + 8; g_baked = sp_xrealloc(g_baked, sizeof *g_baked * (size_t)g_cbaked); }
   g_baked[g_nbaked++] = t;
+  g_nagain += t.again;
   g_baked_of[w] = g_nbaked;
   g_baked_bytes += bytes;
   if (getenv("SPINEL_BAKE_TRACE"))
@@ -400,13 +464,15 @@ void an_bake_tables(Compiler *c, int (*skip)(int node)) {
   const int *par = comp_parent_map(c);
   g_baked_of_n = nt->count;
   g_baked_of = sp_xcalloc((size_t)nt->count, sizeof *g_baked_of);
+  unsigned char *again = bake_again_files(nt, par);
   for (int w = 0; w < nt->count; w++) {
     if (nt_kind(nt, w) != NK_ConstantWriteNode) continue;
     if (skip && skip(w)) continue;
     if (cg_scope_unemitted(c, w)) continue;
     /* once, as a rule: a statement of the top level or of a class body there
-       (a file that raises and is required again is seen to at run time) */
+       (a file that may run again: bake_again_files) */
     if (!nt_in_top_or_class_body(nt, par, w)) continue;
-    bake_one(c, par, w);
+    bake_one(c, par, w, again);
   }
+  free(again);
 }

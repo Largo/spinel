@@ -898,7 +898,8 @@ static inline int sp_tarr_static(const void *a) {
    first time. There is one set of records, which that run's Arrays are for
    good, so a statement that runs again (a required file that raised, and is
    required again) takes the code as written: SP_STATIC_TAB_ONCE(d) is the
-   test in front, d the table's flag.
+   test in front where that may be, d the table's flag, and SP_STATIC_TABLES
+   everywhere else.
    `iruns` holds niruns triples (count, length, frozen): `count` records in
    a row from ir, each of `length` Integers, their elements in a row from
    iv; fruns the same of fr and fv. `prog` lists the arrays built on the

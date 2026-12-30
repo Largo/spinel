@@ -42,7 +42,8 @@ follow the whole expression. A table is left as written when
 - the program defines a core method the value was computed with
   (`Array#reverse`, `Integer#abs`, `Range#map`, ...), undefines it or makes it
   private, under the name the expression calls it by or under its first name
-  (`size` for `length`);
+  (`size` for `length`); a `private` whose class is not known counts when it
+  names the method or a name that is not known (`ct_core_method_withdrawn`);
 - a Float in it is not finite;
 - it holds no Integer or Float array at all (a general Array of numbers and
   `nil` is built on the heap either way), or more of it is in general Arrays
@@ -107,7 +108,7 @@ A table with an Array of unknown form is left as written.
 A baked constant write is printed in both forms:
 
 ```c
-if (SP_STATIC_TAB_ONCE(sp_static_tab_d0)) {
+if (SP_STATIC_TABLES) {
   cst_K = (sp_PolyArray *)SP_STATIC_TAB_MAKE(sp_static_tab_a0, sp_static_tab_i0.v, sp_static_tab_r0.v, 1,
                                              NULL, NULL, NULL, 0, sp_static_tab_p0.v, 2, 0);
 }
@@ -116,11 +117,19 @@ else {
 }
 ```
 
-`SP_STATIC_TAB_ONCE` answers 1 the first time and 0 after. A required file
-whose top level raises is run again by the next `require`, and a table has one
-set of records, which the first run's Arrays go on using: the second run
-takes the code as written. Where `SP_STATIC_TABLES` is 0 the test is the
-constant 0, and the C compiler drops the table's form.
+The C compiler sees a constant and drops the form that is not used.
+
+A required file whose top level raises is run again by the next `require`, and
+a table has one set of records, which the first run's Arrays go on using: the
+second run must take the code as written. Where that may happen the test is
+`SP_STATIC_TAB_ONCE(sp_static_tab_d0)`, which answers 1 the first time and 0
+after. It is no constant, so both forms are compiled, and a thousand such
+statements in one function take the C compiler several times longer. So
+`bake_again_files` picks the files it is for: those with a `require` in a
+`begin`, a method or a block, a computed one, or one in a file that is itself
+picked. A `require` that stands plainly at a file's top level has nothing
+around it to catch the exception, and the program ends. At most 200 tables of
+such files are baked (`BAKE_AGAIN`).
 
 `SP_STATIC_TABLES` (`lib/sp_array.h`) is 1 for a 64-bit little-endian target
 with a double Float that is not a WebAssembly module, and 0 otherwise or
@@ -133,7 +142,7 @@ The data of table `k` is file-scope objects inside `#if SP_STATIC_TABLES`
 
 | Object | What it is |
 |---|---|
-| `sp_static_tab_d<k>` | the flag that the table was made |
+| `sp_static_tab_d<k>` | the flag that the table was made, where the statement may run again |
 | `sp_static_tab_i<k>` | the elements of all its Integer arrays, in a row |
 | `sp_static_tab_a<k>` | one record per Integer array: a GC header and the array struct. Starts zeroed |
 | `sp_static_tab_r<k>` | runs of `(count, length, frozen)`: that many records in a row of that length |
@@ -190,7 +199,9 @@ all inside the typed array runtime:
   it meets, an array on the list is scanned then, and after a full mark the
   arrays it did not meet give back what they own. Without that, a table used
   as a list of work, its rows filled and dropped one after another, would
-  keep every row's buffer to the end of the program.
+  keep every row's buffer to the end of the program. A minor mark counts them
+  all as met and scans the ones that forward alone: a table may have as many
+  grown rows as it has rows.
 
 A table that is never touched again still costs its records (64 bytes an
 array) and one box per array in the heap Arrays that hold them.

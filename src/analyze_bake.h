@@ -30,6 +30,7 @@ extern long long g_opt_bake_bytes;
 typedef struct {
   int node;                       /* the ConstantWriteNode */
   int index;                      /* its number among the program's tables, from 0 */
+  int again;                      /* its file's top level may run a second time, which needs the code as written */
   long long *iv; long long niv;   /* the Integers of its Integer arrays, array after array */
   double *fv; long long nfv;      /* the Floats of its Float arrays, then those its general Arrays hold */
   int *iruns; int niruns;         /* triples (count, length, frozen) over the Integer arrays */

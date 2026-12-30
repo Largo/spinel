@@ -19,3 +19,21 @@ p A, B, C, K::T, D, D.frozen?
 C[1] << 99
 A.unshift(7)
 p A, C
+# A program that hides methods of its own classes changes none of Array's:
+# `require "singleton"` and a builder's block do. And a statement that runs
+# once has the C compiler drop the code as written.
+# present: sp_static_tab_a5
+# present: if (SP_STATIC_TABLES)
+# absent: SP_STATIC_TAB_ONCE(
+require "singleton"
+class Only
+  include Singleton
+  def table = E
+end
+S = Struct.new(:a, :b) do
+  private(*members)
+  private_class_method :new
+  def self.make = new(1, 2)
+end
+E = Array.new(4) { |i| [i, i * i] }
+p Only.instance.table, S.make.class

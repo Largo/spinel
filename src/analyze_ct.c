@@ -861,31 +861,155 @@ int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, con
   return ct_core_method_changed(nt, parent, count, &ran, 1);
 }
 
-/* May argument `node` of a call that takes names be `meth`: a literal of the
-   name, or anything the scan can't read (a splat, a variable). A def stands
-   for its own name (`private def m`), which the scan of defs has seen. */
+/* May argument `node` of a call that takes names be `meth`: 2 for a literal of
+   the name, 1 for anything the scan can't read (a splat, a variable). A def stands
+   for its own name (`private def m`), and so does a call that defines
+   (`private attr_reader :m`), which the scan of definitions has seen. */
 static int ct_arg_may_name(const NodeTable *nt, int node, const char *meth) {
   const char *lit = an_literal_name(nt, node);
-  if (lit) return ct_eq(lit, meth);
+  if (lit) return ct_eq(lit, meth) ? 2 : 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode) return 0;
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && (sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor") || sp_streq(nm, "define_method"))) return 0;
+  }
   if (k == NK_ArrayNode || k == NK_SplatNode) {
     int n = 1, one = k == NK_SplatNode ? nt_ref(nt, node, "expression") : -1;
     const int *el = k == NK_ArrayNode ? nt_arr(nt, node, "elements", &n) : &one;
-    for (int i = 0; i < n; i++) if (el[i] < 0 || ct_arg_may_name(nt, el[i], meth)) return 1;
-    return 0;
+    int may = 0;
+    for (int i = 0; i < n && may < 2; i++) {
+      int m = el[i] < 0 ? 1 : ct_arg_may_name(nt, el[i], meth);
+      if (m > may) may = m;
+    }
+    return may;
   }
   return 1;
 }
 
+/* The class whose methods a call such as `private :m` changes. */
+enum {
+  CT_ON_NONE,    /* one of the program's own: a Class.new's or Struct.new's block, a method of its instances */
+  CT_ON_ANY,     /* not known */
+  CT_ON_OUT,     /* not known, in a copy of a body that the program does not hold */
+  CT_ON_CONST,   /* the one `node` names */
+  CT_ON_OBJECT,  /* Object: the top level */
+  CT_ON_MIXED    /* one that takes in a module of the program's: its hook's argument, or self in its methods */
+};
+typedef struct { int on, node, meta; } CtActsOn;   /* meta: its singleton class's methods */
+
+static CtActsOn ct_on(int on, int node, int meta) { CtActsOn r = { on, node, meta }; return r; }
+
+/* ...where `r` is the receiver it is called on, not self: a constant, or its
+   singleton class; the argument of a hook that a module is told with who took
+   it in (`def self.included(base)`), or, of `inherited`, which subclass there
+   is; anything else is not known. */
+static CtActsOn ct_acts_on_recv(const NodeTable *nt, const int *parent, int r) {
+  if (ct_singleton_recv(nt, r)) {
+    CtActsOn o = ct_acts_on_recv(nt, parent, nt_ref(nt, r, "receiver"));
+    o.meta = 1;
+    return o;
+  }
+  if (nt_is_const_ref_kind(nt_kind(nt, r))) return ct_on(CT_ON_CONST, r, 0);
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode) return ct_on(CT_ON_ANY, -1, 0);
+  const char *v = nt_str(nt, r, "name");
+  int d = parent[r];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = parent[d];
+  const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+  int ps = d >= 0 ? nt_ref(nt, d, "parameters") : -1, n = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &n) : NULL;
+  if (!v || !dn || n != 1 || !ct_eq(nt_str(nt, req[0], "name"), v)) return ct_on(CT_ON_ANY, -1, 0);
+  for (int id = 0; id < nt->count; id++) {   /* (assigned anew: any class) */
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode || !ct_eq(nt_str(nt, id, "name"), v)) continue;
+    int w = parent[id];
+    while (w >= 0 && w != d) w = parent[w];
+    if (w == d) return ct_on(CT_ON_ANY, -1, 0);
+  }
+  if (sp_streq(dn, "included") || sp_streq(dn, "extended") || sp_streq(dn, "prepended")) return ct_on(CT_ON_MIXED, -1, 0);
+  if (sp_streq(dn, "inherited")) {
+    int o = ct_owner(nt, parent, d);
+    const char *cn = o >= 0 && nt_kind(nt, o) == NK_ClassNode ? nt_str(nt, nt_ref(nt, o, "constant_path"), "name") : NULL;
+    if (cn && !core_class_ancestors(cn)) return ct_on(CT_ON_NONE, -1, 0);
+  }
+  return ct_on(CT_ON_ANY, -1, 0);
+}
+
+/* ...where it is called on self at `node`; `undef` is of the class a
+   method's text stands in, any other the one self is as the method runs. A
+   node a graft took out of the program is asked where it stands still. */
+static CtActsOn ct_acts_on_self(const NodeTable *nt, const int *parent, int node, int undef) {
+  int meta = 0;
+  for (int a = node, p; ; a = p) {
+    p = parent[a];
+    if (p < 0) return ct_on(nt_kind(nt, a) == NK_ProgramNode ? CT_ON_OBJECT : CT_ON_OUT, -1, meta);
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode && !undef) {
+      int r = nt_ref(nt, p, "receiver"), o = ct_owner(nt, parent, p);
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return ct_acts_on_recv(nt, parent, r);
+      NodeKind ok = o >= 0 ? nt_kind(nt, o) : NK_NONE;
+      if (ok == NK_SingletonClassNode) {   /* `class << self; def m`: self is the class */
+        int x = nt_ref(nt, o, "expression");
+        if (nt_kind(nt, x) != NK_SelfNode) return ct_acts_on_recv(nt, parent, x);
+        r = x; o = ct_owner(nt, parent, o); ok = o >= 0 ? nt_kind(nt, o) : NK_NONE;
+      }
+      if (ok != NK_ClassNode && ok != NK_ModuleNode) return ct_on(CT_ON_ANY, -1, 0);
+      int cp = nt_ref(nt, o, "constant_path");
+      if (r >= 0) return ct_on(CT_ON_CONST, cp, 0);
+      const char *cn = nt_str(nt, cp, "name");
+      if (!cn || core_class_ancestors(cn)) return ct_on(CT_ON_ANY, -1, 0);   /* (Module, Object, Kernel: any class is one) */
+      return ct_on(ok == NK_ModuleNode ? CT_ON_MIXED : CT_ON_NONE, -1, 0);
+    }
+    if (nt_is_class_or_mod_kind(k)) return ct_on(CT_ON_CONST, nt_ref(nt, p, "constant_path"), meta);
+    if (k == NK_SingletonClassNode) {
+      int x = nt_ref(nt, p, "expression");
+      meta = 1;
+      if (nt_kind(nt, x) == NK_SelfNode) continue;
+      CtActsOn o = ct_acts_on_recv(nt, parent, x);
+      o.meta = 1;
+      return o;
+    }
+    int call = k == NK_BlockNode ? parent[p] : -1;
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode) continue;
+    int r = nt_ref(nt, call, "receiver");
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) continue;
+    const char *cn = nt_str(nt, call, "name");
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) && is_class_builder(nt_str(nt, r, "name"), cn)) return ct_on(CT_ON_NONE, -1, 0);
+    /* (a class_eval read as a class body leaves its call out of the
+       program, renamed, with the block and the receiver) */
+    if ((cn && is_eval_exec_family(cn)) || parent[call] < 0) {
+      CtActsOn o = ct_acts_on_recv(nt, parent, r);
+      o.meta |= meta;
+      return o;
+    }
+  }
+}
+
+/* Does the program mix a module into one of the classes `who` lists, so
+   that the module's hooks and class methods act on it? */
+static int ct_core_mixed(const NodeTable *nt, const int *parent, const char *who) {
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *sent = call_sent_name(nt, id, NULL);
+    if (!sent || (!sp_streq(sent, "include") && !sp_streq(sent, "extend") && !sp_streq(sent, "prepend"))) continue;
+    int r = nt_ref(nt, id, "receiver");
+    CtActsOn o = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? ct_acts_on_recv(nt, parent, r) : ct_acts_on_self(nt, parent, id, 0);
+    /* (main.extend is of that one object) */
+    if (o.on == CT_ON_OBJECT && sp_streq(sent, "extend")) continue;
+    if (o.on == CT_ON_ANY || (o.on == CT_ON_OBJECT && core_ancestry_contains(who, "Object")) ||
+        (o.on == CT_ON_CONST && ct_names_one(nt, o.node, who))) return 1;
+  }
+  return 0;
+}
+
 /* Does the program take core method cls#meth (with `meta`, cls.meth) away
    from a caller outside the class: an undef of it, or `private` or
-   `protected` with its name, in a body the lookup reaches or on a constant
-   that names one of its classes? The call raises then. (A definition of the
-   method is ct_table_each_changed's question.) */
+   `protected` with its name, that acts on a class the lookup reaches or may
+   act on one? The call raises then. (A definition of the method is
+   ct_table_each_changed's question.) */
 int ct_core_method_withdrawn(const NodeTable *nt, const int *parent, const char *cls, const char *meth, int meta) {
-  const char *reach = core_class_ancestors(meta ? "Class" : cls);
-  if (!reach) return 1;
+  const char *reach = core_class_ancestors(meta ? "Class" : cls), *own = core_class_ancestors(cls);
+  if (!reach || !own) return 1;
+  int mixed[2] = { -1, -1 };
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     int un = 0, from = 0, r = -1, on_meta = 0;
@@ -903,19 +1027,26 @@ int ct_core_method_withdrawn(const NodeTable *nt, const int *parent, const char 
     }
     else continue;
     int hit = 0;
-    for (int i = from; i < un && !hit; i++) hit = ct_arg_may_name(nt, names[i], meth);
+    for (int i = from; i < un && hit < 2; i++) { int m = ct_arg_may_name(nt, names[i], meth); if (m > hit) hit = m; }
     if (!hit) continue;
-    int o = ct_owner(nt, parent, id);
-    /* what the class object answers changes in its singleton class (`class
-       << self` in its body, `class << C`), and by private_class_method */
-    if (o >= 0 && nt_kind(nt, o) == NK_SingletonClassNode && r < 0) {
-      on_meta = 1;
-      if (nt_kind(nt, nt_ref(nt, o, "expression")) == NK_SelfNode) o = ct_owner(nt, parent, o);
-    }
-    if (ct_singleton_recv(nt, r)) { on_meta = 1; r = nt_ref(nt, r, "receiver"); }
-    const char *who = on_meta ? core_class_ancestors(cls) : reach;
+    CtActsOn o = r >= 0 ? ct_acts_on_recv(nt, parent, r) : ct_acts_on_self(nt, parent, id, k == NK_UndefNode);
+    /* what the class object answers changes in its singleton class, and by
+       private_class_method; one not known may be either */
+    on_meta |= o.meta;
     if (on_meta && !meta) continue;
-    if (r >= 0 ? !nt_is_const_ref_kind(nt_kind(nt, r)) || ct_names_one(nt, r, who) : ct_owned_by(nt, o, who)) return 1;
+    const char *who = on_meta ? own : reach;
+    switch (o.on) {
+    case CT_ON_NONE: break;
+    /* (what it was copied from, or became, is asked where it stands) */
+    case CT_ON_OUT: if (hit == 2) return 1; break;
+    case CT_ON_CONST: if (ct_names_one(nt, o.node, who)) return 1; break;
+    case CT_ON_OBJECT: if (core_ancestry_contains(who, "Object")) return 1; break;
+    case CT_ON_MIXED:
+      if (mixed[on_meta] < 0) mixed[on_meta] = ct_core_mixed(nt, parent, who);
+      if (mixed[on_meta]) return 1;
+      break;
+    default: return 1;
+    }
   }
   return 0;
 }

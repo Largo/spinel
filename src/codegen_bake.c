@@ -4,7 +4,7 @@
  *
  * A baked constant write is printed in both forms:
  *
- *   if (SP_STATIC_TAB_ONCE(sp_static_tab_d0)) {
+ *   if (SP_STATIC_TABLES) {
  *     cst_K = (sp_PolyArray *)SP_STATIC_TAB_MAKE(...);
  *   }
  *   else {
@@ -12,12 +12,13 @@
  *   }
  *
  * because the C may be compiled for a target the data does not fit (a
- * 32-bit one, a wasm module), which is known only there: the test is then
- * the constant 0. And the statement may run again: a required file whose
- * top level raises is run anew by the next require. There is one set of
- * records, which the first run's Arrays still are, so only the first run
- * takes the table (the flag sp_static_tab_d0). The data itself
- * is file-scope objects, one set per table, printed after the runtime's
+ * 32-bit one, a wasm module), which is known only there. Where the
+ * statement may run again (BakedTable.again: a required file whose top
+ * level raises is run anew by the next require) the test is
+ * SP_STATIC_TAB_ONCE(sp_static_tab_d0): there is one set of records, which
+ * the first run's Arrays still are, so only the first run takes the table.
+ * That test is not a constant, and the C compiler then builds both forms,
+ * so no other statement has it. The data itself is file-scope objects, one set per table, printed after the runtime's
  * include once the program's text is whole (cg_bake_emit_defs): only for
  * the tables whose first form is in that text, so that a statement printed
  * and dropped leaves nothing behind. They are inside `#if SP_STATIC_TABLES`,
@@ -57,7 +58,9 @@ int cg_bake_wraps(int id) {
 
 /* The test in front of the table's form of constant write `id`. */
 void cg_bake_test(int id, Buf *b) {
-  buf_printf(b, "SP_STATIC_TAB_ONCE(sp_static_tab_d%d)", an_baked_table(id)->index);
+  const BakedTable *t = an_baked_table(id);
+  if (t->again) buf_printf(b, "SP_STATIC_TAB_ONCE(sp_static_tab_d%d)", t->index);
+  else buf_puts(b, "SP_STATIC_TABLES");
 }
 
 void cg_bake_arm(int id, int arm, int *sv_node, int *sv_arm) {
@@ -119,7 +122,7 @@ static void bake_list(Buf *b, const char *qual, char which, int k, const char *e
 static void bake_table_defs(const BakedTable *t, Buf *b) {
   int k = t->index;
   _Static_assert(sizeof *t->iv == 8 && sizeof *t->fv == 8 && sizeof *t->prog == 8 && sizeof *t->iruns == 4, "the lists' widths");
-  buf_printf(b, "static unsigned char sp_static_tab_d%d;\n", k);
+  if (t->again) buf_printf(b, "static unsigned char sp_static_tab_d%d;\n", k);
   if (t->nir) {
     bake_list(b, "", 'i', k, "sp_int", t->iv, t->niv, 8);
     buf_printf(b, "static sp_static_ints sp_static_tab_a%d[%lld];\n", k, t->nir);
@@ -143,10 +146,11 @@ void cg_bake_emit_defs(Buf *defs, const char *text) {
   if (n <= 0 || !text) { an_bake_free(); return; }
   unsigned char *live = sp_xcalloc((size_t)n, 1);
   int any = 0;
-  static const char tag[] = "sp_static_tab_d";
+  /* (its records: every table has an Integer or a Float one) */
+  static const char tag[] = "sp_static_tab_";
   for (const char *p = strstr(text, tag); p; p = strstr(p + 1, tag)) {
-    const char *d = p + sizeof tag - 1;
-    if (*d < '0' || *d > '9') continue;
+    const char *d = p + sizeof tag;
+    if ((d[-1] != 'a' && d[-1] != 'b') || *d < '0' || *d > '9') continue;
     long k = strtol(d, NULL, 10);
     if (k >= 0 && k < n && !live[k]) { live[k] = 1; any = 1; }
   }

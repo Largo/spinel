@@ -2578,7 +2578,8 @@ SP_NOINLINE sp_RbVal sp_arr_res_slow(sp_RbVal v) {
    SP_FWD_LOCK alone; the collector reads them with the program stopped. */
 typedef struct { char *lo, *hi; size_t size; int flt; } sp_static_recs;
 static sp_static_recs *sp_static_tabs; static size_t sp_static_ntabs, sp_static_ctabs;
-static void **sp_static_own; static size_t sp_static_nown, sp_static_cown;
+typedef struct { void **v; size_t n, cap; } sp_static_list;
+static sp_static_list sp_static_own, sp_static_fwd;
 static int sp_static_all = 1;
 static void sp_static_register(void *recs, size_t size, sp_int n, int flt) {
   if (n <= 0) return;
@@ -2612,16 +2613,13 @@ static size_t sp_static_owned(const void *p, const sp_static_recs *r) {
   sp_int cap = r->flt ? SP_TCAP((const sp_FloatArray *)p) : SP_TCAP((const sp_IntArray *)p);
   return SP_STATIC_HDR(p)->finalize ? (size_t)cap * (r->flt ? sizeof(sp_float) : sizeof(sp_int)) : 0;
 }
+/* (a minor mark walks the ones that forward alone: the others hold no
+   object, and there may be as many as the program has rows) */
 static void sp_static_begin(int all, int full) {
   sp_static_all = all;
-  for (size_t i = 0; i < sp_static_nown; i++) {
-    void *p = sp_static_own[i];
-    sp_gc_hdr *h = SP_STATIC_HDR(p);
-    h->marked = all != 0;
-    if (!all) continue;
-    if (h->scan) h->scan(p);   /* sp_typed_fwd_scan: the general Array */
-    if (full) sp_gc_static_reached(sp_static_owned(p, sp_static_recs_of(p)));
-  }
+  if (!all) for (size_t i = 0; i < sp_static_own.n; i++) SP_STATIC_HDR(sp_static_own.v[i])->marked = 0;
+  else if (full) for (size_t i = 0; i < sp_static_own.n; i++) sp_gc_static_reached(sp_static_owned(sp_static_own.v[i], sp_static_recs_of(sp_static_own.v[i])));
+  if (all) for (size_t i = 0; i < sp_static_fwd.n; i++) sp_typed_fwd_scan(sp_static_fwd.v[i]);   /* the general Array */
 }
 static void sp_static_reach(void *p) {
   if (sp_static_all) return;
@@ -2649,10 +2647,14 @@ static int sp_static_live(const void *p) {
 static void sp_static_sweep(void) {
   if (sp_static_all) return;
   size_t keep = 0;
-  for (size_t i = 0; i < sp_static_nown; i++) {
-    void *p = sp_static_own[i];
+  for (size_t i = 0; i < sp_static_fwd.n; i++)
+    if (SP_STATIC_HDR(sp_static_fwd.v[i])->marked) sp_static_fwd.v[keep++] = sp_static_fwd.v[i];
+  sp_static_fwd.n = keep;
+  keep = 0;
+  for (size_t i = 0; i < sp_static_own.n; i++) {
+    void *p = sp_static_own.v[i];
     sp_gc_hdr *h = SP_STATIC_HDR(p);
-    if (h->marked) { sp_static_own[keep++] = p; continue; }
+    if (h->marked) { sp_static_own.v[keep++] = p; continue; }
     if (sp_static_recs_of(p)->flt) {
       sp_FloatArray *a = (sp_FloatArray *)p;
       if (!h->finalize) { a->data = NULL; a->head = 0; SP_TCAP_SET(a, 0); }
@@ -2667,21 +2669,24 @@ static void sp_static_sweep(void) {
     }
     h->finalize = NULL; h->scan = NULL; h->old = 0;
   }
-  sp_static_nown = keep;
+  sp_static_own.n = keep;
 }
 static const sp_gc_static_ops sp_static_gc_ops = { sp_static_begin, sp_static_reach, sp_static_live, sp_static_sweep };
+static void sp_static_add(sp_static_list *l, void *p) {
+  if (l->n == l->cap) {
+    size_t nc = l->cap ? l->cap * 2 : 8;
+    void **nl = (void **)realloc(l->v, nc * sizeof *nl);
+    if (!nl) sp_oom_die();
+    l->v = nl; l->cap = nc;
+  }
+  l->v[l->n++] = p;
+}
 /* baked array p owns heap memory from now on */
 static void sp_static_owns(void *p) {
   sp_gc_hdr *h = SP_STATIC_HDR(p);
   if (h->old) return;
   SP_FWD_LOCK();
-  if (sp_static_nown == sp_static_cown) {
-    size_t nc = sp_static_cown ? sp_static_cown * 2 : 8;
-    void **nl = (void **)realloc(sp_static_own, nc * sizeof *nl);
-    if (!nl) sp_oom_die();
-    sp_static_own = nl; sp_static_cown = nc;
-  }
-  sp_static_own[sp_static_nown++] = p;
+  sp_static_add(&sp_static_own, p);
   h->old = 1;
   SP_ATOMIC_STORE(&sp_gc_static, &sp_static_gc_ops, __ATOMIC_RELEASE);
   SP_FWD_UNLOCK();
@@ -2714,7 +2719,10 @@ void sp_typed_fwd_put(void *p, void *pa) {
   sp_fwd_tab[i].key = p; sp_fwd_tab[i].val = pa; sp_fwd_tab[i].scan = h->scan;
   SP_FWD_UNLOCK();
   h->scan = sp_typed_fwd_scan;
-  if (SP_UNLIKELY(sp_tarr_static(p))) sp_static_owns(p);
+  if (SP_UNLIKELY(sp_tarr_static(p))) {
+    sp_static_owns(p);
+    SP_FWD_LOCK(); sp_static_add(&sp_static_fwd, p); SP_FWD_UNLOCK();
+  }
 }
 /* (from the typed array's finalizer) */
 static void sp_typed_fwd_drop(void *p) {

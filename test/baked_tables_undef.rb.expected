@@ -6,3 +6,5 @@ abs: NoMethodError
 take: NoMethodError
 transpose: NoMethodError
 new: NoMethodError
+flatten: NoMethodError
+last: NoMethodError
