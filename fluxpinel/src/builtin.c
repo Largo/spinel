@@ -1178,6 +1178,7 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.blockp = sp_sym_intern("block_given?");
   fx_ops.iexec = sp_sym_intern("instance_exec");
   fx_ops.ieval = sp_sym_intern("instance_eval");
+  fx_ops.bindcall = sp_sym_intern("bind_call");
   fx_ops.missing = sp_sym_intern("method_missing");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);

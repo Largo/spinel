@@ -3817,6 +3817,25 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   return sp_String_cstr(o);
 }
 
+/* call, .(), [] and === of a Method, and the bind_call of an UnboundMethod with a method of the program, for the
+   call node with the cache cc. Answers 0 for any other call. */
+static int fx_method_value_run(FxCallCache *cc, sp_sym sym, sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk,
+                               sp_RbVal *out) {
+  const FxMethodValue *mv = (const FxMethodValue *)recv.v.p;
+  if (!mv || (mv->bm.unbound ? sym != fx_ops.bindcall || !mv->m || mv->sing || argc < 1
+                             : sym != fx_ops.call && sym != fx_ops.aref && sym != fx_ops.eqq) ||
+      !fx_cache_on_value(cc, sym, recv) || cc->m || fx_undef_hides(recv, sym)) return 0;
+  if (!mv->bm.unbound) {
+    *out = fx_method_value_call(mv, argc, argv, blk);
+    return 1;
+  }
+  const FxClass *of = mv->m->home ? mv->m->home : mv->m->owner;   /* (as in fx_method_value_core) */
+  if (mv->m->single || mv->m->home_single || !of || of->singleton || !fx_method_value_bindable(argv[0], of)) return 0;
+  fx_flagged_kw = NULL;
+  *out = fx_invoke_at(mv->m, NULL, argv[0], argc - 1, argv + 1, blk);
+  return 1;
+}
+
 static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                                   sp_RbVal *out) {
   const FxMethodValue *mv = (const FxMethodValue *)r.v.p;

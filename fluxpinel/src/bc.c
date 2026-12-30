@@ -443,7 +443,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
   case PM_YIELD_NODE: {
     const pm_arguments_node_t *a = ((const pm_yield_node_t *)n)->arguments;
     const int argc = a ? (int)a->arguments.size : 0;
-    if (argc > 32 || fx_args_dynamic(a)) return bc_eval(b, n, dst);
+    if (argc > 32 || fx_args_dynamic(a) || fx_yields_kw(a)) return bc_eval(b, n, dst);
     const int base = b->nt;
     bc_args(b, a, argc);
     b->nt = mark;

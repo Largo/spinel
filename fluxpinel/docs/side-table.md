@@ -201,9 +201,12 @@ when only the larger defs were dropped, and 1000 MB before that.
   `FxCallCache.kwf`). Then the call keeps the values apart
   (`fx_call_kw`), and a def gets them in its slots with no Hash. The node
   of the keywords keeps the places of its names in the list that it bound
-  last (`fx_kw_map`). When the def does not take exactly these names, or for
-  any other callee, the values become a Hash (`fx_kw_box`) and the general
-  path takes the call and raises the errors.
+  last (`fx_kw_map`). The body of a `define_method`, the method of a `send`,
+  the block of a Proc that the call runs and that of a `yield` get them in
+  the same way (`fx_call_sent`, `fx_call_proc`, `fx_yield_kw`). When the list
+  does not take exactly these names, or for any other callee, the values
+  become a Hash (`fx_kw_box`) and the general path takes the call and raises
+  the errors.
 
 - The shape keeps whether the body of the def needs a Proc for its `&b`
   (`fx_block_use`). A def that only calls it, passes it on as `&b` or tests

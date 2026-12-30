@@ -97,6 +97,7 @@ typedef struct {
                                  definition (an alias, a module_function copy); NULL for another kind */
   unsigned char plain_params; /* FX_M_DEF: 1 when the parameters are required ones with plain names and
                                  nothing more, 2 when they are not; 0 not known yet (fx_invoke_at) */
+  unsigned char special;      /* the name is one of fx_call_special: 1 no, 2 yes, 0 not known yet */
   unsigned char copied;       /* another FxMethod has its r2k (fx_method_copy) */
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
@@ -816,7 +817,7 @@ static struct {
     length, bang, nilp, emptyp, first, last, keyp, pushw,
     newm, isap, kindp, equalp, has_keyp, includep, memberp, del, bytesize, getbyte, setbyte, startp, endp, cmp,
     succ, pred, pos, pow, each, each_wi, map, select, reject, times, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift,
-    klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp, call, yield, blockp, iexec, ieval,
+    klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp, call, yield, blockp, iexec, ieval, bindcall,
     missing;
 } fx_ops;
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
