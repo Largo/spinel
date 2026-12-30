@@ -1064,8 +1064,6 @@ static int fx_builtin_responds(sp_RbVal r, const char *name) {
   for (int l = 0; l < nl; l++)
     for (int i = 0; lists[l][i]; i++)
       if (!strcmp(lists[l][i], name)) return 1;
-  for (size_t i = 0; i < sizeof fx_poly_helpers / sizeof fx_poly_helpers[0]; i++)
-    if (!strcmp(fx_poly_helpers[i].name, name)) return 1;
   const char *fam, *var;
   fx_kind_of(r, &fam, &var);
   if (!fam) return 0;

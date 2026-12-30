@@ -458,6 +458,10 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("frozen?")) { *out = sp_box_bool(sp_poly_frozen(r)); return 1; }
     if (FX_IS("object_id")) { *out = sp_box_int((sp_int)(uintptr_t)sp_poly_identity_ptr(r)); return 1; }
     if (FX_IS("to_i")) { *out = fx_str_to_i(sp_poly_recv_s(r, name), -1); return 1; }
+#ifdef SP_INT_OVERFLOW_MODE_PROMOTE
+    if (FX_IS("hex")) { *out = fx_str_to_i(sp_poly_recv_s(r, name), 16); return 1; }
+    if (FX_IS("oct")) { *out = sp_str_oct_promote(sp_poly_recv_s(r, name)); return 1; }
+#endif
     if (FX_IS("clear")) { fx_str_mut(r, name); *out = sp_poly_clear(r); return 1; }
     /* each_char and its kin with no block: an Enumerator, which keeps the
        name of the method for its inspect */

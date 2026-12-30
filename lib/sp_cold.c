@@ -6997,6 +6997,7 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
     return r;
   }
+  if (SP_UNLIKELY(e && e->str_tail)) sp_enum_ary_lay(e);
   sp_PolyArray *src = e ? e->items : NULL;
   sp_int n = src ? src->len : 0;
   /* Root the source enumerator (a temp `arr.each` is otherwise unreachable): the

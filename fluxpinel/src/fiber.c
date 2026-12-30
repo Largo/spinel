@@ -356,6 +356,13 @@ static FxFiberData *fx_toenum_data(sp_RbVal r) {
   return d->kind == FX_FIB_TOENUM ? d : NULL;
 }
 
+/* Whether r is the Enumerator of a method of Enumerable on an Array or a Range with an each of the program: that method
+   does not read this each */
+static int fx_toenum_skips_each(sp_RbVal r) {
+  const FxFiberData *d = fx_toenum_data(r);
+  return d && strcmp(d->meth, "each") && (fx_is_array(d->recv) || fx_is_range(d->recv)) && fx_find_hook(d->recv, "each") != NULL;
+}
+
 /* each with a block on an Enumerator of to_enum: the method of the
    receiver with that block, as Enumerator#each calls it. The answer of
    the method is the answer of the call (`a.to_enum.each { }` is a). */
@@ -919,16 +926,16 @@ static sp_RbVal fx_loop_enum(sp_RbVal recv) {
   return e;
 }
 
-/* recv.enum_for(:each_with_object, memo), which inspects memo when it is inspected and not before */
-static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
+/* recv.enum_for(m, memo) of each_with_object or with_object, which inspects memo when it is inspected and not before */
+static sp_RbVal fx_to_enum_memo(sp_RbVal recv, const char *m, sp_RbVal memo, int sized) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(memo);
-  sp_RbVal meth = sp_box_sym(sp_sym_intern("each_with_object"));
+  sp_RbVal meth = sp_box_sym(sp_sym_intern(m));
   sp_RbVal e = fx_to_enum(recv, 1, &meth);
   SP_GC_ROOT_RBVAL(e);
   sp_Enumerator *en = (sp_Enumerator *)e.v.p;
   sp_PolyArray_push(((FxFiberData *)en->gen_cap)->args, memo);
-  sp_enum_set_insp(en, recv, SPL("each_with_object"), 1, memo);
+  sp_enum_set_insp(en, recv, m, 1, memo);
   if (sized) fx_recv_size_attach(en);
   return e;
 }

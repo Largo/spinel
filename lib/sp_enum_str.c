@@ -306,13 +306,20 @@ static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, 
    kept with them (ary_snap), and laid out again when a walk or a #next run
    starts (sp_enum_prepare_run, sp_enum_walk) and the Array no longer holds
    those elements; its #size counts from the Array's length
-   (sp_enum_ary_size). */
+   (sp_enum_ary_size).
+   Where sp_enum_ary_late is set (the interpreter, which reads most of them
+   straight from the Array), the items are not laid out here but when a walk
+   or a reader of the items first asks (sp_enum_ary_lay): the pairs of a big
+   Array take several times its own memory. */
+sp_bool sp_enum_ary_late;
 sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, const char *meth) {
   SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT_STR(meth);
-  sp_PolyArray *snap = sp_enum_items_from(arr);
-  SP_GC_ROOT(snap);
-  sp_PolyArray *items = sp_enum_ary_layout(snap, kind, arg);
-  SP_GC_ROOT(items);
+  sp_PolyArray *snap = NULL, *items = NULL;
+  SP_GC_ROOT(snap); SP_GC_ROOT(items);
+  if (!sp_enum_ary_late) {
+    snap = sp_enum_items_from(arr);
+    items = sp_enum_ary_layout(snap, kind, arg);
+  }
   sp_EnumStr *t = (sp_EnumStr *)sp_gc_alloc(sizeof(sp_EnumStr), NULL, sp_EnumStr_scan);
   sp_Enumerator *e = &t->e;
   e->items = items; e->size = sp_box_nil(); e->feed = sp_box_nil(); e->gen_result = sp_box_nil();
@@ -350,6 +357,10 @@ static void sp_enum_ary_sync(sp_Enumerator *e) {
   sp_PolyArray *items = sp_enum_ary_layout(snap, t->ary_kind, t->ary_arg);
   sp_gc_wb((void *)e);
   t->ary_snap = snap; e->items = items;
+}
+/* The items of an Enumerator over an Array that was made without them (sp_enum_ary_late) */
+void sp_enum_ary_lay(sp_Enumerator *e) {
+  if (!e->items && sp_enum_str(e)->has_ary) sp_enum_ary_sync(e);
 }
 /* A copy of e at its start, with no #next run of its own */
 static sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
@@ -454,6 +465,8 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
         if (!g) { SP_GC_ROOT_RBVAL(x); g = sp_PolyArray_new(); SP_GC_ROOT(g); }
         sp_PolyArray_push(g, x);
       }
+      /* (a short slice is made at the Array's end: the run is over, also if its block adds elements) */
+      if (g && g->len < t->ary_arg) e->cursor = INTPTR_MAX;
     }
     else {
       sp_PolyArray *w = t->ary_win;
@@ -484,7 +497,8 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     sp_gc_wb((void *)e);
     if (t->ary_run) e->items = t->ary_run;
     t->ary_run = NULL; t->ary_win = NULL; t->ary_snap = NULL;
-    e->cursor = e->items->len; e->gen_finished = TRUE;
+    /* (one made without its items has none after a run that keeps nothing) */
+    e->cursor = e->items ? e->items->len : len; e->gen_finished = TRUE;
     e->has_feed = FALSE; e->feed = sp_box_nil();
     return FALSE;
   }

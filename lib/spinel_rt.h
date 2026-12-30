@@ -14267,6 +14267,7 @@ static SP_O0_INLINE sp_bool sp_enum_is_walker(sp_RbVal v) {
 static SP_O0_INLINE sp_PolyArray *sp_enum_finite_items(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return NULL;
   sp_Enumerator *e = (sp_Enumerator *)v.v.p;
+  if (SP_UNLIKELY(e->str_tail && !e->items)) sp_enum_ary_lay(e);
   return (e->items && !e->gen && !e->endless && !e->walk_buf) ? e->items : NULL;
 }
 /* The walk's length so far: one past the index it reads next while the

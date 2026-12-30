@@ -278,7 +278,7 @@ class Enumerator
 
     def with_index(offset = 0, &b)
       offset ||= 0
-      __fx_stage(:with_index, offset == 0 ? [] : [offset], :same) do |_|
+      __fx_stage(:with_index, [offset], :same) do |_|
         i = offset - 1
         if b then ->(v) { b.call(v, i += 1); v }
         else ->(v) { [v, i += 1] }
@@ -287,12 +287,24 @@ class Enumerator
     end
 
     def each_with_index(&b)
-      __fx_stage(:each_with_index, [], :same) do |_|
+      __fx_stage(:each_with_index, [0], :same) do |_|
         i = -1
         if b then ->(v) { b.call(v, i += 1); v }
         else ->(v) { [v, i += 1] }
         end
       end
+    end
+
+    def each_with_object(memo, &b)
+      return __fx_stage(:each_with_object, [memo], :same) { |_| ->(v) { [v, memo] } } unless b
+      each { |v| b.call(v, memo) }
+      memo
+    end
+
+    def with_object(memo, &b)
+      return __fx_stage(:with_object, [memo], :same) { |_| ->(v) { [v, memo] } } unless b
+      each { |v| b.call(v, memo) }
+      memo
     end
 
     def compact

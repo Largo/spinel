@@ -1296,7 +1296,8 @@ static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
 static double fx_time_interval(sp_RbVal v, int inf_ok);
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static void fx_recv_size_attach(sp_Enumerator *e);
-static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
+static int fx_toenum_skips_each(sp_RbVal r);
+static sp_RbVal fx_to_enum_memo(sp_RbVal recv, const char *m, sp_RbVal memo, int sized);
 static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_blockless_name(const char *name);
 static void fx_exc_from_object(int argc, sp_RbVal *argv);   /* exc.c */

@@ -19,6 +19,14 @@ typedef struct {
                              finite Enumerator, or a walker over a generator */
   int range;
   int walk;               /* src is a walker (sp_enum_walker_boxed) */
+  int over;               /* src is an Array read through its Enumerator: FX_OVER_* */
+  int pairs;              /* SP_PAIR_*: the steps yield two values (the Enumerator of each_with_index), or some do */
+  int many;               /* the step read last yielded several values, and its value is their Array */
+  int split;              /* the loop asks for the two values of FX_OVER_PAIRS apart, the second is ix - 1 */
+  int spread;             /* the method gives its block the values of a step apart (fx_spreads) */
+  sp_int ix;              /* the index of the next pair of FX_OVER_PAIRS; the place of FX_OVER_REV; the size of the
+                             groups of FX_OVER_SLICES and FX_OVER_CONS, 0 after a short slice */
+  sp_PolyArray *window;   /* the last elements that FX_OVER_CONS read */
   sp_PolyPolyHash *hash;  /* a Hash: src itself, or a poly copy of a typed one */
   sp_int i, last;
   int mark;               /* the frame of a Hash on the path of the walks, which holds the
@@ -45,7 +53,7 @@ static sp_int fx_hash_step(sp_PolyPolyHash *h, int mark) {
 }
 
 /* The caller roots a FxSeq with this, after fx_seq_open. */
-#define FX_SEQ_ROOT(s) SP_GC_ROOT((s).hash); SP_GC_ROOT_RBVAL((s).src); \
+#define FX_SEQ_ROOT(s) SP_GC_ROOT((s).hash); SP_GC_ROOT_RBVAL((s).src); SP_GC_ROOT((s).window); \
   FX_HASH_WALK(fx_seq_mark, (s).hash); (s).mark = fx_seq_mark
 
 static int fx_is_range(sp_RbVal v) {
@@ -74,6 +82,10 @@ static sp_RbVal fx_each_answer(sp_RbVal r) {
                                           "sum", "count", NULL };
   for (int k = 0; e->meth && by_block[k]; k++)
     if (!strcmp(e->meth, by_block[k])) return r;
+  /* (with_index gives its block to each of its source, and answers what that does) */
+  if (e->meth && e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR &&
+      (!strncmp(e->meth, "with_index", 10) || !strcmp(e->meth, "each_with_index")))
+    return fx_each_answer(e->source);
   /* the label of a sequence holds its arguments: "step(5, 2)", "%(2)" */
   if (e->meth && (!strncmp(e->meth, "step", 4) || e->meth[0] == '%')) return r;
   return e->source;
@@ -109,12 +121,37 @@ static sp_PolyArray *fx_srange_few(const sp_StrRange *range) {
   return w.items;
 }
 
+/* The Enumerator of a blockless each, each_with_index, each_slice, ... over an Array, a Hash or an Integer Range is
+   made without its items (sp_enum_ary_late): a walk reads the collection itself, as that of CRuby does, so a big one
+   is not copied. */
+enum { FX_OVER_PAIRS = 1, FX_OVER_REV, FX_OVER_SLICES, FX_OVER_CONS };
+static int fx_enum_over_array(sp_Enumerator *e) {
+  if (!e->str_tail || e->live || !sp_enum_str(e)->has_ary) return 0;
+  const int kind = sp_enum_str(e)->ary_kind;
+  return kind != SP_ENUM_ARY_BSEARCH && !(kind == SP_ENUM_ARY_REV && sp_enum_str(e)->ary_hash);
+}
+static int fx_seq_open(sp_RbVal r, FxSeq *s);
+static int fx_seq_open_over(sp_Enumerator *e, FxSeq *s) {
+  if (!fx_enum_over_array(e)) return 0;
+  sp_EnumStr *t = sp_enum_str(e);
+  const int kind = t->ary_kind;
+  const sp_int arg = t->ary_arg;
+  fx_seq_open(t->ary, s);   /* (the Array, a Hash or a Range) */
+  s->ix = kind == SP_ENUM_ARY_REV ? INT64_MAX : arg;
+  s->over = kind == SP_ENUM_ARY_PAIRS ? FX_OVER_PAIRS : kind == SP_ENUM_ARY_REV ? FX_OVER_REV
+            : kind == SP_ENUM_ARY_SLICES ? FX_OVER_SLICES : kind == SP_ENUM_ARY_CONS ? FX_OVER_CONS : 0;
+  s->pairs = kind == SP_ENUM_ARY_PAIRS ? SP_PAIR_EACH : 0;
+  return 1;
+}
+
 static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->src = r;
   s->i = 0;
   s->range = 0;
   s->walk = 0;
+  s->over = s->pairs = s->many = s->split = s->spread = 0;
   s->hash = NULL;
+  s->window = NULL;
   if (fx_is_array(r)) return 1;
   /* a String or Symbol Range: its few members, or the Enumerator of the runtime that steps one
      element at a time (sp_srange_endless_enum for an endless one,
@@ -130,6 +167,8 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   /* an Enumerator: its items, or one item at a time from a generator, so
      that an endless one stops where the block breaks */
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
+    if (fx_seq_open_over((sp_Enumerator *)r.v.p, s)) return 1;
+    s->pairs = ((sp_Enumerator *)r.v.p)->yields_pair;
     /* a live one (each_char of a String handle) is read as a copy that
        holds its items as they are now */
     r = s->src = sp_box_obj(sp_enum_walk((sp_Enumerator *)r.v.p), SP_BUILTIN_ENUMERATOR);
@@ -166,18 +205,22 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   return 1;
 }
 
-/* An Array is read live, so that elements that the block appends are seen. */
-static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
+/* The value of a step that yielded several is an Array of them, as a method like select collects it. */
+static void fx_seq_step(FxSeq *s, sp_RbVal *v) {
+  s->many = s->pairs == SP_PAIR_EACH;
+  if (SP_LIKELY(!sp_poly_is_pack(*v))) return;
+  s->many = 1;
+  *v = sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v->v.p));
+}
+
+/* The next element of an Array, a Range or a Hash. An Array is read live, so that elements that the block appends
+   are seen. */
+static int fx_seq_element(FxSeq *s, sp_RbVal *v) {
   if (s->range) {
     if (s->i > s->last) return 0;
     *v = sp_box_int(s->i);
     if (s->i == INT64_MAX) s->last = INT64_MIN;   /* an endless Range stops at the last word */
     else s->i++;
-    return 1;
-  }
-  if (s->walk) {
-    if (s->i >= sp_enum_walk_len(s->src)) return 0;
-    *v = sp_enum_walk_at(s->src, s->i++);
     return 1;
   }
   if (s->hash) {
@@ -198,6 +241,74 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
   return 1;
 }
 
+/* The step before the one read last, from the end: an element that the block took away is not read, and the walk goes
+   on from the new end, as that of Array#reverse_each. */
+static int fx_seq_before(FxSeq *s, sp_RbVal *v) {
+  if (s->range) {
+    if (s->i > s->last) return 0;
+    *v = sp_box_int(s->last);
+    if (s->last == INT64_MIN) s->i = INT64_MAX;
+    else s->last--;
+    return 1;
+  }
+  const sp_int len = sp_poly_length(s->src);
+  if (s->ix > len) s->ix = len;
+  if (s->ix <= 0) return 0;
+  *v = sp_poly_arr_get(s->src, --s->ix);
+  return 1;
+}
+
+/* The next slice: the last one can be short, and then the walk is over, also if the block adds an element. */
+static int fx_seq_slice(FxSeq *s, sp_RbVal *v) {
+  const sp_int left = s->hash ? s->hash->len : s->range ? s->last - s->i + 1 : sp_poly_length(s->src) - s->i;
+  if (s->ix == 0 || left <= 0) return 0;
+  sp_RbVal x = sp_box_nil();
+  SP_GC_ROOT_RBVAL(x);
+  if (!fx_seq_element(s, &x)) return 0;
+  sp_PolyArray *a = sp_PolyArray_new_fit(left < s->ix ? left : s->ix);
+  SP_GC_ROOT(a);
+  do sp_PolyArray_push(a, x); while (a->len < s->ix && fx_seq_element(s, &x));
+  if (a->len < s->ix) s->ix = 0;
+  *v = sp_box_poly_array(a);
+  return 1;
+}
+
+/* The next window: a copy of the last elements read, once there are enough. */
+static int fx_seq_cons(FxSeq *s, sp_RbVal *v) {
+  if (!s->window) s->window = sp_PolyArray_new();
+  sp_PolyArray *w = s->window;
+  sp_RbVal x = sp_box_nil();
+  SP_GC_ROOT_RBVAL(x);
+  do {
+    if (!fx_seq_element(s, &x)) return 0;
+    if (w->len == s->ix) {
+      memmove(w->data, w->data + 1, sizeof(sp_RbVal) * (size_t)(w->len - 1));
+      w->len--;
+    }
+    sp_PolyArray_push(w, x);
+  } while (w->len < s->ix);
+  *v = sp_box_poly_array(sp_PolyArray_dup(w));
+  return 1;
+}
+
+static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
+  if (SP_UNLIKELY(s->walk)) {
+    if (s->i >= sp_enum_walk_len(s->src)) return 0;
+    *v = sp_enum_walk_step(s->src, s->i++);
+    fx_seq_step(s, v);
+    return 1;
+  }
+  if (SP_UNLIKELY(s->over > FX_OVER_PAIRS))
+    return s->over == FX_OVER_REV ? fx_seq_before(s, v) : s->over == FX_OVER_SLICES ? fx_seq_slice(s, v) : fx_seq_cons(s, v);
+  if (!fx_seq_element(s, v)) return 0;
+  if (SP_LIKELY(!s->pairs)) return 1;
+  if (!s->over) { fx_seq_step(s, v); return 1; }
+  s->many = 1;
+  const sp_int at = s->ix++;
+  if (!s->split) *v = fx_pair(*v, sp_box_int(at));
+  return 1;
+}
+
 /* The elements of a sequence as a new Array. */
 static sp_PolyArray *fx_seq_array(sp_RbVal r) {
   sp_PolyArray *a = sp_PolyArray_new();
@@ -206,11 +317,7 @@ static sp_PolyArray *fx_seq_array(sp_RbVal r) {
   sp_RbVal v;
   fx_seq_open(r, &s);
   FX_SEQ_ROOT(s);
-  while (fx_seq_next(&s, &v)) {
-    /* a generator step that yielded several values is an Array as a value */
-    if (SP_UNLIKELY(sp_poly_is_pack(v))) v = sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v.v.p));
-    sp_PolyArray_push(a, v);
-  }
+  while (fx_seq_next(&s, &v)) sp_PolyArray_push(a, v);
   return a;
 }
 
@@ -233,6 +340,32 @@ static sp_RbVal fx_ly1(FxLoop *u, const FxBlock *b, sp_RbVal v) {
 static sp_RbVal fx_ly2(FxLoop *u, const FxBlock *b, sp_RbVal v, sp_RbVal w) {
   sp_RbVal argv[2] = { v, w };
   return fx_loop_yield(u, b, 2, argv);
+}
+
+/* What the methods of Enumerable give their block for a step that yielded several values (`yield 1, 2`, the element
+   and the index of each_with_index): these the values, so that |x| is the first one, and the others one Array. */
+static int fx_spreads(const char *name) {
+  return FX_IS("each") || FX_IS("map") || FX_IS("collect") || FX_IS("flat_map") || FX_IS("collect_concat") ||
+         FX_IS("filter_map") || FX_IS("find_index") || FX_IS("any?") || FX_IS("all?") || FX_IS("none?") ||
+         FX_IS("one?") || FX_IS("count") || FX_IS("to_h") || FX_IS("take_while") || FX_IS("uniq");
+}
+
+/* What the block of each, or of a method that hands on what its block answers, gave for the step read last: the
+   `y.yield` of a generator returns it. */
+static void fx_seq_answer(const FxSeq *s, sp_RbVal y) {
+  if (SP_UNLIKELY(s->walk)) sp_poly_walk_feed(s->src, y);
+}
+
+/* The block on the step of s that gave v. */
+static sp_RbVal fx_seq_yield(FxLoop *u, const FxBlock *b, const FxSeq *s, sp_RbVal v) {
+  if (SP_LIKELY(!s->many || !s->spread)) return fx_loop_yield(u, b, 1, &v);
+  if (s->split) return fx_ly2(u, b, v, sp_box_int(s->ix - 1));
+  SP_GC_ROOT_RBVAL(v);
+  const sp_PolyArray *a = (const sp_PolyArray *)v.v.p;
+  if (a->len > 2) return fx_yield(b, (int)a->len, a->data);
+  sp_RbVal two[2] = { sp_box_nil(), sp_box_nil() };
+  for (sp_int i = 0; i < a->len; i++) two[i] = a->data[i];
+  return fx_loop_yield(u, b, (int)a->len, two);
 }
 
 static sp_RbVal fx_y2(const FxBlock *b, sp_RbVal v, sp_RbVal w) {
@@ -355,10 +488,14 @@ static int fx_collector_kind(const char *name) {
 /* The collector (fx_collector_kind) that a blockless call answered as an
    Enumerator, which remembers the method as CRuby does
    (#<Enumerator: [1, 2]:map>); 0 for any other value. */
-static int fx_enum_collector(sp_RbVal r) {
-  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
-  const char *m = ((const sp_Enumerator *)r.v.p)->meth;
-  return m ? fx_collector_kind(m) : 0;
+static int fx_enum_collector(sp_RbVal r, int *under) {
+  for (;; (*under)++) {
+    if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
+    const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+    if (!e->meth) return 0;
+    if (strncmp(e->meth, "with_index", 10) && strcmp(e->meth, "each_with_index")) return fx_collector_kind(e->meth);
+    r = e->source;
+  }
 }
 
 /* One step of the collector k: the element v and the answer y of the block. */
@@ -411,11 +548,13 @@ static sp_RbVal fx_indexed_enum(const sp_Enumerator *src, sp_Enumerator *e) {
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
 
-/* each_with_object with no block: the Enumerator of enum_for, which calls the method when a block reaches
-   it. Not taken: a lazy Enumerator, whose own is lazy, and an Array or Range with an each of the
-   program */
+/* each_with_object, and with_object of an Enumerator, with no block: the Enumerator of enum_for, which calls
+   the method when a block reaches it. Not taken: a lazy Enumerator, whose own is lazy, and an Array or Range
+   with an each of the program */
 static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (!FX_IS("each_with_object")) return 0;
+  const int with = FX_IS("with_object") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p;
+  if (!with && !FX_IS("each_with_object")) return 0;
+  if (with && fx_toenum_skips_each(r)) return 0;
   int own = fx_is_fx_object(r);
   /* (CRuby's Lazy answers a lazy one) */
   if (own)
@@ -425,7 +564,7 @@ static int fx_blockless_memo(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
   int sized = !own || fx_is_hash(r) || fx_record_of(fx_class_of(r)) || fx_find_hook(r, "size");
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && fx_endless_step((const sp_Enumerator *)r.v.p)) sized = 0;
-  *out = fx_to_enum_memo(r, argv[0], sized);
+  *out = fx_to_enum_memo(r, with ? SPL("with_object") : SPL("each_with_object"), argv[0], sized);
   return 1;
 }
 
@@ -474,7 +613,7 @@ static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
    block given to it later runs the method itself, so sort_by!.with_index { } sorts the receiver. The first
    group has the size of the receiver, the second none, as its method can stop early. */
 static int fx_blockless_enum_for(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  static const char *const every[] = { "min_by", "max_by", "minmax_by", "each_entry", NULL };
+  static const char *const every[] = { "min_by", "max_by", "minmax_by", NULL };
   static const char *const change[] = { "select!", "filter!", "reject!", "delete_if", "keep_if", NULL };
   static const char *const array[] = { "map!", "collect!", "sort_by!", NULL };
   static const char *const hash[] = { "transform_values!", "transform_keys!", NULL };
@@ -497,6 +636,31 @@ static int fx_blockless_enum_for(sp_RbVal r, const char *name, int argc, sp_RbVa
   return 1;
 }
 
+/* The Enumerator over r that a blockless m answers, whose walk reads r (fx_seq_open_over); a Range of very many is
+   the generator of the runtime, as other methods list the items */
+static int fx_enum_reads(sp_RbVal r) {
+  if (fx_is_array(r) || fx_is_hash(r)) return 1;
+  if (!fx_is_range(r)) return 0;
+  const sp_Range *g = (const sp_Range *)r.v.p;
+  return !g->nobeg && !g->noend && !g->fe && (g->step == 0 || g->step == 1) && sp_range_count(*g) < (sp_int)1 << 24;
+}
+static sp_Enumerator *fx_enum_reading(sp_RbVal r, unsigned char kind, const char *m) {
+  if (fx_enum_reads(r)) return sp_enum_ary_new(r, kind, 0, m);
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_STR(m);
+  const sp_Range *g = (const sp_Range *)r.v.p;
+  sp_Enumerator *e;
+  if (kind == SP_ENUM_ARY_REV) e = sp_Enumerator_new_from_rev(r);
+  /* a Range with no end, or with an infinite Float end, gives the endless generator of the runtime, read only as far
+     as first(n) or next pulls it; one with another Float end is few enough to list */
+  else if (!g->nobeg && (g->noend || (g->fe && g->fend == HUGE_VAL))) e = sp_range_endless_step(sp_box_int(g->first), sp_box_int(1));
+  else if (!g->nobeg && g->fe) e = sp_Enumerator_new_from_items(fx_seq_array(r));
+  else e = sp_Enumerator_new_from(r);
+  SP_GC_ROOT(e);
+  if (kind == SP_ENUM_ARY_PAIRS) e = sp_Enumerator_with_index(e, 0);
+  return sp_enum_with_src(e, r, m);
+}
+
 /* A collector with no block: an Enumerator over the elements that
    remembers the method, so that with_index, with_object and each collect
    as the method does (fx_seq_iter). */
@@ -512,6 +676,18 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if ((FX_IS("include?") || FX_IS("member?")) && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p &&
       argc == 1)
     return fx_enum_include(r, argv[0], out);
+  /* the list of an Enumerator over an Array, and what is made of such a list: laid out once, not as its items first */
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc == 0 &&
+      (FX_IS("to_a") || FX_IS("entries") || FX_IS("sort") || FX_IS("min") || FX_IS("max") || FX_IS("minmax")) &&
+      fx_enum_over_array((sp_Enumerator *)r.v.p)) {
+    SP_GC_ROOT_RBVAL(r);
+    *out = sp_box_poly_array(fx_seq_array(r));
+    if (!FX_IS("to_a") && !FX_IS("entries")) {
+      SP_GC_ROOT_RBVAL(*out);
+      *out = fx_send(*out, name, 0, NULL);
+    }
+    return 1;
+  }
   /* Enumerator#count, and count(x): over its items */
   if (FX_IS("count") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc <= 1) {
     SP_GC_ROOT_RBVAL(r);
@@ -523,9 +699,18 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   /* Enumerator#to_h: of its items */
   if (FX_IS("to_h") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc == 0) {
     SP_GC_ROOT_RBVAL(r);
-    sp_RbVal a = sp_box_poly_array(sp_Enumerator_to_a((sp_Enumerator *)r.v.p));
-    SP_GC_ROOT_RBVAL(a);
-    *out = fx_send(a, "to_h", 0, NULL);
+    sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+    SP_GC_ROOT(h);
+    FxSeq s;
+    sp_RbVal v = sp_box_nil();
+    SP_GC_ROOT_RBVAL(v);
+    fx_seq_open(r, &s);
+    FX_SEQ_ROOT(s);
+    while (fx_seq_next(&s, &v)) {
+      v = fx_to_h_pair(v, -1);
+      sp_PolyPolyHash_set(h, sp_poly_arr_get(v, 0), sp_poly_arr_get(v, 1));
+    }
+    *out = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
     return 1;
   }
   /* Enumerator#each_with_index with no block: the pairs */
@@ -633,27 +818,26 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   /* each, each_pair and each_with_index with no block on a Hash or a
      Range, and each_key and each_value on a Hash: an Enumerator over the
      elements (the keys, the values) that remembers the method
-     (#<Enumerator: {a: 1}:each>); a Range with no end, or with an infinite
-     Float end, gives the endless generator of the runtime, read only as
-     far as first(n) or next pulls it. The Array arms are in array.c. */
-  int hash_each = fx_is_hash(r) && (FX_IS("each_pair") || FX_IS("each_key") || FX_IS("each_value"));
-  if (argc == 0 && (FX_IS("each") || FX_IS("each_with_index") || hash_each) && (fx_is_hash(r) || fx_is_range(r))) {
+     (#<Enumerator: {a: 1}:each>). The Array arms are in array.c. */
+  if (argc == 0 && ((FX_IS("each") || FX_IS("each_with_index")) ? fx_is_hash(r) || fx_is_range(r)
+                                                                : FX_IS("each_pair") && fx_is_hash(r))) {
     SP_GC_ROOT_RBVAL(r);
-    const sp_Range *g = fx_is_range(r) ? (const sp_Range *)r.v.p : NULL;
-    if (g && g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
-    const char *m = sp_sprintf("%s", name);
+    const char *m = sp_sym_to_s(sp_sym_intern(name));
     SP_GC_ROOT_STR(m);
-    sp_Enumerator *e;
-    if (g && (g->noend || (g->fe && g->fend == HUGE_VAL))) e = sp_range_endless_step(sp_box_int(g->first), sp_box_int(1));
-    else if (hash_each && !FX_IS("each_pair")) {
-      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
-      sp_PolyArray *a = sp_PolyArray_new();
-      SP_GC_ROOT(a);
-      for (sp_int i = 0; i < SP_HLEN(h); i++) sp_PolyArray_push(a, name[5] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
-      e = sp_Enumerator_new_from_items(a);
-    } else e = sp_Enumerator_new_from_items(fx_seq_array(r));
+    *out = sp_box_obj(fx_enum_reading(r, FX_IS("each_with_index") ? SP_ENUM_ARY_PAIRS : SP_ENUM_ARY_EACH, m), SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
+  if (argc == 0 && (FX_IS("each_key") || FX_IS("each_value")) && fx_is_hash(r)) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
+    SP_GC_ROOT(h);
+    sp_PolyArray *a = sp_PolyArray_new_fit(h->len);
+    SP_GC_ROOT(a);
+    for (sp_int i = 0; i < SP_HLEN(h); i++) sp_PolyArray_push(a, name[5] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
+    const char *m = sp_sym_to_s(sp_sym_intern(name));
+    SP_GC_ROOT_STR(m);
+    sp_Enumerator *e = sp_Enumerator_new_from_items(a);
     SP_GC_ROOT(e);
-    if (FX_IS("each_with_index")) e = sp_Enumerator_with_index(e, 0);
     sp_enum_with_src(e, r, m);
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
@@ -667,6 +851,11 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     SP_GC_ROOT_RBVAL(r);
     sp_int n = sp_poly_arg_int_chk(argv[0]);
     int cons = FX_IS("each_cons");
+    if (n > 0 && fx_enum_reads(r)) {
+      const char *m = sp_sprintf(cons ? "each_cons(%lld)" : "each_slice(%lld)", (long long)n);
+      *out = sp_box_obj(sp_enum_ary_new(r, cons ? SP_ENUM_ARY_CONS : SP_ENUM_ARY_SLICES, n, m), SP_BUILTIN_ENUMERATOR);
+      return 1;
+    }
     sp_Enumerator *res = sp_poly_regroup(r, n, cons);
     SP_GC_ROOT(res);
     if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p)
@@ -701,16 +890,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
      array.c */
   if ((fx_is_hash(r) || fx_is_range(r)) && argc == 0 && FX_IS("reverse_each")) {
     SP_GC_ROOT_RBVAL(r);
-    sp_PolyArray *a = fx_seq_array(r);
-    SP_GC_ROOT(a);
-    sp_PolyArray *rev = sp_PolyArray_new();
-    SP_GC_ROOT(rev);
-    for (sp_int i = a->len - 1; i >= 0; i--) sp_PolyArray_push(rev, a->data[i]);
-    const char *m = sp_sprintf("reverse_each");
-    SP_GC_ROOT_STR(m);
-    sp_Enumerator *e = sp_Enumerator_new_from_items(rev);
-    SP_GC_ROOT(e);
-    sp_enum_with_src(e, r, m);
+    sp_Enumerator *e = fx_enum_reading(r, SP_ENUM_ARY_REV, SPL("reverse_each"));
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
@@ -725,18 +905,17 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if ((fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR)) &&
       fx_blockless_memo(r, name, argc, argv, out))
     return 1;
+  if (argc == 0 && FX_IS("each_entry") && (fx_is_array(r) || fx_is_hash(r) || fx_is_range(r))) {
+    *out = sp_box_obj(fx_enum_reading(r, SP_ENUM_ARY_EACH, SPL("each_entry")), SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
   if (argc == 0 && fx_blockless(r, name, out)) return 1;
   if (fx_blockless_enum_for(r, name, argc, argv, out)) return 1;
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
-  sp_PolyArray *a = fx_seq_array(r);
-  SP_GC_ROOT(a);
-  const char *m = sp_sprintf("%s", name);
+  const char *m = sp_sym_to_s(sp_sym_intern(name));
   SP_GC_ROOT_STR(m);
-  sp_Enumerator *e = sp_Enumerator_new_from_items(a);
-  SP_GC_ROOT(e);
-  sp_enum_with_src(e, r, m);
-  *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+  *out = sp_box_obj(fx_enum_reading(r, SP_ENUM_ARY_EACH, m), SP_BUILTIN_ENUMERATOR);
   return 1;
 }
 
@@ -861,25 +1040,31 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (fx_jit_loop(r, name, argc, argv, blk, out)) return 1;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
+  s.spread = s.pairs || s.walk ? fx_spreads(name) : 0;
+  s.split = s.spread && s.over == FX_OVER_PAIRS && !FX_IS("take_while") && !FX_IS("uniq");
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
-     with_index and with_object run the block and collect as the method does */
-  int memo = FX_IS("with_object") || FX_IS("each_with_object");
-  if ((k = fx_enum_collector(r)) &&
+     with_index and with_object run the block and collect as the method does,
+     also through a stored with_index (`e = a.map.with_index; e.each { }`):
+     under of them, each of which pairs the element */
+  int memo = FX_IS("with_object") || FX_IS("each_with_object"), under = 0;
+  if ((k = fx_enum_collector(r, &under)) &&
       ((argc == 0 && (FX_IS("each") || FX_IS("each_with_index"))) ||
        (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT))) ||
        (memo && argc == 1))) {
     sp_int i = argc == 1 && !memo ? argv[0].v.i : 0;
     acc = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = FX_IS("each") ? fx_ly1(&lp, blk, v) : fx_ly2(&lp, blk, v, memo ? argv[0] : sp_box_int(i++));
+      y = FX_IS("each") ? fx_seq_yield(&lp, blk, &s, v) : fx_ly2(&lp, blk, v, memo ? argv[0] : sp_box_int(i++));
       FX_STOP();
+      fx_seq_answer(&s, y);
+      for (int u = s.split; u < under; u++) v = sp_poly_arr_get(v, 0);
       fx_collect(k, acc, v, y);
     }
     *out = memo ? argv[0] : fx_collect_done(k, acc);
     return 1;
   }
   if (argc == 0 && (FX_IS("each") || FX_IS("each_entry") || (s.hash && FX_IS("each_pair")))) {
-    while (fx_seq_next(&s, &v)) { fx_ly1(&lp, blk, v); FX_STOP(); }
+    while (fx_seq_next(&s, &v)) { y = fx_seq_yield(&lp, blk, &s, v); FX_STOP(); fx_seq_answer(&s, y); }
     /* each_entry is a method of Enumerable: it answers its receiver, an
        Enumerator too */
     *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
@@ -889,7 +1074,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if ((argc == 0 && FX_IS("each_with_index")) ||
       (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) {
     sp_int from = argc == 1 ? argv[0].v.i : 0;
-    for (sp_int i = from; fx_seq_next(&s, &v); i++) { fx_ly2(&lp, blk, v, sp_box_int(i)); FX_STOP(); }
+    for (sp_int i = from; fx_seq_next(&s, &v); i++) { y = fx_ly2(&lp, blk, v, sp_box_int(i)); FX_STOP(); fx_seq_answer(&s, y); }
     *out = fx_walk_answer(r, s.src);
     return 1;
   }
@@ -907,7 +1092,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (argc == 1 && FX_IS("each_with_object")) {
     sp_RbVal memo = argv[0];
-    while (fx_seq_next(&s, &v)) { fx_ly2(&lp, blk, v, memo); FX_STOP(); }
+    while (fx_seq_next(&s, &v)) { y = fx_ly2(&lp, blk, v, memo); FX_STOP(); fx_seq_answer(&s, y); }
     *out = memo;
     return 1;
   }
@@ -916,7 +1101,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     acc = k == 1 && s.hash ? sp_PolyArray_new_fit(s.hash->len)
         : k == 1 && fx_is_array(s.src) ? sp_PolyArray_new_fit(sp_poly_length(s.src)) : sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       fx_collect(k, acc, v, y);
     }
@@ -926,7 +1111,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   int find = FX_IS("find") || FX_IS("detect");
   if ((find && argc <= 1) || (argc == 0 && (FX_IS("find_index") || FX_IS("index")))) {
     for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
@@ -936,7 +1121,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (argc == 0 && (FX_IS("count") || FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) {
     sp_int n = 0, total = 0;
     while (fx_seq_next(&s, &v)) {
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       total++;
       if (sp_poly_truthy(y)) n++;
@@ -967,7 +1152,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     acc = sp_PolyArray_new();
     int numeric = argc == 0 || fx_is_integer(argv[0]) || argv[0].tag == SP_TAG_FLT;
     while (fx_seq_next(&s, &v)) {
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       sp_PolyArray_push(acc, y);
       if (!fx_is_integer(y) && y.tag != SP_TAG_FLT) numeric = 0;
@@ -990,7 +1175,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     SP_GC_ROOT_RBVAL(bkey);
     int have = 0, max = name[1] == 'a';
     while (fx_seq_next(&s, &v)) {
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       if (!have || (max ? fx_cmp(y, bkey) > 0 : fx_cmp(y, bkey) < 0)) { best = v; bkey = y; have = 1; }
     }
@@ -1056,7 +1241,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_int nel = 0;
     while (fx_seq_next(&s, &v)) {
       nel++;
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       if (group) {
         sp_RbVal list = sp_PolyPolyHash_get(h, y);
@@ -1074,13 +1259,27 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
     return 1;
   }
+  if (FX_IS("uniq") && argc == 0 && (s.pairs || s.walk)) {
+    sp_PolyPolyHash *seen = sp_PolyPolyHash_new();
+    SP_GC_ROOT(seen);
+    acc = sp_PolyArray_new();
+    while (fx_seq_next(&s, &v)) {
+      y = fx_seq_yield(&lp, blk, &s, v);
+      FX_STOP();
+      if (sp_PolyPolyHash_has_key(seen, y)) continue;
+      sp_PolyPolyHash_set(seen, y, sp_box_nil());
+      sp_PolyArray_push(acc, v);
+    }
+    *out = sp_box_poly_array(acc);
+    return 1;
+  }
   if (argc == 0 && FX_IS("partition")) {
     sp_PolyArray *yes = sp_PolyArray_new(), *no = NULL;
     SP_GC_ROOT(yes);
     SP_GC_ROOT(no);
     no = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       sp_PolyArray_push(sp_poly_truthy(y) ? yes : no, v);
     }
@@ -1092,7 +1291,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     int take = name[0] == 't', dropping = 1;
     while (fx_seq_next(&s, &v)) {
       if (take || dropping) {
-        y = fx_ly1(&lp, blk, v);
+        y = fx_seq_yield(&lp, blk, &s, v);
         FX_STOP();
         if (take && !sp_poly_truthy(y)) break;
         if (!take && sp_poly_truthy(y)) continue;
@@ -1143,7 +1342,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_poly_array_recv(r, name, 1);   /* FrozenError before any change */
     if (mmap) {
       for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
-        y = fx_ly1(&lp, blk, v);
+        y = fx_seq_yield(&lp, blk, &s, v);
         FX_STOP();
         fx_array_mut(r);
         sp_poly_arr_live_set(r, i, y);
@@ -1154,7 +1353,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     acc = sp_PolyArray_new();
     sp_int before = sp_poly_length(r), gone = 0;
     while (fx_seq_next(&s, &v)) {
-      y = fx_ly1(&lp, blk, v);
+      y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
       if (sp_poly_truthy(y) != msel) { gone++; continue; }
       if (gone) fx_array_mut(r);   /* CRuby moves the element down here */
@@ -1167,6 +1366,26 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     }
     int bang = name[strlen(name) - 1] == '!';
     *out = bang && acc->len == before ? sp_box_nil() : r;
+    return 1;
+  }
+  if (s.walk && FX_IS("cycle") && argc <= 1) {
+    /* the first round reads the generator, the others what it gave */
+    sp_int rounds = argc && argv[0].tag != SP_TAG_NIL ? sp_poly_arg_int_chk(argv[0]) : -1;
+    *out = sp_box_nil();
+    if (argc && argv[0].tag != SP_TAG_NIL && rounds <= 0) return 1;
+    acc = sp_PolyArray_new();
+    while (fx_seq_next(&s, &v)) {
+      sp_PolyArray_push(acc, v);
+      fx_ly1(&lp, blk, v);
+      FX_STOP();
+    }
+    for (sp_int n = 1; acc->len && n != rounds; n++)
+      for (sp_int i = 0; i < acc->len; i++) { fx_ly1(&lp, blk, acc->data[i]); FX_STOP(); }
+    return 1;
+  }
+  if (s.walk && ((FX_IS("minmax_by") && argc == 0) || FX_IS("to_set"))) {
+    acc = fx_seq_array(r);
+    *out = fx_send_b(sp_box_poly_array(acc), name, argc, argv, blk);
     return 1;
   }
   return 0;
@@ -1280,26 +1499,21 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   } else {
     return 0;
   }
-  /* with no block: an Enumerator over the values */
-  sp_PolyArray *a = blk ? NULL : sp_PolyArray_new();
-  SP_GC_ROOT(a);
+  if (!blk && FX_IS("times")) {
+    /* an Enumerator over 0...r that names r: each on it answers the Integer, as `4.times.each { }` does */
+    sp_RbVal span = sp_box_range((sp_Range){ .first = 0, .last = r.v.i > 0 ? r.v.i : 0, .excl = 1 });
+    SP_GC_ROOT_RBVAL(span);
+    *out = sp_box_obj(sp_enum_with_src(fx_enum_reading(span, SP_ENUM_ARY_EACH, SPL("times")), r, SPL("times")), SP_BUILTIN_ENUMERATOR);
+    return 1;
+  }
+  if (!blk) return 0;
   FX_LOOP(lp);
   for (sp_int i = from; step > 0 ? i <= to : i >= to; i += step) {
-    if (a) {
-      sp_PolyArray_push(a, sp_box_int(i));
-    } else {
-      fx_ly1(&lp, blk, sp_box_int(i));
-      FX_STOP();
-    }
+    fx_ly1(&lp, blk, sp_box_int(i));
+    FX_STOP();
     if ((step > 0 && i > INT64_MAX - step) || (step < 0 && i < INT64_MIN - step)) break;
   }
-  if (!a) { *out = r; return 1; }
-  /* each on the Enumerator answers the Integer, as `4.times.each { }` does */
-  sp_Enumerator *e = sp_Enumerator_new_from_items(a);
-  sp_gc_wb(e);
-  e->source = r;
-  e->has_src = TRUE;
-  *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+  *out = r;
   return 1;
 }
 

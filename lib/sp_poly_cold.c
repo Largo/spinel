@@ -11454,9 +11454,14 @@ sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m) {
 }
 
 /* The length and the element i of a boxed Array as they are now, which an
-   Enumerator over it reads as it is walked (sp_enum_ary_new) */
-sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_length(a) : sp_poly_arr_len(a); }
+   Enumerator over it reads as it is walked (sp_enum_ary_new); the
+   interpreter makes one over a bounded Integer Range this way too */
+sp_int sp_enum_ary_len(sp_RbVal a) {
+  if (a.cls_id == SP_BUILTIN_RANGE) return sp_range_count(*(const sp_Range *)a.v.p);
+  return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_length(a) : sp_poly_arr_len(a);
+}
 sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) {
+  if (a.cls_id == SP_BUILTIN_RANGE) return sp_box_int(((const sp_Range *)a.v.p)->first + i);
   return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_each_elem(a, i) : sp_poly_arr_get(sp_arr_res(a), i);
 }
 /* Is pair still the Hash h's entry i: its key and its value, each the same by its box */
@@ -19221,6 +19226,7 @@ static sp_Enumerator *sp_regroup_walked(sp_Enumerator *src, sp_RbVal v, sp_int n
   }
   if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
   sp_Enumerator *r = sp_Enumerator_regroup_over(src, n, cons, v); SP_GC_ROOT(r);
+  if (SP_UNLIKELY(src->str_tail)) sp_enum_ary_lay(src);
   if (src->items && !src->gen && !src->endless) {
     sp_int len = src->items->len;
     r->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
@@ -19269,6 +19275,7 @@ static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_b
     if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
     SP_GC_ROOT_RBVAL(a);
     sp_Enumerator *src = sp_Enumerator_new_from(a); SP_GC_ROOT(src);
+    if (SP_UNLIKELY(src->str_tail)) sp_enum_ary_lay(src);
     sp_int len = src->items ? src->items->len : 0;
     e = sp_Enumerator_regroup_over(src, n, cons, v);
     e->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
