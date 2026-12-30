@@ -2381,7 +2381,9 @@ static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   const FxMethod *m = cc->m;
   if (m && m->kind == FX_M_DIRECT) return fx_direct_run(m, f, r, argc, argv, blk, c->receiver != NULL, out);
   /* (a method that the program gives to Module can come after one of Class: fx_call_self) */
-  if (m && !c->receiver && m->owner == fx_builtin("Module")) return 0;
+  static const FxClass *module;
+  if (!module) module = fx_builtin("Module");
+  if (m && !c->receiver && m->owner == module) return 0;
   if (!m) {
     if (sym == fx_ops.newm) {
       if (k->new_gen != fx_lookup_gen || argc > 31 || !(k->new_argcs >> argc & 1) || (blk && !k->new_init)) return 0;
@@ -2442,7 +2444,7 @@ static int fx_call_on_value(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
       id = sub ? -2000000 - (int)sub->inst_id : -1000100 + r.cls_id;
       break;
     /* (the id of the class, which no value of a class above has) */
-    case SP_BUILTIN_EXCEPTION: case SP_BUILTIN_MUTEX: id = fx_class_of(r)->cls_id; break;
+    case SP_BUILTIN_EXCEPTION: case SP_BUILTIN_MUTEX: case SP_BCLS_BASIC_OBJECT: id = fx_class_of(r)->cls_id; break;
     default: return 0;
     }
     if (fx_nweak && fx_singleton_of(r, 0)) return 0;
