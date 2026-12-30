@@ -221,10 +221,10 @@ static sp_RbVal fx_y2(const FxBlock *b, sp_RbVal v, sp_RbVal w) {
 static sp_RbVal fx_pair(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
-  sp_PolyArray *p = sp_PolyArray_new();
-  SP_GC_ROOT(p);
-  sp_PolyArray_push(p, a);
-  sp_PolyArray_push(p, b);
+  sp_PolyArray *p = sp_PolyArray_new_fit(2);
+  p->data[0] = a;
+  p->data[1] = b;
+  p->len = 2;
   return sp_box_poly_array(p);
 }
 
@@ -785,7 +785,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (k = fx_collector_kind(name))) {
-    acc = sp_PolyArray_new();
+    /* (map answers as many as the receiver has, unless the block changes it) */
+    acc = k == 1 && s.hash ? sp_PolyArray_new_fit(s.hash->len)
+        : k == 1 && fx_is_array(s.src) ? sp_PolyArray_new_fit(sp_poly_length(s.src)) : sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
       y = fx_ly1(&lp, blk, v);
       FX_STOP();

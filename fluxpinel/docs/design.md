@@ -2228,6 +2228,15 @@ code can hold any of the 12 forms. The walker reads all 12 forms.
   AOT code calls on a boxed Array (`sp_poly_sort`, `sp_poly_splice` and
   others). A mutator works on a poly array and writes the result back
   into a typed one (`sp_poly_arr_writeback`).
+- **Room of an Array.** An `sp_PolyArray` holds its first elements in the
+  object itself, and moves them to a payload when it outgrows it. An AOT
+  program gives each array room for eight. The interpreter sets
+  `sp_polyarr_fit`, and an array whose length is known when it is made has
+  room for exactly that many (`sp_PolyArray_new_fit`): a literal, a rest
+  parameter, the result of `map`, `dup` or `+`. `[]` gets room for one
+  element, since a big application keeps many empty lists; only the `[]`
+  that a method in bytecode gives to a local variable (`BC_LIST`) gets the
+  eight, since most methods fill it at once.
 - **String.** `src/string.c` does the same for String. A mutator reads
   the bytes, calls the C function of the typed String and writes the new
   bytes back into the handle (`sp_poly_str_become`). A bang method with a

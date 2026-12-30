@@ -612,6 +612,8 @@ static void fx_start(void) {
 }
 
 static void fx_start_steps(void) {
+  /* the Arrays that the runtime makes for a known length have no spare room: a big application keeps many */
+  sp_polyarr_fit = 1;
   fx_tu_hooks();
   fx_bop_init();
   fx_object_init();
