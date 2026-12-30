@@ -253,6 +253,8 @@ typedef struct FxClass {
   sp_RbVal of;                      /* the object, not kept alive by this; nil once it is freed */
   void **procs;                     /* the Procs of its methods (FxMethod.proc), instead of L.procs */
   int nprocs, procs_cap;
+  const struct FxClass *scope;      /* that of another object, whose body has the def of a method of this one: it
+                                       stays as long as this one (fx_scope_keep) */
   uint8_t pinned;                   /* something else names the class from C: the object and the class stay */
   uint8_t fast;                     /* counted in fx_fast_singletons */
   uint8_t under;                    /* a singleton class that is the superclass of another one */

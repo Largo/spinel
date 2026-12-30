@@ -2161,7 +2161,11 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   is marked once the object is (`FxWeak`, `sp_gc_weak_hook`). A value of
   the class, a Method and a stored backtrace keep the object. C code that
   names such a class for longer than a call calls `fx_singleton_pin`, or
-  `fx_singleton_mark_owner` from its scan function. The ivars of an
+  `fx_singleton_mark_owner` from its scan function (`fx_method_mark` for a
+  method, which can be in the table of another class than its owner). A
+  clone has copies of the methods and constants, with scopes of its own. A
+  def of another class or object in the body of `class << obj` reads its
+  constants there, so it keeps the class (`fx_scope_keep`). The ivars of an
   exception are in the same table. The runtime does not see the singleton class:
   `p obj` prints as the class does. The singleton class of a class M
   (`M.singleton_class`, `fx_meta_of`) is a marker class: a definition
