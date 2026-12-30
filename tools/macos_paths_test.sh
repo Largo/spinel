@@ -37,7 +37,7 @@ for t in "$@"; do
     # shellcheck disable=SC2086
     env $env $TIMEOUT "$tmp/$n" > "$tmp/$n.out" 2> "$tmp/$n.err" < /dev/null
     rc=$?
-    diff "$t.expected" "$tmp/$n.out" > "$tmp/$n.diff" 2>&1 || { cat "$tmp/$n.err" >> "$tmp/$n.diff"; fail "$n${env:+, $env}: exit $rc" "$tmp/$n.diff"; }
+    { diff "$t.expected" "$tmp/$n.out" > "$tmp/$n.diff" 2>&1 && [ $rc -eq 0 ]; } || { cat "$tmp/$n.err" >> "$tmp/$n.diff"; fail "$n${env:+, $env}: exit $rc" "$tmp/$n.diff"; }
   done
 done
 [ $ok -eq 1 ] || exit 1
