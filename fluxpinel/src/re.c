@@ -476,8 +476,20 @@ static bool fx_re_visit_block(const pm_node_t *n, void *data) {
   case PM_NUMBERED_PARAMETERS_NODE: case PM_IT_PARAMETERS_NODE: case PM_BLOCK_LOCAL_VARIABLE_NODE:
   case PM_REQUIRED_PARAMETER_NODE: case PM_OPTIONAL_PARAMETER_NODE: case PM_REST_PARAMETER_NODE:
     return true;
-  /* const_missing, and to_ary for two parameters */
-  case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE: case PM_PARAMETERS_NODE:
+  case PM_BLOCK_PARAMETER_NODE: case PM_REQUIRED_KEYWORD_PARAMETER_NODE: case PM_OPTIONAL_KEYWORD_PARAMETER_NODE:
+  case PM_KEYWORD_REST_PARAMETER_NODE:
+    return true;
+  /* const_missing */
+  case PM_CONSTANT_READ_NODE: case PM_CONSTANT_PATH_NODE:
+    *touch = 1;
+    return true;
+  /* to_ary, for two parameters or a pattern */
+  case PM_PARAMETERS_NODE: {
+    const pm_parameters_node_t *ps = (const pm_parameters_node_t *)n;
+    if (ps->rest || ps->requireds.size + ps->optionals.size + ps->posts.size > 1) *touch = 1;
+    return true;
+  }
+  case PM_IMPLICIT_REST_NODE: case PM_MULTI_TARGET_NODE:
     *touch = 1;
     return true;
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:

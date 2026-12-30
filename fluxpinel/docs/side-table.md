@@ -125,9 +125,11 @@ when only the larger defs were dropped, and 1000 MB before that.
 
 - **The shape of the arguments.** The record keeps `fx_args_dynamic` and
   `fx_has_forwarding` of the arguments. The first run of the node sets
-  them, from the syntax. `FX_ARGS_DYN` takes the shape from the record.
-  The other callers of `FX_ARGS` (super and yield) still call
-  `fx_args_dynamic`.
+  them, from the syntax. A call with a fixed count evaluates its arguments
+  into a C array (`FX_ARGS`). One with a splat, `...` or a `**h` puts them
+  one by one on the C stack as well (`fx_gather`), and its keywords after
+  them with no Hash; only what has no room there, or is no plain Array or
+  Hash with Symbols, goes to an Array and a Hash.
 - **The method.** The record keeps the class id of the last receiver, the
   generation (`fx_lookup_gen`) and the `FxMethod*` (`fx_call_cached`):
   - The cache serves only an object of the program, as the receiver or as
