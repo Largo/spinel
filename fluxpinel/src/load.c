@@ -650,6 +650,7 @@ static bool fx_ran_stays_all(const pm_node_t *n, void *data) {
 static void fx_ran_free(pm_node_t *n) {
 #define LIST(type, field) pm_node_list_free(&((type *)n)->field)
   if (PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE) || PM_NODE_TYPE_P(n, PM_WHILE_NODE) || PM_NODE_TYPE_P(n, PM_UNTIL_NODE)) fx_bc_free(n);
+  if (PM_NODE_TYPE_P(n, PM_PARAMETERS_NODE)) fx_shape_free(n);
   switch (PM_NODE_TYPE(n)) {
     case PM_ARGUMENTS_NODE: LIST(pm_arguments_node_t, arguments); break;
     case PM_ARRAY_NODE: LIST(pm_array_node_t, elements); break;
@@ -1049,6 +1050,10 @@ static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) 
 static int fx_eval_of_kernel;   /* the next text is the kernel's own (fx_api_eval_with_run) */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
+  /* (the code can read a block parameter in any way) */
+  for (FxFrame *h = under; h; h = h->parent)
+    for (size_t i = 0; h->block && i < h->names->size; i++)
+      if (fx_is_own_block(h->locals[i])) fx_block_param_real(h);
   const int of_kernel = fx_eval_of_kernel;   /* (an eval inside the text is its own) */
   fx_eval_of_kernel = 0;
   SP_GC_ROOT_STR(src);

@@ -197,7 +197,7 @@ static const FxBlock *fx_cext_block(sp_Proc *p, FxBlock *b) {
 static sp_RbVal fx_cext_yield(sp_Proc *p, int argc, const sp_RbVal *argv) {
   sp_RbVal r;
   if (p->fn == (void *)fx_proc_fn) {
-    FX_HOOKED(r = fx_yield_x(&((FxProc *)p->cap)->b, argc, (sp_RbVal *)argv, 0));
+    FX_HOOKED(r = fx_yield(&((FxProc *)p->cap)->b, argc, (sp_RbVal *)argv));
     SP_GC_ROOT_RBVAL(r);
     fx_cext_check_jump();
     return r;

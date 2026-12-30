@@ -1109,8 +1109,10 @@ static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a) {
   }
 }
 
-static FxClass *fx_class_by_id(sp_int cls_id) {
-  if (cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses) return L.classes[cls_id - FX_CLS_BASE];
+static SP_INLINE FxClass *fx_class_by_id(sp_int cls_id);
+
+/* fx_class_by_id for an id that is not of the table of the program. */
+static SP_NOINLINE FxClass *fx_class_by_other_id(sp_int cls_id) {
   /* a singleton class that the kernel answered: that of the class here */
   if (sp_sclass_id_p(cls_id)) {
     FxClass *base = fx_class_by_id(sp_sclass_base_id(cls_id));
@@ -1136,6 +1138,11 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
     if (name && *name) return fx_builtin(name);
   }
   return NULL;
+}
+
+static SP_INLINE FxClass *fx_class_by_id(sp_int cls_id) {
+  if (SP_LIKELY(cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses)) return L.classes[cls_id - FX_CLS_BASE];
+  return fx_class_by_other_id(cls_id);
 }
 
 static void fx_singleton_pin(const FxClass *k);
@@ -1186,10 +1193,6 @@ __attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
     if (of->attached ? fx_class_inherits(c, of->attached) : fx_class_inherits(k, of)) sp_PolyArray_push(a, fx_class_box(c));
   }
   return sp_box_poly_array(a);
-}
-
-static int fx_is_fx_object(sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ && v.cls_id >= FX_CLS_BASE && v.v.p;
 }
 
 /* X.try_convert(v), as CRuby's rb_check_convert_type makes it: v itself when
@@ -1596,15 +1599,7 @@ static FxClass *fx_singleton_new(FxClass *base) {
   return k;
 }
 
-/* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
-   have no such object, and this spares their values the search of fx_weak. */
-static uint64_t fx_singleton_ids[64];
-static uint64_t *fx_singleton_word(sp_int id) { return &fx_singleton_ids[(unsigned)id >> 6 & 63]; }
-static uint64_t fx_singleton_bit(sp_int id) { return (uint64_t)1 << ((unsigned)id & 63); }
-
-static FxClass *fx_singleton_of(sp_RbVal v, int create) {
-  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
-  if (!create && !(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) return NULL;
+static SP_NOINLINE FxClass *fx_singleton_find(sp_RbVal v, int create) {
   const FxWeak *had = fx_weak_find(v.v.p);
   if (had && had->k) return had->k;
   if (!create) return NULL;
@@ -1738,8 +1733,7 @@ static FxClass **fx_class_kept(sp_RbVal v) {
 
 /* The class of any value. An exception names its class, which can be a
    class of the program. */
-static FxClass *fx_class_of(sp_RbVal v) {
-  if (fx_is_fx_object(v)) return fx_class_by_id(v.cls_id);
+static SP_NOINLINE FxClass *fx_class_of_other(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(v);
     if (k && k->mod_class) return k->mod_class;
@@ -1768,6 +1762,10 @@ static FxClass *fx_class_of(sp_RbVal v) {
     FX_ANCESTRY_UNLOCK();
   }
   return c ? c : L.object;
+}
+
+static SP_INLINE FxClass *fx_class_of(sp_RbVal v) {
+  return fx_is_fx_object(v) ? fx_class_by_id(v.cls_id) : fx_class_of_other(v);
 }
 
 /* The wrap module of the self of a wrapped load (a copy of main that the
@@ -1929,6 +1927,21 @@ static int fx_ffi_attached_call(sp_RbVal r, const char *name, int argc, sp_RbVal
   return 1;
 }
 
+/* The call m(:sym, *argv) of the hook m. */
+static sp_RbVal fx_run_missing(const FxMethod *m, sp_RbVal r, sp_sym sym, int argc, sp_RbVal *argv, const FxBlock *blk, int why) {
+  SP_GC_SAVE();
+  sp_RbVal buf[argc + 2], *a = &buf[1];   /* (FX_FRAME has the layout) */
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)a - sizeof(sp_gc_frame_hdr));
+  hdr->nv = argc + 1;
+  hdr->np = 0;
+  a[0] = sp_box_sym(sym);
+  for (int i = 0; i < argc; i++) a[i + 1] = argv[i];
+  SP_GC_ROOT_FRAME(*hdr);
+  /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
+  fx_fs()->mm_why = why;
+  return fx_invoke_b(m, r, argc + 1, a, blk);
+}
+
 /* The hook of a missing method: method_missing(:name, *args) of the
    receiver, with the block of the call. Answers 0 when the program
    defines no method_missing for the receiver. why (FX_MISS_*) is the
@@ -1944,14 +1957,7 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   int object = fx_object_method_name(name) && !fx_basic_only(r, name) && !fx_undef_hides(r, sp_sym_intern(name));
   FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
-  SP_GC_SAVE();
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
-  fx_fs()->mm_why = why;
-  *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
+  *out = fx_run_missing(m, r, sp_sym_intern(name), argc, argv, blk, why);
   return 1;
 }
 
@@ -2365,7 +2371,7 @@ static const FxEntry *fx_super_start(const FxClass *c, const FxMethod *m, const 
    two times, each time with the next entries after it. From a method of a
    refinement, super starts at the refined class itself. *found is the
    entry of the answer. */
-static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+static FxMethod *fx_find_super_walk(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
   const FxEntry *e = fx_super_start(c, m, at, gen);
   /* under the name the method was written with: an alias and a copy of
@@ -2392,6 +2398,33 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
     if (c->attached && !fx_entry_meta(e) && fx_builtin_class_has(e->mod, name)) return NULL;
   }
   return NULL;
+}
+
+/* The same, kept for the class, the method and the entry. An entry that is younger than the call (gen) is not seen by
+   it, so an answer serves the calls that are as young as the youngest entry of c. */
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                                   const FxEntry **found) {
+  static struct {
+    uint64_t uid;
+    const FxMethod *m;
+    const FxEntry *at, *found;
+    FxMethod *s;
+    unsigned gen, born;
+  } kept[512];
+  __typeof__(kept[0]) *k = &kept[(c->uid * 2654435769u >> 7 ^ (uintptr_t)m >> 5 ^ (uintptr_t)at >> 6) & 511];
+  if (SP_LIKELY(k->gen == fx_lookup_gen && k->uid == c->uid && k->m == m && k->at == at && gen >= k->born)) {
+    if (k->found) *found = k->found;
+    return k->s;
+  }
+  unsigned born = 0;
+  for (const FxEntry *e = c->chain; e; e = fx_entry_up(e))
+    if (e->born > born) born = e->born;
+  const FxEntry *f = NULL;
+  FxMethod *s = fx_find_super_walk(c, m, at, gen, &f);
+  if (f) *found = f;
+  if (gen < born) return s;
+  *k = (__typeof__(*k)){ .uid = c->uid, .m = m, .at = at, .found = f, .s = s, .gen = fx_lookup_gen, .born = born };
+  return s;
 }
 
 static int fx_is_a(sp_RbVal v, const FxClass *k) {
@@ -3382,9 +3415,7 @@ __attribute__((used)) sp_int fx_memsize_of(sp_RbVal v) {
   return n;
 }
 
-/* The class and the ivars of an instance of a subclass of Array, Hash,
-   String or Time, or NULL for any other value. */
-static FxSubTail *fx_bsub_tail(sp_RbVal v) {
+static SP_NOINLINE FxSubTail *fx_bsub_tail_find(sp_RbVal v) {
   FxArraySub *a = fx_arysub_of(v);
   if (a) return &a->t;
   FxHashSub *h = fx_hashsub_of(v);
@@ -3395,11 +3426,7 @@ static FxSubTail *fx_bsub_tail(sp_RbVal v) {
   return tm ? &tm->t : NULL;
 }
 
-/* The runtime hands a hook an instance of a class under Array, Hash, String
-   or Time boxed under its class (sp_poly_bsub_obj); the value of the program
-   is the box of its handle. Any other value comes back as it was. */
-static sp_RbVal fx_bsub_unview(sp_RbVal v) {
-  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p) return v;
+static SP_NOINLINE sp_RbVal fx_bsub_unview_of(sp_RbVal v) {
   const sp_gc_hdr *h = (const sp_gc_hdr *)v.v.p - 1;
   if (h->scan == fx_arysub_scan) v.cls_id = SP_BUILTIN_POLY_ARRAY;
   else if (h->scan == fx_hashsub_scan) v.cls_id = SP_BUILTIN_POLY_POLY_HASH;
@@ -4838,6 +4865,7 @@ static int fx_hook_class_is_module(sp_Class c) {
 }
 
 static void fx_hook_mark(void) {
+  sp_gc_mark(fx_own_block);
   fx_cext_mark();
   fx_time_zones_mark();
   /* (the singleton class of an object is marked with the object, fx_weak_step) */

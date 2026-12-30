@@ -577,7 +577,7 @@ static sp_int fx_toenum_size_fn(void *cap, sp_int argc, sp_int *args) {
   SP_GC_ROOT(a);
   for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(a, d->args->data[i]);
   if (d->kw) L.kwhash = a->data[a->len - 1].v.p;
-  sp_RbVal r = fx_yield_x(&d->size->b, (int)a->len, a->data, 1);
+  sp_RbVal r = fx_yield_xb(&d->size->b, (int)a->len, a->data, NULL);
   L.kwhash = NULL;
   sp_proc_ret_set(r);
   return 0;

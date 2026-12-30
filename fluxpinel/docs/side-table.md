@@ -171,6 +171,16 @@ when only the larger defs were dropped, and 1000 MB before that.
   `respond_to?` are kept by (class, name), but not for a class with a
   `respond_to_missing?`.
 
+- **A name with no method.** When the lookup finds none for an object of
+  the program, the second call that no arm answers asks what the name is
+  then (`fx_miss_kind`, `FxCallCache.miss`): a miss, which goes straight to
+  the `method_missing` of the class (`fx_call_missing`), or a function of
+  Kernel that no class or module below Kernel has, which skips the arms of
+  `fx_call_self` ahead of it (`fx_call_kernel`). Both come from the tables
+  of `respond_to?`. An object whose class is under a builtin one takes the
+  general path. The answer goes with the lookup, so `fx_lookup_gen` ends
+  it.
+
 ### 3.1.1 Local variables (`FxSide.local`)
 
 - A read, a write or an operator write of a local variable, and a
@@ -178,6 +188,32 @@ when only the larger defs were dropped, and 1000 MB before that.
   The frame tells whether the record is right: the name at that index of
   its list of names. A node that runs under another list looks the name
   up again.
+
+### 3.1.2 Parameter lists and keywords (`FxSide.shape`, `FxSide.kw`)
+
+- The node of a parameter list keeps an `FxShape`: the counts, and for each
+  parameter the slot in the frame and the node of its default. The first
+  call that needs it makes it (`fx_shape_of`), so `fx_bind_list` binds by
+  index. A def with required parameters alone needs none.
+- The last argument of a call can be keywords alone (`m(1, a: 2, b: x)`,
+  `FxCallCache.kwf`). Then the call keeps the values apart
+  (`fx_call_kw`), and a def gets them in its slots with no Hash. The node
+  of the keywords keeps the places of its names in the list that it bound
+  last (`fx_kw_map`). When the def does not take exactly these names, or for
+  any other callee, the values become a Hash (`fx_kw_box`) and the general
+  path takes the call and raises the errors.
+
+- The shape keeps whether the body of the def needs a Proc for its `&b`
+  (`fx_block_use`). A def that only calls it, passes it on as `&b` or tests
+  it gets none for a block literal (`fx_block_stays`): the slot holds the
+  mark `fx_own_block`, and the call node goes to the block of the frame.
+  Whatever else can read the slot puts the Proc there first: the copy of
+  the frame to the heap (`fx_frame_heap`), an eval, and a call of a method
+  that the program gives to Proc (`fx_block_param_real`).
+- The node of a super uses the same records: `super(a, k: x)` keeps the
+  forms of its arguments in `FxSide.call` and the map with the node of the
+  keywords; a super with no arguments passes the parameters on one by one
+  and keeps the map in `FxSide.kw` of the super itself.
 
 ### 3.2 Instance variables (`FxIvarCache`)
 

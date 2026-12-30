@@ -295,6 +295,19 @@ static void bc_args(FxBc *b, const pm_arguments_node_t *a, int argc) {
   }
 }
 
+/* The arguments of a call with plain keywords, whose values follow the others (fx_call_kw). Answers the count. */
+static int bc_args_kw(FxBc *b, const pm_arguments_node_t *a) {
+  const int npos = (int)a->arguments.size - 1;
+  const pm_keyword_hash_node_t *k = (const pm_keyword_hash_node_t *)a->arguments.nodes[npos];
+  bc_args(b, a, npos);
+  for (int i = 0; i < (int)k->elements.size; i++) {
+    const int t = bc_temp(b), mark = b->nt;
+    bc_expr(b, fx_kw_value(k, i), t);
+    b->nt = mark;
+  }
+  return npos + (int)k->elements.size;
+}
+
 static int bc_case(FxBc *b, const pm_case_node_t *c, int dst) {
   for (size_t i = 0; i < c->conditions.size; i++) {
     const pm_when_node_t *w = (const pm_when_node_t *)c->conditions.nodes[i];
@@ -649,10 +662,12 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       if (c->receiver) bc_expr(b, c->receiver, base);
       b->nt = m;
       if (PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION)) bc_jump(b, bc_emit(b, BC_JNIL, 0, base, 0, n), &nil);
-      bc_args(b, c->arguments, argc);
+      int given = argc;
+      if (cc->kwf) given = bc_args_kw(b, c->arguments);
+      else bc_args(b, c->arguments, argc);
       b->nt = mark;
       const int d = bc_out(b, dst), at = bc_emit(b, BC_CALLB, d, base >> 2, 0, n);
-      b->in[at].x = (uint8_t)argc;
+      b->in[at].x = (uint8_t)given;
       if (nil < 0) return d;
       bc_jump(b, bc_emit(b, BC_JMP, 0, 0, 0, NULL), &end);
       bc_here(b, nil);
@@ -763,6 +778,16 @@ static inline sp_RbVal fx_bc_go(FxFrame *f, const FxCode *k, sp_RbVal *temps) {
   return fx_bc_run(f, k, temps, 0);
 }
 
+/* The bytecode of a body that runs in a frame with these names now, or NULL: the frame has room for its temporaries. */
+static SP_INLINE const FxCode *fx_bc_ready(const pm_node_t *body, const pm_constant_id_list_t *names, int *ntemps) {
+  *ntemps = 0;
+  if (!body || SP_UNLIKELY(fx_tp_on || L.nusing || fx_fill) || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE)) return NULL;
+  const FxCode *k = fx_side(body)->bc.code;
+  if (!k || SP_UNLIKELY(k->names != names)) return NULL;
+  *ntemps = k->ntemps;
+  return k;
+}
+
 /* fx_invoke_at for a def with plain parameters whose body has bytecode: one
    root frame for the locals and the temporaries. self and argv are rooted by
    the caller. */
@@ -845,6 +870,7 @@ static sp_RbVal fx_bc_call(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *s
 static SP_NOINLINE sp_RbVal fx_bc_call_block(FxFrame *f, const pm_call_node_t *c, int argc, sp_RbVal *s) {
   SP_GC_SAVE();
   FxCallCache *cc = &fx_side((const pm_node_t *)c)->call;
+  if (cc->kwf) return fx_call_kw(f, c, cc, s);
   const sp_sym sym = fx_sym(c->name);
   const void *kw = argc && PM_NODE_TYPE_P(c->arguments->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE) ? s[argc].v.p : NULL;
   if (!c->receiver) s[0] = sp_box_nil();
@@ -879,9 +905,8 @@ static SP_NOINLINE sp_RbVal fx_bc_super(FxFrame *f, const pm_node_t *n, int argc
   const pm_arguments_node_t *a = PM_NODE_TYPE_P(n, PM_SUPER_NODE) ? ((const pm_super_node_t *)n)->arguments : NULL;
   SP_GC_SAVE();
   if (!f->method) fx_unsupported(n, "super outside a method");
-  L.kwhash = a && argc && PM_NODE_TYPE_P(a->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE) ? argv[argc - 1].v.p : NULL;
-  fx_flagged_kw = NULL;
-  const sp_RbVal v = fx_super_go(f, n, argc, argv, f->block, NULL);
+  const void *const kw = a && argc && PM_NODE_TYPE_P(a->arguments.nodes[argc - 1], PM_KEYWORD_HASH_NODE) ? argv[argc - 1].v.p : NULL;
+  const sp_RbVal v = fx_super_to(f, n, NULL, argc, argv, kw, NULL, NULL, f->block);
   L.kwhash = NULL;
   return v;
 }
