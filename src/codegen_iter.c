@@ -385,6 +385,23 @@ static void emit_fwd_rest_pack(Compiler *c, Scope *encl, int i, Buf *b) {
   }
   buf_printf(b, " _t%d; })", t);
 }
+/* Do a spliced call's arguments hoist into the body it is spliced as, each at
+   its place, rather than ahead of the whole expression? The receiver is
+   written there, in front of them, and each parameter is a statement of its
+   own: an Array literal built ahead ran before the receiver's code and
+   before the arguments to its left (`kept.pair(f, [g]) { }`). Only where
+   that can be seen: hoisted, a temp is rooted in the function's frame. */
+static int inline_args_in_place(Compiler *c, int id, const int *argv, int argc) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (nt_kind(c->nt, id) == NK_CallNode && recv >= 0 && !arg_ran_first(recv, 0) && subtree_has_side_effect(c, recv)) return 1;
+  return args_order_matters(c, argv, argc, NULL, 0);
+}
+/* What was hoisted since the last call goes into the body `b`. */
+static void inline_pre_flush(Buf *pre, Buf *b) {
+  if (pre->len) buf_puts(b, pre->p);
+  free(pre->p);
+  memset(pre, 0, sizeof *pre);
+}
 /* Bind an inlined yielding method's parameters from a call's arguments:
    a splat spread at run time, a keyword hash by name, a rest and its posts
    packed, as the ordinary call paths bind them. The expansion's renames
@@ -422,6 +439,9 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   int kw_merged = kwh_merged(c, m, kwh);
   int argov_saved = g_argov.n;
   int ran_first = 1;
+  Buf *outer_pre = g_pre, *body = b, pre = {0}, bind = {0};
+  int in_place = outer_pre && inline_args_in_place(c, id, argv, argc);
+  if (in_place) g_pre = &pre;
   /* A super call has already entered the parent block context. Its
      operands still see the caller's block, including a nested yield. */
   InlineBlockCtx callee_bc;
@@ -437,6 +457,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   }
   if (frame.deferred) {
     if (!ran_first) emit_args_before_match_regs(c, argv, argc, g_pre);
+    if (in_place) inline_pre_flush(&pre, b);
     emit_inline_match_frame(c, m, frame, b, din);
   }
   TyKind ds_type = TY_UNKNOWN;
@@ -462,6 +483,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   emit_ds_kwarg_check(c, m, kwh, ds_tmp, ds_type);
   ren_unpark(&park0);
   for (int i = 0; i < m->nparams; i++) {
+    if (in_place) { inline_pre_flush(&pre, body); b = &bind; }
     emit_indent(b, din);
     int pc = 0;
     Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
@@ -542,7 +564,10 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     buf_puts(b, pc ? ");\n" : ";\n");
     emit_inlined_rbs_box_check(c, m, m->pnames[i], rn.p, din, b);
     free(rn.p);
+    if (in_place) { inline_pre_flush(&pre, body); inline_pre_flush(&bind, body); b = body; }
   }
+  if (in_place) inline_pre_flush(&pre, body);
+  g_pre = outer_pre;
   view_unbind(argov_saved);
 }
 
