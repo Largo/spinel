@@ -334,9 +334,8 @@ static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
 void sp_str_enc_incompatible(int recv_bin);
 void sp_str_enc_incompatible_recv(const char *recv, int other_bin);
 int sp_String_append_enc_named(sp_String *s, const char *t);
-/* -1 preserves the receiver's encoding, otherwise take t's binary tag. */
-static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
-  int tb=sp_str_is_binary(t);
+/* -1 preserves the receiver's encoding, otherwise take t's binary tag (tb). */
+static inline int sp_String_append_enc_as(sp_String*s,const char*t,size_t tl,int tb){
   if(SP_EXPECT((int)s->binary==tb&&!s->ascii_name,1))return -1;
   for(size_t i=0;i<tl;i++)
     if((unsigned char)t[i]>=0x80){
@@ -344,6 +343,9 @@ static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
       return tb;
     }
   return -1;
+}
+static inline int sp_String_append_enc(sp_String*s,const char*t,size_t tl){
+  return sp_String_append_enc_as(s,t,tl,sp_str_is_binary(t));
 }
 /* The same for a t that is a String of its own, whose header can be read:
    one in an encoding past the two brings its name. */
@@ -362,6 +364,19 @@ static inline void sp_String_append_n(sp_String*s,const char*t,size_t tl){
   int recv_a7=(s->len==0)||sp_fd_is_ascii7(s);
   int keep_a7=recv_a7&&tl<=64&&sp_bytes_all_ascii7_small(t,tl);
   int enc=keep_a7?-1:sp_String_append_enc(s,t,tl);
+  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
+  if(keep_a7)sp_fd_mark_ascii7(s);
+}
+/* tl bytes from t, a pointer into the String subj (the tail a block gsub
+   copies after its last match): the byte before t is one of subj's own, not a
+   header, so the bytes are taken in subj's encoding. */
+static inline void sp_String_append_tail(sp_String*s,const char*subj,const char*t,size_t tl){
+  if (SP_UNLIKELY(!s)) sp_nil_recv("<<"); if (!t)return;
+  if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
+  if(tl==0){sp_fd_sync_binary(s);return;}
+  int recv_a7=(s->len==0)||sp_fd_is_ascii7(s);
+  int keep_a7=recv_a7&&tl<=64&&sp_bytes_all_ascii7_small(t,tl);
+  int enc=keep_a7?-1:sp_String_append_enc_as(s,t,tl,sp_str_is_binary(subj));
   sp_fd_append_encoded(s,t,(int64_t)tl,enc);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }

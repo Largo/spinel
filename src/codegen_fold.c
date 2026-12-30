@@ -2279,13 +2279,17 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
   if (polypat) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : ({ const char *_h = strstr(_t%d + _t%d, _t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, tre, re_next, tre, ts, tpos, ts, tpos, tnd, ts, tpos);
+    /* (the search by byte counts, as the forms without a block make it:
+       strstr ends the pattern and the subject at a NUL, so `gsub("\0") { }`
+       matched the empty pattern at every character and a match after a
+       subject's NUL was never found) */
+    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : ({ const char *_h = sp_bytestr(_t%d + _t%d, (size_t)(_t%d - _t%d), _t%d, (size_t)_t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
+               tm, tre, re_next, tre, ts, tpos, ts, tpos, tslen, tpos, tnd, tnl, ts, tpos);
   }
   else if (strpat) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = ({ const char *_h = strstr(_t%d + _t%d, _t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, ts, tpos, tnd, ts, tpos);
+    buf_printf(g_pre, "sp_int _t%d = ({ const char *_h = sp_bytestr(_t%d + _t%d, (size_t)(_t%d - _t%d), _t%d, (size_t)_t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
+               tm, ts, tpos, tslen, tpos, tnd, tnl, ts, tpos);
   }
   else if (dynre) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(_t%d, _t%d, _t%d);\n", tm, re_next, tre, ts, tpos);
@@ -2294,8 +2298,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(%s, _t%d, _t%d);\n", tm, re_next, re_pat_name(reidx), ts, tpos);
   }
   /* the tail after the last match by its byte count: a NUL in it ends a C
-     string, and the tail was cut there */
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_n(_t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, tpos, tslen, tpos);
+     string, and the tail was cut there. It is a pointer into the subject,
+     with no header before it, so it is appended as the subject's bytes
+     (sp_String_append_tail): read for a tag of its own, the tail of a binary
+     subject was text, and a high byte in it beside one already copied was
+     Encoding::CompatibilityError. */
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_tail(_t%d, _t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, ts, tpos, tslen, tpos);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_re_sub_matched = 1;\n");   /* the bang forms' nil contract */
   if (tsm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = 1;\n", tsm); }
   if (polypat) {
@@ -2384,7 +2392,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_n(_t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_tail(_t%d, _t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, ts, tpos, tme, tslen, tpos, tme);
   }
   else {
     /* an empty match keeps the character after it and steps past the
@@ -2395,10 +2403,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tkm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_re_put_back_match(&_t%d);\n", tkm); }
-  /* the result of a binary subject is binary, as CRuby's gsub and the
-     non-block form's (sp_re_gsub) */
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { sp_String_begin_like(_t%d, _t%d); sp_fd_publish(_t%d); }\n", ts, tout, tout, ts, tout);
+  /* (the result of a binary subject is binary, as CRuby's gsub and the
+     non-block form's, sp_re_gsub: the accumulator begins like the subject
+     and every span of the subject goes in as the subject's bytes. It was
+     made binary again here, when the tail was appended as text; that also
+     undid the one change CRuby makes, an ASCII-only binary subject whose
+     block answers UTF-8 text: `"abc".b.gsub("b") { "é" }` is UTF-8.) */
   buf_printf(b, "_t%d->data", tout);
   if (tsm) transform->matched = tsm;
   return 1;
