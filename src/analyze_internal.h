@@ -466,7 +466,7 @@ int yield_value_diverges(Compiler *c, int mi);
    recursive call's block can end in that very yield (`r(n - 1) { yield }`):
    asked again on the way, it adds no answer of its own. yield_ask_enter
    answers 0 there; after a 1, yield_ask_leave ends the question. */
-typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_WIDEN } YieldAskKind;
+typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_WIDEN, YA_NIL_KEY } YieldAskKind;
 typedef struct YieldAsk { int mi; YieldAskKind kind; const struct YieldAsk *up; } YieldAsk;
 int yield_ask_enter(YieldAsk *a, int mi, YieldAskKind kind);
 void yield_ask_leave(const YieldAsk *a);

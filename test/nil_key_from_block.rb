@@ -30,3 +30,12 @@ p s.by, s.unnamed
 h = %w[a bb cc].group_by { |s| s.size.to_s }
 p h, h.keys.map(&:to_i)
 p %w[a b a].tally
+
+# a block that yields on, given to the method itself
+def deep(n)
+  h = {}
+  h[yield] = n
+  return h if n == 0
+  deep(n - 1) { yield }
+end
+p deep(3) { 5 }, deep(2) { nil }

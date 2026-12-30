@@ -5984,8 +5984,11 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   /* (a yield answers what the blocks of its method do: Enumerable#group_by
      of builtins/ stores `groups[yield(x)]`) */
   if (nt_kind(nt, v) == NK_YieldNode) {
+    YieldAsk ask;   /* (a recursive call's block ends in that yield: `m(n - 1) { yield }`) */
+    if (!yield_ask_enter(&ask, c->nscope[v], YA_NIL_KEY)) return 0;
     int n, *tails = yield_value_tails(c, v, &n), hit = 0;
     for (int q = 0; q < n && !hit; q++) hit = for_each_value_position(nt, tails[q], NIL_KEY_VP, nil_key_leaf, k);
+    yield_ask_leave(&ask);
     free(tails);
     return hit;
   }
