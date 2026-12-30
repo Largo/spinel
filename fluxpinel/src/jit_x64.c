@@ -31,6 +31,12 @@ static const uint8_t m_arg[6] = { RDI, RSI, RDX, RCX, R8, R9 };
 enum { CC_O = 0, CC_NO = 1, CC_B = 2, CC_AE = 3, CC_EQ = 4, CC_NE = 5, CC_BE = 6, CC_A = 7, CC_S = 8, CC_P = 10, CC_LT = 12, CC_GE = 13,
        CC_LE = 14, CC_GT = 15 };
 #define M_CC_NOT(cc) ((cc) ^ 1)
+enum { CC_FA = CC_A, CC_FAE = CC_AE, CC_MO = CC_O };   /* after m_fcmp, and an overflow of m_mul */
+/* What a call leaves on the stack, and what code that is called takes from there to have it at a multiple of 16. */
+#define M_WAY 8
+#define M_GAP 8
+#define M_NEAR ((size_t)1 << 31)   /* as far as a conditional jump goes */
+#define M_CODE_FIRST 1
 
 static uint8_t *mc;   /* where the next instruction goes */
 
@@ -83,6 +89,15 @@ static void m_ld32(int r, int b, int32_t d) { m_rm(0, 0, 0x8b, r, b, d); }
 static void m_lds32(int r, int b, int32_t d) { m_rm(0, 1, 0x63, r, b, d); }
 static void m_st(int b, int32_t d, int r) { m_rm(0, 1, 0x89, r, b, d); }
 static void m_st32(int b, int32_t d, int r) { m_rm(0, 0, 0x89, r, b, d); }
+/* two registers from or to two words in a row, and two words from there to here, with M_FAR */
+static void m_ld2(int r, int r2, int b, int32_t d) { m_ld(r, b, d); m_ld(r2, b, d + 8); }   /* r is not b */
+static void m_st2(int b, int32_t d, int r, int r2) { m_st(b, d, r); m_st(b, d + 8, r2); }
+static void m_copy(int b, int32_t d, int from, int32_t fd) {
+  m_ld(M_FAR, from, fd);
+  m_st(b, d, M_FAR);
+  m_ld(M_FAR, from, fd + 8);
+  m_st(b, d + 8, M_FAR);
+}
 static void m_sti(int b, int32_t d, uint64_t v) {
   if (M_FITS(v)) { m_rm(0, 1, 0xc7, 0, b, d); m_4((int64_t)v); }
   else { m_imm(M_FAR, v); m_st(b, d, M_FAR); }
@@ -156,7 +171,7 @@ static void m_muli(int d, int s, int32_t v) {
   if (d != s) m_mov(d, s);
   m_shli(d, __builtin_ctz((unsigned)v));
 }
-static void m_shri(int d, int n) { m_rr(0, 1, 0xc1, 5, d); m_1(n); }
+static void m_shri(int d, int n) { m_rr(0, 1, 0xc1, 5, d); m_1(n); }   /* (and the flags of the result) */
 static void m_sari(int d, int n) { m_rr(0, 1, 0xc1, 7, d); m_1(n); }
 /* the quotient of M_S0 by r goes to M_S0 and the rest to M_S2, both towards 0 */
 static void m_div(int r) { m_1(0x48); m_1(0x99); m_rr(0, 1, 0xf7, 7, r); }
@@ -179,6 +194,7 @@ static void m_patch(uint8_t *at, const uint8_t *to) {
   const int32_t rel = (int32_t)(to - (at + 4));
   memcpy(at, &rel, 4);
 }
+static int m_reach(const uint8_t *at, const uint8_t *to) { (void)at; (void)to; return 1; }
 #define M_JMP_LEN 5
 /* n bytes that do nothing */
 static void m_pad(int n) {
@@ -196,8 +212,16 @@ static void m_callr(int r) { m_rr(0, 0, 0xff, 2, r); }
 static void m_calla(const void *at) { m_ra(0, 0, 0xff, 2, at, 0); }   /* the function whose address is there */
 static void m_callm(int b, int32_t d) { m_rm(0, 0, 0xff, 2, b, d); }
 static void m_ret(void) { m_1(0xc3); }
+static void m_calls(const void *code) { m_call(code); }   /* compiled code: its value is in M_S0 and M_S2 */
+static void m_retc(void) { m_ret(); }                     /* back to C, with the value from there */
+static void m_in(void) { }                                /* where a call comes in */
+static void m_open(void) { }                              /* and one from C, with what compiled code has in further registers */
+static void m_shut(void) { }
 static void m_push(int r) { m_op(0, 0, 0x50 | (r & 7), 0, r); }
 static void m_pop(int r) { m_op(0, 0, 0x58 | (r & 7), 0, r); }
+/* A routine keeps the way back in r, in place of m_in, and goes there. */
+static void m_from(int r) { m_pop(r); }
+static void m_back(int r) { m_push(r); m_ret(); }
 
 /* Floats. */
 static void m_fld(int x, int b, int32_t d) { m_rm(0xf2, 0, 0x0f10, x, b, d); }
@@ -229,3 +253,4 @@ static void m_sttx(int32_t off, int i, int r) {
 }
 static uintptr_t m_thread(void) { uintptr_t p; __asm__("mov %%fs:0, %0" : "=r"(p)); return p; }
 static void m_flush(uint8_t *from, uint8_t *to) { (void)from; (void)to; }
+static void m_sync(void) { }
