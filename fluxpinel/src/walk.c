@@ -1851,7 +1851,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
       if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
-      else if (k && !L.nusing) v = fx_bc_run(&bf, k, bf_slots + locals->size + 3);
+      else if (k && !L.nusing) v = fx_bc_go(&bf, k, bf_slots + locals->size + 3);
       else v = body ? fx_run_body(&bf, body, 1) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
@@ -2950,55 +2950,6 @@ static int fx_call_on_class(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   return 1;
 }
 
-/* respond_to?(:name) of an object of the program, kept for its class as a lookup is, unless the
-   program has a respond_to_missing? to ask. */
-static int fx_object_responds(const FxClass *k, sp_RbVal r, sp_RbVal *name) {
-  static struct { uint64_t uid; unsigned gen; sp_sym name; int yes; } kept[2048];
-  const sp_sym s = (sp_sym)name->v.i;
-  const size_t i = (k->uid * 2654435769u >> 7 ^ (size_t)s * 2654435761u) & 2047;
-  if (kept[i].gen == fx_lookup_gen && kept[i].uid == k->uid && kept[i].name == s) return kept[i].yes;
-  static sp_sym missing = -1;
-  if (missing < 0) missing = sp_sym_intern("respond_to_missing?");
-  /* (asked before: the hook can remove itself) */
-  const int hooked = fx_find_method(k, missing) != NULL;
-  const int yes = sp_poly_truthy(fx_respond_to(r, *name, sp_box_bool(0)));
-  if (L.ctl == FX_CTL_NONE && !hooked) {
-    kept[i].uid = k->uid;
-    kept[i].gen = fx_lookup_gen;
-    kept[i].name = s;
-    kept[i].yes = yes;
-  }
-  return yes;
-}
-
-/* respond_to?(:name) of a value of a builtin class, or of a class (on_class), kept as in
-   fx_object_responds. A library that adds to the builtin answers raises fx_lookup_gen too; the class
-   methods of an FFI library come from its tables, so they are not kept. */
-static int fx_builtin_responds_kept(const FxClass *k, int on_class, sp_RbVal r, sp_RbVal *name) {
-  static struct { uint64_t uid; unsigned gen; sp_sym name; int on_class, yes; } kept[1024];
-  static sp_sym missing = -1, ffi;
-  const sp_sym s = (sp_sym)name->v.i;
-  const size_t i = (k->uid * 2654435769u >> 7 ^ (size_t)s * 2654435761u ^ (size_t)on_class) & 1023;
-  if (kept[i].gen == fx_lookup_gen && kept[i].uid == k->uid && kept[i].name == s && kept[i].on_class == on_class)
-    return kept[i].yes;
-  if (missing < 0) {
-    ffi = sp_sym_intern("__ffi_call");
-    missing = sp_sym_intern("respond_to_missing?");
-  }
-  /* (asked before: the hook can remove itself) */
-  const int hooked = fx_find_method(fx_lookup_class(r), missing) ||
-                     (on_class && (fx_find_smethod(k, missing) || fx_find_smethod(k, ffi)));
-  const int yes = sp_poly_truthy(fx_respond_to(r, *name, sp_box_bool(0)));
-  if (L.ctl == FX_CTL_NONE && !hooked) {
-    kept[i].uid = k->uid;
-    kept[i].gen = fx_lookup_gen;
-    kept[i].name = s;
-    kept[i].on_class = on_class;
-    kept[i].yes = yes;
-  }
-  return yes;
-}
-
 /* nil?, class, itself, is_a? and its kin, equal? and respond_to? of a value of a builtin class (k): the answers of
    fx_object_core. The caller knows that no method of the program and no undef takes the name. A String is not
    asked for equal? (encoding.c). */
@@ -3019,7 +2970,7 @@ static int fx_builtin_fast(const FxClass *k, sp_sym sym, sp_RbVal r, int argc, s
     return 1;
   }
   if (sym == fx_ops.respondp && a.tag == SP_TAG_SYM) {
-    *out = sp_box_bool(fx_builtin_responds_kept(k, 0, r, argv));
+    *out = sp_box_bool(fx_responds_kept(k, 0, r, (sp_sym)a.v.i, 0));
     return 1;
   }
   if (sym == fx_ops.equalp && !(r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STRBUF)) {
@@ -3150,7 +3101,11 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
   if (!fx_is_fx_object(r)) return fx_call_on_value(f, c, cc, sym, r, argc, argv, blk, out);
   if (!fx_cache_on_object(cc, sym, r, !c->receiver)) return 0;
   const FxMethod *m = cc->m;
-  if (!m) return 0;
+  if (!m) {
+    if (!fx_miss_kept(fx_class_by_id(r.cls_id), sym)) return 0;
+    const int why = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL) ? FX_MISS_VCALL : FX_MISS_METHOD;
+    return fx_miss_call(r, sym, argc, argv, blk, why, out);
+  }
   if (m->kind == FX_M_DIRECT) return fx_direct_run(m, f, r, argc, argv, blk, c->receiver != NULL, out);
   /* a receiver other than `self.` sees the public methods, and the
      protected ones of a class of self */
