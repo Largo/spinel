@@ -1442,7 +1442,7 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   sp_RbVal a = fx_send(recv, "to_a", 0, NULL);
   SP_GC_ROOT_RBVAL(a);
   if (!fx_is_array(a)) return 0;
-  *out = fx_send(a, name, argc, argv);
+  *out = fx_send_members(a, name, argc, argv, NULL);
   return 1;
 }
 
