@@ -10490,6 +10490,7 @@ typedef struct {
   sp_int pos;
 } sp_hash_cursor;
 sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
+sp_int sp_poly_hash_walk_next(sp_RbVal hash, int mark, sp_int *len);   /* lib/sp_poly_cold.c */
 int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
 /* The [key, value] Array of a Hash entry; the caller keeps both rooted */
 sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value);

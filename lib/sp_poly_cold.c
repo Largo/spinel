@@ -478,6 +478,26 @@ sp_Enumerator *sp_poly_string_line_enum(sp_RbVal receiver, sp_RbVal separator,
   return sp_enum_with_src(e, receiver, label);
 }
 
+/* A boxed Hash's length, its order without the gaps deleted entries leave (SP_HLEN) */
+static sp_int sp_poly_hash_dense_len(sp_RbVal hash) {
+  sp_int len = 0;
+  switch (hash.cls_id) {
+    case SP_BUILTIN_STR_INT_HASH: len = SP_HLEN((sp_StrIntHash *)hash.v.p); break;
+    case SP_BUILTIN_STR_STR_HASH: len = SP_HLEN((sp_StrStrHash *)hash.v.p); break;
+    case SP_BUILTIN_INT_STR_HASH: len = SP_HLEN((sp_IntStrHash *)hash.v.p); break;
+    case SP_BUILTIN_INT_INT_HASH: len = SP_HLEN((sp_IntIntHash *)hash.v.p); break;
+    case SP_BUILTIN_STR_POLY_HASH: len = SP_HLEN((sp_StrPolyHash *)hash.v.p); break;
+    case SP_BUILTIN_SYM_POLY_HASH: len = SP_HLEN((sp_SymPolyHash *)hash.v.p); break;
+    case SP_BUILTIN_POLY_POLY_HASH: len = SP_HLEN((sp_PolyPolyHash *)hash.v.p); break;
+  }
+  return len;
+}
+/* The index a compiled walk of a boxed Hash by index goes on with, and the entries there are now: the cursor of its
+   frame `mark` moved with the entries the block deleted */
+sp_int sp_poly_hash_walk_next(sp_RbVal hash, int mark, sp_int *len) {
+  *len = sp_poly_hash_dense_len(hash);
+  return sp_poly_recur_stack[mark].hash_next;
+}
 
 #ifdef SP_CEXT
 sp_RbVal sp_cext_object_class(sp_RbVal object) {
@@ -502,16 +522,7 @@ sp_int sp_cext_hash_len(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_pol
 /* The next pair of a walk whose frame on the recursion path is `mark` (SP_POLY_RECUR_HASH_ITER): the frame's cursor
    moves with the entries when the callback deletes some. 0: the walk is over. */
 int sp_cext_hash_step(sp_RbVal hash, int mark, sp_RbVal *key, sp_RbVal *value) {
-  sp_int len = 0;
-  switch (hash.cls_id) {   /* (SP_HLEN closes the gaps first) */
-    case SP_BUILTIN_STR_INT_HASH: len = SP_HLEN((sp_StrIntHash *)hash.v.p); break;
-    case SP_BUILTIN_STR_STR_HASH: len = SP_HLEN((sp_StrStrHash *)hash.v.p); break;
-    case SP_BUILTIN_INT_STR_HASH: len = SP_HLEN((sp_IntStrHash *)hash.v.p); break;
-    case SP_BUILTIN_INT_INT_HASH: len = SP_HLEN((sp_IntIntHash *)hash.v.p); break;
-    case SP_BUILTIN_STR_POLY_HASH: len = SP_HLEN((sp_StrPolyHash *)hash.v.p); break;
-    case SP_BUILTIN_SYM_POLY_HASH: len = SP_HLEN((sp_SymPolyHash *)hash.v.p); break;
-    case SP_BUILTIN_POLY_POLY_HASH: len = SP_HLEN((sp_PolyPolyHash *)hash.v.p); break;
-  }
+  const sp_int len = sp_poly_hash_dense_len(hash);
   const sp_int i = sp_poly_recur_stack[mark].hash_next;
   if (i >= len) return 0;
   sp_poly_recur_stack[mark].hash_next = i + 1;
@@ -27262,6 +27273,35 @@ static sp_RbVal sp_penum_call_step(sp_Proc *blk, sp_RbVal step) {
   sp_proc_call_spread(blk, step, 1);   /* (each value positional: a Hash among them is no keywords) */
   return _sp_proc_poly_ret;
 }
+/* The pair the block of to_h answered for element i, stored into out. An Array's messages (ary) name the class and
+   the index; the others name nil and the booleans as values. */
+static void sp_to_h_blk_store(sp_PolyPolyHash *out, sp_RbVal r, int ary, sp_int i) {
+  SP_GC_ROOT(out); SP_GC_ROOT_RBVAL(r);
+  sp_RbVal p = sp_poly_pair_to_ary(r); SP_GC_ROOT_RBVAL(p);
+  if (p.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(p.cls_id)) {
+    if (ary) sp_raise_cls("TypeError", sp_sprintf("wrong element type %s at %lld (expected array)", sp_poly_class_name(p), (long long)i));
+    sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)",
+                                         p.tag == SP_TAG_NIL ? "nil" : p.tag == SP_TAG_BOOL ? (p.v.b ? "true" : "false")
+                                                                                             : sp_poly_class_name(p)));
+  }
+  sp_int n = sp_poly_length(p);
+  if (n != 2) {
+    if (ary) sp_raise_cls("ArgumentError", sp_sprintf("wrong array length at %lld (expected 2, was %lld)", (long long)i, (long long)n));
+    sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)n));
+  }
+  sp_PolyPolyHash_set(out, sp_poly_arr_get(p, 0), sp_poly_arr_get(p, 1));
+}
+/* Hash#to_h { |k, v| }: the Hash takes no new key while the block runs, and each value is read as the walk reaches it */
+static void sp_hash_to_h_blk(sp_RbVal src, sp_Proc *blk, sp_PolyPolyHash *out) {
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT(blk); SP_GC_ROOT(out);
+  int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, src.v.p, NULL);
+  sp_hash_cursor cursor = {0}; SP_GC_ROOT(cursor.hashes);
+  sp_PolyArray *ks = sp_hash_snapshot_begin(src, &cursor); SP_GC_ROOT(ks);
+  sp_RbVal e = sp_box_nil(); SP_GC_ROOT_RBVAL(e);
+  for (sp_int i = 0; i < sp_PolyArray_length(ks); i++)
+    if (sp_hash_snapshot_value(src, &cursor, ks->data[i], &e))
+      sp_to_h_blk_store(out, sp_penum_call2(blk, ks->data[i], e), 0, i);
+}
 sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
   v = sp_ostruct_walked(sp_arr_res(v));
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
@@ -27277,6 +27317,7 @@ sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
     if (h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(h.cls_id)) { src = h; two = 1; }
   }
   SP_GC_ROOT_RBVAL(src);
+  if (two) { sp_hash_to_h_blk(src, blk, out); return res; }
   /* an Enumerator's step hands the block each value it yielded, not the
      one Array its to_a packs them into */
   int steps = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p;
@@ -27285,23 +27326,7 @@ sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
   SP_GC_ROOT(a);
   for (sp_int i = 0; i < (ary ? sp_poly_length(v) : a ? a->len : 0); i++) {
     sp_RbVal e = ary ? sp_poly_arr_get(v, i) : a->data[i]; SP_GC_ROOT_RBVAL(e);
-    sp_RbVal r = steps ? sp_penum_call_step(blk, e) :
-                 two ? sp_penum_call2(blk, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1)) : sp_penum_call1(blk, e);
-    SP_GC_ROOT_RBVAL(r);
-    sp_RbVal p = sp_poly_pair_to_ary(r); SP_GC_ROOT_RBVAL(p);
-    if (p.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(p.cls_id)) {
-      /* (an Array's message names the class; the others name nil and the booleans as values) */
-      if (ary) sp_raise_cls("TypeError", sp_sprintf("wrong element type %s at %lld (expected array)", sp_poly_class_name(p), (long long)i));
-      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)",
-                                           p.tag == SP_TAG_NIL ? "nil" : p.tag == SP_TAG_BOOL ? (p.v.b ? "true" : "false")
-                                                                                               : sp_poly_class_name(p)));
-    }
-    sp_int n = sp_poly_length(p);
-    if (n != 2) {
-      if (ary) sp_raise_cls("ArgumentError", sp_sprintf("wrong array length at %lld (expected 2, was %lld)", (long long)i, (long long)n));
-      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)n));
-    }
-    sp_PolyPolyHash_set(out, sp_poly_arr_get(p, 0), sp_poly_arr_get(p, 1));
+    sp_to_h_blk_store(out, steps ? sp_penum_call_step(blk, e) : sp_penum_call1(blk, e), ary, i);
   }
   return res;
 }
@@ -27719,18 +27744,12 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
     if (recv.tag == SP_TAG_NIL) return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
     recv = sp_ostruct_walked(recv);
     /* Hash#to_h yields the key and the value as two values, where map
-       yields the pair as one: a one-parameter block takes the key */
-    if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
-      SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
-      sp_PolyArray *hp = sp_PolyArray_new(); SP_GC_ROOT(hp);
-      for (sp_int i = 0; i < sp_poly_length(recv); i++) {   /* the block may change it */
-        sp_RbVal k, v;
-        sp_poly_hash_pair(recv, i, &k, &v);
-        SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
-        sp_PolyArray_push(hp, sp_penum_call2(blk, k, v));
-      }
-      return sp_poly_to_h_val(sp_box_obj(hp, SP_BUILTIN_POLY_ARRAY));
-    }
+       yields the pair as one: a one-parameter block takes the key. A Range
+       with an end is refused in Enumerable#to_h's words, as an Array is in
+       its own, at the first answer that is no pair */
+    if (recv.tag == SP_TAG_OBJ && recv.v.p &&
+        (sp_poly_is_hash_kind(recv.cls_id) || sp_poly_is_array_kind(recv.cls_id) ||
+         (recv.cls_id == SP_BUILTIN_RANGE && !((sp_Range *)recv.v.p)->noend))) return sp_poly_to_h_blk(recv, blk);
     /* (a Struct's or Data's yields each member and its value, as the written block's form does: it was read as
        its values, one each) */
     if (recv.tag == SP_TAG_OBJ && recv.cls_id >= 0 && recv.v.p && sp_obj_to_h_fn) {

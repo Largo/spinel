@@ -1947,6 +1947,8 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
 void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k, Buf *b);
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
+int emit_hash_iter_push(const char *h, Buf *b, int indent);
+void emit_hash_iter_pop(int tm, Buf *b, int indent);
 int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent);
 void emit_hash_walk_end(int mark, Buf *b, int indent);
 void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b);

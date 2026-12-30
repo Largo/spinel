@@ -1,0 +1,18 @@
+RuntimeError: can't add a new key into hash during iteration
+{1 => nil, nil => nil}
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+{1 => "x", 2 => 5}
+TypeError: wrong element type Integer (expected array)
+{1 => "x"}
+RuntimeError: can't add a new key into hash during iteration
+{1 => "x"}
+{1 => "x", 6 => 1}
+RuntimeError: can't add a new key into hash during iteration
+7
+{1 => :a, 2 => :b, 4 => :d}
+RuntimeError: can't add a new key into hash during iteration
+{a: 1, b: 2}
+{1 => 2, 3 => 4, 9 => 9}
+NoMethodError: undefined method 'push' for an instance of Hash

@@ -5006,13 +5006,13 @@ static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej,
    new key the block stores raises before it is stored
    (sp_hash_iter_check_add); the cleanup pops it on a return, and the pop
    after the loop on the way out of it. Answers the mark's temp. */
-static int emit_hash_iter_push(const char *h, Buf *b, int indent) {
+int emit_hash_iter_push(const char *h, Buf *b, int indent) {
   int tm = ++g_tmp;
   emit_indent(b, indent);
   buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = %s;\n", tm, h);
   return tm;
 }
-static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
+void emit_hash_iter_pop(int tm, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "sp_poly_recur_pop(_t%d);\n", tm);
 }
 

@@ -6612,9 +6612,27 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "const sp_int *_t%d = sp_poly_arr_len_ref(_t%d, &_t%d);\n", tarr2, trecv2, tn2);
   PolyWalkRegion region2 = emit_poly_walk_open(c, recv, g_pre, g_indent);
+  /* A Hash takes no new key while a block that may store one runs, and the
+     walk goes on where the entries it deletes leave it, as `each` does. */
+  int thash2 = body2 >= 0 && subtree_may_change_object(c, body2) ? ++g_tmp : 0, tmark2 = 0;
+  if (thash2) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", thash2, trecv2, trecv2);
+    char mark[160];
+    snprintf(mark, sizeof mark, "_t%d ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d.v.p, NULL) : sp_poly_recur_save()",
+             thash2, trecv2);
+    tmark2 = emit_hash_iter_push(mark, g_pre, g_indent);
+  }
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); _t%d++) {\n",
-             ti2, ti2, trecv2, trecv2, tarr2, ti2);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); ",
+             ti2, ti2, trecv2, trecv2, tarr2);
+  if (thash2) {
+    buf_printf(g_pre, "_t%d = _t%d ? sp_poly_hash_walk_next(_t%d, _t%d, &_t%d) : _t%d + 1) {\n",
+               ti2, thash2, trecv2, tmark2, tn2, ti2);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d) sp_poly_recur_stack[_t%d].hash_next = _t%d + 1;\n", thash2, tmark2, ti2);
+  }
+  else buf_printf(g_pre, "_t%d++) {\n", ti2);
 
   int map_view = view_push_iteration(c, block, TY_POLY, -1);
   int spair = tpair2 && np2 == 1 && nt_str(nt, block, "sym_proc_arg") ? nt_ref(nt, block, "sym_proc_pair") : -1;
@@ -6778,6 +6796,7 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
   free(vb2.p);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (thash2) emit_hash_iter_pop(tmark2, g_pre, g_indent);
   emit_poly_walk_close(c, &region2, trecv2, g_pre, g_indent);
   if (pair_view >= 0) view_pop(c, pair_view);
   view_pop(c, map_view);
