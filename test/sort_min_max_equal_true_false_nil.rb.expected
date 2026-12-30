@@ -1,0 +1,113 @@
+false min(1): [false]
+false max(1): [false]
+true min(1): [true]
+nil min(1): [nil]
+nil nil min(1): [nil]
+nil nil max(2): [nil, nil]
+false min(5): [false, false, false]
+true max(2): [true, true]
+min(0): []
+max(0): []
+false min: false
+false max: false
+true min: true
+true max: true
+nil min: nil
+nil max: nil
+false minmax: [false, false]
+true minmax: [true, true]
+nil minmax: [nil, nil]
+false sort: [false, false]
+true sort: [true, true, true]
+nil sort: [nil, nil]
+one true sort: [true]
+one false min: false
+one false max(1): [false]
+one nil sort: [nil]
+one nil minmax: [nil, nil]
+false sort!: [false, false, false]
+true sort.reverse: [true, true]
+frozen sort: [false, false]
+frozen sort!: FrozenError: can't modify frozen Array: [false, false]
+many false min(3): [false, false, false]
+many true max(3): [true, true, true]
+many nil max(3): [nil, nil, nil]
+many false, one true: ArgumentError: comparison of TrueClass with false failed
+true false min: ArgumentError: comparison of TrueClass with false failed
+true false max: ArgumentError: comparison of TrueClass with false failed
+false true max: ArgumentError: comparison of FalseClass with true failed
+true false minmax: ArgumentError: comparison of TrueClass with false failed
+true false sort: ArgumentError: comparison of TrueClass with false failed
+false true sort: ArgumentError: comparison of FalseClass with true failed
+true false min(1): ArgumentError: comparison of FalseClass with true failed
+false false true max(3): ArgumentError: comparison of FalseClass with true failed
+nil false min: ArgumentError: comparison of NilClass with false failed
+false nil max: ArgumentError: comparison of FalseClass with nil failed
+nil false sort: ArgumentError: comparison of NilClass with false failed
+false nil max(2): ArgumentError: comparison of FalseClass with nil failed
+nil 1 min: ArgumentError: comparison of NilClass with 1 failed
+1 nil max: ArgumentError: comparison of Integer with nil failed
+1 nil sort: ArgumentError: comparison of Integer with nil failed
+nil 1 min(1): ArgumentError: comparison of Integer with nil failed
+true 1 min: ArgumentError: comparison of TrueClass with 1 failed
+1 true min: ArgumentError: comparison of Integer with true failed
+false string sort: ArgumentError: comparison of FalseClass with String failed
+string false sort: ArgumentError: comparison of String with false failed
+true symbol max: ArgumentError: comparison of TrueClass with :a failed
+false float min(1): ArgumentError: comparison of Float with false failed
+true version sort: ArgumentError: comparison of TrueClass with Version failed
+version true sort: ArgumentError: comparison of Version with true failed
+mixed sort: ArgumentError: comparison of FalseClass with 1 failed
+symbol min: :a
+symbol max: :a
+symbol min(1): [:a]
+symbol max(2): [:b, :b]
+symbol sort: [:a, :a, :b]
+integer min(2): [1, 1]
+float max(2): [3.5, 3.5]
+string min(2): ["a", "a"]
+version sort: [v1, v2, v2]
+version max(2): [v2, v2]
+symbol string sort: ArgumentError: comparison of Symbol with String failed
+pairs sort: [[false, 1], [false, 2]]
+pairs nil sort: [[nil, 1], [nil, 2]]
+pairs true false: ArgumentError: comparison of Array with Array failed
+pairs max: [false]
+each min: false
+each max(2): [true, true]
+each sort: [false, false]
+each minmax: [nil, nil]
+slices: [false, true]
+map minmax: [[nil, nil], [true, true], [false, false]]
+hash values min: false
+hash sort: [[:a, false], [:b, false]]
+ivar min: false
+ivar max(1): [false]
+ivar sort: [false, false]
+ivar minmax: [false, false]
+attr min: false
+attr max: false
+attr min(2): [false, false]
+attr max(5): [false, false]
+attr sort: [false, false]
+attr sort!: [false, false]
+attr minmax: [false, false]
+global min: true
+global max(2): [true, true]
+global sort: [true, true, true]
+global minmax: [true, true]
+captured nil: [nil, nil, [nil, nil], [nil], [nil, nil, nil], [nil, nil]]
+captured true: [true, true, [true, true], [true], [true, true], [true, true]]
+integer nils min: nil
+integer nils max: nil
+integer nils sort: [nil, nil]
+integer nils minmax: [nil, nil]
+integer nils min(1): [nil]
+integer nils max(2): [nil, nil]
+float nils min: nil
+float nils sort: [nil, nil]
+float nils max(2): [nil, nil]
+string nils min: nil
+string nils sort: [nil, nil]
+string nils max(2): [nil, nil]
+done

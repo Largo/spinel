@@ -2279,13 +2279,17 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
   if (polypat) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : ({ const char *_h = strstr(_t%d + _t%d, _t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, tre, re_next, tre, ts, tpos, ts, tpos, tnd, ts, tpos);
+    /* (the search by byte counts, as the forms without a block make it:
+       strstr ends the pattern and the subject at a NUL, so `gsub("\0") { }`
+       matched the empty pattern at every character and a match after a
+       subject's NUL was never found) */
+    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : sp_str_find_from(_t%d, _t%d, _t%d, _t%d, _t%d);\n",
+               tm, tre, re_next, tre, ts, tpos, ts, tpos, tslen, tnd, tnl);
   }
   else if (strpat) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = ({ const char *_h = strstr(_t%d + _t%d, _t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, ts, tpos, tnd, ts, tpos);
+    buf_printf(g_pre, "sp_int _t%d = sp_str_find_from(_t%d, _t%d, _t%d, _t%d, _t%d);\n",
+               tm, ts, tpos, tslen, tnd, tnl);
   }
   else if (dynre) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(_t%d, _t%d, _t%d);\n", tm, re_next, tre, ts, tpos);
@@ -2294,8 +2298,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(%s, _t%d, _t%d);\n", tm, re_next, re_pat_name(reidx), ts, tpos);
   }
   /* the tail after the last match by its byte count: a NUL in it ends a C
-     string, and the tail was cut there */
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_n(_t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, tpos, tslen, tpos);
+     string, and the tail was cut there. It is a pointer into the subject,
+     with no header before it, so it is appended as the subject's bytes
+     (sp_String_append_tail): read for a tag of its own, the tail of a binary
+     subject was text, and a high byte in it beside one already copied was
+     Encoding::CompatibilityError. */
+  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d < 0) { sp_String_append_tail(_t%d, _t%d, _t%d + _t%d, (size_t)(_t%d - _t%d)); break; }\n", tm, tout, ts, ts, tpos, tslen, tpos);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_re_sub_matched = 1;\n");   /* the bang forms' nil contract */
   if (tsm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = 1;\n", tsm); }
   if (polypat) {
@@ -2384,7 +2392,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_n(_t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_sub_tail(_t%d, _t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, ts, tpos, tme, tslen, tpos, tme);
   }
   else {
     /* an empty match keeps the character after it and steps past the
@@ -2395,10 +2403,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tkm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_re_put_back_match(&_t%d);\n", tkm); }
-  /* the result of a binary subject is binary, as CRuby's gsub and the
-     non-block form's (sp_re_gsub) */
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { sp_String_begin_like(_t%d, _t%d); sp_fd_publish(_t%d); }\n", ts, tout, tout, ts, tout);
+  /* (the result of a binary subject is binary, as CRuby's gsub and the
+     non-block form's, sp_re_gsub: the accumulator begins like the subject
+     and every span of the subject goes in as the subject's bytes. It was
+     made binary again here, when the tail was appended as text; that also
+     undid the one change CRuby makes, an ASCII-only binary subject whose
+     block answers UTF-8 text: `"abc".b.gsub("b") { "é" }` is UTF-8.) */
   buf_printf(b, "_t%d->data", tout);
   if (tsm) transform->matched = tsm;
   return 1;
@@ -4126,8 +4136,8 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     int symarg = (sym_node >= 0) ? sym_node : argv[argc - 1];
     int rinit = (init >= 0) ? init : ((block < 0 && argc == 2) ? argv[0] : -1);
     int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp, tsy = ++g_tmp;
-    const char *boxfn = et == TY_INT ? "sp_box_int" : et == TY_FLOAT ? "sp_box_float"
-                      : et == TY_STRING ? "sp_box_str_new" : NULL;
+    const char *boxfn = et == TY_STRING ? "sp_box_str_new" : NULL;
+    int num = et == TY_INT || et == TY_FLOAT;   /* (its nil elements boxed as nil) */
     buf_printf(b, "({ sp_%sArray *_t%d = ", k, ta); emit_expr(c, recv, b);
     /* The receiver temp has to be a GC root for the whole fold: the boxed seed
        allocates before the loop and every sp_poly_binop_sym allocates inside
@@ -4147,13 +4157,17 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     if (rinit < 0) {
       buf_printf(b, "if (_t%d > 0) _t%d = ", tn, tacc);
       char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, 0", ta);
-      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd);
+      if (num) buf_printf(b, "sp_%sArray_box_elem(_t%d, 0)", k, ta);
+      else if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd);
+      else buf_puts(b, rd);
       buf_puts(b, "; ");
     }
     buf_printf(b, "for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = sp_poly_binop_sym(_t%d, _t%d, ",
                ti, rinit < 0, ti, tn, ti, tacc, tacc, tsy);
     { char rd[96]; typed_elem_getf(rd, sizeof rd, rt, k, "_t%d, _t%d", ta, ti);
-      if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd); else buf_puts(b, rd); }
+      if (num) buf_printf(b, "sp_%sArray_box_elem(_t%d, _t%d)", k, ta, ti);
+      else if (boxfn) buf_printf(b, "%s(%s)", boxfn, rd);
+      else buf_puts(b, rd); }
     buf_printf(b, "); _t%d; })", tacc);
     return 1;
   }
@@ -4190,14 +4204,25 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
     { char first[96]; typed_elem_getf(first, sizeof first, rt, k, "_t%d, 0", ta); buf_printf(b, "_t%d > 0 ? %s : %s", tn, first, mt); }
     start = 1;
   }
-  buf_printf(b, "; for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = ", ti, start, ti, tn, ti, tacc);
-  if (ifn) {
-    if (is_add_sub_mul(op) &&
-        (init < 0 || int_value_plain(c, init)))
-      buf_printf(b, "(SP_MAY_NIL(_t%d) ? %s(_t%d, sp_%sArray_get(_t%d, _t%d)) : %s_nn(_t%d, sp_%sArray_get(_t%d, _t%d)))",
-                 ta, ifn, tacc, k, ta, ti, ifn, tacc, k, ta, ti);
-    else buf_printf(b, "%s(_t%d, sp_%sArray_get(_t%d, _t%d))", ifn, tacc, k, ta, ti);
+  int num = et == TY_INT || et == TY_FLOAT;
+  /* a first element that is nil is the accumulator: the answer when it is the
+     only one, else the operator's receiver (NilClass answers &, | and ^ with
+     true or false, which no Integer slot holds) */
+  if (start == 1 && num) {
+    buf_printf(b, "; if (_t%d > 0 && sp_%sArray_elem_nil(_t%d, 0)) { if (_t%d > 1) ", tn, k, ta, tn);
+    buf_printf(b, int_bitop && !is_shift_op(op) ? "sp_raise_nil_bitop(\"%s\")" : "sp_nil_recv(\"%s\")", op);
+    buf_printf(b, "; _t%d = 0; }", tn);
   }
+  buf_printf(b, "; for (sp_int _t%d = %d; _t%d < _t%d; _t%d++) _t%d = ", ti, start, ti, tn, ti, tacc);
+  /* the element as the operator's right operand: a nil one raises its
+     TypeError, looked for only where the Array has nil bits */
+  char opnd[192] = "";
+  if (num)
+    snprintf(opnd, sizeof opnd, "(SP_MAY_NIL(_t%d) ? %s(sp_%sArray_oget(_t%d, _t%d)) : sp_%sArray_get(_t%d, _t%d))", ta,
+             et == TY_FLOAT ? "sp_ofloat_opnd" : is_shift_op(op) ? "sp_oint_arg_of" : "sp_oint_opnd", k, ta, ti, k, ta, ti);
+  if (ifn) buf_printf(b, "%s%s(_t%d, %s)", ifn, is_add_sub_mul(op) && (init < 0 || int_value_plain(c, init)) ? "_nn" : "", tacc, opnd);
+  /* (a shift by the operator's own rules: past the word, a negative count) */
+  else if (int_bitop && is_shift_op(op)) buf_printf(b, "%s(_t%d, %s)", sp_streq(op, "<<") ? "sp_int_shl_ck" : "sp_int_shr_ck", tacc, opnd);
   /* String#+'s nil checks, inline: a nil accumulator raises NoMethodError
      and a nil element TypeError, as CRuby's do, where sp_str_concat reads a
      nil as "" */
@@ -4209,7 +4234,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
                   " sp_str_concat(_t%d, _t%d); })", te, rd, tacc, te, tacc, te);
   }
   else /* int_bitop or float direct-op */
-    buf_printf(b, "_t%d %s sp_%sArray_get(_t%d, _t%d)", tacc, op, k, ta, ti);
+    buf_printf(b, "_t%d %s %s", tacc, op, opnd);
   buf_puts(b, "; ");
   emit_seedless_fold_answer(c, id, start == 1 && oint_kind(et) ? et : TY_UNKNOWN, tn, tacc, b);
   buf_puts(b, "; })");

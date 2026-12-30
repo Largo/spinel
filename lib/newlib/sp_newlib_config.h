@@ -15,6 +15,9 @@
 #ifndef SP_GC_PINNED_MAX
 #define SP_GC_PINNED_MAX 128
 #endif
+#ifndef SP_GC_TAIL_MAX
+#define SP_GC_TAIL_MAX 16
+#endif
 #ifndef SP_GC_THRESHOLD_INIT
 #define SP_GC_THRESHOLD_INIT (16 * 1024)
 #endif

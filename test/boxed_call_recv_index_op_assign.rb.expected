@@ -1,0 +1,78 @@
+[13]
+[10, 20]
+false
+40
+[10, 40]
+[13, 20, 30]
+[13, 20, 31]
+[13, 15, 31]
+[13, 60, 31]
+[26, 60, 31]
+[26, 60, 31, 99]
+false
+4
+[26, 60, 31, 99, nil, 7]
+[26, 60, 31, 99, nil, 7]
+[26, 60, 31, 99, nil, 9]
+[26, 60, 31, 99, 4, 9]
+4
+11
+100
+[26, 60, 31, 100, 4, 11]
+[26, 60, 31, 100, 14, 21]
+[26, 60, 31, 100, 14, 22]
+[:recv, :index, :value]
+22
+[:recv, :index, :value, :recv, :index]
+NoMethodError: undefined method '+' for nil
+IndexError: index -20 too small for array; minimum: -6
+IndexError: index -20 too small for array; minimum: -6
+[26, 60, 31, 100, 14, 22]
+[25, 60, 31, 100, 14, 23]
+[26, 60, 31, 100, 14, 26]
+[126, 60, 31, 100, 14, 126]
+{k: 2, 3 => 2, -1 => 6, -2 => 6}
+6
+["xx", "yz"]
+[3.0, 3.5]
+[2, "ab", 10, :s, 3.0]
+[[2], [3, 5]]
+[0, 2, 4, nil, 9]
+[1, "two", 4.5]
+[2, "one!", nil, :last]
+:last
+[0, 9]
+9
+{k: [7, 3], j: "str"}
+7
+[[8, 3], "s", 3]
+[126, 60, 31, 100, -86, 228]
+"229"
+big
+[126, 60, 31, 100, -86, 230]
+11
+"st"
+:n
+[0, 2, 4, nil, 8]
+8
+[3.0, 3.75]
+["aa", "bc", nil, "d"]
+"d"
+:d
+:e
+[:e, :b, :d]
+"sT-tr!"
+"T-"
+"sT-tr!"
+"hJello!"
+FrozenError: can't modify frozen String: "frozen"
+"frozen"
+NoMethodError: undefined method '[]=' for an instance of Symbol
+NoMethodError: undefined method '[]' for nil
+FrozenError: can't modify frozen Array: [126, 60, 31, 100, -86, 230]
+FrozenError: can't modify frozen Array: [126, 60, 31, 100, -86, 230]
+FrozenError: can't modify frozen Array: [126, 60, 31, 100, -86, 230]
+FrozenError: can't modify frozen Array: [126, 60, 31, 100, -86, 230]
+[126, 60, 31, 100, -86, 230]
+FrozenError: can't modify frozen Array: [10, 40]
+[10, 40]

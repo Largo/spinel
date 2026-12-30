@@ -360,7 +360,9 @@ class Set
     e = @data[-1]
     @data[-1] = -e if e.is_a?(String) && !e.frozen?
     idx = @index
-    if idx
+    # (is_a?, not the bare test: a boxed value the compiler cannot tell from
+    # an Array would cost every Integer Array of the program its nil test)
+    if idx.is_a?(Hash)
       k = @data[-1]
       idx[k] = k
     elsif !walk_size?(@data.size)
