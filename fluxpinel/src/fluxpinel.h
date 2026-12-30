@@ -522,17 +522,23 @@ typedef enum {
 } FxCtl;
 
 /* A source file that Fluxpinel parsed: the main program or a file that
-   require_relative loaded. Its AST and its bytes live until the end, since
-   methods keep its nodes. */
-typedef struct {
+   require_relative loaded. Its AST and the addresses of its bytes live until
+   the end, since methods keep its nodes. The parser is gone after the parse. */
+typedef struct FxSource {
   const char *path;          /* as given for the main program; real path otherwise */
   const char *real;          /* the real path, by which a file loads once */
-  const uint8_t *start, *end;   /* the bytes, to find the file of a node */
-  pm_options_t options;      /* the parser reads its filepath from here */
-  pm_parser_t parser;
+  const uint8_t *start, *end;   /* the place of its bytes, to find the file of a node. The bytes can be packed:
+                                read them after fx_text_need only (text.c) */
+  struct FxText *text;       /* the text that holds them */
+  struct FxSource *before;   /* the source ahead of it in the first of its pages (fx_source_at) */
+  const pm_encoding_t *encoding;
   pm_node_t *root;
   uint32_t first_id;         /* the node ids of its parse: after first_id, up to last_id */
   uint32_t last_id;
+  int32_t start_line;
+  int8_t frozen_literals;    /* PM_OPTIONS_FROZEN_STRING_LITERAL_*: the option, or the comment of the file */
+  uint8_t warned;            /* the parse gave a warning */
+  uint8_t cut;               /* the bytes of the code that cannot run again are zero (fx_text_keep) */
   uint8_t kept;              /* something holds a node outside the defs and the blocks that Procs carry:
                                 the tree stays (fx_ran_drop) */
   uint8_t of_kernel;         /* its defs are the kernel's own (fx_redefines_compiled): 1 a text the kernel
@@ -540,12 +546,12 @@ typedef struct {
                                 from, 3 neither, 0 not asked yet */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
-  sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
-  unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
                                 while $LOADED_FEATURES names its real path (fx_source_held).
                                 3: a library CRuby has before the program, loaded while the list
                                 was frozen. A file that raised is not loaded. */
+  sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
+  unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   struct {                   /* the refinements that `using` made active in this
                                 file, newest last: a call at a byte in
                                 [from, to) sees r */
@@ -553,13 +559,12 @@ typedef struct {
     const uint8_t *from, *to;
   } *using;
   int nusing, using_cap;
+  size_t nlines;             /* the count of the bytes that say where its lines are, */
+  uint32_t nmarks;           /* and of the marks in them: both follow the struct (fx_line_count) */
 } FxSource;
 
-/* One source in the chain of a page of the source index (walk.c). */
-typedef struct FxSrcLink {
-  FxSource *s;
-  struct FxSrcLink *next;
-} FxSrcLink;
+/* A piece of a source, [from, to) */
+typedef struct { const uint8_t *from, *to; } FxPlace;
 
 /* The record of a prism node in the side table (docs/side-table.md). A
    node kind that keeps fields adds its struct to the union. Only the case
@@ -643,11 +648,6 @@ typedef struct {
                                 constant id indexes this one pool */
   FxSource **sources;      /* the parsed files; sources[0] is the main one */
   int nsources, sources_cap;
-  struct {                 /* the sources by the pages of their bytes (fx_source_of, walk.c) */
-    uintptr_t *pages;      /* page number + 1 of each slot; 0 for an empty one */
-    struct FxSrcLink **chains;   /* the sources with bytes in the page of the slot */
-    size_t cap, n;
-  } srcidx;
   uint32_t node_ids;     /* the last node id of all parses: each parse
                             continues the count of the one before */
   FxSide **side;         /* the side table: chunk i holds the records of the
@@ -835,9 +835,10 @@ static int fx_object_fallback_ok(sp_RbVal recv, const char *name);   /* builtin.
 static inline void fx_load_path_landed(const void *at) {
   if (SP_UNLIKELY(fx_lp.in != NULL) && fx_lp.in == fx_fs() && fx_lp.in_at < (const char *)at) fx_lp.in = NULL;
 }
-static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
+static FxSource *fx_source_of(const pm_node_t *n);   /* text.c */
 static FxSource *fx_source_at(const uint8_t *at);
 static int fx_line_at(const uint8_t *at);
+static void fx_text_need(const FxSource *s);
 
 /* The body of a def, or NULL. A required file keeps the bodies of its larger
    defs as source text only (fx_defs_drop, load.c), and the first use of one
@@ -859,7 +860,9 @@ enum { FX_OVER_ALL, FX_OVER_BEHIND, FX_OVER_OWN };
 static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const uint8_t *at, int over);
 static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const uint8_t *at, int over);
 static const uint8_t *fx_const_here(void);   /* object.c */
-static void fx_source_index(FxSource *s);
+#ifdef FX_KERNEL
+static int fx_host_own_code(const uint8_t *at);   /* host.c */
+#endif
 static int fx_line(const pm_node_t *n);
 static void fx_bt_land(sp_Exception *e, const char *cls);
 static void fx_bt_raise(sp_RbVal v);

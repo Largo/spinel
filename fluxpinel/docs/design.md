@@ -537,8 +537,10 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   names a local, a method or a constant by an id in the constant pool of
   its parser, so all the parsers share one pool (`L.pool`). The pool only
   grows, and an id stays valid.
-- **File of a node.** A source keeps its bytes, and a node points into
-  them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
+- **File of a node.** A source keeps the addresses of its bytes, and a node
+  points into them. Thus Fluxpinel finds the file of a node by the address.
+  The bytes of a file that ran are packed (`src/text.c`,
+  [side-table.md](side-table.md), section 2.3). `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
   unsupported node read it.
 - **Paths.** `require_relative` resolves from the real path of the file of

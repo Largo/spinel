@@ -60,6 +60,7 @@
 #include "fluxpinel.h"
 #include "object.c"
 #include "numop.c"
+#include "text.c"
 #include "walk.c"
 #include "builtin.c"
 #include "responds.c"
@@ -163,7 +164,7 @@ static int fx_is_port(const char *s) {
    main program. */
 static void fx_irb_listen(void) {
   const char *src = sp_sprintf("require \"fluxpinel/remote_irb\"\nFluxpinel::RemoteIRB.listen(%s)\n", fx_irb_port);
-  fx_run_source_top(fx_parse_main("(irb-port)", "(irb-port)", strdup(src), strlen(src)), 0);
+  fx_run_source_top(fx_parse_main("(irb-port)", "(irb-port)", strdup(src), strlen(src), FX_SRC_TEXT), 0);
 }
 
 #ifndef FX_KERNEL_MAIN
@@ -523,6 +524,7 @@ static void fx_run_main(void) {
   } else if (fx_opt.code) {
     buf = fx_opt.code;
     len = fx_opt.code_len;
+    fx_opt.code = NULL;   /* (the parse frees it) */
   } else if (!strcmp(L.path, "-")) {
     buf = fx_read_stream(stdin, &len);
   } else {
@@ -533,7 +535,7 @@ static void fx_run_main(void) {
     file = 1;
   }
 #endif
-  FxSource *s = fx_parse_main(L.path, real, buf, len);
+  FxSource *s = fx_parse_main(L.path, real, buf, len, file ? FX_SRC_FILE : FX_SRC_TEXT);
   s->file = (uint8_t)file;
   if (fx_opt.check) {
     puts("Syntax OK");
