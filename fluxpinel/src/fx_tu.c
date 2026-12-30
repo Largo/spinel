@@ -456,13 +456,16 @@ static SP_NOINLINE SP_COLD void fx_poll_run(void) {
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) FX_UNLOCKED(sp_sig_run_pending());
 }
 
-static SP_INLINE void fx_poll(void) {
+static SP_INLINE int fx_poll_due(void) {
   int due = SP_SAFEPOINT_POLL() | SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED) |
             SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
 #ifdef SP_THREADS
   due |= SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED);
 #endif
-  if (SP_UNLIKELY(due)) fx_poll_run();
+  return due;
+}
+static SP_INLINE void fx_poll(void) {
+  if (SP_UNLIKELY(fx_poll_due())) fx_poll_run();
 }
 
 /* ---- init ---- */

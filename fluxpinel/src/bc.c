@@ -281,7 +281,7 @@ static int bc_while(FxBc *b, const pm_node_t *n, const pm_node_t *pred, const pm
   b->nt = mark;
   bc_here(b, lp.next);
   bc_here(b, head);
-  bc_emit(b, BC_LOOP, 0, 0, 0, NULL);
+  bc_emit(b, BC_LOOP, 0, 0, 0, pred);
   /* (a break in the test itself is not translated) */
   bc_cond(b, pred, !until, &out);
   while (out >= 0) { int next = b->in[out].j; b->in[out].j = top; out = next; }
@@ -777,7 +777,7 @@ static SP_NOINLINE void fx_bc_slow_aset(FxFrame *f, const FxInsn *in, sp_RbVal l
   SP_GC_ROOT_RBVAL(s[2]);
   f->fs->tr[f->depth].at = in->n;
   sp_RbVal out;
-  if (fx_fast_call(l, fx_ops.aset, 2, s + 1, &out)) return;
+  if (!(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) && fx_fast_call(l, fx_ops.aset, 2, s + 1, &out)) return;
   if (PM_NODE_TYPE_P(in->n, PM_CALL_NODE)) {
     fx_call_dispatch(f, (const pm_call_node_t *)in->n, &fx_side(in->n)->call, fx_ops.aset, "[]=", l, 2, s + 1, NULL, NULL, 1);
     L.kwhash = NULL;
@@ -855,7 +855,7 @@ static SP_NOINLINE sp_RbVal fx_bc_call_slow(FxFrame *f, const pm_call_node_t *c,
   const sp_sym sym = fx_sym(c->name);
   sp_RbVal v;
   int tried = 0;
-  if (!c->receiver || !(tried = 1, fx_fast_call(s[0], sym, argc, s + 1, &v)))
+  if (!c->receiver || SP_UNLIKELY(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) || !(tried = 1, fx_fast_call(s[0], sym, argc, s + 1, &v)))
     v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), s[0], argc, s + 1, NULL, NULL, tried);
   L.kwhash = NULL;
   return v;
@@ -1058,7 +1058,10 @@ L_ASET: {
   }
 L_JMP: in = &k->in[in->j]; GO();
 L_LOOP:
-  fx_poll();
+  if (SP_UNLIKELY(fx_poll_due())) {
+    f->fs->tr[f->depth].at = in->n;   /* (an exception from another thread comes here) */
+    fx_poll_run();
+  }
   RELOAD();
   if (k->hot < fx_jit_after) ((FxCode *)k)->hot++;
   else if (fx_jit_run(f, (FxCode *)k, temps, (int)(in + 1 - k->in), &v)) return v;
@@ -1110,6 +1113,7 @@ L_REGEXP:
   NEXT();
 L_JNIL: if (R(in->b).tag == SP_TAG_NIL) { in = &k->in[in->j]; GO(); } NEXT();
 L_WHEN: {
+    f->fs->tr[f->depth].at = in->n;
     const int hit = fx_when_hit(R(in->b), &R(in->a));
     RELOAD();
     if (hit) { in = &k->in[in->j]; GO(); }

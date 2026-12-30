@@ -6524,6 +6524,7 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
         why = "method accepts keywords or post arguments or method does not accept argument splat";
       } else if (m->r2k) {
         *m->r2k = 1;
+        fx_jit_epoch++;
         fx_r2k_used = 1;
       }
       if (why && fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {

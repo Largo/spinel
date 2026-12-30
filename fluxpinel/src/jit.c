@@ -106,7 +106,7 @@ static struct {
   int on, stat, full;
   uint8_t *base, *hot, *hot_end, *cold, *cold_end, *data, *data_end;
   unsigned gen;       /* the number of the state that the code was made for (L.ops), from 1 */
-  int off, single;    /* the kinds of values whose operators the program answers, and whether an Array has a singleton class */
+  int off, single, loud;   /* the kinds of values whose operators the program answers, whether an Array has a singleton class, and fx_re_loud */
   uint32_t free_stub[2 * JS + 1];
   const uint8_t *enter, *enter_piece, *stub, *event, *leave, *callb, *save, *check, *polls, *grow, *roots;   /* the routines (jm_routines) */
   size_t blocks, codes, stubs, entries;
@@ -151,10 +151,20 @@ static struct { uint8_t *lo, *hi; } jw_open[8];
 static int jw_n;
 static int jw_has(int i, const uint8_t *p) { return p >= jw_open[i].lo && p < jw_open[i].hi; }
 static void jw_drop(int i) { jw_open[i] = jw_open[--jw_n]; }
+static void jw_run(int i) {
+  if (!mprotect(jw_open[i].lo, (size_t)(jw_open[i].hi - jw_open[i].lo), PROT_READ | PROT_EXEC)) return;
+  perror("fluxpinel: mprotect");
+  abort();
+}
 static void jw(uint8_t *p, size_t len) {
   uint8_t *lo = (uint8_t *)((uintptr_t)p & ~(uintptr_t)4095), *hi = (uint8_t *)(((uintptr_t)p + len + 4095) & ~(uintptr_t)4095);
   for (int i = 0; i < jw_n; i++) if (lo >= jw_open[i].lo && hi <= jw_open[i].hi) return;
-  if (mprotect(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE)) { perror("fluxpinel: mprotect"); abort(); }
+  if (mprotect(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE)) {
+    /* a process can have only so many mappings, and each window takes two more: all the code in one takes none */
+    lo = jm.base;
+    hi = jm.cold_end;
+    if (mprotect(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE)) { perror("fluxpinel: mprotect"); abort(); }
+  }
   for (int i = 0; i < jw_n;) {   /* (one that it touches becomes a part of it) */
     if (lo > jw_open[i].hi || hi < jw_open[i].lo) { i++; continue; }
     if (jw_open[i].lo < lo) lo = jw_open[i].lo;
@@ -165,7 +175,7 @@ static void jw(uint8_t *p, size_t len) {
   if (jw_n == 8) {   /* (one where no code is written now closes) */
     int i = 0;
     while (jw_has(i, mc) || jw_has(i, J.cold) || jw_has(i, jm.cold)) i++;
-    mprotect(jw_open[i].lo, (size_t)(jw_open[i].hi - jw_open[i].lo), PROT_READ | PROT_EXEC);
+    jw_run(i);
     jw_drop(i);
   }
   jw_open[jw_n].lo = lo;
@@ -174,7 +184,7 @@ static void jw(uint8_t *p, size_t len) {
 static void jw_close(void) {
   while (jw_n) {
     jw_n--;
-    mprotect(jw_open[jw_n].lo, (size_t)(jw_open[jw_n].hi - jw_open[jw_n].lo), PROT_READ | PROT_EXEC);
+    jw_run(jw_n);
   }
 }
 
@@ -785,6 +795,7 @@ static int jh_compare(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCod
   return yes == in->x;
 }
 static int jh_when(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+  f->fs->tr[f->depth].at = in->n;
   const int hit = fx_when_hit(JH_R(in->b), &JH_R(in->a));
   return L.ctl == FX_CTL_NONE && hit;
 }
@@ -811,7 +822,10 @@ static void jh_ivset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode
   f->fs->tr[f->depth].at = in->n;
   fx_ivar_set_c(f->self, fx_sym(in->name), JH_R(in->b), &fx_side(in->n)->ivar);
 }
-static void jh_loop(FxFrame *f, const FxInsn *in) { (void)f; (void)in; fx_poll(); }
+static void jh_loop(FxFrame *f, const FxInsn *in) {
+  f->fs->tr[f->depth].at = in->n;   /* (an exception from another thread comes here) */
+  fx_poll();
+}
 /* The kept value of the constant n or of the path A::B, or NULL when it, or a part of the path, is not kept for the scopes
    of the frame. (The constant keeps it for the time of the two counts.) */
 static const sp_RbVal *jh_const_kept(const FxFrame *f, const pm_node_t *n) {
@@ -1717,6 +1731,11 @@ static int j_is_a(const JRecv *w, const FxClass *k) {
 /* Whether what the site s counts on is so again after a change of methods anywhere (fx_jit_epoch). */
 static int j_loop_free(int kind, sp_sym sym);
 static const FxMethod *j_super_of(const JRecv *w, const FxMethod *m, const FxEntry *entry, unsigned gen, const FxEntry **at);
+/* Whether the method of the site is still one that is called in the way of its code: ruby2_keywords, or a new name of $~. */
+static int j_same_way(const JSite *s) {
+  const FxMethod *m = s->c.m;
+  return fx_re_matches(m) == s->c.re && !(s->c.target && m->r2k && *m->r2k);
+}
 static int64_t jh_site_ok(JSite *s) {
   const FxInsn *in = s->c.in;
   const JRecv *w = &s->c.w;
@@ -1725,19 +1744,19 @@ static int64_t jh_site_ok(JSite *s) {
   case JS_CALL: {
     int usual;
     if (j_find((const pm_call_node_t *)in->n, w, &usual) != s->c.m || usual || j_reach(w, s->c.m) != s->c.yes) return 0;
-    if (s->c.m && s->c.m->kind == FX_M_DEF && fx_re_matches(s->c.m) != s->c.re) return 0;
+    if (s->c.m && s->c.m->kind == FX_M_DEF && !j_same_way(s)) return 0;
     break;
   }
   case JS_NEW: {
     const FxClass *k = w->k;
     if (fx_tp_on || L.nusing || k->new_gen != fx_lookup_gen || !(k->new_argcs >> s->c.argc & 1) || k->new_init != s->c.m ||
-        fx_find_smethod(k, fx_ops.newm) || (s->c.m && fx_re_matches(s->c.m) != s->c.re)) return 0;
+        fx_find_smethod(k, fx_ops.newm) || (s->c.m && !j_same_way(s))) return 0;
     break;
   }
   case JS_SUPER: {
     const FxEntry *at;
     if (fx_tp_on || L.nusing || j_super_of(w, s->c.from, s->c.from_at, fx_methods_gen, &at) != s->c.m || at != s->c.at ||
-        (s->c.m && fx_re_matches(s->c.m) != s->c.re)) return 0;
+        (s->c.m && !j_same_way(s))) return 0;
     break;
   }
   case JS_FREE:
@@ -2790,6 +2809,10 @@ static void j_block(int pc, int chain) {
   jm.blocks++;
 }
 
+/* Whether the stack has the room that a compile takes. An overflow jumps out of the frame that made it, and would leave
+   half of a piece, so the interpreter goes on with what little there is. */
+static int j_short(void) { return sp_stack_short((size_t)32 << 10); }
+
 #define JM_ROOM ((size_t)16 << 10)   /* more than one instruction and its rare paths take */
 static int j_room(size_t n) {
   if ((size_t)(jm.hot_end - mc) > n && (size_t)(jm.cold_end - J.cold) > n && (size_t)(jm.data_end - jm.data) > n) return 1;
@@ -2874,7 +2897,7 @@ static const uint8_t *fx_jit_stub(uint32_t off, JRegs *regs, FxFrame *f, sp_RbVa
     J.h[i] = J.c.t[i] == J_ANY ? (uint8_t)j_type(*j_slot(j_op_of(i))) : 0;
   }
   J.c0 = J.c;
-  if (jm.full || !j_room(4 * JM_ROOM)) {
+  if (jm.full || !j_room(4 * JM_ROOM) || j_short()) {
     /* no room for more code: the interpreter goes on, with every value in its slot */
     for (int i = 0; i < ns; i++)
       if (J.c.r[i] & JR_DIRTY) *(sp_RbVal *)j_slot(j_op_of(i)) = j_now(j_op_of(i));
@@ -2985,13 +3008,14 @@ typedef struct {
   uint8_t map[FX_KW_MAX];
 } JBind;
 
-typedef struct { const void *m; uint32_t next, code, sub, bind; } JEntry;
-/* The code of the body of j for the method (or the entry, or the block) m that is called in the way sub, or NULL. b has
-   the keywords of the call, and named tells that the code knows their names. */
-static const uint8_t *j_entry(const FxJit *j, const void *m, uint32_t sub, const JBind *b, int named) {
+typedef struct { const void *m, *from; uint32_t next, code, sub, bind; } JEntry;
+/* The code of the body of j for the method (or the block) m, found at the entry from by a super, that is called in the
+   way sub, or NULL. Two names of a method share the body. b has the keywords of the call, and named tells that the code
+   knows their names. */
+static const uint8_t *j_entry(const FxJit *j, const void *m, const void *from, uint32_t sub, const JBind *b, int named) {
   for (uint32_t at = j ? j->entries : 0; at; at = JD(JEntry, at)->next) {
     const JEntry *e = JD(JEntry, at);
-    if (e->m != m || e->sub != sub) continue;
+    if (e->m != m || e->from != from || e->sub != sub) continue;
     if (b) {
       const JBind *o = JD(JBind, e->bind);
       if (memcmp(o->map, b->map, sizeof b->map) || (named && (o->ka.lit != b->ka.lit || o->ka.params != b->ka.params))) continue;
@@ -3000,9 +3024,9 @@ static const uint8_t *j_entry(const FxJit *j, const void *m, uint32_t sub, const
   }
   return NULL;
 }
-static void j_entry_add(FxJit *j, const void *m, uint32_t sub, const uint8_t *code, const JBind *b) {
+static void j_entry_add(FxJit *j, const void *m, const void *from, uint32_t sub, const uint8_t *code, const JBind *b) {
   JEntry *e = jd_alloc(sizeof *e);
-  *e = (JEntry){ m, j->entries, JOFF(code), sub, b ? JOFF(b) : 0 };
+  *e = (JEntry){ m, from, j->entries, JOFF(code), sub, b ? JOFF(b) : 0 };
   j->entries = JOFF(e);
   jm.entries++;
 }
@@ -3152,8 +3176,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
   const int nl = (int)def->locals.size + 3, total = nl + k->ntemps, re = fx_re_matches(m) == 2, argc = how->argc, single = how->single;
   const int bind = j_binds(m, how), nkw = how->ka ? how->ka->n : 0;
   const uint32_t way = (uint32_t)single | (uint32_t)argc << 1 | (uint32_t)how->hash << 9 | (uint32_t)how->block << 10 |
-                       (uint32_t)(entry != NULL) << 11 | (uint32_t)nkw << 12 | (uint32_t)how->gap << 18;
-  const void *key = entry ? (const void *)entry : m;
+                       (uint32_t)(entry != NULL) << 11 | (uint32_t)nkw << 12 | (uint32_t)how->gap << 18 | (uint32_t)re << 31;
   if (total > 48) return NULL;
   JBind now = { .argc = argc, .gap = how->gap }, *b = NULL;
   if (nkw) {
@@ -3164,7 +3187,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
   JSide v;
   j_side(&v);
   FxJit *j = j_new((FxCode *)k);
-  const uint8_t *code = j_entry(j, key, way, nkw ? &now : NULL, sh && sh->kwrest != FX_NO_SLOT);
+  const uint8_t *code = j_entry(j, m, entry, way, nkw ? &now : NULL, sh && sh->kwrest != FX_NO_SLOT);
   if (j && !code && j_start(k, 0) && (bind != 2 || j_start(k, 1))) {
     if (nkw || bind == 2) {
       b = jd_alloc(sizeof *b);
@@ -3180,6 +3203,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     jw(mc, JM_ROOM);
     code = mc;
     uint8_t *slow[4], *at;
+    m_lda32(S1, &fx_methods_gen);   /* (ahead of the polls, as in fx_invoke_at) */
     j_polls(slow);
     at = m_jmp();
     for (int i = 0; i < 4; i++) m_patch(slow[i], mc);
@@ -3191,7 +3215,6 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     m_pop(M_FAR);
     m_pop(S1);
     m_patch(at, mc);
-    m_lda32(S1, &fx_methods_gen);
     m_push(M_LOC);
     m_push(M_TMP);
     m_push(M_F);
@@ -3371,7 +3394,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     jf_changed(k, back);
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
-    j_entry_add(j, key, way, code, nkw ? b : NULL);
+    j_entry_add(j, m, entry, way, code, nkw ? b : NULL);
   }
   j_side_end(&v);
   return code;
@@ -3419,7 +3442,7 @@ static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
   JSide v;
   j_side(&v);
   FxJit *j = j_new((FxCode *)k);
-  const uint8_t *code = j_entry(j, n, (uint32_t)argc, NULL, 0);
+  const uint8_t *code = j_entry(j, n, NULL, (uint32_t)argc, NULL, 0);
   if (j && !code && j_start(k, 0)) {
     enum { S0 = M_S0, S1 = M_S1, S2 = M_S2 };
     const int A = m_arg[1], T0 = R8, H = R9, T2 = R10, T3 = RDI;
@@ -3526,7 +3549,7 @@ static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
     jf_changed(k, back);
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
-    j_entry_add(j, n, (uint32_t)argc, code, NULL);
+    j_entry_add(j, n, NULL, (uint32_t)argc, code, NULL);
   }
   j_side_end(&v);
   return code;
@@ -3640,7 +3663,7 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
   JSide v;
   j_side(&v);
   FxJit *j = j_new((FxCode *)k);
-  const uint8_t *code = j_entry(j, n, 0x100u + (uint32_t)(kind * 2 + inside), NULL, 0);
+  const uint8_t *code = j_entry(j, n, NULL, 0x100u + (uint32_t)(kind * 2 + inside), NULL, 0);
   if (j && !code && j_start(k, 0)) {
     enum { S0 = M_S0, S1 = M_S1, S2 = M_S2 };
     const int32_t frame = JL_FRAME + (total + 2) * (int32_t)sizeof(sp_RbVal), acc = total * 16, item = acc + 16;
@@ -3833,7 +3856,7 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
     jf_changed(k, back);
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
-    j_entry_add(j, n, 0x100u + (uint32_t)(kind * 2 + inside), code, NULL);
+    j_entry_add(j, n, NULL, 0x100u + (uint32_t)(kind * 2 + inside), code, NULL);
   }
   j_side_end(&v);
   return code;
@@ -4012,7 +4035,13 @@ static int jm_open(void) {
     if ((uintptr_t)p == want) break;
     if (i < 5) munmap(p, code + JM_DATA);
   }
-  if (p == MAP_FAILED || mprotect(p + code, JM_DATA, PROT_READ | PROT_WRITE)) { jm.on = 0; return 0; }
+  /* (a process can be one that never runs what it wrote: MemoryDenyWriteExecute of systemd) */
+  if (p == MAP_FAILED || mprotect(p, 4096, PROT_READ | PROT_WRITE) || mprotect(p, 4096, PROT_READ | PROT_EXEC) ||
+      mprotect(p + code, JM_DATA, PROT_READ | PROT_WRITE)) {
+    if (p != MAP_FAILED) munmap(p, code + JM_DATA);
+    jm.on = 0;
+    return 0;
+  }
   jm.base = jm.hot = p;
   jm.hot_end = jm.cold = p + JM_HOT;
   jm.cold_end = jm.data = p + code;
@@ -4032,9 +4061,11 @@ static int jm_open(void) {
 static void fx_jit_look(void) {
   if (fx_fast_dirty) fx_fast_recheck();
   const int off = fx_fast_off & (FX_FAST_INT | FX_FAST_FLT | FX_FAST_SYM | FX_FAST_ARY);
-  if (!jm.gen || off != jm.off || fx_array_singletons != jm.single) {
+  if (!jm.gen || off != jm.off || fx_array_singletons != jm.single || fx_re_loud != jm.loud) {
+    if (j_short()) sp_stack_too_deep();   /* (before the change, which the next look makes) */
     jm.off = off;
     jm.single = fx_array_singletons;
+    jm.loud = fx_re_loud;
     if (!jm.gen || jm.codes) {
       /* the code that is there stays for the frames that run in it, and leaves at its next look (j_state) */
       jm.gen++;
@@ -4054,6 +4085,7 @@ static int fx_jit_run(FxFrame *f, FxCode *k, sp_RbVal *temps, int pc, sp_RbVal *
   if (!jm.on) { k->hot = -30000; return 0; }
   const int esc = f->heap || f->env;
   FxJit *j = k->jit;
+  if ((!j || j->gen != jm.gen || pc || !j->entry[esc]) && j_short()) return 0;
   if (!j || j->gen != jm.gen) {
     j = j_new(k);
     if (!j) { jw_close(); k->hot = -30000; return 0; }
@@ -4096,7 +4128,7 @@ static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *a
   if (kind < 0 || !fx_frame_live(blk) || !(k = j_block_code(blk->node, blk->home))) return 0;
   if (!L.ops) fx_jit_look();
   if (!jm.on) return 0;
-  if (!jm.base || jm.full) return 0;
+  if (!jm.base || jm.full || j_short()) return 0;
   J.cold = jm.cold;
   mc = jm.hot;
   J.away = 0;

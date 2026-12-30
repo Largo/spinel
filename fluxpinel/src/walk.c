@@ -5303,10 +5303,12 @@ static sp_RbVal fx_case(FxFrame *f, const pm_case_node_t *c) {
         v = fx_eval(f, ((const pm_splat_node_t *)cn)->expression);
         if (L.ctl != FX_CTL_NONE) return sp_box_nil();
         fx_spread(list, v);
+        f->fs->tr[f->depth].at = cn;
         for (sp_int k = 0; k < list->len && !hit; k++) hit = fx_when_hit(list->data[k], sp);
       } else {
         v = fx_eval(f, cn);
         if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+        f->fs->tr[f->depth].at = cn;
         hit = fx_when_hit(v, sp);
       }
       if (hit) return fx_eval_stmts(f, w->statements);

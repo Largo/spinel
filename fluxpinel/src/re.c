@@ -527,7 +527,7 @@ static void fx_re_note_method(const FxMethod *m) {
   if (fx_re_loud || m->kind == FX_M_READER || m->kind == FX_M_WRITER || m->kind == FX_M_UNDEF || fx_re_quiet(m->name, 0) < 0) return;
   int touch = m->kind != FX_M_DEF || !m->def ? 2 : 0;
   if (!touch) pm_visit_child_nodes((const pm_node_t *)m->def, fx_re_visit_block, &touch);
-  if (touch == 2) fx_re_loud = 1;
+  if (touch == 2) fx_re_loud = 1, L.ops = 0;
 }
 
 /* Whether the block of node n can touch the registers. A call of one that cannot leaves them as they are, which saves
