@@ -444,6 +444,19 @@ malloc's, and neither poisoned nor kept; so is every block under
 object and a string on purpose must print the poison and stop in the root
 phase, and programs that root what they use must answer the same under it.
 
+AddressSanitizer sees the other half. The slab cuts its slots out of memory
+it reserved itself, so under it a write past the end of a small object lands
+in the slot's slack or in its neighbour, and a read of a swept slot is a read
+of memory the process still owns: no report. `make rt-san-check` therefore
+runs every program a third time with `SPINEL_GC_SLAB=0 SPINEL_GC_STRESS=1`:
+each block is then a malloc of exactly its header and its size, with red
+zones around it, and the sweep ends it in a `free`, after which the
+sanitizer reports any use with the stacks of the allocation and of the free.
+`make rt-san-slab-test` holds that run to it: a host that writes one byte
+past a 13-byte object and reads an object it lost (test/rt-san/past_end.c)
+must pass the two runs on the slab unseen and be reported twice by the
+third.
+
 ## The generational mark, and why it is opt-in
 
 There **is** a write barrier now, and `SPINEL_GC_MINOR=1` turns on the mark

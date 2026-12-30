@@ -1154,7 +1154,7 @@ tsan-archive: $(SP_RT_MT_TSAN_LIB)
 # instrumented -O1 compile of a test took three times as long, and the
 # precompiled header saved nothing of it. COPT's defines are kept and its
 # -O and -g replaced. Not built by default and not a gate leg: the pass
-# compiles every program once and runs it twice.
+# compiles every program once and runs it three times.
 RT_SAN_DIR = build/rt-san
 # -fsanitize-recover=address: a run goes on past a report (halt_on_error=0
 # in the script), so one report does not hide the ones after it
@@ -1186,18 +1186,67 @@ RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
 $(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
 -include $(RT_DEPS)
 
+# what tools/rt_san_check.sh reads: the paths and flags of this build
+RT_SAN_ENV = RT_SAN_SPINEL="$(CURDIR)/$(SPINEL)" RT_SAN_TIMEOUT_BIN="$(CURDIR)/$(SPINEL_TIMEOUT)" \
+	  RT_SAN_LIB="$(SP_RT_SAN_LIB)" RT_SAN_MT_LIB="$(SP_RT_MT_SAN_LIB)" \
+	  RT_SAN_PKG_OBJS="$(RT_SAN_PKG_OBJS)" RT_SAN_PKG_MT_OBJS="$(RT_SAN_PKG_MT_OBJS)" \
+	  RT_SAN_CC="$(CC)" RT_SAN_CFLAGS="$(RT_SAN_CFLAGS)" RT_SAN_MT_DEF="$(MT_DEF)" \
+	  RT_SAN_LDFLAGS="$(LDFLAGS) $(GC_FLAGS)"
 # The programs `make test` leaves out on this host and in this mode (the
 # complement of its TESTS and PKG_TESTS, a short list) go to the script by
 # name, so it runs the same selection and says what it skipped.
 .PHONY: rt-san-check
 rt-san-check: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $(RT_SAN_PKG_OBJS) $(RT_SAN_PKG_MT_OBJS)
-	@RT_SAN_SPINEL="$(CURDIR)/$(SPINEL)" RT_SAN_TIMEOUT_BIN="$(CURDIR)/$(SPINEL_TIMEOUT)" \
-	  RT_SAN_LIB="$(SP_RT_SAN_LIB)" RT_SAN_MT_LIB="$(SP_RT_MT_SAN_LIB)" \
-	  RT_SAN_PKG_OBJS="$(RT_SAN_PKG_OBJS)" RT_SAN_PKG_MT_OBJS="$(RT_SAN_PKG_MT_OBJS)" \
-	  RT_SAN_CC="$(CC)" RT_SAN_CFLAGS="$(RT_SAN_CFLAGS)" RT_SAN_MT_DEF="$(MT_DEF)" \
-	  RT_SAN_LDFLAGS="$(LDFLAGS) $(GC_FLAGS)" \
+	@$(RT_SAN_ENV) \
 	  RT_SAN_SKIP="$(filter-out $(TESTS) $(PKG_TESTS),$(wildcard test/*.rb packages/*/test/*.rb))" \
 	  tools/rt_san_check.sh $(RT_SAN_FILES)
+
+# The check of the check: a host in C that writes one byte past a small
+# object and reads one the roots lost. rt-san-check's two runs on the slab
+# must not see either (the slab's slots are memory the sanitizer does not
+# watch: the reason for the third run) and must run to the end, and the run
+# with the slab off must report both.
+.PHONY: rt-san-slab-test
+rt-san-slab-test: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $(RT_SAN_PKG_OBJS) $(RT_SAN_PKG_MT_OBJS)
+	@ok=1; \
+	out=$$($(RT_SAN_ENV) RT_SAN_RUNS="d g2" tools/rt_san_check.sh test/rt-san/past_end.c 2>&1); rc=$$?; \
+	if [ $$rc -ne 0 ]; then echo "rt-san-slab-test: FAIL (a run on the slab reported, exit $$rc: the host no longer shows what the slab hides)"; echo "$$out" | head -5; ok=0; fi; \
+	if ! echo "$$out" | grep -q 'without a report: 0 runs answered .*, 0 ran past .*, 0 ended by .*; 0 compiles refused, 0 C files did not build'; then \
+	  echo "rt-san-slab-test: FAIL (a run on the slab did not end as it should)"; echo "$$out" | head -5; ok=0; fi; \
+	out=$$($(RT_SAN_ENV) tools/rt_san_check.sh test/rt-san/past_end.c 2>&1); rc=$$?; \
+	for kind in heap-buffer-overflow heap-use-after-free; do \
+	  if [ $$rc -ne 1 ] || ! echo "$$out" | grep "$$kind in main" | grep -q 'SPINEL_GC_SLAB=0 SPINEL_GC_STRESS=1'; then \
+	    echo "rt-san-slab-test: FAIL (no $$kind from the run with the slab off, exit $$rc)"; echo "$$out" | head -5; ok=0; fi; \
+	done; \
+	if [ $$ok -eq 1 ]; then echo "rt-san-slab-test: pass"; else exit 1; fi
+
+# The modes of the generated-case probes (--modes, tools/probe_common.rb) on
+# the share probe's smallest array (48 cases, a few seconds): every mode
+# answers as the plain run does, and with the write barrier taken out of the
+# build (--no-write-barrier) the gcgen mode says so. Run by hand, as the
+# probes are; RUBY names the ruby (4.0).
+.PHONY: probe-modes-test
+probe-modes-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
+	@out="$(CURDIR)/build/probe-modes-test"; ruby="$(or $(RUBY),ruby)"; ok=1; mkdir -p "$$out"; \
+	SPINEL="$(CURDIR)/$(SPINEL)" $$ruby tools/share_probe.rb --strength 1 --jobs 2 --modes gcstress,gcgen,nodecide,O0 --out "$$out/modes" > "$$out/modes.log" 2>&1; rc=$$?; \
+	if [ $$rc -gt 1 ]; then echo "probe-modes-test: FAIL (the probe did not run, exit $$rc)"; tail -3 "$$out/modes.log"; ok=0; \
+	elif grep -Eq 'gc-root|gc-barrier|mode-diff' "$$out/modes/summary.txt"; then \
+	  echo "probe-modes-test: FAIL (a mode answers other than the plain run)"; grep -E 'gc-root|gc-barrier|mode-diff' "$$out/modes/summary.txt" | head -5; ok=0; fi; \
+	SPINEL="$(CURDIR)/$(SPINEL)" SPINEL_PROBE_FLAGS=--no-write-barrier $$ruby tools/share_probe.rb --strength 1 --jobs 2 --modes gcgen --no-reduce --out "$$out/broken" > "$$out/broken.log" 2>&1; rc=$$?; \
+	if [ $$rc -ne 1 ] || ! grep -q 'gc-barrier' "$$out/broken/summary.txt"; then \
+	  echo "probe-modes-test: FAIL (the gcgen mode did not report a build without the write barrier, exit $$rc)"; tail -3 "$$out/broken.log"; ok=0; fi; \
+	if [ $$ok -eq 1 ]; then echo "probe-modes-test: pass"; else exit 1; fi
+
+# tools/opseq_probe.rb with its `asan` mode: the generated histories of an
+# Array, a Hash or a String on the runtime rt-san-check builds, the slab
+# allocator off. OPSEQ_ARGS are the probe's own options; RUBY names the ruby
+# that runs it and answers its cases (4.0, as for the other probes). A probe
+# to run by hand, not a gate leg.
+.PHONY: opseq-probe-san
+opseq-probe-san: $(SPINEL) $(SP_RT_SAN_LIB) $(RT_SAN_PKG_OBJS) $(if $(findstring plain,$(OPSEQ_MODES))$(findstring gc,$(OPSEQ_MODES)),$(SP_RT_LIB))
+	@RT_SAN_LIB="$(SP_RT_SAN_LIB)" RT_SAN_PKG_OBJS="$(RT_SAN_PKG_OBJS)" \
+	  RT_SAN_CC="$(CC)" RT_SAN_CFLAGS="$(RT_SAN_CFLAGS)" RT_SAN_LDFLAGS="$(LDFLAGS) $(GC_FLAGS)" \
+	  $(or $(RUBY),ruby) tools/opseq_probe.rb --modes $(or $(OPSEQ_MODES),asan) $(OPSEQ_ARGS)
 
 # The .rb files directly in the directories $(1), as tools/corpus.sh lists
 # them. /dev/null keeps a grep that xargs runs on no file from reading its
