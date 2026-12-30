@@ -953,7 +953,7 @@ test-run: decisions-test
 # would be named by no bisect. A key holds the whole of a long name.
 # Each kind also has its row in the table in tools/README.md.
 DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
-DECISION_KINDS = aon-get case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
+DECISION_KINDS = aon-get bake-table case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root nn-inb nn-read no-alloc \
                  pd-hoist pow-int push-slot root-context root-elide root-frame
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	@SPINEL="$(SPINEL)" DECISION_KINDS="$(DECISION_KINDS)" DECISION_TESTS="$(DECISION_TESTS)" \

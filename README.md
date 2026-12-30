@@ -399,6 +399,12 @@ Whole-program type inference drives several compile-time optimizations:
   become C structs on the stack, eliminating GC overhead entirely.
 - **Constant propagation**: simple literal constants (`N = 100`) are
   inlined at use sites instead of going through `cst_N` runtime lookup.
+- **Baked constant tables**: a constant whose value is a table of
+  Integers or Floats the compiler can compute (`LUT = (0...256).map { |i|
+  ... }`, nested and transposed tables too) is data in the program file,
+  not arrays built at start. optcarrot's peak memory drops from 68.5 MB
+  to 50.4 MB. `--bake=0` turns it off
+  ([docs/internals/baked-tables.md](docs/internals/baked-tables.md)).
 - **Loop-invariant length hoisting**: `while i < arr.length` evaluates
   `arr.length` once before the loop; `while i < str.length` hoists
   `strlen`. Mutation of the receiver inside the body (e.g. `arr.push`)

@@ -36001,6 +36001,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
         : "#define SP_TU_FORMAT sp_str_format_polyarr_nf\n");
   fzl_emit_defs(&defs);
   refl_tables_emit(&defs);
+  cg_bake_emit_defs(&defs, b->p);
   buf_insert_at(b, literals_at, defs.p);
   free(defs.p);
   if (g_debug) bt_block_table(b);
@@ -36035,6 +36036,7 @@ static void prepare_program_emission(Compiler *c) {
   cg_prog_flags_reset();
   intern_super_respond_names(c);   /* names the symbol table must list */
   cg_prune_unread_pure_consts(c);
+  cg_bake_prepare(c);
   g_cgp.needs_class_machinery = program_needs_class_machinery(c);
   scan_prologue_features(c);
   refuse_syserr_errno_const(c);

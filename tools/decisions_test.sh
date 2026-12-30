@@ -100,6 +100,19 @@ grep -Ev '^(root-elide|root-frame|inline-force|pd-hoist)@' "$t.log" > "$t.allow"
 SPINEL_NO_PD_HOIST=1 "$SPINEL" --line-map --no-root-elision --no-root-frame --no-inline-hot $f -c -o "$t.c" >/dev/null 2>&1 &&
 cmp -s "$t.denied" "$t.c" ||
   { echo "decisions-test: FAIL (denying the kinds that have a switch does not emit what the switches emit)"; ok=0; };
+t=$tmp/baked_tables; f=test/baked_tables.rb;
+for k in 'bake-table@test/baked_tables.rb:17:1:LUT' 'bake-table@test/baked_tables.rb:184:3:RAMP'; do
+  grep -qxF "$k" "$t.log" || { echo "decisions-test: FAIL ($f took no $k)"; ok=0; };
+done;
+grep -v '^bake-table@' "$t.log" > "$t.allow";
+"$SPINEL" --decisions="$t.allow" $f -c -o "$t.c" >/dev/null 2>&1 && cp "$t.c" "$t.denied" &&
+"$SPINEL" --bake=0 $f -c -o "$t.c" >/dev/null 2>&1 && cmp -s "$t.denied" "$t.c" && ! grep -q 'SP_STATIC_TAB_MAKE' "$t.c" ||
+  { echo "decisions-test: FAIL (denying every bake-table does not emit what --bake=0 emits)"; ok=0; };
+grep -vxF 'bake-table@test/baked_tables.rb:17:1:LUT' "$t.log" > "$t.allow";
+"$SPINEL" --decisions="$t.allow" $f -c -o "$t.c" >/dev/null 2>&1 &&
+[ "$(grep -c 'SP_STATIC_TAB_MAKE(' "$t.c")" -eq $(( $(grep -c 'SP_STATIC_TAB_MAKE(' "$t.plain") - 1 )) ] ||
+  { echo "decisions-test: FAIL (denying one table's bake-table did not leave that one table as written)"; ok=0; };
+t=$tmp/gc_root_elided_array_slot; f=test/gc_root_elided_array_slot.rb;
 printf '# only this one\n\nroot-frame@Sprites#place\n' > "$t.allow";
 "$SPINEL" --decisions="$t.allow" --decisions-log="$t.log1" $f -c -o "$t.c" >/dev/null 2>&1;
 [ "$(cat "$t.log1")" = 'root-frame@Sprites#place' ] && [ "$(grep -c 'SP_GC_ROOT_FRAME(_gcf)' "$t.c")" = 1 ] ||
