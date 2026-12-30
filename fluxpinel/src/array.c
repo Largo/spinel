@@ -162,6 +162,35 @@ static int fx_array_permutation(sp_RbVal r, const char *name, int argc, sp_RbVal
   return 1;
 }
 
+/* A call of an Enumerable's method on a, the Array of its elements. min and max of an Enumerable ask each element for
+   its <=> with the least so far, as those of a literal do (fx_ary_extreme_lit). */
+static sp_RbVal fx_send_members(sp_RbVal a, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  if (!argc && !blk && (FX_IS("min") || FX_IS("max")) && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_POLY_ARRAY)
+    return sp_PolyArray_minmax_lit((sp_PolyArray *)a.v.p, name[1] == 'a');
+  return fx_send_b(a, name, argc, argv, blk);
+}
+
+/* Whether the call that runs is `[a, b].min` or `.max` on a literal with no splat. CRuby makes no Array for it and asks
+   each value for its <=> with the least so far, where Array#min asks the least so far (sp_PolyArray_minmax_lit). */
+static int fx_ary_extreme_lit(const char *name, sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_POLY_ARRAY) return 0;
+  const FxFrameStack *fs = fx_fs();
+  int d = fs->depth - 1;
+  if (d > 0 && fs->tr[d].kind == FX_TR_BUILTIN) d--;
+  const pm_node_t *n = d >= 0 ? fs->tr[d].at : NULL;
+  if (!n || !PM_NODE_TYPE_P(n, PM_CALL_NODE)) return 0;
+  const pm_call_node_t *c = (const pm_call_node_t *)n;
+  if (!c->receiver || c->arguments || c->block || PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION)) return 0;
+  const pm_node_t *a = c->receiver;
+  while (PM_NODE_TYPE_P(a, PM_PARENTHESES_NODE)) {
+    const pm_node_t *b = ((const pm_parentheses_node_t *)a)->body;
+    if (!b || !PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE) || ((const pm_statements_node_t *)b)->body.size != 1) return 0;
+    a = ((const pm_statements_node_t *)b)->body.nodes[0];
+  }
+  return PM_NODE_TYPE_P(a, PM_ARRAY_NODE) && !PM_NODE_FLAG_P(a, PM_ARRAY_NODE_FLAGS_CONTAINS_SPLAT) &&
+         !strcmp(sp_sym_to_s(fx_sym(c->name)), name);
+}
+
 static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return fx_array_class(r, name, argc, argv, blk, out);
@@ -216,8 +245,11 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (FX_IS("sort")) { *out = sp_box_poly_array(sp_poly_sort(r)); return 1; }
     if (FX_IS("uniq")) { *out = sp_box_poly_array(sp_poly_uniq(r)); return 1; }
     if (FX_IS("flatten")) { *out = sp_box_poly_array(sp_poly_flatten(r)); return 1; }
-    if (FX_IS("min")) { *out = sp_poly_min(r); return 1; }
-    if (FX_IS("max")) { *out = sp_poly_max(r); return 1; }
+    if (FX_IS("min") || FX_IS("max")) {
+      const int max = name[1] == 'a';
+      *out = fx_ary_extreme_lit(name, r) ? sp_PolyArray_minmax_lit((sp_PolyArray *)r.v.p, max) : max ? sp_poly_max(r) : sp_poly_min(r);
+      return 1;
+    }
     if (FX_IS("minmax")) {
       sp_PolyArray *p = sp_PolyArray_new();
       SP_GC_ROOT(p);
