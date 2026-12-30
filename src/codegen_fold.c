@@ -8530,6 +8530,214 @@ void refuse_copied_hash_arg(Compiler *c, Scope *m, int idx, int provided) {
   unsupported_feature(c, provided, msg);
 }
 
+/* Does the builtin call `x` answer its receiver itself (`a.push(1)`, `h.merge!(x)`)? */
+static int call_answers_recv(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, x, "name");
+  int argc = 0, r = nt_ref(nt, x, "receiver");
+  TyKind rt = nm && r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
+  nt_call_args(nt, x, &argc);
+  return (ty_is_array(rt) || ty_is_hash(rt)) && cplan_user(c, x).mi < 0 &&
+         (bop_answers_recv(rt, nm, argc, nt_ref(nt, x, "block") >= 0) || (ty_is_array(rt) && array_answers_receiver_name(nm)));
+}
+/* The node whose Array or Hash the value `x` is, down the receivers of the calls that answer theirs. */
+static int kept_value_base(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  x = nt_paren_single(nt, x);
+  while (x >= 0 && nt_kind(nt, x) == NK_CallNode && call_answers_recv(c, x)) x = nt_paren_single(nt, nt_ref(nt, x, "receiver"));
+  return x;
+}
+/* The ivar's name that an `o.instance_variable_set(:@v, x)` spells, or NULL. */
+static const char *ivar_set_literal(const NodeTable *nt, int x) {
+  int an = 0;
+  const int *av = nt_kind(nt, x) == NK_CallNode && nt_str_is(nt, x, "name", "instance_variable_set") ? nt_call_args(nt, x, &an) : NULL;
+  return an == 2 ? an_literal_name(nt, av[0]) : NULL;
+}
+/* The node that names the slot the write `w` sets, w itself or a constant path's target; -1 where w is no plain, `||=` or
+   `&&=` write of a variable or a constant, no attribute writer's call and no instance_variable_set of a literal name. */
+static int written_slot_name(const NodeTable *nt, int w) {
+  NodeKind k = w < 0 ? NK_NONE : nt_kind(nt, w);
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, w, "name");
+    return (nm && nm[1] && name_is_plain_setter(nm)) || ivar_set_literal(nt, w) ? w : -1;
+  }
+  if (!(nt_kind_traits(k) & NTK_NAMED_SLOT) || !(nt_kind_traits(k) & (NTK_PLAIN_W | NTK_LOGICAL_W))) return -1;
+  return nt_kind_traits(k) & NTK_CPATH ? nt_ref(nt, w, "target") : w;
+}
+/* The write of a slot (written_slot_name) that the value `x` is written by, or -1. */
+static int value_slot_write(Compiler *c, int x) {
+  const int *par = comp_parent_map(c);
+  VpUp up;
+  int w = x >= 0 && vp_climb(c->nt, par, x, VPS_ALL, &up) == VPU_ENDED ? up.parent : -1;
+  if (w >= 0 && nt_kind(c->nt, w) == NK_ArgumentsNode) w = par[w];
+  if (w < 0 || (nt_kind(c->nt, w) == NK_CallNode && nt_ref(c->nt, w, "receiver") == up.node)) return -1;
+  return written_slot_name(c->nt, w) >= 0 ? w : -1;
+}
+/* The name of the ivar or attribute that a node names, without its `@` and its writer's `=`; its length in *n. */
+static const char *attr_base_name(const NodeTable *nt, int x, size_t *n) {
+  const char *nm = ivar_set_literal(nt, x);
+  if (!nm) nm = nt_str(nt, x, "name");
+  while (nm && *nm == '@') nm++;
+  *n = nm ? strcspn(nm, "=") : 0;
+  return nm;
+}
+/* Is `r` a read of the slot that `w` names: a write or a read of a variable or a constant, or a call of an attribute's
+   writer (whose reader is a call of its name, or a read of the ivar)? */
+static int reads_named_slot(Compiler *c, int r, int w) {
+  const NodeTable *nt = c->nt;
+  NodeKind rk = nt_kind(nt, r), wk = nt_kind(nt, w);
+  if (wk == NK_CallNode ? rk == NK_CallNode || rk == NK_InstanceVariableReadNode : rk == NK_CallNode && nt_is_ivar_write_kind(wk)) {
+    size_t rn, wn;
+    const char *a = attr_base_name(nt, r, &rn), *b = attr_base_name(nt, w, &wn);
+    return a && b && rn == wn && !strncmp(a, b, rn) && (rk != NK_CallNode || (a[rn] == 0 && nt_ref(nt, r, "arguments") < 0));
+  }
+  HolderRef hr, hw;
+  if (rk == NK_CallNode || wk == NK_CallNode || !holder_of_node(c, r, &hr) || !holder_of_node(c, w, &hw) || hr.kind != hw.kind) return 0;
+  return hr.kind == HK_IVAR || hr.kind == HK_CVAR ? hr.cid == hw.cid && hr.idx == hw.idx : hr.lv && hr.lv == hw.lv;
+}
+/* Can the node `q` run after `w` has? Not where it stands before w in a scope that runs once for the slot they share (a
+   local's, the main program's), with no loop or block around it that w is not in too, or that holds both. */
+static int may_run_after(Compiler *c, int q, int w, int local) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  Scope *qs = comp_scope_of(c, q);
+  if (qs != comp_scope_of(c, w) || (!local && qs != &c->scopes[0])) return 1;
+  for (int x = par[q], qc = q; x >= 0; qc = x, x = par[x]) {
+    NodeKind k = nt_kind(nt, x);
+    if (nt_is_loop_kind(k) || nt_is_block_kind(k)) return 1;
+    int wc = w;
+    while (wc >= 0 && par[wc] != x) wc = par[wc];
+    if (wc < 0) continue;
+    /* (x is the first node that holds both: the later of its children runs later, and a loop above it runs both again) */
+    int first = -1, ch;
+    for (NtChildIter ci = nt_children(nt, x); first < 0 && nt_child_next(nt, &ci, &ch); ) if (ch == qc || ch == wc) first = ch;
+    if (first == wc) return 1;
+    for (int up = x; up >= 0; up = par[up])
+      if (nt_is_loop_kind(nt_kind(nt, up)) || nt_is_block_kind(nt_kind(nt, up))) return 1;
+    return 0;
+  }
+  return 1;
+}
+static int slot_store_after(Compiler *c, int w, int depth);
+/* A node that stores into the Array or Hash the value `x` is: a call that changes its receiver, x, or that hands x to a
+   method of the program which changes its parameter; a store through a slot x is written to, once it is; and one into the
+   value of a method that answers x, at its calls. -1 for none. */
+static int value_store(Compiler *c, int x, int depth) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = -1;
+  if (depth > 3) return -1;
+  for (;;) {
+    VpUp up;
+    VpUpKind how = vp_climb(nt, par, x, VPS_ALL, &up);
+    p = how == VPU_ENDED ? up.parent : how == VPU_JUMP && nt_kind(nt, up.parent) == NK_ReturnNode ? comp_scope_of(c, x)->def_node : -1;
+    if (p < 0) return -1;
+    NodeKind pk = nt_kind(nt, p);
+    if ((nt_kind_traits(pk) & NTK_INDEX_W) && nt_ref(nt, p, "receiver") == up.node) return p;
+    if (pk != NK_CallNode || nt_ref(nt, p, "receiver") != up.node) { x = up.node; break; }
+    const char *nm = nt_str(nt, p, "name");
+    if (array_mutator_name(nm) || is_store_alias(nm) || is_hash_merge_bang(nm)) return p;
+    if (!call_answers_recv(c, p)) return -1;
+    x = p;
+  }
+  if (nt_kind(nt, p) == NK_DefNode) {
+    const char *dn = nt_str(nt, p, "name");
+    NT_FOREACH_KIND(nt, NK_CallNode, q) {
+      int st = nt_str_is(nt, q, "name", dn) ? value_store(c, q, depth + 1) : -1;
+      if (st >= 0) return st;
+    }
+    return -1;
+  }
+  int w = value_slot_write(c, x);
+  if (w >= 0) return slot_store_after(c, w, depth + 1);
+  int call = nt_kind(nt, p) == NK_ArgumentsNode ? par[p] : p;
+  int mi = call >= 0 && nt_kind(nt, call) == NK_CallNode ? cplan_user(c, call).mi : -1, an = 0;
+  const int *av = mi >= 0 ? nt_call_args(nt, call, &an) : NULL;
+  for (int k = 0; mi >= 0 && k < c->scopes[mi].nparams; k++)
+    if (c->scopes[mi].pnames[k] && call_param_arg(c, &c->scopes[mi], av, an, k) == x &&
+        scope_mutates_array_local(c, mi, c->scopes[mi].pnames[k], 0)) return call;
+  return -1;
+}
+/* The same for the slot that `slot` names, once the write `at` has run, or for one that a read of it was written to before
+   that. */
+static int named_store_after(Compiler *c, int slot, int at, int depth) {
+  static const NodeKind reads[] = { NK_LocalVariableReadNode, NK_InstanceVariableReadNode, NK_GlobalVariableReadNode,
+                                    NK_ClassVariableReadNode, NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
+  const NodeTable *nt = c->nt;
+  int local = nt_is_lvar_kind(nt_kind(nt, slot));
+  if (depth > 3) return -1;
+  for (size_t q = 0; q < sizeof reads / sizeof reads[0]; q++) NT_FOREACH_KIND(nt, reads[q], r) {
+    if (!reads_named_slot(c, r, slot)) continue;
+    int st, w;
+    if (may_run_after(c, r, at, local)) st = value_store(c, r, depth);
+    else st = (w = value_slot_write(c, r)) >= 0 && w != at ? named_store_after(c, written_slot_name(nt, w), at, depth + 1) : -1;
+    if (st >= 0) return st;
+  }
+  return -1;
+}
+/* ...and for the slot the write `w` sets, or one its own value is written to (`$g = b = a`). */
+static int slot_store_after(Compiler *c, int w, int depth) {
+  int st = depth > 3 ? -1 : named_store_after(c, written_slot_name(c->nt, w), w, depth);
+  return st >= 0 || depth > 3 ? st : value_store(c, w, depth + 1);
+}
+/* The same for the variable, constant or attribute the value `x` is read from, and for those that one was written from. */
+static int source_store_after(Compiler *c, int x, int at, int depth) {
+  const NodeTable *nt = c->nt;
+  x = kept_value_base(c, x);
+  NodeKind k = x < 0 ? NK_NONE : nt_kind(nt, x);
+  if (depth > 3 || !(nt_kind_traits(k) & NTK_READ)) return -1;
+  int st = named_store_after(c, x, at, depth);
+  for (int w = 0; st < 0 && w < nt->count; w++)
+    if (w != at && (nt_kind_traits(nt_kind(nt, w)) & NTK_ASSIGN_W) && written_slot_name(nt, w) >= 0 &&
+        reads_named_slot(c, x, written_slot_name(nt, w)))
+      st = source_store_after(c, nt_ref(nt, w, "value"), at, depth + 1);
+  return st;
+}
+/* May a call hand the parameter that `x` reads, which its method never writes, an Array or a Hash that something else
+   holds? 1 for any other value. */
+static int param_value_shared(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, x);
+  int pk = unassigned_param_read(c, s, x);
+  if (pk < 0 || !s->name) return 1;
+  int init = sp_streq(s->name, "initialize");
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *nm = nt_str(nt, q, "name");
+    int an = 0;
+    if (!nm || !(sp_streq(nm, s->name) || (init && is_new_name(nm)))) continue;
+    const int *av = nt_call_args(nt, q, &an);
+    int a = call_param_arg(c, s, av, an, pk);
+    if (a >= 0 && an_shared_container_leaf(c, a) >= 0) return 1;
+  }
+  return 0;
+}
+/* The value `v`, an Array or a Hash of a narrower kind than the general one of the slot it is written to, is about to be
+   converted for it, which copies. Refused where the copy can be told from the value: something else may hold what v is (it
+   is not known to be new), and a store after the write goes into the one or the other. A value written to no slot (a
+   method's, an argument) is not this rule's. */
+void refuse_copied_slot_value(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  int x = an_shared_container_leaf(c, v), w = x >= 0 ? value_slot_write(c, v) : -1;
+  if (w < 0 || !param_value_shared(c, x)) return;
+  int st = slot_store_after(c, w, 0);
+  if (st < 0) st = source_store_after(c, x, w, 0);
+  if (st < 0) return;
+  const char *nm = ivar_set_literal(nt, w);
+  if (!nm) nm = nt_str(nt, written_slot_name(nt, w), "name");
+  TyKind t = repr_as_ty(c, v);
+  int ln = 0;
+  unsup_pos(c, st, &ln);
+  char msg[512], what[64];
+  if (ty_is_hash(t)) snprintf(what, sizeof what, "a typed Hash");
+  else snprintf(what, sizeof what, "an Array[%s]", t == TY_INT_ARRAY ? "Integer" : t == TY_STR_ARRAY ? "String" : "Float");
+  snprintf(msg, sizeof msg,
+           "%s that another name may hold is written to `%.*s`, which holds a general %s: the write would convert it into a "
+           "copy, and the store at line %d would reach only one of the two. Build the value as a general %s where it is "
+           "created, or write a copy of it (`dup`).",
+           what, (int)strcspn(nm, "="), nm, ty_is_hash(t) ? "Hash" : "Array", ln, ty_is_hash(t) ? "Hash" : "Array");
+  unsupported_feature(c, w, msg);
+}
+
 static void emit_arg_or_default_at(Compiler *c, Scope *m, int idx, int provided, Buf *out);
 
 /* A write to a shared-mutable-string local, `buf = +"abc"`, where the value

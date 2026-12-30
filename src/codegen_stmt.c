@@ -1904,6 +1904,7 @@ static int emit_const_ptr_array_build(Compiler *c, int v, int vlit, TyKind want,
 
 static void emit_poly_array_from(Compiler *c, int v, Buf *b) {
   TyKind vt = repr_of(c, v).as_ty;
+  if (ty_is_prim_array(vt)) refuse_copied_slot_value(c, v);
   if (vt == TY_INT_ARRAY) { buf_puts(b, "sp_PolyArray_from_int_array("); emit_expr(c, v, b); buf_puts(b, ")"); }
   else if (vt == TY_STR_ARRAY) { buf_puts(b, "sp_PolyArray_from_str_array("); emit_expr(c, v, b); buf_puts(b, ")"); }
   else if (vt == TY_FLOAT_ARRAY) { buf_puts(b, "sp_PolyArray_from_float_array("); emit_expr(c, v, b); buf_puts(b, ")"); }
@@ -2541,6 +2542,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
   else if (lv && lv->type == TY_STR_POLY_HASH &&
            (repr_of(c, v).as_ty == TY_STR_STR_HASH || repr_of(c, v).as_ty == TY_STR_INT_HASH)) {
     /* widen a concrete str-keyed hash into the poly-valued slot */
+    refuse_copied_slot_value(c, v);
     buf_printf(b, "sp_StrPolyHash_from_%s(", repr_of(c, v).as_ty == TY_STR_STR_HASH ? "str_str_hash" : "str_int_hash");
     emit_expr(c, v, b); buf_puts(b, ")");
   }
@@ -2557,6 +2559,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     const char *conv = lv->type == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash"
                      : lv->type == TY_SYM_POLY_HASH  ? "sp_poly_as_sym_poly_hash"
                      : "sp_poly_as_str_poly_hash";
+    refuse_copied_slot_value(c, v);
     buf_printf(b, "%s(", conv); emit_boxed(c, v, b); buf_puts(b, ")");
   }
   /* A poly-array slot with a poly RHS: the hash slots two arms up already
@@ -14686,6 +14689,7 @@ static int emit_ret_poly_array_conv(Compiler *c, TyKind slot, TyKind vty, int no
   const char *k = vty == TY_INT_ARRAY ? "int" : vty == TY_FLOAT_ARRAY ? "float"
                 : vty == TY_STR_ARRAY ? "str" : NULL;
   if (!k) return 0;
+  refuse_copied_slot_value(c, node);
   buf_printf(b, "sp_PolyArray_from_%s_array(", k);
   emit_expr(c, node, b);
   buf_puts(b, ")");
@@ -14722,6 +14726,7 @@ static int emit_hash_tail_conversion(Compiler *c, int node, Buf *b) {
   const char *hconv = slot == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash"
                      : slot == TY_SYM_POLY_HASH ? "sp_poly_as_sym_poly_hash"
                      : "sp_poly_as_str_poly_hash";
+  refuse_copied_slot_value(c, node);
   buf_printf(b, "%s(", hconv); emit_boxed(c, node, b); buf_puts(b, ")");
   return 1;
 }

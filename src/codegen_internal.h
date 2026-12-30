@@ -2817,6 +2817,8 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
 void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at);
 void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt);
 void refuse_copied_hash_arg(Compiler *c, Scope *m, int idx, int provided);
+void refuse_copied_slot_value(Compiler *c, int v);
+int an_shared_container_leaf(Compiler *c, int v);   /* analyze_pass.c */
 int declare_default_locals(Compiler *c, Scope *m, int dnode);
 int arg_wants_root(Compiler *c, TyKind pt, int provided);
 int boxed_arg_wants_root(Compiler *c, int node);   /* codegen_call_class.c */

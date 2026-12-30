@@ -4905,6 +4905,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
   case CF_HASH_WIDEN:
     /* A narrower Hash widened into a poly-valued or general Hash slot:
        preserve NULL (nil) and frozen/default state via the runtime converters. */
+    if (node >= 0) refuse_copied_slot_value(c, node);
     if (slot == TY_STR_POLY_HASH && (from == TY_STR_STR_HASH || from == TY_STR_INT_HASH)) {
       int t = ++g_tmp;
       const char *ct = from == TY_STR_STR_HASH ? "sp_StrStrHash *" : "sp_StrIntHash *";
@@ -4921,6 +4922,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
     return;
   case CF_ARRAY_WIDEN: {
     /* A typed Array widened into a general PolyArray slot, preserving NULL (nil). */
+    if (node >= 0) refuse_copied_slot_value(c, node);
     int t = ++g_tmp;
     const char *ct = from == TY_INT_ARRAY ? "sp_IntArray *"
                    : from == TY_FLOAT_ARRAY ? "sp_FloatArray *" : "sp_StrArray *";

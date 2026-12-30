@@ -1657,6 +1657,53 @@ cannot hold, as for a typed array. A conflict block
 with a default, keyword or post-rest parameter, into a Hash a call widened for
 such a merge, is refused.
 
+#### A typed array written to a variable that holds a general one is not copied
+
+A variable another write or a store makes a general Array (`$g << "x"`) and
+that is written an Array some other name holds has to hold that same Array.
+The compiler follows the value written back to where its Arrays are built, as
+it does a parameter's argument, and builds them as general Arrays. It does so
+for a local, a global, an ivar, a class variable, a constant (through its path
+too) and an attribute (`o.v = a`, `o.instance_variable_set(:@v, a)`), and
+through what hands the Array on:
+
+* a builtin that answers its receiver (`a.sort_by! { }`, `a.each { }`,
+  `a.push`), the block's value of `then`, `yield` and `&blk`, the value of a
+  proc or lambda called where it is written or through the local it is
+  written to once, and of `method(:id).call(a)`;
+* what a `break`, a `next` or a `throw` brings (`loop { break a }`,
+  `catch(:t) { throw :t, a }`), a fold's memo (`inject(a) { |m, x| m }`,
+  `each_with_object(a)`), and `Thread.new { a }.value` and
+  `Fiber.new { a }.resume`;
+* an attribute read back, `instance_variable_get(:@v)`, and a write used as a
+  value (`$g = b = a`, `$g = (N = a)`);
+* an element taken straight out of a container (`[a].max`, `[a].find { }`,
+  `[[a]].flatten(1)[0]`, `[a].map { |x| x }[0]`, `id(*[a])`, `{ k: a
+  }.transform_values { |v| v }[:k]`).
+
+A typed Hash is followed in the same way.
+
+Where the value cannot be followed, the write would convert it, which makes a
+copy, and a store through either name would not reach the other. Such a write
+is refused at compile time when something else may hold the value and a store
+through one of the names can run after it (a Hash that is not followed is
+held as it is, and the store raises `TypeError` as above):
+
+```ruby
+a = [3, 1, 2]
+$g = Object.new.instance_eval { @v = a; @v }
+$g << "x"
+# spinel: t.rb:2: an Array[Integer] that another name may hold is written to `$g`, which holds a general Array: ...
+```
+
+Build the Array as a general one where it is created, or write a copy of it
+(`dup`). A new value (a literal, `a.map { }`, `a.dup`, the value of a method
+that builds one) is held by the variable alone and is converted. A variable
+whose kinds disagree holds a boxed value, which is no copy: a store that the
+Array it holds cannot take raises `TypeError` as above where that Array was
+not followed, except that an Integer stored into a Float array is then stored
+as a Float.
+
 #### ENV as a value
 
 `ENV` used as a value is ENV itself, held alone (`x = ENV`,

@@ -1918,6 +1918,14 @@ int bw_copy_answered_recv(Compiler *c, int v) {
   return ty_is_array(rt) && bop_answers_recv(rt, enm, eargc, ehb) ? av[0] : -1;
 }
 
+/* The object a call of the builtin each_with_object's copy hands its block and answers, by its node, or -1. */
+int bw_copy_answered_memo(Compiler *c, int v) {
+  int an = 0, argc, hb;
+  const int *av = v >= 0 && nt_kind(c->nt, v) == NK_CallNode ? nt_call_args(c->nt, v, &an) : NULL;
+  const char *nm = an == 2 ? bw_enum_copy_call(c, v, av[0], &argc, &hb) : NULL;
+  return is_with_object_alias(nm) && hb && nt_kind(c->nt, av[1]) != NK_SplatNode ? av[1] : -1;
+}
+
 /* Records the source one value position `v` of a bound value gives the
    slot `dst` (bw_dst's): what it reads by reference -- a local, or an ivar
    read directly or through an attribute reader or a getter
