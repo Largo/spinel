@@ -1200,13 +1200,15 @@ rt-san-check: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $
 # The check of the check: a host in C that writes one byte past a small
 # object and reads one the roots lost. rt-san-check's two runs on the slab
 # must not see either (the slab's slots are memory the sanitizer does not
-# watch: the reason for the third run), and the run with the slab off must
-# report both.
+# watch: the reason for the third run) and must run to the end, and the run
+# with the slab off must report both.
 .PHONY: rt-san-slab-test
 rt-san-slab-test: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $(RT_SAN_PKG_OBJS) $(RT_SAN_PKG_MT_OBJS)
 	@ok=1; \
 	out=$$($(RT_SAN_ENV) RT_SAN_RUNS="d g2" tools/rt_san_check.sh test/rt-san/past_end.c 2>&1); rc=$$?; \
 	if [ $$rc -ne 0 ]; then echo "rt-san-slab-test: FAIL (a run on the slab reported, exit $$rc: the host no longer shows what the slab hides)"; echo "$$out" | head -5; ok=0; fi; \
+	if ! echo "$$out" | grep -q 'without a report: 0 runs answered .*, 0 ran past .*, 0 ended by .*; 0 compiles refused, 0 C files did not build'; then \
+	  echo "rt-san-slab-test: FAIL (a run on the slab did not end as it should)"; echo "$$out" | head -5; ok=0; fi; \
 	out=$$($(RT_SAN_ENV) tools/rt_san_check.sh test/rt-san/past_end.c 2>&1); rc=$$?; \
 	for kind in heap-buffer-overflow heap-use-after-free; do \
 	  if [ $$rc -ne 1 ] || ! echo "$$out" | grep "$$kind in main" | grep -q 'SPINEL_GC_SLAB=0 SPINEL_GC_STRESS=1'; then \
@@ -1220,7 +1222,7 @@ rt-san-slab-test: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LI
 # build (--no-write-barrier) the gcgen mode says so. Run by hand, as the
 # probes are; RUBY names the ruby (4.0).
 .PHONY: probe-modes-test
-probe-modes-test: $(SPINEL)
+probe-modes-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	@out="$(CURDIR)/build/probe-modes-test"; ruby="$(or $(RUBY),ruby)"; ok=1; mkdir -p "$$out"; \
 	SPINEL="$(CURDIR)/$(SPINEL)" $$ruby tools/share_probe.rb --strength 1 --jobs 2 --modes gcstress,gcgen,nodecide,O0 --out "$$out/modes" > "$$out/modes.log" 2>&1; rc=$$?; \
 	if [ $$rc -gt 1 ]; then echo "probe-modes-test: FAIL (the probe did not run, exit $$rc)"; tail -3 "$$out/modes.log"; ok=0; \
@@ -1237,7 +1239,7 @@ probe-modes-test: $(SPINEL)
 # that runs it and answers its cases (4.0, as for the other probes). A probe
 # to run by hand, not a gate leg.
 .PHONY: opseq-probe-san
-opseq-probe-san: $(SPINEL) $(SP_RT_SAN_LIB) $(RT_SAN_PKG_OBJS)
+opseq-probe-san: $(SPINEL) $(SP_RT_SAN_LIB) $(RT_SAN_PKG_OBJS) $(if $(findstring plain,$(OPSEQ_MODES))$(findstring gc,$(OPSEQ_MODES)),$(SP_RT_LIB))
 	@RT_SAN_LIB="$(SP_RT_SAN_LIB)" RT_SAN_PKG_OBJS="$(RT_SAN_PKG_OBJS)" \
 	  RT_SAN_CC="$(CC)" RT_SAN_CFLAGS="$(RT_SAN_CFLAGS)" RT_SAN_LDFLAGS="$(LDFLAGS) $(GC_FLAGS)" \
 	  $(or $(RUBY),ruby) tools/opseq_probe.rb --modes $(or $(OPSEQ_MODES),asan) $(OPSEQ_ARGS)

@@ -140,6 +140,9 @@ module OpSeqGen
       v = run(OpSeqGen.subst(src, "a", "b"))
       raise GeneratorError, "#{src}: its value is too long to print" if value && v.inspect.size > 16 * LIMIT
       nil
+    rescue GeneratorError
+      # the model's own word (no answer in time, a value too long): no step
+      raise
     rescue StandardError => e
       e.class
     rescue SystemStackError, NoMemoryError, ScriptError => e
@@ -168,16 +171,22 @@ module OpSeqGen
     out << yield(rest)
   end
 
+  # A capital letter that stands for a container or a draw: not the name of a
+  # Symbol a draw wrote (`:A`, a key of the state) and not a regexp's escape
+  # (`/\X/`).
+  CONTAINER = /(?<![:\\])\b[AB]\b/
+  DRAW = /(?<![:\\])\b[C-Z]\b/
+
   def self.letters(src)
     found = []
-    outside_strings(src) { |s| found.concat(s.scan(/\b[C-Z]\b/)) && s }
+    outside_strings(src) { |s| found.concat(s.scan(DRAW)) && s }
     found.uniq
   end
 
-  def self.subst(src, a, b) = outside_strings(src) { |s| s.gsub(/\b[AB]\b/) { |m| m == "A" ? a : b } }
+  def self.subst(src, a, b) = outside_strings(src) { |s| s.gsub(CONTAINER) { |m| m == "A" ? a : b } }
 
   def self.realize(op, kind, g)
-    outside_strings(op.src) { |s| s.gsub(/\b[C-Z]\b/) { |l| kind.draws.fetch(l).call(g).to_s } }
+    outside_strings(op.src) { |s| s.gsub(DRAW) { |l| kind.draws.fetch(l).call(g).to_s } }
   end
 
   def self.pick_op(kind, rng)

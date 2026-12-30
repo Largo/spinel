@@ -107,8 +107,8 @@ module ProbeCommon
 
   # `at`: for a program that does not build, the cases its diagnostics name;
   # for one a mode answers otherwise, the cases whose lines differ. `shown`:
-  # that mode's lines, by case.
-  Outcome = Struct.new(:label, :detail, :lines, :status, :stderr, :at, :shown)
+  # that mode's lines, by case; `plain`: the plain run's.
+  Outcome = Struct.new(:label, :detail, :lines, :status, :stderr, :at, :shown, :plain)
   Finding = Struct.new(:c, :label, :detail, :want, :got, :kind, :program, :absorbed, :stopped, :name) do
     # the file a finding is written to: its case's, or an interaction's own
     def file = name || "case_#{c.id}"
@@ -401,12 +401,12 @@ module ProbeCommon
   # What `argv` prints on a terminal, run to its end or for `timeout`
   # seconds; a stopped run raises Stopped. It leads a session of its own, so
   # a run that does not end is killed with what it started.
-  def run_on_tty(argv, timeout, stop = nil)
+  def run_on_tty(argv, timeout, stop = nil, env: {})
     raise Stopped if stop&.call
     # not at the top: Windows' Ruby has no pty, and the build's generators load this file
     require "pty"
     out = +""
-    r, w, pid = PTY.spawn(*argv, in: File::NULL)
+    r, w, pid = PTY.spawn(env, *argv, in: File::NULL)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
     begin
       until (left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)) <= 0 || stop&.call
@@ -683,7 +683,7 @@ module ProbeCommon
         # what the program printed to a file is lost with the buffer it was
         # in; on a terminal, which flushes each line, it shows the case the
         # program stopped in
-        lines = ProbeCommon.by_case(ProbeCommon.run_on_tty([base + ".bin"], @timeout, @halt)) if cases.size > 1
+        lines = ProbeCommon.by_case(ProbeCommon.run_on_tty([base + ".bin"], @timeout, @halt, env: @plain_env)) if cases.size > 1
         return Outcome.new("timeout", "no answer after #{@timeout}s", lines) if timed_out
         return Outcome.new("crash", "SIG#{Signal.signame(status.termsig)}", lines)
       end
@@ -693,8 +693,9 @@ module ProbeCommon
       # split to a case, its confirmation alone and the reduction then ask
       # for that mode's difference as they ask for any other failure
       @modes.each do |name|
-        o = mode_run(cases, base, plain, name)
-        return o if o
+        o = mode_run(cases, base, plain, name) or next
+        o.plain = plain.lines
+        return o
       end
       plain
     end
@@ -782,7 +783,8 @@ module ProbeCommon
     # One case alone: [label, kind, CRuby's lines, spinel's lines, detail].
     # The label is "ran" when the two agree. A case is built alone once: a
     # failing program's split can come back to a case it named as the
-    # failure's, and a reduction ends on a case it judged on the way.
+    # failure's, and a reduction ends on a case it judged on the way. Under
+    # a mode's label a sixth element holds the plain run's lines.
     def judge(c)
       @lock.synchronize { return @judged[c] if @judged.key?(c) }
       verdict = judge_alone(c)
@@ -798,7 +800,15 @@ module ProbeCommon
         detail = o.status.zero? ? "" : "exit #{o.status}: #{o.stderr.lines.first.to_s.strip}"
         return ["output-diff", diff_kind(want, got, c), want, got, detail]
       end
-      [o.label, ProbeCommon.error_kind(o.detail), want, o.shown && o.shown[c.id], o.detail]
+      [o.label, ProbeCommon.error_kind(o.detail), want, o.shown && o.shown[c.id], o.detail, o.plain && o.plain[c.id]]
+    end
+
+    # The finding of a case a mode answers otherwise whose plain run is wrong
+    # as well: that is a difference of its own, which the mode's would hide.
+    def plain_too(c)
+      l, _, want, _, _, plain = judge(c)
+      return [] if !MODE_LABELS.include?(l) || plain.nil? || ProbeCommon.same_answers?(want, plain)
+      [record(Finding.new(c, "output-diff", "", want, plain, diff_kind(want, plain, c), nil, []))]
     end
 
     def documented(f)
@@ -831,7 +841,7 @@ module ProbeCommon
       elsif cases.size == 1
         l, k, w, g, det = judge(cases[0])
         return [] if l == "ran" # the case alone agrees: nothing to report
-        [record(Finding.new(cases[0], l, det, w, g, k, nil, []))]
+        [record(Finding.new(cases[0], l, det, w, g, k, nil, []))] + plain_too(cases[0])
       else
         # the parts have to show the failure the whole program showed
         shows = lambda do |f|
@@ -857,7 +867,9 @@ module ProbeCommon
           f = Finding.new(c, l, det, w, g, k, nil, [])
           f if shows.call(f) || (!o.lines && l == o.label)
         end
-        return carriers.map { |f| record(f) } + halves(cases - carriers.map(&:c), want) if carriers.any?(&shows)
+        if carriers.any?(&shows)
+          return carriers.flat_map { |f| [record(f)] + plain_too(f.c) } + halves(cases - carriers.map(&:c), want)
+        end
         found = halves(cases, want)
         # when neither half shows it, it needs cases from both
         return found if found.any?(&shows)

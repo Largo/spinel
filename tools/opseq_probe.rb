@@ -204,8 +204,10 @@ module OpSeqProbe
       File.join(@work, "#{tag}#{n}")
     end
 
+    # every file of a program is its base and an extension: `p1*` would
+    # take p10's too, while that one is still built or run
     def clean(base)
-      Dir.glob(base + "*").each { |f| FileUtils.rm_rf(f) } unless @keep
+      Dir.glob(base + ".*").each { |f| FileUtils.rm_rf(f) } unless @keep
     end
 
     def count(key, n = 1) = @lock.synchronize { @ran[key] += n }
@@ -289,11 +291,15 @@ module OpSeqProbe
     # lines (OpSeqProbe.parse), `ended` how the run ended when this case is
     # the one it stopped in.
     def judge(c, steps, mode, want, got, ended, stderr)
+      # the run ended in the last step it wrote a line of: a step before it
+      # that differs is its own difference, not the crash that came later
+      last = got[:steps].keys.max
       steps.each_index do |k|
         w = want[:steps][k]
         g = got[:steps].key?(k) ? got[:steps][k] : nil
         next if g == w
-        label, detail = OpSeqProbe.difference(w, g, ended, stderr)
+        at_end = last.nil? || k >= last
+        label, detail = OpSeqProbe.difference(w, g, at_end ? ended : nil, at_end ? stderr : "")
         return Finding.new(c, mode, label, k, steps[k].op, detail, w, g || [], steps)
       end
       # the lines outside the steps: an exception no step rescued
@@ -317,6 +323,7 @@ module OpSeqProbe
       want = expected(base)
       raise OpSeqGen::GeneratorError, "ruby does not answer #{base}.rb (#{cases.map(&:name).join(' ')})" unless want
       left = cases.dup
+      again = []
       @modes.group_by { |m| m == "asan" }.each_value do |modes|
         bin, failure = build(base, modes.first)
         unless bin
@@ -324,18 +331,22 @@ module OpSeqProbe
           next
         end
         modes.each do |mode|
-          found.concat(run_cases(cases, left, parts, mode, bin, base, want))
-          left -= found.map(&:c)
+          f, unreached = run_cases(cases, left, parts, mode, bin, base, want)
+          found.concat(f)
+          # a case one mode did not reach is asked again in every mode, once
+          again.concat(unreached)
+          left -= found.map(&:c) + unreached
         end
       end
       clean(base)
+      @pool.add { record(check(again, parts)) } unless again.empty?
       found
     end
 
     # One run of the binary of `all` in `mode`, judged for `cases` (those of
-    # `all` no earlier mode has a finding for). A run that stops in a case
-    # leaves the ones after it unanswered: those are asked again in a
-    # program without it.
+    # `all` no earlier mode has a finding for or left unanswered). A run that
+    # stops in a case leaves the ones after it unanswered: those are to be
+    # asked again in a program without it. Answers the findings and them.
     def run_cases(all, cases, parts, mode, bin, base, want)
       found = []
       got, ended, stderr = run(bin, mode, base)
@@ -361,8 +372,24 @@ module OpSeqProbe
         label, detail = OpSeqProbe.difference([], nil, ended, stderr)
         found << Finding.new(c, mode, label, nil, nil, detail, [], [], parts.fetch(c.id, c.steps))
       end
-      @pool.add { record(check(unreached, parts)) } unless unreached.empty?
-      found
+      found.concat(reported(cases - unreached, parts, mode, stderr)) if found.none? { |f| GC_LABELS.include?(f.label) }
+      [found, unreached]
+    end
+
+    # A check of the collector that reports and lets the program run on (the
+    # generational ones) names no case and no step. The report is the
+    # finding of a program's one case; a program of several is asked again
+    # in halves, and where no half reports, it is the finding of the last
+    # case, which then stands for all of them.
+    def reported(cases, parts, mode, stderr)
+      label, detail = OpSeqProbe.gc_report(stderr)
+      return [] unless label && !cases.empty?
+      c = cases.last
+      return [Finding.new(c, mode, label, nil, nil, detail, [], [], parts.fetch(c.id, c.steps))] if cases.size == 1
+      found = cases.each_slice((cases.size + 1) / 2).flat_map { |half| check(half, parts) }
+      return found if found.any? { |f| f.label == label }
+      found << Finding.new(c, mode, label, nil, nil, "#{detail} (only with the #{cases.size} cases #{cases.map(&:name).join(' ')} in one program)",
+                           [], [], parts.fetch(c.id, c.steps))
     end
 
     # A program that does not build: the steps its diagnostics name are
@@ -410,6 +437,11 @@ module OpSeqProbe
       found
     end
 
+    def reported_alone(c, steps, mode, stderr)
+      label, detail = OpSeqProbe.gc_report(stderr)
+      label && Finding.new(c, mode, label, nil, nil, detail, [], [], steps)
+    end
+
     def record(found)
       @lock.synchronize { @findings.concat(found) }
     end
@@ -421,6 +453,7 @@ module OpSeqProbe
       c.holder = holder
       c.steps = steps
       return nil unless OpSeqGen.valid?(c, steps)
+      yield if block_given?
       base = scratch("r")
       File.write(base + ".rb", OpSeqGen.program([c]))
       want = expected(base) or return nil
@@ -428,7 +461,7 @@ module OpSeqProbe
       g = if bin
             got, ended, stderr = run(bin, f.mode, base)
             mine = got.key?(c.id) ? got[c.id] : { steps: {}, ended: false }
-            judge(c, steps, f.mode, want[c.id], mine, ended, stderr)
+            judge(c, steps, f.mode, want[c.id], mine, ended, stderr) || reported_alone(c, steps, f.mode, stderr)
           else
             label, detail, at = failure
             lines = OpSeqProbe.read(base + ".rb").lines(chomp: true)
@@ -447,8 +480,8 @@ module OpSeqProbe
       best = f
       try = lambda do |steps, holder = best.c.holder|
         return nil if left <= 0
-        left -= 1
-        still?(f, steps, holder)
+        # the budget counts builds: what the model does not accept costs none
+        still?(f, steps, holder) { left -= 1 }
       end
       steps = f.where ? f.steps[0..f.where] : f.steps
       if steps.size < f.steps.size && (g = try.call(steps))
@@ -525,8 +558,11 @@ module OpSeqProbe
   # A file's text as UTF-8, whatever bytes a run wrote.
   def self.read(path) = File.read(path, mode: "rb").force_encoding("UTF-8").scrub("?")
 
+  # A run with the variables of its mode and none of the collector's that
+  # the caller exports: a plain run is plain also under SPINEL_GC_STRESS=2.
   def self.run_env(env, argv, timeout, out, err)
-    ProbeCommon.run_timed(["env", *env.map { |k, v| "#{k}=#{v}" }, *argv], timeout, out, err)
+    clear = ProbeCommon::MODE_VARS.to_h { |v| [v, nil] }
+    ProbeCommon.run_timed(argv, timeout, out, err, env: clear.merge(env))
   end
 
   # The case and step line `n` of a program is in: [id, k], k nil for a line
@@ -546,15 +582,21 @@ module OpSeqProbe
     id && [id, k]
   end
 
-  # How the lines `g` of a step differ from ruby's `w`: [label, detail].
-  def self.difference(w, g, ended, stderr)
+  # The collector's own report in a run's stderr: [label, detail] or nil.
+  GC_LABELS = %w[gc-root gc-barrier].freeze
+  def self.gc_report(stderr)
     if stderr.include?("SPINEL_GC_STRESS: the mark reached a freed slot")
       return ["gc-root", stderr[/the mark reached a freed slot.*\n(?:.*\n){0,3}/].to_s.strip]
     end
     return ["gc-root", stderr[/SPINEL_GC_VERIFY: .*/].to_s.sub(/ \*\*\*\z/, "")] if stderr.include?("*** SPINEL_GC_VERIFY: ")
-    if (m = stderr[/GC (?:generational|frozen generation) check.*/])
-      return ["gc-barrier", m]
-    end
+    m = stderr[/GC (?:generational|frozen generation) check.*/]
+    m && ["gc-barrier", m]
+  end
+
+  # How the lines `g` of a step differ from ruby's `w`: [label, detail].
+  def self.difference(w, g, ended, stderr)
+    gc = gc_report(stderr)
+    return gc if gc
     report = g&.find { |l| l.start_with?(SANITIZER) }
     return ["sanitizer", report.delete_prefix(SANITIZER)] if report
     return ["timeout", "no answer in time"] if ended == "timeout"
@@ -622,6 +664,7 @@ module OpSeqProbe
     # ruby and the programs read and print UTF-8 whatever the caller's locale
     ENV["LANG"] = "C.UTF-8"
     ENV.delete("LC_ALL")
+    ENV.delete("LC_CTYPE")
     Encoding.default_external = Encoding::UTF_8
     root = File.expand_path("..", __dir__)
     opt = { kinds: nil, seed: 1, cases: 20, ops: 60, holders: OpSeqGen::HOLDERS, modes: %w[plain gcstress], batch: 10,
@@ -641,6 +684,13 @@ module OpSeqProbe
       else return usage
       end
     end
+    %i[cases ops batch jobs timeout].each do |k|
+      raise OpSeqGen::GeneratorError, "--#{k} #{opt[k]}: not a count of 1 or more" unless opt[k].positive?
+    end
+    %i[reduce budget].each { |k| raise OpSeqGen::GeneratorError, "--#{k} #{opt[k]}: negative" if opt[k].negative? }
+    %i[kinds modes holders].each do |k|
+      raise OpSeqGen::GeneratorError, "--#{k} names none" if opt[k] && opt[k].empty?
+    end
     kinds = OpSeqGen::KINDS.values
     if opt[:kinds]
       kinds = opt[:kinds].flat_map do |n|
@@ -656,12 +706,15 @@ module OpSeqProbe
     ruby = ENV["RUBY"] || RbConfig.ruby
     san = opt[:modes].include?("asan") ? san_env : nil
     out = opt[:out]
+    raise OpSeqGen::GeneratorError, "#{out} is not a directory" if File.exist?(out) && !File.directory?(out)
     if File.directory?(out) && !(Dir.children(out) - %w[summary.txt work] - (WRONG + REFUSED)).empty?
       raise OpSeqGen::GeneratorError, "#{out} holds other files"
     end
     FileUtils.rm_rf(out)
     work = File.join(out, "work")
     FileUtils.mkdir_p(work)
+    # spinel keeps the C of a program that does not build in TMPDIR: it goes with the work
+    ENV["TMPDIR"] = work
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     cases = []
