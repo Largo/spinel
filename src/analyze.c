@@ -27690,7 +27690,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "slice", 1, 2, 2 }, { "byteslice", 1, 2, 0 }, { "rotate", 0, 1, 0 },
     /* (CRuby takes 2, 3 or 5: its table records no maximum for the gap) */
     { "bytesplice", 2, 5, 0 },
-    { "digits", 0, 1, 0 }, { "pow", 1, 2, 0 }, { "sample", 0, 1, 0 }, { "permutation", 0, 1, 0 },
+    { "digits", 0, 1, 0 }, { "pow", 1, 2, 0 }, { "sample", 0, 1, 0 },
     { "pop", 0, 1, 0 }, { "shift", 0, 1, 0 }, { "round", 0, 1, 0 },
     { "floor", 0, 1, 0 }, { "ceil", 0, 1, 0 }, { "truncate", 0, 1, 0 },
     { "max", 0, 1, 0 }, { "min", 0, 1, 0 },
@@ -27861,7 +27861,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (a find with no block is an Enumerator the call with its splat makes: an arm of one count has no form for a boxed
      receiver) */
   if (!with_block && splat_find_name(name)) return 0;
-  if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
+  /* (the tables name no most for permutation, whose Enumerator refuses more than one where it is read) */
+  if (sp_streq(name, "permutation")) l = 0, h = 1;
+  else if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;

@@ -80,3 +80,8 @@ try("intersection") { f.intersection(*e) }
 try("union misfit") { i.union(*one) }
 try("cycle const") { r = []; A.cycle(*E) { |x| r << x; break if r.size > 3 }; r }
 try("each_slice const block") { r = []; A.each_slice(2, *E) { |x| r << x }; r }
+
+# a forwarder of any name, the receiver of more than one kind
+def forward(r, m, *a, &b) = r.public_send(m, *a, &b)
+p forward([3, 1], :permutation).to_a, forward([3, 1], :permutation, 1).to_a, forward(1, :succ)
+forward(["a", 2], :permutation) { |x| p x }
