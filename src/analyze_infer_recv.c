@@ -1266,6 +1266,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (!ty_is_untyped(bt) &&
           (ty_array_elem(rt) == TY_POLY || (ty_is_obj_array(rt) && bt != ty_array_elem(rt))))
         { *out = TY_POLY; return 1; }
+      if (fold_elem_tail_other_kind(c, blk, bb[bn - 1], bt, ty_array_elem(rt)))
+        { *out = TY_POLY; return 1; }
       if (ty_is_numeric(bt) && ty_is_numeric(ty_array_elem(rt)))
         { *out = ty_unify(ty_array_elem(rt), bt); return 1; }
       if (bt != TY_UNKNOWN) { *out = bt; return 1; }

@@ -38258,8 +38258,9 @@ static TyKind block_elem_ty(Compiler *c, int id, int block, const char *name, in
 
 /* A fold passes its seed first and the previous block value thereafter.
    Bind both before inferring locals and method arguments that read the
-   accumulator. Rebinding only the loop body cannot widen those uses. */
-static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
+   accumulator. Rebinding only the loop body cannot widen those uses.
+   `seeded` is 0 where the seed is the first element. */
+static TyKind fold_param_type(Compiler *c, int block, TyKind seed, int seeded) {
   if (seed == TY_POLY) return seed;
   int tail = ic_block_value(c->nt, block);
   TyKind value = tail >= 0 ? infer_type(c, tail) : TY_UNKNOWN;
@@ -38268,7 +38269,7 @@ static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
   if (body >= 0 && value != TY_UNKNOWN && !ty_is_array(seed) && !ty_is_hash(seed)) value = block_value_join_ty(c, body, value);
   if (fold_container_next_other_kind(c, body, seed)) return TY_POLY;
   if ((ty_is_array(seed) || ty_is_hash(seed)) && value != TY_POLY)
-    return fold_container_tail_other_kind(c, block, tail, value, seed) ? TY_POLY : seed;
+    return (seeded ? fold_container_tail_other_kind : fold_elem_tail_other_kind)(c, block, tail, value, seed) ? TY_POLY : seed;
   return fold_accumulator_type(seed, value);
 }
 
@@ -38416,7 +38417,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       if (acc_t == TY_NIL) acc_t = TY_POLY;   /* a nil seed: boxed, as the plain reduce arm's */
       if (acc_t == TY_UNKNOWN) acc_t = elem;
       if (p0) {
-        if (bp_widen(bs, p0, fold_param_type(c, block, acc_t))) changed = 1;
+        if (bp_widen(bs, p0, fold_param_type(c, block, acc_t, rargc > 0 && rargv))) changed = 1;
       }
       if (block_param_is_multi(c, block, 1)) {
         int lc = block_param_multi_count(c, block, 1);
@@ -38628,7 +38629,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
         acc_t = TY_POLY_POLY_HASH;
     }
     if (acc_t == TY_UNKNOWN) acc_t = et2;
-    if (!acc_wait && bp_widen(rs, p0, fold_param_type(c, block, acc_t))) changed = 1;
+    if (!acc_wait && bp_widen(rs, p0, fold_param_type(c, block, acc_t, rargc > 0 && rargv))) changed = 1;
     const char *rp1 = block_param_name(c, block, 1);
     if (rp1) {
       if (bp_widen(rs, rp1, et2)) changed = 1;

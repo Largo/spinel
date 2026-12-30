@@ -6139,6 +6139,19 @@ int fold_container_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, Ty
   return lv && lv->type != TY_UNKNOWN;
 }
 
+/* The same for a fold without a seed: its accumulator starts as the first
+   element, an Array or a Hash of the kind `elem`. That row is not rebuilt as
+   the general Array a block answers (`rows.inject { |a, b| [a, b] }`), as a
+   seed is, so that Array is another kind too. */
+int fold_elem_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, TyKind elem) {
+  if (!ty_is_array(elem) && !ty_is_hash(elem)) return 0;
+  if (tail < 0 || blk < 0 || tt != TY_POLY_ARRAY || elem == TY_POLY_ARRAY) return fold_container_tail_other_kind(c, blk, tail, tt, elem);
+  const char *pn = block_param_name(c, blk, 0);
+  Scope *s = pn ? comp_scope_of(c, blk) : NULL;
+  LocalVar *lv = s ? scope_local(s, pn) : NULL;
+  return !pn || (lv && lv->type != TY_UNKNOWN);
+}
+
 TyKind block_next_value_ntype(const Compiler *c, int node) {
   return block_next_value_type(c, node, NULL, NULL);
 }
