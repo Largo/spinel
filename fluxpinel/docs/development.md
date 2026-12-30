@@ -192,14 +192,14 @@ and the test of `L.ctl` after anything that can run program code
 ### The compiled code
 
 `src/jit.c` turns the bytecode of a hot body into machine code, on Linux
-with an x86-64 processor; `src/jit_x64.c` writes the instructions. A body
-is hot at its 30th run. The code is made one piece at a time, when it is
-reached first, and each piece is made for the types that the values have
-then (Integer, Float, true or false, nil, Symbol, Array, or any). A piece
-that meets another type goes on in one of at most four further versions,
-and then in one that leaves the instruction to a C function (`JC_ANY`). So
-each instruction has a C function that does what the bytecode does, and a
-new one can start with that alone (`j_generic`).
+with an x86-64 or an ARM64 processor; `src/jit_x64.c` and `src/jit_a64.c`
+write the instructions. A body is hot at its 30th run. The code is made one
+piece at a time, when it is reached first, and each piece is made for the
+types that the values have then (Integer, Float, true or false, nil, Symbol,
+Array, or any). A piece that meets another type goes on in one of at most
+four further versions, and then in one that leaves the instruction to a C
+function (`JC_ANY`). So each instruction has a C function that does what the
+bytecode does, and a new one can start with that alone (`j_generic`).
 
 What the code counts on, and who tells it of a change:
 
@@ -238,6 +238,11 @@ could do so has to be asked before (`j_short`, `fx_def_short`), or made in
 
 - `FX_JIT=0` turns it off, to compare the two; `-DFX_NO_JIT` builds without it,
   as on a machine that has no back end.
+- A change of what `src/jit.c` asks from the assembler (the functions `m_*`)
+  goes into both of them. The binary for the other processor builds with a
+  cross compiler, and runs in `qemu-user`; the check `ubuntu-24.04-arm` runs
+  the tests on an ARM64 machine. Written code is seen there only after
+  `m_sync`, which `jw_close` calls.
 - `FX_JIT_AFTER=0` compiles each body at its first run. Use it with
   `FX_BC_AFTER=1` for tests after a change of `src/jit.c`:
   `FX_BC_AFTER=1 FX_JIT_AFTER=0 make regress`. `make test` has a run with
