@@ -70883,6 +70883,15 @@ static int nil_logic_writes(const NodeTable *nt, int n, const char *nm) {
   for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (nil_logic_writes(nt, ch, nm)) return 1;
   return 0;
 }
+/* does tree n call a method that the program defines, which may write any variable but a local? */
+static int nil_logic_calls_out(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  if (cn && an_user_defines_method(c, cn)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (nil_logic_calls_out(c, ch)) return 1;
+  return 0;
+}
 static int nil_logic_leaves(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_StatementsNode) {
@@ -70923,7 +70932,7 @@ static int nil_logic_set_ahead(Compiler *c, int id, int v, const char *nm) {
       if ((sk == NK_IfNode && nt_ref(nt, st, "subsequent") < 0) || (sk == NK_UnlessNode && nt_ref(nt, st, "else_clause") < 0))
         if (nil_logic_leaves(nt, nt_ref(nt, st, "statements")) &&
             nil_logic_proves(nt, nt_ref(nt, st, "predicate"), sk == NK_UnlessNode, rk, nm)) return 1;
-      if (nil_logic_writes(nt, st, nm)) return 0;
+      if (nil_logic_writes(nt, st, nm) || (rk != NK_LocalVariableReadNode && nil_logic_calls_out(c, st))) return 0;
     }
   }
   return 0;
