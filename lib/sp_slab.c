@@ -2114,19 +2114,29 @@ static void sp_slab_release_chunks(sp_slab_worker *wk, int all) {
     SP_SLAB_UNLOCK();
   }
 }
-/* Once per full cycle: the calls that ask are many (each return of a worker
-   to the world until the next collection), and a release reads the bitmaps of
-   every chunk with a free slot. */
-void sp_slab_release_worker(int wid) {
-  if (sp_slab_on <= 0 || wid < 0 || wid >= SP_SLAB_NWK) return;
-  sp_slab_worker *wk = &sp_slab_wk[wid];
-  if (SP_ATOMIC_LOAD(&wk->sweeping, __ATOMIC_ACQUIRE) || wk->released == sp_gc_cycle) return;
-  sp_slab_release_chunks(wk, 0);
+/* When each worker released last, by its own clock reads. A program whose heap
+   goes up and down many times a second takes the same chunks again, so two
+   releases have the time of two trims between them (SPINEL_GC_TRIM_SEC): one
+   that comes too soon waits for the next question or the next full cycle. */
+static double sp_slab_released_at[SP_SLAB_NWK];
+static int sp_slab_release_waits(int wid) {
+  return sp_gc_trim_every > 0 && sp_slab_released_at[wid] > 0 && sp_slab_now() - sp_slab_released_at[wid] < sp_gc_trim_every;
 }
 /* Does this worker have chunks to release after the full cycle that ran last?
    Its own question, so a plain read. */
 int sp_slab_release_due(int wid) {
-  return sp_slab_on > 0 && wid >= 0 && wid < SP_SLAB_NWK && sp_slab_wk[wid].released != sp_gc_cycle;
+  return sp_slab_on > 0 && wid >= 0 && wid < SP_SLAB_NWK && sp_slab_wk[wid].released != sp_gc_cycle &&
+         !sp_slab_release_waits(wid);
+}
+/* Once per full cycle: the calls that ask are many (each return of a worker
+   to the world until the next collection), and a release reads the bitmaps of
+   every chunk with a free slot. */
+void sp_slab_release_worker(int wid) {
+  if (!sp_slab_release_due(wid)) return;
+  sp_slab_worker *wk = &sp_slab_wk[wid];
+  if (SP_ATOMIC_LOAD(&wk->sweeping, __ATOMIC_ACQUIRE)) return;
+  sp_slab_released_at[wid] = sp_slab_now();
+  sp_slab_release_chunks(wk, 0);
 }
 /* The collector's part once the owners release their own: the slots no
    active worker owns (a worker that has exited, the sweeper slot), which

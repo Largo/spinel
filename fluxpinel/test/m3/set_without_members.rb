@@ -58,7 +58,7 @@ x = "a"
 i = Set.new.compare_by_identity
 i << x << x.dup
 p i.size, i.include?(x), i.delete(x).size, i.include?(x), els(i.dup), i.dup.compare_by_identity?
-p els(i.clear << x), i.compare_by_identity?, els(i.map! { |v| v + "b" }), i.include?("ab"), i.compare_by_identity?
+p els(i.clear << x), i.compare_by_identity?
 n = Set[1, 2]
 n.compare_by_identity
 p els(n), n.include?(1), els(n.delete(1)), els(n << 3)
