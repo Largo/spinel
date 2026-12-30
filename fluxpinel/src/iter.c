@@ -642,7 +642,11 @@ static int fx_enum_reads(sp_RbVal r) {
   if (fx_is_array(r) || fx_is_hash(r)) return 1;
   if (!fx_is_range(r)) return 0;
   const sp_Range *g = (const sp_Range *)r.v.p;
-  return !g->nobeg && !g->noend && !g->fe && (g->step == 0 || g->step == 1) && sp_range_count(*g) < (sp_int)1 << 24;
+  if (g->nobeg || g->noend || g->fe || (g->step != 0 && g->step != 1)) return 0;
+  /* (the size that the runtime takes for very many; the count of -2**63..2**63-1 is no sp_int) */
+  if (g->last < g->first) return 1;
+  const uintptr_t span = (uintptr_t)g->last - (uintptr_t)g->first;
+  return span < (uintptr_t)1 << 24 || (g->excl && span == (uintptr_t)1 << 24);
 }
 static sp_Enumerator *fx_enum_reading(sp_RbVal r, unsigned char kind, const char *m) {
   if (fx_enum_reads(r)) return sp_enum_ary_new(r, kind, 0, m);
@@ -1070,12 +1074,16 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
        (memo && argc == 1))) {
     sp_int i = argc == 1 && !memo ? argv[0].v.i : 0;
     acc = sp_PolyArray_new();
+    sp_RbVal el = sp_box_nil();
+    SP_GC_ROOT_RBVAL(el);
     while (fx_seq_next(&s, &v)) {
+      /* (the element is taken out first: the block can change the pair it gets) */
+      el = v;
+      for (int u = s.split; u < under; u++) el = sp_poly_arr_get(el, 0);
       y = FX_IS("each") ? fx_seq_yield(&lp, blk, &s, v) : fx_ly2(&lp, blk, v, memo ? argv[0] : sp_box_int(i++));
       FX_STOP();
       fx_seq_answer(&s, y);
-      for (int u = s.split; u < under; u++) v = sp_poly_arr_get(v, 0);
-      fx_collect(k, acc, v, y);
+      fx_collect(k, acc, el, y);
     }
     *out = memo ? argv[0] : fx_collect_done(k, acc);
     return 1;
@@ -1205,21 +1213,50 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = best;
     return 1;
   }
-  /* minmax with a block: min and max with the same block */
-  if (argc == 0 && FX_IS("minmax")) {
-    sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
+  /* minmax and minmax_by with a block compare as CRuby does: two elements with each other, then the lesser with the
+     least and the greater with the greatest so far */
+  if (argc == 0 && (FX_IS("minmax") || FX_IS("minmax_by"))) {
+    const int by = name[6] != 0;
+    sp_RbVal lo = sp_box_nil(), hi = sp_box_nil(), a = sp_box_nil(), b = sp_box_nil();
+    sp_RbVal lokey = sp_box_nil(), hikey = sp_box_nil(), akey = sp_box_nil(), bkey = sp_box_nil();
     SP_GC_ROOT_RBVAL(lo);
     SP_GC_ROOT_RBVAL(hi);
-    int have = 0;
-    while (fx_seq_next(&s, &v)) {
-      if (!have) { lo = hi = v; have = 1; continue; }
-      y = fx_ly2(&lp, blk, v, lo);
-      FX_STOP();
-      if (fx_cmp_result(y, v, lo) < 0) lo = v;
-      y = fx_ly2(&lp, blk, v, hi);
-      FX_STOP();
-      if (fx_cmp_result(y, v, hi) > 0) hi = v;
+    SP_GC_ROOT_RBVAL(a);
+    SP_GC_ROOT_RBVAL(b);
+    SP_GC_ROOT_RBVAL(lokey);
+    SP_GC_ROOT_RBVAL(hikey);
+    SP_GC_ROOT_RBVAL(akey);
+    SP_GC_ROOT_RBVAL(bkey);
+    sp_int c = 0;
+#define FX_MINMAX_CMP(x, y1) do {                                          \
+      if (by) c = fx_cmp((x), (y1));                                         \
+      else { y = fx_ly2(&lp, blk, (x), (y1)); FX_STOP(); c = fx_cmp_result(y, (x), (y1)); } \
+    } while (0)
+    for (int have = 0, half = 0, more = 1; more;) {
+      more = fx_seq_next(&s, &v);
+      if (more) {
+        y = v;
+        if (by) { y = fx_seq_yield(&lp, blk, &s, v); FX_STOP(); }
+        if (!half) { a = v; akey = y; half = 1; continue; }
+        b = v;
+        bkey = y;
+        FX_MINMAX_CMP(akey, bkey);
+      }
+      else if (half) c = 0;   /* the last of an odd count is alone */
+      else break;
+      half = 0;
+      if (c > 0) {
+        v = a; a = b; b = v;
+        y = akey; akey = bkey; bkey = y;
+      }
+      else if (c == 0) { b = a; bkey = akey; }
+      if (!have) { lo = a; lokey = akey; hi = b; hikey = bkey; have = 1; continue; }
+      FX_MINMAX_CMP(akey, lokey);
+      if (c < 0) { lo = a; lokey = akey; }
+      FX_MINMAX_CMP(bkey, hikey);
+      if (c > 0) { hi = b; hikey = bkey; }
     }
+#undef FX_MINMAX_CMP
     *out = fx_pair(lo, hi);
     return 1;
   }
@@ -1272,9 +1309,10 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     while (fx_seq_next(&s, &v)) {
       y = fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
-      if (sp_PolyPolyHash_has_key(seen, y)) continue;
+      /* (one store and no question before it: hash runs once for each value) */
+      const sp_int before = seen->len;
       sp_PolyPolyHash_set(seen, y, sp_box_nil());
-      sp_PolyArray_push(acc, v);
+      if (seen->len > before) sp_PolyArray_push(acc, v);
     }
     *out = sp_box_poly_array(acc);
     return 1;
@@ -1389,7 +1427,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       for (sp_int i = 0; i < acc->len; i++) { fx_ly1(&lp, blk, acc->data[i]); FX_STOP(); }
     return 1;
   }
-  if (s.walk && ((FX_IS("minmax_by") && argc == 0) || FX_IS("to_set"))) {
+  if (s.walk && FX_IS("to_set")) {
     acc = fx_seq_array(r);
     *out = fx_send_b(sp_box_poly_array(acc), name, argc, argv, blk);
     return 1;

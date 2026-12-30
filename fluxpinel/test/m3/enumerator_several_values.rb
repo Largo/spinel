@@ -22,3 +22,34 @@ es.each do |en, e|
     end
   end
 end
+
+# the block can change the pair it gets: the collected element is the one before
+p [1, 2].select.with_index.with_index.each { |pair, _| pair[0] = 99; true }
+p [1, 2].map.with_index.with_index.each { |pair, _| pair.clear; pair }
+p [3, 4].reject.with_index.with_index.with_object(:m) { |(pair, _), _| pair[0] = 0; false }
+p [[1], [2]].select.with_index.with_index.each { |pair, _| pair[0] << 5; true }
+
+# uniq asks the hash of each value once
+class OneHash
+  COUNT = [0]
+  def hash = (COUNT[0] += 1; 5)
+  def eql?(other) = equal?(other)
+end
+keys = [OneHash.new, OneHash.new]
+p keys.each_with_index.uniq { |k, _| k }.size, OneHash::COUNT
+OneHash::COUNT[0] = 0
+p Enumerator.new { |y| keys.each { y << _1 }; y << keys[0] }.uniq { |k| k }.size, OneHash::COUNT
+
+# minmax_by reads the steps one by one
+p Enumerator.new { |y| loop { y << 1 } }.minmax_by { break :done }
+log = []
+p Enumerator.new { |y| [3, 1, 2, 1, 3].each { |x| log << [:give, x]; y << x } }.minmax_by { |x| log << [:ask, x]; x }
+p log
+p [[3, :a], [1, :b], [1, :c], [3, :d]].minmax_by(&:first), { a: 2, b: 1, c: 2 }.minmax_by { |_, v| v }, (1..6).minmax_by { |x| x % 4 }
+p [[3, 1], [2, 5]].each_with_index.minmax_by { |(_, b), i| b + i }, [].minmax_by { 1 }, [7].each_entry.minmax_by { |x| x }
+p({ a: 2, b: 1 }.minmax_by { |*a| a.size }, [5, 6].each_with_index.minmax_by { |*a| a.size })
+begin
+  [1, 2].minmax_by { |x| x == 1 ? x : "a" }
+rescue ArgumentError => e
+  p e.message
+end
