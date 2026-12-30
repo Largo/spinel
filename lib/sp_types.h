@@ -870,10 +870,19 @@ typedef struct sp_StrIntHash sp_StrIntHash;
 typedef struct sp_StrStrHash sp_StrStrHash;
 typedef struct sp_IntStrHash sp_IntStrHash;
 typedef struct sp_IntIntHash sp_IntIntHash;
+typedef struct sp_StrPolyHash sp_StrPolyHash;
+typedef struct sp_SymPolyHash sp_SymPolyHash;
+typedef struct sp_PolyPolyHash sp_PolyPolyHash;
 #ifdef SP_THREADS
 /* the member of a Hash that holds it: the threaded build has none */
 #define SP_HORD_FIELD
-#define SP_HDEAD_FIELD
+/* A dense Hash has a gap instead of tombstones: a delete moves the entries of
+   the shorter side, and where those are the ones before it, the arrays begin
+   a place later. gap is how many places the block has before the first entry;
+   the index counts them. */
+#define SP_HDEAD_FIELD sp_int gap;
+#define SP_HGAP(h) ((h)->gap)
+#define SP_HGAP_SET(h, n) ((void)((h)->gap = (n)))
 void sp_hord_shift_cursors(const void *owner, sp_int pos);
 /* Keep the order dense on deletion so concurrent readers never write to it. */
 #define SP_HDENSE(h) ((void)0)
@@ -892,28 +901,37 @@ void sp_hord_shift_cursors(const void *owner, sp_int pos);
 #define SP_HORD_MOVED(h, i, j) ((void)0)
 #define SP_HORD_TRIM(h) ((void)0)
 #define sp_hord_free(owner, t, cap) ((void)0)
+#define sp_hdead_free(owner, t, room) ((void)0)
 #else
 #define SP_HORD_FIELD sp_HOrd ho;
 #define SP_HDEAD_FIELD sp_HDead ho;
+#define SP_HGAP(h) ((sp_int)0)
+#define SP_HGAP_SET(h, n) ((void)0)
 void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap);
+void sp_hdead_free(void *owner, sp_HDead *t, sp_int room);
 void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap);
 void sp_hord_kill(void *owner, sp_HDead *t, sp_int pos, sp_int olen, sp_int cap);
 sp_int sp_hord_next(const uint64_t *odead, sp_int i, sp_int olen);
 void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
-/* (a dense Hash moves its values and its index with the order; each function
-   takes the `ho` of its own kind, so a wrong one does not compile) */
-void sp_StrIntHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
-void sp_StrStrHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
-void sp_IntStrHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
-void sp_IntIntHash_compact(void *h, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap);
+/* What takes the tombstones out of a Hash of each kind. A dense one moves its
+   entries and its index with the order. */
+void sp_StrIntHash_compact(sp_StrIntHash *h);
+void sp_StrStrHash_compact(sp_StrStrHash *h);
+void sp_IntStrHash_compact(sp_IntStrHash *h);
+void sp_IntIntHash_compact(sp_IntIntHash *h);
+void sp_StrPolyHash_compact(sp_StrPolyHash *h);
+void sp_SymPolyHash_compact(sp_SymPolyHash *h);
+void sp_PolyPolyHash_compact(sp_PolyPolyHash *h);
 #define SP_HCOMPACT_OF(h) _Generic((h), sp_StrIntHash *: sp_StrIntHash_compact, sp_StrStrHash *: sp_StrStrHash_compact, \
-                                   sp_IntStrHash *: sp_IntStrHash_compact, sp_IntIntHash *: sp_IntIntHash_compact, default: sp_hord_compact)
-#define SP_HDENSE(h) ((void)(SP_UNLIKELY((h)->ho.ndead != 0) ? SP_HCOMPACT_OF(h)((h), (h)->order, sizeof *(h)->order, (h)->len, &(h)->ho, (h)->cap) : (void)0))
+                                   sp_IntStrHash *: sp_IntStrHash_compact, sp_IntIntHash *: sp_IntIntHash_compact, \
+                                   sp_StrPolyHash *: sp_StrPolyHash_compact, sp_SymPolyHash *: sp_SymPolyHash_compact, \
+                                   sp_PolyPolyHash *: sp_PolyPolyHash_compact)
+#define SP_HDENSE(h) ((void)(SP_UNLIKELY((h)->ho.ndead != 0) ? SP_HCOMPACT_OF(h)(h) : (void)0))
 #define SP_HOLEN(h) ((h)->len + (h)->ho.ndead)
 #define SP_HHEAD(h) ((h)->ho.ohead)
 #define SP_HNEXT(h, i) ((h)->ho.ndead ? sp_hord_next((h)->ho.odead, (i), SP_HOLEN(h)) : (i))
 /* whether the slot's entry is at a live place p of the order, which holds
-   `ent` for it (the key, or the slot of a PolyPolyHash) */
+   `ent` for it (the key) */
 #define SP_HOPOS_OK(h, p, ent) ((p) >= 0 && (p) < SP_HOLEN(h) && \
                                 !((h)->ho.odead && sp_nilbit_get((h)->ho.odead, (p))) && (h)->order[p] == (ent))
 /* An entry of slot idx goes on at the end of h's order: `ent` is what the

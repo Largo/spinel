@@ -5151,7 +5151,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   buf_printf(b, " if (_t%d < 0) _t%d = %ssp_poly_truthy(_t%d);", tk, tk, is_rej ? "!" : "", tnv);
   buf_printf(b, " if (!_t%d) sp_%sHash_delete(_t%d, _t%d);", tk, hn, t, tkey);
   buf_printf(b, " else if (_t%d < SP_HLEN(_t%d) && ", ti, t);
-  if (hkt == TY_POLY) buf_printf(b, "sp_rbval_eql_key(_t%d->keys[_t%d->order[_t%d]], _t%d)", t, t, ti, tkey);
+  if (hkt == TY_POLY) buf_printf(b, "sp_rbval_eql_key(_t%d->keys[_t%d], _t%d)", t, ti, tkey);
   else if (hkt == TY_STRING) buf_printf(b, "sp_str_eq(_t%d->order[_t%d], _t%d)", t, ti, tkey);
   else buf_printf(b, "_t%d->order[_t%d] == _t%d", t, ti, tkey);
   buf_printf(b, ") _t%d++; })) {\n", ti);
@@ -5577,7 +5577,7 @@ static void emit_transform_entry(Compiler *c, int block, const char *table, int 
   int poly = repr_as_ty(c, hash) == TY_POLY;
   buf_puts(b, poly ? " = sp_box_int(" : " = ");
   if (boxed) buf_printf(b, "(_cur%d.hashes ? _cur%d.hashes->data[_t%d] : 0)", index, index, index);
-  else buf_printf(b, "sp_pph_hs(%s)[%s->order[_t%d]]", table, table, index);
+  else buf_printf(b, "(sp_int)%s->hs[_t%d]", table, index);
   buf_puts(b, poly ? ");\n" : ";\n");
 }
 
@@ -8187,8 +8187,8 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       emit_indent(b, indent + 1);
       buf_printf(b, "lv_%s = ({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", p0, tpp, tpp);
       if (rt == TY_POLY_POLY_HASH) {
-        buf_printf(b, "sp_PolyArray_push(_t%d, %s->keys[%s->order[_t%d]]); ", tpp, rb.p, rb.p, t);
-        buf_printf(b, "sp_PolyArray_push(_t%d, %s->vals[%s->order[_t%d]]); ", tpp, rb.p, rb.p, t);
+        buf_printf(b, "sp_PolyArray_push(_t%d, %s->keys[_t%d]); ", tpp, rb.p, t);
+        buf_printf(b, "sp_PolyArray_push(_t%d, %s->vals[_t%d]); ", tpp, rb.p, t);
       }
       else {
         char kx[256], vx[288];
@@ -8220,7 +8220,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       int box0 = pv0 && pv0->type == TY_POLY && want0 != TY_POLY;
       char src0[256];
       if (rt == TY_POLY_POLY_HASH)
-        snprintf(src0, sizeof src0, "%s->keys[%s->order[_t%d]]", rb.p, rb.p, t);
+        snprintf(src0, sizeof src0, "%s->keys[_t%d]", rb.p, t);
       else
         snprintf(src0, sizeof src0, "%s->order[_t%d]", rb.p, t);
       emit_indent(b, indent + 1);
@@ -8246,7 +8246,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       char src1[256];
       int vn1 = hash_int_vals_nil(c, recv, rt);
       if (rt == TY_POLY_POLY_HASH)
-        snprintf(src1, sizeof src1, "%s->vals[%s->order[_t%d]]", rb.p, rb.p, t);
+        snprintf(src1, sizeof src1, "%s->vals[_t%d]", rb.p, t);
       else
         snprintf(src1, sizeof src1, "sp_%sHash_%s%s(%s, %s->order[_t%d])", hn, vn1 ? "vget" : "get",
                  vn1 ? "" : typed_elem_store_sfx(rt), rb.p, rb.p, t);
@@ -8308,11 +8308,11 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       int unbox = is_val && pv && ty_is_object(pv->type) && want == TY_POLY;
       char src[256];
       if (rt == TY_POLY_POLY_HASH) {
-        /* PolyPolyHash: ->order[i] is an index; keys/vals hold sp_RbVal */
+        /* PolyPolyHash: keys[i] and vals[i], in order, hold sp_RbVal */
         if (is_val)
-          snprintf(src, sizeof src, "%s->vals[%s->order[_t%d]]", rb.p, rb.p, t);
+          snprintf(src, sizeof src, "%s->vals[_t%d]", rb.p, t);
         else
-          snprintf(src, sizeof src, "%s->keys[%s->order[_t%d]]", rb.p, rb.p, t);
+          snprintf(src, sizeof src, "%s->keys[_t%d]", rb.p, t);
       }
       else if (is_val) {
         int vn = hash_int_vals_nil(c, recv, rt);

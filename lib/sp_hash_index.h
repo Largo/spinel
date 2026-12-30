@@ -60,4 +60,12 @@ static inline sp_int sp_hix_free_slot(const void *ix, sp_int cap, uint64_t hv) {
   return x;
 }
 
+#ifdef SP_THREADS
+/* the places from..to, which the index names, plus by (1 or -1) */
+void sp_hix_move(void *ix, sp_int cap, sp_int from, sp_int to, sp_int by);
+#endif
+#ifndef SP_THREADS
+void sp_hash_close_up_boxed(void *owner, sp_RbVal *keys, sp_RbVal *vals, uint32_t *hs, void *ix, sp_int len, sp_HDead *t, sp_int cap, sp_int room);
+#endif
+
 #endif

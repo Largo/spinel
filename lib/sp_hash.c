@@ -293,7 +293,7 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     sp_int x = (sp_int)(hv & (uint64_t)h->mask), p = -1; \
     for (; (w = sp_hix_get(h->index, h->cap, x)); x = (x + 1) & h->mask) { \
       if (!sp_hix_tagged(h->cap, w, hv)) continue; \
-      p = sp_hix_place(h->cap, w); \
+      p = sp_hix_place(h->cap, w) - SP_HGAP(h); \
       if (SP_HK_##KK##_EQ(h->order[p], k)) break; \
       p = -1; \
     } \
@@ -306,7 +306,7 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     sp_int p = -1; \
     while ((w = ix[x])) { \
       if (((w ^ tag) & ~m) == 0) { \
-        sp_int q = (sp_int)(w & m) - 1; \
+        sp_int q = (sp_int)(w & m) - 1 - SP_HGAP(h); \
         if (SP_HK_##KK##_EQ(h->order[q], k)) { p = q; break; } \
       } \
       x = (x + 1) & m; \
@@ -333,7 +333,7 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     uint32_t m = (uint32_t)h->mask, w = ((const uint32_t *)h->index)[(uint32_t)hv & m]; \
     if (!w) return -1; \
     if (((w ^ (uint32_t)(hv >> 32)) & ~m) == 0) { \
-      sp_int p = (sp_int)(w & m) - 1; \
+      sp_int p = (sp_int)(w & m) - 1 - SP_HGAP(h); \
       if (SP_LIKELY(SP_HK_##KK##_EQ(h->order[p], k))) return p; \
     } \
     return T##_slot_rest(h, k, hv); \
@@ -374,6 +374,7 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     h->order = (SP_HK_##KK##_TYPE *)buf; \
     h->vals = (VT *)(buf + kb); \
     h->index = buf + kb + kb; \
+    SP_HGAP_SET(h, 0); \
   } \
   static inline void T##_index_clear(T *h) { \
     memset(h->index, 0, (size_t)h->cap * SP_HIX_WORD(h->cap)); \
@@ -383,14 +384,14 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     for (sp_int i = 0; i < h->len; i++) { \
       if (i + SP_HASH_BUILD_AHEAD < h->len) SP_HK_##KK##_AHEAD(h->order[i + SP_HASH_BUILD_AHEAD]); \
       uint64_t hv = SP_HK_##KK##_HASH_VAL(h->order[i]); \
-      sp_hix_store(h->index, h->cap, sp_hix_free_slot(h->index, h->cap, hv), sp_hix_word(h->cap, hv, i)); \
+      sp_hix_store(h->index, h->cap, sp_hix_free_slot(h->index, h->cap, hv), sp_hix_word(h->cap, hv, i + SP_HGAP(h))); \
     } \
   } \
   void T##_fin(void *p) { \
     sp_hash_iter_forget(p); \
     T *h = (T *)p; \
     sp_gc_payload_resize(h, sp_hash_block_bytes(h->cap), 0); \
-    sp_pl_free(h->order); \
+    sp_pl_free(h->order - SP_HGAP(h)); \
     sp_hdead_free(h, &h->ho, SP_HROOM(h)); \
     if (h->vnil) sp_pl_free(h->vnil - 1); \
   } \
@@ -416,8 +417,9 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
   static void T##_commit_stage(T *h, T *tmp) { \
     WB(h); \
     sp_int oc = h->cap, nc = tmp->cap; \
-    SP_HK_##KK##_TYPE *oo = h->order; \
+    SP_HK_##KK##_TYPE *oo = h->order - SP_HGAP(h); \
     uint64_t *ovn = h->vnil, *nvn = tmp->vnil; \
+    SP_HGAP_SET(h, 0); \
     h->cap = nc; \
     h->mask = tmp->mask; \
     h->len = tmp->len; \
@@ -475,7 +477,7 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     memcpy(dst->order, src->order, n * sizeof(sp_int)); \
     memcpy(dst->vals, src->vals, n * sizeof(sp_int)); \
     dst->len = src->len; \
-    if (dst->cap == src->cap) memcpy(dst->index, src->index, (size_t)src->cap * SP_HIX_WORD(src->cap)); \
+    if (dst->cap == src->cap && !SP_HGAP(src)) memcpy(dst->index, src->index, (size_t)src->cap * SP_HIX_WORD(src->cap)); \
     else T##_index_build(dst); \
   } \
   static void T##_grow_to(T *h, sp_int new_cap) { \
@@ -490,16 +492,17 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     if (h->cap > INTPTR_MAX / 2 || (uintmax_t)h->cap > SIZE_MAX / SP_HASH_SLOT_BYTES / 2) sp_oom_die(); \
     T##_grow_to(h, h->cap * 2); \
   } \
+  SP_HASH_DEFINE_CLOSE(T, KK) \
   /* The order is full: tombstones that are a quarter of it make room, else
      the table grows (closing up for a few places would run again soon). */ \
   static SP_NOINLINE void T##_make_room(T *h) { \
-    if (SP_HASH_DEAD_QUARTER(h)) SP_HDENSE(h); \
+    if (SP_HASH_DEAD_QUARTER(h)) T##_close(h); \
     else T##_grow(h); \
   } \
   /* Room for one more entry, under hash hv, whose slot is *at: the slots
      move when the table grows. */ \
   static inline void T##_room(T *h, uint64_t hv, sp_int *at) { \
-    if (SP_LIKELY(SP_HOLEN(h) < SP_HROOM(h))) return; \
+    if (SP_LIKELY(SP_HGAP(h) + SP_HOLEN(h) < SP_HROOM(h))) return; \
     T##_make_room(h); \
     *at = sp_hix_free_slot(h->index, h->cap, hv); \
   } \
@@ -510,7 +513,7 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     h->order[p] = k; \
     h->vals[p] = v; \
     if (SP_UNLIKELY(h->vnil != NULL)) sp_nilbit_clr(h->vnil, p); \
-    sp_hix_store(h->index, h->cap, at, sp_hix_word(h->cap, hv, p)); \
+    sp_hix_store(h->index, h->cap, at, sp_hix_word(h->cap, hv, p + SP_HGAP(h))); \
     h->len++; \
     return p; \
   } \
@@ -521,16 +524,15 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     sp_int cap = h->cap, mask = h->mask; \
     uint64_t w; \
     for (sp_int j = (x + 1) & mask; (w = sp_hix_get(ix, cap, j)); j = (j + 1) & mask) { \
-      sp_int nj = (sp_int)(SP_HK_##KK##_HASH_VAL(h->order[sp_hix_place(cap, w)]) & (uint64_t)mask); \
+      sp_int nj = (sp_int)(SP_HK_##KK##_HASH_VAL(h->order[sp_hix_place(cap, w) - SP_HGAP(h)]) & (uint64_t)mask); \
       if (sp_hash_should_shift(x, j, nj)) { \
         sp_hix_store(ix, cap, x, w); \
         x = j; \
       } \
     } \
     sp_hix_store(ix, cap, x, 0); \
-    SP_HASH_LEAVE_PLACE(h, p); \
+    T##_leave_place(h, p); \
   } \
-  SP_HASH_DEFINE_COMPACT(T) \
   /* Fold src into dst. Overwrites existing keys in place; dst grows only
      when a new key finds it full. */ \
   static void T##_merge_into(T *dst, T *src) { \
@@ -567,8 +569,11 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
     return r; \
   } \
   static void T##_empty(T *h) { \
-    if (h->len > 0) { \
+    if (h->len > 0 || SP_HGAP(h)) { \
       T##_index_clear(h); \
+      h->order -= SP_HGAP(h); \
+      h->vals -= SP_HGAP(h); \
+      SP_HGAP_SET(h, 0); \
       h->len = 0; \
     } \
     if (h->vnil) { sp_nilbits_free(h, h->vnil, SP_HROOM(h)); h->vnil = NULL; } \
@@ -625,41 +630,78 @@ static inline size_t sp_hash_block_bytes(sp_int cap) {
 
 /* What a delete does to the entry's place and what closes the order up,
    which the threaded build does at once: its readers must not write, so
-   there are no tombstones. The entries behind move down a place, and so do
-   the places the index names. */
+   there are no tombstones. The entries of the shorter side move a place, and
+   so do the places the index names (the gap, lib/sp_types.h). */
 #ifdef SP_THREADS
 #define SP_HASH_WALK_PLACE(h, k, none) ((void)0)
-#define SP_HASH_DEAD_QUARTER(h) 0
-#define SP_HASH_DEFINE_COMPACT(T)
-#define sp_hdead_free(owner, t, room) ((void)0)
-#define SP_HASH_LEAVE_PLACE(h, p) \
-  do { \
-    sp_int _lp = (p), _tail = (h)->len - 1 - _lp; \
-    sp_hord_shift_cursors((h), _lp); \
-    if (_tail > 0) { \
-      memmove((h)->order + _lp, (h)->order + _lp + 1, sizeof *(h)->order * (size_t)_tail); \
-      memmove((h)->vals + _lp, (h)->vals + _lp + 1, sizeof *(h)->vals * (size_t)_tail); \
-      if ((h)->vnil) \
-        for (sp_int _i = _lp; _i < (h)->len - 1; _i++) { \
-          if (sp_nilbit_get((h)->vnil, _i + 1)) sp_nilbit_set((h)->vnil, _i); \
-          else sp_nilbit_clr((h)->vnil, _i); \
-        } \
-      sp_hix_shift_down((h)->index, (h)->cap, _lp); \
-    } \
-    if ((h)->vnil) sp_nilbit_clr((h)->vnil, (h)->len - 1); \
-    (h)->len--; \
-  } while (0)
-/* every place above p, one less */
-static void sp_hix_shift_down(void *ix, sp_int cap, sp_int p) {
-  uint64_t m = (uint64_t)cap - 1, from = (uint64_t)p + 1;
+#define SP_HASH_DEAD_QUARTER(h) ((h)->gap >= (SP_HROOM(h) + 3) / 4)
+#if defined(__GNUC__) && !defined(__clang__)
+#define SP_HASH_VECTOR __attribute__((optimize("O3")))   /* (-O2 leaves the loops below one word at a time) */
+#else
+#define SP_HASH_VECTOR
+#endif
+SP_HASH_VECTOR void sp_hix_move(void *ix, sp_int cap, sp_int from, sp_int to, sp_int by) {
+  uint64_t m = (uint64_t)cap - 1, first = (uint64_t)from + 1, n = (uint64_t)(to - from);
   if (SP_HIX_WIDE(cap)) {
     uint64_t *w = (uint64_t *)ix;
-    for (sp_int x = 0; x < cap; x++) w[x] -= (w[x] & m) > from;
+    for (sp_int x = 0; x < cap; x++) w[x] += (w[x] & m) - first < n ? (uint64_t)(int64_t)by : 0;
   } else {
-    uint32_t *w = (uint32_t *)ix, m32 = (uint32_t)m, from32 = (uint32_t)from;
-    for (sp_int x = 0; x < cap; x++) w[x] -= (w[x] & m32) > from32;
+    uint32_t *w = (uint32_t *)ix, m32 = (uint32_t)m, f32 = (uint32_t)first, n32 = (uint32_t)n, by32 = (uint32_t)by;
+    for (sp_int x = 0; x < cap; x++) w[x] += (w[x] & m32) - f32 < n32 ? by32 : 0;
   }
 }
+/* renumber: the index's words of the entries at places from..to, which have
+   not moved yet, name the place `by` further on. A few are looked up by their
+   keys' hashes, many found by reading the whole index.
+   close: the entries go back to the beginning of the block. */
+#define SP_HASH_DEFINE_CLOSE(T, KK) \
+  static void T##_renumber(T *h, sp_int from, sp_int to, sp_int by) { \
+    sp_int g = h->gap, cap = h->cap; \
+    if ((to - from) * 16 >= cap) { sp_hix_move(h->index, cap, g + from, g + to, by); return; } \
+    /* (from the end that the places move to, so that no two words name one) */ \
+    for (sp_int n = to - from, i = by > 0 ? to - 1 : from; n > 0; n--, i -= by) { \
+      sp_int x = (sp_int)(SP_HK_##KK##_HASH_VAL(h->order[i]) & (uint64_t)h->mask); \
+      uint64_t w; \
+      while (sp_hix_place(cap, w = sp_hix_get(h->index, cap, x)) != g + i) x = (x + 1) & h->mask; \
+      sp_hix_store(h->index, cap, x, w + (uint64_t)(int64_t)by); \
+    } \
+  } \
+  static void T##_leave_place(T *h, sp_int p) { \
+    sp_int tail = h->len - 1 - p; \
+    sp_hord_shift_cursors(h, p); \
+    if (p < tail && !h->vnil) { \
+      T##_renumber(h, 0, p, 1); \
+      memmove(h->order + 1, h->order, sizeof *h->order * (size_t)p); \
+      memmove(h->vals + 1, h->vals, sizeof *h->vals * (size_t)p); \
+      h->order++; \
+      h->vals++; \
+      h->gap++; \
+      h->len--; \
+      return; \
+    } \
+    if (tail > 0) { \
+      T##_renumber(h, p + 1, h->len, -1); \
+      memmove(h->order + p, h->order + p + 1, sizeof *h->order * (size_t)tail); \
+      memmove(h->vals + p, h->vals + p + 1, sizeof *h->vals * (size_t)tail); \
+      if (h->vnil) \
+        for (sp_int i = p; i < h->len - 1; i++) { \
+          if (sp_nilbit_get(h->vnil, i + 1)) sp_nilbit_set(h->vnil, i); \
+          else sp_nilbit_clr(h->vnil, i); \
+        } \
+    } \
+    if (h->vnil) sp_nilbit_clr(h->vnil, h->len - 1); \
+    h->len--; \
+  } \
+  static void T##_close(T *h) { \
+    sp_int g = h->gap; \
+    memmove(h->order - g, h->order, sizeof *h->order * (size_t)h->len); \
+    memmove(h->vals - g, h->vals, sizeof *h->vals * (size_t)h->len); \
+    h->order -= g; \
+    h->vals -= g; \
+    h->gap = 0; \
+    T##_index_clear(h); \
+    T##_index_build(h); \
+  }
 #else
 /* A walk asks for its entries' values by the keys the order holds, one after
    the other (`get(h, h->order[i])`): the place the last one was behind is
@@ -677,16 +719,7 @@ static void sp_hix_shift_down(void *ix, sp_int cap, sp_int p) {
     } \
   } while (0)
 #define SP_HASH_DEAD_QUARTER(h) ((h)->ho.ndead >= (SP_HROOM(h) + 3) / 4)
-#define SP_HASH_LEAVE_PLACE(h, p) \
-  do { \
-    (h)->order[p] = 0; \
-    (h)->vals[p] = 0; \
-    if ((h)->vnil) sp_nilbit_clr((h)->vnil, (p)); \
-    sp_hord_kill((h), &(h)->ho, (p), SP_HOLEN(h), SP_HROOM(h)); \
-    (h)->len--; \
-    SP_HORD_TRIM(h); \
-  } while (0)
-static void sp_hdead_free(void *owner, sp_HDead *t, sp_int room) {
+void sp_hdead_free(void *owner, sp_HDead *t, sp_int room) {
   sp_nilbits_free(owner, t->odead, room);
   *t = (sp_HDead){0};
 }
@@ -694,7 +727,8 @@ static void sp_hdead_free(void *owner, sp_HDead *t, sp_int room) {
    bits move down in order, and the index names their new places. No key is
    read: what an entry moves by is the number of tombstones before it, which
    the bitmap and a running count per word of it tell. */
-static void sp_hash_close_up(void *owner, void *order, void *vals, uint64_t *vnil, void *ix, sp_int len, sp_HDead *t, sp_int cap) {
+static SP_ALWAYS_INLINE inline void sp_hash_close_up_of(void *owner, void *order, void *vals, const size_t z, uint32_t *hs, uint64_t *vnil,
+                                                        void *ix, sp_int len, sp_HDead *t, sp_int cap, sp_int room) {
   sp_int olen = len + t->ndead, j = 0;
   const uint64_t *dead = t->odead;
 #ifdef SP_GC_TAIL
@@ -710,12 +744,12 @@ static void sp_hash_close_up(void *owner, void *order, void *vals, uint64_t *vni
   }
   for (size_t w = 0, n = 0; w < words; w++) { before[w] = (sp_int)n; n += (size_t)SP_POPCOUNT64(dead[w]); }
   char *o = (char *)order, *v = (char *)vals;
-  const size_t z = sizeof(sp_int);
   for (sp_int i = 0; i < olen; i++) {
     if (sp_nilbit_get(dead, i)) continue;
     if (j != i) {
       memcpy(o + (size_t)j * z, o + (size_t)i * z, z);
       memcpy(v + (size_t)j * z, v + (size_t)i * z, z);
+      if (hs) hs[j] = hs[i];
       if (vnil) { if (sp_nilbit_get(vnil, i)) sp_nilbit_set(vnil, j); else sp_nilbit_clr(vnil, j); }
     }
     j++;
@@ -730,13 +764,28 @@ static void sp_hash_close_up(void *owner, void *order, void *vals, uint64_t *vni
     sp_hix_store(ix, cap, x, w - (uint64_t)(before[b] + (sp_int)SP_POPCOUNT64(low)));
   }
   if (before != few) sp_pl_free(before);
-  sp_hdead_free(owner, t, SP_HIX_ROOM(cap));
+  sp_hdead_free(owner, t, room);
 }
-#define SP_HASH_DEFINE_COMPACT(T) \
-  void T##_compact(void *p, void *order, size_t esz, sp_int len, sp_HDead *t, sp_int cap) { \
-    T *h = (T *)p; \
-    (void)esz; \
-    sp_hash_close_up(h, order, h->vals, h->vnil, h->index, len, t, cap); \
+static void sp_hash_close_up(void *owner, void *order, void *vals, uint64_t *vnil, void *ix, sp_int len, sp_HDead *t, sp_int cap) {
+  sp_hash_close_up_of(owner, order, vals, sizeof(sp_int), NULL, vnil, ix, len, t, cap, SP_HIX_ROOM(cap));
+}
+/* The same for a Hash of boxed keys and values, which stores its keys'
+   hashes in hs. A small one has no index: cap, the slots of that, is 0. */
+void sp_hash_close_up_boxed(void *owner, sp_RbVal *keys, sp_RbVal *vals, uint32_t *hs, void *ix, sp_int len, sp_HDead *t, sp_int cap, sp_int room) {
+  sp_hash_close_up_of(owner, keys, vals, sizeof(sp_RbVal), hs, NULL, ix, len, t, cap, room);
+}
+#define SP_HASH_DEFINE_CLOSE(T, KK) \
+  void T##_compact(T *h) { \
+    sp_hash_close_up(h, h->order, h->vals, h->vnil, h->index, h->len, &h->ho, h->cap); \
+  } \
+  static inline void T##_close(T *h) { T##_compact(h); } \
+  static inline void T##_leave_place(T *h, sp_int p) { \
+    h->order[p] = 0; \
+    h->vals[p] = 0; \
+    if (h->vnil) sp_nilbit_clr(h->vnil, p); \
+    sp_hord_kill(h, &h->ho, p, SP_HOLEN(h), SP_HROOM(h)); \
+    h->len--; \
+    SP_HORD_TRIM(h); \
   }
 #endif
 

@@ -6665,7 +6665,7 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tp, "");
   emit_push_hash_key(c, rt, tp, th, ti, b);
   if (rt == TY_POLY_POLY_HASH)
-    buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[_t%d]]);", tp, th, th, ti);
+    buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d]);", tp, th, ti);
   else if (vt == TY_POLY)
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_%sHash_get(_t%d, _t%d->order[_t%d]));", tp, hn, th, th, ti);
   else if (vt == TY_INT) {
@@ -7217,7 +7217,7 @@ static void emit_typed_merge_loop(TyKind at, int blk, int to, int ti, int tk, Bu
   if (blk < 0) {
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, to, ti);
     if (at == TY_POLY_POLY_HASH)
-      buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d->order[_t%d]];", tk, to, to, ti);
+      buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d];", tk, to, ti);
     else
       buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_bytes_type_name(kt), tk, to, ti);
     return;
@@ -7270,8 +7270,8 @@ static void emit_hash_update_widen(Compiler *c, int src, TyKind rt, TyKind at, i
   free(abx.p);
 }
 
-/* Both tables have the same layout. A PolyPoly order entry is a slot
-   index, all other orders store the key itself. */
+/* Both tables have the same layout. A PolyPoly table has its keys in
+   keys[], in order, all others in order[]. */
 static void emit_hash_update_pairs(Compiler *c, int recv, TyKind rt, int blk, int tr, int to, Buf *b) {
   TyKind kt = ty_hash_key(rt), vt = typed_elem_held(rt);
   const char *hn = ty_hash_cname(rt);

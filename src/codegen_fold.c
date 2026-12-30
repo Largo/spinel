@@ -362,8 +362,8 @@ static void emit_hash_p0_rhs(Compiler *c, Repr hr, const char *hn,
     int tpp = ++g_tmp;
     buf_puts(g_pre, "({ "); emit_root_new(g_pre, "sp_PolyArray", tpp, " ");
     if (repr_hash_is(hr, TY_POLY, TY_POLY)) {
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d->keys[_t%d->order[_t%d]]); ", tpp, trecv, trecv, ti);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[_t%d]]); ", tpp, trecv, trecv, ti);
+      buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d->keys[_t%d]); ", tpp, trecv, ti);
+      buf_printf(g_pre, "sp_PolyArray_push(_t%d, _t%d->vals[_t%d]); ", tpp, trecv, ti);
     }
     else {
       char kx[96], vx[128];
@@ -383,7 +383,7 @@ static void emit_hash_p0_rhs(Compiler *c, Repr hr, const char *hn,
   }
   else if (is_key) {
     if (repr_hash_is(hr, TY_POLY, TY_POLY))
-      buf_printf(g_pre, "_t%d->keys[_t%d->order[_t%d]];\n", trecv, trecv, ti);
+      buf_printf(g_pre, "_t%d->keys[_t%d];\n", trecv, ti);
     /* (a key parameter that holds its nil beside the value, one the block writes nil: the key lifted) */
     else if (slot_o && oint_kind(kt))
       buf_printf(g_pre, "%s(_t%d->order[_t%d]);\n", oint_of(kt), trecv, ti);
@@ -392,7 +392,7 @@ static void emit_hash_p0_rhs(Compiler *c, Repr hr, const char *hn,
   }
   else {
     if (repr_hash_is(hr, TY_POLY, TY_POLY))
-      buf_printf(g_pre, "_t%d->vals[_t%d->order[_t%d]];\n", trecv, trecv, ti);
+      buf_printf(g_pre, "_t%d->vals[_t%d];\n", trecv, ti);
     else if (g_hash_vnil && oint_kind(vt)) { hash_vnil_val(g_pre, hn, trecv, ti, slot_o, 0); buf_puts(g_pre, ";\n"); }
     else
       buf_printf(g_pre, "sp_%sHash_get(_t%d, _t%d->order[_t%d]);\n", hn, trecv, trecv, ti);
@@ -509,7 +509,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
       int h1 = (p1_actual == TY_STRING);
       st1 = ++g_tmp; emit_repr_ctype(c, repr_rendered(c, p1_actual, h1), g_pre);
       if (repr_hash_is(hr, TY_POLY, TY_POLY))
-        buf_printf(g_pre, " lv__bp%d = _t%d->vals[_t%d->order[_t%d]];\n", st1, trecv, trecv, ti);
+        buf_printf(g_pre, " lv__bp%d = _t%d->vals[_t%d];\n", st1, trecv, ti);
       else if (h1)
         buf_printf(g_pre, " lv__bp%d = %ssp_%sHash_get%s(_t%d, _t%d->order[_t%d])%s;\n",
                    st1, typed_elem_is_handle(hr.as_ty) ? "" : "sp_strface_h_bytes(",
@@ -546,7 +546,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
     }
     else {
       if (repr_hash_is(hr, TY_POLY, TY_POLY))
-        buf_printf(g_pre, "lv_%s = _t%d->vals[_t%d->order[_t%d]];\n", p1, trecv, trecv, ti);
+        buf_printf(g_pre, "lv_%s = _t%d->vals[_t%d];\n", p1, trecv, ti);
       /* a value param whose slot holds its nil (another site binds it a
          nil) takes the value lifted */
       else if (g_hash_vnil && oint_kind(vt)) {
@@ -1130,7 +1130,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {\n", ti2, ti2, ts2, ti2);
     emit_indent(g_pre, g_indent + 1); emit_ctype(c, rr.key, g_pre);
     if (repr_hash_is(rr, TY_POLY, TY_POLY))
-      buf_printf(g_pre, " _t%d = _t%d->keys[_t%d->order[_t%d]];\n", tk2, ts2, ts2, ti2);
+      buf_printf(g_pre, " _t%d = _t%d->keys[_t%d];\n", tk2, ts2, ti2);
     else
       buf_printf(g_pre, " _t%d = _t%d->order[_t%d];\n", tk2, ts2, ti2);
     emit_indent(g_pre, g_indent + 1);
