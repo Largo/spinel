@@ -75,13 +75,16 @@ typedef struct {
   const uint8_t *at;          /* the text: the first byte of the def in its source */
   uintptr_t tree;             /* the address of its node, with the bit FX_DEF_RESTS when no call used it since the
                                  last full collection; that bit alone while the def is its text */
-  uint32_t len;               /* the bytes of the text, for the parse of the def alone */
+  uint32_t len : 24;          /* the bytes of the text, for the parse of the def alone */
+  int32_t arity : 8;          /* Method#arity, from the first parse of the def; FX_DEF_ASK when only the node tells it */
   unsigned gvar_gen : 28;     /* fx_gvar_alias_gen when matches was computed */
   unsigned matches : 2;       /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
   unsigned r2k : 1;           /* the ruby2_keywords flag, which every method of the def has, as in CRuby */
   unsigned again : 1;         /* the node went once: the next one stays */
 } FxDef;
 #define FX_DEF_RESTS ((uintptr_t)1)
+#define FX_DEF_ASK (-128)
+#define FX_DEF_LEN_MAX 0xffffffu
 #define FX_GVAR_GEN_MASK 0xfffffffu   /* the bits of the generation that gvar_gen has */
 
 /* A method of the program. A large program has one for each def, accessor and
@@ -1064,6 +1067,14 @@ static const pm_def_node_t *fx_def_parse(FxDef *r);
 static inline const pm_def_node_t *fx_def_node(FxDef *r) {
   return __builtin_expect(!(r->tree & FX_DEF_RESTS), 1) ? (const pm_def_node_t *)r->tree : fx_def_parse(r);
 }
+/* The parameters of a def for a program that asks about the method (Method#parameters) and does not call it. The node that
+   this makes goes back to its text again: a program that looks at all its methods would keep the trees of them all. */
+static inline const pm_parameters_node_t *fx_def_params(FxDef *r) {
+  if (r->tree == FX_DEF_RESTS) r->again = 0;
+  return fx_def_node(r)->parameters;
+}
+static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
+static inline int fx_def_arity(FxDef *r) { return r->arity != FX_DEF_ASK ? r->arity : fx_params_arity(fx_def_params(r), 1); }
 /* The def whose node C code reads while it makes objects, with no call of the def around it: it stays (fx_defs_rest) */
 static FxDef *fx_def_in_use;
 /* The record of a def node: the copy of a tree has its address in equal_loc,

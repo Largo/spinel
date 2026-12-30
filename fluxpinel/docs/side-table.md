@@ -69,7 +69,9 @@ comments, the tokens). So the walker does not run the tree of the parser:
   of it (`fx_parse_cut`). So the pool keeps its old table until the parse is
   over, and loses the names of a parse that did not end. Code that cannot
   be left in the middle asks `fx_def_short` before `fx_def_node` of a def
-  that may have no node yet, as `src/jit.c` does.
+  that may have no node yet. `src/jit.c` does so, and then leaves the
+  instruction to the interpreter for this one run (`J_LATE`). The next run
+  finds the node, and compiles the call.
 
 Only `fx_parse_in` and `fx_def_parse` make a tree that the walker
 runs. `fx_session_state` (`src/console.c`) also parses, but only to see if
@@ -94,11 +96,14 @@ no memory for a node that has no record. The tree does not move, so an
 `FxSide*` stays valid. Only the case of the walker for a kind reads or
 writes the field of that kind, so the case makes sure of the kind. For a
 new record, add the kind to `fx_side_room`: with none, the record would
-be bytes of the node before. A build with `-DFX_SIDE_CHECK` stops at a node
-of a kind that is not there:
+be bytes of the node before. The body of a block or a def can be of two
+kinds: statements, or a `BEGIN` node when it has a rescue, which has no
+record. A build with `-DFX_SIDE_CHECK` stops at a node of a kind that is
+not there. Run the tests with it once more with all code compiled:
 
 ```sh
 touch src/main.c && make CC="cc -DFX_SIDE_CHECK" build/fluxpinel
+FX_BC_AFTER=1 FX_JIT_AFTER=0 build/fluxpinel test/m3/block_rescue_iterators.rb
 ```
 
 ### 2.1 Defs without a tree
@@ -110,8 +115,12 @@ required file has these records, and no parameters, no locals and no body of
 a def (`fx_def_drops`, `src/load.c`). `fx_def_node(r)` answers the node, and
 at the first use parses the def alone, in its place in the source text, so
 the locations stay the same. So read the node by `fx_def_node`, and only for
-the parameters or the body: the place of a def is `FxDef.at`, and its name is
-that of the method.
+the parameters or the body: the place of a def is `FxDef.at`, its name is
+that of the method, and its arity is `FxDef.arity` (`fx_def_arity`), from the
+first parse. What asks for the parameters and does not call the def
+(`Method#parameters`) reads them by `fx_def_params`: the node that this makes
+goes again, so a program that looks at all its methods does not keep the
+trees of them all.
 
 Each def node of a tree has the address of its record (`fx_def_of`), so each
 run of one def gives its methods one record: they share the node, and with it

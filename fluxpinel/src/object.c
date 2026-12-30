@@ -1253,6 +1253,7 @@ static FxClass *fx_class_value(sp_RbVal v) {
 }
 
 static void fx_builtin_const_names(sp_PolyArray *a);
+static int fx_singleton_own(const FxClass *k);
 static int fx_singleton_dead(const FxClass *k);
 static int fx_class_inherits(const FxClass *k, const FxClass *o);
 
@@ -1271,6 +1272,12 @@ __attribute__((used)) sp_RbVal fx_class_list(sp_RbVal mod) {
   /* the class of each one, and not its singleton class (fx_is_a), which
      would be made here and join the list */
   const FxClass *cls = fx_builtin("Class"), *module = fx_builtin("Module");
+  /* the singleton class of a class is in the list when the class has class methods, as in CRuby. A lookup makes none
+     (fx_class_walk). The singleton class of an object gets none here, as it would hold the object for good. */
+  for (int i = 0, n = L.nbuiltins + L.nclasses; fx_class_inherits(cls, of) && i < n; i++) {
+    FxClass *c = i < L.nbuiltins ? L.builtins[i] : L.classes[i - L.nbuiltins];
+    if ((c->smethods.n || c->record) && !c->meta && !fx_singleton_own(c)) fx_meta_of(c);
+  }
   for (int i = 0; i < L.nbuiltins + L.nclasses; i++) {
     const FxClass *c = i < L.nbuiltins ? L.builtins[i] : L.classes[i - L.nbuiltins];
     if (i >= L.nbuiltins && c == L.object) continue;   /* Object is in both tables */
@@ -1295,7 +1302,6 @@ static int fx_is_io_conv(sp_RbVal v) {
   return fx_is_io(v) && !sp_poly_io_is_stat(v);
 }
 
-static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
 /* respond_to?(name, include_all) gets both arguments, unless the method of the
    program takes exactly one, as rb_check_funcall passes them. */
 static int fx_respond_to_two_args(const FxMethod *m) {
@@ -1306,8 +1312,7 @@ static int fx_respond_to_two_args(const FxMethod *m) {
     return fx_proc_arity(&b) != 1;
   }
   if (m->kind == FX_M_WRITER) return 0;
-  const pm_parameters_node_t *ps = m->kind == FX_M_DEF ? fx_def_node(m->def)->parameters : NULL;
-  return !ps || fx_params_arity(ps, 1) != 1;
+  return m->kind != FX_M_DEF || fx_def_arity(m->def) != 1;
 }
 
 static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, int advertised, sp_RbVal *out) {
@@ -5954,7 +5959,7 @@ static int fx_r2k_block(const pm_node_t *node) {
    post parameter: a def, or a define_method body. */
 static int fx_r2k_eligible(const FxMethod *m) {
   const pm_parameters_node_t *ps = NULL;
-  if (m->kind == FX_M_DEF && m->def) ps = fx_def_node(m->def)->parameters;
+  if (m->kind == FX_M_DEF && m->def) ps = fx_def_params(m->def);
   else if (m->kind == FX_M_PROC && m->proc) {
     const FxBlock *b = &((FxProc *)m->proc)->b;
     return b->node && fx_r2k_block(b->node);

@@ -132,6 +132,7 @@ static struct {
   FxFrame *f;           /* the frame that runs now, with its values */
   sp_RbVal *temps;
   JRegs *regs;          /* and its registers */
+  int late;             /* the piece is not made now (J_LATE) */
   JCtx c, c0;           /* the state, and the one that the compile started with */
   uint8_t h[JS];        /* a type that a value had at the start of the compile, or that it will likely have */
   uint8_t gs[16], xs[16];   /* the slot of each register, plus 1 */
@@ -974,6 +975,7 @@ static int j_heap(int op) {
    J_WAIT when the instruction has to start a piece of its own, to see the values that it gets. */
 #define J_STOP (-1)
 #define J_WAIT (-2)
+#define J_LATE (-3)   /* not now: the interpreter goes on here, and the next run that comes compiles it */
 
 static int j_generic(const FxInsn *in);
 
@@ -2041,7 +2043,8 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   const pm_node_t *last = in->x ? c->arguments->arguments.nodes[c->arguments->arguments.size - 1] : NULL;
   const int hash = in->op == BC_CALLB && last && !cc->kwf && PM_NODE_TYPE_P(last, PM_KEYWORD_HASH_NODE);
   const int def = m && m->kind == FX_M_DEF;
-  if (def && fx_def_short(m->def)) return j_generic(in);   /* (a raise from here would leave half of a piece, see j_short) */
+  /* the parse of the def can need more stack than there is, and a raise from here would leave half of a piece */
+  if (def && fx_def_short(m->def)) return J.first ? J_LATE : J_WAIT;
   JHow how = { .argc = in->x, .single = w->tag == SP_TAG_CLASS && !made, .hash = (uint8_t)hash, .block = (uint8_t)block };
   FxKwArgs ka;
   if (in->op == BC_CALLB && cc->kwf) {
@@ -2436,7 +2439,7 @@ static int ji_super(const FxInsn *in) {
   if (!J.first) return J_WAIT;
   const FxEntry *at;
   const FxMethod *up = j_super_of(&w, m, f->entry, f->gen, &at);
-  if (up && up->kind == FX_M_DEF && fx_def_short(up->def)) return j_generic(in);   /* (as in j_call_method) */
+  if (up && up->kind == FX_M_DEF && fx_def_short(up->def)) return J_LATE;   /* (as in j_call_method) */
   JHow how = { .entry = at, .argc = (uint8_t)argc, .gap = nkw != 0, .single = r.tag == SP_TAG_CLASS, .hash = (uint8_t)hash, .block = 1 };
   FxKwArgs ka;
   const FxShape *sh = nkw && up && up->kind == FX_M_DEF ? fx_method_shape(up) : NULL;
@@ -2868,6 +2871,11 @@ static void j_piece(int pc, int chain) {
       j_goto(pc);
       return;
     }
+    if (next == J_LATE) {   /* (the first instruction, so the piece is empty) */
+      J.j->pc[pc].blk = JD(JBlk, J.j->pc[pc].blk)->next;
+      J.late = 1;
+      return;
+    }
     if (next == J_STOP) return;
     pc = next;
     J.first = 0;
@@ -2917,7 +2925,9 @@ static const uint8_t *fx_jit_stub(uint32_t off, JRegs *regs, FxFrame *f, sp_RbVa
     J.h[i] = J.c.t[i] == J_ANY ? (uint8_t)j_type(*j_slot(j_op_of(i))) : 0;
   }
   J.c0 = J.c;
+  J.late = 0;
   if (jm.full || !j_room(4 * JM_ROOM) || j_short()) {
+  leave:
     /* no room for more code: the interpreter goes on, with every value in its slot */
     for (int i = 0; i < ns; i++)
       if (J.c.r[i] & JR_DIRTY) *(sp_RbVal *)j_slot(j_op_of(i)) = j_now(j_op_of(i));
@@ -2949,6 +2959,15 @@ static const uint8_t *fx_jit_stub(uint32_t off, JRegs *regs, FxFrame *f, sp_RbVa
     }
     to = start;
     j_piece(pc, chain);
+    if (J.late) {
+      if (s->site && !site) {   /* (the jump to this stub, where the code would have been) */
+        mc = start;
+        m_patch(m_jmp(), jm.base + s->at);
+      }
+      jw_close();
+      J.c = J.c0;
+      goto leave;
+    }
   }
   if (site) {
     jw(site, 4);
@@ -4155,8 +4174,9 @@ static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *a
   const sp_Range *g = r.v.p;
   const sp_int turns = *cls == 'A' ? ((const sp_PolyArray *)r.v.p)->len : *cls == 'R' ? g->last / 2 - g->first / 2
                        : argc ? 100 : r.v.i;
-  const FxCode *k = PM_NODE_TYPE_P(blk->node, PM_BLOCK_NODE) && ((const pm_block_node_t *)blk->node)->body
-                  ? fx_side(((const pm_block_node_t *)blk->node)->body)->bc.code : NULL;
+  const pm_node_t *body = PM_NODE_TYPE_P(blk->node, PM_BLOCK_NODE) ? ((const pm_block_node_t *)blk->node)->body : NULL;
+  /* (a body with a rescue is a node of another kind, which has no code) */
+  const FxCode *k = body && PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE) ? fx_side(body)->bc.code : NULL;
   if (turns < (k && k->hot >= fx_jit_after ? 2 : fx_jit_after) || fx_re_switches(blk)) return 0;
   const int kind = j_loop_kind(cls, name, argc);
   if (kind < 0 || !fx_frame_live(blk) || !(k = j_block_code(blk->node, blk->home))) return 0;

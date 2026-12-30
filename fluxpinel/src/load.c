@@ -593,7 +593,7 @@ static bool fx_def_drops(const FxSource *s, const pm_def_node_t *d) {
       if (q[-1] == '<' && q - 1 > s->start && q[-2] == '<' && *q != ' ' && *q != '=') return false;
   /* `def (begin; next; end).m`: the jump needs the block around the def */
   if (d->receiver && PM_NODE_TYPE_P(d->receiver, PM_PARENTHESES_NODE)) return false;
-  if ((size_t)(d->base.location.end - d->base.location.start) > UINT32_MAX) return false;
+  if ((size_t)(d->base.location.end - d->base.location.start) > FX_DEF_LEN_MAX) return false;
   int bound = 0;
   if (d->body) pm_visit_node(d->body, fx_file_bound, &bound);
   if (d->parameters && !bound) pm_visit_node((const pm_node_t *)d->parameters, fx_file_bound, &bound);

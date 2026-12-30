@@ -2916,8 +2916,6 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
 
 /* ---- Proc ---- */
 
-static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
-
 static int fx_proc_arity(const FxBlock *b) {
   if (b->cfn == fx_method_value_step) return fx_method_value_arity((const FxMethodValue *)b->ctx);
   if (b->cfn == fx_hash_proc_step) return 1;
@@ -3712,7 +3710,7 @@ static int fx_method_value_arity(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
   if (!m || m->kind == FX_M_BUILTIN) return fx_method_value_builtin_arity(mv);
   switch (m->kind) {
-  case FX_M_DEF: return fx_params_arity(fx_def_node(m->def)->parameters, 1);
+  case FX_M_DEF: return fx_def_arity(m->def);
   case FX_M_READER: return 0;
   case FX_M_WRITER: return 1;
   case FX_M_PROC: return fx_proc_arity(&((FxProc *)m->proc)->b);
@@ -3907,7 +3905,7 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   sp_PolyArray *a;
   if (m && m->kind == FX_M_DEF) {
     fx_def_in_use = m->def;
-    const sp_RbVal v = fx_params_list(fx_def_node(m->def)->parameters);
+    const sp_RbVal v = fx_params_list(fx_def_params(m->def));
     fx_def_in_use = NULL;
     return v;
   }
@@ -3981,7 +3979,7 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   if (!m) sp_String_append(o, "*");
   else if (m->kind == FX_M_DEF) {
     fx_def_in_use = m->def;
-    fx_params_text(o, fx_def_node(m->def)->parameters);
+    fx_params_text(o, fx_def_params(m->def));
     fx_def_in_use = NULL;
   }
   else if (m->kind == FX_M_WRITER) sp_String_append(o, "_");
