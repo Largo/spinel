@@ -987,7 +987,7 @@ static const char *fx_key_list(sp_PolyArray *keys) {
    The slots after the locals are `it`, the anonymous *rest and the anonymous **kwrest (FX_FRAME). */
 #define FX_NO_SLOT ((uint32_t)-1)
 typedef struct {
-  sp_sym name;                /* a keyword */
+  sp_sym name;                /* a keyword; for a pattern of plain names, `(a, b)`, the slot of the first + 1 (fx_shape_row) */
   uint32_t slot;              /* FX_NO_SLOT: a pattern (node), or a repeated `_` that keeps its first value */
   const pm_node_t *node;      /* the default of an optional one or a keyword, or a pattern; NULL for none */
 } FxParam;
@@ -1009,11 +1009,30 @@ static uint32_t fx_shape_slot(const pm_constant_id_list_t *names, pm_constant_id
   return FX_NO_SLOT;
 }
 
+/* `(a, b)` whose names have slots in a row: the first of them + 1, or 0 for any other pattern. */
+static sp_sym fx_shape_row(const pm_node_t *n, const pm_constant_id_list_t *names) {
+  if (!PM_NODE_TYPE_P(n, PM_MULTI_TARGET_NODE)) return 0;
+  const pm_multi_target_node_t *t = (const pm_multi_target_node_t *)n;
+  if (t->rest || t->rights.size || !t->lefts.size) return 0;
+  uint32_t first = 0;
+  for (size_t i = 0; i < t->lefts.size; i++) {
+    const pm_node_t *p = t->lefts.nodes[i];
+    if (!PM_NODE_TYPE_P(p, PM_REQUIRED_PARAMETER_NODE) || PM_NODE_FLAG_P(p, PM_PARAMETER_FLAGS_REPEATED_PARAMETER)) return 0;
+    const uint32_t at = fx_shape_slot(names, ((const pm_required_parameter_node_t *)p)->name);
+    if (!i) first = at;
+    if (at != first + i) return 0;
+  }
+  return (sp_sym)first + 1;
+}
+
 static void fx_shape_target(FxParam *p, const pm_node_t *n, const pm_constant_id_list_t *names) {
   *p = (FxParam){ .slot = FX_NO_SLOT };
-  if (!PM_NODE_TYPE_P(n, PM_REQUIRED_PARAMETER_NODE)) p->node = n;
-  else if (!PM_NODE_FLAG_P(n, PM_PARAMETER_FLAGS_REPEATED_PARAMETER))
+  if (!PM_NODE_TYPE_P(n, PM_REQUIRED_PARAMETER_NODE)) {
+    p->node = n;
+    p->name = fx_shape_row(n, names);
+  } else if (!PM_NODE_FLAG_P(n, PM_PARAMETER_FLAGS_REPEATED_PARAMETER)) {
     p->slot = fx_shape_slot(names, ((const pm_required_parameter_node_t *)n)->name);
+  }
 }
 
 static SP_NOINLINE const FxShape *fx_shape_make(const pm_parameters_node_t *ps, const pm_constant_id_list_t *names) {
@@ -1259,9 +1278,22 @@ static void fx_bind_keywords(FxFrame *f, const FxShape *sh, sp_RbVal kw) {
    them, else NULL. A call sets the two together, after its block argument. */
 static const void *fx_flagged_kw;
 
+static SP_NOINLINE void fx_bind_pattern(FxFrame *f, const FxParam *p, sp_RbVal v) {
+  /* (another object can have a to_ary) */
+  if (p->name && (v.tag != SP_TAG_OBJ || (v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p && !fx_of_subclass(v)))) {
+    const sp_PolyArray *a = v.tag == SP_TAG_OBJ ? (const sp_PolyArray *)v.v.p : NULL;
+    const sp_int n = (sp_int)((const pm_multi_target_node_t *)p->node)->lefts.size, len = a ? a->len : 1;
+    if (SP_UNLIKELY(f->env || f->heap)) fx_frame_wb(f);
+    sp_RbVal *to = &f->locals[p->name - 1];
+    for (sp_int i = 0; i < n; i++) to[i] = i >= len ? sp_box_nil() : a ? a->data[i] : v;
+    return;
+  }
+  fx_bind_target(f, p->node, v);
+}
+
 static inline void fx_bind_one(FxFrame *f, const FxParam *p, sp_RbVal v) {
   if (SP_LIKELY(p->slot != FX_NO_SLOT)) FX_BIND(f, p->slot, v);
-  else if (p->node) fx_bind_target(f, p->node, v);
+  else if (p->node) fx_bind_pattern(f, p, v);
 }
 
 /* ---- a block parameter with no Proc ----
@@ -1501,16 +1533,23 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     if (fx_is_array_value(one)) argv = &one;
   }
   int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
-  int len = spread ? (int)sp_poly_length(argv[0]) : 0;
-  sp_RbVal elts[len ? len : 1];
+  sp_int len = spread ? sp_poly_length(argv[0]) : 0;
+  /* (a block drops the elements past its parameters) */
+  const sp_int most = ps && !lambda && !ps->rest ? (sp_int)(ps->requireds.size + ps->optionals.size + ps->posts.size) : ps ? len : many;
+  if (len > most && !lambda) len = most;
+  sp_RbVal buf[len + 2], *elts = &buf[1];   /* (FX_FRAME has the layout) */
   if (spread) {
-    sp_RbVal a = argv[0];
-    SP_GC_ROOT_RBVAL(a);
-    for (int i = 0; i < len; i++) {
-      elts[i] = sp_poly_arr_get(a, i);
-      _sp_gc_root_push((void **)((uintptr_t)&elts[i] | (uintptr_t)1));
+    sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)elts - sizeof(sp_gc_frame_hdr));
+    hdr->nv = (int)len;
+    hdr->np = 0;
+    if (argv[0].cls_id == SP_BUILTIN_POLY_ARRAY && !fx_of_subclass(argv[0])) {
+      memcpy(elts, ((const sp_PolyArray *)argv[0].v.p)->data, sizeof *elts * (size_t)len);
+    } else {
+      const sp_RbVal a = argv[0];
+      for (sp_int i = 0; i < len; i++) elts[i] = sp_poly_arr_get(a, i);
     }
-    argc = len;
+    SP_GC_ROOT_FRAME(*hdr);
+    argc = (int)len;
     argv = elts;
   }
   if (ps) {
@@ -1753,6 +1792,8 @@ static SP_INLINE void fx_block_frame(FxFrame *bf, const FxBlock *b, FxFrame *h, 
   fx_frame_tag_block(bf, h, b->node);
 }
 
+static int fx_call_special(const char *name);
+
 /* Calls a block with the arguments. A next ends the block call; a break
    ends the call that passed the block; a return ends the method that
    holds the block, or the lambda. strict is set for Proc#call. */
@@ -1766,7 +1807,13 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   if (!b->node) {
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
     if (argc == 1) L.kwhash = NULL;
-    return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, as->blk, 2, NULL);
+    const char *name = sp_sym_to_s(b->sym);
+    if (!L.kwhash && !fx_is_fx_object(argv[0]) && argv[0].tag != SP_TAG_CLASS) {
+      sp_RbVal v;
+      if (!as->blk && fx_fast_call(argv[0], b->sym, argc - 1, argv + 1, &v)) return v;
+      if (!fx_call_special(name) && fx_core_call(argv[0], b->sym, name, argc - 1, argv + 1, as->blk, &v)) return v;
+    }
+    return fx_send_v(argv[0], name, argc - 1, argv + 1, as->blk, 2, NULL);
   }
   /* a home on the heap outlives its scope; one on the C stack does not */
   FxFrame *h = b->home;
@@ -1780,13 +1827,16 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   /* END { }: its statements are in the scope of the statement itself, with
      no scope of their own */
   if (PM_NODE_TYPE_P(b->node, PM_POST_EXECUTION_NODE)) return body ? fx_eval(h, body) : sp_box_nil();
-  FX_FRAME(bf, locals, self ? *self : h->self, h->cref);
+  int nt;
+  const struct FxCode *k = fx_bc_ready(body, locals, &nt);
+  FX_FRAME_T(bf, locals, self ? *self : h->self, h->cref, nt);
   fx_block_frame(&bf, b, h, as);
   fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), as->blk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
       if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
+      else if (k && !L.nusing) v = fx_bc_run(&bf, k, bf_slots + locals->size + 3);
       else v = body ? fx_run_body(&bf, body, 1) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
