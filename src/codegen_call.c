@@ -23233,7 +23233,13 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
   }
   /* (a fetch's default that can only raise, `1 / x`, acts too: its error
      is the call's, on a hit as on a miss) */
-  if ((!subtree_has_side_effect(c, argv[1]) && (store || !operand_op_may_raise(c, argv[1]))) || arg_ran_first(argv[1], 0)) return 0;
+  /* (a Range literal is no operand emit_operands_in_order binds, and a store
+     on a boxed receiver passes the two to one C call, which ran the ends of
+     the Range ahead of a receiver that runs code) */
+  int range_key = store && nt_kind(nt, argv[0]) == NK_RangeNode && repr_of(c, recv).kind == RK_BOXED &&
+                  subtree_has_side_effect(c, recv);
+  if ((!subtree_has_side_effect(c, argv[1]) && !range_key && (store || !operand_op_may_raise(c, argv[1]))) ||
+      arg_ran_first(argv[1], 0)) return 0;
   /* (a store's value goes to the call as its argument; only a key that
      runs code ahead of a value that does is held, and the value itself
      stays where the store takes it: its statements no longer run first) */

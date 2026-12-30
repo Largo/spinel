@@ -15586,7 +15586,8 @@ static int index_store_recv_is_callers(Compiler *c, int node, int rest) {
 static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
-  if (rk != NK_CallNode) return 0;
+  /* (an element read that ran already is its temp, and is not read again) */
+  if (rk != NK_CallNode || arg_ran_first(recv, 0)) return 0;
   const char *rn = nt_str(nt, recv, "name");
   if (!rn || !sp_streq(rn, "[]")) return 0;
   int ro = nt_ref(nt, recv, "receiver");
