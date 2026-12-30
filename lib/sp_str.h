@@ -271,6 +271,7 @@ struct sp_mb_ops_s {
   const char *(*justify)(const char *s, sp_int width, const char *pad, int placement);
   const char *(*strip)(const char *s, int ends);
   const char *(*chomp)(const char *s);
+  sp_String *(*line_next)(const char *s, const char *sep, size_t *offset, sp_bool chomp);
   const char *(*sub)(const char *s, const char *pat, const char *rep, int all);
 };
 #define SP_MB(method) sp_enc_ops_p->mb->method

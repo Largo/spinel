@@ -307,6 +307,10 @@ static void sp_string_line_rs(sp_RbVal *separator, sp_int *argc) {
   *separator = sp_rs ? sp_box_str_new(sp_rs) : sp_box_nil();
   *argc = 1;
 }
+/* ...and "\n" else, in the encoding of the text (UTF-16 has it in two bytes) */
+static const char *sp_string_line_nl(const char *text) {
+  return sp_str_mb(text) ? sp_enc_ops_p->unimage(SPL("\n"), text) : SPL("\n");
+}
 
 sp_StrArray *sp_poly_string_lines(sp_RbVal receiver, sp_RbVal separator,
                                 sp_RbVal keywords, sp_int argc, const char *method) {
@@ -328,7 +332,7 @@ sp_StrArray *sp_poly_string_lines(sp_RbVal receiver, sp_RbVal separator,
   if (!sp_str_byte_len(text)) return lines;
   /* Separator conversion can change the receiver. Read the text first. */
   if (argc && sp_poly_is_user_obj(separator)) text = sp_str_dup(text);
-  const char *sep = argc ? sp_poly_arg_str_chk(separator) : SPL("\n");
+  const char *sep = argc ? sp_poly_arg_str_chk(separator) : sp_string_line_nl(text);
   SP_GC_ROOT_STR(sep);
   size_t offset = 0;
   for (sp_String *line; (line = sp_str_line_next(text, sep, &offset, chomp));)
@@ -368,7 +372,7 @@ void sp_string_line_begin(sp_StringLineWalk *walk, sp_RbVal receiver, sp_RbVal s
   if (!sp_str_byte_len(text)) return;
   /* Select the subject before converting the separator or running the block. */
   walk->text = sp_str_is_frozen_val(text) ? text : sp_str_dup(text);
-  const char *sep = argc ? sp_poly_arg_str_chk(separator) : SPL("\n");
+  const char *sep = argc ? sp_poly_arg_str_chk(separator) : sp_string_line_nl(walk->text);
   walk->separator = sep;
   if (argc && !sp_str_is_frozen_val(sep)) walk->separator = sp_str_dup(sep);
 }
@@ -427,7 +431,7 @@ static void sp_string_line_gen(sp_Fiber *f) {
       /* Keep the text selected at the start of this walk through separator
          conversion and through any mutations in the block. */
       text = sp_str_dup(text);
-      const char *sep = SPL("\n");
+      const char *sep = sp_string_line_nl(text);
       SP_GC_ROOT_STR(sep);
       if (argc) {
         sep = sp_poly_arg_str_chk(separator);

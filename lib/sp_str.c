@@ -787,11 +787,24 @@ sp_String *sp_str_line_next(const char *s, const char *sep, size_t *offset, sp_b
   const char *start = s + *offset;
   if (start == end) return NULL;
   if (!*offset) sp_str_search_enc(s, sep);
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_is_binary(s) && sp_enc_ops_p->multibyte(sp_str_enc_tag(s)))
+    return SP_MB(line_next)(s, sep, offset, chomp);
   size_t seplen = sp_str_byte_len(sep);
   const char *next = end;
   const char *stop = end;
   if (seplen) {
     const char *hit = sp_bytestr(start, (size_t)(end - start), sep, seplen);
+    /* A separator that is the end of a character is none there. CRuby begins
+       the line again after that character, whose bytes are in no line then. */
+    while (SP_UNLIKELY(hit && ((unsigned char)*sep & 0xC0) == 0x80) && !sp_str_is_binary(s)) {
+      const char *head = hit;
+      while (head > start && ((unsigned char)*head & 0xC0) == 0x80) head--;
+      if (head < hit) head += sp_utf8_unit_len(head, (size_t)(end - head));
+      if (head == hit) break;
+      start = head;
+      if (start == end) return NULL;
+      hit = sp_bytestr(start, (size_t)(end - start), sep, seplen);
+    }
     if (hit) {
       next = hit + seplen;
       stop = chomp ? hit : next;
@@ -2057,10 +2070,12 @@ static int sp_str_byte_needle_ok(const char *s, const char *sub) {
 }
 sp_oint sp_str_byteindex(const char*s,const char*sub){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();sp_int f=sp_str_find_from(s,0,(sp_int)sp_str_byte_len(s),sub,(sp_int)sp_str_byte_len(sub));return f>=0?sp_oint_of(f):sp_oint_nil();}
 sp_oint sp_str_byteindex_from(const char*s,const char*sub,sp_int start){if(!s)sp_nil_recv("byteindex");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");sp_int bl=(sp_int)sp_str_byte_len(s);if(start<0)start+=bl;if(start<0||start>bl)return sp_oint_nil();sp_str_byte_pos_check(s,bl,start);if(!sp_str_byte_needle_ok(s,sub))return sp_oint_nil();sp_int f=sp_str_find_from(s,start,bl,sub,(sp_int)sp_str_byte_len(sub));return f>=0?sp_oint_of(start+f):sp_oint_nil();}
-/* The last sub that begins at a character and ends by byte `limit` of s */
+/* The last sub that begins at a character and ends by byte `limit` of s. One
+   that ends right there may begin inside a character: CRuby compares at that
+   byte before it goes back by characters. */
 static sp_oint sp_str_byte_rfind(const char *s, size_t limit, const char *sub, size_t sl) {
   const char *last = sp_rbytestr(s, limit, sub, sl);
-  while (last && sp_str_inside_mb_char(s, sp_str_byte_len(s), (size_t)(last - s)))
+  while (last && (size_t)(last - s) + sl != limit && sp_str_inside_mb_char(s, sp_str_byte_len(s), (size_t)(last - s)))
     last = sp_rbytestr(s, (size_t)(last - s) + sl - 1, sub, sl);
   return last ? sp_oint_of((sp_int)(last - s)) : sp_oint_nil();
 }

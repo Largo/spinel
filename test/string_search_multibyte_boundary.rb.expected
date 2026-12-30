@@ -1,0 +1,261 @@
+Shift_JIS lines: ["b"]
+Shift_JIS lines chomp: [""]
+Shift_JIS each_line: ["b"]
+Shift_JIS each_line Enumerator: ["b"]
+Shift_JIS chomp: "\x{8362}b\x{8362}"
+Shift_JIS chomp!: nil
+Shift_JIS delete_suffix: "\x{8362}b\x{8362}"
+Shift_JIS delete_suffix!: nil
+Shift_JIS delete_prefix: "\x{8362}b\x{8362}"
+Shift_JIS end_with?: false
+Shift_JIS start_with?: false
+Shift_JIS split: ["\x{8362}"]
+Shift_JIS split -1: ["\x{8362}", ""]
+Shift_JIS split 2: ["\x{8362}", "\x{8362}"]
+Shift_JIS split block: ["\x{8362}"]
+Shift_JIS partition: ["\x{8362}", "b", "\x{8362}"]
+Shift_JIS rpartition: ["\x{8362}", "b", "\x{8362}"]
+Shift_JIS index: 1
+Shift_JIS index 1: 1
+Shift_JIS rindex: 1
+Shift_JIS byterindex: 4
+Shift_JIS include?: true
+Shift_JIS sub: "\x{8362}b\x{8362}"
+Shift_JIS gsub block: "\x{8362}bb\x{8362}"
+Shift_JIS []: "b"
+Windows-31J lines: ["xb"]
+Windows-31J lines chomp: ["x"]
+Windows-31J each_line: ["xb"]
+Windows-31J each_line Enumerator: ["xb"]
+Windows-31J chomp: "\x{8362}xb\x{8362}"
+Windows-31J chomp!: nil
+Windows-31J delete_suffix: "\x{8362}xb\x{8362}"
+Windows-31J delete_suffix!: nil
+Windows-31J delete_prefix: "\x{8362}xb\x{8362}"
+Windows-31J end_with?: false
+Windows-31J start_with?: false
+Windows-31J split: ["\x{8362}x"]
+Windows-31J split -1: ["\x{8362}x", ""]
+Windows-31J split 2: ["\x{8362}x", "\x{8362}"]
+Windows-31J split block: ["\x{8362}x"]
+Windows-31J partition: ["\x{8362}x", "b", "\x{8362}"]
+Windows-31J rpartition: ["\x{8362}x", "b", "\x{8362}"]
+Windows-31J index: 2
+Windows-31J index 1: 2
+Windows-31J rindex: 2
+Windows-31J byterindex: 5
+Windows-31J include?: true
+Windows-31J sub: "\x{8362}xb\x{8362}"
+Windows-31J gsub block: "\x{8362}xbb\x{8362}"
+Windows-31J []: "b"
+two bytes lines: ["\x{8362}xb", "\x{8362}"]
+two bytes lines chomp: ["\x{8362}", "\x{8362}"]
+two bytes each_line: ["\x{8362}xb", "\x{8362}"]
+two bytes each_line Enumerator: ["\x{8362}xb", "\x{8362}"]
+two bytes chomp: "\x{8362}xb\x{8362}"
+two bytes chomp!: nil
+two bytes delete_suffix: "\x{8362}xb\x{8362}"
+two bytes delete_suffix!: nil
+two bytes delete_prefix: "\x{8362}xb\x{8362}"
+two bytes end_with?: false
+two bytes start_with?: false
+two bytes split: ["\x{8362}", "\x{8362}"]
+two bytes split -1: ["\x{8362}", "\x{8362}"]
+two bytes split 2: ["\x{8362}", "\x{8362}"]
+two bytes split block: ["\x{8362}", "\x{8362}"]
+two bytes partition: ["\x{8362}", "xb", "\x{8362}"]
+two bytes rpartition: ["\x{8362}", "xb", "\x{8362}"]
+two bytes index: 1
+two bytes index 1: 1
+two bytes rindex: 1
+two bytes byterindex: 2
+two bytes include?: true
+two bytes sub: "\x{8362}xb\x{8362}"
+two bytes gsub block: "\x{8362}xbxb\x{8362}"
+two bytes []: "xb"
+GBK lines: ["b|", "|"]
+GBK lines chomp: ["b", ""]
+GBK each_line: ["b|", "|"]
+GBK each_line Enumerator: ["b|", "|"]
+GBK chomp: "\x{817C}b|\x{817C}"
+GBK chomp!: "\x{817C}b|\x{817C}"
+GBK delete_suffix: "\x{817C}b|\x{817C}"
+GBK delete_suffix!: "\x{817C}b|\x{817C}"
+GBK delete_prefix: "\x{817C}b|\x{817C}|"
+GBK end_with?: true
+GBK start_with?: false
+GBK split: ["\x{817C}b", "\x{817C}"]
+GBK split -1: ["\x{817C}b", "\x{817C}", ""]
+GBK split 2: ["\x{817C}b", "\x{817C}|"]
+GBK split block: ["\x{817C}b", "\x{817C}"]
+GBK partition: ["\x{817C}b", "|", "\x{817C}|"]
+GBK rpartition: ["\x{817C}b|\x{817C}", "|", ""]
+GBK index: 2
+GBK index 1: 2
+GBK rindex: 4
+GBK byterindex: 6
+GBK include?: true
+GBK sub: "\x{817C}b|\x{817C}|"
+GBK gsub block: "\x{817C}b||\x{817C}||"
+GBK []: "|"
+a character lines: ["\x{8362}", "b\x{8362}"]
+a character lines chomp: ["", "b"]
+a character each_line: ["\x{8362}", "b\x{8362}"]
+a character each_line Enumerator: ["\x{8362}", "b\x{8362}"]
+a character chomp: "\x{8362}b"
+a character chomp!: "\x{8362}b"
+a character delete_suffix: "\x{8362}b"
+a character delete_suffix!: "\x{8362}b"
+a character delete_prefix: "b\x{8362}"
+a character end_with?: true
+a character start_with?: true
+a character split: ["", "b"]
+a character split -1: ["", "b", ""]
+a character split 2: ["", "b\x{8362}"]
+a character split block: ["", "b"]
+a character partition: ["", "\x{8362}", "b\x{8362}"]
+a character rpartition: ["\x{8362}b", "\x{8362}", ""]
+a character index: 0
+a character index 1: 2
+a character rindex: 2
+a character byterindex: 3
+a character include?: true
+a character sub: "\x{8362}b\x{8362}"
+a character gsub block: "\x{8362}\x{8362}b\x{8362}\x{8362}"
+a character []: "\x{8362}"
+UTF-16 lines: ["a\n", "b\n", "c"]
+UTF-16 lines chomp: ["a", "b", "c"]
+UTF-16 each_line: ["a\n", "b\n", "c"]
+UTF-16 each_line Enumerator: ["a\n", "b\n", "c"]
+UTF-16 chomp: "a\nb\nc"
+UTF-16 chomp!: nil
+UTF-16 delete_suffix: "a\nb\nc"
+UTF-16 delete_suffix!: nil
+UTF-16 delete_prefix: "a\nb\nc"
+UTF-16 end_with?: false
+UTF-16 start_with?: false
+UTF-16 split: ["a", "b", "c"]
+UTF-16 split -1: ["a", "b", "c"]
+UTF-16 split 2: ["a", "b\nc"]
+UTF-16 split block: ["a", "b", "c"]
+UTF-16 partition: ["a", "\n", "b\nc"]
+UTF-16 rpartition: ["a\nb", "\n", "c"]
+UTF-16 index: 1
+UTF-16 index 1: 1
+UTF-16 rindex: 3
+UTF-16 byterindex: 6
+UTF-16 include?: true
+UTF-16 sub: "a\nb\nc"
+UTF-16 gsub block: "a\n\nb\n\nc"
+UTF-16 []: "\n"
+UTF-16 letter lines: ["a\nb", "\nc"]
+UTF-16 letter lines chomp: ["a\n", "\nc"]
+UTF-16 letter each_line: ["a\nb", "\nc"]
+UTF-16 letter each_line Enumerator: ["a\nb", "\nc"]
+UTF-16 letter chomp: "a\nb\nc"
+UTF-16 letter chomp!: nil
+UTF-16 letter delete_suffix: "a\nb\nc"
+UTF-16 letter delete_suffix!: nil
+UTF-16 letter delete_prefix: "a\nb\nc"
+UTF-16 letter end_with?: false
+UTF-16 letter start_with?: false
+UTF-16 letter split: ["a\n", "\nc"]
+UTF-16 letter split -1: ["a\n", "\nc"]
+UTF-16 letter split 2: ["a\n", "\nc"]
+UTF-16 letter split block: ["a\n", "\nc"]
+UTF-16 letter partition: ["a\n", "b", "\nc"]
+UTF-16 letter rpartition: ["a\n", "b", "\nc"]
+UTF-16 letter index: 2
+UTF-16 letter index 1: 2
+UTF-16 letter rindex: 2
+UTF-16 letter byterindex: 4
+UTF-16 letter include?: true
+UTF-16 letter sub: "a\nb\nc"
+UTF-16 letter gsub block: "a\nbb\nc"
+UTF-16 letter []: "b"
+UTF-8 beside lines: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside lines chomp: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside each_line: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside each_line Enumerator: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside chomp: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside chomp!: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside delete_suffix: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside delete_suffix!: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside delete_prefix: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside end_with?: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside start_with?: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside split: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside split -1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside split 2: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside split block: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside partition: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside rpartition: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside index: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside index 1: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside rindex: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside byterindex: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside include?: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside sub: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside gsub block: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-8 beside []: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+UTF-16 beside lines: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside lines chomp: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside each_line: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside each_line Enumerator: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside chomp: "a\nb\nc"
+UTF-16 beside chomp!: nil
+UTF-16 beside delete_suffix: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside delete_suffix!: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside delete_prefix: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside end_with?: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside start_with?: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside split: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside split -1: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside split 2: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside split block: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside partition: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside rpartition: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside index: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside index 1: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside rindex: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside byterindex: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside include?: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside sub: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside gsub block: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+UTF-16 beside []: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+text lines: ["あ", "bあ"]
+text lines chomp: ["", "b"]
+text each_line: ["あ", "bあ"]
+text each_line Enumerator: ["あ", "bあ"]
+text chomp: "あb"
+text chomp!: "あb"
+text delete_suffix: "あb"
+text delete_suffix!: "あb"
+text delete_prefix: "bあ"
+text end_with?: true
+text start_with?: true
+text split: ["", "b"]
+text split -1: ["", "b", ""]
+text split 2: ["", "bあ"]
+text split block: ["", "b"]
+text partition: ["", "あ", "bあ"]
+text rpartition: ["あb", "あ", ""]
+text index: 0
+text index 1: 2
+text rindex: 2
+text byterindex: 4
+text include?: true
+text sub: "あbあ"
+text gsub block: "ああbああ"
+text []: "あ"
+[#<Encoding:Shift_JIS>]
+["a\n", "b\n", "c"]
+["a", "b", "c"]
+["a\n", "b\n", "c"]
+"a"
+["\x{8362}\n\n", "b"]
+["b"]
+["\x{8362}"]
+["b"]
+[]
+[]

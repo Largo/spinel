@@ -2841,8 +2841,7 @@ operand whose bytes are broken in its own encoding is found nowhere, and `sub`,
 `gsub` and `scan` raise CRuby's `RegexpError` for one.
 
 What does not check its operands: `casecmp` and `casecmp?` compare the bytes
-where CRuby answers `nil`, `upto` counts on, and `lines` and `each_line` cut at
-the bytes of a broken separator.
+where CRuby answers `nil`, and `upto` counts on.
 
 `String#concat` and `#prepend` given a splat, and `concat` given an Integer
 after a String that is not an ASCII-only literal, stage their operands as
