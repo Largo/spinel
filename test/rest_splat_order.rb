@@ -55,7 +55,7 @@ class T
   def t23 = rows.inject([n]) { |v, s| v << s.size }
   def t24 = made.pair([n]) { |*x| x }
   def t25 = kept.pair([n], n) { |*x| x }
-  def t26 = kept.rest([n], n, [n]) { |x| x }
+  def t26 = kept.rest([n], [n], n) { |x| x }
   def t27 = kept.key([n], k: [n]) { |*x| x }
 end
 
