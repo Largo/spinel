@@ -1013,6 +1013,7 @@ int op_assign_widens(const NodeTable *nt, int id, TyKind rhs);
 int op_assign_boxes_rational(const NodeTable *nt, int id, TyKind lhs, TyKind rhs);
 /* what an Integer power (`b ** e`, `b.pow(e)`, `x **= e`) is beyond a plain Integer, or TY_UNKNOWN; recv -1 for the op-write */
 TyKind infer_int_pow_type(Compiler *c, int id, int recv, int exp);
+int an_elem_array_lacks(Compiler *c, int recv, TyKind t);
 int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out);
 /* The Array kind an empty `[]` seed of reduce/inject call id takes from its block's pushes

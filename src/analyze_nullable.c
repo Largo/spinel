@@ -3756,8 +3756,12 @@ static int pow_exp_marks(Compiler *c, int id, int exp) {
   comp_set_pow_signed(c, id, 1);
   return 1;
 }
-/* Does the operator write `id` hold an Integer to raise: its holder's slot? */
+/* Does the operator write `id` hold an Integer to raise: its holder's slot, or the element of an `a[k] **= e`? */
 static int pow_write_base_int(Compiler *c, int id) {
+  if (nt_kind(c->nt, id) == NK_IndexOperatorWriteNode) {
+    TyKind rt = nt_ref(c->nt, id, "receiver") >= 0 ? infer_type(c, nt_ref(c->nt, id, "receiver")) : TY_UNKNOWN;
+    return ty_is_array(rt) ? ty_array_elem(rt) == TY_INT : ty_is_hash(rt) && ty_hash_val(rt) == TY_INT;
+  }
   HolderRef h;
   return holder_of_node(c, id, &h) && h.r.as_ty == TY_INT;
 }
@@ -3789,7 +3793,8 @@ int mark_int_pow_signed(Compiler *c) {
     }
   }
   const NodeKind writes[] = { NK_LocalVariableOperatorWriteNode, NK_InstanceVariableOperatorWriteNode,
-                              NK_GlobalVariableOperatorWriteNode, NK_ClassVariableOperatorWriteNode };
+                              NK_GlobalVariableOperatorWriteNode, NK_ClassVariableOperatorWriteNode,
+                              NK_IndexOperatorWriteNode };
   for (size_t k = 0; k < sizeof writes / sizeof *writes; k++) {
     for (int id = comp_kind_first(c, writes[k]); id >= 0; id = comp_kind_next(c, id)) {
       if (!is_pow_op(nt_str(nt, id, "binary_operator")) || !pow_write_base_int(c, id)) continue;

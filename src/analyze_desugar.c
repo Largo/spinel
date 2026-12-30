@@ -24869,6 +24869,20 @@ static int ixw_missing_elem(Compiler *c, int id, TyKind rt) {
   return 0;
 }
 
+/* Is id `a[k] <<= v` one whose element is an Array that v may not fit? The push puts v into the element itself, so its
+   Array has to hold v's kind, as `a[k] << v`'s has: read as the calls, the push widens it. (An element in a box: by
+   the kind the stores into a show, else by the class facts) */
+static int ixw_array_push(Compiler *c, int id, TyKind rt, int recv, int val) {
+  const char *op = nt_kind(c->nt, id) == NK_IndexOperatorWriteNode ? nt_str(c->nt, id, "binary_operator") : NULL;
+  if (!op || !sp_streq(op, "<<") || !(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY)) return 0;
+  TyKind et = rt == TY_POLY ? TY_POLY : ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt), vt = infer_type(c, val);
+  if (vt == TY_UNKNOWN) return 0;
+  if (et != TY_POLY) return ty_is_array(et) && et != TY_POLY_ARRAY && vt != ty_array_elem(et);
+  int k = an_elem_array_lacks(c, recv, vt);
+  if (k >= 0) return k;
+  return cls_fact_may_hold_builtin(c, id, CORE_ARRAY);
+}
+
 /* Does a class below k, one over a builtin's [] and []=, answer them with
    its own? The op-write is then the calls, each dispatched on the object's
    class (cplan_sub_over_builtin). */
@@ -24919,7 +24933,8 @@ int desugar_index_op_write_user(Compiler *c) {
        receiver typed as the Struct, or a box that can hold one): written as
        the calls, it stores what the single `[]=` stores, where the op-write
        on a box set an Array's element only and dropped a member's store */
-    int missing = !user && !struct_aset_may_reach(c, id) && ixw_missing_elem(c, id, rt) && !defined_operand(nt, id);
+    int missing = !user && !struct_aset_may_reach(c, id) &&
+                  (ixw_missing_elem(c, id, rt) || ixw_array_push(c, id, rt, recv, val)) && !defined_operand(nt, id);
     if (!user && !missing && !struct_aset_may_reach(c, id)) continue;
     /* a Struct's `[]=` takes one key; a program's `[]` and `[]=` any
        number (`m[y, x] += 1`), each held in its own local */

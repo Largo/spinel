@@ -6187,7 +6187,9 @@ static int arysub_container_evidence(Compiler *c, int id, int recv, int is_push,
    Integer operand by an arithmetic operator is a Float, so a Float Array (or
    a Float-valued Hash) written `acc[i] /= 4` keeps its kind. Taking the
    operand's own type as the stored value's widened the container to a boxed
-   PolyArray, and every read and write of it after that was boxed. */
+   PolyArray, and every read and write of it after that was boxed. An
+   Integer raised to a power that may be negative is stored as `x **= e`
+   stores it: a Rational, or either by the exponent's sign. */
 static TyKind index_op_write_value_type(Compiler *c, int id, int recv, TyKind vt) {
   if (vt != TY_INT) return vt;
   const char *op = nt_str(c->nt, id, "binary_operator");
@@ -6195,8 +6197,11 @@ static TyKind index_op_write_value_type(Compiler *c, int id, int recv, TyKind vt
                sp_streq(op, "/") || sp_streq(op, "%") || sp_streq(op, "**")))
     return vt;
   TyKind rt = infer_type(c, recv);
-  TyKind et = ty_is_array(rt) ? ty_array_elem(rt) : ty_is_hash(rt) ? ty_hash_val(rt) : TY_UNKNOWN;
-  return et == TY_FLOAT ? TY_FLOAT : vt;
+  TyKind et = ty_is_array(rt) ? ty_array_elem(rt) : ty_is_hash(rt) ? ty_hash_val(rt) : rt;
+  if (et == TY_FLOAT) return TY_FLOAT;
+  TyKind pt = sp_streq(op, "**") && (et == TY_INT || et == TY_POLY) ? infer_int_pow_type(c, id, -1, nt_ref(c->nt, id, "value"))
+                                                                    : TY_UNKNOWN;
+  return pt == TY_UNKNOWN ? vt : pt;
 }
 
 /* The type of `node` with each local that narrow_object_arrays narrowed to a
@@ -7572,6 +7577,18 @@ static int value_kind(Compiler *c, int n) {
   k = k == VK_PENDING ? VK_ANY : k;
   if (!last.spent) vk_keep_answer(c, n, k);
   return k;
+}
+/* Is an element of container `recv` an Array that no value of kind t fits? -1 where its stores do not show */
+int an_elem_array_lacks(Compiler *c, int recv, TyKind t) {
+  if (g_infer_optimistic) return 0;
+  int k = value_kind(c, recv), hash = 0;
+  if (k == VK_UNSETTLED) return 0;
+  if (k < 0 || vk_is_set(k) || vk_lvl(k) == 0) return -1;
+  int e = vk_elem(k, NULL);
+  if (e < 0 || vk_is_set(e)) return -1;
+  if (vk_lvl(e) == 0) return (e & VK_BASE_MASK) == VK_EMPTY ? -1 : 0;
+  int in = vk_elem(e, &hash);
+  return !hash && in != VK_EMPTY && in != vk_of_type(t);
 }
 /* How a boxed value `v` stored or pushed into a typed Array widens it
    (boxed_store_widens), *fit the kind it is with BOXED_STORE_KIND: a value
@@ -9532,8 +9549,11 @@ static int iwcu_classify_index_op(Compiler *c, const NodeTable *nt, const IwcuEn
     return 1;
   }
   st->vt = index_op_write_value_type(c, id, recv, iwcu_oa_pinned_val(c, val, st->vt, 0));
-  if (st->vt == TY_POLY && (st->kt == TY_INT || st->kt == TY_POLY))
-    iwcu_resolve_lazy_bx(c, recv, val, 1, &st->bx);
+  if (st->vt == TY_POLY && (st->kt == TY_INT || st->kt == TY_POLY)) {
+    /* (a power's kind is not its operand's: 7 ** -1 is a Rational) */
+    if (sp_streq(nt_str(nt, id, "binary_operator"), "**")) st->bx = (BoxedSt){ BOXED_STORE_ANY, 0, val, 1 };
+    else iwcu_resolve_lazy_bx(c, recv, val, 1, &st->bx);
+  }
   return 1;
 }
 
