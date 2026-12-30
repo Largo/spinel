@@ -20561,8 +20561,12 @@ sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b) {
 
 sp_RbVal sp_poly_arr_set_hash(sp_RbVal v, sp_int idx, sp_RbVal val) {
   v = sp_arr_for_store(v, val);
-  sp_poly_coll_chk(v, "[]=");
-  if (v.tag != SP_TAG_OBJ) return val;
+  /* The arms below are the Arrays' and the general Hash's. Every other
+     receiver takes the store of a key of any class, which answers each of
+     them: a String splices, a Symbol and nil have no []=, an object runs its
+     own. Left here they were a write that never happened: `o.s[0] += "x"`
+     was dropped. */
+  if (v.tag != SP_TAG_OBJ) return sp_poly_set_poly(v, sp_box_int(idx), val);
   sp_poly_hash_check_mutable(v);
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  sp_IntArray_oset((sp_IntArray*)v.v.p, idx,
@@ -20571,19 +20575,16 @@ sp_RbVal sp_poly_arr_set_hash(sp_RbVal v, sp_int idx, sp_RbVal val) {
                                                    sp_poly_elem_f(val)); break;
     case SP_BUILTIN_STR_ARRAY:  sp_StrArray_set_e((sp_StrArray*)v.v.p, idx,
                                                  sp_poly_elem_e(val)); break;
-    case SP_BUILTIN_POLY_ARRAY: {
-      sp_PolyArray *_pa = (sp_PolyArray*)v.v.p;
-      if (_pa && !_pa->frozen) {
-        sp_gc_wb((void*)_pa);
-        while (_pa->len <= idx) sp_PolyArray_push(_pa, sp_box_nil());
-        _pa->data[idx] = val;
-      }
-      break;
-    }
+    /* through the Array's own store, which counts a negative index from the
+       end, raises IndexError below -len and FrozenError on a frozen one. The
+       slot was written here directly: `o.a[-1] += 1` wrote in front of the
+       elements, over the Array's own header. */
+    case SP_BUILTIN_POLY_ARRAY: sp_PolyArray_set((sp_PolyArray*)v.v.p, idx, val); break;
     case SP_BUILTIN_POLY_POLY_HASH: sp_PolyPolyHash_set((sp_PolyPolyHash*)v.v.p, sp_box_int(idx), val); break;
     case SP_BUILTIN_PTR_ARRAY: { sp_PtrArray *_pa = (sp_PtrArray*)v.v.p; sp_PtrArray_set_grow(_pa, idx, sp_PtrArray_elem_unbox(_pa, val)); break; }
-    /* an Integer key into a typed hash: stored, or refused by its variant */
-    default: if (sp_poly_is_hash_kind(v.cls_id)) sp_poly_set_poly(v, sp_box_int(idx), val); break;
+    /* (an Integer key into a typed hash among them: stored, or refused by
+       its variant) */
+    default: return sp_poly_set_poly(v, sp_box_int(idx), val);
   }
   return val;
 }
