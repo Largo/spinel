@@ -9572,10 +9572,57 @@ static inline int sp_sort_str_le(const sp_sort_str_item *a, const sp_sort_str_it
   return la <= lb;
 }
 
-static sp_sort_int_item *sp_sort_int_items(sp_sort_int_item *a, sp_sort_int_item *tmp, sp_int n) {
+/* n Integers in order, by merging: the answer is v or tmp, which holds them.
+   A short run that falls, which an insertion sort is slowest for, is turned
+   round first. (One copy for every caller, at the start of a cache line: the
+   small loops of a sort are up to a quarter slower where they straddle one.) */
+#if defined(__GNUC__)
+# define SP_SORT_FN static SP_NOINLINE __attribute__((aligned(64)))
+#else
+# define SP_SORT_FN static SP_NOINLINE
+#endif
+SP_SORT_FN sp_int *sp_sort_int_words(sp_int *v, sp_int *tmp, sp_int n) {
   for (sp_int lo = 0; lo < n; lo += SP_SORT_RUN) {
     sp_int hi = lo + SP_SORT_RUN < n ? lo + SP_SORT_RUN : n;
-    for (sp_int i = lo + 1; i < hi; i++) {
+    sp_int up = lo + 1;
+    if (hi - lo > 3 && ((v[lo + 1] <= v[lo]) & (v[lo + 2] <= v[lo + 1]) & (v[lo + 3] <= v[lo + 2]))) {   /* it falls: turned round */
+      while (up < hi && v[up] <= v[up - 1]) up++;
+      for (sp_int i = lo, j = up - 1; i < j; i++, j--) { sp_int t = v[i]; v[i] = v[j]; v[j] = t; }
+    }
+    for (sp_int i = up; i < hi; i++) {
+      sp_int key = v[i], j = i - 1;
+      while (j >= lo && v[j] > key) { v[j + 1] = v[j]; j--; }
+      v[j + 1] = key;
+    }
+  }
+  sp_int *src = v, *dst = tmp;
+  for (sp_int width = SP_SORT_RUN; width < n; width *= 2) {
+    for (sp_int lo = 0; lo < n; lo += 2 * width) {
+      sp_int mid = lo + width < n ? lo + width : n;
+      sp_int hi = lo + 2 * width < n ? lo + 2 * width : n;
+      if (mid < hi && src[mid - 1] <= src[mid]) {
+        memcpy(dst + lo, src + lo, (size_t)(hi - lo) * sizeof(sp_int));
+        continue;
+      }
+      sp_int i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) dst[k++] = src[i] <= src[j] ? src[i++] : src[j++];
+      if (i < mid) memcpy(dst + k, src + i, (size_t)(mid - i) * sizeof(sp_int));
+      else if (j < hi) memcpy(dst + k, src + j, (size_t)(hi - j) * sizeof(sp_int));
+    }
+    sp_int *t = src; src = dst; dst = t;
+  }
+  return src;
+}
+
+SP_SORT_FN sp_sort_int_item *sp_sort_int_items(sp_sort_int_item *a, sp_sort_int_item *tmp, sp_int n) {
+  for (sp_int lo = 0; lo < n; lo += SP_SORT_RUN) {
+    sp_int hi = lo + SP_SORT_RUN < n ? lo + SP_SORT_RUN : n;
+    sp_int up = lo + 1;
+    if (hi - lo > 3 && ((a[lo + 1].key < a[lo].key) & (a[lo + 2].key < a[lo + 1].key) & (a[lo + 3].key < a[lo + 2].key))) {   /* (as above) */
+      while (up < hi && a[up].key < a[up - 1].key) up++;   /* (none of them equal) */
+      for (sp_int i = lo, j = up - 1; i < j; i++, j--) { sp_sort_int_item t = a[i]; a[i] = a[j]; a[j] = t; }
+    }
+    for (sp_int i = up; i < hi; i++) {
       sp_sort_int_item key = a[i];
       sp_int j = i - 1;
       while (j >= lo && a[j].key > key.key) { a[j + 1] = a[j]; j--; }
@@ -17114,32 +17161,9 @@ static inline SP_ALWAYS_INLINE int sp_PolyArray_sort_num(sp_PolyArray *a, int fl
       return 0;
     }
   }
-  sp_int *src = v, *dst = tmp;
-  if (sp_sort_mixed(v, n)) { sp_sort_radix(v, n); goto sorted; }
-  for (sp_int lo = 0; lo < n; lo += SP_SORT_RUN) {
-    sp_int hi = lo + SP_SORT_RUN < n ? lo + SP_SORT_RUN : n;
-    for (sp_int i = lo + 1; i < hi; i++) {
-      sp_int key = v[i], j = i - 1;
-      while (j >= lo && v[j] > key) { v[j + 1] = v[j]; j--; }
-      v[j + 1] = key;
-    }
-  }
-  for (sp_int width = SP_SORT_RUN; width < n; width *= 2) {
-    for (sp_int lo = 0; lo < n; lo += 2 * width) {
-      sp_int mid = lo + width < n ? lo + width : n;
-      sp_int hi = lo + 2 * width < n ? lo + 2 * width : n;
-      if (mid < hi && src[mid - 1] <= src[mid]) {
-        memcpy(dst + lo, src + lo, (size_t)(hi - lo) * sizeof(sp_int));
-        continue;
-      }
-      sp_int i = lo, j = mid, k = lo;
-      while (i < mid && j < hi) dst[k++] = src[i] <= src[j] ? src[i++] : src[j++];
-      if (i < mid) memcpy(dst + k, src + i, (size_t)(mid - i) * sizeof(sp_int));
-      else if (j < hi) memcpy(dst + k, src + j, (size_t)(hi - j) * sizeof(sp_int));
-    }
-    sp_int *t = src; src = dst; dst = t;
-  }
-sorted:
+  const sp_int *src = v;
+  if (sp_sort_mixed(v, n)) sp_sort_radix(v, n);
+  else src = sp_sort_int_words(v, tmp, n);
   for (sp_int i = 0; i < n; i++) {
     if (!flt) { data[i].v.i = src[i]; continue; }
     sp_int b = sp_flt_order_bits(src[i]);
