@@ -32033,7 +32033,9 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        rerouting it through to_a would answer an Array instead. (A Hash's each_slice or each_cons with a block has
        none, and the type it can have is the one a `break` in the block gives it.) */
     int walked = how == 2 && nt_ref(nt, id, "block") >= 0 && (sub || (ty_is_hash(rt) && is_each_window(nm)));
-    if (comp_ntype(c, id) != TY_UNKNOWN && !walked) continue;
+    /* (behind a `&.` the call has a boxed type for its nil, and a Hash no arm for one of these either) */
+    int nav = nt_safe_nav(nt, id) && ty_is_hash(rt) && (how == 2 || is_run_grouping(nm));
+    if (comp_ntype(c, id) != TY_UNKNOWN && !walked && !nav) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
