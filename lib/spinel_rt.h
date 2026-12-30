@@ -8287,7 +8287,10 @@ sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a);
 /* The comparison ORDERING uses: sp_poly_cmp with the int-array fallback, plus
    the nil pair. nil defines #<=> and not #<=, so CRuby answers `nil <=> nil`
    with 0 -- [nil, nil].min is nil and .sort is the identity -- while
-   `nil <= nil` stays a NoMethodError on the operator path (#4006). */
+   `nil <= nil` stays a NoMethodError on the operator path (#4006). true and
+   false take Object#<=> the same way, 0 for the value itself, and so does
+   an object whose class has no <=> where no comparison hook answered for
+   it: 0 for an operand that is ==, so equal elements order. */
 sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok);
 /* One sort's state: whether it met a pair it cannot order, and which. Held
    by the call, not in a static: threads sorting at once read each other's

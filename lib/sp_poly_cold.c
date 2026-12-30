@@ -24746,6 +24746,15 @@ sp_RbVal sp_poly_reverse(sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_str_new(sp_str_reverse(sp_poly_recv_s(v, "reverse")));
 }
 sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle"); sp_PolyArray *b = sp_PolyArray_dup(a); sp_PolyArray_shuffle_bang(b); return b; }
+/* A receiver sp_poly_cmp asked no <=> of: true, false and nil, which it knows no order for, and an object of a class
+   without a builtin one where the program installs no comparison hook (the hook answers for every object where it
+   does). A blank slate's class has no <=> to ask. */
+static int sp_order_cmp_unasked(sp_RbVal a) {
+  if (a.tag == SP_TAG_BOOL || a.tag == SP_TAG_NIL) return 1;
+  if (a.tag != SP_TAG_OBJ || !a.v.p || sp_obj_cmp_hook) return 0;
+  if (a.cls_id >= 0) return !(sp_blank_slate_fn && sp_blank_slate_fn(a.cls_id, "<=>"));
+  return sp_poly_kernel_op_recv(a, "<=>");
+}
 sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
@@ -24782,6 +24791,13 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
     sp_bool asked;
     sp_oint o = sp_poly_str_invcmp(a, b, &asked);
     if (asked && !o.nil) { *ok = TRUE; r = o.v; }
+  }
+  /* A receiver no <=> was asked of yet is asked now, as a sort_by key is: the program's where it gives one, else
+     Object's, which is 0 for an operand that is == (the receiver itself included) and nil for any other. So equal
+     elements order ([false, false].max, one object twice in a sort), and true beside false still fails. */
+  if (!*ok && !sp_poly_bsub_ran && sp_order_cmp_unasked(a)) {
+    sp_oint o = sp_sort_key_cmp(a, b);
+    if (!o.nil) { *ok = TRUE; r = o.v; }
   }
   return r;
 }
