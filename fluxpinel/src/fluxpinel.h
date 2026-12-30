@@ -1167,6 +1167,7 @@ static sp_RbVal fx_cext_allocate(FxClass *k);
 static int fx_cext_require(const char *name, int is_path);
 static int fx_cext_require_built(const char *name);
 static void fx_cext_mark(void);
+static void fx_running_mark(void);   /* load.c */
 static sp_RbVal fx_cext_block_step(void *ctx, int argc, sp_RbVal *argv);
 
 /* load.c */

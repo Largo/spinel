@@ -4835,8 +4835,7 @@ static void fx_hook_mark(void) {
     if (p->lock) sp_gc_mark(p->lock);
     sp_mark_rbval(p->c.value);
   }
-  for (int i = 0; i < L.nsources; i++)
-    if (L.sources[i]->lock) sp_gc_mark(L.sources[i]->lock);
+  fx_running_mark();
   for (int i = 0; i < L.nclasses; i++)
     if (!fx_singleton_own(L.classes[i])) fx_class_mark_values(L.classes[i]);
   for (int i = 0; i < L.nbuiltins; i++) fx_class_mark_values(L.builtins[i]);

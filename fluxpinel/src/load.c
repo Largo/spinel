@@ -205,6 +205,7 @@ static char *fx_read_file(const char *path, size_t *len) {
     errno = EISDIR;
     return NULL;
   }
+  setvbuf(fp, NULL, _IONBF, 0);   /* (one read into buf) */
   fseek(fp, 0, SEEK_END);
   long n = ftell(fp);
   fseek(fp, 0, SEEK_SET);
@@ -1520,6 +1521,11 @@ static void fx_running_add(FxSource *s) {
     fx_running = realloc(fx_running, sizeof *fx_running * (size_t)(fx_crunning = fx_crunning ? fx_crunning * 2 : 16));
   fx_running[fx_nrunning++] = s;
 }
+/* The collector keeps their locks (fx_hook_mark). */
+static void fx_running_mark(void) {
+  for (int i = 0; i < fx_nrunning; i++)
+    if (fx_running[i]->lock) sp_gc_mark(fx_running[i]->lock);
+}
 /* (by the source: another thread can start a file after it) */
 static void fx_running_remove(const FxSource *s) {
   for (int i = fx_nrunning - 1; i >= 0; i--)
@@ -1759,8 +1765,11 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   fx_ran_drop(s);
   fx_gem_patch(s->real);
   /* the feature path now names this file: an earlier file that the same
-     path named (a link pointed elsewhere then) is no longer held by it */
-  for (int i = 0; i < L.nsources; i++) {
+     path named (a link pointed elsewhere then) is no longer held by it.
+     There is none while each path is the real one. */
+  static int linked;
+  if (s->path != s->real && strcmp(s->path, s->real)) linked = 1;
+  for (int i = 0; linked && i < L.nsources; i++) {
     FxSource *o = L.sources[i];
     if (o != s && o->loaded == 2 && o->file && !strcmp(o->path, s->path) && strcmp(o->real, s->real)) o->loaded = 0;
   }
