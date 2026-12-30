@@ -25,6 +25,7 @@
 #define sp_sym_intern_n sp_poly_cold_sym_intern_n
 #include "spinel_rt.h"
 #include "sp_kernel_private.h"
+#include "sp_hash_scan.h"
 
 /* Object conversion probing helpers (used exclusively within sp_poly_cold.c). */
 typedef struct { sp_RbVal obj; int which; int had; sp_RbVal ans; } sp_obj_conv_probe;
@@ -11720,6 +11721,7 @@ static sp_int sp_hash_merge_probe(sp_PolyPolyHash *h, sp_int hash, sp_RbVal key)
   return -1;
 }
 
+static inline void sp_pph_append_wb(sp_PolyPolyHash *h);   /* (below, beside sp_PolyPolyHash_scan) */
 /* Insert a miss, or give the caller the original entry for a conflict.
    Both inlined blocks and held Procs use the same validated probe. */
 int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old) {
@@ -11758,7 +11760,7 @@ int sp_hash_merge_entry(sp_PolyPolyHash *rh, sp_RbVal k, sp_RbVal v, sp_hash_mat
         continue;
       }
     }
-    sp_gc_wb(rh);
+    sp_pph_append_wb(rh);
     rh->keys[idx] = k;
     rh->vals[idx] = v;
     sp_pph_hs(rh)[idx] = hs;
@@ -19966,7 +19968,43 @@ void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void *, sp_s
 
 void sp_StrPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
-void sp_StrPolyHash_scan(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]){sp_mark_string(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
+void sp_StrPolyHash_scan(void *p) {
+  const sp_StrPolyHash *h = (const sp_StrPolyHash *)p;
+  const char *const *keys = h->keys;
+  const sp_RbVal *vals = h->vals;
+  sp_int cap = h->cap, i = 0;
+  if (cap >= SP_HSCAN_MIN_CAP) {
+    for (sp_int n = cap - SP_HSCAN_AHEAD; i < n; i++) {
+      if (keys[i + SP_HSCAN_AHEAD]) {
+        sp_hscan_ahead_key(keys[i + SP_HSCAN_AHEAD]);
+        sp_hscan_ahead_rbval(vals[i + SP_HSCAN_AHEAD]);
+      }
+      if (keys[i]) { sp_mark_string(keys[i]); sp_mark_rbval(vals[i]); }
+    }
+  }
+  for (; i < cap; i++)
+    if (keys[i]) { sp_mark_string(keys[i]); sp_mark_rbval(vals[i]); }
+  sp_mark_rbval(h->default_v);
+  if (h->dproc_self) sp_gc_mark(h->dproc_self);
+}
+#ifdef SP_GC_TAIL
+/* What a minor collection marks of a Hash that only had entries added since
+   the last one: those at the live places from `from` on (the tail list,
+   lib/sp_gc.c). The key's slot, which its value is read by, is found by the
+   pointer that the order holds, so the probe compares no bytes. */
+static void sp_StrPolyHash_scan_tail(void *p, sp_int from) {
+  sp_StrPolyHash *h = (sp_StrPolyHash *)p;
+  sp_int olen = SP_HOLEN(h);
+  for (sp_int i = SP_HNEXT(h, from); i < olen; i = SP_HNEXT(h, i + 1)) {
+    const char *k = h->order[i];
+    sp_mark_string(k);
+    sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
+    while (h->keys[idx] && h->keys[idx] != k) idx = (idx + 1) & h->mask;
+    if (h->keys[idx]) sp_mark_rbval(h->vals[idx]);
+  }
+}
+#define SP_STRPOLY_APPEND_WB(h) sp_gc_wb_append((h), SP_HOLEN(h), sp_StrPolyHash_scan_tail)
+#endif
 
 void sp_SymPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
@@ -20000,10 +20038,42 @@ void sp_PolyPolyHash_scan(void *p) {
   const sp_PolyPolyHash *h = (const sp_PolyPolyHash *)p;
   const sp_RbVal *keys = h->keys, *vals = h->vals;
   const sp_bool *occ = sp_pph_occ(h);
-  for (sp_int i = 0, n = h->cap; i < n; i++)
+  sp_int cap = h->cap, i = 0;
+  if (cap >= SP_HSCAN_MIN_CAP) {
+    for (sp_int n = cap - SP_HSCAN_AHEAD; i < n; i++) {
+      if (occ[i + SP_HSCAN_AHEAD]) {
+        sp_hscan_ahead_rbval(keys[i + SP_HSCAN_AHEAD]);
+        sp_hscan_ahead_rbval(vals[i + SP_HSCAN_AHEAD]);
+      }
+      if (occ[i]) { sp_mark_rbval(keys[i]); sp_mark_rbval(vals[i]); }
+    }
+  }
+  for (; i < cap; i++)
     if (occ[i]) { sp_mark_rbval(keys[i]); sp_mark_rbval(vals[i]); }
   sp_mark_rbval(h->default_v);
   if (h->dproc_self) sp_gc_mark(h->dproc_self);
+}
+#ifdef SP_GC_TAIL
+/* The same for the general Hash (sp_StrPolyHash_scan_tail). Its order holds
+   slots; one that the interpreter cleared before it closes the table up
+   holds nothing to mark. */
+static void sp_PolyPolyHash_scan_tail(void *p, sp_int from) {
+  sp_PolyPolyHash *h = (sp_PolyPolyHash *)p;
+  sp_int olen = SP_HOLEN(h);
+  for (sp_int i = SP_HNEXT(h, from); i < olen; i = SP_HNEXT(h, i + 1)) {
+    sp_int idx = h->order[i];
+    if (sp_pph_occ(h)[idx]) { sp_mark_rbval(h->keys[idx]); sp_mark_rbval(h->vals[idx]); }
+  }
+}
+#endif
+/* The barrier of the general Hash's new entry, about to take the last place
+   of the order */
+static inline void sp_pph_append_wb(sp_PolyPolyHash *h) {
+#ifdef SP_GC_TAIL
+  sp_gc_wb_append(h, SP_HOLEN(h), sp_PolyPolyHash_scan_tail);
+#else
+  sp_gc_wb(h);
+#endif
 }
 
 /* The pair goes in under a key that the table does not hold; idx is the free
@@ -20014,7 +20084,7 @@ static inline void sp_pph_put_new(sp_PolyPolyHash *h, sp_int idx, sp_int hs, sp_
     sp_PolyPolyHash_grow(h);
     idx = sp_pph_free_slot(h, hs);
   }
-  sp_gc_wb(h);
+  sp_pph_append_wb(h);
   h->keys[idx] = k;
   h->vals[idx] = v;
   sp_pph_hs(h)[idx] = hs;
@@ -26367,8 +26437,19 @@ void sp_StrPolyHash_grow(sp_StrPolyHash *h) {
   sp_pl_free(ok);
   sp_gc_payload_resize(h, (size_t)oc * SP_STRPOLYHASH_SLOT, (size_t)nc * SP_STRPOLYHASH_SLOT);
 }
+/* The barrier: a new entry takes the append barrier (the tail list,
+   lib/sp_gc.c), a new value under a key that is there the whole Hash's.
+   Without the list the Hash is recorded before anything is stored. */
+#ifdef SP_GC_TAIL
+#define SP_STRPOLY_SET_WB(h) ((void)0)
+#define SP_STRPOLY_OVER_WB(h) sp_gc_wb((void *)(h))
+#else
+#define SP_STRPOLY_SET_WB(h) sp_gc_wb((void *)(h))
+#define SP_STRPOLY_OVER_WB(h) ((void)0)
+#define SP_STRPOLY_APPEND_WB(h) ((void)0)
+#endif
 void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
-  sp_gc_wb((void *)h);
+  SP_STRPOLY_SET_WB(h);
   if (!k) {
     sp_raise_cls("TypeError", "no implicit conversion of nil into String");
     return;
@@ -26381,6 +26462,7 @@ void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
     idx = (sp_int)(hv & h->mask);
     while (h->keys[idx]) {
       if (sp_str_probe_eq(h->keys[idx], k)) {
+        SP_STRPOLY_OVER_WB(h);
         h->vals[idx] = v;
         return;
       }
@@ -26393,7 +26475,7 @@ void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
     SP_GC_ROOT_RBVAL(v);
     k = sp_hash_key_from_str(k);
     /* Allocating the frozen copy can collect and clear the remembered set. */
-    sp_gc_wb((void *)h);
+    SP_STRPOLY_SET_WB(h);
     /* a mutation that raced the copy moved its hash off the probed
        bucket: probe again with the copy's own hash. The probe above
        compared the pre-copy bytes, so a copy under the same hash
@@ -26402,6 +26484,7 @@ void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
     idx = (sp_int)(hv & h->mask);
     while (h->keys[idx]) {
       if (sp_str_probe_eq(h->keys[idx], k)) {
+        SP_STRPOLY_OVER_WB(h);
         h->vals[idx] = v;
         return;
       }
@@ -26409,6 +26492,7 @@ void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
     }
     break;
   }
+  SP_STRPOLY_APPEND_WB(h);
   h->keys[idx] = k;
   h->vals[idx] = v;
   SP_HORD_APPEND(h, idx, k);

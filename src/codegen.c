@@ -15486,9 +15486,12 @@ static void emit_arysub_alloc(Compiler *c, ClassInfo *ci, Buf *b) {
   if (hash) {
     /* a Hash's copy keeps its default and default proc; its frozen state is
        the object's header bit, the instance being its Hash */
-    buf_puts(b, "  d->ary.default_v = o->ary.default_v;\n");
     /* an Integer-valued Hash's default is nil or not apart from its word */
     TyKind hk = comp_ary_kind(c, cid);
+    /* (d can be old by now, and its last entry's barrier covers that entry
+       alone) */
+    if (hk != TY_STR_INT_HASH && hk != TY_INT_INT_HASH) buf_puts(b, "  sp_gc_wb((void *)d);\n");
+    buf_puts(b, "  d->ary.default_v = o->ary.default_v;\n");
     if (hk == TY_STR_INT_HASH || hk == TY_INT_INT_HASH)
       buf_puts(b, "  d->ary.default_nil = o->ary.default_nil;\n");
     if (ty_hash_val(comp_ary_kind(c, cid)) == TY_POLY)
