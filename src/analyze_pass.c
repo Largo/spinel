@@ -18552,11 +18552,16 @@ static int masgn_elem_leaf(Compiler *c, int leaf, int pinned, int apply, SrcWalk
    its element of each value a method on the right side answers, or the
    value for the first target where it is taken whole (src_method_values,
    masgn_elem_leaf). Nonzero where it cannot be. */
+enum { PAT_WHOLE = -2, PAT_ELEM = -1 };
+static int pattern_target_subject(Compiler *c, int t, int *at);
 static int masgn_target_walk(Compiler *c, int t, AttrArgWalk *aw) {
-  int rhs = -1, at = -1, mwn = -1;
+  int rhs = -1, at = -1, mwn = -1, pat = -1;
   int tv = masgn_target_value(c, t, &rhs, &at, &mwn);
   if (tv >= 0) return slot_value_walk(c, comp_scope_of(c, t), tv, aw);
   if (tv == MTV_NIL) return 0;
+  /* (a pattern's target that takes the subject whole, `case a in x`) */
+  int subj = pattern_target_subject(c, t, &pat);
+  if (subj >= 0 && pat == PAT_WHOLE) return slot_value_walk(c, comp_scope_of(c, t), subj, aw);
   int mi = tv == MTV_ELEM ? backprop_call_target(c, rhs) : -1;
   if (mi < 0) return 1;
   MasgnElemWalk mw = { aw, at, mwn };
@@ -21585,7 +21590,6 @@ static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind
 /* The value whose arrays a pattern binds its target t to (`case v in [x, *]`, `in {k: x}`, `in x`, `in P => x`, and
    the same of `v => pattern`): *at is PAT_WHOLE where t takes the subject itself, PAT_ELEM where it takes some element
    or a value of its Hash, else the element's index. -1 for a target further in, or past a constant's deconstruct. */
-enum { PAT_WHOLE = -2, PAT_ELEM = -1 };
 static int pattern_target_subject(Compiler *c, int t, int *at) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
