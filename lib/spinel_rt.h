@@ -1595,7 +1595,6 @@ static SP_O0_INLINE const char *sp_re_source_str(void *pat) {
 sp_int sp_re_options(void *pat);
 sp_bool sp_re_fixed_encoding_p(void *pat);
 int sp_re_encoding_kind(void *pat);
-uint32_t sp_re_union_flag(void *pat);
 uint32_t sp_re_union_str_flag(const char *s);
 uint32_t sp_re_interp_flag(const char *s);
 uint32_t sp_re_name_flags(uint32_t name);

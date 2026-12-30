@@ -29,6 +29,9 @@
 #define SP_RE_F_ENC_SJIS      128
 #define SP_RE_F_ENC_BINARY    256  /* BINARY with no //n: a union over a BINARY operand */
 #define SP_RE_F_ENC_NAME      16   /* the bit from which on the number of a String's encoding past the two is */
+/* while Regexp.union joins its operands, past what a Regexp keeps (re_compile takes both off): */
+#define SP_RE_F_UNION_ENC     24   /* the bit from which on the encoding is that an operand fixed, 7 bits */
+#define SP_RE_F_UNION_ASCII   (1u << 31)   /* an operand goes with any encoding that has ASCII */
 
 /* ---- regexp engine ABI (implemented in build/regexp/) ---- */
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
@@ -326,8 +329,7 @@ const char *sp_re_to_s_str(void *pat);
 sp_int sp_re_options(void *pat);
 sp_bool sp_re_fixed_encoding_p(void *pat);
 int sp_re_encoding_kind(void *pat);
-uint32_t sp_re_union_flag(void *pat);   /* the flags a BINARY operand gives Regexp.union */
-uint32_t sp_re_union_str_flag(const char *s);   /* ...and a String in an encoding past UTF-8 with a high byte */
+uint32_t sp_re_union_str_flag(const char *s);   /* the flags a String in an encoding past UTF-8 with a high byte gives */
 uint32_t sp_re_interp_flag(const char *s);
 uint32_t sp_re_name_flags(uint32_t name);
 unsigned sp_re_enc_name(const void *pat);

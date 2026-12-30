@@ -353,6 +353,9 @@ typedef struct mrb_regexp_pattern {
                                      a BINARY String's pattern or a union over
                                      a BINARY operand */
 
+#define RE_FLAGS_OF_REGEXP    0xffffffu /* internal (spinel): the flags word a
+                                     union is joined in has more past these */
+
 /* Note: Ruby's /m flag means BOTH multiline anchors AND dotall.
    Ruby's /i flag is ignorecase.  Ruby's /x flag is extended. */
 

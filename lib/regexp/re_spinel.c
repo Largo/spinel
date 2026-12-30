@@ -364,6 +364,7 @@ static mrb_regexp_pattern *re_obj_new(sp_re_record *r) {
 char *(*re_text_image)(const char *src, int64_t len, unsigned name, int64_t *out_len);
 
 mrb_regexp_pattern *re_compile(const char *pattern, mrb_int len, uint32_t flags) {
+  flags &= RE_FLAGS_OF_REGEXP;
   for (mrb_int i = 0; i < len; i++) {
     if ((unsigned char)pattern[i] >= 0x80) {
       flags |= RE_FLAG_FIXEDENCODING;
@@ -653,12 +654,6 @@ int sp_re_encoding_kind(void *vpat) {
 unsigned sp_re_enc_name(const void *vpat) {
   sp_re_record *r = re_rec(vpat);
   return r ? r->pat.flags >> RE_FLAG_ENC_NAME : 0;
-}
-/* The flags a Regexp.union takes from one Regexp operand: a BINARY one makes
-   the union BINARY and fixed, with no //n of its own (options 16), as CRuby's
-   rb_reg_s_union answers. */
-uint32_t sp_re_union_flag(void *vpat) {
-  return sp_re_encoding_kind(vpat) == 2 ? (RE_FLAG_ENC_BINARY | RE_FLAG_FIXEDENCODING | sp_re_enc_name(vpat) << RE_FLAG_ENC_NAME) : 0;
 }
 /* Regexp#== / #eql? is source, mix options, fixed_encoding? and encoding:
    /ab/ and /ab/i differ (#3631); /a/ == /a/n is true, /a/ == /a/u is false.

@@ -2196,6 +2196,58 @@ int sp_re_exec_named(const mrb_regexp_pattern *pat, const char *str, int64_t len
   }
   return n;
 }
+/* The encodings an operand of Regexp.union fixes, in the bits from SP_RE_F_UNION_ENC on: a String's own (its tag) is
+   from SP_RE_UE_NAMED on */
+enum { SP_RE_UE_ANY, SP_RE_UE_UTF8, SP_RE_UE_ASCII, SP_RE_UE_BINARY, SP_RE_UE_EUCJP, SP_RE_UE_SJIS, SP_RE_UE_NAMED };
+static const char *sp_re_ue_name(unsigned ue) {
+  static const char *const names[] = { "", "UTF-8", "US-ASCII", "ASCII-8BIT", "EUC-JP", "Windows-31J" };
+  return ue < SP_RE_UE_NAMED ? names[ue] : sp_encoding_mode_name(SP_STR_FOREIGN + (int)(ue - SP_RE_UE_NAMED));
+}
+static unsigned sp_re_ue_of_tag(unsigned tag) {
+  unsigned ue = SP_RE_UE_NAMED + tag - 1;
+  const char *n = sp_re_ue_name(ue);
+  return !strcmp(n, "EUC-JP") ? SP_RE_UE_EUCJP : !strcmp(n, "Windows-31J") ? SP_RE_UE_SJIS : ue;
+}
+static int sp_re_ue_wide(unsigned ue) {
+  return ue >= SP_RE_UE_NAMED && !sp_enc_ops_p->ascii_compat(ue - SP_RE_UE_NAMED + 1);
+}
+/* One operand's encoding `ue` and the flags `add` it gives go into the union's. As CRuby's rb_reg_s_union, two
+   operands that fix an encoding have to fix the same, and one in UTF-16 goes with no ASCII. */
+static void sp_re_union_add(uint32_t *flags, unsigned ue, uint32_t add) {
+  unsigned had = *flags >> SP_RE_F_UNION_ENC & 127;
+  if (ue == SP_RE_UE_ANY) *flags |= SP_RE_F_UNION_ASCII;
+  unsigned wide = sp_re_ue_wide(ue) ? ue : sp_re_ue_wide(had) ? had : 0;
+  if (wide && (*flags & SP_RE_F_UNION_ASCII))
+    sp_raise_cls("ArgumentError", sp_sprintf("ASCII incompatible encoding: %s", sp_re_ue_name(wide)));
+  if (ue && had && ue != had) {
+    const char *first = sp_re_ue_name(wide ? wide : had), *second = sp_re_ue_name(wide == ue ? had : ue);
+    sp_raise_cls("ArgumentError", sp_sprintf("incompatible encodings: %s and %s", first, second));
+  }
+  *flags |= ue << SP_RE_F_UNION_ENC | add;
+  /* (an encoding a String and a //e or //s Regexp have in common goes by its name) */
+  if (*flags >> SP_RE_F_ENC_NAME & 255) *flags &= ~(uint32_t)(SP_RE_F_ENC_EUCJP | SP_RE_F_ENC_SJIS);
+}
+static void sp_re_union_str(const char *s, uint32_t *flags) {
+  int mode = sp_str_encoding_mode_of(s);
+  unsigned ue = mode >= SP_STR_FOREIGN ? sp_re_ue_of_tag((unsigned)(mode - SP_STR_FOREIGN) + 1)
+              : mode == SP_STR_BINARY ? SP_RE_UE_BINARY : mode == SP_STR_US_ASCII ? SP_RE_UE_ASCII : SP_RE_UE_UTF8;
+  if (!sp_re_ue_wide(ue) && sp_str_ascii_only(s)) sp_re_union_add(flags, SP_RE_UE_ANY, 0);
+  else sp_re_union_add(flags, ue, sp_re_str_enc_flag(s));
+}
+static void sp_re_union_re(void *vpat, uint32_t *flags) {
+  if (!sp_re_fixed_encoding_p(vpat)) { sp_re_union_add(flags, SP_RE_UE_ANY, 0); return; }
+  int k = sp_re_encoding_kind(vpat);
+  unsigned name = sp_re_enc_name(vpat);
+  unsigned ue = name ? sp_re_ue_of_tag(name) : k == 4 ? SP_RE_UE_SJIS : k == 3 ? SP_RE_UE_EUCJP : k == 2 ? SP_RE_UE_BINARY : SP_RE_UE_UTF8;
+  /* a source in ASCII does not give the union its encoding (UTF-8 is what re_compile gives any other source) */
+  uint32_t add = 0;
+  const char *src = sp_re_source(vpat);
+  size_t len = sp_re_source_len(vpat), high = 0;
+  while (high < len && !(src[high] & 0x80)) high++;
+  if (k > 1 && (high < len || sp_re_escapes(src, len, 1)))
+    add = SP_RE_F_FIXEDENCODING | (k == 4 ? SP_RE_F_ENC_SJIS : k == 3 ? SP_RE_F_ENC_EUCJP : SP_RE_F_ENC_BINARY) | name << SP_RE_F_ENC_NAME;
+  sp_re_union_add(flags, ue, add);
+}
 /* Regexp.union over a runtime array (elements known only at run time, e.g. an
    Array held in a variable). Each element joins by alternation: a String is
    regexp-escaped, a Regexp contributes its #to_s form `(?on-off:src)`, with a
@@ -2216,12 +2268,12 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
     sp_RbVal v = sp_PolyArray_get(a, i);
     if (sp_rbval_is_string(v)) {
       const char *s = sp_rbval_string_bytes(v);
-      flags |= sp_re_str_enc_flag(s);
+      sp_re_union_str(s, &flags);
       if (i > 0) sp_fd_append_len(b, "|", 1);
       if (s) sp_re_append_escaped_bytes(b, s, sp_str_byte_len(s));
     }
     else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) {
-      flags |= sp_re_union_flag(v.v.p);
+      sp_re_union_re(v.v.p, &flags);
       if (i > 0) sp_fd_append_len(b, "|", 1);
       sp_re_append_to_s(b, v.v.p, false);
     }
@@ -2410,11 +2462,11 @@ const char *sp_re_to_s_str(void *vpat) { return sp_re_to_s_form(vpat, true); }
 /* One operand of a fixed-argument Regexp.union, as the emitter builds it: the
    text it joins by, with the flags it gives the union added to *flags */
 const char *sp_re_union_part(void *pat, uint32_t *flags) {
-  *flags |= sp_re_union_flag(pat);
+  sp_re_union_re(pat, flags);
   return sp_re_to_s_form(pat, false);
 }
 const char *sp_re_union_part_str(const char *s, uint32_t *flags) {
-  *flags |= sp_re_str_enc_flag(s);
+  sp_re_union_str(s, flags);
   return sp_re_escape(s);
 }
 
