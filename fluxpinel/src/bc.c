@@ -1029,7 +1029,7 @@ static FxCode *fx_bc_make(FxFrame *f, const pm_node_t *n, int kind) {
 static SP_NOINLINE sp_RbVal fx_bc_slow_op(FxFrame *f, const FxInsn *in, sp_RbVal l, sp_RbVal r) {
   if (PM_NODE_TYPE_P(in->n, PM_CALL_NODE))
     return fx_call_lean(f, (const pm_call_node_t *)in->n, &fx_side(in->n)->call, 2, l, r);
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   if (in->op == BC_AREF) {
     sp_RbVal v;
     SP_GC_ROOT_RBVAL(l);
@@ -1044,7 +1044,7 @@ static SP_NOINLINE void fx_bc_slow_aset(FxFrame *f, const FxInsn *in, sp_RbVal l
   SP_GC_ROOT_RBVAL(s[0]);
   SP_GC_ROOT_RBVAL(s[1]);
   SP_GC_ROOT_RBVAL(s[2]);
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   sp_RbVal out;
   if (!(fx_tp_on & (FX_TP_C_CALL | FX_TP_C_RETURN)) && fx_fast_call(l, fx_ops.aset, 2, s + 1, &out)) return;
   if (PM_NODE_TYPE_P(in->n, PM_CALL_NODE)) {
@@ -1109,7 +1109,7 @@ static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_
   for (int i = argc; i < total; i++) slots[i] = sp_box_nil();
   SP_GC_ROOT_FRAME(*hdr);
   FxFrame f __attribute__((cleanup(fx_frame_exit)));
-  fx_frame_init(&f, slots, &def->locals, self, m->lexical ? m->lexical : m->owner);
+  fx_frame_init(&f, slots, &def->locals, self, m->lexical ? m->lexical : m->owner, sp_gc_nroots - 1);
   _sp_gc_root_push((void **)&f.env);
   f.nest = m->nest;
   f.method = m;
@@ -1152,7 +1152,7 @@ static sp_RbVal fx_bc_call(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *s
   const pm_call_node_t *c = (const pm_call_node_t *)n;
   FxCallCache *cc = &fx_side(n)->call;
   L.kwhash = NULL;
-  f->fs->tr[f->depth].at = n;
+  f->at = n;
   if (!c->receiver) s[0] = sp_box_nil();
   const sp_RbVal self = c->receiver ? s[0] : f->self;
   if (SP_LIKELY(cc->gen == fx_lookup_gen && cc->m && !cc->on_class && fx_is_fx_object(self) && cc->cls_id == self.cls_id &&
@@ -1196,12 +1196,12 @@ static SP_NOINLINE sp_RbVal fx_bc_call_block(FxFrame *f, const pm_call_node_t *c
   FxBlock lit;
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
-  const uint64_t outer = f->fs->tr[f->depth].call;
+  const uint64_t outer = f->call;
   const FxBlock *blk = bv ? fx_block_of(f, c->block, *bv, &lit, bv) : fx_make_block(f, c->block, &lit, &holder);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   L.kwhash = kw;
   fx_flagged_kw = NULL;
-  f->fs->tr[f->depth].at = (const pm_node_t *)c;
+  f->at = (const pm_node_t *)c;
   sp_RbVal v;
   const int core = c->receiver && blk && !kw && !fx_tp_on && !L.nusing;
   if (!core || !fx_kept_call(s[0], sym, argc, s + 1, blk, 1, &v))
@@ -1300,7 +1300,7 @@ static SP_NOINLINE sp_RbVal fx_bc_strcat(const pm_node_t *n, const sp_RbVal *s) 
 /* A call with a splat, `...` or a `**h`: the receiver is at s, then the values of the arguments and that of `&expr`. */
 static sp_RbVal fx_bc_call_gather(FxFrame *f, const FxInsn *in, sp_RbVal *s) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   return fx_call_gather(f, c, &fx_side(in->n)->call, c->receiver ? s[0] : sp_box_nil(), s + 1, in->x ? &s[1 + in->c] : NULL);
 }
 
@@ -1385,7 +1385,7 @@ L_DEFIV:
   SET(in->a, v);
   NEXT();
 L_IVSET:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   fx_ivar_set_c(f->self, fx_sym(in->name), R(in->b), &fx_side(in->n)->ivar);
   NEXT();
 #define BIN(x)                                                                    \
@@ -1417,7 +1417,7 @@ L_ASET: {
 L_JMP: in = &k->in[in->j]; GO();
 L_LOOP:
   if (SP_UNLIKELY(fx_poll_due())) {
-    f->fs->tr[f->depth].at = in->n;   /* (an exception from another thread comes here) */
+    f->at = in->n;   /* (an exception from another thread comes here) */
     fx_poll_run();
   }
   RELOAD();
@@ -1450,13 +1450,13 @@ L_CALLB:
   SET(in->a, v);
   NEXT();
 L_YIELD:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   v = fx_bc_yield(f, in->n, in->x, &temps[in->b]);
   RELOAD();
   SET(in->a, v);
   NEXT();
 L_SUPER:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   v = fx_bc_super(f, in->n, in->x, in->c, &temps[in->b]);
   RELOAD();
   SET(in->a, v);
@@ -1471,7 +1471,7 @@ L_REGEXP:
   NEXT();
 L_JNIL: if (R(in->b).tag == SP_TAG_NIL) { in = &k->in[in->j]; GO(); } NEXT();
 L_WHEN: {
-    f->fs->tr[f->depth].at = in->n;
+    f->at = in->n;
     const int hit = fx_when_hit(R(in->b), &R(in->a));
     RELOAD();
     if (hit) { in = &k->in[in->j]; GO(); }
@@ -1480,14 +1480,14 @@ L_WHEN: {
 L_CONSTANT: {
     const FxConstSeen *s = fx_const_slot(in->n);
     if (SP_LIKELY(fx_const_hit(s, in->n, f->nest, f->cref))) { SET(in->a, s->v); NEXT(); }
-    f->fs->tr[f->depth].at = in->n;
+    f->at = in->n;
     v = fx_const_read_name(f, in->n);
     RELOAD();
     SET(in->a, v);
     NEXT();
   }
 L_CPATH:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   v = fx_const_read_path(f, in->n);
   RELOAD();
   SET(in->a, v);
@@ -1497,33 +1497,33 @@ L_ARRAY:
   SET(in->a, v);
   NEXT();
 L_SPREAD:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   fx_bc_spread(R(in->a), R(in->b), in->x);
   RELOAD();
   NEXT();
 L_UNPACK:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   fx_bc_unpack(R(in->b), in->x, &R(in->a));
   RELOAD();
   NEXT();
 L_HASH:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   v = fx_bc_hash(in, k, &temps[in->b]);
   RELOAD();
   SET(in->a, v);
   NEXT();
 L_HADD:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   fx_bc_hash_add(R(in->a), in, R(in->b), R(in->c));
   RELOAD();
   NEXT();
 L_TOS:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   fx_bc_to_s(&R(in->a));
   RELOAD();
   NEXT();
 L_STRCAT:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   v = fx_bc_strcat(in->n, &temps[in->b]);
   RELOAD();
   SET(in->a, v);
@@ -1535,15 +1535,15 @@ L_CALLV:
   NEXT();
 L_EVAL:
   if (SP_UNLIKELY(fx_bc_stat)) fx_bc_kinds[PM_NODE_TYPE(in->n)]++;
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   v = fx_eval(f, in->n);
   RELOAD();
   SET(in->a, v);
   NEXT();
-L_AT: f->fs->tr[f->depth].at = in->n; NEXT();
+L_AT: f->at = in->n; NEXT();
 L_RET: return R(in->b);
 L_LEAVE:
-  f->fs->tr[f->depth].at = in->n;
+  f->at = in->n;
   return fx_jump_with(f, (FxCtl)in->x, R(in->b));
 }
 

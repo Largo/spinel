@@ -269,7 +269,7 @@ static fx_bop_fn fx_bop_find(sp_RbVal recv, const char *name, int argc, sp_RbVal
    wrapper that waits gives the walker lock up, and the other threads run
    their own calls meanwhile. */
 static FxFrameStack *fx_bop_fs(void) {
-  return L.fs ? fx_fs() : NULL;   /* no stack yet while the walker starts */
+  return L.main_fs ? fx_fs() : NULL;   /* no stack yet while the walker starts */
 }
 static void fx_bop_mark(void) {
   FxFrameStack *s = fx_bop_fs();
@@ -782,7 +782,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
   }
   if ((fx_is_string(r) || r.tag == SP_TAG_SYM) &&
       (!strcmp(name, "start_with?") || !strcmp(name, "end_with?"))) {
-    *out = sp_box_bool(sp_poly_str_affix(r, name[0] == 's', argc, argv));
+    *out = fx_re_affix(r, name[0] == 's', argc, argv);
     return 1;
   }
   /* the logic operators of nil, true and false take one value */

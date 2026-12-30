@@ -689,7 +689,7 @@ static const char *fx_exc_full(sp_Exception *e, const char *d, int bottom) {
     first = sp_StrArray_get(bt, 0);
   } else {
     const FxFrameStack *s = fx_fs();
-    const pm_node_t *n = s->depth ? s->tr[s->depth - 1].at : NULL;
+    const pm_node_t *n = fx_at(s, s->depth - 1);
     first = n ? sp_sprintf("%s:%d:in 'full_message'", fx_source_of(n)->path, fx_line(n))
               : sp_sprintf("%s:in 'full_message'", L.path);
   }

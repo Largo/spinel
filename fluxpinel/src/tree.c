@@ -650,7 +650,7 @@ static void fx_defs_rest(void) {
   for (int i = 0; i < L.fstacks_cap; i++) {
     const FxFrameStack *s = L.fstacks[i].fs;
     for (int k = 0; s && k < s->depth; k++) {
-      const FxMethod *m = s->tr[k].method;
+      const FxMethod *m = fx_fs_method(s, k);
       if (m && m->kind == FX_M_DEF) fx_def_used(m->def);
     }
   }
