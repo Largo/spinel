@@ -10908,6 +10908,7 @@ int sym_values_lambda(Compiler *c, int site, const char *name, int sym) {
   nt_node_set_ref(nt, lam, "block", blk);
   nt_pass_flag_set(nt, lam, NT_PF_STP_ARITY);
   if (name) nt_node_set_str(nt, lam, "stp_name", name);
+  else if (nt_kind(nt, sym) == NK_LocalVariableReadNode) nt_node_set_ref(nt, lam, "stp_sym", ast_lvar_read(nt, nt_str(nt, sym, "name")));
   long long line = nt_int(nt, site, "node_line", 0);
   if (line) nt_node_set_int(nt, lam, "node_line", line);
   comp_stamp_scope_from(c, base, site);
@@ -10921,6 +10922,13 @@ int sym_values_lambda(Compiler *c, int site, const char *name, int sym) {
   proc_param_syms_intern(c, lam);
   return lam;
 }
+/* What tells one Proc from another, or prints its name */
+static int proc_identity_name(const char *nm) {
+  static const char *const names[] = { "==", "!=", "eql?", "equal?", "hash", "inspect", "to_s", NULL };
+  for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+
 static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg) {
   NodeTable *nt = (NodeTable *)c->nt;
   char pa[64], rn[64];
@@ -10966,7 +10974,10 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", blk);
   nt_pass_flag_set(nt, id, NT_PF_STP_ARITY);   /* Symbol#to_proc is -2 (#3053) */
-  if (name_arg < 0) nt_node_set_str(nt, id, "stp_name", name);   /* (#inspect's `(&:name)`) */
+  /* (the name, #inspect's `(&:name)` and what the Proc compares by) */
+  if (name_arg < 0) nt_node_set_str(nt, id, "stp_name", name);
+  else if (nt_kind(nt, name_arg) == NK_SymbolNode) nt_node_set_str(nt, id, "stp_name", nt_str(nt, name_arg, "value"));
+  else if (nt_kind(nt, name_arg) == NK_LocalVariableReadNode) nt_node_set_ref(nt, id, "stp_sym", ast_lvar_read(nt, nt_str(nt, name_arg, "name")));
   comp_grow_node_arrays(c);
 }
 
@@ -13095,12 +13106,13 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
        renamed the method of a block the callee kept or was still running */
     /* (A lambda called where it is made, `s.to_proc.call(x)`, runs before
        anything could write s, and stays a call the call desugars read; nor
-       is one defined? asks about, which it never runs.) */
+       is one defined? asks about, which it never runs. One that is compared
+       there takes the local too: its name is read off it.) */
     const int *par = nt_parents_pin(nt);
     int pc = par[id];
     nt_parents_unpin(nt);
     int bound = !(is_toproc && pc >= 0 &&
-                  ((nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "receiver") == id) ||
+                  ((nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "receiver") == id && !proc_identity_name(nt_str(nt, pc, "name"))) ||
                    nt_kind(nt, pc) == NK_DefinedNode));
     char vn[64];
     snprintf(vn, sizeof vn, "__svs_%s", comp_node_tag(c, id));
@@ -13205,6 +13217,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       int blk2 = nt_new_node(nt, "BlockNode");
       nt_node_set_ref(nt, blk2, "parameters", bparams);
       nt_node_set_ref(nt, blk2, "body", blkbody);
+      nt_node_set_ref(nt, blk2, "stp_sym", ast_lvar_read(nt, vn));   /* (what a Proc made of it compares by) */
       nt_node_set_ref(nt, id, "block", blk2);
       comp_grow_node_arrays(c);
     }
@@ -33736,6 +33749,7 @@ static int psb_symbol_proc(Compiler *c, Scope *sc, const char *name, int nv, con
   int pr = nt_new_node(nt, "CallNode");
   nt_node_set_str(nt, pr, "name", "proc");
   nt_node_set_ref(nt, pr, "block", blk);
+  nt_node_set_str(nt, pr, "stp_name", name);
   return pr;
 }
 

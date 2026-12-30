@@ -14515,7 +14515,7 @@ static void emit_proc_create_expr(Compiler *c, const ProcEmitPlan *pl, const cha
   int create = pl->create;
   /* the literal's file and line, which #source_location and #inspect read
      (not a Symbol's to_proc or compiler-synthesized block: no location) */
-  int symbol = proc_literal_is_symbol(nt, create);
+  int symbol = proc_literal_is_symbol(nt, create) || proc_is_symbol_block(nt, create);
   int line = proc_source_line(nt, create, symbol);
   int stamp = line > 0;
   /* (a Symbol's: its name, which #inspect prints as `(&:name)`) */
@@ -14524,7 +14524,13 @@ static void emit_proc_create_expr(Compiler *c, const ProcEmitPlan *pl, const cha
     stp_name = nt_str(nt, create, "stp_name");
     if (!stp_name) stp_name = nt_str(nt, pl->literal, "stp_name");
   }
-  if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
+  /* (one of a Symbol the run picks: the local that holds it) */
+  int stp_blk = nt_kind(nt, create) == NK_CallNode || nt_kind(nt, create) == NK_SuperNode ? nt_ref(nt, create, "block") : -1;
+  int stp_sym = symbol && !stamp && !stp_name ? nt_ref(nt, create, "stp_sym") : -1;
+  if (symbol && !stamp && !stp_name && stp_sym < 0 && stp_blk >= 0) stp_sym = nt_ref(nt, stp_blk, "stp_sym");
+  TyKind stp_ty = stp_sym >= 0 ? comp_ntype(c, stp_sym) : TY_UNKNOWN;
+  if (stp_ty != TY_SYMBOL && stp_ty != TY_POLY) stp_sym = -1;
+  if (stamp || stp_name || stp_sym >= 0) buf_puts(b, "sp_proc_at(");
   /* (a split call's block that reads no self: bound to any receiver, -3) */
   int own_free = pl->receiver.own_proc && !pl->receiver.rself;
   /* (a literal a method of the program's may run on another self, found to use none, ie_runtime_self: it runs
@@ -14600,6 +14606,13 @@ static void emit_proc_create_expr(Compiler *c, const ProcEmitPlan *pl, const cha
     buf_puts(b, ", ");
     emit_str_literal(b, stp_name);
     buf_puts(b, ", (sp_int)-1)");
+  } else if (stp_sym >= 0) {
+    int t = ++g_tmp;
+    if (stp_ty == TY_SYMBOL) buf_puts(b, ", sp_sym_to_s(");
+    else buf_printf(b, ", ({ sp_RbVal _t%d = ", t);
+    emit_expr(c, stp_sym, b);
+    if (stp_ty == TY_SYMBOL) buf_puts(b, "), (sp_int)-1)");
+    else buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)_t%d.v.i) : NULL; }), (sp_int)-1)", t, t);
   }
 }
 

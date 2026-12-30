@@ -75,6 +75,18 @@ extern SP_TLS sp_ProcWide *_sp_proc_poly_wide;                   /* defined in t
 /* The lineage root of a proc: dups/clones of one proc share it, so Proc#== /
    #eql? compare roots (a dup == its original) while distinct literals differ. */
 static inline sp_Proc *sp_proc_root(sp_Proc *p) { return (p && p->origin) ? (sp_Proc *)p->origin : p; }
+/* CRuby keeps the Proc of a Symbol's to_proc, one for each name. Here each call makes its own, with the name in
+   src_file and a line of -1, and the comparisons and the hash take the ones of a name for one. */
+sp_bool sp_proc_same_symbol(sp_Proc *a, sp_Proc *b);
+sp_int sp_proc_hash(sp_Proc *p);
+static inline sp_bool sp_proc_eq(sp_Proc *a, sp_Proc *b) {
+  a = sp_proc_root(a); b = sp_proc_root(b);
+  return a == b || (a && b && a->src_line < 0 && sp_proc_same_symbol(a, b));
+}
+/* equal?, where a dup is another object */
+static inline sp_bool sp_proc_identical(sp_Proc *a, sp_Proc *b) {
+  return a == b || (a && b && a->src_line < 0 && !a->origin && !b->origin && sp_proc_same_symbol(a, b));
+}
 /* The proc whose shape p answers for: p itself, or the end of its shape_of
    chain (a generator's trampoline over a forward over the block given). */
 static inline sp_Proc *sp_proc_shape_root(sp_Proc *p) { while (p && p->shape_of) p = p->shape_of; return p; }
