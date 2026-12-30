@@ -2518,11 +2518,11 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, " sp_int _t%d = (sp_int)sp_str_length(%s);", tn, cs.p);
       /* a beginless Range starts at the beginning, an endless one runs to
          the end of the String */
-      buf_printf(b, " _t%d = _t%d.first == INTPTR_MIN ? 0 : _t%d.first < 0 ? _t%d.first + _t%d : _t%d.first;",
+      buf_printf(b, " _t%d = _t%d.nobeg ? 0 : _t%d.first < 0 ? _t%d.first + _t%d : _t%d.first;",
                  tb, trg, trg, trg, tn, trg);
       buf_printf(b, " _t%d = _t%d.last == INTPTR_MAX ? _t%d - _t%d :"
-                    " (_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - _t%d + (_t%d.excl ? 0 : 1);",
-                 tl, trg, tn, tb, trg, trg, tn, trg, tb, trg);
+                    " _t%d < 0 ? 0 : (_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - _t%d + (_t%d.excl ? 0 : 1);",
+                 tl, trg, tn, tb, tb, trg, trg, tn, trg, tb, trg);
       buf_printf(b, " if (_t%d < 0) _t%d = 0;", tl, tl);
     }
     else {
