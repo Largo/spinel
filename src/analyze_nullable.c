@@ -6288,6 +6288,7 @@ static int wnh_writes_rebuildable(Compiler *c, Scope *sc, const char *ln, TyKind
   }
   return 1;
 }
+static unsigned char *hash_vnil_flag(Compiler *c, TyKind t);
 static void wnh_collect_store_cand(Compiler *c, int id, int is_call, NodeKind sk, WnhSlots *slots) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
@@ -6302,7 +6303,9 @@ static void wnh_collect_store_cand(Compiler *c, int id, int is_call, NodeKind sk
   TyKind kt = ty_hash_key(ht), vt = ty_hash_val(ht);
   int kn = ((ty_is_int_or_float(kt)) && scalar_input_may_be_nil(c, kv)) ||
            (kt == TY_STRING && nil_fact_string_key(c, kv));
-  int vn = vv >= 0 && (ty_is_int_or_float(vt)) && scalar_input_may_be_nil(c, vv);
+  /* (a nil value has a place in an Integer-valued Hash, mark_hash_nil_values, whose kind reached its copies and the
+     slots it was handed to before the nil marks settled) */
+  int vn = vv >= 0 && (ty_is_int_or_float(vt)) && !(kn == 0 && hash_vnil_flag(c, ht)) && scalar_input_may_be_nil(c, vv);
   if (!kn && !vn) return;
   TyKind want = wnh_widened_kind(ht, kn, vn);
   if (want == ht) return;
