@@ -79,7 +79,7 @@ static void fx_prelude_parse(void) {
     for (size_t j = 0; j < body->body.size; j++) {
       if (!PM_NODE_TYPE_P(body->body.nodes[j], PM_DEF_NODE)) continue;
       const pm_def_node_t *d = (const pm_def_node_t *)body->body.nodes[j];
-      FxMethod *m = fx_method_new(FX_M_DEF, fx_sym(d->name), d, 0, L.object);
+      FxMethod *m = fx_method_new(FX_M_DEF, fx_sym(d->name), fx_def_of(d), 0, L.object);
       m->lexical = L.object;
       fx_prelude_add(cls, m, d->receiver != NULL);
       if (!strcmp(cls, "Enumerable")) pm_visit_node(body->body.nodes[j], fx_enum_calls_note, NULL);

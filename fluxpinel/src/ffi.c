@@ -948,7 +948,7 @@ static void fx_native_add(FxClass *k, sp_sym name, FxFfi *b) {
     set->cls = k;
     m = fx_method_new(FX_M_FFI, name, NULL, 0, k);
     m->ffi = set;
-    if (b->ctor) k->native_ctor = set;
+    if (b->ctor) fx_class_more(k)->native_ctor = set;
     fx_define_method(k, m, b->ctor);
   }
   set->overloads = realloc(set->overloads, sizeof *set->overloads * (size_t)(set->noverloads + 1));
@@ -1577,7 +1577,7 @@ static sp_RbVal fx_native_alloc(const FxFfi *set, FxClass *rc) {
 
 static sp_RbVal fx_native_allocate(FxClass *k) {
   for (const FxClass *c = k; c; c = c->super)
-    if (c->native_ctor) return fx_native_alloc((const FxFfi *)c->native_ctor, k);
+    if (c->x->native_ctor) return fx_native_alloc((const FxFfi *)c->x->native_ctor, k);
   fx_gap(sp_sprintf("allocate of the native class %s", k->name));
 }
 

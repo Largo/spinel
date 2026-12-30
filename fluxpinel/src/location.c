@@ -103,7 +103,7 @@ static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_
 static void fx_bt_frames_scan(void *p) {
   const FxBtFrames *f = (const FxBtFrames *)p;
   for (int i = 0; i < f->depth; i++)
-    if (f->tr[i].method) fx_singleton_mark_owner(f->tr[i].method->owner);
+    if (f->tr[i].method) fx_method_mark(f->tr[i].method);
 }
 
 /* The frames of s below top. */

@@ -76,6 +76,7 @@
 #include "marshal.c"
 #include "yaml.c"
 #include "fiber.c"
+#include "tree.c"
 #include "load.c"
 #include "prelude.c"
 #include "ffi.c"
@@ -620,6 +621,10 @@ static void fx_start_steps(void) {
   /* the Arrays that the runtime makes for a known length have no spare room: a big application keeps many */
   sp_polyarr_fit = 1;
   fx_tu_hooks();
+  if (sp_stack_overflow_raise_fn) {
+    fx_overflow_raise = sp_stack_overflow_raise_fn;
+    sp_stack_overflow_raise_fn = fx_parse_cut;
+  }
   fx_bop_init();
   fx_object_init();
   fx_host_init();

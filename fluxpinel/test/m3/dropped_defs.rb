@@ -1,5 +1,5 @@
 # A required file keeps the bodies of its larger defs as text, and the first
-# use of one parses it (fx_defs_drop, src/load.c)
+# use of one parses it (fx_def_drops, src/load.c)
 require_relative "lib_dropped_defs/big"
 
 b = Big::Base.build(1, 9, 8, k: 7, z: 6) { :blk }

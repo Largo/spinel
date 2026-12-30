@@ -137,7 +137,8 @@ mz = MySizedQueue.new(1); mz << 1
   [:div_bigf, DivOnly.new([1.2345678901234567e19, 0])],
   [:div_big, DivOnly.new([2**100, 0])],
 ].each do |name, d|
-  check("sleep #{name}") { sleep(d) }
+  # (the answer is a difference of whole seconds of the clock: 1 when one ended meanwhile)
+  check("sleep #{name}") { sleep(d).then { |s| s == 1 ? 0 : s } }
   check("select #{name}") { IO.select([r], nil, nil, d) }
   check("wait_r #{name}") { r.wait_readable(d) }
   check("wait_w #{name}") { w.wait_writable(d) ? 1 : 0 }

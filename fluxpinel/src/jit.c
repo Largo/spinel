@@ -1198,7 +1198,7 @@ static int ji_defiv(const FxInsn *in) {
   return J.pc + 1;
 }
 
-/* After this M_S0 is the array itself still, and a store of a value on the heap into it is known to the collector. */
+/* After this M_S0 is what it was, and a store of a value on the heap into it is known to the collector. */
 static void j_array_wb(int r) {
   if (!sp_gc_minor_on) return;
   m_ld32(M_S1, r, jh_off);
@@ -1693,8 +1693,9 @@ static int j_default(const pm_node_t *e, const pm_constant_id_list_t *names, uin
    each into its slot, 2 by fx_bind_list, 0 when the call is an error or C has to do it. */
 #define JB_ASK 32   /* the most parameters with a default that the code binds */
 static int j_binds(const FxMethod *m, const JHow *how) {
-  const pm_parameters_node_t *ps = m->def->parameters;
-  const pm_constant_id_list_t *names = &m->def->locals;
+  const pm_def_node_t *d = fx_def_node(m->def);
+  const pm_parameters_node_t *ps = d->parameters;
+  const pm_constant_id_list_t *names = &d->locals;
   if (!m->plain_params) ((FxMethod *)m)->plain_params = fx_plain_params(ps, names) ? 1 : 2;
   if (m->plain_params == 1) return !how->ka && how->argc == (ps ? ps->requireds.size : 0);
   const FxShape *sh = fx_shape_of(ps, names);
@@ -1718,9 +1719,9 @@ static int j_binds(const FxMethod *m, const JHow *how) {
 
 /* The bytecode of the method m when compiled code can call it so, made now when there is none yet, or NULL. */
 static const FxCode *j_code_of(const FxMethod *m, const JHow *how) {
-  const pm_def_node_t *d = m->def;
-  if (!fx_bc_on || (m->r2k && *m->r2k) || !j_binds(m, how)) return NULL;
-  const pm_node_t *body = fx_def_body(d);
+  const pm_def_node_t *d = fx_def_node(m->def);
+  if (!fx_bc_on || m->def->r2k || !j_binds(m, how)) return NULL;
+  const pm_node_t *body = d->body;
   if (!body || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE)) return NULL;
   (void)fx_re_matches(m);
   FxSide *s = fx_side(body);
@@ -1869,7 +1870,10 @@ static const FxMethod *j_super_of(const JRecv *w, const FxMethod *m, const FxEnt
 /* Whether the method of the site is still one that is called in the way of its code: ruby2_keywords, or a new name of $~. */
 static int j_same_way(const JSite *s) {
   const FxMethod *m = s->c.m;
-  return m->kind != FX_M_DEF || (fx_re_matches(m) == s->c.re && !(s->c.target && m->r2k && *m->r2k));
+  if (m->kind != FX_M_DEF) return 1;
+  /* (a def that is its text again would have to be parsed, and nothing may raise here) */
+  if (m->def->tree == FX_DEF_RESTS && m->def->gvar_gen != (fx_gvar_alias_gen & FX_GVAR_GEN_MASK)) return 0;
+  return fx_re_matches(m) == s->c.re && !(s->c.target && m->def->r2k);
 }
 static int js_ok(const JSite *s) {
   const JRecv *w = &s->c.w;
@@ -2336,13 +2340,15 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   const pm_node_t *last = in->x ? c->arguments->arguments.nodes[c->arguments->arguments.size - 1] : NULL;
   const int hash = in->op == BC_CALLB && last && !cc->kwf && PM_NODE_TYPE_P(last, PM_KEYWORD_HASH_NODE);
   const int def = m && m->kind == FX_M_DEF;
+  if (def && fx_def_short(m->def)) return j_generic(in);   /* (a raise from here would leave half of a piece, see j_short) */
   JHow how = { .argc = in->x, .single = w->tag == SP_TAG_CLASS && !made, .hash = (uint8_t)hash, .block = (uint8_t)block };
   FxKwArgs ka;
   if (in->op == BC_CALLB && cc->kwf) {
-    ka = (FxKwArgs){ .lit = (const pm_keyword_hash_node_t *)last, .rec = &fx_side(last)->kw };
+    ka = (FxKwArgs){ .lit = (const pm_keyword_hash_node_t *)last, .rec = fx_kw_rec(last) };
     ka.n = (int)ka.lit->elements.size;
     how.argc = (uint8_t)(in->x - ka.n);
-    ka.map = def && m->def->parameters ? fx_kw_map(&ka, fx_shape_of(m->def->parameters, &m->def->locals)) : NULL;
+    const FxShape *sh = def ? fx_method_shape(m) : NULL;
+    ka.map = sh ? fx_kw_map(&ka, sh) : NULL;
     if (!ka.map) return j_generic(in);
     how.ka = &ka;
   }
@@ -2754,11 +2760,13 @@ static int ji_super(const FxInsn *in) {
   if (!J.first) return J_WAIT;
   const FxEntry *at;
   const FxMethod *up = j_super_of(&w, m, f->entry, f->gen, &at);
+  if (up && up->kind == FX_M_DEF && fx_def_short(up->def)) return j_generic(in);   /* (as in j_call_method) */
   JHow how = { .entry = at, .argc = (uint8_t)argc, .gap = nkw != 0, .single = r.tag == SP_TAG_CLASS, .hash = (uint8_t)hash, .block = 1 };
   FxKwArgs ka;
-  if (nkw && up && up->kind == FX_M_DEF && up->def->parameters) {
+  const FxShape *sh = nkw && up && up->kind == FX_M_DEF ? fx_method_shape(up) : NULL;
+  if (sh) {
     ka = fx_bc_super_kw(f, in->n, nkw, NULL);
-    ka.map = fx_kw_map(&ka, fx_shape_of(up->def->parameters, &up->def->locals));
+    ka.map = fx_kw_map(&ka, sh);
     if (ka.map) how.ka = &ka;
   }
   const FxCode *k = up && up->kind == FX_M_DEF && (!nkw || how.ka) ? j_code_of(up, &how) : NULL;
@@ -3177,7 +3185,7 @@ static void j_block(int pc, int chain) {
 
 /* Whether the stack has the room that a compile takes. An overflow jumps out of the frame that made it, and would leave
    half of a piece, so the interpreter goes on with what little there is. */
-static int j_short(void) { return sp_stack_short((size_t)32 << 10); }
+static int j_short(void) { return sp_stack_short(SP_STACK_MARGIN + ((size_t)32 << 10)); }   /* (at the margin an allocation raises) */
 
 #define JM_ROOM ((size_t)16 << 10)   /* more than one instruction and its rare paths take */
 static int j_room(size_t n) {
@@ -3391,6 +3399,7 @@ typedef struct {
   FxKwArgs ka;
   int argc, gap;
   uint8_t map[FX_KW_MAX];
+  FxKwMap rec;           /* of ka: that of the call can go with its node, and another call can have the same places */
 } JBind;
 
 typedef struct { const void *m, *from; uint32_t next, code, sub, bind; } JEntry;
@@ -3513,7 +3522,7 @@ static void jf_leave(int re) {
 static void jh_bind(FxFrame *f, sp_RbVal *args, const JBind *b) {
   FxKwArgs ka = b->ka;
   ka.v = args + b->argc + b->gap;
-  fx_bind_list(f, f->method->def->parameters, b->argc, args, ka.n ? &ka : NULL, 0, 0, f->block);
+  fx_bind_list(f, fx_def_node(f->method->def)->parameters, b->argc, args, ka.n ? &ka : NULL, 0, 0, f->block);
 }
 static sp_RbVal jh_rest(sp_RbVal *args, int n) { return fx_bc_array(n, args); }
 /* The Hash of the keywords that only **rest takes. */
@@ -3526,7 +3535,7 @@ static sp_RbVal jh_kwrest(sp_RbVal *args, const JBind *b) {
 }
 /* The value of the parameter &b, as fx_bind_list binds it. */
 static sp_RbVal jh_block_param(FxFrame *f) {
-  const pm_parameters_node_t *ps = f->method->def->parameters;
+  const pm_parameters_node_t *ps = fx_def_node(f->method->def)->parameters;
   if (!f->block) return sp_box_nil();
   return fx_block_stays(f, ps, (FxShape *)fx_shape_of(ps, f->names), f->block) ? sp_box_obj(fx_own_block, SP_BUILTIN_PROC) : fx_block_proc(f->block);
 }
@@ -3806,7 +3815,7 @@ static void jf_slot(uint32_t slot) {
    and M_S2, the arguments at m_arg[1] and the block (FxBlock) or 0 in M_FAR, from code whose frame is M_F, and answers
    as a C function. NULL for a frame that is large, which C makes. */
 static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *how) {
-  const pm_def_node_t *def = m->def;
+  const pm_def_node_t *def = fx_def_node(m->def);
   const pm_parameters_node_t *ps = def->parameters;
   const FxShape *sh = ps && m->plain_params != 1 ? fx_shape_of(ps, &def->locals) : NULL;
   const FxEntry *entry = how->entry;
@@ -3832,6 +3841,8 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
       b = jd_alloc(sizeof *b);
       *b = now;
       b->ka.map = b->map;
+      b->rec.of = nkw ? sh->id : 0;
+      b->ka.rec = &b->rec;
     }
     /* the slots: from[i] is the place of the argument that goes to the slot i, and the rest is nil or a constant */
     int8_t from[48];
@@ -4560,14 +4571,18 @@ static void jm_routines(void) {
 
 static int jm_open(void) {
   const size_t code = JM_HOT + JM_COLD;
-  /* near the program, so that code reaches its variables and functions in one step */
+  /* Near the program, so that code reaches its variables and functions in one step, and before it: the heap of malloc
+     begins behind the program, up to 1 GB away, and grows up. A map in its way ends that growth, and the malloc of glibc
+     that meets one can answer NULL with all memory free. A program at a low address has no room before it, and the code
+     goes as far behind it as one step reaches. */
 #ifdef FX_JIT_FAR   /* (a test of the way without that) */
   uintptr_t want = (uintptr_t)1 << 44;
 #else
-  uintptr_t want = ((uintptr_t)&L & ~(uintptr_t)0xfffff) + ((uintptr_t)1 << 28);
+  const uintptr_t at = (uintptr_t)&L & ~(uintptr_t)0xfffff;
+  uintptr_t want = at > (uintptr_t)1 << 30 ? at - ((uintptr_t)1 << 28) : at + ((uintptr_t)3 << 29);
 #endif
   uint8_t *p = MAP_FAILED;
-  for (int i = 0; i < 6; i++, want += (uintptr_t)1 << 27) {
+  for (int i = 0; i < 6; i++, want -= (uintptr_t)1 << 27) {
     p = mmap((void *)want, code + JM_DATA, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) break;
     if ((uintptr_t)p == want) break;
@@ -4600,7 +4615,7 @@ static void fx_jit_look(void) {
   if (fx_fast_dirty) fx_fast_recheck();
   const int off = fx_fast_off & (FX_FAST_INT | FX_FAST_FLT | FX_FAST_SYM | FX_FAST_ARY);
   if (!jm.gen || off != jm.off || fx_array_singletons != jm.single || fx_re_loud != jm.loud) {
-    if (j_short()) sp_stack_too_deep();   /* (before the change, which the next look makes) */
+    if (sp_stack_short((size_t)32 << 10)) sp_stack_too_deep();   /* (before the change, which the next look makes) */
     jm.off = off;
     jm.single = fx_array_singletons;
     jm.loud = fx_re_loud;
