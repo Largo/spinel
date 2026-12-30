@@ -6119,6 +6119,7 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
   if (e->gen == sp_io_codepoint_gen) return 1;
   const char *m = e->meth;
   return m && (strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "each_with_index") == 0 ||
+               strcmp(m, "each_index") == 0 ||
                strncmp(m, "combination(", 12) == 0 ||
                strcmp(m, "permutation") == 0 || strncmp(m, "permutation(", 12) == 0 ||
                strncmp(m, "repeated_combination(", 21) == 0 ||
@@ -6132,6 +6133,7 @@ static int sp_enum_returns_source(sp_Enumerator *e) {
                /* a String's piece walks answer the String */
                strcmp(m, "each_char") == 0 || strcmp(m, "each_line") == 0 ||
                strcmp(m, "each_byte") == 0 || strcmp(m, "each_codepoint") == 0 ||
+               strcmp(m, "each_grapheme_cluster") == 0 ||
                /* each in reverse, by slices and by runs answers the receiver */
                strcmp(m, "reverse_each") == 0 || strncmp(m, "each_slice(", 11) == 0 ||
                strncmp(m, "each_cons(", 10) == 0);

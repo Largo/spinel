@@ -24567,32 +24567,39 @@ static int tail_receiver_matches_slot(Repr value, TyKind slot) {
 
 /* `x.<m>.with_index(off) { }`, its Enumerator made right there by a
    blockless m, whose answer the value form gives (emit_with_index_expr,
-   emit_enum_with_index_expr): the collection of a map, collect, select,
-   filter or reject over any receiver, and the receiver of an each over an
-   Array or an Integer Range, which the value form answers itself, and the
-   substitution of a gsub or gsub! over a String. The
-   statement form walks the same elements and drops that answer, so at a
-   method's tail the method answered nil. A stored
-   Enumerator and the other walks stay with the statement form: the run time
-   labels several of them `each`, or holds a materialized copy as their
-   source, so the value form's answer would not always be CRuby's. */
+   emit_enum_with_index_expr): the collection of a map, select, group_by or
+   take_while over any receiver, the receiver of an each, an each_slice or a
+   reverse_each over a builtin one, and the substitution of a gsub or gsub!
+   over a String. The statement form walks the same elements and drops that
+   answer, so at a method's tail the method answered nil. A stored
+   Enumerator, and one over a program's object, whose walk is that of its
+   Array of members, stay with the statement form. */
 static int with_index_answer_known(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0) return 0;
   const char *m = nt_str(nt, r, "name");
-  /* a blockless gsub or gsub! of a String: the substitution with the
-     block's values (sp_enum_gsub_walk_finish) */
-  if (m && (sp_streq(m, "gsub") || sp_streq(m, "gsub!")) && repr_as_ty(c, r) == TY_ENUMERATOR) {
-    int x = nt_ref(nt, r, "receiver");
-    return x >= 0 && repr_as_ty(c, x) == TY_STRING;
-  }
-  if (nt_ref(nt, r, "arguments") >= 0) return 0;
-  if (ty_iter_shape(m) != TY_ITER_NONE) return 1;
-  if (!m || !is_each_name(m)) return 0;
   int x = nt_ref(nt, r, "receiver");
   TyKind xt = x >= 0 ? repr_as_ty(c, x) : TY_UNKNOWN;
-  return ty_is_array(xt) || xt == TY_RANGE;
+  if (!m) return 0;
+  if (sp_streq(m, "__aseq_step")) return 1;   /* (`1.step(9, 2)`, `(1..9).step(2)` made into a sequence) */
+  if (x < 0) return 0;
+  /* a blockless gsub or gsub! of a String: the substitution with the
+     block's values (sp_enum_gsub_walk_finish) */
+  if (sp_streq(m, "gsub") || sp_streq(m, "gsub!")) return repr_as_ty(c, r) == TY_ENUMERATOR && xt == TY_STRING;
+  if (nt_ref(nt, r, "arguments") < 0 && ty_iter_shape(m) != TY_ITER_NONE) return 1;
+  /* (the members a program's object is walked by: enum_call_hop_obj) */
+  if (nt_kind(nt, x) == NK_CallNode && sp_streq(nt_str(nt, x, "name"), "__enum_to_a")) return 0;
+  if (!ty_is_array(xt) && !ty_is_hash(xt) && xt != TY_RANGE && xt != TY_STRING && xt != TY_INT && xt != TY_FLOAT && xt != TY_POLY)
+    return 0;
+  static const char *const walks[] = {
+    "each", "each_pair", "each_key", "each_value", "each_entry", "each_with_index", "each_index", "reverse_each",
+    "each_slice", "each_cons", "combination", "permutation", "repeated_combination", "repeated_permutation",
+    "each_char", "each_byte", "each_line", "each_codepoint", "each_grapheme_cluster", "times", "upto", "downto", "step",
+    "take_while", "drop_while", "find", "detect", "find_index", "filter_map", "flat_map", "collect_concat", "partition",
+    "group_by", "min_by", "max_by", "minmax_by", "find_all", "sort_by", NULL
+  };
+  return str_in(m, walks);
 }
 
 /* Tail position: the value of this statement is the method's return value. */
