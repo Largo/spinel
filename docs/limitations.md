@@ -32,7 +32,11 @@ instance variable rows below). `define_method` with a non-literal name, in a cla
 method body, and `Class.new` with a non-constant superclass are refused at
 compile time; such a `define_method` in a method that only a computed name or
 a call on an unknown receiver may reach raises `NotImplementedError` if it
-runs, with a warning when the program is compiled. In a `method_added` or
+runs, with a warning when the program is compiled. `to_proc` of a Symbol read
+from a variable or a container raises `NotImplementedError` where the program's
+code does not show that a Symbol can be there (one that `b = a; b << :upcase`
+puts into `a`), and so does a `send` of the name `to_proc` where the program
+only computes that name (`"TO_PROC".downcase`). In a `method_added` or
 `singleton_method_added` hook that a class
 defines, or a singleton method that the same class makes one with `alias`, the
 call compiles, runs its arguments and raises `NotImplementedError` where it

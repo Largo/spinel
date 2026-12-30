@@ -5576,7 +5576,15 @@ SP_COLD const char *sp_nomethod_recv_desc(sp_RbVal v) {
                          sp_nomethod_class_text(v))
        : sp_nomethod_instance_desc(v);
 }
-SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
+/* A Symbol has a to_proc, and the compiler makes its lambda where the source shows that one can reach the call. One that
+   came by a way it does not follow is no NoMethodError, which CRuby never raises for it. */
+static void sp_nomethod_sym_to_proc(const char *m, sp_RbVal v) {
+  if (v.tag != SP_TAG_SYM || strcmp(m, "to_proc") != 0) return;
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("spinel: to_proc of the Symbol %s, which the program's code does not show to reach the call, "
+                          "is not supported (see docs/limitations.md)", sp_poly_inspect(v)));
+}
+SP_COLD static const char *sp_nomethod_msg_of(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);
   /* NoMethodError#args: a helper's call with no argument list of its own staged raises with the empty list, as
      CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
@@ -5591,12 +5599,17 @@ SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
+SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
+  sp_nomethod_sym_to_proc(m, v);
+  return sp_nomethod_msg_of(m, v);
+}
 /* A send's arms are the methods the program's code names, so a builtin whose name only the run makes
    ("METHOD".downcase) has none, though respond_to? answers true for it: the method is there, and no NoMethodError is
    CRuby's answer. A name the code holds has its arm, and its miss is one. */
 static void sp_send_miss_check(sp_sym name, sp_RbVal v, int fcall) {
-  if ((int)name < __atomic_load_n(&sp_dsym_first, __ATOMIC_RELAXED)) return;
   const char *m = sp_sym_name_fn ? sp_sym_name_fn(name) : NULL;
+  if (m) sp_nomethod_sym_to_proc(m, v);
+  if ((int)name < __atomic_load_n(&sp_dsym_first, __ATOMIC_RELAXED)) return;
   if (!m || strlen(m) != sp_str_byte_len(m)) return;
   /* (Kernel's private functions answer a send on anything but a blank slate) */
   if (!sp_poly_responds_builtin_ex(v, m, 0) &&
@@ -5634,7 +5647,8 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
   SP_GC_ROOT(a);
   for (sp_int i = 0; i < n; i++) sp_PolyArray_push(a, args[i]);
   sp_exc_stage_key(sp_box_poly_array(a));
-  return sp_nomethod_msg(m, v);
+  /* (the guard of a to_proc that the program undefines on Symbol asks here, and its NoMethodError is CRuby's) */
+  return sp_nomethod_msg_of(m, v);
 }
 
 /* Computed sends and symbol folds can miss a name containing NUL.
