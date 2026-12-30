@@ -725,6 +725,7 @@ static const char *fx_name_dup(const char *s) {
 static const char *fx_meta_name(const char *s) {
   size_t n = strlen(s) + sizeof "#<Class:>";
   char *m = malloc(n + 1);
+  if (!m) sp_oom_die();
   m[0] = (char)SP_STR_MARKER_STATIC;
   snprintf(m + 1, n, "#<Class:%s>", s);
   return m + 1;

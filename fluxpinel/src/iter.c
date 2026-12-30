@@ -3809,7 +3809,8 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   else if (m->kind == FX_M_DEF) fx_params_text(o, fx_def_node(m->def)->parameters);
   else if (m->kind == FX_M_WRITER) sp_String_append(o, "_");
   sp_String_append(o, ")");
-  if (m && m->kind == FX_M_DEF) sp_String_append(o, sp_sprintf(" %s:%d", fx_source_at(m->def->at)->path, fx_line_at(m->def->at)));
+  if (m && m->kind == FX_M_DEF)
+    sp_String_append(o, sp_sprintf(" %s:%d", fx_source_at(m->def->at)->path, fx_line_at(m->def->at)));
   sp_String_append(o, ">");
   return sp_String_cstr(o);
 }

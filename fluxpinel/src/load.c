@@ -659,7 +659,8 @@ static SP_NOINLINE const pm_def_node_t *fx_def_parse(FxDef *r) {
   pm_def_node_t *d = st && st->body.size == 1 && PM_NODE_TYPE_P(st->body.nodes[0], PM_DEF_NODE)
                        ? (pm_def_node_t *)st->body.nodes[0] : NULL;
   if (!d || p.error_list.size || d->base.location.start != r->at || d->base.location.end != r->at + r->len) {
-    fprintf(stderr, "fluxpinel: internal error: the def at %s:%d has another second parse\n", s->path, fx_line_at(r->at));
+    fprintf(stderr, "fluxpinel: internal error: the def at %s:%d has another second parse\n", s->path,
+            fx_line_at(r->at));
     fflush(stdout);
     _exit(2);
   }

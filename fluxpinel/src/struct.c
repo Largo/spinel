@@ -177,7 +177,8 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
    keyword Hash before initialize. */
 static sp_RbVal fx_data_keywords(const FxClass *rk, int argc, sp_RbVal *argv) {
   if (argc > rk->x->nmembers)
-    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..%d)", argc, rk->x->nmembers));
+    sp_raise_cls("ArgumentError",
+                 sp_sprintf("wrong number of arguments (given %d, expected 0..%d)", argc, rk->x->nmembers));
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   for (int i = 0; i < argc; i++) sp_PolyPolyHash_set(h, sp_box_sym(rk->x->members[i]), argv[i]);
@@ -482,9 +483,11 @@ static int fx_record_key(const FxClass *rk, sp_RbVal key) {
   if (key.tag == SP_TAG_INT) {
     sp_int i = key.v.i, n = rk->x->nmembers;
     if (i < -n)
-      sp_raise_cls("IndexError", sp_sprintf("offset %lld too small for struct(size:%d)", (long long)i, rk->x->nmembers));
+      sp_raise_cls("IndexError",
+                   sp_sprintf("offset %lld too small for struct(size:%d)", (long long)i, rk->x->nmembers));
     if (i >= n)
-      sp_raise_cls("IndexError", sp_sprintf("offset %lld too large for struct(size:%d)", (long long)i, rk->x->nmembers));
+      sp_raise_cls("IndexError",
+                   sp_sprintf("offset %lld too large for struct(size:%d)", (long long)i, rk->x->nmembers));
     return (int)(i < 0 ? i + n : i);
   }
   const char *s = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : fx_is_string(key) ? sp_poly_recv_s(key, "[]")
@@ -565,7 +568,8 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
     if (argv[0].tag == SP_TAG_NIL) {
-      for (int i = 0; i < rk->x->nmembers; i++) sp_PolyPolyHash_set(h, sp_box_sym(rk->x->members[i]), fx_rec_get(r, rk, i));
+      for (int i = 0; i < rk->x->nmembers; i++)
+        sp_PolyPolyHash_set(h, sp_box_sym(rk->x->members[i]), fx_rec_get(r, rk, i));
     } else if (fx_is_array(argv[0])) {
       /* more keys than members answer {} */
       for (sp_int j = 0; sp_poly_length(argv[0]) <= rk->x->nmembers && j < sp_poly_length(argv[0]); j++) {
@@ -675,7 +679,8 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       if (fx_is_range(argv[i])) {
         sp_int beg, end;
         fx_range_span(argv[i], rk->x->nmembers, &beg, &end);
-        for (sp_int j = beg; j < end; j++) sp_PolyArray_push(a, j < rk->x->nmembers ? fx_rec_get(r, rk, (int)j) : sp_box_nil());
+        for (sp_int j = beg; j < end; j++)
+          sp_PolyArray_push(a, j < rk->x->nmembers ? fx_rec_get(r, rk, (int)j) : sp_box_nil());
         continue;
       }
       if (argv[i].tag != SP_TAG_INT)

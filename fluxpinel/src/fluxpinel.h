@@ -287,7 +287,8 @@ typedef struct FxClass {
                                        not a FxObject, and keeps its ivars in sp_bivar */
   uint8_t native_sub;               /* native_subclass: the class may be subclassed in Ruby */
   uint8_t singleton;                /* a singleton class, of an object or of a class */
-  uint8_t pinned;                   /* of an object: something else names the class from C: the object and the class stay */
+  uint8_t pinned;                   /* of an object: something else names the class from C, so the object and the
+                                       class stay */
   uint8_t fast;                     /* of an object: counted in fx_fast_singletons */
   uint8_t under;                    /* a singleton class that is the superclass of another one */
   uint8_t cext;                     /* an instance can wrap a C pointer of an extension (cext.c) */
