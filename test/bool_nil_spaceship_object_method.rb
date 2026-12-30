@@ -38,3 +38,4 @@ p(true.send(:<=>, false))
 # (a class with one of its own keeps it)
 p(1 <=> 2, "b" <=> "a", :a <=> :b, 1 <=> "a", [1, 2] <=> [2, 3])
 p(Object.new <=> 3)
+p [true, false].min, [true, false].max, [false, nil].min

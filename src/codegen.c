@@ -24988,11 +24988,17 @@ static int root_guard_any_op(Compiler *c) {
   for (const char *const *op = guard_cmp_ops(); *op; op++) if (root_guard_marked(c, *op)) return 1;
   return 0;
 }
+/* Does a reopening of a primitive's class `cls` put its method op in the operator table? The == of each
+   (sp_poly_eq_value) and the <=> of the three with none of their own, which an order asks
+   (sp_poly_user_cmp_slow) */
+static int prim_op_in_table(const char *cls, const char *op) {
+  return sp_streq(op, "==") || (sp_streq(op, "<=>") && is_immediate_class_name(cls));
+}
 static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uops,
                                const char *bcase, const char *bself, int str_reopen, int prim) {
   for (int u = 0; uops[u]; u++) {
     if (str_reopen && !sp_streq(uops[u], "<<") && !sp_streq(uops[u], "==")) continue;
-    if (prim && !sp_streq(uops[u], "==")) continue;
+    if (prim && !prim_op_in_table(c->classes[k].name, uops[u])) continue;
     int defcls = -1;
     int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), &defcls);
     if (mi < 0) continue;
@@ -25158,7 +25164,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     int any = 0;
     for (int u = 0; uops[u] && !any; u++) {
       if (str_reopen && !sp_streq(uops[u], "<<") && !sp_streq(uops[u], "==")) continue;
-      if (prim && !sp_streq(uops[u], "==")) continue;
+      if (prim && !prim_op_in_table(c->classes[k].name, uops[u])) continue;
       if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), NULL) >= 0) any = 1;
     }
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
@@ -35044,11 +35050,13 @@ static int class_has_user_binop(Compiler *c, int k) {
   const char *kn = c->classes[k].name;
   if (kn && is_builtin_reopen(kn) && is_string_class_name(kn))
     return user_op_arm_scope(c, k, "<<", 1, 1, NULL) >= 0 || user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
-  /* (a primitive's reopened == is reached by sp_poly_eq_value under its SP_PRIM_CID) */
+  /* (a primitive's reopened == is reached by sp_poly_eq_value under its SP_PRIM_CID, and so is true's, false's
+     and nil's <=> by sp_poly_user_cmp_slow) */
   if (kn && is_builtin_reopen(kn) &&
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
-    return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
+    return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0 ||
+           (prim_op_in_table(kn, "<=>") && user_op_arm_scope(c, k, "<=>", 1, 0, NULL) >= 0);
   if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_any_op(c);
   if (class_is_exc_reopen(c, k)) return class_has_exc_reopen_ops(c, k, 0);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));

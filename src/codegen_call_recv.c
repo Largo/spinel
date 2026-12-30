@@ -15293,20 +15293,19 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
   TyKind site = yield_site_type(c, id);
   ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
   if (site != repr_as_ty(c, id)) view_push(c, id, site);
+  /* (Enumerable's min and max ask each new pair for its <=>, an Array's the extreme so far) */
+  if (is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 &&
+      repr_as_ty(c, id) == TY_POLY) {
+    buf_printf(b, "sp_PolyArray_minmax_lit(_t%d, %d)", ta, sp_streq(name, "max"));
+    view_unwind(v);
+    return 1;
+  }
   /* The pairs are storage for Enumerable's loop. Looking up the method again
      could select Array's own find_all or select. */
   if (is_find_all_name(name)) {
     int ok = emit_collect_expr(c, id, b);
     view_unwind(v);
     return ok;
-  }
-  /* ...or its min and max, which ask the extreme so far of the next element
-     where Enumerable's ask the next one */
-  int argc; call_args(nt, id, &argc);
-  if (is_minmax_query(name) && argc == 0 && nt_ref(nt, id, "block") < 0) {
-    buf_printf(b, "sp_PolyArray_minmax_lit(_t%d, %d)", ta, sp_streq(name, "max"));
-    view_unwind(v);
-    return 1;
   }
   if ((nt_name_is(nt, id, SYM_EACH_WITH_INDEX) || (sp_streq(name, "reverse_each") && ty_is_hash(repr_as_ty(c, id)))) &&
       nt_ref(nt, id, "block") >= 0) {

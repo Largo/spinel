@@ -21888,6 +21888,8 @@ sp_MatchData *sp_re_matchdata_splat_arg(mrb_regexp_pattern *pattern, sp_PolyArra
   return sp_re_matchdata(pattern, s);
 }
 
+/* Array#max and #min: the best so far is the receiver of the <=>, the candidate its argument. (Enumerable's and
+   a literal's of values just made ask the candidate: sp_PolyArray_minmax_lit) */
 sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("max"); if (a->len == 0) return sp_box_nil();
   SP_GC_ROOT(a);  /* sp_poly_cmp can allocate; keep a (and best, which is one of
@@ -24787,7 +24789,8 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   sp_int r = sp_poly_cmp(a, b, ok), first = r;
   /* (not when a Time or Array subclass's own <=> gave nil) */
   if (!*ok && !sp_poly_bsub_ran) r = sp_poly_cmp_int_arrays(a, b, ok);
-  if (!*ok && a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL) { *ok = TRUE; r = 0; }
+  /* (Object#<=> of nil and nil, where no <=> of the program's may be asked, below) */
+  if (!*ok && a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL && !sp_user_binop_hook) { *ok = TRUE; r = 0; }
   /* a Complex orders by its <=>, which sp_poly_cmp leaves to the operator */
   if (!*ok && sp_poly_complex_cmp_p(a, b)) {
     sp_oint o = sp_poly_complex_cmp(a, b);
@@ -24812,9 +24815,11 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
     }
   }
   /* String#<=> and Time#<=> against a program object, or one of the program's subclass of a builtin class, call that
-     object's <=> (rb_invcmp) */
-  if (!*ok && !sp_poly_bsub_ran && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME)) &&
-      sp_poly_is_user_obj(sp_poly_bsub_obj(b))) {
+     object's <=> (rb_invcmp), and a String's true's, false's or nil's too */
+  if (!*ok && !sp_poly_bsub_ran &&
+      ((sp_rbval_is_string(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL)) ||
+       ((sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME)) &&
+        sp_poly_is_user_obj(sp_poly_bsub_obj(b))))) {
     sp_bool asked;
     sp_oint o = sp_poly_str_invcmp(a, b, &asked);
     if (asked && !o.nil) { *ok = TRUE; r = o.v; }
