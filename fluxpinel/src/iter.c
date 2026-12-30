@@ -88,6 +88,27 @@ static sp_RbVal fx_walk_answer(sp_RbVal r, sp_RbVal src) {
   return fx_each_answer(r);
 }
 
+/* The members of a bounded String or Symbol Range as an Array, or NULL for a Range of more than FX_SRANGE_FEW: these step
+   in a Fiber of the runtime (sp_srange_each), which costs more than the member itself. */
+enum { FX_SRANGE_FEW = 64 };
+typedef struct { const sp_StrRange *range; sp_PolyArray *items; } FxStrMembers;
+static int fx_srange_member(const char *m, void *arg) {
+  FxStrMembers *w = (FxStrMembers *)arg;
+  if (w->items->len == FX_SRANGE_FEW) { w->items = NULL; return 1; }
+  SP_GC_ROOT_STR(m);
+  sp_PolyArray_push(w->items, sp_srange_box_end(*w->range, m));
+  return 0;
+}
+static sp_PolyArray *fx_srange_few(const sp_StrRange *range) {
+  const sp_StrRange g = *range;
+  SP_GC_ROOT_SRANGE(g);
+  sp_PolyArray *items = sp_PolyArray_new();
+  SP_GC_ROOT(items);
+  FxStrMembers w = { &g, items };
+  sp_str_upto_each(sp_srange_first(g), sp_srange_last(g), g.excl, fx_srange_member, &w);
+  return w.items;
+}
+
 static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->src = r;
   s->i = 0;
@@ -95,12 +116,15 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->walk = 0;
   s->hash = NULL;
   if (fx_is_array(r)) return 1;
-  /* a String or Symbol Range: the Enumerator of the runtime that steps one
+  /* a String or Symbol Range: its few members, or the Enumerator of the runtime that steps one
      element at a time (sp_srange_endless_enum for an endless one,
      sp_srange_each for a bounded one; beginless raises TypeError) */
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p) {
     const sp_StrRange *g = (const sp_StrRange *)r.v.p;
     if (!g->first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    SP_GC_ROOT_RBVAL(r);
+    sp_PolyArray *few = g->last ? fx_srange_few(g) : NULL;
+    if (few) { s->src = sp_box_poly_array(few); return 1; }
     r = s->src = sp_box_obj(g->last ? sp_srange_each(r) : sp_srange_endless_enum(r, 1), SP_BUILTIN_ENUMERATOR);
   }
   /* an Enumerator: its items, or one item at a time from a generator, so
