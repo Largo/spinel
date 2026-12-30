@@ -10234,12 +10234,12 @@ static void iwcu_getter_call_store(Compiler *c, const NodeTable *nt, IvarWriteIn
   int grecv = nt_ref(nt, recv, "receiver");
   method_call_getter(c, &mname, &grecv);
   int gcid = -1, cside = 0, all_owners = 0, tl_getter = -1;
-  if (grecv >= 0 && nt_kind(nt, grecv) == NK_ConstantReadNode) {
-    const char *cnm = nt_str(nt, grecv, "name");
-    gcid = cnm ? const_node_class_index(c, grecv) : -1;
-    if (gcid < 0) return;
-    cside = 1;
-  } else if (grecv >= 0 && nt_kind(nt, grecv) != NK_SelfNode) {
+  int gconst = grecv >= 0 && nt_kind(nt, grecv) == NK_ConstantReadNode;
+  if (gconst) gcid = nt_str(nt, grecv, "name") ? const_node_class_index(c, grecv) : -1;
+  /* (a constant that holds an object, `CFG = Config.new; CFG.items << 1`, is read as any other receiver is) */
+  if (gconst && gcid < 0 && !ty_is_object(infer_type(c, grecv))) return;
+  if (gcid >= 0) cside = 1;
+  else if (grecv >= 0 && nt_kind(nt, grecv) != NK_SelfNode) {
     TyKind grt = infer_type(c, grecv);
     if (!st->is_push && grt == TY_UNKNOWN && g_infer_optimistic) {
       c->an.infer_getter_write_pending = 1;
