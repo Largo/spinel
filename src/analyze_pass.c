@@ -9233,7 +9233,15 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
     const char *rpnm = nt_str(nt, recv, "name");
     Scope *rpsc = rpnm ? comp_scope_of(c, recv) : NULL;
     LocalVar *rplv = rpsc ? scope_local(rpsc, rpnm) : NULL;
-    if (!rplv || rplv->is_block_param) return 0;
+    if (!rplv) return 0;
+    if (rplv->is_block_param) {
+      /* (the Hash a yield or a proc's caller hands it, as a merge! widens it) */
+      if (!ty_is_hash(ot) || !ty_is_hash(rplv->type)) return 0;
+      st->recv = recv;
+      st->is_idx_write = 1; st->is_merge = 1;
+      st->kt = ty_hash_key(ot); st->vt = ty_hash_val(ot);
+      return 1;
+    }
     if (!rplv->is_param && rplv->type == TY_POLY && ty_is_hash(ot)) boxed_local = 1;
     else if (!rplv->is_param) {
       if (ty_is_hash(rplv->type) && rplv->type != ot && rplv->type != TY_POLY_POLY_HASH) {
@@ -10075,7 +10083,7 @@ static int iwcu_local_slot(Compiler *c, const NodeTable *nt, int id, int recv, i
       st->vt != TY_UNKNOWN && !g_infer_optimistic) {
     *changed |= widen_boxed_store_hash_sources(c, recv, st->kt, st->vt, 0);
   }
-  if (st->is_merge && lv && lv->is_block_param && ty_is_hash(lv->type) &&
+  if (st->is_idx_write && !st->is_push && !st->is_splice && lv && lv->is_block_param && ty_is_hash(lv->type) &&
       st->kt != TY_UNKNOWN && st->vt != TY_UNKNOWN && !g_infer_optimistic)
     *changed |= widen_block_param_hash_args(c, lsc, rnm, st->kt, st->vt, 0);
   if (!lv || lv->is_block_param) return 0;
@@ -27322,6 +27330,18 @@ static int default_empty_lit_node(Compiler *c, int dv, int *is_arr) {
   return -1;
 }
 
+/* Does a parameter's default build a Hash that its slot, a Hash of kind t, cannot be? `Hash.new { }` and a Proc's are
+   the general Hash's own; `Hash.new("d")` is no Hash of Integer values. */
+static int default_hash_new_misfits(Compiler *c, int dv, TyKind t) {
+  const NodeTable *nt = c->nt;
+  dv = nt_paren_single(nt, dv);
+  if (!ty_is_hash(t) || t == TY_POLY_POLY_HASH || !value_is_hash_new(nt, dv)) return 0;
+  if (nt_ref(nt, dv, "block") >= 0) return 1;
+  int an = 0; const int *av = nt_call_args(nt, dv, &an);
+  if (an < 1 || nt_kind(nt, av[0]) == NK_KeywordHashNode || ty_hash_val(t) == TY_POLY) return 0;
+  TyKind d = infer_type(c, av[0]);
+  return d != TY_UNKNOWN && d != TY_NIL && d != ty_hash_val(t);
+}
 int infer_default_param_types(Compiler *c) {
   int changed = 0;
   for (int s = 0; s < c->nscopes; s++) {
@@ -27337,6 +27357,10 @@ int infer_default_param_types(Compiler *c) {
       int dv = sc->pdefault[i];
       int dv_unw = nt_paren_single(c->nt, dv);
       LocalVar *hp = scope_local(sc, sc->pnames[i]);
+      if (hp && !hp->rbs_seeded && default_hash_new_misfits(c, dv, hp->type)) {
+        changed |= slot_set(c, hp, TY_POLY_POLY_HASH, TY_POLY_POLY_HASH, dv);
+        continue;
+      }
       int is_arr = 0;
       int elit = default_empty_lit_node(c, dv, &is_arr);
       if (elit >= 0 && hp) {
