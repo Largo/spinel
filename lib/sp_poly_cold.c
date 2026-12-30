@@ -16766,13 +16766,18 @@ static int sp_object_cmp_p(sp_RbVal v) {
    Time: the object's own <=> asked of a, its answer's sign turned round, nil
    for nil (CRuby's rb_invcmp). Object's is 0 where the object is == to a.
    Beside a String one with to_str is not asked (*asked 0): it compares as
-   that String */
+   that String. An object whose <=> asks a's in turn gets nil. */
 sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
   *asked = !sp_rbval_is_string(a) || !sp_rbval_is_string(sp_poly_check_str_box(b));
-  if (!*asked) return sp_oint_nil();
+  /* (a typed String is boxed for each call: its bytes tell which it is) */
+  const void *key = sp_rbval_is_string(a) ? (const void *)sp_rbval_string_bytes(a) : a.v.p;
+  if (!*asked || sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, key, NULL)) return sp_oint_nil();
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, key, NULL);
   sp_RbVal u;
-  if (!sp_poly_user_cmp("<=>", b, a, &u)) return sp_object_cmp_p(b) && sp_poly_rb_equal_nan_apart(b, a) ? sp_oint_of(0) : sp_oint_nil();
+  if (!sp_poly_user_cmp("<=>", b, a, &u))
+    u = sp_object_cmp_p(b) && sp_poly_rb_equal_nan_apart(b, a) ? sp_box_int(0) : sp_box_nil();
+  sp_poly_recur_pop(mark);
   sp_oint r = sp_sort_cmpint(u);
   if (r.nil) return r;
   return sp_oint_of(r.v > 0 ? -1 : r.v < 0 ? 1 : 0);
@@ -16818,14 +16823,7 @@ sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o) {
   SP_GC_ROOT_RBVAL(o);
   sp_RbVal a = sp_box_str_new(s);
   SP_GC_ROOT_RBVAL(a);
-  sp_oint r = sp_poly_spaceship(a, o);
-  if (!r.nil) return r;
-  if (o.tag == SP_TAG_OBJ && o.cls_id >= 0 && sp_obj_cmp_hook) {
-    sp_bool ok = FALSE;
-    sp_int ir = sp_obj_cmp_hook(o, a, &ok);
-    if (ok) return sp_oint_of((ir < 0) - (ir > 0));
-  }
-  return sp_oint_nil();
+  return sp_poly_spaceship(a, o);
 }
 
 sp_oint sp_sort_key_cmp(sp_RbVal a, sp_RbVal b) {

@@ -12,8 +12,15 @@ end
 class List < Array
   def <=>(other) = -1
 end
+class Mutual
+  def <=>(other) = other <=> self
+end
 class Always
   def ==(other) = true
+end
+
+class Counted
+  def <=>(other) = (puts "asked"; nil)
 end
 
 def try(name)
@@ -33,6 +40,13 @@ try("time, plain") { t <=> Plain.new }
 try("time, table") { t <=> Table.new }
 try("time, list") { t <=> List.new }
 try("time, always") { t <=> Always.new }
+try("time, mutual") { t <=> Mutual.new }
+try("time == mutual") { t == Mutual.new }
+try("time < mutual") { t < Mutual.new }
+try("string, mutual") { "a" <=> Mutual.new }
+try("string < mutual") { "a" < Mutual.new }
+try("string, asked once") { "a" <=> Counted.new }
+try("time, asked once") { t <=> Counted.new }
 try("time, number") { t <=> 5 }
 try("time, string") { t <=> "x" }
 try("time, nil") { t <=> nil }

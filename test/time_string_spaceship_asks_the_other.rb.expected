@@ -8,6 +8,15 @@ time, plain: nil
 time, table: -1
 time, list: 1
 time, always: 0
+time, mutual: nil
+time == mutual: false
+time < mutual: ArgumentError: comparison of Time with Mutual failed
+string, mutual: nil
+string < mutual: ArgumentError: comparison of String with Mutual failed
+asked
+string, asked once: nil
+asked
+time, asked once: nil
 time, number: nil
 time, string: nil
 time, nil: nil
