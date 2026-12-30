@@ -152,7 +152,28 @@ difference they make and shapes by the factors they need, with the reduced
 case of each shape as a program of its own. It is a probe to run by hand,
 not a gate: a pairwise run (`--strength 2`, about 640 cases) takes ten
 minutes to an hour, most of it reducing findings, and a 3-way run (about
-7500 cases) several times that. The answers are compared as they print,
+7500 cases) several times that.
+
+`--modes gcstress,gcgen,nodecide,O0` (any of them; the probes of this
+runner all take it) runs every program in more ways than as it is built:
+the same binary again with `SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1`
+(`gcstress`) and with `SPINEL_GC_MINOR=1 SPINEL_GC_VERIFY_GEN=1
+SPINEL_GC_STRESS=1` (`gcgen`), and a second build with no optimization
+decision taken (`nodecide`, `--decisions=` an empty file) or at `-O0`
+(`O0`). A mode answers to the plain run of the same program, not to CRuby,
+so what the plain run already differs in is not reported again. What only a
+mode shows is `wrong` under a label of its own: `gc-root` (the stress run's
+mark reached a freed slot: something still in use was not rooted),
+`gc-barrier` (the generational check found a young object that only an
+unrecorded old one holds) and `mode-diff` (other lines than the plain
+run's, a crash, no end). It is split to a case, confirmed alone and reduced
+as any other failure is; a report that needs several cases together (the
+barrier check needs an object old enough, which a small case alone does not
+make) is kept as an `interaction` of that kind. `make probe-modes-test
+RUBY=ruby40` checks the modes on the share probe's smallest array, and that
+`gcgen` reports a build made with `--no-write-barrier`
+(`SPINEL_PROBE_FLAGS` adds compiler flags to every build of a probe). The
+answers are compared as they print,
 exception messages included, so the reference is the `ruby` whose wording
 Spinel follows (4.0); `SPINEL` names the compiler to probe (default
 `./spinel`). Exit status 0 is no wrong answer, 1 a wrong answer, 4 the

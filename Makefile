@@ -1214,6 +1214,23 @@ rt-san-slab-test: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LI
 	done; \
 	if [ $$ok -eq 1 ]; then echo "rt-san-slab-test: pass"; else exit 1; fi
 
+# The modes of the generated-case probes (--modes, tools/probe_common.rb) on
+# the share probe's smallest array (48 cases, a few seconds): every mode
+# answers as the plain run does, and with the write barrier taken out of the
+# build (--no-write-barrier) the gcgen mode says so. Run by hand, as the
+# probes are; RUBY names the ruby (4.0).
+.PHONY: probe-modes-test
+probe-modes-test: $(SPINEL)
+	@out="$(CURDIR)/build/probe-modes-test"; ruby="$(or $(RUBY),ruby)"; ok=1; mkdir -p "$$out"; \
+	SPINEL="$(CURDIR)/$(SPINEL)" $$ruby tools/share_probe.rb --strength 1 --jobs 2 --modes gcstress,gcgen,nodecide,O0 --out "$$out/modes" > "$$out/modes.log" 2>&1; rc=$$?; \
+	if [ $$rc -gt 1 ]; then echo "probe-modes-test: FAIL (the probe did not run, exit $$rc)"; tail -3 "$$out/modes.log"; ok=0; \
+	elif grep -Eq 'gc-root|gc-barrier|mode-diff' "$$out/modes/summary.txt"; then \
+	  echo "probe-modes-test: FAIL (a mode answers other than the plain run)"; grep -E 'gc-root|gc-barrier|mode-diff' "$$out/modes/summary.txt" | head -5; ok=0; fi; \
+	SPINEL="$(CURDIR)/$(SPINEL)" SPINEL_PROBE_FLAGS=--no-write-barrier $$ruby tools/share_probe.rb --strength 1 --jobs 2 --modes gcgen --no-reduce --out "$$out/broken" > "$$out/broken.log" 2>&1; rc=$$?; \
+	if [ $$rc -ne 1 ] || ! grep -q 'gc-barrier' "$$out/broken/summary.txt"; then \
+	  echo "probe-modes-test: FAIL (the gcgen mode did not report a build without the write barrier, exit $$rc)"; tail -3 "$$out/broken.log"; ok=0; fi; \
+	if [ $$ok -eq 1 ]; then echo "probe-modes-test: pass"; else exit 1; fi
+
 # tools/opseq_probe.rb with its `asan` mode: the generated histories of an
 # Array, a Hash or a String on the runtime rt-san-check builds, the slab
 # allocator off. OPSEQ_ARGS are the probe's own options; RUBY names the ruby
