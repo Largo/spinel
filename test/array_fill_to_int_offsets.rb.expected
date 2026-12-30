@@ -1,0 +1,18 @@
+["f", "x"]
+["f", "x"]
+strings start: ["a", "f", "f"]
+strings back: ["a", "b", "f"]
+integers: [1, 0, 3]
+floats: [1.5, 0.5, 3.5]
+mixed: [1, 0, nil]
+symbols: [:a, :z, :c]
+rows: [[1], [0], [0], [0], [0], [0]]
+boxed: [1, 0, 3]
+block: [1, 10, 3]
+strings block: ["a", "1", "2"]
+mixed block: [0, 1, nil]
+nil length: ["a", "f", "f"]
+nil start: ["f", "b", "c"]
+none: TypeError: no implicit conversion of None into Integer
+none length: TypeError: no implicit conversion of None into Integer
+string start: TypeError: no implicit conversion of String into Integer

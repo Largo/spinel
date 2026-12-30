@@ -4300,16 +4300,23 @@ static int emit_poly_array_dig(Compiler *c, int recv, int argc, const int *argv,
   return 1;
 }
 
+/* Is an Array#fill offset converted at run time, from its box? A boxed one, and one whose type is no number: an
+   object by its to_int, any other value refused */
+static int fill_offset_boxed(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  return r.kind == RK_BOXED || !(r.untyped || ty_is_int_or_float(r.as_ty) || r.as_ty == TY_BIGINT ||
+                                 ty_is_nil_void_or_unknown(r.as_ty));
+}
 /* An Array#fill offset with its nil: a nil start is 0, a nil length runs
    to the end */
 static void emit_fill_offset(Compiler *c, int node, Buf *b) {
   if (repr_has_opt(c, node)) { emit_oint_expr(c, node, TY_INT, b); return; }
   /* a boxed one (a method's nilable Integer under --int-overflow=promote):
      its nil is the slot's nil, anything else an Integer argument */
-  if (repr_of(c, node).kind == RK_BOXED) {
+  if (fill_offset_boxed(c, node)) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", t);
-    emit_expr(c, node, b);
+    emit_boxed(c, node, b);
     buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_arg_int_chk(_t%d)); })", t, t);
     return;
   }
@@ -4402,10 +4409,10 @@ static int emit_block_fill(Compiler *c, const BopCtx *x, const int *argv, int ar
                te, tn, ts, fill_rng, rgb2.p ? rgb2.p : "(sp_Range){0}", te);
     free(rgb2.p);
   }
-  else if (argc == 1 && repr_as_ty(c, argv[0]) == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED) {
+  else if (argc == 1 && fill_offset_boxed(c, argv[0])) {
     /* a boxed one may hold a Range, the span, as the value form reads
        it (sp_array_fill_span); anything else is the start */
-    Buf sb2; memset(&sb2, 0, sizeof sb2); emit_expr(c, argv[0], &sb2);
+    Buf sb2; memset(&sb2, 0, sizeof sb2); emit_boxed(c, argv[0], &sb2);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = _t%d; sp_int _t%d = sp_array_fill_span(%s, &_t%d);"
                       " if (_t%d < 0) _t%d += _t%d; if (_t%d < 0) _t%d = 0;\n",
@@ -4561,11 +4568,11 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
     buf_printf(b, " sp_int _t%d = ", ts);
     /* a boxed start may be a Range, the span alone (its end replaces
        the length), or no number at all; a nil one is 0 */
-    if (argc == 2 && repr_of(c, argv[1]).kind == RK_BOXED) {
-      buf_puts(b, "sp_array_fill_span("); emit_expr(c, argv[1], b); buf_printf(b, ", &_t%d)", tn);
+    if (argc == 2 && fill_offset_boxed(c, argv[1])) {
+      buf_puts(b, "sp_array_fill_span("); emit_boxed(c, argv[1], b); buf_printf(b, ", &_t%d)", tn);
     }
-    else if (repr_of(c, argv[1]).kind == RK_BOXED) {
-      buf_puts(b, "({ sp_oint _o = sp_array_fill_offset_arg("); emit_expr(c, argv[1], b); buf_puts(b, ", 0); _o.nil ? 0 : _o.v; })");
+    else if (fill_offset_boxed(c, argv[1])) {
+      buf_puts(b, "({ sp_oint _o = sp_array_fill_offset_arg("); emit_boxed(c, argv[1], b); buf_puts(b, ", 0); _o.nil ? 0 : _o.v; })");
     }
     /* (a Bignum offset is CRuby's RangeError, sp_poly_arg_int_chk) */
     else if (repr_of(c, argv[1]).big) { buf_puts(b, "sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[1], b); buf_puts(b, "))"); }
@@ -4579,7 +4586,7 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
       /* a length that is nil at run time -- boxed, or a nullable Integer
          slot -- is "to the end" as the literal one is */
       buf_printf(b, " { sp_oint _tl = ");
-      if (repr_of(c, argv[2]).kind == RK_BOXED) { buf_puts(b, "sp_array_fill_offset_arg("); emit_expr(c, argv[2], b); buf_puts(b, ", 0)"); }
+      if (fill_offset_boxed(c, argv[2])) { buf_puts(b, "sp_array_fill_offset_arg("); emit_boxed(c, argv[2], b); buf_puts(b, ", 0)"); }
       else if (repr_of(c, argv[2]).big) { buf_puts(b, "sp_oint_of(sp_poly_arg_int_chk(sp_box_bigint("); emit_expr(c, argv[2], b); buf_puts(b, ")))"); }
       else emit_oint_expr(c, argv[2], TY_INT, b);
       emit_fill_end(b, ts, tn);
