@@ -124,28 +124,6 @@ static void *jd_alloc(size_t n) {
   return p;
 }
 
-/* The pages of the code can be written or run, never both. */
-static struct { uint8_t *lo, *hi; } jw_open[8];
-static int jw_n;
-static void jw(uint8_t *p, size_t len) {
-  uint8_t *lo = (uint8_t *)((uintptr_t)p & ~(uintptr_t)4095), *hi = (uint8_t *)(((uintptr_t)p + len + 4095) & ~(uintptr_t)4095);
-  for (int i = 0; i < jw_n; i++) if (lo >= jw_open[i].lo && hi <= jw_open[i].hi) return;
-  if (jw_n == 8) {   /* (one that is not in use now can close) */
-    mprotect(jw_open[0].lo, (size_t)(jw_open[0].hi - jw_open[0].lo), PROT_READ | PROT_EXEC);
-    memmove(jw_open, jw_open + 1, sizeof jw_open[0] * 7);
-    jw_n = 7;
-  }
-  if (mprotect(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE)) { perror("fluxpinel: mprotect"); abort(); }
-  jw_open[jw_n].lo = lo;
-  jw_open[jw_n++].hi = hi;
-}
-static void jw_close(void) {
-  while (jw_n) {
-    jw_n--;
-    mprotect(jw_open[jw_n].lo, (size_t)(jw_open[jw_n].hi - jw_open[jw_n].lo), PROT_READ | PROT_EXEC);
-  }
-}
-
 /* ---- the state of a compile ---- */
 
 static struct {
@@ -160,12 +138,45 @@ static struct {
   uint32_t pin, xpin;   /* the registers of the instruction */
   int rr, xr;
   int spare;   /* the first of the temporaries that the call of an operator takes, or -1 */
+  int asks;    /* the value of the call is the condition of the jump that is compiled */
   int pc, chain, first, wait;   /* first: the values of the frame are those of this instruction; wait: a type is not known */
   uint8_t *cold;
   int away;             /* mc is among the rare paths, where a stub follows the code */
   uint8_t *exit;        /* the stub of the guards of the instruction */
   int exit_chain;
 } J;
+
+/* The pages of the code can be written or run, never both. The windows that are open have no page in common. */
+static struct { uint8_t *lo, *hi; } jw_open[8];
+static int jw_n;
+static int jw_has(int i, const uint8_t *p) { return p >= jw_open[i].lo && p < jw_open[i].hi; }
+static void jw_drop(int i) { jw_open[i] = jw_open[--jw_n]; }
+static void jw(uint8_t *p, size_t len) {
+  uint8_t *lo = (uint8_t *)((uintptr_t)p & ~(uintptr_t)4095), *hi = (uint8_t *)(((uintptr_t)p + len + 4095) & ~(uintptr_t)4095);
+  for (int i = 0; i < jw_n; i++) if (lo >= jw_open[i].lo && hi <= jw_open[i].hi) return;
+  if (mprotect(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE)) { perror("fluxpinel: mprotect"); abort(); }
+  for (int i = 0; i < jw_n;) {   /* (one that it touches becomes a part of it) */
+    if (lo > jw_open[i].hi || hi < jw_open[i].lo) { i++; continue; }
+    if (jw_open[i].lo < lo) lo = jw_open[i].lo;
+    if (jw_open[i].hi > hi) hi = jw_open[i].hi;
+    jw_drop(i);
+    i = 0;
+  }
+  if (jw_n == 8) {   /* (one where no code is written now closes) */
+    int i = 0;
+    while (jw_has(i, mc) || jw_has(i, J.cold) || jw_has(i, jm.cold)) i++;
+    mprotect(jw_open[i].lo, (size_t)(jw_open[i].hi - jw_open[i].lo), PROT_READ | PROT_EXEC);
+    jw_drop(i);
+  }
+  jw_open[jw_n].lo = lo;
+  jw_open[jw_n++].hi = hi;
+}
+static void jw_close(void) {
+  while (jw_n) {
+    jw_n--;
+    mprotect(jw_open[jw_n].lo, (size_t)(jw_open[jw_n].hi - jw_open[jw_n].lo), PROT_READ | PROT_EXEC);
+  }
+}
 
 #define OFF(t, f) ((int32_t)offsetof(t, f))
 #define JHDR(f) (OFF(sp_gc_hdr, f) - (int32_t)sizeof(sp_gc_hdr))
@@ -595,8 +606,13 @@ static int fx_jit_event(unsigned gen) {
 
 /* The rest of a body in the interpreter, from the instruction pc, or after it with its value v. */
 static sp_RbVal fx_jit_leave(FxFrame *f, const FxCode *k, sp_RbVal *temps, int pc) { return fx_bc_run(f, k, temps, pc); }
+#define J_ASKS 0x10000   /* with the number of a jump: v is a value, and its truth tells */
 static sp_RbVal fx_jit_finish(FxFrame *f, const FxCode *k, sp_RbVal *temps, int pc, sp_RbVal v) {
-  const FxInsn *in = &k->in[pc];
+  const FxInsn *in = &k->in[pc & (J_ASKS - 1)];
+  if (pc & J_ASKS) {
+    pc &= J_ASKS - 1;
+    return fx_bc_run(f, k, temps, sp_poly_truthy(v) == in->x ? in->j : pc + 1);
+  }
   switch (in->op) {
   case BC_JT: case BC_JF: case BC_JLT: case BC_JLE: case BC_JGT: case BC_JGE: case BC_JEQ: case BC_JNE: case BC_WHEN:
     return fx_bc_run(f, k, temps, v.tag ? in->j : pc + 1);   /* (what the helper of the jump answered) */
@@ -619,7 +635,7 @@ static void j_state(void) {
   uint8_t *at = m_jcc(CC_NE), *back = mc;
   j_away(&v);
   m_patch(at, mc);
-  m_imm(M_S1, (uint64_t)J.pc);
+  m_imm(M_S1, (uint64_t)(J.pc | (J.asks ? J_ASKS : 0)));
   m_call(jm.base + J.j->event);
   m_patch(m_jmp(), back);
   j_back(&v);
@@ -656,6 +672,7 @@ static void j_put_value(int op) {
   j_stored(op, J_ANY, 0);
 }
 
+static int jh_truth(sp_RbVal v) { return sp_poly_truthy(v); }
 /* A Proc has the locals after a call: the frame goes on with them on the heap. dst: where the value of the call
    goes, -1 for none, or -2 for the outcome of a jump. */
 static void j_escaped(int dst, int yes) {
@@ -668,7 +685,14 @@ static void j_escaped(int dst, int yes) {
   J.c.esc = 1;
   memset(J.c.t, 0, (size_t)J.j->nl);
   memset(J.h, 0, (size_t)J.j->nl);
-  if (dst == -2) {
+  if (J.asks) {
+    const FxInsn *in = &J.k->in[J.pc];
+    m_mov(m_arg[1], M_S2);
+    m_mov(m_arg[0], M_S0);
+    m_call(jh_truth);
+    m_test32(M_S0, M_S0);
+    j_goto_both(in->x ? CC_NE : CC_EQ, in->j, J.pc + 1);
+  } else if (dst == -2) {
     m_test32(M_S0, M_S0);
     j_goto_both(CC_NE, yes, J.pc + 1);
   } else {
@@ -684,6 +708,7 @@ static void j_settle(void) {
   const FxInsn *in = &J.k->in[J.pc];
   j_flush();
   j_drop();
+  J.exit = NULL;   /* (its record names registers, which a C function writes) */
   const int from = in->op == BC_CALL || in->op == BC_CALLB || in->op == BC_YIELD || in->op == BC_SUPER ? in->b : J.spare;
   if (from >= 0) for (int s = J.j->nl + from; s < J.j->nl + J.j->nt; s++) J.c.t[s] = J_ANY, J.h[s] = 0;
 }
@@ -933,10 +958,11 @@ static int j_heap(int op) {
 
 static int j_generic(const FxInsn *in);
 
-/* Whether op has the value of the last use of a temporary, in a register that the result can take. */
+/* Whether op has the value of the last use of a temporary, in a register that the result can take. (The operands of an
+   operator that becomes a call stay: its guards can start the instruction again.) */
 static int j_last(int op) {
   const int i = op >> 2;
-  return (op & 3) == 1 && i < J.j->nt && i < 32 && !(J.j->pc[J.pc + 1].live >> i & 1);
+  return (op & 3) == 1 && i < J.j->nt && i < 32 && J.spare < 0 && !(J.j->pc[J.pc + 1].live >> i & 1);
 }
 
 static int ji_move(const FxInsn *in) {
@@ -1329,7 +1355,9 @@ static int ji_compare(const FxInsn *in) {
       return j_branch(cc, in->j, J.pc + 1, (l.tag == r.tag && (l.tag == SP_TAG_NIL || l.v.i == r.v.i)) == (in->x == (op == FX_OP_EQ)));
     }
     if (lt == J_ANY && in->a && j_is_call(in)) {
+      J.asks = 1;
       const int v = BC_TEMP(in->a - 1), next = j_call_op(in, in->a, v);
+      J.asks = 0;
       if (next > 0 && next == J.pc + 1) return ji_truth(&(FxInsn){ .b = (uint16_t)v, .j = in->j }, in->x);
       if (next) return next;
     }
@@ -1516,6 +1544,7 @@ static int j_default(const pm_node_t *e, const pm_constant_id_list_t *names, uin
 
 /* The way to bind the arguments to the parameters of m, in the code that starts it (jm_method): 1 when that code puts
    each into its slot, 2 by fx_bind_list, 0 when the call is an error or C has to do it. */
+#define JB_ASK 32   /* the most parameters with a default that the code binds */
 static int j_binds(const FxMethod *m, const JHow *how) {
   const pm_parameters_node_t *ps = m->def->parameters;
   const pm_constant_id_list_t *names = &m->def->locals;
@@ -1525,7 +1554,7 @@ static int j_binds(const FxMethod *m, const JHow *how) {
   const uint32_t argc = how->argc, need = sh->npre + sh->npost;
   if (how->hash && (sh->haskw || sh->nokw)) return 2;
   if (argc < need || (!sh->any && argc > need + sh->nopt)) return 0;
-  if (sh->any && sh->rest == FX_NO_SLOT) return 2;
+  if ((sh->any && sh->rest == FX_NO_SLOT) || sh->nopt + sh->nkw > JB_ASK) return 2;
   for (uint32_t i = 0; i < need + sh->nopt; i++) {
     const FxParam *p = &sh->p[i];
     if (p->slot == FX_NO_SLOT) return 2;
@@ -2033,7 +2062,8 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
     j_put_value(in->a);
     return J.pc + 1;
   }
-  const FxInsn *small = def && !block && !how.ka && !hash && j_binds(m, &how) == 1 ? j_small(k) : NULL;
+  /* (a default can raise) */
+  const FxInsn *small = def && !block && !how.ka && !hash && j_binds(m, &how) == 1 && m->plain_params == 1 ? j_small(k) : NULL;
   if (w->tag == SP_TAG_OBJ && w->cls >= FX_CLS_BASE && !fx_is_native_obj(r) &&
       ((m->kind == FX_M_READER && !in->x) || (small && small->op == BC_IVGET))) {
     const int i = fx_ivar_slot(w->k, small ? fx_sym(small->name) : m->ivar, 0);
@@ -2495,9 +2525,36 @@ static int j_call_loop(const FxInsn *in, sp_RbVal r, int t) {
   return J.pc + 1;
 }
 
+/* A call with `&expr` whose value needs no to_proc of the program, which could change the method that the call finds.
+   Answers 0 when it is another value now. */
+static int j_block_arg(const FxInsn *in) {
+  if (!bc_block_value(((const pm_call_node_t *)in->n)->block)) return 1;
+  const int op = BC_TEMP(in->b + in->x + 1), t = j_type_of(op);
+  if (t == J_SYM || t == J_NIL) return 1;
+  if (t != J_ANY) return 0;
+  if (J.wait) return 1;
+  uint8_t *ok[3];
+  m_ld32(M_S0, M_TMP, j_disp(op));
+  m_alui(M_CMP, M_S0, SP_TAG_NIL);
+  ok[0] = m_jcc(CC_EQ);
+  m_alui(M_CMP, M_S0, SP_TAG_SYM);
+  ok[1] = m_jcc(CC_EQ);
+  m_alui(M_CMP, M_S0, SP_TAG_OBJ);
+  j_any(CC_NE);
+  m_ld32(M_S0, M_TMP, j_disp(op) + 4);
+  m_alui(M_CMP, M_S0, SP_BUILTIN_PROC);
+  ok[2] = m_jcc(CC_EQ);
+  m_alui(M_CMP, M_S0, SP_BUILTIN_METHOD);
+  j_any(CC_NE);
+  for (int i = 0; i < 3; i++) m_patch(ok[i], mc);
+  return 1;
+}
+
 static int ji_call_block(const FxInsn *in) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
   if (J.chain == JC_ANY || fx_tp_on || L.nusing || PM_NODE_FLAG_P(in->n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE)) return j_generic(in);
+  if (!j_block_arg(in)) return j_generic(in);
+  if (J.wait) return J_WAIT;
   if (!c->receiver) {
     const int next = j_call_found(in, J.f->self);
     return next ? next : j_generic(in);
@@ -2751,6 +2808,7 @@ static void j_piece(int pc, int chain) {
     J.exit = NULL;
     J.wait = 0;
     J.spare = -1;
+    J.asks = 0;
     jw(mc, JM_ROOM);
     jw(J.cold, JM_ROOM);
     if (!j_room(2 * JM_ROOM)) {
@@ -3060,6 +3118,20 @@ static sp_RbVal jh_block_param(FxFrame *f) {
   return fx_block_stays(f, ps, (FxShape *)fx_shape_of(ps, f->names), f->block) ? sp_box_obj(fx_own_block, SP_BUILTIN_PROC) : fx_block_proc(f->block);
 }
 
+/* A body whose code counts on another state: a default, a signal or another thread changed it since the call, or a
+   default left a jump. */
+static sp_RbVal jh_body(FxFrame *f, const FxCode *k, sp_RbVal *temps) {
+  return L.ctl == FX_CTL_NONE ? fx_bc_run(f, k, temps, 0) : sp_box_nil();
+}
+/* The call of it in place of that of the code of k, at the end of a routine: goes on at back. */
+static void jf_changed(const FxCode *k, const uint8_t *back) {
+  m_mov(m_arg[0], M_F);
+  m_imm(m_arg[1], (uintptr_t)k);
+  m_mov(m_arg[2], M_TMP);
+  m_call(jh_body);
+  m_patch(m_jmp(), back);
+}
+
 #define JM_FRAME 32   /* below the slots: the count of the roots of the caller, and the header of the root frame */
 
 /* The value of a call goes to a slot of the frame. */
@@ -3107,7 +3179,6 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     jw(mc, JM_ROOM);
     code = mc;
     uint8_t *slow[4], *at;
-    m_lda32(S1, &fx_methods_gen);
     j_polls(slow);
     at = m_jmp();
     for (int i = 0; i < 4; i++) m_patch(slow[i], mc);
@@ -3119,6 +3190,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     m_pop(M_FAR);
     m_pop(S1);
     m_patch(at, mc);
+    m_lda32(S1, &fx_methods_gen);
     m_push(M_LOC);
     m_push(M_TMP);
     m_push(M_F);
@@ -3198,7 +3270,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     m_g2x(1, S1);
     for (int i = 0; i < total; i++) if (i >= nl || from[i] < 0) m_st16(M_LOC, i * 16, 1);
     /* the defaults: the constants first, and what C code answers once the slots are roots */
-    struct { uint32_t slot; const pm_node_t *e; } ask[40];
+    struct { uint32_t slot; const pm_node_t *e; } ask[JB_ASK];
     int nask = 0;
     for (int i = 0; bind == 1 && sh && i < nopt - nfill + (int)sh->nkw; i++) {
       const int kw = i - (nopt - nfill);
@@ -3235,18 +3307,18 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
       m_cmpmi(M_F, OFF(FxFrame, env), 0);
       esc = m_jcc(CC_NE);
     } else {
-      for (int i = 0; i < nask; i++) {
-        m_mov(m_arg[0], M_F);
-        m_imm(m_arg[1], (uintptr_t)ask[i].e);
-        m_call(fx_eval);
-        jf_slot(ask[i].slot);
-      }
       if (sh && sh->rest != FX_NO_SLOT && (nrest || sh->rest < def->locals.size)) {
         m_ld(m_arg[0], M_SP, 8);
         m_alui(M_ADD, m_arg[0], (npre + nfill) * 16);
         m_imm(m_arg[1], (uint64_t)nrest);
         m_call(jh_rest);
         jf_slot(sh->rest);
+      }
+      for (int i = 0; i < nask; i++) {   /* (a default of a keyword can read *rest) */
+        m_mov(m_arg[0], M_F);
+        m_imm(m_arg[1], (uintptr_t)ask[i].e);
+        m_call(fx_eval);
+        jf_slot(ask[i].slot);
       }
       if (sh && sh->kwrest != FX_NO_SLOT && (memchr(now.map, FX_KW_REST, (size_t)nkw) || sh->kwrest < def->locals.size)) {
         m_ld(m_arg[0], M_SP, 8);
@@ -3266,13 +3338,19 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
       m_stai(&L.kwhash, 0);
       m_stai(&fx_flagged_kw, 0);
     }
+    uint8_t *changed[2] = { NULL, NULL };
+    m_cmpai(&L.ops, (int32_t)jm.gen);
+    changed[0] = m_jcc(CC_NE);
     m_call(jm.base + j->entry[0]);
     if (bind == 2) {
       over = m_jmp();
       m_patch(esc, mc);
+      m_cmpai(&L.ops, (int32_t)jm.gen);
+      changed[1] = m_jcc(CC_NE);
       m_call(jm.base + j->entry[1]);
       m_patch(over, mc);
     }
+    uint8_t *back = mc;
     m_cmpa32i(&L.ctl, 0);
     at = m_jcc(CC_EQ);
     m_mov(m_arg[1], M_S0);
@@ -3288,6 +3366,8 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
       m_ld(S2, M_SP, 16);
     }
     jf_leave(size);
+    for (int i = 0; i < 2; i++) if (changed[i]) m_patch(changed[i], mc);
+    jf_changed(k, back);
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
     j_entry_add(j, key, way, code, nkw ? b : NULL);
@@ -3428,7 +3508,10 @@ static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
     jf_roots();
     m_stai(&L.kwhash, 0);
     m_stai(&fx_flagged_kw, 0);
+    m_cmpai(&L.ops, (int32_t)jm.gen);
+    uint8_t *changed = m_jcc(CC_NE);
     m_call(jm.base + j->entry[0]);
+    uint8_t *back = mc;
     m_cmpa32i(&L.ctl, 0);
     at = m_jcc(CC_EQ);
     m_mov(m_arg[3], S2);
@@ -3438,6 +3521,8 @@ static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
     m_call(jh_block_left);
     m_patch(at, mc);
     jf_leave(size);
+    m_patch(changed, mc);
+    jf_changed(k, back);
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
     j_entry_add(j, n, (uint32_t)argc, code, NULL);
@@ -3643,7 +3728,11 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
     m_ld(S2, S2, OFF(FxFrameStack, serial));
     m_lds32(S1, M_F, OFF(FxFrame, depth));
     m_stx(S2, S1, S0);
+    m_cmpai(&L.ops, (int32_t)jm.gen);
+    uint8_t *changed = m_jcc(CC_NE);
     m_call(jm.base + j->entry[0]);
+    uint8_t *back = mc;
+    m_lea(M_LOC, M_SP, JL_FRAME);   /* (a Proc took the slots with it) */
     m_cmpai(&L.ops, (int32_t)jm.gen);
     at = m_jcc(CC_EQ);
     m_mov(m_arg[3], S2);
@@ -3705,7 +3794,6 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
     m_mov(m_arg[1], M_F);
     m_imm(m_arg[2], (uintptr_t)of);
     m_call(jh_loop_again);
-    m_lea(M_LOC, M_SP, JL_FRAME);
     m_patch(at, mc);
     m_ld(S1, M_SP, OFF(JLoop, i));
     m_alui(kind == JL_DOWNTO ? M_SUB : M_ADD, S1, 1);
@@ -3740,6 +3828,8 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
     m_pop(M_TMP);
     m_pop(M_LOC);
     m_ret();
+    m_patch(changed, mc);
+    jf_changed(k, back);
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
     j_entry_add(j, n, 0x100u + (uint32_t)(kind * 2 + inside), code, NULL);

@@ -1721,7 +1721,8 @@ static sp_RbVal fx_invoke_def(const FxMethod *m, const FxEntry *at, sp_RbVal sel
   } else {
     fx_bind_list(&f, ps, argc, argv, ka, 0, m->r2k && *m->r2k, blk);
   }
-  sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, body, FX_TP_CALL, FX_TP_RETURN)
+  sp_RbVal v = SP_UNLIKELY(L.ctl != FX_CTL_NONE) ? sp_box_nil()   /* (a default left the method) */
+               : SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, body, FX_TP_CALL, FX_TP_RETURN)
                : k && !L.nusing      ? fx_bc_go(&f, k, f_slots + def->locals.size + 3)
                : body                ? fx_run_body(&f, body, 0)
                                      : sp_box_nil();
@@ -7551,7 +7552,11 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   case PM_YIELD_NODE: {
     SP_GC_SAVE();
     const pm_arguments_node_t *args = ((const pm_yield_node_t *)n)->arguments;
-    if (!f->block) sp_raise_cls("LocalJumpError", "no block given (yield)");
+    if (SP_UNLIKELY(!f->block)) {   /* (after the arguments ran) */
+      FX_GATHER(g, sp_box_nil());
+      if (args && !fx_gather(f, args, &g)) return sp_box_nil();
+      sp_raise_cls("LocalJumpError", "no block given (yield)");
+    }
     if (fx_yields_kw(args)) return fx_yield_kw(f, &args->arguments);
     if (fx_args_dynamic(args)) {
       FX_GATHER(g, sp_box_nil());
