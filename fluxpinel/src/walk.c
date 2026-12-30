@@ -1000,7 +1000,7 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
   if (missing->len)
     sp_raise_cls("ArgumentError", sp_sprintf("missing keyword%s: %s", missing->len > 1 ? "s" : "",
                                              fx_key_list(missing)));
-  sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
+  sp_PolyPolyHash *rest = sp_PolyPolyHash_new_cap(h ? h->len - used->len : 0);
   SP_GC_ROOT(rest);
   for (sp_int i = 0; h && i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];

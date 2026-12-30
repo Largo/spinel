@@ -5577,7 +5577,7 @@ static void emit_transform_entry(Compiler *c, int block, const char *table, int 
   int poly = repr_as_ty(c, hash) == TY_POLY;
   buf_puts(b, poly ? " = sp_box_int(" : " = ");
   if (boxed) buf_printf(b, "(_cur%d.hashes ? _cur%d.hashes->data[_t%d] : 0)", index, index, index);
-  else buf_printf(b, "%s->hs[%s->order[_t%d]]", table, table, index);
+  else buf_printf(b, "sp_pph_hs(%s)[%s->order[_t%d]]", table, table, index);
   buf_puts(b, poly ? ");\n" : ";\n");
 }
 

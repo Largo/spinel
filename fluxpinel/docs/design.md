@@ -2203,7 +2203,10 @@ code can hold any of the 12 forms. The walker reads all 12 forms.
 - **Hash.** A Hash literal makes an `sp_PolyPolyHash`. Its entries keep the
   insertion order. `Hash.new(v)` sets the default value. `Hash.new { }`
   sets a C default proc that calls the block, and the hash marks the
-  `FxProc` through `dproc_self` (`src/hash.c`).
+  `FxProc` through `dproc_self` (`src/hash.c`). A Hash that never held an
+  entry has no table. The first entry that is stored makes one of 4 slots,
+  and a table of up to 8 slots grows only when one slot is left. A literal
+  and a copy get the smallest table that holds their entries.
 - **Typed Hash.** A method that reads a typed Hash takes a poly copy
   (`sp_poly_as_poly_poly_hash`). `[]=` and `store` put a pair of the
   kinds of the Hash in place (`sp_poly_set_poly`), and a pair of another
