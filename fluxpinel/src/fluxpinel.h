@@ -631,6 +631,10 @@ typedef struct {
       sp_sym id;        /* a Symbol of the source, once known is set */
       uint8_t known;
     } symbol;
+    struct {
+      unsigned gen;     /* a global variable: fx_gvar_alias_gen + 1 when at was found (fx_gvar_kept) */
+      int at;           /* its index in L.globals, or -1 for a name that the interpreter answers */
+    } gvar;
   };
 } FxSide;
 
@@ -1023,6 +1027,7 @@ static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
 static FxConst *fx_gvar_slot(sp_sym s);
+static FxConst *fx_gvar_kept(const pm_node_t *n, sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);
 static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w);
@@ -1455,7 +1460,14 @@ static void fx_hashsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock 
 static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from);
 static sp_RbVal fx_bsub_new(FxClass *k);
 static sp_RbVal fx_bsub_like(sp_RbVal v);
-static FxClass *fx_singleton_of(sp_RbVal v, int create);
+static FxClass *fx_singleton_find(sp_RbVal v, int create);
+/* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
+   have no such object, and this spares their values the search of fx_weak. */
+static uint64_t fx_singleton_ids[64];
+static inline FxClass *fx_singleton_of(sp_RbVal v, int create) {
+  if (!create && !(fx_singleton_ids[(unsigned)v.cls_id >> 6 & 63] >> ((unsigned)v.cls_id & 63) & 1)) return NULL;
+  return fx_singleton_find(v, create);
+}
 static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst);
 static int fx_undef_hit(const FxClass *k, sp_sym name);
 static void fx_set_subclass_compat(FxClass *c);

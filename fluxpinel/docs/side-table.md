@@ -186,6 +186,13 @@ when only the larger defs were dropped, and 1000 MB before that.
   its list of names. A node that runs under another list looks the name
   up again.
 
+### 3.1.2 Global variables (`FxSide.gvar`)
+
+- A read or a write of `$x` keeps the index of its slot in `L.globals`
+  (`fx_gvar_kept`), or -1 for a name that the interpreter answers itself,
+  such as `$stdout`. `fx_gvar_alias_gen` and the name of the slot tell
+  whether the record is right: an `alias $new $old` can move the slots.
+
 ### 3.2 Instance variables (`FxIvarCache`)
 
 - A node of `@x` keeps the class id and the slot of its last access. This
@@ -199,6 +206,8 @@ when only the larger defs were dropped, and 1000 MB before that.
 - A write through a hit still refuses a frozen object.
 - A miss takes the general path (`fx_ivar_get`, `fx_ivar_set`), and then
   keeps the slot.
+- A new object usually gets its variables in the order of the slots. A
+  write to the slot after its last one appends the value directly.
 
 ### 3.3 Fields that the records do not keep
 

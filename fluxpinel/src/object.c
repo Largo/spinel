@@ -1589,15 +1589,10 @@ static FxClass *fx_singleton_new(FxClass *base) {
   return k;
 }
 
-/* Whether a value with this class id, or one that shares its bit, was given a singleton class: most classes
-   have no such object, and this spares their values the search of fx_weak. */
-static uint64_t fx_singleton_ids[64];
-static uint64_t *fx_singleton_word(sp_int id) { return &fx_singleton_ids[(unsigned)id >> 6 & 63]; }
-static uint64_t fx_singleton_bit(sp_int id) { return (uint64_t)1 << ((unsigned)id & 63); }
+static void fx_singleton_mark(sp_int id) { fx_singleton_ids[(unsigned)id >> 6 & 63] |= (uint64_t)1 << ((unsigned)id & 63); }
 
-static FxClass *fx_singleton_of(sp_RbVal v, int create) {
+static FxClass *fx_singleton_find(sp_RbVal v, int create) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
-  if (!create && !(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) return NULL;
   const FxWeak *had = fx_weak_find(v.v.p);
   if (had && had->k) return had->k;
   if (!create) return NULL;
@@ -1620,9 +1615,9 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   }
   fx_weak_at(v)->k = k;
   /* (a value of a subclass of String, Array or Hash comes with the id of the builtin class or with its own) */
-  *fx_singleton_word(v.cls_id) |= fx_singleton_bit(v.cls_id);
-  *fx_singleton_word(base->cls_id) |= fx_singleton_bit(base->cls_id);
-  *fx_singleton_word(base->inst_id) |= fx_singleton_bit(base->inst_id);
+  fx_singleton_mark(v.cls_id);
+  fx_singleton_mark(base->cls_id);
+  fx_singleton_mark(base->inst_id);
   return k;
 }
 
@@ -1709,7 +1704,7 @@ static int fx_hook_bsub_cls(sp_RbVal v);
    and fx_builtin answers its first class of a name. An instance of a
    subclass of Array, Hash or String (fx_bsub_tail) is not asked here. */
 static FxClass **fx_class_kept(sp_RbVal v) {
-  static FxClass *kept[9];
+  static FxClass *kept[14];
   switch (v.tag) {
   case SP_TAG_INT: return &kept[0];
   case SP_TAG_FLT: return &kept[1];
@@ -1722,6 +1717,10 @@ static FxClass **fx_class_kept(sp_RbVal v) {
     case SP_BUILTIN_POLY_ARRAY: return &kept[4];
     case SP_BUILTIN_POLY_POLY_HASH: return &kept[5];
     case SP_BUILTIN_STRBUF: return &kept[6];
+    case SP_BUILTIN_MUTEX: return v.v.p ? &kept[9 + (sp_Mutex_class_name((sp_mutex *)v.v.p)[0] == 'M')] : NULL;   /* (or a Monitor) */
+    case SP_BUILTIN_REGEX: return &kept[11];
+    case SP_BUILTIN_PROC: return &kept[12];
+    case SP_BUILTIN_TIME: return &kept[13];
     }
   }
   return NULL;
@@ -1734,7 +1733,7 @@ static FxClass *fx_class_of(sp_RbVal v) {
   if (v.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(v);
     if (k && k->mod_class) return k->mod_class;
-    if (k && k->cls_id >= FX_CLS_BASE) {
+    if (k) {
       static FxClass *kept[2];
       FxClass **of = &kept[k->is_module != 0];
       return *of ? *of : (*of = fx_builtin(k->is_module ? "Module" : "Class"));
@@ -2356,8 +2355,8 @@ static const FxEntry *fx_super_start(const FxClass *c, const FxMethod *m, const 
    two times, each time with the next entries after it. From a method of a
    refinement, super starts at the refined class itself. *found is the
    entry of the answer. */
-static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
-                                   const FxEntry **found) {
+static SP_NOINLINE FxMethod *fx_find_super_slow(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                                                const FxEntry **found) {
   const FxEntry *e = fx_super_start(c, m, at, gen);
   /* under the name the method was written with: an alias and a copy of
      define_method go on to the original name, as in CRuby */
@@ -2383,6 +2382,32 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
     if (c->attached && !fx_entry_meta(e) && fx_builtin_class_has(e->mod, name)) return NULL;
   }
   return NULL;
+}
+
+/* The answers of fx_find_super_slow, kept as fx_mcache keeps the lookups. */
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                               const FxEntry **found) {
+  static struct {
+    uint64_t uid;
+    const FxMethod *m;
+    const FxEntry *at, *found;
+    FxMethod *s;
+    unsigned gen, lookup_gen;
+  } kept[512];
+  const size_t i = (c->uid * 2654435769u >> 7 ^ (uintptr_t)m >> 5) & (sizeof kept / sizeof *kept - 1);
+  if (kept[i].lookup_gen != fx_lookup_gen || kept[i].uid != c->uid || kept[i].m != m || kept[i].at != at || kept[i].gen != gen) {
+    const FxEntry *e = NULL;
+    FxMethod *s = fx_find_super_slow(c, m, at, gen, &e);
+    kept[i].uid = c->uid;
+    kept[i].m = m;
+    kept[i].at = at;
+    kept[i].found = e;
+    kept[i].s = s;
+    kept[i].gen = gen;
+    kept[i].lookup_gen = fx_lookup_gen;
+  }
+  if (kept[i].found) *found = kept[i].found;
+  return kept[i].s;
 }
 
 static int fx_is_a(sp_RbVal v, const FxClass *k) {
@@ -4110,6 +4135,18 @@ static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *i
     FxObject *o = (FxObject *)self.v.p;
     if (o->iv && ic->slot < o->iv->len && !fx_ivar_gone(o->iv->data[ic->slot]) && !sp_gc_is_frozen(o)) {
       sp_PolyArray_set(o->iv, ic->slot, v);
+      return;
+    }
+    /* a new object, which gets its variables in the order of the slots */
+    if (ic->slot == (o->iv ? o->iv->len : 0) && !o->iv_order && !sp_gc_is_frozen(o)) {
+      SP_GC_ROOT_RBVAL(self);
+      SP_GC_ROOT_RBVAL(v);
+      if (!o->iv) {
+        sp_PolyArray *iv = sp_PolyArray_new();
+        sp_gc_wb(o);
+        o->iv = iv;
+      }
+      sp_PolyArray_push(o->iv, v);
       return;
     }
   }
