@@ -221,8 +221,18 @@ const char *sp_str_keep_copy(const char *s) { return sp_str_concat(s, sp_str_emp
    Spinel header or marker byte before it, so nothing here reads data[-1]
    or roots data as a String. sp_hash_key_from_str is the marked-String
    entry, which roots its source and carries a verified cached hash. */
+/* The key is frozen as it is made and never grows, so it takes its bytes
+   and no more: a String born to be appended to takes twice its bytes and
+   16 (sp_String_new_inline_len), which for a key is room nobody can use --
+   16 to 48 bytes of each short key, and a malloc'd payload beside the
+   handle from 60 bytes on where the exact copy stays inside it up to 134. */
+static sp_String *sp_hash_key_new(const char *data, size_t len) {
+  if (sizeof(sp_String) + SP_FD_OVH + len <= SP_FD_INLINE_MAX)
+    return sp_String_new_inline_cap(data, (int64_t)len, (int64_t)len);
+  return sp_String_new_len_cap(data, (int64_t)len, (int64_t)len);
+}
 const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin) {
-  sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
+  sp_String *h = sp_hash_key_new(data, len);
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   return h->data;
@@ -263,7 +273,7 @@ const char *sp_hash_key_from_str(const char *data) {
 #endif
     }
   }
-  sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
+  sp_String *h = sp_hash_key_new(data, len);
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); sp_String_name_like(h, data); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&
