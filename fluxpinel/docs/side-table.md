@@ -216,6 +216,15 @@ each node still had a block of `malloc` and a table had the records.
 - A miss takes the general path (`fx_ivar_get`, `fx_ivar_set`), and then
   keeps the slot.
 
+### 3.2.1 String literals (`FxSide.lit`)
+
+- A frozen literal keeps its String after its first run, so the next runs
+  look nothing up. A literal of a file with `# frozen_string_literal:
+  false` and a BINARY one keep nothing.
+- One text has one String. The first run of a literal finds it in the table
+  of the literals (`fx_frozen_literal`), which holds the Strings and
+  nothing else: a frozen String keeps its bytes, so they are the key.
+
 ### 3.3 Fields that the records do not keep
 
 A measurement or the code showed that these fields do not pay:
@@ -256,9 +265,11 @@ section 6. Thus these measures stay on hold.
 
 ## 5. Invariants
 
-- **GC.** A record holds only an `FxMethod*` (from malloc), class ids,
-  slot numbers, a generation and flags. It holds no GC object, so it needs
-  no root. If a record must hold a GC object, it needs marks.
+- **GC.** No mark goes through the records. A record holds an `FxMethod*`
+  (from malloc), class ids, slot numbers, a generation and flags. The one
+  GC object is the String of a literal, which the table of the literals
+  keeps for good (`fx_lit_mark`). A record for another GC object needs such
+  a holder.
 - **The life of `FxMethod`.** `fx_method_new` (`src/object.c`) allocates
   with calloc, and no code frees the result. A node cache can keep an old
   `FxMethod*`:

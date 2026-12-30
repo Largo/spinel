@@ -4767,45 +4767,34 @@ static sp_RbVal fx_new_string_like(const char *src, const uint8_t *p, size_t len
    run. The String is the one of the table of the runtime (String#-@). The
    table here finds it with no new String at each run of a literal, and
    keeps it for the life of the process, as the loader keeps the tree of
-   each source. */
-typedef struct {
-  uint64_t hash;
-  size_t len;
-  uint8_t *bytes;
-  sp_RbVal str;
-} FxLit;
+   each source. A frozen String keeps its bytes, so they are the key. */
 static struct {
-  FxLit *v;
+  sp_String **v;
   size_t n, cap;   /* cap is 0 or a power of 2 */
 } fx_lits;
 
-static uint64_t fx_lit_hash(const uint8_t *p, size_t len) {
+static sp_String **fx_lit_slot(sp_String **v, size_t cap, const uint8_t *p, size_t len) {
   uint64_t h = 1469598103934665603ULL;   /* FNV-1a */
   for (size_t i = 0; i < len; i++) h = (h ^ p[i]) * 1099511628211ULL;
-  return h;
-}
-
-static FxLit *fx_lit_slot(FxLit *v, size_t cap, uint64_t h, const uint8_t *p, size_t len) {
   for (size_t i = (size_t)h & (cap - 1);; i = (i + 1) & (cap - 1)) {
-    FxLit *e = &v[i];
-    if (!e->bytes || (e->hash == h && e->len == len && memcmp(e->bytes, p, len) == 0)) return e;
+    sp_String *s = v[i];
+    if (!s || ((size_t)sp_String_length(s) == len && memcmp(sp_String_cstr(s), p, len) == 0)) return &v[i];
   }
 }
 
 static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
-  uint64_t h = fx_lit_hash(p, len);
   if (fx_lits.cap) {
-    const FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
-    if (e->bytes) return e->str;
+    sp_String *s = *fx_lit_slot(fx_lits.v, fx_lits.cap, p, len);
+    if (s) return sp_box_obj(s, SP_BUILTIN_STRBUF);
   }
   if ((fx_lits.n + 1) * 2 > fx_lits.cap) {
     size_t cap = fx_lits.cap ? fx_lits.cap * 2 : 256;
-    FxLit *v = calloc(cap, sizeof *v);
+    sp_String **v = calloc(cap, sizeof *v);
     for (size_t i = 0; i < fx_lits.cap; i++) {
-      const FxLit *o = &fx_lits.v[i];
-      if (o->bytes) *fx_lit_slot(v, cap, o->hash, o->bytes, o->len) = *o;
+      sp_String *s = fx_lits.v[i];
+      if (s) *fx_lit_slot(v, cap, (const uint8_t *)sp_String_cstr(s), (size_t)sp_String_length(s)) = s;
     }
-    FxLit *old = fx_lits.v;
+    sp_String **old = fx_lits.v;
     fx_lits.v = v;
     fx_lits.cap = cap;
     free(old);
@@ -4813,12 +4802,7 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
   /* the String that String#-@ answers for the text: `-s` of the same bytes
      is the object of the literal, as in CRuby */
   sp_RbVal str = sp_poly_neg_chk(fx_new_string(p, len));
-  FxLit *e = fx_lit_slot(fx_lits.v, fx_lits.cap, h, p, len);
-  e->hash = h;
-  e->len = len;
-  e->bytes = malloc(len + 1);   /* never NULL for len 0: it marks a used slot */
-  if (len) memcpy(e->bytes, p, len);
-  e->str = str;
+  *fx_lit_slot(fx_lits.v, fx_lits.cap, p, len) = (sp_String *)str.v.p;
   fx_lits.n++;
   return str;
 }
@@ -4843,7 +4827,7 @@ static sp_RbVal fx_binary_literal(const pm_string_t *s) {
 /* The collector keeps the Strings of the table (fx_hook_mark). */
 static void fx_lit_mark(void) {
   for (size_t i = 0; i < fx_lits.cap; i++)
-    if (fx_lits.v[i].bytes) sp_mark_rbval(fx_lits.v[i].str);
+    if (fx_lits.v[i]) sp_mark_rbval(sp_box_obj(fx_lits.v[i], SP_BUILTIN_STRBUF));
 }
 
 /* v is the String that String#-@ answers for its text, in the table of
@@ -6399,13 +6383,18 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   case PM_FLOAT_NODE:
     return sp_box_float(((const pm_float_node_t *)n)->value);
   case PM_STRING_NODE: {
+    const FxSide *side = fx_side(n);
+    if (side->lit) return sp_box_obj(side->lit, SP_BUILTIN_STRBUF);
     const pm_string_t *s = &((const pm_string_node_t *)n)->unescaped;
     if (fx_lit_binary(n)) {
       sp_RbVal v = fx_binary_literal(s);
       return fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN) ? sp_poly_neg_chk(v) : v;
     }
-    if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))
-      return fx_frozen_literal(pm_string_source(s), pm_string_length(s));
+    if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN)) {
+      sp_RbVal v = fx_frozen_literal(pm_string_source(s), pm_string_length(s));
+      fx_side(n)->lit = (sp_String *)v.v.p;
+      return v;
+    }
     return fx_new_string(pm_string_source(s), pm_string_length(s));
   }
   case PM_INTERPOLATED_STRING_NODE: {

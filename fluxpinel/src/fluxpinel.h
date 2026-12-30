@@ -613,6 +613,7 @@ typedef union {
     union {             /* and these 8 */
       FxIvarCache ivar; /* a node of @x: read, write, op-write, target */
       struct mrb_regexp_pattern *re;   /* a Regexp literal: its pattern (fx_re_literal); NULL for none yet */
+      sp_String *lit;   /* a String literal: its frozen String, that fx_lits keeps; NULL for none yet */
       uint8_t local_op; /* the operator of an operator write of a local variable (fx_op_of) */
       uint64_t room;
     };
@@ -663,7 +664,7 @@ static inline int fx_side_room(enum pm_node_type kind) {
     case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE:
     case PM_REGULAR_EXPRESSION_NODE: case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
     case PM_MATCH_LAST_LINE_NODE: case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
-    case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
+    case PM_STRING_NODE: case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
     case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: return 8;
     case PM_LOCAL_VARIABLE_READ_NODE: case PM_LOCAL_VARIABLE_WRITE_NODE: case PM_REQUIRED_PARAMETER_NODE:
     case PM_SYMBOL_NODE: case PM_MULTI_WRITE_NODE: case PM_MULTI_TARGET_NODE: case PM_INDEX_OPERATOR_WRITE_NODE:
