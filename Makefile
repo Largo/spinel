@@ -1140,6 +1140,25 @@ $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DE
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
 
+# ---- The runtime with the code of macOS, on another system ----
+# macOS has one thread-local variable for a thread's state and a mapping for
+# each large block, and no other system compiled either: what did not fit
+# them was seen on a macOS machine alone, and the macOS lane runs on master
+# only. -DSP_MACOS_PATHS (lib/sp_types.h, lib/sp_gc.h) builds both here, and
+# tools/macos_paths_test.sh runs a few programs on that runtime. On macOS
+# every other test does so.
+SP_RT_MACOS_LIB = build/macos-paths/libspinel_rt_mt.a
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MACOS_LIB),build/macos-paths,$$(filter-out -O%,$$(COPT)) -O1,$$(MT_DEF) -DSP_MACOS_PATHS,,$$(PLATFORM_MT_OBJ)))
+.PHONY: macos-paths-test
+ifeq ($(HOST_UNAME),Linux)
+macos-paths-test: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_MACOS_LIB)
+	@SPINEL="$(SPINEL)" CC="$(CC)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" LIB="$(SP_RT_MACOS_LIB)" TIMEOUT="$(TIMEOUT60)" \
+	  tools/macos_paths_test.sh $(MACOS_PATHS_FILES)
+else
+macos-paths-test:
+	@echo "macos-paths-test: skipped (a Linux host builds the macOS code beside its own)"
+endif
+
 # ---- The runtime under AddressSanitizer and UndefinedBehaviorSanitizer ----
 # For `make rt-san-check` (tools/rt_san_check.sh), which runs the corpus
 # against it as san-check compiles the corpus with the instrumented

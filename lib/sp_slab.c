@@ -75,6 +75,9 @@
 #include <sys/mman.h>
 #if defined(__APPLE__)
 #include <malloc/malloc.h>   /* malloc_size: a malloc block moving to a mapping (sp_pl_realloc) */
+#elif defined(SP_MACOS_PATHS)
+#include <malloc.h>
+#define malloc_size malloc_usable_size
 #endif
 #include <unistd.h>          /* getpagesize, sysconf */
 #include <time.h>
@@ -1017,11 +1020,11 @@ static SP_NOINLINE void *sp_slab_alloc_slow(size_t need, int payload, int zero, 
       return p;
     }
   }
-#ifdef SP_BIG_MAP_MIN
-  if (need >= SP_BIG_MAP_MIN) { void *m = sp_big_map(need, zero); if (m) return m; }
-#endif
   /* an object's block has its list link in front of the header (SP_GC_NEXT) */
   size_t link = payload ? 0 : SP_GC_LINK_SIZE;
+#ifdef SP_BIG_MAP_MIN
+  if (need >= SP_BIG_MAP_MIN) { char *m = (char *)sp_big_map(link + need, zero); if (m) return m + link; }
+#endif
   char *p = (char *)(zero ? calloc(1, link + need) : malloc(link + need));
   if (!p) { if (!may_fail) sp_oom_die(); return NULL; }
   return p + link;

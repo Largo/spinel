@@ -2021,7 +2021,8 @@ static void sp_fd_retired_sweep(void) {
         r->v[keep++] = r->v[i];
       }
 #ifdef SP_BIG_MAP_MIN
-      else if (r->sz[i] < SP_BIG_MAP_MIN || !sp_big_unmap(r->v[i])) free(r->v[i]);   /* (sp_fd_free) */
+      /* (as sp_fd_free; what was kept has no size) */
+      else if ((r->sz[i] != SP_FD_RETIRED_KEEP && r->sz[i] < SP_BIG_MAP_MIN) || !sp_big_unmap(r->v[i])) free(r->v[i]);
 #else
       else free(r->v[i]);
 #endif

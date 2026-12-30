@@ -193,6 +193,13 @@ jobs:
           key: test-times-${{ matrix.os }}-${{ matrix.cc }}-${{ github.run_id }}
           restore-keys: test-times-${{ matrix.os }}-${{ matrix.cc }}-
 
+      # The runtime's code for macOS, compiled and run on Linux: the macOS lane
+      # runs on master only, and often waits days for a runner. On a master
+      # push it is one of the legs of `make test`.
+      - name: Run the runtime's macOS code on Linux
+        if: github.event_name == 'pull_request'
+        run: make -j"$(getconf _NPROCESSORS_ONLN)" macos-paths-test
+
       # The tests under test/ and packages/*/test/ that the pull request adds
       # or changes, by the program or by its expected output, in the default
       # mode. A file no target of the default run answers for is left out.

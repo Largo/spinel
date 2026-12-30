@@ -137,8 +137,10 @@ struct sp_str_lcache_entry {
    function that uses several of them asks for one address. Elsewhere they stay variables of their own, a register
    and a constant away. The scalars are first, within reach of a load's immediate offset, and the big tables last.
    All of it is zero at the start, so that it takes no room in the binary: a variable that starts otherwise
-   (sp_unwind_target, sp_last_exc_cls) stays out. */
-#if defined(SP_THREADS) && defined(__APPLE__) && defined(__MACH__)
+   (sp_unwind_target, sp_last_exc_cls) stays out.
+   -DSP_MACOS_PATHS builds the group on another system too, and the mappings of large blocks (sp_gc.h), so that a
+   machine without macOS runs that code (make macos-paths-test). */
+#if defined(SP_THREADS) && ((defined(__APPLE__) && defined(__MACH__)) || defined(SP_MACOS_PATHS))
 # define SP_TLS_GROUP 1
 # ifndef SP_GC_STACK_MAX
 #  define SP_GC_STACK_MAX 65536   /* as in sp_gc.h */
