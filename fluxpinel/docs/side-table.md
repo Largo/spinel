@@ -179,6 +179,14 @@ when only the larger defs were dropped, and 1000 MB before that.
   its list of names. A node that runs under another list looks the name
   up again.
 
+### 3.1.2 String literals (`FxSide.lit`)
+
+One text has one frozen String (`fx_frozen_literal`, `src/walk.c`), which a
+table finds by the bytes and keeps for the life of the process. The record
+of the literal keeps the String of the first run, so the later ones hash
+no text. A literal that is not frozen makes a new String at each run and
+keeps none.
+
 ### 3.2 Instance variables (`FxIvarCache`)
 
 - A node of `@x` keeps the class id and the slot of its last access. This

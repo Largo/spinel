@@ -716,6 +716,97 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   return 1;
 }
 
+/* each_index, cycle, uniq, combination, bsearch and bsearch_index with a block, on an Array. */
+static int fx_ary_walk(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  const int find = argc == 0 && (FX_IS("bsearch") || FX_IS("bsearch_index"));
+  sp_RbVal v = sp_box_nil(), y;
+  if (find) {
+    sp_int lo = 0, hi = sp_poly_length(r), found = -1;
+    FX_LOOP(lp);
+    while (lo < hi) {
+      const sp_int mid = lo + (hi - lo) / 2;
+      int side;   /* 0: this one, more than 0: behind it, less: ahead of it, or this one when found is set */
+      y = fx_ly1(&lp, blk, sp_poly_arr_get(r, mid));
+      FX_STOP();
+      if (y.tag == SP_TAG_BOOL && y.v.b) { found = mid; side = -1; }
+      else if (y.tag == SP_TAG_BOOL || y.tag == SP_TAG_NIL) side = 1;
+      else if (y.tag == SP_TAG_INT) side = (y.v.i > 0) - (y.v.i < 0);
+      else if (y.tag == SP_TAG_FLT) side = y.v.f == 0 ? 0 : y.v.f > 0 ? 1 : -1;
+      else if (fx_is_a(y, fx_builtin("Numeric"))) {
+        SP_GC_ROOT_RBVAL(y);
+        sp_RbVal zero = sp_box_int(0);
+        side = fx_cmp(y, zero);
+      } else {
+        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must be numeric, true, false or nil)", sp_poly_class_name(y)));
+      }
+      if (!side) { found = mid; break; }
+      if (side > 0) lo = mid + 1; else hi = mid;
+    }
+    *out = found < 0 ? sp_box_nil() : name[7] ? sp_box_int(found) : sp_poly_arr_get(r, found);
+    return 1;
+  }
+  if (argc == 0 && FX_IS("each_index")) {
+    FX_LOOP(lp);
+    for (sp_int i = 0; i < sp_poly_length(r); i++) { fx_ly1(&lp, blk, sp_box_int(i)); FX_STOP(); }
+    *out = r;
+    return 1;
+  }
+  if (argc <= 1 && FX_IS("cycle")) {
+    const int endless = argc == 0 || argv[0].tag == SP_TAG_NIL;
+    const sp_int times = endless ? 1 : sp_poly_arg_int_chk(fx_index_end(argv[0]));
+    FX_LOOP(lp);
+    for (sp_int n = times; n > 0 && sp_poly_length(r) > 0; n -= !endless)
+      for (sp_int i = 0; i < sp_poly_length(r); i++) { fx_ly1(&lp, blk, sp_poly_arr_get(r, i)); FX_STOP(); }
+    *out = sp_box_nil();
+    return 1;
+  }
+  if (argc == 0 && FX_IS("uniq")) {
+    sp_PolyArray *acc = sp_PolyArray_new();
+    SP_GC_ROOT(acc);
+    sp_PolyPolyHash *seen = sp_PolyPolyHash_new();
+    SP_GC_ROOT(seen);
+    SP_GC_ROOT_RBVAL(v);
+    FX_LOOP(lp);
+    for (sp_int i = 0; i < sp_poly_length(r); i++) {
+      v = sp_poly_arr_get(r, i);
+      y = fx_ly1(&lp, blk, v);
+      FX_STOP();
+      /* (one set asks the hash of the answer once) */
+      const sp_int n = seen->len;
+      sp_PolyPolyHash_set(seen, y, sp_box_nil());
+      if (seen->len > n) sp_PolyArray_push(acc, v);
+    }
+    *out = sp_box_poly_array(acc);
+    return 1;
+  }
+  if (argc == 1 && FX_IS("combination")) {
+    /* the elements as they are now: the block can change the receiver */
+    const sp_int k = sp_poly_arg_int_chk(fx_index_end(argv[0])), n = sp_poly_length(r);
+    *out = r;
+    if (k < 0 || k > n) return 1;
+    sp_PolyArray *all = fx_seq_array(r), *row;
+    SP_GC_ROOT(all);
+    sp_IntArray *at = sp_IntArray_new();
+    SP_GC_ROOT(at);
+    for (sp_int i = 0; i < k; i++) sp_IntArray_push(at, i);
+    FX_LOOP(lp);
+    for (sp_int j = 0; j >= 0;) {
+      row = sp_PolyArray_new();
+      SP_GC_ROOT(row);
+      for (sp_int i = 0; i < k; i++) sp_PolyArray_push(row, all->data[sp_IntArray_get(at, i)]);
+      fx_ly1(&lp, blk, sp_box_poly_array(row));
+      FX_STOP();
+      /* the last place that can go on, and the ones after it start behind it */
+      for (j = k - 1; j >= 0 && sp_IntArray_get(at, j) == j + n - k;) j--;
+      if (j < 0) break;
+      sp_int x = sp_IntArray_get(at, j) + 1;
+      for (sp_int i = j; i < k; i++) sp_IntArray_set(at, i, x++);
+    }
+    return 1;
+  }
+  return 0;
+}
+
 /* The methods of an Array or a Range that take a block. */
 static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out) {
@@ -1007,6 +1098,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = r;
     return 1;
   }
+  if (fx_is_array(r) && fx_ary_walk(r, name, argc, argv, blk, out)) return 1;
   /* the mutators of an Array. The block can freeze the receiver, so each
      change of it checks again. map! stores element by element, as CRuby
      does. The others write once, at the end, and only when an element goes:
@@ -1183,9 +1275,40 @@ static int fx_int_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
    one per match of \X (re.c). */
 static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
   if (!fx_is_string(r) || argc != 0 || !blk) return 0;
-  if (!FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
+  const int byte = FX_IS("each_byte"), line = FX_IS("each_line");
+  if (!byte && !line && !FX_IS("each_char") && !FX_IS("each_grapheme_cluster") && !FX_IS("scrub") && !FX_IS("scrub!")) return 0;
   SP_GC_ROOT_RBVAL(r);
   FX_LOOP(lp);
+  if (byte) {
+    for (size_t i = 0; i < sp_str_byte_len(sp_poly_recv_s(r, name)); i++) {
+      fx_ly1(&lp, blk, sp_box_int((unsigned char)sp_poly_recv_s(r, name)[i]));
+      FX_STOP();
+    }
+    *out = r;
+    return 1;
+  }
+  /* the lines of the String as it is now, as in CRuby: the block can change it */
+  if (line) {
+    const char *s = sp_poly_recv_s(r, name);
+    SP_GC_ROOT_STR(s);
+    sp_StrArray *lines = NULL;
+    SP_GC_ROOT(lines);
+    *out = r;
+    if (sp_str_mb(s)) {   /* (a newline of more than one byte) */
+      lines = sp_poly_string_lines(r, sp_box_nil(), sp_box_nil(), 0, name);
+      for (sp_int i = 0; i < lines->len; i++) { fx_ly1(&lp, blk, fx_re_str(SP_SEB(lines->data[i]))); FX_STOP(); }
+      return 1;
+    }
+    const size_t n = sp_str_byte_len(s);
+    s = sp_str_dup(s);
+    for (size_t i = 0, k; i < n; i += k) {
+      const char *e = memchr(s + i, '\n', n - i);
+      k = e ? (size_t)(e - (s + i)) + 1 : n - i;
+      fx_ly1(&lp, blk, fx_new_string_like(s, (const uint8_t *)s + i, k));
+      FX_STOP();
+    }
+    return 1;
+  }
   /* scrub { |bad| } and scrub! { }: the block answers the replacement of
      each invalid byte sequence (sp_str_scrub_bad finds them). The bytes
      are read once, as the block can change the String. */
@@ -1506,7 +1629,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   sp_int n = 0, total = 0;
   while (fx_seq_next(&s, &v)) {
     total++;
-    if (sp_poly_truthy(fx_send(pat, "===", 1, &v))) n++;
+    if (fx_when_hit(pat, &v)) n++;
     if ((FX_IS("any?") || FX_IS("none?")) && n) break;
     if (FX_IS("all?") && n < total) break;
     if (FX_IS("one?") && n > 1) break;
