@@ -147,11 +147,17 @@ static FxFfiCallback *fx_ffi_callback_find(const FxClass *k, const char *name) {
   return NULL;
 }
 
+/* How a call of a function with blocking: false goes: as any other, by libffi with the walker lock kept, or also with no
+   libffi, for one whose arguments and result are all integers and pointers (fx_ffi_quick). */
+enum { FX_FQ_NONE, FX_FQ_LIBFFI, FX_FQ_DIRECT };
+enum { FX_FQ_ARGS = 6 };
+
 typedef struct FxFfi {
   int kind;
   int native;             /* declared by native_func, native_new or native_method */
   int rest;               /* a native binding with a trailing :rest */
-  int offload;            /* ffi_func offload: true */
+  uint8_t offload;        /* ffi_func offload: true */
+  uint8_t quick;          /* blocking: false: FX_FQ_* */
   /* FX_FFI_NATIVE: the bindings of one name of a native class, of which
      a call takes the one that fits its arguments */
   struct FxFfi **overloads;
@@ -988,6 +994,22 @@ static int fx_native_decl(const char *name, int argc, sp_RbVal *argv) {
   return 0;
 }
 
+/* The FX_FQ_* of a function with blocking: false. */
+static uint8_t fx_ffi_quick_kind(const FxFfi *x) {
+  if (x->nargs > FX_FQ_ARGS) return FX_FQ_NONE;
+#if defined(__x86_64__) || defined(__aarch64__)
+  uint8_t how = sizeof(void *) == 8 ? FX_FQ_DIRECT : FX_FQ_LIBFFI;
+#else
+  uint8_t how = FX_FQ_LIBFFI;
+#endif
+  for (int i = 0; i <= x->nargs; i++) switch (i < x->nargs ? x->args[i] : x->ret) {
+    case FX_FT_CALLBACK: case FX_FT_INT_ARRAY: case FX_FT_FLOAT_ARRAY: case FX_FT_SELF: return FX_FQ_NONE;
+    case FX_FT_FLOAT: case FX_FT_DOUBLE: case FX_FT_ANY: how = FX_FQ_LIBFFI; break;
+    default: break;
+  }
+  return how;
+}
+
 /* The declarations of a module body. Answers 1 and sets *out when it
    handles the call. */
 static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -1013,19 +1035,21 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
   /* ffi_func :csym, [types], ret and native_func :name, [types], ret, "csym" */
   int native = FX_IS("native_func");
   if ((native || FX_IS("ffi_func")) && argc >= 3 && argv[0].tag == SP_TAG_SYM && fx_is_array(argv[1])) {
-    if (native ? argc != 4 || !fx_is_string(argv[3]) : argc == 4 && !fx_is_kwhash(argv[3]))
-      return 0;   /* the blocking: of ffi_func has no effect on one worker */
-    int offload = 0;
-    if (!native && argc == 4) {
-      sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[3]);
-      sp_RbVal ok = sp_box_sym(sp_sym_intern("offload"));
-      offload = sp_PolyPolyHash_has_key(kw, ok) && sp_PolyPolyHash_get(kw, ok).tag == SP_TAG_BOOL &&
-                sp_PolyPolyHash_get(kw, ok).v.b;
+    const int named = 3 + native;   /* where the options are */
+    if ((native && (argc < 4 || !fx_is_string(argv[3]))) || argc > named + 1 || (argc > named && !fx_is_kwhash(argv[named])))
+      return 0;
+    /* every call gives the walker lock up, but one with blocking: false */
+    int offload = 0, quick = 0;
+    if (argc > named) {
+      const sp_RbVal o = sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[named]), sp_box_sym(sp_sym_intern("offload")));
+      const sp_RbVal b = sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[named]), sp_box_sym(sp_sym_intern("blocking")));
+      offload = !native && o.tag == SP_TAG_BOOL && o.v.b;
+      quick = !offload && b.tag == SP_TAG_BOOL && !b.v.b;
     }
     FxFfiType (*type)(sp_RbVal) = native ? fx_native_type : fx_ffi_type;
     FxFfi *x = fx_ffi_new(FX_FFI_FUNC);
     x->native = native;
-    x->offload = offload;
+    x->offload = offload != 0;
     x->name = native ? strdup(sp_poly_recv_s(argv[3], name)) : sp_sym_to_s((sp_sym)argv[0].v.i);
     x->nargs = (int)sp_poly_length(argv[1]);
     x->args = calloc((size_t)x->nargs + 1, sizeof *x->args);
@@ -1044,6 +1068,7 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
     x->ret = type(argv[2]);
     if (ffi_prep_cif(&x->cif, FFI_DEFAULT_ABI, (unsigned)x->nargs, fx_ffi_ctype(x->ret), x->atypes) != FFI_OK)
       sp_raise_cls("ArgumentError", sp_sprintf("%s :%s: no call interface for its types", name, x->name));
+    if (quick) x->quick = fx_ffi_quick_kind(x);
     /* a native function is in the link: found now, so that no dlsym runs
        at its first call. A dlsym then would free the text of dlerror()
        that the ffi package keeps between its dlopen and its dlerror. */
@@ -1351,6 +1376,46 @@ static void fx_ffi_offload_run(void *arg) {
   j->err = errno;
 }
 
+/* The threads that are in a C function with the walker lock given up. A raise in a callback can leave a function that is
+   not taken off again: the calls that ask here take the longer way then. */
+static int fx_ffi_out;
+
+/* A call of a function with blocking: false. It keeps the walker lock, so no other thread can be in a C function: one that
+   holds a lock of the library, and waits for the walker lock in a callback, would never end. */
+static sp_RbVal fx_ffi_quick(const FxFfi *x, sp_RbVal *argv) {
+  FxFfiSlot slots[FX_FQ_ARGS];
+  union { ffi_arg w; float f; double d; void *p; sp_RbVal v; uint64_t u; } r;
+  if (x->quick == FX_FQ_DIRECT) {
+    /* an integer is widened to a register, as the C function expects it */
+    uint64_t v[FX_FQ_ARGS] = { 0 };
+    for (int i = 0; i < x->nargs; i++) {
+      fx_ffi_arg(x->args[i], argv[i], &slots[i], NULL);
+      switch (x->args[i]) {
+      case FX_FT_INT: case FX_FT_INT32: case FX_FT_BOOL: v[i] = (uint64_t)(int64_t)slots[i].i32; break;
+      case FX_FT_UINT32: v[i] = slots[i].u32; break;
+      case FX_FT_INT16: v[i] = (uint64_t)(int64_t)slots[i].i16; break;
+      case FX_FT_UINT16: v[i] = slots[i].u16; break;
+      case FX_FT_INT8: v[i] = (uint64_t)(int64_t)slots[i].i8; break;
+      case FX_FT_UINT8: v[i] = slots[i].u8; break;
+      case FX_FT_SPBOOL: v[i] = slots[i].b; break;
+      default: v[i] = slots[i].u64; break;
+      }
+    }
+    sp_ffi_bin_len = 0;
+    union { void *p; uint64_t (*fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t); } f = { .p = x->fn };
+    r.u = f.fn(v[0], v[1], v[2], v[3], v[4], v[5]);
+  } else {
+    void *values[FX_FQ_ARGS];
+    for (int i = 0; i < x->nargs; i++) {
+      fx_ffi_arg(x->args[i], argv[i], &slots[i], NULL);
+      values[i] = &slots[i];
+    }
+    sp_ffi_bin_len = 0;
+    ffi_call((ffi_cif *)&x->cif, FFI_FN(x->fn), &r, values);
+  }
+  return fx_ffi_ret(x->ret, &r);
+}
+
 static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
   /* AOT code passes the declared arguments of a native_func and drops the
      rest. The options of JSON.parse are no case here: the package reads
@@ -1362,6 +1427,7 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
     x->fn = fx_ffi_find(x->name);
     if (!x->fn) sp_raise_cls("NotImplementedError", fx_ffi_missing("FFI function", x->name));
   }
+  if (x->quick && !fx_ffi_out) return fx_ffi_quick(x, argv);
   FxFfiSlot slots[x->nargs ? x->nargs : 1];
   void *values[x->nargs ? x->nargs : 1];
   void *heap[x->nargs ? x->nargs : 1];
@@ -1377,6 +1443,7 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
      is given up for the call */
   int callback = 0;
   for (int i = 0; i < x->nargs; i++) callback |= x->args[i] == FX_FT_CALLBACK;
+  fx_ffi_out++;
   if (x->offload && !callback) {
     /* offload: true: the call runs on an offload OS thread and this green
        thread waits as for I/O, so the one worker serves the other threads.
@@ -1393,6 +1460,7 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
     FX_UNLOCKED((ffi_call(&x->cif, FFI_FN(x->fn), &r, values), bin_len = sp_ffi_bin_len));
     sp_ffi_bin_len = bin_len;
   }
+  fx_ffi_out--;
   for (int i = 0; i < x->nargs; i++) free(heap[i]);
   return fx_ffi_ret(x->ret, &r);
 }
