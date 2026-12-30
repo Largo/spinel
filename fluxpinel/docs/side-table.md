@@ -171,6 +171,16 @@ when only the larger defs were dropped, and 1000 MB before that.
   `respond_to?` are kept by (class, name), but not for a class with a
   `respond_to_missing?`.
 
+- **A name with no method.** When the lookup finds none for an object of
+  the program, the second call that no arm answers asks what the name is
+  then (`fx_miss_kind`, `FxCallCache.miss`): a miss, which goes straight to
+  the `method_missing` of the class (`fx_call_missing`), or a function of
+  Kernel that no class or module below Kernel has, which skips the arms of
+  `fx_call_self` ahead of it (`fx_call_kernel`). Both come from the tables
+  of `respond_to?`. An object whose class is under a builtin one takes the
+  general path. The answer goes with the lookup, so `fx_lookup_gen` ends
+  it.
+
 ### 3.1.1 Local variables (`FxSide.local`)
 
 - A read, a write or an operator write of a local variable, and a

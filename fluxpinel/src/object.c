@@ -1918,6 +1918,21 @@ static int fx_ffi_attached_call(sp_RbVal r, const char *name, int argc, sp_RbVal
   return 1;
 }
 
+/* The call m(:sym, *argv) of the hook m. */
+static sp_RbVal fx_run_missing(const FxMethod *m, sp_RbVal r, sp_sym sym, int argc, sp_RbVal *argv, const FxBlock *blk, int why) {
+  SP_GC_SAVE();
+  sp_RbVal buf[argc + 2], *a = &buf[1];   /* (FX_FRAME has the layout) */
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)a - sizeof(sp_gc_frame_hdr));
+  hdr->nv = argc + 1;
+  hdr->np = 0;
+  a[0] = sp_box_sym(sym);
+  for (int i = 0; i < argc; i++) a[i + 1] = argv[i];
+  SP_GC_ROOT_FRAME(*hdr);
+  /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
+  fx_fs()->mm_why = why;
+  return fx_invoke_b(m, r, argc + 1, a, blk);
+}
+
 /* The hook of a missing method: method_missing(:name, *args) of the
    receiver, with the block of the call. Answers 0 when the program
    defines no method_missing for the receiver. why (FX_MISS_*) is the
@@ -1933,14 +1948,7 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   int object = fx_object_method_name(name) && !fx_basic_only(r, name) && !fx_undef_hides(r, sp_sym_intern(name));
   FxMethod *m = !refused && object ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
-  SP_GC_SAVE();
-  sp_PolyArray *a = sp_PolyArray_new();
-  SP_GC_ROOT(a);
-  sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
-  fx_fs()->mm_why = why;
-  *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
+  *out = fx_run_missing(m, r, sp_sym_intern(name), argc, argv, blk, why);
   return 1;
 }
 

@@ -253,7 +253,7 @@ _Static_assert(sizeof(sp_gc_frame_hdr) <= sizeof(sp_RbVal), "a frame header fits
   sp_gc_frame_hdr *f##_hdr = (sp_gc_frame_hdr *)((char *)f##_slots - sizeof(sp_gc_frame_hdr)); \
   f##_hdr->nv = (int)(f##_n + 3);                                                 \
   f##_hdr->np = 0;                                                                \
-  for (size_t f##_i = 0; f##_i < f##_n + 3; f##_i++) f##_slots[f##_i] = sp_box_nil(); \
+  fx_fill_nil(f##_slots, f##_slots + f##_n + 3);                                  \
   SP_GC_ROOT_FRAME(*f##_hdr);                                                     \
   FxFrame f __attribute__((cleanup(fx_frame_exit)));                              \
   fx_frame_init(&f, f##_slots, (namelist), (self_), (cref_));                     \
@@ -1890,7 +1890,7 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   } else {
     for (; i < argc && i < want; i++) slots[i] = argv[i];
   }
-  for (; i < ns; i++) slots[i] = sp_box_nil();
+  fx_fill_nil(slots + i, slots + ns);
   fx_poll();
   FxFrameStack *s = fx_fs();
   if (SP_LIKELY(u->state && bf->fs == s && bf->depth == s->depth && bf->parent == h)) {
@@ -2584,6 +2584,7 @@ static FxClass *fx_cache_on_class(FxCallCache *cc, sp_sym sym, sp_RbVal r) {
     cc->on_class = 1;
     cc->cls_id = r.cls_id;
     cc->gen = fx_lookup_gen;
+    cc->miss = FX_CM_NEW;
   }
   return k;
 }
@@ -2777,6 +2778,7 @@ static int fx_cache_on_value(FxCallCache *cc, sp_sym sym, sp_RbVal r) {
     cc->m = m;
     cc->cls_id = id;
     cc->gen = fx_lookup_gen;
+    cc->miss = FX_CM_NEW;
   }
   return 1;
 }
@@ -2864,6 +2866,7 @@ static int fx_cache_on_object(FxCallCache *cc, sp_sym sym, sp_RbVal r) {
     cc->m = fx_find_method(fx_class_by_id(r.cls_id), sym);
     cc->cls_id = r.cls_id;
     cc->gen = fx_lookup_gen;
+    cc->miss = FX_CM_NEW;
   }
   return 1;
 }
@@ -3164,6 +3167,37 @@ static int fx_call_block(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, s
   return fx_eval_block(recv, name, argc, argv, blk, out);
 }
 
+static int fx_miss_kind(sp_RbVal r, sp_sym sym, const char *name);   /* responds.c */
+
+/* Whether the cache cc says the kind miss of the name for the object r. */
+static SP_INLINE int fx_misses(const FxCallCache *cc, sp_RbVal r, int miss) {
+  return cc->miss == miss && cc->gen == fx_lookup_gen && !cc->m && !cc->on_class && cc->cls_id == r.cls_id && fx_is_fx_object(r) &&
+         !(fx_nweak && fx_singleton_of(r, 0));
+}
+
+/* A call of a name that the object r has no method for, with the hook method_missing of the program. */
+static int fx_call_missing(const pm_call_node_t *c, const FxCallCache *cc, sp_RbVal r, sp_sym sym, int argc, sp_RbVal *argv,
+                           const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_misses(cc, r, FX_CM_MISSING)) return 0;
+  FxMethod *m = fx_find_method(fx_lookup_class(r), fx_ops.missing);
+  if (!m) return 0;
+  const int vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
+  *out = fx_run_missing(m, r, sym, argc, argv, blk, vcall ? FX_MISS_VCALL : FX_MISS_METHOD);
+  return 1;
+}
+
+static sp_RbVal fx_call_kernel(FxFrame *f, const char *name, sp_sym s, int why, int argc, sp_RbVal *argv, const FxBlock *blk);
+
+/* A call with no receiver that no arm of fx_call_run answered. */
+static sp_RbVal fx_call_bare(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name,
+                             int argc, sp_RbVal *argv, const FxBlock *blk) {
+  const int vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
+  if (fx_misses(cc, f->self, FX_CM_KERNEL))
+    return fx_call_kernel(f, name, sym, vcall ? FX_MISS_VCALL : FX_MISS_METHOD, argc, argv, blk);
+  L.vcall = vcall;
+  return fx_call_self(f, name, argc, argv, blk);
+}
+
 /* The call of the node c, once the receiver, the arguments and the block
    are there: the arms of a call in their order. tried_fast is set when
    fx_fast_call turned the call away already. */
@@ -3180,6 +3214,7 @@ static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
       fx_refined_call(cc, (const pm_node_t *)c, r, sym, argc, argv, blk, &v)) {
   } else if (fx_call_kept(f, c, cc, sym, r, argc, argv, blk, &v)) {
   } else if (fx_call_block(f, c, cc, sym, name, recv, argc, argv, blk, &v)) {
+  } else if (fx_call_missing(c, cc, r, sym, argc, argv, blk, &v)) {
   } else if (own && (fx_fast_call(r, sym, argc, argv, &v) || fx_core_call(r, sym, name, argc, argv, NULL, &v))) {
   } else if (!tried_fast && c->receiver && !blk && !kw && fx_fast_call(recv, sym, argc, argv, &v)) {
   } else if (blk && !kw && !argc && c->receiver && (recv.tag == SP_TAG_OBJ || recv.tag == SP_TAG_INT) &&
@@ -3198,10 +3233,14 @@ static sp_RbVal fx_call_run(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc
   } else if (cc->special && fx_using_call(f, (const pm_node_t *)c, c->receiver != NULL, name, argc, argv, blk, &v)) {
   } else if (fx_call_cached(f, c, cc, sym, recv, argc, argv, blk, &v)) {
   } else {
-    L.vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
+    /* (the second call that comes here with the answer of the lookup asks for the kind) */
+    if (cc->miss <= FX_CM_SEEN && fx_misses(cc, r, cc->miss))
+      cc->miss = cc->miss == FX_CM_NEW ? FX_CM_SEEN : fx_miss_kind(r, sym, name);
     /* a receiver other than `self.` sees the public methods, and the
        protected ones of a class of self */
-    if (!c->receiver || fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
+    if (!c->receiver) return fx_call_bare(f, c, cc, sym, name, argc, argv, blk);
+    L.vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
+    if (fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   return v;
@@ -3300,7 +3339,7 @@ static SP_NOINLINE sp_RbVal fx_call_lean(FxFrame *f, const pm_call_node_t *c, Fx
   sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));
   hdr->nv = argc + 1;
   hdr->np = 0;
-  for (int i = 0; i <= FX_LEAN_ARGS; i++) slots[i] = sp_box_nil();
+  fx_fill_nil(slots, slots + argc + 1);
   if (have) slots[0] = r0;
   if (have > 1) slots[1] = a0;
   SP_GC_ROOT_FRAME(*hdr);
@@ -4020,6 +4059,12 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* singleton_class of self in a method of an object */
   if (!argc && !strcmp(name, "singleton_class") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
+  return fx_call_kernel(f, name, s, why, argc, argv, blk);
+}
+
+/* The rest of it: the functions of Kernel, and what comes after them. why is the reason of a miss. */
+static sp_RbVal fx_call_kernel(FxFrame *f, const char *name, sp_sym s, int why, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  sp_RbVal self = f->self, out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);
   if (fx_kernel_block(f, name, argc, argv, blk, &out)) return out;

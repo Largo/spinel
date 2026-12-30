@@ -570,6 +570,7 @@ typedef struct FxSrcLink {
 /* The operators that the walker computes for two numbers itself (fx_num_op),
    and Array#[]. FX_OP_OTHER is any other name. */
 #define FX_LEAN_ARGS 3
+enum { FX_CM_NEW, FX_CM_SEEN, FX_CM_OTHER, FX_CM_MISSING, FX_CM_KERNEL };
 enum { FX_OP_NONE, FX_OP_ADD, FX_OP_SUB, FX_OP_MUL, FX_OP_DIV, FX_OP_MOD, FX_OP_LT, FX_OP_LE, FX_OP_GT, FX_OP_GE,
        FX_OP_EQ, FX_OP_NE, FX_OP_AND, FX_OP_OR, FX_OP_XOR, FX_OP_SHL, FX_OP_SHR, FX_OP_AREF, FX_OP_OTHER };
 
@@ -587,8 +588,9 @@ typedef struct {
                            m its singleton method (fx_call_on_class) */
   uint8_t read : 1;     /* a lean call with a receiver and no argument (fx_call_read) */
   uint8_t kwf : 1;      /* the last argument is keywords that need no Hash (fx_kw_flat) */
-  uint8_t op;       /* the operator of a lean call with a receiver and one
+  uint8_t op : 5;   /* the operator of a lean call with a receiver and one
                        argument (FX_OP_*), or 0 */
+  uint8_t miss : 3; /* what the name is with m NULL (FX_CM_*, fx_miss_kind) */
   int cls_id;       /* the class id of the last object of the program that
                        the call took as its receiver or self */
   int no_using;     /* L.nusing when no refinement was active at the call:
@@ -783,6 +785,20 @@ static void fx_park_restore(const FxPark *p) {
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
 static FxSide *fx_side_chunk(uint32_t i);
 
+/* Sets the values of from up to to to nil, two at a time: each frame does it for all of its slots. */
+typedef int64_t FxPair __attribute__((vector_size(16), aligned(8), may_alias));
+_Static_assert(sizeof(FxPair) == sizeof(sp_RbVal), "a value is two words");
+static inline void fx_fill_nil(sp_RbVal *from, sp_RbVal *to) {
+  const sp_RbVal nil = sp_box_nil();
+  FxPair v;
+  memcpy(&v, &nil, sizeof v);
+  for (; to - from >= 2; from += 2) {
+    ((FxPair *)from)[0] = v;
+    ((FxPair *)from)[1] = v;
+  }
+  if (from < to) *from = nil;
+}
+
 /* The record of the node n in the side table. */
 static inline FxSide *fx_side(const pm_node_t *n) {
   uint32_t id = n->node_id;
@@ -799,7 +815,8 @@ static struct {
     length, bang, nilp, emptyp, first, last, keyp, pushw,
     newm, isap, kindp, equalp, has_keyp, includep, memberp, del, bytesize, getbyte, setbyte, startp, endp, cmp,
     succ, pred, pos, pow, each, each_wi, map, select, reject, times, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift,
-    klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp, call, yield, blockp, iexec, ieval;
+    klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp, call, yield, blockp, iexec, ieval,
+    missing;
 } fx_ops;
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
