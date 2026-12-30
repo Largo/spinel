@@ -693,6 +693,7 @@ _Static_assert(SP_ARRAY_INIT_CAP >= 1, "SP_ARRAY_INIT_CAP: at least 1");
 #define SP_TCAP_ESC 0x7fffffffu
 #ifdef SP_TCAP_BIG   /* (a test build sets it low, so that small arrays take the big form) */
 #undef SP_TARR_FULL
+#define SP_TCAP_BIG_LOW 1   /* (no baked tables then: a baked buffer has no word in front, sp_array.h) */
 #else
 #define SP_TCAP_BIG ((sp_int)SP_TCAP_ESC)
 #endif

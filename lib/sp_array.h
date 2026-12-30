@@ -845,4 +845,78 @@ sp_bool sp_StrArray_eq(sp_StrArray*a,sp_StrArray*b);
 /* ---- sp_typed_arr_frozen relocated from spinel_rt.h (0 optcarrot uses). ---- */
 int sp_typed_arr_frozen(sp_RbVal v);
 
+/* ============================ baked tables ============================ */
+/* A constant table the compiler worked out the value of (src/analyze_bake.c)
+   is in the program as data: the elements of all its Integer and Float
+   arrays in one initialized C array each, which the system reads from the
+   program's file page by page as the program touches them, and one record
+   per array (a GC header in front of the array struct, as every static
+   object has) in storage that starts zeroed and is filled as the constant
+   is assigned. Arrays that hold other arrays are built on the heap then,
+   pointing at the records. docs/internals/baked-tables.md has the layout.
+
+   The generated C carries both this form and the code as written, and
+   SP_STATIC_TABLES says where that C is compiled if this one may be used:
+   the records need
+   64-bit Integers and pointers and a double Float; the elements are
+   written as pairs of 32-bit words, low half first, which is their order
+   in memory on a little-endian target only; a capacity word in front of a
+   buffer (SP_TCAP_BIG set low) is not there to be had; and a wasm module's
+   data is all loaded with it, so nothing is saved there. -DSP_NO_BAKE
+   turns it off by hand (given to the runtime too, or to the program
+   alone: a runtime without the tables does not link a program with them).
+
+   A baked array is an Array like any other. It is not frozen, and its
+   elements are stored into where they are. Three things differ, all in
+   lib/sp_array.c: its first buffer is never handed to the allocator (a
+   record whose header has no finalizer still has that buffer; once the
+   array has grown, the header names the finalizer that frees the new
+   one); its header's size stays 0, as every static object's does; and what
+   it owns on the heap (that buffer, the general Array it forwards to once a
+   value of another kind is stored through a box) is found and freed by
+   sp_gc_static_ops, since no sweep visits a static object. */
+#if !defined(SP_NO_BAKE) && INTPTR_MAX == INT64_MAX && !SP_USE_FLOAT32 && !defined(SP_TCAP_BIG_LOW) && \
+    !defined(__wasm__) && !defined(__EMSCRIPTEN__) && \
+    defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define SP_STATIC_TABLES 1
+#else
+#define SP_STATIC_TABLES 0
+#endif
+typedef struct { sp_static_gc_hdr h; sp_IntArray a; } sp_static_ints;
+typedef struct { sp_static_gc_hdr h; sp_FloatArray a; } sp_static_floats;
+_Static_assert(offsetof(sp_static_ints, a) == sizeof(sp_gc_hdr) && offsetof(sp_static_floats, a) == sizeof(sp_gc_hdr),
+               "a baked array has its header directly in front of it");
+/* Is typed array `a` a baked one (its record's guard byte)? */
+static inline int sp_tarr_static(const void *a) {
+#if SP_STATIC_TABLES
+  return ((const unsigned char *)a)[-1] == SP_STATIC_GUARD;
+#else
+  (void)a; return 0;
+#endif
+}
+/* The value of one baked constant, made as the constant is assigned for the
+   first time. There is one set of records, which that run's Arrays are for
+   good, so a statement that runs again (a required file that raised, and is
+   required again) takes the code as written: SP_STATIC_TAB_ONCE(d) is the
+   test in front where that may be, d the table's flag, and SP_STATIC_TABLES
+   everywhere else.
+   `iruns` holds niruns triples (count, length, frozen): `count` records in
+   a row from ir, each of `length` Integers, their elements in a row from
+   iv; fruns the same of fr and fv. `prog` lists the arrays built on the
+   heap, each after the ones it holds (the words are SP_STATIC_TAB_*, in
+   lib/sp_array.c), or is NULL when the value is one record. root_kind
+   says what the value is: 0 record ir[root], 1 record fr[root], 2 the last
+   array of prog. */
+#if SP_STATIC_TABLES
+void *sp_static_tab_make(sp_static_ints *ir, sp_int *iv, const int32_t *iruns, sp_int niruns,
+                         sp_static_floats *fr, sp_float *fv, const int32_t *fruns, sp_int nfruns,
+                         const sp_int *prog, int root_kind, sp_int root);
+#define SP_STATIC_TAB_MAKE sp_static_tab_make
+#define SP_STATIC_TAB_ONCE(d) (!(d) && ((d) = 1))
+#else
+/* (the tables they name are not compiled either) */
+#define SP_STATIC_TAB_MAKE(...) NULL
+#define SP_STATIC_TAB_ONCE(d) 0
+#endif
+
 #endif /* SP_ARRAY_H */
