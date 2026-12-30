@@ -1806,9 +1806,13 @@ sp_StrArray*sp_str_split(const char*s,const char*sep){if(!s)sp_nil_recv("split")
   if(sp_str_mb2(s,sep))return SP_MB(split_limit)(s,sep,-1);
   SP_GC_ROOT_STR(s);
   SP_GC_ROOT_STR(sep);
-  sp_str_check_valid(sep);   /* the separator's bytes too */
-  sp_str_check_valid(s);
-  if(sep)sp_str_search_enc(s,sep);
+  /* (split runs in the loops that read files: an ASCII separator, a comma or a newline, has nothing to check) */
+  if(SP_UNLIKELY(sp_enc_ops_p!=NULL)||!sp_str_is_ascii7(sep)){
+    sp_str_check_valid(sep);   /* the separator's bytes too */
+    sp_str_check_valid(s);
+    if(sep)sp_str_search_check(s,sep);
+  }
+  else if(!sp_str_is_ascii7(s))sp_str_check_valid(s);
   sp_StrArray*a=sp_StrArray_new();
   sp_str_split_into(a,s,sep);
   return a;

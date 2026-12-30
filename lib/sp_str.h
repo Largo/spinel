@@ -114,9 +114,8 @@ const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn);
    Encoding::CompatibilityError. Two loads where sub is known to be ASCII and
    the program has no encoding past UTF-8 and BINARY. */
 void sp_str_search_check(const char *s, const char *sub);   /* lib/sp_str.c */
-static inline void sp_str_search_enc(const char *s, const char *sub) {
-  if (SP_LIKELY(sp_str_is_ascii7(sub) && sp_enc_ops_p == NULL)) return;
-  if (SP_UNLIKELY(sp_str_is_binary(s) != sp_str_is_binary(sub) || sp_enc_ops_p != NULL)) sp_str_search_check(s, sub);
+static SP_ALWAYS_INLINE inline void sp_str_search_enc(const char *s, const char *sub) {
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL) || !sp_str_is_ascii7(sub)) sp_str_search_check(s, sub);
 }
 /* Whether the bytes of the String sub are not valid in its encoding: CRuby's
    searches find such a one nowhere. */
