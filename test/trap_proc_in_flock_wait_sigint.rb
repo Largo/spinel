@@ -10,7 +10,7 @@ path = File.join(Dir.tmpdir, "sp_trap_in_flock_sigint_#{me}.lock")
 File.write(path, "")
 held_r, held_w = IO.pipe
 in_r, in_w = IO.pipe
-big = Array.new(1_500_000) { |i| (i * 7919 + 13) % 1_000_003 }
+big = Array.new(1_500_000) { |i| (i * 1367 + 13) % 1_000_003 }
 trap(:USR1) do
   in_w.puts "in the proc"
   low = big.sort[0]

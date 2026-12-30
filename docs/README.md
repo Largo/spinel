@@ -71,6 +71,10 @@ How the compiler is built and where it is going. Not needed to *use* Spinel.
 - **[internals/architecture.md](internals/architecture.md)** -- where a change
   goes: the layer that owns each decision, its entry points, how the old way
   looks in a diff, and the verifiers that keep each layer and the C in step.
+- **[internals/baked-tables.md](internals/baked-tables.md)** -- constant tables
+  of numbers as data of the program: which constants, how their value is
+  worked out, the layout in the C, and what the array runtime does for an
+  array whose buffer is not the allocator's.
 - **[internals/cext-values.md](internals/cext-values.md)** -- what a `VALUE` is
   while a C extension holds it (the object's own address, immediates, the few
   handles left), who keeps it alive, and how a compiled call reaches the C

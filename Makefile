@@ -486,6 +486,10 @@ SPINEL_HDRS += src/unit_cache.h src/pre_const.h
 SPINEL_OBJ  += build/csrc/unit_cache.o build/csrc/pre_const.o
 # share-check builds still use the shared header list.
 SPINEL_HDRS += src/ast_build.h src/timing.h
+# Baked tables: a table's initializer run when the program is compiled
+# (ct_table.c), the decision (analyze_bake.c) and the emitter (codegen_bake.c).
+SPINEL_HDRS += src/ct_table.h src/analyze_bake.h
+SPINEL_OBJ  += build/csrc/ct_table.o build/csrc/analyze_bake.o build/csrc/codegen_bake.o
 
 build/csrc:
 	@mkdir -p build/csrc
@@ -1139,6 +1143,25 @@ TSAN_DEF = $(MT_DEF) -fsanitize=thread -g
 $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),,))
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
+
+# ---- The runtime with the code of macOS, on another system ----
+# macOS has one thread-local variable for a thread's state and a mapping for
+# each large block, and no other system compiled either: what did not fit
+# them was seen on a macOS machine alone, and the macOS lane runs on master
+# only. -DSP_MACOS_PATHS (lib/sp_types.h, lib/sp_gc.h) builds both here, and
+# tools/macos_paths_test.sh runs a few programs on that runtime. On macOS
+# every other test does so.
+SP_RT_MACOS_LIB = build/macos-paths/libspinel_rt_mt.a
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MACOS_LIB),build/macos-paths,$$(filter-out -O%,$$(COPT)) -O1,$$(MT_DEF) -DSP_MACOS_PATHS,,$$(PLATFORM_MT_OBJ)))
+.PHONY: macos-paths-test
+ifeq ($(HOST_UNAME),Linux)
+macos-paths-test: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_MACOS_LIB)
+	@SPINEL="$(SPINEL)" CC="$(CC)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" LIB="$(SP_RT_MACOS_LIB)" TIMEOUT="$(TIMEOUT60)" \
+	  tools/macos_paths_test.sh $(MACOS_PATHS_FILES)
+else
+macos-paths-test:
+	@echo "macos-paths-test: skipped (a Linux host builds the macOS code beside its own)"
+endif
 
 # ---- The runtime under AddressSanitizer and UndefinedBehaviorSanitizer ----
 # For `make rt-san-check` (tools/rt_san_check.sh), which runs the corpus

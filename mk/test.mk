@@ -733,7 +733,7 @@ test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) 
 # The actual run. rbs-test golden-checks the RBS extractor (cheap, C-only).
 # rbs-seed-test checks the seeds actually reach the analyzer (incl. nested
 # classes, #1417).
-test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test detach-splice-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
+test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test detach-splice-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test macos-paths-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
 
 # The test/*.rb corpus (and the bundled packages') on its own, without the
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
@@ -958,7 +958,7 @@ test-run: decisions-test
 # would be named by no bisect. A key holds the whole of a long name.
 # Each kind also has its row in the table in tools/README.md.
 DECISION_TESTS = $(call rb_grep,-l '^\# spinel: decisions$$',test test/fixtures/decisions)
-DECISION_KINDS = aon-get case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root mask-wrap nn-inb nn-read \
+DECISION_KINDS = aon-get bake-table case-root fetch-inert fetch-slot gc-save hc-cobound hc-joint index-sum inline-force masgn-root mask-wrap nn-inb nn-read \
                  no-alloc pd-hoist pow-int push-slot root-context root-elide root-frame
 decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	@SPINEL="$(SPINEL)" DECISION_KINDS="$(DECISION_KINDS)" DECISION_TESTS="$(DECISION_TESTS)" \

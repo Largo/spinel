@@ -26,6 +26,7 @@ files: src/analyze_array_or_nil.c
 files: src/codegen_iter.c src/codegen_ops.c src/codegen_poly_plan.c
 files: src/analyze_unset.c
 files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.c
+files: src/analyze_bake.c src/codegen_bake.c src/ct_table.c
 
 # which classes answer a name, over every class: a poly receiver's arms
 src/analyze_capture.c a_dispatch_arm_takes_block which classes answer the name

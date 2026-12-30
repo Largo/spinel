@@ -123,6 +123,17 @@ markers are named in `lib/sp_types.h` (`SP_STR_MARKER_*`):
 | *anything else* | | a GC object | read its object header and mark it |
 
 
+A static object that a boxed value or a scanned slot may hold has an object
+header ahead of it whose last byte is `0xff` (`sp_static_gc_hdr`,
+`SP_STATIC_GUARD`), so the mark returns there too. The arrays of a baked
+constant table are such objects ([baked-tables.md](baked-tables.md)). They are
+also the one kind that can own heap memory: the buffer an array has grown
+into, the general Array it forwards to. No sweep visits a static object, so
+`sp_gc_static_ops` (`lib/sp_gc.h`) stands in for one: the mark reports the
+static objects it meets, and after a full mark the owner frees what belongs
+to the ones it did not meet. A minor mark, a mark beside a frozen generation
+and one with C extension handles count them all as met.
+
 The last row is unconditional: any pointer that reaches `sp_gc_mark` and does
 not carry a known marker is **treated as a GC object**, its header read out of
 whatever happens to precede it, and its `scan` function pointer called.
@@ -453,6 +464,13 @@ sanitizer reports any use with the stacks of the allocation and of the free.
 past a 13-byte object and reads an object it lost (test/rt-san/past_end.c)
 must pass the two runs on the slab unseen and be reported twice by the
 third.
+
+On macOS a block of 32 KB or more is a mapping of its own (`sp_big_map`,
+lib/sp_slab.c), an object's list link in front of its header included, and
+the threaded runtime keeps its thread-local state in one variable. No other
+system compiles either, so `make macos-paths-test` builds the runtime with
+`-DSP_MACOS_PATHS` on Linux and runs a few programs on it, as they are, with
+`SPINEL_GC_STRESS=1` and with `SPINEL_GC_FREEZE=1`.
 
 ## The generational mark, and why it is opt-in
 

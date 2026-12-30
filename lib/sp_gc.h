@@ -598,8 +598,9 @@ void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only s
    NULL when the mapping fails (the caller mallocs instead); sp_big_unmap
    takes back a block sp_big_map made (kept for the next request of its size;
    a full cycle unmaps those it does not expect to reuse) and answers 1, or
-   answers 0 for any other block, which the caller frees. lib/sp_slab.c. */
-#if defined(__APPLE__) && !defined(SP_NO_SLAB)   /* (SP_NO_SLAB frees every block outside a slab with free: all stay malloc's) */
+   answers 0 for any other block, which the caller frees. lib/sp_slab.c.
+   (-DSP_MACOS_PATHS: as sp_types.h says.) */
+#if (defined(__APPLE__) || defined(SP_MACOS_PATHS)) && !defined(SP_NO_SLAB)   /* (SP_NO_SLAB frees every block outside a slab with free: all stay malloc's) */
 #define SP_BIG_MAP_MIN ((size_t)32 << 10)
 void *sp_big_map(size_t need, int zero);
 int sp_big_unmap(void *p);
@@ -905,6 +906,24 @@ extern int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id);
 /* ---- Embedder callbacks supplied by the generated TU ---- */
 extern void (*sp_gc_mark_globals_hook)(void);
 extern void (*sp_gc_mark_static_streams_hook)(void);
+/* A baked array (lib/sp_array.h) is a static object that can own heap
+   memory: the buffer it has grown into, a nil bitmap, the general Array it
+   forwards to. No sweep visits it, so its owner (lib/sp_array.c) asks the
+   collector for what a sweep would tell it: which of these a full mark
+   reached. NULL until there is one. */
+typedef struct {
+  /* A mark starts. With `all`, every one counts as reached: this mark does
+     not walk every holder (a minor one, or one beside a frozen
+     generation), or a C extension may hold one it does not name. `full`:
+     the cycle is one that frees old objects. */
+  void (*begin)(int all, int full);
+  void (*reach)(void *obj);        /* the mark met static object obj */
+  int (*live)(const void *obj);    /* with the marks final: was it reached, or does it own nothing? */
+  void (*sweep)(void);             /* free what the unreached ones own */
+} sp_gc_static_ops;
+extern const sp_gc_static_ops *sp_gc_static;
+void sp_gc_static_reached(size_t bytes);   /* `bytes` owned by an object the mark reached */
+void sp_gc_static_grew(size_t bytes);      /* a static object took `bytes` more */
 #ifdef SP_CEXT
 extern void (*sp_gc_mark_cext_hook)(void);
 extern void (*sp_gc_sweep_cext_hook)(int full);

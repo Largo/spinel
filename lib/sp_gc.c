@@ -66,6 +66,13 @@ void (*sp_gc_mark_class_hook)(int64_t cls_id) = NULL;
 int (*sp_gc_weak_hook)(int op, int full) = NULL;
 void (*sp_gc_mark_globals_hook)(void) = NULL;
 void (*sp_gc_mark_static_streams_hook)(void) = NULL;
+const sp_gc_static_ops *sp_gc_static = NULL;
+static int sp_gc_static_full = 0;   /* the cycle under way frees old objects (sp_gc_static_ops.begin) */
+void sp_gc_static_grew(size_t bytes) {
+  sp_gc_bytes_add(bytes);
+  /* (old from the start: only a full mark can free it) */
+  SP_ATOMIC_FETCH_ADD(&sp_gc_old_bytes, bytes, __ATOMIC_RELAXED);
+}
 #ifdef SP_CEXT
 void (*sp_gc_mark_cext_hook)(void) = NULL;
 void (*sp_gc_sweep_cext_hook)(int full) = NULL;
@@ -694,9 +701,13 @@ static SP_COLD SP_NOINLINE int sp_gc_mark_string_view(void *obj, unsigned char m
     if (view->next) sp_gc_mark(view->next);
     return 1;
   }
+  case SP_STR_MARKER_STATIC: {
+    const sp_gc_static_ops *st = SP_ATOMIC_LOAD(&sp_gc_static, __ATOMIC_ACQUIRE);
+    if (SP_UNLIKELY(st != NULL) && !sp_gc_verify_probe_on && !sp_gc_young_probe_on) st->reach(obj);
+    return 1;
+  }
   case SP_STR_MARKER_FROZEN:
   case SP_STR_MARKER_STATIC_HDR:
-  case SP_STR_MARKER_STATIC:
     return 1;
   default:
     return 0;
@@ -783,6 +794,8 @@ static void sp_gc_mkl_fold(void){
   sp_gc_mkl_marked=0;sp_gc_mkl_bytes=0;sp_gc_mkl_young=0;sp_gc_mkl_promo=0;
 }
 
+void sp_gc_static_reached(size_t bytes) { sp_gc_mkl_bytes += bytes; }
+
 void sp_gc_mark_drain(void){
   while(sp_gc_mark_top>sp_gc_mark_bot){void*obj=sp_gc_mark_stack[--sp_gc_mark_top];
     if(sp_gc_mark_top>sp_gc_mark_bot)SP_PREFETCH((const char*)sp_gc_mark_stack[sp_gc_mark_top-1]-sizeof(sp_gc_hdr));
@@ -813,6 +826,15 @@ static void sp_gc_tail_next(void);
 #endif
 void sp_gc_mark_all(void){if(!sp_gc_mark_stack){sp_gc_mark_stack=(void**)malloc(sizeof(void*)*SP_GC_MARK_STACK_MAX);if(sp_gc_mark_stack)sp_gc_mark_cap=SP_GC_MARK_STACK_MAX;}sp_gc_mark_bot=sp_gc_mark_top=0;if(sp_gc_verify)sp_gc_verify_snapshot();int vd=sp_gc_verify;
   double mk_t = sp_gc_ph_on ? sp_gc_stat_now() : 0.0;
+  const sp_gc_static_ops *st = SP_ATOMIC_LOAD(&sp_gc_static, __ATOMIC_ACQUIRE);
+  if (st) {
+    int all = !sp_gc_static_full || sp_gc_perm_gen != SP_GC_PERM_OFF;
+#ifdef SP_CEXT
+    if (sp_gc_mark_cext_hook) all = 1;
+#endif
+    if(vd){sp_gc_dbg_phase="static arrays";sp_gc_dbg_ctx=NULL;}
+    st->begin(all, sp_gc_static_full);
+  }
   /* An object a C root names directly is one some runtime function holds in
      a local across this collection, and such a function may have recorded
      its holder BEFORE the allocation that collected (the barrier-then-store
@@ -1859,7 +1881,11 @@ void sp_ivtbl_hidden_put(const void *obj, void *tbl) {
 static int sp_ivt_key_live(const void *obj, int full) {
   if ((uintptr_t)obj & 7) return 1;   /* a class's key (sp_bivar_key): no object behind it */
   unsigned char pm = ((const unsigned char *)obj)[-1];
-  if (pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_FROZEN || pm == SP_STR_MARKER_STATIC_HDR) return 1;
+  if (pm == SP_STR_MARKER_STATIC) {
+    const sp_gc_static_ops *st = SP_ATOMIC_LOAD(&sp_gc_static, __ATOMIC_ACQUIRE);
+    return !st || !full || st->live(obj);
+  }
+  if (pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_FROZEN || pm == SP_STR_MARKER_STATIC_HDR) return 1;
   const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
   if (sp_gc_hdr_is_static(h)) return 1;   /* a static literal: never stamped, never freed */
   return full ? sp_gc_stamp_live(h) : (h->old || h->marked == sp_gc_mark_gen);
@@ -2021,7 +2047,8 @@ static void sp_fd_retired_sweep(void) {
         r->v[keep++] = r->v[i];
       }
 #ifdef SP_BIG_MAP_MIN
-      else if (r->sz[i] < SP_BIG_MAP_MIN || !sp_big_unmap(r->v[i])) free(r->v[i]);   /* (sp_fd_free) */
+      /* (as sp_fd_free; what was kept has no size) */
+      else if ((r->sz[i] != SP_FD_RETIRED_KEEP && r->sz[i] < SP_BIG_MAP_MIN) || !sp_big_unmap(r->v[i])) free(r->v[i]);
 #else
       else free(r->v[i]);
 #endif
@@ -2203,6 +2230,7 @@ static void sp_gc_collect_body(void){
      parked worker cleared its own on the way in; the collector's (and the
      single thread's) goes here, before anything is freed. */
   sp_str_lcache_clear();
+  sp_gc_static_full = full;
   sp_gc_mark_all();
   /* the ivar tables of the builtin values the cycle keeps (sp_ivt_mark) */
   sp_gc_weak_mark(full, sp_ivt_drain);
@@ -2241,6 +2269,7 @@ static void sp_gc_collect_body(void){
   if (sp_fin_n) sp_fin_after_mark(full);
   if (sp_ivt_n) sp_ivt_after_mark(full);
   if (sp_gc_weak_hook) sp_gc_weak_hook(SP_GC_WEAK_DROP, full);
+  if (full && sp_gc_static) sp_gc_static->sweep();
 #ifdef SP_CEXT
   if (sp_gc_sweep_cext_hook) sp_gc_sweep_cext_hook(full);
 #endif
