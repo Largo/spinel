@@ -3695,6 +3695,11 @@ const char *cplan_scalar_op_name(CplanScalarOp op);
    equality (`==`, `!=`) on two plain non-nil non-big Integers/Floats or two
    booleans, returns its CplanScalarOp; otherwise CSOP_NONE. */
 CplanScalarOp cplan_scalar_operator(Compiler *c, int id);
+/* The same question for the Integer operators cplan_scalar_operator leaves
+   out: if call `id` is a kept, unguarded builtin `&`, `|`, `^`, `<<`, `>>`
+   or `**` on two plain non-nil non-big Integers, returns its CplanScalarOp;
+   otherwise CSOP_NONE. */
+CplanScalarOp cplan_int_bit_operator(Compiler *c, int id);
 /* Which builtin zero-arg object test (`nil?` or `!`) call `id` runs when kept,
    unguarded, not undefined or removed on any class, and (for `nil?`) on a
    non-BasicObject/non-blank-slate receiver; otherwise COT_NONE. */

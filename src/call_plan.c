@@ -20071,6 +20071,20 @@ CplanScalarOp cplan_scalar_operator(Compiler *c, int id) {
   return cplan_kept_value_call(c, id, name) ? op : CSOP_NONE;
 }
 /* See call_plan.h. */
+CplanScalarOp cplan_int_bit_operator(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return CSOP_NONE;
+  const char *name = view_call_name(c, id);
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (!name || recv < 0 || argc != 1 || !cplan_plain_scalar(c, recv) || repr_as_ty(c, recv) != TY_INT) return CSOP_NONE;
+  CplanScalarOp op = cplan_scalar_op_kind(name, 1);
+  if ((op < CSOP_BAND || op > CSOP_SHR) && op != CSOP_POW) return CSOP_NONE;
+  if (nt_arg_shape(nt_kind(nt, argv[0])) != 0 || !cplan_plain_scalar(c, argv[0]) || repr_as_ty(c, argv[0]) != TY_INT)
+    return CSOP_NONE;
+  return cplan_kept_value_call(c, id, name) ? op : CSOP_NONE;
+}
+/* See call_plan.h. */
 CplanObjectTest cplan_object_test(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return COT_NONE;

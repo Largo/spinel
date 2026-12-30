@@ -20,8 +20,11 @@
 #include "analyze_internal.h"
 #include "builtin_names.h"
 #include "call_plan.h"
+#include "decide.h"
+#include "holder.h"
 #include "implicit_calls.h"
 #include "repr.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -188,6 +191,254 @@ static int rf_float_lit(const NodeTable *nt, int id, double *out) {
   const char *s = nt_content(nt, id);
   *out = strtod(s ? s : "0", NULL);
   return 1;
+}
+
+/* ---- Integer arithmetic whose answer is masked at once (mask-wrap) ---------
+
+   `(k * 0xcc9e2d51) & 0xffffffff` is how Ruby writes a hash step, a checksum,
+   a random number generator and an emulator's 8-bit register: the product
+   may pass the word, and the mask brings it back. CRuby computes the product
+   as a Bignum and masks it; the default mode here raised RangeError at the
+   product, for a value the program never keeps.
+
+   The low W bits of an exact Integer answer (W the word's width: 64, or 32
+   on a 32-bit target) depend only on the low W bits of the operands, for
+   every operator that is a ring operation modulo 2^W or works bit by bit on
+   the two's-complement digits, which Ruby's Integers have without end:
+
+     x + y, x - y, x * y, -x      exact modulo 2^W
+     x << k, k a literal          x * 2^k, the same; k is 0 .. W-2 so the C
+                                  shift, done on the unsigned word, is defined
+     x & y, x | y, x ^ y, ~x      bit i of the answer reads bit i of each
+
+   So with w(e) the wrapped word and E(e) the exact Integer, w(e) = E(e)
+   modulo 2^W holds for a tree of these operators over leaves that are exact
+   words (a local, a literal, an element, the answer of a call, of `/`, `>>`,
+   `**` or `abs`: anything typed Integer is the exact value, or it raised).
+   Two operators read all of such a tree and no more than its low bits:
+
+     e & M, M & e    M known here, 0 <= M < 2^(W-1). M's digits from W-1 up
+                     are 0, so the answer's are, and below them it is
+                     w(e) & M: the exact answer, in 0 .. M.
+     e % P           P a power of two known here, below 2^(W-1). Ruby's modulo
+                     by a positive divisor is never negative: e & (P - 1).
+
+   Known here (mw_const_int): written as a literal, as a constant the program
+   writes once with a literal (`MASK = 0xffff`), or as `+ - << **` of such
+   (`(1 << 32) - 1`, `2**48`).
+
+   What does not qualify, and why:
+   - a negative mask (`& -256`, `& ~0x20`): its digits above the word are all
+     1, so the answer keeps e's own digits there, which the word has lost:
+     `(2**63 + 5) & -1` is a Bignum.
+   - a mask of 2^(W-1) or more: it is a Bignum literal and so may the answer
+     be (`& 0xffff_ffff_ffff_ffff` of a negative value). On a 32-bit target
+     that is any mask past 0x7fffffff; the literal is compared with the
+     target's word (sp_target_int_bits), not the host's.
+   - `>>` and `/` inside the tree: they move high digits down into the low
+     ones (`(x * y) >> 60` reads digits past the word). Their own answer is
+     an exact leaf, and what they are applied to is computed checked.
+   - `**`, `abs`, any method call: leaves, for the same reason.
+   - the tree's answer kept in a variable and masked later: by then the value
+     was stored, and a store holds an exact Integer. Only the expression that
+     is the mask's own operand is taken.
+   - a Float or a Bignum operand, and an operator the program defines.
+   - a shift by a count that is not a literal, or past W-2.
+
+   Modes: only the default (raise). Under wrap every Integer operator wraps
+   already and nothing here applies, so its C is unchanged. Under promote
+   the operands are boxed and may be Bignums; taking their low words would
+   be exact as well, but nothing is done there yet, and promote computes the
+   same answer through its Bignum.
+
+   Two parts agree on this, and neither depends on the other for a value to
+   be right:
+   - codegen (low_bits_ask, low_bits_wrap; codegen_util.c): the emitter of
+     `& M`, of `% P` or of a wrapped operator names the operand whose low bits
+     are all it reads while it emits that operand, and the emitter of
+     `+ - * -@ <<` that finds itself named writes the wrapping form
+     (sp_int_low_add and the rest, which run the operands left to right as
+     the checked ones do). The request is made where the reading
+     operator is being written as the builtin one, so a reopened operator, a
+     boxed operand or a Float never makes it; and it names an operand only
+     this operator holds (an_low_bits_operand), as the marks do.
+   - the marks below: the same tree found in the syntax, under conditions
+     narrow enough to stand alone (the operators are the builtin ones the
+     program keeps, cplan_scalar_operator; every operand is a plain Integer
+     that cannot be nil; every node has one holder). A marked operator is
+     written wrapping wherever it is emitted, asked for or not: an operand
+     evaluated ahead of its operator, into a temp, is not asked for, and
+     without its mark it would still raise there.
+   The raise facts below do not read the marks: to them a marked operator
+   may raise, as it could before. Counting it as one that cannot changed no
+   line of C in the whole corpus, and it would have made an emitter that
+   wrote a marked operator checked a miscompile (a RangeError where none was
+   expected) instead of the old answer.
+   Each wrapped operator is a decision, mask-wrap (decide.c): denied, it is
+   the checked one and so are the operators under it. */
+enum {
+  MW_NONE = 0,
+  MW_WRAPS = 1,
+  MW_SEEN = 2,     /* a bit operator whose operands were marked */
+  MW_SHARED = 4    /* a node another holder may read all of: it has more than one,
+                      or it is an argument of a list that has */
+};
+
+static long long mw_word_max(void) { return sp_target_int_bits == 32 ? (long long)INT32_MAX : LLONG_MAX; }
+
+/* The word Integer operand n is on every read of it, known here: a literal,
+   a constant whose only write in the program assigns a literal, or a builtin
+   `+ - << **` of two such, none of whose answers leaves the word. */
+static int mw_const_int(Compiler *c, int n, long long *v, int depth) {
+  const NodeTable *nt = c->nt;
+  long long a, b, max = mw_word_max();
+  if (n < 0 || depth > 16) return 0;
+  n = nt_paren_single(nt, n);
+  if (nt_kind(nt, n) == NK_IntegerNode) return rf_small_int_lit(nt, n, v) && *v <= max && *v >= -max;
+  Repr r = repr_of(c, n);
+  if (r.kind != RK_SCALAR || r.as_ty != TY_INT || r.big) return 0;
+  if (nt_kind(nt, n) == NK_ConstantReadNode) {
+    HolderRef h;
+    if (!holder_of_node(c, n, &h) || h.kind != HK_CONST || !h.lv || !h.lv->const_lit) return 0;
+    /* A read takes the literal of the constant it finds (const_lit_read),
+       and which one that is can wait for the run (a method shared by classes
+       that each have their own MASK): the name has to be one constant's. */
+    const char *leaf = const_key_leaf(h.lv->name);
+    int named = 0;
+    for (int i = 0; i < c->nconsts; i++)
+      if (sp_streq(const_key_leaf(c->consts[i].name), leaf) && ++named > 1) return 0;
+    return mw_const_int(c, h.lv->const_lit - 1, v, depth + 1);
+  }
+  if (nt_kind(nt, n) != NK_CallNode) return 0;
+  CplanScalarOp op = cplan_scalar_operator(c, n);
+  if (op == CSOP_NONE) op = cplan_int_bit_operator(c, n);
+  if (op != CSOP_ADD && op != CSOP_SUB && op != CSOP_SHL && op != CSOP_POW) return 0;
+  int ac = 0;
+  const int *av = call_args(nt, n, &ac);
+  if (ac != 1 || !mw_const_int(c, nt_ref(nt, n, "receiver"), &a, depth + 1) || !mw_const_int(c, av[0], &b, depth + 1)) return 0;
+  if (op == CSOP_ADD) { if (__builtin_add_overflow(a, b, v)) return 0; }
+  else if (op == CSOP_SUB) { if (__builtin_sub_overflow(a, b, v)) return 0; }
+  else {
+    if (b < 0 || b > 63) return 0;
+    long long by = op == CSOP_SHL ? 2 : a;
+    *v = op == CSOP_SHL ? a : 1;
+    for (; b > 0; b--) if (__builtin_mul_overflow(*v, by, v)) return 0;
+  }
+  return *v <= max && *v >= -max;
+}
+/* See analyze.h. */
+int an_low_bits_mask(Compiler *c, int n) {
+  long long v;
+  return mw_const_int(c, n, &v, 0) && v >= 0;
+}
+int an_low_bits_pow2(Compiler *c, int n) {
+  long long v;
+  return mw_const_int(c, n, &v, 0) && v > 0 && (v & (v - 1)) == 0;
+}
+/* (the literal itself, not one in parentheses: the emitter of `<<` asks the
+   same of its operand before it writes the literal's shift) */
+int an_low_bits_shl_count(const NodeTable *nt, int n) {
+  long long v;
+  return rf_small_int_lit(nt, n, &v) && v >= 0 && v <= sp_target_int_bits - 2;
+}
+int an_int_wraps_under_mask(const Compiler *c, int id) {
+  return c && c->node_mask_wrap && id >= 0 && id < c->node_mask_wrap_n && c->node_mask_wrap[id] == MW_WRAPS;
+}
+/* See analyze.h. */
+int an_low_bits_operand(const Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const unsigned char *m = c->node_mask_wrap;
+  if (!m) return -1;
+  for (int depth = 0; depth < 200; depth++) {
+    if (n < 0 || n >= c->node_mask_wrap_n || (m[n] & MW_SHARED)) return -1;
+    if (nt_kind(nt, n) != NK_ParenthesesNode) return n;
+    int body = nt_ref(nt, n, "body"), cnt = 0;
+    if (body < 0 || body >= c->node_mask_wrap_n || nt_kind(nt, body) != NK_StatementsNode || (m[body] & MW_SHARED))
+      return -1;
+    const int *st = nt_arr(nt, body, "body", &cnt);
+    if (cnt != 1) return -1;
+    n = st[0];
+  }
+  return -1;
+}
+
+/* Mark the operators under n, an operand only whose low bits are read. */
+static void mw_demand(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  unsigned char *m = c->node_mask_wrap;
+  if (depth > 200) return;
+  /* down through `(x)`; each node on the way has one holder */
+  n = an_low_bits_operand(c, n);
+  if (n < 0) return;
+  if (nt_kind(nt, n) != NK_CallNode || m[n] != MW_NONE) return;   /* (marked: reached from a mask inside this one) */
+  int recv = nt_ref(nt, n, "receiver"), args = nt_ref(nt, n, "arguments"), ac = 0;
+  const int *av = call_args(nt, n, &ac);
+  if (args >= 0 && nt->par_nref[args] != 1) return;
+  Repr vr = repr_of(c, n);
+  if (vr.kind != RK_SCALAR || vr.as_ty != TY_INT || vr.big) return;
+  CplanScalarOp op = cplan_scalar_operator(c, n);
+  if (op == CSOP_NONE) op = cplan_int_bit_operator(c, n);
+  int both = 0;
+  switch (op) {
+  case CSOP_ADD: case CSOP_SUB: case CSOP_MUL:
+    if (repr_as_ty(c, recv) != TY_INT || repr_as_ty(c, av[0]) != TY_INT) return;   /* a Float operand */
+    both = 1;
+    break;
+  case CSOP_NEG:
+    if (repr_as_ty(c, recv) != TY_INT) return;
+    break;
+  case CSOP_SHL:
+    if (!an_low_bits_shl_count(nt, av[0])) return;
+    break;
+  case CSOP_BAND: case CSOP_BOR: case CSOP_BXOR:
+    /* nothing of its own to wrap: it reads its operands' low bits and no more */
+    m[n] = MW_SEEN;
+    mw_demand(c, recv, depth + 1);
+    mw_demand(c, av[0], depth + 1);
+    return;
+  default: return;
+  }
+  if (!decide_node(nt, n, "mask-wrap", NULL)) return;
+  m[n] = MW_WRAPS;
+  mw_demand(c, recv, depth + 1);
+  if (both) mw_demand(c, av[0], depth + 1);
+}
+
+/* The marks of the whole program: from each `e & M`, `M & e` and `e % P`. */
+static void mw_mark(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int nn = nt->count;
+  free(c->node_mask_wrap);
+  c->node_mask_wrap = (unsigned char *)sp_xcalloc((size_t)nn + 1, 1);
+  c->node_mask_wrap_n = nn;
+  if (g_wrap_mode || g_promote_mode) return;
+  const int *par = comp_parent_map(c);   /* (counts each node's holders) */
+  if (!par || !nt->par_nref) { memset(c->node_mask_wrap, MW_SHARED, (size_t)nn); return; }
+  /* The nodes an operator may not be asked to wrap for (an_low_bits_operand):
+     an expression two holders share is computed for each, or once for both,
+     and the other may read all of it. An argument is held by its list, so a
+     list two calls share makes its arguments shared. */
+  for (int i = 0; i < nn; i++) {
+    if (i >= nt->par_cap || nt->par_nref[i] != 1) { c->node_mask_wrap[i] = MW_SHARED; continue; }
+    int p = par[i];
+    if (p >= 0 && p < nn && nt_kind(nt, p) == NK_ArgumentsNode && (p >= nt->par_cap || nt->par_nref[p] != 1))
+      c->node_mask_wrap[i] = MW_SHARED;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (nm[0] != '&' && nm[0] != '%') || nm[1]) continue;
+    int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), ac = 0;
+    const int *av = call_args(nt, id, &ac);
+    if (recv < 0 || ac != 1 || args < 0 || nt->par_nref[args] != 1) continue;
+    if (nm[0] == '&') {
+      int la = an_low_bits_mask(c, av[0]);
+      if ((!la && !an_low_bits_mask(c, recv)) || cplan_int_bit_operator(c, id) != CSOP_BAND) continue;
+      mw_demand(c, la ? recv : av[0], 0);
+    }
+    else if (an_low_bits_pow2(c, av[0]) && cplan_scalar_operator(c, id) == CSOP_MOD &&
+             repr_as_ty(c, recv) == TY_INT)
+      mw_demand(c, recv, 0);
+  }
 }
 
 /* Is a builtin integer binary op (+, -, *, /, %, >>, etc.) provably non-raising
@@ -1017,6 +1268,7 @@ static void rf_free(RF *f) {
 void an_raise_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes, nn = nt->count;
+  mw_mark(c);
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
   c->scope_may_raise = (unsigned char *)sp_xcalloc((size_t)ns + 1, 1);

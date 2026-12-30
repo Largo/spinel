@@ -1,0 +1,9 @@
+a computed constant: RangeError, integer overflow in *
+a negative constant: RangeError, integer overflow in *
+a constant past the word: RangeError, integer overflow in *
+a constant written in two places: RangeError, integer overflow in *
+a constant of each class: RangeError, integer overflow in *
+a parameter: RangeError, integer overflow in *
+a local: RangeError, integer overflow in *
+% 2**48 - 1: RangeError, integer overflow in *
+& 1 - 2**8: RangeError, integer overflow in *

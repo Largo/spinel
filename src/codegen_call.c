@@ -11699,6 +11699,12 @@ static int emit_bigint_arith_call(Compiler *c, const char *name, int recv, int a
 
 static void emit_int_arith_call(Compiler *c, int id, const char *name, int recv, int arg0, Buf *b) {
   int isdivmod = is_div_or_mod(name);
+  /* An answer only a mask reads (analyze_raise.c, "mask-wrap") is the
+     wrapping `+ - *`, which reads no more than the low bits of its own
+     operands; and `% 2**k` reads no more of its receiver. */
+  int wrap = is_add_sub_mul(name) && low_bits_wrap(c, id);
+  int low_recv = wrap || (sp_streq(name, "%") && repr_as_ty(c, recv) == TY_INT && an_low_bits_pow2(c, arg0));
+  const char *fn = wrap ? int_wrap_fn(name) : int_arith_fn(name);
   NodeKind rk0 = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
   NodeKind ak0 = nt_kind(c->nt, arg0);
   if (rk0 == NK_CallNode && nt_name_is(c->nt, recv, SYM_AREF) &&
@@ -11708,19 +11714,25 @@ static void emit_int_arith_call(Compiler *c, int id, const char *name, int recv,
       (isdivmod || !(oint_kind(repr_as_ty(c, arg0)) && cmp_operand_may_be_nil(c, arg0)))) {
     int trr = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", trr);
+    int was = low_bits_ask(c, wrap, arg0);
     if (isdivmod) emit_int_divisor(c, arg0, b); else emit_scalar_operand(c, arg0, "0", b);
+    low_bits_done(was);
     buf_puts(b, "; ");
-    emit_int_divmod_open(c, id, name, int_arith_fn(name), arg0, b);
+    emit_int_divmod_open(c, id, name, fn, arg0, b);
     emit_scalar_operand_op(c, recv, name, b);
     buf_printf(b, ", _t%d); })", trr);
     return;
   }
-  emit_int_divmod_open(c, id, name, int_arith_fn(name), arg0, b);
+  emit_int_divmod_open(c, id, name, fn, arg0, b);
+  int was = low_bits_ask(c, low_recv, recv);
   emit_scalar_operand_op(c, recv, name, b); buf_puts(b, ", ");
+  low_bits_done(was);
+  was = low_bits_ask(c, wrap, arg0);
   if (isdivmod) emit_int_divisor(c, arg0, b);
   else if (oint_kind(repr_as_ty(c, arg0)) && cmp_operand_may_be_nil(c, arg0))
     emit_oint_unwrap_ck(c, arg0, TY_INT, g_ck_opnd, b);
   else emit_scalar_operand(c, arg0, "0", b);
+  low_bits_done(was);
   buf_puts(b, ")");
 }
 
