@@ -58,6 +58,7 @@ typedef struct {
 } FxKept;
 
 static FxKept fx_kept[1024];
+static int fx_kept_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const FxBlock *blk, int walker, sp_RbVal *out);
 
 /* The stage at. Answers 1 and sets *out when it takes the call. */
 static int fx_stage_run(int at, sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
@@ -623,6 +624,14 @@ FX_KEPT_FN(fx_v_times) { FX_V_LOOP(); return fx_v_count(r, 0, r.v.i <= 0 ? -1 : 
 FX_KEPT_FN(fx_v_upto) { FX_V_LOOP(); return fx_v_count(r, r.v.i, argv[0].v.i, name[0] == 'u' ? 1 : -1, blk, out); }
 #undef FX_STOP
 
+/* send, __send__ and public_send of any builtin value */
+FX_KEPT_FN(fx_v_send) {
+  const char *to = fx_name_arg(argv[0]);
+  if (!fx_kept_call(r, fx_name_sym(to), argc - 1, argv + 1, blk, 1, out))
+    *out = fx_send_v(r, to, argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
+  return 1;
+}
+
 #define FX_K(k) (1u << FX_VK_##k)
 #define FX_K_SEQ (FX_K(ARY) | FX_K(RANGE))
 #define FX_K_WORD (FX_K(NIL) | FX_K(TRUE) | FX_K(FALSE))
@@ -649,6 +658,15 @@ static const struct FxKeptRow {
   { "kind_of?", fx_v_is_a, FX_K_ALL, FX_A_CLASS, 1, 0, FX_KF_CHECK },
   { "equal?", fx_v_equal, FX_K_ALL, FX_A_ANY, 1, 0, FX_KF_CHECK | FX_KF_ANY },
   { "itself", fx_v_self, FX_K_ALL, 0, 0, 0, FX_KF_CHECK },
+  { "send", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 1, 2, FX_KF_ANY },
+  { "send", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 2, 2, FX_KF_ANY },
+  { "send", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 3, 2, FX_KF_ANY },
+  { "__send__", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 1, 2, FX_KF_ANY },
+  { "__send__", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 2, 2, FX_KF_ANY },
+  { "__send__", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 3, 2, FX_KF_ANY },
+  { "public_send", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 1, 2, FX_KF_ANY | FX_KF_ENTRY },
+  { "public_send", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 2, 2, FX_KF_ANY | FX_KF_ENTRY },
+  { "public_send", fx_v_send, FX_K_ALL, FX_A_SYM | FX_A_STR, 3, 2, FX_KF_ANY | FX_KF_ENTRY },
   { "frozen?", fx_v_frozen, FX_K_VALUE | FX_K_COLL | FX_K(BIG), 0, 0, 0, FX_KF_CHECK },
   { "freeze", fx_v_freeze, FX_K_VALUE | FX_K_COLL, 0, 0, 0, 0 },
   { "hash", fx_v_hash, FX_K_VALUE | FX_K(STR), 0, 0, 0, FX_KF_CHECK },
