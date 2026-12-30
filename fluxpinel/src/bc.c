@@ -713,9 +713,10 @@ static sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *temps);
    the caller. */
 static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_RbVal self, int argc, const sp_RbVal *argv) {
   const unsigned gen = fx_methods_gen;
-  const pm_def_node_t *def = m->def;
+  const pm_def_node_t *def = (const pm_def_node_t *)m->def->tree;
   SP_GC_SAVE();
-  fx_poll();
+  /* (while another thread runs, no frame says that the def is in use, so it can go: fx_defs_rest) */
+  if (SP_UNLIKELY(fx_poll())) return fx_invoke_b(m, self, argc, (sp_RbVal *)argv, NULL);
   const int nl = (int)def->locals.size + 3, total = nl + k->ntemps;
   sp_RbVal buf[total + 1], *slots = &buf[1];
   sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));
@@ -740,10 +741,11 @@ static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_
 
 /* The bytecode of the body of m, when fx_bc_invoke can take the call. */
 static inline const FxCode *fx_bc_of_method(const FxMethod *m, int argc) {
-  const pm_def_node_t *d = m->def;
-  if (m->plain_params != 1 || m->matches != 1 || m->gvar_gen != fx_gvar_alias_gen ||
-      (d->base.flags & (FX_DEF_DROPPED | FX_DEF_RESTS)) || !d->body ||
-      (size_t)argc != (d->parameters ? d->parameters->requireds.size : 0) ||
+  if (m->plain_params != 1) return NULL;   /* (else it is no def) */
+  const FxDef *r = m->def;
+  if (r->matches != 1 || r->gvar_gen != (fx_gvar_alias_gen & FX_GVAR_GEN_MASK) || (r->tree & FX_DEF_RESTS)) return NULL;
+  const pm_def_node_t *d = (const pm_def_node_t *)r->tree;
+  if (!d->body || (size_t)argc != (d->parameters ? d->parameters->requireds.size : 0) ||
       !PM_NODE_TYPE_P(d->body, PM_STATEMENTS_NODE) || !fx_bc_on) return NULL;
   return fx_side(d->body)->bc.code;
 }

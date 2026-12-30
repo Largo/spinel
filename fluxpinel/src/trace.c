@@ -153,7 +153,7 @@ static FX_TP_COLD sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const 
    is the self of the statement that runs, for the raise event. */
 static FX_TP_COLD sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s, size_t from) {
   SP_GC_SAVE();
-  /* the statement around it, by its place: after a raise its node can be gone (fx_bodies_rest) */
+  /* the statement around it, by its place: after a raise its node can be gone (fx_defs_rest) */
   typedef struct { const FxFrame *f; pm_location_t loc; const uint8_t *place; } FxAround;
   static FxAround around;
   const FxAround outer = around;
@@ -213,7 +213,7 @@ static int fx_tp_builtin_call(const pm_node_t *n, sp_RbVal self, sp_sym sym) {
   const FxMethod *m = k ? fx_find_smethod(k, sym) : fx_find_method(fx_lookup_class(self), sym);
   if (!strcmp(k ? k->name : fx_class_of(self)->name, "TracePoint")) return 0;
   if (!m) return 1;   /* a miss gives no event: __fire__ finds no method */
-  return m->kind != FX_M_PROC && (m->kind != FX_M_DEF || fx_library_code((const pm_node_t *)m->def));
+  return m->kind != FX_M_PROC && (m->kind != FX_M_DEF || fx_library_def(m->def));
 }
 
 static FX_TP_COLD sp_RbVal fx_tp_call(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,

@@ -23,7 +23,7 @@ same fields. But it needs a rewrite of most of the walker:
 
 - `walk.c` names a prism node struct (`pm_*_node_t *`) in about 200
   places, and `fx_eval` has about 170 cases.
-- `FxMethod.def`, `FxBlock.node`, `defined?`, the prelude and the console
+- `FxDef.node`, `FxBlock.node`, `defined?`, the prelude and the console
   keep prism nodes too.
 
 A record is for one node kind, so the change went one kind at a time, and
@@ -66,7 +66,7 @@ comments, the tokens). So the walker does not run the tree of the parser:
 - **The pool of the constants** is the one thing that the parses share.
   What it took from the arena moves to `malloc` in `fx_arena_off`.
 
-Only `fx_parse_in` and `fx_def_body_parse` make a tree that the walker
+Only `fx_parse_in` and `fx_def_parse` make a tree that the walker
 runs. `fx_session_state` (`src/console.c`) also parses, but only to see if
 the input is complete, and discards that tree.
 
@@ -96,11 +96,21 @@ touch src/main.c && make CC="cc -DFX_SIDE_CHECK" build/fluxpinel
 
 ### 2.1 Defs without a tree
 
-The trees themselves are most of the memory of a large program. The copy of
-a required file has no body of a def (`fx_def_drops`, `src/load.c`).
-`fx_def_body(d)` answers the body, and at the first use parses the def
-alone again, in its place in the source text, so the locations stay the
-same. The def keeps its body in these cases:
+The trees themselves are most of the memory of a large program, and most
+of its defs never run. A method names its def by a small record (`FxDef`):
+the place of the def in the source text, and its node. The copy of a
+required file has these records, and no parameters, no locals and no body of
+a def (`fx_def_drops`, `src/load.c`). `fx_def_node(r)` answers the node, and
+at the first use parses the def alone, in its place in the source text, so
+the locations stay the same. So read the node by `fx_def_node`, and only for
+the parameters or the body: the place of a def is `FxDef.at`, and its name is
+that of the method.
+
+Each def node of a tree has the address of its record (`fx_def_of`), so each
+run of one def gives its methods one record: they share the node, and with it
+the objects of its literals.
+
+A def keeps its nodes in these cases:
 
 - It has no `end` (`def x = 1`), or its `end` is not the first word of its
   line and the def has a `<<`: the text of a heredoc could be behind it.
@@ -109,23 +119,26 @@ same. The def keeps its body in these cases:
 - It holds a flip-flop, whose number counts those of the file, or a
   constant under `shareable_constant_value`.
 
-Most of these bodies run while the program boots, and never again. So a def
-can become source text once more (`fx_bodies_rest`, `src/tree.c`):
+Most of the defs that run do so while the program boots, and never again. So
+a def can become source text once more (`fx_defs_rest`, `src/tree.c`):
 
-- A full collection puts a mark on each def with a parsed body
+- A full collection puts a mark on each def that such a parse gave a node
   (`FX_DEF_RESTS`). A call of the def takes the mark away, in the test that
-  `fx_def_body` makes at each call.
-- The next full collection frees the body of a def that still has the mark,
+  `fx_def_node` makes at each call.
+- The next full collection frees the node of a def that still has the mark,
   with its bytecode.
-- The body of a def goes once. After the parse at the next call, it stays.
-  It also stays when the def was in use at some collections
-  (`FX_BODY_ASKS`). So the marks end, and the processes after a fork share
-  the pages of the defs.
-- The body stays when something has a node of it: a frame of the def on any
-  stack, a Proc or a Binding of a block in it (`FX_BLOCK_KEPT`,
-  `fx_names_held`), a NameError of the file, whose mark reads the
-  statement, or a Regexp literal that ran, as the next run must answer the
-  same object. A def, a class or an `END` in the body keeps it too.
+- The node of a def goes once. After the parse at the next call, it stays.
+  It also stays when the def was in use at some collections (`FX_DEF_ASKS`).
+  So the marks end, and the processes after a fork share the pages of the
+  defs.
+- The node stays when something has a part of it: a frame of the def on any
+  stack, a Proc or a Binding of the def or of a block in it
+  (`FX_BLOCK_KEPT`, `fx_names_held`), a NameError of the file, whose mark
+  reads the statement, or a Regexp literal that ran, as the next run must
+  answer the same object. A def, a class or an `END` in the body keeps it
+  too.
+- Code that has the node of a def in a C variable, and no frame yet, must not
+  let another thread run (`fx_poll`): two full collections could pass.
 
 ### 2.2 The code of a file that ran
 
@@ -133,7 +146,8 @@ The top level of a required file and its class bodies run once. So the copy
 has more than one block (`FxTree`, `src/tree.c`), and `fx_ran_drop`
 (`src/load.c`) frees some of them when the file has run:
 
-- One block has the defs. It stays.
+- One block has the records of the defs, and the nodes of those that keep
+  them. It stays.
 - One block has the nodes that frames name: the program and each class,
   module, block and lambda, with no children. Such a node has the list of
   the local variables. The block goes, unless a Proc has one of the blocks,
@@ -154,10 +168,10 @@ that a library generates does. The tree of any other eval stays whole, and
 the next eval of the same text runs it.
 
 So a struct that lives longer than the call must not keep a node, unless
-it is a def or the block of a Proc. The same holds for a node in the body of
-a def (section 2.1). A place in the source is a pointer to its bytes
-(`FxConst.at`, `FxBtFrame.at`, `fx_source_at`, `fx_line_at`), as a text keeps
-its addresses. To read the bytes, call `fx_text_need` first (section 2.3).
+it is the block of a Proc. For a def, it keeps the `FxDef`. A place in the
+source is a pointer to its bytes (`FxConst.at`, `FxBtFrame.at`,
+`fx_source_at`, `fx_line_at`), as a text keeps its addresses. To read the
+bytes, call `fx_text_need` first (section 2.3).
 A cache by node goes into the record of the node, and not into a table by
 address. The main script, a `load` and the prelude keep their trees.
 
@@ -323,13 +337,16 @@ section 6. Thus these measures stay on hold.
   GC object is the String of a literal, which the table of the literals
   keeps for good (`fx_lit_mark`). A record for another GC object needs such
   a holder.
-- **The life of `FxMethod`.** `fx_method_new` (`src/object.c`) allocates
-  with calloc, and no code frees the result. A node cache can keep an old
-  `FxMethod*`:
+- **The life of `FxMethod`.** `fx_method_alloc` (`src/object.c`) takes the
+  methods from blocks that nothing frees. Only the methods of the singleton
+  class of an object end, and a later method then has their memory. A node
+  cache can keep an old `FxMethod*`:
   - The generation check rejects it.
-  - The pointer never points to freed memory.
+  - The pointer always points to a method, old or new.
 
-  Thus the caches need no root and no management of lifetimes.
+  Thus the caches need no root and no management of lifetimes. The fields of
+  a kind of method (`FxMethod.kind`) share their place, so read them only
+  after a look at the kind.
 - **Invalidation.** A definition, an `include` or an `extend` increments
   the generation `fx_lookup_gen`, and thus makes every call cache old. On
   the singleton class of an object, it gives only that class a new number.

@@ -770,7 +770,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     if (!k) k = fx_singleton_of(rv, 1);
     if (!k) sp_raise_cls("TypeError", "can't define singleton");
     fx_redefines_compiled(k, single, name, def->base.location.start, FX_OVER_ALL);
-    FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, k);
+    FxMethod *sm = fx_method_new(FX_M_DEF, name, fx_def_of(def), 0, k);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
     fx_define_method(k, sm, single);
@@ -783,7 +783,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     FxClass *sk = own_class ? fx_class_of(f->self) : fx_singleton_of(f->self, 1);
     if (!sk) sp_raise_cls("TypeError", "can't define singleton");
     fx_redefines_compiled(sk, 0, name, def->base.location.start, FX_OVER_ALL);
-    FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, sk);
+    FxMethod *sm = fx_method_new(FX_M_DEF, name, fx_def_of(def), 0, sk);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
     fx_define_method(sk, sm, 0);
@@ -794,7 +794,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   sp_RbVal of;
   if (k->singleton && !k->attached && fx_singleton_owner(k, &of) && fx_singleton_frozen(of)) fx_raise_frozen(of);
   fx_redefines_compiled(k, f->singleton_defs == 1 || f->singleton_defs == 4, name, def->base.location.start, FX_OVER_ALL);
-  FxMethod *m = fx_method_new(FX_M_DEF, name, def, 0, k);
+  FxMethod *m = fx_method_new(FX_M_DEF, name, fx_def_of(def), 0, k);
   m->lexical = f->cref;
   m->nest = fx_frame_nest(f);
   /* after module_function: a private instance method and a public copy
@@ -1220,7 +1220,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     b.lambda = 1;
     return fx_yield_at(&b, argc, argv, 1, &me, NULL, 0, m, blk, at, gen);
   }
-  const pm_def_node_t *def = m->def;
+  const pm_def_node_t *def = fx_def_node(m->def);
   /* $~ is local to the method: the caller's registers come back on exit */
   sp_re_frame rf;
   int rx = fx_re_frame_enter(m, &rf);
@@ -1242,9 +1242,9 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     for (int i = 0; i < argc; i++)
       *fx_local_c(&f, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
   } else {
-    fx_bind_params(&f, ps, argc, argv, m->r2k && *m->r2k);
+    fx_bind_params(&f, ps, argc, argv, m->def->r2k);
   }
-  const pm_node_t *body = fx_def_body(def);
+  const pm_node_t *body = def->body;
   sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, body, FX_TP_CALL, FX_TP_RETURN)
                : body                ? fx_run_body(&f, body, 0)
                                      : sp_box_nil();
@@ -1351,7 +1351,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
     for (int i = 0; i < argc; i++)
       *fx_local_c(&bf, ps->requireds.nodes[i], ((const pm_required_parameter_node_t *)ps->requireds.nodes[i])->name, 0, 0) = argv[i];
   } else
-    fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), mblk);
+    fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (b->node->flags & FX_BLOCK_R2K) != 0, mblk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
@@ -2631,13 +2631,14 @@ static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVa
   if (!blk) sp_raise_cls("ArgumentError", "no block given");
   /* a second refine of the same class in the module adds to the first */
   FxClass *r = NULL;
-  for (int i = 0; i < k->nrefines; i++)
-    if (k->refines[i]->refined == c) r = k->refines[i];
+  for (int i = 0; i < k->x->nrefines; i++)
+    if (k->x->refines[i]->x->refined == c) r = k->x->refines[i];
   if (!r) {
     r = fx_class_anon(0, c, f ? f->cref : k);
     fx_class_set_name(r, fx_name_dup(sp_sprintf("#<refinement:%s@%s>", c->name, k->name)));
-    r->refined = c;
-    fx_push_class(&k->refines, &k->nrefines, &k->refines_cap, r);
+    fx_class_more(r)->refined = c;
+    FxClassMore *x = fx_class_more(k);
+    fx_push_class(&x->refines, &x->nrefines, &x->refines_cap, r);
   }
   sp_RbVal rv = fx_class_box(r);
   fx_yield_under(blk, rv, r, 0, NULL);
@@ -2666,12 +2667,12 @@ static int fx_using_call(FxFrame *f, const pm_node_t *n, int has_recv, const cha
   const uint8_t *to = s->end;
   for (const FxFrame *p = f; p; p = p->parent)
     if (p->body) { to = p->body->location.end; break; }
-  for (int i = 0; i < m->nrefines; i++) {
+  for (int i = 0; i < m->x->nrefines; i++) {
     if (s->nusing == s->using_cap) {
       s->using_cap = s->using_cap ? s->using_cap * 2 : 4;
       s->using = realloc(s->using, sizeof *s->using * (size_t)s->using_cap);
     }
-    s->using[s->nusing].r = m->refines[i];
+    s->using[s->nusing].r = m->x->refines[i];
     s->using[s->nusing].from = n->location.end;
     s->using[s->nusing].to = to;
     s->nusing++;
@@ -2705,7 +2706,7 @@ static int fx_refined_call(FxCallCache *cc, const pm_node_t *n, sp_RbVal recv, s
     if (n->location.start < s->using[i].from || n->location.start >= s->using[i].to) continue;
     FxClass *r = s->using[i].r;
     FxMethod *m = fx_table_get(&r->methods, look);
-    if (!m || !fx_is_a(recv, r->refined)) continue;
+    if (!m || !fx_is_a(recv, r->x->refined)) continue;
     if (!dyn) *out = fx_invoke_b(m, recv, argc, argv, blk);
     else if (name[0] == 'r') *out = sp_box_bool(1);
     else if (name[0] == 'm') *out = fx_method_value_make(recv, m, look, NULL, 0);
@@ -3568,7 +3569,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
    keywords and **rest. Answers that Hash, or NULL for none. */
 static const void *fx_zsuper_args(FxFrame *f, const pm_node_t *n, sp_PolyArray *out) {
   f = fx_method_frame(f);   /* a super in a block reads the method's parameters */
-  const pm_parameters_node_t *ps = f->method->def ? f->method->def->parameters : NULL;
+  const pm_parameters_node_t *ps = f->method->kind == FX_M_DEF ? fx_def_node(f->method->def)->parameters : NULL;
   if (!ps) return NULL;
   const pm_node_list_t *lists[3] = { &ps->requireds, &ps->optionals, NULL };
   for (int l = 0; lists[l]; l++)
@@ -3679,7 +3680,7 @@ static sp_RbVal fx_builtin_initialize(sp_RbVal self, int argc, sp_RbVal *argv, c
   else if (fx_timesub_of(self)) { fx_timesub_init(self, argc, argv, blk); return self; }
   else if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self))) fx_record_init(self, argc, argv);
   else if (fx_is_fx_object(self) && fx_queue_kind(fx_class_of(self)) != 1) fx_queue_init(self, argc, argv, blk);
-  else if (self.tag == SP_TAG_CLASS && fx_class_value(self)->mod_class) {
+  else if (self.tag == SP_TAG_CLASS && fx_class_value(self)->x->mod_class) {
     if (argc > 0) fx_arity_error(argc, 0, 0, 0);
     if (blk) {
       sp_RbVal cv = self;
@@ -3963,7 +3964,7 @@ static void fx_fill_note(FxClass *k, const pm_def_node_t *d, int kind) {
     fx_fills = realloc(fx_fills, sizeof *fx_fills * (size_t)fx_fills_cap);
   }
   int writes = 0;
-  const pm_node_t *body = fx_def_body(d);
+  const pm_node_t *body = d->body;
   if (body) pm_visit_node(body, fx_fill_writes_visit, &writes);
   fx_fills[fx_nfills++] = (FxFill){ k->name, strdup(sp_sym_to_s(fx_sym(d->name))), fx_source_of(&d->base)->real,
                                     fx_line(&d->base), kind, writes };
@@ -4024,7 +4025,7 @@ static bool fx_fill_state_visit(const pm_node_t *n, void *data) {
 static int fx_fill_wants_top(const pm_def_node_t *d) {
   int state = 0;
   if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_fill_state_visit, &state);
-  const pm_node_t *body = fx_def_body(d);
+  const pm_node_t *body = d->body;
   if (body) pm_visit_node(body, fx_fill_state_visit, &state);
   /* The last def of a name is the method of the kernel. The list has one
      row for the name, that of the last def: the row of an earlier def
@@ -4049,6 +4050,7 @@ static int fx_fill_wants_top(const pm_def_node_t *d) {
 static int fx_fill_wants(FxFrame *f, const pm_def_node_t *d) {
   FxClass *k;
   int single;
+  d = fx_def_node(fx_def_of(d));
   if (d->receiver) {
     if (!PM_NODE_TYPE_P(d->receiver, PM_SELF_NODE)) return 0;
     k = fx_class_value(f->self);

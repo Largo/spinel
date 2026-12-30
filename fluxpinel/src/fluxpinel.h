@@ -59,55 +59,80 @@ typedef struct {
 typedef struct FxNest {
   struct FxClass *klass;
   const struct FxNest *outer;   /* NULL: the top level is around */
+  struct FxNest *next;          /* the next node with klass (FxClass.nests) */
 } FxNest;
 
 /* No symbol, in a field that holds one or none. The id 0 is a symbol: in
    the host build it is the first one of the kernel, often a method name. */
 #define FX_NO_SYM ((sp_sym)-1)
 
+/* A def of the program, for the methods that its runs make. Most defs of a
+   large program never run as a method, so the def is its text alone until
+   something reads its node (fx_def_node). It lives to the end. */
 typedef struct {
-  sp_sym name;
-  FxMethodKind kind;
-  int vis;                    /* FX_VIS_* */
-  const pm_def_node_t *def;   /* FX_M_DEF */
-  sp_sym ivar;                /* FX_M_READER / FX_M_WRITER: "@name" */
-  FxIvarCache ic;             /* FX_M_READER / FX_M_WRITER: the slot of ivar */
-  struct FxClass *owner;    /* the class or module that defines it */
-  struct FxClass *lexical;  /* FX_M_DEF: the cref where the def is written, for
-                                 the constants of the body; NULL for owner */
-  const FxNest *nest;       /* FX_M_DEF: the lexical scopes where the def is
-                                 written; NULL for those of lexical (fx_frame_nest) */
-  int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
-  unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
-  struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
-  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id of
-                                 the kernel for a builtin module that it opens again, else 0 */
-  int argc;                   /* FX_M_EXTM: the arity of the row of the table; FX_M_CEXT: the arity that
-                                 rb_define_method gave (-1 argc and argv, -2 an Array) */
-  void *cfn;                  /* FX_M_CEXT: the C function */
-  void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs or the procs of a singleton class root it */
-  sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
-                                 (an alias of one); FX_NO_SYM for the method of its own name */
-  const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
-                                 the class that has it */
-  uint8_t home_single;        /* it is in the singleton class of home */
-  sp_sym orig;                /* an alias: the name of the method it copies
-                                 (Method#original_name); FX_NO_SYM for a method of its own name */
-  unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
-                                 definition (an alias, a module_function copy); NULL for another kind */
-  unsigned char plain_params; /* FX_M_DEF: 1 when the parameters are required ones with plain names and
+  const uint8_t *at;          /* the text: the first byte of the def in its source */
+  uintptr_t tree;             /* the address of its node, with the bit FX_DEF_RESTS when no call used it since the
+                                 last full collection; that bit alone while the def is its text */
+  uint32_t len;               /* the bytes of the text, for the parse of the def alone */
+  unsigned gvar_gen : 28;     /* fx_gvar_alias_gen when matches was computed */
+  unsigned matches : 2;       /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
+  unsigned r2k : 1;           /* the ruby2_keywords flag, which every method of the def has, as in CRuby */
+  unsigned again : 1;         /* the node went once: the next one stays */
+} FxDef;
+#define FX_DEF_RESTS ((uintptr_t)1)
+#define FX_GVAR_GEN_MASK 0xfffffffu   /* the bits of the generation that gvar_gen has */
+
+/* A method of the program. A large program has one for each def, accessor and
+   alias, so the fields of a kind share their place, and a symbol takes the
+   32 bits that its number needs. */
+typedef struct {
+  int32_t name;               /* a sp_sym */
+  uint8_t kind;               /* FX_M_* */
+  uint8_t vis;                /* FX_VIS_* */
+  uint8_t plain_params;       /* FX_M_DEF: 1 when the parameters are required ones with plain names and
                                  nothing more, 2 when they are not; 0 not known yet (fx_invoke_at) */
-  unsigned char copied;       /* another FxMethod has its r2k (fx_method_copy) */
-  unsigned char single;       /* a class method of owner: its entry in the ancestors
+  uint8_t single : 1;         /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
-  unsigned char data_to_h;    /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
+  uint8_t home_single : 1;    /* the method is in the singleton class of home */
+  uint8_t copied : 1;         /* another FxMethod has its defn (fx_method_copy) */
+  uint8_t data_to_h : 2;      /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
                                  the class included Enumerable when the alias was
                                  made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
-  unsigned char bound_mod;    /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
+  uint8_t bound_mod : 2;      /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
                                  bound=1, FX_BOUND_CMP is Comparable#== (fx_comparable_eq); 0 otherwise */
-  sp_MethodDef defn;          /* the definition, which an alias shares: two Methods with one
-                                 id are ==, in the interpreter and as Hash keys of the runtime */
+  struct FxClass *owner;      /* the class or module that defines it */
+  int32_t orig;               /* an alias: the name of the method it copies
+                                 (Method#original_name); FX_NO_SYM for a method of its own name */
+  int defn;                   /* the number of the definition, which an alias shares: two Methods with
+                                 one number are == (fx_method_defn_of) */
+  const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
+                                 the class that has it */
+  union {
+    struct {                  /* FX_M_DEF */
+      FxDef *def;             /* shared by the copies of the method */
+      struct FxClass *lexical;   /* the cref where the def is written, for the constants of the body; NULL
+                                    for owner */
+      const FxNest *nest;     /* the lexical scopes where the def is written; NULL for those of lexical
+                                 (fx_frame_nest) */
+    };
+    struct {                  /* FX_M_READER, FX_M_WRITER */
+      int32_t ivar;           /* "@name" */
+      FxIvarCache ic;         /* the slot of ivar */
+    };
+    struct {
+      void *cfn;              /* FX_M_CEXT: the C function */
+      int argc;               /* FX_M_EXTM: the arity of the row of the table; FX_M_CEXT: the arity that
+                                 rb_define_method gave (-1 argc and argv, -2 an Array) */
+      int entry;              /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id
+                                 of the kernel for a builtin module that it opens again, else 0 */
+    };
+    struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
+    void *proc;               /* FX_M_PROC: the FxProc of define_method; L.procs or the procs of a singleton class
+                                 root it. A free FxMethod: the next one (fx_method_free) */
+    int32_t builtin;          /* FX_M_BUILTIN: the builtin method that the entry calls
+                                 (an alias of one); FX_NO_SYM for the method of its own name */
+  };
 } FxMethod;
 
 #define FX_DATA_TO_H_DATA 1
@@ -173,38 +198,74 @@ typedef struct FxEntry {
   unsigned char is_origin;    /* an entry that the origin of another one names */
 } FxEntry;
 
+/* What few classes have. A class with none of it points to fx_class_plain,
+   so a read needs no test; a write goes through fx_class_more. */
+typedef struct {
+  sp_sym *members;                  /* the members of a record class (FxClass.record) */
+  int nmembers;
+  int keyword_init;                 /* Struct keyword_init: 1 true, -1 false, 0 nil */
+  const void *ext_rec;              /* a Struct or a Data class of the kernel: its
+                                       sp_ext_record (host.c), with members and nmembers
+                                       above. record stays 0: an object of it is no
+                                       FxObject, and new is the kernel's */
+  void *native_ctor;                /* the native_new binding (an FxFfi) the class registered, which allocate uses
+                                       whatever the program does with the public new */
+  void *cext_alloc;                 /* rb_define_alloc_func: the C allocator of an instance */
+  FxConst *cvars;                   /* the class variables (@@x) of this class */
+  int ncvars, cvars_cap;
+  struct FxClass *refined;          /* a refinement (refine C in a module): the class
+                                       C that it refines; super is C */
+  struct FxClass **refines;         /* a module: its refinements, in refine order */
+  int nrefines, refines_cap;
+  struct FxClass *mod_class;        /* for an instance of a Module subclass: its class; NULL otherwise */
+  struct FxClass *wrapof;           /* the singleton class of the self of a wrapped load: its wrap module */
+  /* the singleton class of an object (fx_singleton_of), which goes with it: */
+  sp_RbVal of;                      /* the object, not kept alive by this; nil once it is freed */
+  void **procs;                     /* the Procs of its methods (FxMethod.proc), instead of L.procs */
+  int nprocs, procs_cap;
+  struct FxClass *next_dead;        /* the next class whose object is freed, or whose memory waits for a new one */
+  const char **old_names;           /* the names it had before name, which an exception
+                                       built under one carries (fx_class_named_any) */
+  int nold_names;
+  int kernel_box;                   /* the id that boxes an instance of a class of the kernel under Array, Hash,
+                                       String, Range or Time; 0 until one is seen (fx_hook_bsub_cls) */
+  char mask_key[24];                /* a class of the program's key of a Thread.handle_interrupt
+                                       mask, "" until one names the class (fx_class_key) */
+} FxClassMore;
+
 /* A class or a module. A builtin class (Integer, Object, ...) gets one
    too, on first use, so that a program can reopen it and so that constant
-   lookup and is_a? see one hierarchy. */
+   lookup and is_a? see one hierarchy. A large program has about ten thousand
+   of them, with the singleton classes, so a field that few classes need goes
+   to FxClassMore. */
 typedef struct FxClass {
-  sp_int cls_id;                    /* the runtime id: builtin < 0, Fluxpinel >= FX_CLS_BASE */
-  sp_int inst_id;                   /* the id that an instance carries: cls_id for a Fluxpinel
+  int cls_id;                       /* the runtime id: builtin < 0, Fluxpinel >= FX_CLS_BASE */
+  int inst_id;                      /* the id that an instance carries: cls_id for a Fluxpinel
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
   uint64_t uid;                     /* its number in the lookup caches (fx_class_changed) */
-  int is_module;
-  int by_program;                   /* a class or module statement, or Class.new and its kin, of the program made it */
-  struct FxClass *super;          /* NULL for BasicObject and for a module */
-  struct FxClass *lexical;        /* the class or module around the first body: the
+  FxClassMore *x;                   /* the rest, never NULL */
+  struct FxClass *super;            /* NULL for BasicObject and for a module */
+  struct FxClass *lexical;          /* the class or module around the first body: the
                                        lexical scope of a frame that has no nest of
                                        its own (fx_frame_nest) */
-  const FxNest **nests;           /* the nodes of fx_nest with this class */
-  int nnests, nests_cap;
-  FxMethodTable methods;          /* instance methods */
-  FxMethodTable smethods;         /* singleton methods (class methods) */
-  struct FxEntry *chain;          /* the first entry of the class: the ancestors
+  struct FxClass *attached;         /* the singleton class of a class M (fx_meta_of): M,
+                                       whose smethods are the methods of this class */
+  struct FxClass *meta;             /* the singleton class of this class, once asked */
+  FxNest *nests;                    /* the nodes of fx_nest with this class */
+  struct FxEntry *chain;            /* the first entry of the class: the ancestors
                                        (fx_anc_first) and the method lookup */
-  struct FxEntry **uses;          /* a module: its entries in the lists of the
+  struct FxEntry **uses;            /* a module: its entries in the lists of the
                                        classes and modules that have it, for an
                                        include or a prepend into it afterwards */
   int nuses, uses_cap;
-  unsigned unlinked;              /* the last fx_singletons_unlink that went through uses */
+  FxMethodTable methods;            /* instance methods */
+  FxMethodTable smethods;           /* singleton methods (class methods) */
   FxConst *consts;
   int nconsts, consts_cap;
-  FxConst *cvars;                   /* the class variables (@@x) of this class */
-  int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  FxMethod *new_init;               /* the initialize of the program, or NULL */
   uint8_t iv_fit;                   /* the slots that a new instance gets (fx_iv_fit); 0 before the first one */
   uint8_t iv_want;                  /* those that the last instance used that had too few */
   uint8_t iv_seen, iv_short;        /* the instances, and those with too few (fx_iv_learn) */
@@ -213,60 +274,34 @@ typedef struct FxClass {
                                        fx_cext_allocate, then new_init (fx_new_plain); 0 never hits */
   uint32_t new_argcs;
   unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a */
-  FxMethod *new_init;               /* the initialize of the program, or NULL */
-  int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
-                                       the kind of a subclass of one (fx_queue_kind) */
-  int tmpname;                      /* anon, and set_temporary_name or a constant of an
-                                       anonymous module gave it the name */
+  unsigned unlinked;                /* the last fx_singletons_unlink that went through uses */
+  sp_RbVal ivar_obj;                /* the hidden object with the ivars of the class value; nil for none */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
-  char mask_key[24];                /* a class of the program's key of a
-                                       Thread.handle_interrupt mask (fx_class_key) */
-  const char **old_names;           /* the names it had before name, which an exception
-                                       built under one carries (fx_class_named_any) */
-  int nold_names;
-  int anon;                         /* made by Class.new or Struct.new and not yet
+  uint8_t is_module;
+  uint8_t by_program;               /* a class or module statement, or Class.new and its kin, of the program made it */
+  uint8_t qkind;                    /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
+                                       the kind of a subclass of one (fx_queue_kind) */
+  uint8_t tmpname;                  /* anon, and set_temporary_name or a constant of an
+                                       anonymous module gave it the name */
+  uint8_t anon;                     /* made by Class.new or Struct.new and not yet
                                        assigned to a constant: name is "#<Class:0x...>" */
-  int record;                       /* a class that Struct.new or Data.define made:
+  uint8_t record;                   /* a class that Struct.new or Data.define made:
                                        FX_REC_STRUCT or FX_REC_DATA, else 0 */
-  int keyword_init;                 /* Struct keyword_init: 1 true, -1 false, 0 nil */
-  int frozen;                       /* the class value is frozen (C.freeze) */
-  sp_sym *members;                  /* the members of a record class */
-  int nmembers;
-  const void *ext_rec;              /* a Struct or a Data class of the kernel: its
-                                       sp_ext_record (host.c), with members and nmembers
-                                       above. record stays 0: an object of it is no
-                                       FxObject, and new is the kernel's */
-  int kernel_box;                   /* the id that boxes an instance of a class of the kernel under Array, Hash,
-                                       String, Range or Time; 0 until one is seen (fx_hook_bsub_cls) */
-  int native;                       /* a native class of a package (native_struct) or its
+  uint8_t frozen;                   /* the class value is frozen (C.freeze) */
+  uint8_t native;                   /* a native class of a package (native_struct) or its
                                        subclass: an instance is a C struct of the package,
                                        not a FxObject, and keeps its ivars in sp_bivar */
-  int native_sub;                   /* native_subclass: the class may be subclassed in Ruby */
-  void *native_ctor;                /* the native_new binding (an FxFfi) the class registered, which allocate uses
-                                       whatever the program does with the public new */
-  struct FxClass *refined;        /* a refinement (refine C in a module): the class
-                                       C that it refines; super is C */
-  struct FxClass **refines;       /* a module: its refinements, in refine order */
-  int nrefines, refines_cap;
-  int singleton;                    /* a singleton class, of an object or of a class */
-  /* the singleton class of an object (fx_singleton_of), which goes with it: */
-  sp_RbVal of;                      /* the object, not kept alive by this; nil once it is freed */
-  void **procs;                     /* the Procs of its methods (FxMethod.proc), instead of L.procs */
-  int nprocs, procs_cap;
-  uint8_t pinned;                   /* something else names the class from C: the object and the class stay */
-  uint8_t fast;                     /* counted in fx_fast_singletons */
+  uint8_t native_sub;               /* native_subclass: the class may be subclassed in Ruby */
+  uint8_t singleton;                /* a singleton class, of an object or of a class */
+  uint8_t pinned;                   /* of an object: something else names the class from C, so the object and the
+                                       class stay */
+  uint8_t fast;                     /* of an object: counted in fx_fast_singletons */
   uint8_t under;                    /* a singleton class that is the superclass of another one */
-  struct FxClass *next_dead;        /* the next class whose object is freed, or whose memory waits for a new one */
-  sp_RbVal ivar_obj;                /* the hidden object with the ivars of the class value; nil for none */
-  struct FxClass *attached;       /* the singleton class of a class M (fx_meta_of): M,
-                                       whose smethods are the methods of this class */
-  struct FxClass *meta;           /* the singleton class of this class, once asked */
-  struct FxClass *mod_class;      /* for an instance of a Module subclass: its class; NULL otherwise */
-  struct FxClass *wrapof;         /* the singleton class of the self of a wrapped load: its wrap module */
-  unsigned char cext;               /* an instance can wrap a C pointer of an extension (cext.c) */
-  unsigned char cext_noalloc;       /* rb_undef_alloc_func: allocate is a TypeError */
-  void *cext_alloc;                 /* rb_define_alloc_func: the C allocator of an instance */
+  uint8_t cext;                     /* an instance can wrap a C pointer of an extension (cext.c) */
+  uint8_t cext_noalloc;             /* rb_undef_alloc_func: allocate is a TypeError */
 } FxClass;
+
+static FxClassMore *fx_class_more(FxClass *k);   /* object.c */
 
 #define FX_REC_STRUCT 1
 #define FX_REC_DATA 2
@@ -941,21 +976,24 @@ static FxSource *fx_source_at(const uint8_t *at);
 static int fx_line_at(const uint8_t *at);
 static void fx_text_need(const FxSource *s);
 
-/* The body of a def, or NULL. A required file keeps the bodies of its larger
+/* The node of a def with all its parts. A required file keeps most of its
    defs as source text only (fx_def_drops, load.c), and the first use of one
    parses it. A def that no call uses for some time goes back to its text
-   (fx_bodies_rest, tree.c). Read the body here, and not from the node.
-   prism has no flag of a def node. */
-#define FX_DEF_DROPPED ((pm_node_flags_t)0x4000)
-#define FX_DEF_RESTS ((pm_node_flags_t)0x2000)   /* no call used the body since the last full collection */
-#define FX_DEF_AGAIN ((pm_node_flags_t)0x1000)   /* the body went once: the next one stays */
-static const pm_node_t *fx_def_body_parse(const pm_def_node_t *d);
-static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
-  if (__builtin_expect(d->base.flags & (FX_DEF_DROPPED | FX_DEF_RESTS), 0)) return fx_def_body_parse(d);
-  return d->body;
+   (fx_defs_rest, tree.c). So ask here each time, and keep the node for a
+   call of the def only. What asks for the place of a def alone reads
+   FxDef.at. */
+static const pm_def_node_t *fx_def_parse(FxDef *r);
+static inline const pm_def_node_t *fx_def_node(FxDef *r) {
+  return __builtin_expect(!(r->tree & FX_DEF_RESTS), 1) ? (const pm_def_node_t *)r->tree : fx_def_parse(r);
 }
+/* The record of a def node: the copy of a tree has its address in equal_loc,
+   which the walker does not read (fx_tree_copy, tree.c) */
+static inline FxDef *fx_def_of(const pm_def_node_t *d) { return (FxDef *)(uintptr_t)d->equal_loc.start; }
 /* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
+/* A block or lambda node with the ruby2_keywords flag, for each Proc of it and each method of define_method. (An
+   eval whose text has a block that can take the flag is parsed at each run: fx_eval_keeps_state.) */
+#define FX_BLOCK_R2K ((pm_node_flags_t)0x1000)
 /* The names of the locals of a frame are a list in the node of its code. A
    frame on the heap holds it for longer than the code runs (fx_frame_heap),
    so the node has to stay. The capacity of the list tells it: a list in the
@@ -966,6 +1004,7 @@ static inline void fx_names_hold(const pm_constant_id_list_t *l) {
 static inline int fx_names_held(const pm_constant_id_list_t *l) { return l->capacity != l->size; }
 static int fx_library_class(const FxClass *k);        /* load.c */
 static int fx_library_code(const pm_node_t *n);
+static int fx_library_def(const FxDef *d);
 static int fx_library_source(const FxSource *s);   /* the same of a file */
 /* The code at is about to give class k (its class side for singleton) a method of the name, or to take it away:
    NotImplementedError where a compiled class has the method (host.c). fx_mixes_compiled: to put the module m in k. */
@@ -1245,8 +1284,6 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
                            sp_RbVal *out);
 static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_ostruct_responds(sp_RbVal r, const char *name);
-
-static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
 
 /* time.c */
 static void fx_time_zones_mark(void);

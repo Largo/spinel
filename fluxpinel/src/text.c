@@ -1,7 +1,7 @@
 /* text.c -- the texts of the parsed sources: where they lie, which source a place is in, and the line of a place.
 
    A node names its place by the address of its bytes, so a text keeps its addresses to the end of the process. Its
-   bytes are read again only by a few: the second parse of a def that was dropped (fx_def_body_parse), the mark
+   bytes are read again only by a few: the second parse of a def that was dropped (fx_def_parse), the mark
    under the source of a NameError (fx_mark_text), and the source of a method for IRB (fx_script_lines). So the
    texts lie in areas of address space of their own, each on whole pages. When the code of a text has run, the text
    goes from its pages into a short form (fx_text_pack), and the pages go back to the system. fx_text_need puts it
