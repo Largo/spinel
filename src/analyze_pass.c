@@ -9198,8 +9198,7 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
     int rroot = comp_ty_ary_root(c, rrt);
     int target = store_recv_target(c, recv);
     int has_aw = rroot >= 0 ? 0 : recv_has_array_write(c, target);
-    if (rroot >= 0 || has_aw ||
-        (ty_is_array(rrt) && unassigned_param_read(c, comp_scope_of(c, recv), target) >= 0)) {
+    if (rroot >= 0 || has_aw || ty_is_array(rrt)) {
       st->is_push = 1; st->vt = splice_incoming_elem(c, id, argv[0]);
       if (!has_aw && rroot < 0) { st->cat_argv = argv; st->cat_an = an; }
       return 1;
@@ -9250,9 +9249,9 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
       rpk = hk;
     }
   } else if (rpk != NK_InstanceVariableReadNode &&
-             !((rpk == NK_GlobalVariableReadNode || rpk == NK_ClassVariableReadNode) && ty_is_hash(ot)) &&
-             !(rpk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0 &&
-               ty_is_hash(ot))) {
+             !((rpk == NK_GlobalVariableReadNode || rpk == NK_ClassVariableReadNode || nt_is_const_ref_kind(rpk)) &&
+               ty_is_hash(ot)) &&
+             !(rpk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && ty_is_hash(ot))) {
     return 0;
   }
   if (!boxed_local) {
@@ -9583,8 +9582,10 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
 static int boxed_call_idx_widen(Compiler *c, int id, int recv, int is_push, int is_idx_write,
                                 int is_splice, int is_fill, int splice_arr, int concat_scalar,
                                 TyKind kt, TyKind vt) {
+  /* (a splice's source of a kind known only at run time is checked there; a literal of several kinds
+     and a scalar are known, `h[:k][0, 1] = [nil, :q]` and `= :q`) */
   if (is_push || !is_idx_write || !(is_splice || kt == TY_INT || kt == TY_POLY) || concat_scalar ||
-      (is_splice && !is_fill && !splice_arr))
+      (is_splice && !is_fill && !splice_arr && (ty_is_untyped(vt) || vt == TY_NIL)))
     return 0;
   TyKind el = splice_store_elem(is_splice, vt), rt = infer_type(c, recv);
   if (rt != TY_POLY) {
@@ -15640,6 +15641,12 @@ int is_fresh_array(Compiler *c, int v) {
      may hold elsewhere, not a fresh one */
   if (cplan_user_fresh(c, v).mi >= 0) return 0;
   if (is_to_a_name(nm)) return !ty_is_array(rt);
+  /* (`a.first(n)`: an element without the count) */
+  if (ty_is_array(rt) && (is_endpoint_query(nm) || is_minmax_query(nm) || sp_streq(nm, "pop") || sp_streq(nm, "shift") ||
+                          sp_streq(nm, "sample"))) {
+    int an = 0; const int *av = nt_call_args(nt, v, &an);
+    return an == 1 && nt_ref(nt, v, "block") < 0 && infer_type(c, av[0]) == TY_INT;
+  }
   return fresh_array_builtin_name(nm);
 }
 
@@ -23468,9 +23475,8 @@ static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth
   int ch = 0;
   ContainerLiterals lits = {0};
   container_literals(c, r, &lits, 0);
-  int rl = nt_paren_single(nt, r);
   for (int q = 0; q < lits.count; q++) {
-    int lit = lits.items[q], esc = -1;
+    int lit = lits.items[q];
     int en = 0; const int *ev = nt_arr(nt, lit, "elements", &en);
     for (int e = 0; e < en; e++) {
       int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
@@ -23484,16 +23490,14 @@ static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth
         ch |= widen_boxed_elem_sources(c, nt_ref(nt, el, "expression"), elem, depth + 1);
         continue;
       }
-      /* a new Array a call answers stays typed where the local can hold a
-         row its literals do not show (`a = [s.bytes]; a << t.bytes`,
-         local_rows_added): that row would be left typed beside it */
-      if (nt_kind(nt, lit) == NK_ArrayNode && nt_kind(nt, el) == NK_CallNode && is_fresh_array(c, el)) {
-        if (esc < 0)
-          esc = literal_local_rows_added(c, lit) ||
-                (nt_kind(nt, rl) == NK_LocalVariableReadNode && local_rows_added(c, rl));
-              if (esc) continue;
-      }
       ch |= widen_boxed_array_sources(c, el, elem, depth + 1);
+      /* (a table of such rows, `[s.chars, t.chars]`, is typed by them: it holds them boxed) */
+      int row = nt_paren_single(nt, el);
+      if (nt_kind(nt, lit) == NK_ArrayNode && row >= 0 && row < c->node_cap && c->box_lift_arr && c->box_lift_arr[row] && c->arr_want &&
+          c->arr_want[lit] != TY_POLY_ARRAY && ty_is_ptr_array(infer_type(c, lit))) {
+        comp_set_arr_want(c, lit, TY_POLY_ARRAY);
+        ch = 1;
+      }
     }
   }
   free_container_literals(&lits);
