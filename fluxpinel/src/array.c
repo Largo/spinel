@@ -111,6 +111,7 @@ static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc == 0) { *out = sp_box_poly_array(sp_PolyArray_new_fit(0)); return 1; }
   sp_int n = sp_poly_arg_int_chk(argv[0]);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
+  if (n > INT64_MAX / 8) sp_raise_cls("ArgumentError", "array size too big");
   /* (a block can stop before a huge size is reached) */
   sp_PolyArray *a = n <= 1 << 20 ? sp_PolyArray_new_fit(n) : sp_PolyArray_new();
   SP_GC_ROOT(a);

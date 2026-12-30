@@ -54,20 +54,41 @@ static unsigned fx_methods_gen = 1;
    have (fx_singleton_new). */
 static _Alignas(8) struct { unsigned consts, lookup; } fx_gens = { 1, 1 };   /* (one word for jit.c, with fx_consts_gen) */
 #define fx_lookup_gen fx_gens.lookup
-/* The same for the calls of compiled code, which also depend on a TracePoint, a refinement and more: one more makes
-   them look again (jh_site_ok, jit.c). */
+/* The same for the ways from C into compiled code, which also depend on a TracePoint, a refinement and more. */
 static unsigned fx_jit_epoch = 1;
+/* What compiled code still has to hear of (js_look, jit.c): the methods of these names, or all. */
+static struct { int n, all; sp_sym name[16]; } fx_jit_changes;
 static uint64_t fx_class_uids;
+
+/* The method name of k changed; name FX_NO_SYM: any, or the ancestors, and k NULL: of any class. */
+static void fx_jit_note(const FxClass *k, sp_sym name) {
+  fx_jit_epoch++;
+  if (fx_jit_changes.all || (k && !k->sites && !k->singleton)) return;   /* (no compiled call looks there) */
+  if (name == FX_NO_SYM) {
+    fx_jit_changes.all = 1;
+  } else {
+    int i = 0;
+    while (i < fx_jit_changes.n && fx_jit_changes.name[i] != name) i++;
+    if (i == (int)(sizeof fx_jit_changes.name / sizeof *fx_jit_changes.name)) fx_jit_changes.all = 1;
+    else if (i == fx_jit_changes.n) fx_jit_changes.name[fx_jit_changes.n++] = name;
+  }
+  L.ops = 0;
+}
 
 /* Whether k is the singleton class of an object with no class below it. */
 static inline int fx_class_leaf(const FxClass *k) { return k->singleton && !k->attached && !k->under; }
 
-/* The methods or the ancestors of k change; NULL: those of any class. */
-static void fx_class_changed(FxClass *k) {
+/* The method name of k changes, or with FX_NO_SYM any and the ancestors; k NULL: those of any class. */
+static void fx_method_changed(FxClass *k, sp_sym name) {
   fx_methods_gen++;
-  if (k && fx_class_leaf(k)) k->uid = ++fx_class_uids;
-  else fx_lookup_gen++, fx_jit_epoch++;
+  if (k && fx_class_leaf(k)) {
+    k->uid = ++fx_class_uids;
+  } else {
+    fx_lookup_gen++;
+    fx_jit_note(k, name);
+  }
 }
+static void fx_class_changed(FxClass *k) { fx_method_changed(k, FX_NO_SYM); }
 
 static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
   for (int i = 0; i < t->n; i++)
@@ -85,7 +106,7 @@ static void fx_re_note_method(const FxMethod *m);   /* re.c */
 /* m goes into the methods of k, or into its singleton methods. */
 static void fx_table_put(FxClass *k, int singleton, FxMethod *m) {
   FxMethodTable *t = singleton ? &k->smethods : &k->methods;
-  fx_class_changed(singleton ? NULL : k);
+  fx_method_changed(singleton ? NULL : k, m->name);
   fx_display_note(m);
   fx_re_note_method(m);
   static sp_sym const_added = -1;
@@ -432,7 +453,7 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   }
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];
   t->n--;
-  fx_class_changed(singleton ? NULL : k);
+  fx_method_changed(singleton ? NULL : k, name);
   if (!singleton && fx_fast_name(name)) fx_fast_stale();
 }
 
@@ -1746,7 +1767,7 @@ static SP_NOINLINE FxClass *fx_singleton_find(sp_RbVal v, int create) {
   }
   fx_weak_at(v)->k = k;
   /* (a value of a subclass of String, Array or Hash comes with the id of the builtin class or with its own) */
-  if (!(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) fx_jit_epoch++;   /* (its calls counted on none) */
+  if (!(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) fx_jit_note(base->cls_id == v.cls_id ? base : NULL, FX_NO_SYM);   /* (its calls counted on none) */
   fx_singleton_mark(v.cls_id);
   fx_singleton_mark(base->cls_id);
   fx_singleton_mark(base->inst_id);
@@ -2803,14 +2824,15 @@ static FxMethod *fx_module_method(FxClass *c, sp_sym sym, int *undef) {
   if (hook || *undef) return hook;
   /* up to Module, whose builtin comes before Object, Kernel and BasicObject */
   const FxClass *module = fx_builtin("Module");
-  for (const FxEntry *e = fx_builtin(c->is_module ? "Module" : "Class")->chain; e; e = fx_entry_up(e)) {
+  const FxClass *cls = fx_builtin("Class");
+  for (const FxEntry *e = (c->is_module ? module : cls)->chain; e; e = fx_entry_up(e)) {
     if (e->bare) continue;
     hook = fx_table_get(&e->mod->methods, sym);
     if (hook) {
       *undef = hook->kind == FX_M_UNDEF;
       return *undef ? NULL : hook;
     }
-    if (e->mod == module) break;
+    if (e->mod == module || (e->mod == cls && fx_rs_class_own("Class", sp_sym_to_s(sym)))) break;   /* (Class#new hides a Module#new) */
   }
   return NULL;
 }
@@ -5240,6 +5262,7 @@ static void fx_hook_mark(void) {
   for (int i = 0; i < L.nprocs; i++) sp_gc_mark(L.procs[i]);
   fx_feats_mark();
   sp_mark_rbval(L.bt_locs);
+  sp_mark_rbval(L.ivar_word);
   sp_mark_rbval(L.tp_self);
   sp_mark_rbval(fx_argf.file);
   sp_mark_rbval(fx_argf.name);
@@ -5978,7 +6001,7 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
   singleton = singleton != 0;
   FxMethod *m = fx_table_get(singleton ? &k->smethods : &k->methods, name);
   if (m) {
-    if (m->vis != vis) fx_class_changed(singleton ? NULL : k);   /* a kept respond_to? goes */
+    if (m->vis != vis) fx_method_changed(singleton ? NULL : k, name);   /* a kept respond_to? goes */
     m->vis = vis;
     return;
   }
@@ -6792,7 +6815,7 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
       } else {
         if (m->kind == FX_M_DEF) m->def->r2k = 1;
         else ((pm_node_t *)((FxProc *)m->proc)->b.node)->flags |= FX_BLOCK_R2K;
-        fx_jit_epoch++;
+        fx_jit_note(NULL, FX_NO_SYM);
         fx_r2k_used = 1;
       }
       if (why && fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
@@ -6850,7 +6873,7 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
          private yet gets a private entry in the module */
       if (m->owner == k) {
         m->vis = FX_VIS_PRIVATE;
-        fx_class_changed(k);
+        fx_method_changed(k, m->name);
       }
       else if (m->vis != FX_VIS_PRIVATE) {
         FxMethod *c = fx_method_copy(m, FX_VIS_PRIVATE);
@@ -6899,7 +6922,7 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
   if (argc == 1 && !strcmp(name, "===")) {
     /* no test before this line took the call: the next one is answered by fx_fast_call */
     const sp_sym eqq = sp_sym_intern("===");
-    if (k == fx_class_value(r) && !fx_find_smethod(k, eqq) && !fx_undef_hides(r, eqq) && !fx_undef_in(fx_class_of(r), eqq, 0))
+    if (k == fx_class_value(r) && fx_class_unmade(k, eqq))
       k->eqq_gen = fx_lookup_gen;
     *out = sp_box_bool(fx_is_a(argv[0], k));
     return 1;
@@ -7156,6 +7179,61 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
     return 1;
   }
   return 0;
+}
+
+/* Whether the program has no method of the name for the class k itself, and no undef of it. */
+static int fx_class_unmade(FxClass *k, sp_sym name) {
+  const sp_RbVal r = fx_class_box(k);
+  int gone;
+  return !fx_module_method(k, name, &gone) && !fx_undef_hides(r, name) && !fx_undef_in(fx_class_of(r), name, 0);
+}
+/* The method that the program gives to Class or Module over the builtin one, for a call on k that found no singleton method
+   of the program: NULL when there is none, and for a name that the builtin class of k has itself, as File.open. */
+static FxMethod *fx_class_reopened(FxClass *k, sp_sym sym, const char *name) {
+  int gone;
+  FxMethod *m = fx_reopened_builtins ? fx_module_method(k, sym, &gone) : NULL;
+  if (!m) return NULL;
+  const FxClass *b = k;
+  while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
+  return b && (fx_rs_sing_owner_name(b->name, name) || fx_kernel_cls(b->cls_id)) ? NULL : m;
+}
+/* Whether an instance of k is a FxObject with nothing of a builtin class in it, so that the `new` of fx_class_core comes to
+   its end with any arguments. */
+static int fx_class_simple(FxClass *k) {
+  if (k->cls_id < FX_CLS_BASE || k->is_module || k->singleton || k->attached || k->native || fx_is_exc_class(k) ||
+      fx_is_module_subclass(k) || fx_is_bsub_class(k) || fx_is_set_class(k) || fx_queue_kind(k) != 1) return 0;
+  for (const FxClass *s = k; s != L.object; s = s->super)
+    if (!s || s->cls_id < FX_CLS_BASE || !strcmp(s->name, "Enumerator::Lazy") || !strcmp(s->name, "Enumerator::Chain")) return 0;
+  return 1;
+}
+/* Whether `new` of k with argc arguments is the plain one (FxClass.new_gen). After a change of methods only what can
+   change is looked at again. */
+static int fx_new_ready(FxClass *k, int argc) {
+  if (k->new_gen != fx_lookup_gen) {
+    const int simple = fx_class_simple(k);
+    /* (a subclass of Array, Hash, String or Time with an initialize of the program) */
+    const int bsub = !simple && k->cls_id >= FX_CLS_BASE && !k->is_module && !k->singleton && !k->attached && !k->native &&
+                     fx_is_bsub_class(k);
+    if (!k->new_argcs && !simple && !bsub) return 0;
+    if (!fx_class_unmade(k, fx_ops.newm)) return 0;
+    k->new_init = fx_find_method(k, sp_sym_intern("initialize"));
+    if (bsub && !k->new_init) return 0;
+    if (simple || bsub) k->new_argcs = ~(uint32_t)0;
+    k->new_bsub = (uint8_t)bsub;
+    k->new_gen = fx_lookup_gen;
+  }
+  return argc < 32 && (k->new_argcs >> argc & 1);
+}
+/* The new instance of k for such a `new`. */
+static sp_RbVal fx_new_alloc(FxClass *k) {
+  return k->new_bsub ? fx_bsub_new(k) : fx_cext_allocate(k);
+}
+/* The same for k === x (FxClass.eqq_gen). */
+static int fx_eqq_ready(FxClass *k) {
+  if (k->eqq_gen == fx_lookup_gen) return 1;
+  if ((!k->eqq_gen && !fx_class_simple(k)) || !fx_class_unmade(k, fx_ops.eqq)) return 0;
+  k->eqq_gen = fx_lookup_gen;
+  return 1;
 }
 
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
@@ -7461,10 +7539,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
       /* every test before this line let the call go: the next one with as many arguments starts here (fx_new_plain) */
-      const sp_sym snew = sp_sym_intern("new");
-      if (!blk && !lazy && !k->native && k->cls_id >= FX_CLS_BASE &&
-          !fx_find_smethod(k, snew) && !fx_undef_hides(r, snew) && !fx_undef_in(fx_class_of(r), snew, 0)) {
-        if (k->new_gen != fx_lookup_gen) k->new_argcs = 0;
+      if (!blk && !lazy && !k->native && k->cls_id >= FX_CLS_BASE && fx_class_unmade(k, sp_sym_intern("new"))) {
         k->new_gen = fx_lookup_gen;
         k->new_argcs |= argc < 32 ? (uint32_t)1 << argc : 0;
         k->new_init = init;

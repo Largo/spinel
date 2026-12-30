@@ -496,6 +496,12 @@ class IO
   # gets takes the separator and the limit; a limit of 0 would read ""
   # for ever, so it raises as CRuby does
   def each_line(*args, chomp: false)
+    if args.empty? && !chomp
+      while (line = self.gets)
+        yield line
+      end
+      return self
+    end
     raise ArgumentError, "invalid limit: 0 for each_line" if args.last == 0
     while (line = self.gets(*args, chomp: chomp))
       yield line
@@ -504,6 +510,12 @@ class IO
   end
 
   def each(*args, chomp: false)
+    if args.empty? && !chomp
+      while (line = self.gets)
+        yield line
+      end
+      return self
+    end
     raise ArgumentError, "invalid limit: 0 for each_line" if args.last == 0
     while (line = self.gets(*args, chomp: chomp))
       yield line

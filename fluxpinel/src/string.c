@@ -27,6 +27,18 @@ static const char *fx_str_mut(sp_RbVal r, const char *name) {
   return s;
 }
 
+/* ERB::Escape.html_escape of a String (lib/erb/escape.rb binds it with native_func): s itself when it has nothing to
+   escape. */
+__attribute__((used)) sp_RbVal fx_html_escape(sp_RbVal s) {
+  const char *t = sp_poly_recv_s(s, "to_s");
+  const size_t n = sp_str_byte_len(t);
+  for (size_t i = 0; i < n; i++) {
+    const unsigned char c = (unsigned char)t[i];
+    if (SP_UNLIKELY(c < 0x3f) && (c == '&' || c == '<' || c == '>' || c == '"' || c == '\'')) return sp_box_str_new(sp_str_html_escape(t));
+  }
+  return s;
+}
+
 /* The bytes of scrub!(repl) on s: s itself when nothing was invalid, else
    the scrubbed copy, which the caller stores (the runtime emits scrub! as
    the other String bangs and keeps no function for it). */
