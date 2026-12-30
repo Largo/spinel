@@ -6120,6 +6120,25 @@ int fold_container_next_other_kind(Compiler *c, int body, TyKind acc) {
   return nx != TY_UNKNOWN && nx != acc && !(ty_is_array(nx) && ty_is_array(acc)) && !(ty_is_hash(nx) && ty_is_hash(acc));
 }
 
+/* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
+   block's value (`tail`, of kind tt) get one of another kind there
+   (`inject({}) { |h, x| h.to_a }`, `inject([1]) { |a, x| a.map(&:to_s) }`)?
+   The accumulator then holds either, boxed. Only once the accumulator's
+   parameter has a type: until then `a << x` reads as an Integer's shift. The
+   general Array beside a typed one is no other kind, the accumulator is that
+   Array then. */
+int fold_container_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, TyKind acc) {
+  if (tt == TY_BOOL) return 1;
+  if (tail < 0 || blk < 0 || tt == acc || tt == TY_UNKNOWN || tt == TY_POLY || ty_is_nil_or_void(tt) ||
+      (ty_is_array(acc) && tt == TY_POLY_ARRAY))
+    return 0;
+  const char *pn = block_param_name(c, blk, 0);
+  if (!pn) return 1;
+  Scope *s = comp_scope_of(c, blk);
+  LocalVar *lv = s ? scope_local(s, pn) : NULL;
+  return lv && lv->type != TY_UNKNOWN;
+}
+
 TyKind block_next_value_ntype(const Compiler *c, int node) {
   return block_next_value_type(c, node, NULL, NULL);
 }

@@ -37588,6 +37588,8 @@ static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
   int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
   if (body >= 0 && value != TY_UNKNOWN && !ty_is_array(seed) && !ty_is_hash(seed)) value = block_value_join_ty(c, body, value);
   if (fold_container_next_other_kind(c, body, seed)) return TY_POLY;
+  if ((ty_is_array(seed) || ty_is_hash(seed)) && value != TY_POLY)
+    return fold_container_tail_other_kind(c, block, tail, value, seed) ? TY_POLY : seed;
   return fold_accumulator_type(seed, value);
 }
 
