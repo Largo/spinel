@@ -58540,6 +58540,66 @@ static int comparable_eq_at(const NodeTable *nt, int m, const char *cls, int bod
   rod_index_free(&x, n0);
   return r;
 }
+/* Time, String and Symbol compare by operators of their own here, which are Comparable's in CRuby and call <=>. A
+   program that reopens the class with a <=> gets Comparable's operators over it, as defs of the reopened class right
+   after the <=>, but for those it writes itself. (String and Symbol have an == of their own, which calls no <=>.) */
+int desugar_reopened_spaceship(Compiler *c) {
+  static const char *const owners[] = { "Time", "String", "Symbol" };
+  static const char failed[] = "raise(ArgumentError, \"comparison of #{self.class} with #{case %s when nil, true, false, Integer, Float, Symbol "
+                               "then %s.inspect else %s.class.name end} failed\")";
+  static const struct { const char *name; const char *text; } defs[] = {
+    { "==", "def ==(o) = equal?(o) || ((c = self <=> o) ? c == 0 : false)" },
+    { "<", NULL }, { "<=", NULL }, { ">", NULL }, { ">=", NULL },
+    { "between?", "def between?(a, b)\n (self <=> a || (%s)) >= 0 && (self <=> b || (%s)) <= 0\nend" },
+    { "clamp", "def clamp(*r)\n raise(ArgumentError, \"wrong number of arguments (given #{r.size}, expected 1..2)\") unless r.size == 1 || r.size == 2\n"
+               " a, b = r\n if r.size == 1\n"
+               "  raise(TypeError, \"wrong argument type #{a.class} (expected Range)\") unless a.is_a?(Range)\n"
+               "  raise(ArgumentError, \"cannot clamp with an exclusive range\") if a.exclude_end? && !a.end.nil?\n"
+               "  a, b = a.begin, a.end\n end\n"
+               " raise(ArgumentError, \"min argument must be less than or equal to max argument\") if !a.nil? && !b.nil? && (a <=> b || 1) > 0\n"
+               " return a if !a.nil? && (self <=> a || (%s)) < 0\n"
+               " !b.nil? && (self <=> b || (%s)) > 0 ? b : self\nend" },
+  };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int o = 0; o < 3; o++) {
+    int own[sizeof defs / sizeof *defs] = { 0 }, body = -1, at = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, m) {
+      const char *key = class_def_key(c, m);
+      if (!key || !sp_streq(key, owners[o])) continue;
+      int mb = class_def_body(nt, m), n = 0;
+      const int *st = mb >= 0 && nt_kind(nt, mb) == NK_StatementsNode ? nt_arr(nt, mb, "body", &n) : NULL;
+      for (int k = 0; k < n; k++) {
+        if (body < 0 && send_alias_stmt_defines(nt, st[k], "<=>")) { body = mb; at = k + 1; }
+        for (size_t d = 0; d < sizeof defs / sizeof *defs; d++) own[d] |= send_alias_stmt_defines(nt, st[k], defs[d].name);
+      }
+    }
+    if (body < 0) continue;
+    int add[sizeof defs / sizeof *defs], na = 0, n = 0, like = nt_arr(nt, body, "body", &n)[at - 1];
+    for (size_t d = o > 0; d < sizeof defs / sizeof *defs; d++) {
+      if (own[d]) continue;
+      char fa[256], fb[256], text[2048];
+      snprintf(fa, sizeof fa, failed, "a", "a", "a");
+      snprintf(fb, sizeof fb, failed, "b", "b", "b");
+      if (defs[d].text) snprintf(text, sizeof text, defs[d].text, fa, fb);
+      else snprintf(text, sizeof text, "def %s(a) = (self <=> a || (%s)) %s 0", defs[d].name, fa, defs[d].name);
+      NodeTable *tmp = sp_parse_snippet(text);
+      if (!tmp) continue;
+      int ss = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+      const int *ts = ss >= 0 ? nt_arr(tmp, ss, "body", &tn) : NULL;
+      int imp = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+      nt_free(tmp);
+      if (imp < 0) continue;
+      nt_copy_loc(nt, imp, like);
+      add[na++] = imp;
+    }
+    if (!na) continue;
+    nt_arr_splice(nt, body, "body", at, 0, add, na);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* `alias eql? ==` (or alias_method) where that == is Comparable's. desugar_object_method_aliases
    makes a forwarder only where the program writes a call of eql?, and a
    Hash key's comparison is none: it took Object's, identity. The alias becomes

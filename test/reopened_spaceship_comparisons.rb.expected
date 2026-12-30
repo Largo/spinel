@@ -1,0 +1,18 @@
+Time operators: [false, true, false, true, false, true, false]
+Time and another: [false, true, false, true, false]
+Time and itself: [true, false, true]
+Time between?: [false, false]
+Time clamp: ArgumentError: min argument must be less than or equal to max argument
+Time max: 1
+boxed Time: [false, true, false, true]
+String operators: [false, true, false, true]
+String ==: [false, true, true, true]
+String between?: [true, false]
+String clamp: ["rr", "aaaa", "x"]
+String and an object: ArgumentError: comparison of String with Other failed
+String and an Integer: ArgumentError: comparison of String with 1 failed
+String sort block: ["b", "aa", "ccc"]
+boxed String: [false, true, true]
+ivar: [false, true]
+Struct members: true
+without a value: 1
