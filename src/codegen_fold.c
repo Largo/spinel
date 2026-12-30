@@ -2162,6 +2162,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     if (recv_r.kind == RK_BOXED) buf_printf(&rb, ", \"%s\")", name);
   }
   /* CRuby hands the block the String pattern itself, not a copy of the match */
+  int by_arg = block_param_name(c, block, 0) || block_rest_name(c, block);
   int tnd = 0, tnl = 0, tre = 0, tph = 0, tpat = 0;
   if (polypat) {
     int tp = tpat = ++g_tmp;
@@ -2169,8 +2170,11 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     Buf pb; memset(&pb, 0, sizeof pb); emit_boxed(c, argv[0], &pb);
     emit_indent(g_pre, g_indent);
     /* (an object of the program is the String its #to_str answers) */
-    buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_pattern_conv(%s);\n", tp, pb.p ? pb.p : "sp_box_nil()");
+    buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_pattern_conv(%s);", tp, pb.p ? pb.p : "sp_box_nil()");
     free(pb.p);
+    /* (the String that the block gets can be one that nothing else holds) */
+    if (may_write || by_arg) buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", tp);
+    buf_puts(g_pre, "\n");
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (mrb_regexp_pattern *)_t%d.v.p : NULL;\n",
                tre, tp, tp, tp);
@@ -2181,11 +2185,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (!_t%d && !_t%d) sp_scan_bad_pattern(_t%d);\n",
                tre, tnd, tp);
     emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", tnd);
     if (may_write) {
       tph = ++g_tmp;
-      buf_printf(g_pre, "sp_String *_t%d = _t%d ? NULL : (sp_String *)_t%d.v.p; SP_GC_ROOT(_t%d);\n", tph, tre, tp, tph);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_String *_t%d = _t%d ? NULL : (sp_String *)_t%d.v.p;\n", tph, tre, tp);
     }
-    else buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", tnd);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = _t%d ? (sp_int)sp_str_byte_len(_t%d) : 0;\n", tnl, tnd, tnd);
   }
@@ -2200,12 +2205,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     tnd = ++g_tmp; tnl = ++g_tmp;
     int lit = nt_kind(nt, argv[0]) == NK_StringNode;
     Buf ab; memset(&ab, 0, sizeof ab);
-    if ((may_write && !lit) || block_param_name(c, block, 0) || block_rest_name(c, block)) {
+    if ((may_write && !lit) || by_arg) {
       tph = ++g_tmp;
       emit_strbuf_handle_of(c, argv[0], &ab);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_String *_t%d = %s;", tph, ab.p ? ab.p : "NULL");
-      if (may_write && !lit) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tph);
+      if (!lit) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tph);
       buf_puts(g_pre, "\n");
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", tnd, tph);
