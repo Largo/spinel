@@ -8925,10 +8925,31 @@ sp_bool sp_rbval_eql_key(sp_RbVal a, sp_RbVal b);
 /* dproc holds a Hash.new{} default block (arbitrary keys), lowered to a C fn
    with a boxed sp_RbVal key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_polypoly_dproc_t)(sp_PolyPolyHash *, sp_RbVal, void *);
-typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;sp_HOrd ho;}sp_PolyPolyHash;
-/* the bytes a slot of the tables takes (keys, vals, hs, order, occ),
-   counted to the header as the tables grow (sp_gc_payload_resize) */
+typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*order;sp_int len;sp_int cap;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;uint32_t mod_gen;sp_bool ident;SP_HORD_FIELD}sp_PolyPolyHash;
+/* The tables of `cap` slots, a power of two, are one block: keys, vals,
+   order, then the hash each key was stored under (sp_pph_hs) and a byte that
+   says whether the slot holds an entry (sp_pph_occ). The last two stand
+   behind order, so the struct has no pointers for them: a program that holds
+   thousands of small Hashes pays for the struct as much as for the entries.
+   A Hash that never held an entry has no block: cap is 1 and order points at
+   zeros which every such Hash shares, so a probe finds its one slot free and
+   a mark or a walk finds nothing. Nobody may write there: a new entry grows
+   the table first (sp_pph_full), and a clear passes over it. */
+static SP_INLINE sp_int *sp_pph_hs(const sp_PolyPolyHash *h) { return h->order + h->cap; }
+static SP_INLINE sp_bool *sp_pph_occ(const sp_PolyPolyHash *h) { return (sp_bool *)(h->order + 2 * h->cap); }
+static SP_INLINE sp_int sp_pph_mask(const sp_PolyPolyHash *h) { return h->cap - 1; }
+/* The entries a table of cap slots takes before it grows. One slot always
+   stays free, where a probe ends. A run of up to eight slots is short enough
+   to walk, so a small table fills up to that; a larger one stays half empty. */
+static SP_INLINE sp_int sp_pph_room(sp_int cap) { return cap <= 8 ? cap - 1 : cap / 2; }
+static SP_INLINE int sp_pph_full(const sp_PolyPolyHash *h) { return h->len >= sp_pph_room(h->cap); }
+/* the smallest table for n entries; 1, no table, for none */
+static inline sp_int sp_pph_cap_for(sp_int n) { sp_int c = 1; while (sp_pph_room(c) < n) c *= 2; return c; }
+/* the bytes a slot of the tables takes (keys, vals, order, hs, occ), and
+   those of a table of cap slots, counted to the header as the tables grow
+   (sp_gc_payload_resize) */
 #define SP_POLYPOLYHASH_SLOT (2*sizeof(sp_RbVal)+2*sizeof(sp_int)+sizeof(sp_bool))
+static inline size_t sp_pph_bytes(sp_int cap) { return cap > 1 ? (size_t)cap * SP_POLYPOLYHASH_SLOT : 0; }
 void sp_PolyPolyHash_fin(void*p);
 void sp_PolyPolyHash_scan(void*p);
 void sp_PolyPolyHash_init_cap(sp_PolyPolyHash*h,sp_int cap);
@@ -8957,11 +8978,32 @@ sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b);
 sp_int sp_rbval_ident_hash(sp_RbVal v);
 static inline sp_int sp_pph_hash_key(const sp_PolyPolyHash*h,sp_RbVal k){return h->ident?sp_rbval_ident_hash(k):sp_rbval_hash_key(k);}
 static inline sp_bool sp_pph_eql_key(const sp_PolyPolyHash*h,sp_RbVal a,sp_RbVal b){return h->ident?sp_poly_equal(a,b):sp_rbval_eql_key(a,b);}
+/* A Symbol and an Integer are their own hash, and eql? to a value of their
+   own kind by that alone. The probe for one runs no code of the program and
+   allocates nothing, so its caller roots nothing. It answers the slot, or ~i
+   for a miss that ended on the free slot i, or SP_PPH_ASK where a key of
+   another kind has that hash: the general probe has to compare them. */
+#define SP_PPH_ASK INTPTR_MIN
+static inline int sp_pph_imm(const sp_PolyPolyHash *h, sp_RbVal k) {
+  return (k.tag == SP_TAG_SYM || k.tag == SP_TAG_INT) && !h->ident;
+}
+static inline sp_int sp_pph_probe_imm(const sp_PolyPolyHash *h, sp_RbVal k, sp_int hs) {
+  const sp_bool *occ = sp_pph_occ(h);
+  const sp_int *hash = sp_pph_hs(h);
+  sp_int mask = sp_pph_mask(h), i = hs & mask;
+  for (; occ[i]; i = (i + 1) & mask) {
+    if (hash[i] != hs) continue;
+    int kind = h->keys[i].tag;
+    if (kind == k.tag && h->keys[i].v.i == k.v.i) return i;
+    if (kind != SP_TAG_SYM && kind != SP_TAG_INT) return SP_PPH_ASK;
+  }
+  return ~i;
+}
 SP_NOINLINE sp_RbVal sp_PolyPolyHash_miss(sp_PolyPolyHash*h,sp_RbVal k);
-static SP_O0_INLINE sp_int sp_PolyPolyHash_find_slot(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return -1;SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return idx;idx=(idx+1)&h->mask;}return -1;}
-static SP_O0_INLINE sp_RbVal sp_PolyPolyHash_get(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return sp_box_nil();SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}return sp_PolyPolyHash_miss(h,k);}
+static SP_O0_INLINE sp_int sp_PolyPolyHash_find_slot(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return -1;if(sp_pph_imm(h,k)){sp_int i=sp_pph_probe_imm(h,k,sp_hash_slot(k.v.i));if(SP_LIKELY(i!=SP_PPH_ASK))return i<0?-1:i;}SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&sp_pph_mask(h));while(sp_pph_occ(h)[idx]){if(sp_pph_hs(h)[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return idx;idx=(idx+1)&sp_pph_mask(h);}return -1;}
+static SP_O0_INLINE sp_RbVal sp_PolyPolyHash_get(sp_PolyPolyHash*h,sp_RbVal k){if(!h)return sp_box_nil();if(sp_pph_imm(h,k)){sp_int i=sp_pph_probe_imm(h,k,sp_hash_slot(k.v.i));if(SP_LIKELY(i!=SP_PPH_ASK))return i<0?sp_PolyPolyHash_miss(h,k):h->vals[i];}SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&sp_pph_mask(h));while(sp_pph_occ(h)[idx]){if(sp_pph_hs(h)[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return h->vals[idx];idx=(idx+1)&sp_pph_mask(h);}return sp_PolyPolyHash_miss(h,k);}
 SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_mutated(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal found_k,sp_RbVal found_v,sp_int hs,sp_int idx,sp_bool ident_before,sp_bool eq,sp_RbVal*out);
-static SP_O0_INLINE sp_bool sp_PolyPolyHash_try_get(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_bool ident_before=h->ident;sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));if(SP_UNLIKELY(h->ident!=ident_before)){ident_before=h->ident;hs=sp_hash_slot(sp_pph_hash_key(h,k));}uint32_t gen=h->mod_gen;sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs){sp_RbVal found_k=h->keys[idx],found_v=h->vals[idx];SP_GC_ROOT_RBVAL(found_k);SP_GC_ROOT_RBVAL(found_v);sp_bool eq=sp_pph_eql_key(h,found_k,k);if(SP_LIKELY(h->mod_gen==gen&&h->ident==ident_before)){if(eq){*out=h->vals[idx];return TRUE;}}else{return sp_PolyPolyHash_try_get_mutated(h,k,found_k,found_v,hs,idx,ident_before,eq,out);}}idx=(idx+1)&h->mask;}return FALSE;}
+static SP_O0_INLINE sp_bool sp_PolyPolyHash_try_get(sp_PolyPolyHash*h,sp_RbVal k,sp_RbVal*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_bool ident_before=h->ident;sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));if(SP_UNLIKELY(h->ident!=ident_before)){ident_before=h->ident;hs=sp_hash_slot(sp_pph_hash_key(h,k));}uint32_t gen=h->mod_gen;sp_int idx=(sp_int)(hs&sp_pph_mask(h));while(sp_pph_occ(h)[idx]){if(sp_pph_hs(h)[idx]==hs){sp_RbVal found_k=h->keys[idx],found_v=h->vals[idx];SP_GC_ROOT_RBVAL(found_k);SP_GC_ROOT_RBVAL(found_v);sp_bool eq=sp_pph_eql_key(h,found_k,k);if(SP_LIKELY(h->mod_gen==gen&&h->ident==ident_before)){if(eq){*out=h->vals[idx];return TRUE;}}else{return sp_PolyPolyHash_try_get_mutated(h,k,found_k,found_v,hs,idx,ident_before,eq,out);}}idx=(idx+1)&sp_pph_mask(h);}return FALSE;}
 sp_bool sp_PolyPolyHash_has_value(sp_PolyPolyHash*h,sp_RbVal v);
 /* defined with the curry machinery below; the key-typed reads and the cold
    index path all apply a curried receiver through it */
@@ -9055,7 +9097,7 @@ static SP_O0_INLINE SP_UNUSED void sp_marv_any_push(sp_RbVal a, sp_RbVal v) { (v
 /* order[] holds slot indices (not keys), so iterate keys/vals by the stored
    index; merge inherits the LEFT receiver's default per CRuby. */
 sp_PolyPolyHash*sp_PolyPolyHash_merge(sp_PolyPolyHash*a,sp_PolyPolyHash*b);
-static SP_O0_INLINE sp_bool sp_PolyPolyHash_has_key(sp_PolyPolyHash*h,sp_RbVal k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&h->mask);while(h->occ[idx]){if(h->hs[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
+static SP_O0_INLINE sp_bool sp_PolyPolyHash_has_key(sp_PolyPolyHash*h,sp_RbVal k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");if(sp_pph_imm(h,k)){sp_int i=sp_pph_probe_imm(h,k,sp_hash_slot(k.v.i));if(SP_LIKELY(i!=SP_PPH_ASK))return i>=0;}SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(k);sp_int hs=sp_hash_slot(sp_pph_hash_key(h,k));sp_int idx=(sp_int)(hs&sp_pph_mask(h));while(sp_pph_occ(h)[idx]){if(sp_pph_hs(h)[idx]==hs&&sp_pph_eql_key(h,h->keys[idx],k))return TRUE;idx=(idx+1)&sp_pph_mask(h);}return FALSE;}
 /* Hash#rehash: a key changed since it was stored is under the hash it was
    stored with. Every entry is stored anew into a fresh table, in order,
    which asks each key again and folds keys that have become eql? into the
