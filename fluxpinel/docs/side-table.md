@@ -238,6 +238,14 @@ when only the larger defs were dropped, and 1000 MB before that.
   such as `$stdout`. `fx_gvar_alias_gen` and the name of the slot tell
   whether the record is right: an `alias $new $old` can move the slots.
 
+### 3.1.4 String literals (`FxSide.lit`)
+
+One text has one frozen String (`fx_frozen_literal`, `src/walk.c`), which a
+table finds by the bytes and keeps for the life of the process. The record
+of the literal keeps the String of the first run, so the later ones hash
+no text. A literal that is not frozen makes a new String at each run and
+keeps none.
+
 ### 3.2 Instance variables (`FxIvarCache`)
 
 - A node of `@x` keeps the class id and the slot of its last access. This

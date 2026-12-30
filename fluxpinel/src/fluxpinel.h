@@ -670,6 +670,7 @@ typedef struct {
       unsigned gen;     /* a global variable: fx_gvar_alias_gen + 1 when at was found (fx_gvar_kept) */
       int at;           /* its index in L.globals, or -1 for a name that the interpreter answers */
     } gvar;
+    void *lit;          /* a String literal: its frozen String (fx_frozen_literal); NULL for none yet */
   };
 } FxSide;
 _Static_assert(sizeof(FxSide) <= 24, "a record of the side table for each node");
@@ -879,6 +880,7 @@ static int fx_prelude_call(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static int fx_prelude_has(sp_RbVal r, const char *name);
 static void fx_prelude_gap(const char *name, int argc, sp_RbVal *argv);
 static int fx_is_string(sp_RbVal v);
+static sp_RbVal fx_re_str(const char *s);
 static int fx_is_array(sp_RbVal v);
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out);   /* builtin.c */
 static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);

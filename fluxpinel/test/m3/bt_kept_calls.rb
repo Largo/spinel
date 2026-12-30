@@ -48,3 +48,52 @@ bad = Bad.new
   t { (1..3).step(2) { raise "step" } }
   t { 1.upto(3) { raise "upto" } }
 end
+
+# a block of a builtin method: Enumerable's methods have the each of the class above them
+def deep = raise("x")
+a = [3, 1]
+h = { a: 1 }
+2.times do
+  t { a.each { deep } }
+  t { a.each_with_index { deep } }
+  t { a.map { deep } }
+  t { a.flat_map { deep } }
+  t { a.select { deep } }
+  t { a.reject { deep } }
+  t { a.filter_map { deep } }
+  t { a.find { deep } }
+  t { a.any? { deep } }
+  t { a.all? { deep } }
+  t { a.inject { deep } }
+  t { a.each_with_object([]) { deep } }
+  t { (1..2).each { deep } }
+  t { (1..2).map { deep } }
+  t { (1..2).inject(1) { deep } }
+  t { h.each { deep } }
+  t { h.each_pair { deep } }
+  t { h.map { |k, v| deep } }
+  t { h.find { deep } }
+  t { h.any? { deep } }
+  t { h.each_with_index { deep } }
+  t { 1.upto(3) { deep } }
+  t { 3.downto(1) { deep } }
+  t { h.delete(:b) { deep } }
+  t { {}.freeze.delete(:a) }
+end
+
+# two Strings that do not go together, after calls of the same names on ones that do
+def join(a, b)
+  t { a + b }
+  t { a.dup << b }
+end
+def search(a, b)
+  t { a.include?(b) }
+  t { a.start_with?(b) }
+  t { a.end_with?(b) }
+end
+latin = "é".encode("ISO-8859-1")
+2.times do
+  [["é", "é"], ["é", "a".b], ["a", "\xff".b], [latin, "é"], ["\xff".b, latin], [latin, latin]].each { |a, b| join(a, b); search(a, b) }
+  join("é", "\xff".b)
+end
+p "é" + "a".b, ("a" + "\xff".b).encoding.name, "a\xff".b.include?("a"), "aé".start_with?("a".b)

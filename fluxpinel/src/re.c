@@ -774,7 +774,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     if (!once) sp_re_keep_match(&last);
     m = fx_new_string_like(s, (const uint8_t *)s + b, (size_t)(e - b));
     if (blk) v = fx_y1(blk, m);
-    else v = fx_send(hash, "[]", 1, &m);
+    else if (!fx_fast_call(hash, fx_ops.aref, 1, &m, &v)) v = fx_send(hash, "[]", 1, &m);
     FX_STOP();
     const char *t = fx_re_text(v);
     fx_re_subst_piece(&st, acc, t, sp_str_byte_len(t), sp_str_is_binary(t));
@@ -1042,8 +1042,9 @@ static int fx_re_md_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   SP_GC_ROOT(m);
   if (FX_IS("[]") && argc == 1 && fx_is_range(argv[0])) {
     const sp_Range *g = (const sp_Range *)argv[0].v.p;
-    *out = sp_box_poly_array(sp_MatchData_aref_range(m, g->nobeg ? INTPTR_MIN : g->first, g->noend ? INTPTR_MAX : g->last,
-                                                     (int)g->excl));
+    /* (nil for a start past the groups) */
+    *out = sp_box_nullable_obj(sp_MatchData_aref_range(m, g->nobeg ? INTPTR_MIN : g->first, g->noend ? INTPTR_MAX : g->last,
+                                                       (int)g->excl), SP_BUILTIN_POLY_ARRAY);
     return 1;
   }
   if (FX_IS("[]") && argc == 1) { *out = sp_poly_md_group(m, argv[0]); return 1; }
@@ -1097,7 +1098,7 @@ static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(w);
   while (fx_seq_next(&s, &v)) {
-    if (sp_poly_truthy(fx_send(argv[0], "===", 1, &v)) != keep) continue;
+    if (fx_when_hit(argv[0], &v) != keep) continue;
     w = blk ? fx_y1(blk, v) : v;
     FX_STOP();
     sp_PolyArray_push(a, w);

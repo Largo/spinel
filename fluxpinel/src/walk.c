@@ -5221,7 +5221,7 @@ static int fx_pat_value(FxFrame *f, FxPat *p, const pm_node_t *n, sp_RbVal v) {
   if (L.ctl != FX_CTL_NONE) return 0;
   SP_GC_ROOT_RBVAL(pv);
   sp_RbVal arg = v;
-  if (sp_poly_truthy(fx_send(pv, "===", 1, &arg))) return 1;
+  if (fx_when_hit(pv, &arg)) return 1;
   if (!p->want) return 0;
   const char *a = sp_poly_inspect(pv);
   SP_GC_ROOT(a);
@@ -7279,13 +7279,18 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
   case PM_FLOAT_NODE:
     return sp_box_float(((const pm_float_node_t *)n)->value);
   case PM_STRING_NODE: {
+    void **lit = &fx_side(n)->lit;
+    if (*lit) return sp_box_obj(*lit, SP_BUILTIN_STRBUF);
     const pm_string_t *s = &((const pm_string_node_t *)n)->unescaped;
     if (fx_lit_binary(n)) {
       sp_RbVal v = fx_binary_literal(s);
       return fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN) ? sp_poly_neg_chk(v) : v;
     }
-    if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))
-      return fx_frozen_literal(pm_string_source(s), pm_string_length(s));
+    if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN)) {
+      const sp_RbVal v = fx_frozen_literal(pm_string_source(s), pm_string_length(s));
+      if (fx_is_string(v)) *lit = v.v.p;   /* (the table of the literals keeps it) */
+      return v;
+    }
     return fx_new_string(pm_string_source(s), pm_string_length(s));
   }
   case PM_INTERPOLATED_STRING_NODE: {

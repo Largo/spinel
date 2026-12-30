@@ -732,12 +732,13 @@ static int fx_float_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   return 1;
 }
 
-/* Whether the class of the builtin value v has an == of the program. */
-static int fx_eq_reopened(sp_RbVal v) {
+/* Whether the class of the builtin value v has a method s of the program (==, or the <=> of Comparable). */
+static int fx_op_reopened(sp_RbVal v, sp_sym s) {
   if (!fx_reopened_builtins && !fx_nweak && !fx_bsub_tail(v)) return 0;
-  const FxMethod *m = fx_find_method(fx_lookup_class(v), sp_sym_intern("=="));
+  const FxMethod *m = fx_find_method(fx_lookup_class(v), s);
   return m && m->owner != L.object;
 }
+static int fx_eq_reopened(sp_RbVal v) { return fx_op_reopened(v, sp_sym_intern("==")); }
 
 static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_brat_core(r, name, argc, argv, out)) return 1;
@@ -943,6 +944,7 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     /* nil =~ x is nil */
     if (r.tag == SP_TAG_NIL && !strcmp(name, "=~")) { *out = sp_box_nil(); return 1; }
     if (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=")) {
+      if (fx_is_string(r) && fx_op_reopened(r, sp_sym_intern("<=>")) && fx_comparable(name, r, a, out)) return 1;
       *out = sp_poly_relop_v(name, r, a);
       return 1;
     }
