@@ -7578,18 +7578,6 @@ static int value_kind(Compiler *c, int n) {
   if (!last.spent) vk_keep_answer(c, n, k);
   return k;
 }
-/* Is an element of container `recv` an Array that no value of kind t fits? -1 where its stores do not show */
-int an_elem_array_lacks(Compiler *c, int recv, TyKind t) {
-  if (g_infer_optimistic) return 0;
-  int k = value_kind(c, recv), hash = 0;
-  if (k == VK_UNSETTLED) return 0;
-  if (k < 0 || vk_is_set(k) || vk_lvl(k) == 0) return -1;
-  int e = vk_elem(k, NULL);
-  if (e < 0 || vk_is_set(e)) return -1;
-  if (vk_lvl(e) == 0) return (e & VK_BASE_MASK) == VK_EMPTY ? -1 : 0;
-  int in = vk_elem(e, &hash);
-  return !hash && in != VK_EMPTY && in != vk_of_type(t);
-}
 /* How a boxed value `v` stored or pushed into a typed Array widens it
    (boxed_store_widens), *fit the kind it is with BOXED_STORE_KIND: a value
    of one kind widens all but an Array of its kind, one that may be of any
@@ -8050,6 +8038,53 @@ static void free_container_literals(ContainerLiterals *list) {
   vo_memo_free(&list->seen);
 }
 static int value_node_or_self(const NodeTable *nt, int n);
+/* May value e be an Array that does not hold values of type t? */
+static int value_array_lacks(Compiler *c, int e, TyKind t) {
+  TyKind et = e >= 0 ? infer_type(c, e) : TY_UNKNOWN;
+  return et == TY_POLY || (et == TY_UNKNOWN && node_is_empty_container(c, e)) ||
+         (ty_is_array(et) && et != TY_POLY_ARRAY && ty_array_elem(et) != t);
+}
+/* May an element of container recv, which op-write id reads, be an Array that does not hold values of type t? By the
+   kind the stores into recv share, else by the literals it can be and each store's value; 1 where neither is found */
+int an_elem_array_lacks(Compiler *c, int id, int recv, TyKind t) {
+  if (g_infer_optimistic) return 0;
+  const NodeTable *nt = c->nt;
+  int k = value_kind(c, recv), hash = 0, e = k < 0 || vk_is_set(k) || vk_lvl(k) == 0 ? VK_ANY : vk_elem(k, NULL);
+  if (e >= 0 && !vk_is_set(e) && e != VK_EMPTY) {
+    int in = vk_lvl(e) ? vk_elem(e, &hash) : VK_EMPTY;
+    return !hash && in != VK_EMPTY && in != vk_of_type(t);
+  }
+  int found = k == VK_UNSETTLED, lacks = 0;   /* (a value not typed yet is asked of again) */
+  ContainerLiterals lits = {0};
+  container_literals(c, recv, &lits, 0);
+  for (int q = 0; q < lits.count && !lacks; q++) {
+    int n = 0; const int *els = nt_arr(nt, lits.items[q], "elements", &n);
+    found |= n > 0;
+    for (int i = 0; i < n && !lacks; i++)
+      lacks = value_array_lacks(c, nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "value") : els[i], t);
+  }
+  free_container_literals(&lits);
+  int d, key = 0; const char *name = NULL;
+  int r = vk_store_root(nt, recv, &d), vkind = r >= 0 && !lacks ? vk_var_of(c, r, &key, &name) : 0;
+  if (!vkind) return lacks || !found;
+  vk_stores_build(c);
+  unsigned h = vk_name_hash(name);
+  for (int i = vk_index_first(vk_stores.v, vk_stores.n, h); i < vk_stores.n && vk_stores.v[i].h == h && !lacks; i++) {
+    const VkStore *s = &vk_stores.v[i];
+    if (s->depth != d || s->node == id || !vk_store_matches(c, s, vkind, key, name)) continue;
+    found = 1;
+    if (nt_kind(nt, s->node) != NK_CallNode) {
+      lacks = nt_kind(nt, s->node) != NK_IndexOperatorWriteNode && value_array_lacks(c, nt_ref(nt, s->node, "value"), t);
+      continue;
+    }
+    const char *nm = nt_str(nt, s->node, "name");
+    int an; const int *av = nt_call_args(nt, s->node, &an);
+    int set = is_index_assign(nm) || sp_streq(nm, "store");
+    if (nt_ref(nt, s->node, "block") >= 0 || an < 1 || !(set ? an == 2 : is_push_alias(nm))) lacks = 1;
+    for (int q = set ? 1 : 0; q < an && !lacks; q++) lacks = value_array_lacks(c, av[q], t);
+  }
+  return lacks || !found;
+}
 /* Sets the Hash literals value `v` hands over to `want`. A chain of locals
    (`a = {...}; b = a; H = b`) is followed to its end, each write once, so
    no depth bound leaves a literal behind it at its own variant; the rest

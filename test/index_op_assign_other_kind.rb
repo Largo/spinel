@@ -23,6 +23,15 @@ m = { a: [1], b: 1 }
 m[:a] <<= "x"
 m[:b] <<= 2
 p m
+f = {}
+f[:a] = [1]
+f[:b] = 2
+f[:a] <<= "x"
+f[:b] <<= 3
+p f
+q = [[1], 2].map { |x| x }
+q[0] <<= "x"
+p q
 def key(x) = (print x; 0)
 o = [[1]]
 o[key(1)] <<= key(2).to_s

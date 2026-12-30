@@ -24876,16 +24876,14 @@ static int ixw_missing_elem(Compiler *c, int id, TyKind rt) {
 
 /* Is id `a[k] <<= v` one whose element is an Array that v may not fit? The push puts v into the element itself, so its
    Array has to hold v's kind, as `a[k] << v`'s has: read as the calls, the push widens it. (An element in a box: by
-   the kind the stores into a show, else by the class facts) */
+   what the literals and the stores put into a) */
 static int ixw_array_push(Compiler *c, int id, TyKind rt, int recv, int val) {
   const char *op = nt_kind(c->nt, id) == NK_IndexOperatorWriteNode ? nt_str(c->nt, id, "binary_operator") : NULL;
   if (!op || !sp_streq(op, "<<") || !(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY)) return 0;
   TyKind et = rt == TY_POLY ? TY_POLY : ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt), vt = infer_type(c, val);
   if (vt == TY_UNKNOWN) return 0;
   if (et != TY_POLY) return ty_is_array(et) && et != TY_POLY_ARRAY && vt != ty_array_elem(et);
-  int k = an_elem_array_lacks(c, recv, vt);
-  if (k >= 0) return k;
-  return cls_fact_may_hold_builtin(c, id, CORE_ARRAY);
+  return an_elem_array_lacks(c, id, recv, vt);
 }
 
 /* Does a class below k, one over a builtin's [] and []=, answer them with
@@ -24938,8 +24936,8 @@ int desugar_index_op_write_user(Compiler *c) {
        receiver typed as the Struct, or a box that can hold one): written as
        the calls, it stores what the single `[]=` stores, where the op-write
        on a box set an Array's element only and dropped a member's store */
-    int missing = !user && !struct_aset_may_reach(c, id) &&
-                  (ixw_missing_elem(c, id, rt) || ixw_array_push(c, id, rt, recv, val)) && !defined_operand(nt, id);
+    int push = 0, missing = !user && !struct_aset_may_reach(c, id) &&
+                            (ixw_missing_elem(c, id, rt) || (push = ixw_array_push(c, id, rt, recv, val))) && !defined_operand(nt, id);
     if (!user && !missing && !struct_aset_may_reach(c, id)) continue;
     /* a Struct's `[]=` takes one key; a program's `[]` and `[]=` any
        number (`m[y, x] += 1`), each held in its own local */
@@ -24987,6 +24985,15 @@ int desugar_index_op_write_user(Compiler *c) {
       int ba = nt_new_node(nt, "ArgumentsNode");
       for (int j = 0; j < argc && !bad; j++) bad = (k2[j] = lit ? nt_clone_subtree(nt, keys[j]) : ixw_read(nt, kname[j])) < 0;
       if (bin < 0 || ba < 0 || bad) continue;
+      /* (the element pushed onto is read off the variable itself, where no key writes it: the push then reaches what
+         the variable holds, as `a[k] << v` does) */
+      NodeKind vk = nt_kind(nt, recv);
+      if (push && (vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode || vk == NK_GlobalVariableReadNode) &&
+          (lit || ak == NK_LocalVariableReadNode || ak == NK_InstanceVariableReadNode)) {
+        int own = nt_clone_subtree(nt, recv);
+        nt_node_set_ref(nt, get, "receiver", own);
+        cls_fact_same(c, own, recv);
+      }
       nt_node_set_arr(nt, ba, "arguments", &val, 1);
       nt_node_set_ref(nt, bin, "receiver", get);
       nt_node_set_str(nt, bin, "name", opname);
