@@ -2849,13 +2849,20 @@ static void fx_gather_end(FxGather *g) {
   }
 }
 
-/* Evaluates the arguments args into g. Answers 0 when a jump is pending. */
-static int fx_gather(FxFrame *f, const pm_arguments_node_t *args, FxGather *g) {
+/* The value of a keyword or an entry of a Hash literal: `x:` alone reads x. */
+static inline const pm_node_t *fx_assoc_value(const pm_assoc_node_t *p) {
+  return PM_NODE_TYPE_P(p->value, PM_IMPLICIT_NODE) ? ((const pm_implicit_node_t *)p->value)->value : p->value;
+}
+
+/* Evaluates the arguments args into g. Answers 0 when a jump is pending. vals: their values when the caller has them (bc_gather_args),
+   else NULL. */
+static int fx_gather(FxFrame *f, const pm_arguments_node_t *args, FxGather *g, const sp_RbVal *vals) {
+#define FX_GATHER_GET(n) (vals ? *vals++ : fx_eval(f, n))
   for (size_t i = 0; i < args->arguments.size; i++) {
     const pm_node_t *a = args->arguments.nodes[i];
     if (PM_NODE_TYPE_P(a, PM_SPLAT_NODE)) {
       const pm_node_t *e = ((const pm_splat_node_t *)a)->expression;
-      const sp_RbVal v = e ? fx_eval(f, e) : fx_method_frame(f)->anon[0];
+      const sp_RbVal v = e ? FX_GATHER_GET(e) : fx_method_frame(f)->anon[0];
       if (L.ctl != FX_CTL_NONE) return 0;
       fx_gather_splat(g, v);
     } else if (PM_NODE_TYPE_P(a, PM_FORWARDING_ARGUMENTS_NODE)) {
@@ -2870,27 +2877,28 @@ static int fx_gather(FxFrame *f, const pm_arguments_node_t *args, FxGather *g) {
       for (size_t j = 0; j < e->size; j++) {
         if (PM_NODE_TYPE_P(e->nodes[j], PM_ASSOC_SPLAT_NODE)) {
           const pm_node_t *x = ((const pm_assoc_splat_node_t *)e->nodes[j])->value;
-          const sp_RbVal v = x ? fx_eval(f, x) : fx_method_frame(f)->anon[1];   /* `**` passes the method's **kwrest */
+          const sp_RbVal v = x ? FX_GATHER_GET(x) : fx_method_frame(f)->anon[1];   /* `**` passes the method's **kwrest */
           if (L.ctl != FX_CTL_NONE) return 0;
           fx_gather_kwsplat(g, v);
           continue;
         }
         const pm_assoc_node_t *p = (const pm_assoc_node_t *)e->nodes[j];
         SP_GC_SAVE();
-        sp_RbVal k = fx_eval(f, p->key);
+        sp_RbVal k = PM_NODE_TYPE_P(p->key, PM_SYMBOL_NODE) ? fx_eval(f, p->key) : FX_GATHER_GET(p->key);
         SP_GC_ROOT_RBVAL(k);
         if (L.ctl != FX_CTL_NONE) return 0;
-        const sp_RbVal v = fx_eval(f, PM_NODE_TYPE_P(p->value, PM_IMPLICIT_NODE) ? ((const pm_implicit_node_t *)p->value)->value : p->value);
+        const sp_RbVal v = FX_GATHER_GET(fx_assoc_value(p));
         if (L.ctl != FX_CTL_NONE) return 0;
         fx_gather_pair(g, k, v);
       }
     } else {
-      const sp_RbVal v = fx_eval(f, a);
+      const sp_RbVal v = FX_GATHER_GET(a);
       if (L.ctl != FX_CTL_NONE) return 0;
       g->last_splat = 0;
       fx_gather_value(g, v);
     }
   }
+#undef FX_GATHER_GET
   fx_flagged_kw = NULL;
   fx_gather_end(g);
   return 1;
@@ -3731,16 +3739,20 @@ static sp_RbVal fx_call_kw_args(FxFrame *f, const pm_call_node_t *c, FxCallCache
   return fx_call_kw(f, c, cc, s, NULL);
 }
 
-/* A call with a splat, `...` or a `**h`. */
-static SP_NOINLINE sp_RbVal fx_call_gather(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_RbVal recv) {
+/* A call with a splat, `...` or a `**h`. vals: the values of the arguments when the caller has them, else NULL (fx_gather),
+   and bv that of the expression of a block `&expr`. */
+static SP_NOINLINE sp_RbVal fx_call_gather(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_RbVal recv,
+                                           const sp_RbVal *vals, sp_RbVal *bv) {
   SP_GC_SAVE();
   FX_GATHER(g, recv);
-  if (!fx_gather(f, c->arguments, &g)) return sp_box_nil();
+  if (!fx_gather(f, c->arguments, &g, vals)) return sp_box_nil();
   FxBlock lit;
   sp_RbVal holder = sp_box_nil();
   SP_GC_ROOT_RBVAL(holder);
   const uint64_t outer = f->fs->tr[f->depth].call;
-  const FxBlock *blk = !c->block && cc->fwd ? fx_method_frame(f)->block : fx_make_block(f, c->block, &lit, &holder);
+  const FxBlock *blk = !c->block && cc->fwd ? fx_method_frame(f)->block
+                       : bv                 ? fx_block_of(f, c->block, *bv, &lit, bv)
+                                            : fx_make_block(f, c->block, &lit, &holder);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   sp_RbVal v;
   if (g.nkw) {
@@ -3775,7 +3787,7 @@ static SP_NOINLINE sp_RbVal fx_call_full(FxFrame *f, const pm_call_node_t *c) {
       return recv;
   }
   if (cc->kwf) return fx_call_kw_args(f, c, cc, recv);
-  if (cc->dyn) return fx_call_gather(f, c, cc, recv);
+  if (cc->dyn) return fx_call_gather(f, c, cc, recv, NULL, NULL);
   FX_ARGS(f, c->arguments, argc, argv, kw, ok);
   if (!ok) return sp_box_nil();
   FxBlock lit;
@@ -4790,7 +4802,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (forward || dyn) {
     FX_GATHER(g, sp_box_nil());
     if (forward) fx_zsuper_args(f, n, &g);
-    else if (!fx_gather(f, args, &g)) return sp_box_nil();
+    else if (!fx_gather(f, args, &g, NULL)) return sp_box_nil();
     const FxBlock *blk = bnode ? fx_make_block(f, bnode, lit, holder) : f->block;
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     FxKwArgs ka = fx_gather_kwargs(&g);
@@ -5860,6 +5872,58 @@ static inline int fx_lit_frozen_p(const pm_node_t *n, pm_node_flags_t frozen) {
    String at once. Answers 0 when a break, a next or a return left a part. */
 enum { FX_INTERP_PARTS = 12 };
 static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts);
+/* The String of the parts of an interpolated literal: v has the value of each, a String that the caller roots, or nil
+   for a plain text. plain: no text is binary. */
+static sp_RbVal fx_interp_join(const pm_node_list_t *parts, const sp_RbVal *v, int plain) {
+  SP_GC_SAVE();
+  const int n = (int)parts->size;
+  size_t len = 0;
+  for (int i = 0; i < n; i++) {
+    if (v[i].tag == SP_TAG_NIL) { len += pm_string_length(&((const pm_string_node_t *)parts->nodes[i])->unescaped); continue; }
+    const sp_String *s = (const sp_String *)v[i].v.p;
+    len += (size_t)s->len;
+    plain &= !s->binary;
+  }
+  if (!plain) {
+    /* a part of another encoding: the rules of String#+ tell the one of the answer */
+    sp_RbVal out = fx_new_string(NULL, 0), p = out;
+    SP_GC_ROOT_RBVAL(out);
+    SP_GC_ROOT_RBVAL(p);
+    for (int i = 0; i < n; i++) {
+      if (v[i].tag == SP_TAG_NIL) {
+        const pm_string_t *s = &((const pm_string_node_t *)parts->nodes[i])->unescaped;
+        p = fx_new_string(pm_string_source(s), pm_string_length(s));
+      } else {
+        p = v[i];
+      }
+      out = sp_poly_add(out, p);
+    }
+    return out;
+  }
+  char *d = sp_str_alloc(len), *to = d;
+  int ascii = 1;
+  for (int i = 0; i < n; i++) {
+    const char *from;
+    size_t k;
+    if (v[i].tag == SP_TAG_NIL) {
+      const pm_string_t *s = &((const pm_string_node_t *)parts->nodes[i])->unescaped;
+      from = (const char *)pm_string_source(s);
+      k = pm_string_length(s);
+      ascii = ascii && sp_bytes_all_ascii7_small(from, k);
+    } else {
+      sp_String *s = (sp_String *)v[i].v.p;
+      from = sp_String_cstr(s);
+      k = (size_t)s->len;
+      ascii = ascii && (!k || sp_fd_is_ascii7(s));
+    }
+    memcpy(to, from, k);
+    to += k;
+  }
+  *to = 0;
+  if (ascii) sp_str_mark_ascii7(d);
+  return sp_box_str_new(d);
+}
+
 static int fx_interpolate_few(FxFrame *f, const pm_node_list_t *parts, sp_RbVal *out) {
   SP_GC_SAVE();
   const int n = (int)parts->size;
@@ -5883,50 +5947,11 @@ static int fx_interpolate_few(FxFrame *f, const pm_node_list_t *parts, sp_RbVal 
     default: fx_unsupported(p, "interpolation part");
     }
     if (L.ctl != FX_CTL_NONE) return 0;
-    if (!fx_is_string(v[i])) v[i] = sp_poly_to_s_box(v[i]);
+    if (fx_is_string(v[i])) continue;
+    f->fs->tr[f->depth].at = p;
+    v[i] = sp_poly_to_s_box(v[i]);
   }
-  size_t len = 0;
-  for (int i = 0; i < n; i++) {
-    if (v[i].tag == SP_TAG_NIL) { len += pm_string_length(&((const pm_string_node_t *)parts->nodes[i])->unescaped); continue; }
-    const sp_String *s = (const sp_String *)v[i].v.p;
-    len += (size_t)s->len;
-    plain &= !s->binary;
-  }
-  if (!plain) {
-    /* a part of another encoding: the rules of String#+ tell the one of the answer */
-    *out = fx_new_string(NULL, 0);
-    SP_GC_ROOT_RBVAL(*out);
-    for (int i = 0; i < n; i++) {
-      if (v[i].tag == SP_TAG_NIL) {
-        const pm_string_t *s = &((const pm_string_node_t *)parts->nodes[i])->unescaped;
-        v[i] = fx_new_string(pm_string_source(s), pm_string_length(s));
-      }
-      *out = sp_poly_add(*out, v[i]);
-    }
-    return 1;
-  }
-  char *d = sp_str_alloc(len), *to = d;
-  int ascii = 1;
-  for (int i = 0; i < n; i++) {
-    const char *from;
-    size_t k;
-    if (v[i].tag == SP_TAG_NIL) {
-      const pm_string_t *s = &((const pm_string_node_t *)parts->nodes[i])->unescaped;
-      from = (const char *)pm_string_source(s);
-      k = pm_string_length(s);
-      ascii = ascii && sp_bytes_all_ascii7_small(from, k);
-    } else {
-      sp_String *s = (sp_String *)v[i].v.p;
-      from = sp_String_cstr(s);
-      k = (size_t)s->len;
-      ascii = ascii && (!k || sp_fd_is_ascii7(s));
-    }
-    memcpy(to, from, k);
-    to += k;
-  }
-  *to = 0;
-  if (ascii) sp_str_mark_ascii7(d);
-  *out = sp_box_str_new(d);
+  *out = fx_interp_join(parts, v, plain);
   return 1;
 }
 
@@ -5994,6 +6019,18 @@ static sp_RbVal fx_array(FxFrame *f, const pm_array_node_t *n) {
   return sp_box_poly_array(a);
 }
 
+/* `**v` in the literal of the Hash h, which the caller roots. */
+static void fx_hash_spread(sp_PolyPolyHash *h, sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return;
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(v);
+  if (fx_is_fx_object(v)) v = fx_send(v, "to_hash", 0, NULL);
+  sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
+  if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
+  SP_GC_ROOT(o);
+  for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
+}
+
 /* A Hash literal, or the keyword arguments of a call (`m(a: 1)`), as a
    poly Hash. `**h` copies the entries of h. The table has the size of the
    entries in the source, as the table of compiled code has. An empty literal
@@ -6010,19 +6047,14 @@ static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
       const pm_node_t *x = ((const pm_assoc_splat_node_t *)e)->value;
       v = x ? fx_eval(f, x) : fx_method_frame(f)->anon[1];   /* `**` passes the method's **kwrest */
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-      if (v.tag == SP_TAG_NIL) continue;
-      if (fx_is_fx_object(v)) v = fx_send(v, "to_hash", 0, NULL);
-      sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(v);
-      if (!o) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_poly_class_name(v)));
-      for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
+      fx_hash_spread(h, v);
       continue;
     }
     const pm_assoc_node_t *a = (const pm_assoc_node_t *)e;
     k = fx_eval(f, a->key);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     /* `{x:}` reads x */
-    v = PM_NODE_TYPE_P(a->value, PM_IMPLICIT_NODE) ? fx_eval(f, ((const pm_implicit_node_t *)a->value)->value)
-                                                   : fx_eval(f, a->value);
+    v = fx_eval(f, fx_assoc_value(a));
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     sp_PolyPolyHash_set(h, k, v);
   }
@@ -7621,13 +7653,13 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
     const pm_arguments_node_t *args = ((const pm_yield_node_t *)n)->arguments;
     if (SP_UNLIKELY(!f->block)) {   /* (after the arguments ran) */
       FX_GATHER(g, sp_box_nil());
-      if (args && !fx_gather(f, args, &g)) return sp_box_nil();
+      if (args && !fx_gather(f, args, &g, NULL)) return sp_box_nil();
       sp_raise_cls("LocalJumpError", "no block given (yield)");
     }
     if (fx_yields_kw(args)) return fx_yield_kw(f, &args->arguments);
     if (fx_args_dynamic(args)) {
       FX_GATHER(g, sp_box_nil());
-      if (!fx_gather(f, args, &g)) return sp_box_nil();
+      if (!fx_gather(f, args, &g, NULL)) return sp_box_nil();
       fx_gather_box(&g);
       L.kwhash = g.kw;
       fx_flagged_kw = g.flagged;

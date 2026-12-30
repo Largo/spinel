@@ -672,7 +672,7 @@ static sp_RbVal fx_jit_finish(FxFrame *f, const FxCode *k, sp_RbVal *temps, int 
   switch (in->op) {
   case BC_JT: case BC_JF: case BC_JLT: case BC_JLE: case BC_JGT: case BC_JGE: case BC_JEQ: case BC_JNE: case BC_WHEN:
     return fx_bc_run(f, k, temps, v.tag ? in->j : pc + 1);   /* (what the helper of the jump answered) */
-  case BC_IVSET: case BC_SETUP: case BC_ASET: case BC_LOOP: break;
+  case BC_IVSET: case BC_SETUP: case BC_ASET: case BC_LOOP: case BC_SPREAD: case BC_UNPACK: case BC_HADD: break;
   default:
     if (in->a & 1) temps[in->a >> 2] = v;
     else { fx_frame_wb(f); f->locals[in->a >> 2] = v; }
@@ -770,7 +770,7 @@ static void j_settle(void) {
   j_flush();
   j_drop();
   J.exit = J.again = NULL;   /* (its record names registers, which a C function writes) */
-  const int from = in->op == BC_CALL || in->op == BC_CALLB || in->op == BC_YIELD || in->op == BC_SUPER ? in->b : J.spare;
+  const int from = in->op == BC_CALL || in->op == BC_CALLB || in->op == BC_YIELD || in->op == BC_SUPER || in->op == BC_CALLV ? in->b : J.spare;
   if (from >= 0) for (int s = J.j->nl + from; s < J.j->nl + J.j->nt; s++) J.c.t[s] = J_ANY, J.h[s] = 0;
 }
 /* What a call that ran program code can have changed. */
@@ -916,6 +916,33 @@ static sp_RbVal jh_eval(FxFrame *f, const FxInsn *in) {
   f->fs->tr[f->depth].at = in->n;
   return fx_eval(f, in->n);
 }
+static sp_RbVal jh_begin(FxFrame *f, const FxInsn *in) {
+  f->fs->tr[f->depth].at = in->n;
+  return fx_begin(f, (const pm_begin_node_t *)in->n);
+}
+static sp_RbVal jh_cvar(FxFrame *f, const FxInsn *in) {
+  f->fs->tr[f->depth].at = in->n;
+  return fx_cvar_get(fx_cvar_base(f), fx_sym(((const pm_class_variable_read_node_t *)in->n)->name));
+}
+static sp_RbVal jh_hash_lit(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+  f->fs->tr[f->depth].at = in->n;
+  return fx_bc_hash(in, k, &temps[in->b]);
+}
+static void jh_hash_add(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+  f->fs->tr[f->depth].at = in->n;
+  fx_bc_hash_add(temps[in->a >> 2], in, JH_R(in->b), JH_R(in->c));
+}
+static sp_RbVal jh_to_s(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  f->fs->tr[f->depth].at = in->n;
+  sp_RbVal v = temps[in->a >> 2];
+  fx_bc_to_s(&v);
+  return v;
+}
+static sp_RbVal jh_strcat(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  f->fs->tr[f->depth].at = in->n;
+  return fx_bc_strcat(in->n, &temps[in->b]);
+}
+static sp_RbVal jh_call_gather(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { return fx_bc_call_gather(f, in, &temps[in->b]); }
 static sp_RbVal jh_call(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
   return fx_bc_call(f, in->n, in->x, &temps[in->b]); }
 static sp_RbVal jh_call_block(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
@@ -1750,7 +1777,7 @@ static const FxCode *j_code_of(const FxMethod *m, const JHow *how) {
   const pm_def_node_t *d = fx_def_node(m->def);
   if (!fx_bc_on || m->def->r2k || !j_binds(m, how)) return NULL;
   const pm_node_t *body = d->body;
-  if (!body || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE)) return NULL;
+  if (!fx_is_body(body)) return NULL;
   (void)fx_re_matches(m);
   FxSide *s = fx_side(body);
   if (!s->bc.code && !s->bc.no) {
@@ -3081,8 +3108,29 @@ static int j_generic(const FxInsn *in) {
   case BC_CALLB: return j_helper(jh_call_block, in, NULL, in->a, J_LOCALS);
   case BC_YIELD: return j_helper(jh_yield, in, NULL, in->a, 0);
   case BC_SUPER: return j_helper(jh_super, in, NULL, in->a, 0);
+  case BC_CALLV: return j_helper(jh_call_gather, in, NULL, in->a, J_LOCALS);
+  case BC_HASH: return j_helper(jh_hash_lit, in, J.k, in->a, in->j || !in->x ? J_CTL_OK : 0);
+  case BC_HADD: return j_helper(jh_hash_add, in, J.k, -1, 0);
+  case BC_TOS: return j_helper(jh_to_s, in, NULL, in->a, 0);
+  case BC_STRCAT: return j_helper(jh_strcat, in, NULL, in->a, 0);
+  default: break;
+  }
+  switch (PM_NODE_TYPE(in->n)) {
+  case PM_BEGIN_NODE: return j_helper(jh_begin, in, NULL, in->a, J_LOCALS);
+  case PM_CLASS_VARIABLE_READ_NODE: return j_helper(jh_cvar, in, NULL, in->a, J_NO_ENV);
   default: return j_helper(jh_eval, in, NULL, in->a, J_LOCALS);
   }
+}
+
+/* A part of an interpolated literal: a String stays as it is. */
+static int ji_to_s(const FxInsn *in) {
+  const int op = in->a, s = js(op);
+  if (J.chain == JC_ANY || (s >= 0 && J.c.t[s] != J_ANY) || (J.first && !fx_is_string(j_now(op)))) return j_generic(in);
+  m_cmpm32i(j_base(op), j_disp(op), SP_TAG_OBJ);
+  j_any(CC_NE);
+  m_cmpm32i(j_base(op), j_disp(op) + 4, SP_BUILTIN_STRBUF);
+  j_any(CC_NE);
+  return J.pc + 1;
 }
 
 static int j_insn(const FxInsn *in) {
@@ -3134,7 +3182,8 @@ static int j_insn(const FxInsn *in) {
     j_value(in->a, fx_re_box(fx_side(in->n)->re));   /* (the node keeps it) */
     return J.pc + 1;
   case BC_WHEN: return ji_when(in);
-  case BC_ARRAY: case BC_EVAL: return j_generic(in);
+  case BC_ARRAY: case BC_EVAL: case BC_CALLV: case BC_HASH: case BC_HADD: case BC_STRCAT: return j_generic(in);
+  case BC_TOS: return ji_to_s(in);
   case BC_SPREAD: return j_helper(jh_spread, in, NULL, -1, 0);
   case BC_UNPACK: return ji_unpack(in);
   case BC_LEAVE: return ji_leave(in);
@@ -3164,6 +3213,11 @@ static void jl_uses(const FxInsn *in, uint32_t *use, uint32_t *def) {
   case BC_CALL: *use = jl_range(in->b, in->x + 1); *def = jl_bit(in->a); break;
   case BC_CALLB: *use = jl_range(in->b, in->x + 1 + (bc_block_value(((const pm_call_node_t *)in->n)->block) != NULL)); *def = jl_bit(in->a); break;
   case BC_UNPACK: *use = jl_bit(in->b); *def = jl_range(in->a >> 2, in->x); break;
+  case BC_CALLV: *use = jl_range(in->b, 1 + in->c + in->x); *def = jl_bit(in->a); break;
+  case BC_HASH: *use = jl_range(in->b, in->j ? in->x : 2 * in->x); *def = jl_bit(in->a); break;
+  case BC_HADD: *use = jl_bit(in->a) | jl_bit(in->b) | jl_bit(in->c); break;
+  case BC_TOS: *use = *def = jl_bit(in->a); break;
+  case BC_STRCAT: *use = jl_range(in->b, in->x); *def = jl_bit(in->a); break;
   case BC_YIELD: case BC_ARRAY: *use = jl_range(in->b, in->x); *def = jl_bit(in->a); break;
   case BC_SUPER: *use = jl_range(in->b, in->c ? in->x + 1 + in->c : in->x); *def = jl_bit(in->a); break;
   case BC_JMP: case BC_LOOP: case BC_AT: break;
@@ -4101,7 +4155,7 @@ static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home, int how) {
   const pm_constant_id_list_t *locals;
   const pm_node_t *params, *body;
   fx_block_parts(n, &locals, &params, &body);
-  if (plain == 2 || (plain == 3 && !(how & JK_PAIR)) || !body || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE) ||
+  if (plain == 2 || (plain == 3 && !(how & JK_PAIR)) || !fx_is_body(body) ||
       (!(how & JK_REGS) && fx_re_block_touches(n))) return NULL;
   FxSide *s = fx_side(body);
   if (!s->bc.code && !s->bc.no) {
@@ -4885,7 +4939,7 @@ static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *a
   const sp_int turns = *cls == 'A' ? ((const sp_PolyArray *)r.v.p)->len : *cls == 'R' ? g->last / 2 - g->first / 2
                        : argc ? 100 : r.v.i;
   const pm_node_t *body = PM_NODE_TYPE_P(blk->node, PM_BLOCK_NODE) ? ((const pm_block_node_t *)blk->node)->body : NULL;
-  const FxCode *k = body && PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE) ? fx_side(body)->bc.code : NULL;   /* (one with a rescue has another record) */
+  const FxCode *k = fx_is_body(body) ? fx_side(body)->bc.code : NULL;
   if (turns < (k && k->hot >= fx_jit_after ? 2 : fx_jit_after)) return 0;
   if (!L.ops) fx_jit_look();
   if (!jm.on || !fx_frame_live(blk)) return 0;

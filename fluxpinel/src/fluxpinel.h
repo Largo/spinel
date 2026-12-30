@@ -793,7 +793,7 @@ typedef union {
       };
     };
   };
-  struct {              /* a loop, or the statements of a method or a block */
+  struct {              /* a loop, or the statements of a method or a block, or its begin when it has a rescue or an ensure */
     uint64_t call_room;
     union {
       struct FxCode *code;   /* the bytecode (bc.c) */
@@ -814,6 +814,13 @@ _Static_assert(FX_SIDE_NODE == 16 && offsetof(FxCallCache, node) == 16 && offset
                offsetof(pm_node_t, type) == 0 && offsetof(pm_node_t, flags) == 2 && offsetof(pm_node_t, node_id) == 4 &&
                offsetof(pm_node_t, location) == 8, "the record of a node lies over the start of the node");
 
+/* Whether a node of the kind can have bytecode (FxSide.bc), as a body or as a loop */
+static inline int fx_kind_has_code(enum pm_node_type kind) {
+  return kind == PM_STATEMENTS_NODE || kind == PM_BEGIN_NODE || kind == PM_WHILE_NODE || kind == PM_UNTIL_NODE;
+}
+/* Whether n is the body of a method or a block that can have it */
+static inline int fx_is_body(const pm_node_t *n) { return n && (PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE) || PM_NODE_TYPE_P(n, PM_BEGIN_NODE)); }
+
 /* The bytes of the record of a node kind before the node; -1 for a kind that
    has no record. */
 static inline int fx_side_room(enum pm_node_type kind) {
@@ -825,7 +832,7 @@ static inline int fx_side_room(enum pm_node_type kind) {
     case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE:
     case PM_REGULAR_EXPRESSION_NODE: case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
     case PM_MATCH_LAST_LINE_NODE: case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
-    case PM_STRING_NODE: case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
+    case PM_STRING_NODE: case PM_STATEMENTS_NODE: case PM_BEGIN_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
     case PM_GLOBAL_VARIABLE_READ_NODE: case PM_GLOBAL_VARIABLE_WRITE_NODE: case PM_PARAMETERS_NODE:
     case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: return 8;
     case PM_LOCAL_VARIABLE_READ_NODE: case PM_LOCAL_VARIABLE_WRITE_NODE: case PM_REQUIRED_PARAMETER_NODE:
