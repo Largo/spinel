@@ -21,5 +21,15 @@ puts f.tell
 puts f.read(5)
 f.close
 
+# rewind takes the count of the lines back too
+File.write(path, "a\nb\nc\n")
+f = File.open(path)
+2.times { f.gets }
+puts f.lineno
+f.rewind
+puts f.lineno
+puts f.gets, f.lineno
+f.close
+
 File.delete(path) if File.exist?(path)
 puts "done"
