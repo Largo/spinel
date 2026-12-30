@@ -7627,25 +7627,24 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) { key = sp_arr
     if (h) return val;
   }
   sp_poly_hash_check_mutable(v);
-  /* Every array arm below wants an integer index. A Float converts through
-     #to_int, and anything else is the TypeError the static path raises rather
-     than a write to drop on the floor (#3926). */
+  /* Every array arm below wants an integer index. A Float and an object of
+     the program's convert through #to_int, and anything else is the
+     TypeError the static path raises rather than a write to drop on the
+     floor (#3926). */
   if (sp_poly_is_array_kind(v.cls_id)) {
     /* a frozen Array raises before the key converts, as CRuby's modify
        check comes first */
     if (sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
-    /* a Range index, held boxed: the splice over its span */
-    if (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_RANGE) {
-      (void)sp_poly_splice_range(v, *(sp_Range *)key.v.p, val);
-      return val;
+    if (key.tag != SP_TAG_INT) {
+      SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(val);
+      /* a Range index, held boxed: the splice over its span */
+      key = sp_poly_frange_ix(key);
+      if (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_RANGE) {
+        (void)sp_poly_splice_range(v, *(sp_Range *)key.v.p, val);
+        return val;
+      }
+      key = sp_box_int(sp_poly_arg_int_chk(key));
     }
-    if (key.tag == SP_TAG_FLT) sp_float_arg_check(key.v.f);
-    if (key.tag == SP_TAG_FLT) key = sp_box_int((sp_int)key.v.f);
-    else if (key.tag != SP_TAG_INT)
-      sp_raise_cls("TypeError", key.tag == SP_TAG_NIL
-                   ? SPL("no implicit conversion from nil to integer")
-                   : sp_sprintf("no implicit conversion of %s into Integer",
-                                sp_poly_class_name(key)));
   }
   if (sp_poly_is_array_kind(v.cls_id)) v = sp_arr_for_store(v, val);
   /* Typed Hashes read a String key's bytes; a heterogeneous Hash keeps the
@@ -20692,20 +20691,8 @@ sp_RbVal sp_poly_arr_set_hash(sp_RbVal v, sp_int idx, sp_RbVal val) {
 
 sp_RbVal sp_poly_slot_set_key(sp_RbVal outer, sp_int oidx, sp_RbVal key, sp_RbVal val) {
   sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
-  if (sp_rbval_is_string(inner)) {
-    /* the index of a character assignment is an Integer, and anything else is
-       the TypeError the typed path raises rather than a write to drop */
-    if (key.tag == SP_TAG_FLT) sp_float_arg_check(key.v.f);
-    if (key.tag == SP_TAG_FLT) key = sp_box_int((sp_int)key.v.f);
-    else if (key.tag != SP_TAG_INT)
-      sp_raise_cls("TypeError", key.tag == SP_TAG_NIL
-                   ? SPL("no implicit conversion from nil to integer")
-                   : sp_sprintf("no implicit conversion of %s into Integer",
-                                sp_poly_class_name(key)));
-    sp_RbVal sres = sp_poly_splice(inner, key.v.i, 1, val);
-    sp_poly_slot_store_back(outer, oidx, inner, sres);
-    return val;
-  }
+  /* (a String and an Array read the key by its kind, a Range among them,
+     and change in place, so the slot keeps the element it has) */
   return sp_poly_set_poly(inner, key, val);
 }
 
