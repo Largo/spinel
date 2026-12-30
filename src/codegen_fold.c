@@ -2283,13 +2283,13 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
        strstr ends the pattern and the subject at a NUL, so `gsub("\0") { }`
        matched the empty pattern at every character and a match after a
        subject's NUL was never found) */
-    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : ({ const char *_h = sp_bytestr(_t%d + _t%d, (size_t)(_t%d - _t%d), _t%d, (size_t)_t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, tre, re_next, tre, ts, tpos, ts, tpos, tslen, tpos, tnd, tnl, ts, tpos);
+    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : sp_str_find_from(_t%d, _t%d, _t%d, _t%d, _t%d);\n",
+               tm, tre, re_next, tre, ts, tpos, ts, tpos, tslen, tnd, tnl);
   }
   else if (strpat) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = ({ const char *_h = sp_bytestr(_t%d + _t%d, (size_t)(_t%d - _t%d), _t%d, (size_t)_t%d); _h ? (sp_int)(_h - (_t%d + _t%d)) : (sp_int)-1; });\n",
-               tm, ts, tpos, tslen, tpos, tnd, tnl, ts, tpos);
+    buf_printf(g_pre, "sp_int _t%d = sp_str_find_from(_t%d, _t%d, _t%d, _t%d, _t%d);\n",
+               tm, ts, tpos, tslen, tnd, tnl);
   }
   else if (dynre) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(_t%d, _t%d, _t%d);\n", tm, re_next, tre, ts, tpos);
@@ -2392,7 +2392,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_tail(_t%d, _t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, ts, tpos, tme, tslen, tpos, tme);
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_sub_tail(_t%d, _t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, ts, tpos, tme, tslen, tpos, tme);
   }
   else {
     /* an empty match keeps the character after it and steps past the

@@ -1,0 +1,12 @@
+binary sub: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+binary gsub: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+binary sub re: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+binary sub!: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+binary head sub: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+binary matched: "aéb" UTF-8
+text sub: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text gsub: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text sub re: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text ascii bytes: "axcé" UTF-8
+text head sub: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+ascii text: "a\xFFc" ASCII-8BIT
