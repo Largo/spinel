@@ -814,11 +814,16 @@ static int splice_src_may_be_nil(Compiler *c, int v) {
 
 /* `a.map! { }`, `a.fill { }`: can a value the block answers, which the call
    stores, be nil? */
+static int nn_boxed_store;   /* the value asked for lands in an Integer or Float Array (nullable_int_value_for) */
 static int block_store_nilable(Compiler *c, int call) {
   const char *nm = nt_str(c->nt, call, "name");
   if (!is_map_bang_alias(nm) && !(nm && sp_streq(nm, "fill"))) return 0;
   int tail = call_block_tail(c, call);
-  return tail >= 0 && (nullable_int_value(c, tail) || map_next_may_be_nil(c, call));
+  if (tail < 0) return 0;
+  int sv = nn_boxed_store; nn_boxed_store = 1;
+  int r = nullable_int_value(c, tail) || map_next_may_be_nil(c, call);
+  nn_boxed_store = sv;
+  return r;
 }
 /* An array mutation that can leave a nil in its receiver: `<<`,
    push, append, unshift, prepend, insert (past its index), `[]=` and a
@@ -837,8 +842,10 @@ static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth)
   int ca = nt_ref(nt, call, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
   for (int k = from; k < to; k++) {
+    int sv = nn_boxed_store; nn_boxed_store = 1;
     int hit = elems ? (w ? vo_walk_node(w, av[k], depth + 1) : nullable_int_elem_expr_at(c, av[k], depth + 1))
                     : nullable_int_value(c, av[k]) || splat_elem_nilable(c, w, av[k], depth);
+    nn_boxed_store = sv;
     if (hit || (elems && is_index_assign(nt_str(nt, call, "name")) && splice_src_may_be_nil(c, av[k]))) return 1;
   }
   return 0;
@@ -5066,6 +5073,27 @@ static int niv_call(Compiler *c, const NodeTable *nt, int v, int builtin_call) {
   return niv_call_target_nullable(c, nt, v, cn, rcv, builtin_call);
 }
 
+/* Under --int-overflow=promote an Integer local that can be nil or grow past
+   the word is a boxed one, with no nil mark of its own. Its read v, stored in
+   an Integer or Float Array, can be nil if v is reached before a write, or if
+   a write of the name gives it one. A parameter and a name bound with no value
+   of its own (`n, m = f`, a `for` index) are taken to hold one. */
+static int promote_local_may_be_nil(Compiler *c, int v, Scope *s, const char *nm, LocalVar *lv) {
+  static LocalVar *asked[16]; static int n;
+  for (int i = 0; i < n; i++) if (asked[i] == lv) return 0;   /* (`a = b; b = a`) */
+  if (n == 16 || lv->is_param || lv->is_block_param || du_read_maybe_unset(c, v, nm)) return 1;
+  asked[n++] = lv;
+  int hit = 0;
+  for (int w = comp_lvw_first_sc(c, (int)(s - c->scopes), nm); w >= 0 && !hit; w = comp_lvw_next_sc(c, w)) {
+    if (comp_scope_of(c, w) != s || !sp_streq(nt_str(c->nt, w, "name"), nm)) continue;
+    NodeKind k = nt_kind(c->nt, w);
+    if (k == NK_LocalVariableOperatorWriteNode) continue;   /* (`n += 1`: a number) */
+    int val = k == NK_LocalVariableTargetNode ? -1 : nt_ref(c->nt, w, "value");
+    hit = val < 0 || nullable_int_value(c, val);
+  }
+  n--;
+  return hit;
+}
 int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
@@ -5119,12 +5147,17 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     return null;
   }
   case NK_CallNode:
+    /* (promote: a boxed answer of a method of the program's has no nil mark either) */
+    if (g_promote_mode && nn_boxed_store && nn_node_type(c, v) == TY_POLY && nt_str(nt, v, "name") &&
+        an_user_defines_method(c, nt_str(nt, v, "name"))) return 1;
     return niv_call(c, nt, v, builtin_call);
   case NK_LocalVariableReadNode: {
     const char *rn = nt_str(nt, v, "name");
     Scope *rs = rn ? comp_scope_of(c, v) : NULL;
     LocalVar *rv = rs ? scope_local(rs, rn) : NULL;
     if (rv && rv->nil_only) return 1;
+    if (g_promote_mode && nn_boxed_store && rv && rv->type == TY_POLY)
+      return promote_local_may_be_nil(c, v, rs, rn, rv) && !nn_read_nonnil(c, v);
     return rv && rv->nullable_int && !nn_read_nonnil(c, v);
   }
   case NK_LocalVariableAndWriteNode: {
