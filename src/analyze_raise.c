@@ -264,8 +264,10 @@ static int rf_float_lit(const NodeTable *nt, int id, double *out) {
      this operator holds (an_low_bits_operand), as the marks do.
    - the marks below: the same tree found in the syntax, under conditions
      narrow enough to stand alone (the operators are the builtin ones the
-     program keeps, cplan_scalar_operator; every operand is a plain Integer
-     that cannot be nil; every node has one holder). A marked operator is
+     program keeps on Integers of a word, cplan_low_bits_operator; every node
+     has one holder). An operand may be nil: the emitter tests for it as it
+     writes the operand, and the wrapping form takes what that test lets
+     through, as the checked one does. A marked operator is
      written wrapping wherever it is emitted, asked for or not: an operand
      evaluated ahead of its operator, into a temp, is not asked for, and
      without its mark it would still raise there.
@@ -376,17 +378,12 @@ static void mw_demand(Compiler *c, int n, int depth) {
   if (args >= 0 && nt->par_nref[args] != 1) return;
   Repr vr = repr_of(c, n);
   if (vr.kind != RK_SCALAR || vr.as_ty != TY_INT || vr.big) return;
-  CplanScalarOp op = cplan_scalar_operator(c, n);
-  if (op == CSOP_NONE) op = cplan_int_bit_operator(c, n);
   int both = 0;
-  switch (op) {
+  switch (cplan_low_bits_operator(c, n)) {
   case CSOP_ADD: case CSOP_SUB: case CSOP_MUL:
-    if (repr_as_ty(c, recv) != TY_INT || repr_as_ty(c, av[0]) != TY_INT) return;   /* a Float operand */
     both = 1;
     break;
-  case CSOP_NEG:
-    if (repr_as_ty(c, recv) != TY_INT) return;
-    break;
+  case CSOP_NEG: break;
   case CSOP_SHL:
     if (!an_low_bits_shl_count(nt, av[0])) return;
     break;
@@ -395,6 +392,10 @@ static void mw_demand(Compiler *c, int n, int depth) {
     m[n] = MW_SEEN;
     mw_demand(c, recv, depth + 1);
     mw_demand(c, av[0], depth + 1);
+    return;
+  case CSOP_INVERT:
+    m[n] = MW_SEEN;
+    mw_demand(c, recv, depth + 1);
     return;
   default: return;
   }

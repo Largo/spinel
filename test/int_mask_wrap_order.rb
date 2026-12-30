@@ -37,6 +37,20 @@ $n = 1
 def step(by) = $n += by
 p(($n * 2 + step(4)) & 0xff)
 
+# (an operand taken ahead of its operator wraps as the one written in place does)
+$seen = []
+def tick(x)
+  $seen << x
+  x
+end
+def under_not(a, b) = ((~(tick(a) * tick(b))) | tick(0)) & 0xffff
+def under_minus(a, b) = (-(tick(a) * tick(b)) ^ tick(1)) & 0xffff
+def not_twice(a, b) = (~(~(tick(a) * tick(b)) - tick(1))) % 65536
+def not_then_moved(a, b) = (~(a * b) + (a -= 1)) & 0xffff
+big = 4_000_000_000
+p under_not(big, big + 1), under_minus(big, big + 1), not_twice(big, big + 1), not_then_moved(big, big + 1)
+p $seen
+
 io = [1, 2, 3, 4]
 p((io.shift * 16 + io.shift) & 0xff, (io.shift - io.shift) & 0xff)
 

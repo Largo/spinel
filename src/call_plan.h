@@ -3687,6 +3687,7 @@ typedef enum {
   CSOP_NEG,
   CSOP_BASIC_LAST = CSOP_NEG,
   CSOP_POW, CSOP_CMP, CSOP_BAND, CSOP_BOR, CSOP_BXOR, CSOP_SHL, CSOP_SHR,
+  CSOP_INVERT,   /* `~x`: cplan_low_bits_operator's alone, cplan_scalar_op_kind does not name it */
 } CplanScalarOp;
 CplanScalarOp cplan_scalar_op_kind(const char *name, int argc);
 const char *cplan_scalar_op_name(CplanScalarOp op);
@@ -3700,6 +3701,12 @@ CplanScalarOp cplan_scalar_operator(Compiler *c, int id);
    or `**` on two plain non-nil non-big Integers, returns its CplanScalarOp;
    otherwise CSOP_NONE. */
 CplanScalarOp cplan_int_bit_operator(Compiler *c, int id);
+/* If call `id` is a kept, unguarded builtin `+ - *`, `-@`, `~`, `& | ^` or
+   `<<` on non-big Integers, returns its CplanScalarOp; otherwise CSOP_NONE.
+   These are the operators whose answer has the low bits their operands' low
+   bits give. An operand may be nil here (an element, a nullable variable),
+   which the operator's emitter tests for as it writes that operand. */
+CplanScalarOp cplan_low_bits_operator(Compiler *c, int id);
 /* Which builtin zero-arg object test (`nil?` or `!`) call `id` runs when kept,
    unguarded, not undefined or removed on any class, and (for `nil?`) on a
    non-BasicObject/non-blank-slate receiver; otherwise COT_NONE. */
