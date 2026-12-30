@@ -21509,11 +21509,13 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
   }
   /* The write runs into a temp too where an operand after it has an effect
      or reads what it assigned: `x.sub((@s = "m"), @s.upcase)` passed both in
-     one C call. */
+     one C call. Or where that operand is a new object and the write
+     allocates: C may build the object first, and it has no root there. */
   for (int j = u + 1; !literal && j < nop && operand_binds_as_value(nt_kind(nt, operand[j - 1])); j++) {
-    int after = subtree_has_side_effect(c, operand[j]);
+    int after = subtree_has_side_effect(c, operand[j]), fresh = operand_allocates_beside(c, operand[j]);
     for (int i = u; i < j && !after; i++)
-      after = subtree_has_side_effect(c, operand[i]) && read_rebound_by(c, operand[j], operand[i]);
+      after = (fresh && operand_may_allocate(c, operand[i])) ||
+              (subtree_has_side_effect(c, operand[i]) && read_rebound_by(c, operand[j], operand[i]));
     if (after && last < j - 1) last = j - 1;
   }
   if (last < 0) return 0;

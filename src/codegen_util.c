@@ -689,6 +689,20 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
     const char *sc = nt_str(nt, id, "content");
     return (sc && nt_str_len(nt, id, "content") > strlen(sc)) ? NT_WALK_STOP : NT_WALK_SKIP;
   }
+  /* A write that computes what it stores: `s += "b"` calls `+`, which builds
+     a new String (an Array, a Bignum), and a compound write of an element or
+     an attribute calls the methods of its object, a Hash's `[]=` grows it. A
+     plain write of an unfrozen literal builds the variable's own String.
+     Beside such an operand a new String was left without a root:
+     `x.tr((s += "b"), "#{a}#{b}")`. */
+  uint32_t wt = nt_kind_traits(k);
+  if (wt & NTK_ASSIGN_W) {
+    if (wt & (NTK_INDEX_W | NTK_CALL_W)) return NT_WALK_STOP;
+    Repr r = repr_of(c, id);
+    int word = (r.kind == RK_SCALAR || r.kind == RK_OPT) && !r.big && (ty_is_int_or_float(r.as_ty) || r.as_ty == TY_BOOL);
+    if ((wt & NTK_OP_W) && !word) return NT_WALK_STOP;
+    if (r.as_ty == TY_STRING && nt_kind(nt, nt_ref(nt, id, "value")) == NK_StringNode) return NT_WALK_STOP;
+  }
   /* A Rational literal past sp_int is built as the big Rational each time it
      is read (sp_box_brat); any other is an sp_Rational value, boxed each
      time it is read where --int-overflow=promote holds it boxed
