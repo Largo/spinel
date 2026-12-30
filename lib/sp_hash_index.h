@@ -17,6 +17,9 @@
  * where the tag agrees: a chain's other keys, each a cache miss or two in a
  * big Hash, are passed by in the table itself.
  *
+ * (In the threaded build the place is the entry's number, sp_HGone in
+ * lib/sp_types.h.)
+ *
  * A word has 32 bits, which hold the place of 2^31 entries; a table of more
  * than SP_HIX_WIDE_CAP slots takes 64-bit words (cap alone tells which). A
  * test build can lower it to walk that path with small tables. */
@@ -59,5 +62,15 @@ static inline sp_int sp_hix_free_slot(const void *ix, sp_int cap, uint64_t hv) {
   while (sp_hix_get(ix, cap, x)) x = (x + 1) & m;
   return x;
 }
+
+#ifdef SP_THREADS
+/* the most entries whose words a delete looks up to give them new numbers */
+#define SP_HRENUMBER_MAX 8
+sp_HGone *sp_hgone_new(void *owner, sp_int room, sp_int gap);
+void sp_hgone_add(sp_HGone *g, sp_int num, sp_int room);
+#endif
+#ifndef SP_THREADS
+void sp_hash_close_up_boxed(void *owner, sp_RbVal *keys, sp_RbVal *vals, uint32_t *hs, void *ix, sp_int len, sp_HDead *t, sp_int cap, sp_int room);
+#endif
 
 #endif
