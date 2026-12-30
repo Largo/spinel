@@ -109,6 +109,24 @@ same. The def keeps its body in these cases:
 - It holds a flip-flop, whose number counts those of the file, or a
   constant under `shareable_constant_value`.
 
+Most of these bodies run while the program boots, and never again. So a def
+can become source text once more (`fx_bodies_rest`, `src/tree.c`):
+
+- A full collection puts a mark on each def with a parsed body
+  (`FX_DEF_RESTS`). A call of the def takes the mark away, in the test that
+  `fx_def_body` makes at each call.
+- The next full collection frees the body of a def that still has the mark,
+  with its bytecode.
+- The body of a def goes once. After the parse at the next call, it stays.
+  It also stays when the def was in use at some collections
+  (`FX_BODY_ASKS`). So the marks end, and the processes after a fork share
+  the pages of the defs.
+- The body stays when something has a node of it: a frame of the def on any
+  stack, a Proc or a Binding of a block in it (`FX_BLOCK_KEPT`,
+  `FX_BLOCK_NAMED`), a NameError of the file, whose mark reads the
+  statement, or a Regexp literal that ran, as the next run must answer the
+  same object. A def, a class or an `END` in the body keeps it too.
+
 ### 2.2 The code of a file that ran
 
 The top level of a required file and its class bodies run once. So the copy
@@ -133,10 +151,11 @@ that a library generates does. The tree of any other eval stays whole, and
 the next eval of the same text runs it.
 
 So a struct that lives longer than the call must not keep a node, unless
-it is a def or the block of a Proc. A place in the source is a pointer to
-its bytes (`FxConst.at`, `fx_source_at`, `fx_line_at`), as the text stays.
-A cache by node goes into the record of the node, and not into a table by
-address. The main script, a `load` and the prelude keep their trees.
+it is a def or the block of a Proc. The same holds for a node in the body of
+a def (section 2.1). A place in the source is a pointer to its bytes
+(`FxConst.at`, `FxBtFrame.at`, `fx_source_at`, `fx_line_at`), as the text
+stays. A cache by node goes into the record of the node, and not into a table
+by address. The main script, a `load` and the prelude keep their trees.
 
 Discourse with its 48 plugins took 1000 MB after the boot with all trees,
 805 MB with no body for the larger defs, and 660 MB with this section, when

@@ -875,16 +875,21 @@ static FxSource *fx_source_at(const uint8_t *at);
 static int fx_line_at(const uint8_t *at);
 
 /* The body of a def, or NULL. A required file keeps the bodies of its larger
-   defs as source text only (fx_defs_drop, load.c), and the first use of one
-   parses it. Read the body here, and not from the node. */
-#define FX_DEF_DROPPED ((pm_node_flags_t)0x4000)   /* prism has no flag of a def node */
+   defs as source text only (fx_def_drops, load.c), and the first use of one
+   parses it. A def that no call uses for some time goes back to its text
+   (fx_bodies_rest, tree.c). Read the body here, and not from the node.
+   prism has no flag of a def node. */
+#define FX_DEF_DROPPED ((pm_node_flags_t)0x4000)
+#define FX_DEF_RESTS ((pm_node_flags_t)0x2000)   /* no call used the body since the last full collection */
+#define FX_DEF_AGAIN ((pm_node_flags_t)0x1000)   /* the body went once: the next one stays */
 static const pm_node_t *fx_def_body_parse(const pm_def_node_t *d);
 static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
-  if (__builtin_expect(d->base.flags & FX_DEF_DROPPED, 0)) return fx_def_body_parse(d);
+  if (__builtin_expect(d->base.flags & (FX_DEF_DROPPED | FX_DEF_RESTS), 0)) return fx_def_body_parse(d);
   return d->body;
 }
 /* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
+#define FX_BLOCK_NAMED ((pm_node_flags_t)0x1000)   /* a frame on the heap has the names of its locals (fx_frame_heap) */
 static int fx_library_class(const FxClass *k);        /* load.c */
 static int fx_library_code(const pm_node_t *n);
 static int fx_library_source(const FxSource *s);   /* the same of a file */

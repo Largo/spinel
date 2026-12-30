@@ -185,6 +185,10 @@ typedef struct {
   FxTree t;
   const FxArena *arena;
   const FxSource *s;      /* the file whose defs stay source text (fx_def_drops), or NULL */
+  char *body;             /* the body of a def that can go again (fx_body_place) */
+  uint32_t *places;
+  uint32_t nplaces;
+  bool asks, fixed;       /* the tree is such a body; a node in it must stay */
   bool copies;            /* the second walk: the parts have their memory */
   bool flip;              /* a flip-flop counts those before it in the tree of the file (fx_flip_bit) */
 } FxCopy;
@@ -219,6 +223,32 @@ static const void *fx_part_bytes(FxCopy *c, uint32_t part, const void *from, siz
   if (!size) return "";
   char *to = fx_part_get(c, part, size);
   return to ? memcpy(to, from, size) : from;
+}
+
+/* The bytes of the record of a node that are before the node. */
+static inline size_t fx_tree_room(enum pm_node_type kind) {
+  const int room = fx_side_room(kind);
+  return room > 0 ? (size_t)room : 0;
+}
+
+/* The body of a def alone (fx_body_keep): the place of each node that
+   fx_body_held asks later. at is where the node goes in the block. A
+   definition, a flip-flop and an END { } have their nodes for good. */
+static void fx_body_place(FxCopy *c, enum pm_node_type kind, size_t at) {
+  switch (kind) {
+    case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE:
+    case PM_FLIP_FLOP_NODE: case PM_POST_EXECUTION_NODE:
+      c->fixed = true;
+      break;
+    case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
+    case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
+    case PM_REGULAR_EXPRESSION_NODE: case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+    case PM_MATCH_LAST_LINE_NODE: case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
+      if (c->copies) c->places[c->nplaces] = (uint32_t)at;
+      c->nplaces++;
+      break;
+    default: break;
+  }
 }
 
 /* The copy of n: the node goes to the part own, and its children to the part
@@ -257,7 +287,7 @@ static pm_node_t *fx_tree_copy(FxCopy *c, const pm_node_t *n, uint32_t own, uint
     own = FX_PART_STAYS;
     part = fx_part_new(c);
   }
-  const size_t room = fx_side_room(kind) > 0 ? (size_t)fx_side_room(kind) : 0;
+  const size_t room = fx_tree_room(kind);
   char *to = fx_part_get(c, own, room + shape->size);
   pm_node_t *copy = NULL;
   if (to) {
@@ -269,6 +299,7 @@ static pm_node_t *fx_tree_copy(FxCopy *c, const pm_node_t *n, uint32_t own, uint
     copy->node_id = kind == PM_CONSTANT_READ_NODE || kind == PM_CONSTANT_PATH_NODE ? ++L.node_ids : 0;
     if (code) c->t.codes[c->t.ncodes] = (FxCodeNode){ copy, own };
   }
+  if (c->asks) fx_body_place(c, kind, copy ? (size_t)((char *)copy - c->body) : 0);
   c->t.ncodes += code;
   for (const FxNodeField *f = &fx_node_fields[shape->first], *end = f + shape->n; f < end; f++) {
     const void *from = (const char *)n + f->at;
@@ -411,4 +442,119 @@ static void fx_tree_ran(FxTree *t) {
     if (parts[t->codes[i].part].mem) fx_bc_free(t->codes[i].n);
   for (uint32_t i = FX_PART_ONCE; i < t->nparts; i++) free(parts[i].mem);
   fx_tree_free(t);
+}
+
+/* ---- the body of a def that rests ----
+
+   Much of the code of a large program runs while it boots, and never again.
+   A full collection puts a mark on each def that has a body from
+   fx_def_body_parse (FX_DEF_RESTS), and the next call of the def takes it
+   away, in the test that fx_def_body makes at each call. A def that has the
+   mark at the next full collection is source text again, as before its first
+   call. This happens once for a def: when a call parses it again, its body
+   stays, so a def that runs now and then costs one more parse.
+
+   A def that was in use FX_BODY_ASKS times stays too. So the collector soon
+   has nothing to ask and no mark to write: a process that forks shares the
+   pages of the defs with its children. */
+
+enum { FX_BODY_ASKS = 4 };
+
+typedef struct {
+  pm_def_node_t *def;
+  uint32_t size;      /* the bytes of the tree; the places of fx_body_place come after them */
+  uint32_t nplaces;
+  uint32_t asked;     /* how many times the def was in use */
+} FxBody;
+static struct {
+  FxBody *v;
+  size_t n, cap;
+} fx_bodies;
+
+/* Gives the def d the body root, which a parse with the arena a made. */
+static void fx_body_keep(const FxArena *a, const pm_node_t *root, pm_def_node_t *d) {
+  FxCopy c = { .arena = a, .asks = !(d->base.flags & FX_DEF_AGAIN) };
+  const uint32_t part = fx_part_new(&c);   /* FX_PART_STAYS */
+  fx_tree_copy(&c, root, part, part);
+  const size_t size = c.t.parts[part].size;
+  if (c.fixed || size > UINT32_MAX) c.asks = false;
+  const uint32_t nplaces = c.asks ? c.nplaces : 0;
+  c.body = malloc(size + nplaces * sizeof *c.places);
+  if (!c.body) sp_oom_die();
+  c.t.parts[part].mem = c.body;
+  c.places = (uint32_t *)(void *)(c.body + size);
+  c.nplaces = 0;
+  c.copies = true;
+  d->body = fx_tree_copy(&c, root, part, part);
+  free(c.t.parts);
+  if (!c.asks) return;
+  if (fx_bodies.n == fx_bodies.cap) {
+    fx_bodies.cap = fx_bodies.cap ? fx_bodies.cap * 2 : 64;
+    fx_bodies.v = realloc(fx_bodies.v, sizeof *fx_bodies.v * fx_bodies.cap);
+    if (!fx_bodies.v) sp_oom_die();
+  }
+  fx_bodies.v[fx_bodies.n++] = (FxBody){ .def = d, .size = (uint32_t)size, .nplaces = nplaces };
+}
+
+/* Whether something still has a node of the body at mem: a Proc or a frame on
+   the heap one of its blocks (fx_block_proc, fx_frame_heap), a Regexp literal
+   the object that its next run must answer too, or a NameError the statement
+   that its message shows (fx_mark_note). */
+static bool fx_body_held(const FxBody *b, char *mem) {
+  if (fx_source_of(&b->def->base)->kept || (uintptr_t)L.bt_node - (uintptr_t)mem < b->size) return true;
+  const uint32_t *places = (const uint32_t *)(void *)(mem + b->size);
+  for (uint32_t i = 0; i < b->nplaces; i++) {
+    const pm_node_t *n = (const pm_node_t *)(void *)(mem + places[i]);
+    switch (PM_NODE_TYPE(n)) {
+      case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE: break;
+      case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
+        if (n->flags & (FX_BLOCK_KEPT | FX_BLOCK_NAMED)) return true;
+        break;
+      default:
+        if (fx_side(n)->re) return true;
+        break;
+    }
+  }
+  return false;
+}
+
+/* The body of a def goes back to source text. */
+static void fx_body_drop(const FxBody *b, char *mem) {
+  const uint32_t *places = (const uint32_t *)(void *)(mem + b->size);
+  for (uint32_t i = 0; i < b->nplaces; i++) {
+    const pm_node_t *n = (const pm_node_t *)(void *)(mem + places[i]);
+    if (PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE) || PM_NODE_TYPE_P(n, PM_WHILE_NODE) || PM_NODE_TYPE_P(n, PM_UNTIL_NODE))
+      fx_bc_free(n);
+  }
+  free(mem);
+  b->def->body = NULL;
+  b->def->base.flags |= FX_DEF_DROPPED | FX_DEF_AGAIN;
+}
+
+/* A full collection, whose marks are complete: all other threads stand still. */
+static void fx_bodies_rest(void) {
+  if (!fx_bodies.n) return;
+  /* a def that runs now is in use, also when the call is an old one */
+  for (int i = 0; i < L.fstacks_cap; i++) {
+    const FxFrameStack *s = L.fstacks[i].fs;
+    for (int k = 0; s && k < s->depth; k++) {
+      const FxMethod *m = s->tr[k].method;
+      if (m && m->kind == FX_M_DEF) ((pm_def_node_t *)m->def)->base.flags &= (pm_node_flags_t)~FX_DEF_RESTS;
+    }
+  }
+  size_t keep = 0;
+  for (size_t i = 0; i < fx_bodies.n; i++) {
+    FxBody b = fx_bodies.v[i];
+    pm_node_flags_t *flags = &b.def->base.flags;
+    if (!(*flags & FX_DEF_RESTS)) {
+      if (b.asked++ == FX_BODY_ASKS) continue;
+      *flags |= FX_DEF_RESTS;
+      fx_bodies.v[keep++] = b;
+      continue;
+    }
+    *flags &= (pm_node_flags_t)~FX_DEF_RESTS;
+    char *mem = (char *)b.def->body - fx_tree_room(PM_NODE_TYPE(b.def->body));
+    if (!fx_body_held(&b, mem)) fx_body_drop(&b, mem);
+  }
+  fx_bodies.n = keep;
 }

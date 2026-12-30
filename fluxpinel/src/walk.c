@@ -763,6 +763,8 @@ static sp_RbVal fx_block_proc(const FxBlock *b);
 static FxFrame *fx_frame_heap(FxFrame *f) {
   if (f->heap) return f;
   if (f->env) return &f->env->frame;
+  const FxTrace *tr = &f->fs->tr[f->depth];
+  if (tr->kind == FX_TR_BLOCK && tr->body) ((pm_node_t *)tr->body)->flags |= FX_BLOCK_NAMED;
   size_t n = f->names->size + 3;
   FxEnv *e = (FxEnv *)sp_gc_alloc(sizeof *e + sizeof(sp_RbVal) * n, NULL, fx_env_scan);
   memcpy(e->slots, f->locals, sizeof(sp_RbVal) * n);

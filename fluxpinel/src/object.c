@@ -1464,6 +1464,7 @@ static void fx_class_mark_values(const FxClass *k) {
 static FxClass *fx_singletons_dead, *fx_singletons_free;
 
 static void fx_fs_drop(int full);   /* walk.c */
+static void fx_bodies_rest(void);     /* tree.c */
 static int fx_hook_weak(int op, int full) {
   if (op == SP_GC_WEAK_BEGIN) {
     fx_weak_mark++;
@@ -1490,6 +1491,7 @@ static int fx_hook_weak(int op, int full) {
     return found;
   }
   fx_fs_drop(full);
+  if (full) fx_bodies_rest();
   int keep = 0;
   for (int i = 0; i < fx_nweak; i++) {
     FxClass *k = fx_weak[i].k;

@@ -584,6 +584,11 @@ static bool fx_def_drops(const FxSource *s, const pm_def_node_t *d) {
 /* Parses a dropped body: the def alone, in its place in the source, so the
    locations are those of the first parse. */
 static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def_node_t *d) {
+  pm_def_node_t *def = (pm_def_node_t *)d;
+  if (!(d->base.flags & FX_DEF_DROPPED)) {
+    def->base.flags &= (pm_node_flags_t)~FX_DEF_RESTS;
+    return d->body;
+  }
   FxSource *s = fx_source_of(&d->base);
   const uint8_t *from = d->base.location.start;
   pm_options_t o;
@@ -611,8 +616,7 @@ static __attribute__((noinline)) const pm_node_t *fx_def_body_parse(const pm_def
     fflush(stdout);
     _exit(2);
   }
-  pm_def_node_t *def = (pm_def_node_t *)d;
-  def->body = fx_tree_keep(&arena, again->body, NULL, NULL);
+  fx_body_keep(&arena, again->body, def);
   def->base.flags &= (pm_node_flags_t)~FX_DEF_DROPPED;
   fx_arena_end(&arena);
   return def->body;
