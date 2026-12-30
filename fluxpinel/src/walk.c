@@ -1256,6 +1256,9 @@ static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at
         (!strcmp(name, "<") || !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=") || !strcmp(name, "==")) &&
         fx_find_method(fx_lookup_class(self), sp_sym_intern("<=>")) && fx_comparable(name, self, argv[0], &out))
       return out;
+    /* (a call by name would find this entry again) */
+    if (!argc && fx_is_fx_object(self) && !strcmp(name, "hash") && !fx_record_of(fx_class_of(self)))
+      return sp_box_int(fx_identity_hash(self));
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
     if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||
@@ -1273,6 +1276,9 @@ static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at
       const pm_node_t *at = fs->depth > 0 ? fs->tr[fs->depth - 1].at : NULL;
       if ((at || strcmp(name, "require_relative")) && fx_load_call(at, self, 1, name, argc, argv, &out)) return out;
     }
+    /* the methods of Object that take a block, and those of singleton classes */
+    if (fx_eval_block(self, name, argc, argv, blk, &out) || fx_direct_past(self, fx_name_sym(name), argc, argv, blk, &out))
+      return out;
     /* respond_to_missing? of Kernel, which a class under BasicObject has by
        define_method */
     if (!strcmp(name, "respond_to_missing?")) {
@@ -2555,7 +2561,9 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
    FILE:LINE)" of the call under evaluation in the frame f, as CRuby names
    it; "(eval)" for a frame with no call yet. */
 static const char *fx_eval_source_name(const FxFrame *f) {
-  const pm_node_t *at = f->fs->tr[f->depth].at;
+  const FxFrameStack *fs = f ? f->fs : fx_fs();   /* (NULL for a call by name) */
+  const int d = f ? f->depth : fs->depth - 1;
+  const pm_node_t *at = d < 0 ? NULL : fs->tr[d].at;
   if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
 }
@@ -3924,6 +3932,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     return same ? sp_box_int(0) : sp_box_nil();
   }
   if (fx_super_has(f, name)) {
+    if (fx_direct_past(f->self, fx_name_sym(name), argc, argv, blk, &out)) return out;
     /* a builtin method that Fluxpinel lacks */
     fx_trace_missing("super#", name, argc);
     fx_no_super(f->self, name, argc, argv);

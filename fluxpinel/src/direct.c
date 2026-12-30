@@ -856,6 +856,16 @@ static int fx_direct_run(const FxMethod *m, FxFrame *f, sp_RbVal r, int argc, sp
 #endif
 }
 
+/* The row for the name s on the value r, past the methods that the program has for it: for a super, and for an entry
+   that has only a name or a visibility (FX_M_BUILTIN). */
+static int fx_direct_past(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (r.tag == SP_TAG_CLASS) return 0;
+  FxClass *k = fx_lookup_class(r);
+  const int where = fx_is_fx_object(r) ? fx_direct_where(k) : fx_is_exc(r) ? FX_DW_EXC : FX_DW_VALUE;
+  const FxMethod *m = where ? fx_direct_find(where, k, s, 0) : NULL;
+  return m && fx_direct_run(m, NULL, r, argc, argv, blk, 0, out);
+}
+
 /* Raises for a call that the chain has no answer for, where the method is there and does not take so many
    arguments, or needs a block. */
 static void fx_direct_arity(sp_RbVal r, sp_sym s, int argc, int bare) {

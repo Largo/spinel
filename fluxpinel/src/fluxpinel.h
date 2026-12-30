@@ -862,6 +862,8 @@ static FxMethod *fx_direct_on_object(FxClass *k, sp_sym s, int bare);
 static FxMethod *fx_direct_on_value(const FxClass *k, sp_RbVal r, sp_sym s);
 static FxMethod *fx_direct_on_class(FxClass *k, sp_RbVal r, sp_sym s, int bare);
 static int fx_direct_where(FxClass *k);
+static int fx_direct_past(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);   /* walk.c */
 static void fx_direct_arity(sp_RbVal r, sp_sym s, int argc, int bare);
 static int fx_direct_run(const FxMethod *m, FxFrame *f, sp_RbVal r, int argc, sp_RbVal *argv, const FxBlock *blk, int named,
                          sp_RbVal *out);
