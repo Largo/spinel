@@ -2516,6 +2516,7 @@ sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) { a =
 
 sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src);
 const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
+const char *sp_convert_src_name(sp_RbVal v);  /* lib/sp_poly_cold.c: the value a conversion TypeError names */
 
 static const char *sp_typed_elem_class(sp_RbVal v) {
   switch (v.tag) {
@@ -3153,24 +3154,12 @@ sp_StrArray *sp_dir_entries_impl(const char *path, int children) {
 }
 
 /* The rows of a transpose are Arrays; a row that is not is CRuby's TypeError,
-   named by the class of what was there. This unit sees the tags alone, so the
-   naming is by tag. */
+   named by the class of what was there. */
 static int sp_transpose_row_p(sp_RbVal rv) { rv = sp_arr_res(rv);
   return rv.tag == SP_TAG_OBJ &&
          (rv.cls_id == SP_BUILTIN_INT_ARRAY || rv.cls_id == SP_BUILTIN_FLT_ARRAY ||
           rv.cls_id == SP_BUILTIN_STR_ARRAY || rv.cls_id == SP_BUILTIN_SYM_ARRAY ||
           rv.cls_id == SP_BUILTIN_POLY_ARRAY || rv.cls_id == SP_BUILTIN_PTR_ARRAY);
-}
-static const char *sp_transpose_row_class(sp_RbVal rv) {
-  switch (rv.tag) {
-    case SP_TAG_OBJ: return sp_poly_class_name(rv);
-    case SP_TAG_NIL: return "nil";
-    case SP_TAG_BOOL: return rv.v.i ? "true" : "false";
-    case SP_TAG_INT: return "Integer";
-    case SP_TAG_FLT: return "Float";
-    case SP_TAG_SYM: return "Symbol";
-    default: return "Object";
-  }
 }
 static sp_StrArray *sp_cold_str_array_new_cap(sp_int n) {
   sp_StrArray *a = sp_StrArray_new();
@@ -3200,7 +3189,7 @@ sp_PolyArray *sp_poly_array_transpose(sp_PolyArray *rows) {
     sp_RbVal rv = rdata[r];
     /* a row that is no Array is CRuby's TypeError, not a row of nothing */
     if (!sp_transpose_row_p(rv))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_transpose_row_class(rv)));
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_convert_src_name(rv)));
     sp_int rlen = 0;
     if (rv.cls_id == SP_BUILTIN_INT_ARRAY) {
       sp_IntArray *ia = (sp_IntArray *)rv.v.p;
