@@ -36966,6 +36966,27 @@ static TyKind proc_literal_param_default(Compiler *c, int lit) {
   return proc_literal_escapes_as_arg(c, lit) || proc_literal_uncalled(c, lit) ? TY_POLY : TY_INT;
 }
 
+/* Does a site of the proc literal `lit` give its parameter `at` a Hash made
+   by Hash.new that nothing has typed (`a = Hash.new(0); f.call(a)`, filled
+   only by the literal)? Its local stays without a kind until the end and is
+   boxed then, so the parameter is no Integer, nor the Hash kind its body's
+   stores ask for (another kind is nil to it). Asked once the rounds are no
+   longer optimistic: before, a store to come may type it. */
+static int plpd_untyped_hash(Compiler *c, int v, int how, void *ctx) {
+  (void)how;
+  if (v < 0 || nt_kind(c->nt, v) != NK_LocalVariableReadNode || infer_type(c, v) != TY_UNKNOWN) return 0;
+  Scope *sc = comp_scope_of(c, v);
+  const char *nm = nt_str(c->nt, v, "name");
+  if (sc && nm && scope_local(sc, nm) && local_all_writes_hash_new_or_empty(c, sc, nm)) *(int *)ctx = 1;
+  return 0;
+}
+static int proc_param_takes_untyped_hash(Compiler *c, int lit, int at, const LocalVar *lv) {
+  if (g_infer_optimistic || !lv || lv->type == TY_POLY) return 0;
+  int found = 0;
+  block_param_values(c, lit, at, ELEM_ANY, plpd_untyped_hash, &found);
+  return found;
+}
+
 /* Type a proc literal's required params from one `.call` site, unless the
    literal also escapes (passed as an argument, stored in a container,
    returned). An escaping proc is invoked from scopes this scan cannot
@@ -38781,6 +38802,7 @@ static int infer_bp_builtin_special_arm(Compiler *c, const NodeTable *nt, int id
       const char *bp = block_param_name(c, block, k);
       if (!bp) break;
       LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
+      if (deflt != TY_POLY && proc_param_takes_untyped_hash(c, id, k, lv)) { lv_set_type(lv, TY_POLY); *out_changed = 1; }
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, deflt); *out_changed = 1; }
       else if (deflt == TY_POLY && lv->type != TY_POLY && nt_kind(nt, block) == NK_BlockNode &&
                subtree_writes_var(c, nt_ref(nt, block, "body"), bp, VW_LOCAL)) {
@@ -39689,6 +39711,7 @@ static int ibp_proc_call_and_case_sites(Compiler *c, const NodeTable *nt) {
       const char *p = nt_str(nt, reqs[k], "name");
       if (!p) continue;
       LocalVar *lv = scope_local(bs, p);
+      if (deflt != TY_POLY && proc_param_takes_untyped_hash(c, id, k, lv)) { lv_set_type(lv, TY_POLY); changed = 1; }
       if (lv && lv->type == TY_UNKNOWN) { lv_set_type(lv, deflt); changed = 1; }
     }
   }
