@@ -106,12 +106,19 @@ typedef struct {
   uint32_t way, epoch, code;
 } JOut;
 
+/* The same for the last loop of a builtin method over the block: a loop kind and one of its names (fx_jit_loop). */
+typedef struct {
+  uint32_t code;
+  uint8_t kind, alias;
+} JLoopIn;
+
 typedef struct FxJit {
   uint32_t gen, entry[2];   /* entry: the code that starts the body, by JCtx.esc */
   uint32_t event;           /* and the way of this body to jm.event */
   uint32_t entries;         /* the code that calls it as a method (JEntry) */
   int nl, nt;               /* the locals and the temporaries that are followed */
   JOut out;
+  JLoopIn loop;
   JPc pc[];
 } FxJit;
 
@@ -2846,6 +2853,8 @@ static int j_loop_kind(const char *cls, const char *name, int argc) {
   }
   return -1;
 }
+/* Which of its names it is: the one of the table lives as long as the code. */
+static int j_loop_alias(int kind, const char *name) { return jl_kinds[kind].names[1] && !strcmp(jl_kinds[kind].names[1], name); }
 /* Whether the program has no method of its own for the loop kind of the site. */
 static int j_loop_free(int kind, sp_sym sym) {
   if (kind == JL_NEW) {
@@ -3442,16 +3451,18 @@ static void j_entry_add(FxJit *j, const void *m, const void *from, uint32_t sub,
   jm.entries++;
 }
 
-typedef struct { __typeof__(J) j; uint8_t *hot; } JSide;
+typedef struct { __typeof__(J) j; uint8_t *hot; int open; } JSide;
 static void j_side(JSide *v) {
   v->j = J;
   v->hot = mc;
+  v->open = jw_n;
   jm.cold = J.cold;
 }
 static void j_side_end(const JSide *v) {
   J = v->j;
   J.cold = jm.cold;
   mc = v->hot;
+  if (!v->open) return;   /* (no piece is under way: a loop from C) */
   jw(mc, JM_ROOM);
   jw(J.cold, JM_ROOM);
 }
@@ -4250,11 +4261,13 @@ static sp_RbVal jh_loop_summed(JLoop *lp, FxFrame *f, const JLoopOf *of) {
    arguments after it) in m_arg[1], from code whose frame is M_F, the home of the block. inside: for the C code of the
    method, which has its entry in the frame stack (fx_jit_loop). */
 static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, const char *name, int inside) {
-  const int nl = (int)k->names->size + 3, total = nl + k->ntemps, want = j_block_params(n);
+  const int nl = (int)k->names->size + 3, total = nl + k->ntemps, want = j_block_params(n), alias = j_loop_alias(kind, name);
+  const uint32_t way = 0x100u + (uint32_t)(kind * 4 + alias * 2 + inside);
+  name = jl_kinds[kind].names[alias];
   JSide v;
   j_side(&v);
   FxJit *j = j_new((FxCode *)k);
-  const uint8_t *code = j_entry(j, n, NULL, 0x100u + (uint32_t)(kind * 2 + inside), NULL, 0);
+  const uint8_t *code = j_entry(j, n, NULL, way, NULL, 0);
   if (j && !code && j_start(k, 0)) {
     enum { S0 = M_S0, S1 = M_S1, S2 = M_S2 };
     const int32_t frame = JL_FRAME + (total + 2) * (int32_t)sizeof(sp_RbVal), acc = total * 16, item = acc + 16;
@@ -4476,7 +4489,7 @@ static const uint8_t *jm_loop(const pm_node_t *n, const FxCode *k, int kind, con
     jf_changed(k, back);
     m_flush((uint8_t *)code, mc);
     jm.cold = mc;
-    j_entry_add(j, n, NULL, 0x100u + (uint32_t)(kind * 2 + inside), code, NULL);
+    j_entry_add(j, n, NULL, way, code, NULL);
   }
   j_side_end(&v);
   return code;
@@ -4831,17 +4844,24 @@ static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *a
   const pm_node_t *body = PM_NODE_TYPE_P(blk->node, PM_BLOCK_NODE) ? ((const pm_block_node_t *)blk->node)->body : NULL;
   const FxCode *k = body && PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE) ? fx_side(body)->bc.code : NULL;   /* (one with a rescue has another record) */
   if (turns < (k && k->hot >= fx_jit_after ? 2 : fx_jit_after)) return 0;
-  const int kind = j_loop_kind(cls, name, argc);
-  if (kind < 0 || !fx_frame_live(blk) || !(k = j_block_code(blk->node, blk->home, JK_REGS | (JL_ONE(kind) ? JK_PAIR : 0)))) return 0;
   if (!L.ops) fx_jit_look();
-  if (!jm.on) return 0;
-  if (!jm.base || jm.full || j_short()) return 0;
-  J.cold = jm.cold;
-  mc = jm.hot;
-  J.away = 0;
-  const uint8_t *to = jm_loop(blk->node, k, kind, name, 1);
-  jw_close();
-  if (!to) return 0;
+  if (!jm.on || !fx_frame_live(blk)) return 0;
+  const uint8_t *to;
+  const JLoopIn *was = k && k->jit && k->jit->gen == jm.gen && k->jit->loop.code && fx_bc_on ? &k->jit->loop : NULL;
+  if (was && *jl_kinds[was->kind].cls == *cls && jl_kinds[was->kind].argc == argc && !strcmp(jl_kinds[was->kind].names[was->alias], name)) {
+    to = jm.base + was->code;
+  } else {
+    const int kind = j_loop_kind(cls, name, argc);
+    if (kind < 0 || !(k = j_block_code(blk->node, blk->home, JK_REGS | (JL_ONE(kind) ? JK_PAIR : 0)))) return 0;
+    if (!jm.base || jm.full || j_short()) return 0;
+    J.cold = jm.cold;
+    mc = jm.hot;
+    J.away = 0;
+    to = jm_loop(blk->node, k, kind, name, 1);
+    jw_close();
+    if (!to) return 0;
+    k->jit->loop = (JLoopIn){ JOFF(to), (uint8_t)kind, (uint8_t)j_loop_alias(kind, name) };
+  }
   sp_RbVal s[2] = { r, argc ? argv[0] : sp_box_nil() };
   SP_GC_ROOT_RBVAL(s[0]);
   sp_re_frame lf;

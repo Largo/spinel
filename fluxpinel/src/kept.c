@@ -518,7 +518,11 @@ static inline sp_RbVal fx_v_yield(FxVSeq *s, FxLoop *lp, const FxBlock *b) {
 /* a break, a next out of a loop, a return: the call ends */
 #define FX_STOP() do { if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; } } while (0)
 
+/* The loop in machine code (jit.c). */
+#define FX_V_LOOP() do { if (fx_jit_loop(r, name, argc, argv, blk, out)) return 1; } while (0)
+
 FX_KEPT_FN(fx_v_each) {
+  FX_V_LOOP();
   FX_V_WALK(s, lp);
   s.two = s.h && fx_v_two(blk);
   while (fx_v_next(&s)) { fx_v_yield(&s, &lp, blk); FX_STOP(); }
@@ -526,6 +530,7 @@ FX_KEPT_FN(fx_v_each) {
   return 1;
 }
 FX_KEPT_FN(fx_v_each_with_index) {
+  FX_V_LOOP();
   FX_V_WALK(s, lp);
   for (sp_int i = 0; fx_v_next(&s); i++) { fx_ly2(&lp, blk, s.v, sp_box_int(i)); FX_STOP(); }
   *out = r;
@@ -564,14 +569,15 @@ static int fx_v_collect(int k, sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   *out = sp_box_poly_array(acc);
   return 1;
 }
-FX_KEPT_FN(fx_v_map) { return fx_v_collect(1, r, blk, out); }
+FX_KEPT_FN(fx_v_map) { FX_V_LOOP(); return fx_v_collect(1, r, blk, out); }
 FX_KEPT_FN(fx_v_flat_map) { return fx_v_collect(2, r, blk, out); }
-FX_KEPT_FN(fx_v_select) { return fx_v_collect(3, r, blk, out); }
-FX_KEPT_FN(fx_v_reject) { return fx_v_collect(4, r, blk, out); }
+FX_KEPT_FN(fx_v_select) { FX_V_LOOP(); return fx_v_collect(3, r, blk, out); }
+FX_KEPT_FN(fx_v_reject) { FX_V_LOOP(); return fx_v_collect(4, r, blk, out); }
 FX_KEPT_FN(fx_v_filter_map) { return fx_v_collect(5, r, blk, out); }
 
 /* find, any?, all? and none?: the walk ends at the first element whose answer tells */
 FX_KEPT_FN(fx_v_find) {
+  FX_V_LOOP();
   FX_V_WALK(s, lp);
   s.two = s.h && fx_v_two(blk);
   const int find = name[0] == 'f' || name[0] == 'd', all = name[1] == 'l';
@@ -613,8 +619,8 @@ static int fx_v_count(sp_RbVal r, sp_int from, sp_int to, int step, const FxBloc
   *out = r;
   return 1;
 }
-FX_KEPT_FN(fx_v_times) { return fx_v_count(r, 0, r.v.i <= 0 ? -1 : r.v.i - 1, 1, blk, out); }
-FX_KEPT_FN(fx_v_upto) { return fx_v_count(r, r.v.i, argv[0].v.i, name[0] == 'u' ? 1 : -1, blk, out); }
+FX_KEPT_FN(fx_v_times) { FX_V_LOOP(); return fx_v_count(r, 0, r.v.i <= 0 ? -1 : r.v.i - 1, 1, blk, out); }
+FX_KEPT_FN(fx_v_upto) { FX_V_LOOP(); return fx_v_count(r, r.v.i, argv[0].v.i, name[0] == 'u' ? 1 : -1, blk, out); }
 #undef FX_STOP
 
 #define FX_K(k) (1u << FX_VK_##k)
