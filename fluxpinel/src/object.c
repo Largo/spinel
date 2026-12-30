@@ -50,20 +50,41 @@ static unsigned fx_methods_gen = 1;
    have (fx_singleton_new). */
 static _Alignas(8) struct { unsigned consts, lookup; } fx_gens = { 1, 1 };   /* (one word for jit.c, with fx_consts_gen) */
 #define fx_lookup_gen fx_gens.lookup
-/* The same for the calls of compiled code, which also depend on a TracePoint, a refinement and more: one more makes
-   them look again (jh_site_ok, jit.c). */
+/* The same for the ways from C into compiled code, which also depend on a TracePoint, a refinement and more. */
 static unsigned fx_jit_epoch = 1;
+/* What compiled code still has to hear of (js_look, jit.c): the methods of these names, or all. */
+static struct { int n, all; sp_sym name[16]; } fx_jit_changes;
 static uint64_t fx_class_uids;
+
+/* The method name of k changed; name FX_NO_SYM: any, or the ancestors, and k NULL: of any class. */
+static void fx_jit_note(const FxClass *k, sp_sym name) {
+  fx_jit_epoch++;
+  if (fx_jit_changes.all || (k && !k->sites && !k->singleton)) return;   /* (no compiled call looks there) */
+  if (name == FX_NO_SYM) {
+    fx_jit_changes.all = 1;
+  } else {
+    int i = 0;
+    while (i < fx_jit_changes.n && fx_jit_changes.name[i] != name) i++;
+    if (i == (int)(sizeof fx_jit_changes.name / sizeof *fx_jit_changes.name)) fx_jit_changes.all = 1;
+    else if (i == fx_jit_changes.n) fx_jit_changes.name[fx_jit_changes.n++] = name;
+  }
+  L.ops = 0;
+}
 
 /* Whether k is the singleton class of an object with no class below it. */
 static inline int fx_class_leaf(const FxClass *k) { return k->singleton && !k->attached && !k->under; }
 
-/* The methods or the ancestors of k change; NULL: those of any class. */
-static void fx_class_changed(FxClass *k) {
+/* The method name of k changes, or with FX_NO_SYM any and the ancestors; k NULL: those of any class. */
+static void fx_method_changed(FxClass *k, sp_sym name) {
   fx_methods_gen++;
-  if (k && fx_class_leaf(k)) k->uid = ++fx_class_uids;
-  else fx_lookup_gen++, fx_jit_epoch++;
+  if (k && fx_class_leaf(k)) {
+    k->uid = ++fx_class_uids;
+  } else {
+    fx_lookup_gen++;
+    fx_jit_note(k, name);
+  }
 }
+static void fx_class_changed(FxClass *k) { fx_method_changed(k, FX_NO_SYM); }
 
 static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
   for (int i = 0; i < t->n; i++)
@@ -77,7 +98,7 @@ static void fx_re_note_method(const FxMethod *m);   /* re.c */
 /* m goes into the methods of k, or into its singleton methods. */
 static void fx_table_put(FxClass *k, int singleton, FxMethod *m) {
   FxMethodTable *t = singleton ? &k->smethods : &k->methods;
-  fx_class_changed(singleton ? NULL : k);
+  fx_method_changed(singleton ? NULL : k, m->name);
   fx_display_note(m);
   fx_re_note_method(m);
   static sp_sym const_added = -1;
@@ -404,7 +425,7 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   }
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];
   t->n--;
-  fx_class_changed(singleton ? NULL : k);
+  fx_method_changed(singleton ? NULL : k, name);
   if (!singleton && fx_fast_name(name)) fx_fast_stale();
 }
 
@@ -1627,7 +1648,7 @@ static SP_NOINLINE FxClass *fx_singleton_find(sp_RbVal v, int create) {
   }
   fx_weak_at(v)->k = k;
   /* (a value of a subclass of String, Array or Hash comes with the id of the builtin class or with its own) */
-  if (!(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) fx_jit_epoch++;   /* (its calls counted on none) */
+  if (!(*fx_singleton_word(v.cls_id) & fx_singleton_bit(v.cls_id))) fx_jit_note(base->cls_id == v.cls_id ? base : NULL, FX_NO_SYM);   /* (its calls counted on none) */
   fx_singleton_mark(v.cls_id);
   fx_singleton_mark(base->cls_id);
   fx_singleton_mark(base->inst_id);
@@ -5874,7 +5895,7 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
   singleton = singleton != 0;
   FxMethod *m = fx_table_get(singleton ? &k->smethods : &k->methods, name);
   if (m) {
-    if (m->vis != vis) fx_class_changed(singleton ? NULL : k);   /* a kept respond_to? goes */
+    if (m->vis != vis) fx_method_changed(singleton ? NULL : k, name);   /* a kept respond_to? goes */
     m->vis = vis;
     return;
   }
@@ -6675,7 +6696,7 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
         why = "method accepts keywords or post arguments or method does not accept argument splat";
       } else if (m->r2k) {
         *m->r2k = 1;
-        fx_jit_epoch++;
+        fx_jit_note(NULL, FX_NO_SYM);
         fx_r2k_used = 1;
       }
       if (why && fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
@@ -6733,7 +6754,7 @@ static int fx_class_reflect(FxFrame *f, FxClass *k, FxClass *kc, int meta, int m
          private yet gets a private entry in the module */
       if (m->owner == k) {
         m->vis = FX_VIS_PRIVATE;
-        fx_class_changed(k);
+        fx_method_changed(k, m->name);
       }
       else if (m->vis != FX_VIS_PRIVATE) {
         FxMethod *c = fx_method_copy(m, FX_VIS_PRIVATE);

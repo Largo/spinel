@@ -178,6 +178,11 @@ static void m_patch(uint8_t *at, const uint8_t *to) {
   memcpy(at, &rel, 4);
 }
 #define M_JMP_LEN 5
+/* n bytes that do nothing */
+static void m_pad(int n) {
+  static const uint8_t nops[6][5] = { { 0 }, { 0x90 }, { 0x66, 0x90 }, { 0x0f, 0x1f, 0 }, { 0x0f, 0x1f, 0x40, 0 }, { 0x0f, 0x1f, 0x44, 0, 0 } };
+  for (; n > 0; n -= 5) for (int i = 0; i < (n < 5 ? n : 5); i++) m_1(nops[n < 5 ? n : 5][i]);
+}
 static uint8_t *m_jmp_at(uint8_t *patch) { return patch - 1; }   /* the start of the jump of m_jmp */
 static void m_jmpr(int r) { m_rr(0, 0, 0xff, 4, r); }
 static void m_call(const void *fn) {

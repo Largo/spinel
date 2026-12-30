@@ -208,6 +208,8 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  uint8_t sites;                    /* compiled code: 1 when the lookup of a call goes through the class, 2 for the class of a
+                                       receiver (js_root, jit.c) */
   uint8_t iv_fit;                   /* the slots that a new instance gets (fx_iv_fit); 0 before the first one */
   uint8_t iv_want;                  /* those that the last instance used that had too few */
   uint8_t iv_seen, iv_short;        /* the instances, and those with too few (fx_iv_learn) */
