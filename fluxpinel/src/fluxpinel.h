@@ -440,7 +440,7 @@ typedef struct FxBlock {
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
      that it was given to with fx_cblock_stop. */
   sp_RbVal (*cfn)(void *ctx, int argc, sp_RbVal *argv);
-  void *ctx;
+  void *ctx;                      /* of cfn; for a block literal the holder of fx_make_block */
 } FxBlock;
 
 /* A Proc value. It starts with a spinel sp_Proc, so that the runtime reads

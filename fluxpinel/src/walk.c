@@ -1210,8 +1210,10 @@ static inline const uint8_t *fx_kw_map(const FxKwArgs *ka, const FxShape *sh) {
    take nil for an empty one. */
 static inline int fx_shape_anon(const FxFrame *f, uint32_t at) { return at >= f->names->size; }
 
-/* Binds the keywords that fx_kw_map found places for. */
+/* Binds the keywords that fx_kw_map found places for. The record of the call can have the places in another list by
+   now: another thread, or the default of a parameter ahead of them, ran the same call. */
 static void fx_bind_flat(FxFrame *f, const FxShape *sh, const FxKwArgs *ka) {
+  if (SP_UNLIKELY(ka->rec->of != sh->id)) fx_kw_map_make(ka->rec, ka, sh);
   const FxParam *kp = fx_shape_kw(sh);
   uint64_t given = 0;
   int extra = 0;
@@ -1221,15 +1223,16 @@ static void fx_bind_flat(FxFrame *f, const FxShape *sh, const FxKwArgs *ka) {
     FX_BIND(f, kp[j].slot, ka->v[i]);
     given |= (uint64_t)1 << j;
   }
-  if ((uint32_t)(ka->n - extra) < sh->nkw)
-    for (uint32_t j = 0; j < sh->nkw; j++)
-      if (!(given >> j & 1)) FX_BIND(f, kp[j].slot, fx_eval(f, kp[j].node));
-  if (sh->kwrest == FX_NO_SLOT || (!extra && fx_shape_anon(f, sh->kwrest))) return;
-  sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
-  SP_GC_ROOT(rest);
-  for (int i = 0; extra && i < ka->n; i++)
-    if (ka->map[i] == FX_KW_REST) sp_PolyPolyHash_set(rest, sp_box_sym(fx_kw_name(ka, i)), ka->v[i]);
-  FX_BIND(f, sh->kwrest, sp_box_obj(rest, SP_BUILTIN_POLY_POLY_HASH));
+  if (sh->kwrest != FX_NO_SLOT && (extra || !fx_shape_anon(f, sh->kwrest))) {
+    sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
+    SP_GC_ROOT(rest);
+    for (int i = 0; extra && i < ka->n; i++)
+      if (ka->map[i] == FX_KW_REST) sp_PolyPolyHash_set(rest, sp_box_sym(fx_kw_name(ka, i)), ka->v[i]);
+    FX_BIND(f, sh->kwrest, sp_box_obj(rest, SP_BUILTIN_POLY_POLY_HASH));
+  }
+  if ((uint32_t)(ka->n - extra) == sh->nkw) return;
+  for (uint32_t j = 0; j < sh->nkw; j++)
+    if (!(given >> j & 1)) FX_BIND(f, kp[j].slot, fx_eval(f, kp[j].node));
 }
 
 /* The value of the Symbol key s in h, or NULL. */
@@ -1250,9 +1253,16 @@ static SP_NOINLINE __attribute__((noreturn)) void fx_missing_keywords(const FxSh
   sp_raise_cls("ArgumentError", sp_sprintf("missing keyword%s: %s", missing->len > 1 ? "s" : "", fx_key_list(missing)));
 }
 
-/* Binds the keyword parameters from the Hash kw (nil for none): each
-   keyword, then **rest. A missing required keyword and an unknown key
-   raise ArgumentError, as CRuby does. */
+static SP_NOINLINE __attribute__((noreturn)) void fx_unknown_keywords(const sp_PolyPolyHash *rest) {
+  sp_PolyArray *unknown = sp_PolyArray_new();
+  SP_GC_ROOT(unknown);
+  for (sp_int i = 0; i < rest->len; i++) sp_PolyArray_push(unknown, rest->keys[rest->order[i]]);
+  sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown->len > 1 ? "s" : "", fx_key_list(unknown)));
+}
+
+/* Binds the keyword parameters from the Hash kw (nil for none): the given
+   ones, **rest, then the defaults. A missing required keyword and an unknown
+   key raise ArgumentError before a default runs, as CRuby does. */
 static void fx_bind_keywords(FxFrame *f, const FxShape *sh, sp_RbVal kw) {
   sp_PolyPolyHash *h = kw.tag == SP_TAG_NIL ? NULL : sp_poly_as_poly_poly_hash(kw);
   SP_GC_ROOT(h);
@@ -1266,30 +1276,25 @@ static void fx_bind_keywords(FxFrame *f, const FxShape *sh, sp_RbVal kw) {
       used++;
     } else if (!kp[j].node) {
       missing = 1;
-    } else {
-      FX_BIND(f, kp[j].slot, fx_eval(f, kp[j].node));
     }
   }
   if (missing) fx_missing_keywords(sh, h);
   const int more = h && h->len > used;
-  if (!more && (sh->kwrest == FX_NO_SLOT || fx_shape_anon(f, sh->kwrest))) return;
-  sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
-  SP_GC_ROOT(rest);
-  for (sp_int i = 0; more && i < SP_HLEN(h); i++) {
-    const sp_RbVal k = h->keys[h->order[i]];
-    uint32_t j = k.tag == SP_TAG_SYM ? 0 : sh->nkw;
-    while (j < sh->nkw && kp[j].name != (sp_sym)k.v.i) j++;
-    if (j == sh->nkw) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
-  }
-  if (sh->kwrest != FX_NO_SLOT) {
+  if (more || (sh->kwrest != FX_NO_SLOT && !fx_shape_anon(f, sh->kwrest))) {
+    sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
+    SP_GC_ROOT(rest);
+    for (sp_int i = 0; more && i < SP_HLEN(h); i++) {
+      const sp_RbVal k = h->keys[h->order[i]];
+      uint32_t j = k.tag == SP_TAG_SYM ? 0 : sh->nkw;
+      while (j < sh->nkw && kp[j].name != (sp_sym)k.v.i) j++;
+      if (j == sh->nkw) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
+    }
+    if (sh->kwrest == FX_NO_SLOT) fx_unknown_keywords(rest);
     FX_BIND(f, sh->kwrest, sp_box_obj(rest, SP_BUILTIN_POLY_POLY_HASH));
-    return;
   }
-  sp_PolyArray *unknown = sp_PolyArray_new();
-  SP_GC_ROOT(unknown);
-  for (sp_int i = 0; i < rest->len; i++) sp_PolyArray_push(unknown, rest->keys[rest->order[i]]);
-  sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown->len > 1 ? "s" : "",
-                                           fx_key_list(unknown)));
+  if ((uint32_t)used == sh->nkw) return;
+  for (uint32_t j = 0; j < sh->nkw; j++)
+    if (!(h && fx_hash_sym_at(h, kp[j].name))) FX_BIND(f, kp[j].slot, fx_eval(f, kp[j].node));
 }
 
 /* The keywords of the call in L.kwhash when a flagged Hash of a splat gave
@@ -2457,9 +2462,13 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
 
 /* A Proc value for a block. A block that a Proc carries answers that Proc.
    The Proc can outlive the scope of the block, so its home frame moves to
-   the heap. */
+   the heap. A block literal gives one Proc during its call: the methods that
+   hand it on with &b each see the same one, as a callback that `&b` takes
+   off again must be the one that it put on. */
 static sp_RbVal fx_block_proc(const FxBlock *b) {
   if (b->proc) return sp_box_obj(b->proc, SP_BUILTIN_PROC);
+  sp_RbVal *kept = b->node && b->site == b ? (sp_RbVal *)b->ctx : NULL;
+  if (kept && kept->tag == SP_TAG_OBJ) return *kept;
   if (b->node) ((pm_node_t *)b->node)->flags |= FX_BLOCK_KEPT;
   /* the env of a home on the C stack stays a root of that frame here */
   FxFrame *home = b->node && fx_frame_live(b) ? fx_frame_heap(b->home) : b->home;
@@ -2472,7 +2481,10 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
   p->b = *b;
   p->b.home = home;
   p->b.proc = p;
-  return sp_box_obj(p, SP_BUILTIN_PROC);
+  if (b->node) p->b.ctx = NULL;
+  const sp_RbVal v = sp_box_obj(p, SP_BUILTIN_PROC);
+  if (kept) *kept = v;
+  return v;
 }
 
 #ifdef FX_KERNEL
@@ -2509,13 +2521,14 @@ static sp_RbVal fx_proc_in(sp_RbVal v) {
 static const FxBlock *fx_block_of(FxFrame *f, const pm_node_t *bn, sp_RbVal v, FxBlock *lit, sp_RbVal *holder);
 
 /* The block that a call passes: a block literal (into *lit), `&expr` or
-   `&`. *holder roots the Proc of `&expr`. Answers NULL for no block, and
+   `&`. *holder roots the Proc of `&expr`, or the one that fx_block_proc
+   makes of a literal. Answers NULL for no block, and
    also when a jump is pending. */
 static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *lit, sp_RbVal *holder) {
   if (!bn) return NULL;
   if (PM_NODE_TYPE_P(bn, PM_BLOCK_NODE)) {
     *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit,
-                      .call = ++L.serial };
+                      .call = ++L.serial, .ctx = holder };
     /* the call of f with this block runs from here to fx_catch_break */
     f->fs->tr[f->depth].call = lit->call;
     return lit;
@@ -3583,9 +3596,10 @@ static SP_INLINE sp_RbVal fx_call_flat(FxFrame *f, const pm_call_node_t *c, FxCa
   L.kwhash = NULL;
   fx_flagged_kw = NULL;
   f->fs->tr[f->depth].at = (const pm_node_t *)c;
-  const sp_RbVal self = c->receiver ? s[0] : f->self;
+  sp_RbVal self = c->receiver ? s[0] : f->self;
   FxClass *made = NULL;
   const FxMethod *m = fx_call_def(f, c, cc, sym, self, argc + 1, &made);
+  if (m && fx_is_own_block(self)) self = s[0] = fx_block_param_real(fx_block_param_frame(f, c->receiver));
   const int sent = !m && argc && (m = fx_call_sent(cc, sym, self, s[1])) != NULL;   /* (the name is no argument then) */
   const FxBlock *b = m ? NULL : fx_call_proc(f, c, cc, sym, self);
   const FxShape *sh = m ? fx_method_shape(m) : b ? fx_block_shape(b) : NULL;
@@ -4162,6 +4176,16 @@ static sp_RbVal fx_frame_locals(FxFrame *f) {
   return sp_box_poly_array(a);
 }
 
+/* Whether the block blk is written at the call of the builtin method that runs now: its home is the last frame of the
+   program. One that a method hands on as &b or & comes from a frame below. */
+static int fx_block_written(const FxBlock *blk) {
+  if (!blk->node || blk->proc) return 0;
+  const FxFrameStack *s = fx_fs();
+  int d = s->depth - 1;
+  while (d >= 0 && s->tr[d].kind == FX_TR_BUILTIN) d--;
+  return d >= 0 && blk->fs == s && s->serial[d] == blk->serial;
+}
+
 /* The Kernel methods that take the block of the call. Answers 1 and sets
    *out when it handles the call. */
 static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -4222,16 +4246,16 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
   if (!blk && argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda")))
     sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
   if (!blk) return 0;
-  if (argc == 0 && (!strcmp(name, "proc") || !strcmp(name, "lambda"))) {
-    /* a break in the Proc of a literal has no call to end */
-    if (blk->node && !blk->proc) {
-      FxBlock l = *blk;
-      l.lambda = name[0] == 'l';
-      l.site = NULL;
-      *out = fx_block_proc(&l);
-    } else {
-      *out = fx_block_proc(blk);
-    }
+  if (argc == 0 && !strcmp(name, "proc")) {
+    *out = fx_block_proc(blk);
+    return 1;
+  }
+  if (argc == 0 && !strcmp(name, "lambda")) {
+    /* a block handed on, by &b or &, is none, unless it is a lambda or a Symbol */
+    if (!blk->lambda && !fx_block_written(blk)) sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+    FxBlock l = *blk;
+    l.lambda = 1;
+    *out = fx_block_proc(&l);
     return 1;
   }
   if (argc == 0 && !strcmp(name, "loop")) {
