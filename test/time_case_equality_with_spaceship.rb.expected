@@ -1,0 +1,16 @@
+same: [true, true, false]
+after: [false, false]
+nil: [false, false]
+without: [false, false]
+raises: RuntimeError: asked
+eql?: [false, false]
+no object: [false, false, false, true, false]
+case: 1
+case, after: 2
+grep: 1
+any?: true
+boxed operand: true
+boxed receiver: true
+Struct members: true
+ivar: true
+subclass: true
