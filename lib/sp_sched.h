@@ -295,6 +295,8 @@ int sp_stack_lacks(size_t frames);   /* whether sp_stack_ask would raise */
    where little of this one is left. fn neither raises, parks nor collects. */
 void sp_sched_finish(void (*fn)(void *), void *arg);
 void sp_native_enter(void);
+/* First thing in a thread that a program makes for itself (sp_sched.c). */
+void sp_thread_tables_release(void);
 #ifdef SP_CEXT
 int sp_cext_native_register(void (*)(void *), void *, int);
 void sp_cext_native_unregister(void);
@@ -309,6 +311,7 @@ void sp_native_callback_leave(int depth);
 #define SP_STACK_TOUCH() ((void)0)
 static inline void sp_sched_finish(void (*fn)(void *), void *arg) { fn(arg); }
 static inline void sp_native_enter(void) {}
+static inline void sp_thread_tables_release(void) {}
 static inline void sp_native_leave(void) {}
 static inline int sp_native_callback_enter(void) { return 0; }
 static inline void sp_native_callback_leave(int depth) { (void)depth; }

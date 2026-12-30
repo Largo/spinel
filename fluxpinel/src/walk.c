@@ -3168,6 +3168,7 @@ static int fx_sig_state(int no) {
 
 static void *fx_sig_watch_body(void *arg) {
   (void)arg;
+  sp_thread_tables_release();
   for (;;) {
     char b;
     ssize_t n = read(fx_sig_watch_pipe[0], &b, 1);

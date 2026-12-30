@@ -164,10 +164,10 @@ static pthread_mutex_t g_reg_lock = PTHREAD_MUTEX_INITIALIZER;
 /* Hand back the memory of this thread's big per-worker tables: the root stack
    and the handler and catch stacks, 1.1 MB together, sized for the deepest
    recursion and all but empty in a server. glibc writes zeros over a new
-   thread's whole static TLS, so every worker, sweeper and helper held all of
-   it resident. Called first thing in a thread, while the tables are still
-   zeros, which is what the pages read as when they come back. musl and macOS
-   leave them untouched until used. */
+   thread's whole static TLS, the main thread's too, so every worker, sweeper
+   and helper held all of it resident. Called first thing in a thread, while the
+   tables are still zeros, which is what the pages read as when they come back.
+   musl and macOS leave them untouched until used. */
 #if defined(__linux__) && defined(__GLIBC__)
 extern SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX], sp_catch_stack[SP_CATCH_STACK_MAX];   /* lib/sp_exc.c */
 static void sp_thread_table_release(void *table, size_t len) {
@@ -175,13 +175,18 @@ static void sp_thread_table_release(void *table, size_t len) {
   uintptr_t lo = ((uintptr_t)table + page - 1) & ~(page - 1), hi = ((uintptr_t)table + len) & ~(page - 1);
   if (hi > lo) madvise((void *)lo, hi - lo, MADV_DONTNEED);
 }
-static void sp_thread_tables_release(void) {
+void sp_thread_tables_release(void) {
   sp_thread_table_release(sp_gc_roots, sizeof sp_gc_roots);
   sp_thread_table_release(sp_exc_stack, sizeof sp_exc_stack);
   sp_thread_table_release(sp_catch_stack, sizeof sp_catch_stack);
 }
+/* (the main thread, before main; another hook that ran first may have left
+   something on them) */
+SP_CONSTRUCTOR static void sp_main_tables_release(void) {
+  if (!sp_gc_nroots && !sp_exc_top && !sp_catch_top) sp_thread_tables_release();
+}
 #else
-static void sp_thread_tables_release(void) {}
+void sp_thread_tables_release(void) {}
 #endif
 static inline void wl_lock(sp_wlock *l) {
   int spins = 0;
