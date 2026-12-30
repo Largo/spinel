@@ -71,7 +71,8 @@ typedef struct {
 enum { JS_CALL, JS_NEW, JS_SUPER, JS_FREE, JS_ISA, JS_LOOP };
 typedef struct {
   union {
-    struct { FxKept e; const char *name; unsigned miss; } b;   /* a method of a builtin class (jh_core) */
+    struct { FxKept e; const char *name; unsigned miss, ready; } b;   /* a method of a builtin class (jh_core); ready: the
+                                                                         fx_lookup_gen that jh_kept calls e.u.fn for */
     struct { uint64_t gens; const FxNest *nest; const FxClass *cref; sp_RbVal v; } k;
     struct {
       unsigned epoch;           /* fx_jit_epoch when all this was so */
@@ -1886,9 +1887,9 @@ static SP_NOINLINE sp_RbVal jh_core_look(FxFrame *f, const FxInsn *in, sp_RbVal 
     if (at->key != key) at = &fx_kept[fx_kept_slot(key) ^ 1];
     if (at->key == key && at->gen == fx_lookup_gen && at->how != FX_HOW_CHAIN && at->how != FX_HOW_SHADOW &&
         (at->how == FX_HOW_PLAIN || at->stage != FX_SG_NEW)) {
+      if (s->b.e.key != key) s->b.miss++;
       s->b.e = *at;
       s->b.name = sp_sym_to_s(sym);
-      s->b.miss++;
     }
   }
   return out;
@@ -1912,10 +1913,87 @@ static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s)
   if (fx_kept_entry(*e, e->how == FX_HOW_FN, v[0], (sp_sym)(uint32_t)e->key, in->x, v + 1, NULL, 1, &out)) return out;
   return jh_core_slow(f, in, v);
 }
-static int j_core(const FxInsn *in) {
+/* The same for a receiver and arguments that the code has looked at: they are of the kinds in the key. */
+static SP_NOINLINE sp_RbVal jh_kept_look(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
+  if (s->b.e.gen == fx_lookup_gen && s->b.e.how == FX_HOW_PLAIN) s->b.ready = fx_lookup_gen;
+  return jh_core(f, in, temps, s);
+}
+static sp_RbVal jh_kept(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
+  sp_RbVal *v = &temps[in->b], out;
+#ifdef FX_FAST_VERIFY
+  return jh_core(f, in, temps, s);
+#endif
+  if (SP_UNLIKELY(s->b.ready != fx_lookup_gen || fx_flagged_kw || fx_tp_on || L.nusing)) return jh_kept_look(f, in, temps, s);
+  L.kwhash = NULL;
+  f->fs->tr[f->depth].at = in->n;
+  return SP_LIKELY(s->b.e.u.fn(v[0], s->b.name, in->x, v + 1, NULL, &out) > 0) ? out : jh_core(f, in, temps, s);
+}
+/* A call that compiled code has no more versions for. */
+static sp_RbVal jh_any(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
+  const sp_RbVal r = temps[in->b];
+  return r.tag == SP_TAG_CLASS || fx_is_fx_object(r) ? jh_call(f, in, temps) : jh_core(f, in, temps, s);
+}
+static int j_core_by(const void *fn, const FxInsn *in, const FxKept *e) {
   JSite *s = jd_alloc(sizeof *s);
   memset(s, 0, sizeof *s);
-  return j_helper(jh_core, in, s, in->a, 0);
+  if (e) {
+    s->b.e = *e;
+    s->b.name = sp_sym_to_s((sp_sym)(uint32_t)e->key);
+    s->b.ready = e->how == FX_HOW_PLAIN ? fx_lookup_gen : 0;
+  }
+  return j_helper(fn, in, s, in->a, 0);
+}
+
+/* The kind of v as a receiver or an argument that j_guard can look at, for a value of the type t. */
+static int j_kept_value(sp_RbVal v, int t, JRecv *w) {
+  return j_recv(v, w) && !w->sub && !(t == J_ANY && v.tag == SP_TAG_OBJ && fx_kept_arg(v) == FX_ARG_OBJECT);
+}
+/* A call on r, a value of the type t in the first temporary of the call, whose class has no method of the program for it.
+   arg: the argument of an operator, or NULL when the temporaries have the arguments now. */
+static int j_core(const FxInsn *in, sp_RbVal r, int t, const sp_RbVal *arg) {
+  const sp_sym sym = fx_sym(((const pm_call_node_t *)in->n)->name);
+  const int op = BC_TEMP(in->b), argc = in->x;
+  JRecv w, wa[3];
+  sp_RbVal argv[3];
+  const unsigned k = fx_kept_kind(r);
+  int ok = k && argc <= 3 && !fx_trace_shadow_on() && j_kept_value(r, t, &w) && !w.single;
+  uint64_t key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)argc << 36;
+  for (int i = 0; ok && i < argc; i++) {
+    const int s = js(op + 4 * (1 + i));
+    argv[i] = arg ? *arg : j_now(op + 4 * (1 + i));
+    ok = j_kept_value(argv[i], s >= 0 ? J.c.t[s] : J_ANY, &wa[i]);
+    key |= fx_kept_arg(argv[i]) << (40 + 8 * i);
+  }
+  if (!ok) {
+    if (t == J_ANY && r.tag != SP_TAG_BOOL) {   /* (an object of the program that comes here later has a call of its own) */
+      w = (JRecv){ .tag = r.tag, .cls = r.cls_id };
+      j_guard(&w, M_TMP, j_disp(op), op, t);
+    }
+    return j_core_by(jh_core, in, NULL);
+  }
+  const FxKept *at = &fx_kept[fx_kept_slot(key)];
+  if (at->key != key || at->gen != fx_lookup_gen) at = &fx_kept[fx_kept_slot(key) ^ 1];
+  const FxKept e = at->key == key && at->gen == fx_lookup_gen ? *at : fx_kept_make(key, k, r, sym, sp_sym_to_s(sym), argc, argv, NULL);
+  j_guard(&w, M_TMP, j_disp(op), op, t);
+  if (e.how != FX_HOW_PLAIN) return j_core_by(jh_core, in, e.how == FX_HOW_FN || (e.how == FX_HOW_STAGE && e.stage != FX_SG_NEW) ? &e : NULL);
+  if (k == FX_VK_ARY) {   /* ($LOAD_PATH, whose Array the runtime can change) */
+    m_ld(M_S0, M_TMP, j_disp(op) + 8);
+    m_cmpa(M_S0, &fx_lp.key);
+    j_any(CC_EQ);
+  }
+  if (e.u.fn == fx_v_self && r.tag != SP_TAG_BOOL && j_free_of(&w, sym, in))
+    return ji_move(&(FxInsn){ .op = BC_MOVE, .a = in->a, .b = BC_TEMP(in->b) });
+  for (int i = 0; i < argc; i++) {
+    const int a = op + 4 * (1 + i), s = js(a);
+    if (s >= 0 && J.c.t[s] != J_ANY) continue;
+    if (argv[i].tag == SP_TAG_OBJ) {
+      j_guard(&wa[i], M_TMP, j_disp(a), a, J_ANY);
+    } else {
+      m_cmpm32i(M_TMP, j_disp(a), argv[i].tag);
+      j_not(CC_NE);
+    }
+  }
+  return j_core_by(jh_kept, in, &e);
 }
 
 /* The block of the call at the site s, into *lit when the call has to make one (fx_make_block). *outer: the call that
@@ -1962,7 +2040,8 @@ static const FxInsn *j_small(const FxCode *k) {
 }
 
 static int j_isa(const FxInsn *in, const JRecv *w, FxClass *k, sp_sym sym, int op);
-static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home, int regs);
+enum { JK_REGS = 1, JK_PAIR = 2 };
+static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home, int how);
 static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc, int lambda, const FxMethod *m, const FxEntry *from);
 
 /* A row of direct.c whose answer is in the kind of the receiver, or in the frame. Answers 0 for any other. */
@@ -2313,36 +2392,33 @@ static int j_call_plain(const FxInsn *in, sp_sym sym, int t) {
 
 static int ji_call(const FxInsn *in) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
+  if (J.chain == JC_ANY && c->receiver && !fx_tp_on && !L.nusing) return j_core_by(jh_any, in, NULL);
   if (J.chain == JC_ANY || fx_tp_on || L.nusing) return j_generic(in);
   if (!c->receiver) {
     const sp_RbVal self = J.f->self;
     const int next = j_call_found(in, self);
     if (next) return next;
     if (!fx_bc_own(c, &fx_side(in->n)->call, self) || !fx_kept_kind(self)) return j_generic(in);
+    if (!J.first) return J_WAIT;
     /* (a call in a method of a builtin value: self goes where a call has its receiver) */
-    const JRecv w = { .tag = self.tag, .cls = self.cls_id };
-    if (self.tag != SP_TAG_BOOL) j_guard(&w, M_F, OFF(FxFrame, self), -1, J_ANY);
     m_ld16(0, M_F, OFF(FxFrame, self));
     m_st16(M_TMP, j_disp(BC_TEMP(in->b)), 0);
     j_stored(BC_TEMP(in->b), J_ANY, 0);
-    return j_core(in);
+    return j_core(in, self, J_ANY, NULL);
   }
   const int op = BC_TEMP(in->b), t = j_type_of(op);
   if (J.wait) return J_WAIT;
   if (t != J_ANY && !j_made(t, fx_sym(c->name))) {
     const int next = j_call_plain(in, fx_sym(c->name), t);
-    return next ? next : j_core(in);
+    if (next) return next;
+    return J.first ? j_core(in, j_now(op), t, NULL) : J_WAIT;
   }
   if (!J.first) return J_WAIT;
   const sp_RbVal r = j_now(op);
   const int next = j_call_found(in, r);
   if (next) return next;
   if (fx_is_fx_object(r) || r.tag == SP_TAG_CLASS) return j_generic(in);
-  if (t == J_ANY) {   /* (an object of the program that comes here later has a call of its own) */
-    const JRecv w = { .tag = r.tag, .cls = r.cls_id };
-    if (r.tag != SP_TAG_BOOL) j_guard(&w, M_TMP, j_disp(op), op, t);
-  }
-  return j_core(in);
+  return j_core(in, r, t, NULL);
 }
 
 /* The operator in as a call, from the temporaries that are free for it (bc_spare). Answers 0 for one that has none. */
@@ -2354,8 +2430,9 @@ static int j_call_op(const FxInsn *in, int at, int to) {
   J.spare = at - 1;
   ji_move(&(FxInsn){ .op = BC_MOVE, .a = BC_TEMP(at - 1), .b = in->b });
   ji_move(&(FxInsn){ .op = BC_MOVE, .a = BC_TEMP(at), .b = in->c });
-  const int next = j_call_found(c, r);
-  return next ? next : fx_is_fx_object(r) || r.tag == SP_TAG_CLASS ? j_generic(c) : j_core(c);
+  const sp_RbVal arg = j_now(in->c);
+  const int next = j_call_found(c, r), s = js(BC_TEMP(at - 1));
+  return next ? next : fx_is_fx_object(r) || r.tag == SP_TAG_CLASS ? j_generic(c) : j_core(c, r, s >= 0 ? J.c.t[s] : J_ANY, &arg);
 }
 /* Whether the operator in is a call: its operands are no numbers, and no fast path knows them. */
 static int j_is_call(const FxInsn *in) {
@@ -2553,7 +2630,7 @@ static int j_call_loop(const FxInsn *in, sp_RbVal r, int t) {
   const char *cls = t == J_INT ? "Integer" : t == J_ARY ? "Array" : t == J_ANY && jh_int_range(r) ? "Range" : NULL;
   if (!cls || !PM_NODE_TYPE_P(c->block, PM_BLOCK_NODE) || fx_side(in->n)->call.kwf) return j_generic(in);
   const int kind = j_loop_kind(cls, name, argc);
-  const FxCode *k = kind >= 0 && j_loop_free(kind, sym) ? j_block_code(c->block, J.f, 1) : NULL;
+  const FxCode *k = kind >= 0 && j_loop_free(kind, sym) ? j_block_code(c->block, J.f, JK_REGS | (kind >= JL_EACH && kind != JL_INDEX ? JK_PAIR : 0)) : NULL;
   if (!k) return j_generic(in);
   if (argc) {
     if (j_type_of(BC_TEMP(in->b + 1)) != J_INT) return J.wait ? J_WAIT : j_generic(in);
@@ -3457,15 +3534,16 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
 
 /* The bytecode of the block node n, written in the scope of the frame home, when compiled code can run it with a frame of its
    own making, made now when there is none yet, or NULL: a block with none or only plain parameters (fx_yield_plain).
-   regs: it runs in the registers of its scope. Without, a block that touches them has no code (fx_re_switches). */
-static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home, int regs) {
+   how: JK_REGS when it runs in the registers of its scope, without which a block that touches them has no code
+   (fx_re_switches), and JK_PAIR when the caller knows a block |(a, b)|, which has code for one Array. */
+static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home, int how) {
   if (!n || PM_NODE_TYPE_P(n, PM_POST_EXECUTION_NODE) || fx_tp_on || L.nusing || !fx_bc_on) return NULL;
-  uint8_t *plain = &fx_side(n)->block;
-  if (!*plain) *plain = fx_block_plain(n) ? 1 : 2;
+  const int plain = fx_side(n)->block ? fx_side(n)->block : fx_block_plain(n);
   const pm_constant_id_list_t *locals;
   const pm_node_t *params, *body;
   fx_block_parts(n, &locals, &params, &body);
-  if (*plain != 1 || !body || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE) || (!regs && fx_re_block_touches(n))) return NULL;
+  if (plain == 2 || (plain == 3 && !(how & JK_PAIR)) || !body || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE) ||
+      (!(how & JK_REGS) && fx_re_block_touches(n))) return NULL;
   FxSide *s = fx_side(body);
   if (!s->bc.code && !s->bc.no) {
     FxFrame f = { .names = locals, .self = home->self, .parent = home };
@@ -4230,7 +4308,7 @@ static SP_NOINLINE int jm_out_look(const FxCode *k, const FxMethod *m, const FxB
     if (j_code_of(m, &how) == k) to = jm_method(m, k, &how);
   } else if (m) {
     if (j_code_of_proc(m, at, argc) == k) to = jm_yield(((const FxProc *)m->proc)->b.node, k, argc, 1, m, at);
-  } else if (j_block_code(b->node, b->home, 1) == k) {
+  } else if (j_block_code(b->node, b->home, JK_REGS | JK_PAIR) == k) {
     to = jm_yield(b->node, k, argc, b->lambda, NULL, NULL);
   }
   jw_close();
@@ -4285,7 +4363,7 @@ static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *a
                   ? fx_side(((const pm_block_node_t *)blk->node)->body)->bc.code : NULL;
   if (turns < (k && k->hot >= fx_jit_after ? 2 : fx_jit_after)) return 0;
   const int kind = j_loop_kind(cls, name, argc);
-  if (kind < 0 || !fx_frame_live(blk) || !(k = j_block_code(blk->node, blk->home, 1))) return 0;
+  if (kind < 0 || !fx_frame_live(blk) || !(k = j_block_code(blk->node, blk->home, JK_REGS | (kind >= JL_EACH && kind != JL_INDEX ? JK_PAIR : 0)))) return 0;
   if (!L.ops) fx_jit_look();
   if (!jm.on) return 0;
   if (!jm.base || jm.full || j_short()) return 0;

@@ -725,6 +725,7 @@ typedef struct {
     uint8_t index_op;   /* the operator of x[i] op= v (fx_op_of) */
     struct {
       uint8_t block;    /* a block or a lambda: 1 for one that fx_yield_plain takes,
+                           3 for one that it takes with one Array, |(a, b)|,
                            2 for any other; 0 for not known yet */
       uint8_t re_touch; /* (fx_re_block_touches) 0 not known yet, 1 no, 2 when a quiet method has gone loud, 3 yes */
       uint8_t want;     /* the count of the parameters, once block is 1 */

@@ -1856,16 +1856,29 @@ static SP_NOINLINE sp_RbVal fx_yield_left(const FxBlock *b, const FxFrame *bf, i
   }
 }
 
+/* The count of the names of |(a, b)|, the only parameter of a block, whose slots are the first ones, or 0. */
+static size_t fx_block_pair(const pm_parameters_node_t *ps, const pm_constant_id_list_t *names) {
+  if (!ps || ps->requireds.size != 1 || !PM_NODE_TYPE_P(ps->requireds.nodes[0], PM_MULTI_TARGET_NODE) || ps->optionals.size ||
+      ps->rest || ps->posts.size || ps->keywords.size || ps->keyword_rest || ps->block) return 0;
+  const pm_multi_target_node_t *t = (const pm_multi_target_node_t *)ps->requireds.nodes[0];
+  if (t->rest || t->rights.size || t->lefts.size < 2) return 0;
+  for (size_t i = 0; i < t->lefts.size; i++)
+    if (!PM_NODE_TYPE_P(t->lefts.nodes[i], PM_REQUIRED_PARAMETER_NODE) ||
+        PM_NODE_FLAG_P(t->lefts.nodes[i], PM_PARAMETER_FLAGS_REPEATED_PARAMETER) || i >= names->size ||
+        names->ids[i] != ((const pm_required_parameter_node_t *)t->lefts.nodes[i])->name) return 0;
+  return t->lefts.size;
+}
+
 /* Whether the arguments of a call of the block or the lambda n go one by one to slots in a row, FxSide.want of them
-   from FxSide.first on: no parameters, plain required ones, numbered ones or `it`. */
+   from FxSide.first on: no parameters, plain required ones, numbered ones or `it`. Answers FxSide.block. */
 static SP_NOINLINE int fx_block_plain(const pm_node_t *n) {
   FxSide *s = fx_side(n);
   s->block = 2;
-  if (PM_NODE_TYPE_P(n, PM_POST_EXECUTION_NODE)) return 0;
+  if (PM_NODE_TYPE_P(n, PM_POST_EXECUTION_NODE)) return 2;
   const pm_constant_id_list_t *locals;
   const pm_node_t *params, *body;
   fx_block_parts(n, &locals, &params, &body);
-  size_t want = 0;
+  size_t want = 0, pair = 0;
   if (params && PM_NODE_TYPE_P(params, PM_IT_PARAMETERS_NODE)) {
     want = 1;
     s->first = 1;
@@ -1874,17 +1887,16 @@ static SP_NOINLINE int fx_block_plain(const pm_node_t *n) {
     for (size_t i = 0; i < want; i++) {
       const char name[2] = { '_', (char)('1' + i) };
       const pm_constant_t *c = i < locals->size ? pm_constant_pool_id_to_constant(&L.pool, locals->ids[i]) : NULL;
-      if (!c || c->length != 2 || memcmp(c->start, name, 2)) return 0;
+      if (!c || c->length != 2 || memcmp(c->start, name, 2)) return 2;
     }
   } else if (params) {
     const pm_parameters_node_t *ps = ((const pm_block_parameters_node_t *)params)->parameters;
-    if (!fx_plain_params(ps, locals)) return 0;
-    want = ps ? ps->requireds.size : 0;
+    if (!fx_plain_params(ps, locals) && !(pair = fx_block_pair(ps, locals))) return 2;
+    want = pair ? pair : ps ? ps->requireds.size : 0;
   }
-  if (want > 255) return 0;
+  if (want > 255) return 2;
   s->want = (uint8_t)want;
-  s->block = 1;
-  return 1;
+  return s->block = pair ? 3 : 1;
 }
 
 /* Whether fx_yield_plain takes a call of the block b, whose record is s. The arguments past the parameters of a
@@ -1893,6 +1905,9 @@ static SP_NOINLINE int fx_block_plain(const pm_node_t *n) {
    another count, which raises or spreads. */
 static SP_INLINE int fx_block_takes(const FxBlock *b, const FxSide *s, int argc, const sp_RbVal *argv, int *spread) {
   *spread = 0;
+  if (SP_UNLIKELY(s->block == 3))
+    return *spread = argc == 1 && !b->lambda && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_POLY_ARRAY && argv[0].v.p &&
+                     !fx_bsub_tail(argv[0]);
   if (argc == s->want) return 1;
   if (b->lambda) return 0;
   if (argc != 1 || !s->want || argv[0].tag != SP_TAG_OBJ) return 1;
@@ -1990,7 +2005,7 @@ static sp_RbVal fx_yield_as(const FxBlock *b, int argc, sp_RbVal *argv, int stri
   if (b->cfn || !b->node) return fx_yield_run(b, argc, argv, strict, as ? as : &none);
   const FxSide *s = fx_side(b->node);
   int spread = 0;
-  if ((SP_UNLIKELY(!s->block) && !fx_block_plain(b->node)) || s->block != 1 || SP_UNLIKELY(fx_tp_on) ||
+  if ((SP_UNLIKELY(!s->block) ? fx_block_plain(b->node) : s->block) == 2 || SP_UNLIKELY(fx_tp_on) ||
       !fx_block_takes(b, s, argc, argv, &spread)) s = NULL;
   const int lex = fx_re_switches(b);
   sp_RbVal v;
@@ -2052,7 +2067,7 @@ static SP_NOINLINE int fx_loop_open(FxLoop *u, const FxBlock *b) {
   if (!u->rec->block) fx_block_plain(b->node);
   const pm_node_t *params;
   fx_block_parts(b->node, &u->locals, &params, &u->body);
-  if (u->rec->block != 1 || u->locals->size > FX_LOOP_SLOTS) return 0;
+  if (u->rec->block == 2 || u->locals->size > FX_LOOP_SLOTS) return 0;
   for (int i = 1; i < FX_LOOP_SLOTS + 4; i++) u->buf[i] = sp_box_nil();
   FX_LOOP_HDR(u)->nv = (int)u->locals->size + 3;
   u->state = 0;
