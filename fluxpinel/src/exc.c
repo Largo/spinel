@@ -64,8 +64,9 @@ static int fx_exc_mask_match(const char *name, void *obj, const char *const *key
   if (c) {
     match = -1;
     for (const FxEntry *e = fx_anc_first(c); e && match < 0; e = fx_anc_next(e)) {
-      const char *key = e->mod->name ? fx_class_key(e->mod) : NULL;
-      for (int i = 0; key && i < n; i++) {
+      /* (a class that no mask was asked about has the key "") */
+      const char *key = e->mod->cls_id < FX_CLS_BASE ? e->mod->name : e->mod->x->mask_key;
+      for (int i = 0; key && *key && i < n; i++) {
         if (strcmp(key, keys[i])) continue;
         match = i;
         break;

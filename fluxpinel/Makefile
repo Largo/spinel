@@ -521,6 +521,8 @@ $(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb
 # PREGEN: only a CRuby makes responds.inc, and prelude.inc is the same on
 # each machine. stage_names.inc: the names that the stages of a builtin call
 # answer, read from the sources (src/builtin.c); the same on each machine too.
+# tree.inc: the shape of each node of prism (src/tree.c), from the config.yml
+# of prism; the same on each machine too.
 ifeq ($(BOOTSTRAP),0)
 $(BUILD)/stage_names.inc: tools/stage_names.rb src/*.c
 	mkdir -p $(BUILD)
@@ -533,6 +535,10 @@ $(BUILD)/prelude.inc: src/prelude.rb tools/prelude_gen.rb
 $(BUILD)/responds.inc: tools/responds_gen.rb src/fx_tu.c
 	mkdir -p $(BUILD)
 	$(RUBY) --disable-gems tools/responds_gen.rb src/fx_tu.c > $@
+
+$(BUILD)/tree.inc: tools/tree_gen.rb $(PRISM_DIR)/config.yml
+	mkdir -p $(BUILD)
+	$(RUBY) tools/tree_gen.rb $(PRISM_DIR)/config.yml > $@.tmp && mv $@.tmp $@
 else
 $(BUILD)/stage_names.inc: $(PREGEN)/stage_names.inc
 	mkdir -p $(BUILD)
@@ -545,13 +551,17 @@ $(BUILD)/prelude.inc: $(PREGEN)/prelude.inc
 $(BUILD)/responds.inc: $(PREGEN)/responds.inc
 	mkdir -p $(BUILD)
 	cp $< $@
+
+$(BUILD)/tree.inc: $(PREGEN)/tree.inc
+	mkdir -p $(BUILD)
+	cp $< $@
 endif
 
 # make pregen: the files of PREGEN, from this build and this CRuby, for a
 # bootstrap build (the source archive carries them).
 pregen: $(BUILD)/fluxpinel
 	mkdir -p $(PREGEN)
-	cp $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/stage_names.inc $(BUILD)/off.flags $(PREGEN)/
+	cp $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/stage_names.inc $(BUILD)/tree.inc $(BUILD)/off.flags $(PREGEN)/
 	ruby tools/engine_flags.rb $(SPINEL) > $(PREGEN)/engine.flags
 
 # A bootstrap build in BOOT_BUILD, with a ruby on PATH that fails when a
@@ -615,17 +625,18 @@ $(BUILD)/embed.inc: tools/embed_gen.rb $(EMBED_SOURCES) $(SPINEL_ID) $(BUILD)/em
 	$(RUBY) tools/embed_gen.rb $(EMBED_DIRS) $(if $(EMBED_EXTRA),--extra $(EMBED_EXTRA)) > $@.tmp && mv $@.tmp $@
 
 # Each source file of prism compiles to an object of its own name; the
-# names of src and src/util do not repeat.
-$(PRISM_LIB): $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c $(PRISM_DIR)/include/prism/*.h)
+# names of src and src/util do not repeat. The allocator of prism is that of
+# src/prism_xallocator.h.
+$(PRISM_LIB): src/prism_xallocator.h $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c $(PRISM_DIR)/include/prism/*.h)
 	rm -rf $(BUILD)/prism $@
 	mkdir -p $(BUILD)/prism
 	for f in $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util/*.c; do \
-	  $(CC) -c -O2 -I$(PRISM_DIR)/include -I$(PRISM_DIR)/src -o $(BUILD)/prism/$$(basename $$f .c).o $$f || exit 1; \
+	  $(CC) -c -O2 -DPRISM_XALLOCATOR -Isrc -I$(PRISM_DIR)/include -I$(PRISM_DIR)/src -o $(BUILD)/prism/$$(basename $$f .c).o $$f || exit 1; \
 	done
 	$(AR) rcs $@ $(BUILD)/prism/*.o
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
-                    $(BUILD)/stage_names.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
+                    $(BUILD)/stage_names.inc $(BUILD)/tree.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
                     $(BUILD)/prefix_mode $(BUILD)/spinel_path $(BUILD)/static_mode $(FX_STATIC_ARCHIVES) $(PRISM_LIB)
 	$(CC) $(CFLAGS) $(FX_STATIC_CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
 	  $(if $(NATIVE_FLAGS),$$($(FX_STATIC_SED) $(NATIVE_FLAGS))) $(subst $(RT_ARCHIVE),$(CEXT_ARCHIVE),$(FX_LINK_LIBS)) $(CEXT_LIBS) $(FX_STATIC_LDFLAGS)
@@ -752,7 +763,7 @@ $(HOST)/ivars.c: $(HOST)/kernel.c tools/ivar_gen.rb tools/c_box.rb
 	$(RUBY) tools/ivar_gen.rb $(HOST)/kernel.c > $@
 
 $(HOST)/$(HOST_NAME): src/*.c src/*.h $(HOST)/kernel.c $(HOST)/entries.c $(HOST)/ivars.c $(BUILD)/bop_gen_out.c \
-              $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/stage_names.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
+              $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/stage_names.inc $(BUILD)/tree.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
               $(HOST)/link.args $(HOST)/kernel.libs $(HOST)/embed_mode $(EMBED_INC) $(PRISM_LIB)
 	$(CC) $(HOST_CFLAGS) -I$(HOST) -DFX_KERNEL=fx_kernel_init $(if $(KERNEL_MAIN),'-DFX_KERNEL_MAIN="$(KERNEL_MAIN)"') \
 	  $(if $(KERNEL_PROGRAM),'-DFX_KERNEL_MAIN=""' -DFX_KERNEL_PROGRAM) \
@@ -942,7 +953,7 @@ INSTALL_TO = $(DESTDIR)$(PREFIX)
 INSTALL_HOME = $(DESTDIR)$(FX_HOME)
 # The tools and the generated files of the build kit.
 KIT_TOOLS = tools/entry_gen.rb tools/ivar_gen.rb tools/c_box.rb tools/embed_gen.rb
-KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc stage_names.inc gem_dirs.h libprism.a
+KIT_GEN_FILES = bop_gen_out.c off.flags prelude.inc responds.inc stage_names.inc tree.inc gem_dirs.h libprism.a
 install:
 	@test -n "$(PREFIX)" || { echo "make install: set PREFIX, the directory of the install" >&2; exit 1; }
 	$(MAKE) BUILD=$(INSTALL_BUILD) PREFIX=$(PREFIX) all
