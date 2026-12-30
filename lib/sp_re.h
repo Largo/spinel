@@ -218,6 +218,30 @@ static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
   it->hv = 0; it->kept_gen = 0; it->kept_bin = 0; it->snap = NULL;
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
+/* The longest String CRuby keeps inside its object. The registers of a match hold a copy of such a subject and share
+   the bytes of a longer one, so a block's write of a longer one moves it, which gsub and sub! take for a change. */
+#define SP_GSUB_WALK_SNAP 615
+/* The receiver of a block gsub, gsub! or sub! as its loop last read it. A write in place keeps the address, and the
+   payload's write generation tells it. */
+typedef struct {
+  const char *bytes;
+  size_t len;
+  uint32_t gen;
+  int binary;
+} sp_SubjWatch;
+static inline uint32_t sp_subj_gen(const char *s) {
+  return ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD ? sp_str_fd_gen(((const sp_str_hdr *)(const void *)(s - 1)) - 1) : 0;
+}
+static inline sp_SubjWatch sp_subj_watch(sp_String *h) {
+  const char *s = sp_String_cstr(h);
+  sp_SubjWatch w = { s, sp_str_byte_len(s), sp_subj_gen(s), sp_str_is_binary(s) };
+  return w;
+}
+static inline int sp_subj_written(const sp_SubjWatch *w, sp_String *h) {
+  const char *s = sp_String_cstr(h);
+  return s != w->bytes || sp_subj_gen(s) != w->gen;
+}
+const char *sp_subj_reread(sp_SubjWatch *w, sp_String *h, const char *s, sp_int from, sp_int n, sp_String *out, int64_t at);
 /* sp_str_find_from for a String pattern that the block may write: its bytes as they are now, whose count goes to
    *plen. CRuby compares the encodings again and finds a pattern that has become broken nowhere. */
 static inline sp_int sp_str_find_again(const char *s, sp_int from, sp_int len, sp_String *pat, sp_int *plen) {

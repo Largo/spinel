@@ -1,0 +1,58 @@
+ahead: ["Z-b-c", "Z-b-c"]
+ahead re: ["Z-b-c", "Z-b-c"]
+between: "a-Z-c"
+tail: "a-b-Z"
+new match: "a+b++"
+new match re: "a+b++"
+the match: "a+b+c"
+replace: "1+2+3"
+upcase!: "A+B+C"
+setbyte: "Z+b+c"
+tr!: "a+b++"
+multibyte: "ü+è+c"
+empty: "-a-Z-c-"
+empty re: "-a-è-c-"
+longer: RuntimeError: string modified
+longer re: RuntimeError: string modified
+shorter: RuntimeError: string modified
+force_encoding: ["aé+c+", #<Encoding:UTF-8>]
+gsub!: ["Z-b-c", "Z-b-c"]
+gsub! re: ["Z-b-c", "Z-b-c"]
+gsub! setbyte: ["Z-b-c", "Z-b-c"]
+gsub! longer: RuntimeError: string modified
+sub!: ["Z+b-c", "Z+b-c"]
+sub! re: ["Z+b-c", "Z+b-c"]
+sub! tail: ["a+b-Z", "a+b-Z"]
+sub! longer: RuntimeError: string modified
+sub: ["a+b-c", "Z-b-c"]
+sub longer: ["a+b-c", "a-b-cZ"]
+attr: "Z-b-c"
+attr re: "Z-b-c"
+attr longer: RuntimeError: string modified
+attr longer re: RuntimeError: string modified
+attr !: ["Z-b-c", "Z-b-c"]
+method: "Z-b-c"
+ivar: "Z-b-c"
+ivar re: "Z-b-c"
+global: "Z-b-c"
+global re: "Z-b-c"
+element: "Z-b-c"
+element re: "Z-b-c"
+boxed: "Z-b-c"
+boxed re: "Z-b-c"
+boxed !: ["Z-b-c", "Z-b-c"]
+boxed sub!: ["Z+b-c", "Z+b-c"]
+boxed pattern: "Z-b-c"
+dynamic re: "Z-b-c"
+captured: "Z-b-c"
+statement: "Z+b+c"
+nested: "a+q+c"
+615: "Z-b-ca"
+616: RuntimeError: string modified
+616 re: RuntimeError: string modified
+616 !: RuntimeError: string modified
+616 sub!: RuntimeError: string modified
+616 untouched: 370
+$~: [[["a", "a", "b-c"], ["Z-b", "Z-b", "c"]], "Z-b"]
+$~ re: [[["a", "a", "b-c"], ["Z-b", "Z-b", "c"]], "Z-b"]
+$~ !: [["a", "Z-b"], "Z-b", "Z+b+c"]

@@ -5359,7 +5359,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              itself and every successful mutation answered nil (#4014). */
           int tchg = ++g_tmp;
           buf_printf(b, "const char *_t%d = %s; ", tnb, nbB.p ? nbB.p : "");
-          if (sub_blk)
+          if (sub_blk && !transform.reread)
             buf_printf(b, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\"); ", tsb, tob, tsb, tsm_l);
           else if (late) buf_printf(b, "const char *_t%d = sp_String_cstr(_t%d); (void)_t%d; ", tob, tsb, tob);
           if (sb_nil_nc || sb_same_ok)
@@ -16975,7 +16975,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   emit_str_transform(c, id, bang, &transform, 1, &nbb);
   view_unwind(v);
   if (arg_mark >= 0) view_unbind(arg_mark);
-  if (boxed_watch) {
+  if (boxed_watch && !transform.reread) {
     /* (a sub! makes one pass: the change its block made is told after it) */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (SP_UNLIKELY(sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",

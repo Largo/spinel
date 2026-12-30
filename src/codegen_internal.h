@@ -3387,6 +3387,7 @@ typedef struct {
   char plain[64];
   int nil_tested, own_match, matched, match_decl;
   int handle, bytes, length;
+  int reread;   /* the block's loop looks for its writes of the receiver itself */
 } StrTransform;
 int view_push_str_transform(Compiler *c, int id, StrTransform *t);
 StrTransform *view_str_transform(const Compiler *c, int id);

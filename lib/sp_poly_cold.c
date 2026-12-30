@@ -11939,7 +11939,6 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
   if (!run || !run->gen) r = sp_enum_walk_result(run);
   return r;
 }
-#define SP_GSUB_WALK_SNAP 615
 /* with_index over a gsub or gsub! Enumerator: the walk of one substitution, driven by the with_index loop
    (emit_enum_with_index_expr). w->e stays NULL for another Enumerator. Each search reads the receiver's bytes
    and a String pattern's bytes as they are then, as CRuby reads them.

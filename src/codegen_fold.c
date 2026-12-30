@@ -2137,10 +2137,14 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      the typed String receiver emits directly; one that is no String is
      CRuby's NoMethodError, where its #to_s rendering was substituted */
   Buf rb; memset(&rb, 0, sizeof rb);
-  /* A block that may write a String may write the pattern: the loop then
-     reads it again for each search, as CRuby does */
-  int may_write = !once ? order_runs_code(c, body) || subtree_may_write_str(c, body) : 0;
-  int trv = (polypat || dynre || strpat) ? ++g_tmp : 0;
+  /* A block that may write a String may write the receiver or the pattern:
+     the loop then reads them again after each turn, as CRuby does. The
+     receiver of a sub is a copy there, and a String this call was handed as a
+     new one is nobody else's. */
+  int may_write = !once || transform ? order_runs_code(c, body) || subtree_may_write_str(c, body) : 0;
+  int recv_var = nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv));
+  int reread = may_write && !transform && nt_kind(nt, recv) != NK_StringNode && !str_fresh_value(c, recv);
+  int trv = (polypat || dynre || strpat || (reread && !recv_var)) ? ++g_tmp : 0;
   if (trv) {
     if (recv_r.kind == RK_BOXED) {
       buf_puts(&rb, "sp_poly_recv_strbuf(");
@@ -2245,9 +2249,11 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
                tf, fb.p ? fb.p : "NULL", tf, tf, tf);
     free(fb.p);
   }
-  /* gsub raises when its block changes the receiver, as the bang forms do: a variable's handle is watched */
+  /* gsub raises when its block changes the receiver's length, as the bang forms do, and reads the bytes that the
+     block wrote in place: the receiver's handle is watched */
   int twh = 0, twl = 0;
-  if (!transform && !once && nt_is_lvar_or_ivar_read_kind(nt_kind(c->nt, recv))) {
+  if (transform && transform->handle && may_write) { twh = transform->handle; reread = transform->reread = 1; }
+  else if (!transform && !once && (recv_var || reread)) {
     Buf hb = {0};
     twh = trv;
     if (!twh && recv_r.kind == RK_BOXED) {
@@ -2260,11 +2266,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
       emit_root_ptr(g_pre, "sp_String", twh, hb.p, "\n");
     }
     free(hb.p);
-    if (twh) {
-      twl = ++g_tmp;
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "size_t _t%d = sp_str_byte_len(sp_String_cstr(_t%d));\n", twl, twh);
-    }
+  }
+  if (twh) {
+    twl = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    if (reread) buf_printf(g_pre, "sp_SubjWatch _t%d = sp_subj_watch(_t%d);\n", twl, twh);
+    else buf_printf(g_pre, "size_t _t%d = sp_str_byte_len(sp_String_cstr(_t%d));\n", twl, twh);
   }
   emit_indent(g_pre, g_indent);
   if (trv) {
@@ -2373,6 +2380,11 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (tkm) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_re_keep_match(&_t%d);\n", tkm); }
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d, _t%d));\n", tout, ts, tpos, tms);
+  int tdone = 0;
+  if (reread && twh) {
+    tdone = ++g_tmp;
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "int64_t _t%d = _t%d->len;\n", tdone, tout);
+  }
   if (p0) {
     Scope *ps = comp_scope_of(c, block);
     LocalVar *plv = ps ? scope_local(ps, block_param_name(c, block, 0)) : NULL;
@@ -2430,14 +2442,20 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   { char rf[24]; snprintf(rf, sizeof rf, "_t%d", tout); emit_str_append_text(c, !st.slot && gvt == TY_STRING ? bb[bn - 1] : -1, g_pre, rf, vb.p ? vb.p : "\"\""); }
   buf_puts(g_pre, ";\n"); free(vb.p);
-  if (!once && transform && transform->handle) {
+  if (reread && twh) {
+    /* (a match's registers keep one copy of the subject, as above) */
+    int keep = g_cgp.reads_match_regs;
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (SP_UNLIKELY(sp_subj_written(&_t%d, _t%d))) _t%d = %ssp_subj_reread(&_t%d, _t%d, _t%d, _t%d, _t%d, _t%d, _t%d)%s;\n",
+               twl, twh, ts, keep ? "sp_str_keep(" : "", twl, twh, ts, tpos, tms, tout, tdone, keep ? ")" : "");
+  }
+  else if (!once && transform && transform->handle) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
                transform->handle, transform->bytes, transform->handle, transform->length);
   }
-  if (twh) {
+  else if (twh) {
     emit_indent(g_pre, g_indent + 1);
-    /* (by the length alone: CRuby lets an edit that keeps the buffer and the length pass) */
     buf_printf(g_pre, "if (SP_UNLIKELY(sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
                twh, twl);
   }

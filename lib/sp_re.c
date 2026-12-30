@@ -1609,6 +1609,33 @@ static SP_INLINE int sp_re_scan_ready(mrb_regexp_pattern *pat, sp_re_scan_it *it
   sp_re_scan_end(pat, it);
   return 0;
 }
+/* The bytes a block gsub, gsub! or sub! reads on from, once its block has written the receiver h: CRuby raises for a
+   changed length, and for any write of a String past SP_GSUB_WALK_SNAP bytes (force_encoding writes none). `s` is
+   what the loop read before. CRuby copies the n bytes from `from` on, ahead of the match, to the result only now;
+   the loop did ahead of the block, so that they end at byte `at` of `out`, and they are copied over. */
+const char *sp_subj_reread(sp_SubjWatch *w, sp_String *h, const char *s, sp_int from, sp_int n, sp_String *out, int64_t at) {
+  const char *cur = sp_String_cstr(h);
+  size_t len = sp_str_byte_len(cur);
+  int bin = sp_str_is_binary(cur);
+  if (len != w->len || (len > SP_GSUB_WALK_SNAP && (bin == w->binary || memcmp(cur, s, len) != 0)))
+    sp_raise_cls("RuntimeError", "string modified");
+  int was = w->binary;
+  *w = sp_subj_watch(h);
+  if (bin != was) {
+    /* (the result goes on in the encoding the subject had) */
+    char *q = sp_str_alloc(len);
+    memcpy(q, sp_String_cstr(h), len);
+    if (was && !sp_str_is_binary(s)) sp_str_mark_binary(q);
+    else if (was) sp_str_bin_like(s, q);
+    cur = q;
+    w->binary = was;
+  }
+  if (n > 0 && memcmp(out->data + at - n, cur + from, (size_t)n) != 0) {
+    memcpy(out->data + at - n, cur + from, (size_t)n);
+    sp_fd_publish(out);
+  }
+  return cur;
+}
 /* The next match into caps, recorded in `$~`: its positions, or 0 for none */
 static SP_INLINE int sp_re_scan_search(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_String *h, int *caps, int nc) {
   const char *str = h->data;
