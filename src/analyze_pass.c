@@ -9543,7 +9543,9 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
     st->knode = argv[0]; st->vnode = argv[1];
     return 1;
   case IWCU_DEFAULT_SET: {
-    TyKind rt = st->recv >= 0 ? infer_type(c, st->recv) : TY_UNKNOWN;
+    TyKind rt = st->recv >= 0 ? infer_type(c, st->recv) : TY_UNKNOWN, dt = infer_type(c, argv[0]);
+    if (rt == TY_POLY && dt != TY_UNKNOWN && dt != TY_NIL)
+      *changed |= widen_hash_arg_for_store(c, store_recv_target(c, st->recv), TY_UNKNOWN, dt);
     if (!ty_is_hash(rt)) return 0;
     st->is_idx_write = 1; st->kt = ty_hash_key(rt); st->vt = infer_type(c, argv[0]);
     st->vnode = argv[0];
