@@ -8125,7 +8125,10 @@ static int ivar_class_line(Compiler *c, int k, int up) {
    widens the arrays it is written (`@a = c ? [1, 2] : nil`). The writes
    are those of the pushing method's class and of the classes above and
    below it, whose methods share an object's ivar: a parent's initialize
-   writes `@c = [1]` and a subclass's method pushes onto it. */
+   writes `@c = [1]` and a subclass's method pushes onto it; and the calls
+   of an attribute writer, `box.items = [1, 2]`. */
+typedef struct { TyKind kt, vt; int is_hash, ch; } BoxedIvarStore;
+static int boxed_ivar_attr_write(Compiler *c, int w, void *ctx);
 static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm, TyKind elem) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -8140,7 +8143,9 @@ static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw
         !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
     changed |= widen_boxed_array_sources(c, nt_ref(nt, wi, "value"), elem, 0);
   }
-  return changed;
+  BoxedIvarStore x = { TY_UNKNOWN, elem, 0, changed };
+  attr_writer_calls(c, cls, inm, boxed_ivar_attr_write, &x);
+  return x.ch;
 }
 /* ...and its hashes: a key or value an index write stores through the
    boxed ivar that a Hash it is written cannot hold (`@h = h`, h a
@@ -8148,6 +8153,38 @@ static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw
    widens the hashes that write's value can be to the poly-keyed variant,
    as a store through a typed ivar widens them. */
 static int widen_hash_sources(Compiler *c, int v);
+static int widen_boxed_ivar_hash_value(Compiler *c, int v, TyKind kt, TyKind vt) {
+  const NodeTable *nt = c->nt;
+  int wl[16], changed = 0;
+  int nl = value_leaves(c, v, wl, 0, 16);
+  for (int i = 0; i < nl; i++) {
+    TyKind lt = infer_type(c, wl[i]), now = lt;
+    /* (a boxed value written there, a local the ivar is read back into, `@h = h; h = @h`: the Hashes it can be,
+       as a store through the local widens them) */
+    if (lt == TY_POLY) { changed |= widen_boxed_store_hash_sources(c, wl[i], kt, vt, 0); continue; }
+    /* (an empty literal written there takes its kind from the ivar's
+       own fold: an ivar boxed only for a round kept its hash widened) */
+    if (!ty_is_hash(lt) || lt == TY_POLY_POLY_HASH) continue;
+    if (nt_kind(nt, wl[i]) == NK_HashNode) { int hen = 0; nt_arr(nt, wl[i], "elements", &hen); if (hen == 0) continue; }
+    fold_evidence(&now, 0, 0, kt, vt);
+    if (now != lt) changed |= widen_hash_sources(c, wl[i]);
+  }
+  return changed;
+}
+/* The value the call w of an attribute writer (attr_writer_calls) stores: its argument, the last one of a send or an
+   instance_variable_set; -1 where a splat hides it */
+static int attr_write_value(Compiler *c, int w) {
+  int an = 0;
+  const int *av = nt_call_args(c->nt, w, &an);
+  int at = nt_name_has(c->nt, w, BN_DYN_IVAR_SET_NAME) ? 1 : 0;
+  return (at ? an >= 2 : an == 1) && nt_kind(c->nt, av[an - 1]) != NK_SplatNode ? av[an - 1] : -1;
+}
+static int boxed_ivar_attr_write(Compiler *c, int w, void *ctx) {
+  BoxedIvarStore *x = ctx;
+  int v = attr_write_value(c, w);
+  if (v >= 0) x->ch |= x->is_hash ? widen_boxed_ivar_hash_value(c, v, x->kt, x->vt) : widen_boxed_array_sources(c, v, x->vt, 0);
+  return 0;
+}
 static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm, TyKind kt, TyKind vt) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -8160,22 +8197,11 @@ static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw,
     if (!wnm || !sp_streq(wnm, inm) ||
         (nt_kind(nt, wi) != NK_InstanceVariableWriteNode && nt_kind(nt, wi) != NK_InstanceVariableOrWriteNode) ||
         !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
-    int wl[16];
-    int nl = value_leaves(c, nt_ref(nt, wi, "value"), wl, 0, 16);
-    for (int i = 0; i < nl; i++) {
-      TyKind lt = infer_type(c, wl[i]), now = lt;
-      /* (a boxed value written there, a local the ivar is read back into, `@h = h; h = @h`: the Hashes it can be,
-         as a store through the local widens them) */
-      if (lt == TY_POLY) { changed |= widen_boxed_store_hash_sources(c, wl[i], kt, vt, 0); continue; }
-      /* (an empty literal written there takes its kind from the ivar's
-         own fold: an ivar boxed only for a round kept its hash widened) */
-      if (!ty_is_hash(lt) || lt == TY_POLY_POLY_HASH) continue;
-      if (nt_kind(nt, wl[i]) == NK_HashNode) { int hen = 0; nt_arr(nt, wl[i], "elements", &hen); if (hen == 0) continue; }
-      fold_evidence(&now, 0, 0, kt, vt);
-      if (now != lt) changed |= widen_hash_sources(c, wl[i]);
-    }
+    changed |= widen_boxed_ivar_hash_value(c, nt_ref(nt, wi, "value"), kt, vt);
   }
-  return changed;
+  BoxedIvarStore x = { kt, vt, 1, changed };
+  attr_writer_calls(c, cls, inm, boxed_ivar_attr_write, &x);
+  return x.ch;
 }
 /* the parameter a merge!'s or replace's receiver reads, one the body never
    assigns and no RBS signature types, or NULL */
@@ -10067,6 +10093,13 @@ static void iwcu_getter_apply_ivar(Compiler *c, const NodeTable *nt, IvarWriteIn
   TyKind tvt = st->vt;
   if (ci2->ivar_types[iv2] == TY_POLY && st->is_push && !st->concat_scalar && push_widens_arrays(nt, id, st->vt))
     *changed |= widen_boxed_ivar_array_sources(c, ivw_ix, tcls, tiv, st->vt);
+  /* (and a fill, a map! or a Hash's store, as on the ivar itself: infer_write_container_usage) */
+  if (ci2->ivar_types[iv2] == TY_POLY && !st->is_push && st->is_idx_write && st->is_splice && !st->concat_scalar &&
+      push_widens_arrays(nt, id, splice_store_elem(1, st->vt)))
+    *changed |= widen_boxed_ivar_array_sources(c, ivw_ix, tcls, tiv, splice_store_elem(1, st->vt));
+  if (ci2->ivar_types[iv2] == TY_POLY && !st->is_push && st->is_idx_write && !st->is_splice &&
+      st->kt != TY_UNKNOWN && st->vt != TY_UNKNOWN)
+    *changed |= widen_boxed_ivar_hash_sources(c, ivw_ix, tcls, tiv, st->kt, st->vt);
   /* (the writes no ivar write shows, which the walk of the read follows, widen_boxed_slot_ways: an attribute
      writer's calls, and what a Struct's constructors hand its member) */
   if (ci2->ivar_types[iv2] == TY_POLY && !st->concat_scalar &&
@@ -21404,10 +21437,8 @@ static int boxed_named_write(Compiler *c, int w, void *ctx) {
 /* ...and the value an attribute writer's call stores (attr_writer_calls), a send or instance_variable_set's last */
 static int boxed_attr_write(Compiler *c, int w, void *ctx) {
   BoxedNamedWalk *x = ctx;
-  int an = 0;
-  const int *av = nt_call_args(c->nt, w, &an);
-  int at = nt_name_has(c->nt, w, BN_DYN_IVAR_SET_NAME) ? 1 : 0;
-  if ((at ? an >= 2 : an == 1) && nt_kind(c->nt, av[an - 1]) != NK_SplatNode) x->ch |= wbs_walk(c, av[an - 1], &x->bk, x->depth + 1);
+  int v = attr_write_value(c, w);
+  if (v >= 0) x->ch |= wbs_walk(c, v, &x->bk, x->depth + 1);
   return 0;
 }
 /* ...and a value a Struct's initialize hands super for the member (struct_super_member_each) */
