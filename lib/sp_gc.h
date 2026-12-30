@@ -349,6 +349,39 @@ static inline SP_ALWAYS_INLINE void sp_gc_wb_test(void *obj, int may_be_null) {
 #endif
 }
 static inline void sp_gc_wb(void *obj) { sp_gc_wb_test(obj, 1); }
+#if !defined(SP_THREADS) && !defined(SP_GC_NONE)
+/* The barrier of a container's append (lib/sp_gc.c, "the tail list"): `obj`
+   is about to take an entry at `place`, the one after its last. The next
+   minor collection then calls `tail(obj, from)`, from the lowest place
+   appended to since the last collection, and does not scan obj whole. As
+   with sp_gc_wb, nothing may collect between this and the store.
+
+   Which holders are on the list, and from where, stands in a table that a
+   holder's address indexes, so the holder needs no field for it. A place in
+   the table takes one holder: the second one that wants it in the same
+   cycle is recorded whole (sp_gc_wb). */
+#define SP_GC_TAIL 1
+#ifndef SP_GC_TAIL_MAX
+#define SP_GC_TAIL_MAX 1024   /* a power of two */
+#endif
+typedef void (*sp_gc_tail_fn)(void *obj, sp_int from);
+typedef struct { void *obj; sp_int from; sp_gc_tail_fn tail; } sp_gc_tail_ent;
+extern sp_gc_tail_ent sp_gc_tail_tab[SP_GC_TAIL_MAX];
+void sp_gc_wb_append_slow(void *obj, sp_int place, sp_gc_tail_fn tail);
+static inline sp_gc_tail_ent *sp_gc_tail_at(const void *obj) {
+  return &sp_gc_tail_tab[((uintptr_t)obj >> 4) & (SP_GC_TAIL_MAX - 1)];
+}
+static inline void sp_gc_wb_append(void *obj, sp_int place, sp_gc_tail_fn tail) {
+  if (SP_EXPECT(sp_gc_minor_on, 1)) {
+    if (sp_gc_is_non_hdr_marker(((const unsigned char *)obj)[-1])) return;
+    const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
+    if (!h->old || h->dirty) return;
+    sp_gc_tail_ent *e = sp_gc_tail_at(obj);
+    if (SP_EXPECT(e->obj == obj, 1)) { if (place < e->from) e->from = place; }
+    else sp_gc_wb_append_slow(obj, place, tail);
+  }
+}
+#endif
 /* The barrier of a store the program has just made through `obj`
    (`o->f = v; sp_gc_wb_stored(o)`, codegen.c): the store has read through
    it, so it is not NULL. The generated C keeps every NULL test
