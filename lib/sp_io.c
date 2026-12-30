@@ -8271,6 +8271,7 @@ sp_int sp_File_rewind(sp_File *f) {
     sp_io_unuse(f);
   }
   if (SP_IO_ENC(f)) sp_io_enc_p->rewound(f);
+  f->lineno = 0;
   return 0;
 }
 

@@ -278,9 +278,9 @@ typedef struct FxClass {
   uint8_t iv_seen, iv_short;        /* the instances, and those with too few (fx_iv_learn) */
   unsigned new_gen;                 /* fx_lookup_gen when `new` with a count of arguments of new_argcs (a
                                        bit for each) and no block was found to be the plain one:
-                                       fx_cext_allocate, then new_init (fx_new_plain); 0 never hits */
+                                       fx_new_alloc, then new_init (fx_new_plain); fx_new_ready asks it */
   uint32_t new_argcs;
-  unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a */
+  unsigned eqq_gen;                 /* fx_lookup_gen when k === x was found to be the plain one: fx_is_a (fx_eqq_ready) */
   unsigned unlinked;                /* the last fx_singletons_unlink that went through uses */
   sp_RbVal ivar_obj;                /* the hidden object with the ivars of the class value; nil for none */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
@@ -309,6 +309,9 @@ typedef struct FxClass {
   uint8_t under;                    /* a singleton class that is the superclass of another one */
   uint8_t cext;                     /* an instance can wrap a C pointer of an extension (cext.c) */
   uint8_t cext_noalloc;             /* rb_undef_alloc_func: allocate is a TypeError */
+  uint8_t new_bsub;                 /* whether that `new` of new_gen makes an Array, Hash, String or Time (fx_new_alloc) */
+  uint8_t sites;                    /* compiled code: 1 when the lookup of a call goes through the class, 2 for the class of a
+                                       receiver (js_root, jit.c) */
 } FxClass;
 
 static FxClassMore *fx_class_more(FxClass *k);   /* object.c */
@@ -466,6 +469,7 @@ typedef struct {
                                      (FX_TR_CLASS with the name in cls, ...) */
   uint64_t call;                  /* the serial of the call of the frame that has a
                                      block literal now (FxBlock.call); 0 for none */
+  struct FxFrame *frame;          /* the frame, while it lives; NULL for a builtin method */
 } FxTrace;
 
 /* What a trace that outlives its frames keeps of a FxTrace: the place in the source and not the node, which
@@ -781,6 +785,7 @@ typedef union {
       uint8_t index_op; /* the operator of x[i] op= v (fx_op_of) */
       struct {
         uint8_t block;  /* a block or a lambda: 1 for one that fx_yield_plain takes,
+                           3 for one that it takes with one Array, |(a, b)|,
                            2 for any other; 0 for not known yet */
         uint8_t re_touch;   /* (fx_re_block_touches) 0 not known yet, 1 no, 2 when a quiet method has gone loud, 3 yes */
         uint8_t want;   /* the count of the parameters, once block is 1 */
@@ -864,6 +869,7 @@ typedef struct {
   FxFrameStack *main_fs;   /* the stack of the frames of a root fiber */
   const char *bt_keep; /* a raise by name is raised again: its next landing keeps bt_locs. The runtime can take
                           the raise with no landing, so this is the class name, to tell a later raise by */
+  sp_RbVal ivar_word;               /* the answer of defined?(@x), once it was asked (fx_ivar_word) */
   sp_RbVal bt_locs;    /* the frames of a raise by name that landed (FxBtFrames), for the
                           exception object that fx_caught_obj makes; nil for none */
   const pm_node_t *bt_node;   /* and the node of its raise, for the mark of a NameError */
@@ -998,6 +1004,7 @@ static struct {
 static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
 static sp_RbVal fx_send_b(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
+static sp_RbVal fx_send_members(sp_RbVal a, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
 static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             int check, const sp_RbVal *caller);
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -1714,6 +1721,11 @@ static void fx_timesub_copy_init(sp_RbVal dst_v, sp_RbVal src_v);
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
 static void fx_timesub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_is_bsub_class(const FxClass *k);
+static int fx_class_unmade(FxClass *k, sp_sym name);
+static FxMethod *fx_class_reopened(FxClass *k, sp_sym sym, const char *name);
+static int fx_new_ready(FxClass *k, int argc);
+static sp_RbVal fx_new_alloc(FxClass *k);
+static int fx_eqq_ready(FxClass *k);
 static sp_RbVal fx_bsub_copy(sp_RbVal v, int clone);
 static sp_RbVal fx_bsub_copy_kw(sp_RbVal v, int clone, sp_RbVal kw);
 static void fx_arysub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -1770,7 +1782,7 @@ static const char *fx_eval_source_name(const FxFrame *f);   /* walk.c */
 static const char *fx_eval_source_name_top(void);
 static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_for_step(void *ctx, int argc, sp_RbVal *argv);   /* walk.c */
-static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv);   /* load.c */
+static sp_RbVal fx_eval_string(FxFrame *f, sp_RbVal self, int argc, sp_RbVal *argv);   /* load.c */
 /* refinements (walk.c) */
 static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                      sp_RbVal *out);

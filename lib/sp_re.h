@@ -95,6 +95,7 @@ static inline int sp_re_exec_attempt_ck(const mrb_regexp_pattern *pat, const cha
   return re_exec_attempt(pat, str, len, start, captures, captures_size, binary, attempt);
 }
 SP_NORETURN void spinel_re_raise_err(int err);
+int spinel_re_try(const mrb_regexp_pattern *pat, const char *str, int64_t len, int binary);
 /* named-capture introspection (lib/regexp/re_compile.c) */
 int re_num_named(const mrb_regexp_pattern *pat);
 const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);
@@ -304,7 +305,7 @@ typedef struct sp_re_frame {
   int last_lit;
   uint64_t last_gen;
   int pp_span[2];
-  int nroots;   /* sp_gc_nroots before sp_re_frame_push rooted the saved strings */
+  int nroots;   /* sp_gc_nroots before the entry of sp_re_frame_push */
   /* sp_exc_top and sp_catch_top at the push: a frame pushed inside the
      region of the rescue handler at index h has exc_depth > h, one pushed
      before that handler was armed has exc_depth <= h, and likewise for a
@@ -326,6 +327,11 @@ typedef struct sp_re_frame {
      a proc's frame (kind 1, or 3 for a home that has returned) holds its
      home's box. */
   struct sp_re_home_box *box;
+  /* The one entry of the frame on the GC root stack: the box, and the saved
+     strings while there are some. A push with no match, as most are, writes
+     no string at all. */
+  sp_gc_frame_hdr roots;
+  void **root[15];
 } sp_re_frame;
 typedef struct sp_re_home_box sp_re_home_box;
 void sp_re_frame_push(sp_re_frame *f);

@@ -123,11 +123,12 @@ make regress
 touch src/main.c && make
 ```
 
-Run it after a change of `src/kept.c`. Three tests fail under the
+Run it after a change of `src/kept.c`. Four tests fail under the
 check for a reason of the check itself: `string_boxed_reader_copy_reopened_dup`
-(the copy calls the `dup` of the program) and
-`string_method_unread_value_linear` (a copy for each append is too slow) and
-`stack_overflow_inside_allocation` (it passes in a normal build; the check adds frames). An
+(the copy calls the `dup` of the program),
+`string_method_unread_value_linear` (a copy for each append is too slow),
+`stack_overflow_inside_allocation` and `stack_overflow_in_parse` (they pass in
+a normal build; the check adds frames). An
 `Integer#succ` past 64 bits ends the process too: the chain raises
 RangeError there, and the fast call answers the Integer, as CRuby does.
 The arms of `fx_fast_call` that change their receiver (`Array#push`,
@@ -202,9 +203,17 @@ new one can start with that alone (`j_generic`).
 
 What the code counts on, and who tells it of a change:
 
-- The method that a call finds: `fx_jit_epoch` counts every change of a
-  method, a constant scope or an ancestor. A call looks at the count, and
-  after a change `jh_site_ok` finds out whether its method is still the one.
+- The method that a call finds. The code of a call has no test for it. A
+  method that comes, goes or changes, and a new ancestor, is noted with its
+  name (`fx_jit_note`, `src/object.c`) and sets `L.ops` to 0, so the next look
+  of any compiled code comes to `js_look`. It asks the compiled calls of that
+  name (`JSite`) if they are still right (`js_ok`). One that is not gets a
+  jump to a new compile of the call in the place of its first instruction
+  (`js_flip`), and the instruction comes back when the call is right again.
+  `js_ok` may not read a node of the call, because the tree of a file goes
+  after its run.
+- The ways from C into the code (`fx_jit_invoke`) keep the method that was
+  found with `fx_jit_epoch`, the count of all changes.
 - The operators of numbers, Symbols and Arrays, a TracePoint, and a
   refinement: `fx_jit_look` makes a new state (`L.ops`), and the frames that
   run go on in the bytecode at their next look (`j_state`).
@@ -216,6 +225,16 @@ What the code counts on, and who tells it of a change:
 
 The values are in the slots of the frame, which are roots of the
 collector, whenever C code runs.
+
+The start of a method or a block is a routine that all of one shape share
+(`jf_open`): it makes the frame, puts nil into the slots and links them to
+the collector. The code of the method hands it a record with what is its
+own (`JHead`).
+
+Between `jw`, which makes the code writable, and `jw_close` nothing may raise,
+allocate an object or run Ruby code: half of a piece would stay behind. What
+could do so has to be asked before (`j_short`, `fx_def_short`), or made in
+`fx_jit_look`.
 
 - `FX_JIT=0` turns it off, to compare the two; `-DFX_NO_JIT` builds without it,
   as on a machine that has no back end.
