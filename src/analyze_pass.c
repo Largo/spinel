@@ -38844,7 +38844,8 @@ static int infer_bp_builtin_special_arm(Compiler *c, const NodeTable *nt, int id
     if (row_shape && ty_is_num_array(et)) {
       Scope *es = comp_scope_of(c, block);
       const char *ep0 = block_param_name(c, block, 0);
-      if (ep0 && bp_widen(es, ep0, et)) *out_changed = 1;
+      /* (a fold's first is what the block answered last: `rows.inject { |a, b| [a, b] }`) */
+      if (ep0 && bp_widen(es, ep0, red ? fold_param_type(c, block, et, 0) : et)) *out_changed = 1;
       const char *ep1 = block_param_name(c, block, 1);
       if (ep1 && bp_widen(es, ep1, ewi ? TY_INT : et)) *out_changed = 1;
       return 1;

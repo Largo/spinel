@@ -6112,12 +6112,15 @@ TyKind block_value_join_ty(Compiler *c, int body, TyKind tail) {
 }
 /* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
    block's value meet a `next` value of another kind (`next 1..2 if c;
-   m.push(v)`)? The accumulator then holds either, boxed. A `next` of an
-   Array beside an Array (a Hash beside a Hash) is the kinds' own join. */
+   m.push(v)`)? The accumulator then holds either, boxed. A `next` of a typed
+   Array beside the general one is the kinds' own join; an Array of any other
+   kind has no place in a typed one's slot, nor a Hash in another kind's. */
 int fold_container_next_other_kind(Compiler *c, int body, TyKind acc) {
   if (body < 0 || (!ty_is_array(acc) && !ty_is_hash(acc))) return 0;
   TyKind nx = block_next_value_ty(c, body);
-  return nx != TY_UNKNOWN && nx != acc && !(ty_is_array(nx) && ty_is_array(acc)) && !(ty_is_hash(nx) && ty_is_hash(acc));
+  if (nx == TY_UNKNOWN || nx == acc) return 0;
+  if (ty_is_array(nx) && ty_is_array(acc)) return acc != TY_POLY_ARRAY;
+  return 1;
 }
 
 /* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
@@ -6145,6 +6148,9 @@ int fold_container_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, Ty
    seed is, so that Array is another kind too. */
 int fold_elem_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, TyKind elem) {
   if (!ty_is_array(elem) && !ty_is_hash(elem)) return 0;
+  /* (and so is one a `next` answers) */
+  { TyKind nx = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? block_next_value_ty(c, nt_ref(c->nt, blk, "body")) : TY_UNKNOWN;
+    if (nx != TY_UNKNOWN && nx != elem && nx != TY_NIL) { tt = nx; tail = tail < 0 ? blk : tail; } }
   if (tail < 0 || blk < 0 || tt != TY_POLY_ARRAY || elem == TY_POLY_ARRAY) return fold_container_tail_other_kind(c, blk, tail, tt, elem);
   const char *pn = block_param_name(c, blk, 0);
   Scope *s = pn ? comp_scope_of(c, blk) : NULL;
