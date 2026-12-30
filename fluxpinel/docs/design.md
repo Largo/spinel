@@ -2066,7 +2066,10 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   singleton class. An entry of a singleton class reads the singleton
   method table of its class (`fx_entry_table`). The lookup of a class
   method (`fx_find_smethod`) goes along the entries up to the last
-  singleton class. A builtin method of Class or Module comes next, then
+  singleton class. Most classes are never asked for their singleton
+  class, and a lookup does not make it: `fx_class_walk` reads the
+  singleton method table of the class itself, then goes on to the
+  superclass. A builtin method of Class or Module comes next, then
   a method that the program gives to Class, Module or Object. A `super`
   in a class method goes along all the entries, and stops at Class or
   Module when the builtin class has the method.
@@ -2144,7 +2147,9 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   is marked once the object is (`FxWeak`, `sp_gc_weak_hook`). A value of
   the class, a Method and a stored backtrace keep the object. C code that
   names such a class for longer than a call calls `fx_singleton_pin`, or
-  `fx_singleton_mark_owner` from its scan function. The ivars of an
+  `fx_singleton_mark_owner` from its scan function. The singleton class of
+  such a class pins it, so a lookup of a class method makes none
+  (`fx_class_walk`): a server extends objects at each request. The ivars of an
   exception are in the same table. The runtime does not see the singleton class:
   `p obj` prints as the class does. The singleton class of a class M
   (`M.singleton_class`, `fx_meta_of`) is a marker class: a definition

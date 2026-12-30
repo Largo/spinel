@@ -232,9 +232,9 @@ typedef struct {
 
 /* A class or a module. A builtin class (Integer, Object, ...) gets one
    too, on first use, so that a program can reopen it and so that constant
-   lookup and is_a? see one hierarchy. A large program has tens of thousands,
-   and half of them are singleton classes of classes, so a field that few
-   classes need goes to FxClassMore. */
+   lookup and is_a? see one hierarchy. A large program has about ten thousand
+   of them, with the singleton classes, so a field that few classes need goes
+   to FxClassMore. */
 typedef struct FxClass {
   int cls_id;                       /* the runtime id: builtin < 0, Fluxpinel >= FX_CLS_BASE */
   int inst_id;                      /* the id that an instance carries: cls_id for a Fluxpinel
@@ -1166,8 +1166,6 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
                            sp_RbVal *out);
 static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_ostruct_responds(sp_RbVal r, const char *name);
-
-static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
 
 /* time.c */
 static void fx_time_zones_mark(void);

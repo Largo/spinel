@@ -674,10 +674,11 @@ static SP_NOINLINE const pm_def_node_t *fx_def_parse(FxDef *r) {
 }
 
 /* ---- the code of a file that ran ----
-   The top level of a required file or of an eval and its class bodies run once. What can run
-   again is a def and a block that a Proc has (FX_BLOCK_KEPT); the rest of the
-   tree goes when the file has run. The nodes with a list of local variables
-   stay, as a frame that a Proc or a Binding keeps names it. */
+   The top level of a required file or of an eval and its class bodies run
+   once. What can run again is a def and a block that a Proc has
+   (FX_BLOCK_KEPT); the rest of the tree goes when the file has run. The nodes
+   with a list of local variables stay, as a frame that a Proc or a Binding
+   keeps names it. */
 
 typedef struct {
   uint32_t first;      /* the first chunk of the side table that has only nodes of this file */
