@@ -684,7 +684,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = sp_box_poly_array(fx_seq_array(r));
     if (!FX_IS("to_a") && !FX_IS("entries")) {
       SP_GC_ROOT_RBVAL(*out);
-      *out = fx_send(*out, name, 0, NULL);
+      *out = fx_send_members(*out, name, 0, NULL, NULL);
     }
     return 1;
   }
