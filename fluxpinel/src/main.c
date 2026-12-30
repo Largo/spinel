@@ -76,6 +76,7 @@
 #include "marshal.c"
 #include "yaml.c"
 #include "fiber.c"
+#include "tree.c"
 #include "load.c"
 #include "prelude.c"
 #include "ffi.c"

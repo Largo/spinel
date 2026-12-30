@@ -9,7 +9,7 @@
    texts that were used last stay in place, so a program with a few small files packs nothing.
 
    Nothing else may point into a text: the names of the constant pool and the strings of the nodes get bytes of
-   their own after each parse (fx_names_keep, fx_strings_keep). A build with -DFX_TEXT_GUARD packs each text after
+   their own after each parse (fx_names_keep, and fx_part_string of tree.c). A build with -DFX_TEXT_GUARD packs each text after
    its parse and takes the access to its pages away, so a read with no fx_text_need before it crashes. */
 
 #include "fluxpinel.h"
@@ -342,7 +342,7 @@ static void fx_text_used(FxText *t) {
 
 /* The code of the text ran, or it has none that a second parse could ask for: it can go from its place. */
 static void fx_text_ran(FxText *t) {
-  if (t->fixed || t->ran || t->len >= UINT32_MAX / 2) return;
+  if (t->fixed || t->ran || t == fx_texts.shared || t->len >= UINT32_MAX / 2) return;
   t->ran = 1;
   fx_text_used(t);
 }
@@ -368,7 +368,7 @@ static int fx_place_cmp(const void *a, const void *b) {
   return p->from < q->from ? -1 : p->from > q->from;
 }
 static void fx_text_keep(FxSource *s, FxPlace *v, size_t n) {
-  if (s->text->fixed) return;
+  if (s->text->fixed || s->start != s->text->start || s->end + 1 != s->text->start + s->text->len) return;
   fx_text_need(s);
   if (n) qsort(v, n, sizeof *v, fx_place_cmp);
   uint8_t *at = s->text->start, *end = at + s->text->len;
@@ -452,54 +452,26 @@ static pm_constant_pool_bucket_t *fx_name_slot(uint32_t id, const pm_constant_t 
 }
 
 /* The names that a parse of the bytes [from, to) added to the pool, those after the first before ones, get bytes of
-   their own. prism frees a name that it had to build when a later text has the same name, and points into that text
-   instead: so such a name gets them too, as one that is not to be freed. */
+   their own: some have theirs in the text, and those that prism had to build (`@x` of attr, a name with an escape)
+   have them in the memory of the parse (tree.c). prism takes the names of this pool from then on as ones that are
+   not to be freed. */
 static void fx_names_keep(uint32_t before, const uint8_t *from, const uint8_t *to) {
   for (uint32_t i = before; i < L.pool.size; i++) {
     pm_constant_t *c = &L.pool.constants[i];
-    const uint8_t *was = c->start;
-    if (was >= from && was <= to) {
-      c->start = fx_bytes_keep(was, c->length);
-      continue;
+    if (c->start < from || c->start > to) {
+      pm_constant_pool_bucket_t *b = fx_name_slot(i + 1, c);
+      if (!b || b->type != PM_CONSTANT_POOL_BUCKET_OWNED) continue;
+      b->type = PM_CONSTANT_POOL_BUCKET_CONSTANT;
     }
-    pm_constant_pool_bucket_t *b = fx_name_slot(i + 1, c);
-    if (!b || b->type != PM_CONSTANT_POOL_BUCKET_OWNED) continue;
-    c->start = fx_bytes_keep(was, c->length);
-    b->type = PM_CONSTANT_POOL_BUCKET_CONSTANT;
-    free((void *)(uintptr_t)was);
+    c->start = fx_bytes_keep(c->start, c->length);
   }
 }
 
-/* The text of a String, a Symbol or a Regexp node. With stays, the node is never freed. */
-static void fx_string_keep(const pm_node_t *n, int stays) {
-  pm_string_t *s;
-  switch (PM_NODE_TYPE(n)) {
-    case PM_STRING_NODE: s = &((pm_string_node_t *)n)->unescaped; break;
-    case PM_SYMBOL_NODE: s = &((pm_symbol_node_t *)n)->unescaped; break;
-    case PM_X_STRING_NODE: s = &((pm_x_string_node_t *)n)->unescaped; break;
-    case PM_REGULAR_EXPRESSION_NODE: s = &((pm_regular_expression_node_t *)n)->unescaped; break;
-    case PM_MATCH_LAST_LINE_NODE: s = &((pm_match_last_line_node_t *)n)->unescaped; break;
-    default: return;
-  }
-  if (s->type != PM_STRING_SHARED) return;
-  if (!stays && s->length) {
-    uint8_t *own = malloc(s->length);
-    if (!own) sp_oom_die();
-    memcpy(own, s->source, s->length);
-    s->source = own;
-    s->type = PM_STRING_OWNED;
-    return;
-  }
-  /* most of these texts are names too */
-  const pm_constant_id_t id = s->length && s->length <= 40 ? pm_constant_pool_find(&L.pool, s->source, s->length) : 0;
-  s->source = id ? pm_constant_pool_id_to_constant(&L.pool, id)->start : fx_bytes_keep(s->source, s->length);
-  s->type = PM_STRING_CONSTANT;
+/* The name with these bytes, or NULL. Many short texts are names too. */
+static const uint8_t *fx_name_bytes(const uint8_t *p, size_t n) {
+  const pm_constant_id_t id = n && n <= 40 ? pm_constant_pool_find(&L.pool, p, n) : 0;
+  return id ? pm_constant_pool_id_to_constant(&L.pool, id)->start : NULL;
 }
-static bool fx_strings_keep_visit(const pm_node_t *n, void *data) {
-  fx_string_keep(n, 1);
-  return data == NULL;
-}
-static void fx_strings_keep(const pm_node_t *n) { pm_visit_node(n, fx_strings_keep_visit, NULL); }
 
 /* ---- the lines of a source ----
    prism has the start of each line in a word. Here a line is its length, in a byte, or in more for a longer line:
@@ -619,11 +591,10 @@ static int fx_line_at(const uint8_t *at) {
   const FxSource *s = fx_source_at(at);
   return s->start_line + fx_line_count(s, (size_t)(at - s->start));
 }
-static int fx_line(const pm_node_t *n) {
-  const uint8_t *at = n->location.start;
-  if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
-    const pm_call_node_t *c = (const pm_call_node_t *)n;
-    if (c->message_loc.start) at = c->message_loc.start;
-  }
-  return fx_line_at(at);
+/* The place whose line is that of n: the name of a call. */
+static const uint8_t *fx_line_place(const pm_node_t *n) {
+  if (PM_NODE_TYPE_P(n, PM_CALL_NODE) && ((const pm_call_node_t *)n)->message_loc.start)
+    return ((const pm_call_node_t *)n)->message_loc.start;
+  return n->location.start;
 }
+static int fx_line(const pm_node_t *n) { return fx_line_at(fx_line_place(n)); }

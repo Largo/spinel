@@ -600,11 +600,9 @@ typedef struct FxSource {
   struct FxSource *before;   /* the source ahead of it in the first of its pages (fx_source_at) */
   const pm_encoding_t *encoding;
   pm_node_t *root;
-  uint32_t first_id;         /* the node ids of its parse: after first_id, up to last_id */
-  uint32_t last_id;
+  struct FxTree *tree;       /* what of the tree goes when a require ran the file (fx_ran_drop), else NULL */
   int32_t start_line;
   int8_t frozen_literals;    /* PM_OPTIONS_FROZEN_STRING_LITERAL_*: the option, or the comment of the file */
-  uint8_t warned;            /* the parse gave a warning */
   uint8_t cut;               /* the bytes of the code that cannot run again are zero (fx_text_keep) */
   uint8_t kept;              /* something holds a node outside the defs and the blocks that Procs carry:
                                 the tree stays (fx_ran_drop) */
@@ -633,19 +631,33 @@ typedef struct FxSource {
 /* A piece of a source, [from, to) */
 typedef struct { const uint8_t *from, *to; } FxPlace;
 
-/* The record of a prism node in the side table (docs/side-table.md). A
-   node kind that keeps fields adds its struct to the union. Only the case
-   of the walker for that kind reads or writes the field, so the case
-   makes sure of the kind. */
-/* The record of a call node: the shape of its arguments, and the method
-   that the last call on an object of the program found. */
 /* The operators that the walker computes for two numbers itself (fx_num_op),
    and Array#[]. FX_OP_OTHER is any other name. */
 #define FX_LEAN_ARGS 3
 enum { FX_OP_NONE, FX_OP_ADD, FX_OP_SUB, FX_OP_MUL, FX_OP_DIV, FX_OP_MOD, FX_OP_LT, FX_OP_LE, FX_OP_GT, FX_OP_GE,
        FX_OP_EQ, FX_OP_NE, FX_OP_AND, FX_OP_OR, FX_OP_XOR, FX_OP_SHL, FX_OP_SHR, FX_OP_AREF, FX_OP_OTHER };
 
+/* The record of a prism node (docs/side-table.md). A node kind that keeps
+   fields adds them to the union. Only the case of the walker for that kind
+   reads or writes the field, so the case makes sure of the kind.
+
+   The record lies over the start of the node: its last 8 bytes are the kind
+   and the flags of the node, which a record leaves alone, and node_id, which
+   only prism needs. The 16 bytes before the node are there for a kind whose
+   record needs them (fx_side_room): the copy of a tree makes the room
+   (tree.c), so a node that has a record is one of such a copy. */
+
+/* The record of a call node: the shape of its arguments, and the method
+   that the last call on an object of the program found. */
 typedef struct {
+  union {
+    FxMethod *m;        /* the method of cls_id, or NULL */
+    uint64_t m_room;    /* (a pointer of 32 bits has the same room) */
+  };
+  int cls_id;           /* the class id of the last object of the program that
+                           the call took as its receiver or self */
+  unsigned gen;         /* fx_lookup_gen of the lookup; 0 never hits */
+  uint32_t node;        /* the kind and the flags of the node */
   uint8_t ready : 1;    /* the bits after it are set, but on_class */
   uint8_t dyn : 1;      /* fx_args_dynamic of the arguments */
   uint8_t fwd : 1;      /* fx_has_forwarding of the arguments */
@@ -658,54 +670,79 @@ typedef struct {
   uint8_t on_class : 1; /* cls_id is the class that is the receiver itself, and
                            m its singleton method (fx_call_on_class) */
   uint8_t read : 1;     /* a lean call with a receiver and no argument (fx_call_read) */
-  uint8_t op;       /* the operator of a lean call with a receiver and one
-                       argument (FX_OP_*), or 0 */
-  int cls_id;       /* the class id of the last object of the program that
-                       the call took as its receiver or self */
-  int no_using;     /* L.nusing when no refinement was active at the call:
-                       the call skips the refinements while L.nusing is
-                       the same; 0 never hits */
-  unsigned gen;     /* fx_lookup_gen of the lookup; 0 never hits */
-  FxMethod *m;      /* the method of cls_id, or NULL */
+  uint8_t op;           /* the operator of a lean call with a receiver and one
+                           argument (FX_OP_*), or 0 */
+  uint16_t no_using;    /* L.nusing when no refinement was active at the call:
+                           the call skips the refinements while L.nusing is
+                           the same; 0 never hits */
 } FxCallCache;
 
-typedef struct {
-  union {
-    struct {
+typedef union {
+  FxCallCache call;     /* a call node */
+  struct {
+    uint64_t call_room; /* only a call has these 8 bytes before the node */
+    union {             /* and these 8 */
       FxIvarCache ivar; /* a node of @x: read, write, op-write, target */
-      uint8_t ivar_op;  /* the operator of an op-write (fx_op_of) */
+      struct mrb_regexp_pattern *re;   /* a Regexp literal: its pattern (fx_re_literal); NULL for none yet */
+      sp_String *lit;   /* a String literal: its frozen String, that fx_lits keeps; NULL for none yet */
+      uint8_t local_op; /* the operator of an operator write of a local variable (fx_op_of) */
+      uint64_t room;
     };
-    FxCallCache call;   /* a call node */
-    uint8_t mw;         /* a node of a multiple assignment or of a nested target
-                           (fx_mw_split) */
-    struct mrb_regexp_pattern *re;   /* a Regexp literal: its pattern (fx_re_literal); NULL for none yet */
-    struct {
+    uint32_t node;      /* the kind and the flags of the node */
+    union {             /* the node_id of prism */
       uint32_t local;   /* a read, a write or an operator write of a local
                            variable, or a required parameter: the index of
                            its slot plus 1 (fx_local_c); 0 for none yet */
-      uint8_t local_op; /* the operator of an operator write (fx_op_of) */
-    };
-    uint8_t index_op;   /* the operator of x[i] op= v (fx_op_of) */
-    uint8_t block;      /* a block node: 1 for one that fx_yield_plain takes,
+      uint32_t symbol;  /* a Symbol of the source: its sp_sym plus 1; 0 for not known yet */
+      uint8_t mw;       /* a node of a multiple assignment or of a nested target
+                           (fx_mw_split) */
+      uint8_t ivar_op;  /* the operator of an op-write of @x (fx_op_of) */
+      uint8_t index_op; /* the operator of x[i] op= v (fx_op_of) */
+      struct {
+        uint8_t block;  /* a block node: 1 for one that fx_yield_plain takes,
                            2 for any other; 0 for not known yet */
-    struct {
-      struct FxCode *code;   /* a loop, or the statements of a method or a block: the bytecode (bc.c) */
-      uint8_t no, runs;      /* no: it has none and gets none */
-    } bc;
-    struct {
-      sp_sym id;        /* a Symbol of the source, once known is set */
-      uint8_t known;
-    } symbol;
-    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
+        uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
+      };
+    };
   };
+  struct {              /* a loop, or the statements of a method or a block */
+    uint64_t call_room;
+    union {
+      struct FxCode *code;   /* the bytecode (bc.c) */
+      uint64_t room;
+    };
+    uint32_t node;
+    uint8_t no, runs;   /* no: it has none and gets none */
+  } bc;
 } FxSide;
 
-/* The side table is a list of chunks of FX_SIDE_CHUNK records, so that a
-   record never moves when the table grows. A chunk is made at the first use of
-   one of its records: most methods of a large program never run, and their
-   nodes take no memory here. */
-#define FX_SIDE_BITS 5
-#define FX_SIDE_CHUNK ((uint32_t)1 << FX_SIDE_BITS)
+/* Where the node is in its record: 16 bytes for a call, 8 for another kind
+   with a field before the node, and none for a kind whose fields all have
+   their place in node_id. */
+#define FX_SIDE_NODE offsetof(FxSide, node)
+_Static_assert(FX_SIDE_NODE == 16 && offsetof(FxCallCache, node) == 16 && offsetof(FxSide, bc.node) == 16 &&
+               sizeof(FxSide) == 24 && offsetof(FxSide, local) == 20 && offsetof(FxSide, bc.no) == 20 &&
+               offsetof(pm_node_t, type) == 0 && offsetof(pm_node_t, flags) == 2 && offsetof(pm_node_t, node_id) == 4 &&
+               offsetof(pm_node_t, location) == 8, "the record of a node lies over the start of the node");
+
+/* The bytes of the record of a node kind before the node; -1 for a kind that
+   has no record. */
+static inline int fx_side_room(enum pm_node_type kind) {
+  switch (kind) {
+    case PM_CALL_NODE: return 16;
+    case PM_INSTANCE_VARIABLE_READ_NODE: case PM_INSTANCE_VARIABLE_WRITE_NODE: case PM_INSTANCE_VARIABLE_TARGET_NODE:
+    case PM_INSTANCE_VARIABLE_OR_WRITE_NODE: case PM_INSTANCE_VARIABLE_AND_WRITE_NODE:
+    case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE:
+    case PM_REGULAR_EXPRESSION_NODE: case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+    case PM_MATCH_LAST_LINE_NODE: case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
+    case PM_STRING_NODE: case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
+    case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: return 8;
+    case PM_LOCAL_VARIABLE_READ_NODE: case PM_LOCAL_VARIABLE_WRITE_NODE: case PM_REQUIRED_PARAMETER_NODE:
+    case PM_SYMBOL_NODE: case PM_MULTI_WRITE_NODE: case PM_MULTI_TARGET_NODE: case PM_INDEX_OPERATOR_WRITE_NODE:
+    case PM_BLOCK_NODE: case PM_LAMBDA_NODE: case PM_POST_EXECUTION_NODE: return 0;
+    default: return -1;
+  }
+}
 
 typedef struct {
   const char *path;
@@ -715,11 +752,7 @@ typedef struct {
                                 constant id indexes this one pool */
   FxSource **sources;      /* the parsed files; sources[0] is the main one */
   int nsources, sources_cap;
-  uint32_t node_ids;     /* the last node id of all parses: each parse
-                            continues the count of the one before */
-  FxSide **side;         /* the side table: chunk i holds the records of the
-                            node ids from i << FX_SIDE_BITS, or is NULL */
-  uint32_t side_chunks;  /* the length of side */
+  uint32_t node_ids;     /* the last number of a read of a constant (fx_const_seen, walk.c) */
   FxClass **classes;   /* Fluxpinel classes; classes[i] has cls_id FX_CLS_BASE + i */
   int nclasses, classes_cap;
   FxClass **builtins;  /* builtin classes made so far */
@@ -831,16 +864,17 @@ static void fx_park_restore(const FxPark *p) {
   L.vcall = p->vcall;
 }
 
-static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
-static FxSide *fx_side_chunk(uint32_t i);
-
-/* The record of the node n in the side table. */
+/* The record of the node n. A build with -DFX_SIDE_CHECK stops at a node of a
+   kind that has none: its record would be bytes of the node before it. */
 static inline FxSide *fx_side(const pm_node_t *n) {
-  uint32_t id = n->node_id;
-  if (__builtin_expect(id == 0 || id > L.node_ids, 0)) fx_side_broken(id);
-  FxSide *chunk = L.side[id >> FX_SIDE_BITS];
-  if (__builtin_expect(!chunk, 0)) chunk = fx_side_chunk(id >> FX_SIDE_BITS);
-  return &chunk[id & (FX_SIDE_CHUNK - 1)];
+#ifdef FX_SIDE_CHECK
+  if (fx_side_room(PM_NODE_TYPE(n)) < 0) {
+    fprintf(stderr, "fluxpinel: internal error: no record for a %s\n", pm_node_type_to_str(PM_NODE_TYPE(n)));
+    fflush(stdout);
+    _exit(2);
+  }
+#endif
+  return (FxSide *)(void *)((char *)(uintptr_t)n - FX_SIDE_NODE);
 }
 
 /* The names that the fast calls answer, as Symbols (fx_ops_init, builtin.c) */
@@ -908,16 +942,28 @@ static int fx_line_at(const uint8_t *at);
 static void fx_text_need(const FxSource *s);
 
 /* The body of a def, or NULL. A required file keeps the bodies of its larger
-   defs as source text only (fx_defs_drop, load.c), and the first use of one
-   parses it. Read the body here, and not from the node. */
-#define FX_DEF_DROPPED ((pm_node_flags_t)0x4000)   /* prism has no flag of a def node */
+   defs as source text only (fx_def_drops, load.c), and the first use of one
+   parses it. A def that no call uses for some time goes back to its text
+   (fx_bodies_rest, tree.c). Read the body here, and not from the node.
+   prism has no flag of a def node. */
+#define FX_DEF_DROPPED ((pm_node_flags_t)0x4000)
+#define FX_DEF_RESTS ((pm_node_flags_t)0x2000)   /* no call used the body since the last full collection */
+#define FX_DEF_AGAIN ((pm_node_flags_t)0x1000)   /* the body went once: the next one stays */
 static const pm_node_t *fx_def_body_parse(const pm_def_node_t *d);
 static inline const pm_node_t *fx_def_body(const pm_def_node_t *d) {
-  if (__builtin_expect(d->base.flags & FX_DEF_DROPPED, 0)) return fx_def_body_parse(d);
+  if (__builtin_expect(d->base.flags & (FX_DEF_DROPPED | FX_DEF_RESTS), 0)) return fx_def_body_parse(d);
   return d->body;
 }
 /* A block or lambda node that a Proc has: it can run after the call that it was written for (fx_ran_drop) */
 #define FX_BLOCK_KEPT ((pm_node_flags_t)0x2000)
+/* The names of the locals of a frame are a list in the node of its code. A
+   frame on the heap holds it for longer than the code runs (fx_frame_heap),
+   so the node has to stay. The capacity of the list tells it: a list in the
+   copy of a tree has the capacity that it needs. */
+static inline void fx_names_hold(const pm_constant_id_list_t *l) {
+  if (l->capacity == l->size) ((pm_constant_id_list_t *)l)->capacity = l->size + 1;
+}
+static inline int fx_names_held(const pm_constant_id_list_t *l) { return l->capacity != l->size; }
 static int fx_library_class(const FxClass *k);        /* load.c */
 static int fx_library_code(const pm_node_t *n);
 static int fx_library_source(const FxSource *s);   /* the same of a file */

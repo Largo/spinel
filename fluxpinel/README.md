@@ -657,8 +657,8 @@ prints. `RbConfig.ruby` is the real path of the running binary, so a
 program that starts `RbConfig.ruby` to run Ruby runs Fluxpinel; the
 directories of `RbConfig::CONFIG` stay the conventional ones of spinel.
 
-The walker keeps a side table next to the nodes of prism, for the caches
-of each call and each instance variable. See
+The walker runs a copy of the tree of prism that has a record with a node,
+for the caches of each call and each instance variable. See
 [docs/side-table.md](docs/side-table.md).
 
 ## The name
