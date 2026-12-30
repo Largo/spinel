@@ -7663,6 +7663,11 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     hoist_loop_recv_as(c, rt, &rb, b, indent, !hcv_node_stable(c, body, block, recv));
     if (a0_typed) hoist_loop_recv_as(c, a0t, &ob, b, indent, !hcv_node_stable(c, body, block, zargv[0]));
   }
+  /* (a typed Array's NULL is nil, `a.zip(a[9..]) { }`, which has no :each) */
+  if (a0_typed && ob.p && repr_of(c, zargv[0]).may_nil) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (SP_UNLIKELY(!%s)) sp_raise_cls(\"TypeError\", \"wrong argument type NilClass (must respond to :each)\");\n", ob.p);
+  }
   int tzn = 0;
   if (arg_poly) {
     int tz = ++g_tmp;

@@ -301,7 +301,7 @@ const char *an_regex_lit_src(Compiler *c, int nid);
    fact's pointer Array marks (analyze_nil.c) share */
 int slice_read_call(Compiler *c, int call);
 int mutated_array(Compiler *c, int recv);
-int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to, int *elems);
+int array_mutation_stores(Compiler *c, int call, int *from, int *to, int *elems);
 int strbuf_elem_first_iterator(const char *n);
 int elem_block_params(Compiler *c, int call, int *recv_out);
 int nullable_elem_ivar_in(const Compiler *c, int cid, const char *nm, ClassInfo **out);
@@ -466,7 +466,7 @@ int yield_value_diverges(Compiler *c, int mi);
    recursive call's block can end in that very yield (`r(n - 1) { yield }`):
    asked again on the way, it adds no answer of its own. yield_ask_enter
    answers 0 there; after a 1, yield_ask_leave ends the question. */
-typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_BOXED, YA_WIDEN } YieldAskKind;
+typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_WIDEN } YieldAskKind;
 typedef struct YieldAsk { int mi; YieldAskKind kind; const struct YieldAsk *up; } YieldAsk;
 int yield_ask_enter(YieldAsk *a, int mi, YieldAskKind kind);
 void yield_ask_leave(const YieldAsk *a);
@@ -1252,6 +1252,7 @@ int an_class_includes_enumerable(Compiler *c, int ci);
 int an_enum_reaches(Compiler *c, int ci);   /* analyze.c: ...through a superclass or a mixin too; -1 where it may */
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
+int desugar_enumerable_via_to_a_settled(Compiler *c);
 int desugar_public_method(Compiler *c);
 int desugar_lister_flag_arg(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
@@ -2516,6 +2517,26 @@ void widen_ivars_read_into_poly(Compiler *c);
 void widen_ivars_from_pushed_params(Compiler *c);
 const char *bw_enum_copy_of(Compiler *c, int mi);
 void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok);
+int bw_copy_answered_recv(Compiler *c, int v);
+int bw_recv_user_only(Compiler *c, int cl);
+/* Where the program's Integer and Float Arrays go (elem_flow_build): the
+   slots of the locals and the ivars (an ivar's name is one slot),
+   elem_flow_local and elem_flow_ivar */
+typedef struct { int dst, src; } ElemFlowEdge;
+typedef struct {
+  int n, nl;
+  char *lost;             /* [slot] its Array may be in a place no edge follows, or come from one */
+  ElemFlowEdge *e;        /* a binding of slot src's Array to slot dst */
+  int ne;
+  ElemFlowEdge *val;      /* the value of node src bound to slot dst */
+  int nval;
+  int *out, nout;         /* the values (nodes) that go to a place no edge follows */
+  int *loff, *ioff, *gid;
+} ElemFlow;
+void elem_flow_build(Compiler *c, ElemFlow *f);
+void elem_flow_free(ElemFlow *f);
+int elem_flow_local(const ElemFlow *f, int scope, int k);
+int elem_flow_ivar(const ElemFlow *f, int cls, int iv);
 int widen_bound_from_general_slots(Compiler *c);
 int narrow_int_table_ivars(Compiler *c, int in_round);
 int narrow_locals_from_arrays(Compiler *c);

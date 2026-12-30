@@ -1,0 +1,238 @@
+[9, 821, nil]
+int replace: [1, 2, 3] 3
+int_nil replace: [1, nil, 3] 3
+float replace: [1.5, 2.5, 3.5] 3
+str replace: ["a", "b", "c"] 3
+sym replace: [:a, :b, :c] 3
+mixed replace: [1, "a", nil, :s, 2.5] 5
+obj replace: [#<Item 1>, #<Item 2>] 2
+nested replace: [[1, 2], [3]] 2
+empty replace: [] 0
+int value: [1, 2, 3] true
+3
+int_nil value: [1, nil, 3] true
+3
+float value: [1.5, 2.5, 3.5] true
+3
+str value: ["a", "b", "c"] true
+3
+sym value: [:a, :b, :c] true
+3
+mixed value: [1, "a", nil, :s, 2.5] true
+5
+obj value: [#<Item 1>, #<Item 2>] true
+2
+nested value: [[1, 2], [3]] true
+2
+empty value: [] true
+0
+int shifted: [2, 3] 2
+int pushed: [2, 3, 2] 3
+int then push: [2, 3, 2, 2] 4
+int unshifted: [2, 2, 3, 2, 2] 5
+int_nil shifted: [nil, 3] 2
+int_nil pushed: [nil, 3, nil] 3
+int_nil then push: [nil, 3, nil, nil] 4
+int_nil unshifted: [nil, nil, 3, nil, nil] 5
+float shifted: [2.5, 3.5] 2
+float pushed: [2.5, 3.5, 2.5] 3
+float then push: [2.5, 3.5, 2.5, 2.5] 4
+float unshifted: [2.5, 2.5, 3.5, 2.5, 2.5] 5
+str shifted: ["b", "c"] 2
+str pushed: ["b", "c", "b"] 3
+str then push: ["b", "c", "b", "b"] 4
+str unshifted: ["b", "b", "c", "b", "b"] 5
+sym shifted: [:b, :c] 2
+sym pushed: [:b, :c, :b] 3
+sym then push: [:b, :c, :b, :b] 4
+sym unshifted: [:b, :b, :c, :b, :b] 5
+mixed shifted: ["a", nil, :s, 2.5] 4
+mixed pushed: ["a", nil, :s, 2.5, "a"] 5
+mixed then push: ["a", nil, :s, 2.5, "a", "a"] 6
+mixed unshifted: ["a", "a", nil, :s, 2.5, "a", "a"] 7
+obj shifted: [#<Item 2>] 1
+obj pushed: [#<Item 2>, #<Item 2>] 2
+obj then push: [#<Item 2>, #<Item 2>, #<Item 2>] 3
+obj unshifted: [#<Item 2>, #<Item 2>, #<Item 2>, #<Item 2>] 4
+nested shifted: [[3]] 1
+nested pushed: [[3], [3]] 2
+nested then push: [[3], [3], [3]] 3
+nested unshifted: [[3], [3], [3], [3]] 4
+int ivar: [1, 2, 3] 3
+int ivar push: [1, 2, 3, nil] 4
+int attr: [1, 2, 3] 3
+int attr set: [1, 2, 3] 3
+int_nil ivar: [1, nil, 3] 3
+int_nil ivar push: [1, nil, 3, nil] 4
+int_nil attr: [1, nil, 3] 3
+int_nil attr set: [1, nil, 3] 3
+float ivar: [1.5, 2.5, 3.5] 3
+float ivar push: [1.5, 2.5, 3.5, nil] 4
+float attr: [1.5, 2.5, 3.5] 3
+float attr set: [1.5, 2.5, 3.5] 3
+str ivar: ["a", "b", "c"] 3
+str ivar push: ["a", "b", "c", nil] 4
+str attr: ["a", "b", "c"] 3
+str attr set: ["a", "b", "c"] 3
+sym ivar: [:a, :b, :c] 3
+sym ivar push: [:a, :b, :c, nil] 4
+sym attr: [:a, :b, :c] 3
+sym attr set: [:a, :b, :c] 3
+mixed ivar: [1, "a", nil, :s, 2.5] 5
+mixed ivar push: [1, "a", nil, :s, 2.5, nil] 6
+mixed attr: [1, "a", nil, :s, 2.5] 5
+mixed attr set: [1, "a", nil, :s, 2.5] 5
+obj ivar: [#<Item 1>, #<Item 2>] 2
+obj ivar push: [#<Item 1>, #<Item 2>, nil] 3
+obj attr: [#<Item 1>, #<Item 2>] 2
+obj attr set: [#<Item 1>, #<Item 2>] 2
+nested ivar: [[1, 2], [3]] 2
+nested ivar push: [[1, 2], [3], nil] 3
+nested attr: [[1, 2], [3]] 2
+nested attr set: [[1, 2], [3]] 2
+empty ivar: [] 0
+empty ivar push: [nil] 1
+empty attr: [] 0
+empty attr set: [] 0
+global: [1, "a", nil, :s, 2.5] 5
+[1, "a", nil, :s, 2.5, :more]
+capture: [1, nil, 3] 3
+capture in block: [1, nil, 3, "x"] 4
+[1, 2, 3]
+[1, nil, 3]
+[1.5, 2.5]
+["a", "b"]
+[:a, :b]
+[1, "a", nil]
+[#<Item 1>, #<Item 2>]
+[1, 2]
+frozen int: can't modify frozen Array: [1, 2, 3]
+frozen int nil: can't modify frozen Array: [1, nil, 3]
+frozen float: can't modify frozen Array: [1.5, 2.5]
+frozen str: can't modify frozen Array: ["a", "b"]
+frozen sym: can't modify frozen Array: [:a, :b]
+frozen mixed: can't modify frozen Array: [1, "a", nil]
+frozen obj: can't modify frozen Array: [#<Item 1>]
+frozen boxed int: can't modify frozen Array: [1, 2, 3]
+frozen boxed int_nil: can't modify frozen Array: [1, nil, 3]
+frozen boxed float: can't modify frozen Array: [1.5, 2.5, 3.5]
+frozen boxed str: can't modify frozen Array: ["a", "b", "c"]
+frozen boxed sym: can't modify frozen Array: [:a, :b, :c]
+frozen boxed mixed: can't modify frozen Array: [1, "a", nil, :s, 2.5]
+frozen boxed obj: can't modify frozen Array: [#<Item 1>, #<Item 2>]
+frozen boxed nested: can't modify frozen Array: [[1, 2], [3]]
+frozen boxed empty: can't modify frozen Array: []
+can't modify frozen Array: [1, 2, 3]
+can't modify frozen Array: [1.5, 2.5]
+can't modify frozen Array: ["a", "b"]
+[1, 2, 3]
+[1.5, 2.5]
+["a", "b"]
+int concat: [1, 2, 3, 1, 2, 3] 6
+int push: [1, 2, 3, 1, 2, 3] 6
+int unshift: [1, 2, 3, 1, 2, 3] 6
+int insert: [1, 1, 2, 3, 2, 3] 6
+int splice: [1, 1, 2, 3, 2, 3] 6
+int fill: [1, 1, 1] 3
+[[1, 1], [2, 2], [3, 3]]
+9
+[]
+[1, 2, 3]
+[1, 2, 3]
+[1, 2, 3, 1, 2, 3]
+int_nil concat: [1, nil, 3, 1, nil, 3] 6
+int_nil push: [1, nil, 3, 1, nil, 3] 6
+int_nil unshift: [1, nil, 3, 1, nil, 3] 6
+int_nil insert: [1, 1, nil, 3, nil, 3] 6
+int_nil splice: [1, 1, nil, 3, nil, 3] 6
+int_nil fill: [1, 1, 1] 3
+[[1, 1], [nil, nil], [3, 3]]
+9
+[]
+[1, nil, 3]
+[1, nil, 3]
+[1, nil, 3, 1, nil, 3]
+float concat: [1.5, 2.5, 3.5, 1.5, 2.5, 3.5] 6
+float push: [1.5, 2.5, 3.5, 1.5, 2.5, 3.5] 6
+float unshift: [1.5, 2.5, 3.5, 1.5, 2.5, 3.5] 6
+float insert: [1.5, 1.5, 2.5, 3.5, 2.5, 3.5] 6
+float splice: [1.5, 1.5, 2.5, 3.5, 2.5, 3.5] 6
+float fill: [1.5, 1.5, 1.5] 3
+[[1.5, 1.5], [2.5, 2.5], [3.5, 3.5]]
+9
+[]
+[1.5, 2.5, 3.5]
+[1.5, 2.5, 3.5]
+[1.5, 2.5, 3.5, 1.5, 2.5, 3.5]
+str concat: ["a", "b", "c", "a", "b", "c"] 6
+str push: ["a", "b", "c", "a", "b", "c"] 6
+str unshift: ["a", "b", "c", "a", "b", "c"] 6
+str insert: ["a", "a", "b", "c", "b", "c"] 6
+str splice: ["a", "a", "b", "c", "b", "c"] 6
+str fill: ["a", "a", "a"] 3
+[["a", "a"], ["b", "b"], ["c", "c"]]
+9
+[]
+["a", "b", "c"]
+["a", "b", "c"]
+["a", "b", "c", "a", "b", "c"]
+sym concat: [:a, :b, :c, :a, :b, :c] 6
+sym push: [:a, :b, :c, :a, :b, :c] 6
+sym unshift: [:a, :b, :c, :a, :b, :c] 6
+sym insert: [:a, :a, :b, :c, :b, :c] 6
+sym splice: [:a, :a, :b, :c, :b, :c] 6
+sym fill: [:a, :a, :a] 3
+[[:a, :a], [:b, :b], [:c, :c]]
+9
+[]
+[:a, :b, :c]
+[:a, :b, :c]
+[:a, :b, :c, :a, :b, :c]
+mixed concat: [1, "a", nil, :s, 2.5, 1, "a", nil, :s, 2.5] 10
+mixed push: [1, "a", nil, :s, 2.5, 1, "a", nil, :s, 2.5] 10
+mixed unshift: [1, "a", nil, :s, 2.5, 1, "a", nil, :s, 2.5] 10
+mixed insert: [1, 1, "a", nil, :s, 2.5, "a", nil, :s, 2.5] 10
+mixed splice: [1, 1, "a", nil, :s, 2.5, "a", nil, :s, 2.5] 10
+mixed fill: [1, 1, 1, 1, 1] 5
+[[1, 1], ["a", "a"], [nil, nil], [:s, :s], [2.5, 2.5]]
+25
+[]
+[1, "a", nil, :s, 2.5]
+[1, "a", nil, :s, 2.5]
+[1, "a", nil, :s, 2.5, 1, "a", nil, :s, 2.5]
+obj concat: [#<Item 1>, #<Item 2>, #<Item 1>, #<Item 2>] 4
+obj push: [#<Item 1>, #<Item 2>, #<Item 1>, #<Item 2>] 4
+obj unshift: [#<Item 1>, #<Item 2>, #<Item 1>, #<Item 2>] 4
+obj insert: [#<Item 1>, #<Item 1>, #<Item 2>, #<Item 2>] 4
+obj splice: [#<Item 1>, #<Item 1>, #<Item 2>, #<Item 2>] 4
+obj fill: [#<Item 1>, #<Item 1>] 2
+[[#<Item 1>, #<Item 1>], [#<Item 2>, #<Item 2>]]
+4
+[]
+[#<Item 1>, #<Item 2>]
+[#<Item 1>, #<Item 2>]
+[#<Item 1>, #<Item 2>, #<Item 1>, #<Item 2>]
+nested concat: [[1, 2], [3], [1, 2], [3]] 4
+nested push: [[1, 2], [3], [1, 2], [3]] 4
+nested unshift: [[1, 2], [3], [1, 2], [3]] 4
+nested insert: [[1, 2], [1, 2], [3], [3]] 4
+nested splice: [[1, 2], [1, 2], [3], [3]] 4
+nested fill: [[1, 2], [1, 2]] 2
+[[[1, 2], [1, 2]], [[3], [3]]]
+4
+[]
+[[1, 2], [3]]
+[[1, 2], [3]]
+[[1, 2], [3], [1, 2], [3]]
+empty concat: [] 0
+empty push: [] 0
+empty unshift: [] 0
+empty insert: [] 0
+empty splice: [nil] 1
+empty fill: [] 0
+[]
+0
+[]
+[]
+[]
+[]

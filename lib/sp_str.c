@@ -378,6 +378,19 @@ const sp_enc_ops *sp_enc_ops_p;
 void sp_str_search_check(const char *s, const char *sub) {
   if (sp_str_enc_tag(s) || sp_str_enc_tag(sub)) sp_str_check_compatible_named(s, sub);
 }
+/* sp_str_find_from there. The subject and the pattern stay the ones the
+   first search checked. */
+sp_int sp_str_find_from_named(const char *s, sp_int from, sp_int len, const char *pat, sp_int plen) {
+  if (from == 0) sp_str_search_check(s, pat);
+  unsigned tag = sp_str_is_binary(s) ? sp_str_enc_tag(s) : 0;
+  if (!tag || !plen || !sp_enc_ops_p->multibyte(tag)) {
+    const char *hit = sp_bytestr(s + from, (size_t)(len - from), pat, (size_t)plen);
+    return hit ? (sp_int)(hit - (s + from)) : (sp_int)-1;
+  }
+  for (sp_int at = from; len - at >= plen; at += (sp_int)sp_enc_ops_p->char_width(tag, s + at, (size_t)(len - at)))
+    if (memcmp(s + at, pat, (size_t)plen) == 0) return at - from;
+  return -1;
+}
 static inline void sp_str_search_enc(const char *s, const char *sub) {
   if (SP_UNLIKELY(sp_enc_ops_p != NULL)) sp_str_search_check(s, sub);
 }
@@ -407,6 +420,18 @@ void sp_str_enc_incompatible_modes(int a, int b) {
 /* ...a String and bytes whose encoding only their flag tells (an append) */
 void sp_str_enc_incompatible_recv(const char *recv, int other_bin) {
   sp_str_enc_incompatible_modes(sp_str_encoding_mode_of(recv), other_bin ? SP_STR_BINARY : SP_STR_UTF8);
+}
+/* sp_String_append_tail where Strings past the two encodings are about */
+void sp_String_append_tail_named(sp_String *s, const char *subj, const char *t, size_t tl) {
+  sp_String_append_bin(s, sp_str_substr(subj, (sp_int)(t - subj), (sp_int)tl));
+}
+/* sp_String_append_sub_tail's check: s holds the bytes before a sub's match
+   and the block's value, the tl bytes from t are what follows the match */
+void sp_str_sub_tail_ck(const sp_String *s, const char *subj, const char *t, size_t tl) {
+  int from = sp_str_encoding_mode_of(subj), to = sp_str_encoding_mode_of(s->data);
+  if (from == to || sp_str_ascii_only(s->data)) return;
+  for (size_t i = 0; i < tl; i++)
+    if ((unsigned char)t[i] >= 0x80) sp_str_enc_incompatible_modes(from, to);
 }
 /* The encoding `s << t` leaves s in where t is BINARY in a program that has
    Strings past the two encodings: what sp_String_append_enc decides, with

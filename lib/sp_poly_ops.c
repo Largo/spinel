@@ -592,6 +592,15 @@ sp_int sp_poly_cmp_slow(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
 }
 
 int sp_poly_user_cmp_slow(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) {
+  /* (true, false and nil: the <=> a reopening of their class gives comes ahead of Object's, under the class's
+     SP_PRIM_CID_*) */
+  if ((a.tag == SP_TAG_BOOL || a.tag == SP_TAG_NIL) && !strcmp(op, "<=>")) {
+    sp_RbVal pa = a;
+    pa.cls_id = a.tag == SP_TAG_NIL ? SP_PRIM_CID_NIL : a.v.b ? SP_PRIM_CID_TRUE : SP_PRIM_CID_FALSE;
+    sp_bool ph = FALSE;
+    sp_RbVal pr = sp_user_binop_hook(op, pa, b, &ph);
+    if (ph) { *out = pr; return 1; }
+  }
   if (!(a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_MATCHDATA || a.cls_id == SP_BUILTIN_RATIONAL || a.cls_id == SP_BUILTIN_COMPLEX ||
                                 a.cls_id == SP_BUILTIN_REGEX || a.cls_id == SP_BUILTIN_EXCEPTION)) && !sp_poly_is_user_obj(a) &&
       !sp_poly_is_user_obj(a = sp_poly_bsub_obj(a)) && !sp_poly_kernel_op_recv(a, op)) return 0;
