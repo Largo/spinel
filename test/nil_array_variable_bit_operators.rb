@@ -158,3 +158,17 @@ class Lazy
 end
 l = Lazy.new
 p l.common([1]), l.add([1, 2]), l.add([2, 3]), l.common([3, 1])
+
+# `&&=` leaves the nil
+$kept = [1]
+$kept = nil if l.common([1])
+$kept &&= [3]
+p($kept | [2])
+class Kept
+  def initialize(n) = @a = (n > 0 ? [1] : nil)
+  def run
+    @a &&= [5]
+    @a | [2]
+  end
+end
+p Kept.new(0).run, Kept.new(1).run

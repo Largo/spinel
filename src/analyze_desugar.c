@@ -70917,7 +70917,8 @@ static int nil_logic_set_ahead(Compiler *c, int id, int v, const char *nm) {
       const char *sn = (nt_kind_traits(sk) & NTK_VAR_SLOT) ? nt_str(nt, st, "name") : NULL;
       if (sn && sp_streq(sn, nm)) {
         NodeKind wk = nt_kind(nt, nt_ref(nt, st, "value"));
-        return wk == NK_ArrayNode || wk == NK_HashNode;
+        /* (`x &&= [..]` leaves a nil) */
+        return (wk == NK_ArrayNode || wk == NK_HashNode) && !(nt_kind_traits(sk) & NTK_AND_W);
       }
       if ((sk == NK_IfNode && nt_ref(nt, st, "subsequent") < 0) || (sk == NK_UnlessNode && nt_ref(nt, st, "else_clause") < 0))
         if (nil_logic_leaves(nt, nt_ref(nt, st, "statements")) &&
