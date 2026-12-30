@@ -7828,6 +7828,19 @@ static NodeKind store_recv_kind(NodeKind k) {
        : nt_is_cvar_kind(k) ? NK_ClassVariableReadNode : k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode ||
          k == NK_GlobalVariableAndWriteNode ? NK_GlobalVariableReadNode : k;
 }
+/* The receiver of a builtin Array or Hash call that answers it (`K.clear.push(:n)`, `h.compact!.store(k, v)`):
+   a store into the answer is one into what the receiver names. The pushes are push_chain_base's. */
+static int store_recv_self_call(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  int r = nt_ref(nt, call, "receiver"), an = 0;
+  if (r < 0 || !nm || is_push_alias(nm) || !(nt_call_args(nt, call, &an), 1)) return -1;
+  TyKind rt = infer_type(c, r);
+  int hash = ty_is_hash(rt);
+  if ((!hash && !ty_is_array(rt)) || !bop_answers_recv(rt, nm, an, nt_ref(nt, call, "block") >= 0)) return -1;
+  int ck = comp_core_class(c, hash ? CORE_HASH : CORE_ARRAY);
+  return ck >= 0 && call_target(c, call, ck, nm, CT_METHODS, NULL) >= 0 ? -1 : r;
+}
 static int store_recv_target(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   /* (a sequence's leaf is read again: a tap's block parameter there, `(0; x).push(:b)`, names the receiver too) */
@@ -7841,6 +7854,7 @@ static int store_recv_target(Compiler *c, int recv) {
     if (k == NK_CallNode && store_recv_passes_value(c, recv) && nt_name_is(nt, recv, SYM_TAP) &&
         !cplan_object_method_named(c, "tap"))
       r = nt_ref(nt, recv, "receiver");
+    if (k == NK_CallNode && r < 0) r = store_recv_self_call(c, recv);
     if (r < 0) break;
     recv = nt_paren_single(nt, r);
   }
