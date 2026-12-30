@@ -7940,10 +7940,16 @@ static volatile int sp_sig_flag_main_too;
 volatile int sp_sig_trap_inline;
 void sp_sig_run_pending(void);
 static void sp_sig_trap_inline_run(void) {
-  int sv = sp_sig_trap_inline;
+  int sv = sp_sig_trap_inline, ok = sp_sig_async_ok;
   sp_sig_trap_inline = 0;   /* (a wait of the proc's own runs its procs as usual) */
+  /* The wait can be left at any point, the proc cannot: a default SIGINT or
+     SIGTERM that arrives while it runs is recorded, as in any other code of
+     the program, and raised out of the wait once the proc is through. */
+  sp_sig_async_ok = 0;
   sp_sig_run_pending();
+  sp_sig_async_ok = ok;
   sp_sig_trap_inline = sv;
+  if (ok > 0 && (sp_sig_default_pending[0] | sp_sig_default_pending[1])) sp_sig_blocking_raise();
 }
 /* SP_SIG_TRAPWAIT's entry: a delivery recorded before the call runs first,
    and the handler runs the procs from here until the call returns */
