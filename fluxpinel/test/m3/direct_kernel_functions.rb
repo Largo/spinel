@@ -91,8 +91,10 @@ p k.up, k.arr(1), k.loops, k.bg, k.bg_in
 class K; remove_method :raise, :Array, :loop, :block_given?; end
 p k.arr(1), k.loops, k.bg
 try { k.up }
-module Kernel; private def Integer(*) = :int; end
+module Kernel; alias integer_of_ruby Integer; private def Integer(*) = :int; end
 class L; def int = Integer("1"); end
+p L.new.int
+module Kernel; alias Integer integer_of_ruby; private :Integer; end
 p L.new.int
 def Array(x) = [:top, x]
 p k.arr(9), Array(8), M.go(1).first

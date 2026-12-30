@@ -29,7 +29,8 @@ order = []
 t = ->(x) { order << x; x }
 3.times do |i|
   p o.req(a: i), o.req(b: i, a: 5), o.req(a: i, b: nil)
-  p o.pos(1, 2, k: i), o.pos(1, 2, 3, 4, 5, q: i, k: 9), o.pos(1, z: 1) rescue p :arity
+  p o.pos(1, 2, k: i), o.pos(1, 2, 3, 4, 5, q: i, k: 9)
+  puts err { o.pos(1, z: 1) }
   p o.rest(a: i, b: 2).to_a, o.rest.to_a, o.rest("a": 1).to_a
   p o.none(a: i).to_a
   p o.anon(b: 1, a: i), o.fwd(1, 2, k: 3, w: 4)

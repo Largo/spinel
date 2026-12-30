@@ -227,6 +227,9 @@ collector, whenever C code runs.
 - `FX_JIT_STAT=1` prints at the end how much was compiled.
 - `FX_JIT_MAP=1` writes `/tmp/perf-PID.map`, so that `perf report` shows the
   Ruby methods.
+- `-DFX_JIT_FAR` puts the machine code far from the program, where an address
+  takes a register (`M_FAR`). Try it after a change of what holds a value in
+  that register.
 
 ### A read of the text of a source
 

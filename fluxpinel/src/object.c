@@ -2604,7 +2604,8 @@ static void fx_name_under(FxClass *c, sp_sym name, FxClass *n, int reset) {
     fx_class_set_name(n, fx_name_dup(sp_sprintf("%s::%s", c->name, sp_sym_to_s(name))));
     n->tmpname = 1;
   } else {
-    fx_class_set_name(n, c == L.object ? sp_sym_to_s(name) : fx_name_dup(sp_sprintf("%s::%s", c->name, sp_sym_to_s(name))));
+    /* (a string of its own: an exception finds its class by it) */
+    fx_class_set_name(n, fx_name_dup(c == L.object ? sp_sym_to_s(name) : sp_sprintf("%s::%s", c->name, sp_sym_to_s(name))));
     n->anon = 0;   /* (after the name, which can raise) */
     n->tmpname = 0;
   }

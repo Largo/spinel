@@ -853,7 +853,9 @@ static SP_NOINLINE FxKept fx_kept_make(uint64_t key, unsigned k, sp_RbVal r, sp_
     if (argc && d->arg != FX_A_ANY && !(d->arg & first)) continue;
     const int any = d->flags & FX_KF_LAST ? object & ~(1 << (argc - 1)) : object;
     if (!(d->flags & FX_KF_ANY) && (any || sub || (last && !(d->flags & FX_KF_LAST)))) continue;
-    if ((d->flags & FX_KF_ARG_EQ) && fx_eq_reopened(argv[0])) continue;
+    /* (true and false are one kind in the key, and two classes) */
+    if ((d->flags & FX_KF_ARG_EQ) &&
+        (fx_eq_reopened(argv[0]) || (argv[0].tag == SP_TAG_BOOL && fx_eq_reopened(sp_box_bool(!argv[0].v.b))))) continue;
     if ((d->flags & FX_KF_CMP) && fx_op_reopened(r, fx_ops.cmp)) continue;
     if ((d->fn == fx_v_dup || d->fn == fx_v_time_dup) && fx_copy_hooked(cls, name)) continue;
     e.how = d->flags & FX_KF_ENTRY ? FX_HOW_FN : FX_HOW_PLAIN;
