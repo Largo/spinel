@@ -8431,7 +8431,7 @@ static void emit_pm_bind_hash_arm(Compiler *c, PmCx *px, int id, int pat,
       emit_indent(b, body_indent + 2);
       emit_ctype(c, hkt, b);
       if (arm->arm_pt == TY_POLY_POLY_HASH)
-        buf_printf(b, " _t%d = _t%d->keys[_t%d->order[_t%d]];\n", tk2, arm->arm_t, arm->arm_t, ti2);
+        buf_printf(b, " _t%d = _t%d->keys[_t%d];\n", tk2, arm->arm_t, ti2);
       else
         buf_printf(b, " _t%d = _t%d->order[_t%d];\n", tk2, arm->arm_t, ti2);
       for (int i = 0; i < en; i++) {
@@ -25634,7 +25634,7 @@ void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent) {
 const char *hash_order_key(TyKind t, int tr, int ti) {
   static char bufs[4][96]; static int n = 0;
   char *o = bufs[n++ & 3];
-  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->keys[_t%d->order[_t%d]]", tr, tr, ti);
+  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->keys[_t%d]", tr, ti);
   else snprintf(o, sizeof bufs[0], "_t%d->order[_t%d]", tr, ti);
   return o;
 }
@@ -25642,7 +25642,7 @@ const char *hash_order_key(TyKind t, int tr, int ti) {
 const char *hash_order_val(TyKind t, int tr, int ti) {
   static char bufs[4][96]; static int n = 0;
   char *o = bufs[n++ & 3];
-  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->vals[_t%d->order[_t%d]]", tr, tr, ti);
+  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->vals[_t%d]", tr, ti);
   else snprintf(o, sizeof bufs[0], "sp_%sHash_get%s(_t%d, _t%d->order[_t%d])", ty_hash_cname(t),
                 typed_elem_store_sfx(t), tr, tr, ti);
   return o;

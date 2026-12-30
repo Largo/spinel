@@ -915,7 +915,7 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, " if (_t%d && _t%d->len > 0) {", th, th);
   /* bind the first key (raw), used for both the pair and the delete */
   if (rt == TY_POLY_POLY_HASH)
-    buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d->order[SP_HHEAD(_t%d)]];", tk, th, th, th);
+    buf_printf(b, " sp_RbVal _t%d = _t%d->keys[SP_HHEAD(_t%d)];", tk, th, th);
   else if (kt == TY_SYMBOL)
     buf_printf(b, " sp_sym _t%d = _t%d->order[SP_HHEAD(_t%d)];", tk, th, th);
   else if (kt == TY_STRING)
@@ -927,7 +927,7 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
   else if (kt == TY_SYMBOL) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(_t%d));", tp, tk);
   else if (kt == TY_STRING) buf_printf(b, " sp_PolyArray_push(_t%d, SP_SEBOX(sp_String_key_handle(_t%d)));", tp, tk);
   else buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(_t%d));", tp, tk);
-  if (rt == TY_POLY_POLY_HASH) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[SP_HHEAD(_t%d)]]);", tp, th, th, th);
+  if (rt == TY_POLY_POLY_HASH) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[SP_HHEAD(_t%d)]);", tp, th, th);
   else if (vt == TY_POLY) buf_printf(b, " sp_PolyArray_push(_t%d, sp_%sHash_get(_t%d, _t%d));", tp, hn, th, tk);
   else if (vt == TY_INT && hash_vals_nullable(c, recv)) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_oint(sp_%sHash_vget(_t%d, _t%d)));", tp, hn, th, tk);
   else if (vt == TY_INT) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(sp_%sHash_get(_t%d, _t%d)));", tp, hn, th, tk);
@@ -1041,11 +1041,11 @@ int emit_op_hash_invert(Compiler *c, const BopCtx *x, Buf *b) {
     else if (kt == TY_INT)
       buf_printf(b, " sp_RbVal _k%d = sp_box_int(_t%d->order[_t%d]);", ti, th, ti);
     else
-      buf_printf(b, " sp_RbVal _k%d = _t%d->keys[_t%d->order[_t%d]];", ti, th, th, ti);
+      buf_printf(b, " sp_RbVal _k%d = _t%d->keys[_t%d];", ti, th, ti);
     /* emit value as sp_RbVal (a PolyPoly receiver reads vals[] directly:
        its _get takes an sp_RbVal key, not the raw order index) (#2407) */
     if (rt == TY_POLY_POLY_HASH)
-      buf_printf(b, " sp_RbVal _v%d = _t%d->vals[_t%d->order[_t%d]];", ti, th, th, ti);
+      buf_printf(b, " sp_RbVal _v%d = _t%d->vals[_t%d];", ti, th, ti);
     else if (vt == TY_POLY)
       buf_printf(b, " sp_RbVal _v%d = sp_%sHash_get(_t%d, _t%d->order[_t%d]);", ti, hn, th, th, ti);
     else if (vt == TY_INT && hash_vals_nullable(c, recv))   /* a nil value becomes a nil key (D3b-ii) */
@@ -1089,11 +1089,10 @@ int emit_op_hash_flatten(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", th, tr, tr);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
   emit_push_hash_key(c, rt, tr, th, ti, b);
-  /* a PolyPoly table's order lists slots, not keys: the value is read at
-     the slot, as emit_hash_pairs_expr reads it (a slot index handed to
-     sp_PolyPolyHash_get as the key did not build) */
+  /* a PolyPoly table has its keys and values by place, as
+     emit_hash_pairs_expr reads them */
   if (rt == TY_POLY_POLY_HASH)
-    buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[_t%d]]);", tr, th, th, ti);
+    buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d]);", tr, th, ti);
   else if (vt == TY_POLY)
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_%sHash_get(_t%d, _t%d->order[_t%d]));", tr, hn, th, th, ti);
   else if (vt == TY_INT && hash_vals_nullable(c, recv))
@@ -1270,7 +1269,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   int env = nt_int(c->nt, x->id, "env_snapshot", 0);
   TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
   int th = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp, ta = ++g_tmp;
-  /* PolyPolyHash's order[] holds SLOT INDEXES; keys/vals index directly.
+  /* PolyPolyHash's keys and vals are read by place.
      The other variants store the KEY in order[] and read values through
      sp_<hn>Hash_get(key). Build the value-read expression accordingly. */
   char vget[96];
@@ -1278,7 +1277,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   int avn = vt == TY_INT && hash_vals_nullable(c, recv);
   const char *ibox = avn ? "sp_box_oint" : "sp_box_int";
   if (rt == TY_POLY_POLY_HASH)
-    snprintf(vget, sizeof vget, "_t%d->vals[_t%d->order[_t%d]]", th, th, ti);
+    snprintf(vget, sizeof vget, "_t%d->vals[_t%d]", th, ti);
   else
     snprintf(vget, sizeof vget, "sp_%sHash_%s%s(_t%d, _t%d->order[_t%d])", hn, avn ? "vget" : "get", typed_elem_store_sfx(rt), th, th, ti);
   /* (a String value is boxed as the Hash holds it, the handle's own box) */
@@ -1318,7 +1317,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
     /* (a reopened primitive's == is not asked: docs/limitations.md) */
     const char *keq = g_cgp.prim_eq_open ? "sp_poly_rb_equal_core" : "sp_poly_rb_equal";
     if (rt == TY_POLY_POLY_HASH)
-      buf_printf(b, " if (%s(_t%d->keys[_t%d->order[_t%d]], _t%d)) {", keq, th, th, ti, ta);
+      buf_printf(b, " if (%s(_t%d->keys[_t%d], _t%d)) {", keq, th, ti, ta);
     else {
       trk = ++g_tmp;
       buf_printf(b, " __auto_type _t%d = %s;", trk, hash_order_key(rt, th, ti));
@@ -1407,8 +1406,8 @@ int emit_op_hash_compact(Compiler *c, const BopCtx *x, Buf *b) {
     /* compact keeps the default and default proc, like dup */
     buf_printf(b, " _t%d->default_v = _t%d->default_v; _t%d->dproc = _t%d->dproc; _t%d->dproc_self = _t%d->dproc_self;", tr, th, tr, th, tr, th);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
-    buf_printf(b, " sp_RbVal _v%d = _t%d->vals[_t%d->order[_t%d]];", ti, th, th, ti);
-    buf_printf(b, " if (!sp_poly_nil_p(_v%d)) sp_PolyPolyHash_set(_t%d, _t%d->keys[_t%d->order[_t%d]], _v%d); }", ti, tr, th, th, ti, ti);
+    buf_printf(b, " sp_RbVal _v%d = _t%d->vals[_t%d];", ti, th, ti);
+    buf_printf(b, " if (!sp_poly_nil_p(_v%d)) sp_PolyPolyHash_set(_t%d, _t%d->keys[_t%d], _v%d); }", ti, tr, th, ti, ti);
     buf_printf(b, " _t%d; })", tr);
   }
   else {
