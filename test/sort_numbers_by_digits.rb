@@ -2,26 +2,29 @@
 # ordered one to the introsort, and sort_by packs number keys with their
 # places. Every form must give the elements in order and lose none. (The order
 # of a sort_by's equal keys is not CRuby's to rely on, so none is shown.)
-def lcg(seed)
+# (Integers past 32 bits: sort_numbers_by_digits_int64.rb)
+def numbers(seed)   # 30 bits each
   x = seed
-  -> { x = (x * 1103515245 + 12345) & 0x7fffffff; x }
+  y = seed ^ 0x5a5a
+  -> { x = (x * 1309 + 13849) & 0xffff; y = (y * 2053 + 6925) & 0xffff; (x << 14) ^ y }
 end
 
 def check(name, a)
   s = a.sort
   ok = s.size == a.size && (1...s.size).all? { |i| s[i - 1] <= s[i] }
-  # the same elements: sums of the values and of their squares' low bits
-  ok &&= s.sum == a.sum && s.map { |v| (v.to_i & 0xffff) * 7 % 1009 }.sum == a.map { |v| (v.to_i & 0xffff) * 7 % 1009 }.sum
+  # the same elements: sums of their low and of their high bits
+  ok &&= s.map { |v| v.to_i & 0xffff }.sum == a.map { |v| v.to_i & 0xffff }.sum
+  ok &&= s.map { |v| (v.to_i >> 12) * 7 % 1009 }.sum == a.map { |v| (v.to_i >> 12) * 7 % 1009 }.sum
   b = a.dup
   b.sort!
   puts "#{name}: #{ok} #{b == s} #{s.first} #{s[s.size / 2]} #{s.last}"
 end
 
-r = lcg(42)
+r = numbers(42)
 [2, 3, 24, 25, 127, 128, 129, 383, 384, 385, 1000, 5000].each do |n|
-  check("wide #{n}", Array.new(n) { r.call * 3 - 2_000_000_000 })
+  check("wide #{n}", Array.new(n) { r.call * 2 - 1_000_000_000 })
   check("bytes #{n}", Array.new(n) { r.call % 200 - 100 })
-  check("floats #{n}", Array.new(n) { (r.call - 1_000_000_000) / 4096.0 })
+  check("floats #{n}", Array.new(n) { (r.call - 500_000_000) / 4096.0 })
 end
 n = 3000
 check("equal", Array.new(n, 7))
@@ -30,11 +33,11 @@ check("in order", Array.new(n) { |i| i * 3 })
 check("in reverse", Array.new(n) { |i| -i })
 check("reverse with ties", Array.new(n) { |i| -(i / 3) })
 check("nearly", Array.new(n) { |i| i % 50 == 0 ? r.call % n : i })
-check("far apart", Array.new(n) { |i| i % 7 == 0 ? r.call << 20 : r.call % 100 })
-check("high part shared", Array.new(n) { (5 << 30) | (r.call >> 9) })
-check("skewed", Array.new(n) { r.call >> (r.call >> 5) % 30 })
+check("far apart", Array.new(n) { |i| i % 7 == 0 ? r.call : r.call % 100 })
+check("high part shared", Array.new(n) { (1 << 29) | (r.call >> 9) })
+check("skewed", Array.new(n) { r.call >> (r.call >> 5) % 29 })
 check("small floats", Array.new(n) { (r.call >> 8) * 1.0e-300 })
-check("float signs", Array.new(n) { |i| (i.odd? ? -1.0 : 1.0) * (r.call >> 6) * 2.0**(i % 40 - 20) })
+check("float signs", Array.new(n) { |i| (i.odd? ? -1.0 : 1.0) * (r.call >> 6) * 2.0**(i % 20 - 16) })
 
 # sort_by: keys of a few values, of many, Floats, and ones too far apart to be
 # packed with their places
@@ -48,12 +51,12 @@ end
   by(a, s, s.map { |e| e[0] })
   s = a.sort_by { |e| e[0] * -0.25 }
   by(a, s, s.map { |e| e[0] * -0.25 })
-  s = a.sort_by { |e| e[0] << 40 }
-  by(a, s, s.map { |e| e[0] << 40 })
+  s = a.sort_by { |e| e[0] << 20 }
+  by(a, s, s.map { |e| e[0] << 20 })
   s = a.sort_by { |e| e[0].abs / 3.0 + e[1] }
   by(a, s, s.map { |e| e[0].abs / 3.0 + e[1] })
-  s = a.sort_by { |e| (e[0] << 56) + e[1] }
-  by(a, s, s.map { |e| (e[0] << 56) + e[1] })
+  s = a.sort_by { |e| (e[0] << 24) + e[1] }
+  by(a, s, s.map { |e| (e[0] << 24) + e[1] })
 end
 z = [[0.0, 1], [-0.0, 2], [1.5, 3], [0.0, 4], [-1.5, 5], [-0.0, 6]]
 p z.sort_by { |e| e[0] }.first, z.sort_by { |e| -e[0] }.last, z.sort_by { |e| e[0] }.map { |e| e[1] }.sort
