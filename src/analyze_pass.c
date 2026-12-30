@@ -3429,7 +3429,7 @@ static int conditional_field_write(NodeKind k) {
 /* Is k a write whose value, read in value position, is the object it
    stored (`@a = @b = []`): its target is then an alias too? */
 static int alias_write_value_kind(NodeKind k) {
-  return k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+  return k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
          k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
          k == NK_ClassVariableWriteNode;
 }
@@ -20024,7 +20024,7 @@ static int widen_hash_elems_of_stores(Compiler *c, int recv, TyKind hk, TyKind h
       ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, call, "value"), hk, hv, depth + 1);
       continue;
     }
-    if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, 0, &from, &to, &elems) < 0) continue;
+    if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, &from, &to, &elems) < 0) continue;
     const int *args = nt_call_args(nt, call, &argc);
     for (int j = from; j < to && j < argc; j++) {
       int arg = args[j];

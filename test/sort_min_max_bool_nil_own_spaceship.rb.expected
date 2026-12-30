@@ -1,0 +1,36 @@
+false
+false
+true
+[false, false, true, true]
+[false, true]
+[false, true]
+[true, true]
+[false, true]
+1
+1
+3
+[false, false, true]
+[true, false]
+[[false, 2], [true, 1]]
+[false, 2]
+1
+[[false, 2], [true, 1]]
+[:b, false]
+true
+nil
+comparison of Integer with true failed
+"a"
+nil
+[nil, "a"]
+[nil, 1]
+[nil, nil, 2]
+nil
+nil
+1 <=>
+P2
+1 <=>
+P1
+2 <=>
+P1
+2 <=>
+P2

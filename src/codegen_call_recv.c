@@ -1053,6 +1053,9 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     int pv = kj[0] == 'P' ? empty_array_poly_view(c, argv[j]) : -1;
     buf_printf(b, " sp_%sArray *_t%d = ", kj, tb[j]); emit_expr(c, argv[j], b); buf_puts(b, ";");
     if (pv >= 0) view_pop(c, pv);
+    /* (a typed Array's NULL is nil, `a.zip(a[9..])`, which has no :each either) */
+    if (repr_of(c, argv[j]).may_nil)
+      buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"wrong argument type NilClass (must respond to :each)\");", tb[j]);
     buf_printf(b, " SP_GC_ROOT(_t%d);", tb[j]);
   }
   /* (a conversion may have lengthened the receiver: a row past the start's length reads nil) */
@@ -1602,7 +1605,6 @@ int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
   else if (!poly && ir.elem != TY_UNKNOWN && ir.elem != rr.elem) return 0;
   const char *k = repr_array_cname(rt);
   if (!k && !poly) return 0;
-  if (is_insert && rt == TY_FLOAT_ARRAY) return 0;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) != NK_SplatNode || nt_ref(nt, argv[a], "expression") >= 0) continue;
     Buf ab; memset(&ab, 0, sizeof ab);
@@ -1708,7 +1710,7 @@ int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
     else
       buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                     " sp_%sArray_insert%s(_t%d, _t%d < 0 ? _t%d : _t%d + _t%d, %s(_t%d->data[_t%d]));",
-                 tj, tj, ta, tj, k, rt == TY_INT_ARRAY ? nsfx : hsfx, tr, ti, ti, ti, tj, conv, ta, tj);
+                 tj, tj, ta, tj, k, ty_is_num_array(rt) ? nsfx : hsfx, tr, ti, ti, ti, tj, conv, ta, tj);
   }
   buf_printf(b, " _t%d; })", tr);
   return 1;
@@ -4105,9 +4107,12 @@ int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b) {
   const char *name = x->name;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   /* Enumerable's materialized members compare in the same order as a
-     literal, including the operands named when comparison fails. */
+     literal, including the operands named when comparison fails: a class's,
+     and a Hash's, a Range's or an Enumerator's behind a to_a the compiler
+     put in (one that spells a splat is the program's own Array). */
   int enum_members = nt_kind(nt, recv) == NK_CallNode &&
-      nt_name_is(nt, recv, SYM_U_ENUM_TO_A);
+      (nt_name_is(nt, recv, SYM_U_ENUM_TO_A) || nt_str(nt, recv, "enum_hop") ||
+       (nt_int(nt, recv, "made_to_a", 0) && !nt_int(nt, recv, "splat_to_a", 0)));
   if (cplan_array_lit_plain(c, recv) || enum_members) {
     buf_puts(b, "sp_PolyArray_minmax_lit("); emit_expr(c, recv, b);
     buf_printf(b, ", %d)", sp_streq(name, "max"));
@@ -15326,6 +15331,13 @@ static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
   TyKind site = yield_site_type(c, id);
   ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
   if (site != repr_as_ty(c, id)) view_push(c, id, site);
+  /* (Enumerable's min and max ask each new pair for its <=>, an Array's the extreme so far) */
+  if (is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0 &&
+      repr_as_ty(c, id) == TY_POLY) {
+    buf_printf(b, "sp_PolyArray_minmax_lit(_t%d, %d)", ta, sp_streq(name, "max"));
+    view_unwind(v);
+    return 1;
+  }
   /* The pairs are storage for Enumerable's loop. Looking up the method again
      could select Array's own find_all or select. */
   if (is_find_all_name(name)) {
@@ -15803,7 +15815,10 @@ static int face_srange_sym_value(Compiler *c, int id, int t, const char *call, T
    kind from the receiver's: boxed beside a boxed receiver, an Integer Range
    under an Array or String face. Each such argument is viewed as its type
    under the face, so the arm's row and emitter read the Range the face
-   indexes with. Answers how many views it opened. */
+   indexes with. One that ran ahead of the arm (a mutator's arguments run
+   before its frozen check) is held in a box, and is read out of it here: the
+   row was handed the box as the Range, and the C did not build. Answers how
+   many views it opened; the caller drops the bindings with the receiver's. */
 static int face_view_index_ranges(Compiler *c, int id, int *toks, int cap) {
   int argc, n = 0;
   const int *argv = call_args(c->nt, id, &argc);
@@ -15811,6 +15826,12 @@ static int face_view_index_ranges(Compiler *c, int id, int *toks, int cap) {
     int a = nt_paren_single(c->nt, argv[i]);
     if (nt_kind(c->nt, a) != NK_RangeNode || nt_int(c->nt, a, "index_of", 0) - 1 != id) continue;
     TyKind at = cg_natural_type(c, a);
+    int slot = at == TY_RANGE && repr_of(c, argv[i]).kind == RK_BOXED ? view_slot_for(argv[i]) : -1;
+    if (slot >= 0) {
+      char box[ARGOV_TEXT_LEN];
+      snprintf(box, sizeof box, "%s", g_argov.text[slot]);
+      view_bind(argv[i], "sp_range_ix_poly(%s)", box);
+    }
     if (at != repr_as_ty(c, a)) toks[n++] = view_push(c, a, at);
     if (argv[i] != a && at != repr_as_ty(c, argv[i])) toks[n++] = view_push(c, argv[i], at);
   }
@@ -16417,7 +16438,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nv >= 0) view_pop(c, nv);
   view_pop(c, fv);
   if (sv_shadow >= 0) view_pop(c, sv_shadow);
-  view_unbind(argov0 >= 0 ? argov0 : g_argov.n - 1);
+  view_unbind(argov0 >= 0 ? argov0 : slot);
   const char *call = cb.p ? cb.p : "0";
   Repr raise_r;
   if (emit_face_raise_passthrough(c, id, outer_ty, call, val, &raise_r)) {
@@ -20788,14 +20809,24 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
             }
           }
           else {
+            /* The `[]` arm reads the receiver and the arguments as the temps
+               bound here, and those are assigned inside this expression: what
+               it hoists stays in this arm, after them. In the caller's prelude
+               its hold of the receiver ran before the receiver was read, and
+               `o.a.slice(0..1)` sliced whatever the root slot held before (a
+               zero, so the answer was 0). */
             int rmark = g_argov.n;
             view_bind_temp(recv, tsv);
             int tgt_tok = view_push_target(c, id, "[]", TARGET_SWAP);
-            Buf ib; memset(&ib, 0, sizeof ib); emit_call(c, id, &ib);
+            Buf ib, ipre, *sv_pre = g_pre;
+            memset(&ib, 0, sizeof ib); memset(&ipre, 0, sizeof ipre);
+            g_pre = &ipre; emit_call(c, id, &ib); g_pre = sv_pre;
             view_pop(c, tgt_tok);
             view_unbind(rmark);
+            if (ipre.p) buf_printf(b, "({ %s", ipre.p);
             buf_puts(b, ib.p ? ib.p : "sp_box_nil()");
-            free(ib.p);
+            if (ipre.p) buf_puts(b, "; })");
+            free(ib.p); free(ipre.p);
           }
           buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg_args(\"slice\", _t%d, %d, (sp_RbVal[]){", tsv, argc);
           for (int i = 0; i < argc; i++) {

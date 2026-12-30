@@ -1,0 +1,99 @@
+replace: TypeError: no implicit conversion of nil into Array
+replace slice: TypeError: no implicit conversion of nil into Array
++: TypeError: no implicit conversion of nil into Array
+-: TypeError: no implicit conversion of nil into Array
+&: TypeError: no implicit conversion of nil into Array
+|: TypeError: no implicit conversion of nil into Array
+union: TypeError: no implicit conversion of nil into Array
+union two: TypeError: no implicit conversion of nil into Array
+union none: [3, 1]
+intersection: TypeError: no implicit conversion of nil into Array
+difference: TypeError: no implicit conversion of nil into Array
+intersect?: TypeError: no implicit conversion of nil into Array
+concat: TypeError: no implicit conversion of nil into Array
+zip: TypeError: wrong argument type NilClass (must respond to :each)
+zip two: TypeError: wrong argument type NilClass (must respond to :each)
+zip block: TypeError: wrong argument type NilClass (must respond to :each)
+zip row: TypeError: wrong argument type NilClass (must respond to :each)
+product: TypeError: no implicit conversion of nil into Array
+Array.new: TypeError: no implicit conversion from nil to integer
+<=>: nil
+==: false
+push splat: [1, 2, 3]
+push: [1, 2, 3, nil]
+[1, 2, 3]
+empty: TypeError: no implicit conversion of nil into Array
+[]
+empty +: TypeError: no implicit conversion of nil into Array
+frozen: TypeError: no implicit conversion of nil into Array
+Float replace: [2.5]
+Float +: [2.5]
+Float &: []
+Float |: [2.5]
+Float zip: [[2.5, nil]]
+Float intersect?: false
+[2.5, nil]
+Float zip block: nil
+String replace: ["b"]
+String +: ["b"]
+String &: []
+String |: ["b"]
+String zip: [["b", nil]]
+String intersect?: false
+String new: []
+mixed replace: ["b", :c]
+mixed +: ["b", :c, :c]
+mixed &: [:c]
+mixed |: ["b", :c]
+mixed zip: [["b", :c], [:c, nil]]
+mixed intersect?: true
+mixed product: [["b", :c], [:c, :c]]
+nested replace: [[3]]
+nested +: [[3]]
+nested |: [[3]]
+nested zip: [[[3], nil]]
+[2.5]
+["b"]
+["b", :c]
+[[3]]
+Float replace: TypeError: no implicit conversion of nil into Array
+Float +: TypeError: no implicit conversion of nil into Array
+Float &: TypeError: no implicit conversion of nil into Array
+Float |: TypeError: no implicit conversion of nil into Array
+Float zip: TypeError: wrong argument type NilClass (must respond to :each)
+Float intersect?: TypeError: no implicit conversion of nil into Array
+Float zip block: TypeError: wrong argument type NilClass (must respond to :each)
+String replace: TypeError: no implicit conversion of nil into Array
+String +: TypeError: no implicit conversion of nil into Array
+String &: TypeError: no implicit conversion of nil into Array
+String |: TypeError: no implicit conversion of nil into Array
+String zip: TypeError: wrong argument type NilClass (must respond to :each)
+String intersect?: TypeError: no implicit conversion of nil into Array
+String new: TypeError: no implicit conversion from nil to integer
+mixed replace: TypeError: no implicit conversion of nil into Array
+mixed +: TypeError: no implicit conversion of nil into Array
+mixed &: TypeError: no implicit conversion of nil into Array
+mixed |: TypeError: no implicit conversion of nil into Array
+mixed zip: TypeError: wrong argument type NilClass (must respond to :each)
+mixed intersect?: TypeError: no implicit conversion of nil into Array
+mixed product: TypeError: no implicit conversion of nil into Array
+nested replace: TypeError: no implicit conversion of nil into Array
+nested +: TypeError: no implicit conversion of nil into Array
+nested |: TypeError: no implicit conversion of nil into Array
+nested zip: TypeError: wrong argument type NilClass (must respond to :each)
+[1.5, 2.5]
+["a", "b"]
+[1, "b", :c]
+[[1, 2], [3]]
+ivar: TypeError: no implicit conversion of nil into Array
+ivar +=: TypeError: no implicit conversion of nil into Array
+ivar |=: TypeError: no implicit conversion of nil into Array
+ivar &=: TypeError: no implicit conversion of nil into Array
+ivar kept: [4, 5, 6]
+ivar in range: [5, 6]
+accessor: TypeError: no implicit conversion of nil into Array
+global: TypeError: no implicit conversion of nil into Array
+global +: TypeError: no implicit conversion of nil into Array
+[1, 2, 3]
+[1.5]
+[1, 2, 3]

@@ -1,0 +1,83 @@
+[1, 2]
+[3]
+[[1], [3], [2]]
+[]
+[2]
+[1, 3]
+[2]
+[1, 3]
+["a", "b"]
+["c"]
+[["a"], ["c"], ["b"]]
+[]
+["b"]
+["a", "c"]
+["b"]
+["a", "c"]
+[1.5, 2.5]
+[3.5]
+[[1.5], [3.5], [2.5]]
+[]
+[2.5]
+[1.5, 3.5]
+[2.5]
+[1.5, 3.5]
+[:a, :b]
+[:c]
+[[:a], [:c], [:b]]
+[]
+[:b]
+[:a, :c]
+[:b]
+[:a, :c]
+[[1], [2]]
+[[3]]
+[[[1]], [[3]], [[2]]]
+[]
+[[2]]
+[[1], [3]]
+[[2]]
+[[1], [3]]
+[1, "x"]
+[nil]
+[[1], [nil], ["x"]]
+[]
+["x"]
+[1, nil]
+["x"]
+[1, nil]
+[]
+[]
+[[], nil, []]
+[]
+nil
+[]
+nil
+[]
+"he"
+"llo"
+["h", "llo", "e"]
+""
+"l"
+"helo"
+"e"
+"hllo"
+receiver
+left
+right
+[1]
+["x", nil]
+receiver
+left
+right
+"h"
+"ello"
+[1, 4.0]
+nil
+[]
+[1, 4.0]
+FrozenError: can't modify frozen Array: [1, "x"]
+[1, "x"]
+FrozenError: can't modify frozen String: "frozen"
+NoMethodError: undefined method 'slice!' for nil
+NoMethodError: undefined method 'slice!' for an instance of Integer

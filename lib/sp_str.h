@@ -109,6 +109,17 @@ static inline void sp_str_split_push(sp_StrArray*a,const char*p,size_t n){
 }
 
 const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn);   /* byte-wise substring search; lib/sp_str.c, also used by lib/sp_str_cold.c */
+/* The String pattern of a block gsub or sub looked for in s from byte `from`
+   on: how far past it the match begins, or -1. By byte counts, as the forms
+   without a block search, since strstr ends the pattern and the subject at a
+   NUL. Where Strings past the two encodings are about, the two must be
+   compatible and a match begins at a character, not inside one. */
+sp_int sp_str_find_from_named(const char *s, sp_int from, sp_int len, const char *pat, sp_int plen);   /* lib/sp_str.c */
+static inline sp_int sp_str_find_from(const char *s, sp_int from, sp_int len, const char *pat, sp_int plen) {
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL)) return sp_str_find_from_named(s, from, len, pat, plen);
+  const char *hit = sp_bytestr(s + from, (size_t)(len - from), pat, (size_t)plen);
+  return hit ? (sp_int)(hit - (s + from)) : (sp_int)-1;
+}
 int sp_utf8_set_has(const uint32_t*cps,size_t n,uint32_t cp);
 uint32_t sp_uc_toupper(uint32_t cp);
 uint32_t sp_uc_tolower(uint32_t cp);

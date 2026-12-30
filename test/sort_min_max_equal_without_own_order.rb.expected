@@ -1,0 +1,93 @@
+object min: #<Item 1>
+object max: #<Item 1>
+object sort: [#<Item 1>, #<Item 1>, #<Item 1>]
+object min(1): [#<Item 1>]
+object max(2): [#<Item 1>, #<Item 1>]
+object minmax: [#<Item 1>, #<Item 1>]
+objects sort: ArgumentError: comparison of Item with Item failed
+objects min: ArgumentError: comparison of Item with Item failed
+objects max(1): ArgumentError: comparison of Item with Item failed
+objects minmax: ArgumentError: comparison of Item with Item failed
+object integer sort: ArgumentError: comparison of Item with 1 failed
+integer object sort: ArgumentError: comparison of Integer with Item failed
+object nil sort: ArgumentError: comparison of Item with nil failed
+nil object sort: ArgumentError: comparison of NilClass with Item failed
+object string max: ArgumentError: comparison of String with Item failed
+string object max: ArgumentError: comparison of Item with String failed
+object false min(1): ArgumentError: comparison of FalseClass with Item failed
+== sort: [#<Same>, #<Same>]
+== min: #<Same>
+== max(1): [#<Same>]
+== integer sort: [#<Same>, 1]
+integer == sort: ArgumentError: comparison of Integer with Same failed
+== false sort: [#<Same>, false]
+false == sort: ArgumentError: comparison of FalseClass with Same failed
+nil == min: nil
+== nil min: ArgumentError: comparison of NilClass with Same failed
+string == max: "a"
+symbol == max: :a
+== asked: 8
+blank sort: NoMethodError: undefined method '<=>' for an instance of Blank
+blank max: NoMethodError: undefined method '<=>' for an instance of Blank
+struct twice: #<struct Pair a=1>
+struct equal: [#<struct Pair a=1>, #<struct Pair a=1>]
+struct pair: [[#<struct Pair a=1>, 1], [#<struct Pair a=1>, 2]]
+hash twice: {a: 1}
+hash equal sort: [{a: 1}, {a: 1}]
+hash equal max(1): [{a: 1}]
+hash other sort: ArgumentError: comparison of Hash with Hash failed
+hash string keys: {"a" => 1}
+hash other keys: ArgumentError: comparison of Hash with Hash failed
+hash integer: ArgumentError: comparison of Integer with Hash failed
+integer hash: ArgumentError: comparison of Hash with 1 failed
+hash nil: ArgumentError: comparison of NilClass with Hash failed
+hash array: ArgumentError: comparison of Array with Hash failed
+array hash: ArgumentError: comparison of Hash with Array failed
+hash pairs: [[{a: 1}, 1], [{a: 1}, 2]]
+range twice: 1..2
+range equal sort: [1..2, 1..2]
+range equal min(2): [1..2, 1..2]
+range other: ArgumentError: comparison of Range with Range failed
+range exclusive: ArgumentError: comparison of Range with Range failed
+string range: ["a".."b", "a".."b"]
+float range: [1.0..2.0, 1.0..2.0]
+float integer range: [1.0..2.0, 1..2]
+range integer: ArgumentError: comparison of Range with 1 failed
+range pairs: [[1..2, 1], [1..2, 2]]
+proc twice: 1
+procs: ArgumentError: comparison of Proc with Proc failed
+lambda twice: 2
+regexp equal: [/a/, /a/]
+regexp other: ArgumentError: comparison of Regexp with Regexp failed
+regexp options: ArgumentError: comparison of Regexp with Regexp failed
+exception twice: 2
+exceptions: ArgumentError: comparison of RuntimeError with RuntimeError failed
+exception equal: 2
+plain twice: 2
+plains: ArgumentError: comparison of Object with Object failed
+method twice: Method
+false min(1): [false]
+true max(2): [true, true]
+nil sort: [nil, nil]
+false minmax: [false, false]
+true false sort: ArgumentError: comparison of TrueClass with false failed
+false nil min: ArgumentError: comparison of FalseClass with nil failed
+complex twice: ArgumentError: comparison of Complex with Complex failed
+nan twice: ArgumentError: comparison of Float with NaN failed
+classes: ArgumentError: comparison of Class with Class failed
+class twice: [Integer, Integer]
+symbol string: ArgumentError: comparison of Symbol with String failed
+integer string: ArgumentError: comparison of Integer with String failed
+time twice: true
+time integer: ArgumentError: comparison of Integer with Time failed
+array twice: [1, :a]
+array symbol integer: ArgumentError: comparison of Array with Array failed
+ivar min: #<Item 1>
+ivar max(2): [#<Item 1>, #<Item 1>]
+ivar sort: [#<Item 1>, #<Item 1>]
+attr minmax: [#<Item 1>, #<Item 1>]
+ivar hash min: {a: 1}
+attr hash sort: [{a: 1}, {a: 1}]
+global max: 1..2
+global sort: [1..2, 1..2]
+captured: [#<Item 1>, [#<Item 1>], 3]
