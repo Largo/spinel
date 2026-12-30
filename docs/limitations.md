@@ -2802,11 +2802,15 @@ UTF-8 agree on every one. What differs:
                      # CRuby: US-ASCII      Spinel: UTF-8
 "abc".dup.force_encoding("US-ASCII").encoding
                      # CRuby: US-ASCII      Spinel: UTF-8
+s = 1.to_s; s << 200; s
+                     # CRuby: "1\xC8"       Spinel: "1È"
 ```
 
 `encode` and `force_encoding` naming US-ASCII keep the bytes CRuby keeps
 (`invalid:`, `undef:` and `replace:` drop or replace the non-ASCII ones as
-CRuby's do); only the encoding they report differs.
+CRuby's do); only the encoding they report differs. An Integer from 128 on
+appended to such a String (the last line above) is the byte in CRuby, which
+makes the String ASCII-8BIT, and the character of that number in Spinel.
 
 The encoding's name, and `inspect`'s escape form for a non-printable byte.
 Normalization can also affect object identity. A boxed `Symbol#name` can
