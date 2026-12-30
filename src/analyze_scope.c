@@ -19703,6 +19703,8 @@ static int cvar_note_write(Compiler *c, int cid, int id, int nil_only) {
   if (nil_only && cur != TY_BOOL && cur != TY_SYMBOL) return changed;
   TyKind vt;
   if (nt_kind(nt, id) == NK_ClassVariableOperatorWriteNode) {
+    /* (nil's own operator answers no value of the operand's kind: desugar_var_op_write_user makes it the call) */
+    if (cur == TY_UNKNOWN && an_op_write_on_nil(c, id)) return changed;
     vt = infer_type(c, vnode);
     const char *op = nt_str(nt, id, "binary_operator");
     if (ty_is_object(cur)) {

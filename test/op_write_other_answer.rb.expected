@@ -1,0 +1,28 @@
+"aa"
+"aa"
+"1-:b"
+"aaaaaa"
+"aaaaaa"
+"ab"
+minus: NoMethodError: undefined method '-' for an instance of String
+times_nil: TypeError: no implicit conversion from nil to integer
+"aaaaaa"
+[1, 2, "x"]
+[1, 2, "x"]
+[1, 2, 3, "x"]
+"1,2"
+"1-2"
+[[1, 2, "x"], "a-b", "ab", "b"]
+[[1, 2, "x"], "b"]
+[[1, 2, "x"], "1,2", [1, 2, 3], [1, 2, "x"], ((1..9).%(3)), 8, 7]
+[[1, 2, "x"], "1-2", [1, 2, 3], [1, 2, "x"], ((1..9).%(3)), 8, 7]
+10
+true
+TrueClass
+true
+true
+true
+false
+false
+true
+[true, false]

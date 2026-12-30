@@ -25058,9 +25058,44 @@ static int vow_slot_user_op(Compiler *c, int id, const char *op, VowOps *vo) {
     if (holder_ivar_named(c, cl[i], nt_str(c->nt, id, "name"), side, &h) && vow_user_op(c, id, h.r.as_ty, op, vo)) return 1;
   return 0;
 }
+/* Is op-write id one of nil's logic operators, on a class variable or a global that its plain writes give nil alone? */
+int an_op_write_on_nil(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int seen = 0;
+  if (!str_in(nt_str(nt, id, "binary_operator"), (const char *const[]){ "&", "|", "^", NULL })) return 0;
+  NT_FOREACH_KIND(nt, nt_kind(nt, id) == NK_ClassVariableOperatorWriteNode ? NK_ClassVariableWriteNode : NK_GlobalVariableWriteNode, w) {
+    if (!sp_streq(nt_str(nt, w, "name"), nt_str(nt, id, "name"))) continue;
+    if (nt_kind(nt, nt_ref(nt, w, "value")) != NK_NilNode) return 0;
+    seen = 1;
+  }
+  return seen;
+}
+/* Has the variable's own update no form for op-write id, whose operator is a builtin's (emit_slot_op_assign, and
+   emit_lvar_op_write for a local)? A String has one for `+`, a local's also for `*`, `%` and `<<`; an Array for
+   `+ - | &` with an Array of its kind and for `*` with a count, not for a separator, whose answer is a String; a
+   Proc's composition, a Range's `%` and nil's logic operators have none. The operator is then the call it is. */
+static int vow_no_own_form(Compiler *c, int id, const char *op) {
+  HolderRef h;
+  if (!holder_of_node(c, id, &h)) return 0;
+  NodeKind k = nt_kind(c->nt, id);
+  int local = k == NK_LocalVariableOperatorWriteNode, global = k == NK_GlobalVariableOperatorWriteNode;
+  TyKind t = h.r.as_ty, vt = infer_type(c, nt_ref(c->nt, id, "value"));
+  if (t == TY_STRING) return !is_plus_op(op) && !(local && str_in(op, (const char *const[]){ "*", "%", "<<", NULL }));
+  if (ty_is_array(t)) {
+    if (sp_streq(op, "<<")) return 1;
+    if (sp_streq(op, "*")) return vt == TY_STRING;
+    return (global || (local && sp_streq(op, "|"))) && t != TY_POLY_ARRAY && ty_is_array(vt) && vt != t;
+  }
+  if (t == TY_PROC) return sp_streq(op, "<<") || sp_streq(op, ">>");
+  /* (a variable whose Array a push of another kind made any value: the push widens it where it is built) */
+  if (t == TY_POLY && sp_streq(op, "<<")) return 1;
+  if (t == TY_RANGE) return local && sp_streq(op, "%");
+  return !local && k != NK_InstanceVariableOperatorWriteNode && an_op_write_on_nil(c, id);
+}
 /* `x op= v` on a local, an instance or class variable or a global -> `x = x op v`, where x may hold an object of a class
    of the program's (vow_user_op): the call then goes the way every call does, to the version live where it runs, with
-   its arguments, visibility and answer as any other's. A number, a String or an Array keeps its op-write. */
+   its arguments, visibility and answer as any other's. A number, a String or an Array keeps its op-write where that
+   has the operator (vow_no_own_form). */
 int desugar_var_op_write_user(Compiler *c) {
   static const struct { NodeKind op; const char *read, *write; } forms[] = {
     { NK_LocalVariableOperatorWriteNode, "LocalVariableReadNode", "LocalVariableWriteNode" },
@@ -25078,7 +25113,7 @@ int desugar_var_op_write_user(Compiler *c) {
       int val = nt_ref(nt, id, "value");
       if (!op0 || !nm0 || val < 0 || defined_operand(nt, id)) continue;
       mtab_push_in(c, id);
-      if (!vow_slot_user_op(c, id, op0, &vo)) continue;
+      if (!vow_slot_user_op(c, id, op0, &vo) && !vow_no_own_form(c, id, op0)) continue;
       char *op = name_dup(op0), *nm = name_dup(nm0);   /* (a new node can move the table's strings) */
       int mark = nt->count, rd = fwd_new_node_like(nt, id, forms[f].read);
       nt_node_set_str(nt, rd, "name", nm);
