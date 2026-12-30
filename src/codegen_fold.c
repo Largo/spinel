@@ -5783,19 +5783,18 @@ int emit_sort_cmp_expr(Compiler *c, int id, Buf *b) {
   else emit_expr(c, recv, &rb);
   rt = eff_rt;
   emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre); buf_printf(g_pre, " _t%d = ", trv); buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";\n"); free(rb.p);
-  if (!is_bang) {
-    emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-    buf_printf(g_pre, " _t%d = sp_%sArray_slice(_t%d, 0, sp_%sArray_length(_t%d));\n", tr, k, trv, k, trv);
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
+  /* sort! sorts a copy too, and the receiver becomes it at the end, as in
+     CRuby: a block that raises or breaks leaves the receiver in the order it
+     had, and one that writes to the receiver changes nothing of the sort.
+     The receiver is rooted then: a temporary has no other holder. */
+  if (is_bang) {
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trv);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trv, trv, trv, array_frozen_cls(rt));
   }
-else {
-    emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
-    buf_printf(g_pre, " _t%d = _t%d;\n", tr, trv);  /* sort! operates on self */
-    /* rooted like the copy the non-bang arm sorts: the comparator below is
-       user code, and the array it sorts in place has no other holder when
-       the receiver was a temporary */
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
-  }
+  emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
+  buf_printf(g_pre, " _t%d = sp_%sArray_slice(_t%d, 0, sp_%sArray_length(_t%d));\n", tr, k, trv, k, trv);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tr);
   /* Bottom-up merge sort: stable, and O(n log n) comparisons. (A bubble sort
      with the comparator inlined was quadratic -- a 40K-element sort took five
      seconds.) The scratch buffer only ever holds elements the array still
@@ -5936,8 +5935,9 @@ else {
   buf_printf(g_pre, "(_t%d, _q, _t%d[_q]);\n", tr, tbuf);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");   /* for lo */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "free(_t%d);\n", tbuf);
+  if (is_bang) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_replace(_t%d, _t%d);\n", k, trv, tr); }
   free(ect.p);
-  buf_printf(b, "_t%d", tr);
+  buf_printf(b, "_t%d", is_bang ? trv : tr);
   return 1;
 }
 

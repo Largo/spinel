@@ -17223,23 +17223,32 @@ static int sp_PolyArray_sort_try_fast(sp_PolyArray *a) {
   return 0;
 }
 
+/* An Array that the program does not see, sorted in place. */
+static void sp_PolyArray_sort_own(sp_PolyArray *a) {
+  /* Root the array across the sort: the comparator runs sp_poly_cmp, which can
+     allocate (e.g. a bigint temp) and trigger GC; without this, a precise sweep
+     could collect a (and its elements) mid-sort. */
+  SP_GC_ROOT(a);
+  /* the call's own state: a comparison that re-enters sort, or another
+     thread's sort, has its own */
+  sp_sort_ctx x = { 0, sp_box_nil(), sp_box_nil() };
+  SP_GC_ROOT_RBVAL(x.a); SP_GC_ROOT_RBVAL(x.b);
+  _sp_poly_msort(a, _sp_poly_cmp_rec, &x);
+  int inc = x.incomparable;
+  sp_RbVal ia = x.a, ib = x.b;
+  if (inc) sp_order_cmp_fail(ia, ib);
+}
+
 void sp_PolyArray_sort_bang(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("sort!");if (a->frozen) {sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;}
-  if (a->len > 1) {
-    if (sp_PolyArray_sort_try_fast(a)) return;
-    /* Root the array across the sort: the comparator runs sp_poly_cmp, which can
-       allocate (e.g. a bigint temp) and trigger GC; without this, a precise sweep
-       could collect a (and its elements) mid-sort. This also roots the transient
-       copy made by sp_PolyArray_sort. */
+  if (a->len > 1 && !sp_PolyArray_sort_try_fast(a)) {
     SP_GC_ROOT(a);
-    /* the call's own state: a comparison that re-enters sort, or another
-       thread's sort, has its own */
-    sp_sort_ctx x = { 0, sp_box_nil(), sp_box_nil() };
-    SP_GC_ROOT_RBVAL(x.a); SP_GC_ROOT_RBVAL(x.b);
-    _sp_poly_msort(a, _sp_poly_cmp_rec, &x);
-    int inc = x.incomparable;
-    sp_RbVal ia = x.a, ib = x.b;
-    if (inc) sp_order_cmp_fail(ia, ib);
+    /* A copy is sorted and `a` becomes it, as in CRuby: a `<=>` that raises
+       leaves `a` in the order it had, and one that writes to `a` changes
+       neither what is compared nor the answer. */
+    sp_PolyArray *w = sp_PolyArray_dup(a); SP_GC_ROOT(w);
+    sp_PolyArray_sort_own(w);
+    sp_PolyArray_replace(a, w);
   }
 }
 
@@ -24881,7 +24890,7 @@ int _sp_poly_cmp_rec(const void *pa, const void *pb, sp_sort_ctx *x) {
   /* the sign only: a <=> answer of 2**32 must not turn into 0 as an int */
   return (r > 0) - (r < 0);
 }
-sp_PolyArray *sp_PolyArray_sort(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("sort"); sp_PolyArray *b = sp_PolyArray_dup(a); sp_PolyArray_sort_bang(b); return b; }
+sp_PolyArray *sp_PolyArray_sort(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("sort"); sp_PolyArray *b = sp_PolyArray_dup(a); if (b->len > 1 && !sp_PolyArray_sort_try_fast(b)) sp_PolyArray_sort_own(b); return b; }
 sp_int sp_nmin_cmp(sp_RbVal a, sp_RbVal b, int rev) {
   sp_bool ok = FALSE;
   sp_int r = sp_poly_order_cmp(a, b, &ok);
@@ -24913,8 +24922,19 @@ void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id, int dyn) {sp_gc_wb((v
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_PTR_ARRAY); return; }
   sp_int n = p->len;
   while (SP_UNLIKELY(a->cap < n)) sp_PtrArray_push_grow(a);
+  sp_gc_wb((void *)a);   /* (again: a `<=>` may have run a collection) */
   for (sp_int i = 0; i < n; i++) a->data[i] = p->data[i].v.p;
   a->len = n;
+}
+/* dst becomes what src holds (sort! with a block sorts a copy) */
+void sp_PtrArray_replace(sp_PtrArray *dst, sp_PtrArray *src) {
+  if (dst->frozen) { sp_raise_frozen_array_at(dst, SP_BUILTIN_PTR_ARRAY); return; }
+  SP_GC_ROOT(dst); SP_GC_ROOT(src);
+  sp_int n = src->len;
+  while (SP_UNLIKELY(dst->cap < n)) sp_PtrArray_push_grow(dst);
+  sp_gc_wb((void *)dst);
+  memcpy(dst->data, src->data, (size_t)n * sizeof *dst->data);
+  dst->len = n;
 }
 sp_int sp_PtrArray_index_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn, const char *name) {
   if (SP_UNLIKELY(!a)) sp_nil_recv(name);

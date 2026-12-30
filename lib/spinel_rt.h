@@ -8384,6 +8384,7 @@ sp_bool sp_nmin_next(sp_nmin_walk *s, sp_int *a, sp_int *b);
 sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id, int dyn);
 sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id, int dyn);
 void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id, int dyn);
+void sp_PtrArray_replace(sp_PtrArray *dst, sp_PtrArray *src);
 /* min/max over an object array; empty -> NULL (the object-typed nil). */
 void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int dyn, int want_max);
 /* delete, include?, index and count over an object array: each element,
