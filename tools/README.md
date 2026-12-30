@@ -702,6 +702,66 @@ five edge families in both modes (7,055 cases in 59 programs) takes 5 to 9
 minutes at `-j3`. Like the other probes it is run by hand, with ruby 4.0,
 not a gate.
 
+## opseq_probe
+
+`ruby tools/opseq_probe.rb [--kinds K,..] [--seed S] [--cases N] [--ops N]
+[--holders H,..] [--modes M,..] [--batch B] [--jobs J] [--reduce R]
+[--budget BUILDS] [--timeout SEC] [--out DIR] [--keep] [--list]` asks for
+histories where the other probes ask for one call: N operations (`--ops`,
+default 60) on one Array, Hash or String, and a second one of the same kind
+the first is copied to, swapped with and appended to, each operation
+followed by both containers. The state a container reaches after many
+operations is what its fast paths depend on (an Integer array shifted and
+then pushed to its capacity, a Hash that lost its newest key before it
+grows, a String leaving its inline buffer while a copy of it is alive), and
+no single call reaches it. `tools/opseq_gen.rb` draws the histories from
+the tables of `opseq_array.rb`, `opseq_hash.rb` and `opseq_string.rb`,
+about 250 to 350 operation templates a kind: Arrays of Integers, Floats,
+Strings, Symbols, nested Arrays, mixed values and Integers with nil gaps;
+Hashes keyed by Strings, Symbols, Integers, Floats, Arrays and mixed keys,
+with String, nested and mixed values, a default value, a default proc and
+`compare_by_identity`; ASCII, multibyte and binary Strings, one that mostly
+grows and two that share. `--kinds` takes kinds or families (`array`,
+`hash`, `string`); `--list` names them.
+
+CRuby is the model while a case is generated: an operation is drawn, tried
+on the containers the case has reached, and kept only if it leaves them in
+their kind (an Integer array stays one), so a case is total by
+construction. An operation that raises is kept one time in four, rescued,
+with the exception's class as its line. Indexes and keys are drawn from the
+state (one that is there, the one at the end, one past it), and the size is
+steered across the places the representations change (8, 16, 32, 64
+elements; 23, 54, 64, 128 bytes). The containers live where the case's
+holder puts them (`--holders`: a local, an instance variable, a block's
+captured local, a global, an attribute of another object, the top level),
+since the compiler types each of those its own way.
+
+Cases are packed `--batch` to a program, run under ruby and built by
+spinel; the binary is run once for each mode of `--modes` (default
+`plain,gcstress`): `plain`; `gcstress` (`SPINEL_GC_STRESS=2
+SPINEL_GC_VERIFY=1`); `gcgen` (`SPINEL_GC_MINOR=1 SPINEL_GC_VERIFY_GEN=1
+SPINEL_GC_STRESS=1`); and `asan`, a build of its own against the runtime
+`rt-san-check` builds, run with `SPINEL_GC_SLAB=0 SPINEL_GC_STRESS=1` (`make
+opseq-probe-san OPSEQ_ARGS="--kinds string"` hands the tool that build's
+flags). A finding is the first step whose lines differ from CRuby's:
+`output-diff`, `wrong-exception`, `crash`, `timeout`, `gc-root`,
+`gc-barrier`, `sanitizer`, `link-error`, `compiler-failure`, and
+`compile-error` for a step spinel refuses (the `refused` tier; the step is
+taken out and the program built again, so one refusal does not hide the
+rest of its case). Findings fall in families by label, kind and operation,
+and `--reduce R` of each family (default 1) are reduced by deleting
+operations (ddmin) while the model still accepts the case and it still
+differs in the same way at the same operation, so a reduction does not walk
+to another bug. `summary.txt` under `--out` (default `build/opseq-probe/`)
+lists the families with their smallest case; `<label>/<case>.rb` is that
+case as a program of its own, ruby's lines and spinel's at the step in a
+comment above it.
+
+On 949666d1 the seven Array kinds (210 cases of 80 operations, plain and
+gcstress) take 5 minutes at `--jobs 2`, and the five String kinds (200
+cases of 80 operations) as long; a build costs about 15 ms an operation.
+Like the other probes it is run by hand, with ruby 4.0, not a gate.
+
 ## Cost tools: repr_diff, c_costs, alloc_diff
 
 A change can keep every answer right and still make programs slower: a

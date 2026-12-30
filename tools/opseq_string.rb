@@ -12,8 +12,10 @@
 # a code point where the kind appends one), `N` a count, `R` a range of
 # character indexes. A and B stay unfrozen and of their kind's encoding: a
 # step that would freeze one or leave it invalid is not kept. The binary
-# kind asks for no Symbol: one made of a binary String is UTF-8 in spinel
-# ("Multi-encoding strings" in docs/limitations.md). to_i, hex and oct read
+# kind asks for no Symbol and no format: a Symbol made of a binary String
+# is UTF-8 in spinel, and a format given one is binary even where the
+# String is ASCII only ("Multi-encoding strings" in docs/limitations.md).
+# to_i, hex and oct read
 # a few characters only: a number past the word is a RangeError in spinel's
 # default mode (docs/int-overflow.md), which is not the containers'.
 
@@ -214,7 +216,7 @@ module OpSeqGen
     kind "str_#{name}", family: "string",
          inits: string_inits(name, text, pieces),
          ops: (own + STRING_OPS).uniq { |o| o.is_a?(Array) ? o[0] : o }
-                                 .reject { |o| name == "binary" && (o.is_a?(Array) ? o[0] : o).include?("to_sym") },
+                                 .reject { |o| name == "binary" && (o.is_a?(Array) ? o[0] : o).match?(/to_sym|format\(|" % /) },
          draws: {
            "S" => ->(g) { g.pick(pieces) }, "X" => ->(g) { g.pick(chars) }, "T" => ->(g) { g.pick(regexps) },
            "Y" => byte, "I" => STRING_CHAR_INDEX, "J" => STRING_BYTE_INDEX, "R" => STRING_RANGE,

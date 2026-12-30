@@ -551,7 +551,10 @@ module OpSeqProbe
     if stderr.include?("SPINEL_GC_STRESS: the mark reached a freed slot")
       return ["gc-root", stderr[/the mark reached a freed slot.*\n(?:.*\n){0,3}/].to_s.strip]
     end
-    return ["gc-barrier", stderr[/GC generational check.*/].to_s] if stderr.include?("GC generational check")
+    return ["gc-root", stderr[/SPINEL_GC_VERIFY: .*/].to_s.sub(/ \*\*\*\z/, "")] if stderr.include?("*** SPINEL_GC_VERIFY: ")
+    if (m = stderr[/GC (?:generational|frozen generation) check.*/])
+      return ["gc-barrier", m]
+    end
     report = g&.find { |l| l.start_with?(SANITIZER) }
     return ["sanitizer", report.delete_prefix(SANITIZER)] if report
     return ["timeout", "no answer in time"] if ended == "timeout"
