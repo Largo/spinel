@@ -81,9 +81,10 @@ void *fx_pm_realloc(void *p, size_t size) {
     a->at = (char *)p + ((size + 7) & ~(size_t)7);
     return p;
   }
-  /* the arena does not know the size of the block: what follows it goes along */
-  const size_t rest = (size_t)(c->end - (char *)p);
-  void *q = fx_arena_get(a, size);
+  /* the arena does not know the size of the block: what follows it goes along, up to the new one */
+  char *q = fx_arena_get(a, size);
+  const char *to = q > (char *)p && q < c->end ? q : c->end;
+  const size_t rest = (size_t)(to - (char *)p);
   memcpy(q, p, rest < size ? rest : size);
   return q;
 }
