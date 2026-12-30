@@ -688,6 +688,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       else bc_args(b, c->arguments, argc);
       const pm_node_t *e = bc_block_value(c->block);
       if (e) bc_expr(b, e, bc_temp(b));   /* (after the arguments) */
+      else if (c->block) (void)bc_temp(b);   /* (the holder of the Proc of a block literal, in compiled code) */
       b->nt = mark;
       const int d = bc_out(b, dst), at = bc_emit(b, BC_CALLB, d, base >> 2, 0, n);
       b->in[at].x = (uint8_t)given;

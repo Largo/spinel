@@ -1878,12 +1878,13 @@ static int j_core(const FxInsn *in) {
 static const FxBlock *jh_block(FxBlock *lit, FxFrame *f, const JSite *s, sp_RbVal *temps, uint64_t *outer) {
   const FxInsn *in = s->c.in;
   const pm_node_t *n = ((const pm_call_node_t *)in->n)->block;
-  sp_RbVal *v = &temps[in->b + in->x];   /* the last argument, then the value of `&expr` */
+  sp_RbVal *v = &temps[in->b + in->x];   /* the last argument, then the value of `&expr` or the holder of a literal */
   FxTrace *t = &f->fs->tr[f->depth];
   *outer = t->call;
   if (PM_NODE_TYPE_P(n, PM_BLOCK_NODE)) {
+    v[1] = sp_box_nil();
     *lit = (FxBlock){ .node = n, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit,
-                      .call = ++L.serial };
+                      .call = ++L.serial, .ctx = &v[1] };
     t->call = lit->call;
     return lit;
   }
