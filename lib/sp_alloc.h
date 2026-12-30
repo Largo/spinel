@@ -1158,8 +1158,12 @@ sp_RbVal sp_main_self(void);
    moves the elements to a payload and installs the finalizer that frees it.
    A shift steps `data` past the first element (head, SP_ARR_BUF in
    sp_types.h); the next growth takes the slots back. frozen is a flag; head
-   shares its word, so the array keeps its size. */
+   shares its word, so the array keeps its size.
+   sp_PolyArray_new_fit makes an array with room for exactly the elements it
+   is asked for, from one to SP_POLYARR_FIT_MAX, in the object itself. So the
+   inline room is `cap` while data (less head) is inl, and never a constant. */
 #define SP_POLYARR_INLINE 8
+#define SP_POLYARR_FIT_MAX 124   /* a slot of the slab's largest class */
 typedef struct { sp_RbVal *data; sp_int len; sp_int cap; int32_t frozen; int32_t head; sp_RbVal inl[SP_POLYARR_INLINE]; } sp_PolyArray;
 void sp_PolyArray_scan(void *p);
 void sp_PolyArray_fin(void *p);
@@ -1225,9 +1229,16 @@ static inline sp_PolyArray *sp_PolyArray_new(void) {
 /* The buffer reallocated to nc slots, past the inline ones on the first */
 SP_NOINLINE void sp_PolyArray_grow_to(sp_PolyArray *a, sp_int nc);
 SP_NOINLINE void sp_PolyArray_grow(sp_PolyArray *a);
+/* An array for n elements and no more: what holds an array for long pays for
+   its length, and a push past it costs the growth. A program that keeps many
+   arrays in memory (the interpreter, whose arrays all come here) sets
+   sp_polyarr_fit, and each array made for a known length is one of these. */
+extern int sp_polyarr_fit;
+sp_PolyArray *sp_PolyArray_new_fit(sp_int n);
 /* see sp_IntArray_new_cap: a new (or recycled) array, its buffer grown
    once when n is past what it holds */
 static inline sp_PolyArray *sp_PolyArray_new_cap(sp_int n) {
+  if (sp_polyarr_fit) return sp_PolyArray_new_fit(n);
   sp_PolyArray *a = sp_PolyArray_new();
   if (n > a->cap) sp_PolyArray_grow_to(a, n);
   return a;

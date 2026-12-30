@@ -210,7 +210,10 @@ static int fx_host_has(const FxClass *k, int singleton, const char *name) {
 static int fx_host_own_code(const uint8_t *at) {
   if (!at) return 1;
   FxSource *s = fx_source_at(at);
-  if (!s->of_kernel) s->of_kernel = sp_ext_compiled_source(s->start, (size_t)(s->end - s->start)) ? 2 : 3;
+  if (!s->of_kernel) {
+    fx_text_need(s);
+    s->of_kernel = sp_ext_compiled_source(s->start, (size_t)(s->end - s->start)) ? 2 : 3;
+  }
   return s->of_kernel != 3 || fx_library_source(s);
 }
 
@@ -632,7 +635,7 @@ static sp_RbVal fx_api_run(const char *path, char *buf, size_t len) {
   FxSource *s;
   /* a path of the files in the binary (EMBED=1) is one of the table */
   char *real = fx_real_path(path);
-  const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
+  const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, FX_SRC_TEXT, &s);
   if (err) sp_raise_cls("SyntaxError", err);
   return fx_run_source_as(s, FX_RUN_API);
 }
@@ -740,7 +743,7 @@ static const pm_constant_id_list_t *fx_api_names(sp_RbVal names, int n) {
      makes: a call from a class body of the kernel can be before it. */
   if (L.nsources == 0) {
     FxSource *s;
-    fx_parse(strdup("(fluxpinel)"), strdup("(fluxpinel)"), strdup(""), 0, &s);
+    fx_parse(strdup("(fluxpinel)"), strdup("(fluxpinel)"), strdup(""), 0, FX_SRC_TEXT, &s);
   }
   pm_constant_id_t ids[n > 0 ? n : 1];
   for (int i = 0; i < n; i++) {

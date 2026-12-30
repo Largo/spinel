@@ -60,6 +60,7 @@
 #include "fluxpinel.h"
 #include "object.c"
 #include "numop.c"
+#include "text.c"
 #include "walk.c"
 #include "builtin.c"
 #include "responds.c"
@@ -90,6 +91,7 @@
 #include "binding.c"
 #include "location.c"
 #include "trace.c"
+#include "census.c"
 #include "console.c"
 #include "xpin.c"
 #include "cext.c"
@@ -162,7 +164,7 @@ static int fx_is_port(const char *s) {
    main program. */
 static void fx_irb_listen(void) {
   const char *src = sp_sprintf("require \"fluxpinel/remote_irb\"\nFluxpinel::RemoteIRB.listen(%s)\n", fx_irb_port);
-  fx_run_source_top(fx_parse_main("(irb-port)", "(irb-port)", strdup(src), strlen(src)), 0);
+  fx_run_source_top(fx_parse_main("(irb-port)", "(irb-port)", strdup(src), strlen(src), FX_SRC_TEXT), 0);
 }
 
 #ifndef FX_KERNEL_MAIN
@@ -522,6 +524,7 @@ static void fx_run_main(void) {
   } else if (fx_opt.code) {
     buf = fx_opt.code;
     len = fx_opt.code_len;
+    fx_opt.code = NULL;   /* (the parse frees it) */
   } else if (!strcmp(L.path, "-")) {
     buf = fx_read_stream(stdin, &len);
   } else {
@@ -532,7 +535,7 @@ static void fx_run_main(void) {
     file = 1;
   }
 #endif
-  FxSource *s = fx_parse_main(L.path, real, buf, len);
+  FxSource *s = fx_parse_main(L.path, real, buf, len, file ? FX_SRC_FILE : FX_SRC_TEXT);
   s->file = (uint8_t)file;
   if (fx_opt.check) {
     puts("Syntax OK");
@@ -611,6 +614,8 @@ static void fx_start(void) {
 }
 
 static void fx_start_steps(void) {
+  /* the Arrays that the runtime makes for a known length have no spare room: a big application keeps many */
+  sp_polyarr_fit = 1;
   fx_tu_hooks();
   fx_bop_init();
   fx_object_init();
@@ -723,6 +728,9 @@ static void fx_body(void) {
      the drain of the scheduler, as on the paths of exit and of an uncaught
      raise: Fluxpinel always runs the threaded runtime, and a collection in
      a hook after the drain waits for the workers that the drain stopped */
+#ifdef FX_CENSUS
+  fx_census_write();
+#endif
   fx_main_rc = sp_at_exit_run(0);
   /* the threads that still run need the lock to finish */
   fx_lock_set_depth(0);

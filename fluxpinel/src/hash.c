@@ -26,7 +26,7 @@ static sp_RbVal fx_hash_box(sp_PolyPolyHash *h) {
 
 /* Whether the slot s of h still has the very key k. */
 static int fx_hash_in_slot(const sp_PolyPolyHash *h, sp_int s, sp_RbVal k) {
-  return s < h->cap && h->occ[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
+  return s < h->cap && sp_pph_occ(h)[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
 }
 
 /* The default proc of Hash.new { |h, k| }: it calls the FxProc in self. */
@@ -184,31 +184,32 @@ static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
    collection runs while the pairs are only in the C buffers. */
 static void fx_hash_compact_in_place(sp_PolyPolyHash *h) {
   sp_int n = h->len, w = 0;
-  sp_RbVal *ks = malloc((size_t)(n ? n : 1) * sizeof *ks), *vs = malloc((size_t)(n ? n : 1) * sizeof *vs);
-  sp_int *hv = malloc((size_t)(n ? n : 1) * sizeof *hv);
+  if (!n) return;
+  sp_RbVal *ks = malloc((size_t)n * sizeof *ks), *vs = malloc((size_t)n * sizeof *vs);
+  sp_int *hv = malloc((size_t)n * sizeof *hv);
   if (!ks || !vs || !hv) { free(ks); free(vs); free(hv); sp_raise_cls("NoMemoryError", "failed to allocate memory"); }
   for (sp_int i = 0; i < n; i++) {
     sp_int slot = h->order[i];
     if (h->vals[slot].tag == SP_TAG_NIL) continue;
     ks[w] = h->keys[slot];
     vs[w] = h->vals[slot];
-    hv[w] = h->hs[slot];
+    hv[w] = sp_pph_hs(h)[slot];
     w++;
   }
   sp_gc_wb(h);
   for (sp_int i = 0; i < h->cap; i++) {
-    h->occ[i] = FALSE;
+    sp_pph_occ(h)[i] = FALSE;
     h->keys[i] = sp_box_nil();
     h->vals[i] = sp_box_nil();
   }
   h->len = 0;
   for (sp_int i = 0; i < w; i++) {
-    sp_int idx = hv[i] & h->mask;
-    while (h->occ[idx]) idx = (idx + 1) & h->mask;
+    sp_int idx = hv[i] & sp_pph_mask(h);
+    while (sp_pph_occ(h)[idx]) idx = (idx + 1) & sp_pph_mask(h);
     h->keys[idx] = ks[i];
     h->vals[idx] = vs[i];
-    h->hs[idx] = hv[i];
-    h->occ[idx] = TRUE;
+    sp_pph_hs(h)[idx] = hv[i];
+    sp_pph_occ(h)[idx] = TRUE;
     h->order[h->len++] = idx;
   }
   free(ks);

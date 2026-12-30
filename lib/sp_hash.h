@@ -28,7 +28,8 @@
 /* The slots a Hash's tables take to hold n entries without growing (a
    table grows when an insert finds it half full), four the least: what a
    literal of n pairs starts with (_new_cap), where an empty `{}` (_new)
-   takes sixteen whatever it then holds. */
+   takes sixteen whatever it then holds. (The general Hash has its own rule,
+   sp_pph_cap_for.) */
 static inline sp_int sp_hash_cap_for(sp_int n){sp_int c=4;while(c<2*n-1)c*=2;return c;}
 
 SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void);

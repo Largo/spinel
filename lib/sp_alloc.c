@@ -1273,7 +1273,21 @@ SP_NOINLINE void sp_PolyArray_grow_to(sp_PolyArray *a, sp_int nc) {
   h->size += sizeof(sp_RbVal) * a->cap; sp_gc_bytes_add(sizeof(sp_RbVal) * a->cap);
 }
 
+/* (the first growth of an array made to fit gets room for a few more pushes) */
 SP_NOINLINE void sp_PolyArray_grow(sp_PolyArray *a) {
   if (a->head > 0) { int room = a->head >= a->len; SP_ARR_REBASE(a); if (room) return; }
-  sp_PolyArray_grow_to(a, (a->cap * 2) + 1);
+  sp_PolyArray_grow_to(a, a->cap < 2 ? 4 : a->cap * 2 + 1);
+}
+
+int sp_polyarr_fit = 0;
+/* Never pooled: the pool's arrays have the inline room of sp_PolyArray_new. */
+sp_PolyArray *sp_PolyArray_new_fit(sp_int n) {
+  const sp_int room = n < 1 || n > SP_POLYARR_FIT_MAX ? 1 : n;
+  const size_t sz = offsetof(sp_PolyArray, inl) + sizeof(sp_RbVal) * (size_t)room;
+  sp_PolyArray *a = (sp_PolyArray *)(SP_EXPECT(!sp_alloc_report_on, 1) ? sp_gc_alloc_born(sz)
+                                                                       : sp_gc_alloc(sz, NULL, sp_PolyArray_scan));
+  ((sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr)))->scan = sp_PolyArray_scan;
+  a->data = a->inl; a->len = 0; a->cap = room; a->frozen = 0; a->head = 0;
+  if (SP_EXPECT(n > room, 0)) sp_PolyArray_grow_to(a, n);
+  return a;
 }

@@ -350,6 +350,7 @@ the kernel and fault them in again the next cycle; the reserve was one
 count shared by all the size classes, spent by the first few, so the rest
 carved fresh chunks every cycle (37,000 a second on a server, each an
 madvise and four faults). It is per class now, sized from what the class
-took in the cycle. And on a full cycle the remembered set's dirty bits are
+took per cycle since the last release ([internals/gc.md](internals/gc.md),
+"What goes back to the system"). And on a full cycle the remembered set's dirty bits are
 cleared through the set's own array, as the concurrent form always did,
 instead of by a walk of every old object.
