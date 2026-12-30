@@ -123,13 +123,12 @@ make regress
 touch src/main.c && make
 ```
 
-Run it after a change of `src/kept.c`. Five tests fail under the
+Run it after a change of `src/kept.c`. Four tests fail under the
 check for a reason of the check itself: `string_boxed_reader_copy_reopened_dup`
 (the copy calls the `dup` of the program),
 `string_method_unread_value_linear` (a copy for each append is too slow),
 `stack_overflow_inside_allocation` and `stack_overflow_in_parse` (they pass in
-a normal build; the check adds frames) and `redefined_include` (the chain
-finds the `superclass` that the program gave to Module). An
+a normal build; the check adds frames). An
 `Integer#succ` past 64 bits ends the process too: the chain raises
 RangeError there, and the fast call answers the Integer, as CRuby does.
 The arms of `fx_fast_call` that change their receiver (`Array#push`,

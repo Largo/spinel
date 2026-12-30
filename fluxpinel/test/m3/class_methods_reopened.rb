@@ -32,3 +32,18 @@ class Class
   prepend(Module.new { def new(*a) = [:made, *a] })
 end
 p P.new(1), P.send(:new, 1), many(P).uniq.size, Q.new
+# a method of Module comes after the one that Class has itself
+class Module
+  def new(*) = :module_new
+  def superclass = :module_superclass
+  def name = "module's"
+end
+class Own
+  def self.y = superclass
+  p new.class, superclass, name
+end
+p Own.send(:new).class, Own.send(:superclass), Own.public_send(:superclass), Own.y, Own.send(:name)
+class Class
+  def superclass = :class_superclass
+end
+p Own.superclass, Own.send(:superclass), Own.y

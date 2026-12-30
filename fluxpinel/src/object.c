@@ -2824,14 +2824,15 @@ static FxMethod *fx_module_method(FxClass *c, sp_sym sym, int *undef) {
   if (hook || *undef) return hook;
   /* up to Module, whose builtin comes before Object, Kernel and BasicObject */
   const FxClass *module = fx_builtin("Module");
-  for (const FxEntry *e = fx_builtin(c->is_module ? "Module" : "Class")->chain; e; e = fx_entry_up(e)) {
+  const FxClass *cls = fx_builtin("Class");
+  for (const FxEntry *e = (c->is_module ? module : cls)->chain; e; e = fx_entry_up(e)) {
     if (e->bare) continue;
     hook = fx_table_get(&e->mod->methods, sym);
     if (hook) {
       *undef = hook->kind == FX_M_UNDEF;
       return *undef ? NULL : hook;
     }
-    if (e->mod == module) break;
+    if (e->mod == module || (e->mod == cls && fx_rs_class_own("Class", sp_sym_to_s(sym)))) break;   /* (Class#new hides a Module#new) */
   }
   return NULL;
 }
