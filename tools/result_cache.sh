@@ -17,8 +17,13 @@
 #       The fingerprint of a configuration: the content of each FILE (a
 #       missing one counts as missing), every header under lib/ and packages/,
 #       the C compiler's identity ($RC_CC --version and -dumpmachine), the
-#       loader paths, the environment the bundled packages read (RC_ENV),
-#       and each STRING. Computed once per run.
+#       loader paths, the environment the bundled packages read (RC_ENV)
+#       and the runtime reads (RC_ENV_ERE), and each STRING. Computed once
+#       per run.
+#   fp-env
+#       Print the environment lines of the fingerprint, as `fp` hashes them.
+#   fp-covers NAME...
+#       Exit 0 when the fingerprint covers every NAME; print the others.
 #   key SRC CFILE IDENT [SIDECAR...]
 #       Print the cache key of one program, or print nothing and exit 1 when
 #       the program must not be cached (GATE_CACHE=0, nocache below, or an
@@ -46,6 +51,10 @@ RC_DIR=${RESULT_CACHE_DIR:-build/result-cache}
 # Bump when what an entry means changes: the key's layout, or what the
 # callers store under it.
 RC_FORMAT=1
+# The caller's LC_ALL, before this script takes the C locale for its own
+# sorting: a test runs under the caller's, so `fp` reads that one.
+rc_lc_all=${LC_ALL-}
+rc_lc_all_set=${LC_ALL+1}
 LC_ALL=C
 export LC_ALL
 
@@ -73,8 +82,9 @@ rc_sha_paths() {
 # words in code lines (comment lines are skipped), so it errs towards
 # no-cache: a method that merely shares a name (`sample`, `trap`) also opts
 # its test out. load/open count only as receiverless calls (`Marshal.load`
-# is not a file read).
-NC_WORDS='Time|Process|Benchmark|Timeout|Date|DateTime|clock_gettime|sleep|ENV|Etc|getenv|isatty|tty|console|winsize|rand|srand|Random|SecureRandom|shuffle|sample|Thread|Queue|SizedQueue|Mutex|Monitor|ConditionVariable|Ractor|fork|spawn|system|exec|popen|Open3|Signal|trap|wait_readable|wait_writable|io_wait|scheduler|File|IO|Dir|FileUtils|Pathname|__dir__|Tempfile|Tmpdir|ARGF|DATA|GC|ObjectSpace|WeakRef|WeakMap|define_finalizer|Socket|TCPServer|TCPSocket|UDPSocket|UNIXSocket|UNIXServer|Addrinfo|Net|OpenSSL|Resolv'
+# is not a file read). find_proxy (URI) and environment (OptionParser) are
+# methods of bundled packages that read variables the program does not name.
+NC_WORDS='Time|Process|Benchmark|Timeout|Date|DateTime|clock_gettime|sleep|ENV|Etc|getenv|isatty|tty|console|winsize|rand|srand|Random|SecureRandom|shuffle|sample|Thread|Queue|SizedQueue|Mutex|Monitor|ConditionVariable|Ractor|fork|spawn|system|exec|popen|Open3|Signal|trap|wait_readable|wait_writable|io_wait|scheduler|File|IO|Dir|FileUtils|Pathname|__dir__|Tempfile|Tmpdir|ARGF|DATA|GC|ObjectSpace|WeakRef|WeakMap|define_finalizer|Socket|TCPServer|TCPSocket|UDPSocket|UNIXSocket|UNIXServer|Addrinfo|Net|OpenSSL|Resolv|find_proxy|environment'
 NC_OTHER='(^|[^.[:alnum:]_])(load|open)[ (]|\$\$|`|%x|_nonblock'
 
 # Environment variables that bundled packages read on a program's behalf. A
@@ -84,6 +94,58 @@ NC_OTHER='(^|[^.[:alnum:]_])(load|open)[ (]|\$\$|`|%x|_nonblock'
 # POSIXLY_CORRECT turns permutation into in-order parsing, and pp's COLUMNS
 # sets its line width.
 RC_ENV='POSIXLY_CORRECT COLUMNS'
+
+# Environment variables the runtime reads in every program, which no program
+# names: the collector's and the scheduler's switches (SPINEL_GC_STRESS,
+# SPINEL_GC_VERIFY, SPINEL_WORKERS, SPINEL_MAX_HEAP_MB and some forty more,
+# each a getenv in lib/), CRuby's RUBY_THREAD_TIMESLICE, the time zone and
+# the locale. A test runs with the environment `make` was started in, so
+# every exported variable whose name matches is part of the fingerprint with
+# its value: `SPINEL_GC_STRESS=2 make test-corpus` after a plain run used to
+# replay the plain run's passes and run nothing under stress. The names are
+# matched, not listed, so a switch added to the runtime is covered the day
+# it is added; tools/env_drift_check.sh fails when the runtime reads a name
+# that neither this nor RC_ENV covers and tools/env_drift.allow does not
+# explain. An extended regular expression, matched against the whole name.
+RC_ENV_ERE='SPINEL_[A-Za-z0-9_]*|RUBY_THREAD_[A-Za-z0-9_]*|LANG|LC_[A-Za-z0-9_]*|TZ'
+# Names RC_ENV_ERE matches that are left out: no runtime source reads them
+# (env_drift_check.sh checks that too), and runs that differ only in one of
+# them should share their passes.
+#   SPINEL_INT_OVERFLOW SPINEL_INT_BITS
+#       pick the lane in mk/test.mk; a test gets them as the compiler's flag,
+#       which is in the C, and as a define on its compile line
+#   SPINEL_DSEND SPINEL_SKIP_BUILD_IF SPINEL_CACHE_DIR SPINEL_CACHE_DAYS
+#   SPINEL_NO_CACHE SPINEL_OPENSSL_LIBDIR
+#       read by the compiler or baked into it; what it makes of them is the
+#       C and the link line
+#   SPINEL_DIR SPINEL_BIN SPINEL_TEST_CC SPINEL_LOCAL_GATE
+#       tell the tools and the Makefile where the compiler is, which C
+#       compiler a stress lane uses and how many workers a helper starts
+# Any other compiler-side switch (SPINEL_CLS_FLOW, SPINEL_IMEMO, ...) stays
+# in: exported for a test run, it costs the run its cached passes, no more.
+RC_ENV_SKIP='SPINEL_INT_OVERFLOW SPINEL_INT_BITS SPINEL_DSEND SPINEL_SKIP_BUILD_IF SPINEL_CACHE_DIR SPINEL_CACHE_DAYS SPINEL_NO_CACHE SPINEL_OPENSSL_LIBDIR SPINEL_DIR SPINEL_BIN SPINEL_TEST_CC SPINEL_LOCAL_GATE'
+
+# rc_env_lines: one `NAME=LENGTH:VALUE` line for each exported variable that
+# RC_ENV_ERE matches and RC_ENV_SKIP does not name, sorted by name. The
+# length keeps a value with a newline in it from reading as two variables.
+rc_env_lines() {
+  RC_E_ERE=$RC_ENV_ERE RC_E_SKIP=$RC_ENV_SKIP RC_E_LC=$rc_lc_all RC_E_LC_SET=$rc_lc_all_set perl -e '
+    my %e = %ENV;
+    if ($e{RC_E_LC_SET}) { $e{LC_ALL} = $e{RC_E_LC} } else { delete $e{LC_ALL} }
+    my %skip = map { $_ => 1 } split " ", $e{RC_E_SKIP};
+    for my $k (sort keys %e) {
+      next unless $k =~ /^(?:$e{RC_E_ERE})$/ && !$skip{$k};
+      printf("%s=%d:%s\n", $k, length $e{$k}, $e{$k}) or die $!;
+    }
+    close STDOUT or die $!'
+}
+
+# rc_env_covers NAME: 0 when NAME's value is part of the fingerprint
+rc_env_covers() {
+  case " $RC_ENV " in *" $1 "*) return 0;; esac
+  case " $RC_ENV_SKIP " in *" $1 "*) return 1;; esac
+  printf '%s\n' "$1" | grep -Eqx "$RC_ENV_ERE"
+}
 
 # nocache_one FILE: 0 when FILE itself opts out
 nocache_one() {
@@ -231,10 +293,26 @@ fp)
     for v in $RC_ENV; do
       if val=$(printenv "$v"); then echo "$v=$val"; else echo "$v unset"; fi || exit 1
     done
+    # The heading is there with no variable under it too: a fingerprint from
+    # before the environment was read is then never met again, and with it
+    # no pass that was stored under whatever environment that run had.
+    echo "environment:" || exit 1
+    rc_env_lines || exit 1
     echo "$strs"
   } > "$fp_dir/input" || exit 1
   fp_sum=$(rc_sha < "$fp_dir/input") || exit 1
   printf '%.64s\n' "$fp_sum"
+  ;;
+fp-env)
+  rc_env_lines
+  ;;
+fp-covers)
+  shift
+  rc=0
+  for v in "$@"; do
+    rc_env_covers "$v" || { echo "$v"; rc=1; }
+  done
+  exit $rc
   ;;
 key)
   shift
@@ -283,6 +361,6 @@ prune)
   exit 0
   ;;
 *)
-  echo "usage: $0 fp|key|lookup|nocache|get|put|put-pass|prune ..." >&2; exit 2
+  echo "usage: $0 fp|fp-env|fp-covers|key|lookup|nocache|get|put|put-pass|prune ..." >&2; exit 2
   ;;
 esac

@@ -1371,6 +1371,7 @@ SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_
     run-scale-test share-verify-test spin-check boxed-arms-check respond-to-audit \
     process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
     runtime-gvar-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
+    env-drift-check \
     doctor-test bisect-test reduce-test diff-test run-test \
     $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
 ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)
@@ -1732,6 +1733,15 @@ thread-exit-status-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT
 	rm -f "$$bin"; \
 	if [ $$ok -eq 1 ]; then echo "thread-exit-status-test: pass"; else exit 1; fi
 gate-props: thread-exit-status-test
+
+# Every environment name the runtime reads is in the result cache's
+# fingerprint or explained in tools/env_drift.allow (tools/env_drift_check.sh):
+# a switch the fingerprint misses lets a run under it replay the passes of a
+# run without it, as SPINEL_GC_STRESS did.
+.PHONY: env-drift-check
+env-drift-check:
+	@sh tools/env_drift_check.sh
+gate-props: env-drift-check
 
 # infer_type's answers kept across queries against fresh ones (#8852): a
 # write the setters do not count shows as a differing answer. The whole
