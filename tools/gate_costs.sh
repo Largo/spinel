@@ -35,7 +35,7 @@ if [ -z "$REV" ]; then
   REV=$(git merge-base HEAD origin/master 2>/dev/null) || { echo "gate-costs: skipped (no origin/master to compare with)"; exit 0; }
 fi
 SHA=$(git rev-parse --verify -q "$REV^{commit}") || { echo "gate-costs: skipped (unknown revision $REV)"; exit 0; }
-if [ "$SHA" = "$(git rev-parse HEAD)" ] && git diff --quiet HEAD -- src lib 2>/dev/null; then
+if [ -z "${GATE_COST_REF_ONLY:-}" ] && [ "$SHA" = "$(git rev-parse HEAD)" ] && git diff --quiet HEAD -- src lib 2>/dev/null; then
   echo "gate-costs: skipped (this tree is the reference ${SHA:0:9})"; exit 0
 fi
 JOBS=${GATE_COST_JOBS:-$(sp_nproc)}
@@ -44,17 +44,24 @@ REFT=$ROOT/build/costref/$SHA
 mkdir -p "$ROOT/build/costref"
 exec 8>"$REFT.lock"
 perl -MFcntl=:flock -e 'open(my $fh, ">&=", 8) or die; flock($fh, LOCK_EX) or die' || exit 2
-if [ ! -x "$REFT/bin/spinel" ] || [ ! -f "$REFT/.done" ]; then
+# GATE_COST_COPT: the COPT the reference has to be built with, kept in its
+# .done. The C these reports read does not depend on it, so they take the
+# reference as it is; the instructions tools/perf_diff.sh counts do.
+COPT_WANT=${GATE_COST_COPT:-}
+if [ ! -x "$REFT/bin/spinel" ] || [ ! -f "$REFT/.done" ] ||
+   { [ -n "$COPT_WANT" ] && [ "$(cat "$REFT/.done")" != "$COPT_WANT" ]; }; then
   git worktree remove --force "$REFT" > /dev/null 2>&1; rm -rf "$REFT"
   git worktree add --detach "$REFT" "$SHA" > /dev/null 2>&1 || { echo "gate-costs: cannot check out ${SHA:0:9}" >&2; exit 2; }
   [ -d "$ROOT/vendor" ] && [ ! -d "$REFT/vendor" ] && cp -rL "$ROOT/vendor" "$REFT/vendor"
-  ( cd "$REFT" && make -j"$JOBS" -s all > "$REFT.build.log" 2>&1 ) || { echo "gate-costs: reference build failed (see $REFT.build.log)" >&2; exit 2; }
-  : > "$REFT/.done"
+  ( cd "$REFT" && make -j"$JOBS" -s all ${COPT_WANT:+"COPT=$COPT_WANT"} > "$REFT.build.log" 2>&1 ) || { echo "gate-costs: reference build failed (see $REFT.build.log)" >&2; exit 2; }
+  printf '%s\n' "$COPT_WANT" > "$REFT/.done"
   # keep the three newest references
   ls -dt "$ROOT"/build/costref/*/ 2>/dev/null | tail -n +4 | while read -r d; do
     git worktree remove --force "${d%/}" > /dev/null 2>&1; rm -rf "${d%/}" "${d%/}.lock" "${d%/}.build.log"
   done
 fi
+# tools/perf_diff.sh wants that compiler and none of the reports below
+[ -z "${GATE_COST_REF_ONLY:-}" ] || { echo "$REFT/bin/spinel"; exit 0; }
 shopt -s nullglob
 programs=(benchmark/*.rb packages/*/test/*.rb test/*.rb)
 [ ! -f build/optcarrot-single.rb ] || programs+=(build/optcarrot-single.rb)

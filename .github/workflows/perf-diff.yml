@@ -1,0 +1,105 @@
+name: Perf diff
+
+# make perf-diff on a pull request: the compiler the pull request leaves
+# against the compiler of the master it merges into, by the instructions
+# and the allocations optcarrot and a few benchmarks execute
+# (tools/perf_diff.sh, tools/instr_diff.sh). The tests compare answers and
+# `make optcarrot` prints a frame rate nobody judges, so a merge of upstream
+# once took a quarter of that frame rate with every job green. Instructions
+# counted under valgrind repeat to a few hundred in billions on a busy
+# runner, where a frame rate swings by several percent.
+#
+# This file is this fork's own: ci.yml and the other workflows come from
+# upstream and are left as they come, so that a merge of upstream never
+# conflicts here. The setup steps are the ones ci.yml's jobs use.
+#
+# A rise of more than 1% in a program's instructions fails the job. A cost
+# that is meant is accepted in a commit message of the pull request, with a
+# line `Perf-accept: <program> <reason>` (optcarrot by that name, a
+# benchmark by its file name); the job prints the line and passes.
+
+on:
+  pull_request:
+    branches: [master]
+    # Nothing in these reaches a compiled program.
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'fluxpinel/**'
+      - 'test/**'
+
+permissions:
+  contents: read
+
+# One run per pull request: a push that supersedes a run cancels it.
+concurrency:
+  group: perf-diff-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  perf-diff:
+    name: ubuntu-latest / gcc
+    runs-on: ubuntu-latest
+    # Two builds of the compiler and about four minutes of counting; a run
+    # past this is stuck.
+    timeout-minutes: 30
+    env:
+      # as ci.yml's lanes: both builds of the compiler go through sccache.
+      # The programs do not: the driver calls `cc` itself, as a user's does.
+      CC: sccache gcc
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_STARTUP_TIMEOUT: "30"
+      SCCACHE_IDLE_TIMEOUT: "0"
+    steps:
+      # The whole history: the checkout is the pull request's merge commit,
+      # the reference is its first parent, and the Perf-accept lines are in
+      # the messages of the commits between the two.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
+
+      - name: Restore the sccache store
+        uses: actions/cache@v6
+        with:
+          path: .sccache
+          key: sccache-perf-diff-${{ github.run_id }}
+          restore-keys: sccache-perf-diff-
+
+      - name: Pre-start sccache server
+        run: sccache --start-server
+
+      # The build runs Ruby to generate some of its headers, and optcarrot
+      # is packed into one file by a Ruby script.
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Install valgrind
+        run: sudo apt-get install -y -qq valgrind >/dev/null && valgrind --version
+
+      - name: Fetch libprism sources
+        run: make deps
+
+      - name: Build the pull request's compiler
+        run: make -j"$(getconf _NPROCESSORS_ONLN)" all
+
+      # The base's compiler is built first, in a worktree under
+      # build/costref/<sha>. Then optcarrot in the raise and the wrap Integer
+      # mode, and ten benchmarks of 150 million to 3 billion instructions
+      # each that between them cover the collector, object trees and their
+      # dispatch, String parsing and building, Hashes, Integer and boxed
+      # Arrays, a Float loop and blocks. `make perf-diff` without PERF_PROGS
+      # runs every benchmark.
+      - name: make perf-diff
+        run: |
+          make perf-diff REF=HEAD^1 PERF_DIFF_JOBS="$(getconf _NPROCESSORS_ONLN)" \
+            PERF_PROGS="benchmark/bm_gcbench.rb benchmark/bm_tree_walker.rb benchmark/bm_rbtree.rb benchmark/bm_csv_process.rb benchmark/bm_template_render.rb benchmark/bm_json_parse.rb benchmark/bm_life.rb benchmark/bm_so_lists.rb benchmark/bm_so_mandelbrot.rb benchmark/bm_send_rubyfunc_block.rb"
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats

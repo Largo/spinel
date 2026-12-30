@@ -1,0 +1,82 @@
+instr_diff: 11 of 17 programs compared, 3 skipped, 3 refused; 2 rose past the threshold in instructions (+1% and +100000), 1 in allocations (+2% and +1000, or +65536 bytes)
+  program                 ref             new   change   allocs    bytes
+  allocs.rb         250000000       250000000    +0.0% +16666.7% +193798.4%
+  args.rb           250000000       252000000    +0.8%    +0.0%    +0.0%
+  d/e.rb            250000000       250000000    +0.0%    +0.0%    +0.0%
+  d_e.rb            250000000       300000000   +20.0%    +0.0%    +0.0%
+  faster.rb         250000000       200000000   -20.0%    +0.0%    +0.0%
+  noise.rb          250000000       251000000    +0.4%    +0.0%    +0.0%
+  noreport.rb       250000000       250000000    +0.0%        -        -
+  raises.rb         250000000       250000000    +0.0%    +0.0%    +0.0%
+  same.rb           250000000       250000000    +0.0%    +0.0%    +0.0%
+  slower.rb         250000000       262500000    +5.0%    +0.0%    +0.0%
+  small.rb             100000          150000   +50.0%    +0.0%    +0.0%
+  total            2500100000      2515650000    +0.6%   (geometric mean +3.94%)
+  FAIL allocs.rb: allocations 12 -> 2012, +16666.7%; bytes 1032 -> 2001032, +193798.4%
+  FAIL d_e.rb: instructions 250000000 -> 300000000, +20.0%
+  FAIL exits.rb: refused: the two binaries exit differently (ref 0, new 1)
+  FAIL lost.rb: refused: does not compile with the new compiler
+  FAIL quiet.rb: refused: the two binaries print different output
+  FAIL slower.rb: instructions 250000000 -> 262500000, +5.0%
+largest changes in instructions:
+  small.rb: +50.0% (+50000, 100000 -> 150000)
+  d_e.rb: +20.0% (+50000000, 250000000 -> 300000000)
+  faster.rb: -20.0% (-50000000, 250000000 -> 200000000)
+  slower.rb: +5.0% (+12500000, 250000000 -> 262500000)
+  args.rb: +0.8% (+2000000, 250000000 -> 252000000)
+  noise.rb: +0.4% (+1000000, 250000000 -> 251000000)
+  skipped added.rb: does not compile with the ref compiler
+  skipped clock.rb: its source can run differently each time (Time.now)
+  skipped pid.rb: runs differently each time
+instr_diff exit 1
+instr_diff: 3 of 4 programs compared, 0 skipped, 1 refused; 1 rose past the threshold in instructions (+1% and +100000), 1 in allocations (+2% and +1000, or +65536 bytes)
+  program               ref             new   change   allocs    bytes
+  allocs.rb       250000000       250000000    +0.0% +16666.7% +193798.4%
+  same.rb         250000000       250000000    +0.0%    +0.0%    +0.0%
+  slower.rb       250000000       262500000    +5.0%    +0.0%    +0.0%
+  total           750000000       762500000    +1.7%   (geometric mean +1.64%)
+  FAIL allocs.rb: allocations 12 -> 2012, +16666.7%; bytes 1032 -> 2001032, +193798.4%
+  accepted quiet.rb (refused: the two binaries print different output): the old answer was wrong
+  accepted slower.rb (instructions 250000000 -> 262500000, +5.0%): the bounds check is the fix; 5% on this loop
+largest changes in instructions:
+  slower.rb: +5.0% (+12500000, 250000000 -> 262500000)
+instr_diff exit 1
+instr_diff: 2 of 3 programs compared, 0 skipped, 1 refused; 1 rose past the threshold in instructions (+1% and +100000), 0 in allocations (+2% and +1000, or +65536 bytes)
+  program               ref             new   change   allocs    bytes
+  same.rb         250000000       250000000    +0.0%    +0.0%    +0.0%
+  slower.rb       250000000       262500000    +5.0%    +0.0%    +0.0%
+  total           500000000       512500000    +2.5%   (geometric mean +2.47%)
+  accepted quiet.rb (refused: the two binaries print different output): the old answer was wrong
+  accepted slower.rb (instructions 250000000 -> 262500000, +5.0%): the bounds check is the fix; 5% on this loop
+largest changes in instructions:
+  slower.rb: +5.0% (+12500000, 250000000 -> 262500000)
+instr_diff exit 0
+instr_diff: 1 of 1 programs compared with --int-overflow=wrap, 0 skipped, 0 refused; 1 rose past the threshold in instructions (+1% and +100000), 0 in allocations (+2% and +1000, or +65536 bytes)
+  program             ref             new   change   allocs    bytes
+  mode.rb       240000000       260000000    +8.3%        -        -
+  total         240000000       260000000    +8.3%   (geometric mean +8.33%)
+  FAIL mode.rb: instructions 240000000 -> 260000000, +8.3%
+largest changes in instructions:
+  mode.rb: +8.3% (+20000000, 240000000 -> 260000000)
+instr_diff exit 1
+instr_diff: 2 of 2 programs compared, 0 skipped, 0 refused; 1 rose past the threshold in instructions (+0.3% and +100000), 0 in allocations (+2% and +1000, or +65536 bytes)
+  program              ref             new   change   allocs    bytes
+  mode.rb        250000000       250000000    +0.0%        -        -
+  noise.rb       250000000       251000000    +0.4%    +0.0%    +0.0%
+  total          500000000       501000000    +0.2%   (geometric mean +0.20%)
+  FAIL noise.rb: instructions 250000000 -> 251000000, +0.4%
+largest changes in instructions:
+  noise.rb: +0.4% (+1000000, 250000000 -> 251000000)
+instr_diff exit 1
+instr_diff: 0 of 1 programs compared, 0 skipped, 1 refused; 0 rose past the threshold in instructions (+1% and +100000), 0 in allocations (+2% and +1000, or +65536 bytes)
+  FAIL dies.rb: refused: the two binaries print different output
+instr_diff exit 1
+instr_diff: 0 of 2 programs compared, 2 skipped, 0 refused; 0 rose past the threshold in instructions (+1% and +100000), 0 in allocations (+2% and +1000, or +65536 bytes)
+  skipped added.rb: does not compile with the ref compiler
+  skipped clock.rb: its source can run differently each time (Time.now)
+instr_diff: nothing was compared
+instr_diff exit 2
+instr_diff: no program gone.rb
+instr_diff exit 2
+instr_diff exit 2
+instr_diff exit 2
