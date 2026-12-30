@@ -11299,6 +11299,20 @@ static int gvar_implicit_nil_writes(Compiler *c) {
   return changed;
 }
 
+/* A global whose writes still bring no type once everything else has settled, their values being made from what the
+   global holds (`$v = nil; $v = $v.to_a`): boxed, as reconcile_untyped_globals leaves it, while the reads of it can
+   still be typed. Left to that, the calls on it had been typed as a nil's, and the write stored nil. */
+int gvar_settle_untyped(Compiler *c) {
+  int changed = 0;
+  for (int g = 0; g < c->ngvars; g++) {
+    LocalVar *lv = &c->gvars[g];
+    if (!lv->name || lv->type != TY_UNKNOWN || !gvar_has_write(c, lv->name)) continue;
+    lv_set_type(lv, TY_POLY);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* A Hash literal written to a global or a constant that a store widened to
    the general Hash (infer_write_types: `TABLE["k"] = v` into a Symbol-keyed
    one, `TABLE.merge!(other)` of a Hash keyed by anything) is built as that

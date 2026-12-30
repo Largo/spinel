@@ -41035,6 +41035,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     if (AN_PASS("an_retract_stale_reverse_widening", an_retract_stale_reverse_widening(c))) continue;
     if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) continue;
     if (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c))) continue;
+    if (AN_PASS("gvar_settle_untyped", gvar_settle_untyped(c))) continue;
   /* (`x += v` where only the re-narrow shows x to be an object) */
   if (AN_PASS("desugar_var_op_write_user", desugar_var_op_write_user(c))) continue;
     if (AN_PASS("desugar_enumerable_via_to_a", desugar_enumerable_via_to_a_settled(c))) continue;
