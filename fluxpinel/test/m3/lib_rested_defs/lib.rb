@@ -120,6 +120,35 @@ class Rested
   end
 end
 
+# (the parameters rest with the body)
+class RestedParams
+  def lazy(a, by = ->(x) { x * a }, *r, k: [a].each { |v| @seen = -> { v } }, **o, &b)
+    [by, k, r, o]
+  end
+
+  def seen = @seen
+
+  def flags(*args) = args.last
+
+  ruby2_keywords def passes(*args)
+    takes(*args)
+  end
+
+  def takes(*args, **opts)
+    [args, opts]
+  end
+
+  def shape(a, (b, *c), d = 1, *e, f, g:, h: 2, **i, &j)
+  end
+
+  def empty(a, b: 1)
+  end
+
+  def nest(a = (def nested(z = 5) = z; 3))
+    a
+  end
+end
+
 class RestedChild < Rested
   def plain(a, b = 7, *r, k: 1)
     got = super

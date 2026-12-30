@@ -78,6 +78,20 @@ junk = 200.times.map { |i| eval("def junk#{i}(a) = [a + #{i}, [1, 2, 3].size]; #
 p junk.size, errs.map { |x| x.backtrace_locations.first.lineno }, errs.map(&:message)
 p Rested.instance_method(:plain).source_location[1], Rested.instance_method(:plain).parameters
 
+# parameters
+w = RestedParams.new
+shapes = 3.times.map { [w.method(:shape).parameters, w.method(:shape).arity, w.method(:empty).arity].tap { rest } }
+p shapes.first, shapes.uniq.size
+by, list = w.lazy(4)
+rest
+p by.call(3), list, w.seen.call, by.parameters, by.source_location[1], w.lazy(5, 1, 2, z: 3)[2..]
+rest
+p by.binding.local_variables.sort, by.binding.local_variable_get(:a), w.passes(1, k: 2)
+rest
+p w.passes(1, k: 2), w.empty(1), w.nest, w.nested
+rest
+p w.nested, w.nested(1), w.nest(2)
+
 # many threads that call defs while others collect
 p 4.times.map { |i| Thread.new { 40.times.map { |j| GC.start if j % 9 == i; r.plain(j, k: i)[0, 5] }.last } }.map(&:value)
 if Process.respond_to?(:fork)
