@@ -14985,19 +14985,42 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   return 1;
 }
 
+/* A call the fixpoint renamed for the runtime walk while its receiver was general (rewrite_poly_to_h_block), whose
+   receiver is typed now. Two Arrays or Hashes of different types met in a variable, a later store widened the
+   narrower one, and the re-narrow settled both to one type; or the call stands in a copy of its method made for
+   one argument type (make_type_clones), where the parameter is that type. The walk takes a boxed value, and a typed
+   receiver has no arm for its name, so the receiver is boxed in the tree, as a block with a break has it
+   (desugar_to_h_block). */
+static int to_h_walk_box_typed_recv(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || infer_type(c, recv) == TY_POLY) return 0;
+  int base = nt->count;
+  int box = ast_call(nt, -1, "__enum#boxed", ast_args(nt, &recv, 1));
+  if (box < 0) return 0;
+  nt_node_set_ref(nt, box, "block", -1);
+  nt_node_set_ref(nt, id, "receiver", box);
+  comp_stamp_nodes_from(c, base, id);
+  return 1;
+}
+
 /* The same rewrite once the fixpoint has settled: a receiver typed only
    then (an ivar that starts as `{}` and is filled from elsewhere) was
-   still unknown while the desugars ran. */
+   still unknown while the desugars ran. And the other way round: a call
+   renamed for a general receiver that the settled types say is typed. */
 static int desugar_poly_to_h_block_late(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const nm[] = { "to_h", NULL };
+  static const char *const nm[] = { "to_h", "__to_h_blk", NULL };
   int changed = 0, n0 = nt->count;
   int *calls = NULL, ncalls = an_calls_named_any(c, nm, n0, &calls);
   if (ncalls > 0) {
     DemrPass ctx = { .any_undef_or_remove = 1 };
     for (int i = 0; i < ncalls; i++) {
       int id = calls[i];
-      if (nt_kind(nt, id) == NK_CallNode && rewrite_poly_to_h_block(c, id, nt, nt_str(nt, id, "name"), NULL, &ctx, 1))
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      const char *name = nt_str(nt, id, "name");
+      if (name && sp_streq(name, "__to_h_blk") ? to_h_walk_box_typed_recv(c, id)
+                                               : rewrite_poly_to_h_block(c, id, nt, name, NULL, &ctx, 1))
         changed = 1;
     }
     demr_pass_free(&ctx);
