@@ -61,3 +61,6 @@ end
   e.to_a.each { |x| x << 6 }
   p e.next
 end
+
+# find_all of a lazy Enumerator is lazy as select is
+p (1..Float::INFINITY).lazy.find_all(&:even?).map { |x| x * 3 }.first(3)

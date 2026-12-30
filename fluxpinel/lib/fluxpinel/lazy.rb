@@ -239,6 +239,7 @@ class Enumerator
       __fx_stage(:select, [], nil) { |_| ->(v) { b.call(v) ? v : SKIP } }
     end
     alias filter select
+    alias find_all select
 
     def reject(&b)
       raise ArgumentError, "tried to call lazy reject without a block" unless b
