@@ -31973,6 +31973,7 @@ static int spl_own_rest_only(Compiler *c, int id) {
   return sv >= 0 && nt_kind(c->nt, sv) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(c->nt, sv, "name"));
 }
 static int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm);
+static int nil_split_ahead_of_hop(Compiler *c, int id, TyKind rt, const char *nm);
 int desugar_enumerable_via_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -32018,6 +32019,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
       continue;
     /* Hash#compact is the Hash's own: it drops the nil values */
     if (ty_is_hash(rt) && sp_streq(nm, "compact")) continue;
+    /* (a receiver that may be nil, where the program gives nil the method, is split first: the hop answers no nil) */
+    if (ty_is_hash(rt) && nil_split_ahead_of_hop(c, id, comp_ntype(c, recv), nm)) continue;
     /* A blockless `.each` receiver is an Enumerator, whatever the chain rules
        type it as; the with-block group answers that Enumerator, and routing it
        through to_a answered the elements instead (#3857). */
@@ -71013,7 +71016,8 @@ static int nil_split_prog_name(Compiler *c, int id, const char *nm) {
 }
 /* Does call id of a name the builtin type rt has (no method of the program's
    for rt) take the split too: NilClass's method of the name answers another
-   type than the builtin, whose slot does not hold nil's answer? */
+   type than the builtin, whose slot does not hold nil's answer, or rt is an
+   Array or a Hash? */
 static int nil_split_builtin_differs(Compiler *c, int id, TyKind rt, const char *nm, unsigned char **given) {
   int core = rt == TY_STRING ? CORE_STRING : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT
            : ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : -1;
@@ -71028,7 +71032,27 @@ static int nil_split_builtin_differs(Compiler *c, int id, TyKind rt, const char 
   if ((core < 0 && !obj) || !(nm[0] == '_' || isalpha((unsigned char)nm[0]) || sp_streq(nm, "[]"))) return 0;
   if (mi < 0 || (k >= 0 && call_target(c, id, k, nm, 0, NULL) >= 0) || !builtin_instance_name_known(nm)) return 0;
   TyKind bt = infer_type(c, id), nr = (TyKind)c->scopes[mi].ret;
+  int hash = core == CORE_HASH || (obj && comp_ary_is_hash(c, k));
+  /* (a walk of a Hash that has no arm, and so no type, before it goes through the pairs) */
+  if (ty_is_unknown_or_void(bt) && hash && enum_via_to_a_name(nm)) return 1;
+  /* (an Array's or a Hash's own method reads what it is called on, which nil is not: NilClass's runs for the nil,
+     whatever it answers) */
+  if (core == CORE_ARRAY || hash) return !ty_is_unknown_or_void(bt) && nr != TY_UNKNOWN;
   return !ty_is_untyped(bt) && !ty_is_unknown_or_void(bt) && nr != TY_UNKNOWN && nr != bt;
+}
+/* Does call id of nm over a Hash, or an object of a subclass of it, wait for the split before it goes through the Hash's
+   pairs (desugar_enumerable_via_to_a)? */
+static int nil_split_ahead_of_hop(Compiler *c, int id, TyKind rt, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) || nt_safe_nav(nt, id) || !nil_split_prog_name(c, id, nm)) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK)) return 0;
+  if (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), nm, 0, NULL) >= 0) return 0;
+  unsigned char *given = NULL;
+  int waits = nil_method_reads_params(c, call_target(c, id, comp_core_class(c, CORE_NILCLASS), nm, 0, NULL), &given) &&
+              nil_split_may_nil(c, nt_ref(nt, id, "receiver"), 0);
+  free(given);
+  return waits;
 }
 static int cmp_nil_split_cand(const void *a, const void *b) {
   return ((const NilSplitCand *)a)->id - ((const NilSplitCand *)b)->id;
