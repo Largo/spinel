@@ -11325,6 +11325,13 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
        are reachable only through this array until they are pushed */
     buf_printf(b, "sp_%sArray *_t%d = ", k, ts); emit_expr(c, rhs_node, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); ", ts);
+    /* (its NULL is nil, `a[0, 1] = a[9..]`, which goes in as one nil element and is the value) */
+    if (rhsr.may_nil) {
+      ts = ++g_tmp;
+      buf_printf(b, "sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d); if (SP_UNLIKELY(!_t%d)) { _t%d = sp_%sArray_new(); ", k, ts, valtmp, ts, ts, ts, k);
+      emit_elem_entry(b, 0, rt, k, "push", onum ? "_nil" : "");
+      buf_printf(b, onum ? "(_t%d); } " : "(_t%d, NULL); } ", ts);
+    }
     /* IntArray carries a `start` offset; Str/Float data begins at index 0 */
     buf_printf(b, "_src%d = ", ta);
     if (elem == TY_INT) buf_printf(b, "_t%d->data + _t%d->start", ts, ts);

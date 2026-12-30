@@ -1038,6 +1038,9 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     int pv = kj[0] == 'P' ? empty_array_poly_view(c, argv[j]) : -1;
     buf_printf(b, " sp_%sArray *_t%d = ", kj, tb[j]); emit_expr(c, argv[j], b); buf_puts(b, ";");
     if (pv >= 0) view_pop(c, pv);
+    /* (a typed Array's NULL is nil, `a.zip(a[9..])`, which has no :each either) */
+    if (repr_of(c, argv[j]).may_nil)
+      buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"wrong argument type NilClass (must respond to :each)\");", tb[j]);
     buf_printf(b, " SP_GC_ROOT(_t%d);", tb[j]);
   }
   /* (a conversion may have lengthened the receiver: a row past the start's length reads nil) */

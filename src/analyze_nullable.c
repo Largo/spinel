@@ -880,6 +880,58 @@ int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to,
   return gap;
 }
 
+/* Can the array `v` a slice's `[]=` takes be nil itself, by what the code
+   shows: a nil it writes, a slice that starts past the end (`b[i..]`), a
+   local or an ivar given either, a method that answers either? The splice
+   stores that nil as one element. */
+static VoAction splice_nil_on_node(VoWalk *w, int v, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_NilNode) return VO_STOP_1;
+  if (k == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, v);
+    const char *n = nt_str(nt, v, "name");
+    LocalVar *lv = n && s ? scope_local(s, n) : NULL;
+    return lv && (lv->nil_passed || lv->maybe_unset) ? VO_STOP_1 : VO_CONT;
+  }
+  if (k == NK_InstanceVariableReadNode) {
+    ClassInfo *ci = NULL, *wi = NULL;
+    int iv = nullable_elem_ivar(c, v, &ci);
+    if (iv < 0) return VO_STOP_0;
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id)
+      if (nullable_elem_ivar(c, id, &wi) == iv && wi == ci && vo_walk_node(w, nt_ref(nt, id, "value"), depth + 1))
+        return VO_STOP_1;
+    return VO_STOP_0;
+  }
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, v, "name");
+    int rc = nt_ref(nt, v, "receiver");
+    if (comp_safe_nav(c, v)) return VO_STOP_1;
+    if (nm && rc >= 0 && ty_is_array(infer_type(c, rc)) && (is_slice_alias(nm) || sp_streq(nm, "slice!")) &&
+        slice_read_call(c, v)) {
+      /* (one that starts at 0 is in every array) */
+      int a0 = nt_call_args(nt, v, &(int){ 0 })[0];
+      if (an_range_index(c, a0)) a0 = range_write_start(c, a0);
+      return a0 >= 0 && nt_kind(nt, a0) == NK_IntegerNode && nt_int(nt, a0, "value", -1) == 0 ? VO_STOP_0 : VO_STOP_1;
+    }
+  }
+  return VO_CONT;
+}
+static int splice_src_may_be_nil(Compiler *c, int v) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_FOLLOW_WRITES | VO_FOLLOW_LOCALS | VO_FOLLOW_CALLS | VO_CALLS_NIL_OK,
+    .max_depth = 8,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = splice_nil_on_node,
+    .on_vp_special = vo_special_nil,
+  };
+  return vo_walk_run(c, &cfg, v, c);
+}
+
 /* An array mutation that can leave a nil in its receiver: `<<`,
    push, append, unshift, prepend, insert (past its index), `[]=` and a
    blockless fill given a value that can be nil, or concat and a slice's
@@ -897,7 +949,7 @@ static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth)
   for (int k = from; k < to; k++) {
     int hit = elems ? (w ? vo_walk_node(w, av[k], depth + 1) : nullable_int_elem_expr_at(c, av[k], depth + 1))
                     : nullable_int_value(c, av[k]);
-    if (hit) return 1;
+    if (hit || (elems && is_index_assign(nt_str(nt, call, "name")) && splice_src_may_be_nil(c, av[k]))) return 1;
   }
   return 0;
 }
@@ -915,7 +967,9 @@ static int nullable_elem_gap_shown(Compiler *c, int call) {
   int ca = nt_ref(nt, call, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
   for (int k = from; k < to; k++)
-    if (elems ? nullable_int_elem_expr_at(c, av[k], 1) : nullable_int_value(c, av[k])) return 1;
+    if (elems ? nullable_int_elem_expr_at(c, av[k], 1) ||
+                (is_index_assign(nt_str(nt, call, "name")) && splice_src_may_be_nil(c, av[k]))
+              : nullable_int_value(c, av[k])) return 1;
   return 0;
 }
 
