@@ -22910,7 +22910,10 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
       for (int i = 0; i < an; i++) ch |= widen_level_sources(c, av[i], elem, depth + 1, in);
     return ch;
   }
-  if (what == HO_FLAT) return widen_level_sources(c, recv, elem, depth + 1, level + 1);
+  if (what == HO_FLAT) {   /* (by its literal depth: `flatten(0)` hands the elements on as they are) */
+    int by = nt_kind(nt, av[0]) == NK_IntegerNode ? (int)nt_int(nt, av[0], "value", 1) : 1;
+    return widen_level_sources(c, recv, elem, depth + 1, level + (by >= 0 && by < 3 ? by : 1));
+  }
   if (what == HO_MAPPED || what == HO_MAPFLAT) return widen_block_answers(c, r, elem, depth, level - (what == HO_MAPPED));
   /* (`[[k, a]].to_h`) */
   if (sp_streq(nm, "to_h") && recv >= 0 && nt_ref(nt, r, "block") < 0 && !an && no_program_method(c, r))

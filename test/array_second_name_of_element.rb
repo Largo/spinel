@@ -59,3 +59,18 @@ a14 = [3, 1, 2]
 $g14 = [a14].max.dup
 $g14 << "x"
 p a14, $g14
+
+# flatten by a depth: the Arrays below it are the same objects
+class Slot
+  attr_accessor :v
+end
+inner = [1]
+slot = Slot.new
+slot.v = ["z"] if inner.empty?
+slot.v = [[inner]].flatten(0)[0][0]
+slot.v << "s"
+p inner
+inner = [1]
+slot.v = [[[inner]]].flatten(2)[0]
+slot.v << "t"
+p inner
