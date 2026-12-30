@@ -21518,6 +21518,12 @@ static int emit_operands_before_unbound(Compiler *c, int id, const int *operand,
               (subtree_has_side_effect(c, operand[i]) && read_rebound_by(c, operand[j], operand[i]));
     if (after && last < j - 1) last = j - 1;
   }
+  /* One with an effect runs into a temp as well once an operand before it
+     does: the arm reads that operand's temp beside it in one C call, and
+     `(o.a = t).sub!("a", (o.a << s; "Z"))` read the bytes of the String
+     before they moved where C (clang) takes the left one first. */
+  for (int j = u; !literal && last >= 0 && j < nop; j++)
+    if (last < j && operand_binds_as_value(nt_kind(nt, operand[j])) && subtree_has_side_effect(c, operand[j])) last = j;
   if (last < 0) return 0;
   int saved_argov = g_argov.n;
   emit_args_before(c, operand, last + 1, operand + last + 1, nop - last - 1, g_pre);
