@@ -823,9 +823,6 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
 static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVal *out);
 static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out);
-static int fx_fast_kind_on(sp_RbVal r);
-static int fx_core_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
-                        sp_RbVal *out);
 static sp_RbVal fx_str_to_i(const char *s, sp_int base);
 static FxFrameStack *fx_fs(void);
 static sp_RbVal fx_thread_box(sp_thread *t);   /* fiber.c */

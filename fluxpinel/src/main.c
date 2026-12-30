@@ -86,6 +86,7 @@
 #include "ostruct.c"
 #include "complex.c"
 #include "encoding.c"
+#include "kept.c"
 #include "host.c"
 #include "binding.c"
 #include "location.c"
