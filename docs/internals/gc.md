@@ -275,7 +275,8 @@ back to the pool, and its pages to the system.
   (`sp_slab_release_worker`). It keeps a reserve per size class: what the class
   took per cycle since the last release, or what an earlier release kept, less a
   quarter each time. A chunk that is given back and taken again is a system call
-  and four page faults.
+  and four page faults. For the same reason a worker releases at most once a
+  second (`SPINEL_GC_TRIM_SEC`, as for `malloc_trim` below; `0` has no limit).
 - **After `GC.start` and `Process.warmup`** `sp_slab_shrink` keeps no reserve.
   It also gives back the free pages of chunks that are partly in use, and the
   bitmap pages of unused chunks. The threaded build does this under the barrier.
