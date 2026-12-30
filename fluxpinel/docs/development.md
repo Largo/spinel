@@ -217,7 +217,8 @@ What the code counts on, and who tells it of a change:
 The values are in the slots of the frame, which are roots of the
 collector, whenever C code runs.
 
-- `FX_JIT=0` turns it off, to compare the two.
+- `FX_JIT=0` turns it off, to compare the two; `-DFX_NO_JIT` builds without it,
+  as on a machine that has no back end.
 - `FX_JIT_AFTER=0` compiles each body at its first run. Use it with
   `FX_BC_AFTER=1` for tests after a change of `src/jit.c`:
   `FX_BC_AFTER=1 FX_JIT_AFTER=0 make regress`. `make test` has a run with

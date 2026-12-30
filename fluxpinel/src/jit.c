@@ -12,7 +12,7 @@
 
    docs/development.md has the design and the environment variables. */
 
-#if defined(__x86_64__) && defined(__linux__) && !defined(SP_TLS_GROUP) && !defined(SP_GC_NONE)
+#if defined(__x86_64__) && defined(__linux__) && !defined(SP_TLS_GROUP) && !defined(SP_GC_NONE) && !defined(FX_NO_JIT)
 #define FX_JIT 1
 #include <sys/mman.h>
 #include "jit_x64.c"
@@ -4133,7 +4133,6 @@ static void __attribute__((destructor)) fx_jit_report(void) {
 
 #else
 
-static void fx_jit_look(void) { L.ops = 1; }
 static int fx_jit_run(FxFrame *f, FxCode *k, sp_RbVal *temps, int pc, sp_RbVal *out) {
   (void)f, (void)k, (void)temps, (void)pc, (void)out;
   return 0;
