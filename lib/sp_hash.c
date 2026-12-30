@@ -643,7 +643,11 @@ static inline size_t sp_hash_block_bytes(sp_int cap, size_t vz) {
   } \
   static void T##_update_entries(T *a, T *b) { \
     if (!b || b->len == 0 || a == b) return; \
-    if (a->len == 0) { T##_take_entries(a, b); return; } \
+    if (a->len == 0) { \
+      sp_hash_iter_check_add(a); \
+      T##_take_entries(a, b); \
+      return; \
+    } \
     SP_GC_ROOT(a); \
     SP_GC_ROOT(b); \
     sp_int min_cap = sp_hash_cap_checked(b->len, SP_HASH_SLOT_BYTES); \
