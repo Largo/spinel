@@ -326,7 +326,7 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
 static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
   (void)ctx;
   sp_RbVal v;
-  if (argc < 2) v = fx_fiber_pack(argc, argv);
+  if (argc < 2) v = argc ? argv[0] : sp_box_empty_step();
   else {
     sp_PolyArray *a = sp_PolyArray_new_pack();
     SP_GC_ROOT(a);
@@ -1184,7 +1184,9 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     if (argc > 1) fx_arity_error(argc, 0, 1, 0);
     FxFiberData *d = fx_fiber_data(blk, FX_FIB_GEN);
     SP_GC_ROOT(d);
-    *out = sp_box_obj(sp_Enumerator_new_gen(fx_fiber_body, d, argc ? argv[0] : sp_box_nil()), SP_BUILTIN_ENUMERATOR);
+    sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, argc ? argv[0] : sp_box_nil());
+    e->yields_pair = SP_PAIR_PACKED;   /* (next_values gives the values of a `y.yield 1, 2` apart) */
+    *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
   return 0;
@@ -1869,7 +1871,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     /* y << v answers y; y.yield(v) answers what the next #feed gives */
     if (FX_IS("<<") && argc == 1) { FX_YIELD(sp_Fiber_yield(argv[0])); *out = r; return 1; }
     if (FX_IS("yield") || FX_IS("call")) {
-      sp_RbVal v = argc == 1 ? argv[0] : sp_box_nil();
+      sp_RbVal v = argc == 1 ? argv[0] : sp_box_empty_step();
       if (argc > 1) {
         sp_PolyArray *a = sp_PolyArray_new_pack();
         SP_GC_ROOT(a);

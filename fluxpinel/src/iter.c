@@ -22,6 +22,7 @@ typedef struct {
   int over;               /* src is an Array read through its Enumerator: FX_OVER_* */
   int pairs;              /* SP_PAIR_*: the steps yield two values (the Enumerator of each_with_index), or some do */
   int many;               /* the step read last yielded several values, and its value is their Array */
+  int none;               /* the step read last yielded no value at all (`y.yield`), and its value is nil */
   int split;              /* the loop asks for the two values of FX_OVER_PAIRS apart, the second is ix - 1 */
   int spread;             /* the method gives its block the values of a step apart (fx_spreads) */
   sp_int ix;              /* the index of the next pair of FX_OVER_PAIRS; the place of FX_OVER_REV; the size of the
@@ -149,7 +150,7 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->i = 0;
   s->range = 0;
   s->walk = 0;
-  s->over = s->pairs = s->many = s->split = s->spread = 0;
+  s->over = s->pairs = s->many = s->none = s->split = s->spread = 0;
   s->hash = NULL;
   s->window = NULL;
   if (fx_is_array(r)) return 1;
@@ -195,19 +196,21 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->range = 1;
   s->i = g->first;
   /* a Float end walks the Integers up to its floor ((1..2.5) gives 1, 2;
-     (1...3.0) gives 1, 2), and an infinite one has no end */
+     (1...3.0) gives 1, 2), which last and excl hold (sp_range_new_fend), and
+     an infinite one has no end */
   if (g->fe && g->fend == HUGE_VAL) s->last = INT64_MAX;
-  else if (g->fe) s->last = (sp_int)floor(g->fend) - (g->excl && floor(g->fend) == g->fend);
   else s->last = g->noend ? INT64_MAX : g->excl ? g->last - 1 : g->last;
   /* (INT64_MIN...INT64_MIN) is empty: its last word minus one would wrap
      to INT64_MAX and the walk would never end */
-  if (g->excl && !g->noend && !g->fe && g->last == INT64_MIN) { s->i = 0; s->last = -1; }
+  if (g->excl && !g->noend && g->last == INT64_MIN) { s->i = 0; s->last = -1; }
   return 1;
 }
 
 /* The value of a step that yielded several is an Array of them, as a method like select collects it. */
 static void fx_seq_step(FxSeq *s, sp_RbVal *v) {
   s->many = s->pairs == SP_PAIR_EACH;
+  s->none = sp_poly_is_empty_step(*v);
+  if (SP_UNLIKELY(s->none)) { s->many = 1; *v = sp_box_nil(); }
   if (SP_LIKELY(!sp_poly_is_pack(*v))) return;
   s->many = 1;
   *v = sp_box_poly_array(sp_PolyArray_dup((sp_PolyArray *)v->v.p));
@@ -358,7 +361,9 @@ static void fx_seq_answer(const FxSeq *s, sp_RbVal y) {
 
 /* The block on the step of s that gave v. */
 static sp_RbVal fx_seq_yield(FxLoop *u, const FxBlock *b, const FxSeq *s, sp_RbVal v) {
-  if (SP_LIKELY(!s->many || !s->spread)) return fx_loop_yield(u, b, 1, &v);
+  if (SP_LIKELY(!s->many)) return fx_loop_yield(u, b, 1, &v);
+  if (SP_UNLIKELY(s->none)) return fx_yield(b, 0, NULL);
+  if (!s->spread) return fx_loop_yield(u, b, 1, &v);
   if (s->split) return fx_ly2(u, b, v, sp_box_int(s->ix - 1));
   SP_GC_ROOT_RBVAL(v);
   const sp_PolyArray *a = (const sp_PolyArray *)v.v.p;
@@ -616,7 +621,8 @@ static int fx_blockless_enum_for(sp_RbVal r, const char *name, int argc, sp_RbVa
   static const char *const every[] = { "min_by", "max_by", "minmax_by", NULL };
   static const char *const change[] = { "select!", "filter!", "reject!", "delete_if", "keep_if", NULL };
   static const char *const array[] = { "map!", "collect!", "sort_by!", NULL };
-  static const char *const hash[] = { "transform_values!", "transform_keys!", NULL };
+  /* (Hash#select, filter and reject walk a copy of the Hash and answer a Hash) */
+  static const char *const hash[] = { "transform_values!", "transform_keys!", "select", "filter", "reject", NULL };
   static const char *const stops[] = { "find_index", "take_while", "drop_while", NULL };
   static const char *const array_stops[] = { "index", "rindex", "bsearch", "bsearch_index", NULL };
   const int is_a = fx_is_array(r), is_h = fx_is_hash(r);
@@ -692,9 +698,37 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     }
     return 1;
   }
+  /* first and take of an Enumerator over a collection read no more of it than they answer */
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p &&
+      ((FX_IS("first") && argc <= 1) || (FX_IS("take") && argc == 1)) &&
+      (argc == 0 || (argv[0].tag == SP_TAG_INT && argv[0].v.i >= 0 && argv[0].v.i <= SP_ARY_MAX_SIZE)) &&
+      fx_enum_over_array((sp_Enumerator *)r.v.p)) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    const sp_int most = argc ? argv[0].v.i : 1;
+    FxSeq s;
+    sp_RbVal v;
+    fx_seq_open(r, &s);
+    FX_SEQ_ROOT(s);
+    while (a->len < most && fx_seq_next(&s, &v)) sp_PolyArray_push(a, v);
+    *out = argc ? sp_box_poly_array(a) : a->len ? a->data[0] : sp_box_nil();
+    return 1;
+  }
   /* Enumerator#count, and count(x): over its items */
   if (FX_IS("count") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && argc <= 1) {
     SP_GC_ROOT_RBVAL(r);
+    if (argc == 0 && fx_enum_over_array((sp_Enumerator *)r.v.p)) {
+      FxSeq s;
+      sp_RbVal v;
+      sp_int n = 0;
+      fx_seq_open(r, &s);
+      FX_SEQ_ROOT(s);
+      s.split = 1;   /* (no pair is made) */
+      while (fx_seq_next(&s, &v)) n++;
+      *out = sp_box_int(n);
+      return 1;
+    }
     sp_PolyArray *a = sp_Enumerator_to_a((sp_Enumerator *)r.v.p);
     SP_GC_ROOT(a);
     *out = argc == 0 ? sp_box_int(a->len) : sp_box_int(sp_poly_count_val(sp_box_poly_array(a), argv[0]));
@@ -1035,9 +1069,22 @@ static sp_RbVal fx_sum_of(sp_PolyArray *acc, const sp_RbVal *seed) {
   return y;
 }
 
-/* The methods of an Array or a Range that take a block. */
-static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
-                         sp_RbVal *out) {
+/* Ends the walker w, also with a jump of the block under way: the ensure clauses that this runs may not see it. */
+static void fx_walk_leave(sp_RbVal w) {
+  const FxCtl ctl = L.ctl;
+  sp_RbVal val = L.ctl_val;
+  SP_GC_ROOT_RBVAL(val);
+  const void *target = L.ctl_target;
+  L.ctl = FX_CTL_NONE;
+  sp_poly_walk_close(w);
+  L.ctl = ctl;
+  L.ctl_val = val;
+  L.ctl_target = target;
+}
+
+/* The methods of an Array or a Range that take a block; *walker is the walker over a generator, once there is one. */
+static int fx_seq_iter_in(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out, sp_RbVal *walker) {
   FxSeq s;
   sp_RbVal v = sp_box_nil(), y = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
@@ -1046,10 +1093,18 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   sp_PolyArray *acc = NULL;
   SP_GC_ROOT(acc);
   int k;
+  if (argc == 0 && FX_IS("reverse_each") && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p &&
+      !((const sp_StrRange *)r.v.p)->last)
+    sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if (argc == 0 && FX_IS("reverse_each") && fx_is_range(r)) {
+    const sp_Range *g = (const sp_Range *)r.v.p;
+    if (g->fe ? g->nobeg : g->noend) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    /* (CRuby lists the elements, and never ends) */
+    if (g->fe && g->fend == HUGE_VAL) sp_raise_cls("RangeError", "cannot convert endless range to an array");
+  }
   /* a beginless Range counts down from its end */
   if (argc == 0 && FX_IS("reverse_each") && fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) {
     const sp_Range *g = (const sp_Range *)r.v.p;
-    if (g->noend) sp_raise_cls("TypeError", "can't iterate from NilClass");
     for (sp_int i = g->excl ? g->last - 1 : g->last;; i--) {
       fx_ly1(&lp, blk, sp_box_int(i));
       FX_STOP();
@@ -1061,7 +1116,8 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   if (fx_jit_loop(r, name, argc, argv, blk, out)) return 1;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
-  s.spread = s.pairs || s.walk ? fx_spreads(name) : 0;
+  if (s.walk && walker) *walker = s.src;
+  s.spread = (s.pairs || s.walk) && fx_spreads(name);
   s.split = s.spread && s.over == FX_OVER_PAIRS && !FX_IS("take_while") && !FX_IS("uniq");
   /* the Enumerator of a blockless collector (`a.map.with_index { }`): each,
      with_index and with_object run the block and collect as the method does,
@@ -1089,9 +1145,14 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (argc == 0 && (FX_IS("each") || FX_IS("each_entry") || (s.hash && FX_IS("each_pair")))) {
-    while (fx_seq_next(&s, &v)) { y = fx_seq_yield(&lp, blk, &s, v); FX_STOP(); fx_seq_answer(&s, y); }
     /* each_entry is a method of Enumerable: it answers its receiver, an
-       Enumerator too */
+       Enumerator too, and what its block answers goes to no one */
+    const int hands_on = !FX_IS("each_entry");
+    while (fx_seq_next(&s, &v)) {
+      y = fx_seq_yield(&lp, blk, &s, v);
+      FX_STOP();
+      if (hands_on) fx_seq_answer(&s, y);
+    }
     *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
     return 1;
   }
@@ -1101,6 +1162,14 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_int from = argc == 1 ? argv[0].v.i : 0;
     for (sp_int i = from; fx_seq_next(&s, &v); i++) { y = fx_ly2(&lp, blk, v, sp_box_int(i)); FX_STOP(); fx_seq_answer(&s, y); }
     *out = fx_walk_answer(r, s.src);
+    return 1;
+  }
+  /* an Array and a Range are read from their end, not copied */
+  if (argc == 0 && FX_IS("reverse_each") && (s.range || fx_is_array(r)) && !s.over) {
+    s.over = FX_OVER_REV;
+    s.ix = INT64_MAX;
+    while (fx_seq_next(&s, &v)) { fx_ly1(&lp, blk, v); FX_STOP(); }
+    *out = r;
     return 1;
   }
   if (argc == 0 && FX_IS("reverse_each")) {
@@ -1153,6 +1222,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       if (FX_IS("any?") && n) break;
       if (FX_IS("all?") && n < total) break;
       if (FX_IS("none?") && n) break;
+      if (FX_IS("one?") && n > 1) break;
     }
     if (name[0] == 'c') *out = sp_box_int(n);
     else if (FX_IS("any?")) *out = sp_box_bool(n > 0);
@@ -1420,7 +1490,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     acc = sp_PolyArray_new();
     while (fx_seq_next(&s, &v)) {
       sp_PolyArray_push(acc, v);
-      fx_ly1(&lp, blk, v);
+      fx_seq_yield(&lp, blk, &s, v);
       FX_STOP();
     }
     for (sp_int n = 1; acc->len && n != rounds; n++)
@@ -1428,11 +1498,50 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   if (s.walk && FX_IS("to_set")) {
-    acc = fx_seq_array(r);
-    *out = fx_send_b(sp_box_poly_array(acc), name, argc, argv, blk);
+    acc = sp_PolyArray_new();
+    while (fx_seq_next(&s, &v)) {
+      y = fx_seq_yield(&lp, blk, &s, v);
+      FX_STOP();
+      sp_PolyArray_push(acc, y);
+    }
+    *out = fx_send_b(sp_box_poly_array(acc), name, argc, argv, NULL);
     return 1;
   }
   return 0;
+}
+
+/* Over a generator the walk is a Fiber. A break, a raise or a throw out of the block ends it here, so that its ensure
+   clauses run and its Hash is not walked any more. */
+static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p || fx_enum_over_array((sp_Enumerator *)r.v.p))
+    return fx_seq_iter_in(r, name, argc, argv, blk, out, NULL);
+  SP_GC_SAVE();
+  sp_RbVal w = sp_box_nil();
+  SP_GC_ROOT_RBVAL(w);
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    const int done = fx_seq_iter_in(r, name, argc, argv, blk, out, &w);
+    sp_exc_top--;
+    if (w.tag != SP_TAG_NIL) {
+      sp_RbVal res = done ? *out : sp_box_nil();
+      SP_GC_ROOT_RBVAL(res);
+      fx_walk_leave(w);
+    }
+    return done;
+  }
+  FX_TRY_LANDED(depth);
+  if (sp_unwind_kind != SP_UNWIND_NONE) {
+    sp_poly_walk_close(w);
+    sp_unwind_resume();
+  }
+  FxCaught c = fx_caught();
+  sp_Exception *exc = fx_caught_obj(&c);
+  SP_GC_ROOT(exc);
+  SP_GC_ROOT_STR(c.msg);
+  sp_poly_walk_close(w);
+  fx_reraise(c);
 }
 
 static int fx_big_upto(sp_RbVal r, const char *name, sp_RbVal lim, const FxBlock *blk, sp_RbVal *out);
@@ -1886,7 +1995,7 @@ static int fx_range_via_array(sp_RbVal r, const char *name, int argc, sp_RbVal *
     if (g->noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    sp_int top = g->fe ? (sp_int)floor(g->fend) - (g->excl && floor(g->fend) == g->fend) : g->excl ? g->last - 1 : g->last;
+    sp_int top = g->excl ? g->last - 1 : g->last;
     for (sp_int i = 0; i < argv[0].v.i; i++) sp_PolyArray_push(a, sp_box_int(top - i));
     *out = sp_box_poly_array(a);
     return 1;
@@ -1926,6 +2035,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("all?") && n < total) break;
     if (FX_IS("one?") && n > 1) break;
   }
+  if (s.walk) fx_walk_leave(s.src);
   *out = sp_box_bool(FX_IS("any?") ? n > 0 : FX_IS("all?") ? n == total : FX_IS("none?") ? n == 0 : n == 1);
   return 1;
 }
@@ -2521,14 +2631,17 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   return 1;
 }
 
-/* inject(:sym) and inject(init, :sym): a method name in place of a block. */
+/* inject(:sym) and inject(init, :sym): a method name, also as a String, in place of a block. */
 static int fx_inject_sym(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (!(FX_IS("inject") || FX_IS("reduce")) || argc < 1 || argc > 2) return 0;
-  if (argv[argc - 1].tag != SP_TAG_SYM) return 0;
+  if (!(FX_IS("inject") || FX_IS("reduce"))) return 0;
   FxSeq s;
   if (!fx_seq_open(r, &s)) return 0;
   FX_SEQ_ROOT(s);
-  const sp_sym op = (sp_sym)argv[argc - 1].v.i;
+  if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
+  const sp_RbVal m = argv[argc - 1];
+  if (m.tag != SP_TAG_SYM && !fx_is_string(m))
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(m)));
+  const sp_sym op = m.tag == SP_TAG_SYM ? (sp_sym)m.v.i : fx_name_sym(sp_poly_to_s(m));
   sp_RbVal a = argc == 2 ? argv[0] : sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(v);

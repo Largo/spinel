@@ -431,7 +431,8 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
   sp_EnumStr *t = sp_enum_str(e);
   if (!t->has_ary) return FALSE;
   if (sp_enum_ary_hashed(t)) {
-    if (e->cursor == 0 && !e->peeked && !e->gen_finished) sp_enum_ary_sync(e);
+    /* (a run yields Arrays of its own, not those that another run or walk gave to the program) */
+    if (e->cursor == 0 && !e->peeked && !e->gen_finished) { t->ary_snap = NULL; sp_enum_ary_sync(e); }
     return FALSE;
   }
   unsigned char k = t->ary_kind;

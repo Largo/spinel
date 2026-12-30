@@ -1108,7 +1108,7 @@ static void fx_bc_unpack(sp_RbVal v, int n, sp_RbVal *to) {
 }
 /* defined?(@x): one frozen String for all, as in CRuby. */
 static sp_RbVal fx_ivar_word(void) {
-  if (L.ivar_word.tag != SP_TAG_OBJ) L.ivar_word = fx_box_str_frozen("instance-variable");
+  if (L.ivar_word.tag != SP_TAG_OBJ) L.ivar_word = fx_box_str_frozen(SPL("instance-variable"));
   return L.ivar_word;
 }
 static sp_RbVal fx_bc_defiv(const FxFrame *f, const FxInsn *in) {
