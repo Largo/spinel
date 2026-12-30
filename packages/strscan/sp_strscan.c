@@ -5,12 +5,12 @@
  * matched, matched?, matched_size, captures, named_captures, values_at,
  * [], pos, charpos, eos?, getch, peek, unscan, rest, terminate,
  * pre_match, post_match, string. Uses spinel's internal regex engine
- * (re_compile / spinel_re_exec -- see lib/regexp/) rather than oniguruma;
+ * (re_compile / sp_re_exec_rest -- see lib/regexp/) rather than oniguruma;
  * the existing lib/strscan.c is an oniguruma-based draft the rest of the
  * build doesn't link.
  *
  * Matching semantics: scan / check are anchored at the current
- * position (spinel_re_exec is run with start=pos and the result is
+ * position (sp_re_exec_rest is run with start=pos and the result is
  * accepted only when the attempt that matched began at pos; the
  * match itself begins there too unless the pattern has a \K).
  * scan_until returns text from pos through the end of the next
@@ -32,8 +32,9 @@
 
 /* Forward decls mirror lib/regexp/re_internal.h's and lib/sp_re.h's public
    API (mrb_regexp_pattern is declared in sp_strscan.h). */
-extern int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary);
-extern int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary, int *attempt);
+/* The search of a String from byte `base` on, where the pattern's anchors see the subject begin and the positions count
+   from: in the characters of the String's encoding, or Encoding::CompatibilityError (lib/sp_re.c) */
+extern int sp_re_exec_rest(const mrb_regexp_pattern *pat, const char *str, int64_t base, int64_t start, int64_t start_limit, int *captures, int captures_size, int *attempt);
 extern SP_NORETURN void spinel_re_raise_err(int err);
 /* Named-capture introspection (lib/regexp/re_compile.c, lib/sp_re.c) */
 extern int re_num_named(const mrb_regexp_pattern *pat);
@@ -43,6 +44,10 @@ extern int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, con
 /* ArgumentError for a subject that is not valid UTF-8, as CRuby's scanner
    raises before a regexp search (lib/sp_re.c) */
 extern void sp_re_check_subject(const char *str);
+/* A String pattern in an encoding that cannot be joined with the subject's (lib/sp_str.c) */
+extern void sp_str_search_check(const char *s, const char *sub);
+/* The width of the character at byte `at` of s, which ends at byte blen (lib/sp_str.c) */
+extern size_t sp_str_char_width(const char *s, size_t blen, size_t at);
 
 
 void sp_StringScanner_scan_gc(void *p) {
@@ -238,7 +243,7 @@ sp_StringScanner *sp_StringScanner_dup(sp_StringScanner *sc) {SP_GC_ROOT(sc);
   return d;
 }
 
-/* Clamp spinel_re_exec's returned ncap to the stored caps[] size. */
+/* Clamp sp_re_exec_rest's returned ncap to the stored caps[] size. */
 static int sc_clamp_ncaps(int n, int size) {
   if (n < 0) return 0;
   if (n > size) return size;
@@ -257,6 +262,10 @@ static void sc_shift_caps(int *caps, int ncap, int64_t pos) {
     if (caps[i] >= 0) caps[i] += (int)pos;
 }
 
+/* A String pattern goes with a subject its encoding can be joined with. */
+static inline void sc_lit_check(const char *str, const char *lit) {
+  if (SP_UNLIKELY(sp_str_is_binary(str) != sp_str_is_binary(lit) || sp_enc_ops_p != NULL)) sp_str_search_check(str, lit);
+}
 /* A String pattern (`lit`, with `pat` NULL) matches its bytes literally, as
    CRuby's strscan does: the one group, the match itself. */
 static int sc_lit_at(const char *lit, const char *str, int64_t slen, int64_t at, int *caps) {
@@ -309,7 +318,7 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
   int at;
   int64_t base = fixed ? 0 : pos;
   int64_t off = pos - base;
-  int n = re_exec_attempt_range_raw(pat, str + base, slen - base, off, off, off, caps, size, sp_str_is_binary(str), &at);
+  int n = sp_re_exec_rest(pat, str, base, off, off, caps, size, &at);
   if (n < 0) spinel_re_raise_err(n);
   *ncap_out = sc_clamp_ncaps(n, size);
   if (n == 0 || at != off) { *ncap_out = 0; return -1; }
@@ -335,7 +344,9 @@ static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, 
   }
   sp_re_check_subject(str);
   int64_t base = fixed ? 0 : pos;
-  int n = spinel_re_exec(pat, str + base, slen - base, pos - base, caps, size, sp_str_is_binary(str));
+  int at;
+  int n = sp_re_exec_rest(pat, str, base, pos - base, slen - base, caps, size, &at);
+  if (n < 0) spinel_re_raise_err(n);
   *ncap_out = sc_clamp_ncaps(n, size);
   if (n <= 0 || caps[0] < 0) { *ncap_out = 0; return -1; }
   sc_shift_caps(caps, *ncap_out, base);
@@ -406,6 +417,7 @@ static int sc_utf8_truncated_prefix(const unsigned char *p, size_t avail) {
 /* Byte length of the character starting at src[pos], respecting binary
    encoding and RFC 3629 UTF-8 validity (malformed bytes take 1 byte). */
 static int64_t sc_char_len(const char *src, int64_t pos, int64_t len) {
+  if (sp_str_mb(src)) return (int64_t)sp_str_char_width(src, (size_t)len, (size_t)pos);
   if (sp_str_is_binary(src)) return 1;
   const unsigned char *p = (const unsigned char *)src + pos;
   if (*p < 0x80) return 1;
@@ -424,18 +436,20 @@ static int sc_do_match(sp_StringScanner *sc, const mrb_regexp_pattern *pat, cons
   sc_sync(sc);
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t orig_pos = sc->pos;
-  if (orig_pos > slen) { sc_clear_match(sc); return 0; }   /* the String shrank below the pointer */
+  sc_clear_match(sc);   /* (a pattern that raises leaves no match either) */
+  if (orig_pos > slen) return 0;   /* the String shrank below the pointer */
   int64_t mstart, mlen = 0, match_len, consumed;
+  if (!pat) sc_lit_check(sc->source, lit);
   const int size = sc_caps_room(sc, pat);
   int *caps = sc_caps(sc);
   if (forward) {
     mstart = sc_match_forward(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, &mlen, caps, size, &sc->ncaps);
-    if (mstart < 0) { sc_clear_match(sc); return 0; }
+    if (mstart < 0) return 0;
     match_len = mlen;
     consumed = (mstart + mlen) - orig_pos;
   } else {
     mlen = sc_match_at_pos(pat, lit, sc->source, slen, orig_pos, sc->fixed_anchor, caps, size, &sc->ncaps);
-    if (mlen < 0) { sc_clear_match(sc); return 0; }
+    if (mlen < 0) return 0;
     mstart = caps[0];
     match_len = caps[1] - caps[0];
     consumed = mlen;
@@ -636,16 +650,31 @@ sp_RbVal sp_StringScanner_size(sp_StringScanner *sc) {
 /* StringScanner#charpos: character offset of the scan pointer.
    O(1) for binary and ASCII-7 strings; lazy O(1)-amortized checkpoint
    cursor over UTF-8 strings (counting RFC 3629 sequences and malformed
-   bytes individually, matching CRuby's rb_enc_strlen on source[0, pos)). */
+   bytes individually, matching CRuby's rb_enc_strlen on source[0, pos)),
+   and over those of another multibyte encoding. */
+static sp_int sc_charpos_mb(sp_StringScanner *sc, int64_t slen, int64_t pos) {
+  int64_t at = sc->charpos_byte, n = sc->charpos_char;
+  while (at < pos) {
+    int64_t w = (int64_t)sp_str_char_width(sc->source, (size_t)slen, (size_t)at);
+    if (at + w > pos) break;   /* (the pointer is inside a character: its bytes ahead of that count one each) */
+    at += w;
+    n++;
+  }
+  sc->charpos_byte = at;
+  sc->charpos_char = n;
+  return (sp_int)(n + (pos - at));
+}
 sp_int sp_StringScanner_charpos(sp_StringScanner *sc) {
   if (!sc || sc->pos <= 0) return 0;
   sc_sync(sc);
   size_t fb;
-  if (sp_str_fixed_width(sc->source, &fb) || sp_str_is_binary(sc->source))
+  int mb = sp_str_mb(sc->source);
+  if (!mb && (sp_str_fixed_width(sc->source, &fb) || sp_str_is_binary(sc->source)))
     return (sp_int)sc->pos;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t pos = sc->pos > slen ? slen : sc->pos;
   if (pos < sc->charpos_byte) sc_reset_charpos(sc);
+  if (mb) return sc_charpos_mb(sc, slen, pos);
   if (pos == sc->charpos_byte) return (sp_int)sc->charpos_char;
   const unsigned char *base = (const unsigned char *)sc->source;
   const unsigned char *p = base + sc->charpos_byte;

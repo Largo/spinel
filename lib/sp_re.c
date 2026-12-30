@@ -2172,29 +2172,54 @@ static void sp_re_check_enc(const mrb_regexp_pattern *pat, const char *str) {
 }
 int re_exec_image(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit,
                   int64_t gpos, int *captures, int captures_size, int *attempt);   /* lib/regexp/re_spinel.c */
-/* re_exec_attempt_range_raw where the encodings of the Regexp and of the subject have to be looked at (sp_re_enc_apart).
-   A subject in a multibyte encoding is searched in its image, whose characters the engine can tell, and the positions
-   found are taken back to the subject's bytes. */
-int sp_re_exec_named(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit,
-                     int64_t gpos, int *captures, int captures_size, int binary, int *attempt) {
+/* re_exec_attempt_range_raw where the encodings of the Regexp and of the subject have to be looked at (sp_re_enc_apart),
+   over str from byte `base` on, where the positions count from. A subject in a multibyte encoding is searched in its
+   image, whose characters the engine can tell, and the positions found are taken back to the subject's bytes. */
+static int sp_re_exec_apart(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t base, int64_t start, int64_t start_limit,
+                            int64_t gpos, int *captures, int captures_size, int binary, int *attempt) {
   sp_re_check_enc(pat, str);
   /* (an ASCII subject reads the same in each, and a Regexp of a multibyte encoding is compiled for characters) */
   int chars = binary && sp_str_mb(str) && !sp_re_escapes(sp_re_source((void *)pat), sp_re_source_len((void *)pat), 0);
   if (!chars) {
     unsigned name = sp_re_enc_name(pat);
     if (name && sp_enc_ops_p->multibyte(name)) binary = 0;
-    return re_exec_attempt_range_raw(pat, str, len, start, start_limit, gpos, captures, captures_size, binary, attempt);
+    return re_exec_attempt_range_raw(pat, str + base, len - base, start, start_limit, gpos, captures, captures_size, binary, attempt);
   }
-  if (start < 0 || start > len) { *attempt = -1; return 0; }
+  if (start < 0 || start > len - base) { *attempt = -1; return 0; }
   const sp_str_image *im = SP_MB(image)(str, (size_t)len);
-  int64_t from = SP_MB(image_at)(im, str, start, 1), limit = SP_MB(image_at)(im, str, start_limit, start_limit >= start && start_limit < len ? 0 : 1);
+  int64_t top = base ? SP_MB(image_at)(im, str, base, 0) : 0;
+  if (base && SP_MB(image_of)(im, str, top) != base) {
+    /* (the bytes from inside a character on are read as other characters than the String's) */
+    str = sp_str_byteslice(str, (sp_int)base, (sp_int)(len - base));
+    len -= base;
+    base = top = 0;
+    im = SP_MB(image)(str, (size_t)len);
+  }
+  int up = !(start_limit >= start && start_limit < len - base);
+  int64_t from = SP_MB(image_at)(im, str, base + start, 1), limit = SP_MB(image_at)(im, str, base + start_limit, up);
   if (limit < from) limit = from;
-  int n = re_exec_image(pat, im->bytes, (int64_t)im->len, from, limit, SP_MB(image_at)(im, str, gpos, 1), captures, captures_size, attempt);
+  int n = re_exec_image(pat, im->bytes + top, (int64_t)im->len - top, from - top, limit - top,
+                        SP_MB(image_at)(im, str, base + gpos, 1) - top, captures, captures_size, attempt);
   if (n > 0) {
-    for (int i = 0; i < n && i < captures_size; i++) if (captures[i] >= 0) captures[i] = (int)SP_MB(image_of)(im, str, captures[i]);
-    if (*attempt >= 0) *attempt = (int)SP_MB(image_of)(im, str, *attempt);
+    for (int i = 0; i < n && i < captures_size; i++)
+      if (captures[i] >= 0) captures[i] = (int)(SP_MB(image_of)(im, str, top + captures[i]) - base);
+    if (*attempt >= 0) *attempt = (int)(SP_MB(image_of)(im, str, top + *attempt) - base);
   }
   return n;
+}
+int sp_re_exec_named(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit,
+                     int64_t gpos, int *captures, int captures_size, int binary, int *attempt) {
+  return sp_re_exec_apart(pat, str, len, 0, start, start_limit, gpos, captures, captures_size, binary, attempt);
+}
+/* A search of what str holds from byte `base` on, which is where the subject begins to the pattern's anchors: the one
+   a StringScanner makes from its position (packages/strscan). The positions count from `base`. */
+int sp_re_exec_rest(const mrb_regexp_pattern *pat, const char *str, int64_t base, int64_t start, int64_t start_limit,
+                    int *captures, int captures_size, int *attempt) {
+  int64_t len = (int64_t)sp_str_byte_len(str);
+  int binary = sp_str_is_binary(str);
+  if (SP_UNLIKELY(sp_re_enc_apart(pat, binary)))
+    return sp_re_exec_apart(pat, str, len, base, start, start_limit, start, captures, captures_size, binary, attempt);
+  return re_exec_attempt_range_raw(pat, str + base, len - base, start, start_limit, start, captures, captures_size, binary, attempt);
 }
 /* The encodings an operand of Regexp.union fixes, in the bits from SP_RE_F_UNION_ENC on: a String's own (its tag) is
    from SP_RE_UE_NAMED on */
