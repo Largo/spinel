@@ -9505,7 +9505,8 @@ int desugar_int_enum_with_index(Compiler *c) {
      (c = off; h.select { |k, v| i = c; c = c + 1; ... })
    A `|pair, i|` block takes `pair = [k, v]` first; transform_values,
    transform_keys and an Array's, a Range's or an Enumerator's filter_map, group_by, partition, min_by,
-   max_by, flat_map, find and find_index walk one value. each_with_index
+   max_by, flat_map, find and find_index walk one value, and so do an Array's
+   in-place walks (map!, reject!, sort_by!, ...). each_with_index
    is with_index(0), and `h.transform_values.each { }` is the walk itself.
    A block that breaks leaves the walk with its value. One that redoes keeps
    its shape (its counter would move twice), and so does an offset that is
@@ -9529,6 +9530,7 @@ static int hwi_lwrite(NodeTable *nt, const char *nm, int val, int model) {
   }
   return n;
 }
+static int hwi_boxed_inplace_walk(Compiler *c, const char *m);
 /* Is call id `recv.m.each_with_index { }`, with a block and no argument, on
    the blockless walk `recv.m` of a builtin collection or Enumerator whose
    block's values are its answer (map, select, sort_by, ...), where the
@@ -9536,7 +9538,8 @@ static int hwi_lwrite(NodeTable *nt, const char *nm, int val, int model) {
 static int hwi_value_walk_ty(Compiler *c, int id, int n0, TyKind *st) {
   static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject",
     "sort_by", "filter_map", "flat_map", "collect_concat", "min_by", "max_by", "group_by",
-    "partition", "find_index", "each", NULL };
+    "partition", "find_index", "each", "map!", "collect!", "select!", "filter!", "reject!", "keep_if", "delete_if",
+    "sort_by!", "transform_values!", "transform_keys!", NULL };
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block"), an = 0, safe = nt_safe_nav(nt, id);
   nt_call_args(nt, id, &an);
@@ -9550,7 +9553,8 @@ static int hwi_value_walk_ty(Compiler *c, int id, int n0, TyKind *st) {
   if (!m || !walks[k] || src < 0 || (!safe && sp_streq(m, "each"))) return 0;
   *st = infer_type(c, src);
   if (!ty_is_array(*st) && !ty_is_hash(*st) && *st != TY_RANGE && *st != TY_ENUMERATOR &&
-      !(safe && (*st == TY_POLY || *st == TY_UNKNOWN))) return 0;
+      !(safe && (*st == TY_POLY || *st == TY_UNKNOWN)) &&
+      !(*st == TY_POLY && hwi_boxed_inplace_walk(c, m))) return 0;
   return !program_defines_name(nt, n0, m) && !program_defines_name(nt, n0, "each_with_index") &&
          !program_defines_name(nt, n0, "with_index");
 }
@@ -9565,6 +9569,22 @@ static int hwi_single_walk(const char *m) {
   int k = 0;
   while (walks[k] && !sp_streq(m, walks[k])) k++;
   return walks[k] != NULL;
+}
+/* The in-place calls that do so on an Array: the call with the counter in
+   its block is the plain one, which stores into the Array and answers as its
+   Enumerator's with_index does (reject! and its like nil when nothing went).
+   A boxed receiver may be a Hash, whose select! hands its block two values
+   (hwi_boxed_inplace_walk). */
+static int hwi_inplace_walk(const char *m) {
+  return str_in(m, (const char *const[]){ "map!", "collect!", "select!", "filter!", "reject!", "keep_if", "delete_if",
+                                          "sort_by!", NULL });
+}
+static int hwi_inplace_filter(const char *m) {
+  return hwi_inplace_walk(m) && !is_map_bang_alias(m) && !sp_streq(m, "sort_by!");
+}
+/* map!, collect! and sort_by!, which no Hash has: on a boxed receiver too */
+static int hwi_boxed_inplace_walk(Compiler *c, const char *m) {
+  return hwi_inplace_walk(m) && !hwi_inplace_filter(m) && an_name_binder_free(c, m);
 }
 /* `if nil.equal?(name) then nil else st end` */
 static int hwi_unless_nil(NodeTable *nt, const char *name, const int *st, int n) {
@@ -9644,14 +9664,17 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int pair = ty_is_hash(st) &&
                (sp_streq(m, "select") || sp_streq(m, "filter") || sp_streq(m, "reject") ||
                 sp_streq(m, "find_all") || sp_streq(m, "filter_map") || sp_streq(m, "each") ||
-                sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index"));
+                sp_streq(m, "each_pair") || sp_streq(m, "find") || sp_streq(m, "detect") || sp_streq(m, "find_index") ||
+                hwi_inplace_filter(m));
     /* (a boxed receiver too: a Hash at run time, since no method of the
        program can take the name; not through `&.`) */
-    int transform = sp_streq(m, "transform_values") || sp_streq(m, "transform_keys");
+    int transform = is_hash_transform(m) || (is_hash_transform_bang(m) && ty_is_hash(st));
     if (transform && !ty_is_hash(st)) transform = st == TY_POLY && !nt_safe_nav(nt, recv) && an_name_binder_free(c, m);
     /* an Array walk that calls its block once per element, in order, and
        answers from those calls -- the counter numbers them as with_index does */
-    int single = transform || ((ty_is_array(st) || st == TY_POLY || st == TY_RANGE || st == TY_ENUMERATOR) && hwi_single_walk(m));
+    int single = transform || ((ty_is_array(st) || st == TY_POLY || st == TY_RANGE || st == TY_ENUMERATOR) && hwi_single_walk(m)) ||
+                 (ty_is_array(st) && hwi_inplace_walk(m)) ||
+                 (st == TY_POLY && !nt_safe_nav(nt, recv) && hwi_boxed_inplace_walk(c, m));
     /* (sort_by is lowered to the walk of the pairs, desugar_sort_by_with_index_at, unless its block breaks) */
     if (sp_streq(m, "sort_by") && st != TY_UNKNOWN && vp_first_jump(nt, body, VJ_BREAK) >= 0 &&
         !sort_by_is_own(c, src)) {
@@ -9740,6 +9763,8 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int skips_nil = nt_safe_nav(nt, recv);
     if (!nt_safe_nav(nt, id)) nt_set_safe_nav(nt, recv, 0);
     nt_node_set_ref(nt, recv, "block", blk);
+    /* (it is lowered as the call with a block is, now that it has one: desugar_transform_wait) */
+    if (is_hash_transform_bang(m)) nt_node_set_int(nt, recv, "tf_wait", 1);
     int init = hwi_lwrite(nt, cn, wn == 1 ? wv[0] : hwi_new_int(nt, 0), -1);
     int items[3], ni = 0;
     if (wn == 1 && nt_kind(nt, wv[0]) != NK_IntegerNode) {
