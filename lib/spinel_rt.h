@@ -8507,20 +8507,11 @@ sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v);
    Used as the scan hook for containers that store polymorphic values. */
 /* sp_mark_rbval is an inline helper in sp_gc.h. */
 
-/* StrPolyHash: string keys, sp_RbVal values -- for hashes with mixed value types. */
-/* `dproc` holds a Hash.new{} default block, lowered to a dedicated C
-   fn `sp_RbVal (*)(sp_StrPolyHash *self, const char *key)` with typed
-   params (codegen emits it). Called by _get on a miss. Issue #912. */
-typedef struct sp_StrPolyHash sp_StrPolyHash;
-typedef sp_RbVal (*sp_strpoly_dproc_t)(sp_StrPolyHash *, const char *, void *);
-struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;SP_HORD_FIELD};
-/* the bytes a slot of the tables takes (keys, vals, order), counted to the
-   header as the tables grow (sp_gc_payload_resize) */
-#define SP_STRPOLYHASH_SLOT (2*sizeof(const char*)+sizeof(sp_RbVal))
+/* StrPolyHash: String keys, sp_RbVal values -- for hashes with mixed value
+   types. The struct is in lib/sp_hash.h, the table in lib/sp_hash.c. */
 void sp_StrPolyHash_fin(void*p);
 void sp_StrPolyHash_scan(void*p);
 /* set up inside a Hash subclass instance, as sp_StrIntHash_init_embedded */
-void sp_StrPolyHash_init_cap(sp_StrPolyHash*h,sp_int cap);
 void sp_StrPolyHash_init_embedded(sp_StrPolyHash*h);
 sp_StrPolyHash*sp_StrPolyHash_new(void);
 sp_StrPolyHash*sp_StrPolyHash_new_cap(sp_int n);
@@ -8532,17 +8523,32 @@ sp_StrPolyHash*sp_StrPolyHash_new_cap(sp_int n);
 sp_StrPolyHash*sp_StrPolyHash_new_with_default(sp_RbVal d);
 sp_StrPolyHash*sp_StrPolyHash_new_dproc(sp_strpoly_dproc_t fn,void*self);
 void sp_StrPolyHash_grow(sp_StrPolyHash*h);
-static inline sp_int sp_StrPolyHash_find_slot(sp_StrPolyHash*h,const char*k){if(!h)return -1;{sp_int _ws=SP_HWALK_SLOT(h,k);if(_ws>=0)return _ws;}sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return idx;idx=(idx+1)&h->mask;}return -1;}
-static SP_O0_INLINE sp_RbVal sp_StrPolyHash_get(sp_StrPolyHash*h,const char*k){if(!h)return sp_box_nil();{sp_int _ws=SP_HWALK_SLOT(h,k);if(_ws>=0)return h->vals[_ws];}sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return h->vals[idx];idx=(idx+1)&h->mask;}if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
+/* The place of key k, or -1; a walk that asks for the keys it is at finds each without a search. */
+sp_int sp_StrPolyHash_look_big(sp_StrPolyHash *h, const char *k);
+sp_int sp_StrPolyHash_look_rest(const sp_StrPolyHash *h, const char *k, uint64_t hv);
+static SP_O0_INLINE sp_int sp_StrPolyHash_look(sp_StrPolyHash *h, const char *k) {
+  if (!h) return -1;
+  if (h->cap >= SP_HWALK_MIN_CAP || SP_HIX_WIDE(h->cap)) return sp_StrPolyHash_look_big(h, k);
+  /* the first word of the chain answers most searches in a small table */
+  uint64_t hv = sp_str_hash(k);
+  uint32_t m = (uint32_t)h->mask, w = ((const uint32_t *)h->index)[(uint32_t)hv & m];
+  if (!w) return -1;
+  if (!((w ^ (uint32_t)(hv >> 32)) & ~m)) {
+    sp_int p = SP_HPLACE(h, (sp_int)(w & m) - 1);
+    if (SP_LIKELY(sp_str_probe_eq(h->order[p], k))) return p;
+  }
+  return sp_StrPolyHash_look_rest(h, k, hv);
+}
+static SP_O0_INLINE sp_RbVal sp_StrPolyHash_get(sp_StrPolyHash*h,const char*k){if(!h)return sp_box_nil();sp_int p=sp_StrPolyHash_look(h,k);if(p>=0)return h->vals[p];if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
 void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v);
 /* Hash#slice's one-key copy: one probe of src, and the entry it matched --
    the stored key with its value -- goes into dst. A key that is a mutable
    String may change between a has_key probe and a second get probe, which
    would store the moved key against the matched entry's value (or a
    default); the stored key is the frozen copy the entry was made with. */
-static inline void sp_StrPolyHash_slice_into(sp_StrPolyHash*dst,sp_StrPolyHash*src,const char*k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT_STR(k);SP_GC_ROOT(dst);SP_GC_ROOT(src);if(k&&!sp_str_slice_arg_frozen(k))k=sp_hash_key_from_str(k);sp_int idx=sp_StrPolyHash_find_slot(src,k);if(idx<0)return;sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);sp_StrPolyHash_set(dst,k,v);}
-static SP_O0_INLINE sp_bool sp_StrPolyHash_has_key(sp_StrPolyHash*h,const char*k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
-static SP_O0_INLINE sp_int sp_StrPolyHash_length(sp_StrPolyHash*h){return h->len;}
+static inline void sp_StrPolyHash_slice_into(sp_StrPolyHash*dst,sp_StrPolyHash*src,const char*k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT_STR(k);SP_GC_ROOT(dst);SP_GC_ROOT(src);if(k&&!sp_str_slice_arg_frozen(k))k=sp_hash_key_from_str(k);sp_int idx=sp_StrPolyHash_look(src,k);if(idx<0)return;sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);sp_StrPolyHash_set(dst,k,v);}
+sp_bool sp_StrPolyHash_has_key(sp_StrPolyHash*h,const char*k);
+sp_int sp_StrPolyHash_length(sp_StrPolyHash*h);
 sp_StrArray*sp_StrPolyHash_keys(sp_StrPolyHash*h);
 sp_PolyArray*sp_StrPolyHash_values(sp_StrPolyHash*h);
 sp_bool sp_StrPolyHash_has_value(sp_StrPolyHash*h,sp_RbVal v);
@@ -8553,7 +8559,7 @@ void sp_StrPolyHash_delete(sp_StrPolyHash*h,const char*k);
    No default value/proc is consulted on a miss. */
 sp_RbVal sp_StrPolyHash_delete_value(sp_StrPolyHash *h, const char *k);
 /* h.fetch(k) in one probe: TRUE with the value in *out, FALSE on a miss (no default, no default proc) */
-static SP_O0_INLINE sp_bool sp_StrPolyHash_try_get(sp_StrPolyHash*h,const char*k,sp_RbVal*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k)){*out=h->vals[idx];return TRUE;}idx=(idx+1)&h->mask;}return FALSE;}
+static SP_O0_INLINE sp_bool sp_StrPolyHash_try_get(sp_StrPolyHash*h,const char*k,sp_RbVal*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");sp_int p=sp_StrPolyHash_look(h,k);if(p<0)return FALSE;*out=h->vals[p];return TRUE;}
 /* Hash#merge for str_poly_hash. Same shape as the
    StrIntHash / SymPolyHash siblings -- copy recv's entries into a
    fresh hash, then overlay other's. */

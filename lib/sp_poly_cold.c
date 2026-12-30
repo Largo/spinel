@@ -2357,23 +2357,10 @@ const char *sp_poly_inspect(sp_RbVal v)
    cap is always a power of two >= 4 (SP_HASH_INIT_CAP / sp_hash_cap_for), so
    every sub-array offset is naturally aligned and h->keys is the base pointer
    freed by a single sp_pl_free. */
-_Static_assert((4 * sizeof(const char *)) % _Alignof(sp_RbVal) == 0,
-               "sp_StrPolyHash vals offset must satisfy sp_RbVal alignment");
 _Static_assert((4 * sizeof(sp_sym)) % _Alignof(sp_RbVal) == 0,
                "sp_SymPolyHash vals offset must satisfy sp_RbVal alignment");
 _Static_assert((4 * sizeof(sp_RbVal)) % _Alignof(sp_int) == 0,
                "sp_PolyPolyHash order offset must satisfy sp_int alignment");
-
-static inline void sp_StrPolyHash_alloc_buf(sp_StrPolyHash *h, sp_int cap, int zero_keys) {
-  if (cap <= 0 || (uintmax_t)cap > SIZE_MAX / SP_STRPOLYHASH_SLOT) sp_oom_die();
-  char *buf = (char *)sp_pl_alloc((size_t)cap * SP_STRPOLYHASH_SLOT);
-  size_t kb = (size_t)cap * sizeof(const char *);
-  size_t vb = (size_t)cap * sizeof(sp_RbVal);
-  h->keys = (const char **)buf;
-  h->vals = (sp_RbVal *)(buf + kb);
-  h->order = (const char **)(buf + kb + vb);
-  if (zero_keys) memset(h->keys, 0, kb);
-}
 
 static inline void sp_SymPolyHash_alloc_buf(sp_SymPolyHash *h, sp_int cap, int init_keys) {
   if (cap <= 0 || (uintmax_t)cap > SIZE_MAX / SP_SYMPOLYHASH_SLOT) sp_oom_die();
@@ -2500,87 +2487,6 @@ void sp_PolyPolyHash_keep_first(sp_PolyPolyHash *h, sp_int w) {
 #endif
   for (sp_int p = 0; p < w; p++) sp_pph_index_add(h, p, p + SP_HGAP(h));
   h->mod_gen++;
-}
-
-sp_StrPolyHash *sp_StrPolyHash_dup(sp_StrPolyHash *h)
-{
-  if (!h) return NULL;
-  SP_GC_ROOT(h);
-  if (h->len == 0) {
-    sp_StrPolyHash *r = sp_StrPolyHash_new();
-    r->default_v = h->default_v;
-    r->dproc = h->dproc;
-    r->dproc_self = h->dproc_self;
-    return r;
-  }
-  if (h->cap <= SP_HASH_INIT_CAP || h->len * 4 >= h->cap) {
-    sp_StrPolyHash *r = (sp_StrPolyHash *)sp_gc_alloc(sizeof(sp_StrPolyHash), sp_StrPolyHash_fin, sp_StrPolyHash_scan);
-    SP_HDENSE(h);
-    sp_int cap = h->cap;
-    sp_StrPolyHash_alloc_buf(r, cap, 0);
-    r->cap = cap;
-    r->mask = h->mask;
-    r->len = h->len;
-    memcpy(r->keys, h->keys, (size_t)cap * (sizeof(const char *) + sizeof(sp_RbVal)));
-    memcpy(r->order, h->order, (size_t)h->len * sizeof(const char *));
-    r->default_v = h->default_v;
-    r->dproc = h->dproc;
-    r->dproc_self = h->dproc_self;
-    sp_gc_payload_resize(r, 0, (size_t)cap * SP_STRPOLYHASH_SLOT);
-    return r;
-  }
-  sp_StrPolyHash *r = (sp_StrPolyHash *)sp_gc_alloc(sizeof(sp_StrPolyHash), sp_StrPolyHash_fin, sp_StrPolyHash_scan);
-  SP_HDENSE(h);
-  sp_StrPolyHash_init_cap(r, sp_hash_cap_for(h->len));
-  r->default_v = h->default_v;
-  r->dproc = h->dproc;
-  r->dproc_self = h->dproc_self;
-  memcpy(r->order, h->order, (size_t)h->len * sizeof(const char *));
-  r->len = h->len;
-  for (sp_int i = 0; i < h->cap; i++) {
-    if (!h->keys[i]) continue;
-    sp_int idx = (sp_int)(sp_str_hash(h->keys[i]) & r->mask);
-    while (r->keys[idx]) idx = (idx + 1) & r->mask;
-    r->keys[idx] = h->keys[i];
-    r->vals[idx] = h->vals[i];
-  }
-  return r;
-}
-
-/* A live order entry is the stored key itself. A snapshot taken before
-   a Ruby callback may instead name a deleted and reinserted key. */
-static inline sp_int sp_StrPolyHash_slot_ord(sp_StrPolyHash *h, const char *k) {
-  sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-  while (h->keys[idx]) {
-    if (h->keys[idx] == k) return idx;
-    idx = (idx + 1) & h->mask;
-  }
-  return -1;
-}
-
-sp_StrPolyHash *sp_StrPolyHash_merge(sp_StrPolyHash *a, sp_StrPolyHash *b)
-{
-  if (SP_UNLIKELY(!a)) sp_nil_recv("merge");
-  SP_GC_ROOT(a); SP_GC_ROOT(b);
-  if (a == b) return sp_StrPolyHash_dup(a);
-  sp_StrPolyHash *r = sp_StrPolyHash_dup(a);
-  if (b && b->len > 0) {
-    SP_GC_ROOT(r);
-    for (sp_int i = 0; i < SP_HLEN(b); i++) {
-      const char *k = b->order[i];
-      sp_int bi = sp_StrPolyHash_slot_ord(b, k);
-      if (bi >= 0) sp_StrPolyHash_set(r, k, b->vals[bi]);
-    }
-  }
-  return r;
-}
-
-void sp_StrPolyHash_clear(sp_StrPolyHash *h)
-{
-  if (SP_UNLIKELY(!h)) sp_nil_recv("clear");
-  SP_HDENSE(h);
-  memset(h->keys, 0, (size_t)h->cap * sizeof(const char *));
-  h->len = 0;
 }
 
 const char*sp_StrPolyHash_inspect(sp_StrPolyHash*h)
@@ -2889,7 +2795,6 @@ sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h)
 }
 
 /* the slot of a key the order holds, for SP_HORD_BUILD */
-#define SP_STRPOLY_FIND(h, k) sp_StrPolyHash_find_slot((h), (k))
 #define SP_SYMPOLY_FIND(h, k) sp_SymPolyHash_find_slot((h), (k))
 
 static inline int sp_poly_is_prim_hash_kind(int cls_id)
@@ -2994,7 +2899,7 @@ static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbV
     case SP_BUILTIN_STR_POLY_HASH: {
       sp_StrPolyHash *x = (sp_StrPolyHash *)h.v.p;
       const char *k = sp_rbval_string_bytes(raw_k);
-      sp_int idx = k ? sp_StrPolyHash_find_slot(x, k) : -1;
+      sp_int idx = k ? sp_StrPolyHash_look(x, k) : -1;
       if (idx < 0) return 0;
       *out_v = x->vals[idx];
       return 1;
@@ -17302,37 +17207,6 @@ sp_PolyArray *sp_PolyArray_sort_pairs(sp_PolyArray *a) {
   return b;
 }
 
-sp_RbVal sp_StrPolyHash_delete_value(sp_StrPolyHash *h, const char *k) {
-  if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
-  sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-  while (h->keys[idx]) {
-    if (sp_str_probe_eq(h->keys[idx], k)) {
-      sp_RbVal removed = h->vals[idx];
-      SP_HORD_DROP(h, idx, h->keys[idx], SP_STRPOLY_FIND);
-      h->keys[idx] = NULL;
-      h->vals[idx] = sp_box_nil();
-      h->len--;
-      sp_int j = (idx + 1) & h->mask;
-      while (h->keys[j]) {
-        sp_int nj = (sp_int)(sp_str_hash(h->keys[j]) & h->mask);
-        if ((j > idx && (nj <= idx || nj > j)) ||
-            (j < idx && nj <= idx && nj > j)) {
-          h->keys[idx] = h->keys[j];
-          h->vals[idx] = h->vals[j];
-          SP_HORD_MOVED(h, idx, j);
-          h->keys[j] = NULL;
-          h->vals[j] = sp_box_nil();
-          idx = j;
-        }
-        j = (j + 1) & h->mask;
-      }
-      SP_HORD_TRIM(h);
-      return removed;
-    }
-    idx = (idx + 1) & h->mask;
-  }
-  return sp_box_nil();
-}
 
 sp_SymPolyHash *sp_md_named_captures_sym(sp_MatchData *m) {
   SP_GC_ROOT(m);      /* as in sp_md_named_captures */
@@ -18646,14 +18520,7 @@ sp_RbVal sp_poly_compact_val(sp_RbVal v) {
       }
       case SP_BUILTIN_STR_POLY_HASH: {
         sp_StrPolyHash *x = (sp_StrPolyHash *)v.v.p;
-        if (x->cap <= SP_HASH_INIT_CAP || x->len * 4 >= x->cap) {
-          for (sp_int i = 0; i < x->cap; i++) if (x->keys[i] && x->vals[i].tag != SP_TAG_NIL) keep++;
-        } else {
-          for (sp_int i = 0; i < SP_HLEN(x); i++) {
-            sp_int idx = sp_StrPolyHash_slot_ord(x, x->order[i]);
-            if (idx >= 0 && x->vals[idx].tag != SP_TAG_NIL) keep++;
-          }
-        }
+        for (sp_int i = 0; i < SP_HLEN(x); i++) if (x->vals[i].tag != SP_TAG_NIL) keep++;
         break;
       }
       case SP_BUILTIN_SYM_POLY_HASH: {
@@ -19939,49 +19806,8 @@ void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void *, sp_s
 }
 
 #ifndef SP_THREADS
-void sp_StrPolyHash_compact(sp_StrPolyHash *h) { sp_hord_compact(h, h->order, sizeof *h->order, h->len, &h->ho, h->cap); }
 void sp_SymPolyHash_compact(sp_SymPolyHash *h) { sp_hord_compact(h, h->order, sizeof *h->order, h->len, &h->ho, h->cap); }
 #endif
-void sp_StrPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
-
-void sp_StrPolyHash_scan(void *p) {
-  const sp_StrPolyHash *h = (const sp_StrPolyHash *)p;
-  const char *const *keys = h->keys;
-  const sp_RbVal *vals = h->vals;
-  sp_int cap = h->cap, i = 0;
-  if (cap >= SP_HSCAN_MIN_CAP) {
-    for (sp_int n = cap - SP_HSCAN_AHEAD; i < n; i++) {
-      if (keys[i + SP_HSCAN_AHEAD]) {
-        sp_hscan_ahead_key(keys[i + SP_HSCAN_AHEAD]);
-        sp_hscan_ahead_rbval(vals[i + SP_HSCAN_AHEAD]);
-      }
-      if (keys[i]) { sp_mark_string(keys[i]); sp_mark_rbval(vals[i]); }
-    }
-  }
-  for (; i < cap; i++)
-    if (keys[i]) { sp_mark_string(keys[i]); sp_mark_rbval(vals[i]); }
-  sp_mark_rbval(h->default_v);
-  if (h->dproc_self) sp_gc_mark(h->dproc_self);
-}
-#ifdef SP_GC_TAIL
-/* What a minor collection marks of a Hash that only had entries added since
-   the last one: those at the live places from `from` on (the tail list,
-   lib/sp_gc.c). The key's slot, which its value is read by, is found by the
-   pointer that the order holds, so the probe compares no bytes. */
-static void sp_StrPolyHash_scan_tail(void *p, sp_int from) {
-  sp_StrPolyHash *h = (sp_StrPolyHash *)p;
-  sp_int olen = SP_HOLEN(h);
-  for (sp_int i = SP_HNEXT(h, from); i < olen; i = SP_HNEXT(h, i + 1)) {
-    const char *k = h->order[i];
-    sp_mark_string(k);
-    sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-    while (h->keys[idx] && h->keys[idx] != k) idx = (idx + 1) & h->mask;
-    if (h->keys[idx]) sp_mark_rbval(h->vals[idx]);
-  }
-}
-#define SP_STRPOLY_APPEND_WB(h) sp_gc_wb_append((h), SP_HOLEN(h), sp_StrPolyHash_scan_tail)
-#endif
-
 void sp_SymPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
 void sp_SymPolyHash_scan(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]>=0)sp_mark_rbval(h->vals[i]);}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
@@ -21107,7 +20933,7 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
           vb = SP_SEBOX(bh->vals[bi]);
         } else {
           sp_StrPolyHash *bh = (sp_StrPolyHash *)b.v.p;
-          sp_int bi = sp_StrPolyHash_find_slot(bh, sk);
+          sp_int bi = sp_StrPolyHash_look(bh, sk);
           if (bi < 0) return FALSE;
           vb = bh->vals[bi];
           if (vb.tag == SP_TAG_OBJ &&
@@ -23102,7 +22928,7 @@ sp_RbVal sp_poly_hash_probe(sp_RbVal h, sp_RbVal k, sp_bool *found) {
       return (SP_UNLIKELY(x->vnil != NULL) && sp_nilbit_get(x->vnil, idx))
                  ? sp_box_nil() : sp_box_int(x->vals[idx]);
     }
-    case SP_BUILTIN_STR_POLY_HASH: { sp_StrPolyHash *x=(sp_StrPolyHash*)h.v.p; if (!sp_rbval_is_string(k)||!sp_rbval_string_bytes(k)) return sp_box_nil(); sp_int idx=sp_StrPolyHash_find_slot(x,sp_rbval_string_bytes(k)); if (idx<0) return sp_box_nil(); *found=TRUE; return x->vals[idx]; }
+    case SP_BUILTIN_STR_POLY_HASH: { sp_StrPolyHash *x=(sp_StrPolyHash*)h.v.p; if (!sp_rbval_is_string(k)||!sp_rbval_string_bytes(k)) return sp_box_nil(); sp_int idx=sp_StrPolyHash_look(x,sp_rbval_string_bytes(k)); if (idx<0) return sp_box_nil(); *found=TRUE; return x->vals[idx]; }
     case SP_BUILTIN_SYM_POLY_HASH: { sp_SymPolyHash *x=(sp_SymPolyHash*)h.v.p; if (k.tag!=SP_TAG_SYM) return sp_box_nil(); sp_int idx=sp_SymPolyHash_find_slot(x,(sp_sym)k.v.i); if (idx<0) return sp_box_nil(); *found=TRUE; return x->vals[idx]; }
     case SP_BUILTIN_POLY_POLY_HASH: { sp_PolyPolyHash *x=(sp_PolyPolyHash*)h.v.p; sp_int idx=sp_PolyPolyHash_find_slot(x,k); if (idx<0) return sp_box_nil(); *found=TRUE; return x->vals[idx]; }
     default: return sp_box_nil();
@@ -26312,111 +26138,6 @@ static sp_StrArray *sp_poly_str_arr_new_cap(sp_int n) {
   }
   return a;
 }
-void sp_StrPolyHash_init_cap(sp_StrPolyHash *h, sp_int cap) {
-  sp_StrPolyHash_alloc_buf(h, cap, 1);
-  h->cap = cap;
-  h->mask = cap - 1;
-  h->len = 0;
-  h->default_v = sp_box_nil();
-  sp_gc_payload_resize(h, 0, (size_t)cap * SP_STRPOLYHASH_SLOT);
-}
-void sp_StrPolyHash_init_embedded(sp_StrPolyHash*h){sp_StrPolyHash_init_cap(h,SP_HASH_INIT_CAP);}
-sp_StrPolyHash*sp_StrPolyHash_new(void){sp_StrPolyHash*h=(sp_StrPolyHash*)sp_gc_alloc(sizeof(sp_StrPolyHash),sp_StrPolyHash_fin,sp_StrPolyHash_scan);sp_StrPolyHash_init_embedded(h);return h;}
-sp_StrPolyHash*sp_StrPolyHash_new_cap(sp_int n){sp_StrPolyHash*h=(sp_StrPolyHash*)sp_gc_alloc(sizeof(sp_StrPolyHash),sp_StrPolyHash_fin,sp_StrPolyHash_scan);sp_StrPolyHash_init_cap(h,sp_hash_cap_for(n));return h;}
-sp_StrPolyHash*sp_StrPolyHash_new_with_default(sp_RbVal d){SP_GC_ROOT_RBVAL(d);sp_StrPolyHash*h=sp_StrPolyHash_new();h->default_v=d;return h;}
-sp_StrPolyHash*sp_StrPolyHash_new_dproc(sp_strpoly_dproc_t fn,void*self){sp_StrPolyHash*h=sp_StrPolyHash_new();h->dproc=fn;h->dproc_self=self;return h;}
-void sp_StrPolyHash_grow(sp_StrPolyHash *h) {
-  SP_HDENSE(h);
-  sp_int oc = h->cap, olen = h->len;
-  if (oc > INTPTR_MAX / 2 || (uintmax_t)(oc * 2) > SIZE_MAX / SP_STRPOLYHASH_SLOT) sp_oom_die();
-  sp_int nc = oc * 2;
-  const char **ok = h->keys, **oo = h->order;
-  sp_RbVal *ov = h->vals;
-  sp_StrPolyHash_alloc_buf(h, nc, 1);
-  h->cap = nc;
-  h->mask = nc - 1;
-  if (olen > 0) memcpy(h->order, oo, (size_t)olen * sizeof(const char *));
-  h->len = 0;
-  for (sp_int i = 0; i < oc; i++) {
-    if (ok[i]) {
-      sp_int idx = (sp_int)(sp_str_hash(ok[i]) & h->mask);
-      while (h->keys[idx]) idx = (idx + 1) & h->mask;
-      h->keys[idx] = ok[i];
-      h->vals[idx] = ov[i];
-      h->len++;
-    }
-  }
-  sp_pl_free(ok);
-  sp_gc_payload_resize(h, (size_t)oc * SP_STRPOLYHASH_SLOT, (size_t)nc * SP_STRPOLYHASH_SLOT);
-}
-/* The barrier: a new entry takes the append barrier (the tail list,
-   lib/sp_gc.c), a new value under a key that is there the whole Hash's.
-   Without the list the Hash is recorded before anything is stored. */
-#ifdef SP_GC_TAIL
-#define SP_STRPOLY_SET_WB(h) ((void)0)
-#define SP_STRPOLY_OVER_WB(h) sp_gc_wb((void *)(h))
-#else
-#define SP_STRPOLY_SET_WB(h) sp_gc_wb((void *)(h))
-#define SP_STRPOLY_OVER_WB(h) ((void)0)
-#define SP_STRPOLY_APPEND_WB(h) ((void)0)
-#endif
-void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
-  SP_STRPOLY_SET_WB(h);
-  if (!k) {
-    sp_raise_cls("TypeError", "no implicit conversion of nil into String");
-    return;
-  }
-  if (h->len * 2 >= h->cap) sp_StrPolyHash_grow(h);
-  sp_int idx;
-  for (;;) {
-    sp_bool kf = sp_str_slice_arg_frozen(k);
-    uint64_t hv = sp_str_hash(k);
-    idx = (sp_int)(hv & h->mask);
-    while (h->keys[idx]) {
-      if (sp_str_probe_eq(h->keys[idx], k)) {
-        SP_STRPOLY_OVER_WB(h);
-        h->vals[idx] = v;
-        return;
-      }
-      idx = (idx + 1) & h->mask;
-    }
-    sp_hash_iter_check_add(h);
-    if (kf) break;
-    SP_GC_ROOT(h);
-    SP_GC_ROOT_STR(k);
-    SP_GC_ROOT_RBVAL(v);
-    k = sp_hash_key_from_str(k);
-    /* Allocating the frozen copy can collect and clear the remembered set. */
-    SP_STRPOLY_SET_WB(h);
-    /* a mutation that raced the copy moved its hash off the probed
-       bucket: probe again with the copy's own hash. The probe above
-       compared the pre-copy bytes, so a copy under the same hash
-       re-walks the chain before it is stored. */
-    if (sp_str_hash(k) != hv) continue;
-    idx = (sp_int)(hv & h->mask);
-    while (h->keys[idx]) {
-      if (sp_str_probe_eq(h->keys[idx], k)) {
-        SP_STRPOLY_OVER_WB(h);
-        h->vals[idx] = v;
-        return;
-      }
-      idx = (idx + 1) & h->mask;
-    }
-    break;
-  }
-  SP_STRPOLY_APPEND_WB(h);
-  h->keys[idx] = k;
-  h->vals[idx] = v;
-  SP_HORD_APPEND(h, idx, k);
-}
-sp_StrArray *sp_StrPolyHash_keys(sp_StrPolyHash *h) {
-  if (SP_UNLIKELY(!h)) sp_nil_recv("keys");
-  SP_GC_ROOT(h);
-  sp_StrArray *a = sp_poly_str_arr_new_cap(h->len);
-  SP_GC_ROOT(a);
-  for (sp_int i = 0; i < SP_HLEN(h); i++) sp_StrArray_push_e(a, sp_String_key_handle(h->order[i]));
-  return a;
-}
 static inline sp_bool sp_poly_hash_no_eq_hooks(void) {
   return !sp_user_binop_hook && !sp_obj_eq_hook && !sp_obj_eql_hook &&
          !sp_user_eql_hook && !sp_obj_hash_hook;
@@ -26427,57 +26148,17 @@ sp_PolyArray *sp_StrPolyHash_values(sp_StrPolyHash *h) {
   sp_PolyArray *a = sp_PolyArray_new_cap(h->len);
   SP_GC_ROOT(a);
   while (SP_UNLIKELY(a->cap < h->len)) sp_PolyArray_grow_to(a, h->len);
-  for (sp_int i = 0; i < SP_HLEN(h); i++) {
-    sp_int idx = sp_StrPolyHash_slot_ord(h, h->order[i]);
-    a->data[i] = idx >= 0 ? h->vals[idx] : sp_box_nil();
-  }
+  SP_HDENSE(h);
+  if (h->len) memcpy(a->data, h->vals, (size_t)h->len * sizeof *a->data);
   a->len = h->len;
   return a;
 }
 sp_bool sp_StrPolyHash_has_value(sp_StrPolyHash *h, sp_RbVal v) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("value?");
-  if (h->len == 0) return FALSE;
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(v);
-  if ((h->cap <= 32 || h->len * 4 >= h->cap) && sp_poly_hash_no_eq_hooks()) {
-    for (sp_int i = 0; i < h->cap; i++)
-      if (h->keys[i] && sp_poly_rb_equal(h->vals[i], v)) return TRUE;
-    return FALSE;
-  }
-  for (sp_int i = 0; i < SP_HLEN(h); i++) {
-    sp_int idx = sp_StrPolyHash_slot_ord(h, h->order[i]);
-    if (idx >= 0 && sp_poly_rb_equal(h->vals[idx], v)) return TRUE;
-  }
+  for (sp_int i = 0; i < SP_HLEN(h); i++)
+    if (sp_poly_rb_equal(h->vals[i], v)) return TRUE;
   return FALSE;
-}
-void sp_StrPolyHash_delete(sp_StrPolyHash *h, const char *k) {
-  (void)sp_StrPolyHash_delete_value(h, k);
-}
-void sp_StrPolyHash_update(sp_StrPolyHash *a, sp_StrPolyHash *b) {
-  if (SP_UNLIKELY(!a)) sp_nil_recv("update");
-  if (!b || a == b) return;
-  SP_GC_ROOT(a); SP_GC_ROOT(b);
-  for (sp_int i = 0; i < SP_HLEN(b); i++) {
-    const char *k = b->order[i];
-    sp_int bi = sp_StrPolyHash_slot_ord(b, k);
-    if (bi >= 0) sp_StrPolyHash_set(a, k, b->vals[bi]);
-  }
-}
-sp_StrPolyHash *sp_StrPolyHash_replace(sp_StrPolyHash *h, sp_StrPolyHash *o) {
-  if (SP_UNLIKELY(!h)) sp_nil_recv("replace");
-  if (h == o) return h;
-  SP_GC_ROOT(h); SP_GC_ROOT(o);
-  sp_gc_wb((void *)h);
-  SP_HDENSE(h);
-  memset(h->keys, 0, (size_t)h->cap * sizeof(const char *));
-  h->len = 0;
-  if (o) {
-    for (sp_int i = 0; i < SP_HLEN(o); i++) {
-      const char *k = o->order[i];
-      sp_int oi = sp_StrPolyHash_slot_ord(o, k);
-      if (oi >= 0) sp_StrPolyHash_set(h, k, o->vals[oi]);
-    }
-  }
-  return h;
 }
 static sp_bool sp_str_poly_hash_eq_impl(sp_StrPolyHash *a, sp_StrPolyHash *b, sp_bool eql) {
   if (a == b) return TRUE;
@@ -26485,37 +26166,12 @@ static sp_bool sp_str_poly_hash_eq_impl(sp_StrPolyHash *a, sp_StrPolyHash *b, sp
   if (a->len == 0) return TRUE;
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_LIKELY(sp_poly_hash_no_eq_hooks())) {
-    if (a->len * 16 < a->cap) {
-      for (sp_int i = 0; i < SP_HLEN(a); i++) {
-        const char *k = a->order[i];
-        sp_int ai = sp_StrPolyHash_slot_ord(a, k);
-        if (ai < 0) continue;
-        sp_int bi = sp_StrPolyHash_find_slot(b, k);
-        if (bi < 0) return FALSE;
-        if (!sp_poly_fast_eq_no_hooks(a->vals[ai], b->vals[bi], eql)) return FALSE;
-      }
-    } else {
-      /* Check first insertion-order key first for O(1) early exit on neq-at-0. */
-      const char *k0 = a->order[SP_HHEAD(a)];
-      sp_int a0 = sp_StrPolyHash_slot_ord(a, k0);
-      if (a0 >= 0) {
-        sp_int b0 = sp_StrPolyHash_find_slot(b, k0);
-        if (b0 < 0) return FALSE;
-        if (!sp_poly_fast_eq_no_hooks(a->vals[a0], b->vals[b0], eql)) return FALSE;
-      }
-      sp_bool same_cap = (a->cap == b->cap);
-      for (sp_int i = 0; i < a->cap; i++) {
-        if (i == a0) continue;
-        const char *k = a->keys[i];
-        if (!k) continue;
-        sp_int bi;
-        if (same_cap && b->keys[i] && (b->keys[i] == k || sp_str_probe_eq(b->keys[i], k)))
-          bi = i;
-        else
-          bi = sp_StrPolyHash_find_slot(b, k);
-        if (bi < 0) return FALSE;
-        if (!sp_poly_fast_eq_no_hooks(a->vals[i], b->vals[bi], eql)) return FALSE;
-      }
+    for (sp_int i = 0; i < SP_HLEN(a); i++) {
+      const char *k = a->order[i];
+      /* (two Hashes made alike have the entry at the same place) */
+      sp_int bi = i < SP_HOLEN(b) && b->order[i] == k ? i : sp_StrPolyHash_look(b, k);
+      if (bi < 0) return FALSE;
+      if (!sp_poly_fast_eq_no_hooks(a->vals[i], b->vals[bi], eql)) return FALSE;
     }
     return TRUE;
   }
@@ -26524,11 +26180,9 @@ static sp_bool sp_str_poly_hash_eq_impl(sp_StrPolyHash *a, sp_StrPolyHash *b, sp
      snapshot remaining keys if a callback-capable value is reached. */
   for (sp_int i = 0; i < SP_HLEN(a); i++) {
     const char *k = a->order[i];
-    sp_int ai = sp_StrPolyHash_slot_ord(a, k);
-    if (ai < 0) continue;
-    sp_int bi = sp_StrPolyHash_find_slot(b, k);
+    sp_int bi = sp_StrPolyHash_look(b, k);
     if (bi < 0) return FALSE;
-    sp_RbVal va = a->vals[ai], vb = b->vals[bi];
+    sp_RbVal va = a->vals[i], vb = b->vals[bi];
     if (sp_poly_val_no_cb(va) && sp_poly_val_no_cb(vb)) {
       if (!sp_poly_prim_eq(va, vb, eql)) return FALSE;
       continue;
@@ -26541,9 +26195,9 @@ static sp_bool sp_str_poly_hash_eq_impl(sp_StrPolyHash *a, sp_StrPolyHash *b, sp
     if (!(eql ? sp_poly_rb_eql(va, vb) : sp_poly_rb_equal(va, vb))) return FALSE;
     for (sp_int j = 1; j < ks->len; j++) {
       const char *kj = SP_SEB(ks->data[j]);
-      sp_int aj = sp_StrPolyHash_find_slot(a, kj);
+      sp_int aj = sp_StrPolyHash_look(a, kj);
       if (aj < 0) continue;
-      sp_int bj = sp_StrPolyHash_find_slot(b, kj);
+      sp_int bj = sp_StrPolyHash_look(b, kj);
       if (bj < 0) return FALSE;
       if (!(eql ? sp_poly_rb_eql(a->vals[aj], b->vals[bj]) : sp_poly_rb_equal(a->vals[aj], b->vals[bj]))) return FALSE;
     }

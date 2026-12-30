@@ -25,6 +25,12 @@
 #include "sp_string.h"  /* sp_String builder for sp_IntIntHash_inspect */
 #include "sp_re.h"      /* mrb_regexp_pattern for sp_re_gsub_str_str_hash/sub_str_str_hash */
 
+/* A dense Hash as those of lib/sp_types.h, which has no sp_RbVal yet.
+   dproc is a Hash.new{} default block, lowered to a C function with a typed
+   key parameter, which a lookup that finds nothing calls. */
+typedef sp_RbVal (*sp_strpoly_dproc_t)(sp_StrPolyHash *, const char *, void *);
+struct sp_StrPolyHash{const char**order;sp_RbVal*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void*dproc_self;uint64_t*vnil;SP_HDEAD_FIELD};
+
 /* The slots a Hash's tables take to hold n entries without growing (a
    table grows when an insert finds it half full), four the least: what a
    literal of n pairs starts with (_new_cap), where an empty `{}` (_new)
