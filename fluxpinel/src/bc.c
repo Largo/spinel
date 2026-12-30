@@ -616,8 +616,8 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       bc_here(b, end);
       return d;
     }
-    if (PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE)) {
-      if (argc != 2 || fx_sym(c->name) != fx_ops.aset) return bc_eval(b, n, dst);
+    const int assign = PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE) && c->receiver && argc;
+    if (assign && argc == 2 && fx_sym(c->name) == fx_ops.aset) {
       const pm_node_t *i = c->arguments->arguments.nodes[0], *v = c->arguments->arguments.nodes[1];
       int l = bc_expr(b, c->receiver, BC_ANY);
       if ((l & 3) == 0 && !(bc_quiet(i) && bc_quiet(v))) l = bc_put(b, l, bc_temp(b));
@@ -637,9 +637,10 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       b->nt = m2;
     }
     b->nt = mark;
-    int d = bc_out(b, dst), at = bc_emit(b, BC_CALL, d, base >> 2, 0, n);
+    int d = assign ? base : bc_out(b, dst), at = bc_emit(b, BC_CALL, d, base >> 2, 0, n);
     b->in[at].x = (uint8_t)argc;
-    return d;
+    /* `obj.x = v` answers v, whatever x= returns */
+    return !assign ? d : dst == BC_VOID ? 0 : bc_put(b, base + argc * 4, bc_out(b, dst));
   }
   default: return bc_eval(b, n, dst);
   }
@@ -767,6 +768,10 @@ static sp_RbVal fx_bc_call(FxFrame *f, const pm_node_t *n, int argc, sp_RbVal *s
       return k ? fx_bc_invoke(cc->m, k, fx_bsub_unview(self), argc, s + 1) : fx_invoke_b(cc->m, self, argc, s + 1, NULL);
     }
     if (cc->m->kind == FX_M_READER && !argc) return fx_ivar_get_c(fx_bsub_unview(self), cc->m->ivar, &cc->m->ic);
+    if (cc->m->kind == FX_M_WRITER && argc == 1) {
+      fx_ivar_set_c(fx_bsub_unview(self), cc->m->ivar, s[1], &cc->m->ic);
+      return s[1];
+    }
   }
   /* the same for a class of the program, as in fx_call_on_class */
   if (self.tag == SP_TAG_CLASS && cc->on_class && cc->gen == fx_lookup_gen && cc->m && cc->cls_id == self.cls_id &&
