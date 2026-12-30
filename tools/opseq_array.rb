@@ -137,7 +137,7 @@ module OpSeqGen
     "str" => [STR_VALUE, ['x + "z"', "x.upcase", "x * 2", "x.reverse", "x[0, 1]", "x.succ", "x.dup", "x.capitalize", "x"],
               ["x.size > 1", "x == V", "x < V", "x.empty?", 'x.start_with?("a")', "x != V", 'x.include?("b")'],
               ["x.size", "x", "x.reverse", "x.bytesize", "x.downcase"], ->(x) { x.is_a?(String) && x.bytesize <= 200 }],
-    "sym" => [SYM_VALUE, ["x.succ", "x.upcase", "x.to_s.reverse.to_sym", "x.to_s.concat(\"q\").to_sym", "x"],
+    "sym" => [SYM_VALUE, ["x.succ", "x.upcase", "x.to_s.reverse.to_sym", "(x.to_s + \"q\").to_sym", "x"],
               ["x == V", "x > V", "x.size > 1", "x != V", "x.to_s.include?(\"a\")"],
               ["x", "x.size", "x.to_s", "x.to_s.reverse"], ->(x) { x.is_a?(Symbol) && x.size <= 40 }],
     "nested" => [NESTED_VALUE, ["x + [0]", "x.reverse", "x.take(1)", "x.dup", "[x.size]", "x.sort", "x.rotate", "x"],

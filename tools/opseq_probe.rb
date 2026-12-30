@@ -324,7 +324,7 @@ module OpSeqProbe
           next
         end
         modes.each do |mode|
-          found.concat(run_cases(left, parts, mode, bin, base, want))
+          found.concat(run_cases(cases, left, parts, mode, bin, base, want))
           left -= found.map(&:c)
         end
       end
@@ -332,29 +332,34 @@ module OpSeqProbe
       found
     end
 
-    def run_cases(cases, parts, mode, bin, base, want)
+    # One run of the binary of `all` in `mode`, judged for `cases` (those of
+    # `all` no earlier mode has a finding for). A run that stops in a case
+    # leaves the ones after it unanswered: those are asked again in a
+    # program without it.
+    def run_cases(all, cases, parts, mode, bin, base, want)
       found = []
       got, ended, stderr = run(bin, mode, base)
       stopped = nil
       unreached = []
-      cases.each do |c|
-        steps = parts.fetch(c.id, c.steps)
+      all.each do |c|
         mine = got.key?(c.id) ? got[c.id] : { steps: {}, ended: false }
+        asked = cases.include?(c)
         if stopped && !mine[:ended]
-          # a case the run did not reach: asked again without the one it stopped in
-          unreached << c
+          unreached << c if asked
           next
         end
         # the run stopped in the first case it did not end
         here = ended && stopped.nil? && !mine[:ended]
         stopped = c if here
-        f = judge(c, steps, mode, want[c.id], mine, here ? ended : nil, here ? stderr : "")
-        if f.nil? && ended && stopped.nil? && c.equal?(cases.last)
-          # every case answered and the run still ended badly
-          label, detail = OpSeqProbe.difference([], nil, ended, stderr)
-          f = Finding.new(c, mode, label, nil, nil, detail, [], [], steps)
-        end
+        next unless asked
+        f = judge(c, parts.fetch(c.id, c.steps), mode, want[c.id], mine, here ? ended : nil, here ? stderr : "")
         found << f if f
+      end
+      if ended && stopped.nil? && found.empty? && !cases.empty?
+        # every case answered and the run still ended badly
+        c = cases.last
+        label, detail = OpSeqProbe.difference([], nil, ended, stderr)
+        found << Finding.new(c, mode, label, nil, nil, detail, [], [], parts.fetch(c.id, c.steps))
       end
       @pool.add { record(check(unreached, parts)) } unless unreached.empty?
       found
@@ -550,6 +555,9 @@ module OpSeqProbe
     report = g&.find { |l| l.start_with?(SANITIZER) }
     return ["sanitizer", report.delete_prefix(SANITIZER)] if report
     return ["timeout", "no answer in time"] if ended == "timeout"
+    # an exception nothing rescues ends the program with its class in the last line
+    uncaught = ended&.start_with?("exit") && stderr.lines.last.to_s[/\((\w+(?:::\w+)*)\)\s*\z/, 1]
+    return ["wrong-exception", "#{uncaught} for none"] if uncaught
     return ["crash", ended + (stderr.empty? ? "" : ": " + stderr.lines.last.to_s.strip)] if ended
     raised = ->(ls) { ls&.filter_map { |l| l[/\A(?:#\d+ )?! (\S+)\z/, 1] }&.first }
     wr = raised.call(w)
