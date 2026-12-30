@@ -153,3 +153,29 @@ p a28, $g28
 $g29 = a28.map { |q| q }.each { }
 $g29 << "x"
 p a28, $g29
+# the block's value of `then` on a receiver of any kind
+a30 = [3, 1, 2]
+$g30 = 5.then { |n| n > 4 ? a30 : [n] }
+$g30 << "x"
+p a30, $g30, a30.equal?($g30)
+b31 = Box.new
+a31 = [3, 1, 2]
+$g31 = b31.then { |b| b.v = a31 }
+$g31 << "x"
+p a31, $g31, b31.v
+# a block that answers its parameter with a store on it
+a32 = [3, 1, 2]
+$g32 = [4, 5].inject(a32) { |m, x| m << x }
+$g32 << "x"
+p a32, $g32, a32.equal?($g32)
+# the block's value of a Mutex's synchronize, and an attribute's `||=`
+class Shelf
+  attr_accessor :v
+  def initialize(v) = (@v = v; @lock = Mutex.new)
+  def rows = @lock.synchronize { @v }
+end
+a33 = [3, 1, 2]
+s33 = Shelf.new(a33)
+@i33 = s33.rows
+@i33 << "x"
+p a33, @i33, s33.v

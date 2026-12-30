@@ -1685,9 +1685,10 @@ A typed Hash is followed in the same way.
 
 Where the value cannot be followed, the write would convert it, which makes a
 copy, and a store through either name would not reach the other. Such a write
-is refused at compile time when something else may hold the value and a store
-through one of the names can run after it (a Hash that is not followed is
-held as it is, and the store raises `TypeError` as above):
+is refused at compile time when something else may hold the value, a store
+through one of the names can run after it, and the other name is read after it
+too (a Hash that is not followed is held as it is, and the store raises
+`TypeError` as above):
 
 ```ruby
 a = [3, 1, 2]
@@ -1697,12 +1698,12 @@ $g << "x"
 ```
 
 Build the Array as a general one where it is created, or write a copy of it
-(`dup`). A new value (a literal, `a.map { }`, `a.dup`, the value of a method
-that builds one) is held by the variable alone and is converted. A variable
-whose kinds disagree holds a boxed value, which is no copy: a store that the
-Array it holds cannot take raises `TypeError` as above where that Array was
-not followed, except that an Integer stored into a Float array is then stored
-as a Float.
+(`dup`). A new value (a literal, `a.map { }`, `a.first(2)`, `a.dup`, the value
+of a method that builds one) is held by the variable alone and is converted. A
+variable whose kinds disagree holds a boxed value, which is no copy: a store
+that the Array it holds cannot take raises `TypeError` as above where that
+Array was not followed, except that an Integer stored into a Float array is
+then stored as a Float.
 
 #### ENV as a value
 

@@ -8581,6 +8581,26 @@ static const char *attr_base_name(const NodeTable *nt, int x, size_t *n) {
   *n = nm ? strcspn(nm, "=") : 0;
   return nm;
 }
+static int plain_class(Compiler *c, int k) {
+  return k >= 0 && !comp_class_is_module(c, &c->classes[k]) ? k : -1;
+}
+/* The class a node's ivar, attribute or call is one of, by the receiver's type or, on self, the method it stands in; -1 where
+   it may be one of several (a boxed receiver, a module's method). */
+static int named_class_of(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  int r = nt_kind(nt, x) == NK_CallNode ? nt_ref(nt, x, "receiver") : -1, k = -1;
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+    TyKind rt = repr_as_ty(c, r);
+    k = nt_str_is(nt, x, "name", "new") && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r)
+      : ty_is_object(rt) ? ty_object_class(rt) : -1;
+  }
+  else if (comp_scope_of(c, x)) k = comp_scope_of(c, x)->class_id;
+  return plain_class(c, k);
+}
+/* Can an object be of both classes? */
+static int classes_meet(Compiler *c, int a, int b) {
+  return a < 0 || b < 0 || a == b || is_descendant(c, a, b) || is_descendant(c, b, a);
+}
 /* Is `r` a read of the slot that `w` names: a write or a read of a variable or a constant, or a call of an attribute's
    writer (whose reader is a call of its name, or a read of the ivar)? */
 static int reads_named_slot(Compiler *c, int r, int w) {
@@ -8589,10 +8609,14 @@ static int reads_named_slot(Compiler *c, int r, int w) {
   if (wk == NK_CallNode ? rk == NK_CallNode || rk == NK_InstanceVariableReadNode : rk == NK_CallNode && nt_is_ivar_write_kind(wk)) {
     size_t rn, wn;
     const char *a = attr_base_name(nt, r, &rn), *b = attr_base_name(nt, w, &wn);
-    return a && b && rn == wn && !strncmp(a, b, rn) && (rk != NK_CallNode || (a[rn] == 0 && nt_ref(nt, r, "arguments") < 0));
+    return a && b && rn == wn && !strncmp(a, b, rn) && (rk != NK_CallNode || (a[rn] == 0 && nt_ref(nt, r, "arguments") < 0)) &&
+           classes_meet(c, named_class_of(c, r), named_class_of(c, w));
   }
   HolderRef hr, hw;
-  if (rk == NK_CallNode || wk == NK_CallNode || !holder_of_node(c, r, &hr) || !holder_of_node(c, w, &hw) || hr.kind != hw.kind) return 0;
+  if (rk == NK_CallNode || wk == NK_CallNode) return 0;
+  /* (the names first, which most reads differ in; a global may have an alias) */
+  if (rk != NK_GlobalVariableReadNode && !sp_streq(nt_str(nt, r, "name"), nt_str(nt, w, "name"))) return 0;
+  if (!holder_of_node(c, r, &hr) || !holder_of_node(c, w, &hw) || hr.kind != hw.kind) return 0;
   return hr.kind == HK_IVAR || hr.kind == HK_CVAR ? hr.cid == hw.cid && hr.idx == hw.idx : hr.lv && hr.lv == hw.lv;
 }
 /* Can the node `q` run after `w` has? Not where it stands before w in a scope that runs once for the slot they share (a
@@ -8608,10 +8632,11 @@ static int may_run_after(Compiler *c, int q, int w, int local) {
     int wc = w;
     while (wc >= 0 && par[wc] != x) wc = par[wc];
     if (wc < 0) continue;
-    /* (x is the first node that holds both: the later of its children runs later, and a loop above it runs both again) */
+    /* (x is the first node that holds both: the later of its children runs later, and a loop above it runs both again; a
+       part of w itself runs before it) */
     int first = -1, ch;
     for (NtChildIter ci = nt_children(nt, x); first < 0 && nt_child_next(nt, &ci, &ch); ) if (ch == qc || ch == wc) first = ch;
-    if (first == wc) return 1;
+    if (first == wc && qc != wc) return 1;
     for (int up = x; up >= 0; up = par[up])
       if (nt_is_loop_kind(nt_kind(nt, up)) || nt_is_block_kind(nt_kind(nt, up))) return 1;
     return 0;
@@ -8642,8 +8667,10 @@ static int value_store(Compiler *c, int x, int depth) {
   }
   if (nt_kind(nt, p) == NK_DefNode) {
     const char *dn = nt_str(nt, p, "name");
+    int dk = plain_class(c, comp_scope_of(c, x)->class_id);
     NT_FOREACH_KIND(nt, NK_CallNode, q) {
-      int st = nt_str_is(nt, q, "name", dn) ? value_store(c, q, depth + 1) : -1;
+      int ours = nt_str_is(nt, q, "name", dn) && classes_meet(c, named_class_of(c, q), dk);
+      int st = ours ? value_store(c, q, depth + 1) : -1;
       if (st >= 0) return st;
     }
     return -1;
@@ -8658,15 +8685,16 @@ static int value_store(Compiler *c, int x, int depth) {
         scope_mutates_array_local(c, mi, c->scopes[mi].pnames[k], 0)) return call;
   return -1;
 }
+/* The kinds of node that read a slot (reads_named_slot) */
+static const NodeKind slot_read_kinds[] = { NK_LocalVariableReadNode, NK_InstanceVariableReadNode, NK_GlobalVariableReadNode,
+                                            NK_ClassVariableReadNode, NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
 /* The same for the slot that `slot` names, once the write `at` has run, or for one that a read of it was written to before
    that. */
 static int named_store_after(Compiler *c, int slot, int at, int depth) {
-  static const NodeKind reads[] = { NK_LocalVariableReadNode, NK_InstanceVariableReadNode, NK_GlobalVariableReadNode,
-                                    NK_ClassVariableReadNode, NK_ConstantReadNode, NK_ConstantPathNode, NK_CallNode };
   const NodeTable *nt = c->nt;
   int local = nt_is_lvar_kind(nt_kind(nt, slot));
   if (depth > 3) return -1;
-  for (size_t q = 0; q < sizeof reads / sizeof reads[0]; q++) NT_FOREACH_KIND(nt, reads[q], r) {
+  for (size_t q = 0; q < sizeof slot_read_kinds / sizeof slot_read_kinds[0]; q++) NT_FOREACH_KIND(nt, slot_read_kinds[q], r) {
     if (!reads_named_slot(c, r, slot)) continue;
     int st, w;
     if (may_run_after(c, r, at, local)) st = value_store(c, r, depth);
@@ -8693,21 +8721,89 @@ static int source_store_after(Compiler *c, int x, int at, int depth) {
       st = source_store_after(c, nt_ref(nt, w, "value"), at, depth + 1);
   return st;
 }
+/* Does the read `r` of an Array or a Hash give it a name of another kind than a slot's: an element of a container, an
+   argument that a method may keep, the value of a method or a block? A call on it, an operand and a printed value do not.
+   *w is the write where the read is a slot's value, else -1. */
+static int read_is_kept(Compiler *c, int r, int *w) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const char *const looks[] = { "p", "pp", "puts", "print", "==", "!=", "eql?", "equal?", "<=>", "+", "-", "&", "|",
+                                       "concat", "include?", NULL };
+  for (*w = -1;;) {
+    VpUp up;
+    VpUpKind how = vp_climb(nt, par, r, VPS_ALL, &up);
+    if (how == VPU_DROPPED) return 0;
+    if (how != VPU_ENDED) return 1;
+    if ((*w = value_slot_write(c, r)) >= 0) return 0;
+    int p = up.parent, arg = nt_kind(nt, p) == NK_ArgumentsNode;
+    if (arg) p = par[p];
+    if (nt_kind(nt, p) != NK_CallNode) return nt_kind(nt, p) != NK_IfNode && nt_kind(nt, p) != NK_UnlessNode;
+    const char *nm = nt_str(nt, p, "name");
+    if (cplan_user(c, p).mi >= 0) return 1;
+    if (arg) {
+      int look = 0;
+      for (int i = 0; looks[i] && !look; i++) look = sp_streq(nm, looks[i]);
+      if (!look) return 1;
+      if (nt_ref(nt, p, "receiver") >= 0) return 0;
+    }
+    else if (nt_ref(nt, p, "block") >= 0 && iter_hands_recv(nm)) return 1;
+    else if (!call_answers_recv(c, p)) return 0;
+    r = p;
+  }
+}
+/* Is the slot that `slot` names read once `at` has run, or one that a read of it was written to before that, or may
+   something else have kept what it held? A copy in one of two names cannot be told where nothing looks at the other. */
+static int named_read_after(Compiler *c, int slot, int at, int depth) {
+  const NodeTable *nt = c->nt;
+  int local = nt_is_lvar_kind(nt_kind(nt, slot)), w;
+  if (depth > 3) return 1;
+  for (size_t q = 0; q < sizeof slot_read_kinds / sizeof slot_read_kinds[0]; q++) NT_FOREACH_KIND(nt, slot_read_kinds[q], r) {
+    if (r == slot || !reads_named_slot(c, r, slot)) continue;
+    if (may_run_after(c, r, at, local) || read_is_kept(c, r, &w)) return 1;
+    if (w >= 0 && w != at && named_read_after(c, written_slot_name(nt, w), at, depth + 1)) return 1;
+  }
+  return 0;
+}
+static int calls_param_source(Compiler *c, int x, int (*fn)(Compiler *, int, int, int), int depth);
+/* The same for whatever else may hold the Array or Hash that the value `x` is: the variable it is read from, those that one
+   was written from, and the caller's where it is a parameter. 1 where that is no variable. */
+static int source_read_after(Compiler *c, int x, int at, int depth) {
+  const NodeTable *nt = c->nt;
+  x = kept_value_base(c, x);
+  if (x < 0 || depth > 3 || !(nt_kind_traits(nt_kind(nt, x)) & NTK_READ) || named_read_after(c, x, at, depth)) return 1;
+  if (nt_kind(nt, x) == NK_LocalVariableReadNode) {
+    LocalVar *lv = scope_local(comp_scope_of(c, x), nt_str(nt, x, "name"));
+    if (!lv || lv->is_block_param) return 1;
+    if (lv->is_param) return calls_param_source(c, x, source_read_after, depth + 1);
+  }
+  for (int w = 0; w < nt->count; w++) {
+    if (w == at || !(nt_kind_traits(nt_kind(nt, w)) & NTK_ASSIGN_W) || written_slot_name(nt, w) < 0 ||
+        !reads_named_slot(c, x, written_slot_name(nt, w))) continue;
+    int l = an_shared_container_leaf(c, nt_ref(nt, w, "value"));
+    if (l >= 0 && source_read_after(c, l, at, depth + 1)) return 1;
+  }
+  return 0;
+}
 /* May a call hand the parameter that `x` reads, which its method never writes, an Array or a Hash that something else
    holds? 1 for any other value. */
 static int param_value_shared(Compiler *c, int x) {
+  return unassigned_param_read(c, comp_scope_of(c, x), x) < 0 || calls_param_source(c, x, NULL, 0);
+}
+/* Does a call give the parameter that `x` reads a value that something else holds, and of which fn says so too, asked with
+   that value and the call? 1 for another value. */
+static int calls_param_source(Compiler *c, int x, int (*fn)(Compiler *, int, int, int), int depth) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, x);
   int pk = unassigned_param_read(c, s, x);
   if (pk < 0 || !s->name) return 1;
-  int init = sp_streq(s->name, "initialize");
+  int init = sp_streq(s->name, "initialize"), k = plain_class(c, s->class_id);
   NT_FOREACH_KIND(nt, NK_CallNode, q) {
     const char *nm = nt_str(nt, q, "name");
     int an = 0;
-    if (!nm || !(sp_streq(nm, s->name) || (init && is_new_name(nm)))) continue;
+    if (!nm || !(sp_streq(nm, s->name) || (init && is_new_name(nm))) || !classes_meet(c, named_class_of(c, q), k)) continue;
     const int *av = nt_call_args(nt, q, &an);
-    int a = call_param_arg(c, s, av, an, pk);
-    if (a >= 0 && an_shared_container_leaf(c, a) >= 0) return 1;
+    int a = call_param_arg(c, s, av, an, pk), l = a >= 0 ? an_shared_container_leaf(c, a) : -1;
+    if (l >= 0 && (!fn || fn(c, l, q, depth))) return 1;
   }
   return 0;
 }
@@ -8719,9 +8815,14 @@ void refuse_copied_slot_value(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   int x = an_shared_container_leaf(c, v), w = x >= 0 ? value_slot_write(c, v) : -1;
   if (w < 0 || !param_value_shared(c, x)) return;
+  /* (a store through one name that a read of the other can see) */
   int st = slot_store_after(c, w, 0);
-  if (st < 0) st = source_store_after(c, x, w, 0);
-  if (st < 0) return;
+  if (st < 0 || !source_read_after(c, x, w, 0)) {
+    VpUp up;
+    st = source_store_after(c, x, w, 0);
+    if (st < 0 || (vp_climb(nt, comp_parent_map(c), w, VPS_ALL, &up) == VPU_DROPPED &&
+                   !named_read_after(c, written_slot_name(nt, w), w, 0))) return;
+  }
   const char *nm = ivar_set_literal(nt, w);
   if (!nm) nm = nt_str(nt, written_slot_name(nt, w), "name");
   TyKind t = repr_as_ty(c, v);

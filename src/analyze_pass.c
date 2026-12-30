@@ -5271,6 +5271,7 @@ static int masgn_target_value(Compiler *c, int t, int *rhs, int *at, int *mw);
 int an_is_fresh_array_value(Compiler *c, int node);
 int an_is_fresh_hash_value(Compiler *c, int node);
 static int call_handed_values(Compiler *c, int v, int *out, int cap);
+static int builtin_makes_container(Compiler *c, int v);
 static int widen_general_written(Compiler *c, int wv, TyKind slot, int depth);
 static int widen_general_slot_value(Compiler *c, int v, TyKind slot, int depth) {
   const NodeTable *nt = c->nt;
@@ -5279,6 +5280,7 @@ static int widen_general_slot_value(Compiler *c, int v, TyKind slot, int depth) 
   TyKind t = infer_type(c, v);
   if (ty_is_hash(slot) ? !ty_is_hash(t) || t == slot || t == TY_POLY_POLY_HASH || an_is_fresh_hash_value(c, v)
                        : !(ty_is_prim_array(t) || t == TY_POLY) || an_is_fresh_array_value(c, v)) return 0;
+  if (t != TY_POLY && builtin_makes_container(c, v)) return 0;
   if (depth > 8 || (vs && unassigned_param_read(c, vs, v) >= 0)) return 0;
   wbas_touch();
   int ch = ty_is_hash(slot) ? widen_hash_sources(c, v)
@@ -19294,6 +19296,21 @@ static int handed_add(Compiler *c, HandedValues *h, int v) {
   h->n = from;
   return 1;
 }
+/* The node whose Array or Hash `x` is, down the receivers of the builtins' calls that answer theirs. */
+static int handed_receiver(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  for (x = nt_paren_single(nt, x); x >= 0 && nt_kind(nt, x) == NK_CallNode;) {
+    const char *nm = nt_str(nt, x, "name");
+    int r = nt_paren_single(nt, nt_ref(nt, x, "receiver")), argc = 0;
+    TyKind rt = nm && r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    nt_call_args(nt, x, &argc);
+    int own = ty_is_array(rt) || ty_is_hash(rt) ? bop_answers_recv(rt, nm, argc, nt_ref(nt, x, "block") >= 0) ||
+                                                  (ty_is_array(rt) && array_answers_receiver_name(nm)) : 0;
+    if (!own || backprop_call_target(c, x) >= 0 || cplan_user_fresh(c, x).mi >= 0) break;
+    x = r;
+  }
+  return x;
+}
 static void handed_block_values(Compiler *c, HandedValues *h, int fn, const int *av, int an) {
   const NodeTable *nt = c->nt;
   int body = nt_ref(nt, fn, "body"), from = h->n;
@@ -19305,11 +19322,15 @@ static void handed_block_values(Compiler *c, HandedValues *h, int fn, const int 
   int splat = 0;
   for (int i = 0; i < an; i++) splat |= nt_kind(nt, av[i]) == NK_SplatNode;
   for (int i = from; i < h->n; i++) {
-    int pi = proc_param_leaf(c, fn, h->out[i]);
+    /* (`m << x` and `m.each { }` are m, too) */
+    int leaf = handed_receiver(c, h->out[i]), pi = proc_param_leaf(c, fn, leaf);
     if (pi < 0) continue;
-    int leaf = nt_paren_single(nt, h->out[i]);
     Scope *sc = comp_scope_of(c, leaf);
-    if (splat || pi >= an || !sc || local_is_written(c, sc, nt_str(nt, leaf, "name"))) { h->n = -2; return; }
+    if (splat || pi >= an || !sc || local_is_written(c, sc, nt_str(nt, leaf, "name"))) {
+      if (leaf != h->out[i]) continue;
+      h->n = -2;
+      return;
+    }
     h->out[i] = av[pi];
   }
 }
@@ -19317,11 +19338,11 @@ int bw_copy_answered_memo(Compiler *c, int v);
 /* A builtin's call that hands on, as its own value, an object it is given: what each such call can answer, by its node.
    The receiver, for one whose row answers it (`a.push(1)`, `a.each { }`, `a.freeze`, a builtin Enumerable's copy) and what
    its block breaks with, as `loop` does; the seed and the block's value of a fold (`inject(a) { |m, x| m }`); the block's
-   value of `then`, of a proc or lambda literal called where it is written, of `Thread.new { }.value` and
-   `Fiber.new { }.resume` (and what a `Fiber.yield` hands out); the values of the method of `method(:m).call(x)`; and the
-   block's value of `catch` with what each throw that may reach it brings. A parameter there is the argument the call binds
-   to it. The nodes go to out; the count is answered, -1 for a call that is none of these,
-   and -2 for one of them a value of which cannot be told. */
+   value of `then` and of a Mutex's `synchronize`, of a proc or lambda literal called where it is written, of
+   `Thread.new { }.value` and `Fiber.new { }.resume` (and what a `Fiber.yield` hands out); the values of the method of
+   `method(:m).call(x)`; and the block's value of `catch` with what each throw that may reach it brings. A parameter there is
+   the argument the call binds to it. The nodes go to out; the count is answered, -1 for a call that is none of these, and -2
+   for one of them a value of which cannot be told. */
 static int call_handed_values(Compiler *c, int v, int *out, int cap) {
   const NodeTable *nt = c->nt;
   HandedValues h = { out, 0, cap };
@@ -19390,12 +19411,13 @@ static int call_handed_values(Compiler *c, int v, int *out, int cap) {
     for (int i = 0; i < nj; i++) handed_add(c, &h, jv[i]);
     return h.n;
   }
-  if (ty_is_array(rt) || ty_is_hash(rt)) {
-    int rows = bop_answers_recv(rt, cn, an, blk >= 0) || (ty_is_array(rt) && array_answers_receiver_name(cn));
-    int then = is_then_alias(cn) && lit, fold = is_reduce_alias(cn) && lit && an == 1;
-    if (!(rows || then || fold) || cplan_user_fresh(c, v).mi >= 0 || backprop_call_target(c, v) >= 0) return -1;
+  int then = is_then_alias(cn) && lit, sync = rt == TY_MUTEX && lit && !an && sp_streq(cn, "synchronize");
+  if (then || sync || ty_is_array(rt) || ty_is_hash(rt)) {
+    int rows = !then && !sync && (bop_answers_recv(rt, cn, an, blk >= 0) || (ty_is_array(rt) && array_answers_receiver_name(cn)));
+    int fold = is_reduce_alias(cn) && lit && an == 1;
+    if (!(rows || then || sync || fold) || cplan_user_fresh(c, v).mi >= 0 || backprop_call_target(c, v) >= 0) return -1;
     if (rows) handed_add(c, &h, r);
-    else if (then) handed_block_values(c, &h, blk, &r, 1);
+    else if (then || sync) handed_block_values(c, &h, blk, &r, then);
     else {
       /* (a fold's memo is its seed, then what the block answered; a block that answers its element has none here) */
       const int fv[2] = { av[0], -1 };
@@ -26986,6 +27008,28 @@ int an_is_fresh_array_value(Compiler *c, int node) {
   return fresh_container_value_rec(c, node, 0, stack, 0);
 }
 
+/* Is t a kind of value that is no container and holds none? */
+static int holds_no_container(TyKind t) {
+  return t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL || t == TY_BOOL || t == TY_NIL || ty_is_range(t);
+}
+/* Does the builtin's call `v` answer an Array or Hash that it makes, by its receiver? One that holds no Array or Hash (a
+   String, a Range, an Integer Array or a constant that is one, `ROWS.sort`) has none to hand out but itself, and what the
+   call is given: an argument, or its block's value. */
+static int builtin_makes_container(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  int r = nm ? nt_ref(nt, v, "receiver") : -1, blk = nt_ref(nt, v, "block"), argc = 0;
+  if (r < 0 || backprop_call_target(c, v) >= 0 || cplan_user_fresh(c, v).mi >= 0) return 0;
+  TyKind rt = infer_type(c, r);
+  if (ty_is_hash(rt) ? !holds_no_container(ty_hash_key(rt)) || !holds_no_container(ty_hash_val(rt))
+                     : !ty_is_prim_array(rt) && !holds_no_container(rt)) return 0;
+  const int *av = nt_call_args(nt, v, &argc);
+  if (bop_answers_recv(rt, nm, argc, blk >= 0) || (ty_is_array(rt) && array_answers_receiver_name(nm))) return 0;
+  if (blk >= 0 && (nt_kind(nt, blk) != NK_BlockNode || vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) >= 0)) return 0;
+  if (ty_is_array(rt) && fresh_array_builtin_name(nm)) return 1;
+  for (int i = 0; i < argc; i++) if (!holds_no_container(infer_type(c, av[i]))) return 0;
+  return blk < 0;
+}
 /* Does a block of the call `call` run for its effects alone, its value thrown away (`3.times { a << 1 }`)? */
 static int block_value_unread(const NodeTable *nt, int call) {
   static const char *const names[] = { "times", "upto", "downto", "step", "loop", "tap", "reverse_each", "cycle", NULL };
@@ -27029,39 +27073,153 @@ static int local_holds_alone(Compiler *c, Scope *sc, const char *nm) {
   }
   return 1;
 }
-/* Does the call `x` run one method of the program, each value of which is new: made where the method answers it, or held
-   by a local of its own alone? */
-static int call_makes_container(Compiler *c, int x) {
-  int mi = nt_kind(c->nt, x) == NK_CallNode ? backprop_call_target(c, x) : -1, lv[16];
-  if (mi < 0 || method_has_other_body(c, mi)) return 0;
-  int n = method_value_leaves_or_nil(c, mi, lv, 16);
-  for (int i = 0; i < n; i++) {
-    int l = nt_paren_single(c->nt, lv[i]);
-    if (!an_is_fresh_array_value(c, l) && !an_is_fresh_hash_value(c, l) &&
-        !(nt_kind(c->nt, l) == NK_LocalVariableReadNode && local_holds_alone(c, &c->scopes[mi], nt_str(c->nt, l, "name")))) return 0;
+/* May a call that reaches no method of the program, `x`, answer an Array or Hash that something else holds? What it is given
+   is looked at first (call_handed_values); this is the rest: an element of a container of them, what an Enumerator walks,
+   what an object or a Proc keeps. A String's, a Range's or an Integer Array's call has none to hand out. */
+static int builtin_may_hand_out(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  static const char *const makes[] = { "sum", "inject", "reduce", "digits", "coerce", "codepoints", "captures", "named_captures",
+    "to_h", "deconstruct", "deconstruct_keys", "group_by", "tally", "partition", "rpartition", "merge", "except",
+    "transform_values", "transform_keys", "invert", "find_all", "each_index", "instance_variables", "union", "difference",
+    "intersection", "fetch_values", "values_at", "minmax", "clone", "members", NULL };
+  const char *nm = nt_str(nt, x, "name");
+  int r = nt_ref(nt, x, "receiver"), argc = 0;
+  if (!nm) return 1;
+  if (r < 0) return !cplan_bare_kernel(c, x);
+  const char *ivn = NULL;
+  IvarSlots sl;
+  int slots = ivar_value_slots(c, x, &ivn, &sl);
+  if (slots > 0) ivar_slots_free(&sl);
+  if (slots > 0) return 1;
+  if (builtin_makes_container(c, x) || fresh_array_builtin_name(nm)) return 0;
+  TyKind rt = infer_type(c, r);
+  const int *av = nt_call_args(nt, x, &argc);
+  /* (an Enumerator's walk answers what the call it was made by does: `a.each.with_index { }` is a, `a.map.with_index { }`
+     a new Array) */
+  if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 && nt_ref(nt, x, "block") >= 0) {
+    int src = nt_ref(nt, r, "receiver"), mn = 0;
+    TyKind st = src >= 0 ? infer_type(c, src) : TY_UNKNOWN;
+    const char *made = nt_str(nt, r, "name");
+    nt_call_args(nt, r, &mn);
+    if ((ty_is_array(st) || ty_is_hash(st)) && iter_row_of(st, made, mn)) return bop_answers_recv(st, made, mn, 1);
   }
-  return n > 0;
+  if (rt == TY_ENUMERATOR) return !(is_to_array_alias(nm) || (sp_streq(nm, "first") && argc == 1));
+  if (rt == TY_CLASS || (rt == TY_UNKNOWN && nt_kind(nt, r) == NK_ConstantReadNode))
+    return sp_streq(nm, "try_convert") || sp_streq(nm, "make_shareable");
+  /* (`rows.inject { |x, y| x }` is a row, `x + y` a new Array) */
+  if (is_reduce_alias(nm) && !argc && nt_ref(nt, x, "block") >= 0) {
+    int out[16], fn = nt_ref(nt, x, "block");
+    HandedValues h = { out, 0, 16 };
+    if (nt_kind(nt, fn) != NK_BlockNode || nt_ref(nt, fn, "body") < 0 || !handed_add(c, &h, nt_ref(nt, fn, "body"))) return 1;
+    for (int i = 0; i < h.n; i++) if (proc_param_leaf(c, fn, handed_receiver(c, out[i])) >= 0) return 1;
+  }
+  for (int i = 0; makes[i]; i++) if (sp_streq(nm, makes[i])) return 0;
+  /* (`a.first(2)`, `rows[0, 2]`: a part of the receiver is new) */
+  if (ty_is_array(rt) || ty_is_hash(rt)) {
+    int what = elem_hand_on(c, x);
+    return what == HO_NONE ? !(is_aref_name(nm) && argc == 1 && infer_type(c, av[0]) == TY_RANGE) : what == HO_ELEM;
+  }
+  return nt_ref(nt, x, "block") >= 0 || ty_is_untyped(rt) || ty_is_object(rt) || rt == TY_PROC || rt == TY_METHOD ||
+         rt == TY_THREAD || rt == TY_FIBER || rt == TY_QUEUE;
+}
+/* (the walk's state: the methods it is in, one that calls itself adding nothing to what it answers, and its steps so far) */
+enum { SHARED_LEAF_DEPTH = 8, SHARED_LEAF_STEPS = 2000 };
+typedef struct { int in[SHARED_LEAF_DEPTH + 1], nin, steps; } SharedLeafWalk;
+static int shared_container_leaf_at(Compiler *c, int v, int depth, SharedLeafWalk *sw);
+/* shared_container_leaf_at for the call `x` of a method of the program, by what each of its bodies answers: one the method
+   makes there, or holds in a local of its own alone, is new; a parameter is the call's argument, and a `yield` what its
+   block answers. */
+static int method_shared_leaf(Compiler *c, int x, int mi, int depth, SharedLeafWalk *sw) {
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < sw->nin; i++) if (sw->in[i] == mi) return -1;
+  Scope *m = &c->scopes[mi];
+  int broad = m->class_id < 0 || comp_class_is_module(c, &c->classes[m->class_id]), other = broad || method_has_other_body(c, mi);
+  int argc = 0, blk = nt_ref(nt, x, "block"), found = -1;
+  const int *argv = nt_call_args(nt, x, &argc);
+  sw->in[sw->nin++] = mi;
+  for (int t = other ? 1 : mi; found < 0 && t < (other ? c->nscopes : mi + 1); t++) {
+    Scope *o = &c->scopes[t];
+    if (t != mi && (!o->name || !m->name || !sp_streq(o->name, m->name) || o->is_cmethod != m->is_cmethod ||
+                    (!broad && o->class_id != m->class_id && !(o->class_id >= 0 && is_descendant(c, o->class_id, m->class_id)))))
+      continue;
+    int lv[32], n = o->body < 0 ? -1 : method_value_leaves_or_nil(c, t, lv, 32);
+    if (n < 0) found = x;
+    for (int i = 0; i < n && found < 0; i++) {
+      int l = nt_paren_single(nt, lv[i]), got = -1;
+      if (is_yield_or_blk_param_call(c, l)) {
+        int out[16];
+        HandedValues h = { out, 0, 16 };
+        int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+        if (blk < 0) continue;
+        if (body < 0) { found = x; break; }
+        handed_block_values(c, &h, blk, NULL, 0);
+        int jv[16], nj = block_jump_values(nt, body, VJ_BREAK, jv, 0, 16);
+        if (h.n < 0 || nj < 0) { found = x; break; }
+        for (int k = 0; k < h.n && got < 0; k++) got = shared_container_leaf_at(c, h.out[k], depth + 1, sw);
+        for (int k = 0; k < nj && got < 0; k++) got = shared_container_leaf_at(c, jv[k], depth + 1, sw);
+      }
+      else if (nt_kind(nt, l) == NK_LocalVariableReadNode) {
+        LocalVar *pl = scope_local(o, nt_str(nt, l, "name"));
+        int pk = pl && pl->is_param ? unassigned_param_read(c, o, l) : -1;
+        int arg = pk >= 0 ? call_param_arg(c, o, argv, argc, pk) : -1;
+        if (pl && !pl->is_param && local_holds_alone(c, o, nt_str(nt, l, "name"))) continue;
+        got = arg >= 0 ? shared_container_leaf_at(c, arg, depth + 1, sw) : x;
+      }
+      else got = shared_container_leaf_at(c, l, depth + 1, sw);
+      found = got;
+    }
+  }
+  sw->nin--;
+  return found;
 }
 /* The first value the expression `v` can be that is a typed Array or Hash and not known to be new, by its node: another
    name may hold it. What a builtin hands on is looked up where it comes from (`loop { break a }` is a, and
-   `a.then { |q| q.dup }` is new). -1 for none. */
-static int shared_container_leaf_at(Compiler *c, int v, int depth) {
+   `a.then { |q| q.dup }` is new), and so is what a method of the program answers. -1 for none. */
+static int shared_container_leaf_at(Compiler *c, int v, int depth, SharedLeafWalk *sw) {
+  const NodeTable *nt = c->nt;
   int lv[32], n = value_leaves_ex(c, v, lv, 0, 32, VL_NIL);
   if (n < 0) { lv[0] = v; n = 1; }
   for (int i = 0; i < n; i++) {
-    int x = nt_paren_single(c->nt, lv[i]);
+    int x = nt_paren_single(nt, lv[i]);
     TyKind t = infer_type(c, x);
+    NodeKind k = nt_kind(nt, x);
+    if (k == NK_ArrayNode || nt_is_hash_kind(k) || k == NK_NilNode) continue;
     if (ty_is_hash(t) ? t == TY_POLY_POLY_HASH || an_is_fresh_hash_value(c, x)
                       : t != TY_POLY && (!ty_is_prim_array(t) || an_is_fresh_array_value(c, x))) continue;
-    int hv[16], hn = depth < 8 ? call_handed_values(c, x, hv, 16) : -1, got = -1;
-    for (int k = 0; k < hn && got < 0; k++) got = shared_container_leaf_at(c, hv[k], depth + 1);
+    int hv[16], hn = depth < SHARED_LEAF_DEPTH ? call_handed_values(c, x, hv, 16) : -1, got = -1;
+    for (int q = 0; q < hn && got < 0; q++) got = shared_container_leaf_at(c, hv[q], depth + 1, sw);
     if (got >= 0) return got;
-    if (hn <= 0 && (t != TY_POLY || depth > 0) && !call_makes_container(c, x)) return x;
+    if (hn >= 0 || (t == TY_POLY && depth == 0)) continue;
+    /* (`o.v ||= a` is a, or what was there) */
+    if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode) {
+      got = shared_container_leaf_at(c, nt_ref(nt, x, "value"), depth + 1, sw);
+      return got >= 0 ? got : x;
+    }
+    if (hn == -2 || k != NK_CallNode || depth >= SHARED_LEAF_DEPTH || ++sw->steps > SHARED_LEAF_STEPS) return x;
+    /* (`Array(a)` is a, where a is one) */
+    int src = comp_arysub_kernel_array(c, x);
+    if (src >= 0) {
+      TyKind at = infer_type(c, src);
+      if (ty_is_untyped(at)) return x;
+      if (ty_is_array(at) && (got = shared_container_leaf_at(c, src, depth + 1, sw)) >= 0) return got;
+      continue;
+    }
+    int mi = backprop_call_target(c, x), r = nt_ref(nt, x, "receiver");
+    if (mi < 0) mi = cplan_user_fresh(c, x).mi;
+    if (mi >= 0) got = method_shared_leaf(c, x, mi, depth, sw);
+    /* (a receiver of several classes: the method of the name in each) */
+    for (int m = r >= 0 && mi < 0 && ty_is_untyped(infer_type(c, r)) ? 1 : c->nscopes; m < c->nscopes && got < 0; m++) {
+      const Scope *o = &c->scopes[m];
+      if (o->name && !o->is_cmethod && sp_streq(nt_str(nt, x, "name"), o->name)) got = method_shared_leaf(c, x, m, depth, sw);
+    }
+    if (got >= 0) return got;
+    if (mi < 0 && builtin_may_hand_out(c, x)) return x;
   }
   return -1;
 }
 int an_shared_container_leaf(Compiler *c, int v) {
-  return shared_container_leaf_at(c, v, 0);
+  SharedLeafWalk sw = { { 0 }, 0, 0 };
+  return shared_container_leaf_at(c, v, 0, &sw);
 }
 
 /* Widen a local variable whose every write in its scope is a String-keyed Hash
