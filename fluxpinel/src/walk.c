@@ -1610,10 +1610,10 @@ static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at
   }
 }
 
-/* fx_invoke_at for a def. ka has the keywords of a call that made no Hash, or is NULL. */
-static sp_RbVal fx_invoke_def(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
-                              const FxKwArgs *ka, const FxBlock *blk) {
-  const unsigned gen = fx_methods_gen;   /* ahead of the poll, as in fx_invoke_at */
+/* fx_invoke_at for a def. ka has the keywords of a call that made no Hash, or is NULL. gen is the generation of the
+   lookup that found m: fx_poll can run another thread, whose include or prepend is after that lookup. */
+static SP_INLINE sp_RbVal fx_invoke_def_of(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                                           const FxKwArgs *ka, const FxBlock *blk, const unsigned gen) {
   SP_GC_SAVE();
   fx_poll();
   sp_RbVal me = self;
@@ -1653,6 +1653,14 @@ static sp_RbVal fx_invoke_def(const FxMethod *m, const FxEntry *at, sp_RbVal sel
   if (rx) sp_re_frame_pop(&rf);
   return v;
 }
+static sp_RbVal fx_invoke_def(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                              const FxKwArgs *ka, const FxBlock *blk) {
+  return fx_invoke_def_of(m, at, self, argc, argv, ka, blk, fx_methods_gen);
+}
+/* A call of fx_bc_invoke whose poll let other code run */
+static SP_NOINLINE SP_COLD sp_RbVal fx_invoke_def_late(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, unsigned gen) {
+  return fx_invoke_def_of(m, NULL, self, argc, argv, NULL, NULL, gen);
+}
 
 static sp_RbVal fx_invoke_proc(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxKwArgs *ka, const FxBlock *blk);
@@ -1681,9 +1689,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
 /* fx_invoke_at for a method of define_method, with ka as in fx_invoke_def. */
 static sp_RbVal fx_invoke_proc(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxKwArgs *ka, const FxBlock *blk) {
-  /* the generation of the lookup that found m: fx_poll can run another
-     thread, whose include or prepend is after that lookup */
-  const unsigned gen = fx_methods_gen;
+  const unsigned gen = fx_methods_gen;   /* ahead of the poll, as in fx_invoke_def_of */
   SP_GC_SAVE();
   fx_poll();
   sp_RbVal me = self;

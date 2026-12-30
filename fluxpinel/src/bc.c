@@ -825,7 +825,7 @@ static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_
   const pm_def_node_t *def = (const pm_def_node_t *)m->def->tree;
   SP_GC_SAVE();
   /* (while another thread runs, no frame says that the def is in use, so it can go: fx_defs_rest) */
-  if (SP_UNLIKELY(fx_poll())) return fx_invoke_b(m, self, argc, (sp_RbVal *)argv, NULL);
+  if (SP_UNLIKELY(fx_poll())) return fx_invoke_def_late(m, self, argc, (sp_RbVal *)argv, gen);
   const int nl = (int)def->locals.size + 3, total = nl + k->ntemps;
   sp_RbVal buf[total + 1], *slots = &buf[1];
   sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)slots - sizeof(sp_gc_frame_hdr));

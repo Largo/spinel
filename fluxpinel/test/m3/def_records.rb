@@ -69,7 +69,7 @@ end
 class Parts::Defaults
   prepend(Module.new { def after(*, **) = [:prepended, super] })
 end
-p 8.times.map { |i| Thread.new { Parts::Up.new.pass(i, i, k: i) } }.map(&:value).map(&:first)
+p 8.times.map { |i| Thread.new { Parts::Up.new.fresh(i, k: i) } }.map(&:value)
 p flat[d.after(1, 2).last]
 
 log = []

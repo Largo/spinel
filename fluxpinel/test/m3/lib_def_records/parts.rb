@@ -62,6 +62,7 @@ module Parts
   class Up
     def pass(a, b = 2, *c, d, k: 3, **o, &blk) = [a, b, c, d, k, o, blk&.call]
     def none(*) = :none
+    def fresh(a, b = a, *c, k: 3) = [a, b, c, k]
   end
   class Down < Up
     def pass(a, b = 5, *c, d, k: 6, **o, &blk)
