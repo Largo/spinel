@@ -394,10 +394,11 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
    alone: the registers that the block sets are those of the caller, and the
    frame drops them. */
 static int fx_re_matches(const FxMethod *m) {
-  FxMethod *w = (FxMethod *)m;
-  if (!w->matches || w->gvar_gen != fx_gvar_alias_gen) {
+  FxDef *w = m->def;
+  if (!w->matches || w->gvar_gen != (fx_gvar_alias_gen & FX_GVAR_GEN_MASK)) {
     FxReScan sc = { 0, 0, 0, 0, PM_CONSTANT_ID_UNSET, 0 };
-    const pm_parameters_node_t *ps = m->def->parameters;
+    const pm_def_node_t *d = fx_def_node(w);
+    const pm_parameters_node_t *ps = d->parameters;
     if (ps) {
       if (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE)) sc.yields = 1;
       if (ps->block) {
@@ -405,10 +406,9 @@ static int fx_re_matches(const FxMethod *m) {
         sc.blk_param = ps->block->name;
       }
     }
-    const pm_node_t *body = fx_def_body(m->def);
-    if (body) pm_visit_child_nodes(body, fx_re_visit, &sc);
-    if (m->def->parameters) pm_visit_child_nodes((const pm_node_t *)m->def->parameters, fx_re_visit, &sc);
-    w->gvar_gen = fx_gvar_alias_gen;
+    if (d->body) pm_visit_child_nodes(d->body, fx_re_visit, &sc);
+    if (ps) pm_visit_child_nodes((const pm_node_t *)ps, fx_re_visit, &sc);
+    w->gvar_gen = fx_gvar_alias_gen & FX_GVAR_GEN_MASK;
     w->matches = sc.hit || (sc.search && !sc.yields) ? 2 : 1;
   }
   return w->matches;
@@ -426,7 +426,8 @@ static int fx_re_in_callers(void) {
   const FxFrameStack *s = fx_fs();
   int d = s->depth - 1;
   while (d >= 0 && s->tr[d].kind == FX_TR_BUILTIN) d--;
-  return d >= 0 && s->tr[d].method && s->tr[d].method->matches != 2;
+  const FxMethod *m = d >= 0 ? s->tr[d].method : NULL;
+  return m && !(m->kind == FX_M_DEF && m->def->matches == 2);
 }
 
 /* The methods that a block can call and leave the registers alone, as long as they are the builtin ones. After NULL,
@@ -526,7 +527,7 @@ static bool fx_re_visit_block(const pm_node_t *n, void *data) {
 static void fx_re_note_method(const FxMethod *m) {
   if (fx_re_loud || m->kind == FX_M_READER || m->kind == FX_M_WRITER || m->kind == FX_M_UNDEF || fx_re_quiet(m->name, 0) < 0) return;
   int touch = m->kind != FX_M_DEF || !m->def ? 2 : 0;
-  if (!touch) pm_visit_child_nodes((const pm_node_t *)m->def, fx_re_visit_block, &touch);
+  if (!touch) pm_visit_child_nodes((const pm_node_t *)fx_def_node(m->def), fx_re_visit_block, &touch);
   if (touch == 2) fx_re_loud = 1, L.ops = 0;
 }
 

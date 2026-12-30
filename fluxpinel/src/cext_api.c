@@ -104,7 +104,8 @@ static sp_RbVal fx_cext_super(const FxCextFrame *fr, int argc, sp_RbVal *argv, s
   if (!strcmp(name, "initialize") && fx_is_fx_object(self)) return sp_box_nil();
   if (!strcmp(name, "respond_to_missing?")) return sp_box_bool(0);
   /* the builtin method of the name, as an alias of it calls */
-  FxMethod base = { .kind = FX_M_BUILTIN, .name = sp_sym_intern(name), .orig = FX_NO_SYM, .builtin = FX_NO_SYM, .owner = m->owner };
+  FxMethod base = { .kind = FX_M_BUILTIN, .name = (int32_t)sp_sym_intern(name), .orig = FX_NO_SYM,
+                    .builtin = FX_NO_SYM, .owner = m->owner };
   return fx_invoke_at(&base, NULL, self, argc, argv, blk);
 }
 FX_API VALUE rb_call_super(int argc, const VALUE *argv) {

@@ -2916,8 +2916,6 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
 
 /* ---- Proc ---- */
 
-static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
-
 static int fx_proc_arity(const FxBlock *b) {
   if (b->cfn == fx_method_value_step) return fx_method_value_arity((const FxMethodValue *)b->ctx);
   if (b->cfn == fx_hash_proc_step) return 1;
@@ -3041,8 +3039,8 @@ static sp_RbVal fx_curry(sp_RbVal r, int argc, sp_RbVal *argv) {
 /* The lines of the source that holds the node n, each with its newline:
    the file, or the String of the eval. A line of a file that no code can
    run again is empty (fx_text_keep). */
-static sp_RbVal fx_script_lines(const pm_node_t *n) {
-  const FxSource *s = fx_source_of(n);
+static sp_RbVal fx_script_lines(const uint8_t *at) {
+  const FxSource *s = fx_source_at(at);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   fx_text_need(s);
@@ -3071,7 +3069,7 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_poly_truthy(fx_send(r, "frozen?", 0, NULL)))
       sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Proc: %s", sp_poly_inspect(r)));
     if (p->b.node && fx_r2k_block(p->b.node)) {
-      fx_r2k_note(p->b.node);
+      ((pm_node_t *)p->b.node)->flags |= FX_BLOCK_R2K;
       fx_r2k_used = 1;
     } else if (fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
       sp_RbVal msg = sp_box_str_new(sp_sprintf("warning: Skipping set of ruby2_keywords flag for proc (%s)\n", p->b.node
@@ -3106,7 +3104,7 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (argc == 0 && FX_IS("__fx_script_lines__")) {
-    *out = p->b.node && !p->b.cfn ? fx_script_lines(p->b.node) : sp_box_nil();
+    *out = p->b.node && !p->b.cfn ? fx_script_lines(p->b.node->location.start) : sp_box_nil();
     return 1;
   }
   /* source_location: the file and the line of the block, or nil for a
@@ -3208,7 +3206,8 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->bm.self = recv.v.p;
   mv->bm.name = sp_sym_to_s(name);
   mv->bm.unbound = unbound;
-  mv->bm.definition = m ? &m->defn : NULL;
+  mv->defn = (sp_MethodDef){ .id = m ? m->defn : 0, .hkey = m ? m->defn : 0 };
+  mv->bm.definition = m ? &mv->defn : NULL;
   mv->recv = recv;
   mv->m = m;
   mv->at = NULL;
@@ -3711,7 +3710,7 @@ static int fx_method_value_arity(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
   if (!m || m->kind == FX_M_BUILTIN) return fx_method_value_builtin_arity(mv);
   switch (m->kind) {
-  case FX_M_DEF: return fx_params_arity(m->def->parameters, 1);
+  case FX_M_DEF: return fx_def_arity(m->def);
   case FX_M_READER: return 0;
   case FX_M_WRITER: return 1;
   case FX_M_PROC: return fx_proc_arity(&((FxProc *)m->proc)->b);
@@ -3904,7 +3903,12 @@ static sp_RbVal fx_proc_params(const FxBlock *b, int as_lambda) {
 static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
   sp_PolyArray *a;
-  if (m && m->kind == FX_M_DEF) return fx_params_list(m->def->parameters);
+  if (m && m->kind == FX_M_DEF) {
+    fx_def_in_use = m->def;
+    const sp_RbVal v = fx_params_list(fx_def_params(m->def));
+    fx_def_in_use = NULL;
+    return v;
+  }
   if (m && m->kind == FX_M_PROC) return fx_block_params(&((FxProc *)m->proc)->b);
   a = sp_PolyArray_new();
   SP_GC_ROOT(a);
@@ -3973,13 +3977,15 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   if (m && m->orig != FX_NO_SYM) sp_String_append(o, sp_sprintf("(%s)", sp_sym_to_s(m->orig)));
   sp_String_append(o, "(");
   if (!m) sp_String_append(o, "*");
-  else if (m->kind == FX_M_DEF) fx_params_text(o, m->def->parameters);
+  else if (m->kind == FX_M_DEF) {
+    fx_def_in_use = m->def;
+    fx_params_text(o, fx_def_params(m->def));
+    fx_def_in_use = NULL;
+  }
   else if (m->kind == FX_M_WRITER) sp_String_append(o, "_");
   sp_String_append(o, ")");
-  if (m && m->kind == FX_M_DEF) {
-    const pm_node_t *d = (const pm_node_t *)m->def;
-    sp_String_append(o, sp_sprintf(" %s:%d", fx_source_of(d)->path, fx_line(d)));
-  }
+  if (m && m->kind == FX_M_DEF)
+    sp_String_append(o, sp_sprintf(" %s:%d", fx_source_at(m->def->at)->path, fx_line_at(m->def->at)));
   sp_String_append(o, ">");
   return sp_String_cstr(o);
 }
@@ -4036,7 +4042,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   /* the same method of the same receiver, by its name or an alias */
   if (argc == 1 && !blk && (FX_IS("==") || FX_IS("eql?"))) {
     const FxMethodValue *o = fx_is_method_value(argv[0]) ? (const FxMethodValue *)argv[0].v.p : NULL;
-    *out = sp_box_bool(o && (o->m && mv->m ? o->m->defn.id == mv->m->defn.id : o->m == mv->m && o->name == mv->name) &&
+    *out = sp_box_bool(o && (o->m && mv->m ? o->m->defn == mv->m->defn : o->m == mv->m && o->name == mv->name) &&
                        o->recv.tag == mv->recv.tag &&
                        o->recv.cls_id == mv->recv.cls_id && o->recv.v.i == mv->recv.v.i &&
                        o->bm.unbound == mv->bm.unbound && fx_method_value_owner(o) == fx_method_value_owner(mv));
@@ -4056,6 +4062,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     SP_GC_ROOT_RBVAL(r);
     FxMethodValue *cp = (FxMethodValue *)sp_gc_alloc(sizeof *cp, NULL, fx_method_value_scan);
     *cp = *(const FxMethodValue *)r.v.p;
+    if (cp->bm.definition) cp->bm.definition = &cp->defn;
     cp->proc = NULL;
     if (FX_IS("clone")) {
       FxClass *sg = fx_singleton_of(r, 0);
@@ -4099,22 +4106,22 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   /* the lines of the source that holds the def, for the
      RubyVM::InstructionSequence of lib/fluxpinel/irb_script_lines.rb */
   if (FX_IS("__fx_script_lines__")) {
-    *out = mv->m && mv->m->kind == FX_M_DEF ? fx_script_lines((const pm_node_t *)mv->m->def) : sp_box_nil();
+    *out = mv->m && mv->m->kind == FX_M_DEF ? fx_script_lines(mv->m->def->at) : sp_box_nil();
     return 1;
   }
   /* source_location: the file and the line of the def, or of the block of
      define_method; nil for a method with neither */
   if (FX_IS("source_location")) {
-    const pm_node_t *d = mv->m && mv->m->kind == FX_M_DEF ? (const pm_node_t *)mv->m->def : NULL;
+    const uint8_t *d = mv->m && mv->m->kind == FX_M_DEF ? mv->m->def->at : NULL;
     if (mv->m && mv->m->kind == FX_M_PROC && mv->m->proc) {
       const FxBlock *b = &((const FxProc *)mv->m->proc)->b;
-      if (!b->cfn) d = b->node;
+      if (!b->cfn && b->node) d = b->node->location.start;
     }
     if (!d) { *out = sp_box_nil(); return 1; }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_of(d)->path)));
-    sp_PolyArray_push(a, sp_box_int(fx_line(d)));
+    sp_PolyArray_push(a, sp_box_str_new(sp_str_dup_external(fx_source_at(d)->path)));
+    sp_PolyArray_push(a, sp_box_int(fx_line_at(d)));
     *out = sp_box_poly_array(a);
     return 1;
   }

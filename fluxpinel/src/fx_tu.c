@@ -462,25 +462,28 @@ static void fx_safepoint(void) {
    waiter ran, and the holder took the lock again ahead of it. The holder
    takes it back after the waiter's own quantum. */
 #ifdef SP_THREADS
-static void fx_lock_slice(void) {
+static int fx_lock_slice(void) {
   double now = fx_mono_now();
-  if (now - fx_lock_slice_at < FX_LOCK_SLICE_SEC) return;
+  if (now - fx_lock_slice_at < FX_LOCK_SLICE_SEC) return 0;
   fx_lock_slice_at = now;
   int w = SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED);
   /* the short sleeps are a wait for the lock too (fx_lock_waits) */
   FX_UNLOCKED(fx_lock_wait_mark(1);
               for (int i = 0; i < 20 && SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED) >= w; i++) sp_sleep(0.0001));
+  return 1;
 }
 #endif
-static SP_NOINLINE SP_COLD void fx_poll_run(void) {
-  if (SP_SAFEPOINT_POLL()) fx_safepoint();
+static SP_NOINLINE SP_COLD int fx_poll_run(void) {
+  int ran = 0;
+  if (SP_SAFEPOINT_POLL()) { fx_safepoint(); ran = 1; }
 #ifdef SP_THREADS
-  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED))) fx_lock_slice();
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED))) ran |= fx_lock_slice();
 #endif
-  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED))) FX_UNLOCKED(sp_fin_run_pending());
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED))) { FX_UNLOCKED(sp_fin_run_pending()); ran = 1; }
   /* a signal that came outside a wait of the runtime: the Proc of its trap
      runs here, and SIGINT or SIGTERM with no trap raises here (main.c) */
-  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) FX_UNLOCKED(sp_sig_run_pending());
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) { FX_UNLOCKED(sp_sig_run_pending()); ran = 1; }
+  return ran;
 }
 
 static SP_INLINE int fx_poll_due(void) {
@@ -491,9 +494,8 @@ static SP_INLINE int fx_poll_due(void) {
 #endif
   return due;
 }
-static SP_INLINE void fx_poll(void) {
-  if (SP_UNLIKELY(fx_poll_due())) fx_poll_run();
-}
+/* Answers whether other code can have run: another thread, or a Proc of the program */
+static SP_INLINE int fx_poll(void) { return SP_UNLIKELY(fx_poll_due()) ? fx_poll_run() : 0; }
 
 /* ---- init ---- */
 
