@@ -25231,6 +25231,15 @@ int desugar_to_h_block(Compiler *c) {
     if (mapcall < 0) continue;
     nt_node_set_ref(nt, mapcall, "block", blk);
     nt_node_set_ref(nt, id, "block", -1);              /* and no longer carries the block */
+    /* (nil has a to_h of its own, {} whatever the block: a receiver the program also writes nil is mapped as an empty one) */
+    if (!nt_safe_nav(nt, id) && nil_logic_recv(c, recv)) {
+      int none = nt_new_node(nt, ty_is_hash(rt) ? "HashNode" : "ArrayNode");
+      nt_node_set_arr(nt, none, "elements", NULL, 0);
+      int or_none = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, or_none, "left", recv);
+      nt_node_set_ref(nt, or_none, "right", none);
+      nt_node_set_ref(nt, mapcall, "receiver", or_none);
+    }
     /* a pair that is no pair is refused with Enumerable#to_h's words, which
        name no index, where Array#to_h's name the element's (#NT_PF_TO_H_PAIRS) */
     /* (an Array's blockless each, read through its to_a hop (enum_hop,
@@ -70858,13 +70867,13 @@ static int nil_logic_var_row(const NodeTable *nt, int n) {
     if (nt_kind(nt, n) == opw_vars[v].k || nt_kind(nt, n) == opw_vars[v].get) return v;
   return -1;
 }
-/* does `x = v` or `x ||= v`, any statement of tree n, write the variable of row v? */
-static int nil_logic_writes(const NodeTable *nt, int n, int v, const char *nm) {
+/* does `x = v` or `x ||= v`, any statement of tree n, write the variable nm? */
+static int nil_logic_writes(const NodeTable *nt, int n, const char *nm) {
   uint32_t t = nt_kind_traits(nt_kind(nt, n));
   const char *nn = (t & NTK_VAR_SLOT) && nt_ref(nt, n, "value") >= 0 ? nt_str(nt, n, "name") : NULL;
   if (nn && sp_streq(nn, nm)) return 1;
   int ch;
-  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (nil_logic_writes(nt, ch, v, nm)) return 1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (nil_logic_writes(nt, ch, nm)) return 1;
   return 0;
 }
 static int nil_logic_leaves(const NodeTable *nt, int n) {
@@ -70906,7 +70915,7 @@ static int nil_logic_set_ahead(Compiler *c, int id, int v, const char *nm) {
       if ((sk == NK_IfNode && nt_ref(nt, st, "subsequent") < 0) || (sk == NK_UnlessNode && nt_ref(nt, st, "else_clause") < 0))
         if (nil_logic_leaves(nt, nt_ref(nt, st, "statements")) &&
             nil_logic_proves(nt, nt_ref(nt, st, "predicate"), sk == NK_UnlessNode, rk, nm)) return 1;
-      if (nil_logic_writes(nt, st, v, nm)) return 0;
+      if (nil_logic_writes(nt, st, nm)) return 0;
     }
   }
   return 0;

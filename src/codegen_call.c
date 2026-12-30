@@ -5496,6 +5496,12 @@ static int hash_member_hop(Compiler *c, int n) {
   int r = nt_ref(nt, n, "receiver");
   return r >= 0 && ty_is_hash(repr_as_ty(c, r)) ? r : -1;
 }
+/* The Hash a made to_a hop stands in front of, boxed for the blockless Enumerator maker `name`, which nil does not
+   have */
+static void emit_hop_hash_boxed(Compiler *c, int hash, const char *name, Buf *b) {
+  if (recv_never_nil(c, hash)) { emit_boxed(c, hash, b); return; }
+  buf_puts(b, "sp_poly_hop_recv("); emit_boxed(c, hash, b); buf_printf(b, ", \"%s\")", name);
+}
 /* The receiver a blockless Enumerator maker boxes as its source */
 void emit_enum_maker_source(Compiler *c, int recv, Buf *b) {
   int r = irange_member_hop(c, recv);
@@ -16556,7 +16562,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       /* (an object of a Hash subclass, behind its to_a hop, is walked as the Hash it is) */
       if (nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) && hash_or_sub_node(c, nt_ref(nt, recv, "receiver")))
-        emit_boxed(c, nt_ref(nt, recv, "receiver"), b);
+        emit_hop_hash_boxed(c, nt_ref(nt, recv, "receiver"), name, b);
       else emit_enum_maker_source(c, recv, b);
       buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
@@ -16710,7 +16716,9 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       nt_name_is(nt, recv, SYM_TO_A) &&
       hash_or_sub_node(c, nt_ref(nt, recv, "receiver"))) {
     int th = ++g_tmp, te = ++g_tmp;
-    buf_puts(b, "({ "); emit_root_boxed_node(c, nt_ref(nt, recv, "receiver"), th, " ", b);
+    Buf hb = {0}; emit_hop_hash_boxed(c, nt_ref(nt, recv, "receiver"), name, &hb);
+    buf_puts(b, "({ "); emit_root_rbval(b, th, hb.p, " ");
+    free(hb.p);
     buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_%s(_t%d, ", te, sp_streq(name, "each_slice") ? "slices" : "cons", th);
     emit_int_expr(c, argv[0], b);
     buf_printf(b, "); sp_enum_with_src(_t%d, _t%d, _t%d->meth); })", te, th, te);

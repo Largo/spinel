@@ -1951,6 +1951,7 @@ int emit_hash_iter_push(const char *h, Buf *b, int indent);
 void emit_hash_iter_pop(int tm, Buf *b, int indent);
 int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent);
 void emit_hash_walk_end(int mark, Buf *b, int indent);
+const char *made_to_a_caller(Compiler *c, int id);
 void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b);
 /* Push the boxed key of entry _t<ti> of hash _t<th> onto _t<dest>. */
 void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b);

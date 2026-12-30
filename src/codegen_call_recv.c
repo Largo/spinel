@@ -17219,6 +17219,17 @@ static int emit_poly0_builtin_op_fallback(Compiler *c, int id, int recv, TyKind 
   return ok;
 }
 
+/* The call the made to_a `id` stands under as the receiver, by the name the program wrote: nil has no to_a there, it
+   lacks that method. NULL for a to_a the program wrote. */
+const char *made_to_a_caller(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!nt_int(nt, id, "made_to_a", 0)) return NULL;
+  if (nt_int(nt, id, "to_set", 0)) return "to_set";   /* (an argument of Set.new) */
+  const int *par = comp_parent_map(c);
+  int up = par && id < nt->count ? par[id] : -1;
+  return up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id ? nt_str(nt, up, "name") : NULL;
+}
+
 /* to_a / deconstruct on a poly value: Struct/Data member values, Array/Hash
    elements/pairs, Time fields (to_a), MatchData captures (deconstruct). */
 static int emit_poly0_to_a(Compiler *c, int id, const NodeTable *nt, const char *name,
@@ -17226,12 +17237,7 @@ static int emit_poly0_to_a(Compiler *c, int id, const NodeTable *nt, const char 
   if (nt_ref(nt, id, "block") >= 0 || boxed_own_or_cmethod(c, id, name, argc)) return 0;
   const char *hop_of = NULL;
   const char *hop_nm = is_to_a ? nt_str(nt, id, "hop_name") : NULL;
-  if (!hop_nm && is_to_a && nt_int(nt, id, "made_to_a", 0)) {
-    const int *par = comp_parent_map(c);
-    int up = par && id < nt->count ? par[id] : -1;
-    if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id)
-      hop_of = nt_str(nt, up, "name");
-  }
+  if (!hop_nm && is_to_a) hop_of = made_to_a_caller(c, id);
   const char *view = is_to_a ? nt_str(nt, id, "enum_yield_view") : NULL;
   if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
   if (view || hop_of) {

@@ -3459,6 +3459,11 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
       buf_printf(g_pre, "if (!sp_poly_face_array_ok(_t%d)) _t%d = sp_box_poly_array(sp_poly_arr_recv(_t%d, \"%s\"));\n",
                  ta, ta, ta, m);
     }
+    /* (a typed Array's nil has no elements to walk, nor the method) */
+    else if (!pr_empty_lit && !int_range && !recv_never_nil(c, pr)) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "if (SP_UNLIKELY(_t%d.tag == SP_TAG_NIL)) sp_nil_recv_raise(\"%s\");\n", ta, m);
+    }
   }
   else if (pr_empty_lit)
     emit_root_new(g_pre, "sp_PolyArray", ta, "\n");
