@@ -227,10 +227,10 @@ static int fx_record_new_plain(FxClass *k, const FxClass *rk, int argc, sp_RbVal
     sp_RbVal vals[16];
     for (int i = 0; i < rk->x->nmembers; i++) vals[i] = sp_box_nil();
     for (sp_int j = 0; j < SP_HLEN(h); j++) {
-      const sp_RbVal key = h->keys[h->order[j]];
+      const sp_RbVal key = h->keys[j];
       const int i = key.tag == SP_TAG_SYM ? fx_rec_index(rk, (sp_sym)key.v.i) : -1;
       if (i < 0) return 0;
-      vals[i] = h->vals[h->order[j]];
+      vals[i] = h->vals[j];
     }
     *out = fx_record_fill(k, rk, rk->x->nmembers, vals);   /* (the Hash of the caller holds the values) */
   } else if (data ? !kw && argc == rk->x->nmembers : argc <= rk->x->nmembers && rk->x->keyword_init < 1 && !(kw && argc == 1)) {
@@ -314,11 +314,10 @@ static sp_PolyArray *fx_record_keywords(sp_RbVal self, const FxClass *rk, sp_RbV
   sp_PolyArray *unknown = sp_PolyArray_new();
   SP_GC_ROOT(unknown);
   for (sp_int j = 0; j < SP_HLEN(h); j++) {
-    sp_int slot = h->order[j];
     sp_RbVal shown;
-    int i = fx_record_kw_index(rk, h->keys[slot], &shown);
+    int i = fx_record_kw_index(rk, h->keys[j], &shown);
     if (i < 0) { sp_PolyArray_push(unknown, shown); continue; }
-    fx_rec_set(self, rk, i, h->vals[slot]);
+    fx_rec_set(self, rk, i, h->vals[j]);
     if (seen) seen[i] = 1;
   }
   return unknown;

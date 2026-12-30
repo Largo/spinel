@@ -11911,7 +11911,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
     uint64_t hk = sp_bytes_str_hash(m, mlen, m_bin, &hi), w;
     for (sp_int x = (sp_int)(hk & (uint64_t)h->mask); (w = sp_hix_get(h->index, h->cap, x)); x = (x + 1) & h->mask) {
       if (!sp_hix_tagged(h->cap, w, hk)) continue;
-      sp_int p = sp_hix_place(h->cap, w);
+      sp_int p = SP_HPLACE(h, sp_hix_place(h->cap, w));
       const char *sk = h->order[p];
       if (sp_str_byte_len(sk) == mlen && (mlen == 0 || memcmp(sk, m, mlen) == 0)) {
         if (!hi || (sp_str_is_binary(sk) ? 1 : 0) == m_bin) {

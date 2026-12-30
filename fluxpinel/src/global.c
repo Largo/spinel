@@ -608,7 +608,7 @@ static void fx_env_update(sp_RbVal hv, int replace) {
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(hv);
   SP_GC_ROOT(h);
   for (sp_int i = 0; i < SP_HLEN(h); i++)
-    sp_env_aset(h->keys[h->order[i]], h->vals[h->order[i]], 1);
+    sp_env_aset(h->keys[i], h->vals[i], 1);
   if (!replace) return;
   sp_StrStrHash *s = sp_env_to_h();
   SP_GC_ROOT(s);
@@ -911,7 +911,7 @@ static __attribute__((noreturn)) void fx_tty_raise(void) {
 static void fx_tty_opts(sp_RbVal kw, int *min, int *time, int *intr) {
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
   for (sp_int i = 0; i < SP_HLEN(h); i++) {
-    sp_RbVal k = h->keys[h->order[i]];
+    sp_RbVal k = h->keys[i];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
     sp_RbVal v = sp_PolyPolyHash_get(h, k);
     if (!strcmp(kn, "min")) *min = (int)sp_poly_arg_int_chk(v);
