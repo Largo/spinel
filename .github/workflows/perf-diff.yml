@@ -38,7 +38,7 @@ concurrency:
 
 jobs:
   perf-diff:
-    name: ubuntu-latest / gcc
+    name: perf-diff
     runs-on: ubuntu-latest
     # Two builds of the compiler and about four minutes of counting; a run
     # past this is stuck.
