@@ -1527,6 +1527,10 @@ static sp_RbVal fx_run_part(FxFrame *f, const pm_statements_node_t *s);
 struct FxCode;
 static SP_INLINE const struct FxCode *fx_bc_ready(const pm_node_t *body, const pm_constant_id_list_t *names, int *ntemps);
 static inline sp_RbVal fx_bc_go(FxFrame *f, const struct FxCode *k, sp_RbVal *temps);
+static SP_INLINE const struct FxCode *fx_bc_hot(const pm_node_t *body);
+static int fx_jit_invoke(const struct FxCode *k, const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                         const FxBlock *blk, sp_RbVal *out);   /* jit.c */
+static int fx_jit_yield(const struct FxCode *k, const FxBlock *b, int argc, sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk);
 
@@ -1620,9 +1624,11 @@ static sp_RbVal fx_invoke_def(const FxMethod *m, const FxEntry *at, sp_RbVal sel
                               const FxKwArgs *ka, const FxBlock *blk) {
   const unsigned gen = fx_methods_gen;   /* ahead of the poll, as in fx_invoke_at */
   SP_GC_SAVE();
-  fx_poll();
-  sp_RbVal me = self;
+  sp_RbVal me = self, made;
   SP_GC_ROOT_RBVAL(me);
+  const struct FxCode *hot = ka ? NULL : fx_bc_hot(fx_def_body(m->def));
+  if (hot && fx_jit_invoke(hot, m, at, me, argc, argv, blk, &made)) return made;
+  fx_poll();
   const pm_def_node_t *def = m->def;
   /* $~ is local to the method: the caller's registers come back on exit */
   sp_re_frame rf;
@@ -1683,6 +1689,12 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   return m->kind == FX_M_DEF ? fx_invoke_def(m, at, self, argc, argv, NULL, blk) : fx_invoke_proc(m, at, self, argc, argv, NULL, blk);
 }
 
+/* The body of a block or a lambda, NULL for none that machine code runs. */
+static inline const pm_node_t *fx_block_body(const pm_node_t *n) {
+  return PM_NODE_TYPE_P(n, PM_BLOCK_NODE)    ? ((const pm_block_node_t *)n)->body
+         : PM_NODE_TYPE_P(n, PM_LAMBDA_NODE) ? ((const pm_lambda_node_t *)n)->body : NULL;
+}
+
 /* fx_invoke_at for a method of define_method, with ka as in fx_invoke_def. */
 static sp_RbVal fx_invoke_proc(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxKwArgs *ka, const FxBlock *blk) {
@@ -1690,11 +1702,13 @@ static sp_RbVal fx_invoke_proc(const FxMethod *m, const FxEntry *at, sp_RbVal se
      thread, whose include or prepend is after that lookup */
   const unsigned gen = fx_methods_gen;
   SP_GC_SAVE();
-  fx_poll();
-  sp_RbVal me = self;
+  sp_RbVal me = self, made;
   SP_GC_ROOT_RBVAL(me);
   /* the body is a lambda: a strict arity, and a return ends the method */
   FxBlock b = ((FxProc *)m->proc)->b;
+  const struct FxCode *hot = ka || b.cfn || !b.node ? NULL : fx_bc_hot(fx_block_body(b.node));
+  if (hot && fx_jit_invoke(hot, m, at, me, argc, argv, blk, &made)) return made;
+  fx_poll();
   b.lambda = 1;
   return fx_yield_as(&b, argc, argv, 1, &(FxAs){ .self = &me, .m = m, .blk = blk, .at = at, .ka = ka, .gen = gen });
 }
@@ -1941,6 +1955,24 @@ static SP_NOINLINE sp_RbVal fx_yield_lex(const FxBlock *b, const FxSide *s, int 
   return v;
 }
 
+/* A call of the block b in machine code, for a body with the hot bytecode k: answers whether it ran. spread: the count of
+   the parameters that take the elements of the one argument, an Array, or 0. The caller roots argv. */
+static sp_RbVal *fx_spread_to(sp_RbVal *to, sp_RbVal v, int want) {
+  const sp_PolyArray *a = (const sp_PolyArray *)v.v.p;
+  for (int i = 0; i < want; i++) to[i] = i < a->len ? a->data[i] : sp_box_nil();
+  return to;
+}
+static int fx_yield_hot(const struct FxCode *k, const FxBlock *b, int argc, sp_RbVal *argv, int spread, sp_RbVal *out) {
+  if (!fx_frame_live(b) && !b->home->heap) return 0;
+  if (!spread) return fx_jit_yield(k, b, argc, argv, out);
+  sp_RbVal to[4];
+  if (spread > 4) return 0;
+  fx_spread_to(to, argv[0], spread);
+  SP_GC_SAVE();
+  for (int i = 0; i < spread; i++) (void)_sp_gc_root_push(SP_GC_ENTRY_RBVAL(to[i]));
+  return fx_jit_yield(k, b, spread, to, out);
+}
+
 /* Calls the block b. as is NULL for one with nothing replaced. */
 static sp_RbVal fx_yield_as(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const FxAs *as) {
   static const FxAs none;
@@ -1950,6 +1982,9 @@ static sp_RbVal fx_yield_as(const FxBlock *b, int argc, sp_RbVal *argv, int stri
   if ((SP_UNLIKELY(!s->block) && !fx_block_plain(b->node)) || s->block != 1 || SP_UNLIKELY(fx_tp_on) ||
       !fx_block_takes(b, s, argc, argv, &spread)) s = NULL;
   if (fx_re_switches(b)) return fx_yield_lex(b, s, argc, argv, spread, strict, as);
+  sp_RbVal v;
+  const struct FxCode *hot = s && !as ? fx_bc_hot(fx_block_body(b->node)) : NULL;
+  if (hot && fx_yield_hot(hot, b, argc, argv, spread ? s->want : 0, &v)) return v;
   return s ? fx_yield_plain(b, s, argc, argv, spread, as) : fx_yield_run(b, argc, argv, strict, as ? as : &none);
 }
 
@@ -2023,6 +2058,13 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   int spread;
   if (u->state == 2 || SP_UNLIKELY(fx_tp_on) || (!u->state && !fx_loop_open(u, b)) ||
       !fx_block_takes(b, u->rec, argc, argv, &spread)) return fx_loop_other(b, argc, argv);
+  const struct FxCode *hot = u->body ? fx_bc_hot(u->body) : NULL;
+  if (hot && !fx_re_switches(b)) {
+    SP_GC_SAVE();
+    for (int i = 0; i < argc; i++) (void)_sp_gc_root_push(SP_GC_ENTRY_RBVAL(argv[i]));
+    sp_RbVal v;
+    if (fx_yield_hot(hot, b, argc, argv, spread ? u->rec->want : 0, &v)) return v;
+  }
   const pm_constant_id_list_t *locals = u->locals;
   const int want = u->rec->want;
   FxFrame *h = b->home, *bf = &u->bf;

@@ -807,6 +807,13 @@ static inline sp_RbVal fx_bc_go(FxFrame *f, const FxCode *k, sp_RbVal *temps) {
   return fx_bc_run(f, k, temps, 0);
 }
 
+/* The bytecode of a body that has run often enough for machine code, or NULL. */
+static SP_INLINE const FxCode *fx_bc_hot(const pm_node_t *body) {
+  if (!body || !PM_NODE_TYPE_P(body, PM_STATEMENTS_NODE)) return NULL;
+  const FxCode *k = fx_side(body)->bc.code;
+  return k && k->hot >= fx_jit_after && k->jit ? k : NULL;
+}
+
 /* The bytecode of a body that runs in a frame with these names now, or NULL: the frame has room for its temporaries. */
 static SP_INLINE const FxCode *fx_bc_ready(const pm_node_t *body, const pm_constant_id_list_t *names, int *ntemps) {
   *ntemps = 0;
@@ -823,6 +830,8 @@ static SP_INLINE const FxCode *fx_bc_ready(const pm_node_t *body, const pm_const
 static SP_NOINLINE sp_RbVal fx_bc_invoke(const FxMethod *m, const FxCode *k, sp_RbVal self, int argc, const sp_RbVal *argv) {
   const unsigned gen = fx_methods_gen;
   const pm_def_node_t *def = m->def;
+  sp_RbVal made;
+  if (k->hot >= fx_jit_after && k->jit && fx_jit_invoke(k, m, NULL, self, argc, (sp_RbVal *)argv, NULL, &made)) return made;
   SP_GC_SAVE();
   fx_poll();
   const int nl = (int)def->locals.size + 3, total = nl + k->ntemps;
