@@ -1,0 +1,215 @@
+latin gsub latin: "\xE9\xE9" ISO-8859-1 true
+latin sub latin: "\xE9\xE9" ISO-8859-1 true
+latin gsub re latin: "\xE9\xE9" ISO-8859-1 true
+latin sub re latin: "\xE9\xE9" ISO-8859-1 true
+latin gsub! latin: "\xE9\xE9" ISO-8859-1 true
+latin sub! latin: "\xE9\xE9" ISO-8859-1 true
+latin miss latin: "b\xE9" ISO-8859-1 true
+latin gsub bytes: incompatible character encodings: BINARY (ASCII-8BIT) and ISO-8859-1
+latin sub bytes: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin gsub re bytes: incompatible character encodings: BINARY (ASCII-8BIT) and ISO-8859-1
+latin sub re bytes: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin gsub! bytes: incompatible character encodings: BINARY (ASCII-8BIT) and ISO-8859-1
+latin sub! bytes: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+latin miss bytes: "b\xE9" ISO-8859-1 true
+latin gsub text: incompatible character encodings: UTF-8 and ISO-8859-1
+latin sub text: incompatible character encodings: ISO-8859-1 and UTF-8
+latin gsub re text: incompatible character encodings: UTF-8 and ISO-8859-1
+latin sub re text: incompatible character encodings: ISO-8859-1 and UTF-8
+latin gsub! text: incompatible character encodings: UTF-8 and ISO-8859-1
+latin sub! text: incompatible character encodings: ISO-8859-1 and UTF-8
+latin miss text: "b\xE9" ISO-8859-1 true
+latin gsub ascii: "Z\xE9" ISO-8859-1 true
+latin sub ascii: "Z\xE9" ISO-8859-1 true
+latin gsub re ascii: "Z\xE9" ISO-8859-1 true
+latin sub re ascii: "Z\xE9" ISO-8859-1 true
+latin gsub! ascii: "Z\xE9" ISO-8859-1 true
+latin sub! ascii: "Z\xE9" ISO-8859-1 true
+latin miss ascii: "b\xE9" ISO-8859-1 true
+latin gsub ascii bytes: "Z\xE9" ISO-8859-1 true
+latin sub ascii bytes: "Z\xE9" ISO-8859-1 true
+latin gsub re ascii bytes: "Z\xE9" ISO-8859-1 true
+latin sub re ascii bytes: "Z\xE9" ISO-8859-1 true
+latin gsub! ascii bytes: "Z\xE9" ISO-8859-1 true
+latin sub! ascii bytes: "Z\xE9" ISO-8859-1 true
+latin miss ascii bytes: "b\xE9" ISO-8859-1 true
+latin gsub empty: "\xE9" ISO-8859-1 true
+latin sub empty: "\xE9" ISO-8859-1 true
+latin gsub re empty: "\xE9" ISO-8859-1 true
+latin sub re empty: "\xE9" ISO-8859-1 true
+latin gsub! empty: "\xE9" ISO-8859-1 true
+latin sub! empty: "\xE9" ISO-8859-1 true
+latin miss empty: "b\xE9" ISO-8859-1 true
+latin ascii gsub latin: "a\xE9c" ISO-8859-1 true
+latin ascii sub latin: "a\xE9c" ISO-8859-1 true
+latin ascii gsub re latin: "a\xE9c" ISO-8859-1 true
+latin ascii sub re latin: "a\xE9c" ISO-8859-1 true
+latin ascii gsub! latin: "a\xE9c" ISO-8859-1 true
+latin ascii sub! latin: "a\xE9c" ISO-8859-1 true
+latin ascii miss latin: "abc" ISO-8859-1 true
+latin ascii gsub bytes: "a\xFEc" ASCII-8BIT true
+latin ascii sub bytes: "a\xFEc" ASCII-8BIT true
+latin ascii gsub re bytes: "a\xFEc" ASCII-8BIT true
+latin ascii sub re bytes: "a\xFEc" ASCII-8BIT true
+latin ascii gsub! bytes: "a\xFEc" ASCII-8BIT true
+latin ascii sub! bytes: "a\xFEc" ASCII-8BIT true
+latin ascii miss bytes: "abc" ISO-8859-1 true
+latin ascii gsub text: "aéc" UTF-8 true
+latin ascii sub text: "aéc" UTF-8 true
+latin ascii gsub re text: "aéc" UTF-8 true
+latin ascii sub re text: "aéc" UTF-8 true
+latin ascii gsub! text: "aéc" UTF-8 true
+latin ascii sub! text: "aéc" UTF-8 true
+latin ascii miss text: "abc" ISO-8859-1 true
+latin ascii gsub ascii: "aZc" ISO-8859-1 true
+latin ascii sub ascii: "aZc" ISO-8859-1 true
+latin ascii gsub re ascii: "aZc" ISO-8859-1 true
+latin ascii sub re ascii: "aZc" ISO-8859-1 true
+latin ascii gsub! ascii: "aZc" ISO-8859-1 true
+latin ascii sub! ascii: "aZc" ISO-8859-1 true
+latin ascii miss ascii: "abc" ISO-8859-1 true
+latin ascii gsub ascii bytes: "aZc" ISO-8859-1 true
+latin ascii sub ascii bytes: "aZc" ISO-8859-1 true
+latin ascii gsub re ascii bytes: "aZc" ISO-8859-1 true
+latin ascii sub re ascii bytes: "aZc" ISO-8859-1 true
+latin ascii gsub! ascii bytes: "aZc" ISO-8859-1 true
+latin ascii sub! ascii bytes: "aZc" ISO-8859-1 true
+latin ascii miss ascii bytes: "abc" ISO-8859-1 true
+latin ascii gsub empty: "ac" ISO-8859-1 true
+latin ascii sub empty: "ac" ISO-8859-1 true
+latin ascii gsub re empty: "ac" ISO-8859-1 true
+latin ascii sub re empty: "ac" ISO-8859-1 true
+latin ascii gsub! empty: "ac" ISO-8859-1 true
+latin ascii sub! empty: "ac" ISO-8859-1 true
+latin ascii miss empty: "abc" ISO-8859-1 true
+bytes gsub latin: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+bytes sub latin: incompatible character encodings: BINARY (ASCII-8BIT) and ISO-8859-1
+bytes gsub re latin: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+bytes sub re latin: incompatible character encodings: BINARY (ASCII-8BIT) and ISO-8859-1
+bytes gsub! latin: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+bytes sub! latin: incompatible character encodings: BINARY (ASCII-8BIT) and ISO-8859-1
+bytes miss latin: "abc\xFF" ASCII-8BIT true
+bytes gsub bytes: "a\xFEc\xFF" ASCII-8BIT true
+bytes sub bytes: "a\xFEc\xFF" ASCII-8BIT true
+bytes gsub re bytes: "a\xFEc\xFF" ASCII-8BIT true
+bytes sub re bytes: "a\xFEc\xFF" ASCII-8BIT true
+bytes gsub! bytes: "a\xFEc\xFF" ASCII-8BIT true
+bytes sub! bytes: "a\xFEc\xFF" ASCII-8BIT true
+bytes miss bytes: "abc\xFF" ASCII-8BIT true
+bytes gsub text: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+bytes sub text: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+bytes gsub re text: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+bytes sub re text: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+bytes gsub! text: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+bytes sub! text: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+bytes miss text: "abc\xFF" ASCII-8BIT true
+bytes gsub ascii: "aZc\xFF" ASCII-8BIT true
+bytes sub ascii: "aZc\xFF" ASCII-8BIT true
+bytes gsub re ascii: "aZc\xFF" ASCII-8BIT true
+bytes sub re ascii: "aZc\xFF" ASCII-8BIT true
+bytes gsub! ascii: "aZc\xFF" ASCII-8BIT true
+bytes sub! ascii: "aZc\xFF" ASCII-8BIT true
+bytes miss ascii: "abc\xFF" ASCII-8BIT true
+bytes gsub ascii bytes: "aZc\xFF" ASCII-8BIT true
+bytes sub ascii bytes: "aZc\xFF" ASCII-8BIT true
+bytes gsub re ascii bytes: "aZc\xFF" ASCII-8BIT true
+bytes sub re ascii bytes: "aZc\xFF" ASCII-8BIT true
+bytes gsub! ascii bytes: "aZc\xFF" ASCII-8BIT true
+bytes sub! ascii bytes: "aZc\xFF" ASCII-8BIT true
+bytes miss ascii bytes: "abc\xFF" ASCII-8BIT true
+bytes gsub empty: "ac\xFF" ASCII-8BIT true
+bytes sub empty: "ac\xFF" ASCII-8BIT true
+bytes gsub re empty: "ac\xFF" ASCII-8BIT true
+bytes sub re empty: "ac\xFF" ASCII-8BIT true
+bytes gsub! empty: "ac\xFF" ASCII-8BIT true
+bytes sub! empty: "ac\xFF" ASCII-8BIT true
+bytes miss empty: "abc\xFF" ASCII-8BIT true
+ascii bytes gsub latin: "a\xE9c" ISO-8859-1 true
+ascii bytes sub latin: "a\xE9c" ISO-8859-1 true
+ascii bytes gsub re latin: "a\xE9c" ISO-8859-1 true
+ascii bytes sub re latin: "a\xE9c" ISO-8859-1 true
+ascii bytes gsub! latin: "a\xE9c" ISO-8859-1 true
+ascii bytes sub! latin: "a\xE9c" ISO-8859-1 true
+ascii bytes miss latin: "abc" ASCII-8BIT true
+ascii bytes gsub bytes: "a\xFEc" ASCII-8BIT true
+ascii bytes sub bytes: "a\xFEc" ASCII-8BIT true
+ascii bytes gsub re bytes: "a\xFEc" ASCII-8BIT true
+ascii bytes sub re bytes: "a\xFEc" ASCII-8BIT true
+ascii bytes gsub! bytes: "a\xFEc" ASCII-8BIT true
+ascii bytes sub! bytes: "a\xFEc" ASCII-8BIT true
+ascii bytes miss bytes: "abc" ASCII-8BIT true
+ascii bytes gsub text: "aéc" UTF-8 true
+ascii bytes sub text: "aéc" UTF-8 true
+ascii bytes gsub re text: "aéc" UTF-8 true
+ascii bytes sub re text: "aéc" UTF-8 true
+ascii bytes gsub! text: "aéc" UTF-8 true
+ascii bytes sub! text: "aéc" UTF-8 true
+ascii bytes miss text: "abc" ASCII-8BIT true
+ascii bytes gsub ascii: "aZc" ASCII-8BIT true
+ascii bytes sub ascii: "aZc" ASCII-8BIT true
+ascii bytes gsub re ascii: "aZc" ASCII-8BIT true
+ascii bytes sub re ascii: "aZc" ASCII-8BIT true
+ascii bytes gsub! ascii: "aZc" ASCII-8BIT true
+ascii bytes sub! ascii: "aZc" ASCII-8BIT true
+ascii bytes miss ascii: "abc" ASCII-8BIT true
+ascii bytes gsub ascii bytes: "aZc" ASCII-8BIT true
+ascii bytes sub ascii bytes: "aZc" ASCII-8BIT true
+ascii bytes gsub re ascii bytes: "aZc" ASCII-8BIT true
+ascii bytes sub re ascii bytes: "aZc" ASCII-8BIT true
+ascii bytes gsub! ascii bytes: "aZc" ASCII-8BIT true
+ascii bytes sub! ascii bytes: "aZc" ASCII-8BIT true
+ascii bytes miss ascii bytes: "abc" ASCII-8BIT true
+ascii bytes gsub empty: "ac" ASCII-8BIT true
+ascii bytes sub empty: "ac" ASCII-8BIT true
+ascii bytes gsub re empty: "ac" ASCII-8BIT true
+ascii bytes sub re empty: "ac" ASCII-8BIT true
+ascii bytes gsub! empty: "ac" ASCII-8BIT true
+ascii bytes sub! empty: "ac" ASCII-8BIT true
+ascii bytes miss empty: "abc" ASCII-8BIT true
+text gsub latin: incompatible character encodings: ISO-8859-1 and UTF-8
+text sub latin: incompatible character encodings: UTF-8 and ISO-8859-1
+text gsub re latin: incompatible character encodings: ISO-8859-1 and UTF-8
+text sub re latin: incompatible character encodings: UTF-8 and ISO-8859-1
+text gsub! latin: incompatible character encodings: ISO-8859-1 and UTF-8
+text sub! latin: incompatible character encodings: UTF-8 and ISO-8859-1
+text miss latin: "abcé" UTF-8 true
+text gsub bytes: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text sub bytes: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text gsub re bytes: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text sub re bytes: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text gsub! bytes: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text sub! bytes: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text miss bytes: "abcé" UTF-8 true
+text gsub text: "aécé" UTF-8 true
+text sub text: "aécé" UTF-8 true
+text gsub re text: "aécé" UTF-8 true
+text sub re text: "aécé" UTF-8 true
+text gsub! text: "aécé" UTF-8 true
+text sub! text: "aécé" UTF-8 true
+text miss text: "abcé" UTF-8 true
+text gsub ascii: "aZcé" UTF-8 true
+text sub ascii: "aZcé" UTF-8 true
+text gsub re ascii: "aZcé" UTF-8 true
+text sub re ascii: "aZcé" UTF-8 true
+text gsub! ascii: "aZcé" UTF-8 true
+text sub! ascii: "aZcé" UTF-8 true
+text miss ascii: "abcé" UTF-8 true
+text gsub ascii bytes: "aZcé" UTF-8 true
+text sub ascii bytes: "aZcé" UTF-8 true
+text gsub re ascii bytes: "aZcé" UTF-8 true
+text sub re ascii bytes: "aZcé" UTF-8 true
+text gsub! ascii bytes: "aZcé" UTF-8 true
+text sub! ascii bytes: "aZcé" UTF-8 true
+text miss ascii bytes: "abcé" UTF-8 true
+text gsub empty: "acé" UTF-8 true
+text sub empty: "acé" UTF-8 true
+text gsub re empty: "acé" UTF-8 true
+text sub re empty: "acé" UTF-8 true
+text gsub! empty: "acé" UTF-8 true
+text sub! empty: "acé" UTF-8 true
+text miss empty: "abcé" UTF-8 true
+long latin: incompatible character encodings: UTF-8 and ISO-8859-1
+long bytes: incompatible character encodings: ISO-8859-1 and BINARY (ASCII-8BIT)
+202
+#<Encoding:ISO-8859-1>
+true

@@ -3510,8 +3510,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     switch (OBJ_NAME_OP(imm_ops, nm0)) {
     case IMM_CMP:
       /* true <=> true is 0; nil <=> nil is 0; any other bool/nil pairing is nil (a NilClass#<=> of the program's
-         answers for nil) */
-      if (ac0 == 1 && (rt0 == TY_BOOL || (rt0 == TY_NIL && cplan_core_method(c, id, CORE_NILCLASS, nm0) < 0))) {
+         answers for nil, and Object's or Kernel's for each of them) */
+      if (ac0 == 1 && (rt0 == TY_BOOL || (rt0 == TY_NIL && cplan_core_method(c, id, CORE_NILCLASS, nm0) < 0)) &&
+          cplan_root_method(c, id, core_class_name(rt0 == TY_NIL ? CORE_NILCLASS : CORE_FALSECLASS), nm0, NULL) < 0) {
         Repr at0r = repr_of(c, av0[0]);
         TyKind at0 = at0r.as_ty;
         if (rt0 == TY_BOOL && at0 == TY_BOOL) {

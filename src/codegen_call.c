@@ -11165,6 +11165,16 @@ static void splice_hold_indices(Compiler *c, int start_node, int len_node, int r
   splice_hold_index(c, start_node, b);
   splice_hold_index(c, len_node, b);
 }
+/* Can reading the splice index `node` allocate? One that runs code there can,
+   and so can one that is no Integer yet: its to_int is the program's. */
+static int splice_index_allocates(Compiler *c, int node) {
+  if (node < 0) return 0;
+  int x = nt_paren_single(c->nt, node);
+  if (nt_kind(c->nt, x) == NK_RangeNode)
+    return splice_index_allocates(c, nt_ref(c->nt, x, "left")) || splice_index_allocates(c, nt_ref(c->nt, x, "right"));
+  TyKind t = repr_as_ty(c, node);
+  return operand_may_allocate(c, node) || !(ty_is_int_or_float(t) || t == TY_NIL || t == TY_RANGE);
+}
 static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
                                 int start_node, int len_node, int range_node,
                                 int rhs_node, Buf *b);
@@ -11198,8 +11208,8 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   Repr rhsr = repr_of(c, rhs_node);
   TyKind rhs_ty = rhsr.as_ty;
   int rhs_is_arr = ty_is_array(rhs_ty);
-  /* An empty array literal `[]` infers TY_UNKNOWN; treat it as a zero-element
-     source (the splice degenerates to a pure delete of the [start,len) span). */
+  /* An empty array literal `[]` is a zero-element source (the splice
+     degenerates to a pure delete of the [start,len) span). */
   int rhs_empty = 0;
   {
     NodeKind rnk = nt_kind(c->nt, rhs_node);
@@ -11210,6 +11220,11 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   }
   int ta = ++g_tmp, ts = ++g_tmp, tg = ++g_tmp;  /* recv, src, range temps */
   int tam = splice_to_ary_mi(c, rhs_node, rhs_ty);
+  /* The source is made before the indices are read, and stored and answered
+     after them, so a new one is held across an index that allocates. */
+  int hold_src = (rhs_empty || tam >= 0 || operand_may_allocate(c, rhs_node)) &&
+                 (splice_index_allocates(c, start_node) || splice_index_allocates(c, len_node) ||
+                  splice_index_allocates(c, range_node));
   const int splice_ops[4] = { start_node, len_node, range_node, rhs_node };   /* (what can drop the receiver) */
 
   if (rt == TY_POLY_ARRAY) {
@@ -11224,6 +11239,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
       emit_boxed_text(c, cty, call.p ? call.p : "", b);
       buf_puts(b, "; ");
       free(call.p);
+      if (hold_src) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", ts);
       emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
       buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); sp_box_obj(_tq%d, %d); })",
                  ta, ta, ta, ts, ta, ty_object_class(rhs_ty));
@@ -11233,6 +11249,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     if (rhs_empty) buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())");
     else emit_boxed(c, rhs_node, b);
     buf_puts(b, "; ");
+    if (hold_src) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", ts);
     emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
     buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); _t%d; })", ta, ta, ta, ts, ts);
     return;
@@ -11263,10 +11280,19 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   splice_hold_indices(c, start_node, len_node, range_node, b);
   buf_printf(b, "%s_src%d; sp_int _srcn%d; ", srcty, ta, ta);
 
-  if (rhs_empty) {
-    /* pure delete: the source is a fresh empty array (also the yielded value) */
+  /* The kind an empty literal is built at. The store answers the literal, so
+     that is the kind the literal has as a value, which the reader of
+     `x = (a[i, n] = [])` takes: a poly array where it is the operand of a
+     typed Array (mark_empty_array_operands), and the receiver's kind where
+     it has none. Built at the receiver's kind whatever its own, an Integer
+     Array went to a reader of a poly array and the C did not build. */
+  const char *ek = !rhs_empty ? NULL : rhs_ty == TY_UNKNOWN ? k : repr_array_cname(rhs_ty);
+  if (ek) {
+    /* pure delete: no element goes in, and a fresh empty array is the yielded value,
+       which a store whose value is not read has no use for */
     buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); _src%d = NULL; _srcn%d = 0; ",
-               k, ts, k, ta, ta);
+               ek, ts, ek, ta, ta);
+    if (hold_src && !view_discarded(c, id)) buf_printf(b, "SP_GC_ROOT(_t%d); ", ts);
   }
   else if (rhs_is_arr) {
     /* source array must share the receiver's element type; a poly/mismatched
@@ -11299,6 +11325,13 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
        are reachable only through this array until they are pushed */
     buf_printf(b, "sp_%sArray *_t%d = ", k, ts); emit_expr(c, rhs_node, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); ", ts);
+    /* (its NULL is nil, `a[0, 1] = a[9..]`, which goes in as one nil element and is the value) */
+    if (rhsr.may_nil) {
+      ts = ++g_tmp;
+      buf_printf(b, "sp_%sArray *_t%d = %s; SP_GC_ROOT(_t%d); if (SP_UNLIKELY(!_t%d)) { _t%d = sp_%sArray_new(); ", k, ts, valtmp, ts, ts, ts, k);
+      emit_elem_entry(b, 0, rt, k, "push", onum ? "_nil" : "");
+      buf_printf(b, onum ? "(_t%d); } " : "(_t%d, NULL); } ", ts);
+    }
     /* IntArray carries a `start` offset; Str/Float data begins at index 0 */
     buf_printf(b, "_src%d = ", ta);
     if (elem == TY_INT) buf_printf(b, "_t%d->data + _t%d->start", ts, ts);
@@ -11398,6 +11431,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     if (elem == TY_STRING) {
       vstr_h = 1;
       buf_printf(b, "sp_strelem _t%d = ", ts); emit_strbuf_handle_of(c, rhs_node, b); buf_puts(b, "; ");
+      if (hold_src) buf_printf(b, "SP_GC_ROOT(_t%d); ", ts);
     }
     else { emit_ctype(c, elem, b); buf_printf(b, " _t%d = ", ts); emit_expr(c, rhs_node, b); buf_puts(b, "; "); }
     buf_printf(b, "_src%d = &_t%d; _srcn%d = 1; ", ta, ts, ta);
@@ -11407,7 +11441,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   /* the spliced-in values carry their nils: an Integer or Float source
      array goes through splice_o, which takes its bits along (and is the
      plain splice when it has none) */
-  if (onum && (rhs_is_arr || tam_src)) {
+  if (onum && !ek && (rhs_is_arr || tam_src)) {
     buf_printf(b, "if (SP_UNLIKELY(_t%d && _t%d->nilbits)) sp_%sArray_splice_o(_t%d, _s%d, _l%d, _t%d); ", ts, ts, k, ta, ta, ta, ts);
     buf_printf(b, "else sp_%sArray_splice(_t%d, _s%d, _l%d, _t%d ? _t%d->data", k, ta, ta, ta, ts, ts);
     if (elem == TY_INT) buf_printf(b, " + _t%d->start", ts);
