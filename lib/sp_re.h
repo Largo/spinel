@@ -218,6 +218,14 @@ static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
   it->hv = 0; it->kept_gen = 0; it->kept_bin = 0; it->snap = NULL;
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
+/* sp_str_find_from for a String pattern that the block may write: its bytes as they are now, whose count goes to
+   *plen. CRuby compares the encodings again and finds a pattern that has become broken nowhere. */
+static inline sp_int sp_str_find_again(const char *s, sp_int from, sp_int len, sp_String *pat, sp_int *plen) {
+  const char *p = sp_String_cstr(pat);
+  *plen = (sp_int)sp_str_byte_len(p);
+  if (SP_UNLIKELY(!sp_str_is_ascii7(p) || sp_enc_ops_p != NULL) && !sp_str_scan_recheck(s, p)) return -1;
+  return sp_str_find_from(s, from, len, p, *plen);
+}
 const char *sp_re_scan_next_lit(sp_String *pat, sp_re_scan_it *it);
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it);
 int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out);

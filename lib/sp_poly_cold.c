@@ -12018,12 +12018,9 @@ static int sp_enum_gsub_walk_match(sp_GsubWalk *w, sp_RbVal *out) {
     st = sp_re_caps[0]; en = sp_re_caps[1];
   }
   else {
-    const char *ps = sp_poly_to_s(w->pat);
-    sp_int plen = (sp_int)sp_str_byte_len(ps), left = w->len - w->pos;
-    /* (an empty pattern matches where the search starts; memmem's answer for one differs by libc) */
-    const char *h = plen == 0 ? s + w->pos : plen <= left ? (const char *)memmem(s + w->pos, (size_t)left, ps, (size_t)plen) : NULL;
-    if (!h) return 0;
-    st = (sp_int)(h - s); en = st + plen;
+    sp_int plen, at = sp_str_find_again(s, w->pos, w->len, sp_poly_as_strbuf(w->pat), &plen);
+    if (at < 0) return 0;
+    st = w->pos + at; en = st + plen;
     sp_re_set_lit_match(snap ? s : w->s, st, en);
   }
   /* (the registers' copy of the subject, which sp_enum_gsub_walk_finish sets them to again) */

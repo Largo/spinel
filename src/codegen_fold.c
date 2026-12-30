@@ -2067,6 +2067,17 @@ static int emit_gsub_block_split(Compiler *c, int id, int recv, Buf *b) {
   return ok;
 }
 
+/* Whether code under `id` may write a String: it runs code of the program or
+   calls a method that changes its receiver. */
+static int subtree_may_write_str(Compiler *c, int id) {
+  if (id < 0) return 0;
+  if (nt_kind(c->nt, id) == NK_CallNode && an_str_changing_name(nt_str(c->nt, id, "name"))) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )
+    if (subtree_may_write_str(c, ch)) return 1;
+  return 0;
+}
+
 /* "str".gsub(/re/) { |m| repl } / sub as an expression: iterate the matches
    of a regex literal, binding the block param to each matched substring and
    appending its return value as the replacement. sub replaces only the first
@@ -2126,6 +2137,9 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      the typed String receiver emits directly; one that is no String is
      CRuby's NoMethodError, where its #to_s rendering was substituted */
   Buf rb; memset(&rb, 0, sizeof rb);
+  /* A block that may write a String may write the pattern: the loop then
+     reads it again for each search, as CRuby does */
+  int may_write = !once ? order_runs_code(c, body) || subtree_may_write_str(c, body) : 0;
   int trv = (polypat || dynre || strpat) ? ++g_tmp : 0;
   if (trv) {
     if (recv_r.kind == RK_BOXED) {
@@ -2143,9 +2157,10 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_expr(c, recv, &rb);
     if (recv_r.kind == RK_BOXED) buf_printf(&rb, ", \"%s\")", name);
   }
-  int tnd = 0, tnl = 0, tre = 0;
+  /* CRuby hands the block the String pattern itself, not a copy of the match */
+  int tnd = 0, tnl = 0, tre = 0, tph = 0, tpat = 0;
   if (polypat) {
-    int tp = ++g_tmp;
+    int tp = tpat = ++g_tmp;
     tre = ++g_tmp; tnd = ++g_tmp; tnl = ++g_tmp;
     Buf pb; memset(&pb, 0, sizeof pb); emit_boxed(c, argv[0], &pb);
     emit_indent(g_pre, g_indent);
@@ -2162,7 +2177,11 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (!_t%d && !_t%d) sp_scan_bad_pattern(_t%d);\n",
                tre, tnd, tp);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", tnd);
+    if (may_write) {
+      tph = ++g_tmp;
+      buf_printf(g_pre, "sp_String *_t%d = _t%d ? NULL : (sp_String *)_t%d.v.p; SP_GC_ROOT(_t%d);\n", tph, tre, tp, tph);
+    }
+    else buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", tnd);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = _t%d ? (sp_int)sp_str_byte_len(_t%d) : 0;\n", tnl, tnd, tnd);
   }
@@ -2175,9 +2194,23 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   }
   if (strpat) {
     tnd = ++g_tmp; tnl = ++g_tmp;
-    Buf ab; memset(&ab, 0, sizeof ab); emit_str_expr(c, argv[0], &ab);
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s);\n", tnd, ab.p ? ab.p : "sp_str_empty");
+    int lit = nt_kind(nt, argv[0]) == NK_StringNode;
+    Buf ab; memset(&ab, 0, sizeof ab);
+    if ((may_write && !lit) || block_param_name(c, block, 0) || block_rest_name(c, block)) {
+      tph = ++g_tmp;
+      emit_strbuf_handle_of(c, argv[0], &ab);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_String *_t%d = %s;", tph, ab.p ? ab.p : "NULL");
+      if (may_write && !lit) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tph);
+      buf_puts(g_pre, "\n");
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", tnd, tph);
+    }
+    else {
+      emit_str_expr(c, argv[0], &ab);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s);\n", tnd, ab.p ? ab.p : "sp_str_empty");
+    }
     free(ab.p);
     /* (a nil in a String slot is no pattern) */
     if (nt_kind(nt, argv[0]) != NK_StringNode) {
@@ -2282,6 +2315,10 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     if (polypat) buf_printf(g_pre, "if (_t%d) ", tnd);
     buf_printf(g_pre, "sp_str_pat_check(_t%d, _t%d);\n", ts, tnd);
   }
+  char find[128] = "";
+  if (tnd && tph && may_write && !once && nt_kind(nt, argv[0]) != NK_StringNode)
+    snprintf(find, sizeof find, "sp_str_find_again(_t%d, _t%d, _t%d, _t%d, &_t%d)", ts, tpos, tslen, tph, tnl);
+  else if (tnd) snprintf(find, sizeof find, "sp_str_find_from(_t%d, _t%d, _t%d, _t%d, _t%d)", ts, tpos, tslen, tnd, tnl);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
   if (polypat) {
     emit_indent(g_pre, g_indent + 1);
@@ -2289,13 +2326,11 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
        strstr ends the pattern and the subject at a NUL, so `gsub("\0") { }`
        matched the empty pattern at every character and a match after a
        subject's NUL was never found) */
-    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : sp_str_find_from(_t%d, _t%d, _t%d, _t%d, _t%d);\n",
-               tm, tre, re_next, tre, ts, tpos, ts, tpos, tslen, tnd, tnl);
+    buf_printf(g_pre, "sp_int _t%d = _t%d ? %s(_t%d, _t%d, _t%d) : %s;\n", tm, tre, re_next, tre, ts, tpos, find);
   }
   else if (strpat) {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_int _t%d = sp_str_find_from(_t%d, _t%d, _t%d, _t%d, _t%d);\n",
-               tm, ts, tpos, tslen, tnd, tnl);
+    buf_printf(g_pre, "sp_int _t%d = %s;\n", tm, find);
   }
   else if (dynre) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_int _t%d = %s(_t%d, _t%d, _t%d);\n", tm, re_next, tre, ts, tpos);
@@ -2346,9 +2381,14 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
        String of the match */
     int hnd = !box && plv && repr_of_slot(c, plv).handle;
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "lv_%s = %ssp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)%s;\n",
-               p0, box ? "sp_box_str_new(" : hnd ? "sp_strface_h_bytes(" : "", ts, tpos, tms, tme, tms,
-               (box || hnd) ? ")" : "");
+    buf_printf(g_pre, "lv_%s = ", p0);
+    if (polypat && (box || hnd)) buf_printf(g_pre, box ? "!_t%d ? _t%d : " : "!_t%d ? (sp_String *)_t%d.v.p : ", tre, tpat);
+    if (strpat && box) buf_printf(g_pre, "sp_box_obj(_t%d, SP_BUILTIN_STRBUF);\n", tph);
+    else if (strpat && hnd) buf_printf(g_pre, "_t%d;\n", tph);
+    else
+      buf_printf(g_pre, "%ssp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)%s;\n",
+                 box ? "sp_box_str_new(" : hnd ? "sp_strface_h_bytes(" : "", ts, tpos, tms, tme, tms,
+                 (box || hnd) ? ")" : "");
   }
   /* a `*rest` parameter: [match] alone, [] beside a required, optional or
      post parameter, which takes the match */
@@ -2360,8 +2400,13 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     int rn = 0, sn = 0;
     if (bpl >= 0) { nt_arr(c->nt, bpl, "requireds", &rn); nt_arr(c->nt, bpl, "posts", &sn); }
     int named = p0 || block_opt_name(c, block, 0) || rn > 0 || sn > 0;
-    snprintf(ms, sizeof ms, "sp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)", ts, tpos, tms, tme, tms);
-    emit_iter_bind_rest(c, block, named ? 1 : 0, TY_STRING, ms, g_pre, g_indent + 1);
+    int pat_arg = !named && (strpat || polypat);
+    if (pat_arg && strpat) snprintf(ms, sizeof ms, "sp_box_obj(_t%d, SP_BUILTIN_STRBUF)", tph);
+    else if (pat_arg)
+      snprintf(ms, sizeof ms, "!_t%d ? _t%d : sp_box_str_new(sp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d))",
+               tre, tpat, ts, tpos, tms, tme, tms);
+    else snprintf(ms, sizeof ms, "sp_str_substr(_t%d, _t%d + _t%d, _t%d - _t%d)", ts, tpos, tms, tme, tms);
+    emit_iter_bind_rest(c, block, named ? 1 : 0, pat_arg ? TY_POLY : TY_STRING, ms, g_pre, g_indent + 1);
   }
   /* keyword parameters take their defaults, a **kwrest an empty Hash */
   if (block_keyword_name(c, block, 0) || block_kwrest_name(c, block))
