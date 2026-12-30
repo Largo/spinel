@@ -198,6 +198,7 @@ static SP_INLINE void fx_frame_init(FxFrame *f, sp_RbVal *slots, const pm_consta
   f->lambda = 0;
   f->depth = fx_frame_enter(L.serial);
   f->fs = L.fs;   /* fx_frame_enter made it the one of this fiber */
+  f->fs->tr[f->depth].frame = f;
   f->heap = 0;
   f->flips = 0;
   f->eval_top = 0;
@@ -1547,6 +1548,7 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
 /* fx_invoke_at for a method that is no def, no accessor and no
    define_method: one of the kernel, of FFI or of a C extension, or a builtin one under a
    name of the program (an alias). */
+static int fx_kernel_by_name(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, int mv, sp_RbVal *out);
 static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv, blk);
   if (m->kind == FX_M_ENTRY) return fx_entry_invoke(m->entry, argc, argv);
@@ -1608,6 +1610,7 @@ static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at
       if (argc != 2) fx_arity_error(argc, 2, 0, 0);
       return sp_box_bool(0);
     }
+    if (fx_kernel_by_name(self, name, argc, argv, blk, 0, &out)) return out;
     fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   }
 }
@@ -3120,7 +3123,7 @@ static int fx_is_kernel(sp_RbVal v) {
    same as with no receiver. require and binding have arms of their own
    (fx_load_call, fx_binding_call). */
 static int fx_kernel_frame_call(FxFrame *f, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (argc >= 1 && !strcmp(name, "eval")) { *out = fx_eval_string(f, argc, argv); return 1; }
+  if (argc >= 1 && !strcmp(name, "eval")) { *out = fx_eval_string(f, fx_class_box(fx_builtin("Kernel")), argc, argv); return 1; }
   if (!strcmp(name, "caller") || !strcmp(name, "caller_locations") || !strcmp(name, "block_given?"))
     return fx_kernel_block(f, name, argc, argv, NULL, out);
   return fx_fiber_kernel(name, argc, argv, out);
@@ -4349,7 +4352,7 @@ static sp_RbVal fx_call_kernel(FxFrame *f, const char *name, sp_sym s, int why, 
   /* loop with no block (`loop(&nil)`): an Enumerator of self */
   if (!blk && !argc && !strcmp(name, "loop")) return fx_loop_enum(self);
   /* Kernel#eval needs the frame of the call for its locals */
-  if (argc >= 1 && !blk && !strcmp(name, "eval")) return fx_eval_string(f, argc, argv);
+  if (argc >= 1 && !blk && !strcmp(name, "eval")) return fx_eval_string(f, self, argc, argv);
   /* to_enum and enum_for of self (`return to_enum(:each) unless block_given?`) */
   if (!strcmp(name, "to_enum") || !strcmp(name, "enum_for")) return fx_to_enum_b(self, argc, argv, blk);
   /* class_eval "src" and its kin in a class body */
@@ -4384,6 +4387,49 @@ static sp_RbVal fx_call_kernel(FxFrame *f, const char *name, sp_sym s, int why, 
     fx_no_method(self, name, why);
   }
   fx_no_method_args(self, name, argc, argv, why);
+}
+
+/* The frame of the program that runs now, under the builtin methods; NULL in a fiber that has none. */
+static FxFrame *fx_frame_now(int *depth) {
+  const FxFrameStack *s = fx_fs();
+  int d = s->depth - 1;
+  while (d >= 0 && !s->tr[d].frame) d--;
+  *depth = d;
+  return d < 0 ? NULL : s->tr[d].frame;
+}
+
+/* A function of Kernel that reads the frame of its call (eval, binding, block_given?, ...), or that takes a block for
+   its own (catch, lambda, ...), in a call with no node: by send, through an alias or a super, or, where mv is set, of
+   a Method. The frame is the one that runs now. Answers 0 for another name. */
+static int fx_kernel_by_name(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, int mv,
+                             sp_RbVal *out) {
+  static const char *const names[] = { "eval", "binding", "block_given?", "iterator?", "local_variables", "__method__",
+                                       "__callee__", "__dir__", "caller", "caller_locations", "proc", "lambda", "loop",
+                                       "catch", "at_exit", "trap", NULL };
+  int i = 0, d;
+  while (names[i] && strcmp(names[i], name)) i++;
+  FxFrame *f = names[i] ? fx_frame_now(&d) : NULL;
+  if (!f) return 0;
+  if (i == 0) {
+    *out = fx_eval_string(f, self, argc, argv);
+    return 1;
+  }
+  const pm_node_t *at = f->fs->tr[d].at;
+  if (i == 1) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    if (mv) sp_raise_cls("RuntimeError", "Cannot create Binding object for non-Ruby caller");
+    *out = fx_binding_new(f, sp_re_home(), at ? fx_source_of(at)->path : "", at ? fx_line(at) : 0);
+    return 1;
+  }
+  if (argc && i < 8) fx_arity_error(argc, 0, 0, 0);
+  if (i == 7) return at && fx_load_call(at, self, 1, name, 0, NULL, out);
+  if (mv && blk && !strcmp(name, "lambda") && !blk->lambda)
+    sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+  if (!blk && !argc && !strcmp(name, "loop")) {
+    *out = fx_loop_enum(self);
+    return 1;
+  }
+  return fx_kernel_block(f, name, argc, argv, blk, out);
 }
 
 /* The arguments that a bare super passes: the current values of the parameters, in order, with *rest spread, then
@@ -4801,6 +4847,7 @@ static sp_RbVal fx_super_builtin(FxFrame *f, const pm_node_t *n, const pm_node_t
   /* a function of Kernel (warn, puts, ...): the super of a method of a
      module that Kernel or Object prepends, as prism's polyfill of warn; a
      BasicObject has no Kernel */
+  if (!fx_basic_only(f->self, name) && fx_super_has(f, name) && fx_kernel_by_name(f->self, name, argc, argv, blk, 0, &out)) return out;
   if ((!blk || fx_kernel_drops_block(name)) && !fx_basic_only(f->self, name)) {
     if (fx_kernel(name, argc, argv, &out)) return out;
     if ((!strcmp(name, "require") || !strcmp(name, "load")) &&

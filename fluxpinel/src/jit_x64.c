@@ -133,7 +133,6 @@ static void m_cmpm16i(int b, int32_t d, int v) {   /* v is below 65536 */
 }
 static void m_testm32i(int b, int32_t d, uint32_t v) { m_rm(0, 0, 0xf7, 0, b, d); m_4(v); }
 static void m_mul(int d, int s) { m_rr(0, 1, 0x0faf, d, s); }
-static void m_muli(int d, int s, int32_t v) { m_rr(0, 1, 0x69, d, s); m_4(v); }
 /* the value of r goes to the word i of the array at b */
 static void m_stx(int b, int i, int r) {
   m_1(0x48 | (r >> 3 & 1) << 2 | (i >> 3 & 1) << 1 | (b >> 3 & 1));
@@ -150,6 +149,11 @@ static void m_ldx(int r, int b, int i) {
 }
 static void m_neg(int d) { m_rr(0, 1, 0xf7, 3, d); }
 static void m_shli(int d, int n) { m_rr(0, 1, 0xc1, 4, d); m_1(n); }
+static void m_muli(int d, int s, int32_t v) {
+  if (v & (v - 1)) { m_rr(0, 1, 0x69, d, s); m_4(v); return; }
+  if (d != s) m_mov(d, s);
+  m_shli(d, __builtin_ctz((unsigned)v));
+}
 static void m_shri(int d, int n) { m_rr(0, 1, 0xc1, 5, d); m_1(n); }
 static void m_sari(int d, int n) { m_rr(0, 1, 0xc1, 7, d); m_1(n); }
 /* the quotient of M_S0 by r goes to M_S0 and the rest to M_S2, both towards 0 */

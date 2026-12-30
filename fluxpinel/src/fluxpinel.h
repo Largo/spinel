@@ -427,6 +427,7 @@ typedef struct {
                                      (FX_TR_CLASS with the name in cls, ...) */
   uint64_t call;                  /* the serial of the call of the frame that has a
                                      block literal now (FxBlock.call); 0 for none */
+  struct FxFrame *frame;          /* the frame, while it lives; NULL for a builtin method */
 } FxTrace;
 
 /* What a trace that outlives its frames keeps of a FxTrace: the place in the source and not the node, which
@@ -1668,7 +1669,7 @@ static const char *fx_eval_source_name(const FxFrame *f);   /* walk.c */
 static const char *fx_eval_source_name_top(void);
 static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_for_step(void *ctx, int argc, sp_RbVal *argv);   /* walk.c */
-static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv);   /* load.c */
+static sp_RbVal fx_eval_string(FxFrame *f, sp_RbVal self, int argc, sp_RbVal *argv);   /* load.c */
 /* refinements (walk.c) */
 static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                      sp_RbVal *out);

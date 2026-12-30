@@ -2303,6 +2303,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
               (fx_is_fx_object(recv) && !fx_is_native_obj(recv) && !fx_record_of(fx_class_of(recv)));
   int priv = fx_kernel_private(name) && (plain || fx_rs_lacks(recv, name));
   if (check && priv) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+  if ((priv || fx_is_kernel(recv)) && fx_is_a(recv, fx_builtin("Kernel")) && fx_kernel_by_name(recv, name, argc, argv, blk, 0, &out)) return out;
   /* fork { }: the self of any method of the program (an instance, a
      class, a module, a Struct) reaches it, and a send does */
   if (blk && priv && argc == 0 && !strcmp(name, "fork")) return fx_fork(blk);

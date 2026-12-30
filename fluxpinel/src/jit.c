@@ -2134,7 +2134,7 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   j_settle();
   j_epoch(s);
   const uint8_t *to = k ? jm_method(m, k, &how) : NULL;
-  if (!to) return block || hash || how.ka ? j_generic(in) : j_helper(jh_invoke, in, s, in->a, J_NO_ENV);
+  if (!to) return block || hash || how.ka ? j_generic(in) : j_helper(jh_invoke, in, s, in->a, m->kind == FX_M_BUILTIN ? 0 : J_NO_ENV);
   s->c.target = to;
   j_at(in->n);
   if (hash) {
@@ -2700,7 +2700,7 @@ static int j_generic(const FxInsn *in) {
   case BC_CALL: return j_helper(jh_call, in, NULL, in->a, 0);
   case BC_CALLB: return j_helper(jh_call_block, in, NULL, in->a, J_LOCALS);
   case BC_YIELD: return j_helper(jh_yield, in, NULL, in->a, 0);
-  case BC_SUPER: return j_helper(jh_super, in, NULL, in->a, J_NO_ENV);
+  case BC_SUPER: return j_helper(jh_super, in, NULL, in->a, 0);
   default: return j_helper(jh_eval, in, NULL, in->a, J_LOCALS);
   }
 }
@@ -3290,6 +3290,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
                    offsetof(FxTrace, scope) == offsetof(FxTrace, kind) + 3, "one store takes the four bytes");
     m_sti32(T3, OFF(FxTrace, kind), FX_TR_METHOD | (uint32_t)single << 8 | (uint32_t)FX_TR_METHOD << 24);
     m_st(T3, OFF(FxTrace, call), T2);
+    m_st(T3, OFF(FxTrace, frame), M_F);
     /* the slots: from[i] is the place of the argument that goes to the slot i, and the rest is nil or a constant */
     int8_t from[48];
     memset(from, -1, sizeof from);
@@ -3537,6 +3538,7 @@ static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc) {
     m_alui(M_OR, S0, FX_TR_BLOCK);
     m_st32(T3, OFF(FxTrace, kind), S0);
     m_st(T3, OFF(FxTrace, call), T2);
+    m_st(T3, OFF(FxTrace, frame), M_F);
     const int got = argc < want ? argc : want, first = fx_side(n)->first ? nl - 3 : 0;
     for (int i = 0; i < got; i++) {
       m_ld16(0, A, i * 16);

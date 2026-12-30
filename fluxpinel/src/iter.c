@@ -3548,6 +3548,10 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
     sp_RbVal out;
     if (fx_kernel(mn, argc, argv, &out)) return out;
   }
+  sp_RbVal by_name;
+  if (fx_kernel_private(mn) && fx_method_value_owner(mv) == fx_builtin("Kernel") &&
+      fx_kernel_by_name(mv->recv, mn, argc, argv, blk, 1, &by_name))
+    return by_name;
   /* a method of Enumerable on a receiver whose class defines each (with no Enumerable among its ancestors, or under
      Array, whose builtin reads the storage): over that each */
   if (!rk && fx_mv_each_defined(mv->recv) && fx_mv_enum_owner(fx_method_value_owner(mv))) {
