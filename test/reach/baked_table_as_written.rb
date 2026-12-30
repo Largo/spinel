@@ -34,4 +34,6 @@ M = make
 # a table of the code around it
 n = 3
 N = (0...n).map { |i| i * n }
-p A, R, B, C, D, E, G, I, J, L, M, N
+# general Arrays above all: they are built on the heap either way
+O = [[1, 2, 3], (0...400).map { |i| [i, i.even?] }]
+p A, R, B, C, D, E, G, I, J, L, M, N, O[1].size, O[1][5]

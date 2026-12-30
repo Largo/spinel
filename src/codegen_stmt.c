@@ -17246,10 +17246,10 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
   emit_trace_node(c, id, 's');
 #endif
   /* A constant whose value is a baked table (analyze_bake.c): the statement
-     in both forms, of which the C compiler keeps one (codegen_bake.c). */
+     in both forms, the table's for its first run (codegen_bake.c). */
   if (cg_bake_wraps(id)) {
     int sv_node, sv_arm, n1, a1;
-    emit_indent(b, indent); buf_puts(b, "if (SP_STATIC_TABLES) {\n");
+    emit_indent(b, indent); buf_puts(b, "if ("); cg_bake_test(id, b); buf_puts(b, ") {\n");
     cg_bake_arm(id, 1, &sv_node, &sv_arm);
     emit_stmt(c, id, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");

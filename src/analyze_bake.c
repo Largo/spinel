@@ -13,10 +13,16 @@
 
 long long g_opt_bake_bytes = 32LL << 20;
 
-/* What one run may cost the compiler: the operations of a table of a few
-   million elements, and four cells for each element the budget lets the
-   program hold (the rows a `transpose` reads, the pairs a `zip` makes). */
+/* What the pass may cost the compiler: the operations of a table of a few
+   million elements for the whole program, of which one constant may use up
+   to half of what is left (so one that takes long, and is left as written
+   after all, does not use up the later ones' share), and for each constant
+   four cells for each element the budget lets the program hold (the rows a
+   `transpose` reads, the pairs a `zip` makes). */
 #define BAKE_STEPS 200000000LL
+/* The words of a table's program (the Arrays to build on the heap) that
+   are always allowed; past them it must be smaller than the data. */
+#define BAKE_PROG_FREE 1024
 #define BAKE_DEPTH 64   /* Arrays inside Arrays, at most */
 
 static BakedTable *g_baked;
@@ -24,6 +30,7 @@ static int g_nbaked, g_cbaked;
 static int *g_baked_of;        /* by node: 1 + the index in g_baked, or 0 */
 static int g_baked_of_n;
 static long long g_baked_bytes;   /* table data decided so far */
+static long long g_bake_steps;    /* operations left for the constants to come */
 static void bake_asked_free(void);
 
 const BakedTable *an_baked_table(int node) {
@@ -294,6 +301,7 @@ static int bake_method_changed(Compiler *c, const int *par, const TbRan *x) {
      object may be, and the initialize it calls */
   if (x->meta) ch = ct_method_defined_for_class_values(nt, par, x->meth) || ct_table_each_changed(nt, par, nt->count, x->cls, "initialize");
   else ch = ct_table_each_changed(nt, par, nt->count, x->cls, x->meth);
+  ch = ch || ct_core_method_withdrawn(nt, par, x->cls, x->meth, x->meta);
   if (g_nasked == g_casked) { g_casked = g_casked * 2 + 16; g_asked = sp_xrealloc(g_asked, sizeof *g_asked * (size_t)g_casked); }
   g_asked[g_nasked].cls = x->cls; g_asked[g_nasked].meth = x->meth; g_asked[g_nasked].meta = x->meta; g_asked[g_nasked].changed = ch;
   g_nasked++;
@@ -320,13 +328,14 @@ static int bake_one(Compiler *c, const int *par, int w) {
   long long room = g_opt_bake_bytes - g_baked_bytes;
   TbLimits lim;
   memset(&lim, 0, sizeof lim);
-  lim.steps = BAKE_STEPS;
+  lim.steps = g_bake_steps / 2;
   lim.cells = 4 * (room / 8) + 4096;
   lim.lit_of = bake_lit_of;
   lim.rep_of = bake_rep_of;
   lim.ctx = c;
   TbResult r;
   int ok = tb_eval(nt, v, &lim, &r);
+  g_bake_steps -= r.steps;
   if (!ok) bake_trace(c, w, lv->name, "as written", r.why, r.why_node);
   else if (r.root.k != TB_ARR) { ok = 0; bake_trace(c, w, lv->name, "as written", "a value that is not an Array", v); }
   /* (the constant Array: the builtin class, not a constant of the program's) */
@@ -341,6 +350,7 @@ static int bake_one(Compiler *c, const int *par, int w) {
   }
   BakedTable t;
   memset(&t, 0, sizeof t);
+  long long loose = 0;   /* the Floats of general Arrays, among t.fv */
   if (ok) {
     BakeWalk bw;
     memset(&bw, 0, sizeof bw);
@@ -350,13 +360,19 @@ static int bake_one(Compiler *c, const int *par, int w) {
     bw.ref = sp_xcalloc((size_t)r.narr + 1, sizeof *bw.ref);
     ok = bw_table(&bw, st);
     if (!ok) bake_trace(c, w, lv->name, "as written", bw.why, v);
+    loose = bw.nfs;
     free(bw.state); free(bw.leaf); free(bw.ref); free(bw.fs); free(bw.fsat);
   }
   tb_result_free(&r);
   /* a table with no Integer or Float array in it has nothing to keep as
      data: its Arrays would be built on the heap either way */
   if (ok && t.nir + t.nfr == 0) { ok = 0; bake_trace(c, w, lv->name, "as written", "no Integer or Float array in it", v); }
-  long long bytes = 8 * (t.niv + t.nfv);
+  /* one of general Arrays above all is built on the heap from a list as
+     long as the code that computes it is short */
+  if (ok && t.nprog > BAKE_PROG_FREE && t.nprog > t.niv + t.nfv - loose) {
+    ok = 0; bake_trace(c, w, lv->name, "as written", "more of it in general Arrays than in Integer and Float arrays", v);
+  }
+  long long bytes = 8 * (t.niv + t.nfv + t.nprog) + 12LL * (t.niruns + t.nfruns);
   if (ok && bytes > room) { ok = 0; bake_trace(c, w, lv->name, "as written", "more table data than --bake allows", v); }
   if (ok && !decide_node(nt, w, "bake-table", lv->name)) ok = 0;
   if (!ok) { baked_table_free(&t); return 0; }
@@ -379,6 +395,7 @@ void an_bake_tables(Compiler *c, int (*skip)(int node)) {
      compiled for one anyway). */
   extern int sp_target_int_bits;
   if (sp_target_int_bits != 64) return;
+  g_bake_steps = BAKE_STEPS;
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   g_baked_of_n = nt->count;
@@ -387,7 +404,8 @@ void an_bake_tables(Compiler *c, int (*skip)(int node)) {
     if (nt_kind(nt, w) != NK_ConstantWriteNode) continue;
     if (skip && skip(w)) continue;
     if (cg_scope_unemitted(c, w)) continue;
-    /* once at most: a statement of the top level or of a class body there */
+    /* once, as a rule: a statement of the top level or of a class body there
+       (a file that raises and is required again is seen to at run time) */
     if (!nt_in_top_or_class_body(nt, par, w)) continue;
     bake_one(c, par, w);
   }

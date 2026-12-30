@@ -4348,6 +4348,7 @@ int cg_const_node_pruned(int id);
    of the written one; and the data of the tables the text makes. */
 void cg_bake_prepare(Compiler *c);
 int cg_bake_wraps(int id);
+void cg_bake_test(int id, Buf *b);
 void cg_bake_arm(int id, int arm, int *sv_node, int *sv_arm);
 void cg_bake_arm_end(int sv_node, int sv_arm);
 int cg_bake_value(int id, const char *ctype, Buf *b);

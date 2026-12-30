@@ -28,7 +28,7 @@ structs are static storage. Peak memory of that run goes from 68.5 MB to
 ## Which constants
 
 `src/analyze_bake.c` (`an_bake_tables`) looks at every constant write that
-runs at most once: one at the top level or directly in a class or module
+runs once as a rule: one at the top level or directly in a class or module
 body. The constant's slot must be an Integer array, a Float array, an array of
 such rows, or a general Array, and the evaluator (below) must be able to
 follow the whole expression. A table is left as written when
@@ -40,13 +40,19 @@ follow the whole expression. A table is left as written when
   the C library's arithmetic (`Math.sqrt`, `**` on Floats): the code as
   written raises, or rounds, where and how it always did;
 - the program defines a core method the value was computed with
-  (`Array#reverse`, `Integer#abs`, `Range#map`, ...);
+  (`Array#reverse`, `Integer#abs`, `Range#map`, ...), undefines it or makes it
+  private, under the name the expression calls it by or under its first name
+  (`size` for `length`);
 - a Float in it is not finite;
 - it holds no Integer or Float array at all (a general Array of numbers and
-  `nil` is built on the heap either way);
+  `nil` is built on the heap either way), or more of it is in general Arrays
+  than in Integer and Float arrays (a table of `[i, i * 0.5]` rows);
 - the form of one of its Arrays in the program is not known (next section);
-- its elements take more than `--bake=N` bytes together with the tables
-  before it (default 32M; `--bake=0` turns the pass off);
+- its data takes more than `--bake=N` bytes together with the tables before
+  it (default 32M; `--bake=0` turns the pass off);
+- computing it takes more than half of the work left for the program's tables
+  (200 million operations for all of them, about 1.5 s), or more memory than
+  the size limit allows a table (each Array counts, not its elements alone);
 - the unit is an extension unit (`--ext-init`), or the target's Integer is
   not 64 bits.
 
@@ -68,8 +74,10 @@ conditional operator. Integer arithmetic is checked: an overflow stops the
 evaluation, whatever `--int-overflow` mode the program has, since the three
 modes differ exactly there.
 
-It is bounded by a step budget and by a cell budget derived from `--bake`.
-It records every core method it ran in place of the program (`TbRan`), and the
+It is bounded by a step budget and by a cell budget derived from `--bake`. A
+method that walks a whole Array (`sum`, `sort`, `flatten`) counts as that
+many steps, and an Array as ten cells and its elements: the Arrays of a run
+are kept to its end. It records every core method it ran in place of the program (`TbRan`), and the
 pass asks for each whether the program defines it.
 
 ## An Array has the form the program gives it
@@ -96,18 +104,23 @@ A table with an Array of unknown form is left as written.
 
 ## What is emitted
 
-A baked constant write is printed in both forms, and the C compiler keeps
-one:
+A baked constant write is printed in both forms:
 
 ```c
-if (SP_STATIC_TABLES) {
-  cst_K = (sp_PolyArray *)SP_STATIC_TAB_MAKE(sp_static_tab_a0, sp_static_tab_i0.v, sp_static_tab_r0, 1,
-                                             NULL, NULL, NULL, 0, sp_static_tab_p0, 2, 0);
+if (SP_STATIC_TAB_ONCE(sp_static_tab_d0)) {
+  cst_K = (sp_PolyArray *)SP_STATIC_TAB_MAKE(sp_static_tab_a0, sp_static_tab_i0.v, sp_static_tab_r0.v, 1,
+                                             NULL, NULL, NULL, 0, sp_static_tab_p0.v, 2, 0);
 }
 else {
   /* the statement as written */
 }
 ```
+
+`SP_STATIC_TAB_ONCE` answers 1 the first time and 0 after. A required file
+whose top level raises is run again by the next `require`, and a table has one
+set of records, which the first run's Arrays go on using: the second run
+takes the code as written. Where `SP_STATIC_TABLES` is 0 the test is the
+constant 0, and the C compiler drops the table's form.
 
 `SP_STATIC_TABLES` (`lib/sp_array.h`) is 1 for a 64-bit little-endian target
 with a double Float that is not a WebAssembly module, and 0 otherwise or
@@ -120,14 +133,16 @@ The data of table `k` is file-scope objects inside `#if SP_STATIC_TABLES`
 
 | Object | What it is |
 |---|---|
+| `sp_static_tab_d<k>` | the flag that the table was made |
 | `sp_static_tab_i<k>` | the elements of all its Integer arrays, in a row |
 | `sp_static_tab_a<k>` | one record per Integer array: a GC header and the array struct. Starts zeroed |
 | `sp_static_tab_r<k>` | runs of `(count, length, frozen)`: that many records in a row of that length |
 | `sp_static_tab_f<k>`, `_b<k>`, `_q<k>` | the same three for Float arrays; `_f` also holds the Floats of general Arrays |
 | `sp_static_tab_p<k>` | the Arrays to build on the heap, each after the ones it holds (the words are `SP_STATIC_TAB_*` in `lib/sp_array.c`) |
 
-The elements are a string of 32-bit characters, two to an element, low half
-first, in a union with the array the program reads:
+The lists (`i`, `r`, `f`, `q`, `p`) are strings of 32-bit characters, two to a
+64-bit number, low half first, each in a union with the array the program
+reads:
 
 ```c
 union sp_static_tab_wi0 { uint_least32_t w[18]; sp_int v[9]; };
@@ -162,15 +177,20 @@ all inside the typed array runtime:
 - **Its first buffer is not the allocator's.** `sp_static_tarr_buf` copies
   the elements out on the first regrow in place of `realloc`. The record's
   header says which buffer it has: no finalizer while it is the program's
-  data, the array's finalizer (never called, a static object is not swept)
-  once it is a heap buffer. `rotate!` does not free it either.
+  data, the array's finalizer once it is a heap buffer. `rotate!` does not
+  free it either.
 - **Its header's size stays 0**, as every static object's does, and the
   bytes of a regrown buffer or a nil bitmap are not counted to it.
-- **Forwarding needs a root.** A typed array that takes a value of another
-  kind through a box is forwarded to a general Array, which the forwarding
-  table's scan marks from the array's header. The collector returns at a
-  static object's guard byte, so the general Arrays of baked arrays are kept
-  on a list that `sp_gc_mark_static_fwd_hook` marks in every collection.
+- **What it owns on the heap needs a stand-in for the sweep.** That is a
+  buffer it has grown into, a nil bitmap, and the general Array it forwards
+  to once a value of another kind is stored through a box. The collector
+  neither sweeps a static object nor scans one, so an array that comes to own
+  something goes on a list in `lib/sp_array.c`, and the collector reports to
+  it (`sp_gc_static_ops`, `lib/sp_gc.h`): the mark names each static object
+  it meets, an array on the list is scanned then, and after a full mark the
+  arrays it did not meet give back what they own. Without that, a table used
+  as a list of work, its rows filled and dropped one after another, would
+  keep every row's buffer to the end of the program.
 
 A table that is never touched again still costs its records (64 bytes an
 array) and one box per array in the heap Arrays that hold them.

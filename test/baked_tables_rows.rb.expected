@@ -29,3 +29,11 @@ false
 500
 1
 -1
+[4, 4]
+3.5
+can't modify frozen Array: [[1, 1], [2, 2]]
+[1, 1]
+2
+2
+4
+can't modify frozen Array: [[0.5, 1.5], [10.0, 20.0]]

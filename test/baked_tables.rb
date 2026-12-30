@@ -188,3 +188,9 @@ end
 p Palette::RAMP, Palette.at(5), Palette::PAIRS
 Palette::RAMP[5] = -1
 p Palette.at(5)
+
+# nothing of a table's size: an empty Array many times over, and Arrays an
+# expression makes and drops
+NONE = [[1, 2], [] * 1_000_000_000_000]
+DROPPED = (0...4).map { |i| 200.times { [] }; i }
+p NONE, DROPPED

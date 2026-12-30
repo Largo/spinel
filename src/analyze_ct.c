@@ -861,6 +861,65 @@ int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, con
   return ct_core_method_changed(nt, parent, count, &ran, 1);
 }
 
+/* May argument `node` of a call that takes names be `meth`: a literal of the
+   name, or anything the scan can't read (a splat, a variable). A def stands
+   for its own name (`private def m`), which the scan of defs has seen. */
+static int ct_arg_may_name(const NodeTable *nt, int node, const char *meth) {
+  const char *lit = an_literal_name(nt, node);
+  if (lit) return ct_eq(lit, meth);
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) return 0;
+  if (k == NK_ArrayNode || k == NK_SplatNode) {
+    int n = 1, one = k == NK_SplatNode ? nt_ref(nt, node, "expression") : -1;
+    const int *el = k == NK_ArrayNode ? nt_arr(nt, node, "elements", &n) : &one;
+    for (int i = 0; i < n; i++) if (el[i] < 0 || ct_arg_may_name(nt, el[i], meth)) return 1;
+    return 0;
+  }
+  return 1;
+}
+
+/* Does the program take core method cls#meth (with `meta`, cls.meth) away
+   from a caller outside the class: an undef of it, or `private` or
+   `protected` with its name, in a body the lookup reaches or on a constant
+   that names one of its classes? The call raises then. (A definition of the
+   method is ct_table_each_changed's question.) */
+int ct_core_method_withdrawn(const NodeTable *nt, const int *parent, const char *cls, const char *meth, int meta) {
+  const char *reach = core_class_ancestors(meta ? "Class" : cls);
+  if (!reach) return 1;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int un = 0, from = 0, r = -1, on_meta = 0;
+    const int *names;
+    if (k == NK_UndefNode) names = nt_arr(nt, id, "names", &un);
+    else if (k == NK_CallNode) {
+      const char *sent = call_sent_name(nt, id, &from);
+      if (!sent) continue;
+      on_meta = sp_streq(sent, "private_class_method");
+      if (!on_meta && !sp_streq(sent, "private") && !sp_streq(sent, "protected") && !sp_streq(sent, "undef_method") &&
+          !sp_streq(sent, "remove_method")) continue;
+      names = call_args(nt, id, &un);
+      r = nt_ref(nt, id, "receiver");
+      if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) r = -1;
+    }
+    else continue;
+    int hit = 0;
+    for (int i = from; i < un && !hit; i++) hit = ct_arg_may_name(nt, names[i], meth);
+    if (!hit) continue;
+    int o = ct_owner(nt, parent, id);
+    /* what the class object answers changes in its singleton class (`class
+       << self` in its body, `class << C`), and by private_class_method */
+    if (o >= 0 && nt_kind(nt, o) == NK_SingletonClassNode && r < 0) {
+      on_meta = 1;
+      if (nt_kind(nt, nt_ref(nt, o, "expression")) == NK_SelfNode) o = ct_owner(nt, parent, o);
+    }
+    if (ct_singleton_recv(nt, r)) { on_meta = 1; r = nt_ref(nt, r, "receiver"); }
+    const char *who = on_meta ? core_class_ancestors(cls) : reach;
+    if (on_meta && !meta) continue;
+    if (r >= 0 ? !nt_is_const_ref_kind(nt_kind(nt, r)) || ct_names_one(nt, r, who) : ct_owned_by(nt, o, who)) return 1;
+  }
+  return 0;
+}
+
 /* ct_table_each_changed of the whole table, asked again as a step splices
    code in: the answer is kept, and the nodes appended since it was taken are
    looked at alone. Only one that may change a method (a def or alias of the

@@ -1,0 +1,8 @@
+compact: NoMethodError
+rotate: NoMethodError
+succ: NoMethodError
+[[8, 7]]
+abs: NoMethodError
+take: NoMethodError
+transpose: NoMethodError
+new: NoMethodError

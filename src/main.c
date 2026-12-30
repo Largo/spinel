@@ -2789,8 +2789,9 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      marker and the two-variant build in the Makefile. */
   int uses_threads = strstr(csrc, "/* SPINEL_USES_THREADS */") != NULL;
   unit_has_ffi_code = strstr(csrc, "/* SPINEL_FFI_CODE */") != NULL;
-  { const char *bk = strstr(csrc, "/* SPINEL_BAKED_BYTES: ");
-    unit_baked_bytes = bk ? atol(bk + 23) : 0; }
+  { static const char tag[] = "\n/* SPINEL_BAKED_BYTES: ";
+    const char *bk = strstr(csrc, tag);
+    unit_baked_bytes = bk ? atol(bk + sizeof tag - 1) : 0; }
   /* A frame past the fiber stack crashes on the guard page rather than
      overflowing detectably, and always_inline bypasses the C compiler's own
      large-frame brake -- ask for the warning back (#3913). */

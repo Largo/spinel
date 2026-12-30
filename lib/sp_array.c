@@ -2151,6 +2151,8 @@ sp_PtrArray *sp_PtrArray_slice_bang(sp_PtrArray *a, sp_int from, sp_int n) {SP_G
 
 /* ---- nil-bitmap and typed-array GC/cold helpers (declared in sp_array.h) ---- */
 
+static void sp_static_owns(void *p);   /* below: a baked array owns heap memory from now on */
+
 SP_NOINLINE SP_COLD uint64_t *sp_nilbits_new(void *owner, sp_int cap) {
   size_t nb = sp_nilbits_words(cap) * sizeof(uint64_t);
   /* the word in front is the owner's (SP_NIL_LO of an array: none yet) */
@@ -2158,7 +2160,8 @@ SP_NOINLINE SP_COLD uint64_t *sp_nilbits_new(void *owner, sp_int cap) {
   if (!b) sp_oom_die();
   *(uint32_t *)b = UINT32_MAX; b++;
   /* (a baked array's header counts nothing, here and below: sp_array.h) */
-  if (!sp_tarr_static(owner)) { sp_gc_hdr *h = (sp_gc_hdr *)((char *)owner - sizeof(sp_gc_hdr)); h->size += nb; sp_gc_bytes_add(nb); }
+  if (SP_UNLIKELY(sp_tarr_static(owner))) sp_static_owns(owner);
+  else { sp_gc_hdr *h = (sp_gc_hdr *)((char *)owner - sizeof(sp_gc_hdr)); h->size += nb; sp_gc_bytes_add(nb); }
   return b;
 }
 
@@ -2251,14 +2254,20 @@ void sp_IntArray_fin(void *p) {
 /* The element buffer of a baked array (sp_array.h) resized from oc to nc
    elements. Its first buffer is the program's data: the elements are copied
    out of it, it is left where it is, and the header names from then on the
-   finalizer that would free the new one (`fin`; no sweep ever calls it), which
-   is how the next resize knows the buffer is the allocator's. */
+   finalizer that frees the new one (`fin`: sp_static_sweep calls it, once
+   the program has dropped the array), which is how the next resize knows
+   the buffer is the allocator's. */
 static SP_NOINLINE SP_COLD void *sp_static_tarr_buf(sp_gc_hdr *h, void *buf, sp_int oc, sp_int nc, size_t esz, void (*fin)(void *)) {
-  if (h->finalize) return sp_tarr_buf_realloc(buf, oc, nc, esz);
+  if (h->finalize) {
+    if (nc > oc) sp_gc_static_grew(esz * (size_t)(nc - oc));
+    return sp_tarr_buf_realloc(buf, oc, nc, esz);
+  }
+  sp_gc_static_grew(esz * (size_t)nc);
   void *nd = sp_tarr_buf_alloc(nc, esz);
   if (!nd) sp_oom_die();
   memcpy(nd, buf, esz * (size_t)(oc < nc ? oc : nc));
   h->finalize = fin;
+  sp_static_owns(h + 1);
   return nd;
 }
 
@@ -2557,26 +2566,125 @@ SP_NOINLINE sp_RbVal sp_arr_res_slow(sp_RbVal v) {
   }
   return v;
 }
-/* The general Arrays that baked typed arrays (sp_array.h) forward to. The
-   mark of a forwarding array is its scanner, and no scan reaches a static
-   object, so these are marked as roots (sp_gc_mark_static_fwd_hook), each
-   for as long as the program runs: its baked array is never freed. Called
-   with SP_FWD_LOCK held. */
-static void **sp_static_fwd; static size_t sp_static_fwd_n, sp_static_fwd_cap;
-static void sp_static_fwd_mark(void) {
+/* The baked arrays (sp_array.h) that own heap memory: a buffer they have
+   grown into, a nil bitmap, the general Array they forward to. No sweep
+   visits a static object, so the collector tells this list which of them a
+   full mark reached (sp_gc_static_ops, sp_gc.h), and what the others own is
+   freed here. A baked array that owns nothing is not on it: the program's
+   data stays whether it is used or not.
+   Of the header: `old` says the array is on the list, `marked` (0 or 1)
+   that the mark under way reached it. Both words the list needs, the
+   records of the tables (sorted by address) among them, change under
+   SP_FWD_LOCK alone; the collector reads them with the program stopped. */
+typedef struct { char *lo, *hi; size_t size; int flt; } sp_static_recs;
+static sp_static_recs *sp_static_tabs; static size_t sp_static_ntabs, sp_static_ctabs;
+static void **sp_static_own; static size_t sp_static_nown, sp_static_cown;
+static int sp_static_all = 1;
+static void sp_static_register(void *recs, size_t size, sp_int n, int flt) {
+  if (n <= 0) return;
   SP_FWD_LOCK();
-  for (size_t i = 0; i < sp_static_fwd_n; i++) sp_gc_mark(sp_static_fwd[i]);
+  if (sp_static_ntabs == sp_static_ctabs) {
+    size_t nc = sp_static_ctabs ? sp_static_ctabs * 2 : 8;
+    sp_static_recs *nl = (sp_static_recs *)realloc(sp_static_tabs, nc * sizeof *nl);
+    if (!nl) sp_oom_die();
+    sp_static_tabs = nl; sp_static_ctabs = nc;
+  }
+  size_t i = sp_static_ntabs;
+  while (i > 0 && sp_static_tabs[i - 1].lo > (char *)recs) { sp_static_tabs[i] = sp_static_tabs[i - 1]; i--; }
+  sp_static_tabs[i].lo = (char *)recs; sp_static_tabs[i].hi = (char *)recs + size * (size_t)n;
+  sp_static_tabs[i].size = size; sp_static_tabs[i].flt = flt;
+  sp_static_ntabs++;
   SP_FWD_UNLOCK();
 }
-static void sp_static_fwd_keep(void *pa) {
-  if (sp_static_fwd_n == sp_static_fwd_cap) {
-    size_t nc = sp_static_fwd_cap ? sp_static_fwd_cap * 2 : 8;
-    void **nl = (void **)realloc(sp_static_fwd, nc * sizeof *nl);
-    if (!nl) sp_oom_die();
-    sp_static_fwd = nl; sp_static_fwd_cap = nc;
+/* the records static object p is one of, or NULL: a String literal, the main Fiber */
+static const sp_static_recs *sp_static_recs_of(const void *p) {
+  size_t lo = 0, hi = sp_static_ntabs;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if ((const char *)p < sp_static_tabs[mid].lo) hi = mid;
+    else if ((const char *)p >= sp_static_tabs[mid].hi) lo = mid + 1;
+    else return &sp_static_tabs[mid];
   }
-  sp_static_fwd[sp_static_fwd_n++] = pa;
-  SP_ATOMIC_STORE(&sp_gc_mark_static_fwd_hook, sp_static_fwd_mark, __ATOMIC_RELEASE);
+  return NULL;
+}
+#define SP_STATIC_HDR(p) ((sp_gc_hdr *)((char *)(p) - sizeof(sp_gc_hdr)))
+static size_t sp_static_owned(const void *p, const sp_static_recs *r) {
+  sp_int cap = r->flt ? SP_TCAP((const sp_FloatArray *)p) : SP_TCAP((const sp_IntArray *)p);
+  return SP_STATIC_HDR(p)->finalize ? (size_t)cap * (r->flt ? sizeof(sp_float) : sizeof(sp_int)) : 0;
+}
+static void sp_static_begin(int all, int full) {
+  sp_static_all = all;
+  for (size_t i = 0; i < sp_static_nown; i++) {
+    void *p = sp_static_own[i];
+    sp_gc_hdr *h = SP_STATIC_HDR(p);
+    h->marked = all != 0;
+    if (!all) continue;
+    if (h->scan) h->scan(p);   /* sp_typed_fwd_scan: the general Array */
+    if (full) sp_gc_static_reached(sp_static_owned(p, sp_static_recs_of(p)));
+  }
+}
+static void sp_static_reach(void *p) {
+  if (sp_static_all) return;
+  const sp_static_recs *r = sp_static_recs_of(p);
+  if (!r) return;
+  sp_gc_hdr *h = SP_STATIC_HDR(p);
+  if (!h->old) return;
+#ifdef SP_THREADS
+  /* (several threads mark at once: one of them counts and scans it) */
+  unsigned *w = sp_gc_hdr_flags(h);
+  if (SP_ATOMIC_LOAD(w, __ATOMIC_RELAXED) & SP_GC_FL_MARK_MASK) return;
+  if (SP_ATOMIC_FETCH_OR(w, 1u, __ATOMIC_RELAXED) & SP_GC_FL_MARK_MASK) return;
+#else
+  if (h->marked) return;
+  h->marked = 1;
+#endif
+  sp_gc_static_reached(sp_static_owned(p, r));
+  if (h->scan) h->scan(p);
+}
+static int sp_static_live(const void *p) {
+  if (sp_static_all || !sp_static_recs_of(p)) return 1;
+  const sp_gc_hdr *h = SP_STATIC_HDR(p);
+  return !h->old || h->marked;
+}
+static void sp_static_sweep(void) {
+  if (sp_static_all) return;
+  size_t keep = 0;
+  for (size_t i = 0; i < sp_static_nown; i++) {
+    void *p = sp_static_own[i];
+    sp_gc_hdr *h = SP_STATIC_HDR(p);
+    if (h->marked) { sp_static_own[keep++] = p; continue; }
+    if (sp_static_recs_of(p)->flt) {
+      sp_FloatArray *a = (sp_FloatArray *)p;
+      if (!h->finalize) { a->data = NULL; a->head = 0; SP_TCAP_SET(a, 0); }
+      sp_FloatArray_fin(a);
+      a->data = NULL; a->head = 0; a->len = 0; a->nilbits = NULL; SP_TCAP_SET(a, 0);
+    }
+    else {
+      sp_IntArray *a = (sp_IntArray *)p;
+      if (!h->finalize) { a->data = NULL; SP_TCAP_SET(a, 0); }
+      sp_IntArray_fin(a);
+      a->data = NULL; a->start = 0; a->len = 0; a->nilbits = NULL; SP_TCAP_SET(a, 0);
+    }
+    h->finalize = NULL; h->scan = NULL; h->old = 0;
+  }
+  sp_static_nown = keep;
+}
+static const sp_gc_static_ops sp_static_gc_ops = { sp_static_begin, sp_static_reach, sp_static_live, sp_static_sweep };
+/* baked array p owns heap memory from now on */
+static void sp_static_owns(void *p) {
+  sp_gc_hdr *h = SP_STATIC_HDR(p);
+  if (h->old) return;
+  SP_FWD_LOCK();
+  if (sp_static_nown == sp_static_cown) {
+    size_t nc = sp_static_cown ? sp_static_cown * 2 : 8;
+    void **nl = (void **)realloc(sp_static_own, nc * sizeof *nl);
+    if (!nl) sp_oom_die();
+    sp_static_own = nl; sp_static_cown = nc;
+  }
+  sp_static_own[sp_static_nown++] = p;
+  h->old = 1;
+  SP_ATOMIC_STORE(&sp_gc_static, &sp_static_gc_ops, __ATOMIC_RELEASE);
+  SP_FWD_UNLOCK();
 }
 /* The typed array p forwards to pa from now on: the entry goes in before
    the scanner that looks it up, and the scanner before the caller's write
@@ -2604,9 +2712,9 @@ void sp_typed_fwd_put(void *p, void *pa) {
   while (sp_fwd_tab[i].key && sp_fwd_tab[i].key != p) i = (i + 1) & (sp_fwd_cap - 1);
   if (!sp_fwd_tab[i].key) sp_fwd_used++;
   sp_fwd_tab[i].key = p; sp_fwd_tab[i].val = pa; sp_fwd_tab[i].scan = h->scan;
-  if (SP_UNLIKELY(sp_tarr_static(p))) sp_static_fwd_keep(pa);
   SP_FWD_UNLOCK();
   h->scan = sp_typed_fwd_scan;
+  if (SP_UNLIKELY(sp_tarr_static(p))) sp_static_owns(p);
 }
 /* (from the typed array's finalizer) */
 static void sp_typed_fwd_drop(void *p) {
@@ -2708,9 +2816,16 @@ SP_NOINLINE void sp_StrArray_push_grow(sp_StrArray *a) {
 enum { SP_STATIC_TAB_INT, SP_STATIC_TAB_INTS, SP_STATIC_TAB_FLT, SP_STATIC_TAB_NIL, SP_STATIC_TAB_TRUE,
        SP_STATIC_TAB_FALSE, SP_STATIC_TAB_INT_ARRS, SP_STATIC_TAB_FLT_ARRS, SP_STATIC_TAB_ARR };
 
+static sp_int sp_static_count(const int32_t *runs, sp_int n) {
+  sp_int c = 0;
+  for (sp_int k = 0; k < n; k++) c += runs[3 * k];
+  return c;
+}
 void *sp_static_tab_make(sp_static_ints *ir, sp_int *iv, const int32_t *iruns, sp_int niruns,
                          sp_static_floats *fr, sp_float *fv, const int32_t *fruns, sp_int nfruns,
                          const sp_int *prog, int root_kind, sp_int root) {
+  sp_static_register(ir, sizeof *ir, sp_static_count(iruns, niruns), 0);
+  sp_static_register(fr, sizeof *fr, sp_static_count(fruns, nfruns), 1);
   /* The records first: the guard byte is in place before any pointer to
      a record is stored where a collection could find it. */
   { sp_static_ints *r = ir; sp_int *d = iv;
@@ -2748,7 +2863,12 @@ void *sp_static_tab_make(sp_static_ints *ir, sp_int *iv, const int32_t *iruns, s
     sp_int kind = *p & 255, fz = *p >> 8, len = p[1];
     p += 2;
     pa = NULL; ra = NULL;
-    if (kind == 0) pa = sp_PolyArray_new_cap(len); else ra = sp_PtrArray_new_cap(len);
+    if (kind == 0) pa = sp_PolyArray_new_cap(len);
+    else {
+      /* (what its rows are, as a freeze or a box of the array would note) */
+      ra = sp_PtrArray_new_cap(len);
+      ra->elem_kind = kind == 1 ? SP_PTR_ELEM_INT_ROWS : SP_PTR_ELEM_FLT_ROWS; ra->elem_cls = -1;
+    }
     for (sp_int n = 0; n < len; ) {
       switch (*p++) {
       case SP_STATIC_TAB_INT: sp_PolyArray_push(pa, sp_box_int(*p++)); n++; break;

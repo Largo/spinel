@@ -60,6 +60,8 @@ typedef enum {
   I_MAP, I_EACH, I_FLAT_MAP, I_SELECT, I_REJECT, I_EACH_WITH_INDEX, I_MAP_WITH_INDEX,
   I_INJECT, I_SUM, I_TIMES, I_TIMES_MAP, I_UPTO, I_DOWNTO, I__N
 } TbIter;
+static const char *const tb_iter_name[I__N] = { "map", "each", "flat_map", "select", "reject", "each_with_index",
+                                                "map", "inject", "sum", "times", "times", "upto", "downto" };
 
 typedef struct {
   unsigned char op, sub, flag;
@@ -86,6 +88,10 @@ typedef struct {
   int *stk; int nstk, cstk;         /* the kids of the lists being lowered */
   TbVal *val;                       /* a value per slot */
   TbRan seen[64];                   /* methods lately recorded as run (tb_ran) */
+  /* the methods the expression calls by their second name (`length`, which
+     this file runs as `size`): a program that changes that one alone changes
+     what the expression does */
+  struct { const char *name, *said; } *alt; int nalt, calt;
   jmp_buf stop;
 } TbRun;
 
@@ -109,6 +115,15 @@ static int tb_op(TbRun *e, int kind, int node) {
 /* ---- lowering ---- */
 
 static int tb_lower(TbRun *e, int node);
+
+/* the expression calls method `name` as `said` */
+static void tb_said(TbRun *e, const char *name, const char *said) {
+  if (sp_streq(name, said)) return;
+  for (int i = 0; i < e->nalt; i++) if (sp_streq(e->alt[i].name, name) && sp_streq(e->alt[i].said, said)) return;
+  TB_GROW(e->alt, e->nalt, e->calt, 1);
+  e->alt[e->nalt].name = name; e->alt[e->nalt].said = said;
+  e->nalt++;
+}
 
 /* the slot of local `name` that scope `decl` declares, made on first use;
    -1 where the scope is none of the expression's own blocks (a local of
@@ -241,6 +256,7 @@ static int tb_lower_plain_call(TbRun *e, int call, const char *nm, int recv, con
     if (argc != 0 || !(sp_streq(nm, "to_a") || sp_streq(nm, "entries"))) tb_fail(e, "a Range method that is not followed", call);
     int lo = nt_ref(nt, inner, "left"), hi = nt_ref(nt, inner, "right");
     if (lo < 0 || hi < 0) tb_fail(e, "a Range without an end", inner);
+    tb_said(e, "to_a", nm);
     int o = tb_op(e, O_RANGE_A, call);
     int a = tb_lower(e, lo), b = tb_lower(e, hi);
     e->op[o].a = a; e->op[o].b = b; e->op[o].sub = nt_range_excl(nt, inner);
@@ -250,6 +266,7 @@ static int tb_lower_plain_call(TbRun *e, int call, const char *nm, int recv, con
     if (sp_streq(nm, "!")) { int o = tb_op(e, O_NOT, call); int a = tb_lower(e, recv); e->op[o].a = a; return o; }
     int u = tb_find_un(nm);
     if (u < 0) tb_fail(e, "a method that is not followed", call);
+    tb_said(e, tb_un_name[u].name, nm);
     int o = tb_op(e, O_UN, call);
     int a = tb_lower(e, recv);
     e->op[o].a = a; e->op[o].sub = (unsigned char)u;
@@ -299,6 +316,7 @@ static int tb_lower_block_call(TbRun *e, int call, const char *nm, int recv, con
                       (sp_streq(rn, "each_with_index") && (sp_streq(nm, "map") || sp_streq(nm, "collect"))));
     int tm = rn && sp_streq(rn, "times") && (sp_streq(nm, "map") || sp_streq(nm, "collect"));
     if (pair || tm) {
+      tb_said(e, "map", sp_streq(rn, "collect") || sp_streq(nm, "collect") ? "collect" : "map");
       it = pair ? I_MAP_WITH_INDEX : I_TIMES_MAP;
       recv = nt_ref(nt, recv, "receiver");
     }
@@ -316,6 +334,7 @@ static int tb_lower_block_call(TbRun *e, int call, const char *nm, int recv, con
     else if (sp_streq(nm, "upto")) { it = I_UPTO; need_arg = 1; }
     else if (sp_streq(nm, "downto")) { it = I_DOWNTO; need_arg = 1; }
     else tb_fail(e, "a method with a block that is not followed", call);
+    tb_said(e, tb_iter_name[it], nm);
     if (argc != need_arg && !(it == I_INJECT && argc <= 1)) tb_fail(e, "arguments the method with a block is not followed with", call);
   }
   int o = tb_op(e, O_ITER, call);
@@ -501,18 +520,32 @@ static void tb_ran(TbRun *e, const char *cls, const char *meth, int meta) {
   TB_GROW(r->ran, r->nran, r->cran, 1);
   r->ran[r->nran].cls = cls; r->ran[r->nran].meth = meth; r->ran[r->nran].meta = meta;
   r->nran++;
+  for (int i = 0; i < e->nalt; i++) if (sp_streq(e->alt[i].name, meth)) tb_ran(e, cls, e->alt[i].said, meta);
 }
 
+/* `n` operations' worth of work */
+static inline void tb_work(TbRun *e, long long n, int node) {
+  e->r->steps += n;
+  if (e->r->steps > e->lim.steps) tb_fail(e, "more work than the limit", node);
+}
+
+/* `n` more elements allocated (and, each written once at least, that much
+   work) */
 static void tb_cells(TbRun *e, long long n, int node) {
   e->r->cells += n;
   if (e->r->cells > e->lim.cells) tb_fail(e, "more elements than the limit", node);
+  tb_work(e, n, node);
 }
+
+/* What an Array costs besides its elements, in elements: its record and
+   what the allocator adds. All of a run's Arrays are kept to its end. */
+#define TB_ARR_CELLS 10
 
 /* a new Array with room for `cap` elements, all Integers so far */
 static int tb_arr_new(TbRun *e, int cap, int node) {
   TbResult *r = e->r;
   if (cap < 0) tb_fail(e, "an Array of negative size", node);
-  tb_cells(e, cap, node);
+  tb_cells(e, (long long)cap + TB_ARR_CELLS, node);
   TB_GROW(r->arr, r->narr, r->carr, 1);
   TbArr *a = &r->arr[r->narr];
   memset(a, 0, sizeof *a);
@@ -702,7 +735,8 @@ static TbVal tb_bin(TbRun *e, int sub, TbVal x, TbVal y, int node) {
       long long times = tb_need_int(e, y, node);
       int la = e->r->arr[x.u.a].len;
       if (times < 0) tb_fail(e, "an Array times a negative count", node);
-      if (la && times > INT32_MAX / la) tb_fail(e, "more elements than the limit", node);
+      if (la == 0) times = 0;
+      else if (times > INT32_MAX / la) tb_fail(e, "more elements than the limit", node);
       int n = tb_arr_new(e, (int)(la * times), node);
       for (long long t = 0; t < times; t++)
         for (int i = 0; i < la; i++) tb_arr_push(e, n, tb_arr_at(&e->r->arr[x.u.a], i), node);
@@ -746,6 +780,7 @@ static int tb_sort_cmp(const void *pa, const void *pb) {
 
 static void tb_flatten_into(TbRun *e, int dst, int src, int depth, int node) {
   if (depth > 64) tb_fail(e, "an Array nested too deep to flatten", node);
+  tb_work(e, (long long)e->r->arr[src].len + 1, node);
   for (int i = 0; i < e->r->arr[src].len; i++) {
     TbVal v = tb_arr_at(&e->r->arr[src], i);
     if (v.k == TB_ARR) tb_flatten_into(e, dst, v.u.a, depth + 1, node);
@@ -807,6 +842,7 @@ static TbVal tb_un(TbRun *e, int sub, TbVal x, int node) {
          equal ones cannot be told apart, but for the two zeros) */
       TbArr *s = &e->r->arr[n];
       tb_arr_box(s);
+      tb_work(e, (long long)len * 32, node);
       for (int i = 0; i < len; i++)
         if (s->v[i].k == TB_FLT && s->v[i].u.f == 0) tb_fail(e, "a sort of Floats with a zero", node);
       tb_sort_run = e; tb_sort_node = node;
@@ -825,6 +861,7 @@ static TbVal tb_un(TbRun *e, int sub, TbVal x, int node) {
   case U_TRANSPOSE: {
     /* every row an Array of the first row's length, else Ruby raises */
     if (len == 0) return tb_aval(tb_arr_new(e, 0, node));
+    tb_work(e, len, node);
     int w = -1;
     for (int i = 0; i < len; i++) {
       TbVal row = tb_arr_at(&e->r->arr[ai], i);
@@ -857,6 +894,7 @@ static TbVal tb_un(TbRun *e, int sub, TbVal x, int node) {
   case U_SUM: {
     /* of Integers (a sum with a Float in it is rounded another way) */
     long long s = 0;
+    tb_work(e, len, node);
     tb_ran(e, "Integer", "+", 0);
     for (int i = 0; i < len; i++) {
       TbVal v = tb_arr_at(&e->r->arr[ai], i);
@@ -867,6 +905,7 @@ static TbVal tb_un(TbRun *e, int sub, TbVal x, int node) {
   }
   case U_MIN: case U_MAX: {
     if (len == 0) return tb_nil();
+    tb_work(e, len, node);
     tb_ran(e, tb_cls(tb_arr_at(&e->r->arr[ai], 0)), "<=>", 0);
     TbVal best = tb_arr_at(&e->r->arr[ai], 0);
     if (best.k == TB_FLT && best.u.f == 0 && len > 1) tb_fail(e, "a min or max of Floats with a zero", node);
@@ -950,9 +989,7 @@ static TbVal tb_yield(TbRun *e, int bi, TbVal v0, TbVal v1, int nv, int node) {
   return b->body >= 0 ? tb_run(e, b->body) : tb_nil();
 }
 
-static void tb_step(TbRun *e, int node) {
-  if (++e->r->steps > e->lim.steps) tb_fail(e, "more work than the limit", node);
-}
+static inline void tb_step(TbRun *e, int node) { tb_work(e, 1, node); }
 
 /* note the core methods a method with a block takes on its receiver:
    the one named, and those it runs. A Range has `each` alone of its own:
@@ -960,9 +997,7 @@ static void tb_step(TbRun *e, int node) {
    `x.each_with_index.map` go through an Enumerator (the source's spelling
    is not kept, so both are noted). */
 static void tb_iter_ran(TbRun *e, int it, const char *cls) {
-  static const char *const names[I__N] = { "map", "each", "flat_map", "select", "reject", "each_with_index",
-                                           "map", "inject", "sum", "times", "times", "upto", "downto" };
-  tb_ran(e, cls, names[it], 0);
+  tb_ran(e, cls, tb_iter_name[it], 0);
   if (it == I_TIMES || it == I_UPTO || it == I_DOWNTO) return;
   if (it != I_TIMES_MAP) tb_ran(e, cls, "each", 0);
   if (it == I_MAP_WITH_INDEX || it == I_TIMES_MAP) {
@@ -1203,7 +1238,7 @@ static TbVal tb_run1(TbRun *e, int oi) {
 
 static void tb_run_free(TbRun *e) {
   for (int i = 0; i < e->nblk; i++) free(e->blk[i].loc);
-  free(e->op); free(e->kid); free(e->blk); free(e->slot); free(e->scope); free(e->stk); free(e->val);
+  free(e->op); free(e->kid); free(e->blk); free(e->slot); free(e->scope); free(e->stk); free(e->val); free(e->alt);
 }
 
 int tb_eval(const NodeTable *nt, int node, const TbLimits *lim, TbResult *out) {

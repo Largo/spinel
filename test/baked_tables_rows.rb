@@ -32,3 +32,23 @@ G.each { |r| puts r.size, r.sum }
 GC.start
 junk = (0...500).map { |i| [i, i + 1] }
 puts R.map { |r| r.size }.sum, junk.size, G[0][0], G[1][0]
+
+# a frozen table of typed rows names its rows where a store is refused
+SHIFTS = [[1, 1], [2, 2]].freeze
+WEIGHTS = [[0.5, 1.5], [10.0, 20.0]].freeze
+def shifted(table, row) = table[row].map { |v| v * 2 }
+def blend(table, row, at) = table[row][at] * 2.0 + table[row][0]
+p shifted(SHIFTS, 1), blend(WEIGHTS, 0, 1)
+begin
+  SHIFTS << [3, 4]
+rescue FrozenError => e
+  puts e.message
+  t = e.receiver
+  p t[0], t[1][0]
+  t.each { |r| p r.sum }
+end
+begin
+  WEIGHTS.push([1.0])
+rescue FrozenError => e
+  puts e.message
+end
