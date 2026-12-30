@@ -723,11 +723,20 @@ static int j_helper_jump(const void *fn, const FxInsn *in, const void *x) {
 
 
 #define JH_R(x) (*((x) & 2 ? &k->consts[(x) >> 2] : (x) & 1 ? &temps[(x) >> 2] : &f->locals[(x) >> 2]))
+/* A Hash that is no instance of a subclass, whose [] and []= are the builtin ones. */
+static inline int jh_hash(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_POLY_HASH && v.v.p && !fx_fast_dirty && fx_fast_obj(v, FX_FAST_HASH) &&
+         !fx_builtin_sub(v);
+}
 static sp_RbVal jh_binary(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
   const sp_RbVal l = JH_R(in->b), r = JH_R(in->c);
   sp_RbVal v;
   if (in->op == BC_AREF) {
     if (r.tag == SP_TAG_INT && fx_plain_array(l)) return sp_PolyArray_get((sp_PolyArray *)l.v.p, r.v.i);
+    if (jh_hash(l)) {
+      f->fs->tr[f->depth].at = in->n;   /* (a default Proc, or hash and eql? of the program, can run) */
+      return sp_PolyPolyHash_get((sp_PolyPolyHash *)l.v.p, r);
+    }
   } else if (fx_num_op(FX_OP_ADD + (in->op - BC_ADD), l, r, &v)) {
     return v;
   }
@@ -753,6 +762,11 @@ static void jh_aset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode 
     sp_PolyArray *a = (sp_PolyArray *)r.v.p;
     if (i.v.i >= 0 && i.v.i < a->len && !a->frozen && !sp_gc_is_frozen(a)) { sp_PolyArray_set(a, i.v.i, x); return; }
   }
+  if (jh_hash(r) && !sp_gc_is_frozen(r.v.p)) {
+    f->fs->tr[f->depth].at = in->n;
+    sp_PolyPolyHash_set((sp_PolyPolyHash *)r.v.p, i, x);
+    return;
+  }
   fx_bc_slow_aset(f, in, r, i, x);
 }
 static sp_RbVal jh_getup(FxFrame *f, const FxInsn *in) { return *fx_local(f, in->n, in->name, in->x); }
@@ -766,22 +780,29 @@ static void jh_ivset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode
   fx_ivar_set_c(f->self, fx_sym(in->name), JH_R(in->b), &fx_side(in->n)->ivar);
 }
 static void jh_loop(FxFrame *f, const FxInsn *in) { (void)f; (void)in; fx_poll(); }
+/* The kept value of the constant n or of the path A::B, or NULL when it, or a part of the path, is not kept for the scopes
+   of the frame. (The constant keeps it for the time of the two counts.) */
+static const sp_RbVal *jh_const_kept(const FxFrame *f, const pm_node_t *n) {
+  const FxConstSeen *s = fx_const_slot(n);
+  if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) return fx_const_hit(s, n, f->nest, f->cref) ? &s->v : NULL;
+  if (!PM_NODE_TYPE_P(n, PM_CONSTANT_PATH_NODE)) return NULL;
+  const pm_node_t *up = ((const pm_constant_path_node_t *)n)->parent;
+  const sp_RbVal *in = up ? jh_const_kept(f, up) : NULL;
+  if (up && !in) return NULL;
+  return fx_const_hit(s, n, NULL, up ? fx_class_value(*in) : L.object) ? &s->v : NULL;
+}
 static sp_RbVal jh_constant(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *site) {
   (void)temps;
   f->fs->tr[f->depth].at = in->n;
-  const sp_RbVal v = fx_const_read_name(f, in->n);
-  const FxConstSeen *s = fx_const_slot(in->n);
-  if (L.ctl == FX_CTL_NONE && fx_const_hit(s, in->n, f->nest, f->cref)) {
+  const sp_RbVal v = in->op == BC_CPATH ? fx_const_read_path(f, in->n) : fx_const_read_name(f, in->n);
+  const sp_RbVal *kept = L.ctl == FX_CTL_NONE ? jh_const_kept(f, in->n) : NULL;
+  if (kept) {
     site->k.gens = (uint64_t)fx_lookup_gen << 32 | fx_consts_gen;
     site->k.nest = f->nest;
     site->k.cref = f->cref;
-    site->k.v = s->v;   /* (the constant keeps it for the time of the two counts) */
+    site->k.v = *kept;
   }
   return v;
-}
-static sp_RbVal jh_cpath(FxFrame *f, const FxInsn *in) {
-  f->fs->tr[f->depth].at = in->n;
-  return fx_const_read_path(f, in->n);
 }
 static sp_RbVal jh_array(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { (void)f; return fx_bc_array(in->x, &temps[in->b]); }
 static sp_RbVal jh_regexp(FxFrame *f, const FxInsn *in) { return fx_re_literal(f, in->n); }
@@ -2415,7 +2436,7 @@ static int ji_constant(const FxInsn *in) {
     at->site |= JOFF(s);
   }
   JSite *s = JD(JSite, at->site & ~1u);
-  if (J.chain == JC_ANY) return j_helper(jh_constant, in, s, in->a, 0);
+  if (J.chain == JC_ANY) return j_helper(jh_constant, in, s, in->a, in->op == BC_CPATH ? J_LOCALS : 0);
   m_lda(M_S0, &fx_gens);
   m_cmpa(M_S0, &s->k.gens);
   j_any(CC_NE);
@@ -2428,8 +2449,8 @@ static int ji_constant(const FxInsn *in) {
   m_ld16a(0, &s->k.v);
   m_st16(j_base(in->a), j_disp(in->a), 0);
   if (J.c.esc && !(in->a & 3)) j_env_wb();
-  const FxConstSeen *seen = fx_const_slot(in->n);
-  j_stored(in->a, J_ANY, fx_const_hit(seen, in->n, J.f->nest, J.f->cref) ? j_type(seen->v) : 0);
+  const sp_RbVal *kept = jh_const_kept(J.f, in->n);
+  j_stored(in->a, J_ANY, kept ? j_type(*kept) : 0);
   return J.pc + 1;
 }
 
@@ -2461,7 +2482,6 @@ static int j_generic(const FxInsn *in) {
   case BC_JLT: case BC_JLE: case BC_JGT: case BC_JGE: case BC_JEQ: case BC_JNE: return j_helper_jump(jh_compare, in, J.k);
   case BC_WHEN: return j_helper_jump(jh_when, in, J.k);
   case BC_ASET: return j_helper(jh_aset, in, J.k, -1, 0);
-  case BC_CPATH: return j_helper(jh_cpath, in, NULL, in->a, J_LOCALS);
   case BC_ARRAY: return j_helper(jh_array, in, NULL, in->a, J_CTL_OK);
   case BC_CALL: return j_helper(jh_call, in, NULL, in->a, 0);
   case BC_CALLB: return j_helper(jh_call_block, in, NULL, in->a, J_LOCALS);
@@ -2494,7 +2514,7 @@ static int j_insn(const FxInsn *in) {
   case BC_JLT: case BC_JLE: case BC_JGT: case BC_JGE: case BC_JEQ: case BC_JNE: return ji_compare(in);
   case BC_CALL: return ji_call(in);
   case BC_JNIL: return ji_jnil(in);
-  case BC_CONSTANT: return ji_constant(in);
+  case BC_CONSTANT: case BC_CPATH: return ji_constant(in);
   case BC_AT:
     j_at(in->n);
     return J.pc + 1;
@@ -2520,7 +2540,7 @@ static int j_insn(const FxInsn *in) {
     j_value(in->a, fx_re_box(fx_side(in->n)->re));   /* (the node keeps it) */
     return J.pc + 1;
   case BC_WHEN: return ji_when(in);
-  case BC_CPATH: case BC_ARRAY: case BC_EVAL: return j_generic(in);
+  case BC_ARRAY: case BC_EVAL: return j_generic(in);
   default: return ji_binary(in);
   }
 }
