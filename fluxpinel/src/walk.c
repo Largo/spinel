@@ -1584,13 +1584,14 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
    define_method made: the block is the body, super starts from m at the entry at with the generation gen (as
    fx_invoke_at), and blk is the block of the call. With no m, blk is the block that Proc#call got: the block
    parameter of the block takes it (nil when there is none), and a yield in the body still goes to the block of
-   the home. */
+   the home. ka has the keywords of a call that made no Hash (fx_bind_list). */
 typedef struct {
   const sp_RbVal *self;
   FxClass *definee;
   const FxMethod *m;
   const FxBlock *blk;
   const FxEntry *at;
+  const FxKwArgs *ka;
   int sdefs;
   unsigned gen;
 } FxAs;
@@ -1729,6 +1730,9 @@ static sp_RbVal fx_invoke_def(const FxMethod *m, const FxEntry *at, sp_RbVal sel
   return v;
 }
 
+static sp_RbVal fx_invoke_proc(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                               const FxKwArgs *ka, const FxBlock *blk);
+
 /* Calls the method m. at is the entry of the ancestors where a super found
    m, and NULL for a call: a super in m goes on after that entry
    (fx_find_super). */
@@ -1747,7 +1751,12 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     return argv[0];
   }
   if (SP_UNLIKELY(m->kind != FX_M_DEF && m->kind != FX_M_PROC)) return fx_invoke_other(m, at, self, argc, argv, blk);
-  if (m->kind == FX_M_DEF) return fx_invoke_def(m, at, self, argc, argv, NULL, blk);
+  return m->kind == FX_M_DEF ? fx_invoke_def(m, at, self, argc, argv, NULL, blk) : fx_invoke_proc(m, at, self, argc, argv, NULL, blk);
+}
+
+/* fx_invoke_at for a method of define_method, with ka as in fx_invoke_def. */
+static sp_RbVal fx_invoke_proc(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
+                               const FxKwArgs *ka, const FxBlock *blk) {
   /* the generation of the lookup that found m: fx_poll can run another
      thread, whose include or prepend is after that lookup */
   const unsigned gen = fx_methods_gen;
@@ -1758,7 +1767,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   /* the body is a lambda: a strict arity, and a return ends the method */
   FxBlock b = ((FxProc *)m->proc)->b;
   b.lambda = 1;
-  return fx_yield_as(&b, argc, argv, 1, &(FxAs){ .self = &me, .m = m, .blk = blk, .at = at, .gen = gen });
+  return fx_yield_as(&b, argc, argv, 1, &(FxAs){ .self = &me, .m = m, .blk = blk, .at = at, .ka = ka, .gen = gen });
 }
 
 /* ---- blocks ---- */
@@ -1778,6 +1787,17 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
   }
 }
 
+
+/* The parameter list of the block b, or NULL for one with no list of its own. */
+static const FxShape *fx_block_shape(const FxBlock *b) {
+  if (b->cfn || !b->node) return NULL;
+  const pm_constant_id_list_t *locals;
+  const pm_node_t *params, *body;
+  fx_block_parts(b->node, &locals, &params, &body);
+  if (!params || !PM_NODE_TYPE_P(params, PM_BLOCK_PARAMETERS_NODE)) return NULL;
+  const pm_parameters_node_t *ps = ((const pm_block_parameters_node_t *)params)->parameters;
+  return ps ? fx_shape_of(ps, locals) : NULL;
+}
 
 /* The self of the next call of the Proc p of compiled code: instance_exec,
    instance_eval and a body of define_method (lambda is 1) run a Proc with
@@ -1852,7 +1872,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   const struct FxCode *k = fx_bc_ready(body, locals, &nt);
   FX_FRAME_T(bf, locals, self ? *self : h->self, h->cref, nt);
   fx_block_frame(&bf, b, h, as);
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), as->blk);
+  if (as->ka) fx_bind_list(&bf, ((const pm_block_parameters_node_t *)params)->parameters, argc, argv, as->ka, !b->lambda, 0, as->blk);
+  else fx_bind_block(&bf, params, argc, argv, b->lambda, strict, (m && m->kind == FX_M_PROC && m->r2k && *m->r2k) || fx_r2k_noted(b->node), as->blk);
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
@@ -3009,6 +3030,9 @@ static int fx_cache_on_value(FxCallCache *cc, sp_sym sym, sp_RbVal r) {
       if (r.cls_id == SP_BUILTIN_THREAD && fx_is_waiter_thread(r)) return 0;
       id = sub ? -2000000 - (int)sub->inst_id : -1000100 + r.cls_id;
       break;
+    case SP_BUILTIN_METHOD:   /* (an UnboundMethod has the same class id) */
+      id = ((const FxMethodValue *)r.v.p)->bm.unbound ? -1500000 : -1000100 + r.cls_id;
+      break;
     /* (the id of the class, which no value of a class above has) */
     case SP_BUILTIN_EXCEPTION: case SP_BUILTIN_MUTEX: case SP_BCLS_BASIC_OBJECT: id = fx_class_of(r)->cls_id; break;
     default: return 0;
@@ -3326,6 +3350,13 @@ static int fx_call_special(const char *name) {
   return 0;
 }
 
+/* The same for the method m of the program, which keeps the answer: a send of such a name goes to the arms ahead of
+   the method. */
+static inline int fx_method_special(FxMethod *m) {
+  if (SP_UNLIKELY(!m->special)) m->special = fx_call_special(sp_sym_to_s(m->name)) ? 2 : 1;
+  return m->special == 2;
+}
+
 static int fx_math_call(sp_RbVal recv, sp_sym sym, const char *name, int argc, const sp_RbVal *argv, sp_RbVal *out);
 
 /* Whether the cache cc has the method of the receiver r, as fx_call_cached and fx_call_on_class fill it */
@@ -3367,9 +3398,12 @@ static int fx_self_builtin(FxCallCache *cc, sp_sym sym, sp_RbVal self) {
   return !fx_undef_hides(self, sym) && !fx_basic_only(self, sp_sym_to_s(sym));
 }
 
+static int fx_method_value_run(FxCallCache *cc, sp_sym sym, sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk,
+                               sp_RbVal *out);   /* iter.c */
+
 /* The calls of the program that a builtin method makes, straight from the call node: the block of a Proc
-   (call, yield, [], ===), a block under another self (instance_exec, instance_eval), and block_given?. Each one
-   holds back for a method of the program and for an undef. None of them has an entry in a backtrace. */
+   (call, yield, [], ===), a Method, a block under another self (instance_exec, instance_eval), and block_given?.
+   Each one holds back for a method of the program and for an undef. None of them has an entry in a backtrace. */
 static int fx_call_block(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, const char *name, sp_RbVal recv,
                          int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (!c->receiver) {
@@ -3384,6 +3418,7 @@ static int fx_call_block(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, s
     *out = fx_yield_xb(&((FxProc *)recv.v.p)->b, argc, argv, blk);
     return 1;
   }
+  if (recv.cls_id == SP_BUILTIN_METHOD) return fx_method_value_run(cc, sym, recv, argc, argv, blk, out);
   if (!blk || (sym != fx_ops.iexec && sym != fx_ops.ieval) || !fx_is_fx_object(recv) || !fx_cache_on_object(cc, sym, recv, 0) ||
       cc->m || fx_undef_hides(recv, sym)) return 0;
   fx_flagged_kw = NULL;   /* (fx_passes_kept) */
@@ -3489,8 +3524,9 @@ static inline sp_RbVal fx_call_dispatch(FxFrame *f, const pm_call_node_t *c, FxC
   return fx_call_run(f, c, cc, sym, name, recv, argc, argv, kw, blk, tried_fast);
 }
 
-/* The def that a call with keywords runs: the method that fx_call_cached would take, or the initialize of a plain
-   `new` of a class, which *made then names. NULL for any other call. argc counts the keywords as one Hash. */
+/* The def or the body of define_method that a call with keywords runs: the method that fx_call_cached would take, or
+   the initialize of a plain `new` of a class, which *made then names. NULL for any other call. argc counts the
+   keywords as one Hash. */
 static const FxMethod *fx_call_def(const FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, sp_RbVal r,
                                    int argc, FxClass **made) {
   if (SP_UNLIKELY(fx_tp_on) || cc->special || SP_UNLIKELY(L.nusing && cc->no_using != L.nusing)) return NULL;
@@ -3507,12 +3543,39 @@ static const FxMethod *fx_call_def(const FxFrame *f, const pm_call_node_t *c, Fx
     return NULL;
   }
   const FxMethod *m = cc->m;
-  if (!m || m->kind != FX_M_DEF) return NULL;
+  if (!m || (m->kind != FX_M_DEF && m->kind != FX_M_PROC)) return NULL;
   return c->receiver && fx_vis_denied(m, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self) ? NULL : m;
 }
 
-/* The call c with the arguments s[1..argc] and the keywords ka after them. A def that takes these names gets the values
-   in its slots; for any other callee they become the Hash of the general path. */
+/* The same for a send whose first argument is name, as fx_object_fast finds it, once fx_call_def has no answer. */
+static SP_NOINLINE const FxMethod *fx_call_sent(FxCallCache *cc, sp_sym sym, sp_RbVal r, sp_RbVal name) {
+  if (name.tag != SP_TAG_SYM || (sym != fx_ops.send && sym != fx_ops.usend && sym != fx_ops.psend) || SP_UNLIKELY(fx_tp_on) ||
+      SP_UNLIKELY(L.nusing && cc->no_using != L.nusing) || !fx_is_fx_object(r) || !fx_cache_on_object(cc, sym, r, 0) ||
+      (cc->m && cc->m->kind != FX_M_DIRECT)) return NULL;
+  const FxClass *k = fx_class_by_id(r.cls_id);
+  if (k->qkind != 1 || k->native || fx_record_of(k) || fx_undef_in(k, sym, 0) || !fx_is_a(r, L.object)) return NULL;
+  FxMethod *m = fx_find_method(k, (sp_sym)name.v.i);
+  return m && (m->kind == FX_M_DEF || m->kind == FX_M_PROC) && (sym != fx_ops.psend || m->vis == FX_VIS_PUBLIC) &&
+         m->name == (sp_sym)name.v.i && !fx_method_special(m) ? m : NULL;
+}
+
+/* The block that call, .(), yield, [] or === of a Proc runs, as fx_call_block and fx_call_run find it, or NULL. */
+static SP_NOINLINE const FxBlock *fx_call_proc(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_sym sym, sp_RbVal r) {
+  if (!c->receiver || r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_PROC || SP_UNLIKELY(fx_tp_on) ||
+      SP_UNLIKELY(L.nusing && cc->no_using != L.nusing) ||
+      (sym != fx_ops.call && sym != fx_ops.yield && sym != fx_ops.aref && sym != fx_ops.eqq)) return NULL;
+  const int own = fx_is_own_block(r);
+  if ((!own && !fx_is_proc(r)) || !fx_cache_on_value(cc, sym, r) || cc->m || fx_undef_hides(r, sym)) return NULL;
+  return own ? fx_block_param_frame(f, c->receiver)->block : &((const FxProc *)r.v.p)->b;
+}
+
+static inline const FxShape *fx_method_shape(const FxMethod *m) {
+  if (m->kind == FX_M_PROC) return fx_block_shape(&((const FxProc *)m->proc)->b);
+  return m->def->parameters ? fx_shape_of(m->def->parameters, &m->def->locals) : NULL;
+}
+
+/* The call c with the arguments s[1..argc] and the keywords ka after them. A def or a block that takes these names
+   gets the values in its slots; for any other callee they become the Hash of the general path. */
 static SP_INLINE sp_RbVal fx_call_flat(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, sp_RbVal *s, int argc, FxKwArgs *ka, const FxBlock *blk) {
   const sp_sym sym = fx_sym(c->name);
   if (!c->receiver) s[0] = sp_box_nil();
@@ -3522,8 +3585,10 @@ static SP_INLINE sp_RbVal fx_call_flat(FxFrame *f, const pm_call_node_t *c, FxCa
   const sp_RbVal self = c->receiver ? s[0] : f->self;
   FxClass *made = NULL;
   const FxMethod *m = fx_call_def(f, c, cc, sym, self, argc + 1, &made);
-  const pm_parameters_node_t *ps = m ? m->def->parameters : NULL;
-  ka->map = ps ? fx_kw_map(ka, fx_shape_of(ps, &m->def->locals)) : NULL;
+  const int sent = !m && argc && (m = fx_call_sent(cc, sym, self, s[1])) != NULL;   /* (the name is no argument then) */
+  const FxBlock *b = m ? NULL : fx_call_proc(f, c, cc, sym, self);
+  const FxShape *sh = m ? fx_method_shape(m) : b ? fx_block_shape(b) : NULL;
+  ka->map = sh ? fx_kw_map(ka, sh) : NULL;
   sp_RbVal v;
   if (!ka->map) {
     s[1 + argc] = fx_kw_box(ka);
@@ -3534,8 +3599,10 @@ static SP_INLINE sp_RbVal fx_call_flat(FxFrame *f, const pm_call_node_t *c, FxCa
     v = fx_cext_allocate(made);
     _sp_gc_root_push((void **)((uintptr_t)&v | (uintptr_t)1));
     fx_invoke_def(m, NULL, v, argc, s + 1, ka, blk);
+  } else if (b) {
+    v = fx_yield_as(b, argc, s + 1, 1, &(FxAs){ .blk = blk, .ka = ka });
   } else {
-    v = fx_invoke_def(m, NULL, fx_bsub_unview(self), argc, s + 1, ka, blk);
+    v = (m->kind == FX_M_DEF ? fx_invoke_def : fx_invoke_proc)(m, NULL, fx_bsub_unview(self), argc - sent, s + 1 + sent, ka, blk);
   }
   L.kwhash = NULL;
   return v;
@@ -4521,9 +4588,9 @@ static sp_RbVal fx_super_to(FxFrame *f, const pm_node_t *n, const pm_node_t *bno
   const FxEntry *at = NULL;
   FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
   if (ka) {
-    const pm_parameters_node_t *ps = s && s->kind == FX_M_DEF ? s->def->parameters : NULL;
-    ka->map = ps ? fx_kw_map(ka, fx_shape_of(ps, &s->def->locals)) : NULL;
-    if (ka->map) return fx_invoke_def(s, at, fx_bsub_unview(f->self), argc, argv, ka, blk);
+    const FxShape *sh = s && (s->kind == FX_M_DEF || s->kind == FX_M_PROC) ? fx_method_shape(s) : NULL;
+    ka->map = sh ? fx_kw_map(ka, sh) : NULL;
+    if (ka->map) return (s->kind == FX_M_DEF ? fx_invoke_def : fx_invoke_proc)(s, at, fx_bsub_unview(f->self), argc, argv, ka, blk);
     argv[argc] = fx_kw_box(ka);
     kw = argv[argc++].v.p;
   }
@@ -4588,6 +4655,41 @@ static sp_RbVal fx_super_kw(FxFrame *f, const pm_node_t *n, const pm_node_list_t
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   FxKwArgs ka = { .n = nkw, .v = argv + argc + 1, .lit = k, .rec = &fx_side((const pm_node_t *)k)->kw };
   return fx_super_to(f, n, bnode, argc, argv, NULL, NULL, &ka, blk);
+}
+
+/* Whether the last argument of a yield is plain keywords, which fx_yield_kw takes. */
+static int fx_yields_kw(const pm_arguments_node_t *args) {
+  if (!args || !args->arguments.size) return 0;
+  const pm_node_t *last = args->arguments.nodes[args->arguments.size - 1];
+  return PM_NODE_TYPE_P(last, PM_KEYWORD_HASH_NODE) && !fx_args_dynamic(args) && fx_kw_flat((const pm_keyword_hash_node_t *)last);
+}
+
+/* yield a, k: v: as fx_super_kw. */
+static sp_RbVal fx_yield_kw(FxFrame *f, const pm_node_list_t *args) {
+  const int argc = (int)args->size - 1;
+  const pm_keyword_hash_node_t *k = (const pm_keyword_hash_node_t *)args->nodes[argc];
+  const int nkw = (int)k->elements.size, total = argc + 1 + nkw;
+  SP_GC_SAVE();
+  sp_RbVal buf[total + 1], *argv = &buf[1];   /* (FX_FRAME has the layout) */
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)argv - sizeof(sp_gc_frame_hdr));
+  hdr->nv = total;
+  hdr->np = 0;
+  for (int i = 0; i < total; i++) argv[i] = sp_box_nil();
+  SP_GC_ROOT_FRAME(*hdr);
+  for (int i = 0; i < total; i++) {
+    if (i == argc) continue;
+    argv[i] = fx_eval(f, i < argc ? args->nodes[i] : fx_kw_value(k, i - 1 - argc));
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  }
+  FxKwArgs ka = { .n = nkw, .v = argv + argc + 1, .lit = k, .rec = &fx_side((const pm_node_t *)k)->kw };
+  const FxShape *sh = fx_block_shape(f->block);
+  ka.map = sh ? fx_kw_map(&ka, sh) : NULL;
+  if (!ka.map) argv[argc] = fx_kw_box(&ka);
+  L.kwhash = ka.map ? NULL : argv[argc].v.p;
+  fx_flagged_kw = NULL;
+  const sp_RbVal v = fx_yield_as(f->block, ka.map ? argc : argc + 1, argv, 0, ka.map ? &(FxAs){ .ka = &ka } : NULL);
+  L.kwhash = NULL;
+  return v;
 }
 
 static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments_node_t *args, int forward,
@@ -7450,6 +7552,7 @@ static SP_NOINLINE sp_RbVal fx_eval_slow(FxFrame *f, const pm_node_t *n) {
     SP_GC_SAVE();
     const pm_arguments_node_t *args = ((const pm_yield_node_t *)n)->arguments;
     if (!f->block) sp_raise_cls("LocalJumpError", "no block given (yield)");
+    if (fx_yields_kw(args)) return fx_yield_kw(f, &args->arguments);
     if (fx_args_dynamic(args)) {
       FX_GATHER(g, sp_box_nil());
       if (!fx_gather(f, args, &g)) return sp_box_nil();

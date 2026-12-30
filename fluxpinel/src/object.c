@@ -122,6 +122,7 @@ static FxMethod *fx_method_copy(const FxMethod *m, int vis) {
   ((FxMethod *)m)->copied = 1;
   *c = *m;
   c->vis = vis;
+  c->special = 0;   /* (an alias gives it another name) */
   return c;
 }
 

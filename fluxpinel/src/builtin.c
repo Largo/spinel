@@ -133,7 +133,6 @@ typedef struct {
   unsigned stages;
   uint16_t kept;     /* the first row of the name in fx_kept_rows (kept.c), or the count of the rows */
   uint8_t whole;     /* fx_kept_call leaves the name to the whole chain */
-  uint8_t dup;       /* the name is dup */
   uint8_t object, priv, enumerable;   /* fx_object_method_name, fx_kernel_private and fx_enumerable_name */
   /* the rows below first are for another receiver than one of the variant
      first_var (fx_kind_of) */
@@ -185,11 +184,9 @@ static FxNameInfo *fx_name_info(const char *name) {
   i->rows = fx_bop_find_rows(name, &i->nrows);
   i->whole = (uint8_t)fx_name_whole(name);
   i->kept = fx_kept_row(name);
-  i->dup = !strcmp(name, "dup");
   i->object = (uint8_t)fx_object_method_listed(name);
   i->priv = (uint8_t)fx_kernel_private_listed(name);
   i->enumerable = (uint8_t)fx_enumerable_listed(name);
-  i->owner_cls = NULL;
   i->first_var = NULL;
   return i;
 }
@@ -1197,6 +1194,7 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.blockp = sp_sym_intern("block_given?");
   fx_ops.iexec = sp_sym_intern("instance_exec");
   fx_ops.ieval = sp_sym_intern("instance_eval");
+  fx_ops.bindcall = sp_sym_intern("bind_call");
   fx_ops.missing = sp_sym_intern("method_missing");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
