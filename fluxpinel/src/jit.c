@@ -853,6 +853,7 @@ static void jh_ivset(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode
   f->fs->tr[f->depth].at = in->n;
   fx_ivar_set_c(f->self, fx_sym(in->name), JH_R(in->b), &fx_side(in->n)->ivar);
 }
+static sp_RbVal jh_defiv(FxFrame *f, const FxInsn *in) { return fx_bc_defiv(f, in); }
 static void jh_loop(FxFrame *f, const FxInsn *in) {
   f->fs->tr[f->depth].at = in->n;   /* (an exception from another thread comes here) */
   fx_poll();
@@ -885,6 +886,10 @@ static sp_RbVal jh_array(FxFrame *f, const FxInsn *in, sp_RbVal *temps) { (void)
 static void jh_spread(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
   f->fs->tr[f->depth].at = in->n;
   fx_bc_spread(temps[in->a >> 2], temps[in->b >> 2], in->x);
+}
+static void jh_unpack(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+  f->fs->tr[f->depth].at = in->n;
+  fx_bc_unpack(JH_R(in->b), in->x, &temps[in->a >> 2]);
 }
 static sp_RbVal jh_regexp(FxFrame *f, const FxInsn *in) { return fx_re_literal(f, in->n); }
 static sp_RbVal jh_eval(FxFrame *f, const FxInsn *in) {
@@ -1114,6 +1119,7 @@ static int j_self(void) {
 
 /* The slot i of the instance variables of the object at M_S0, at j_iv(i) from it. It lies in the object itself, or the
    instruction goes on for any type. */
+_Static_assert(offsetof(FxObject, more) == offsetof(FxObject, cap) + 2, "one look takes both");
 static void j_ivars(int i) {
   m_cmpm16i(M_S0, OFF(FxObject, cap), i);
   j_any(CC_BE);
@@ -1125,14 +1131,70 @@ static const sp_RbVal *j_ivar_now(sp_RbVal v, int i) {
   return i >= 0 && i < o->cap ? fx_iv(o) + i : NULL;
 }
 
-static int ji_ivget(const FxInsn *in) {
-  if (!j_self()) return j_helper(jh_ivget, in, NULL, in->a, J_NO_ENV);
-  const int i = fx_ivar_slot(fx_class_by_id(J.f->self.cls_id), fx_sym(in->name), 0);
-  const sp_RbVal *now = j_ivar_now(J.f->self, i);
-  if (!now || J.chain == JC_ANY) return j_helper(jh_ivget, in, NULL, in->a, J_NO_ENV);
+/* The same for a read, where the slot can be in the second block. */
+static const sp_RbVal *j_ivar_place(sp_RbVal v, int i) { return i >= 0 ? fx_iv_ref((const FxObject *)v.v.p, (uint32_t)i) : NULL; }
+/* The slot i of the object at M_S0, which is one like o: answers its place from M_S0. */
+static int32_t j_ivar_look(const FxObject *o, int i) {
+  const int cap = o->cap;
+  if (i < cap) {
+    j_ivars(i);
+    return j_iv(i);
+  }
+  m_cmpm32i(M_S0, OFF(FxObject, cap), 1 << 16 | cap);   /* (and .more) */
+  j_not(CC_NE);
+  m_ld(M_S0, M_S0, j_iv(cap));
+  m_cmpm32i(M_S0, OFF(FxIvMore, cap), i - cap);
+  j_any(CC_BE);
+  return (int32_t)(sizeof(FxIvMore) + (size_t)(i - cap) * sizeof(sp_RbVal));
+}
+static void j_ivar_load(const FxObject *o, int i, int op, const sp_RbVal *now) { j_load(M_S0, j_ivar_look(o, i), op, now, 1); }
+/* The object that has the instance variables of the class value v, or nil. */
+static sp_RbVal j_class_ivars(sp_RbVal v) {
+  if (v.tag != SP_TAG_CLASS || v.cls_id < FX_CLS_BASE || v.cls_id >= FX_CLS_BASE + L.nclasses) return sp_box_nil();
+  const FxClass *k = L.classes[v.cls_id - FX_CLS_BASE];
+  return k->singleton ? sp_box_nil() : k->ivar_obj;   /* (that of a class stays: jh_ivget makes the first one) */
+}
+/* The object with the instance variables of self goes to M_S0, and to *o as it is now. Answers 0 for a self that the code
+   can not look at. */
+static int j_ivar_self(sp_RbVal *o) {
+  const sp_RbVal self = J.f->self;
+  if (self.tag == SP_TAG_CLASS && J.chain != JC_ANY) {
+    *o = j_class_ivars(self);
+    if (o->tag != SP_TAG_OBJ) return 0;
+    m_cmpm32i(M_F, OFF(FxFrame, self), SP_TAG_CLASS);
+    j_not(CC_NE);
+    m_cmpm32i(M_F, OFF(FxFrame, self) + 4, self.cls_id);
+    j_not(CC_NE);
+    m_imm(M_S0, (uintptr_t)o->v.p);
+    return 1;
+  }
+  if (!j_self()) return 0;
+  *o = self;
   m_ld(M_S0, M_F, OFF(FxFrame, self) + 8);
-  j_ivars(i);
-  j_load(M_S0, j_iv(i), in->a, now, 1);
+  return 1;
+}
+static int j_ivar_index(sp_RbVal o, const FxInsn *in) { return fx_ivar_slot(fx_class_by_id(o.cls_id), fx_sym(in->name), 0); }
+static int ji_ivget(const FxInsn *in) {
+  sp_RbVal o;
+  if (J.chain == JC_ANY || !j_ivar_self(&o)) return j_helper(jh_ivget, in, NULL, in->a, J_NO_ENV);
+  const int i = j_ivar_index(o, in);
+  const sp_RbVal *now = j_ivar_place(o, i);
+  if (!now) return j_helper(jh_ivget, in, NULL, in->a, J_NO_ENV);
+  j_ivar_load((const FxObject *)o.v.p, i, in->a, now);
+  return J.pc + 1;
+}
+/* defined?(@x) */
+static int ji_defiv(const FxInsn *in) {
+  sp_RbVal o;
+  if (J.chain == JC_ANY || !j_ivar_self(&o)) return j_helper(jh_defiv, in, NULL, in->a, J_NO_ENV);
+  const int i = j_ivar_index(o, in);
+  const sp_RbVal *now = j_ivar_place(o, i);
+  if (!now) return j_helper(jh_defiv, in, NULL, in->a, J_NO_ENV);
+  const int gone = fx_ivar_gone(*now);
+  const int32_t d = j_ivar_look((const FxObject *)o.v.p, i);
+  m_cmpm32i(M_S0, d + 4, FX_IVAR_GONE);
+  j_not(gone ? CC_NE : CC_EQ);
+  j_value(in->a, gone ? sp_box_nil() : L.ivar_word);
   return J.pc + 1;
 }
 
@@ -1515,6 +1577,29 @@ static void j_element(int a, int op) {
   m_alum(M_ADD, M_S0, a, OFF(sp_PolyArray, data));
 }
 
+/* a, b = v */
+static int ji_unpack(const FxInsn *in) {
+  const int n = in->x, at = j_type_of(in->b);
+  if (J.wait) return J_WAIT;
+  const sp_RbVal av = *j_slot(in->b);
+  const sp_PolyArray *p = j_plain(av) ? (const sp_PolyArray *)av.v.p : NULL;
+  if (at != J_ARY || J.chain == JC_ANY || (p && J.first && p->len < n)) {
+    const int next = j_helper(jh_unpack, in, J.k, -1, 0);
+    for (int i = 0; i < n; i++) j_stored(in->a + 4 * i, J_ANY, 0);
+    return next;
+  }
+  const int r = j_g(in->b);
+  m_cmpmi(r, OFF(sp_PolyArray, len), n - 1);
+  j_any(CC_LE);
+  m_ld(M_S0, r, OFF(sp_PolyArray, data));
+  /* (with no look at the types: v can be in the first of the places, and is gone then) */
+  for (int i = 0; i < n; i++) {
+    m_ld16(0, M_S0, i * (int32_t)sizeof(sp_RbVal));
+    m_st16(j_base(in->a), j_disp(in->a) + i * (int32_t)sizeof(sp_RbVal), 0);
+  }
+  for (int i = 0; i < n; i++) j_stored(in->a + 4 * i, J_ANY, p && i < p->len ? j_type(p->data[i]) : 0);
+  return J.pc + 1;
+}
 static int ji_aref(const FxInsn *in) {
   const int at = j_type_of(in->b), it = at == J_ARY ? j_type_of(in->c) : J_ANY;
   if (J.wait) return J_WAIT;
@@ -1784,7 +1869,7 @@ static const FxMethod *j_super_of(const JRecv *w, const FxMethod *m, const FxEnt
 /* Whether the method of the site is still one that is called in the way of its code: ruby2_keywords, or a new name of $~. */
 static int j_same_way(const JSite *s) {
   const FxMethod *m = s->c.m;
-  return fx_re_matches(m) == s->c.re && !(s->c.target && m->r2k && *m->r2k);
+  return m->kind != FX_M_DEF || (fx_re_matches(m) == s->c.re && !(s->c.target && m->r2k && *m->r2k));
 }
 static int js_ok(const JSite *s) {
   const JRecv *w = &s->c.w;
@@ -1943,6 +2028,14 @@ static sp_RbVal jh_invoke(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const J
   const sp_RbVal r = fx_invoke_b(s->c.m, c->receiver ? v[0] : f->self, in->x, v + 1, NULL);
   L.kwhash = NULL;
   return r;
+}
+/* A call of a C function that the program declared (ffi_func), with as many arguments as it takes. */
+static sp_RbVal jh_ffi(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) {
+  FxFfi *x = (FxFfi *)s->c.m->ffi;
+  f->fs->tr[f->depth].at = in->n;
+  L.kwhash = NULL;
+  if (x->quick && x->fn && !fx_ffi_out) return fx_ffi_quick(x, &temps[in->b + 1]);
+  return fx_ffi_call(x, in->x, &temps[in->b + 1]);
 }
 /* A call of a row of direct.c. */
 static sp_RbVal jh_direct(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const JSite *s) {
@@ -2301,15 +2394,15 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   }
   /* (a default can raise) */
   const FxInsn *small = def && !block && !how.ka && !hash && j_binds(m, &how) == 1 && m->plain_params == 1 ? j_small(k) : NULL;
-  if (w->tag == SP_TAG_OBJ && w->cls >= FX_CLS_BASE && !fx_is_native_obj(r) &&
-      ((m->kind == FX_M_READER && !in->x) || (small && small->op == BC_IVGET))) {
-    const int i = fx_ivar_slot(w->k, small ? fx_sym(small->name) : m->ivar, 0);
-    const sp_RbVal *now = j_ivar_now(r, i);
+  const sp_RbVal o = w->tag == SP_TAG_CLASS ? j_class_ivars(r) : w->cls >= FX_CLS_BASE && !fx_is_native_obj(r) ? r : sp_box_nil();
+  if (o.tag == SP_TAG_OBJ && ((m->kind == FX_M_READER && !in->x) || (small && small->op == BC_IVGET))) {
+    const int i = fx_ivar_slot(fx_class_by_id(o.cls_id), small ? fx_sym(small->name) : m->ivar, 0);
+    const sp_RbVal *now = j_ivar_place(o, i);
     if (now) {
       j_site(s);
-      m_ld(M_S0, base, d + 8);
-      j_ivars(i);
-      j_load(M_S0, j_iv(i), in->a, now, 1);
+      if (w->tag == SP_TAG_CLASS) m_imm(M_S0, (uintptr_t)o.v.p);
+      else m_ld(M_S0, base, d + 8);
+      j_ivar_load((const FxObject *)o.v.p, i, in->a, now);
       return J.pc + 1;
     }
   }
@@ -2334,6 +2427,11 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
     j_settle();
     j_site(s);
     return j_helper(jh_direct, in, s, in->a, 0);
+  }
+  if (m->kind == FX_M_FFI && m->ffi->kind == FX_FFI_FUNC && in->x == m->ffi->nargs && !block && !hash && !how.ka) {
+    j_settle();
+    j_site(s);
+    return j_helper(jh_ffi, in, s, in->a, J_NO_ENV);
   }
   j_settle();
   j_site(s);
@@ -2966,6 +3064,7 @@ static int j_insn(const FxInsn *in) {
     j_stored(in->a, J_ANY, 0);
     return J.pc + 1;
   case BC_IVGET: return ji_ivget(in);
+  case BC_DEFIV: return ji_defiv(in);
   case BC_IVSET: return ji_ivset(in);
   case BC_AREF: return ji_aref(in);
   case BC_ASET: return ji_aset(in);
@@ -3004,6 +3103,7 @@ static int j_insn(const FxInsn *in) {
   case BC_WHEN: return ji_when(in);
   case BC_ARRAY: case BC_EVAL: return j_generic(in);
   case BC_SPREAD: return j_helper(jh_spread, in, NULL, -1, 0);
+  case BC_UNPACK: return ji_unpack(in);
   default: return ji_binary(in);
   }
 }
@@ -3027,10 +3127,12 @@ static void jl_uses(const FxInsn *in, uint32_t *use, uint32_t *def) {
   case BC_WHEN: case BC_SPREAD: *use = jl_bit(in->a) | jl_bit(in->b); break;
   case BC_CALL: *use = jl_range(in->b, in->x + 1); *def = jl_bit(in->a); break;
   case BC_CALLB: *use = jl_range(in->b, in->x + 1 + (bc_block_value(((const pm_call_node_t *)in->n)->block) != NULL)); *def = jl_bit(in->a); break;
+  case BC_UNPACK: *use = jl_bit(in->b); *def = jl_range(in->a >> 2, in->x); break;
   case BC_YIELD: case BC_ARRAY: *use = jl_range(in->b, in->x); *def = jl_bit(in->a); break;
   case BC_SUPER: *use = jl_range(in->b, in->c ? in->x + 1 + in->c : in->x); *def = jl_bit(in->a); break;
   case BC_JMP: case BC_LOOP: case BC_AT: break;
-  case BC_GETUP: case BC_SELF: case BC_IVGET: case BC_CONSTANT: case BC_CPATH: case BC_EVAL: case BC_STRING: case BC_REGEXP:
+  case BC_GETUP: case BC_SELF: case BC_IVGET: case BC_DEFIV: case BC_CONSTANT: case BC_CPATH: case BC_EVAL: case BC_STRING:
+  case BC_REGEXP:
     *def = jl_bit(in->a);
     break;
   default: *use = jl_bit(in->b) | jl_bit(in->c); *def = jl_bit(in->a);
@@ -4510,6 +4612,7 @@ static void fx_jit_look(void) {
       memset(jm.names, 0, sizeof jm.names);
       jm.sw = 0;
       if (jm.gen > 16) jm.on = 0;
+      (void)fx_ivar_word();   /* (a compile makes no object) */
       if (jm.on && (jm.base || jm_open())) jm_routines();
       jw_close();
     }

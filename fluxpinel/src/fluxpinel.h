@@ -798,6 +798,7 @@ typedef struct {
   FxFrameStack *main_fs;   /* the stack of the frames of a root fiber */
   const char *bt_keep; /* a raise by name is raised again: its next landing keeps bt_locs. The runtime can take
                           the raise with no landing, so this is the class name, to tell a later raise by */
+  sp_RbVal ivar_word;               /* the answer of defined?(@x), once it was asked (fx_ivar_word) */
   sp_RbVal bt_locs;    /* the frames of a raise by name that landed (FxBtFrames), for the
                           exception object that fx_caught_obj makes; nil for none */
   const pm_node_t *bt_node;   /* and the node of its raise, for the mark of a NameError */

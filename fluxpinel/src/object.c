@@ -5142,6 +5142,7 @@ static void fx_hook_mark(void) {
   for (int i = 0; i < L.nprocs; i++) sp_gc_mark(L.procs[i]);
   fx_feats_mark();
   sp_mark_rbval(L.bt_locs);
+  sp_mark_rbval(L.ivar_word);
   sp_mark_rbval(L.tp_self);
   sp_mark_rbval(fx_argf.file);
   sp_mark_rbval(fx_argf.name);

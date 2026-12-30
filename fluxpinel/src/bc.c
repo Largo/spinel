@@ -14,7 +14,7 @@ enum {
   BC_ADD, BC_SUB, BC_MUL, BC_DIV, BC_MOD, BC_LT, BC_LE, BC_GT, BC_GE, BC_EQ, BC_NE, BC_AND, BC_OR, BC_XOR, BC_SHL, BC_SHR,
   BC_AREF, BC_ASET, BC_JMP, BC_LOOP, BC_JT, BC_JF, BC_JLT, BC_JLE, BC_JGT, BC_JGE, BC_JEQ, BC_JNE,
   BC_CALL, BC_CALLB, BC_YIELD, BC_JNIL, BC_WHEN, BC_CONSTANT, BC_CPATH, BC_ARRAY, BC_EVAL, BC_AT, BC_RET,
-  BC_SUPER, BC_STRING, BC_REGEXP, BC_SPREAD, BC_COUNT
+  BC_SUPER, BC_STRING, BC_REGEXP, BC_SPREAD, BC_DEFIV, BC_UNPACK, BC_COUNT
 };
 
 /* An operand is an index and one of three spaces: a local of the frame, a
@@ -176,6 +176,61 @@ static int bc_quiet(const pm_node_t *n) {
   }
   default: return 0;
   }
+}
+
+/* `a, @b = x, y` and `a, b = x`, with names of local and instance variables only. */
+static int bc_multi(FxBc *b, const pm_multi_write_node_t *w, int dst) {
+  const pm_node_t *n = (const pm_node_t *)w;
+  const int nl = (int)w->lefts.size, mark = b->nt;
+  int ok = nl <= 16 && !w->rights.size && (!w->rest || PM_NODE_TYPE_P(w->rest, PM_IMPLICIT_REST_NODE));
+  for (int i = 0; ok && i < nl; i++) {
+    const pm_node_t *t = w->lefts.nodes[i];
+    const pm_local_variable_target_node_t *l = (const pm_local_variable_target_node_t *)t;
+    if (PM_NODE_TYPE_P(t, PM_LOCAL_VARIABLE_TARGET_NODE)) ok = l->depth <= 255 && bc_slot(b, l->name, l->depth) >= 0;
+    else ok = PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE);
+  }
+  const pm_node_list_t *e = PM_NODE_TYPE_P(w->value, PM_ARRAY_NODE) ? &((const pm_array_node_t *)w->value)->elements : NULL;
+  const int m = e ? (int)e->size : nl;
+  ok = ok && m <= 32;
+  for (int i = 0; ok && e && i < m; i++) ok = !PM_NODE_TYPE_P(e->nodes[i], PM_SPLAT_NODE);
+  if (!ok) return bc_eval(b, n, dst);
+  int out = dst == BC_VOID ? 0 : bc_temp(b);   /* (dst can be one of the names) */
+  const int base = b->nt;
+  if (e) {
+    for (int i = 0; i < m; i++) {
+      const int t = bc_temp(b), top = b->nt;
+      bc_expr(b, e->nodes[i], t);
+      b->nt = top;
+    }
+    if (dst != BC_VOID) b->in[bc_emit(b, BC_ARRAY, out, base, 0, w->value)].x = (uint8_t)m;
+  } else {
+    if (dst == BC_VOID) out = bc_temp(b);
+    bc_expr(b, w->value, out);
+    b->nt = base;
+    for (int i = 0; i < m; i++) bc_temp(b);
+    if (m) b->in[bc_emit(b, BC_UNPACK, BC_TEMP(base), out, 0, n)].x = (uint8_t)m;
+  }
+  for (int i = 0; i < nl; i++) {
+    const pm_node_t *t = w->lefts.nodes[i];
+    const int from = i < m ? BC_TEMP(base + i) : bc_const(b, sp_box_nil());
+    if (PM_NODE_TYPE_P(t, PM_INSTANCE_VARIABLE_TARGET_NODE)) {
+      b->in[bc_emit(b, BC_IVSET, 0, from, 0, t)].name = ((const pm_instance_variable_target_node_t *)t)->name;
+      continue;
+    }
+    const pm_local_variable_target_node_t *l = (const pm_local_variable_target_node_t *)t;
+    const int s = bc_slot(b, l->name, l->depth);
+    if (!l->depth) {
+      bc_put(b, from, BC_LOCAL(s));
+    } else {
+      const int at = bc_emit(b, BC_SETUP, 0, from, s, t);
+      b->in[at].x = (uint8_t)l->depth;
+      b->in[at].name = l->name;
+    }
+  }
+  b->nt = mark;
+  if (dst == BC_VOID) return 0;
+  if (dst == BC_ANY) return bc_temp(b);   /* (out) */
+  return bc_put(b, out, dst);
 }
 
 /* The value of n, which stays while then runs. */
@@ -563,6 +618,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
     b->in[at].name = w->name;
     return r;
   }
+  case PM_MULTI_WRITE_NODE: return bc_multi(b, (const pm_multi_write_node_t *)n, dst);
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE: {
     const pm_local_variable_operator_write_node_t *w = (const pm_local_variable_operator_write_node_t *)n;
     const int s = bc_slot(b, w->name, w->depth), op = fx_op_of(&fx_side(n)->local_op, w->binary_operator);
@@ -590,6 +646,13 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
   case PM_INSTANCE_VARIABLE_READ_NODE: {
     int d = bc_out(b, dst), at = bc_emit(b, BC_IVGET, d, 0, 0, n);
     b->in[at].name = ((const pm_instance_variable_read_node_t *)n)->name;
+    return d;
+  }
+  case PM_DEFINED_NODE: {
+    const pm_node_t *v = ((const pm_defined_node_t *)n)->value;
+    if (!PM_NODE_TYPE_P(v, PM_INSTANCE_VARIABLE_READ_NODE)) return bc_eval(b, n, dst);
+    int d = bc_out(b, dst), at = bc_emit(b, BC_DEFIV, d, 0, 0, n);
+    b->in[at].name = ((const pm_instance_variable_read_node_t *)v)->name;
     return d;
   }
   case PM_INSTANCE_VARIABLE_WRITE_NODE: {
@@ -1017,6 +1080,27 @@ static SP_NOINLINE sp_RbVal fx_bc_array(int n, const sp_RbVal *s) {
   return sp_box_poly_array(a);
 }
 
+/* The first n values of v go to the temporaries at to, as in `a, b = v`. */
+static void fx_bc_unpack(sp_RbVal v, int n, sp_RbVal *to) {
+  if (SP_LIKELY(fx_plain_array(v))) {
+    const sp_PolyArray *a = (const sp_PolyArray *)v.v.p;
+    for (int i = 0; i < n; i++) to[i] = i < a->len ? a->data[i] : sp_box_nil();
+    return;
+  }
+  v = fx_mw_array(v);
+  if (L.ctl != FX_CTL_NONE) return;
+  SP_GC_ROOT_RBVAL(v);
+  const sp_int len = sp_poly_length(v);
+  for (int i = 0; i < n; i++) to[i] = i < len ? sp_poly_arr_get(v, i) : sp_box_nil();
+}
+/* defined?(@x): one frozen String for all, as in CRuby. */
+static sp_RbVal fx_ivar_word(void) {
+  if (L.ivar_word.tag != SP_TAG_OBJ) L.ivar_word = fx_box_str_frozen("instance-variable");
+  return L.ivar_word;
+}
+static sp_RbVal fx_bc_defiv(const FxFrame *f, const FxInsn *in) {
+  return fx_ivar_defined(f->self, fx_sym(in->name)) ? fx_ivar_word() : sp_box_nil();
+}
 static inline int fx_bc_cmp(int op, sp_RbVal l, sp_RbVal r, int *yes) {
   sp_RbVal v;
   if (!fx_num_op(op, l, r, &v)) return 0;
@@ -1032,7 +1116,7 @@ static SP_NOINLINE sp_RbVal fx_bc_run(FxFrame *f, const FxCode *k, sp_RbVal *tem
     T(GE), T(EQ), T(NE), T(AND), T(OR), T(XOR), T(SHL), T(SHR), T(AREF), T(ASET), T(JMP), T(LOOP), T(JT), T(JF), T(JLT),
     T(JLE), T(JGT), T(JGE), T(JEQ), T(JNE), T(CALL), T(CALLB), T(YIELD), T(JNIL), T(WHEN),
     T(CONSTANT), T(CPATH), T(ARRAY), T(EVAL), T(AT), T(RET),
-    T(SUPER), T(STRING), T(REGEXP), T(SPREAD)
+    T(SUPER), T(STRING), T(REGEXP), T(SPREAD), T(DEFIV), T(UNPACK)
 #undef T
   };
   sp_RbVal *base[3] = { f->locals, temps, k->consts };
@@ -1072,6 +1156,10 @@ L_IVGET: {
     SET(in->a, v);
     NEXT();
   }
+L_DEFIV:
+  v = fx_bc_defiv(f, in);
+  SET(in->a, v);
+  NEXT();
 L_IVSET:
   f->fs->tr[f->depth].at = in->n;
   fx_ivar_set_c(f->self, fx_sym(in->name), R(in->b), &fx_side(in->n)->ivar);
@@ -1187,6 +1275,11 @@ L_ARRAY:
 L_SPREAD:
   f->fs->tr[f->depth].at = in->n;
   fx_bc_spread(R(in->a), R(in->b), in->x);
+  RELOAD();
+  NEXT();
+L_UNPACK:
+  f->fs->tr[f->depth].at = in->n;
+  fx_bc_unpack(R(in->b), in->x, &R(in->a));
   RELOAD();
   NEXT();
 L_EVAL:
