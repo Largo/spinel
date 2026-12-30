@@ -6738,6 +6738,8 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
   return result;
 }
 TyKind yield_value_type_via_super(Compiler *c, int mi) { return yvt_via_super(c, mi, 0); }
+/* ...of every super that hands mi a block, poly where two differ */
+TyKind yield_value_type_via_supers(Compiler *c, int mi) { return yvt_via_super(c, mi, 1); }
 /* The value of the block method mi hands on, over every call and super that
    enters it: poly where two of them differ, since the one node that hands it
    on serves them all. */

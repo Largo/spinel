@@ -14646,7 +14646,10 @@ static int infer_blk_param_direct_call(Compiler *c, int id, TyKind *out) {
   c->an.yvt_unify_all = sv_ua;
   c->an.yvt_poly_join = sv_pj;
   if (ball != bfirst && ball != TY_UNKNOWN) { *out = TY_POLY; return 1; }
-  *out = ty_is_unknown_or_void(bfirst) ? TY_POLY : bfirst;
+  if (ty_is_unknown_or_void(bfirst)) { *out = TY_POLY; return 1; }
+  /* (a block a child's super hands on is called here too: `def initialize(...) = super(...)`) */
+  TyKind sup = yield_value_type_via_supers(c, emi);
+  *out = sup != TY_UNKNOWN && sup != bfirst ? TY_POLY : bfirst;
   return 1;
 }
 
