@@ -44,3 +44,12 @@ p ss.matched?, ss.pos
 ss.getch
 try("raises") { ss.scan("é") }
 p ss.matched?, ss.pos
+
+# charpos counts again after force_encoding
+ss = StringScanner.new("\u00e9ab".dup)
+ss.pos = 4
+p ss.charpos
+ss.string.force_encoding("Shift_JIS")
+p ss.charpos
+ss.string.force_encoding("UTF-8")
+p ss.charpos

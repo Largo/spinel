@@ -673,7 +673,10 @@ sp_int sp_StringScanner_charpos(sp_StringScanner *sc) {
     return (sp_int)sc->pos;
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t pos = sc->pos > slen ? slen : sc->pos;
-  if (pos < sc->charpos_byte) sc_reset_charpos(sc);
+  /* (force_encoding on the source since: the count is another one) */
+  unsigned enc = mb ? sp_str_enc_tag(sc->source) : 0;
+  if (pos < sc->charpos_byte || enc != sc->charpos_enc) sc_reset_charpos(sc);
+  sc->charpos_enc = enc;
   if (mb) return sc_charpos_mb(sc, slen, pos);
   if (pos == sc->charpos_byte) return (sp_int)sc->charpos_char;
   const unsigned char *base = (const unsigned char *)sc->source;
