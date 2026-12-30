@@ -126,6 +126,8 @@ static void m_cmpa(int r, const void *a) { m_ra(0, 1, 0x3b, r, a, 0); }
 static void m_cmpa32(int r, const void *a) { m_ra(0, 0, 0x3b, r, a, 0); }
 static void m_test(int a, int b) { m_rr(0, 1, 0x85, b, a); }
 static void m_test32(int a, int b) { m_rr(0, 0, 0x85, b, a); }
+/* the word of 32 bits less 1, and the flags of it */
+static void m_decm32(int b, int32_t d) { m_rm(0, 0, 0x83, M_SUB, b, d); m_1(1); }
 static void m_cmpm16i(int b, int32_t d, int v) {   /* v is below 65536 */
   m_rm(0x66, 0, 0x81, 7, b, d);
   m_1(v);
