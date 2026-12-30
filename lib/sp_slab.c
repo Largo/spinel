@@ -75,8 +75,8 @@
 #include <sys/mman.h>
 #if defined(__APPLE__)
 #include <malloc/malloc.h>   /* malloc_size: a malloc block moving to a mapping (sp_pl_realloc) */
-#include <unistd.h>          /* getpagesize */
 #endif
+#include <unistd.h>          /* getpagesize, sysconf */
 #include <time.h>
 #define SP_SLAB_IMPL   /* keeps the real sp_slab_on here under SP_NO_SLAB (sp_gc.h) */
 #include "sp_gc.h"
@@ -108,7 +108,6 @@ void (*sp_stack_too_deep_fn)(void);
 #endif
 
 #define SP_SLAB_ARENA   ((size_t)4 << 20)
-#define SP_SLAB_CHUNK   ((size_t)16 << 10)
 #define SP_SLAB_NCHUNK  (SP_SLAB_ARENA / SP_SLAB_CHUNK)   /* 256 */
 #define SP_SLAB_NCLS    27
 #define SP_SLAB_MAX     2048
@@ -177,7 +176,8 @@ typedef struct sp_slab_chunk {
   uint8_t has_mark;                   /* chunk may have mark bits set */
   uint8_t has_old;                    /* chunk may have old slots */
   uint8_t has_parked;                 /* chunk may have parked (pooled) headers */
-  uint8_t _pad[64 - sizeof(void *) * 3 - 4 - 2 * 3 - 9];   /* a 64-byte header on any pointer width */
+  uint8_t trimmed;                    /* its free pages were given back, and no slot was freed since */
+  uint8_t _pad[64 - sizeof(void *) * 3 - 4 - 2 * 3 - 10];   /* a 64-byte header on any pointer width */
 } sp_slab_chunk;
 typedef char sp_slab_chunk_is_one_line[sizeof(sp_slab_chunk) == 64 ? 1 : -1];
 
@@ -192,9 +192,17 @@ typedef struct sp_slab_bm {
 typedef char sp_slab_bm_is_384[sizeof(sp_slab_bm) == 384 ? 1 : -1];
 typedef char sp_slab_meta_fits[SP_SLAB_NCHUNK * sizeof(sp_slab_bm) <= SP_SLAB_META * SP_SLAB_CHUNK ? 1 : -1];
 
-typedef struct sp_slab_arena {
+/* What an arena knows of itself, in the place of the headers of its metadata
+   chunks, which are never carved. */
+typedef struct {
+  uint64_t empty[SP_SLAB_NCHUNK / 64];   /* the chunks holding no class, a bit each (the slab lock) */
+  uint8_t small[2];                      /* a half is kept in small pages (sp_slab_half_pages) */
+} sp_slab_arena_info;
+typedef union sp_slab_arena {
   sp_slab_chunk ch[SP_SLAB_NCHUNK];   /* ch[0] is this table itself, never carved */
+  sp_slab_arena_info info;
 } sp_slab_arena;
+typedef char sp_slab_info_fits[sizeof(sp_slab_arena_info) <= SP_SLAB_FIRST * sizeof(sp_slab_chunk) ? 1 : -1];
 
 /* The allocation count of a worker (GC.stat's total_allocated_objects),
    8-aligned for the threaded build's 64-bit atomics: on 32-bit x86 the ABI
@@ -236,7 +244,8 @@ typedef struct {
   int taken_cls[SP_SLAB_NCLS];   /* the same, per class: what each class will need again next cycle */
   int kept_cls[SP_SLAB_NCLS];    /* the reserve the last release allowed each class, fading by a quarter per release */
   int sweeping;      /* a sweep of this worker's chunks is running (the release waits it out) */
-  char _pad[64 - ((16 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + 2 * sizeof(int)) + sizeof(void *) + sizeof(long) + sizeof(int) + sizeof(sp_slab_count)) % 64)];
+  int released;      /* the cycle (sp_gc_cycle) of the last release */
+  char _pad[64 - ((16 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + 2 * sizeof(int)) + sizeof(void *) + sizeof(long) + 2 * sizeof(int) + sizeof(sp_slab_count)) % 64)];
 } sp_slab_worker;
 _Static_assert(offsetof(sp_slab_worker, alloc_count) == 0, "alloc_count must be first in sp_slab_worker");
 _Static_assert(sizeof(sp_slab_worker) % 64 == 0, "sp_slab_worker must be a multiple of 64 bytes");
@@ -255,7 +264,7 @@ static int sp_slab_wk_hi = -1;
 uintptr_t sp_slab_base = 0;  /* the reservation (read inline by sp_slab_owns) */
 static uintptr_t sp_slab_brk = 0;   /* how much of it is in use */
 size_t sp_slab_cap = 0;
-static sp_slab_chunk *sp_slab_empty = NULL;   /* chunks holding no class */
+static uintptr_t sp_slab_empty_lo = 0;   /* no arena below this one has a chunk holding no class */
 int sp_slab_on = -1;                          /* decided once from the environment */
 /* The parity of the epoch new allocations join. The collector flips it under
    the barrier (sp_slab_epoch_flip), where no mutator runs. */
@@ -349,7 +358,7 @@ static void sp_slab_reserve(void) {
       want = ((size_t)mb << 20) & ~(SP_SLAB_ARENA - 1);
     }
     for (; want >= SP_SLAB_ARENA; want = (want >> 1) & ~(SP_SLAB_ARENA - 1))
-      if (posix_memalign(&m, SP_SLAB_ARENA, want) == 0) { sp_slab_base = sp_slab_brk = (uintptr_t)m; sp_slab_cap = want; return; }
+      if (posix_memalign(&m, SP_SLAB_ARENA, want) == 0) { sp_slab_base = sp_slab_brk = sp_slab_empty_lo = (uintptr_t)m; sp_slab_cap = want; return; }
     sp_slab_on = 0;
     return; }
 #endif
@@ -367,7 +376,7 @@ static void sp_slab_reserve(void) {
       if (base > lo) munmap((void *)lo, base - lo);
       uintptr_t hi = lo + len, top = base + want;
       if (hi > top) munmap((void *)top, hi - top);
-      sp_slab_base = sp_slab_brk = base;
+      sp_slab_base = sp_slab_brk = sp_slab_empty_lo = base;
       sp_slab_cap = want;
       /* Keep the untouched reservation out of a core dump: the kernel writes a
          mapping's every page, zero or not, and 16 GB of them took a crashing
@@ -534,9 +543,40 @@ static int sp_slab_give_back(char *lo, size_t len) { return madvise(lo, len, MAD
 static void sp_slab_take_back(sp_slab_chunk *ch) { ch->reusable = 0; }
 #endif
 
+#ifdef MADV_HUGEPAGE
+/* SPINEL_SLAB_HUGE=0 turns huge pages off, and so does a kernel without them */
+static int sp_slab_huge_on = -1;
+#endif
+/* An arena's two halves are a huge page each. Where chunks of a half are given
+   back while others stay in use, the half goes to small pages: left as it was,
+   the kernel makes it one huge page again in the background (khugepaged takes
+   511 absent pages of 512 for a reason to), and what was given back is
+   resident once more. A half that is all in use, or all free, gets huge pages
+   again. The first half of the first arena never does (sp_slab_next_arena).
+   Under the slab lock: the chunks in use are counted, and one of them may be
+   on its way out of the pool. */
+static void sp_slab_half_pages(sp_slab_arena *ar, int h) {
+#ifdef MADV_NOHUGEPAGE
+  if (sp_slab_huge_on <= 0 || (!h && (uintptr_t)ar == sp_slab_base)) return;
+  int first = h ? (int)SP_SLAB_NCHUNK / 2 : SP_SLAB_FIRST, n = (h + 1) * (int)SP_SLAB_NCHUNK / 2 - first;
+  int nempty = 0;
+  for (int w = h * (int)SP_SLAB_NCHUNK / 128; w < (h + 1) * (int)SP_SLAB_NCHUNK / 128; w++)
+    nempty += SP_POPCOUNT64(ar->info.empty[w]);
+  /* (an eighth of it free is worth it; in between it stays as it is. The
+     metadata of the first half stays, so that half is not free as a whole.) */
+  int small = nempty * 8 >= n ? 1 : nempty ? ar->info.small[h] : 0;
+  if (h && nempty == n) small = 0;
+  if (small == ar->info.small[h]) return;
+  ar->info.small[h] = (uint8_t)small;
+  madvise((char *)ar + (size_t)h * (SP_SLAB_ARENA / 2), SP_SLAB_ARENA / 2, small ? MADV_NOHUGEPAGE : MADV_HUGEPAGE);
+#else
+  (void)ar; (void)h;
+#endif
+}
+
 /* The next arena of the reservation: its header table and bitmaps are zero
-   already (an untouched page of the mapping reads as zero), so only the empty
-   list needs writing. On wasm the reservation is malloc'd memory
+   already (an untouched page of the mapping reads as zero), so only the set of
+   empty chunks needs writing. On wasm the reservation is malloc'd memory
    (sp_slab_reserve), which may be memory the program freed: the metadata
    chunks are cleared there, and only they -- the rest is zeroed block by
    block as it is handed out, and clearing it would touch every page. */
@@ -556,20 +596,44 @@ static int sp_slab_next_arena(void) {
      faults an arena in twice instead of a thousand times, and walks it on
      two TLB entries; a list benchmark spent a third of its time in those
      faults. */
-  { static int huge = -1;
-    if (huge < 0) { const char *e = getenv("SPINEL_SLAB_HUGE"); huge = e ? atoi(e) : 1; }   /* SPINEL_SLAB_HUGE=0 turns it off */
+  { if (sp_slab_huge_on < 0) { const char *e = getenv("SPINEL_SLAB_HUGE"); sp_slab_huge_on = e ? atoi(e) != 0 : 1; }
     /* Not the first half of the first arena: touching a huge page makes all
        2 MB of it resident, and most small programs never use that much heap
        (a hello world was 4.4 MB resident, 2 of them this page). What grows
        past it gets huge pages from there on. */
     size_t skip = (uintptr_t)ar == sp_slab_base ? SP_SLAB_ARENA / 2 : 0;
-    if (huge) madvise((char *)ar + skip, SP_SLAB_ARENA - skip, MADV_HUGEPAGE); }
+    if (sp_slab_huge_on && madvise((char *)ar + skip, SP_SLAB_ARENA - skip, MADV_HUGEPAGE) != 0) sp_slab_huge_on = 0; }
 #endif
-  for (int i = (int)SP_SLAB_NCHUNK - 1; i >= SP_SLAB_FIRST; i--) {   /* pops then ascend in address */
-    ar->ch[i].next_avail = sp_slab_empty;
-    sp_slab_empty = &ar->ch[i];
-  }
+  for (int w = 0; w < (int)SP_SLAB_NCHUNK / 64; w++) ar->info.empty[w] = ~(uint64_t)0;
+  ar->info.empty[0] &= ~(uint64_t)0 << SP_SLAB_FIRST;
   return 1;
+}
+/* The empty chunk of the lowest address, taken out of the pool (the slab lock
+   is held). The lowest and not the last one given back: the heap that shrank
+   grows again from its start, and its end stays free. NULL when the
+   reservation is exhausted. */
+static sp_slab_chunk *sp_slab_pool_take(void) {
+  for (;;) {
+    for (; sp_slab_empty_lo < sp_slab_brk; sp_slab_empty_lo += SP_SLAB_ARENA) {
+      sp_slab_arena *ar = (sp_slab_arena *)sp_slab_empty_lo;
+      for (int w = 0; w < (int)SP_SLAB_NCHUNK / 64; w++) {
+        uint64_t e = ar->info.empty[w];
+        if (!e) continue;
+        ar->info.empty[w] = e & (e - 1);
+        int h = w / ((int)SP_SLAB_NCHUNK / 128);
+        if (!(e & (e - 1)) && ar->info.small[h]) sp_slab_half_pages(ar, h);
+        return &ar->ch[w * 64 + (int)SP_CTZ64(e)];
+      }
+    }
+    if (!sp_slab_next_arena()) return NULL;
+  }
+}
+/* A chunk into the pool (the slab lock is held). */
+static void sp_slab_pool_give(sp_slab_chunk *ch) {
+  sp_slab_arena *ar = (sp_slab_arena *)((uintptr_t)ch & ~(uintptr_t)(SP_SLAB_ARENA - 1));
+  unsigned i = (unsigned)(ch - ar->ch);
+  ar->info.empty[i >> 6] |= (uint64_t)1 << (i & 63);
+  if ((uintptr_t)ar < sp_slab_empty_lo) sp_slab_empty_lo = (uintptr_t)ar;
 }
 
 /* A free slot of the chunk, claimed into the current epoch's young word
@@ -689,10 +753,9 @@ static SP_NOINLINE void *sp_slab_refill(sp_slab_worker *wk, int cls, unsigned cs
   }
   if (!ch) {
     SP_SLAB_LOCK();
-    if (!sp_slab_empty && !sp_slab_next_arena()) { SP_SLAB_UNLOCK(); return NULL; }
-    ch = sp_slab_empty;
-    sp_slab_empty = ch->next_avail;
+    ch = sp_slab_pool_take();
     SP_SLAB_UNLOCK();
+    if (!ch) return NULL;
     ch->next_avail = NULL;
     if (ch->reusable) sp_slab_take_back(ch);
     ch->nslots = sp_slab_nslots_of[cls];
@@ -704,7 +767,7 @@ static SP_NOINLINE void *sp_slab_refill(sp_slab_worker *wk, int cls, unsigned cs
     ch->on_avail = 0;
     ch->in_use = 1;
     ch->has_young[0] = 0; ch->has_young[1] = 0;
-    ch->has_mark = 0; ch->has_old = 0; ch->has_parked = 0;
+    ch->has_mark = 0; ch->has_old = 0; ch->has_parked = 0; ch->trimmed = 0;
     /* onto the owner's owned list: the sweep of this worker walks it */
     ch->own_prev = NULL;
     ch->own_next = wk->owned;
@@ -1459,6 +1522,7 @@ int sp_slab_object_at(const void *hdr) {
    is installing can be pushed here too, and refill drops it again when it
    finds it empty. */
 static void sp_slab_avail_push(sp_slab_chunk *ch) {
+  if (sf_load_rlx(&ch->trimmed)) sf_store_rlx(&ch->trimmed, 0);   /* a page may be free now that was not */
 #ifdef SP_THREADS
   if (!SP_ATOMIC_LOAD(&ch->on_avail, __ATOMIC_RELAXED) &&
       SP_ATOMIC_LOAD(&sp_slab_wk[ch->wid].cur[ch->cls], __ATOMIC_RELAXED) != ch) {
@@ -1931,10 +1995,10 @@ static double sp_slab_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTO
    is still running on another thread: that sweep clears bits of the very
    chunks the pool would carve for someone else. The empty pool is shared,
    so it takes the slab lock. */
-void sp_slab_release_worker(int wid) {
-  if (sp_slab_on <= 0 || wid < 0 || wid >= SP_SLAB_NWK) return;
-  sp_slab_worker *wk = &sp_slab_wk[wid];
-  if (SP_ATOMIC_LOAD(&wk->sweeping, __ATOMIC_ACQUIRE)) return;
+static void sp_slab_release_chunks(sp_slab_worker *wk, int all) {
+  int cycles = (int)((unsigned)sp_gc_cycle - (unsigned)wk->released);
+  if (cycles < 1) cycles = 1;
+  wk->released = sp_gc_cycle;
   wk->taken = 0;
   if (sp_gc_ph_on) sp_slab_rel_calls++;
   /* the chunks handed back, of every class: a run of neighbours is one
@@ -1942,12 +2006,15 @@ void sp_slab_release_worker(int wid) {
      threaded program interrupts every CPU its workers run on */
   sp_slab_chunk *give = NULL;
   for (int cls = 0; cls < SP_SLAB_NCLS; cls++) {
-    /* The reserve is per class: what the class took this cycle it will
-       take again next cycle, and a reserve shared across the classes was
-       spent by the first few, so the rest handed their empties back and
+    /* The reserve is per class: what the class took in a cycle it will
+       take again in the next one, and a reserve shared across the classes
+       was spent by the first few, so the rest handed their empties back and
        carved fresh ones every cycle -- 37,000 chunks a second on a server,
-       each handed to the kernel and faulted in again. */
-    long reserve = wk->taken_cls[cls];
+       each handed to the kernel and faulted in again. A cycle's share of
+       what was taken since the last release, not all of it: a full cycle is
+       one in a hundred where little of the old generation dies, and the
+       reserve for all of them together was every empty chunk there was. */
+    long reserve = (wk->taken_cls[cls] + cycles - 1L) / cycles;
     /* A worker whose collections come at uneven distances takes few chunks
        in one cycle and many in the next, and what the short cycle handed
        back was faulted in again by the long one. The reserve therefore
@@ -1957,6 +2024,7 @@ void sp_slab_release_worker(int wid) {
     wk->kept_cls[cls] = (int)reserve;
     wk->taken_cls[cls] = 0;
     if (reserve < SP_SLAB_RESERVE) reserve = SP_SLAB_RESERVE;
+    if (all) reserve = wk->kept_cls[cls] = 0;
     sp_slab_chunk *ch = (sp_slab_chunk *)(uintptr_t)SP_ATOMIC_EXCHANGE(&wk->avail[cls], NULL, __ATOMIC_ACQ_REL);
     if (!ch) continue;
     sp_slab_chunk *keep = NULL;
@@ -2024,17 +2092,41 @@ void sp_slab_release_worker(int wid) {
         c2->in_use = 0; c2->on_avail = 1; c2->reusable = (uint8_t)(released && SP_SLAB_REUSABLE);
         c2->touched = (uint8_t)(touched && !released);
         c2->has_young[0] = 0; c2->has_young[1] = 0;
-        c2->has_mark = 0; c2->has_old = 0; c2->has_parked = 0;
+        c2->has_mark = 0; c2->has_old = 0; c2->has_parked = 0; c2->trimmed = 0;
         c2->nslots = 0; c2->hint = 0;
         if (c2 == run_end) break;
       }
       gt = nx;
     }
-    gt = give; while (gt->next_avail) gt = gt->next_avail;
     SP_SLAB_LOCK();
-    gt->next_avail = sp_slab_empty; sp_slab_empty = give;
+    for (gt = give; gt; ) {
+      /* the chunks of one half of an arena, which is what a huge page covers */
+      uintptr_t half = (uintptr_t)sp_slab_chunk_base(gt) & ~(uintptr_t)(SP_SLAB_ARENA / 2 - 1);
+      do {
+        sp_slab_chunk *nx = gt->next_avail;
+        gt->next_avail = NULL;
+        sp_slab_pool_give(gt);
+        gt = nx;
+      } while (gt && ((uintptr_t)sp_slab_chunk_base(gt) & ~(uintptr_t)(SP_SLAB_ARENA / 2 - 1)) == half);
+      uintptr_t ar = half & ~(uintptr_t)(SP_SLAB_ARENA - 1);
+      sp_slab_half_pages((sp_slab_arena *)ar, half != ar);
+    }
     SP_SLAB_UNLOCK();
   }
+}
+/* Once per full cycle: the calls that ask are many (each return of a worker
+   to the world until the next collection), and a release reads the bitmaps of
+   every chunk with a free slot. */
+void sp_slab_release_worker(int wid) {
+  if (sp_slab_on <= 0 || wid < 0 || wid >= SP_SLAB_NWK) return;
+  sp_slab_worker *wk = &sp_slab_wk[wid];
+  if (SP_ATOMIC_LOAD(&wk->sweeping, __ATOMIC_ACQUIRE) || wk->released == sp_gc_cycle) return;
+  sp_slab_release_chunks(wk, 0);
+}
+/* Does this worker have chunks to release after the full cycle that ran last?
+   Its own question, so a plain read. */
+int sp_slab_release_due(int wid) {
+  return sp_slab_on > 0 && wid >= 0 && wid < SP_SLAB_NWK && sp_slab_wk[wid].released != sp_gc_cycle;
 }
 /* The collector's part once the owners release their own: the slots no
    active worker owns (a worker that has exited, the sweeper slot), which
@@ -2084,4 +2176,84 @@ void sp_slab_release(void) {
   }
   int hi = SP_ATOMIC_LOAD(&sp_slab_wk_hi, __ATOMIC_ACQUIRE);
   for (int w = 0; w <= hi && w < SP_SLAB_NWK; w++) sp_slab_release_worker(w);
+}
+/* ---- shrink: everything that holds no object, after GC.start ---- */
+/* The pages of a chunk in use that hold no slot in use, given back too: a
+   chunk of the heap a program built up at its start keeps a few objects of
+   many, and all of its pages. Not after every full cycle: a page given back is
+   a fault when the slot is taken again, and each one splits a huge page. */
+static size_t sp_slab_page_size(void) {
+#if defined(__wasi__) || defined(__EMSCRIPTEN__) || defined(SP_NO_SLAB)
+  return SP_SLAB_CHUNK;   /* nothing to give back there */
+#else
+  static size_t page = 0;
+  if (!page) { long n = sysconf(_SC_PAGESIZE); page = n > 0 ? (size_t)n : SP_SLAB_CHUNK; }
+  return page;
+#endif
+}
+/* Is a slot in use of those that touch the bytes from `lo` up to `hi`? */
+static int sp_slab_range_used(sp_slab_chunk *ch, const uint64_t *used, size_t lo, size_t hi) {
+  unsigned csize = sp_slab_csize[ch->cls];
+  size_t a = lo / csize, b = (hi - 1) / csize;
+  if (b >= ch->nslots) b = ch->nslots - 1u;   /* (the end of a chunk is less than a slot) */
+  for (size_t i = a; i <= b; i++) {
+    if (!(i & 63) && b - i >= 63) { if (used[i >> 6]) return 1; i += 63; }
+    else if (used[i >> 6] >> (i & 63) & 1) return 1;
+  }
+  return 0;
+}
+static void sp_slab_trim_arena(sp_slab_arena *ar, size_t page) {
+  char *lo = NULL, *hi = NULL;   /* the pages found and not given back yet: neighbours are one call */
+  for (int i = SP_SLAB_FIRST; i < (int)SP_SLAB_NCHUNK; i++) {
+    sp_slab_chunk *ch = &ar->ch[i];
+    if (!ch->in_use || ch->trimmed) continue;
+    sp_slab_bm *bm = sp_slab_bm_of(ch);
+    uint64_t used[SP_SLAB_NW];
+    unsigned n = 0;
+    for (unsigned w = 0; w < (ch->nslots + 63u) >> 6; w++) {
+      used[w] = bm_load(&bm->young[0][w]) | bm_load(&bm->young[1][w]) | bm_load(&bm->old[w]) | bm_load(&bm->pin[w]);
+      n += (unsigned)SP_POPCOUNT64(used[w]);
+    }
+    ch->trimmed = 1;
+    if (n == ch->nslots) continue;
+    char *base = sp_slab_chunk_base(ch);
+    for (size_t o = 0; o < SP_SLAB_CHUNK; o += page) {
+      if (sp_slab_range_used(ch, used, o, o + page)) continue;
+      if (base + o != hi) { if (lo) sp_slab_give_back(lo, (size_t)(hi - lo)); lo = base + o; }
+      hi = base + o + page;
+    }
+  }
+  if (lo) sp_slab_give_back(lo, (size_t)(hi - lo));
+#ifdef __linux__
+  /* and the bitmaps of the chunks in the pool, which are zero: so is a page
+     given back, here and not on every system */
+  lo = hi = NULL;
+  char *bms = (char *)ar + SP_SLAB_CHUNK;
+  for (size_t o = 0; o < SP_SLAB_META * SP_SLAB_CHUNK; o += page) {
+    size_t a = o / sizeof(sp_slab_bm), b = (o + page - 1) / sizeof(sp_slab_bm);
+    if (b >= SP_SLAB_NCHUNK) b = SP_SLAB_NCHUNK - 1;
+    int free_page = 1;
+    for (size_t i = a < SP_SLAB_FIRST ? SP_SLAB_FIRST : a; i <= b && free_page; i++) free_page = !ar->ch[i].in_use;
+    if (!free_page) continue;
+    if (bms + o != hi) { if (lo) sp_slab_give_back(lo, (size_t)(hi - lo)); lo = bms + o; }
+    hi = bms + o + page;
+  }
+  if (lo) sp_slab_give_back(lo, (size_t)(hi - lo));
+#endif
+}
+/* After a collection the program asked for (GC.start, Process.warmup): the
+   program says that this is a moment to tidy up, so no reserve is kept and the
+   free pages of the chunks in use go as well. PRE: no other thread allocates
+   or sweeps (under the barrier, or the single-threaded build). */
+void sp_slab_shrink(void) {
+  if (sp_slab_on <= 0) return;
+  int hi = SP_ATOMIC_LOAD(&sp_slab_wk_hi, __ATOMIC_ACQUIRE);
+  for (int w = 0; w <= hi && w < SP_SLAB_NWK; w++) sp_slab_release_chunks(&sp_slab_wk[w], 1);
+#if !SP_SLAB_REUSABLE
+  /* (on macOS a page taken out of the footprint has to be put back into it
+     before it is written, which the bump of the allocation does not do) */
+  size_t page = sp_slab_page_size();
+  if (page >= SP_SLAB_CHUNK) return;
+  for (uintptr_t a = sp_slab_base; a < sp_slab_brk; a += SP_SLAB_ARENA) sp_slab_trim_arena((sp_slab_arena *)a, page);
+#endif
 }

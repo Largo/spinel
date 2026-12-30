@@ -252,6 +252,16 @@ int sp_gc_full_interval = SP_GC_FULL_INTERVAL;   /* (read by the pacing, sp_gc_r
    stays where the last sweep left it. */
 size_t sp_gc_old_live = 0;   /* what the last full found live in the old generation */
 #define SP_GC_OLD_GROWTH_SLACK (4u * 1024u * 1024u)
+/* Twice the live set and the slack is for a heap that builds up, whose full
+   cycles find little to free. Where the last one found that half of what had
+   been promoted since the one before it was dead, or more, the rest is a
+   quarter of the live set and SP_GC_OLD_DEAD_SLACK: a web application of 68 MB
+   carried 70 MB of the requests it had answered. A full cycle marks the live
+   set, so the bound rises with it, and the full cycles cost the same share of
+   the run whatever its size. */
+#define SP_GC_OLD_DEAD_SLACK ((size_t)16 << 20)
+#define SP_GC_OLD_DIES_MIN ((size_t)1 << 20)   /* promoted bytes that make a sample */
+static int sp_gc_old_dies = 0;   /* the last full cycle with a sample found half of it dead */
 /* Promoted garbage the default cadence may carry before the reading below
    takes the cadence under the default: the same slack, by the same reasoning,
    that an old generation is allowed past what is live in it. */
@@ -260,6 +270,7 @@ static int sp_gc_full_interval_fixed = 0;   /* SPINEL_GC_FULL_INTERVAL pins it *
 int sp_gc_full_runs = 0;    /* read by GC.stat (lib/sp_cold.c) */
 int sp_gc_trim_wanted = 0;  /* a full cycle asks the trimmer thread for a malloc_trim (sp_sched.c) */
 int sp_gc_trimmer_on = 0;   /* the trimmer thread is running */
+double sp_gc_trim_every = 1.0;   /* seconds between two trims (SPINEL_GC_TRIM_SEC) */
 /* High-water mark of the remembered set, for GC.stat. A minor collection
    walks every entry and runs its scan, so a workload that stores into most
    of its old heap makes the minor do the full mark's work plus the
@@ -1428,7 +1439,16 @@ static void sp_gc_trim_request(void){
   return;
 #endif
   static double last_trim=0, trim_every=-1;
-  if(trim_every<0){ const char*e=getenv("SPINEL_GC_TRIM_SEC"); trim_every=(e&&*e)?atof(e):1.0; }
+  if(trim_every<0){ const char*e=getenv("SPINEL_GC_TRIM_SEC"); trim_every=(e&&*e)?atof(e):1.0; sp_gc_trim_every=trim_every; }
+#ifdef SP_THREADS
+  /* The trimmer keeps the cadence itself: a request that comes too soon waits
+     for its turn. Dropped, the memory that the last full cycle before a quiet
+     time freed stayed until the next one. */
+  if(sp_gc_trimmer_on){
+    if(trim_every>0&&!SP_ATOMIC_EXCHANGE(&sp_gc_trim_wanted, 1, __ATOMIC_ACQ_REL)&&sp_gc_ph_on) sp_gc_ph_trim_req++;
+    return;
+  }
+#endif
   double now=sp_gc_stat_now();
   if(trim_every>0&&now-last_trim>=trim_every){
     last_trim=now;
@@ -1438,9 +1458,10 @@ static void sp_gc_trim_request(void){
        under stop-the-world that was the longest pause the server had (p99
        147 ms against 105 without it). The trimmer thread (sp_sched.c) does
        it beside the running program, where a mutator that lands on the
-       arena being walked waits a few milliseconds for that arena alone. */
-    if (sp_gc_trimmer_on) SP_ATOMIC_STORE(&sp_gc_trim_wanted, 1, __ATOMIC_RELEASE);
-    else { double t0 = sp_gc_ph_on ? sp_gc_stat_now() : 0; malloc_trim(0); if (sp_gc_ph_on) { sp_gc_ph_trim_inline++; sp_gc_ph_trim_inline_t += sp_gc_stat_now() - t0; } }   /* no worker pool yet, so no trimmer: a single-threaded program on the mt archive */
+       arena being walked waits a few milliseconds for that arena alone.
+       No worker pool yet, so no trimmer: a single-threaded program on the mt
+       archive. */
+    { double t0 = sp_gc_ph_on ? sp_gc_stat_now() : 0; malloc_trim(0); if (sp_gc_ph_on) { sp_gc_ph_trim_inline++; sp_gc_ph_trim_inline_t += sp_gc_stat_now() - t0; } }
 #else
     malloc_trim(0);
 #endif
@@ -2030,10 +2051,13 @@ static void sp_gc_collect_body(void){
   if(SP_ATOMIC_EXCHANGE(&sp_gc_full_next, 0, __ATOMIC_RELAXED)) full=1;
   /* Forced by growth rather than by the schedule: the old generation has
      outgrown what the last full found live in it. */
-  int forced_full=0;
-  if(!full&&!sp_gc_full_interval_fixed&&
-     sp_gc_old_bytes-SP_GC_PERM_IN(sp_gc_old_bytes)>
-     (sp_gc_old_live-SP_GC_PERM_IN(sp_gc_old_live))*2+SP_GC_OLD_GROWTH_SLACK){ full=1; forced_full=1; }
+  int forced_full=0;   /* 1: outgrown while it built up; 2: enough of it is dead by the last reading */
+  if(!full&&!sp_gc_full_interval_fixed){
+    size_t old_now=sp_gc_old_bytes-SP_GC_PERM_IN(sp_gc_old_bytes);
+    size_t was_live=sp_gc_old_live-SP_GC_PERM_IN(sp_gc_old_live);
+    if(old_now>was_live*2+SP_GC_OLD_GROWTH_SLACK){ full=1; forced_full=1; }
+    else if(sp_gc_old_dies&&old_now>was_live+was_live/4+SP_GC_OLD_DEAD_SLACK){ full=1; forced_full=2; }
+  }
   /* The frozen generation: ended where it kept a thaw out, where the wrap of
      the counter is near, or where what lives beside it has grown to twice its
      size (what died in it since is held, and is worth a look then). */
@@ -2181,15 +2205,21 @@ static void sp_gc_collect_body(void){
        held past its death. The second case is not hypothetical: at a fixed
        interval of 128 a workload that promotes and then drops 20k arrays per
        round peaked at 285 MB against 26 at 8, and ran slower for it. */
+    if(old_before>sp_gc_old_live&&old_before-sp_gc_old_live>=SP_GC_OLD_DIES_MIN){
+      size_t promoted=old_before-sp_gc_old_live, dead=old_before>sp_gc_old_bytes?old_before-sp_gc_old_bytes:0;
+      sp_gc_old_dies=dead>=promoted/2;
+    }
     sp_gc_old_live=sp_gc_old_bytes;   /* re-baseline the space bound */
 
     /* The survival ratio is a statement about a sample taken ON SCHEDULE. A
        full forced by growth is not that sample -- it is evidence the cadence
        was already too long for this phase, and reading survival there gets the
        answer backwards: growth that is still live reads as ~100% survival and
-       DOUBLES the interval. So shorten on a forced full and do not adapt. */
+       DOUBLES the interval. So shorten on a forced full and do not adapt.
+       One forced by the bound of a heap whose promoted objects die says
+       nothing new: the cadence stays. */
     if(!sp_gc_full_interval_fixed&&forced_full){
-      if(sp_gc_full_interval>SP_GC_FULL_INTERVAL) sp_gc_full_interval/=2;
+      if(forced_full==1&&sp_gc_full_interval>SP_GC_FULL_INTERVAL) sp_gc_full_interval/=2;
     }
     else if(old_before>0&&!sp_gc_full_interval_fixed){
       size_t kept=sp_gc_old_bytes-SP_GC_PERM_IN(sp_gc_old_bytes);

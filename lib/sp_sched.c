@@ -915,10 +915,10 @@ static void sp_out_leave_locked(int wid) {
   if (wid >= 0 && wid < SP_MAX_WORKERS) { SP_ATOMIC_STORE(&g_native_out[wid], 0, __ATOMIC_RELEASE); g_native_nfiber[wid] = 0; }
   /* the collection that ran while this worker was out left it its own young
      lists to sweep, and after a full cycle its slab chunks to release */
-  if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0 || (g_cs_full && sp_slab_on > 0)) {
+  if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0 || (g_cs_full && sp_slab_release_due(sp_worker_id))) {
     SCHED_UNLOCK();
     if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0) sp_cs_owner_run(sp_worker_id);
-    if (g_cs_full && sp_slab_on > 0 && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
+    if (g_cs_full && sp_slab_release_due(sp_worker_id) && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
     SCHED_LOCK();
   }
 }
@@ -970,7 +970,7 @@ static void sp_native_leave_fast(int wid) {
   }
   if (wid >= 0 && wid < SP_MAX_WORKERS) { SP_ATOMIC_STORE(&g_native_out[wid], 0, __ATOMIC_RELEASE); g_native_nfiber[wid] = 0; }
   if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0) sp_cs_owner_run(sp_worker_id);
-  if (g_cs_full && sp_slab_on > 0 && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
+  if (g_cs_full && sp_slab_release_due(sp_worker_id) && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
 }
 void sp_native_enter(void) {
   sp_stack_touch(4096);
@@ -1101,12 +1101,12 @@ static void sp_stw_park_locked(void) {
      slots it frees are the ones it allocates from next, still in its own
      cache from the walk; swept by another core they came back cold, and the
      mutators measured slower than under the stop-the-world sweep. */
-  if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0 || (g_cs_full && sp_slab_on > 0)) {
+  if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0 || (g_cs_full && sp_slab_release_due(sp_worker_id))) {
     SCHED_UNLOCK();
     if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0) sp_cs_owner_run(sp_worker_id);
     /* and, after a full cycle, its own slab chunks: the release that used
        to run for every worker under the next barrier */
-    if (g_cs_full && sp_slab_on > 0 && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
+    if (g_cs_full && sp_slab_release_due(sp_worker_id) && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
     SCHED_LOCK();
   }
 }
@@ -1233,7 +1233,7 @@ void sp_gc_collect_request(void) {
 #ifdef SP_THREADS
   sp_stw_collect_impl(1);
 #else
-  if (sp_gc_collect_fn) sp_gc_collect_fn();   /* (--gc=none: nothing to collect) */
+  if (sp_gc_collect_fn) { sp_gc_collect_fn(); sp_slab_shrink(); }   /* (--gc=none: nothing to collect) */
 #endif
   /* GC.start is a call of the program's, a safe point: what it freed is
      finalized before it returns, after the barrier has lifted */
@@ -1307,6 +1307,7 @@ static void sp_stw_collect_impl(int force) {
   /* an explicit GC.start answers once everything unreachable is gone: the
      concurrent sweep it started is finished here, still under the barrier */
   if (force && sp_gc_conc_wait_hook) sp_gc_conc_wait_hook();
+  if (force) sp_slab_shrink();
   g_collector_active = 0;
   SCHED_LOCK();
   g_n_parked_fiber = 0;
@@ -1318,13 +1319,13 @@ static void sp_stw_collect_impl(int force) {
   SCHED_UNLOCK();
   /* the collector's own young lists, like every released worker's */
   if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0) sp_cs_owner_run(sp_worker_id);
-  if (g_cs_full && sp_slab_on > 0 && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
+  if (g_cs_full && sp_slab_release_due(sp_worker_id) && sp_cs_chunks_settled(sp_worker_id) && !sp_stack_headroom_low()) sp_slab_release_worker(sp_worker_id);
 #ifdef SP_CEXT
   sp_cext_unlock();
 #endif
 #else
-  (void)force;
   sp_gc_collect_retune();
+  if (force) sp_slab_shrink();
 #endif
 }
 
@@ -3195,7 +3196,7 @@ static void sp_sched_par_sweep(void) {
 #if defined(__GLIBC__)
 #include <malloc.h>
 /* The trimmer sleeps in short steps and trims as soon as a full cycle has
-   asked (the cadence, once a second, is the requester's): a trim a second
+   asked and the last trim is a second ago (sp_gc_trim_every): a trim a second
    after the request found the arena mid-cycle, with the freed memory of the
    last sweep only partly in it, and the process kept 260 MB more resident
    than the inline trim used to leave. Trimming promptly after the request,
@@ -3205,10 +3206,15 @@ static void *sp_trim_thread_main(void *arg) {
   (void)arg;
   sigset_t blk; sigemptyset(&blk); sigaddset(&blk, g_preempt_sig);
   pthread_sigmask(SIG_BLOCK, &blk, NULL);
+  double last = -1e9;
   for (;;) {
     struct timespec ts = { 0, 20 * 1000 * 1000 };
     nanosleep(&ts, NULL);
     if (SP_ATOMIC_LOAD(&g_shutdown, __ATOMIC_RELAXED)) break;   /* set under the sched lock at drain; read here without it */
+    if (!SP_ATOMIC_LOAD(&sp_gc_trim_wanted, __ATOMIC_ACQUIRE)) continue;
+    double now = sp_monotonic_now();
+    if (now - last < sp_gc_trim_every) continue;   /* (the request stays, and has its turn) */
+    last = now;
     if (SP_ATOMIC_EXCHANGE(&sp_gc_trim_wanted, 0, __ATOMIC_ACQ_REL)) malloc_trim(0);
   }
   return NULL;
