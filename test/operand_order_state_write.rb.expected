@@ -1,0 +1,41 @@
+bare -5
+sum -2
+product 126
+band -9
+operand_of_band 8
+shift 40
+power 100
+less true
+spaceship -1
+equal false
+divmod [5, 0]
+float 1.0
+mixed 68.0
+negated -22
+chain 38
+middle -12
+called -2
+reader -2
+argument 10|12
+elements [10, 12, 24, 11]
+element -2
+value 8
+in_a_loop [240, -11]
+in_a_condition [6, 19]
+in_a_block [0, 0, 0]
+in_a_default 4
+in_a_rescue 0
+after_a_call 7
+after_an_element 4
+after_a_float 42.0
+max_of 7 7
+min_of 8
+max_of_max 3 -1
+string abxabb
+string_equal true
+string_call ABabq
+string_length -3
+string_twice abaabab
+string_after_a_call abzabzq
+local 14
+global -2

@@ -162,7 +162,7 @@ extern SP_TLS volatile int sp_exc_top;
 #define SP_ORDER_FENCE() __atomic_signal_fence(__ATOMIC_SEQ_CST)
 #define SP_EXC_POP(n) (SP_ORDER_FENCE(), sp_exc_top -= (n), SP_ORDER_FENCE())
 #define SP_NIL_PROBE(p) \
-  ({ __typeof__(p) sp_probe_ = (p); SP_ORDER_FENCE(); (void)*(const volatile char *)sp_probe_; SP_ORDER_FENCE(); sp_probe_; })
+  ({ __auto_type sp_probe_ = (p); SP_ORDER_FENCE(); (void)*(const volatile char *)sp_probe_; SP_ORDER_FENCE(); sp_probe_; })
 #define SP_NIL_STORE(p, f, ...) \
   ({ __typeof__((p)->f) sp_value_ = (__VA_ARGS__); SP_NIL_PROBE(p)->f = sp_value_; })
 #define SP_FENCED(...) ({ SP_ORDER_FENCE(); __auto_type sp_call_ = (__VA_ARGS__); SP_ORDER_FENCE(); sp_call_; })

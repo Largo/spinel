@@ -2593,6 +2593,21 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
 /* kwh_only_spreads is declared in node_table.h. */
 int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et);
 const char *int_arith_fn(const char *op);
+/* Integer arithmetic whose answer only a mask reads (analyze_raise.c,
+   "mask-wrap"). An operator that reads no more than the low bits of an
+   operand says so around that operand's emission: low_bits_ask(c, 1,
+   operand) before it and low_bits_done with the answer after it (with `on`
+   0 the pair changes nothing). low_bits_read: is call `id` the operand so
+   named, for `& | ^ ~`, which then ask the same of their own operands.
+   low_bits_wrap: is the Integer `+ - *`, unary minus or literal `<<` of
+   call `id` to be written wrapping, because the analysis marked it or it is
+   the operand named and the decision is allowed; never outside the default
+   overflow mode. int_wrap_fn: the wrapping helper of `+ - *`. */
+int low_bits_ask(Compiler *c, int on, int operand);
+void low_bits_done(int was);
+int low_bits_read(int id);
+int low_bits_wrap(Compiler *c, int id);
+const char *int_wrap_fn(const char *op);
 const char *bigint_arith_fn(const char *op);
 /* Mangle a Ruby method name into a C identifier: `?`->_p, `!`->_bang,
    `=`->_set, anything else non-identifier -> `_`. Returns a static buffer

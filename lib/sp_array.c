@@ -597,9 +597,73 @@ SP_DEFINE_INTROSORT(sp_ssort, sp_strelem, sp_str_elem_lt)
 #undef SP_DEFINE_INTROSORT
 #undef SP_LT_NUM
 
+/* A longer run in no order is sorted by the digits of its numbers instead:
+   one count of how many elements have each value of the top eight bits that
+   differ in the run, one pass that moves each element to its digit's part,
+   in place, and then each part the same way, down to SP_RADIX_MIN elements,
+   which the introsort takes. A part's digit is taken from the distance to
+   its smallest element, so a sign or a common high part costs no pass, and
+   a part whose elements span less than 256 values is written from the
+   counts alone. No second buffer is needed and no comparison is predicted:
+   random Integers sort in a third of the introsort's time at a million
+   elements, half of it at a thousand. A recursion ends after one level per
+   byte of the element, and the pass's own tables are not on the stack while
+   a part is sorted.
+   A run with an order of its own is not for it: the introsort's branches
+   are predicted there, and a merge finds pieces in order already. That is
+   asked of a few pairs of elements SP_SORT_GAP apart (SP_SORT_MIXED),
+   which small disorder (neighbours swapped, times that jitter, equal
+   values in groups) does not turn round. */
+/* the numbers sorted here may be the bits of a Float Array's elements */
+typedef sp_int __attribute__((__may_alias__)) sp_sort_word;
+static SP_NOINLINE void sp_radix_pass(sp_sort_word *v, uintptr_t mn, int sh, const uint32_t *cnt) {
+  uint32_t at[256], end[256], o = 0;
+  int live[256], nl = 0;
+  for (int b = 0; b < 256; b++) { at[b] = o; o += cnt[b]; end[b] = o; if (cnt[b]) live[nl++] = b; }
+  /* Each element of a part goes to the next free place of its own part, and
+     what was there comes back in its stead; a sweep over the parts places
+     at least every element it met, so the last open part is right by itself. */
+  while (nl > 1) {
+    int m = 0;
+    for (int q = 0; q < nl; q++) {
+      int b = live[q];
+      for (uint32_t i = at[b], e = end[b]; i < e; i++) {
+        sp_int x = v[i];
+        uint32_t j = at[((uintptr_t)x - mn) >> sh]++;
+        v[i] = v[j]; v[j] = x;
+      }
+      if (at[b] < end[b]) live[m++] = b;
+    }
+    nl = m;
+  }
+}
+static SP_NOINLINE void sp_radix(sp_sort_word *v, sp_int n) {
+  if (n <= SP_RADIX_MIN) { if (n > 1) sp_isort_rec((sp_int *)v, n, sp_sort_depth(n)); return; }
+  sp_int mn = v[0], mx = v[0];
+  for (sp_int i = 1; i < n; i++) { sp_int x = v[i]; if (x < mn) mn = x; if (x > mx) mx = x; }
+  uintptr_t range = (uintptr_t)mx - (uintptr_t)mn;
+  if (!range) return;
+  int bits = 64 - __builtin_clzll((unsigned long long)range), sh = bits > 8 ? bits - 8 : 0;
+  uint32_t cnt[256] = {0};
+  for (sp_int i = 0; i < n; i++) cnt[((uintptr_t)v[i] - (uintptr_t)mn) >> sh]++;
+  /* a digit that hardly divides a short run (a few numbers far from the
+     rest) is not worth its tables */
+  if (n < 2048 && sh && (cnt[0] > n - n / 4 || cnt[range >> sh] > n - n / 4)) {
+    sp_isort_rec((sp_int *)v, n, sp_sort_depth(n));
+    return;
+  }
+  if (!sh) {
+    for (int b = 0; b < 256; b++) for (uint32_t c = cnt[b]; c; c--) *v++ = (sp_int)((uintptr_t)mn + (uintptr_t)b);
+    return;
+  }
+  sp_radix_pass(v, (uintptr_t)mn, sh, cnt);
+  for (int b = 0; b < 256; b++) { if (cnt[b] > 1) sp_radix(v, cnt[b]); v += cnt[b]; }
+}
+int sp_sort_mixed(const sp_int *v, sp_int n) { return SP_SORT_MIXED(n, v[at + SP_SORT_GAP] < v[at]); }
+void sp_sort_radix(sp_int *v, sp_int n) { sp_radix((sp_sort_word *)v, n); }
 static void sp_isort(sp_int *v, sp_int n) {
-  if (n < 2) return;
-  sp_isort_core(v, n);
+  if (n > SP_RADIX_MIN && sp_sort_mixed(v, n)) sp_radix((sp_sort_word *)v, n);
+  else sp_isort_core(v, n);
 }
 /* no NaN, and not both signs of zero: equal elements are the same value */
 static int sp_fsort_fits(const sp_float *v, sp_int n) {
@@ -612,10 +676,18 @@ static int sp_fsort_fits(const sp_float *v, sp_int n) {
   return !(pz && nz);
 }
 static int _sp_float_cmp(const void *a, const void *b);
+/* A Float's bits read as an Integer are in the Floats' order once the
+   negative ones, which run backwards, have all but the sign turned over
+   (sp_flt_order_bits; the same again undoes it), so a long run in no order
+   is the radix sort's. */
 static void sp_fsort(sp_float *v, sp_int n) {
   if (n < 2) return;
   if (!sp_fsort_fits(v, n)) { qsort(v, (size_t)n, sizeof(sp_float), _sp_float_cmp); return; }
-  sp_fsort_core(v, n);
+  if (sizeof(sp_float) != sizeof(sp_int) || !SP_SORT_MIXED(n, v[at + SP_SORT_GAP] < v[at])) { sp_fsort_core(v, n); return; }
+  sp_sort_word *w = (sp_sort_word *)(void *)v;
+  for (sp_int i = 0; i < n; i++) w[i] = sp_flt_order_bits(w[i]);
+  sp_radix(w, n);
+  for (sp_int i = 0; i < n; i++) w[i] = sp_flt_order_bits(w[i]);
 }
 /* sort with a nil element: nil against a number is CRuby's ArgumentError
    (sp_IntArray_nil_cmp_ck), and an array of nils alone is already sorted */
@@ -2691,19 +2763,23 @@ static void sp_static_owns(void *p) {
   sp_gc_hdr *h = SP_STATIC_HDR(p);
   if (h->old) return;
   SP_FWD_LOCK();
-  sp_static_add(&sp_static_own, p);
+  if (!h->old) sp_static_add(&sp_static_own, p);
   h->old = 1;
   SP_ATOMIC_STORE(&sp_gc_static, &sp_static_gc_ops, __ATOMIC_RELEASE);
   SP_FWD_UNLOCK();
 }
 /* The typed array p forwards to pa from now on: the entry goes in before
    the scanner that looks it up, and the scanner before the caller's write
-   barrier, which skips an object without one. */
+   barrier, which skips an object without one. The answer is the general
+   Array it forwards to: pa, or another thread's, which stored a value of
+   another kind at the same time and was first (its own scanner would be
+   the forward's then, which scans without end). */
 int sp_arr_fwd_any;
-void sp_typed_fwd_put(void *p, void *pa) {
+void *sp_typed_fwd_put(void *p, void *pa) {
   sp_arr_fwd_any = 1;
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr));
   SP_FWD_LOCK();
+  if (SP_UNLIKELY(h->scan == sp_typed_fwd_scan)) { SP_FWD_UNLOCK(); return sp_typed_fwd_get(p); }
   if ((sp_fwd_used + 1) * 2 > sp_fwd_cap) {
     size_t nc = sp_fwd_cap ? sp_fwd_cap * 2 : 16, live = 0;
     sp_fwd_ent *nt = (sp_fwd_ent *)calloc(nc, sizeof *nt);
@@ -2722,12 +2798,13 @@ void sp_typed_fwd_put(void *p, void *pa) {
   while (sp_fwd_tab[i].key && sp_fwd_tab[i].key != p) i = (i + 1) & (sp_fwd_cap - 1);
   if (!sp_fwd_tab[i].key) sp_fwd_used++;
   sp_fwd_tab[i].key = p; sp_fwd_tab[i].val = pa; sp_fwd_tab[i].scan = h->scan;
-  SP_FWD_UNLOCK();
   h->scan = sp_typed_fwd_scan;
+  SP_FWD_UNLOCK();
   if (SP_UNLIKELY(sp_tarr_static(p))) {
     sp_static_owns(p);
     SP_FWD_LOCK(); sp_static_add(&sp_static_fwd, p); SP_FWD_UNLOCK();
   }
+  return pa;
 }
 /* (from the typed array's finalizer) */
 static void sp_typed_fwd_drop(void *p) {

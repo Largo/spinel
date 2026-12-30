@@ -873,6 +873,18 @@ static int emit_int_bit_arms(Compiler *c, int id, const NodeTable *nt, const cha
        wrapped to 0 past 2^55 (and past 2^23 on a 32-bit sp_int) in a mode
        whose contract is to raise. A literal `>>` cannot overflow and keeps
        the raw shift; a count outside the word joins the helper either way. */
+    /* ...but one whose answer only a mask reads (analyze_raise.c,
+       "mask-wrap") has no overflow to check: the low bits of `x << k` are
+       those of x's shifted, and the shift on the unsigned word is defined
+       for every x. */
+    if (bo->is_shl && rt == TY_INT && an_low_bits_shl_count(nt, argv[0]) && low_bits_wrap(c, id)) {
+      int was = low_bits_ask(c, 1, recv);
+      buf_puts(b, "((sp_int)((uintptr_t)(");
+      emit_int_bit_recv(c, recv, rt, rcv_conv, name, b);
+      buf_printf(b, ") << %lld))", litc);
+      low_bits_done(was);
+      return 1;
+    }
     if (is_shift && lit_shift && (litc < 0 || litc >= 64 || bo->is_shl)) {
       buf_printf(b, "sp_int_%s(", bo->fn);
       emit_int_bit_recv(c, recv, rt, rcv_conv, name, b);
@@ -911,9 +923,23 @@ static int emit_int_bit_arms(Compiler *c, int id, const NodeTable *nt, const cha
        cost (a bare reinterpret). `>>` stays a signed (arithmetic) shift, which
        matches Ruby and is only implementation-defined, not UB. */
     int shl_neg_safe = bo->is_shl;
+    /* `e & M` and `M & e`, M known here and from 0 to the word's largest,
+       read no more than e's low bits, and so does `& | ^` of two Integers of
+       its operands when no more is read of its own answer (analyze_raise.c,
+       "mask-wrap"): the operand's `+ - *` may wrap. */
+    int low_r = 0, low_a = 0;
+    if (!is_shift && rt == TY_INT) {
+      int word_a = a0r.kind != RK_BOXED && !a0r.big && at0 == TY_INT;
+      if (word_a && low_bits_read(id)) low_r = low_a = 1;
+      else if (bo->bit_code == 0 && an_low_bits_mask(c, argv[0])) low_r = 1;
+      else if (bo->bit_code == 0 && word_a && an_low_bits_mask(c, recv)) low_a = 1;
+    }
+    int low_was = low_bits_ask(c, low_r, recv);
     buf_puts(b, "(");
     if (shl_neg_safe) buf_puts(b, "(sp_int)((uint64_t)(");
     emit_int_bit_recv(c, recv, rt, rcv_conv, name, b);
+    low_bits_done(low_was);
+    low_was = low_bits_ask(c, low_a, argv[0]);
     if (shl_neg_safe) buf_puts(b, ")");
     buf_printf(b, " %s ", name);
     if (a0r.kind == RK_BOXED) {
@@ -931,6 +957,7 @@ static int emit_int_bit_arms(Compiler *c, int id, const NodeTable *nt, const cha
        count's conversion one */
     else if (emit_int_opnd_maybe_nil(c, argv[0], is_shift, b)) { }
     else emit_expr(c, argv[0], b);
+    low_bits_done(low_was);
     if (shl_neg_safe) buf_puts(b, ")");
     buf_puts(b, ")");
     return 1;
@@ -2313,6 +2340,16 @@ static void emit_unary_sign_arm(Compiler *c, int id, const char *name, int recv,
   } else {
     int boxneg = rt == TY_INT && repr_of(c, id).kind == RK_BOXED;
     int plain_neg = cplan_scalar_operator(c, id) == CSOP_NEG;
+    /* a negation only a mask reads (analyze_raise.c, "mask-wrap"): 0 - x
+       wrapping, which -(-2**63) is no overflow of */
+    if (name[0] == '-' && rt == TY_INT && !boxneg && low_bits_wrap(c, id)) {
+      int was = low_bits_ask(c, 1, recv);
+      buf_puts(b, "sp_int_c_sub((sp_int)0, ");
+      if (!plain_neg && cmp_operand_may_be_nil(c, recv)) emit_scalar_operand_op(c, recv, name, b);
+      else emit_expr(c, recv, b);
+      buf_puts(b, ")");
+      low_bits_done(was);
+    } else
     if (name[0] == '+' && ty_is_int_or_float(rt) && repr_has_opt(c, recv)) {
       oint_unwrap_open(c, id, rt, b); emit_oint_expr(c, recv, rt, b); oint_unwrap_close(c, id, b);
     } else if (!plain_neg && name[0] == '-' && rt == TY_INT && cmp_operand_may_be_nil(c, recv)) {
@@ -2598,7 +2635,12 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   case OPK_TILDE:
     if (argc == 0 && (rt == TY_INT || (rt == TY_POLY && !user_defines_or_reads(c, name)))) {
       if (rt == TY_POLY) emit_poly_tilde_call(c, id, recv, b);
-      else { buf_puts(b, "(~"); emit_scalar_operand_op(c, recv, "~", b); buf_puts(b, ")"); }
+      else {
+        /* (~x read by a mask reads no more than x's low bits: "mask-wrap") */
+        int was = low_bits_ask(c, low_bits_read(id), recv);
+        buf_puts(b, "(~"); emit_scalar_operand_op(c, recv, "~", b); buf_puts(b, ")");
+        low_bits_done(was);
+      }
       return 1;
     }
     break;

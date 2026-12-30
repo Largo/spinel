@@ -396,6 +396,19 @@ static inline sp_int sp_iremainder(sp_int a, sp_int b) {
    expression context. The macros also let the compiler fold
    constant-operand cases at every call site. */
 
+/* `+ - *` computed in the unsigned counterpart, as sp_int_c_add and the rest
+   below: signed overflow is undefined behaviour, which an optimizing C
+   compiler may assume never happens, and these are a promise about exactly
+   that overflow (gcc -O1 and up answered -2**63 * 2 as -2**63, not 0). They
+   are wrap mode's operators, and those of an answer only a mask reads
+   (src/analyze_raise.c, "mask-wrap"). The operands go into locals, a before
+   b, as in the checked macros: C may run the operands of a plain `+`, or the
+   arguments of a function, in either order, and gcc's choice read z after
+   `(z *= 3)` in `(a * z) + ((z *= 3) * a)`. */
+#define sp_int_low_add(a, b) ({ sp_int _sp_a = (a), _sp_b = (b); (sp_int)((uintptr_t)_sp_a + (uintptr_t)_sp_b); })
+#define sp_int_low_sub(a, b) ({ sp_int _sp_a = (a), _sp_b = (b); (sp_int)((uintptr_t)_sp_a - (uintptr_t)_sp_b); })
+#define sp_int_low_mul(a, b) ({ sp_int _sp_a = (a), _sp_b = (b); (sp_int)((uintptr_t)_sp_a * (uintptr_t)_sp_b); })
+
 /* Three modes selected by `--int-overflow=raise|wrap|promote` on the
    spinel wrapper, which passes -DSP_INT_OVERFLOW_MODE_{RAISE,WRAP,
    PROMOTE}. WRAP skips the check entirely. PROMOTE still raises at
@@ -404,13 +417,9 @@ static inline sp_int sp_iremainder(sp_int a, sp_int b) {
    below are only reached on the few residual sites that stay int
    even in promote mode (FFI argument coercion, etc.). */
 #ifdef SP_INT_OVERFLOW_MODE_WRAP
-/* computed in the unsigned counterpart, as sp_int_c_add and the rest below:
-   signed overflow is undefined behaviour, which an optimizing C compiler
-   may assume never happens, and wrap mode is a promise about exactly that
-   overflow (gcc -O1 and up answered -2**63 * 2 as -2**63, not 0) */
-#  define sp_int_add(a, b) ((sp_int)((uintptr_t)(a) + (uintptr_t)(b)))
-#  define sp_int_sub(a, b) ((sp_int)((uintptr_t)(a) - (uintptr_t)(b)))
-#  define sp_int_mul(a, b) ((sp_int)((uintptr_t)(a) * (uintptr_t)(b)))
+#  define sp_int_add(a, b) sp_int_low_add(a, b)
+#  define sp_int_sub(a, b) sp_int_low_sub(a, b)
+#  define sp_int_mul(a, b) sp_int_low_mul(a, b)
 #  define sp_int_neg(a)    ((sp_int)((uintptr_t)0 - (uintptr_t)(a)))
 #  define sp_int_add_nn(a, b) sp_int_add(a, b)
 #  define sp_int_sub_nn(a, b) sp_int_sub(a, b)

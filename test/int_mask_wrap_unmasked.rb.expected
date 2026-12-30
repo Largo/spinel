@@ -1,0 +1,18 @@
+mask 2**63: RangeError, integer overflow in *
+mask 2**64 - 1: RangeError, integer overflow in *
+mask -256: RangeError, integer overflow in *
+mask ~0x20: RangeError, integer overflow in *
+>> over the product: RangeError, integer overflow in *
+/ over the product: RangeError, integer overflow in *
+% 1000: RangeError, integer overflow in *
+% -4096: RangeError, integer overflow in *
+<< by a variable: RangeError, integer overflow in <<
+<< 63: RangeError, integer overflow in <<
+stored first: RangeError, integer overflow in *
+abs between: RangeError, integer overflow in *
+mask -256, small: 2816
+mask ~0x20, small: 2968
+>>, small: 2
+% -4096, small: -1096
+<< by a variable, small: 0
+stored first, small: 184

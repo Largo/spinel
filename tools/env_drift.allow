@@ -1,0 +1,34 @@
+# Environment names the runtime reads that the result cache's fingerprint
+# does not cover (tools/result_cache.sh: RC_ENV, RC_ENV_ERE), each with the
+# reason a stored pass cannot depend on it. tools/env_drift_check.sh fails
+# for a name read under lib/, packages/ or builtins/ that is neither covered
+# nor here.
+#
+# One name a line, then the reason. `@path` stands for the reads in that
+# file whose name is computed. "No-cache word" means tools/result_cache.sh's
+# NC_WORDS: a program that names one is never cached.
+
+HOME         File.expand_path("~") and Dir.home: File and Dir are no-cache words. Windows' startup also gives it forward slashes for those two calls and for ENV
+USERPROFILE  Windows: stands in for an unset HOME in the same calls, and is the home of Etc's password entry; Etc is a no-cache word
+PATH         the search for a command to start (spawn, exec, PTY.spawn), each a no-cache word, and on the BSDs for the program's own file when it was started by a bare name, where the harness starts a test by its path. Windows: the compiler driver adds gcc's directory to it
+SHELL        PTY.spawn with no command: spawn is a no-cache word
+USER         Etc.getlogin's fallback and the shell of PTY.spawn: Etc and spawn are no-cache words. Windows' startup sets it from USERNAME for a program that reads ENV
+USERNAME     Windows: the login name for USER and for Etc's password entry
+ComSpec      Windows: the shell that system, spawn and a backtick start, and the shell of Etc's password entry, each a no-cache word or pattern
+ProgramData  Windows: Etc.sysconfdir
+SystemRoot   Windows: Etc.systmpdir, and the hosts file Resolv reads: Etc and Resolv are no-cache words
+TMPDIR       Dir.tmpdir (Dir is a no-cache word, as Tempfile is). Windows: the compiler driver's own start (sp_w32_driver_init, where it writes the C), not a compiled program's
+TEMP         the same, after TMPDIR and TMP
+TMP          the same, after TMPDIR
+LINES        IO.console_size and IO.default_console_size: IO is a no-cache word
+
+LESS             OptionParser's --help pager, which is started only where stdout is a terminal; a test's is a file
+XDG_CONFIG_HOME  OptionParser#load with no file name looks for the option file of the program in it. The file is in no key either: a test of that call needs `# spinel: no-cache`
+XDG_CONFIG_DIRS  the same
+
+@lib/sp_poly_cold.c             ENV.update and ENV.values_at look up the names the program gives: ENV is a no-cache word
+@lib/sp_alloc.c                 sp_alloc_floor_from_env is called with SPINEL_GC_THRESHOLD_KB and SPINEL_GC_THRESHOLD_OBJ_KB, which the fingerprint covers (a SPINEL_* literal is checked wherever it stands)
+@lib/win32/sp_win32.c           Windows' setenv looks up the name it is asked to set: only ENV's writes reach it
+@packages/openssl/sp_openssl.c  SSL_CERT_FILE and SSL_CERT_DIR under the names OpenSSL gives for them: OpenSSL is a no-cache word
+@packages/optparse/optparse.rb  RUBY_PAGER and PAGER, as LESS above, and OptionParser#environment, whose name is a no-cache word
+@packages/uri/uri.rb            URI::Generic#find_proxy reads http_proxy, no_proxy and the rest of them through a parameter: find_proxy is a no-cache word, as Net is for its caller there

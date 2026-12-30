@@ -157,6 +157,24 @@ int an_begin_else_dead(Compiler *c, int id);   /* analyze_infer.c: the body ends
 int an_rescue_mod_elides_setjmp(const Compiler *c, int id);
 int an_rescue_elided(const Compiler *c, int id);
 int an_subtree_has_local_jump(const NodeTable *nt, int id);
+/* Integer arithmetic whose answer only a mask reads (analyze_raise.c,
+   "mask-wrap"). an_int_wraps_under_mask: call `id` is an Integer `+ - *`,
+   unary minus or `<<` by a literal that an_raise_facts marked: it is written
+   wrapping. The operands that make it so: a mask `e & M` reads only e's low
+   bits for (an_low_bits_mask: an Integer known here, from 0 to the target
+   word's largest: a literal, a constant written once with one, or
+   `+ - << **` of such), a divisor `e % P` does (an_low_bits_pow2: a power of
+   two in the same range), and a `<<` count that keeps them (the literal
+   itself, 0 to the word's width less two). */
+int an_int_wraps_under_mask(const Compiler *c, int id);
+/* The expression inside operand n's parentheses when n and each node on the
+   way down has one holder (an argument's list too), so that nothing but the
+   operator asking reads its value; -1 otherwise, and outside the default
+   overflow mode. */
+int an_low_bits_operand(const Compiler *c, int n);
+int an_low_bits_mask(Compiler *c, int n);
+int an_low_bits_pow2(Compiler *c, int n);
+int an_low_bits_shl_count(const NodeTable *nt, int n);
 /* Does the subtree under `node` read or write an ivar (past depth 200: it
    may)? depth is the caller's, 0 at the top. */
 int an_subtree_has_ivar(const NodeTable *nt, int node, int depth);

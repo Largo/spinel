@@ -507,6 +507,29 @@ sp_FloatArray *sp_FloatArray_slice_range(sp_FloatArray *a, sp_int start, sp_int 
 void sp_FloatArray_reverse_bang(sp_FloatArray *a);
 void sp_FloatArray_rotate_bang(sp_FloatArray *a, sp_int n);
 void sp_FloatArray_sort_bang(sp_FloatArray *a);
+/* The sort of a long run of numbers by their digits, in place (sp_array.c),
+   and whether a run is one it is for: more than SP_RADIX_MIN elements, in no
+   order. Of such a run half the elements are below the one SP_SORT_GAP
+   places before them (`below` says so of the pair at `at`), and the answer
+   changes from one place asked to the next about every second time; a run
+   that rises, falls, or does one after the other changes it a few times,
+   and one that swings between two orders each time. Sixteen answers alike
+   are enough to say no. */
+#define SP_RADIX_MIN 384
+#define SP_SORT_GAP 64
+#define SP_SORT_ASKED 128
+#define SP_SORT_MIXED(n, below) __extension__({ \
+    int _turns = 0; \
+    if ((n) > SP_RADIX_MIN && (uint64_t)(n) <= UINT32_MAX) \
+      for (sp_int _k = 0, at = 0, _was = 0, _by = ((n) - SP_SORT_GAP) / SP_SORT_ASKED; _k < SP_SORT_ASKED; _k++, at += _by) { \
+        sp_int _b = (below); _turns += _k && _b != _was; _was = _b; \
+        if (_k == 15 && !_turns) break; } \
+    _turns > SP_SORT_ASKED / 4 && _turns < SP_SORT_ASKED - SP_SORT_ASKED / 8; })
+int sp_sort_mixed(const sp_int *v, sp_int n);
+void sp_sort_radix(sp_int *v, sp_int n);
+/* the bits of a Float as an Integer that is less where the Float is less
+   (-0.0 less than 0.0), and back */
+static inline sp_int sp_flt_order_bits(sp_int x) { return x ^ (sp_int)((uintptr_t)(x >> (sizeof(sp_int) * 8 - 1)) >> 1); }
 void sp_FloatArray_shuffle_bang(sp_FloatArray *a);
 sp_FloatArray *sp_FloatArray_dup(sp_FloatArray *a);
 static inline sp_FloatArray *sp_FloatArray_to_a(sp_FloatArray *a) { return a ? a : sp_FloatArray_new(); }

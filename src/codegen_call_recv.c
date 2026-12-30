@@ -513,9 +513,12 @@ int elem_nil_marked(Compiler *c, int recv, TyKind rt) {
    the extreme of the values, compared in place, with no array built. The
    array was a fresh allocation per call, and in a hot loop (an edit
    distance's `[ins, del, sub].min`) its garbage grew the heap to twice what
-   the program kept. Each element runs once, in order. The first of equal
-   values wins, as in CRuby. A NaN raises the ArgumentError that CRuby
-   raises, and the message names the extreme so far. */
+   the program kept. Each element runs once, in order: what an element
+   hoists (`@a += 6` as a value) goes ahead of the whole expression, unless
+   an element before it runs code or reads what it changes; then it runs in
+   the element's place. The first of equal values wins, as in CRuby. A NaN
+   raises the ArgumentError that CRuby raises, and the message names the
+   extreme so far. */
 static int emit_literal_minmax(Compiler *c, int id, const char *name, int recv, TyKind rt, Buf *b) {
   const NodeTable *nt = c->nt;
   if ((!ty_is_num_array(rt)) || nt_kind(nt, recv) != NK_ArrayNode ||
@@ -530,12 +533,24 @@ static int emit_literal_minmax(Compiler *c, int id, const char *name, int recv, 
   int flo = et == TY_FLOAT;
   const char *ct = flo ? "sp_float" : "sp_int";
   int base = g_tmp + 1; g_tmp += en + 1;
+  Buf pre[8], val[8], *outer = g_pre;
+  memset(pre, 0, sizeof pre);
+  memset(val, 0, sizeof val);
+  int in_place = 0;
+  for (int e = 0; e < en; e++) {
+    if (outer) g_pre = &pre[e];
+    if (flo) emit_float_expr(c, el[e], &val[e]);
+    else emit_int_expr(c, el[e], &val[e]);
+    for (int j = 0; j < e && pre[e].len && !in_place; j++)
+      in_place = order_runs_code(c, el[j]) || read_rebound_by(c, el[j], el[e]);
+  }
+  g_pre = outer;
   buf_puts(b, "({");
   for (int e = 0; e < en; e++) {
-    buf_printf(b, " %s _t%d = ", ct, base + e);
-    if (flo) emit_float_expr(c, el[e], b);
-    else emit_int_expr(c, el[e], b);
-    buf_puts(b, ";");
+    if (pre[e].len) buf_puts(in_place ? b : outer, pre[e].p);
+    buf_printf(b, " %s _t%d = %s;", ct, base + e, val[e].p ? val[e].p : "0");
+    free(pre[e].p);
+    free(val[e].p);
   }
   int m = base + en;
   buf_printf(b, " %s _t%d = _t%d;", ct, m, base);
@@ -10286,7 +10301,8 @@ static int emit_scalar_float_arms(Compiler *c, int id, Buf *b, const char *name,
 
 static void emit_scalar_guard_wrap(Compiler *c, Buf *b, Buf *ib, TyKind rt, const char *name,
                                    int recv, int argc, const int *argv, const char *rs_p,
-                                   int g_tmpid, int g_hdl, int g_noguard, size_t g_pre_mark) {
+                                   int g_tmpid, int g_hdl, int g_noguard, size_t g_pre_mark,
+                                   const char *checked) {
   int g_root = 0;
   if (rt == TY_STRING)
     for (int ai = 0; ai < argc && !g_root; ai++) g_root = operand_allocates_beside(c, argv[ai]);
@@ -10310,7 +10326,7 @@ static void emit_scalar_guard_wrap(Compiler *c, Buf *b, Buf *ib, TyKind rt, cons
     if (!g_noguard) buf_printf(b, "if (!_t%d) sp_nil_recv_raise(\"%s\"); ", g_tmpid, name);
   } else {
     buf_printf(b, "({ sp_int _t%d = ", g_tmpid);
-    emit_oint_unwrap_ck(c, recv, TY_INT, name, b);
+    if (checked) buf_puts(b, checked); else emit_oint_unwrap_ck(c, recv, TY_INT, name, b);
     buf_puts(b, "; ");
   }
   view_nil_test_written(c, recv);
@@ -10318,12 +10334,29 @@ static void emit_scalar_guard_wrap(Compiler *c, Buf *b, Buf *ib, TyKind rt, cons
   buf_puts(b, "; })");
 }
 
+/* The receiver's first text is not used: an Integer or Float that can be nil
+   is rendered again, checked. What the first one hoisted since pre0 (`@i +=
+   1` in `@buf[@i += 1].abs`) would run beside what the second one hoists,
+   and is taken back, as emit_or_take_back does for an arm that declines. 1
+   when it took something. A receiver the first rendering bound to a temp
+   (ran_first_bind_o) reads that temp, and keeps it. */
+static int scalar_recv_take_back(Compiler *c, int recv, size_t pre0, int argov0, int lit0) {
+  if (!g_pre || g_pre->len <= pre0 || arg_ran_first(recv, 0)) return 0;
+  g_pre->len = pre0;
+  g_pre->p[pre0] = '\0';
+  if (g_argov.n > argov0) view_unbind(argov0);
+  fzl_unwind(lit0);
+  return 1;
+}
+
 static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, int *out) {
   /* scalar receiver methods: evaluate the receiver once into rs, then
      splice its text (so a literal/complex receiver isn't rebuilt). */
   if (!(recv >= 0 && (rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT))) return 0;
   if (emit_scalar_early_arms(c, id, b, nt, name, recv, argc, argv, rt, a0)) { *out = 1; return 1; }
-  Buf rs = {0}, rfg = {0}, rfo = {0};
+  Buf rs = {0}, rfg = {0}, rfo = {0}, checked = {0};
+  size_t pre0 = g_pre ? g_pre->len : 0;
+  int argov0 = g_argov.n, lit0 = fzl_mark();
   int rth = rt == TY_STRING && arg_ran_first(recv, 0) ? ran_first_handle(recv) : -1;
   if (rth >= 0) buf_printf(&rs, "sp_strbuf_read(_t%d)", rth);
   else if (rt == TY_STRING && name && is_string_read_only_method(name) && !arg_ran_first(recv, 0))
@@ -10351,9 +10384,14 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (!rs.p) emit_expr(c, recv, &rs);
   const char *r = rs.p ? rs.p : "";
-  /* start_with? / end_with? with a splat among the candidates */
-  if (rt == TY_STRING && name && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?")) &&
-      nt_argv_has_splat(nt, argv, argc)) {
+  /* start_with? / end_with? with a splat among the candidates, or a later one
+     with an effect, which runs also where one before it matches. (One that
+     ran into a temp ahead of the call, emit_operands_in_order, has run.) */
+  int affix = rt == TY_STRING && name && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?"));
+  int gathers = affix && nt_argv_has_splat(nt, argv, argc);
+  for (int a = 1; affix && a < argc && !gathers; a++)
+    gathers = subtree_has_side_effect(c, argv[a]) && !arg_ran_first(argv[a], 0) && !subtree_is_pure_read(c, argv[a]);
+  if (gathers) {
     int tr = ++g_tmp, ta = ++g_tmp;
     buf_puts(b, "({ "); emit_root_cstr(b, tr, r, " ");
     emit_gather_call_args(c, argv, argc, ta, b);
@@ -10367,11 +10405,13 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
      has the name; the rest raise NoMethodError via sp_ofloat_val. */
   if (rt == TY_FLOAT && name && nullable_int_value(c, recv)) {
     if (!float_nil_passthrough_name(name)) {
+      scalar_recv_take_back(c, recv, pre0, argov0, lit0);
       emit_oint_expr(c, recv, TY_FLOAT, &rfo);
       buf_printf(&rfg, "sp_ofloat_val(%s, \"%s\")", rfo.p ? rfo.p : "", name);
       r = rfg.p;
     } else if (is_numeric_conversion(name) && argc == 0) {
       int tfr = ++g_tmp;
+      scalar_recv_take_back(c, recv, pre0, argov0, lit0);
       buf_printf(b, "({ sp_ofloat _t%d = ", tfr); emit_oint_expr(c, recv, TY_FLOAT, b);
       if (sp_streq(name, "to_i"))
         buf_printf(b, repr_of(c, id).kind == RK_BOXED
@@ -10404,6 +10444,9 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (g_noguard || (need_nil_guard && !nt_safe_nav(nt, id))) {
     g_tmpid = ++g_tmp;
+    /* (rendered here, ahead of what the arguments hoist) */
+    if (rt == TY_INT && scalar_recv_take_back(c, recv, pre0, argov0, lit0))
+      emit_oint_unwrap_ck(c, recv, TY_INT, name, &checked);
     snprintf(g_rname, sizeof g_rname, g_hdl ? "sp_strbuf_read(_t%d)" : "_t%d", g_tmpid);
     g_outer_b = b; b = &gbody; r = g_rname;
     if (g_conv.hold) g_conv.hold->guarded = 1;
@@ -10420,11 +10463,11 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   if (g_outer_b) {
     Buf *ib = b; b = g_outer_b;
     if (handled) emit_scalar_guard_wrap(c, b, ib, rt, name, recv, argc, argv, rs.p,
-                                        g_tmpid, g_hdl, g_noguard, g_pre_mark);
+                                        g_tmpid, g_hdl, g_noguard, g_pre_mark, checked.p);
     else if (ib->p) buf_puts(b, ib->p);
     free(gbody.p);
   }
-  free(rs.p); free(rfg.p); free(rfo.p);
+  free(rs.p); free(rfg.p); free(rfo.p); free(checked.p);
   if (handled) { *out = 1; return 1; }
   return 0;
 }

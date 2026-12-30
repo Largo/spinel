@@ -9393,7 +9393,18 @@ int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
   buf_printf(b, "({ _t%d = sp_PolyArray_new();", t);
+  Buf *sv_pre = g_pre, *out = b;
+  int effects = kwh >= 0 && subtree_has_side_effect(c, kwh);
+  for (int i = from; i < pos_argc && !effects; i++) effects = subtree_has_side_effect(c, argv[i]);
   for (int i = from; i < pos_argc; i++) {
+    /* What an element hoists runs at its own push, after the ones before it:
+       `m(f, *g, [h])` built the Array of h ahead of f and g. Where one of
+       them has an effect that holds for all, for one that only leaves the
+       expression too (`m(f, *g, (next if x; [x]))`, `[1 / 0]`). */
+    int in_place = effects && i > from;
+    Buf epre, epush;
+    memset(&epre, 0, sizeof epre); memset(&epush, 0, sizeof epush);
+    if (in_place) { g_pre = &epre; b = &epush; }
     if (nt_kind(nt, argv[i]) == NK_SplatNode) {
       int inner = nt_ref(nt, argv[i], "expression");
       Buf arr; memset(&arr, 0, sizeof arr);
@@ -9452,20 +9463,31 @@ int emit_rest_pack_kwh(Compiler *c, int from, int pos_argc, const int *argv, int
       }
       free(arr.p);
     }
-else {
+    else {
       Buf el; memset(&el, 0, sizeof el);
       emit_boxed(c, argv[i], &el);
       buf_printf(b, " sp_PolyArray_push(_t%d, %s);", t, el.p ? el.p : "sp_box_nil()");
       free(el.p);
     }
+    if (in_place) {
+      g_pre = sv_pre; b = out;
+      if (epre.p) buf_printf(b, " {\n%s%s }", epre.p, epush.p ? epush.p : "");
+      else if (epush.p) buf_puts(b, epush.p);
+      free(epre.p); free(epush.p);
+    }
   }
-  Buf kel; memset(&kel, 0, sizeof kel);
-  if (kwh >= 0 && !kwh_only_spreads(nt, kwh)) {
-    /* the degraded keyword hash: a literal kw list boxes as a hash */
-    emit_boxed(c, kwh, &kel);
-    buf_printf(b, " sp_PolyArray_push(_t%d, %s);", t, kel.p ? kel.p : "sp_box_nil()");
-  }
-  else if (kwh >= 0 && emit_kwh_spread_arg(c, kwh, &kel)) {
+  Buf kel, kpre;
+  memset(&kel, 0, sizeof kel); memset(&kpre, 0, sizeof kpre);
+  /* (the Hash is built in its place as well) */
+  int spreads = kwh >= 0 && kwh_only_spreads(nt, kwh), has_kwh = kwh >= 0;
+  if (effects && pos_argc > from) g_pre = &kpre;
+  if (spreads) has_kwh = emit_kwh_spread_arg(c, kwh, &kel);
+  else if (has_kwh) emit_boxed(c, kwh, &kel);
+  g_pre = sv_pre;
+  if (kpre.p) buf_printf(b, " {\n%s", kpre.p);
+  /* the degraded keyword hash: a literal kw list boxes as a hash */
+  if (has_kwh && !spreads) buf_printf(b, " sp_PolyArray_push(_t%d, %s);", t, kel.p ? kel.p : "sp_box_nil()");
+  else if (has_kwh) {
     /* `**` spreads alone: a new Hash of their keywords, as CRuby passes, and
        pushed only when it holds one. Its temp is declared and rooted in the
        enclosing frame, as the array's is: the push can grow the array, and the
@@ -9478,7 +9500,8 @@ else {
     buf_printf(b, " _t%d = %s; if (sp_poly_length(_t%d) > 0) sp_PolyArray_push(_t%d, _t%d);",
                kt, kel.p ? kel.p : "sp_box_nil()", kt, t, kt);
   }
-  free(kel.p);
+  if (kpre.p) buf_puts(b, " }");
+  free(kel.p); free(kpre.p);
   buf_printf(b, " _t%d; })", t);
   return 1;
 }
@@ -13223,7 +13246,7 @@ static void emit_strict_args(Compiler *c, int mi, const int *argv, int pos_argc,
       emit_indent(pre, g_indent);
       if (strict >= 0) buf_printf(pre, "%s _t%d = %s;\n", oint_ctype(vt), t, vb.p ? vb.p : oint_nil(vt));
       else {
-        buf_printf(pre, "__typeof__(%s) _t%d = %s;", vb.p ? vb.p : "0", t, vb.p ? vb.p : "0");
+        buf_printf(pre, "__auto_type _t%d = %s;", t, vb.p ? vb.p : "0");
         if (r.kind == RK_BOXED || vt != TY_STR_RANGE)
           emit_operand_root(c, r.kind == RK_BOXED ? TY_POLY : vt, 0, t, pre);
         buf_puts(pre, "\n");
