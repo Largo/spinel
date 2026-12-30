@@ -53,7 +53,7 @@ static int fx_is_location(sp_RbVal v) {
 /* The base label of a frame, as CRuby gives it: the name of the method of
    a method frame or of a block in one, "<main>" for the main program and
    its blocks, the label of the others. A heap String. */
-static const char *fx_bt_base_label(const FxTrace *t) {
+static const char *fx_bt_base_label(const FxBtFrame *t) {
   switch (t->kind) {
     case FX_TR_METHOD:
     case FX_TR_BLOCK:
@@ -66,14 +66,8 @@ static const char *fx_bt_base_label(const FxTrace *t) {
   }
 }
 
-/* The place of the trace frame t in the source, or NULL. */
-static const uint8_t *fx_trace_place(const FxTrace *t) {
-  const pm_node_t *n = t->at ? t->at : t->body;
-  return n ? fx_line_place(n) : NULL;
-}
-
-/* One Location for the trace frame t, which is at the place at. */
-static sp_RbVal fx_location_at(const FxTrace *t, const uint8_t *at) {
+/* One Location for the trace frame t. */
+static sp_RbVal fx_location_at(const FxBtFrame *t) {
   SP_GC_SAVE();
   const char *label = fx_bt_label(t);
   SP_GC_ROOT_STR(label);
@@ -83,11 +77,11 @@ static sp_RbVal fx_location_at(const FxTrace *t, const uint8_t *at) {
   l->cls_id = fx_location_cls->inst_id;
   l->label = label;
   l->base_label = base;
-  const FxSource *src = at ? fx_source_at(at) : NULL;
+  const FxSource *src = t->at ? fx_source_at(t->at) : NULL;
   l->path = src ? src->path : L.path;
   l->real = src && src->file ? src->real : NULL;
   l->file = (uint8_t)(src ? src->file : 0);
-  l->line = at ? fx_line_at(at) : 0;
+  l->line = t->at ? fx_line_at(t->at) : 0;
   return sp_box_obj(l, (int)l->cls_id);
 }
 
@@ -100,27 +94,11 @@ static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_
   SP_GC_ROOT(a);
   for (int d = top - 1 - skip; d >= 0 && (len < 0 || a->len < len); d--) {
     if (fx_bt_unstarted(&s->tr[d])) continue;
-    sp_PolyArray_push(a, fx_location_at(&s->tr[d], fx_trace_place(&s->tr[d])));
+    const FxBtFrame t = fx_bt_frame(&s->tr[d]);
+    sp_PolyArray_push(a, fx_location_at(&t));
   }
   return sp_box_poly_array(a);
 }
-
-/* The frames a raise unwinds: the Locations are made of them only when
-   backtrace_locations is read (fx_bt_locations), so a raise makes one
-   object. The copy is boxed to live in the exception. It has the places of
-   the frames and not their nodes, which the exception can outlive
-   (fx_ran_drop). */
-typedef struct {
-  const uint8_t *at;
-  const FxMethod *method;
-  const char *cls, *bname;
-  uint8_t kind, singleton, levels, scope;
-} FxBtFrame;
-typedef struct {
-  sp_int cls_id;
-  int depth;
-  FxBtFrame tr[];
-} FxBtFrames;
 
 static void fx_bt_frames_scan(void *p) {
   const FxBtFrames *f = (const FxBtFrames *)p;
@@ -128,17 +106,13 @@ static void fx_bt_frames_scan(void *p) {
     if (f->tr[i].method) fx_singleton_mark_owner(f->tr[i].method->owner);
 }
 
-static sp_RbVal fx_bt_frames(const FxFrameStack *s) {
-  FxBtFrames *f = (FxBtFrames *)sp_gc_alloc(sizeof *f + sizeof *f->tr * (size_t)s->depth, NULL, fx_bt_frames_scan);
+/* The frames of s below top. */
+static sp_RbVal fx_bt_frames(const FxFrameStack *s, int top) {
+  FxBtFrames *f = (FxBtFrames *)sp_gc_alloc(sizeof *f + sizeof *f->tr * (size_t)(top > 0 ? top : 0), NULL, fx_bt_frames_scan);
   f->cls_id = fx_location_cls->inst_id;
   f->depth = 0;
-  for (int d = 0; d < s->depth; d++) {
-    const FxTrace *t = &s->tr[d];
-    if (fx_bt_unstarted(t)) continue;
-    f->tr[f->depth++] = (FxBtFrame){ .at = fx_trace_place(t), .method = t->method, .cls = t->cls,
-                                     .bname = t->bname, .kind = t->kind, .singleton = t->singleton,
-                                     .levels = t->levels, .scope = t->scope };
-  }
+  for (int d = 0; d < top; d++)
+    if (!fx_bt_unstarted(&s->tr[d])) f->tr[f->depth++] = fx_bt_frame(&s->tr[d]);
   return sp_box_obj(f, (int)f->cls_id);
 }
 
@@ -147,17 +121,13 @@ static sp_RbVal fx_bt_locations(sp_Exception *e) {
   if (e->bt_locs.tag != SP_TAG_OBJ || e->bt_locs.cls_id == SP_BUILTIN_POLY_ARRAY) return e->bt_locs;
   SP_GC_SAVE();
   SP_GC_ROOT(e);
+  fx_exc_backtrace(e);   /* (the frames go) */
   const FxBtFrames *f = (const FxBtFrames *)e->bt_locs.v.p;
+  SP_GC_ROOT(f);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  for (int d = f->depth - 1; d >= 0; d--) {
-    const FxBtFrame *b = &f->tr[d];
-    const FxTrace t = { .method = b->method, .cls = b->cls, .bname = b->bname, .kind = b->kind,
-                        .singleton = b->singleton, .levels = b->levels, .scope = b->scope };
-    sp_PolyArray_push(a, fx_location_at(&t, b->at));
-  }
-  sp_gc_wb(e);
-  e->bt_locs = sp_box_poly_array(a);
+  for (int d = f->depth - 1; d >= 0; d--) sp_PolyArray_push(a, fx_location_at(&f->tr[d]));
+  fx_exc_set_locs(e, sp_box_poly_array(a));
   return e->bt_locs;
 }
 
@@ -205,7 +175,8 @@ static int fx_each_caller_location(int argc, sp_RbVal *argv, const FxBlock *blk,
     if (skipped < start) { skipped++; continue; }
     if (!blk) sp_raise_cls("LocalJumpError", "no block given");
     /* re-index s->tr[d] before yielding: the block may grow s->tr */
-    sp_RbVal loc = fx_location_at(&s->tr[d], fx_trace_place(&s->tr[d]));
+    const FxBtFrame t = fx_bt_frame(&s->tr[d]);
+    sp_RbVal loc = fx_location_at(&t);
     SP_GC_ROOT_RBVAL(loc);
     fx_yield(blk, 1, &loc);
     if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }

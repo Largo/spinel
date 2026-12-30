@@ -99,11 +99,23 @@ build uses one processor.
 
 `fx_fast_call` (`src/builtin.c`) answers the commonest builtin calls
 before the chain of `fx_builtin_call`, which takes some thousands of
-instructions for one call. Each answer must be the one of the chain. A
-build with `-DFX_FAST_VERIFY` checks that: for each call that
-`fx_fast_more` answers, it asks the chain too and ends the process with
-status 97 when the two answers differ. `String#<<` changes its receiver,
-so the chain appends to a copy that the check made before.
+instructions for one call. A few names of the commonest kinds have an arm
+of their own there. All the others go to `fx_kept_call` (`src/kept.c`).
+
+`fx_kept_call` keeps who answers a call. It is the same as long as the
+program does not touch the name: it depends on the kind of the receiver,
+the name, the count of the arguments, their kinds, and whether there is a
+block. The table `fx_kept` holds this until `fx_lookup_gen` changes. An
+entry names a function of `src/kept.c` (`fx_kept_rows` lists them), or
+the stage of the chain that answers, or the whole chain. A change of
+something that an entry depends on must call `fx_class_changed`.
+
+Each answer must be the one of the chain. A build with `-DFX_FAST_VERIFY`
+checks that: for each call that a function of `src/kept.c` answers, it
+asks the chain too and ends the process with status 97 when the two
+answers differ. A function that changes its receiver (`FX_KF_CHANGE`)
+changes a copy for the check. For a call that goes to a stage it looks for
+the stage again.
 
 ```sh
 touch src/main.c && make CC="cc -DFX_FAST_VERIFY" build/fluxpinel
@@ -111,16 +123,17 @@ make regress
 touch src/main.c && make
 ```
 
-Run it after a change of `fx_fast_more_raw`. Three tests fail under the
+Run it after a change of `src/kept.c`. Three tests fail under the
 check for a reason of the check itself: `string_boxed_reader_copy_reopened_dup`
 (the copy calls the `dup` of the program) and
 `string_method_unread_value_linear` (a copy for each append is too slow) and
 `stack_overflow_inside_allocation` (it passes in a normal build; the check adds frames). An
 `Integer#succ` past 64 bits ends the process too: the chain raises
 RangeError there, and the fast call answers the Integer, as CRuby does.
-`Array#push`, `Array#<<`, `Array#pop`, `Array#shift`, `Array#[]=`,
-`Hash#[]=` and `String#setbyte` change their receiver and have no check,
-nor have `===` of a class and the calls with a block (`fx_fast_iter`).
+The arms of `fx_fast_call` that change their receiver (`Array#push`,
+`Array#<<`, `Array#pop`, `Array#shift`, `Array#[]=`, `Hash#[]=`) have no
+check, nor have the functions of `src/kept.c` with neither
+`FX_KF_CHECK` nor `FX_KF_CHANGE`.
 
 ### The stages of a builtin call
 
@@ -130,8 +143,10 @@ A builtin call that no fast call answers asks the stages of
 `build/stage_names.inc`: for each name, the stages that can answer it.
 For a receiver of a core kind (`fx_core_kind`: a number, a Symbol, nil,
 true, false, a plain String, Array or Hash) a stage runs only when the
-list has it (`FX_STAGE`), and `fx_core_call` leaves out the tests for the
-other receivers.
+list has it (`FX_STAGE`). `fx_stage_find` (`src/kept.c`) runs them in the same
+order at the first call of a key and keeps the one that answers. Which
+stage answers must therefore depend on the key alone, and a new stage
+needs a line in `fx_stage_run` and `fx_stage_mask`.
 
 A stage tests its name with `FX_IS("name")`, `strcmp`, or a `static const`
 table of names, and may pass `name` on to another function of the
@@ -148,10 +163,13 @@ in `fx_name_whole`.
 
 ### The backtrace of a fast call
 
-A fast call makes no entry in the backtrace. A call by a name that can
+An arm of `fx_fast_call` makes no entry in the backtrace. A call that can
 raise, or that can run a method of the program, goes to the chain in that
-case (`push` on a frozen Array), or makes the entry itself
-(`fx_fast_iter`). `test/m3/bt_fast_calls.rb` checks it.
+case (`push` on a frozen Array). `fx_kept_call` makes the entry for a stage
+and for a function with `FX_KF_ENTRY`. A function without the flag must
+neither raise nor run a method of the program; it answers `FX_V_STAGE` for
+such a call, before it changes anything. `test/m3/bt_fast_calls.rb` and
+`test/m3/bt_kept_calls.rb` check it.
 
 ### The bytecode
 
@@ -169,6 +187,46 @@ and the test of `L.ctl` after anything that can run program code
   `FX_BC_AFTER=1 make regress`. `make test` sets it in its run under GC stress.
 - `FX_BC_STAT=1` prints at the end how many bodies were translated, and
   which kinds of nodes ran most often through `BC_EVAL`.
+
+### The compiled code
+
+`src/jit.c` turns the bytecode of a hot body into machine code, on Linux
+with an x86-64 processor; `src/jit_x64.c` writes the instructions. A body
+is hot at its 30th run. The code is made one piece at a time, when it is
+reached first, and each piece is made for the types that the values have
+then (Integer, Float, true or false, nil, Symbol, Array, or any). A piece
+that meets another type goes on in one of at most four further versions,
+and then in one that leaves the instruction to a C function (`JC_ANY`). So
+each instruction has a C function that does what the bytecode does, and a
+new one can start with that alone (`j_generic`).
+
+What the code counts on, and who tells it of a change:
+
+- The method that a call finds: `fx_jit_epoch` counts every change of a
+  method, a constant scope or an ancestor. A call looks at the count, and
+  after a change `jh_site_ok` finds out whether its method is still the one.
+- The operators of numbers, Symbols and Arrays, a TracePoint, and a
+  refinement: `fx_jit_look` makes a new state (`L.ops`), and the frames that
+  run go on in the bytecode at their next look (`j_state`).
+- The locals of the frame: a block, a `binding` or an `eval` can write them.
+  The code knows nothing about them after a call that can do so (`J_LOCALS`,
+  `j_escaped`).
+- The temporaries: a C function can write the arguments of its call, so
+  their types are not known after it (`j_settle`).
+
+The values are in the slots of the frame, which are roots of the
+collector, whenever C code runs.
+
+- `FX_JIT=0` turns it off, to compare the two; `-DFX_NO_JIT` builds without it,
+  as on a machine that has no back end.
+- `FX_JIT_AFTER=0` compiles each body at its first run. Use it with
+  `FX_BC_AFTER=1` for tests after a change of `src/jit.c`:
+  `FX_BC_AFTER=1 FX_JIT_AFTER=0 make regress`. `make test` has a run with
+  both. Try also a small number as 3: a call then has seen one kind of
+  value before it is compiled, and meets the others later.
+- `FX_JIT_STAT=1` prints at the end how much was compiled.
+- `FX_JIT_MAP=1` writes `/tmp/perf-PID.map`, so that `perf report` shows the
+  Ruby methods.
 
 ### A read of the text of a source
 

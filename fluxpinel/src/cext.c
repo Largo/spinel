@@ -200,7 +200,7 @@ static const FxBlock *fx_cext_block(sp_Proc *p, FxBlock *b) {
 static sp_RbVal fx_cext_yield(sp_Proc *p, int argc, const sp_RbVal *argv) {
   sp_RbVal r;
   if (p->fn == (void *)fx_proc_fn) {
-    FX_HOOKED(r = fx_yield_x(&((FxProc *)p->cap)->b, argc, (sp_RbVal *)argv, 0));
+    FX_HOOKED(r = fx_yield(&((FxProc *)p->cap)->b, argc, (sp_RbVal *)argv));
     SP_GC_ROOT_RBVAL(r);
     fx_cext_check_jump();
     return r;
@@ -389,7 +389,7 @@ static void fx_cext_undef_method(VALUE owner, const char *name) {
   m->single = singleton != 0;
   fx_table_put(k, singleton, m);
   fx_undef_mark(sym);
-  if (fx_fast_name(sym)) fx_fast_dirty = 1;
+  if (fx_fast_name(sym)) fx_fast_stale();
 }
 
 static void fx_cext_const_set(VALUE owner, const char *name, VALUE value) {

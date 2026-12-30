@@ -175,7 +175,7 @@ typedef struct FxTree {
   FxPart *parts;
   uint32_t nparts, parts_cap;
   uint32_t ncodes, nplaces;
-  FxCodeNode *codes;      /* the nodes that can have bytecode, and the part of each */
+  FxCodeNode *codes;      /* the nodes that can have bytecode or a FxShape, and the part of each */
   FxPlace *places;        /* the places in the text of the defs */
 } FxTree;
 
@@ -263,7 +263,7 @@ static void fx_def_place(FxCopy *c, enum pm_node_type kind, size_t at) {
     case PM_FLIP_FLOP_NODE: case PM_POST_EXECUTION_NODE:
       c->fixed = true;
       break;
-    case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
+    case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE: case PM_PARAMETERS_NODE:
     case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
     case PM_REGULAR_EXPRESSION_NODE: case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
     case PM_MATCH_LAST_LINE_NODE: case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
@@ -323,7 +323,9 @@ static pm_node_t *fx_tree_copy(FxCopy *c, const pm_node_t *n, uint32_t own, uint
     case PM_MODULE_NODE: frame = true; body = ((const pm_module_node_t *)n)->body; break;
     case PM_SINGLETON_CLASS_NODE: frame = true; body = ((const pm_singleton_class_node_t *)n)->body; break;
     case PM_PROGRAM_NODE: frame = true; body = (const pm_node_t *)((const pm_program_node_t *)n)->statements; break;
-    case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE: code = own != FX_PART_STAYS; break;
+    case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE: case PM_PARAMETERS_NODE:
+      code = own != FX_PART_STAYS;
+      break;
     default: break;
   }
   if (frame) {
@@ -466,6 +468,9 @@ static void fx_tree_ran(FxTree *t, FxSource *s) {
   FxPart *parts = t->parts;
   bool held = false;
   for (uint32_t i = FX_PARTS; i < t->nparts && !held; i++) held = fx_frame_node_held(parts[i].node);
+  /* (the machine code of a yield knows a block by the place of its node, which no other block may get) */
+  for (uint32_t i = 0; i < t->ncodes && !held; i++)
+    held = !PM_NODE_TYPE_P(t->codes[i].n, PM_PARAMETERS_NODE) && fx_bc_jitted(t->codes[i].n);
   if (held) parts[FX_PART_FRAMES].mem = NULL;
   for (uint32_t i = FX_PARTS; held && i < t->nparts; i++) {
     pm_node_t *n = parts[i].node;
@@ -503,7 +508,7 @@ static void fx_tree_ran(FxTree *t, FxSource *s) {
   }
   /* (a part with no memory has no node, or stays) */
   for (uint32_t i = 0; i < t->ncodes; i++)
-    if (parts[t->codes[i].part].mem) fx_bc_free(t->codes[i].n);
+    if (parts[t->codes[i].part].mem) fx_code_free(t->codes[i].n);
   for (uint32_t i = FX_PART_ONCE; i < t->nparts; i++) free(parts[i].mem);
   if (!held) s->root = NULL;
 #ifdef FX_KERNEL
@@ -568,7 +573,7 @@ static void fx_def_keep(FxDef *r, const pm_def_node_t *d, const FxArena *a) {
 
 /* Whether something still has a node of the def d, whose tree is at mem: a
    Proc or a frame on the heap the def or one of its blocks (fx_block_proc,
-   fx_frame_heap), a Regexp literal the object that its next run must answer
+   fx_frame_heap), machine code (jit.c), a Regexp literal the object that its next run must answer
    too, or a NameError the statement that its message shows (fx_mark_note). */
 static bool fx_def_held(const FxDefTree *t, const pm_def_node_t *d, char *mem) {
   if (fx_source_at(t->def->at)->kept || (uintptr_t)L.bt_node - (uintptr_t)mem < t->size) return true;
@@ -577,7 +582,10 @@ static bool fx_def_held(const FxDefTree *t, const pm_def_node_t *d, char *mem) {
   for (uint32_t i = 0; i < t->nplaces; i++) {
     const pm_node_t *n = (const pm_node_t *)(void *)(mem + places[i]);
     switch (PM_NODE_TYPE(n)) {
-      case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE: break;
+      case PM_PARAMETERS_NODE: break;
+      case PM_STATEMENTS_NODE: case PM_WHILE_NODE: case PM_UNTIL_NODE:
+        if (fx_bc_jitted(n)) return true;
+        break;
       case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
         if (fx_frame_node_held(n)) return true;
         break;
@@ -594,8 +602,9 @@ static void fx_def_drop(const FxDefTree *t, char *mem) {
   const uint32_t *places = (const uint32_t *)(void *)(mem + t->size);
   for (uint32_t i = 0; i < t->nplaces; i++) {
     const pm_node_t *n = (const pm_node_t *)(void *)(mem + places[i]);
-    if (PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE) || PM_NODE_TYPE_P(n, PM_WHILE_NODE) || PM_NODE_TYPE_P(n, PM_UNTIL_NODE))
-      fx_bc_free(n);
+    if (PM_NODE_TYPE_P(n, PM_STATEMENTS_NODE) || PM_NODE_TYPE_P(n, PM_WHILE_NODE) || PM_NODE_TYPE_P(n, PM_UNTIL_NODE) ||
+        PM_NODE_TYPE_P(n, PM_PARAMETERS_NODE))
+      fx_code_free(n);
   }
   free(mem);
   t->def->tree = FX_DEF_RESTS;

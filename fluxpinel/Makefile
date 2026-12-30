@@ -653,7 +653,9 @@ TEST_DIRS = test/m2 test/m3
 
 test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit guideline-audit
 	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
+	FX_BC_AFTER=1 FX_JIT_AFTER=0 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	FX_BC_AFTER=1 SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
+	FX_BC_AFTER=1 FX_JIT_AFTER=0 SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel

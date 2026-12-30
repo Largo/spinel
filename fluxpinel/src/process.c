@@ -199,7 +199,8 @@ static sp_int fx_clock_id(sp_RbVal v) {
 static sp_RbVal fx_clock(const char *name, int argc, sp_RbVal *argv) {
   sp_int id = fx_clock_id(argv[0]);
   int64_t ns = FX_IS("clock_getres") ? sp_process_clock_res_ns(id) : sp_process_clock_units(id, 1);
-  const char *unit = argc >= 2 && argv[1].tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)argv[1].v.i) : "float_second";
+  if (argc < 2) return sp_box_float(ns / 1e9);
+  const char *unit = argv[1].tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)argv[1].v.i) : "float_second";
   if (!strcmp(unit, "nanosecond")) return sp_box_int(ns);
   if (!strcmp(unit, "microsecond")) return sp_box_int(ns / 1000);
   if (!strcmp(unit, "millisecond")) return sp_box_int(ns / 1000000);
@@ -784,7 +785,7 @@ static sp_RbVal fx_fork(const FxBlock *blk) {
     sp_at_exit_errinfo = sp_exc_ending_obj(cls, c.msg, e, sp_pending_cause);
     sp_pending_cause = NULL;
     L.ctl = FX_CTL_NONE;
-    fx_child_exit(st, sig, report, c.msg, e->backtrace);
+    fx_child_exit(st, sig, report, c.msg, fx_exc_backtrace(e));
   }
   L.ctl = FX_CTL_NONE;
   fx_child_exit(st, sig, NULL, NULL, NULL);

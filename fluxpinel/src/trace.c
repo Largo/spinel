@@ -20,6 +20,7 @@ static FxFrame *fx_tp_frame;
 __attribute__((used)) void fx_tp_mask(sp_int bits) {
   if (!fx_tp_on) L.tp_again = 0;
   fx_tp_on = (int)bits;
+  fx_jit_epoch++;
 }
 __attribute__((used)) void fx_tp_enter(void) { fx_fs()->in_tp = 1; }
 __attribute__((used)) void fx_tp_leave(void) { fx_fs()->in_tp = 0; }

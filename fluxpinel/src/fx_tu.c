@@ -473,10 +473,9 @@ static int fx_lock_slice(void) {
   return 1;
 }
 #endif
-/* Answers whether other code can have run. */
-static int fx_poll(void) {
+static SP_NOINLINE SP_COLD int fx_poll_run(void) {
   int ran = 0;
-  if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) { fx_safepoint(); ran = 1; }
+  if (SP_SAFEPOINT_POLL()) { fx_safepoint(); ran = 1; }
 #ifdef SP_THREADS
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED))) ran |= fx_lock_slice();
 #endif
@@ -486,6 +485,17 @@ static int fx_poll(void) {
   if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) { FX_UNLOCKED(sp_sig_run_pending()); ran = 1; }
   return ran;
 }
+
+static SP_INLINE int fx_poll_due(void) {
+  int due = SP_SAFEPOINT_POLL() | SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED) |
+            SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
+#ifdef SP_THREADS
+  due |= SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED);
+#endif
+  return due;
+}
+/* Answers whether other code can have run: another thread, or a Proc of the program */
+static SP_INLINE int fx_poll(void) { return SP_UNLIKELY(fx_poll_due()) ? fx_poll_run() : 0; }
 
 /* ---- init ---- */
 
