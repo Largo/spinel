@@ -77,9 +77,9 @@ sp_oint sp_StrIntHash_fetch_or(sp_StrIntHash*h,const char*k,sp_oint d);
 sp_bool sp_StrIntHash_try_get(sp_StrIntHash*h,const char*k,sp_int*out);
 sp_bool sp_StrIntHash_try_vget(sp_StrIntHash*h,const char*k,sp_oint*out);
 void sp_StrIntHash_set(sp_StrIntHash*h,const char*k,sp_int v);
-/* `h[k] op= v` in one probe: the slot the read finds (-1 on a miss), the
+/* `h[k] op= v` in one probe: the place the read finds (-1 on a miss), the
    value there as `h[k]` reads it (the default on a miss), and the store into
-   that slot (a set on a miss). Nothing between the read and the store may
+   that place (a set on a miss). Nothing between the read and the store may
    change the hash; an Integer value is no reference, so no barrier. */
 sp_int sp_StrIntHash_opw_slot(sp_StrIntHash*h,const char*k);
 static inline sp_oint sp_StrIntHash_opw_get(sp_StrIntHash*h,sp_int i){if(i<0)return h->default_nil?sp_oint_nil():sp_oint_of(h->default_v);return(SP_UNLIKELY(h->vnil!=NULL)&&sp_nilbit_get(h->vnil,i))?sp_oint_nil():sp_oint_of(h->vals[i]);}
@@ -87,6 +87,8 @@ static inline void sp_StrIntHash_opw_put(sp_StrIntHash*h,sp_int i,const char*k,s
 sp_bool sp_StrIntHash_has_key(sp_StrIntHash*h,const char*k);
 sp_bool sp_StrIntHash_has_value(sp_StrIntHash*h,sp_int v);
 sp_int sp_StrIntHash_length(sp_StrIntHash*h);
+/* the place of key k in order[] and vals[], -1 for none (a NULL Hash or key too) */
+sp_int sp_StrIntHash_find_slot(const sp_StrIntHash*h,const char*k);
 void sp_StrIntHash_delete(sp_StrIntHash*h,const char*k);
 sp_StrArray*sp_StrIntHash_keys(sp_StrIntHash*h);
 sp_IntArray*sp_StrIntHash_values(sp_StrIntHash*h);
@@ -128,6 +130,7 @@ sp_bool sp_StrStrHash_try_get_e(sp_StrStrHash*h,const char*k,sp_strelem*out);
 sp_strelem sp_StrStrHash_delete_e(sp_StrStrHash*h,const char*k);
 sp_bool sp_StrStrHash_has_value_e(sp_StrStrHash*h,sp_strelem v);
 sp_int sp_StrStrHash_length(sp_StrStrHash*h);
+sp_int sp_StrStrHash_find_slot(const sp_StrStrHash*h,const char*k);
 void sp_StrStrHash_delete(sp_StrStrHash*h,const char*k);
 sp_StrArray*sp_StrStrHash_keys(sp_StrStrHash*h);
 sp_StrArray*sp_StrStrHash_values(sp_StrStrHash*h);
@@ -155,6 +158,7 @@ sp_bool sp_IntStrHash_has_key(sp_IntStrHash*h,sp_int k);
 const char *sp_IntStrHash_fetch_or(sp_IntStrHash*h,sp_int k,const char*d);
 sp_bool sp_IntStrHash_has_value_e(sp_IntStrHash*h,sp_strelem v);
 sp_int sp_IntStrHash_length(sp_IntStrHash*h);
+sp_int sp_IntStrHash_find_slot(const sp_IntStrHash*h,sp_int k);
 sp_IntArray*sp_IntStrHash_keys(sp_IntStrHash*h);
 sp_StrArray*sp_IntStrHash_values(sp_IntStrHash*h);
 sp_IntStrHash*sp_IntStrHash_dup(sp_IntStrHash*h);
@@ -209,6 +213,7 @@ static inline void sp_IntStrHash_delete_okey(sp_IntStrHash*h,sp_oint k){if(!k.ni
 static inline sp_bool sp_IntStrHash_try_get_okey_e(sp_IntStrHash*h,sp_oint k,sp_strelem*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");if(SP_UNLIKELY(k.nil))return FALSE;return sp_IntStrHash_try_get_e(h,k.v,out);}
 static inline sp_strelem sp_IntStrHash_delete_okey_e(sp_IntStrHash*h,sp_oint k){if(SP_UNLIKELY(!h))sp_nil_recv("delete");if(SP_UNLIKELY(k.nil))return NULL;return sp_IntStrHash_delete_e(h,k.v);}
 sp_int sp_IntIntHash_length(sp_IntIntHash*h);
+sp_int sp_IntIntHash_find_slot(const sp_IntIntHash*h,sp_int k);
 sp_IntArray*sp_IntIntHash_keys(sp_IntIntHash*h);
 sp_IntArray*sp_IntIntHash_values(sp_IntIntHash*h);
 sp_bool sp_IntIntHash_has_value(sp_IntIntHash*h,sp_int v);
