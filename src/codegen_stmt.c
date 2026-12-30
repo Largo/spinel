@@ -17245,6 +17245,21 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 's');
 #endif
+  /* A constant whose value is a baked table (analyze_bake.c): the statement
+     in both forms, of which the C compiler keeps one (codegen_bake.c). */
+  if (cg_bake_wraps(id)) {
+    int sv_node, sv_arm, n1, a1;
+    emit_indent(b, indent); buf_puts(b, "if (SP_STATIC_TABLES) {\n");
+    cg_bake_arm(id, 1, &sv_node, &sv_arm);
+    emit_stmt(c, id, b, indent + 1);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    emit_indent(b, indent); buf_puts(b, "else {\n");
+    cg_bake_arm(id, 2, &n1, &a1);
+    emit_stmt(c, id, b, indent + 1);
+    cg_bake_arm_end(sv_node, sv_arm);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    return;
+  }
   /* a global write defined? asks of: the write, then the flag it ran */
   { static int gvdef_inside = -1;
     if (id != gvdef_inside) {
@@ -23352,7 +23367,10 @@ static void emit_gvar_or_const_write_stmt(Compiler *c, int id, Buf *b, int inden
   const char *gwn = isg ? nt_str(nt, id, "name") : NULL;
   int port_ck = gwn && is_standard_output_global(gwn) && (lv->type == TY_POLY || lv->type == TY_IO);
   if (port_ck) buf_puts(b, lv->type == TY_POLY ? "sp_std_port_ck(" : "sp_std_port_io_ck(");
-  if (nt_kind(nt, v) == NK_NilNode) {
+  if (!isg && h.r.kind == RK_PTR && cg_bake_value(id, ty_is_num_array(lv->type) ? (lv->type == TY_INT_ARRAY ? "sp_IntArray" : "sp_FloatArray")
+                                                       : lv->type == TY_POLY_ARRAY ? "sp_PolyArray" : "sp_PtrArray", b)) {
+    /* (the baked table in place of the expression) */
+  } else if (nt_kind(nt, v) == NK_NilNode) {
     if (oint_kind(lv->type) && !gvar_is_oint(c, lv)) refuse_nil_store(c, v, lv->type, "a global variable write");
     buf_puts(b, lv->type == TY_RANGE ? "(sp_Range){0}" : nil_sentinel(lv->type));
   } else if (oint_kind(lv->type) && !gvar_is_oint(c, lv) && node_may_be_nil(c, v)) {

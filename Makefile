@@ -486,6 +486,10 @@ SPINEL_HDRS += src/unit_cache.h src/pre_const.h
 SPINEL_OBJ  += build/csrc/unit_cache.o build/csrc/pre_const.o
 # share-check builds still use the shared header list.
 SPINEL_HDRS += src/ast_build.h src/timing.h
+# Baked tables: a table's initializer run when the program is compiled
+# (ct_table.c), the decision (analyze_bake.c) and the emitter (codegen_bake.c).
+SPINEL_HDRS += src/ct_table.h src/analyze_bake.h
+SPINEL_OBJ  += build/csrc/ct_table.o build/csrc/analyze_bake.o build/csrc/codegen_bake.o
 
 build/csrc:
 	@mkdir -p build/csrc

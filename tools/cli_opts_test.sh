@@ -232,5 +232,25 @@ for f in "--emit-rbs --emit-types" "--emit-types --emit-symbol-map" "--emit-symb
   [ ! -e "$tmp/both.out" ] && grep -q 'cannot be combined' "$tmp/both.err" ||
     { echo "cli-opts-test: FAIL ($f wrote a file or refused without saying why)"; ok=0; };
 done;
+printf 'T = (0...64).map { |i| i * i }\np T.sum\n' > "$tmp/bake.rb";
+"$SPINEL" "$tmp/bake.rb" -c -o "$tmp/bake.c" >/dev/null 2>&1 && grep -q 'SP_STATIC_TAB_MAKE' "$tmp/bake.c" ||
+  { echo "cli-opts-test: FAIL (a constant table of 64 Integers is not data of the program)"; ok=0; };
+for f in --bake=0 --bake=0K --bake=256; do
+  "$SPINEL" $f "$tmp/bake.rb" -c -o "$tmp/bake.c" >/dev/null 2>&1 && ! grep -q 'SP_STATIC_TAB_MAKE' "$tmp/bake.c" ||
+    { echo "cli-opts-test: FAIL ($f still made a table of 512 bytes data of the program)"; ok=0; };
+done;
+"$SPINEL" --bake=1K "$tmp/bake.rb" -c -o "$tmp/bake.c" >/dev/null 2>&1 && grep -q 'SP_STATIC_TAB_MAKE' "$tmp/bake.c" ||
+  { echo "cli-opts-test: FAIL (--bake=1K left a table of 512 bytes as written)"; ok=0; };
+for f in --bake= --bake=x --bake=12Q --bake=-1 --bake=99999999999999M; do
+  if "$SPINEL" $f "$tmp/bake.rb" -c -o "$tmp/bake.c" >"$tmp/bake.out" 2>&1; then
+    echo "cli-opts-test: FAIL ($f was accepted)"; ok=0;
+  else grep -q -- '--bake expects a size' "$tmp/bake.out" ||
+    { echo "cli-opts-test: FAIL ($f refused without saying what --bake takes)"; sed -n 1,3p "$tmp/bake.out"; ok=0; }; fi;
+done;
+# the same C compiled with the tables turned off runs the statements as written
+for f in "" "--bake=0" "--cc=cc -DSP_NO_BAKE"; do
+  "$SPINEL" ${f:+"$f"} "$tmp/bake.rb" -o "$tmp/bakebin" >/dev/null 2>&1 && [ "$("$tmp/bakebin")" = 85344 ] ||
+    { echo "cli-opts-test: FAIL (the table program built with '$f' does not print 85344)"; ok=0; };
+done;
 rm -rf "$tmp";
 [ $ok = 1 ] && echo "cli-opts-test: pass" || exit 1

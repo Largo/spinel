@@ -860,6 +860,10 @@ extern int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id);
 /* ---- Embedder callbacks supplied by the generated TU ---- */
 extern void (*sp_gc_mark_globals_hook)(void);
 extern void (*sp_gc_mark_static_streams_hook)(void);
+/* Marks the general Arrays that baked (static) typed arrays forward to: no
+   scan reaches one through its static array (lib/sp_array.c installs it at
+   the first such forward). */
+extern void (*sp_gc_mark_static_fwd_hook)(void);
 #ifdef SP_CEXT
 extern void (*sp_gc_mark_cext_hook)(void);
 extern void (*sp_gc_sweep_cext_hook)(int full);

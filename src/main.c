@@ -25,6 +25,7 @@
 #include "spinel_rev.h"
 #include "codegen.h"
 #include "analyze.h"
+#include "analyze_bake.h"
 #include "repr.h"
 #include "csplit.h"
 #include "unit_cache.h"
@@ -727,6 +728,11 @@ static int on_path(const char *name) {
 /* Whether the unit holds C of an ffi_source that may be more than
    declarations (codegen's marker). */
 static int unit_has_ffi_code;
+/* The bytes of the C that are the data of baked tables (the comment the
+   emitter leaves, codegen_bake.c). They are no code: a unit's size without
+   them is what says how to build it (unit_code_bytes). */
+static long unit_baked_bytes;
+static off_t unit_code_bytes(off_t bytes) { return bytes > unit_baked_bytes ? bytes - unit_baked_bytes : 0; }
 
 /* Whether the linker is GNU ld or gold: `GNU ld (...) 2.42`, where lld and
    mold name themselves first. */
@@ -842,6 +848,10 @@ static void usage(void) {
     "  --ext-class C,..   Export the instance methods of these classes (or `all`)\n"
     "               by name: sp_ext_send and sp_ext_methods in the contract\n"
     "  --ext cruby        Also generate the CRuby extension shim (<out>_ext.c)\n"
+    "  --bake=N[K|M]  Give the program at most N bytes of constant tables as data\n"
+    "                 (default 32M; 0: none). A table whose value is known when\n"
+    "                 the program is compiled is then in its file, read as it is\n"
+    "                 used, in place of arrays built at start\n"
     "  --no-inline-hot  Do not force small leaf methods inline (default: do).\n"
     "                 Forcing is worth a sixth of optcarrot's frame rate and\n"
     "                 costs up to twice the C compile time\n"
@@ -1375,20 +1385,20 @@ static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, 
     cc_jobs = 1;
     if (!target_wasi && stat(c_path, &cst) == 0) {
       int jobs = split_auto_jobs();
-      if (cst.st_size >= LTO_AUTO_BYTES && cst.st_size < LTO_MOST_BYTES && !g_split_parts && jobs > 1 &&
+      if (unit_code_bytes(cst.st_size) >= LTO_AUTO_BYTES && unit_code_bytes(cst.st_size) < LTO_MOST_BYTES && !g_split_parts && jobs > 1 &&
           !strchr(c_path, '\'') && !strchr(sp_driver_temp_dir(), '\'') &&   /* (paths go into commands between '') */
           cc_lto_usable(cmd, src_at, src_end, cc_cmd, want_g)) {
-        cc_rc = cc_split_build(cmd, src_at, src_end, c_path, jobs, lto_auto_parts(cst.st_size, jobs));
+        cc_rc = cc_split_build(cmd, src_at, src_end, c_path, jobs, lto_auto_parts(unit_code_bytes(cst.st_size), jobs));
         if (cc_rc == 0 || cc_interrupted || getenv("SPINEL_SPLIT_STRICT")) return cc_rc;
       }
-      if (cst.st_size >= SPLIT_AUTO_BYTES) {
+      if (unit_code_bytes(cst.st_size) >= SPLIT_AUTO_BYTES) {
         cc_jobs = jobs;
-        if (!g_split_parts) g_split_parts = split_auto_parts(cst.st_size, cc_jobs);
+        if (!g_split_parts) g_split_parts = split_auto_parts(unit_code_bytes(cst.st_size), cc_jobs);
       }
     }
   }
-  else if (one_job && !g_split_parts && !target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_ONE_JOB_BYTES)
-    g_split_parts = (int)(cst.st_size / SPLIT_ONE_JOB_PART);
+  else if (one_job && !g_split_parts && !target_wasi && stat(c_path, &cst) == 0 && unit_code_bytes(cst.st_size) >= SPLIT_ONE_JOB_BYTES)
+    g_split_parts = (int)(unit_code_bytes(cst.st_size) / SPLIT_ONE_JOB_PART);
   int split = cc_jobs > 1 || (one_job && g_split_parts > 1);
   if (split)
     cc_rc = cc_split_build(cmd, src_at, src_end, c_path, cc_jobs, 0);
@@ -1952,6 +1962,18 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     /* Compile without forcing the small leaf methods inline: a smaller binary
        and a faster C compile, at the cost of a call per hot-loop method. */
     else if (sp_streq(a, "--no-inline-hot")) { g_inline_hot = 0; i++; }
+    else if (!strncmp(a, "--bake=", 7)) {
+      char *e = NULL;
+      unsigned long long v = (a[7] >= '0' && a[7] <= '9') ? strtoull(a + 7, &e, 10) : 0;
+      int sh = e && (*e == 'K' || *e == 'k') ? 10 : e && (*e == 'M' || *e == 'm') ? 20 : 0;
+      if (e && sh) e++;
+      if (!e || *e || v > (1ULL << 40) >> sh) {
+        fprintf(stderr, "spinel: --bake expects a size such as 0, 512K or 64M, got '%s'\n", a + 7);
+        *exit_code = 1; return 1;
+      }
+      g_opt_bake_bytes = (long long)(v << sh);
+      i++;
+    }
     else if (sp_streq(a, "--no-write-barrier")) { g_no_write_barrier = 1; i++; }
     /* The same bisecting hatch, one decision at a time (src/decide.c): take
        only the listed decisions, or write down the ones taken. They travel
@@ -2767,6 +2789,8 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      marker and the two-variant build in the Makefile. */
   int uses_threads = strstr(csrc, "/* SPINEL_USES_THREADS */") != NULL;
   unit_has_ffi_code = strstr(csrc, "/* SPINEL_FFI_CODE */") != NULL;
+  { const char *bk = strstr(csrc, "/* SPINEL_BAKED_BYTES: ");
+    unit_baked_bytes = bk ? atol(bk + 23) : 0; }
   /* A frame past the fiber stack crashes on the guard page rather than
      overflowing detectably, and always_inline bypasses the C compiler's own
      large-frame brake -- ask for the warning back (#3913). */

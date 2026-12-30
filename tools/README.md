@@ -982,6 +982,7 @@ file, no compiler, a bad option). This is a contract.
 | `hc-cobound` | a loop proved over its index reads every other array at that index in place, behind one test ahead of the loop that each reaches as far as the loop runs with no nil below (the loop is emitted twice); denied, the loop is emitted once, every such read checked |
 | `hc-joint` | a run of consecutive in-place element updates (`a[i] op= x`) on arrays a loop caches tests every index, and each right-hand side that may be nil, ahead of the run, then stores each element in place (the run is emitted twice); denied, each update keeps its own tests |
 | `index-sum` | an index `x + c` or `x - c` read or stored in a loop that holds the array's header is summed wrapped, its checked sum taken again only where the bounds compare fails (#8782); denied, the sum is checked first |
+| `bake-table` | a constant table whose value the compiler works out is data of the program, its Arrays made from that data as the constant is assigned (`--bake=0` for all of them, [baked tables](../docs/internals/baked-tables.md)); denied, the statement builds the table as written |
 
 Not keyed, because the other answer is not simply the slower one: the
 write barrier (a build-wide protocol; `--no-write-barrier`), a call

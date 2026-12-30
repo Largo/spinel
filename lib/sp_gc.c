@@ -66,6 +66,7 @@ void (*sp_gc_mark_class_hook)(int64_t cls_id) = NULL;
 int (*sp_gc_weak_hook)(int op, int full) = NULL;
 void (*sp_gc_mark_globals_hook)(void) = NULL;
 void (*sp_gc_mark_static_streams_hook)(void) = NULL;
+void (*sp_gc_mark_static_fwd_hook)(void) = NULL;
 #ifdef SP_CEXT
 void (*sp_gc_mark_cext_hook)(void) = NULL;
 void (*sp_gc_sweep_cext_hook)(int full) = NULL;
@@ -813,6 +814,8 @@ else{void*obj=*e;if(obj)sp_gc_mark(obj);}}
   if(vd)sp_gc_dbg_phase="globals";if(sp_gc_mark_globals_hook)sp_gc_mark_globals_hook();
   void (*mark_static_streams)(void) = SP_ATOMIC_LOAD(&sp_gc_mark_static_streams_hook, __ATOMIC_ACQUIRE);
   if(mark_static_streams)mark_static_streams();
+  void (*mark_static_fwd)(void) = SP_ATOMIC_LOAD(&sp_gc_mark_static_fwd_hook, __ATOMIC_ACQUIRE);
+  if(mark_static_fwd)mark_static_fwd();
   if(!sp_gc_minor&&sp_gc_perm_gen!=SP_GC_PERM_OFF){
     /* (a thaw's stamp can be lost to another thread's store into the same
        word, as the barrier's `dirty` can: the list is the record) */

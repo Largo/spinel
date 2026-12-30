@@ -4341,6 +4341,17 @@ void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b);   /* instance 
 void cg_prune_unread_pure_consts(Compiler *c);
 int cg_const_pruned(const Compiler *c, int ci);
 int cg_const_node_pruned(int id);
+/* Baked tables (codegen_bake.c; the decision is analyze_bake.c's): decide
+   them ahead of emission; is `id` a baked constant write whose two forms are
+   still to be printed; print one form (1 the table, 2 the statement as
+   written) and put back what was being printed; the table's value in place
+   of the written one; and the data of the tables the text makes. */
+void cg_bake_prepare(Compiler *c);
+int cg_bake_wraps(int id);
+void cg_bake_arm(int id, int arm, int *sv_node, int *sv_arm);
+void cg_bake_arm_end(int sv_node, int sv_arm);
+int cg_bake_value(int id, const char *ctype, Buf *b);
+void cg_bake_emit_defs(Buf *defs, const char *text);
 int cg_node_only_pruned_const_val(const Compiler *c, int id);
 int cg_has_pruned_consts(void);
 int conv_reads_shared_storage(Compiler *c, int node);

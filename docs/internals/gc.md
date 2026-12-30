@@ -123,6 +123,13 @@ markers are named in `lib/sp_types.h` (`SP_STR_MARKER_*`):
 | *anything else* | | a GC object | read its object header and mark it |
 
 
+A static object that a boxed value or a scanned slot may hold has an object
+header ahead of it whose last byte is `0xff` (`sp_static_gc_hdr`,
+`SP_STATIC_GUARD`), so the mark returns there too. The arrays of a baked
+constant table are such objects ([baked-tables.md](baked-tables.md)); what
+one of them comes to refer to on the heap, the general Array it forwards to,
+is marked by `sp_gc_mark_static_fwd_hook`, since no scan reaches it.
+
 The last row is unconditional: any pointer that reaches `sp_gc_mark` and does
 not carry a known marker is **treated as a GC object**, its header read out of
 whatever happens to precede it, and its `scan` function pointer called.
