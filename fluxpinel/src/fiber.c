@@ -325,7 +325,7 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
 static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
   (void)ctx;
   sp_RbVal v;
-  if (argc < 2) v = fx_fiber_pack(argc, argv);
+  if (argc < 2) v = argc ? argv[0] : sp_box_empty_step();
   else {
     sp_PolyArray *a = sp_PolyArray_new_pack();
     SP_GC_ROOT(a);
@@ -353,6 +353,13 @@ static FxFiberData *fx_toenum_data(sp_RbVal r) {
   if (e->gen != fx_fiber_body || !e->gen_cap) return NULL;
   FxFiberData *d = (FxFiberData *)e->gen_cap;
   return d->kind == FX_FIB_TOENUM ? d : NULL;
+}
+
+/* Whether r is the Enumerator of a method of Enumerable on an Array or a Range with an each of the program: that method
+   does not read this each */
+static int fx_toenum_skips_each(sp_RbVal r) {
+  const FxFiberData *d = fx_toenum_data(r);
+  return d && strcmp(d->meth, "each") && (fx_is_array(d->recv) || fx_is_range(d->recv)) && fx_find_hook(d->recv, "each") != NULL;
 }
 
 /* each with a block on an Enumerator of to_enum: the method of the
@@ -918,16 +925,16 @@ static sp_RbVal fx_loop_enum(sp_RbVal recv) {
   return e;
 }
 
-/* recv.enum_for(:each_with_object, memo), which inspects memo when it is inspected and not before */
-static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized) {
+/* recv.enum_for(m, memo) of each_with_object or with_object, which inspects memo when it is inspected and not before */
+static sp_RbVal fx_to_enum_memo(sp_RbVal recv, const char *m, sp_RbVal memo, int sized) {
   SP_GC_ROOT_RBVAL(recv);
   SP_GC_ROOT_RBVAL(memo);
-  sp_RbVal meth = sp_box_sym(sp_sym_intern("each_with_object"));
+  sp_RbVal meth = sp_box_sym(sp_sym_intern(m));
   sp_RbVal e = fx_to_enum(recv, 1, &meth);
   SP_GC_ROOT_RBVAL(e);
   sp_Enumerator *en = (sp_Enumerator *)e.v.p;
   sp_PolyArray_push(((FxFiberData *)en->gen_cap)->args, memo);
-  sp_enum_set_insp(en, recv, SPL("each_with_object"), 1, memo);
+  sp_enum_set_insp(en, recv, m, 1, memo);
   if (sized) fx_recv_size_attach(en);
   return e;
 }
@@ -1176,7 +1183,9 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     if (argc > 1) fx_arity_error(argc, 0, 1, 0);
     FxFiberData *d = fx_fiber_data(blk, FX_FIB_GEN);
     SP_GC_ROOT(d);
-    *out = sp_box_obj(sp_Enumerator_new_gen(fx_fiber_body, d, argc ? argv[0] : sp_box_nil()), SP_BUILTIN_ENUMERATOR);
+    sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, argc ? argv[0] : sp_box_nil());
+    e->yields_pair = SP_PAIR_PACKED;   /* (next_values gives the values of a `y.yield 1, 2` apart) */
+    *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
   return 0;
@@ -1861,7 +1870,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     /* y << v answers y; y.yield(v) answers what the next #feed gives */
     if (FX_IS("<<") && argc == 1) { FX_YIELD(sp_Fiber_yield(argv[0])); *out = r; return 1; }
     if (FX_IS("yield") || FX_IS("call")) {
-      sp_RbVal v = argc == 1 ? argv[0] : sp_box_nil();
+      sp_RbVal v = argc == 1 ? argv[0] : sp_box_empty_step();
       if (argc > 1) {
         sp_PolyArray *a = sp_PolyArray_new_pack();
         SP_GC_ROOT(a);

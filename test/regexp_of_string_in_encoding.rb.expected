@@ -1,0 +1,190 @@
+new sj: [#<Encoding:Shift_JIS>, true, /\x{8362}/, [40, 63, 45, 109, 105, 120, 58, 131, 98, 41]]
+interpolated sj: [#<Encoding:Shift_JIS>, true, /\x{8362}/]
+union sj: [#<Encoding:Shift_JIS>, true, /\x{8362}/]
+union array sj: [#<Encoding:Shift_JIS>, true, /\x{8362}|z/]
+match sj: ["\x{8362}", 0]
+match? sj: true
+new latin: [#<Encoding:ISO-8859-1>, true, /\xE9/, [40, 63, 45, 109, 105, 120, 58, 233, 41]]
+interpolated latin: [#<Encoding:ISO-8859-1>, true, /\xE9/]
+union latin: [#<Encoding:ISO-8859-1>, true, /\xE9/]
+union array latin: [#<Encoding:ISO-8859-1>, true, /\xE9|z/]
+match latin: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with Shift_JIS string)
+match? latin: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with Shift_JIS string)
+new sj ascii: [#<Encoding:US-ASCII>, false, /b/, [40, 63, 45, 109, 105, 120, 58, 98, 41]]
+interpolated sj ascii: [#<Encoding:US-ASCII>, false, /b/]
+union sj ascii: [#<Encoding:US-ASCII>, false, /b/]
+union array sj ascii: [#<Encoding:US-ASCII>, false, /b|z/]
+match sj ascii: ["b", 1]
+match? sj ascii: true
+new bin: [#<Encoding:BINARY (ASCII-8BIT)>, true, /\xE9/, [40, 63, 45, 109, 105, 120, 58, 233, 41]]
+interpolated bin: [#<Encoding:BINARY (ASCII-8BIT)>, true, /\xE9/]
+union bin: [#<Encoding:BINARY (ASCII-8BIT)>, true, /\xE9/]
+union array bin: [#<Encoding:BINARY (ASCII-8BIT)>, true, /\xE9|z/]
+match bin: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with Shift_JIS string)
+match? bin: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with Shift_JIS string)
+new bin ascii: [#<Encoding:US-ASCII>, false, /b/, [40, 63, 45, 109, 105, 120, 58, 98, 41]]
+interpolated bin ascii: [#<Encoding:US-ASCII>, false, /b/]
+union bin ascii: [#<Encoding:US-ASCII>, false, /b/]
+union array bin ascii: [#<Encoding:US-ASCII>, false, /b|z/]
+match bin ascii: ["b", 1]
+match? bin ascii: true
+new utf8: [#<Encoding:UTF-8>, true, /é/, [40, 63, 45, 109, 105, 120, 58, 195, 169, 41]]
+interpolated utf8: [#<Encoding:UTF-8>, true, /é/]
+union utf8: [#<Encoding:UTF-8>, true, /é/]
+union array utf8: [#<Encoding:UTF-8>, true, /é|z/]
+match utf8: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+match? utf8: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+/é/ =~ sj: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+/é/ =~ wj: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Windows-31J string)
+/é/ =~ bin: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+/é/ =~ utf8: [1, true, "aZb", "aZb", 1, 1, 2, 1, true]
+/é/ =~ latin: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with ISO-8859-1 string)
+/é/ =~ sj ascii: [nil, false, "b", "b", 0, nil, 1, nil, false]
+/é/ =~ bin ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+/é/ =~ ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+/é/ =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with UTF-16LE string)
+/é/ =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with UTF-16LE string)
+/é/ =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+/b/u =~ sj: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+/b/u =~ wj: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Windows-31J string)
+/b/u =~ bin: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+/b/u =~ utf8: [2, true, "aéZ", "aéZ", 1, 2, 1, 2, true]
+/b/u =~ latin: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with ISO-8859-1 string)
+/b/u =~ sj ascii: [0, true, "Z", "Z", 1, 0, 0, 0, true]
+/b/u =~ bin ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/u =~ ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/u =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with UTF-16LE string)
+/b/u =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with UTF-16LE string)
+/b/u =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+/b/ =~ sj: [1, true, "\x{8362}Z", "\x{8362}Z", 1, 1, 1, 1, true]
+/b/ =~ wj: [1, true, "\x{8362}Z", "\x{8362}Z", 1, 1, 1, 1, true]
+/b/ =~ bin: [2, true, "a\xE9Z", "a\xE9Z", 1, 2, 1, 2, true]
+/b/ =~ utf8: [2, true, "aéZ", "aéZ", 1, 2, 1, 2, true]
+/b/ =~ latin: [2, true, "a\xE9Z", "a\xE9Z", 1, 2, 1, 2, true]
+/b/ =~ sj ascii: [0, true, "Z", "Z", 1, 0, 0, 0, true]
+/b/ =~ bin ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/ =~ ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/ =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (US-ASCII regexp with UTF-16LE string)
+/b/ =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (US-ASCII regexp with UTF-16LE string)
+/b/ =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+/b/s =~ sj: Encoding::CompatibilityError: incompatible encoding regexp match (Windows-31J regexp with Shift_JIS string)
+/b/s =~ wj: [1, true, "\x{8362}Z", "\x{8362}Z", 1, 1, 1, 1, true]
+/b/s =~ bin: Encoding::CompatibilityError: incompatible encoding regexp match (Windows-31J regexp with BINARY (ASCII-8BIT) string)
+/b/s =~ utf8: Encoding::CompatibilityError: incompatible encoding regexp match (Windows-31J regexp with UTF-8 string)
+/b/s =~ latin: Encoding::CompatibilityError: incompatible encoding regexp match (Windows-31J regexp with ISO-8859-1 string)
+/b/s =~ sj ascii: [0, true, "Z", "Z", 1, 0, 0, 0, true]
+/b/s =~ bin ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/s =~ ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/s =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (Windows-31J regexp with UTF-16LE string)
+/b/s =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (Windows-31J regexp with UTF-16LE string)
+/b/s =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+/b/e =~ sj: Encoding::CompatibilityError: incompatible encoding regexp match (EUC-JP regexp with Shift_JIS string)
+/b/e =~ wj: Encoding::CompatibilityError: incompatible encoding regexp match (EUC-JP regexp with Windows-31J string)
+/b/e =~ bin: Encoding::CompatibilityError: incompatible encoding regexp match (EUC-JP regexp with BINARY (ASCII-8BIT) string)
+/b/e =~ utf8: Encoding::CompatibilityError: incompatible encoding regexp match (EUC-JP regexp with UTF-8 string)
+/b/e =~ latin: Encoding::CompatibilityError: incompatible encoding regexp match (EUC-JP regexp with ISO-8859-1 string)
+/b/e =~ sj ascii: [0, true, "Z", "Z", 1, 0, 0, 0, true]
+/b/e =~ bin ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/e =~ ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+/b/e =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (EUC-JP regexp with UTF-16LE string)
+/b/e =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (EUC-JP regexp with UTF-16LE string)
+/b/e =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+new sj =~ sj: [0, true, "Zb", "Zb", 1, 0, 2, 0, true]
+new sj =~ wj: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with Windows-31J string)
+new sj =~ bin: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with BINARY (ASCII-8BIT) string)
+new sj =~ utf8: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with UTF-8 string)
+new sj =~ latin: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with ISO-8859-1 string)
+new sj =~ sj ascii: [nil, false, "b", "b", 0, nil, 1, nil, false]
+new sj =~ bin ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new sj =~ ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new sj =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with UTF-16LE string)
+new sj =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with UTF-16LE string)
+new sj =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+new latin =~ sj: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with Shift_JIS string)
+new latin =~ wj: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with Windows-31J string)
+new latin =~ bin: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with BINARY (ASCII-8BIT) string)
+new latin =~ utf8: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with UTF-8 string)
+new latin =~ latin: [1, true, "aZb", "aZb", 1, 1, 2, 1, true]
+new latin =~ sj ascii: [nil, false, "b", "b", 0, nil, 1, nil, false]
+new latin =~ bin ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new latin =~ ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new latin =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with UTF-16LE string)
+new latin =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (ISO-8859-1 regexp with UTF-16LE string)
+new latin =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+new sj ascii =~ sj: [1, true, "\x{8362}Z", "\x{8362}Z", 1, 1, 1, 1, true]
+new sj ascii =~ wj: [1, true, "\x{8362}Z", "\x{8362}Z", 1, 1, 1, 1, true]
+new sj ascii =~ bin: [2, true, "a\xE9Z", "a\xE9Z", 1, 2, 1, 2, true]
+new sj ascii =~ utf8: [2, true, "aéZ", "aéZ", 1, 2, 1, 2, true]
+new sj ascii =~ latin: [2, true, "a\xE9Z", "a\xE9Z", 1, 2, 1, 2, true]
+new sj ascii =~ sj ascii: [0, true, "Z", "Z", 1, 0, 0, 0, true]
+new sj ascii =~ bin ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+new sj ascii =~ ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+new sj ascii =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (US-ASCII regexp with UTF-16LE string)
+new sj ascii =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (US-ASCII regexp with UTF-16LE string)
+new sj ascii =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+new bin =~ sj: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with Shift_JIS string)
+new bin =~ wj: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with Windows-31J string)
+new bin =~ bin: [1, true, "aZb", "aZb", 1, 1, 2, 1, true]
+new bin =~ utf8: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+new bin =~ latin: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with ISO-8859-1 string)
+new bin =~ sj ascii: [nil, false, "b", "b", 0, nil, 1, nil, false]
+new bin =~ bin ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new bin =~ ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new bin =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-16LE string)
+new bin =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-16LE string)
+new bin =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+new bin ascii =~ sj: [1, true, "\x{8362}Z", "\x{8362}Z", 1, 1, 1, 1, true]
+new bin ascii =~ wj: [1, true, "\x{8362}Z", "\x{8362}Z", 1, 1, 1, 1, true]
+new bin ascii =~ bin: [2, true, "a\xE9Z", "a\xE9Z", 1, 2, 1, 2, true]
+new bin ascii =~ utf8: [2, true, "aéZ", "aéZ", 1, 2, 1, 2, true]
+new bin ascii =~ latin: [2, true, "a\xE9Z", "a\xE9Z", 1, 2, 1, 2, true]
+new bin ascii =~ sj ascii: [0, true, "Z", "Z", 1, 0, 0, 0, true]
+new bin ascii =~ bin ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+new bin ascii =~ ascii: [1, true, "aZ", "aZ", 1, 1, 1, 1, true]
+new bin ascii =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (US-ASCII regexp with UTF-16LE string)
+new bin ascii =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (US-ASCII regexp with UTF-16LE string)
+new bin ascii =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+new utf8 =~ sj: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+new utf8 =~ wj: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Windows-31J string)
+new utf8 =~ bin: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+new utf8 =~ utf8: [1, true, "aZb", "aZb", 1, 1, 2, 1, true]
+new utf8 =~ latin: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with ISO-8859-1 string)
+new utf8 =~ sj ascii: [nil, false, "b", "b", 0, nil, 1, nil, false]
+new utf8 =~ bin ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new utf8 =~ ascii: [nil, false, "ab", "ab", 0, nil, 1, nil, false]
+new utf8 =~ utf16: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with UTF-16LE string)
+new utf8 =~ empty utf16: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with UTF-16LE string)
+new utf8 =~ empty: [nil, false, "", "", 0, nil, 0, nil, false]
+case: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with UTF-8 string)
+class: 0
+once: [0, 0]
+to_s: ["(?-mix:\x{8362}\\/b\\/)", "/\\x{8362}\\/b\\//", "\x{8362}/b\\/"]
+to_s bin: ["(?-mix:\xC3a)", "/\\xC3a/"]
+again: ["\x{8362}/b\\/", #<Encoding:Shift_JIS>, true, 1]
+union of it: ["(?-mix:\x{8362}/b\\/)|z", #<Encoding:Shift_JIS>, "--"]
+interpolated again: "--"
+==: [false, true, 2]
+escape: "\x{837C}\\.\x{835C}"
+escaped: 1
+union of the text: "\x{837C}\\.\x{835C}|x"
+broken new: RegexpError: invalid multibyte character: /\x83/
+broken match: RegexpError: invalid multibyte character: /\x83/
+broken interpolated: ArgumentError: invalid multibyte character
+broken utf8: RegexpError: invalid multibyte character: /\xC3/
+property: [#<Encoding:UTF-8>, true, true, false, false]
+property of a String: [#<Encoding:UTF-8>, #<Encoding:BINARY (ASCII-8BIT)>, false]
+property utf8: ["aé", "ab"]
+property bin: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+property sj: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+property bin of bin: 0
+escape bin: [#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:EUC-JP>]
+no escape: [#<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>, #<Encoding:US-ASCII>]
+escape again: [true, "ax", #<Encoding:BINARY (ASCII-8BIT)>]
+escape utf8: Encoding::CompatibilityError: incompatible encoding regexp match (BINARY (ASCII-8BIT) regexp with UTF-8 string)
+boxed 0: [#<Encoding:Shift_JIS>, /b?(?-mix:\x{8362})/, #<Encoding:Shift_JIS>, true]
+boxed 1: [#<Encoding:ISO-8859-1>, /b?(?-mix:\xE9)/, #<Encoding:ISO-8859-1>, true]
+boxed 2: [#<Encoding:BINARY (ASCII-8BIT)>, /b?(?-mix:\xE9)/, #<Encoding:BINARY (ASCII-8BIT)>, true]
+boxed 3: [#<Encoding:UTF-8>, /b?(?-mix:é)/, #<Encoding:UTF-8>, true]
+boxed 4: [#<Encoding:US-ASCII>, /b?(?-mix:a)/, #<Encoding:UTF-8>, true]
+boxed 5: [#<Encoding:UTF-8>, /b?é/, #<Encoding:UTF-8>, true]
+boxed 6: [#<Encoding:US-ASCII>, /b?1/, #<Encoding:UTF-8>, true]

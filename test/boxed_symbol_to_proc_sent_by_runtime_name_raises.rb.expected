@@ -1,0 +1,6 @@
+NotImplementedError: spinel: to_proc of the Symbol :upcase, which the program's code does not show to reach the call, is not supported (see docs/limitations.md)
+NotImplementedError: spinel: to_proc of the Symbol :upcase, which the program's code does not show to reach the call, is not supported (see docs/limitations.md)
+NoMethodError: undefined method 'to_proc' for an instance of Integer
+NoMethodError: undefined method 'to_proc' for an instance of String
+"upcase"
+true

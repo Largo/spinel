@@ -1,0 +1,17 @@
+range: TypeError: wrong element type String (expected array)
+range number: TypeError: wrong element type Integer (expected array)
+range pair: {1 => "ab", 2 => "ab"}
+range three: ArgumentError: element has wrong array length (expected 2, was 3)
+array: TypeError: wrong element type String at 0 (expected array)
+array number: TypeError: wrong element type Integer at 0 (expected array)
+array pair: {1 => "ab", 2 => "ab"}
+hash: TypeError: wrong element type String (expected array)
+hash pair: {1 => :a}
+each: TypeError: wrong element type String (expected array)
+strings: TypeError: wrong element type Float (expected array)
+own: {own: 1}
+boxed range: TypeError: wrong element type String (expected array)
+boxed array: TypeError: wrong element type String at 0 (expected array)
+boxed hash: TypeError: wrong element type String (expected array)
+boxed own: {own: 1}
+boxed nil: {}

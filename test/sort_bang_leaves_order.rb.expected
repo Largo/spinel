@@ -1,0 +1,38 @@
+ArgumentError: comparison of Integer with String failed
+[3, 1, "a"]
+RuntimeError: no
+[5, 4, 3, 1, 2]
+ArgumentError: comparison of Float with 2.5 failed
+[3.5, 1.5, 2.5]
+7
+["d", "c", "b", "a"]
+[1, 2, 3]
+[1, 3, "x"]
+RuntimeError: cmp
+[V3, V1, V0]
+RuntimeError: cmp
+[V3, V1, V0]
+5
+[:c, :b, :a]
+ArgumentError: comparison of Array with Array failed
+[[3, 1], [1, 2], [2, nil], [2, 1]]
+ArgumentError: comparison of Float with NaN failed
+[3.0, 1.0, NaN]
+ArgumentError: comparison of Integer with nil failed
+[2, 1, nil]
+ArgumentError: comparison of String with nil failed
+["b", "a", nil]
+ArgumentError: comparison of Symbol with 1 failed
+[:b, :a, 1]
+ArgumentError: comparison of String with 2 failed
+[3, 1, "a", 2]
+ArgumentError: comparison of String with 0 failed
+[3, 1, 2]
+RuntimeError: k
+[3, 1, 2]
+true
+[3, 2, 1]
+FrozenError: can't modify frozen Array: [2, 1]
+FrozenError: can't modify frozen Array: []
+NoMethodError: undefined method 'sort!' for nil
+[3, 2, 1]

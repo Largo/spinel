@@ -1947,8 +1947,11 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
 void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k, Buf *b);
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
+int emit_hash_iter_push(const char *h, Buf *b, int indent);
+void emit_hash_iter_pop(int tm, Buf *b, int indent);
 int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent);
 void emit_hash_walk_end(int mark, Buf *b, int indent);
+const char *made_to_a_caller(Compiler *c, int id);
 void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b);
 /* Push the boxed key of entry _t<ti> of hash _t<th> onto _t<dest>. */
 void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b);
@@ -2817,6 +2820,8 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
 void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at);
 void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt);
 void refuse_copied_hash_arg(Compiler *c, Scope *m, int idx, int provided);
+void refuse_copied_slot_value(Compiler *c, int v);
+int an_shared_container_leaf(Compiler *c, int v);   /* analyze_pass.c */
 int declare_default_locals(Compiler *c, Scope *m, int dnode);
 int arg_wants_root(Compiler *c, TyKind pt, int provided);
 int boxed_arg_wants_root(Compiler *c, int node);   /* codegen_call_class.c */
@@ -3382,6 +3387,7 @@ typedef struct {
   char plain[64];
   int nil_tested, own_match, matched, match_decl;
   int handle, bytes, length;
+  int reread;   /* the block's loop looks for its writes of the receiver itself */
 } StrTransform;
 int view_push_str_transform(Compiler *c, int id, StrTransform *t);
 StrTransform *view_str_transform(const Compiler *c, int id);
@@ -3800,6 +3806,8 @@ int emit_op_array_block_index(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_each_index(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b);
+int time_operand_compares(Compiler *c, int arg);
+void emit_time_spaceship(Compiler *c, const char *recv, int arg, Buf *b);
 int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_prepend(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_index_v(Compiler *c, const BopCtx *x, Buf *b);

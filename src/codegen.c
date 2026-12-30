@@ -2648,12 +2648,20 @@ static void emit_boxed_ptr_repr(Compiler *c, int node, TyKind t, const Repr *tr,
     emit_boxed_strbuf(c, node, t, tr, b);
     return;
   }
-  if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
+  /* a String that ran ahead of the call is its temp: the arms below write
+     the node again, and `m([1], k: n.to_s)` with a boxed n called n twice */
+  int ran = t == TY_STRING && arg_ran_first(node, 0);
+  if (ran && ran_first_handle(node) >= 0) {
+    str_box_handle_tmp(b, ran_first_handle(node));
+    RC(RF_STRBUF_HANDLE, RW_RAN_FIRST);
+    return;
+  }
+  if (t == TY_STRING && !ran && strbuf_narrowed_box_mutator(c, node)) {
     emit_narrowed_box_mutator(c, node, b);
     RC(RF_PASS, RW_HANDLE_ROUTE);
     return;
   }
-  if (t == TY_STRING && strbuf_poly_to_s(c, node)) {
+  if (t == TY_STRING && !ran && strbuf_poly_to_s(c, node)) {
     int r = nt_ref(c->nt, node, "receiver");
     Buf hr = {0};
     int sn = nt_safe_nav(c->nt, node) && g_cg.arm.sn_skip != node;
@@ -11340,6 +11348,7 @@ int emit_array_into_poly_slot(Compiler *c, TyKind slot, int v, Buf *b) {
   if (conv_reads_shared_storage(c, v))
     unsupported(c, v, "widening a typed array READ into a poly slot "
                       "(the conversion copies, so writes would not be shared)");
+  refuse_copied_slot_value(c, v);
   buf_printf(b, "sp_PolyArray_from_%s_array(", k);
   emit_expr(c, v, b);
   buf_puts(b, ")");

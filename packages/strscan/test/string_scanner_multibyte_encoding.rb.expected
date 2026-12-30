@@ -1,0 +1,74 @@
+sjis scan_until: ["\x83bb"/Shift_JIS, 3, 2, "\x83b"/Shift_JIS, "\x82\xA0b"/Shift_JIS, "\x82\xA0b"/Shift_JIS]
+sjis scan_until with a String: ["\x83b"/Shift_JIS, 2, 1]
+sjis scan each: ["\x83b"/Shift_JIS, 2, "b"/Shift_JIS, 3, "\x82\xA0"/Shift_JIS, 5, "b"/Shift_JIS, 6]
+sjis getch each: ["\x83b"/Shift_JIS, 2, 1, "b"/Shift_JIS, 3, 2, "\x82\xA0"/Shift_JIS, 5, 3, "b"/Shift_JIS, 6, 4]
+sjis a Regexp made from a String: ["\x83bb\x82\xA0"/Shift_JIS, 5, "\x82\xA0"/Shift_JIS]
+sjis a UTF-8 Regexp: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+sjis a UTF-8 String: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+sjis a String in Shift_JIS: [nil, 0]
+sjis anchors: ["b"/Shift_JIS, "\x82\xA0"/Shift_JIS, "\x82\xA0"/Shift_JIS, nil]
+sjis fixed anchors: [nil, nil, "b"/Shift_JIS, "\x82\xA0"/Shift_JIS, 5]
+sjis from inside a character: ["b"/Shift_JIS, 2, "b"/Shift_JIS, "\x82\xA0"/Shift_JIS, 5]
+sjis groups: ["\x83bb"/Shift_JIS, "\x83b"/Shift_JIS, "b"/Shift_JIS, ["\x83b"/Shift_JIS, "b"/Shift_JIS], ["\x83bb"/Shift_JIS, "\x83b"/Shift_JIS]]
+sjis lengths: [3, 3, 2, 1, 3]
+euc scan_until: ["a\xA4\xA2b"/EUC-JP, 4, 3, "a\xA4\xA2"/EUC-JP, "\xA4\xA4"/EUC-JP, "\xA4\xA4"/EUC-JP]
+euc scan_until with a String: ["a\xA4\xA2b"/EUC-JP, 4, 3]
+euc scan each: ["a"/EUC-JP, 1, "\xA4\xA2"/EUC-JP, 3, "b"/EUC-JP, 4, "\xA4\xA4"/EUC-JP, 6]
+euc getch each: ["a"/EUC-JP, 1, 1, "\xA4\xA2"/EUC-JP, 3, 2, "b"/EUC-JP, 4, 3, "\xA4\xA4"/EUC-JP, 6, 4]
+euc a Regexp made from a String: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with EUC-JP string)
+euc a UTF-8 Regexp: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with EUC-JP string)
+euc a UTF-8 String: Encoding::CompatibilityError: incompatible character encodings: EUC-JP and UTF-8
+euc a String in Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: EUC-JP and Shift_JIS
+euc anchors: [nil, "\xA4\xA2"/EUC-JP, "\xA4\xA2"/EUC-JP, nil]
+euc fixed anchors: [nil, nil, nil, nil, 1]
+euc from inside a character: ["\xA4\xA2"/EUC-JP, 3, "b"/EUC-JP, "\xA4\xA4"/EUC-JP, 6]
+euc groups: ["a\xA4\xA2"/EUC-JP, "a"/EUC-JP, "\xA4\xA2"/EUC-JP, ["a"/EUC-JP, "\xA4\xA2"/EUC-JP], ["a\xA4\xA2"/EUC-JP, "a"/EUC-JP]]
+euc lengths: [4, 3, 1, 3, 2]
+latin1 scan_until: ["a\xE9b"/ISO-8859-1, 3, 3, "a\xE9"/ISO-8859-1, ""/ISO-8859-1, ""/ISO-8859-1]
+latin1 scan_until with a String: ["a\xE9b"/ISO-8859-1, 3, 3]
+latin1 scan each: ["a"/ISO-8859-1, 1, "\xE9"/ISO-8859-1, 2, "b"/ISO-8859-1, 3]
+latin1 getch each: ["a"/ISO-8859-1, 1, 1, "\xE9"/ISO-8859-1, 2, 2, "b"/ISO-8859-1, 3, 3]
+latin1 a Regexp made from a String: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with ISO-8859-1 string)
+latin1 a UTF-8 Regexp: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with ISO-8859-1 string)
+latin1 a UTF-8 String: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and UTF-8
+latin1 a String in Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: ISO-8859-1 and Shift_JIS
+latin1 anchors: [nil, "\xE9"/ISO-8859-1, "\xE9"/ISO-8859-1, nil]
+latin1 fixed anchors: [nil, nil, nil, nil, 1]
+latin1 from inside a character: ["\xE9"/ISO-8859-1, 2, "b"/ISO-8859-1, nil, 3]
+latin1 groups: ["a\xE9"/ISO-8859-1, "a"/ISO-8859-1, "\xE9"/ISO-8859-1, ["a"/ISO-8859-1, "\xE9"/ISO-8859-1], ["a\xE9"/ISO-8859-1, "a"/ISO-8859-1]]
+latin1 lengths: [3, 2, 1, 2, 0]
+binary scan_until: ["a\xFFb"/ASCII-8BIT, 3, 3, "a\xFF"/ASCII-8BIT, ""/ASCII-8BIT, ""/ASCII-8BIT]
+binary scan_until with a String: ["a\xFFb"/ASCII-8BIT, 3, 3]
+binary scan each: ["a"/ASCII-8BIT, 1, "\xFF"/ASCII-8BIT, 2, "b"/ASCII-8BIT, 3]
+binary getch each: ["a"/ASCII-8BIT, 1, 1, "\xFF"/ASCII-8BIT, 2, 2, "b"/ASCII-8BIT, 3, 3]
+binary a Regexp made from a String: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with BINARY (ASCII-8BIT) string)
+binary a UTF-8 Regexp: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+binary a UTF-8 String: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+binary a String in Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and Shift_JIS
+binary anchors: [nil, "\xFF"/ASCII-8BIT, "\xFF"/ASCII-8BIT, nil]
+binary fixed anchors: [nil, nil, nil, nil, 1]
+binary from inside a character: ["\xFF"/ASCII-8BIT, 2, "b"/ASCII-8BIT, nil, 3]
+binary groups: ["a\xFF"/ASCII-8BIT, "a"/ASCII-8BIT, "\xFF"/ASCII-8BIT, ["a"/ASCII-8BIT, "\xFF"/ASCII-8BIT], ["a\xFF"/ASCII-8BIT, "a"/ASCII-8BIT]]
+binary lengths: [3, 2, 1, 2, 0]
+utf8 scan_until: ["a\xC3\xA9b"/UTF-8, 4, 3, "a\xC3\xA9"/UTF-8, "\xE6\x97\xA5b"/UTF-8, "\xE6\x97\xA5b"/UTF-8]
+utf8 scan_until with a String: ["a\xC3\xA9b"/UTF-8, 4, 3]
+utf8 scan each: ["a"/UTF-8, 1, "\xC3\xA9"/UTF-8, 3, "b"/UTF-8, 4, "\xE6\x97\xA5"/UTF-8, 7, "b"/UTF-8, 8]
+utf8 getch each: ["a"/UTF-8, 1, 1, "\xC3\xA9"/UTF-8, 3, 2, "b"/UTF-8, 4, 3, "\xE6\x97\xA5"/UTF-8, 7, 4, "b"/UTF-8, 8, 5]
+utf8 a Regexp made from a String: Encoding::CompatibilityError: incompatible encoding regexp match (Shift_JIS regexp with UTF-8 string)
+utf8 a UTF-8 Regexp: ["a\xC3\xA9"/UTF-8, 3]
+utf8 a UTF-8 String: ["a\xC3\xA9"/UTF-8, 3]
+utf8 a String in Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+utf8 anchors: [nil, "\xC3\xA9"/UTF-8, "\xC3\xA9"/UTF-8, nil]
+utf8 fixed anchors: [nil, nil, nil, nil, 1]
+utf8 from inside a character: ["\xC3\xA9"/UTF-8, 3, "b"/UTF-8, "\xE6\x97\xA5"/UTF-8, 7]
+utf8 groups: ["a\xC3\xA9"/UTF-8, "a"/UTF-8, "\xC3\xA9"/UTF-8, ["a"/UTF-8, "\xC3\xA9"/UTF-8], ["a\xC3\xA9"/UTF-8, "a"/UTF-8]]
+utf8 lengths: [4, 3, 1, 3, 4]
+raises: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+false
+2
+raises: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-8
+false
+3
+3
+4
+3

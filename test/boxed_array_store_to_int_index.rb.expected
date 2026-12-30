@@ -1,0 +1,22 @@
+[1, 5, nil]
+[6, 5, nil]
+[6, 5, :new]
+[6, 5, :newer]
+[6, 5, 0]
+[6, 5, 0, nil, 9]
+[7, 5, 0, nil, 9]
+8
+used: 6
+too small: IndexError: index -9 too small for array; minimum: -5
+bad: TypeError: can't convert Bad to Integer (Bad#to_int gives String)
+none: TypeError: no implicit conversion of None into Integer
+string: TypeError: no implicit conversion of String into Integer
+nil: TypeError: no implicit conversion from nil to integer
+float: 1
+[6, 1, 0, nil, 9]
+[1, 5]
+[1, 10]
+["a", "b"]
+[[3, "x"], 4]
+[[3, "xx"], 4]
+{1 => 3}

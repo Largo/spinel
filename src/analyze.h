@@ -2314,6 +2314,7 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 /* A fold's Array or Hash accumulator beside a `next` value of another kind */
 int fold_container_next_other_kind(Compiler *c, int body, TyKind acc);
+int fold_container_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, TyKind acc);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
 /* The slots a block reads under an iteration arm, resolved through the

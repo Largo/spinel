@@ -1,0 +1,268 @@
+sj sub block: "\x{8362}Z"
+sj sub: "\x{8362}Z"
+sj sub hash: "\x{8362}H"
+sj gsub block: "\x{8362}bZ"
+sj gsub: "\x{8362}[b]"
+sj gsub hash: "\x{8362}H"
+sj sub! block: ["\x{8362}Z", "\x{8362}Z"]
+sj gsub!: ["\x{8362}Z", "\x{8362}Z"]
+sj gsub! block: ["\x{8362}Z", "\x{8362}Z"]
+sj gsub any block: "<2><1>"
+sj gsub any: "xx"
+sj gsub empty block: "-\x{8362}-b-"
+sj gsub empty: "-\x{8362}-b-"
+sj gsub enumerator: ["b"]
+sj gsub with_index: "01"
+sj scan any: ["\x{8362}", "b"]
+sj scan groups: [["\x{8362}", "b"]]
+sj scan block: [[131, 98], [98]]
+sj index: [1, 1, 1]
+sj rindex: [1, 1, 0]
+sj byteindex: [2, 2, 2]
+sj byterindex: [2, 2, nil]
+sj byteindex at 1: IndexError: offset 1 does not land on character boundary
+sj byterindex at 1: IndexError: offset 1 does not land on character boundary
+sj split: ["\x{8362}"]
+sj split empty: [["\x{8362}", "b"], ["\x{8362}", "b"], ["\x{8362}", "", "b"]]
+sj partition: [["\x{8362}", "b", ""], ["\x{8362}", "b", ""]]
+sj =~: [1, 1, 1, false]
+sj []: ["b", "b", "\x{8362}", "\x{8362}b", "b"]
+sj classes: ["b", "\x{8362}b", "\x{8362}b", "\x{8362}b", nil, "\x{8362}b"]
+sj boundaries: ["|\x{8362}b|", "\x{8362}|b"]
+sj lookbehind: "\x{8362}|"
+sj ignore case: "\x{8362}|"
+sj alternation: "\x{8362}B"
+sj match: [#<MatchData "\x{8362}b" 1:"\x{8362}" 2:"b">, 1, [2, 3], "", "", "\x{8362}", ["\x{8362}b", "\x{8362}", "b"], "\x{8362}b"]
+sj named: ["b", ["x", "y"], [1, 2]]
+sj registers: [#<MatchData "b">, 1, "\x{8362}", "b", ""]
+sj match?: [false, true, true]
+sj start_with?: [true, "\x{8362}", false]
+sj []=: "\x{8362}Q"
+sj slice!: ["b", "\x{8362}"]
+sj case: 2
+sj literal of other characters: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+kana sub block: "\x{82A0}\x{82A2} a"
+kana sub: "\x{82A0}\x{82A2} a"
+kana sub hash: "\x{82A0}\x{82A2} a"
+kana gsub block: "\x{82A0}\x{82A2} a"
+kana gsub: "\x{82A0}\x{82A2} a"
+kana gsub hash: "\x{82A0}\x{82A2} a"
+kana sub! block: [nil, "\x{82A0}\x{82A2} a"]
+kana gsub!: [nil, "\x{82A0}\x{82A2} a"]
+kana gsub! block: [nil, "\x{82A0}\x{82A2} a"]
+kana gsub any block: "<2><2><1><1>"
+kana gsub any: "xxxx"
+kana gsub empty block: "-\x{82A0}-\x{82A2}- -a-"
+kana gsub empty: "-\x{82A0}-\x{82A2}- -a-"
+kana gsub enumerator: []
+kana gsub with_index: "0123"
+kana scan any: ["\x{82A0}", "\x{82A2}", " ", "a"]
+kana scan groups: [["\x{82A0}", "\x{82A2}"], [" ", "a"]]
+kana scan block: [[130, 160], [130, 162], [32], [97]]
+kana index: [nil, 3, nil]
+kana rindex: [nil, 3, 2]
+kana byteindex: [nil, nil, nil]
+kana byterindex: [5, nil, nil]
+kana byteindex at 1: IndexError: offset 1 does not land on character boundary
+kana byterindex at 1: IndexError: offset 1 does not land on character boundary
+kana split: ["\x{82A0}\x{82A2} a"]
+kana split empty: [["\x{82A0}", "\x{82A2}", " ", "a"], ["\x{82A0}", "\x{82A2} a"], ["\x{82A0}", "", "\x{82A2} a"]]
+kana partition: [["\x{82A0}\x{82A2} a", "", ""], ["", "", "\x{82A0}\x{82A2} a"]]
+kana =~: [nil, nil, 3, true]
+kana []: [nil, "a", "\x{82A0}\x{82A2} ", "\x{82A0}\x{82A2} ", "\x{82A2}"]
+kana classes: ["a", "\x{82A0}\x{82A2} a", "\x{82A0}\x{82A2}", "\x{82A0}\x{82A2}", nil, "\x{82A0}\x{82A2}"]
+kana boundaries: ["|\x{82A0}\x{82A2}| |a|", "\x{82A0}|\x{82A2} a"]
+kana lookbehind: "\x{82A0}|||"
+kana ignore case: "\x{82A0}\x{82A2} a"
+kana alternation: "\x{82A0}\x{82A2} A"
+kana match: [#<MatchData "\x{82A0}\x{82A2}" 1:"\x{82A0}" 2:"\x{82A2}">, 1, [2, 4], "", " a", "\x{82A0}", ["\x{82A0}\x{82A2}", "\x{82A0}", "\x{82A2}"], "\x{82A0}\x{82A2} a"]
+kana named: ["\x{82A2}", ["x", "y"], [1, 2]]
+kana registers: [#<MatchData "a">, 3, "\x{82A0}\x{82A2} ", "a", ""]
+kana match?: [false, false, false]
+kana start_with?: [true, "\x{82A0}", false]
+kana []=: IndexError: regexp not matched
+kana slice!: [nil, "\x{82A0}\x{82A2} a"]
+kana case: 3
+kana literal of other characters: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with Shift_JIS string)
+euc sub block: "Z\x{A4A2} z\x{A4A4}"
+euc sub: "Z\x{A4A2} z\x{A4A4}"
+euc sub hash: "H\x{A4A2} z\x{A4A4}"
+euc gsub block: "bZ\x{A4A2} z\x{A4A4}"
+euc gsub: "[b]\x{A4A2} z\x{A4A4}"
+euc gsub hash: "H\x{A4A2} z\x{A4A4}"
+euc sub! block: ["Z\x{A4A2} z\x{A4A4}", "Z\x{A4A2} z\x{A4A4}"]
+euc gsub!: ["Z\x{A4A2} z\x{A4A4}", "Z\x{A4A2} z\x{A4A4}"]
+euc gsub! block: ["Z\x{A4A2} z\x{A4A4}", "Z\x{A4A2} z\x{A4A4}"]
+euc gsub any block: "<1><2><1><1><2>"
+euc gsub any: "xxxxx"
+euc gsub empty block: "-b-\x{A4A2}- -z-\x{A4A4}-"
+euc gsub empty: "-b-\x{A4A2}- -z-\x{A4A4}-"
+euc gsub enumerator: ["b"]
+euc gsub with_index: "01234"
+euc scan any: ["b", "\x{A4A2}", " ", "z", "\x{A4A4}"]
+euc scan groups: [["b", "\x{A4A2}"], [" ", "z"]]
+euc scan block: [[98], [164, 162], [32], [122], [164, 164]]
+euc index: [0, 4, nil]
+euc rindex: [0, 4, 3]
+euc byteindex: IndexError: offset 2 does not land on character boundary
+euc byterindex: [5, 0, 0]
+euc byteindex at 1: nil
+euc byterindex at 1: 0
+euc split: ["", "\x{A4A2} z\x{A4A4}"]
+euc split empty: [["b", "\x{A4A2}", " ", "z", "\x{A4A4}"], ["b", "\x{A4A2} z\x{A4A4}"], ["b", "", "\x{A4A2} z\x{A4A4}"]]
+euc partition: [["", "b", "\x{A4A2} z\x{A4A4}"], ["", "b", "\x{A4A2} z\x{A4A4}"]]
+euc =~: [0, 0, 0, false]
+euc []: ["b", "b", "\x{A4A2} ", "b\x{A4A2} z\x{A4A4}", "\x{A4A2}"]
+euc classes: ["b", "b\x{A4A2} z\x{A4A4}", "b\x{A4A2}", "b\x{A4A2}", nil, "b\x{A4A2}"]
+euc boundaries: ["|b\x{A4A2}| |z\x{A4A4}|", "b|\x{A4A2} z|\x{A4A4}"]
+euc lookbehind: "b||||"
+euc ignore case: "|\x{A4A2} z\x{A4A4}"
+euc alternation: "B\x{A4A2} Z\x{A4A4}"
+euc match: [#<MatchData "b\x{A4A2}" 1:"b" 2:"\x{A4A2}">, 1, [1, 3], "", " z\x{A4A4}", "b", ["b\x{A4A2}", "b", "\x{A4A2}"], "b\x{A4A2} z\x{A4A4}"]
+euc named: ["\x{A4A2}", ["x", "y"], [1, 2]]
+euc registers: [#<MatchData "\x{A4A4}">, 4, "b\x{A4A2} z", "\x{A4A4}", ""]
+euc match?: [false, false, true]
+euc start_with?: [true, "b", true]
+euc []=: "Q\x{A4A2} z\x{A4A4}"
+euc slice!: ["b", "\x{A4A2} z\x{A4A4}"]
+euc case: 1
+euc literal of other characters: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with EUC-JP string)
+ascii sub block: "aZc"
+ascii sub: "aZc"
+ascii sub hash: "aHc"
+ascii gsub block: "abZc"
+ascii gsub: "a[b]c"
+ascii gsub hash: "aHc"
+ascii sub! block: ["aZc", "aZc"]
+ascii gsub!: ["aZc", "aZc"]
+ascii gsub! block: ["aZc", "aZc"]
+ascii gsub any block: "<1><1><1>"
+ascii gsub any: "xxx"
+ascii gsub empty block: "-a-b-c-"
+ascii gsub empty: "-a-b-c-"
+ascii gsub enumerator: ["b"]
+ascii gsub with_index: "012"
+ascii scan any: ["a", "b", "c"]
+ascii scan groups: [["a", "b"]]
+ascii scan block: [[97], [98], [99]]
+ascii index: [1, 2, 1]
+ascii rindex: [1, 2, 1]
+ascii byteindex: [1, 1, nil]
+ascii byterindex: [2, 1, nil]
+ascii byteindex at 1: 1
+ascii byterindex at 1: 1
+ascii split: ["a", "c"]
+ascii split empty: [["a", "b", "c"], ["a", "bc"], ["a", "", "bc"]]
+ascii partition: [["a", "b", "c"], ["a", "b", "c"]]
+ascii =~: [1, 1, 0, false]
+ascii []: ["b", "abc", nil, "bc", "b"]
+ascii classes: ["abc", "abc", "abc", "abc", nil, "abc"]
+ascii boundaries: ["|abc|", "a|b|c"]
+ascii lookbehind: "a||"
+ascii ignore case: "a|c"
+ascii alternation: "ABc"
+ascii match: [#<MatchData "ab" 1:"a" 2:"b">, 1, [1, 2], "", "c", "a", ["ab", "a", "b"], "abc"]
+ascii named: ["b", ["x", "y"], [1, 2]]
+ascii registers: [#<MatchData "c">, 2, "ab", "c", ""]
+ascii match?: [false, false, true]
+ascii start_with?: [true, "a", false]
+ascii []=: "aQc"
+ascii slice!: ["b", "ac"]
+ascii case: 2
+ascii literal of other characters: nil
+utf8 sub block: "Zあ zい"
+utf8 sub: "Zあ zい"
+utf8 sub hash: "Hあ zい"
+utf8 gsub block: "bZあ zい"
+utf8 gsub: "[b]あ zい"
+utf8 gsub hash: "Hあ zい"
+utf8 sub! block: ["Zあ zい", "Zあ zい"]
+utf8 gsub!: ["Zあ zい", "Zあ zい"]
+utf8 gsub! block: ["Zあ zい", "Zあ zい"]
+utf8 gsub any block: "<1><3><1><1><3>"
+utf8 gsub any: "xxxxx"
+utf8 gsub empty block: "-b-あ- -z-い-"
+utf8 gsub empty: "-b-あ- -z-い-"
+utf8 gsub enumerator: ["b"]
+utf8 gsub with_index: "01234"
+utf8 scan any: ["b", "あ", " ", "z", "い"]
+utf8 scan groups: [["b", "あ"], [" ", "z"]]
+utf8 scan block: [[98], [227, 129, 130], [32], [122], [227, 129, 132]]
+utf8 index: [0, 4, nil]
+utf8 rindex: [0, 4, 3]
+utf8 byteindex: IndexError: offset 2 does not land on character boundary
+utf8 byterindex: [6, 0, 0]
+utf8 byteindex at 1: nil
+utf8 byterindex at 1: 0
+utf8 split: ["", "あ zい"]
+utf8 split empty: [["b", "あ", " ", "z", "い"], ["b", "あ zい"], ["b", "", "あ zい"]]
+utf8 partition: [["", "b", "あ zい"], ["", "b", "あ zい"]]
+utf8 =~: [0, 0, 0, false]
+utf8 []: ["b", "b", "あ ", "bあ zい", "あ"]
+utf8 classes: ["bあ", "bあ zい", "bあ", "bあ", nil, "bあ"]
+utf8 boundaries: ["|bあ| |zい|", "b|あ z|い"]
+utf8 lookbehind: "b||||"
+utf8 ignore case: "|あ zい"
+utf8 alternation: "Bあ Zい"
+utf8 match: [#<MatchData "bあ" 1:"b" 2:"あ">, 1, [1, 4], "", " zい", "b", ["bあ", "b", "あ"], "bあ zい"]
+utf8 named: ["あ", ["x", "y"], [1, 2]]
+utf8 registers: [#<MatchData "い">, 4, "bあ z", "い", ""]
+utf8 match?: [false, false, true]
+utf8 start_with?: [true, "b", true]
+utf8 []=: "Qあ zい"
+utf8 slice!: ["b", "あ zい"]
+utf8 case: 1
+utf8 literal of other characters: nil
+bin sub block: "a\xE9Z"
+bin sub: "a\xE9Z"
+bin sub hash: "a\xE9H"
+bin gsub block: "a\xE9bZ"
+bin gsub: "a\xE9[b]"
+bin gsub hash: "a\xE9H"
+bin sub! block: ["a\xE9Z", "a\xE9Z"]
+bin gsub!: ["a\xE9Z", "a\xE9Z"]
+bin gsub! block: ["a\xE9Z", "a\xE9Z"]
+bin gsub any block: "<1><1><1>"
+bin gsub any: "xxx"
+bin gsub empty block: "-a-\xE9-b-"
+bin gsub empty: "-a-\xE9-b-"
+bin gsub enumerator: ["b"]
+bin gsub with_index: "012"
+bin scan any: ["a", "\xE9", "b"]
+bin scan groups: [["a", "\xE9"]]
+bin scan block: [[97], [233], [98]]
+bin index: [2, 2, 2]
+bin rindex: [2, 2, 1]
+bin byteindex: [2, 2, 2]
+bin byterindex: [2, 2, nil]
+bin byteindex at 1: 2
+bin byterindex at 1: nil
+bin split: ["a\xE9"]
+bin split empty: [["a", "\xE9", "b"], ["a", "\xE9b"], ["a", "", "\xE9b"]]
+bin partition: [["a\xE9", "b", ""], ["a\xE9", "b", ""]]
+bin =~: [2, 2, 0, false]
+bin []: ["b", "a", "\xE9", "\xE9b", "\xE9"]
+bin lookbehind: "a||"
+bin ignore case: "a\xE9|"
+bin alternation: "A\xE9B"
+bin match: [#<MatchData "a\xE9" 1:"a" 2:"\xE9">, 1, [1, 2], "", "b", "a", ["a\xE9", "a", "\xE9"], "a\xE9b"]
+bin named: ["\xE9", ["x", "y"], [1, 2]]
+bin registers: [#<MatchData "b">, 2, "a\xE9", "b", ""]
+bin match?: [false, false, true]
+bin start_with?: [true, "a", false]
+bin []=: "a\xE9Q"
+bin slice!: ["b", "a\xE9"]
+bin case: 2
+bin literal of other characters: Encoding::CompatibilityError: incompatible encoding regexp match (UTF-8 regexp with BINARY (ASCII-8BIT) string)
+ivar: ["\x{8362}Z", "\x{8362}Z", "\x{8362}Z"]
+attr: "\x{8362}Z"
+global: "\x{8362}Z"
+captured: ["\x{8362}Z", "Zb"]
+boxed: ["\x{8362}Z", "\x{8362}Z", 1, 1, 2]
+dynamic: ["\x{8362}Z", "\x{8362}Z"]
+grep: 2
+long: [400, 600, 800, 598, 201, 301]
+written: [1, 0, 2]
+1
+1
+[[131, 98]]

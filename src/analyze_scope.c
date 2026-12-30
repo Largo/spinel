@@ -11299,6 +11299,20 @@ static int gvar_implicit_nil_writes(Compiler *c) {
   return changed;
 }
 
+/* A global whose writes still bring no type once everything else has settled, their values being made from what the
+   global holds (`$v = nil; $v = $v.to_a`): boxed, as reconcile_untyped_globals leaves it, while the reads of it can
+   still be typed. Left to that, the calls on it had been typed as a nil's, and the write stored nil. */
+int gvar_settle_untyped(Compiler *c) {
+  int changed = 0;
+  for (int g = 0; g < c->ngvars; g++) {
+    LocalVar *lv = &c->gvars[g];
+    if (!lv->name || lv->type != TY_UNKNOWN || !gvar_has_write(c, lv->name)) continue;
+    lv_set_type(lv, TY_POLY);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* A Hash literal written to a global or a constant that a store widened to
    the general Hash (infer_write_types: `TABLE["k"] = v` into a Symbol-keyed
    one, `TABLE.merge!(other)` of a Hash keyed by anything) is built as that
@@ -19689,6 +19703,8 @@ static int cvar_note_write(Compiler *c, int cid, int id, int nil_only) {
   if (nil_only && cur != TY_BOOL && cur != TY_SYMBOL) return changed;
   TyKind vt;
   if (nt_kind(nt, id) == NK_ClassVariableOperatorWriteNode) {
+    /* (nil's own operator answers no value of the operand's kind: desugar_var_op_write_user makes it the call) */
+    if (cur == TY_UNKNOWN && an_op_write_on_nil(c, id)) return changed;
     vt = infer_type(c, vnode);
     const char *op = nt_str(nt, id, "binary_operator");
     if (ty_is_object(cur)) {

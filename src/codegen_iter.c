@@ -385,6 +385,23 @@ static void emit_fwd_rest_pack(Compiler *c, Scope *encl, int i, Buf *b) {
   }
   buf_printf(b, " _t%d; })", t);
 }
+/* Do a spliced call's arguments hoist into the body it is spliced as, each at
+   its place, rather than ahead of the whole expression? The receiver is
+   written there, in front of them, and each parameter is a statement of its
+   own: an Array literal built ahead ran before the receiver's code and
+   before the arguments to its left (`kept.pair(f, [g]) { }`). Only where
+   that can be seen: hoisted, a temp is rooted in the function's frame. */
+static int inline_args_in_place(Compiler *c, int id, const int *argv, int argc) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (nt_kind(c->nt, id) == NK_CallNode && recv >= 0 && !arg_ran_first(recv, 0) && subtree_has_side_effect(c, recv)) return 1;
+  return args_order_matters(c, argv, argc, NULL, 0);
+}
+/* What was hoisted since the last call goes into the body `b`. */
+static void inline_pre_flush(Buf *pre, Buf *b) {
+  if (pre->len) buf_puts(b, pre->p);
+  free(pre->p);
+  memset(pre, 0, sizeof *pre);
+}
 /* Bind an inlined yielding method's parameters from a call's arguments:
    a splat spread at run time, a keyword hash by name, a rest and its posts
    packed, as the ordinary call paths bind them. The expansion's renames
@@ -422,6 +439,9 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   int kw_merged = kwh_merged(c, m, kwh);
   int argov_saved = g_argov.n;
   int ran_first = 1;
+  Buf *outer_pre = g_pre, *body = b, pre = {0}, bind = {0};
+  int in_place = outer_pre && inline_args_in_place(c, id, argv, argc);
+  if (in_place) g_pre = &pre;
   /* A super call has already entered the parent block context. Its
      operands still see the caller's block, including a nested yield. */
   InlineBlockCtx callee_bc;
@@ -437,6 +457,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   }
   if (frame.deferred) {
     if (!ran_first) emit_args_before_match_regs(c, argv, argc, g_pre);
+    if (in_place) inline_pre_flush(&pre, b);
     emit_inline_match_frame(c, m, frame, b, din);
   }
   TyKind ds_type = TY_UNKNOWN;
@@ -462,6 +483,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   emit_ds_kwarg_check(c, m, kwh, ds_tmp, ds_type);
   ren_unpark(&park0);
   for (int i = 0; i < m->nparams; i++) {
+    if (in_place) { inline_pre_flush(&pre, body); b = &bind; }
     emit_indent(b, din);
     int pc = 0;
     Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
@@ -542,7 +564,10 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     buf_puts(b, pc ? ");\n" : ";\n");
     emit_inlined_rbs_box_check(c, m, m->pnames[i], rn.p, din, b);
     free(rn.p);
+    if (in_place) { inline_pre_flush(&pre, body); inline_pre_flush(&bind, body); b = body; }
   }
+  if (in_place) inline_pre_flush(&pre, body);
+  g_pre = outer_pre;
   view_unbind(argov_saved);
 }
 
@@ -4123,7 +4148,9 @@ CgLoopPollState g_loop_poll;
    a counter carried from one pass to the next went to the stack and came
    straight back. Either place is a point between two statements. */
 void emit_loop_latch_poll(Buf *b, const char *end) {
-  if (g_cg.loop.sig_latch)
+  /* (a `next` with a slot for its value leaves the block of map, select, ... written inside the loop's body, and the
+     value sits in that slot, which nothing roots: a collection of the poll freed it) */
+  if (g_cg.loop.sig_latch && !g_cg.loop.next_var)
     buf_printf(b, "%s%s%s;%s%s", hc_iter_poll_mark(g_loop_poll.poll_nest, 0), sig_poll_stmt(), hc_mark(),
                hc_iter_poll_mark(g_loop_poll.poll_nest, 1), end);
 }
@@ -5006,13 +5033,13 @@ static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej,
    new key the block stores raises before it is stored
    (sp_hash_iter_check_add); the cleanup pops it on a return, and the pop
    after the loop on the way out of it. Answers the mark's temp. */
-static int emit_hash_iter_push(const char *h, Buf *b, int indent) {
+int emit_hash_iter_push(const char *h, Buf *b, int indent) {
   int tm = ++g_tmp;
   emit_indent(b, indent);
   buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = %s;\n", tm, h);
   return tm;
 }
-static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
+void emit_hash_iter_pop(int tm, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "sp_poly_recur_pop(_t%d);\n", tm);
 }
 
@@ -5151,7 +5178,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   buf_printf(b, " if (_t%d < 0) _t%d = %ssp_poly_truthy(_t%d);", tk, tk, is_rej ? "!" : "", tnv);
   buf_printf(b, " if (!_t%d) sp_%sHash_delete(_t%d, _t%d);", tk, hn, t, tkey);
   buf_printf(b, " else if (_t%d < SP_HLEN(_t%d) && ", ti, t);
-  if (hkt == TY_POLY) buf_printf(b, "sp_rbval_eql_key(_t%d->keys[_t%d->order[_t%d]], _t%d)", t, t, ti, tkey);
+  if (hkt == TY_POLY) buf_printf(b, "sp_rbval_eql_key(_t%d->keys[_t%d], _t%d)", t, ti, tkey);
   else if (hkt == TY_STRING) buf_printf(b, "sp_str_eq(_t%d->order[_t%d], _t%d)", t, ti, tkey);
   else buf_printf(b, "_t%d->order[_t%d] == _t%d", t, ti, tkey);
   buf_printf(b, ") _t%d++; })) {\n", ti);
@@ -5577,7 +5604,7 @@ static void emit_transform_entry(Compiler *c, int block, const char *table, int 
   int poly = repr_as_ty(c, hash) == TY_POLY;
   buf_puts(b, poly ? " = sp_box_int(" : " = ");
   if (boxed) buf_printf(b, "(_cur%d.hashes ? _cur%d.hashes->data[_t%d] : 0)", index, index, index);
-  else buf_printf(b, "sp_pph_hs(%s)[%s->order[_t%d]]", table, table, index);
+  else buf_printf(b, "(sp_int)%s->hs[_t%d]", table, index);
   buf_puts(b, poly ? ");\n" : ";\n");
 }
 
@@ -8187,8 +8214,8 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       emit_indent(b, indent + 1);
       buf_printf(b, "lv_%s = ({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", p0, tpp, tpp);
       if (rt == TY_POLY_POLY_HASH) {
-        buf_printf(b, "sp_PolyArray_push(_t%d, %s->keys[%s->order[_t%d]]); ", tpp, rb.p, rb.p, t);
-        buf_printf(b, "sp_PolyArray_push(_t%d, %s->vals[%s->order[_t%d]]); ", tpp, rb.p, rb.p, t);
+        buf_printf(b, "sp_PolyArray_push(_t%d, %s->keys[_t%d]); ", tpp, rb.p, t);
+        buf_printf(b, "sp_PolyArray_push(_t%d, %s->vals[_t%d]); ", tpp, rb.p, t);
       }
       else {
         char kx[256], vx[288];
@@ -8220,7 +8247,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       int box0 = pv0 && pv0->type == TY_POLY && want0 != TY_POLY;
       char src0[256];
       if (rt == TY_POLY_POLY_HASH)
-        snprintf(src0, sizeof src0, "%s->keys[%s->order[_t%d]]", rb.p, rb.p, t);
+        snprintf(src0, sizeof src0, "%s->keys[_t%d]", rb.p, t);
       else
         snprintf(src0, sizeof src0, "%s->order[_t%d]", rb.p, t);
       emit_indent(b, indent + 1);
@@ -8246,7 +8273,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       char src1[256];
       int vn1 = hash_int_vals_nil(c, recv, rt);
       if (rt == TY_POLY_POLY_HASH)
-        snprintf(src1, sizeof src1, "%s->vals[%s->order[_t%d]]", rb.p, rb.p, t);
+        snprintf(src1, sizeof src1, "%s->vals[_t%d]", rb.p, t);
       else
         snprintf(src1, sizeof src1, "sp_%sHash_%s%s(%s, %s->order[_t%d])", hn, vn1 ? "vget" : "get",
                  vn1 ? "" : typed_elem_store_sfx(rt), rb.p, rb.p, t);
@@ -8308,11 +8335,11 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       int unbox = is_val && pv && ty_is_object(pv->type) && want == TY_POLY;
       char src[256];
       if (rt == TY_POLY_POLY_HASH) {
-        /* PolyPolyHash: ->order[i] is an index; keys/vals hold sp_RbVal */
+        /* PolyPolyHash: keys[i] and vals[i], in order, hold sp_RbVal */
         if (is_val)
-          snprintf(src, sizeof src, "%s->vals[%s->order[_t%d]]", rb.p, rb.p, t);
+          snprintf(src, sizeof src, "%s->vals[_t%d]", rb.p, t);
         else
-          snprintf(src, sizeof src, "%s->keys[%s->order[_t%d]]", rb.p, rb.p, t);
+          snprintf(src, sizeof src, "%s->keys[_t%d]", rb.p, t);
       }
       else if (is_val) {
         int vn = hash_int_vals_nil(c, recv, rt);

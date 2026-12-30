@@ -2518,9 +2518,12 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         int t = poly_binop_recv_temp(c, recv, argv[0], b, &se);
         /* (an operator a subclass of String, Array or Hash defines: its method
            first, sp_poly_bsub_bitop) */
+        /* (on a global that only nil is written to, `$v | 1`, the call is typed as nil's: Boolean) */
+        int as_bool = repr_of(c, id).kind != RK_BOXED && repr_as_ty(c, id) == TY_BOOL;
+        if (as_bool) buf_puts(b, "sp_poly_truthy(");
         buf_printf(b, "%s(_t%d, ", bsub_op_call(c, id, name) ? "sp_poly_bsub_bitop" : "sp_poly_bitop", t);
         emit_boxed(c, argv[0], b);
-        buf_printf(b, ", %d)%s", arm->flag, se ? "; })" : "");
+        buf_printf(b, ", %d)%s%s", arm->flag, as_bool ? ")" : "", se ? "; })" : "");
         c->args_in_call = recv;
         return 1;
       }

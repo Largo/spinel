@@ -1,6 +1,3 @@
-# spinel: not-cruby -- Regexp.new("[a\xE3]") below: CRuby refuses a truncated
-# multi-byte character class (RegexpError), the engine taken from mruby-regexp
-# reads the byte; the rest of the file answers as CRuby does.
 # Inline option groups, imported from mruby-regexp: the toggle form (?i)
 # applies to the rest of the enclosing group; the scoped form (?i:...) applies
 # only to its body; negation (?-i) switches off. m is DOTALL (Ruby /m).
@@ -61,9 +58,15 @@ rescue ArgumentError => e
 end
 p(/c/ =~ s.b)
 p(/z/ =~ s.b)
-# truncated multi-byte leader at the end of a character class
-r = Regexp.new("[a\xE3]")
-p(r =~ "za")
+# truncated multi-byte leader at the end of a character class: refused in
+# UTF-8, a byte of the class in ASCII-8BIT
+begin
+  Regexp.new("[a\xE3]")
+rescue RegexpError => e
+  puts e.message
+end
+r = Regexp.new("[a\xE3]".b)
+p(r =~ "za".b, r =~ "z\xE3".b)
 
 # a multi-member non-ASCII char class (an ascending codepoint run exercises
 # the contiguous-range merge in class_add_range)

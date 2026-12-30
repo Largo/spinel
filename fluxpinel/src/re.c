@@ -135,29 +135,27 @@ static mrb_regexp_pattern *fx_re_compile(const char *src, int64_t len, uint32_t 
    compiles it once. One that another replaces is not freed, as a MatchData
    can still name it. */
 static mrb_regexp_pattern *fx_re_of_string(const char *src) {
-  static struct { char *src; size_t len; mrb_regexp_pattern *pat; } memo[256], *e;
+  static struct { char *src; size_t len; uint32_t flags; mrb_regexp_pattern *pat; } memo[256], *e;
   const size_t len = sp_str_byte_len(src);
+  const uint32_t flags = sp_re_union_str_flag(src);   /* the String's encoding; a broken one raises RegexpError */
   uint32_t h = 2166136261u;
   for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)src[i]) * 16777619u;
   e = &memo[(h ^ h >> 16) & 255];
-  if (e->pat && e->len == len && !memcmp(e->src, src, len)) return e->pat;
-  mrb_regexp_pattern *p = re_compile(src, (int64_t)len, 0);
+  if (e->pat && e->len == len && e->flags == flags && !memcmp(e->src, src, len)) return e->pat;
+  mrb_regexp_pattern *p = re_compile(src, (int64_t)len, flags);
   char *copy = malloc(len + 1);
   if (!copy) sp_oom_die();
   memcpy(copy, src, len);
   free(e->src);
   e->src = copy;
   e->len = len;
+  e->flags = flags;
   e->pat = p;
   return p;
 }
 
-/* String#grapheme_clusters: the matches of `\X`. */
-static sp_RbVal fx_re_graphemes(const char *s) {
-  static mrb_regexp_pattern *pat;
-  if (!pat) pat = re_compile(fx_re_grapheme, (int64_t)strlen(fx_re_grapheme), 0);
-  return sp_box_poly_array(sp_re_scan_poly(pat, s));
-}
+/* String#grapheme_clusters */
+static sp_RbVal fx_re_graphemes(const char *s) { return sp_box_poly_array(sp_str_gclusters_poly(s)); }
 
 /* The engine flags of a literal, as re_engine_flags of codegen maps them. */
 static uint32_t fx_re_flags(const pm_node_t *n) {
@@ -707,7 +705,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   SP_GC_ROOT(last.big);
   sp_re_clear_last_match();
   while (pos <= slen) {
-    int n = spinel_re_exec(pat, s, slen, pos, caps, ncaps, sp_str_is_binary(s));
+    int n = sp_re_exec_ck(pat, s, slen, pos, caps, ncaps, sp_str_is_binary(s));
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
     int b = caps[0], e = caps[1];
@@ -818,7 +816,7 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
   int *caps = wide ? wide : fix;
   while (pos <= len) {
     s = sp_poly_recv_s(r, "scan");
-    int n = spinel_re_exec(pat, s, len, pos, caps, ncaps, sp_str_is_binary(s));
+    int n = sp_re_exec_ck(pat, s, len, pos, caps, ncaps, sp_str_is_binary(s));
     if (n <= 0 || caps[0] < 0) break;
     sp_re_set_last_match(pat, s, caps, n);
     int pairs = (n > ncaps ? ncaps : n) / 2;
@@ -845,7 +843,7 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
     sp_re_clear_last_match();
   } else {
     s = sp_poly_recv_s(r, "scan");
-    int n = spinel_re_exec(pat, s, len, last, caps, ncaps, sp_str_is_binary(s));
+    int n = sp_re_exec_ck(pat, s, len, last, caps, ncaps, sp_str_is_binary(s));
     if (n > 0 && caps[0] >= 0) sp_re_set_last_match(pat, s, caps, n);
     else sp_re_clear_last_match();
   }
@@ -1065,6 +1063,7 @@ static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
   while (fx_seq_next(&s, &v)) {
     if (fx_when_hit(argv[0], &v) != keep) continue;
     w = blk ? fx_y1(blk, v) : v;
+    if (L.ctl != FX_CTL_NONE && s.walk) fx_walk_leave(s.src);
     FX_STOP();
     sp_PolyArray_push(a, w);
   }

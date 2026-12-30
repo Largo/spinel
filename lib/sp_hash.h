@@ -245,6 +245,7 @@ const char *sp_re_sub_str_str_hash(mrb_regexp_pattern *pat, const char *str, sp_
 typedef struct sp_PolyPolyHash sp_PolyPolyHash;
 const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_PolyPolyHash *h);
 const char *sp_re_sub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_PolyPolyHash *h);
+const char *sp_str_sub_poly_hash(const char *lit, const char *str, sp_PolyPolyHash *h, int once);   /* ...of the String lit */
 const char *sp_PolyPolyHash_repl(sp_PolyPolyHash *h, const char *key);
 const char *sp_PolyPolyHash_repl_bytes(sp_PolyPolyHash *h, const char *m, size_t mlen, int m_bin);
 

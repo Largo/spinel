@@ -1164,6 +1164,24 @@ static void emit_boxed_str_obj_spaceship(Compiler *c, int id, int recv, int arg,
   }
 }
 
+/* An operand a Time compares with at run time: one that may hold a Time, or an object whose own <=> (or ==, which
+   Object's asks) the program defines, which Time asks the other way round. */
+int time_operand_compares(Compiler *c, int arg) {
+  Repr r = repr_of(c, arg);
+  return r.kind == RK_BOXED || r.untyped || r.as_ty == TY_UNKNOWN || comp_ty_is_timesub(c, r.as_ty) ||
+         (g_cgp.has_user_binop && ty_is_object(r.as_ty));
+}
+/* Time#<=> (boxed) of such an operand; recv is the receiver's C text */
+void emit_time_spaceship(Compiler *c, const char *recv, int arg, Buf *b) {
+  int ta = ++g_tmp, tb = ++g_tmp;
+  buf_printf(b, "({ SP_TIME_TMP(_t%d) = %s; sp_RbVal _t%d = ", ta, recv, tb); emit_boxed(c, arg, b);
+  if (g_cgp.has_user_binop) buf_printf(b, "; sp_box_oint(sp_time_cmp_v(_t%d, _t%d)); })", ta, tb);
+  else
+    buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME) ? "
+                  "sp_box_int(sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p)) : sp_box_nil(); })",
+               tb, tb, ta, tb);
+}
+
 /* `<=>` arms across scalars, strings, symbols, times, arrays, hashes, objects, and boxed values. */
 static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name,
                                int recv, const int *argv, TyKind rt) {
@@ -1421,15 +1439,13 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_printf(b, "; (sp_int)sp_time_cmp(_t%d, _t%d); })", ta, tb);
       return 1;
     }
-    /* Time <=> non-Time is nil (poly result). A poly operand is checked at
-       run time; a concrete non-Time operand is unconditionally nil. */
-    if (latr.kind == RK_BOXED || lat == TY_UNKNOWN || comp_ty_is_timesub(c, lat)) {
-      int ta = ++g_tmp, tb = ++g_tmp;
-      buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ta); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME) ? "
-                    "sp_box_int(sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p)) : sp_box_nil(); })",
-                 tb, tb, ta, tb);
+    /* Time <=> non-Time is nil (poly result), unless the operand's own <=>
+       answers. A poly operand is checked at run time; a concrete non-Time
+       operand of a builtin class is unconditionally nil. */
+    if (time_operand_compares(c, argv[0])) {
+      Buf rb = expr_buf(c, recv);
+      emit_time_spaceship(c, rb.p ? rb.p : "", argv[0], b);
+      free(rb.p);
       return 1;
     }
     buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
@@ -1718,7 +1734,8 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     return 1;
   }
   /* Time comparison via sp_time_cmp; a relational against a non-Time operand
-     raises ArgumentError (CRuby's Comparable, its <=> having returned nil). */
+     that has no <=> of the program's raises ArgumentError (CRuby's Comparable,
+     its <=> having returned nil). */
   if (rt == TY_TIME) {
     if (a0t == TY_TIME) {
       int tt = ++g_tmp, tu = ++g_tmp;
@@ -1729,16 +1746,10 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     /* a poly operand is a Time or not at run time (#4465); a Time
        subclass instance boxes as its Time */
-    if (a0r.kind == RK_BOXED || a0r.untyped || comp_ty_is_timesub(c, a0t)) {
-      int tt = ++g_tmp, tu = ++g_tmp;
-      buf_puts(b, "({ SP_TIME_TMP(_t"); buf_printf(b, "%d) = ", tt); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; sp_poly_time_cmp_arg(_t%d, _t%d) %s 0; })", tt, tu, name);
-      return 1;
-    }
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-    buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
-    buf_puts(b, "); sp_raise_cls(\"ArgumentError\", \"comparison of Time with an incompatible value failed\"); 0; })");
+    int tt = ++g_tmp, tu = ++g_tmp;
+    buf_puts(b, "({ SP_TIME_TMP(_t"); buf_printf(b, "%d) = ", tt); emit_expr(c, recv, b);
+    buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; sp_poly_time_cmp_arg(_t%d, _t%d) %s 0; })", tt, tu, name);
     return 1;
   }
   /* Object relational: direct method, Comparable via <=>, or NoMethodError. */

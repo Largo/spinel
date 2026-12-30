@@ -1958,7 +1958,7 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "const char *_t%d = %s;\n", ts, pv.p ? pv.p : "\"\"");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_re_once_%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", nid, ts, ts, flg);
+    buf_printf(g_pre, "sp_re_once_%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d | sp_re_interp_flag(_t%d));\n", nid, ts, ts, flg, ts);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
     free(pv.p);
@@ -1979,7 +1979,7 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
     emit_indent(g_pre, g_indent);
     /* the pattern text may hold a NUL (Regexp.new("a\0b")), and strlen would
        compile only the part before it */
-    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d);\n", tp, ts, ts, flg);
+    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)sp_str_byte_len(_t%d), %d | sp_re_interp_flag(_t%d));\n", tp, ts, ts, flg, ts);
     buf_printf(b, "_t%d", tp);
     return 1;
   }
@@ -4905,6 +4905,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
   case CF_HASH_WIDEN:
     /* A narrower Hash widened into a poly-valued or general Hash slot:
        preserve NULL (nil) and frozen/default state via the runtime converters. */
+    if (node >= 0) refuse_copied_slot_value(c, node);
     if (slot == TY_STR_POLY_HASH && (from == TY_STR_STR_HASH || from == TY_STR_INT_HASH)) {
       int t = ++g_tmp;
       const char *ct = from == TY_STR_STR_HASH ? "sp_StrStrHash *" : "sp_StrIntHash *";
@@ -4921,6 +4922,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
     return;
   case CF_ARRAY_WIDEN: {
     /* A typed Array widened into a general PolyArray slot, preserving NULL (nil). */
+    if (node >= 0) refuse_copied_slot_value(c, node);
     int t = ++g_tmp;
     const char *ct = from == TY_INT_ARRAY ? "sp_IntArray *"
                    : from == TY_FLOAT_ARRAY ? "sp_FloatArray *" : "sp_StrArray *";
@@ -6508,7 +6510,8 @@ const char *bigint_arith_fn(const char *op) {
 /* The class an index-taking Array method was handed instead of an index, or
    NULL when the argument can serve as one. Ruby converts a Float through
    #to_int and takes a Range where the method has a slice form; a String,
-   Symbol, Array, Hash, nil or boolean is a TypeError. A poly argument stays on
+   Symbol, Array, Hash, nil or boolean is a TypeError, and so is a Range of
+   Strings or Times. A poly argument stays on
    the runtime path: its class is not settled here (#3923, #3924, #3925). */
 const char *array_index_bad_class(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -6522,20 +6525,29 @@ const char *array_index_bad_class(Compiler *c, int id) {
   static const char *const IDX[] = { "at", "fetch", "first", "last", "take",
                                      "drop", "insert", "dig", "values_at",
                                      "rotate", "[]", "slice", "[]=", NULL };
-  static const char *const SLICE_OK[] = { "[]", "slice", "[]=", "values_at", NULL };
-  int is_idx = 0, range_ok = 0;
+  /* (slice! reads another misfit where it reads its index) */
+  int is_idx = sp_streq(inm, "slice!") && ic == 1 && nt_kind(nt, iv[0]) != NK_SplatNode &&
+               (repr_as_ty(c, iv[0]) == TY_STR_RANGE || repr_as_ty(c, iv[0]) == TY_TIME_RANGE);
   for (int k = 0; IDX[k]; k++) if (sp_streq(inm, IDX[k])) { is_idx = 1; break; }
   if (!is_idx) return NULL;
-  for (int k = 0; SLICE_OK[k]; k++) if (sp_streq(inm, SLICE_OK[k])) { range_ok = 1; break; }
+  /* (a Range is a span only where it stands alone, not beside a length) */
+  int range_ok = sp_streq(inm, "values_at") || ((is_slice_alias(inm) || sp_streq(inm, "slice!")) && ic == 1) ||
+                 (sp_streq(inm, "[]=") && ic == 2);
   TyKind at4 = repr_as_ty(c, iv[0]);
+  /* (a splat types as its elements and may hold none: `a.values_at(*names)`
+     is [] for an empty names. Each element converts at run time.) */
+  if (nt_kind(nt, iv[0]) == NK_SplatNode) return NULL;
   if (ty_is_string(at4)) return "String";
   if (at4 == TY_SYMBOL) return "Symbol";
   if (ty_is_array(at4) || ty_is_obj_array(at4)) return "Array";
   if (ty_is_hash(at4)) return "Hash";
   if (at4 == TY_NIL) return "nil";
   if (at4 == TY_BOOL) return "Boolean";
-  if ((at4 == TY_RANGE || at4 == TY_FLOAT_RANGE || at4 == TY_STR_RANGE) && !range_ok)
+  if ((at4 == TY_RANGE || at4 == TY_FLOAT_RANGE || at4 == TY_STR_RANGE || at4 == TY_TIME_RANGE) && !range_ok)
     return "Range";
+  /* (the ends of the span it is are the indices) */
+  if (at4 == TY_STR_RANGE) return "String";
+  if (at4 == TY_TIME_RANGE) return "Time";
   return NULL;
 }
 /* A method on a REOPENED builtin whose composed C name would be a runtime

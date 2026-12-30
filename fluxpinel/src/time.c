@@ -559,7 +559,7 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (has_zone < 0 && is_new) {
     sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
     for (sp_int i = 0; i < SP_HLEN(h); i++) {
-      sp_RbVal key = h->keys[h->order[i]];
+      sp_RbVal key = h->keys[i];
       if (key.tag != SP_TAG_SYM || (strcmp(sp_sym_to_s((sp_sym)key.v.i), "in") && strcmp(sp_sym_to_s((sp_sym)key.v.i), "precision")))
         sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(key)));
     }

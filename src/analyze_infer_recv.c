@@ -1135,9 +1135,7 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
           /* A block can change the accumulator's class even when the
              array itself has a single concrete element type. */
-          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) || bt == TY_BOOL ||
-              ty_array_elem(rt) == TY_POLY)
-            it = fold_accumulator_type(it, bt);
+          it = fold_accumulator_type(it, bt);
           /* a block that may answer nil (`{ nil }`, a method answering
              nil, an arm without a value) leaves nil in the accumulator,
              which the slot of a number, a Symbol or a boolean seed cannot
@@ -1145,9 +1143,10 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
             it = TY_POLY;
         }
-        /* (an Array or Hash seed compared: `inject([1]) { |a, b| a == b }`) */
+        /* (an Array or Hash seed and a block that answers another kind: `inject([1]) { |a, b| a == b }`,
+           `inject({}) { |h, x| h.to_a }`) */
         else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it)) &&
-                 block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1])) == TY_BOOL)
+                 fold_container_tail_other_kind(c, rblk, rbb[rbn - 1], block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1])), it))
           it = TY_POLY;
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the

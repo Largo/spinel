@@ -1904,6 +1904,7 @@ static int emit_const_ptr_array_build(Compiler *c, int v, int vlit, TyKind want,
 
 static void emit_poly_array_from(Compiler *c, int v, Buf *b) {
   TyKind vt = repr_of(c, v).as_ty;
+  if (ty_is_prim_array(vt)) refuse_copied_slot_value(c, v);
   if (vt == TY_INT_ARRAY) { buf_puts(b, "sp_PolyArray_from_int_array("); emit_expr(c, v, b); buf_puts(b, ")"); }
   else if (vt == TY_STR_ARRAY) { buf_puts(b, "sp_PolyArray_from_str_array("); emit_expr(c, v, b); buf_puts(b, ")"); }
   else if (vt == TY_FLOAT_ARRAY) { buf_puts(b, "sp_PolyArray_from_float_array("); emit_expr(c, v, b); buf_puts(b, ")"); }
@@ -2541,6 +2542,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
   else if (lv && lv->type == TY_STR_POLY_HASH &&
            (repr_of(c, v).as_ty == TY_STR_STR_HASH || repr_of(c, v).as_ty == TY_STR_INT_HASH)) {
     /* widen a concrete str-keyed hash into the poly-valued slot */
+    refuse_copied_slot_value(c, v);
     buf_printf(b, "sp_StrPolyHash_from_%s(", repr_of(c, v).as_ty == TY_STR_STR_HASH ? "str_str_hash" : "str_int_hash");
     emit_expr(c, v, b); buf_puts(b, ")");
   }
@@ -2557,6 +2559,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     const char *conv = lv->type == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash"
                      : lv->type == TY_SYM_POLY_HASH  ? "sp_poly_as_sym_poly_hash"
                      : "sp_poly_as_str_poly_hash";
+    refuse_copied_slot_value(c, v);
     buf_printf(b, "%s(", conv); emit_boxed(c, v, b); buf_puts(b, ")");
   }
   /* A poly-array slot with a poly RHS: the hash slots two arms up already
@@ -8431,7 +8434,7 @@ static void emit_pm_bind_hash_arm(Compiler *c, PmCx *px, int id, int pat,
       emit_indent(b, body_indent + 2);
       emit_ctype(c, hkt, b);
       if (arm->arm_pt == TY_POLY_POLY_HASH)
-        buf_printf(b, " _t%d = _t%d->keys[_t%d->order[_t%d]];\n", tk2, arm->arm_t, arm->arm_t, ti2);
+        buf_printf(b, " _t%d = _t%d->keys[_t%d];\n", tk2, arm->arm_t, ti2);
       else
         buf_printf(b, " _t%d = _t%d->order[_t%d];\n", tk2, arm->arm_t, ti2);
       for (int i = 0; i < en; i++) {
@@ -14686,6 +14689,7 @@ static int emit_ret_poly_array_conv(Compiler *c, TyKind slot, TyKind vty, int no
   const char *k = vty == TY_INT_ARRAY ? "int" : vty == TY_FLOAT_ARRAY ? "float"
                 : vty == TY_STR_ARRAY ? "str" : NULL;
   if (!k) return 0;
+  refuse_copied_slot_value(c, node);
   buf_printf(b, "sp_PolyArray_from_%s_array(", k);
   emit_expr(c, node, b);
   buf_puts(b, ")");
@@ -14722,6 +14726,7 @@ static int emit_hash_tail_conversion(Compiler *c, int node, Buf *b) {
   const char *hconv = slot == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash"
                      : slot == TY_SYM_POLY_HASH ? "sp_poly_as_sym_poly_hash"
                      : "sp_poly_as_str_poly_hash";
+  refuse_copied_slot_value(c, node);
   buf_printf(b, "%s(", hconv); emit_boxed(c, node, b); buf_puts(b, ")");
   return 1;
 }
@@ -24567,32 +24572,39 @@ static int tail_receiver_matches_slot(Repr value, TyKind slot) {
 
 /* `x.<m>.with_index(off) { }`, its Enumerator made right there by a
    blockless m, whose answer the value form gives (emit_with_index_expr,
-   emit_enum_with_index_expr): the collection of a map, collect, select,
-   filter or reject over any receiver, and the receiver of an each over an
-   Array or an Integer Range, which the value form answers itself, and the
-   substitution of a gsub or gsub! over a String. The
-   statement form walks the same elements and drops that answer, so at a
-   method's tail the method answered nil. A stored
-   Enumerator and the other walks stay with the statement form: the run time
-   labels several of them `each`, or holds a materialized copy as their
-   source, so the value form's answer would not always be CRuby's. */
+   emit_enum_with_index_expr): the collection of a map, select, group_by or
+   take_while over any receiver, the receiver of an each, an each_slice or a
+   reverse_each over a builtin one, and the substitution of a gsub or gsub!
+   over a String. The statement form walks the same elements and drops that
+   answer, so at a method's tail the method answered nil. A stored
+   Enumerator, and one over a program's object, whose walk is that of its
+   Array of members, stay with the statement form. */
 static int with_index_answer_known(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0) return 0;
   const char *m = nt_str(nt, r, "name");
-  /* a blockless gsub or gsub! of a String: the substitution with the
-     block's values (sp_enum_gsub_walk_finish) */
-  if (m && (sp_streq(m, "gsub") || sp_streq(m, "gsub!")) && repr_as_ty(c, r) == TY_ENUMERATOR) {
-    int x = nt_ref(nt, r, "receiver");
-    return x >= 0 && repr_as_ty(c, x) == TY_STRING;
-  }
-  if (nt_ref(nt, r, "arguments") >= 0) return 0;
-  if (ty_iter_shape(m) != TY_ITER_NONE) return 1;
-  if (!m || !is_each_name(m)) return 0;
   int x = nt_ref(nt, r, "receiver");
   TyKind xt = x >= 0 ? repr_as_ty(c, x) : TY_UNKNOWN;
-  return ty_is_array(xt) || xt == TY_RANGE;
+  if (!m) return 0;
+  if (sp_streq(m, "__aseq_step")) return 1;   /* (`1.step(9, 2)`, `(1..9).step(2)` made into a sequence) */
+  if (x < 0) return 0;
+  /* a blockless gsub or gsub! of a String: the substitution with the
+     block's values (sp_enum_gsub_walk_finish) */
+  if (sp_streq(m, "gsub") || sp_streq(m, "gsub!")) return repr_as_ty(c, r) == TY_ENUMERATOR && xt == TY_STRING;
+  if (nt_ref(nt, r, "arguments") < 0 && ty_iter_shape(m) != TY_ITER_NONE) return 1;
+  /* (the members a program's object is walked by: enum_call_hop_obj) */
+  if (nt_kind(nt, x) == NK_CallNode && sp_streq(nt_str(nt, x, "name"), "__enum_to_a")) return 0;
+  if (!ty_is_array(xt) && !ty_is_hash(xt) && xt != TY_RANGE && xt != TY_STRING && xt != TY_INT && xt != TY_FLOAT && xt != TY_POLY)
+    return 0;
+  static const char *const walks[] = {
+    "each", "each_pair", "each_key", "each_value", "each_entry", "each_with_index", "each_index", "reverse_each",
+    "each_slice", "each_cons", "combination", "permutation", "repeated_combination", "repeated_permutation",
+    "each_char", "each_byte", "each_line", "each_codepoint", "each_grapheme_cluster", "times", "upto", "downto", "step",
+    "take_while", "drop_while", "find", "detect", "find_index", "filter_map", "flat_map", "collect_concat", "partition",
+    "group_by", "min_by", "max_by", "minmax_by", "find_all", "sort_by", NULL
+  };
+  return str_in(m, walks);
 }
 
 /* Tail position: the value of this statement is the method's return value. */
@@ -25634,7 +25646,7 @@ void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent) {
 const char *hash_order_key(TyKind t, int tr, int ti) {
   static char bufs[4][96]; static int n = 0;
   char *o = bufs[n++ & 3];
-  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->keys[_t%d->order[_t%d]]", tr, tr, ti);
+  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->keys[_t%d]", tr, ti);
   else snprintf(o, sizeof bufs[0], "_t%d->order[_t%d]", tr, ti);
   return o;
 }
@@ -25642,7 +25654,7 @@ const char *hash_order_key(TyKind t, int tr, int ti) {
 const char *hash_order_val(TyKind t, int tr, int ti) {
   static char bufs[4][96]; static int n = 0;
   char *o = bufs[n++ & 3];
-  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->vals[_t%d->order[_t%d]]", tr, tr, ti);
+  if (t == TY_POLY_POLY_HASH) snprintf(o, sizeof bufs[0], "_t%d->vals[_t%d]", tr, ti);
   else snprintf(o, sizeof bufs[0], "sp_%sHash_get%s(_t%d, _t%d->order[_t%d])", ty_hash_cname(t),
                 typed_elem_store_sfx(t), tr, tr, ti);
   return o;

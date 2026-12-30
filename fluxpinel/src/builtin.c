@@ -396,7 +396,7 @@ static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
       const char *s = "";
       SP_GC_ROOT_STR(s);
       for (sp_int i = 0; i < SP_HLEN(h); i++) {
-        sp_RbVal key = h->keys[h->order[i]];
+        sp_RbVal key = h->keys[i];
         if (!sp_poly_eq(key, k)) s = sp_sprintf("%s%s%s", s, *s ? ", " : "", sp_poly_inspect(key));
       }
       sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown > 1 ? "s" : "", s));
@@ -1060,12 +1060,11 @@ static int fx_builtin_responds(sp_RbVal r, const char *name) {
   if (fx_is_hash(r)) lists[nl++] = hsh;
   if (fx_is_binding(r) && fx_binding_responds(name)) return 1;
   if (fx_is_location(r) && fx_location_responds(name)) return 1;
+  if (fx_argf_responds(r, name)) return 1;
   if (fx_ostruct_responds(r, name)) return 1;
   for (int l = 0; l < nl; l++)
     for (int i = 0; lists[l][i]; i++)
       if (!strcmp(lists[l][i], name)) return 1;
-  for (size_t i = 0; i < sizeof fx_poly_helpers / sizeof fx_poly_helpers[0]; i++)
-    if (!strcmp(fx_poly_helpers[i].name, name)) return 1;
   const char *fam, *var;
   fx_kind_of(r, &fam, &var);
   if (!fam) return 0;
@@ -1430,7 +1429,7 @@ static int fx_enumerable_name(const char *name);
    of Fluxpinel takes it for: the Array of the elements takes it. */
 static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   static const char *const names[] = { "max", "min", "minmax", "sort", "tally", "uniq", "zip", "drop", "none?",
-                                       "one?", "all?", "any?", "reverse_each", NULL };
+                                       "one?", "all?", "any?", "reverse_each", "sum", "inject", "reduce", NULL };
   if (recv.tag != SP_TAG_OBJ || recv.cls_id != SP_BUILTIN_ENUMERATOR || !recv.v.p) return 0;
   int i = 0;
   while (names[i] && strcmp(name, names[i])) i++;
@@ -2694,10 +2693,10 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
       for (sp_int i = 0; i < SP_HLEN(h); i++) {
-        sp_RbVal key = h->keys[h->order[i]];
+        sp_RbVal key = h->keys[i];
         const char *kn = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : "";
-        if (!strcmp(kn, "uplevel")) up = h->vals[h->order[i]];
-        else if (!strcmp(kn, "category")) cat = h->vals[h->order[i]];
+        if (!strcmp(kn, "uplevel")) up = h->vals[i];
+        else if (!strcmp(kn, "category")) cat = h->vals[i];
         else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(key)));
       }
       argc--;

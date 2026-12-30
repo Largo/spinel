@@ -33439,6 +33439,12 @@ static int cplan_nil_ivar_tested(Compiler *c, int id, int r, TyKind rt, const ch
        slot ahead of them) */
     return an > 0 || (cplan_nil_thread_kind(rt) && ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0);
   }
+  /* (a Hash's to_h is the Hash itself, so the nil a write leaves stayed nil, where nil's to_h is {}) */
+  if (ty_is_hash(rt) && sp_streq(nm, "to_h") && an == 0) {
+    Scope *s = comp_scope_of(c, r);
+    const char *ivn = nt_str(c->nt, r, "name");
+    return s && s->class_id >= 0 && ivn && cplan_ivar_any_write_may_nil(c, s->class_id, ivn);
+  }
   return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) &&
          nil_fact_why(c, r) == NFW_IVAR;
 }

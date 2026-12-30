@@ -109,11 +109,30 @@ static inline void sp_str_split_push(sp_StrArray*a,const char*p,size_t n){
 }
 
 const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn);   /* byte-wise substring search; lib/sp_str.c, also used by lib/sp_str_cold.c */
+/* CRuby's rb_enc_check, which a search for the String sub in s starts with:
+   two encodings and bytes past 127 in both are
+   Encoding::CompatibilityError. Two loads where sub is known to be ASCII and
+   the program has no encoding past UTF-8 and BINARY. */
+void sp_str_search_check(const char *s, const char *sub);   /* lib/sp_str.c */
+static SP_ALWAYS_INLINE inline void sp_str_search_enc(const char *s, const char *sub) {
+  if (SP_UNLIKELY(sp_enc_ops_p != NULL) || !sp_str_is_ascii7(sub)) sp_str_search_check(s, sub);
+}
+/* Whether the bytes of the String sub are not valid in its encoding: CRuby's
+   searches find such a one nowhere. */
+sp_bool sp_str_valid_encoding(const char*s);
+static inline int sp_str_sub_broken(const char *sub) { return !sp_str_is_ascii7(sub) && !sp_str_valid_encoding(sub); }
+/* What sub and gsub ask of a String pattern before they search s: one that is
+   broken is RegexpError, as CRuby makes a Regexp of it for the message, and
+   the two encodings must be compatible. An ASCII pattern is neither. */
+void sp_str_pat_check_named(const char *s, const char *pat);   /* lib/sp_str.c */
+static inline void sp_str_pat_check(const char *s, const char *pat) {
+  if (SP_UNLIKELY(!sp_str_is_ascii7(pat) || sp_enc_ops_p != NULL)) sp_str_pat_check_named(s, pat);
+}
 /* The String pattern of a block gsub or sub looked for in s from byte `from`
    on: how far past it the match begins, or -1. By byte counts, as the forms
    without a block search, since strstr ends the pattern and the subject at a
-   NUL. Where Strings past the two encodings are about, the two must be
-   compatible and a match begins at a character, not inside one. */
+   NUL. Where Strings past the two encodings are about, a match begins at a
+   character, not inside one. */
 sp_int sp_str_find_from_named(const char *s, sp_int from, sp_int len, const char *pat, sp_int plen);   /* lib/sp_str.c */
 static inline sp_int sp_str_find_from(const char *s, sp_int from, sp_int len, const char *pat, sp_int plen) {
   if (SP_UNLIKELY(sp_enc_ops_p != NULL)) return sp_str_find_from_named(s, from, len, pat, plen);
@@ -131,7 +150,6 @@ size_t sp_uc_fold_utf8(uint32_t cp, char *o);
 size_t sp_uc_title_utf8(uint32_t cp, char *o);
 sp_int sp_str_casecmp(const char*a,const char*b);
 sp_bool sp_str_casecmp_p(const char*a,const char*b);
-sp_bool sp_str_valid_encoding(const char*s);
 const char*sp_str_field(const char*s,const char*sep,sp_int n);
 sp_int sp_str_field_count(const char*s,const char*sep);
 const char*sp_str_concat(const char*a,const char*b);
@@ -212,8 +230,24 @@ char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a subst
 /* lib/sp_str_mb.c: the methods on a String in a multibyte encoding
    (sp_str_mb), reached through the hook that makes such Strings, so that a
    program without them does not link them */
+/* The image of a String that is searched for a Regexp: UTF-8, with one
+   character for each of the String's, and where each SP_IMAGE_STEP-th begins
+   in the String and in the image */
+typedef struct {
+  char *bytes;
+  size_t len;
+  uint32_t (*marks)[2];
+  size_t nmarks;
+  uint64_t hash;     /* of the String it was made from, with its byte length and encoding */
+  size_t src_len;
+  unsigned tag;
+} sp_str_image;
 struct sp_mb_ops_s {
   size_t (*char_width)(const char *s, size_t blen, size_t at);
+  size_t (*char_offset)(const char *s, sp_int n);                                  /* where the n-th character begins */
+  const sp_str_image *(*image)(const char *s, size_t blen);
+  int64_t (*image_at)(const sp_str_image *im, const char *s, int64_t at, int up);  /* a byte's place in the image: that of its character, or of the next (up) where `at` is inside one */
+  int64_t (*image_of)(const sp_str_image *im, const char *s, int64_t at);          /* ...and back */
   sp_int (*length)(const char *s, size_t blen);
   sp_IntArray *(*codepoints)(const char *s);
   sp_int (*ord)(const char *s);
@@ -240,7 +274,6 @@ struct sp_mb_ops_s {
   const char *(*sub)(const char *s, const char *pat, const char *rep, int all);
 };
 #define SP_MB(method) sp_enc_ops_p->mb->method
-void sp_str_search_check(const char *s, const char *sub);   /* rb_enc_check of a method's argument */
 int sp_str_tag_step(int st, const char *part);   /* the encoding name of a BINARY result built in pieces, a part at a time */
 void sp_str_tag_end(char *r, int st);            /* ...given to the result */
 int sp_str_format_tag0(const char *fmt);                   /* the steps over a format and its arguments */

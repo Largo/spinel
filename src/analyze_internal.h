@@ -466,7 +466,7 @@ int yield_value_diverges(Compiler *c, int mi);
    recursive call's block can end in that very yield (`r(n - 1) { yield }`):
    asked again on the way, it adds no answer of its own. yield_ask_enter
    answers 0 there; after a 1, yield_ask_leave ends the question. */
-typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_WIDEN } YieldAskKind;
+typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_WIDEN, YA_NIL_KEY } YieldAskKind;
 typedef struct YieldAsk { int mi; YieldAskKind kind; const struct YieldAsk *up; } YieldAsk;
 int yield_ask_enter(YieldAsk *a, int mi, YieldAskKind kind);
 void yield_ask_leave(const YieldAsk *a);
@@ -787,6 +787,7 @@ int ffi_find_buf(Compiler *c, const char *mod, const char *name);
 int ffi_find_reader(Compiler *c, const char *mod, const char *name);
 int ffi_find_writer(Compiler *c, const char *mod, const char *name);
 int infer_global_const_types(Compiler *c);
+int gvar_settle_untyped(Compiler *c);
 int infer_multiwrite_const_types(Compiler *c);
 int masgn_tuple_rhs(const NodeTable *nt, int value);
 int multi_return_elem_types(Compiler *c, int value, TyKind *out, int max);
@@ -1221,6 +1222,7 @@ int desugar_catch_without_block(Compiler *c);
 int desugar_quant_callable_pattern(Compiler *c);
 int desugar_index_op_write_user(Compiler *c);
 int desugar_var_op_write_user(Compiler *c);
+int an_op_write_on_nil(Compiler *c, int id);
 void spell_out_op_writes_for_missing(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);

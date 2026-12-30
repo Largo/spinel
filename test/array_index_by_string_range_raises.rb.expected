@@ -1,0 +1,30 @@
+slice: TypeError: no implicit conversion of String into Integer
+[]: TypeError: no implicit conversion of String into Integer
+slice!: TypeError: no implicit conversion of String into Integer
+strings slice: TypeError: no implicit conversion of String into Integer
+strings []: TypeError: no implicit conversion of String into Integer
+strings slice!: TypeError: no implicit conversion of String into Integer
+floats slice: TypeError: no implicit conversion of String into Integer
+floats []: TypeError: no implicit conversion of String into Integer
+floats slice!: TypeError: no implicit conversion of String into Integer
+mixed slice: TypeError: no implicit conversion of String into Integer
+mixed []: TypeError: no implicit conversion of String into Integer
+mixed slice!: TypeError: no implicit conversion of String into Integer
+endless: TypeError: no implicit conversion of String into Integer
+beginless: TypeError: no implicit conversion of String into Integer
+held: TypeError: no implicit conversion of String into Integer
+boxed []: TypeError: no implicit conversion of String into Integer
+boxed slice: TypeError: no implicit conversion of String into Integer
+boxed slice!: TypeError: no implicit conversion of String into Integer
+boxed mixed: TypeError: no implicit conversion of String into Integer
+boxed held: TypeError: no implicit conversion of String into Integer
+boxed values_at: TypeError: no implicit conversion of String into Integer
+boxed store: TypeError: no implicit conversion of String into Integer
+string []: TypeError: no implicit conversion of String into Integer
+string slice: TypeError: no implicit conversion of String into Integer
+string slice!: TypeError: no implicit conversion of String into Integer
+times: TypeError: no implicit conversion of Time into Integer
+times slice: TypeError: no implicit conversion of Time into Integer
+times boxed: TypeError: no implicit conversion of Time into Integer
+integers: [1, 2]
+slice! integers: [1, 2]

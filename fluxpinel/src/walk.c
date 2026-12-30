@@ -1231,10 +1231,9 @@ static void fx_bind_flat(FxFrame *f, const FxShape *sh, const FxKwArgs *ka) {
 }
 
 /* The value of the Symbol key s in h, or NULL. */
-static const sp_RbVal *fx_hash_sym_at(const sp_PolyPolyHash *h, sp_sym s) {
+static const sp_RbVal *fx_hash_sym_at(sp_PolyPolyHash *h, sp_sym s) {
   for (sp_int i = 0; i < SP_HLEN(h); i++) {
-    const sp_int at = h->order[i];
-    if (h->keys[at].tag == SP_TAG_SYM && (sp_sym)h->keys[at].v.i == s) return &h->vals[at];
+    if (h->keys[i].tag == SP_TAG_SYM && (sp_sym)h->keys[i].v.i == s) return &h->vals[i];
   }
   return NULL;
 }
@@ -1251,7 +1250,7 @@ static SP_NOINLINE __attribute__((noreturn)) void fx_missing_keywords(const FxSh
 static SP_NOINLINE __attribute__((noreturn)) void fx_unknown_keywords(const sp_PolyPolyHash *rest) {
   sp_PolyArray *unknown = sp_PolyArray_new();
   SP_GC_ROOT(unknown);
-  for (sp_int i = 0; i < rest->len; i++) sp_PolyArray_push(unknown, rest->keys[rest->order[i]]);
+  for (sp_int i = 0; i < rest->len; i++) sp_PolyArray_push(unknown, rest->keys[i]);
   sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown->len > 1 ? "s" : "", fx_key_list(unknown)));
 }
 
@@ -1279,10 +1278,10 @@ static void fx_bind_keywords(FxFrame *f, const FxShape *sh, sp_RbVal kw) {
     sp_PolyPolyHash *rest = sp_PolyPolyHash_new();
     SP_GC_ROOT(rest);
     for (sp_int i = 0; more && i < SP_HLEN(h); i++) {
-      const sp_RbVal k = h->keys[h->order[i]];
+      const sp_RbVal k = h->keys[i];
       uint32_t j = k.tag == SP_TAG_SYM ? 0 : sh->nkw;
       while (j < sh->nkw && kp[j].name != (sp_sym)k.v.i) j++;
-      if (j == sh->nkw) sp_PolyPolyHash_set(rest, k, h->vals[h->order[i]]);
+      if (j == sh->nkw) sp_PolyPolyHash_set(rest, k, h->vals[i]);
     }
     if (sh->kwrest == FX_NO_SLOT) fx_unknown_keywords(rest);
     FX_BIND(f, sh->kwrest, sp_box_obj(rest, SP_BUILTIN_POLY_POLY_HASH));
@@ -2118,7 +2117,7 @@ static sp_RbVal fx_yield(const FxBlock *b, int argc, sp_RbVal *argv) {
    runs the frame has no entry in the frame stack, as after fx_yield. */
 #define FX_LOOP_SLOTS 8
 typedef struct {
-  int state;                  /* 0: no frame; 1: the frame stands; 2: every run goes to fx_yield */
+  int state;                  /* 0: not looked at; 1: the frame stands; 2: every run goes to fx_yield; 3: no frame */
   const FxSide *rec;          /* of the block */
   const pm_constant_id_list_t *locals;
   const pm_node_t *body;
@@ -2150,7 +2149,7 @@ static SP_NOINLINE int fx_loop_open(FxLoop *u, const FxBlock *b) {
   if (u->rec->block == 2 || u->locals->size > FX_LOOP_SLOTS) return 0;
   for (int i = 1; i < FX_LOOP_SLOTS + 4; i++) u->buf[i] = sp_box_nil();
   FX_LOOP_HDR(u)->nv = (int)u->locals->size + 3;
-  u->state = 0;
+  u->state = 3;   /* (a run of compiled code leaves it so, and the next one looks at nothing again) */
   return 1;
 }
 
@@ -2194,7 +2193,7 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   fx_fill_nil(slots + i, slots + ns);
   fx_poll();
   FxFrameStack *s = fx_fs();
-  if (SP_LIKELY(u->state && bf->fs == s && bf->depth == s->depth && bf->parent == h)) {
+  if (SP_LIKELY(u->state == 1 && bf->fs == s && bf->depth == s->depth && bf->parent == h)) {
     if (SP_UNLIKELY(s->depth == s->cap)) fx_fs_grow(s);
     bf->serial = ++L.serial;
     bf->at = NULL;
@@ -2221,7 +2220,7 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
   }
   if (SP_UNLIKELY(lex)) sp_re_frame_pop(&lf);
   fx_frame_exit(bf);
-  if (SP_UNLIKELY(bf->env != NULL)) { bf->env = NULL; u->state = 0; }
+  if (SP_UNLIKELY(bf->env != NULL)) { bf->env = NULL; u->state = 3; }
   return v;
 }
 
@@ -2888,7 +2887,7 @@ static void fx_gather_kwsplat(FxGather *g, sp_RbVal v) {
   sp_PolyPolyHash *o = fx_spread_hash(v);
   if (!o) return;
   SP_GC_ROOT(o);
-  for (sp_int j = 0; j < SP_HLEN(o); j++) fx_gather_pair(g, o->keys[o->order[j]], o->vals[o->order[j]]);
+  for (sp_int j = 0; j < SP_HLEN(o); j++) fx_gather_pair(g, o->keys[j], o->vals[j]);
 }
 
 /* The keywords become the Hash that is the last argument, for a callee with no parameters for them. */
@@ -6121,7 +6120,7 @@ static void fx_hash_spread(sp_PolyPolyHash *h, sp_RbVal v) {
   sp_PolyPolyHash *o = fx_spread_hash(v);
   if (!o) return;
   SP_GC_ROOT(o);
-  for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[o->order[j]], o->vals[o->order[j]]);
+  for (sp_int j = 0; j < SP_HLEN(o); j++) sp_PolyPolyHash_set(h, o->keys[j], o->vals[j]);
 }
 
 /* A Hash literal, or the keyword arguments of a call (`m(a: 1)`), as a
@@ -7164,6 +7163,9 @@ static sp_RbVal fx_begin(FxFrame *f, const pm_begin_node_t *b) {
   SP_GC_ROOT_RBVAL(v);
   const int depth = fx_fs()->depth;
   FxCaught c = { NULL, NULL, NULL };
+  /* (an object raised with no message, of raise C or a killed Fiber, has none to read later, so c keeps the text of
+     the raise, which the landing roots in its own scope only) */
+  SP_GC_ROOT_STR(c.msg);
   sp_Exception *exc = NULL;
   SP_GC_ROOT(exc);
   FX_TRY_PUSH();

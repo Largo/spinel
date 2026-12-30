@@ -340,6 +340,19 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   stops as a gap, since a generated wrapper would drop the block. A
   collector with no block (`a.map`, `a.select`) answers an Enumerator
   that remembers the method, so `a.map.with_index { }` collects as `map`.
+- **Enumerators over a collection.** The Enumerator of a blockless
+  `each_with_index`, `each_slice`, `map`, `times`, ... holds the Array,
+  the Hash or the Range, and no copy of the elements
+  (`sp_enum_ary_late` of the runtime). `FxSeq` (`src/iter.c`) reads the
+  collection at each step, so the block sees what it changed itself, and
+  the pairs of a big Array are never in memory at the same time. A
+  function of the runtime that wants the items lays them out
+  (`sp_enum_ary_lay`).
+- **Several values in one step.** `yield 1, 2` in an `each`, and
+  `each_with_index`, give two values. `map`, `any?`, `count`, ... hand
+  them to the block apart, so `|x|` is the first one. `select`,
+  `inject`, `group_by`, ... hand it one Array. `fx_spreads` names the
+  methods of the first kind.
 
 ### 3.3.2 Exceptions
 

@@ -1,0 +1,46 @@
+RuntimeError: can't add a new key into hash during iteration
+{1 => nil, nil => nil}
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+RuntimeError: can't add a new key into hash during iteration
+{1 => "x", 2 => 5}
+TypeError: wrong element type Integer (expected array)
+{1 => "x"}
+RuntimeError: can't add a new key into hash during iteration
+{1 => "x"}
+{1 => "x", 6 => 1}
+RuntimeError: can't add a new key into hash during iteration
+7
+{1 => :a, 2 => :b, 4 => :d}
+RuntimeError: can't add a new key into hash during iteration
+{a: 1, b: 2}
+{1 => 2, 3 => 4, 9 => 9}
+NoMethodError: undefined method 'push' for an instance of Hash
+[[1, 2, 2], [5, 6, 2]]
+[1, 5]
+[["a", 1, 1], ["b", 2, 1]]
+["a", "b"]
+[["a", "x", 1]]
+["a"]
+[[1, "x", 1], [2, "y", 1]]
+[1, 2]
+[[:a, 1, 1]]
+[:a]
+[["a", 1, 2], ["b", :z, 2]]
+["a", "b"]
+[2, 6]
+[nil, 2]
+1
+5
+{1 => 2, 5 => 6}
+a
+b
+{"b" => 2}
+RuntimeError: rehash during iteration
+RuntimeError: rehash during iteration
+[[[5, 6], [7, 8]], [5, 7], [6, 8], {6 => 5, 8 => 7}]
+[5, 7, 5, 7, 5, 7, 5, 7]
+[[["k", 2], [4, 5]], ["k", 4], [2, 5], {2 => "k", 5 => 4}]
+["k", 4, "k", 4, "k", 4, "k", 4]
+[[["x", 1]], ["x"], [1], {1 => "x"}]
+["x", "x", "x", "x"]

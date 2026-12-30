@@ -118,7 +118,7 @@ static void fx_exc_keys_only(sp_PolyPolyHash *kw, const char *const *keys) {
   SP_GC_ROOT_STR(list);
   int unknown = 0;
   for (sp_int i = 0; i < SP_HLEN(kw); i++) {
-    sp_RbVal k = kw->keys[kw->order[i]];
+    sp_RbVal k = kw->keys[i];
     int known = 0;
     for (int j = 0; keys[j] && k.tag == SP_TAG_SYM; j++) known |= !strcmp(keys[j], sp_sym_to_s((sp_sym)k.v.i));
     if (known) continue;

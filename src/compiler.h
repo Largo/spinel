@@ -1840,7 +1840,9 @@ typedef struct {
                    /* per class, whether its object can be a value but for a run-time name that spells `class`, as of
                       this run of the pass (dsend_holds_class); NULL before the first ask */
                    char *cval; int ncval;
-                   ANameHash lits; } dsn;
+                   ANameHash lits;
+                   int to_proc_spelled;   /* 2: the program spells to_proc as a value, a Symbol's or a String's literal; 1: it does not */
+                   } dsn;
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
      set, or a computed name's list after its prefix and suffix filter),

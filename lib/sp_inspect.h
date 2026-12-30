@@ -272,6 +272,9 @@ static inline void sp_poly_recur_drop_kind(int kind) {
 /* and in its own eql?: an eql? asked inside an == of the pair is a walk of its own */
 #define SP_POLY_RECUR_SUPER_EQL   19
 #define SP_POLY_RECUR_TIME_EQ     20
+/* a String or a Time whose <=> asks its operand's (sp_poly_str_invcmp): asked
+   again inside it, whatever the operand, it has no answer */
+#define SP_POLY_RECUR_INVCMP      21
 static inline const void *sp_bhook_cls_key(int cls_id) {
   return (const void *)(uintptr_t)((unsigned)cls_id << 4);
 }

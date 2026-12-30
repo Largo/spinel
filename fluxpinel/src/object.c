@@ -4082,7 +4082,7 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   h->dproc = o->dproc;
   h->dproc_self = o->dproc_self;
   h->ident = o->ident;
-  for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+  for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[i], o->vals[i]);
 }
 
 /* Hash#initialize on an instance: the default of Hash.new with the same
@@ -5438,7 +5438,7 @@ static void fx_only_keyword(sp_PolyPolyHash *kw, sp_RbVal fk) {
   const char *s = "";
   SP_GC_ROOT_STR(s);
   for (sp_int i = 0; i < SP_HLEN(kw); i++) {
-    sp_RbVal key = kw->keys[kw->order[i]];
+    sp_RbVal key = kw->keys[i];
     /* the Symbol fk itself: no == of the program runs */
     if (key.tag == SP_TAG_SYM && key.v.i == fk.v.i) continue;
     s = sp_sprintf("%s%s%s", s, *s ? ", " : "", sp_poly_inspect(key));
