@@ -681,6 +681,20 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth, RhawSeen
   }
   return 0;
 }
+/* The same for a global, a class variable or a constant, which has no such index: its type, or a write of a literal `[]`,
+   which gives it none yet */
+static int named_slot_has_array_write(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, recv);
+  NodeKind wk = k == NK_GlobalVariableReadNode ? NK_GlobalVariableWriteNode : k == NK_ClassVariableReadNode ? NK_ClassVariableWriteNode
+              : k == NK_ConstantReadNode ? NK_ConstantWriteNode : NK_NONE;
+  if (wk == NK_NONE) return 0;
+  if (ty_is_array(infer_type(c, recv))) return 1;
+  const char *nm = nt_str(nt, recv, "name");
+  NT_FOREACH_KIND(nt, wk, w)
+    if (nm && nt_str_is(nt, w, "name", nm) && nt_kind(nt, nt_paren_single(nt, nt_ref(nt, w, "value"))) == NK_ArrayNode) return 1;
+  return 0;
+}
 static int recv_has_array_write(Compiler *c, int recv) {
   RhawSeen seen;
   rhaw_seen_init(&seen);
@@ -9123,7 +9137,7 @@ static int iwcu_classify_push_like(Compiler *c, const NodeTable *nt, int id, Iwc
       if (rlast >= 0 &&
           unassigned_param_read(c, comp_scope_of(c, rlast), rlast) < 0 && !local_param_alias(c, rlast) &&
           comp_ty_ary_root(c, infer_type(c, rlast)) < 0 && !recv_has_array_write(c, rlast) &&
-          !shl_recv_answers_array(c, rlast)) return 0;
+          !named_slot_has_array_write(c, rlast) && !shl_recv_answers_array(c, rlast)) return 0;
     }
   }
   if (ek == IWCU_PUSH_SHL || ek == IWCU_PUSH_ARGS || ek == IWCU_PREPEND || ek == IWCU_INSERT) {
