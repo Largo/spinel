@@ -13935,7 +13935,7 @@ sp_RbVal sp_poly_min(sp_RbVal v) { v = sp_arr_res(v);
      #min in CRuby; answering nil hid the call entirely (#4192 follow-up). */
   if (v.tag != SP_TAG_OBJ) return sp_raise_nomethod(sp_nomethod_msg("min", v));
   /* Enumerable#min on a boxed hash: the least [k, v] pair by pair comparison (a File's or an IO's: its lines). */
-  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_min(sp_poly_to_a_arr(v));
+  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_minmax_lit(sp_poly_to_a_arr(v), 0);
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  return sp_box_oint(sp_IntArray_min_o(sp_IntArray_nil_cmp_ck((sp_IntArray *)v.v.p)));
     case SP_BUILTIN_FLT_ARRAY:  return sp_box_ofloat(sp_FloatArray_min_o(sp_FloatArray_nil_cmp_ck((sp_FloatArray *)v.v.p)));
@@ -13953,8 +13953,8 @@ sp_RbVal sp_poly_min(sp_RbVal v) { v = sp_arr_res(v);
        nil, an open side raises, and nothing is materialized */
     case SP_BUILTIN_RANGE: return sp_box_oint(sp_range_min_v(*(sp_Range *)v.v.p));
     case SP_BUILTIN_STR_RANGE: { if (!v.v.p) return sp_box_nil(); sp_StrRange r = sp_srange_value(v.v.p); return sp_srange_box_end(r, sp_srange_min_v(r)); }
-    /* an Enumerator walks its items, as sort and sum on one already do */
-    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_min(sp_enum_to_a_boxed(v));
+    /* an Enumerator walks its items, as sort and sum on one already do; Enumerable asks the new element */
+    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_minmax_lit(sp_enum_to_a_boxed(v), 0);
       /* fallthrough */
     default: { sp_PolyArray *ue = sp_poly_user_elems(v);
                /* User Enumerable extrema name new element, then accumulator. */
@@ -13968,7 +13968,7 @@ sp_RbVal sp_poly_max(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_max((*(sp_FloatRange *)v.v.p));
   if (v.tag != SP_TAG_OBJ) return sp_raise_nomethod(sp_nomethod_msg("max", v));
   if (v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return sp_box_int(sp_queue_max_reader((sp_queue *)v.v.p));   /* SizedQueue#max; NoMethodError for a Queue */
-  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_max(sp_poly_to_a_arr(v));
+  if (sp_poly_is_hash_kind(v.cls_id) || sp_poly_io_lines_p(v)) return sp_PolyArray_minmax_lit(sp_poly_to_a_arr(v), 1);
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY:  return sp_box_oint(sp_IntArray_max_o(sp_IntArray_nil_cmp_ck((sp_IntArray *)v.v.p)));
     case SP_BUILTIN_FLT_ARRAY:  return sp_box_ofloat(sp_FloatArray_max_o(sp_FloatArray_nil_cmp_ck((sp_FloatArray *)v.v.p)));
@@ -13977,8 +13977,8 @@ sp_RbVal sp_poly_max(sp_RbVal v) { v = sp_arr_res(v);
     case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_max((sp_PolyArray *)v.v.p);
     case SP_BUILTIN_RANGE: return sp_range_max_box(*(sp_Range *)v.v.p);
     case SP_BUILTIN_STR_RANGE: { if (!v.v.p) return sp_box_nil(); sp_StrRange r = sp_srange_value(v.v.p); return sp_srange_box_end(r, sp_srange_max_v(r)); }
-    /* an Enumerator walks its items, as sort and sum on one already do */
-    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_max(sp_enum_to_a_boxed(v));
+    /* an Enumerator walks its items, as sort and sum on one already do; Enumerable asks the new element */
+    case SP_BUILTIN_ENUMERATOR: if (v.v.p) return sp_PolyArray_minmax_lit(sp_enum_to_a_boxed(v), 1);
       /* fallthrough */
     default: { sp_PolyArray *ue = sp_poly_user_elems(v);
                /* User Enumerable extrema name new element, then accumulator. */
@@ -16725,17 +16725,25 @@ sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b) {
   return sp_complex_cmp_real(a, b);
 }
 
-/* String#<=> of an object that is no String: the object's own <=> asked of
-   the String, its answer's sign turned round, nil for nil (CRuby's
-   rb_invcmp); an object without one answers nil. One with to_str is not
-   asked (*asked 0): it compares as that String */
+/* Is an object's <=> Object's, once the program's was not found? A builtin class with one of its own (an Array) is not,
+   and a blank slate's class has none at all. */
+static int sp_object_cmp_p(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return 0;
+  if (v.cls_id >= 0) return !(sp_blank_slate_fn && sp_blank_slate_fn(v.cls_id, "<=>"));
+  return sp_poly_kernel_op_recv(v, "<=>");
+}
+/* String#<=> of an object that is no String, and Time#<=> of one that is no
+   Time: the object's own <=> asked of a, its answer's sign turned round, nil
+   for nil (CRuby's rb_invcmp). Object's is 0 where the object is == to a.
+   Beside a String one with to_str is not asked (*asked 0): it compares as
+   that String */
 sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
-  *asked = !sp_rbval_is_string(sp_poly_check_str_box(b));
+  *asked = !sp_rbval_is_string(a) || !sp_rbval_is_string(sp_poly_check_str_box(b));
   if (!*asked) return sp_oint_nil();
   sp_RbVal u;
-  if (!sp_poly_user_cmp("<=>", b, a, &u) || u.tag == SP_TAG_NIL) return sp_oint_nil();
-  sp_oint r = sp_spaceship_answer(u);
+  if (!sp_poly_user_cmp("<=>", b, a, &u)) return sp_object_cmp_p(b) && sp_poly_rb_equal_nan_apart(b, a) ? sp_oint_of(0) : sp_oint_nil();
+  sp_oint r = sp_sort_cmpint(u);
   if (r.nil) return r;
   return sp_oint_of(r.v > 0 ? -1 : r.v < 0 ? 1 : 0);
 }
@@ -21880,9 +21888,12 @@ sp_RbVal sp_PolyArray_max(sp_PolyArray *a) {
   sp_RbVal best = a->data[0];
   for (sp_int i = 1; i < a->len; i++) {
     sp_bool ok = FALSE;
-    sp_int r = sp_poly_order_cmp(a->data[i], best, &ok);
-    if (!ok) sp_order_cmp_fail(best, a->data[i]);
-    if (r > 0) best = a->data[i];
+    /* (the extreme so far is the receiver, as CRuby's Array#max asks: an ==
+       or a `<=>` that is not symmetric sees which one is asked) */
+    sp_RbVal v = a->data[i];
+    sp_int r = sp_poly_order_cmp(best, v, &ok);
+    if (!ok) sp_order_cmp_fail(best, v);
+    if (r < 0) best = v;
   }
   return best;
 }
@@ -21894,9 +21905,12 @@ sp_RbVal sp_PolyArray_min(sp_PolyArray *a) {
   sp_RbVal best = a->data[0];
   for (sp_int i = 1; i < a->len; i++) {
     sp_bool ok = FALSE;
-    sp_int r = sp_poly_order_cmp(a->data[i], best, &ok);
-    if (!ok) sp_order_cmp_fail(best, a->data[i]);
-    if (r < 0) best = a->data[i];
+    /* (the extreme so far is the receiver, as CRuby's Array#min asks: an ==
+       or a `<=>` that is not symmetric sees which one is asked) */
+    sp_RbVal v = a->data[i];
+    sp_int r = sp_poly_order_cmp(best, v, &ok);
+    if (!ok) sp_order_cmp_fail(best, v);
+    if (r > 0) best = v;
   }
   return best;
 }
@@ -24746,20 +24760,21 @@ sp_RbVal sp_poly_reverse(sp_RbVal v) { v = sp_arr_res(v);
   return sp_box_str_new(sp_str_reverse(sp_poly_recv_s(v, "reverse")));
 }
 sp_PolyArray *sp_PolyArray_shuffle(sp_PolyArray *a) { if (SP_UNLIKELY(!a)) sp_nil_recv("shuffle"); sp_PolyArray *b = sp_PolyArray_dup(a); sp_PolyArray_shuffle_bang(b); return b; }
-/* A receiver sp_poly_cmp asked no <=> of: true, false and nil, which it knows no order for, and an object of a class
-   without a builtin one where the program installs no comparison hook (the hook answers for every object where it
-   does). A blank slate's class has no <=> to ask. */
-static int sp_order_cmp_unasked(sp_RbVal a) {
-  if (a.tag == SP_TAG_BOOL || a.tag == SP_TAG_NIL) return 1;
-  if (a.tag != SP_TAG_OBJ || !a.v.p || sp_obj_cmp_hook) return 0;
-  if (a.cls_id >= 0) return !(sp_blank_slate_fn && sp_blank_slate_fn(a.cls_id, "<=>"));
-  return sp_poly_kernel_op_recv(a, "<=>");
+/* A receiver sp_poly_cmp asked no <=> of: true, false, nil and an Encoding, which it knows no order for, and an object
+   of a class without a <=> of the program or a builtin one. r is sp_poly_cmp's answer: where the program installs a
+   comparison hook, the hook says whether it had a <=> to ask. The builtin objects sp_object_cmp_p does not name (a
+   Thread, a Mutex) are asked of themselves alone, since some of them have a <=> of their own. */
+static int sp_order_cmp_unasked(sp_RbVal a, sp_RbVal b, sp_int r) {
+  if (a.tag == SP_TAG_BOOL || a.tag == SP_TAG_NIL || a.tag == SP_TAG_ENCODING) return 1;
+  if (a.tag != SP_TAG_OBJ || !a.v.p || (sp_obj_cmp_hook && r != SP_CMP_UNASKED)) return 0;
+  if (sp_object_cmp_p(a)) return 1;
+  return a.cls_id < 0 && a.cls_id != SP_BUILTIN_COMPLEX && b.tag == SP_TAG_OBJ && b.v.p == a.v.p;
 }
 sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
   sp_poly_bsub_ran = 0;
-  sp_int r = sp_poly_cmp(a, b, ok);
+  sp_int r = sp_poly_cmp(a, b, ok), first = r;
   /* (not when a Time or Array subclass's own <=> gave nil) */
   if (!*ok && !sp_poly_bsub_ran) r = sp_poly_cmp_int_arrays(a, b, ok);
   if (!*ok && a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL) { *ok = TRUE; r = 0; }
@@ -24778,24 +24793,31 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
     }
   }
   /* a number beside an object with #coerce compares through it, same as
-     Numeric#<=> */
-  if (!*ok) {
+     Numeric#<=> (NaN's answers nil and asks nothing) */
+  if (!*ok && !(a.tag == SP_TAG_FLT && isnan(a.v.f))) {
     sp_RbVal u;
     if (sp_poly_coerce_binop("<=>", a, b, &u)) {
       sp_oint o = sp_sort_cmpint(u);
       if (!o.nil) { *ok = TRUE; r = o.v; }
     }
   }
-  /* String#<=> against a program object calls the object's <=> (rb_invcmp) */
-  if (!*ok && sp_poly_is_user_obj(b) && sp_rbval_is_string(a)) {
+  /* String#<=> and Time#<=> against a program object, or one of the program's subclass of a builtin class, call that
+     object's <=> (rb_invcmp) */
+  if (!*ok && !sp_poly_bsub_ran && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME)) &&
+      sp_poly_is_user_obj(sp_poly_bsub_obj(b))) {
     sp_bool asked;
     sp_oint o = sp_poly_str_invcmp(a, b, &asked);
     if (asked && !o.nil) { *ok = TRUE; r = o.v; }
   }
+  /* Array#<=> reads an object that answers #to_ary as the Array it gives */
+  if (!*ok && !sp_poly_bsub_ran && a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b)) {
+    sp_RbVal o = sp_poly_ary_operand(b);
+    if (!sp_poly_is_user_obj(o)) return sp_poly_order_cmp(a, o, ok);
+  }
   /* A receiver no <=> was asked of yet is asked now, as a sort_by key is: the program's where it gives one, else
      Object's, which is 0 for an operand that is == (the receiver itself included) and nil for any other. So equal
      elements order ([false, false].max, one object twice in a sort), and true beside false still fails. */
-  if (!*ok && !sp_poly_bsub_ran && sp_order_cmp_unasked(a)) {
+  if (!*ok && !sp_poly_bsub_ran && sp_order_cmp_unasked(a, b, first)) {
     sp_oint o = sp_sort_key_cmp(a, b);
     if (!o.nil) { *ok = TRUE; r = o.v; }
   }
@@ -25226,7 +25248,7 @@ sp_RbVal sp_orange_max(const sp_ObjRange *r) {
   if (r->last.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
   if (r->excl) {
     if (r->first.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of beginless range with custom comparison method");
-    return sp_PolyArray_max(SP_ORANGE_WALK(r));
+    return sp_PolyArray_minmax_lit(SP_ORANGE_WALK(r), 1);
   }
   if (r->first.tag != SP_TAG_NIL && !sp_orange_le(r->first, r->last, 0)) return sp_box_nil();
   return r->last;
