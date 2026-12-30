@@ -9572,10 +9572,57 @@ static inline int sp_sort_str_le(const sp_sort_str_item *a, const sp_sort_str_it
   return la <= lb;
 }
 
-static sp_sort_int_item *sp_sort_int_items(sp_sort_int_item *a, sp_sort_int_item *tmp, sp_int n) {
+/* n Integers in order, by merging: the answer is v or tmp, which holds them.
+   A short run that falls, which an insertion sort is slowest for, is turned
+   round first. (One copy for every caller, at the start of a cache line: the
+   small loops of a sort are up to a quarter slower where they straddle one.) */
+#if defined(__GNUC__)
+# define SP_SORT_FN static SP_NOINLINE __attribute__((aligned(64)))
+#else
+# define SP_SORT_FN static SP_NOINLINE
+#endif
+SP_SORT_FN sp_int *sp_sort_int_words(sp_int *v, sp_int *tmp, sp_int n) {
   for (sp_int lo = 0; lo < n; lo += SP_SORT_RUN) {
     sp_int hi = lo + SP_SORT_RUN < n ? lo + SP_SORT_RUN : n;
-    for (sp_int i = lo + 1; i < hi; i++) {
+    sp_int up = lo + 1;
+    if (hi - lo > 3 && ((v[lo + 1] <= v[lo]) & (v[lo + 2] <= v[lo + 1]) & (v[lo + 3] <= v[lo + 2]))) {   /* it falls: turned round */
+      while (up < hi && v[up] <= v[up - 1]) up++;
+      for (sp_int i = lo, j = up - 1; i < j; i++, j--) { sp_int t = v[i]; v[i] = v[j]; v[j] = t; }
+    }
+    for (sp_int i = up; i < hi; i++) {
+      sp_int key = v[i], j = i - 1;
+      while (j >= lo && v[j] > key) { v[j + 1] = v[j]; j--; }
+      v[j + 1] = key;
+    }
+  }
+  sp_int *src = v, *dst = tmp;
+  for (sp_int width = SP_SORT_RUN; width < n; width *= 2) {
+    for (sp_int lo = 0; lo < n; lo += 2 * width) {
+      sp_int mid = lo + width < n ? lo + width : n;
+      sp_int hi = lo + 2 * width < n ? lo + 2 * width : n;
+      if (mid < hi && src[mid - 1] <= src[mid]) {
+        memcpy(dst + lo, src + lo, (size_t)(hi - lo) * sizeof(sp_int));
+        continue;
+      }
+      sp_int i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) dst[k++] = src[i] <= src[j] ? src[i++] : src[j++];
+      if (i < mid) memcpy(dst + k, src + i, (size_t)(mid - i) * sizeof(sp_int));
+      else if (j < hi) memcpy(dst + k, src + j, (size_t)(hi - j) * sizeof(sp_int));
+    }
+    sp_int *t = src; src = dst; dst = t;
+  }
+  return src;
+}
+
+SP_SORT_FN sp_sort_int_item *sp_sort_int_items(sp_sort_int_item *a, sp_sort_int_item *tmp, sp_int n) {
+  for (sp_int lo = 0; lo < n; lo += SP_SORT_RUN) {
+    sp_int hi = lo + SP_SORT_RUN < n ? lo + SP_SORT_RUN : n;
+    sp_int up = lo + 1;
+    if (hi - lo > 3 && ((a[lo + 1].key < a[lo].key) & (a[lo + 2].key < a[lo + 1].key) & (a[lo + 3].key < a[lo + 2].key))) {   /* (as above) */
+      while (up < hi && a[up].key < a[up - 1].key) up++;   /* (none of them equal) */
+      for (sp_int i = lo, j = up - 1; i < j; i++, j--) { sp_sort_int_item t = a[i]; a[i] = a[j]; a[j] = t; }
+    }
+    for (sp_int i = up; i < hi; i++) {
       sp_sort_int_item key = a[i];
       sp_int j = i - 1;
       while (j >= lo && a[j].key > key.key) { a[j + 1] = a[j]; j--; }
@@ -9636,7 +9683,59 @@ static sp_sort_str_item *sp_sort_str_items(sp_sort_str_item *a, sp_sort_str_item
   return src;
 }
 
-static SP_NOINLINE int sp_sort_idx_int_fast(sp_int *idx, const sp_RbVal *keys, sp_int n) {
+/* sort_by over number keys: they are sorted beside their places, by merging,
+   which leaves equal keys in their order and skips what is in order already.
+   A long list in no order (SP_SORT_MIXED) is packed instead, where a key's
+   distance to the smallest and the element's place fit one word together:
+   idx holds that word per element while the radix sort has it, and no other
+   buffer is needed. Low bits that no two keys differ in (a Float key of few
+   digits has many) are left out of it. `flt`: the keys are Floats, taken as
+   Integers of the same order (sp_flt_order_bits), 0.0 and -0.0 as one
+   value. 0, idx as it was, where a key is of another kind, or is a NaN,
+   which has no order. */
+static inline int sp_sort_num_key(sp_RbVal v, int flt, sp_int *k) {
+  if (!flt) { if (SP_UNLIKELY(v.tag != SP_TAG_INT)) return 0; *k = v.v.i; return 1; }
+  if (v.tag != SP_TAG_FLT || v.v.f != v.v.f) return 0;
+  sp_float f = v.v.f + (sp_float)0.0;   /* (-0.0 + 0.0 is 0.0) */
+  sp_int b = 0;
+  memcpy(&b, &f, sizeof f < sizeof b ? sizeof f : sizeof b);
+  *k = sp_flt_order_bits(b);
+  return 1;
+}
+static inline int sp_sort_key_below(sp_RbVal a, sp_RbVal b, int flt) { return flt ? a.v.f < b.v.f : a.v.i < b.v.i; }
+/* 1 where idx is sorted, 0 where the keys do not pack or have an order, -1
+   for a key the sort is not for */
+static int sp_sort_idx_packed(sp_int *idx, const sp_RbVal *keys, sp_int n, int flt) {
+  /* (asked before a key's kind is: what another kind answers does not matter) */
+  if (!SP_SORT_MIXED(n, sp_sort_key_below(keys[idx[at + SP_SORT_GAP]], keys[idx[at]], flt))) return 0;
+  sp_int first, mn, mx;
+  uintptr_t diff = 0;
+  if (!sp_sort_num_key(keys[idx[0]], flt, &first)) return -1;
+  mn = mx = first;
+  for (sp_int i = 0; i < n; i++) {
+    sp_int k;
+    if (SP_UNLIKELY(!sp_sort_num_key(keys[idx[i]], flt, &k))) return -1;
+    if (idx[i] != i) return 0;   /* (the places are not the indexes) */
+    if (k < mn) mn = k;
+    if (k > mx) mx = k;
+    diff |= (uintptr_t)k ^ (uintptr_t)first;
+  }
+  if (!diff) return 1;
+  int low = __builtin_ctzll((unsigned long long)diff);
+  int kb = 64 - __builtin_clzll((unsigned long long)(((uintptr_t)mx - (uintptr_t)mn) >> low));
+  int pb = 64 - __builtin_clzll((unsigned long long)(n - 1));
+  if (kb + pb >= (int)sizeof(sp_int) * 8) return 0;
+  for (sp_int i = 0; i < n; i++) {
+    sp_int k; sp_sort_num_key(keys[i], flt, &k);
+    idx[i] = (sp_int)((((uintptr_t)k - (uintptr_t)mn) >> low) << pb | (uintptr_t)i);
+  }
+  sp_sort_radix(idx, n);
+  for (sp_int i = 0; i < n; i++) idx[i] &= ((sp_int)1 << pb) - 1;
+  return 1;
+}
+static inline SP_ALWAYS_INLINE int sp_sort_idx_num(sp_int *idx, const sp_RbVal *keys, sp_int n, int flt) {
+  int packed = n > SP_RADIX_MIN ? sp_sort_idx_packed(idx, keys, n, flt) : 0;
+  if (packed) return packed > 0;
   sp_sort_int_item sbuf[SP_SORT_STACK_N], tbuf[SP_SORT_STACK_N];
   if (n > SP_SORT_STACK_N && (size_t)n > SIZE_MAX / (2 * sizeof(sp_sort_int_item))) return 0;
   sp_sort_int_item *a = n <= SP_SORT_STACK_N ? sbuf : (sp_sort_int_item *)malloc((size_t)n * 2 * sizeof(*a));
@@ -9644,18 +9743,20 @@ static SP_NOINLINE int sp_sort_idx_int_fast(sp_int *idx, const sp_RbVal *keys, s
   sp_sort_int_item *tmp = n <= SP_SORT_STACK_N ? tbuf : a + n;
   for (sp_int i = 0; i < n; i++) {
     sp_int id = idx[i];
-    sp_RbVal v = keys[id];
-    if (SP_UNLIKELY(v.tag != SP_TAG_INT)) {
+    if (SP_UNLIKELY(!sp_sort_num_key(keys[id], flt, &a[i].key))) {
       if (n > SP_SORT_STACK_N) free(a);
       return 0;
     }
-    a[i].key = v.v.i;
     a[i].idx = id;
   }
   sp_sort_int_item *res = sp_sort_int_items(a, tmp, n);
   for (sp_int i = 0; i < n; i++) idx[i] = res[i].idx;
   if (n > SP_SORT_STACK_N) free(a);
   return 1;
+}
+static SP_NOINLINE int sp_sort_idx_int_fast(sp_int *idx, const sp_RbVal *keys, sp_int n) { return sp_sort_idx_num(idx, keys, n, 0); }
+static SP_NOINLINE int sp_sort_idx_flt_fast(sp_int *idx, const sp_RbVal *keys, sp_int n) {
+  return sizeof(sp_float) == sizeof(sp_int) && sp_sort_idx_num(idx, keys, n, 1);
 }
 
 static SP_NOINLINE int sp_sort_idx_str_fast(sp_int *idx, const sp_RbVal *keys, sp_int n) {
@@ -9697,6 +9798,7 @@ static SP_NOINLINE int sp_sort_idx_str_fast(sp_int *idx, const sp_RbVal *keys, s
 static int sp_sort_idx_try_fast(sp_int *idx, const sp_RbVal *keys, sp_int n) {
   sp_RbVal first = keys[idx[0]];
   if (first.tag == SP_TAG_INT) return sp_sort_idx_int_fast(idx, keys, n);
+  if (first.tag == SP_TAG_FLT) return sp_sort_idx_flt_fast(idx, keys, n);
   if (sp_rbval_is_string(first)) return sp_sort_idx_str_fast(idx, keys, n);
   return 0;
 }
@@ -17037,7 +17139,13 @@ sp_RbVal sp_PolyArray_minmax_side(sp_PolyArray *a, int want_max) {
   return best;
 }
 
-static SP_NOINLINE int sp_PolyArray_sort_int_fast(sp_PolyArray *a) {
+/* A general Array of Integers alone, or (`flt`) of Floats alone: the numbers
+   are sorted beside it and written back, a long list in no order by its
+   digits (sp_sort_radix), any other by merging, which skips what is in order
+   already. Floats are taken as Integers of the same order
+   (sp_flt_order_bits). 0, the Array as it was, where it holds anything else,
+   a NaN, or both 0.0 and -0.0, whose order among themselves can be seen. */
+static inline SP_ALWAYS_INLINE int sp_PolyArray_sort_num(sp_PolyArray *a, int flt) {
   sp_int n = a->len;
   sp_RbVal *data = a->data;
   sp_int sbuf[SP_SORT_STACK_N], tbuf[SP_SORT_STACK_N];
@@ -17045,40 +17153,29 @@ static SP_NOINLINE int sp_PolyArray_sort_int_fast(sp_PolyArray *a) {
   sp_int *v = n <= SP_SORT_STACK_N ? sbuf : (sp_int *)malloc((size_t)n * 2 * sizeof(sp_int));
   if (!v) return 0;
   sp_int *tmp = n <= SP_SORT_STACK_N ? tbuf : v + n;
+  int zeros = 0;   /* 1 for a 0.0, 2 for a -0.0 */
   for (sp_int i = 0; i < n; i++) {
-    if (SP_UNLIKELY(data[i].tag != SP_TAG_INT)) {
+    if (SP_UNLIKELY(!sp_sort_num_key(data[i], flt, &v[i])) ||
+        (flt && SP_UNLIKELY(data[i].v.f == 0.0) && (zeros |= signbit(data[i].v.f) ? 2 : 1) == 3)) {
       if (n > SP_SORT_STACK_N) free(v);
       return 0;
     }
-    v[i] = data[i].v.i;
   }
-  for (sp_int lo = 0; lo < n; lo += SP_SORT_RUN) {
-    sp_int hi = lo + SP_SORT_RUN < n ? lo + SP_SORT_RUN : n;
-    for (sp_int i = lo + 1; i < hi; i++) {
-      sp_int key = v[i], j = i - 1;
-      while (j >= lo && v[j] > key) { v[j + 1] = v[j]; j--; }
-      v[j + 1] = key;
-    }
+  const sp_int *src = v;
+  if (sp_sort_mixed(v, n)) sp_sort_radix(v, n);
+  else src = sp_sort_int_words(v, tmp, n);
+  for (sp_int i = 0; i < n; i++) {
+    if (!flt) { data[i].v.i = src[i]; continue; }
+    sp_int b = sp_flt_order_bits(src[i]);
+    memcpy(&data[i].v.f, &b, sizeof(sp_float) < sizeof b ? sizeof(sp_float) : sizeof b);
+    if (zeros == 2 && data[i].v.f == 0.0) data[i].v.f = -(sp_float)0.0;   /* (the key is 0.0's) */
   }
-  sp_int *src = v, *dst = tmp;
-  for (sp_int width = SP_SORT_RUN; width < n; width *= 2) {
-    for (sp_int lo = 0; lo < n; lo += 2 * width) {
-      sp_int mid = lo + width < n ? lo + width : n;
-      sp_int hi = lo + 2 * width < n ? lo + 2 * width : n;
-      if (mid < hi && src[mid - 1] <= src[mid]) {
-        memcpy(dst + lo, src + lo, (size_t)(hi - lo) * sizeof(sp_int));
-        continue;
-      }
-      sp_int i = lo, j = mid, k = lo;
-      while (i < mid && j < hi) dst[k++] = src[i] <= src[j] ? src[i++] : src[j++];
-      if (i < mid) memcpy(dst + k, src + i, (size_t)(mid - i) * sizeof(sp_int));
-      else if (j < hi) memcpy(dst + k, src + j, (size_t)(hi - j) * sizeof(sp_int));
-    }
-    sp_int *t = src; src = dst; dst = t;
-  }
-  for (sp_int i = 0; i < n; i++) data[i].v.i = src[i];
   if (n > SP_SORT_STACK_N) free(v);
   return 1;
+}
+static SP_NOINLINE int sp_PolyArray_sort_int_fast(sp_PolyArray *a) { return sp_PolyArray_sort_num(a, 0); }
+static SP_NOINLINE int sp_PolyArray_sort_flt_fast(sp_PolyArray *a) {
+  return sizeof(sp_float) == sizeof(sp_int) && sp_PolyArray_sort_num(a, 1);
 }
 
 static SP_NOINLINE int sp_PolyArray_sort_str_fast(sp_PolyArray *a) {
@@ -17121,6 +17218,7 @@ static SP_NOINLINE int sp_PolyArray_sort_str_fast(sp_PolyArray *a) {
 static int sp_PolyArray_sort_try_fast(sp_PolyArray *a) {
   sp_RbVal first = a->data[0];
   if (first.tag == SP_TAG_INT) return sp_PolyArray_sort_int_fast(a);
+  if (first.tag == SP_TAG_FLT) return sp_PolyArray_sort_flt_fast(a);
   if (sp_rbval_is_string(first)) return sp_PolyArray_sort_str_fast(a);
   return 0;
 }
@@ -21400,7 +21498,7 @@ sp_RbVal sp_arr_forward(sp_RbVal v) {
   int frozen = sp_typed_arr_frozen(v);
   sp_PolyArray *pa = sp_poly_to_poly_array(v);
   pa->frozen = frozen;
-  sp_typed_fwd_put(v.v.p, pa);
+  pa = (sp_PolyArray *)sp_typed_fwd_put(v.v.p, pa);
   sp_gc_wb(v.v.p);
   return sp_box_poly_array(pa);
 }

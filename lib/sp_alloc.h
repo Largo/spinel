@@ -1533,7 +1533,7 @@ sp_RbVal sp_arr_widen_for_store(sp_RbVal v, sp_RbVal val);
 sp_RbVal sp_arr_for_store_all(sp_RbVal v, sp_PolyArray *xs);
 void sp_typed_fwd_scan(void *p);            /* lib/sp_array.c */
 void *sp_typed_fwd_get(void *p);
-void sp_typed_fwd_put(void *p, void *pa);
+void *sp_typed_fwd_put(void *p, void *pa);   /* the general Array p forwards to: pa, or the one another thread put first */
 /* Has any typed array forwarded yet (sp_typed_fwd_put sets it, and nothing
    clears it)? A program whose arrays never do asks this one word at each
    boxed read, not the array's header. */
