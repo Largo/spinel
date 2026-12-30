@@ -2082,6 +2082,7 @@ void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b) {
      in the other typed slots. The numeric forms discard the token already. */
   else if (vt == TY_UNKNOWN && (et == TY_STRING || call_answers_no_value(c, node)))
     emit_unresolved_coerced(c, node, et, &v);
+  else if (repr_elem_foreign_scalar(et, vt)) emit_typed_elem_coerce(c, node, rt, "an Array element", &v);
   else if (et == TY_INT) emit_int_expr_nilable(c, node, &v);
   else if (et == TY_FLOAT) emit_float_expr(c, node, &v);
   else is_held = emit_typed_elem_coerce(c, node, rt, ty_is_hash(rt) ? "a Hash element store" : "an Array element", &v);
@@ -2158,6 +2159,12 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
       (ty_is_string(from))) {
     emit_strbuf_handle_of(c, node, b);
     return 1;
+  }
+  if (repr_elem_foreign_scalar(et, comp_ntype(c, node))) {
+    buf_printf(b, "sp_poly_elem_%c_v(", et == TY_INT ? 'i' : 'f');
+    emit_boxed(c, node, b);
+    buf_puts(b, ")");
+    return 0;
   }
   emit_coerce(c, node, et, CO_HOLD, what, b);
   return 0;

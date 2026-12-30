@@ -1,0 +1,3 @@
+cannot store Symbol into an Array[Integer]: a typed array holds one kind of element
+cannot store TrueClass into an Array[Integer]: a typed array holds one kind of element
+cannot store Symbol into an Array[Float]: a typed array holds one kind of element

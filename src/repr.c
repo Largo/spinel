@@ -798,6 +798,12 @@ TyKind repr_opt_kind(const Compiler *c, int node) {
   return r.kind == RK_OPT ? r.as_ty : TY_UNKNOWN;
 }
 
+/* A Symbol or a boolean is an integer in C, so a C slot of an Integer's or a Float's takes one as it is and
+   holds its number. No typed Array of numbers holds it: the store is the checked one, which raises. */
+int repr_elem_foreign_scalar(TyKind elem, TyKind value) {
+  return ty_is_int_or_float(elem) && (value == TY_SYMBOL || value == TY_BOOL);
+}
+
 ArrayPushPlan repr_array_push(TyKind array, Repr value) {
   TyKind t = value.as_ty, elem = ty_array_elem(array);
   ArrayPushInput how;
@@ -805,6 +811,7 @@ ArrayPushPlan repr_array_push(TyKind array, Repr value) {
   else if (value.kind == RK_BOXED || ty_is_array(t) || ty_is_obj_array(t) ||
            ty_is_hash(t) || ty_is_object(t)) how = AP_CHECK;
   else if (value.untyped || t == TY_UNKNOWN) how = AP_UNRESOLVED;
+  else if (repr_elem_foreign_scalar(elem, t)) how = AP_CHECK;
   else if (ty_is_int_or_float(elem) && (ty_is_nil_or_void(t) || value.kind == RK_OPT)) how = AP_OPTIONAL;
   else how = AP_HOLD;
   return (ArrayPushPlan){ array, elem, how };
