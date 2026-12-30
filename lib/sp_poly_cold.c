@@ -2395,7 +2395,7 @@ static inline void sp_pph_index_clear(sp_PolyPolyHash *h) {
    bytes. The index, if there is one, is empty where clear says so. */
 static inline void sp_PolyPolyHash_alloc_buf(sp_PolyPolyHash *h, sp_int cap, int clear) {
   h->cap = cap;
-  SP_HGAP_SET(h, 0);
+  SP_HGAP_NONE(h);
   if (!cap) {
     h->keys = h->vals = NULL;
     h->hs = NULL;
@@ -2410,13 +2410,13 @@ static inline void sp_PolyPolyHash_alloc_buf(sp_PolyPolyHash *h, sp_int cap, int
   if (clear) sp_pph_index_clear(h);
 }
 
-/* The entry at place p, whose hash is hs[p], goes into the index. */
-static inline void sp_pph_index_add(sp_PolyPolyHash *h, sp_int p) {
+/* The entry at place p, whose hash is hs[p], goes into the index under number num. */
+static inline void sp_pph_index_add(sp_PolyPolyHash *h, sp_int p, sp_int num) {
   sp_int xc = sp_pph_ixcap(h->cap);
   if (!xc) return;
   uint64_t hv = sp_pph_hv(h->hs[p]);
   void *ix = sp_pph_ix(h);
-  sp_hix_store(ix, xc, sp_hix_free_slot(ix, xc, hv), sp_hix_word(xc, hv, p + SP_HGAP(h)));
+  sp_hix_store(ix, xc, sp_hix_free_slot(ix, xc, hv), sp_hix_word(xc, hv, num));
 }
 
 /* A new entry at the end of the order. The table has room for it and holds
@@ -2427,7 +2427,7 @@ static inline void sp_pph_append(sp_PolyPolyHash *h, uint32_t hs, sp_RbVal k, sp
   h->vals[p] = v;
   h->hs[p] = hs;
   if (sp_pph_foreign(k)) h->foreign = TRUE;
-  sp_pph_index_add(h, p);
+  sp_pph_index_add(h, p, SP_HNUMBER(h));
   h->len++;
   h->mod_gen++;
 }
@@ -2438,7 +2438,7 @@ static SP_NOINLINE void sp_pph_make_room(sp_PolyPolyHash *h) {
 #ifndef SP_THREADS
   if (h->ho.ndead && h->ho.ndead >= (h->cap + 3) / 4) { SP_HDENSE(h); return; }
 #else
-  if (h->gap && h->gap >= (h->cap + 3) / 4) {
+  if (SP_HLEFT(h) && SP_HLEFT(h) >= (h->cap + 3) / 4) {
     sp_int g = h->gap;
     sp_RbVal *keys = h->keys - g, *vals = h->vals - g;
     uint32_t *hs = h->hs - g;
@@ -2447,15 +2447,16 @@ static SP_NOINLINE void sp_pph_make_room(sp_PolyPolyHash *h) {
     memmove(hs, h->hs, (size_t)h->len * sizeof *hs);
     h->keys = keys; h->vals = vals; h->hs = hs;
     h->gap = 0;
+    sp_hdead_free(h, &h->ho, h->cap);
     sp_pph_index_clear(h);
-    for (sp_int p = 0; p < h->len; p++) sp_pph_index_add(h, p);
+    for (sp_int p = 0; p < h->len; p++) sp_pph_index_add(h, p, p);
     return;
   }
 #endif
   sp_PolyPolyHash_grow(h);
 }
 static inline void sp_pph_room(sp_PolyPolyHash *h) {
-  if (SP_UNLIKELY(SP_HGAP(h) + SP_HOLEN(h) >= h->cap)) sp_pph_make_room(h);
+  if (SP_UNLIKELY(SP_HNUMBER(h) >= h->cap)) sp_pph_make_room(h);
 }
 
 /* The entries of h, whose order has no gap, put into the empty table of r
@@ -2479,13 +2480,13 @@ static void sp_pph_fill(sp_PolyPolyHash *r, const sp_PolyPolyHash *h, int skip_n
     memcpy(r->vals, h->vals, n * sizeof *r->vals);
     memcpy(r->hs, h->hs, n * sizeof *r->hs);
     r->len = h->len;
-    if (r->cap == h->cap && !SP_HGAP(h)) {
+    if (r->cap == h->cap && !SP_HLEFT(h)) {
       sp_int xc = sp_pph_ixcap(h->cap);
       memcpy(sp_pph_ix(r), sp_pph_ix(h), (size_t)xc * SP_HIX_WORD(xc));
       return;
     }
   }
-  for (sp_int p = 0; p < r->len; p++) sp_pph_index_add(r, p);
+  for (sp_int p = 0; p < r->len; p++) sp_pph_index_add(r, p, p);
 }
 
 /* The first w places of h, whose order has no gap, are its entries from here
@@ -2494,7 +2495,10 @@ void sp_PolyPolyHash_keep_first(sp_PolyPolyHash *h, sp_int w) {
   for (sp_int p = w; p < h->len; p++) h->keys[p] = h->vals[p] = sp_box_nil();
   h->len = w;
   if (h->cap) sp_pph_index_clear(h);
-  for (sp_int p = 0; p < w; p++) sp_pph_index_add(h, p);
+#ifdef SP_THREADS
+  sp_hdead_free(h, &h->ho, h->cap);
+#endif
+  for (sp_int p = 0; p < w; p++) sp_pph_index_add(h, p, p + SP_HGAP(h));
   h->mod_gen++;
 }
 
@@ -3171,7 +3175,8 @@ void sp_PolyPolyHash_clear(sp_PolyPolyHash *h)
   SP_HDENSE(h);
   if (h->cap) sp_pph_index_clear(h);
   h->keys -= SP_HGAP(h); h->vals -= SP_HGAP(h); h->hs -= SP_HGAP(h);
-  SP_HGAP_SET(h, 0);
+  sp_hdead_free(h, &h->ho, h->cap);
+  SP_HGAP_NONE(h);
   h->foreign = FALSE;
   h->len = 0;
   h->mod_gen++;
@@ -7140,7 +7145,7 @@ sp_int sp_pph_next_wide(const sp_PolyPolyHash *h, uint32_t hs, sp_int *at) {
   uint64_t w;
   for (sp_int x = *at & (xc - 1); (w = sp_hix_get(ix, xc, x)); x = (x + 1) & (xc - 1)) {
     if (!sp_hix_tagged(xc, w, sp_pph_hv(hs))) continue;
-    sp_int p = sp_hix_place(xc, w) - SP_HGAP(h);
+    sp_int p = SP_HPLACE(h, sp_hix_place(xc, w));
     if (h->hs[p] == hs) { *at = x + 1; return p; }
   }
   return -1;
@@ -7234,7 +7239,7 @@ static inline sp_int sp_pph_find_str(const sp_PolyPolyHash *h, sp_RbVal k, uint3
   const uint32_t *ix = (const uint32_t *)sp_pph_ix(h), m = (uint32_t)(sp_pph_ixcap(h->cap) - 1);
   for (uint32_t x = hs & m, w; (w = ix[x]); x = (x + 1) & m) {
     if ((w ^ hs) & ~m) continue;
-    sp_int p = (sp_int)(w & m) - 1 - SP_HGAP(h);
+    sp_int p = SP_HPLACE(h, (sp_int)(w & m) - 1);
     SP_PPH_TRY_STR(p);
   }
   return -1;
@@ -20018,19 +20023,17 @@ void sp_PolyPolyHash_compact(sp_PolyPolyHash *h) {
 #endif
 
 #ifdef SP_THREADS
-/* The index's words of the entries at places from..to name the place `by`
-   further on: a few are looked up by their hashes, many found by reading the
-   whole index. The entries have not moved yet. */
-static void sp_pph_renumber(sp_PolyPolyHash *h, sp_int from, sp_int to, int by) {
-  sp_int xc = sp_pph_ixcap(h->cap), g = h->gap;
+/* Entry number num leaves place p: as T##_renumber in lib/sp_hash.c. */
+static void sp_pph_renumber(sp_PolyPolyHash *h, sp_int p, sp_int num, int front) {
+  sp_int xc = sp_pph_ixcap(h->cap), m = xc - 1, moved = front ? p : h->len - 1 - p, by = front ? 1 : -1;
+  if (!xc) return;
   void *ix = sp_pph_ix(h);
-  if (!xc || from == to) return;
-  if ((to - from) * 16 >= xc) { sp_hix_move(ix, xc, g + from, g + to, by); return; }
-  /* (from the end that the places move to, so that no two words name one) */
-  for (sp_int n = to - from, i = by > 0 ? to - 1 : from; n > 0; n--, i -= by) {
-    sp_int m = xc - 1, x = (sp_int)(sp_pph_hv(h->hs[i]) & (uint64_t)m);
+  if (!h->gone && moved > SP_HRENUMBER_MAX) h->gone = sp_hgone_new(h, h->cap, h->gap);
+  if (h->gone) { sp_hgone_add(h->gone, num, h->cap); return; }
+  for (sp_int i = p - by; moved > 0; moved--, i -= by) {
+    sp_int x = (sp_int)(sp_pph_hv(h->hs[i]) & (uint64_t)m);
     uint64_t w;
-    while (sp_hix_place(xc, w = sp_hix_get(ix, xc, x)) != g + i) x = (x + 1) & m;
+    while (sp_hix_place(xc, w = sp_hix_get(ix, xc, x)) != h->gap + i) x = (x + 1) & m;
     sp_hix_store(ix, xc, x, w + (uint64_t)(int64_t)by);
   }
 }
@@ -20040,14 +20043,14 @@ static void sp_pph_renumber(sp_PolyPolyHash *h, sp_int from, sp_int to, int by) 
    the words of its chain behind it move up. */
 static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int p) {
   sp_RbVal removed = h->vals[p];
-  sp_int xc = sp_pph_ixcap(h->cap);
+  sp_int xc = sp_pph_ixcap(h->cap), num = 0;
   void *ix = sp_pph_ix(h);
   if (xc) {
     sp_int m = xc - 1, x = (sp_int)(sp_pph_hv(h->hs[p]) & (uint64_t)m);
     uint64_t w;
-    while (sp_hix_place(xc, sp_hix_get(ix, xc, x)) != p + SP_HGAP(h)) x = (x + 1) & m;
+    for (; w = sp_hix_get(ix, xc, x), num = sp_hix_place(xc, w), SP_HPLACE(h, num) != p; x = (x + 1) & m) {}
     for (sp_int j = (x + 1) & m; (w = sp_hix_get(ix, xc, j)); j = (j + 1) & m) {
-      sp_int nj = (sp_int)(sp_pph_hv(h->hs[sp_hix_place(xc, w) - SP_HGAP(h)]) & (uint64_t)m);
+      sp_int nj = (sp_int)(sp_pph_hv(h->hs[SP_HPLACE(h, sp_hix_place(xc, w))]) & (uint64_t)m);
       if (((j - nj) & m) >= ((j - x) & m)) {   /* its chain starts at or before x */
         sp_hix_store(ix, xc, x, w);
         x = j;
@@ -20059,7 +20062,7 @@ static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int p) {
   if (xc && p < h->len / 2) {
     sp_int g = h->gap;
     sp_hord_shift_cursors(h, p);
-    sp_pph_renumber(h, 0, p, 1);
+    sp_pph_renumber(h, p, num, 1);
     memmove(h->keys + 1, h->keys, sizeof *h->keys * (size_t)p);
     memmove(h->vals + 1, h->vals, sizeof *h->vals * (size_t)p);
     memmove(h->hs + 1, h->hs, sizeof *h->hs * (size_t)p);
@@ -20071,14 +20074,15 @@ static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int p) {
   }
   sp_int tail = h->len - 1 - p;
   sp_hord_shift_cursors(h, p);
+  sp_pph_renumber(h, p, num, 0);
   if (tail > 0) {
-    sp_pph_renumber(h, p + 1, h->len, -1);
     memmove(h->keys + p, h->keys + p + 1, sizeof *h->keys * (size_t)tail);
     memmove(h->vals + p, h->vals + p + 1, sizeof *h->vals * (size_t)tail);
     memmove(h->hs + p, h->hs + p + 1, sizeof *h->hs * (size_t)tail);
   }
   h->len--;
 #else
+  (void)num;
   h->keys[p] = h->vals[p] = sp_box_nil();
   h->hs[p] = 0;
   sp_hord_kill(h, &h->ho, p, SP_HOLEN(h), h->cap);
@@ -26928,6 +26932,7 @@ sp_PolyPolyHash*sp_PolyPolyHash_new_dproc(sp_polypoly_dproc_t fn,void*self){sp_P
    is seldom the last. */
 void sp_PolyPolyHash_grow(sp_PolyPolyHash *h) {
   SP_HDENSE(h);
+  sp_hdead_free(h, &h->ho, h->cap);
   const sp_PolyPolyHash o = *h;
   if (o.cap > INTPTR_MAX / 4) sp_oom_die();
   sp_int cap = o.cap < 4 ? 4 : o.cap < SP_PPH_SCAN_MAX ? SP_PPH_SCAN_MAX : o.cap == SP_PPH_SCAN_MAX ? SP_PPH_FIRST_INDEXED : o.cap * 2;
@@ -27104,7 +27109,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_rehash(sp_PolyPolyHash *h) {
   sp_gc_payload_resize(h, sp_pph_bytes(h->cap), sp_pph_bytes(t->cap));
   sp_gc_payload_resize(t, sp_pph_bytes(t->cap), 0);
   h->keys = t->keys; h->vals = t->vals; h->hs = t->hs;
-  SP_HGAP_SET(h, SP_HGAP(t));
+  SP_HGAP_NONE(h);   /* (t only grew) */
   h->foreign = t->foreign;
   h->len = t->len; h->cap = t->cap;
   h->mod_gen++;

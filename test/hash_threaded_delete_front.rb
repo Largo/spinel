@@ -71,3 +71,41 @@ g.delete("a")
 g["z"] = nil
 g.delete("c")
 p g, g.key(nil), g.compact
+
+# deletes all over a larger Hash, beside inserts, against what an Array of
+# the keys says
+def churn(h, n, seed)
+  order = n.times.map { |i| yield i }
+  order.each_with_index { |k, i| h[k] = i }
+  x = seed
+  fresh = n
+  bad = 0
+  2500.times do |i|
+    x = (x * 1103515245 + 12345) & 0x7fffffff
+    at = (x >> 8) % order.size
+    at = at % 3 if i % 7 == 0
+    k = order.delete_at(at)
+    bad += 1 if h.delete(k).nil?
+    bad += 1 if h.key?(k)
+    next if i % 5 == 0 && order.size > n / 2
+    k = yield(fresh)
+    h[k] = fresh
+    order << k
+    fresh += 1
+    bad += 1 if h[order[(x >> 4) % order.size]].nil?
+  end
+  bad += 1 if h.keys != order || order.any? { |k| !h.key?(k) }
+  copy = h.dup
+  bad += 1 if copy != h || copy.keys != order
+  [bad, h.size]
+end
+
+numbers = { 0 => 0 }
+words = { "" => 0 }
+both = { 0 => 0, "" => 0 }
+numbers.delete(0)
+words.delete("")
+both.clear
+p churn(numbers, 700, 1) { |i| i * 3 }
+p churn(words, 700, 2) { |i| "w#{i}" }
+p churn(both, 700, 3) { |i| i.odd? ? "w#{i}" : i }

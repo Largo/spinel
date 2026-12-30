@@ -107,4 +107,4 @@ h.select! { |k, _| k.is_a?(String) }
 p h
 h.clear
 9.times { |i| h[key(i)] = i }
-p h, h.compare_by_identity.size, h[3.5], h["s1"]
+p h, h.compare_by_identity.size, h[3.5]

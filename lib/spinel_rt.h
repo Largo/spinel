@@ -8983,6 +8983,7 @@ sp_PolyPolyHash*sp_PolyPolyHash_new_dproc(sp_polypoly_dproc_t fn,void*self);
    middle of its own layout. Neither runs user code; the hook runs once,
    when the key arrives, or when Hash#rehash asks again. */
 void sp_PolyPolyHash_grow(sp_PolyPolyHash*h);
+void sp_PolyPolyHash_keep_first(sp_PolyPolyHash *h, sp_int w);
 /* Miss path returns default_v, which is nil unless set via Hash.new(d) /
    Hash#default= -- so plain {} hashes keep surfacing Ruby nil (#801). */
 /* miss path cold+noinline, same reason as sp_SymPolyHash_miss above. */
@@ -9014,7 +9015,7 @@ static inline sp_int sp_pph_next(const sp_PolyPolyHash *h, uint32_t hs, sp_int *
   /* (the table can have shrunk since the last call) */
   for (uint32_t x = (uint32_t)*at & m, w; (w = ix[x]); x = (x + 1) & m) {
     if ((w ^ hs) & ~m) continue;
-    sp_int p = (sp_int)(w & m) - 1 - SP_HGAP(h);
+    sp_int p = SP_HPLACE(h, (sp_int)(w & m) - 1);
     if (h->hs[p] == hs) { *at = (sp_int)x + 1; return p; }
   }
   return -1;
@@ -9044,7 +9045,7 @@ static inline sp_int sp_pph_probe_imm(const sp_PolyPolyHash *h, sp_RbVal k) {
     uint32_t m = (uint32_t)(sp_pph_ixcap(h->cap) - 1), w = ((const uint32_t *)sp_pph_ix(h))[hs & m];
     if (!w) return -1;
     if (!((w ^ hs) & ~m)) {
-      sp_int p = (sp_int)(w & m) - 1 - SP_HGAP(h);
+      sp_int p = SP_HPLACE(h, (sp_int)(w & m) - 1);
       if (SP_LIKELY(h->keys[p].tag == k.tag && h->keys[p].v.i == k.v.i)) return p;
     }
   }

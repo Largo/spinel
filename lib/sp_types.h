@@ -878,11 +878,25 @@ typedef struct sp_PolyPolyHash sp_PolyPolyHash;
 #define SP_HORD_FIELD
 /* A dense Hash has a gap instead of tombstones: a delete moves the entries of
    the shorter side, and where those are the ones before it, the arrays begin
-   a place later. gap is how many places the block has before the first entry;
-   the index counts them. */
-#define SP_HDEAD_FIELD sp_int gap;
+   a place later: gap is how many places the block has before the first entry.
+   The index holds an entry's number, which stays while places move: how many
+   entries came before it since the index was built. Its place is that less
+   the ones of them that left. As long as only the oldest leave, those are the
+   gap; a delete elsewhere gives the few entries it moves new numbers, and
+   where they are many, starts the list `gone` of the numbers that left. */
+typedef struct {
+  sp_int n;                                        /* the numbers that left */
+  struct { uint64_t left; sp_int before; } w[];    /* 64 numbers each: a bit for each that left, and how many left before */
+} sp_HGone;
+sp_int sp_hgone_place(const sp_HGone *g, sp_int num);
+void sp_hgone_free(void *owner, sp_HGone **g, sp_int room);
+#define SP_HDEAD_FIELD sp_int gap; sp_HGone *gone;
 #define SP_HGAP(h) ((h)->gap)
-#define SP_HGAP_SET(h, n) ((void)((h)->gap = (n)))
+#define SP_HGAP_NONE(h) ((void)((h)->gap = 0, (h)->gone = NULL))
+/* the place of the entry with number n; the number a new entry gets; whether numbers are not places */
+#define SP_HPLACE(h, n) (SP_UNLIKELY((h)->gone != NULL) ? sp_hgone_place((h)->gone, (n)) : (n) - (h)->gap)
+#define SP_HLEFT(h) ((h)->gone ? (h)->gone->n : (h)->gap)
+#define SP_HNUMBER(h) ((h)->len + SP_HLEFT(h))
 void sp_hord_shift_cursors(const void *owner, sp_int pos);
 /* Keep the order dense on deletion so concurrent readers never write to it. */
 #define SP_HDENSE(h) ((void)0)
@@ -901,12 +915,15 @@ void sp_hord_shift_cursors(const void *owner, sp_int pos);
 #define SP_HORD_MOVED(h, i, j) ((void)0)
 #define SP_HORD_TRIM(h) ((void)0)
 #define sp_hord_free(owner, t, cap) ((void)0)
-#define sp_hdead_free(owner, t, room) ((void)0)
+#define sp_hdead_free(owner, t, room) sp_hgone_free((owner), &(owner)->gone, (room))
 #else
 #define SP_HORD_FIELD sp_HOrd ho;
 #define SP_HDEAD_FIELD sp_HDead ho;
 #define SP_HGAP(h) ((sp_int)0)
-#define SP_HGAP_SET(h, n) ((void)0)
+#define SP_HGAP_NONE(h) ((void)0)
+#define SP_HPLACE(h, n) (n)
+#define SP_HLEFT(h) ((sp_int)0)
+#define SP_HNUMBER(h) SP_HOLEN(h)
 void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap);
 void sp_hdead_free(void *owner, sp_HDead *t, sp_int room);
 void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap);
