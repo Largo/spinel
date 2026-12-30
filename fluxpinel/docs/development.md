@@ -229,7 +229,8 @@ collector, whenever C code runs.
   Ruby methods.
 - `-DFX_JIT_FAR` puts the machine code far from the program, where an address
   takes a register (`M_FAR`). Try it after a change of what holds a value in
-  that register.
+  that register. The usual place is before the program: behind it the heap of
+  malloc grows, and a map in its way makes a malloc fail (`jm_open`).
 
 ### A read of the text of a source
 

@@ -4052,14 +4052,18 @@ static void jm_routines(void) {
 
 static int jm_open(void) {
   const size_t code = JM_HOT + JM_COLD;
-  /* near the program, so that code reaches its variables and functions in one step */
+  /* Near the program, so that code reaches its variables and functions in one step, and before it: the heap of malloc
+     begins behind the program, up to 1 GB away, and grows up. A map in its way ends that growth, and the malloc of glibc
+     that meets one can answer NULL with all memory free. A program at a low address has no room before it, and the code
+     goes as far behind it as one step reaches. */
 #ifdef FX_JIT_FAR   /* (a test of the way without that) */
   uintptr_t want = (uintptr_t)1 << 44;
 #else
-  uintptr_t want = ((uintptr_t)&L & ~(uintptr_t)0xfffff) + ((uintptr_t)1 << 28);
+  const uintptr_t at = (uintptr_t)&L & ~(uintptr_t)0xfffff;
+  uintptr_t want = at > (uintptr_t)1 << 30 ? at - ((uintptr_t)1 << 28) : at + ((uintptr_t)3 << 29);
 #endif
   uint8_t *p = MAP_FAILED;
-  for (int i = 0; i < 6; i++, want += (uintptr_t)1 << 27) {
+  for (int i = 0; i < 6; i++, want -= (uintptr_t)1 << 27) {
     p = mmap((void *)want, code + JM_DATA, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) break;
     if ((uintptr_t)p == want) break;

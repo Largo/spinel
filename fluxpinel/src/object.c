@@ -7,6 +7,14 @@
 
 #include "fluxpinel.h"
 
+/* Raises SystemStackError when the C stack is about to run out. Work of libc (malloc, fopen) must not run out of it:
+   the fault handler jumps out of the frame, which would leave the heap half changed, and a later malloc fails. So the
+   load of a file, an eval, the parse of a def and a new class or method ask this first, as the allocator of the runtime
+   does (sp_stack_left_under, lib/sp_fiber.c). */
+static inline void fx_stack_room(void) {
+  if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();
+}
+
 /* The scheduler reads class ancestry while holding its own locks. These
    critical sections must not enter the walker or park a green thread. */
 #ifdef SP_THREADS
@@ -16,21 +24,17 @@ static pthread_mutex_t fx_ancestry_mutex = PTHREAD_MUTEX_INITIALIZER;
    that faulted (sp_fiber_fault_handler), which would leave the lock held for
    good. The frames under the lock are smaller than the room here, so an
    overflow comes in the call that takes it. A change that allocates asks
-   fx_ancestry_room first, for the room that the allocator needs. */
+   fx_stack_room first, for the room that the allocator needs. */
 static __attribute__((noinline)) SP_NO_CANARY void fx_ancestry_lock(void) {
   char room[3072];
   __asm__ volatile("" : : "r"(room) : "memory");   /* (keeps the room in the frame) */
   *(volatile char *)room = 0;   /* (its far end: a stack without the room faults here) */
   pthread_mutex_lock(&fx_ancestry_mutex);
 }
-static void fx_ancestry_room(void) {
-  if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();
-}
 #define FX_ANCESTRY_LOCK() fx_ancestry_lock()
 #define FX_ANCESTRY_UNLOCK() pthread_mutex_unlock(&fx_ancestry_mutex)
 #else
 #define FX_ANCESTRY_LOCK() ((void)0)
-static void fx_ancestry_room(void) {}
 #define FX_ANCESTRY_UNLOCK() ((void)0)
 #endif
 
@@ -115,6 +119,7 @@ static FxMethod *fx_methods_free;
 
 static FxMethod *fx_method_alloc(void) {
   if (!fx_methods_free) {
+    fx_stack_room();
     FxMethod *b = malloc(FX_METHOD_BLOCK * sizeof *b);
     if (!b) sp_oom_die();
     for (int i = FX_METHOD_BLOCK; i-- > 0; fx_methods_free = &b[i]) b[i].proc = fx_methods_free;
@@ -619,7 +624,7 @@ static void fx_push_class(FxClass ***arr, int *n, int *cap, FxClass *c) {
      its first use, or a refinement, can have been missed by one */
   if (arr == &L.classes) fx_methods_gen++;
   else fx_class_changed(NULL);
-  if (*n == *cap) fx_ancestry_room();
+  if (*n == *cap) fx_stack_room();
   FX_ANCESTRY_LOCK();
   if (arr == &L.classes) fx_class_name_add(c->name, *n);
   if (*n == *cap) {
@@ -633,7 +638,7 @@ static void fx_push_class(FxClass ***arr, int *n, int *cap, FxClass *c) {
 static const char *fx_meta_name(const char *s);
 static void fx_class_set_name(FxClass *c, const char *name) {
   const char *old = c->name;
-  if (old && old != name) fx_ancestry_room();
+  if (old && old != name) fx_stack_room();
   /* a singleton class made before the name names the class by it now, as
      CRuby's #<Class:B> does (first, as what can raise comes before the
      change of c) */
@@ -724,9 +729,10 @@ static FxClass *fx_class_alloc(sp_int cls_id, const char *name, int is_module,
   static FxClass *block;
   static int left;
   if (!left) {
-    left = 16;
-    block = calloc((size_t)left, sizeof *block);
+    fx_stack_room();
+    block = calloc(16, sizeof *block);
     if (!block) sp_oom_die();
+    left = 16;
   }
   FxClass *c = &block[--left];
   c->x = (FxClassMore *)&fx_class_plain;
@@ -860,7 +866,7 @@ static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int searc
 static void fx_include_module(FxClass *k, FxClass *m) {
   if (fx_entry_cyclic(k->chain, m)) sp_raise_cls("ArgumentError", "cyclic include detected");
   fx_class_changed(k);   /* the new entries are after each lookup so far */
-  fx_ancestry_room();
+  fx_stack_room();
   FX_ANCESTRY_LOCK();
   fx_entries_add(k->chain, k->chain->origin, m, 1, 0);
   for (int i = (k->is_module ? k->nuses : 0) - 1; i >= 0; i--) {
@@ -893,7 +899,7 @@ static int fx_entry_ensure_origin(FxClass *k) {
 static void fx_prepend_module(FxClass *k, FxClass *m) {
   if (fx_entry_cyclic(k->chain, m)) sp_raise_cls("ArgumentError", "cyclic prepend detected");
   fx_class_changed(k);   /* the new entries are after each lookup so far */
-  fx_ancestry_room();
+  fx_stack_room();
   FX_ANCESTRY_LOCK();
   int had_no_origin = fx_entry_ensure_origin(k);
   fx_entries_add(k->chain, k->chain, m, 0, 0);
@@ -6374,7 +6380,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
       memcpy(x->members, k->x->members, sizeof *x->members * (size_t)x->nmembers);
     }
   }
-  fx_ancestry_room();
+  fx_stack_room();
   FX_ANCESTRY_LOCK();
   fx_copy_chain(k, d);
   FX_ANCESTRY_UNLOCK();
@@ -6388,7 +6394,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   }
   if (k->meta) {
     FxClass *dm = fx_meta_of(d);
-    fx_ancestry_room();
+    fx_stack_room();
     FX_ANCESTRY_LOCK();
     fx_copy_chain(k->meta, dm);
     FX_ANCESTRY_UNLOCK();

@@ -182,6 +182,7 @@ static const char *fx_relocated(const char *path) {
 
 /* The bytes of a file, or NULL when it cannot be read. */
 static char *fx_read_file(const char *path, size_t *len) {
+  fx_stack_room();
 #ifdef FX_EMBED
   if (fx_path_embedded(path)) {
     /* the path as a load or Fluxpinel.load gives it can have "." and ".." */
@@ -479,10 +480,10 @@ static void fx_eval_see(const pm_node_t *root, const char *buf, FxEvalSeen *seen
 static const char *fx_parse_in(const char *path, const char *real, char *buf, size_t len, int line,
                                const pm_constant_id_list_t *const *scopes, int nscopes, FxSourceKind kind,
                                FxEvalSeen *seen, FxSource **out) {
+  fx_stack_room();   /* (fx_parse_cut is for a text that needs more) */
   uint8_t *at;
   FxText *text = fx_text_put(buf, len, kind != FX_SRC_TEXT, &at);
   free(buf);
-  if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();   /* (fx_parse_cut is for a text that needs more) */
   FxArena arena;
   fx_arena_on(&arena);
   pm_options_t options;
@@ -611,6 +612,7 @@ static int fx_def_short(const FxDef *r) {
    of the first parse. */
 static SP_NOINLINE const pm_def_node_t *fx_def_parse(FxDef *r) {
   if (r->tree != FX_DEF_RESTS) return (const pm_def_node_t *)(r->tree &= ~FX_DEF_RESTS);
+  fx_stack_room();   /* (fx_parse_cut is for a def that needs more) */
   FxSource *s = fx_source_at(r->at);
   const uint32_t names = L.pool.size;
   fx_text_need(s);
@@ -620,7 +622,6 @@ static SP_NOINLINE const pm_def_node_t *fx_def_parse(FxDef *r) {
   pm_options_line_set(&o, fx_line_at(r->at));
   if (s->frozen_literals != PM_OPTIONS_FROZEN_STRING_LITERAL_UNSET)
     pm_options_frozen_string_literal_set(&o, s->frozen_literals == PM_OPTIONS_FROZEN_STRING_LITERAL_ENABLED);
-  if (SP_UNLIKELY(sp_stack_headroom_low())) sp_stack_too_deep();   /* (fx_parse_cut is for a def that needs more) */
   pm_parser_t p;
   FxArena arena;
   fx_arena_on(&arena);
@@ -917,6 +918,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
                            FxFrame **kept) {
   SP_GC_ROOT_STR(src);
   SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
+  fx_stack_room();
   /* (the code can read a block parameter in any way) */
   for (FxFrame *h = under; h; h = h->parent)
     for (size_t i = 0; h->block && i < h->names->size; i++)
