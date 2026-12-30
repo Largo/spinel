@@ -901,14 +901,14 @@ static const char *fx_source_name(const char *path);
 static int fx_eval_of_kernel;   /* the next text is the kernel's own (fx_api_eval_with_run) */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
+  SP_GC_ROOT_STR(src);
+  SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
   /* (the code can read a block parameter in any way) */
   for (FxFrame *h = under; h; h = h->parent)
     for (size_t i = 0; h->block && i < h->names->size; i++)
       if (fx_is_own_block(h->locals[i])) fx_block_param_real(h);
   const int of_kernel = fx_eval_of_kernel;   /* (an eval inside the text is its own) */
   fx_eval_of_kernel = 0;
-  SP_GC_ROOT_STR(src);
-  SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
   if (under) fx_frame_heap(under);   /* (compiled code looks at its locals again only when they moved) */
   int n = 0;
   for (FxFrame *p = under; p; p = p->parent) n++;

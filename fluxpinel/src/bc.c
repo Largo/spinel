@@ -499,7 +499,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       return bc_eval(b, n, dst);
     const FxShape *sh = def->parameters ? fx_shape_of(def->parameters, &def->locals) : NULL;
     const int argc = sh ? (int)(sh->npre + sh->nopt + sh->npost) : 0, nkw = sh ? (int)sh->nkw : 0, base = b->nt;
-    int flat = !sh || (!sh->any && sh->kwrest == FX_NO_SLOT && argc + nkw <= 32);
+    int flat = !sh || (!sh->any && sh->kwrest == FX_NO_SLOT && argc + nkw <= 32 && nkw <= FX_KW_MAX);
     for (int i = 0; flat && i < argc + nkw; i++) flat = sh->p[i].slot != FX_NO_SLOT;
     if (!flat) return bc_eval(b, n, dst);
     for (int i = 0; i < argc + nkw; i++) {

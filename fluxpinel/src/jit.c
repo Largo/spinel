@@ -2673,8 +2673,10 @@ static int ji_constant(const FxInsn *in) {
 static void j_polls(uint8_t **at) {
   m_cmpa32i((const void *)&sp_safepoint_flag, 0);
   at[0] = m_jcc(CC_NE);
+#ifdef SP_THREADS
   m_cmpa32i((const void *)&fx_lock_waiters, 0);
-  at[1] = m_jcc(CC_NE);
+#endif
+  at[1] = m_jcc(CC_NE);   /* (without threads the flags are those of the compare before: equal) */
   m_cmpa32i((const void *)&sp_fin_pending_flag, 0);
   at[2] = m_jcc(CC_NE);
   m_cmpa32i((const void *)&sp_sig_pending_flag, 0);
@@ -3237,16 +3239,13 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     jw(mc, JM_ROOM);
     code = mc;
     uint8_t *slow[4], *at;
+    m_mov(T2, M_FAR);   /* (the look at a variable that is far away takes the register) */
     m_lda32(S1, &fx_methods_gen);   /* (ahead of the polls, as in fx_invoke_at) */
     j_polls(slow);
     at = m_jmp();
     for (int i = 0; i < 4; i++) m_patch(slow[i], mc);
     m_push(S1);   /* (and the stack is at a multiple of 16) */
-    m_push(M_FAR);
-    m_push(M_FAR);
     m_call(jm.polls);
-    m_pop(M_FAR);
-    m_pop(M_FAR);
     m_pop(S1);
     m_patch(at, mc);
     m_push(M_LOC);
@@ -3256,7 +3255,7 @@ static const uint8_t *jm_method(const FxMethod *m, const FxCode *k, const JHow *
     m_alui(M_SUB, M_SP, size);
     m_ld(T0, M_F, OFF(FxFrame, fs));
     m_lea(M_F, M_SP, frame);
-    m_st(M_F, OFF(FxFrame, block), M_FAR);   /* (a store of an address below takes the register) */
+    m_st(M_F, OFF(FxFrame, block), T2);
     m_lea(M_LOC, M_SP, JM_FRAME);
     m_lea(M_TMP, M_LOC, nl * (int32_t)sizeof(sp_RbVal));
     /* the frame (fx_frame_init) */
@@ -4052,7 +4051,11 @@ static void jm_routines(void) {
 static int jm_open(void) {
   const size_t code = JM_HOT + JM_COLD;
   /* near the program, so that code reaches its variables and functions in one step */
+#ifdef FX_JIT_FAR   /* (a test of the way without that) */
+  uintptr_t want = (uintptr_t)1 << 44;
+#else
   uintptr_t want = ((uintptr_t)&L & ~(uintptr_t)0xfffff) + ((uintptr_t)1 << 28);
+#endif
   uint8_t *p = MAP_FAILED;
   for (int i = 0; i < 6; i++, want += (uintptr_t)1 << 27) {
     p = mmap((void *)want, code + JM_DATA, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);

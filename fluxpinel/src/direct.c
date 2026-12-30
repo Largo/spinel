@@ -396,7 +396,8 @@ static int fx_d_name(const FxDirectCall *c, sp_RbVal *out) {
 
 static int fx_d_class_same(const FxDirectCall *c, sp_RbVal *out) {
   const FxClass *k = fx_class_value(c->r);
-  if (c->d->op && fx_find_smethod(k, fx_ops.eq)) return 0;
+  /* (!= asks the == of the program: one of the class itself, or of Class and Module) */
+  if (c->d->op && (fx_find_smethod(k, fx_ops.eq) || fx_find_method(fx_lookup_class(c->r), fx_ops.eq))) return 0;
   *out = sp_box_bool((fx_class_value(c->argv[0]) == k) != c->d->op);
   return 1;
 }

@@ -76,6 +76,7 @@ end
 50.times { spin(5) }
 t = Thread.new { spin(10**15) }
 t.report_on_exception = false
+sleep 0.001 until t.backtrace&.first&.include?("spin")
 sleep 0.02
 t.raise("stop")
 begin

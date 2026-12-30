@@ -277,9 +277,9 @@ A build with `-DFX_TEXT_GUARD` finds a read with no `fx_text_need`
   that a `respond_to_missing?` has the word (`fx_responds_kept`).
 - **`method_missing`.** When the general path had no answer for a name on an
   object of the program and `respond_to?(name, true)` finds none, the class
-  and the name are kept (`fx_miss_keep`). The next call calls
-  `method_missing` directly, and the record of its node has `fx_missing` as
-  the method.
+  and the name are kept (`fx_miss_keep`). The record of the node keeps no
+  method then: the next call finds the kept miss (`fx_miss_kept`) and calls
+  `method_missing` directly (`fx_miss_call`).
 
 - **A name with no method.** When the lookup finds none for an object of
   the program, the second call that no arm answers asks what the name is

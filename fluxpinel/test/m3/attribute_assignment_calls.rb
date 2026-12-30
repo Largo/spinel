@@ -29,7 +29,7 @@ def cond(o, v) = (o.x = v) ? 1 : 2
 def try(o, v)
   o.x = v
 rescue NoMethodError, FrozenError => e
-  [e.class, e.backtrace.first[/\d+/].to_i - __LINE__]
+  [e.class, e.backtrace.first[/:(\d+):/, 1].to_i - __LINE__]
 end
 
 a = A.new
