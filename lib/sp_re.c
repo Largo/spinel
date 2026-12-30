@@ -201,16 +201,11 @@ static inline void sp_re_frame_put_caps(const sp_re_frame *f, int n) {
   memcpy(to, f->caps_big, sizeof(int) * (size_t)n);
   memcpy(sp_re_caps, to, sizeof sp_re_caps);
 }
-/* Copy the registers into a frame:
- every string slot is rooted by the
-   frame's push (tag 2, so the collector reads whatever the slot holds when
-   it runs), which lets a proc's frame write its changes back into the
-   frame it switched from (sp_re_frame_pop). */
+/* Copy the registers into a frame. With no match only last_str is set: the
+   other strings of the frame are not read then. */
 static void sp_re_save_into(sp_re_frame *f) {
   if (!sp_re_last_str) {
     f->last_str = NULL;
-    for (int i = 0; i < 10; i++) f->captures[i] = NULL;
-    f->match_str = f->match_pre = f->match_post = NULL;
     return;
   }
   sp_re_frame_keep_caps(f, sp_re_last_ncap * 2);
@@ -229,6 +224,21 @@ static void sp_re_save_into(sp_re_frame *f) {
   f->match_str = sp_re_match_str;
   f->match_pre = sp_re_match_pre;
   f->match_post = sp_re_match_post;
+}
+/* The same for a frame on the C stack, whose saved strings are roots while it
+   has some (sp_re_frame_push). A proc's frame writes its changes back so into
+   the frame it switched from (sp_re_frame_pop). */
+static inline void sp_re_frame_keep(sp_re_frame *f) {
+  sp_re_save_into(f);
+  f->roots.np = 1;
+  if (!f->last_str) return;
+  void ***at = f->root + 1;
+  for (int i = 0; i < 10; i++) at[i] = (void **)((uintptr_t)&f->captures[i] | (uintptr_t)2);
+  at[10] = (void **)((uintptr_t)&f->last_str | (uintptr_t)2);
+  at[11] = (void **)((uintptr_t)&f->match_str | (uintptr_t)2);
+  at[12] = (void **)((uintptr_t)&f->match_pre | (uintptr_t)2);
+  at[13] = (void **)((uintptr_t)&f->match_post | (uintptr_t)2);
+  f->roots.np = 15;
 }
 /* ...and put a frame's back into the registers */
 static void sp_re_load_from(const sp_re_frame *f) {
@@ -290,7 +300,7 @@ static void sp_re_home_box_free(void *p) {
 }
 static void sp_re_home_box_scan(void *p) {
   const sp_re_frame *f = ((sp_re_home_box *)p)->f;
-  if (!f) return;
+  if (!f || !f->last_str) return;
   for (int i = 0; i < 10; i++) if (f->captures[i]) sp_mark_string(f->captures[i]);
   if (f->last_str) sp_mark_string(f->last_str);
   if (f->match_str) sp_mark_string(f->match_str);
@@ -331,31 +341,14 @@ void sp_re_frame_push(sp_re_frame *f) {
   sp_re_unwind_to_hook = sp_re_frames_unwind_to;
   /* The saved strings are the only reference to the caller's matches once the
      callee's own match overwrites the registers, and this struct is on the C
-     stack where the collector does not look. Root every string slot on the
-     GC root stack (tag 2): a rescue landing resets that stack to its
-     try-entry depth, and a fiber switch swaps it, so the entries follow the
+     stack where the collector does not look. One entry of the GC root stack
+     has them all (sp_gc_frame_hdr): a rescue landing resets that stack to its
+     try-entry depth, and a fiber switch swaps it, so the entry follows the
      frame. */
-  sp_re_save_into(f);
-#ifndef SP_GC_NONE
-  int n = sp_gc_nroots;
-  if (SP_LIKELY(n + 15 <= SP_GC_STACK_MAX)) {   /* all at once: a method that can match does this on every call */
-    void ***at = &sp_gc_roots[n];
-    for (int i = 0; i < 10; i++) at[i] = (void **)((uintptr_t)&f->captures[i] | (uintptr_t)2);
-    at[10] = (void **)((uintptr_t)&f->last_str | (uintptr_t)2);
-    at[11] = (void **)((uintptr_t)&f->match_str | (uintptr_t)2);
-    at[12] = (void **)((uintptr_t)&f->match_pre | (uintptr_t)2);
-    at[13] = (void **)((uintptr_t)&f->match_post | (uintptr_t)2);
-    at[14] = (void **)&f->box;
-    sp_gc_nroots = n + 15;
-    return;
-  }
-#endif
-  for (int i = 0; i < 10; i++) _sp_gc_root_push((void **)((uintptr_t)&f->captures[i] | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->last_str | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->match_str | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->match_pre | (uintptr_t)2));
-  _sp_gc_root_push((void **)((uintptr_t)&f->match_post | (uintptr_t)2));
-  _sp_gc_root_push((void **)&f->box);
+  f->roots.nv = 0;
+  f->root[0] = (void **)&f->box;
+  sp_re_frame_keep(f);
+  _sp_gc_root_push((void **)((uintptr_t)&f->roots | (uintptr_t)3));
 }
 void sp_re_frame_push_fresh(sp_re_frame *f) {
   sp_re_frame_push(f);
@@ -364,7 +357,7 @@ void sp_re_frame_push_fresh(sp_re_frame *f) {
 void sp_re_frame_pop(sp_re_frame *f) {
   if (!f || f->kind == 2) return;
   /* a proc's frame: what the proc left is its home frame's */
-  if (f->kind == 1 && f->lex) sp_re_save_into(f->lex);
+  if (f->kind == 1 && f->lex) sp_re_frame_keep(f->lex);
   /* what a frame leaves (a proc's, for a home that has returned) is its
      box's, for the procs made in it that run after */
   sp_re_home_box *h = f->kind == 0 ? f->box : f->kind == 3 ? f->box : NULL;
@@ -372,7 +365,7 @@ void sp_re_frame_pop(sp_re_frame *f) {
   sp_re_frame_top = f->prev;
   sp_re_load_from(f);
   if (f->caps_big) { free(f->caps_big); f->caps_big = NULL; }
-  /* drop the slots sp_re_frame_push rooted */
+  /* drop the entry of sp_re_frame_push, and any above it */
   if (sp_gc_nroots > f->nroots) sp_gc_nroots = f->nroots;
 }
 /* The frame whose registers are live: a proc's frame stands for its home */
@@ -527,7 +520,7 @@ void sp_re_slot_load(const void *p) {
 }
 void sp_re_slot_mark(const void *p) {
   const sp_re_slot *s = (const sp_re_slot *)p;
-  if (!s) return;
+  if (!s || !s->f.last_str) return;
   for (int i = 0; i < 10; i++) sp_mark_string(s->f.captures[i]);
   sp_mark_string(s->f.last_str);
   sp_mark_string(s->f.match_str);

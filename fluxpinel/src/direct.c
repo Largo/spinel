@@ -268,7 +268,7 @@ static int fx_d_same(const FxDirectCall *c, sp_RbVal *out) {
   return 1;
 }
 
-/* the same of a BasicObject.new */
+/* the same of a BasicObject.new and a Fiber */
 static int fx_d_basic_same(const FxDirectCall *c, sp_RbVal *out) {
   *out = sp_box_bool(c->argv[0].tag == SP_TAG_OBJ && c->argv[0].v.p == c->r.v.p);
   return 1;
@@ -459,6 +459,12 @@ static int fx_d_new_exc(const FxDirectCall *c, sp_RbVal *out) {
   *out = fx_exc_new(fx_class_value(c->r), c->argc, c->argv, c->blk);
   return 1;
 }
+static int fx_d_new_core(const FxDirectCall *c, sp_RbVal *out) {
+  const char *k = c->d->on;
+  return k[0] == 'S' ? !c->blk && fx_string_class(c->r, "new", c->argc, c->argv, out)
+       : k[0] == 'A' ? fx_array_class(c->r, "new", c->argc, c->argv, c->blk, out)
+                     : fx_hash_class(c->r, "new", c->argc, c->argv, c->blk, out);
+}
 static int fx_d_new_object(const FxDirectCall *c, sp_RbVal *out) {
   static sp_sym init = -1;
   if (init < 0) init = sp_sym_intern("initialize");
@@ -631,9 +637,11 @@ static const FxDirect fx_directs[] = {
   { "==", fx_d_same, NULL, OBJ_, PURE_, 0, 1, 1 },
   { "==", fx_d_rec_eq, NULL, REC_, 0, 0, 1, 1 },
   { "==", fx_d_basic_same, "BasicObject", VAL_, PURE_, 0, 1, 1 },
+  { "==", fx_d_basic_same, "Fiber", VAL_, PURE_, 0, 1, 1 },
   { "==", fx_d_class_same, NULL, CLS_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_same, NULL, OBJ_ | REC_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_basic_same, "BasicObject", VAL_, PURE_, 0, 1, 1 },
+  { "equal?", fx_d_basic_same, "Fiber", VAL_, PURE_, 0, 1, 1 },
   { "equal?", fx_d_class_same, NULL, CLS_, PURE_, 0, 1, 1 },
   { "eql?", fx_d_same, NULL, OBJ_, PURE_, 0, 1, 1 },
   { "eql?", fx_d_rec_eq, NULL, REC_, 0, 1, 1, 1 },
@@ -689,6 +697,9 @@ static const FxDirect fx_directs[] = {
   { "new", fx_d_new_record, NULL, FX_DW_RECCLS, FX_DF_KW | FX_DF_BLOCK, 0, 0, -1 },
   { "new", fx_d_new_exc, NULL, FX_DW_EXCCLS, FX_DF_KW | FX_DF_BLOCK, 0, 0, -1 },
   { "new", fx_d_new_object, "Object", FX_DW_BUILTIN, 0, 0, 0, 0 },
+  { "new", fx_d_new_core, "String", FX_DW_BUILTIN, FX_DF_KW | FX_DF_BLOCK, 0, 0, -1 },
+  { "new", fx_d_new_core, "Array", FX_DW_BUILTIN, FX_DF_KW | FX_DF_BLOCK, 0, 0, -1 },
+  { "new", fx_d_new_core, "Hash", FX_DW_BUILTIN, FX_DF_KW | FX_DF_BLOCK, 0, 0, -1 },
   { "current", fx_d_thread_current, "Thread", FX_DW_BUILTIN, 0, 0, 0, 0 },
   { "current", fx_d_fiber_current, "Fiber", FX_DW_BUILTIN, 0, 0, 0, 0 },
   { "now", fx_d_time_now, "Time", FX_DW_BUILTIN, 0, 0, 0, 0 },
