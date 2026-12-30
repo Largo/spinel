@@ -716,7 +716,7 @@ sp_int sp_str_byte_to_char(const char *s, sp_int byteoff) {
 }
 /* Issue #797: NULL guards on receiver + needle for the chunk of
    string functions that read directly into a non-checked strlen. */
-sp_bool sp_str_include(const char*s,const char*sub){if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("include?");if(sp_str_mb2(s,sub))return SP_MB(include)(s,sub);sp_str_search_enc(s,sub);return sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub))!=NULL;}
+sp_bool sp_str_include(const char*s,const char*sub){if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("include?");if(sp_str_mb2(s,sub))return SP_MB(include)(s,sub);sp_str_search_enc(s,sub);return sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub))!=NULL&&!sp_str_sub_broken(sub);}
 sp_bool sp_str_start_with(const char*s,const char*p){if(!p)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("start_with?");if(sp_str_mb2(s,p))return SP_MB(start_with)(s,p);sp_str_search_enc(s,p);size_t lp=sp_str_byte_len(p),ls=sp_str_byte_len(s);return lp<=ls&&sp_str_split_at_char(s,lp,ls)&&memcmp(s,p,lp)==0;}
 sp_bool sp_str_end_with(const char*s,const char*suf){if(!suf)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(!s)sp_nil_recv("end_with?");if(sp_str_mb2(s,suf))return SP_MB(end_with)(s,suf);sp_str_search_enc(s,suf);size_t ls=sp_str_byte_len(s),lsuf=sp_str_byte_len(suf);/* byte-exact: a NUL is a byte, not the end (#4527) */if(lsuf>ls)return FALSE;return sp_str_split_at_char(s,ls-lsuf,ls)&&memcmp(s+ls-lsuf,suf,lsuf)==0;}
 /* partition and rpartition (last) with a separator s does not hold */
@@ -732,6 +732,7 @@ sp_StrArray *sp_str_partition(const char *s, const char *sep) {
   if (!s) sp_nil_recv("partition");
   if (!sep) sp_raise_cls("TypeError", "wrong argument type nil (expected Regexp)");
   sp_str_search_enc(s, sep);
+  if (sp_str_sub_broken(sep)) return sp_str_partition_miss(s, 0);
   if (sp_str_mb2(s, sep)) return SP_MB(partition)(s, sep, 0);
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(sep);
   sp_StrArray *r = sp_StrArray_new();
@@ -754,6 +755,7 @@ sp_StrArray *sp_str_rpartition(const char *s, const char *sep) {
   if (!s) sp_nil_recv("rpartition");
   if (!sep) sp_raise_cls("TypeError", "wrong argument type nil (expected Regexp)");
   sp_str_search_enc(s, sep);
+  if (sp_str_sub_broken(sep)) return sp_str_partition_miss(s, 1);
   if (sp_str_mb2(s, sep)) return SP_MB(partition)(s, sep, 1);
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(sep);
   sp_StrArray *r = sp_StrArray_new();
@@ -773,7 +775,7 @@ sp_String *sp_str_slice_key(const char *s, const char *key) {
   if (!s) sp_nil_recv("[]");
   if (!key) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
   sp_str_search_enc(s, key);
-  if (!sp_str_valid_encoding(key) || !sp_str_include(s, key)) return NULL;
+  if (!sp_str_include(s, key)) return NULL;
   SP_GC_ROOT_STR(key);
   return sp_String_new_unfrozen(key);
 }
@@ -1760,7 +1762,7 @@ static void sp_str_piece(sp_StrArray*a,const char*s,const char*p,size_t n){char*
    A previously validated String can reuse its length cache entry. */
 void sp_str_check_valid(const char *s) {
   if (!s || sp_str_valid_encoding(s)) return;
-  sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+  sp_raise_cls("ArgumentError", sp_sprintf("invalid byte sequence in %s", sp_str_encoding_name(s)));
 }
 void sp_str_split_into(sp_StrArray*a,const char*s,const char*sep){
   SP_GC_ROOT(a);
@@ -1923,7 +1925,7 @@ sp_StrArray*sp_str_split_ws_limit(const char*s,sp_int n){if(!s)sp_nil_recv("spli
 #undef SP_SPLIT_WS
 /* A String pattern that is broken UTF-8 makes no Regexp: CRuby's RegexpError, with the pattern as Regexp#inspect
    writes it */
-static SP_NORETURN SP_COLD void sp_str_scan_bad_pattern(const char *pat) {
+static SP_NORETURN SP_COLD void sp_str_bad_pattern(const char *pat) {
   SP_GC_ROOT_STR(pat);
   size_t n = sp_str_byte_len(pat), k = 0;
   char *out = sp_str_alloc_raw(n * 4 + 12);
@@ -1949,8 +1951,12 @@ static SP_NORETURN SP_COLD void sp_str_scan_bad_pattern(const char *pat) {
 }
 /* What scan asks of a String pattern and of the String ahead of the search */
 void sp_str_scan_check(const char *s, const char *pat) {
-  if (!sp_str_is_binary(pat) && !sp_str_valid_encoding(pat)) sp_str_scan_bad_pattern(pat);
+  if (sp_str_sub_broken(pat)) sp_str_bad_pattern(pat);
   sp_str_check_valid(s);
+  sp_str_search_enc(s, pat);
+}
+void sp_str_pat_check_named(const char *s, const char *pat) {
+  if (sp_str_sub_broken(pat)) sp_str_bad_pattern(pat);
   sp_str_search_enc(s, pat);
 }
 /* ...and of a pattern the block may have changed, ahead of each later search: 0 for one broken since, which is found
@@ -1958,7 +1964,7 @@ void sp_str_scan_check(const char *s, const char *pat) {
 sp_bool sp_str_scan_recheck(const char *s, const char *pat) {
   if (sp_str_is_ascii7(pat) && sp_enc_ops_p == NULL) return 1;
   sp_str_search_enc(s, pat);
-  return sp_str_is_binary(pat) || sp_str_valid_encoding(pat);
+  return !sp_str_sub_broken(pat);
 }
 /* String-pattern String#scan. Regexp scans use sp_re_scan; this path handles
    a String argument, returning non-overlapping literal matches. The empty
@@ -1994,10 +2000,10 @@ static sp_int sp_str_units_between(const char *s, const char *from, const char *
 static size_t sp_str_unit_offset(const char *s, sp_int n) {
   return (sp_str_is_binary(s) || sp_str_is_ascii7(s)) ? (size_t)n : sp_utf8_byte_offset(s, n);
 }
-sp_int sp_str_index(const char*s,const char*sub){if(!s)sp_nil_recv("index");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(sp_str_mb2(s,sub))return SP_MB(index_from)(s,sub,0);sp_str_search_enc(s,sub);const char*f=sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub));if(!f)return -1;return sp_str_units_between(s,s,f);}
+sp_int sp_str_index(const char*s,const char*sub){if(!s)sp_nil_recv("index");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");if(sp_str_mb2(s,sub))return SP_MB(index_from)(s,sub,0);sp_str_search_enc(s,sub);const char*f=sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub));if(!f||sp_str_sub_broken(sub))return -1;return sp_str_units_between(s,s,f);}
 /* Issue #758: NULL guard + bound the start so a negative result from
    sp_str_index doesn't underflow the source pointer. */
-sp_int sp_str_index_from(const char*s,const char*sub,sp_int start){if(!s)sp_nil_recv("index");if(sp_str_mb2(s,sub))return SP_MB(index_from)(s,sub,start);sp_str_search_enc(s,sub);sp_int cl=sp_str_length(s);if(start<0)start+=cl;if(start<0)return -1;if(start>cl)return -1;size_t boff=sp_str_unit_offset(s,start);const char*f=sp_bytestr(s+boff,sp_str_byte_len(s)-boff,sub,sp_str_byte_len(sub));if(!f)return -1;return start+sp_str_units_between(s,s+boff,f);}
+sp_int sp_str_index_from(const char*s,const char*sub,sp_int start){if(!s)sp_nil_recv("index");if(sp_str_mb2(s,sub))return SP_MB(index_from)(s,sub,start);sp_str_search_enc(s,sub);sp_int cl=sp_str_length(s);if(start<0)start+=cl;if(start<0)return -1;if(start>cl)return -1;size_t boff=sp_str_unit_offset(s,start);const char*f=sp_bytestr(s+boff,sp_str_byte_len(s)-boff,sub,sp_str_byte_len(sub));if(!f||sp_str_sub_broken(sub))return -1;return start+sp_str_units_between(s,s+boff,f);}
 /* `s.rindex(sub)` -- rightmost occurrence of sub; returns a codepoint
    offset, or -1 if not found. Empty sub matches at the end. */
 sp_int sp_str_rindex(const char *s, const char *sub) {
@@ -2008,7 +2014,7 @@ sp_int sp_str_rindex(const char *s, const char *sub) {
   size_t sl = sp_str_byte_len(sub);
   if (sl == 0) return sp_str_length(s);
   const char *last = sp_rbytestr(s, sp_str_byte_len(s), sub, sl);
-  return last ? sp_str_units_between(s, s, last) : -1;
+  return last && !sp_str_sub_broken(sub) ? sp_str_units_between(s, s, last) : -1;
 }
 /* `s.rindex(sub, pos)` -- rightmost occurrence at or before codepoint pos.
    Negative pos counts back from the char length; nil on miss. */
@@ -2028,7 +2034,7 @@ sp_oint sp_str_rindex_from(const char *s, const char *sub, sp_int pos) {
   /* The offset bounds the start of a match. Leave room for the needle. */
   size_t limit = boff <= hn - sl ? boff + sl : hn;
   const char *last = sp_rbytestr(s, limit, sub, sl);
-  return last ? sp_oint_of(sp_str_units_between(s, s, last)) : sp_oint_nil();
+  return last && !sp_str_sub_broken(sub) ? sp_oint_of(sp_str_units_between(s, s, last)) : sp_oint_nil();
 }
 /* byteindex/byterindex: like index/rindex but the result and the start/pos
    arguments are BYTE offsets, not codepoint indices. Byte-oriented throughout
@@ -2264,9 +2270,8 @@ const char *sp_str_reverse(const char *s) {
 static void sp_str_sets_check(const char *s, const char **sets, sp_int n, int nothing) {
   if (nothing && sp_str_byte_len(s) == 0) return;
   for (sp_int i = 0; i < n; i++) if (sets[i]) sp_str_search_enc(s, sets[i]);
-  if (sp_str_is_binary(s)) return;
   sp_str_check_valid(s);
-  for (sp_int i = 0; i < n; i++) if (sets[i] && !sp_str_is_binary(sets[i])) sp_str_check_valid(sets[i]);
+  for (sp_int i = 0; i < n; i++) if (sets[i]) sp_str_check_valid(sets[i]);
 }
 sp_int sp_str_count_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);

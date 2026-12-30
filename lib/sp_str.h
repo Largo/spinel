@@ -117,8 +117,17 @@ void sp_str_search_check(const char *s, const char *sub);   /* lib/sp_str.c */
 static inline void sp_str_search_enc(const char *s, const char *sub) {
   if (SP_UNLIKELY(sp_str_is_binary(s) != sp_str_is_binary(sub) || sp_enc_ops_p != NULL)) sp_str_search_check(s, sub);
 }
-/* What sub and gsub ask of a String pattern before they search s */
-static inline void sp_str_pat_check(const char *s, const char *pat) { sp_str_search_enc(s, pat); }
+/* Whether the bytes of the String sub are not valid in its encoding: CRuby's
+   searches find such a one nowhere. */
+sp_bool sp_str_valid_encoding(const char*s);
+static inline int sp_str_sub_broken(const char *sub) { return !sp_str_is_ascii7(sub) && !sp_str_valid_encoding(sub); }
+/* What sub and gsub ask of a String pattern before they search s: one that is
+   broken is RegexpError, as CRuby makes a Regexp of it for the message, and
+   the two encodings must be compatible. An ASCII pattern is neither. */
+void sp_str_pat_check_named(const char *s, const char *pat);   /* lib/sp_str.c */
+static inline void sp_str_pat_check(const char *s, const char *pat) {
+  if (SP_UNLIKELY(!sp_str_is_ascii7(pat) || sp_enc_ops_p != NULL)) sp_str_pat_check_named(s, pat);
+}
 /* The String pattern of a block gsub or sub looked for in s from byte `from`
    on: how far past it the match begins, or -1. By byte counts, as the forms
    without a block search, since strstr ends the pattern and the subject at a
@@ -141,7 +150,6 @@ size_t sp_uc_fold_utf8(uint32_t cp, char *o);
 size_t sp_uc_title_utf8(uint32_t cp, char *o);
 sp_int sp_str_casecmp(const char*a,const char*b);
 sp_bool sp_str_casecmp_p(const char*a,const char*b);
-sp_bool sp_str_valid_encoding(const char*s);
 const char*sp_str_field(const char*s,const char*sep,sp_int n);
 sp_int sp_str_field_count(const char*s,const char*sep);
 const char*sp_str_concat(const char*a,const char*b);

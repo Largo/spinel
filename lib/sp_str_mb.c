@@ -103,12 +103,12 @@ static const char *sp_mb_reverse(const char *s) { MB(s); return sp_mb_out(s, sp_
 static const char *sp_mb_chop(const char *s) { MB(s); return sp_mb_out(s, sp_str_chop(m)); }
 
 /* ---- searches ---- */
-static sp_bool sp_mb_include(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_include(m, v); }
+static sp_bool sp_mb_include(const char *s, const char *a) { MB(s); MB_ARG(v, a); return !sp_str_sub_broken(a) && sp_str_include(m, v); }
 static sp_bool sp_mb_start_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_start_with(m, v); }
 static sp_bool sp_mb_end_with(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_end_with(m, v); }
-static sp_int sp_mb_index_from(const char *s, const char *a, sp_int start) { MB(s); MB_ARG(v, a); return sp_str_index_from(m, v, start); }
-static sp_int sp_mb_rindex(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_rindex(m, v); }
-static sp_oint sp_mb_rindex_from(const char *s, const char *a, sp_int pos) { MB(s); MB_ARG(v, a); return sp_str_rindex_from(m, v, pos); }
+static sp_int sp_mb_index_from(const char *s, const char *a, sp_int start) { MB(s); MB_ARG(v, a); return sp_str_sub_broken(a) ? -1 : sp_str_index_from(m, v, start); }
+static sp_int sp_mb_rindex(const char *s, const char *a) { MB(s); MB_ARG(v, a); return sp_str_sub_broken(a) ? -1 : sp_str_rindex(m, v); }
+static sp_oint sp_mb_rindex_from(const char *s, const char *a, sp_int pos) { MB(s); MB_ARG(v, a); return sp_str_sub_broken(a) ? sp_oint_nil() : sp_str_rindex_from(m, v, pos); }
 static sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
   MB(s); MB_ARG(v, a);
   sp_StrArray *r = sp_mb_out_arr(s, last ? sp_str_rpartition(m, v) : sp_str_partition(m, v));
@@ -118,6 +118,8 @@ static sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
   return r;
 }
 static sp_StrArray *sp_mb_split_limit(const char *s, const char *a, sp_int n) {
+  sp_str_check_valid(a);
+  sp_str_check_valid(s);
   MB(s); MB_ARG(v, a);
   return sp_mb_out_arr(s, sp_str_split_limit(m, v, n));
 }
