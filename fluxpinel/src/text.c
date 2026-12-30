@@ -619,11 +619,13 @@ static int fx_line_at(const uint8_t *at) {
   const FxSource *s = fx_source_at(at);
   return s->start_line + fx_line_count(s, (size_t)(at - s->start));
 }
-static int fx_line(const pm_node_t *n) {
+/* Where the line of n is: a call over several lines is at its name */
+static const uint8_t *fx_line_place(const pm_node_t *n) {
   const uint8_t *at = n->location.start;
   if (PM_NODE_TYPE_P(n, PM_CALL_NODE)) {
     const pm_call_node_t *c = (const pm_call_node_t *)n;
     if (c->message_loc.start) at = c->message_loc.start;
   }
-  return fx_line_at(at);
+  return at;
 }
+static int fx_line(const pm_node_t *n) { return fx_line_at(fx_line_place(n)); }

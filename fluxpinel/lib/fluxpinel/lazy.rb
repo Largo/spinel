@@ -115,7 +115,7 @@ class Enumerator
     end
 
     def initialize(source = nil, size = nil, &blk)
-      raise ArgumentError, "tried to call lazy new without a block" if !blk && !source.respond_to?(:each)
+      raise ArgumentError, "tried to call lazy new without a block" unless blk || source.respond_to?(:each)
       @__fx_source = source
       @__fx_makers = []
       @__fx_parent = nil
