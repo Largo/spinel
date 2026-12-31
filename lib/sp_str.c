@@ -494,8 +494,9 @@ int sp_String_append_enc_named(sp_String *s, const char *t) {
     sp_str_enc_incompatible_modes(sp_str_encoding_mode_of(s->data), sp_str_encoding_mode_of(t));
   return bin | (int)(tag << 1);
 }
-/* sp_String_append_bin and sp_String_append_lit of a String that cannot
-   change or is in an encoding past the two */
+/* sp_String_append_lit where the literal's bytes do not just go in */
+void sp_String_append_lit_out(sp_String *s, const char *t) { sp_String_append_bin(s, t); }
+/* sp_String_append_bin of a String that cannot change or is in an encoding past the two */
 void sp_String_append_bin_named(sp_String *s, const char *t) {
   if (sp_String_is_immutable(s)) { sp_raise_frozen_str(s->data); return; }
   size_t tl = sp_str_byte_len(t);

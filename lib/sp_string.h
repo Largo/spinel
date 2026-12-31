@@ -336,9 +336,9 @@ void sp_str_enc_incompatible_recv(const char *recv, int other_bin);
 int sp_String_append_enc_named(sp_String *s, const char *t);
 /* Whether an append to s leaves the short way: s cannot change, or its bytes
    carry the name of an encoding past the two, which an ASCII operand need not
-   go with (UTF-16). The two bits are beside each other: one test. */
+   go with (UTF-16). */
 static inline int sp_String_append_apart(sp_String *s) {
-  return sp_String_is_frozen(s) || s->temporarily_locked || s->enc;
+  return sp_String_is_frozen(s) || (s->marks & SP_STRING_APART);
 }
 SP_COLD SP_NOINLINE void sp_String_append_bin_named(sp_String *s, const char *t);   /* lib/sp_str.c */
 SP_COLD SP_NOINLINE void sp_String_append_n_named(sp_String *s, const char *t, size_t tl);
@@ -432,22 +432,19 @@ static inline void sp_String_append_sub_tail(sp_String*s,const char*subj,const c
   sp_String_append_tail(s,subj,t,tl);
 }
 /* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
-   and 7-bit bit, which its const header holds, are the compiler's constants */
+   and 7-bit bit, which its const header holds, are the compiler's constants.
+   Only 7-bit bytes into room the payload has are copied here: a body this
+   small is inlined where it is called, with a copy of the constant length. */
+void sp_String_append_lit_out(sp_String *s, const char *t);   /* lib/sp_str.c */
 static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t_a7){
-  if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
-  if(SP_UNLIKELY(sp_String_append_apart(s))){sp_String_append_bin_named(s,t);return;}
-  if(tl==0){sp_fd_sync_binary(s);return;}
-  /* as in sp_String_append_bin; a literal's bytes are never this payload */
-  if(SP_EXPECT(t_a7&&s->len+(int64_t)tl<s->cap,1)){
+  /* (a literal's bytes are never this payload) */
+  if(SP_EXPECT(s&&!sp_String_append_apart(s)&&t_a7&&tl&&s->len+(int64_t)tl<s->cap,1)){
     int k7=s->len==0||sp_fd_is_ascii7(s);
     memcpy(s->data+s->len,t,tl);s->len+=(int64_t)tl;s->data[s->len]=0;sp_fd_publish(s);
     if(k7)sp_fd_mark_ascii7(s);
     return;
   }
-  int enc=t_a7?-1:sp_String_append_enc(s,t,tl);
-  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
-  sp_fd_append_encoded(s,t,(int64_t)tl,enc);
-  if(keep_a7)sp_fd_mark_ascii7(s);
+  sp_String_append_lit_out(s,t);
 }
 /* The encoding s.concat(*a) leaves s in where Strings past the two are about:
    1 for BINARY, with the name it carries above that bit, or 0 for text

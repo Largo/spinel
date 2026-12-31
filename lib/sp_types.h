@@ -774,15 +774,26 @@ struct sp_String_s {
   int64_t len;
   int64_t cap;
   unsigned binary;
-  unsigned temporarily_locked : 1;
-  unsigned copy_on_intern : 1; /* the frozen Symbol conversion keeps its own identity */
-  unsigned ascii_name : 1; /* US-ASCII name in the frozen String table */
-  /* A String in an encoding other than UTF-8, ASCII-8BIT and US-ASCII is
-     bytes (binary is set) that carry the encoding: 1 + its place in
-     Encoding.list, 0 for none. Only the conversions and #encoding read it
-     (sp_str_enc_tag); every other path sees an ASCII-8BIT String. */
-  unsigned enc : 8;
+  union {
+    struct {
+      unsigned temporarily_locked : 1;
+      unsigned copy_on_intern : 1; /* the frozen Symbol conversion keeps its own identity */
+      unsigned ascii_name : 1; /* US-ASCII name in the frozen String table */
+      /* A String in an encoding other than UTF-8, ASCII-8BIT and US-ASCII is
+         bytes (binary is set) that carry the encoding: 1 + its place in
+         Encoding.list, 0 for none. Only the conversions and #encoding read it
+         (sp_str_enc_tag); every other path sees an ASCII-8BIT String. */
+      unsigned enc : 8;
+    };
+    unsigned marks;   /* all of them, for a test of several in one (SP_STRING_APART) */
+  };
 };
+/* temporarily_locked and enc in marks */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define SP_STRING_APART 0x9FE00000u
+#else
+#define SP_STRING_APART 0x7F9u
+#endif
 /* A frozen literal is one static String object: a GC header and the handle,
    beside its static bytes ([sp_str_hdr][0xf1][bytes][NUL]), whose header
    links to the handle, tagged with bit 0 to distinguish the static link
