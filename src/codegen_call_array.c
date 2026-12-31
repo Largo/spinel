@@ -2777,6 +2777,9 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                          : coerce_unknown_val ? hvt
                          : (is_poly_hash && !ty_is_untyped(vt_eff)) ? vt_eff
                          : (vt_eff != TY_UNKNOWN ? vt_eff : TY_POLY);
+        /* (a new Array that a later store widens is boxed as the general Array: the Hash and the expression hold
+           the same one) */
+        if (is_poly_hash && repr_array_box_lift(c, argv[1], vt)) decl_type = TY_POLY;
         /* a String into a Hash of String values is held as its handle
            (elem_held, emit_typed_elem_value), the temp built ahead of the
            store; the expression answers it in the face it is typed */

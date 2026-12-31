@@ -5191,6 +5191,8 @@ static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt);
 static int widen_returned_hashes(Compiler *c, int call);
 int widen_arg_array(Compiler *c, int arg);
 static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth);
+static int widen_level_arg(Compiler *c, int v, TyKind elem, int depth, int level);
+static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int depth, int level);
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth);
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
 
@@ -17232,6 +17234,7 @@ static const struct { const char *name; int shape; } row_stores[] = {
   { "<<", ROWS_ARGS }, { "push", ROWS_ARGS }, { "append", ROWS_ARGS }, { "unshift", ROWS_ARGS },
   { "prepend", ROWS_ARGS }, { "insert", ROWS_FROM1 }, { "[]=", ROWS_INDEX }, { "concat", ROWS_ELEMS },
   { "replace", ROWS_ELEMS }, { "fill", ROWS_FILL }, { "map!", ROWS_NONE }, { "collect!", ROWS_NONE },
+  { "transform_values!", ROWS_NONE },
 };
 /* The row_stores shape of `name`, -1 for no store */
 static int row_store_shape(const char *name) {
@@ -22556,6 +22559,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   int mi = bcall ? -1 : backprop_call_target(c, v);
   TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
   if (!bcall && mi < 0 && r >= 0 && ty_is_array(crt)) mi = cplan_user_fresh(c, v).mi;
+  /* (`(h[k] = a)`, `h.store(k, a)`: the value stored) */
+  if (mi < 0 && an >= 2 && r >= 0 && is_store_alias(nm)) return widen_level_arg(c, av[an - 1], elem, depth + 1, 0);
   /* a dispatch whose builtin arms build a new Array (`x.bytes` where another class defines bytes): the box
      holds the arm's Array alone, boxed as the general Array (emit_builtin_arm_boxed, emit_poly_str_array_call);
      the program's methods of the name are followed below */
@@ -22876,6 +22881,8 @@ static const struct { const char *name; int on, min, max, what; } elem_hand_ons[
   { "partition", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
   { "max", HO_ARRAY, 0, 0, HO_ELEM }, { "min", HO_ARRAY, 0, 0, HO_ELEM }, { "max_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM },
   { "min_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM }, { "find", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM },
+  { "take_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME }, { "drop_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME },
+  { "each_with_index", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_SAME },
   { "detect", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM }, { "max", HO_ARRAY, 1, 1, HO_SAME }, { "min", HO_ARRAY, 1, 1, HO_SAME },
   { "minmax", HO_ARRAY, 0, 0, HO_SAME }, { "flatten", HO_ARRAY, 1, 1, HO_FLAT },
   { "assoc", HO_ARRAY, 1, 1, HO_ELEM }, { "rassoc", HO_ARRAY, 1, 1, HO_ELEM }, { "bsearch", HO_ARRAY | HO_BLOCK, 0, 0, HO_ELEM },
@@ -22887,9 +22894,11 @@ static const struct { const char *name; int on, min, max, what; } elem_hand_ons[
   { "filter_map", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_MAPPED }, { "flat_map", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_MAPFLAT },
   { "collect_concat", HO_ARRAY | HO_HASH | HO_BLOCK, 0, 0, HO_MAPFLAT },
 };
-/* Does call `v` of a builtin's method reach none that the program defines? */
+/* Does call `v` of a builtin's method reach none that the program defines? (One of builtins/ is the builtin's own.) */
 static int no_program_method(Compiler *c, int v) {
-  return cplan_builtin_call(c, v) || (backprop_call_target(c, v) < 0 && cplan_user_fresh(c, v).mi < 0);
+  if (cplan_builtin_call(c, v)) return 1;
+  int mi = backprop_call_target(c, v), mu = cplan_user_fresh(c, v).mi;
+  return (mi < 0 || comp_scope_is_prelude(c, mi)) && (mu < 0 || comp_scope_is_prelude(c, mu));
 }
 /* The builtin's name, receiver and argument count that call `v` was written with: an iterator moved onto its copy
    takes its receiver as the first argument (pivs_enum_iter). `buf` holds 64 bytes. */
@@ -22919,6 +22928,19 @@ static int elem_hand_on(Compiler *c, int v) {
       what = elem_hand_ons[i].what;
   /* (a method the program defines on the builtin's class answers what it answers) */
   return what && nm != buf && !no_program_method(c, v) ? HO_NONE : what;
+}
+/* A read of the local `nm` in `node`, a block's body, or -1. */
+static int body_local_read(const NodeTable *nt, int node, const char *nm, int depth) {
+  if (node < 0 || depth > 64) return -1;
+  if (nt_kind(nt, node) == NK_LocalVariableReadNode && nt_str_is(nt, node, "name", nm)) return node;
+  int got = -1;
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr && got < 0; i++) got = body_local_read(nt, nt_ref_at(nt, node, i), nm, depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na && got < 0; i++) {
+    int n = 0;
+    const int *a = nt_arr_at(nt, node, i, &n);
+    for (int k = 0; k < n && got < 0; k++) got = body_local_read(nt, a[k], nm, depth + 1);
+  }
+  return got;
 }
 /* The Arrays `level` containers (1 to 4) down in `r` where r, or a value the local r reads is written, is a call that
    hands on another container's elements (elem_hand_on). */
@@ -22956,7 +22978,7 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
     ch = widen_level_sources(c, recv, elem, depth + 1, in);
     /* (the other operands' too) */
     if (sp_streq(nm, "merge") || sp_streq(nm, "+") || sp_streq(nm, "|") || sp_streq(nm, "zip") || sp_streq(nm, "product"))
-      for (int i = 0; i < an; i++) ch |= widen_level_sources(c, av[i], elem, depth + 1, in);
+      for (int i = 0; i < an; i++) ch |= widen_level_arg(c, av[i], elem, depth + 1, in);
     return ch;
   }
   if (what == HO_FLAT) {   /* (by its literal depth: `flatten(0)` hands the elements on as they are) */
@@ -22967,6 +22989,22 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
   /* (`[[k, a]].to_h`) */
   if (sp_streq(nm, "to_h") && recv >= 0 && nt_ref(nt, r, "block") < 0 && !an && no_program_method(c, r))
     return widen_level_sources(c, recv, elem, depth + 1, level + 1);
+  /* (`e.inject([]) { |o, x| o << a }`, `e.each_with_object([]) { |x, o| o << a }`: what it starts with, and what the
+     block answers or stores into its parameter) */
+  int blk = nt_ref(nt, r, "block"), fold = nm && is_reduce_alias(nm);
+  if ((fold || (nm && an == 1 && is_with_object_alias(nm))) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && no_program_method(c, r)) {
+    if (an > 0) ch = widen_level_sources(c, av[0], elem, depth + 1, level);
+    if (fold) return ch | widen_block_answers(c, r, elem, depth, level);
+    const char *memo = block_param_name(c, blk, 1);
+    int read = memo ? body_local_read(nt, nt_ref(nt, blk, "body"), memo, 0) : -1;
+    return read < 0 ? ch : ch | widen_level_sources(c, read, elem, depth + 1, level);
+  }
+  /* (`r.push(a)[2] << x`, `z = h.merge!(k: a)`: the receiver's, and what the call stores into it) */
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  int self = nm && is_push_alias(nm) && (ty_is_array(rt) || rt == TY_POLY) && no_program_method(c, r)
+               ? recv : store_recv_self_call(c, r);
+  if (self >= 0)
+    return widen_container_call_stores(c, r, elem, depth, level - 1) | widen_level_sources(c, self, elem, depth + 1, level);
   /* (`h.to_a[0]`, `z = a.zip(b); z[0]`) */
   if (elem_read_call(nt, r) || what == HO_ELEM) return widen_handed_on_level(c, recv, elem, depth + 1, level + 1);
   return level == 1 ? widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1) : 0;
@@ -22984,10 +23022,15 @@ static int widen_rows_level(Compiler *c, int r, TyKind elem, int depth, int leve
   if (wbas_seen(level, r, elem, depth) || wb_active_has(kind, r, NULL, elem, TY_UNKNOWN, depth)) return 0;
   unsigned gen = wbas_gen;
   int pushed = wb_active_push(kind, r, NULL, elem, TY_UNKNOWN, depth);
-  ContainerLiterals lits = {0};
+  ContainerLiterals lits = { .builders = 1 };
   container_literals(c, r, &lits, 0);
   int ch = widen_stored_elem_sources(c, r, elem, depth, level - 1) | widen_handed_on_level(c, r, elem, depth, level);
   for (int q = 0; q < lits.count; q++) {
+    /* (`Array.new(2) { [a] }`: a row for each time its block runs) */
+    if (nt_kind(nt, lits.items[q]) == NK_CallNode) {
+      ch |= widen_block_answers(c, lits.items[q], elem, depth, level - 1);
+      continue;
+    }
     int en = 0;
     const int *ev = nt_arr(nt, lits.items[q], "elements", &en);
     for (int e = 0; e < en; e++) {
@@ -23476,7 +23519,7 @@ static int widen_block_row_sources(Compiler *c, int r, TyKind elem, int depth) {
     int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
-      if (l >= 0 && nt_kind(nt, l) == NK_CallNode && !is_fresh_array(c, l)) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
+      if (l >= 0 && (nt_kind(nt, l) == NK_CallNode || nt_kind(nt, l) == NK_ArrayNode)) ch |= widen_boxed_array_sources(c, l, elem, depth + 1);
     }
   }
   free_container_literals(&lits);

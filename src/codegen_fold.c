@@ -571,6 +571,8 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
      stands in, emit_missing_value: not the parameter's type) */
   if (bret == TY_UNKNOWN && bnt == TY_UNKNOWN && bb && bn > 0 && nt_kind(nt, bb[bn - 1]) == NK_CallNode) bret = TY_POLY;
   if (bret == TY_UNKNOWN) bret = (ns1 ? p1_actual : p0_actual);
+  /* (a new Array that a later store widens is boxed as the general one: `h.map { |k, v| v.chars }`) */
+  if (bb && bn > 0 && repr_array_box_lift(c, bb[bn - 1], bret)) bret = TY_POLY;
   /* Collect the block's value next-aware into a temp: a tail or interior
      `next <v>` assigns the temp and falls through to the caller's collection
      rather than dropping the entry as a bare continue would. */
@@ -1243,6 +1245,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
   TyKind result_slot = keys ? dr.key : dr.val;
   int box_result = result_slot == TY_POLY &&
                    (ty_is_string(bret) ||
+                    repr_array_box_lift(c, lastv, bret) ||
                     (oint_kind(bret) && (has_next || repr_has_opt(c, lastv))));
   int oset_v = !keys && dvn && dr.val == TY_INT &&
                (has_next || bret != TY_INT || repr_has_opt(c, lastv));
@@ -4859,6 +4862,8 @@ static void emit_iter_step_open_body(Compiler *c, int block, int want_poly, int 
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   TyKind tt = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
+  /* (a new Array that a later store widens, `r.fill { s.bytes }`, is answered in its box, as the general Array) */
+  if (bn > 0 && repr_array_box_lift(c, bb[bn - 1], tt)) want_poly = 1;
   st->block = block; st->want_poly = want_poly; st->slot = 0; st->slot_ty = TY_UNKNOWN;
   if (iter_step_needs_frame(c, block)) {
     /* the slot holds every answer the step can give, a `next`'s too */
