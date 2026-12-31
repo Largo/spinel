@@ -107,7 +107,10 @@ static sp_RbVal fx_binding_eval(sp_RbVal bv, const char *src, const char *path, 
   const int lex = sp_re_frame_top || b->re_home;
   sp_re_frame lf;
   if (lex) sp_re_lex_enter(&lf, b->re_home);
+  sp_re_frame gf;
+  const int again = fx_re_again(b->base, &gf);
   sp_RbVal v = fx_eval_in(b->frame, b->base, src, path, line, &kept);
+  if (again) sp_re_frame_pop(&gf);
   if (lex) sp_re_frame_pop(&lf);
   sp_gc_wb(b);
   b->frame = kept;

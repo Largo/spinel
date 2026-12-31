@@ -102,3 +102,65 @@ p rest([1], { a: 2 }), forward(1, 2, z: 1), nameless(1)
 self.class.send(:remove_method, :got)
 def method_missing(n, *a, **k, &b) = [:missing, n, a, k]
 p rest([1], { a: 2 }), forward(1, 2, z: 1), nameless(1)
+
+# to_a and to_hash of a splat run ahead of the arguments after it
+class Src
+  def initialize = @n = 0
+  def to_a = (@n += 1; [:a])
+  def to_hash = (@n += 1; { h: 1 })
+  def got(*a, **k, &b) = [a, k, b&.call]
+  def one = got(*self, @n)
+  def two = got(**self, n: @n)
+  def three = got(*self, **self, k: [@n])
+  def four = (@y = proc { 1 }; got(*self, &@n > 1 ? @y : nil))
+  def five(l) = got(*l, *self, l.size)
+end
+def last_arg(*a) = a
+def lazy(l) = last_arg(*l, Lazy)
+def undefd(o) = last_arg(*o, Undefined1)
+class Object; def self.const_missing(n) = n == :Lazy ? ($l << 2; :const) : super; end
+class Grows
+  def initialize(l) = @l = l
+  def to_a = (@l << 9; [1])
+end
+def grows(l) = last_arg(*l, *Grows.new(l), l.size)
+def local(o)
+  x = 1
+  o.set { x += 1 }
+  last_arg(*o, x)
+end
+class Sets
+  def set(&b) = @b = b
+  def to_a = [@b.call]
+end
+class Raises; def to_a = raise("to_a"); end
+class Key
+  def hash = raise("hash")
+end
+def keyed(k, h) = got(k => ($l << 1), **h)
+r = nil
+[1, 60].each do |n|
+  n.times do
+    $l = [1]
+    r = [Src.new.one, Src.new.two, Src.new.three, Src.new.four, Src.new.five([1, 2]), lazy($l), grows([1, 2]), local(Sets.new),
+         (undefd(Raises.new) rescue $!.message), (undefd([]) rescue $!.class), ($l = []; (keyed(Key.new, {}) rescue $!.message)), $l]
+  end
+  r.each { |x| p x }
+end
+
+# the line of such a call
+def three_lines(o)
+  last_arg(
+    1,
+    *o,
+    itself)
+end
+def two_lines(o)
+  last_arg 1,
+    *o,
+    @x
+end
+def line = [(three_lines(Raises.new) rescue $!.backtrace_locations[1].lineno), (two_lines(Raises.new) rescue $!.backtrace_locations[1].lineno)]
+p line
+60.times { r = line }
+p r

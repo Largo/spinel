@@ -222,6 +222,7 @@ static void jw(uint8_t *p, size_t len) {
   jw_open[jw_n++].hi = hi;
 }
 static void jw_close(void) {
+  fx_jit_busy = 0;
   while (jw_n) {
     jw_n--;
     jw_run(jw_n);
@@ -935,8 +936,12 @@ static void jh_hash_add(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxC
 static sp_RbVal jh_to_s(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
   f->at = in->n;
   sp_RbVal v = temps[in->a >> 2];
-  fx_bc_to_s(&v);
-  return v;
+  if (!in->x) {
+    fx_bc_to_s(&v);
+    return v;
+  }
+  fx_bc_spread_now(in, &temps[in->a >> 2]);
+  return temps[in->a >> 2];
 }
 static sp_RbVal jh_strcat(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
   f->at = in->n;
@@ -3020,13 +3025,7 @@ static int ji_yield(const FxInsn *in) {
   j_not(CC_NE);
   m_testm32i(M_S0, OFF(FxBlock, depth) + 4, jh_lambda);
   j_any(CC_NE);
-  m_ld(M_S1, M_S0, OFF(FxBlock, fs));
-  m_lds32(M_S2, M_S0, OFF(FxBlock, depth));
-  m_shli(M_S2, 4);
-  m_alum(M_ADD, M_S2, M_S1, OFF(FxFrameStack, fr));
-  m_ld(M_S1, M_S2, OFF(FxFrameAt, serial));
-  m_alum(M_CMP, M_S1, M_S0, OFF(FxBlock, serial));
-  j_any(CC_NE);
+  /* (a block whose scope has returned is that of a Proc, which has the scope on the heap) */
   m_cmpa32i(&fx_tp_on, 0);
   j_any(CC_NE);
   j_settle();
@@ -3122,11 +3121,16 @@ static int j_generic(const FxInsn *in) {
 
 /* A part of an interpolated literal: a String stays as it is. */
 static int ji_to_s(const FxInsn *in) {
-  const int op = in->a, s = js(op);
-  if (J.chain == JC_ANY || (s >= 0 && J.c.t[s] != J_ANY) || (J.first && !fx_is_string(j_now(op)))) return j_generic(in);
+  const int op = in->a, s = js(op), cls = !in->x ? SP_BUILTIN_STRBUF : in->x == BC_LIST ? SP_BUILTIN_POLY_ARRAY : SP_BUILTIN_POLY_POLY_HASH;
+  if (in->x == BC_LIST && s >= 0 && J.c.t[s] == J_ARY) return J.pc + 1;
+  if (J.chain == JC_ANY || (s >= 0 && J.c.t[s] != J_ANY)) return j_generic(in);
+  if (J.first) {
+    const sp_RbVal v = j_now(op);
+    if (v.tag != SP_TAG_OBJ || v.cls_id != cls) return j_generic(in);
+  }
   m_cmpm32i(j_base(op), j_disp(op), SP_TAG_OBJ);
   j_any(CC_NE);
-  m_cmpm32i(j_base(op), j_disp(op) + 4, SP_BUILTIN_STRBUF);
+  m_cmpm32i(j_base(op), j_disp(op) + 4, cls);
   j_any(CC_NE);
   return J.pc + 1;
 }
@@ -3286,6 +3290,7 @@ static void j_begin(void) {
   J.away = 0;
   J.cold = jm.cold;
   mc = jm.hot;
+  fx_jit_busy = 1;
 }
 
 /* Writes the code from the instruction pc on, for the state J.c, until it ends or goes to a piece that is there. */
@@ -4127,7 +4132,7 @@ static sp_RbVal jh_block_redo(FxFrame *f, const pm_node_t *n, sp_RbVal v) {
 }
 static sp_RbVal jh_block_left(FxFrame *f, const FxBlock *b, sp_RbVal v) {
   v = jh_block_redo(f, b->node, v);
-  return L.ctl == FX_CTL_NONE ? v : fx_yield_left(b, f, fx_frame_live(b), v);
+  return L.ctl == FX_CTL_NONE ? v : fx_yield_left(b, f, v);
 }
 static sp_RbVal jh_proc_left(FxFrame *f, const FxMethod *m, sp_RbVal v) {
   FxBlock b = ((const FxProc *)m->proc)->b;
@@ -4902,7 +4907,7 @@ static int fx_jit_loop(sp_RbVal r, const char *name, int argc, const sp_RbVal *a
   *out = ((sp_RbVal (*)(FxFrame *, sp_RbVal *, const void *))jm.enter)(blk->home, s, to);
   if (lex) sp_re_frame_pop(&lf);
   if (L.ctl == FX_CTL_BREAK) {
-    if (!blk->site || blk->fs->fr[blk->depth].f->call != blk->call) {
+    if (!fx_break_open(blk)) {
       L.ctl = FX_CTL_NONE;
       sp_raise_cls("LocalJumpError", "break from proc-closure");
     }

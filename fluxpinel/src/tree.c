@@ -644,7 +644,7 @@ static void fx_def_used(FxDef *r) {
 
 /* A full collection, whose marks are complete: all other threads stand still. */
 static void fx_defs_rest(void) {
-  if (!fx_def_trees.n) return;
+  if (!fx_def_trees.n || fx_bc_busy || fx_jit_busy) return;
   if (fx_def_in_use) fx_def_used(fx_def_in_use);
   /* a def that runs now is in use, also when the call is an old one */
   for (int i = 0; i < L.fstacks_cap; i++) {

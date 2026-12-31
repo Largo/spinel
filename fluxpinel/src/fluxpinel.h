@@ -1109,6 +1109,9 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
 static inline int fx_def_arity(FxDef *r) { return r->arity != FX_DEF_ASK ? r->arity : fx_params_arity(fx_def_params(r), 1); }
 /* The def whose node C code reads while it makes objects, with no call of the def around it: it stays (fx_defs_rest) */
 static FxDef *fx_def_in_use;
+/* Set while a body is made into bytecode, and while machine code is made: the trees of all defs stay. The compilers read
+   defs that no frame runs yet, and the String keys of a Hash literal are objects. */
+static int fx_bc_busy, fx_jit_busy;
 /* The record of a def node: the copy of a tree has its address in equal_loc,
    which the walker does not read (fx_tree_copy, tree.c) */
 static inline FxDef *fx_def_of(const pm_def_node_t *d) { return (FxDef *)(uintptr_t)d->equal_loc.start; }
@@ -1453,6 +1456,7 @@ static sp_RbVal fx_cext_invoke(const FxMethod *m, const struct FxEntry *at, sp_R
 static sp_RbVal fx_cext_allocate(FxClass *k);
 static int fx_cext_require(const char *name, int is_path);
 static int fx_cext_require_built(const char *name);
+static void fx_re_gone_mark(void);   /* re.c */
 static void fx_cext_mark(void);
 static void fx_running_mark(void);   /* load.c */
 static sp_RbVal fx_cext_block_step(void *ctx, int argc, sp_RbVal *argv);

@@ -5244,6 +5244,7 @@ static int fx_hook_class_is_module(sp_Class c) {
 
 static void fx_hook_mark(void) {
   sp_gc_mark(fx_own_block);
+  fx_re_gone_mark();
   fx_cext_mark();
   fx_time_zones_mark();
   /* (the singleton class of an object is marked with the object, fx_weak_step) */

@@ -67,7 +67,8 @@ typedef struct {
 
 #define BC_ANY  (-1)   /* the value, wherever it is */
 #define BC_VOID (-2)   /* no value */
-#define BC_LIST 255    /* x of a BC_ARRAY: the `[]` of a local variable (fx_bc_array) */
+#define BC_LIST 255    /* x of a BC_ARRAY: the `[]` of a local variable (fx_bc_array); x of a BC_TOS: the value of a splat */
+#define BC_PAIRS 254   /* x of a BC_TOS: the value of a `**h` */
 
 static int bc_emit(FxBc *b, int op, int a, int x, int y, const pm_node_t *n) {
   if (b->n == b->cap) b->in = realloc(b->in, sizeof *b->in * (size_t)(b->cap = b->cap ? b->cap * 2 : 32));
@@ -188,14 +189,28 @@ static int bc_quiet(const pm_node_t *n) {
   }
 }
 
-/* Whether the evaluation of n changes nothing that the program can see, with the same exception. */
-static int bc_still(const pm_node_t *n) {
+/* Whether the evaluation of n changes nothing that the program can see, with the same exception. (A constant that is not
+   there yet can run const_missing, or a file.) */
+static int bc_still(const FxBc *b, const pm_node_t *n) {
   if (PM_NODE_TYPE_P(n, PM_ARRAY_NODE)) {
     const pm_node_list_t *e = &((const pm_array_node_t *)n)->elements;
-    for (size_t i = 0; i < e->size; i++) if (!bc_still(e->nodes[i])) return 0;
+    for (size_t i = 0; i < e->size; i++) if (!bc_still(b, e->nodes[i])) return 0;
     return 1;
   }
+  if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE) || PM_NODE_TYPE_P(n, PM_CONSTANT_PATH_NODE)) {
+    const FxFrame *f = b->f;
+    sp_RbVal v;
+    return f->cref ? fx_const_now(fx_frame_nest(f), f->cref, n, &v) : f->method && fx_re_const(f->method, n, &v);
+  }
   return !PM_NODE_TYPE_P(n, PM_CALL_NODE) && !PM_NODE_TYPE_P(n, PM_PARENTHESES_NODE) && bc_quiet(n);
+}
+/* Whether nothing can change the value of n. */
+static int bc_literal(const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+  case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SELF_NODE: case PM_NIL_NODE: case PM_TRUE_NODE: case PM_FALSE_NODE:
+  case PM_SYMBOL_NODE: case PM_STRING_NODE: return 1;
+  default: return 0;
+  }
 }
 
 /* `a, @b = x, y` and `a, b = x`, with names of local and instance variables only. */
@@ -494,29 +509,11 @@ static int bc_interp(FxBc *b, const pm_node_t *n, int dst) {
   return d;
 }
 
-/* The value of an argument of a call whose count of arguments is known at run time only, in a temporary of its own (fx_gather
-   takes them). later: whether what comes after it can change the Array of a splat or the Hash of a `**h`, so that it takes
-   the elements now. */
-static void bc_gather_value(FxBc *b, const pm_node_t *n, int later, enum pm_node_type kind) {
-  const int t = bc_temp(b), m = b->nt;
-  if (later && kind != PM_ARGUMENTS_NODE) {
-    const int v = bc_temp(b), splat = kind == PM_SPLAT_NODE, at = bc_emit(b, splat ? BC_ARRAY : BC_HASH, t, 0, 0, n);
-    if (splat) b->in[at].x = BC_LIST;
-    bc_expr(b, n, v);
-    bc_emit_x(b, splat ? BC_SPREAD : BC_HADD, t, v, 1, n);
-  } else {
-    bc_expr(b, n, t);
-  }
-  b->nt = m;
-}
-
-/* The arguments of such a call. Answers the count of the values. */
-static int bc_gather_args(FxBc *b, const pm_arguments_node_t *args, const pm_node_t *block) {
+/* The values that the arguments of a call evaluate, into v, with their kinds: PM_ARGUMENTS_NODE is a plain one. Answers their
+   count, or -1 for more than 60, or for a key whose hash the program can have, which is asked ahead of the next value. */
+static int bc_gather_list(const pm_arguments_node_t *args, const pm_node_t **v, enum pm_node_type *kind) {
   const pm_node_list_t *a = &args->arguments;
-  const int base = b->nt;
-  const pm_node_t *v[64];   /* the values, with their kinds: PM_ARGUMENTS_NODE is a plain one */
-  enum pm_node_type kind[64];
-  int n = 0;
+  int n = 0, hashed = 0;
   for (size_t i = 0; i < a->size; i++) {
     const pm_node_t *x = a->nodes[i];
     if (n > 60) return -1;
@@ -525,13 +522,17 @@ static int bc_gather_args(FxBc *b, const pm_arguments_node_t *args, const pm_nod
     } else if (PM_NODE_TYPE_P(x, PM_KEYWORD_HASH_NODE)) {
       const pm_node_list_t *e = &((const pm_keyword_hash_node_t *)x)->elements;
       for (size_t j = 0; j < e->size; j++) {
-        if (n > 60) return -1;
+        if (n > 60 || hashed) return -1;
         if (PM_NODE_TYPE_P(e->nodes[j], PM_ASSOC_SPLAT_NODE)) {
           if ((v[n] = ((const pm_assoc_splat_node_t *)e->nodes[j])->value)) kind[n++] = PM_ASSOC_SPLAT_NODE;
           continue;
         }
         const pm_assoc_node_t *p = (const pm_assoc_node_t *)e->nodes[j];
-        if (!PM_NODE_TYPE_P(p->key, PM_SYMBOL_NODE)) { v[n] = p->key; kind[n++] = PM_ARGUMENTS_NODE; }
+        if (!PM_NODE_TYPE_P(p->key, PM_SYMBOL_NODE)) {
+          v[n] = p->key;
+          kind[n++] = PM_ARGUMENTS_NODE;
+          hashed = !bc_literal(p->key);
+        }
         v[n] = fx_assoc_value(p);
         kind[n++] = PM_ARGUMENTS_NODE;
       }
@@ -540,13 +541,37 @@ static int bc_gather_args(FxBc *b, const pm_arguments_node_t *args, const pm_nod
       kind[n++] = PM_ARGUMENTS_NODE;
     }
   }
-  int later = block && !bc_still(block);
-  uint64_t changes = 0;
+  return n;
+}
+
+/* The arguments of the call c whose count is known at run time only, each in a temporary of its own (fx_gather takes them),
+   then the one of `&block`. A splat takes the elements of its Array now, and a `**h` those of its Hash, when something after
+   it can change them (after[i] is 2). When that only reads what to_a or to_hash of the value can change (1), a BC_TOS asks
+   them now, and copies what the ones ahead have. Answers the count of the values. */
+static int bc_gather_args(FxBc *b, const pm_node_t *c, const pm_arguments_node_t *args, const pm_node_t *block) {
+  const pm_node_t *v[64];
+  enum pm_node_type kind[64];
+  uint8_t after[64];
+  const int n = bc_gather_list(args, v, kind), base = b->nt;
+  int later = !block || bc_literal(block) ? 0 : bc_still(b, block) ? 1 : 2;
   for (int i = n - 1; i >= 0; i--) {
-    if (later) changes |= (uint64_t)1 << i;
-    later |= !bc_still(v[i]);
+    const int own = !bc_still(b, v[i]) ? 2 : kind[i] != PM_ARGUMENTS_NODE || !bc_literal(v[i]);
+    after[i] = (uint8_t)later;
+    if (own > later) later = own;
   }
-  for (int i = 0; i < n; i++) bc_gather_value(b, v[i], changes >> i & 1, kind[i]);
+  for (int i = 0; i < n; i++) {
+    const int t = bc_temp(b), m = b->nt, splat = kind[i] == PM_SPLAT_NODE;
+    if (kind[i] != PM_ARGUMENTS_NODE && after[i] == 2) {
+      const int x = bc_temp(b), at = bc_emit(b, splat ? BC_ARRAY : BC_HASH, t, 0, 0, c);
+      if (splat) b->in[at].x = BC_LIST;
+      bc_expr(b, v[i], x);
+      bc_emit_x(b, splat ? BC_SPREAD : BC_HADD, t, x, 1, c);
+    } else {
+      bc_expr(b, v[i], t);
+      if (kind[i] != PM_ARGUMENTS_NODE && after[i]) bc_emit_x(b, BC_TOS, t, i, splat ? BC_LIST : BC_PAIRS, c);
+    }
+    b->nt = m;
+  }
   return b->nt - base;
 }
 
@@ -930,6 +955,11 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
     }
     if (!cc->lean) {
       if (!cc->dyn && (cc->fwd || argc > 32)) return bc_eval(b, n, dst);
+      if (cc->dyn) {
+        const pm_node_t *v[64];
+        enum pm_node_type kind[64];
+        if (bc_gather_list(c->arguments, v, kind) < 0) return bc_eval(b, n, dst);
+      }
       /* a block, keywords or &. : what fx_call_full does after the arguments. &. on nil is nil, with no
          arguments evaluated */
       const int base = bc_temp(b), m = b->nt;
@@ -940,8 +970,7 @@ static int bc_expr(FxBc *b, const pm_node_t *n, int dst) {
       int given = argc;
       if (cc->dyn) {
         const pm_node_t *e = bc_block_value(c->block);
-        given = bc_gather_args(b, c->arguments, e);
-        if (given < 0) { b->bad = 1; given = 0; }   /* (more than 60 arguments) */
+        given = bc_gather_args(b, n, c->arguments, e);
         if (e) bc_expr(b, e, bc_temp(b));
         b->nt = mark;
         const int d = bc_out(b, dst), at = bc_emit(b, BC_CALLV, d, base >> 2, given, n);
@@ -1004,7 +1033,9 @@ static FxCode *fx_bc_make(FxFrame *f, const pm_node_t *n, int kind) {
   int traces = 0;
   pm_visit_node(n, bc_trace_visit, &traces);
   if (traces) return NULL;
+  fx_bc_busy++;
   int r = bc_expr(&b, n, BC_ANY);
+  fx_bc_busy--;
   bc_emit(&b, BC_RET, 0, r, 0, NULL);
   FxCode *k = NULL;
   /* a body that is all tree gains nothing by itself, but compiled code calls the body of a method or a block at once */
@@ -1285,6 +1316,27 @@ static void fx_bc_hash_add(sp_RbVal h, const FxInsn *in, sp_RbVal k, sp_RbVal v)
   else sp_PolyPolyHash_set((sp_PolyPolyHash *)h.v.p, k, v);
 }
 
+/* The value *v of a splat of the call in->n becomes an Array, or that of a `**h` a Hash; nil stays. It is the value number
+   in->b of the call (bc_gather_args): program code runs here, so the splats ahead take their elements first. */
+static sp_RbVal fx_bc_elements(sp_RbVal v, int splat) {
+  SP_GC_SAVE();
+  const sp_RbVal to = splat ? sp_box_poly_array(sp_PolyArray_new()) : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
+  SP_GC_ROOT_RBVAL(to);
+  if (splat) fx_spread((sp_PolyArray *)to.v.p, v);
+  else fx_hash_spread((sp_PolyPolyHash *)to.v.p, v);
+  return to;
+}
+static SP_NOINLINE void fx_bc_spread_now(const FxInsn *in, sp_RbVal *v) {
+  const int splat = in->x == BC_LIST;
+  if (v->tag == SP_TAG_NIL || (splat ? fx_is_array_value(*v) : fx_is_hash(*v))) return;
+  SP_GC_SAVE();
+  const pm_node_t *x[64];
+  enum pm_node_type kind[64];
+  if (in->b) (void)bc_gather_list(((const pm_call_node_t *)in->n)->arguments, x, kind);
+  for (int i = 0; i < in->b; i++)
+    if (kind[i] != PM_ARGUMENTS_NODE && v[i - in->b].tag == SP_TAG_OBJ) v[i - in->b] = fx_bc_elements(v[i - in->b], kind[i] == PM_SPLAT_NODE);
+  *v = fx_bc_elements(*v, splat);
+}
 static inline void fx_bc_to_s(sp_RbVal *v) {
   if (!fx_is_string(*v)) *v = fx_part_text(*v);
 }
@@ -1519,7 +1571,8 @@ L_HADD:
   NEXT();
 L_TOS:
   f->at = in->n;
-  fx_bc_to_s(&R(in->a));
+  if (in->x) fx_bc_spread_now(in, &R(in->a));
+  else fx_bc_to_s(&R(in->a));
   RELOAD();
   NEXT();
 L_STRCAT:

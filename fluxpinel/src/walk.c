@@ -364,17 +364,28 @@ static void fx_tr_of(FxTrace *t, const FxFrame *f) {
 /* The statement or call under evaluation at the depth d; NULL for none, and for a depth below 0. */
 static const pm_node_t *fx_at(const FxFrameStack *s, int d) {
   for (; d >= 0; d--) {
-    if (s->fr[d].f) return s->fr[d].f->at;
+    const FxFrame *f = SP_ATOMIC_LOAD(&s->fr[d].f, __ATOMIC_ACQUIRE);
+    if (f) {
+      const pm_node_t *at = f->at;
+      if (SP_ATOMIC_LOAD(&s->fr[d].f, __ATOMIC_ACQUIRE) == f) return at;   /* (as in fx_tr) */
+    }
     if (s->tr[d].kind != FX_TR_BUILTIN) return s->tr[d].at;   /* (a frame that is gone) */
   }
   return NULL;
 }
 
-/* What a backtrace says of the depth d. */
+/* What a backtrace says of the depth d of s, which can be the stack of another thread: the frame was there while it was
+   read when it still is after that. Else fx_frames_drop has left the same in the record. */
 static const FxTrace *fx_tr(const FxFrameStack *s, int d) {
   FxTrace *t = &s->tr[d];
-  if (s->fr[d].f) fx_tr_of(t, s->fr[d].f);
-  else if (t->kind == FX_TR_BUILTIN) t->at = fx_at(s, d - 1);
+  const FxFrame *f = SP_ATOMIC_LOAD(&s->fr[d].f, __ATOMIC_ACQUIRE);
+  if (f) {
+    FxTrace x;
+    fx_tr_of(&x, f);
+    if (SP_ATOMIC_LOAD(&s->fr[d].f, __ATOMIC_ACQUIRE) == f) *t = x;
+  } else if (t->kind == FX_TR_BUILTIN) {
+    t->at = fx_at(s, d - 1);
+  }
   return t;
 }
 
@@ -397,10 +408,10 @@ static void fx_frames_drop(int nroots, const void *sp) {
     if (s->fr[d].f) {
       fx_tr_of(t, s->fr[d].f);
       SP_ATOMIC_STORE(&s->fr[d].f, NULL, __ATOMIC_RELEASE);
-      s->fr[d].serial = 0;
     } else if (t->kind == FX_TR_BUILTIN) {
       t->at = at;
     }
+    s->fr[d].serial = 0;
     at = t->at;
   }
 }
@@ -1839,7 +1850,7 @@ static void fx_native_block_bind(sp_Proc *p, sp_RbVal self, int lambda) {
   else sp_ie_bind(p, self);
 }
 
-static sp_RbVal fx_yield_left(const FxBlock *b, const FxFrame *bf, int live, sp_RbVal v);
+static sp_RbVal fx_yield_left(const FxBlock *b, const FxFrame *bf, sp_RbVal v);
 
 /* The frame bf of a call of the block b, whose home is h. */
 static SP_INLINE void fx_block_frame(FxFrame *bf, const FxBlock *b, FxFrame *h, const FxAs *as) {
@@ -1859,6 +1870,24 @@ static SP_INLINE void fx_block_frame(FxFrame *bf, const FxBlock *b, FxFrame *h, 
 }
 
 static int fx_call_special(const char *name);
+
+/* END { }: its statements are in the scope h of the statement itself, whose variables are on the heap. They have a frame
+   all the same, since the one of the scope can be over, or can wait in another fiber. */
+static sp_RbVal fx_end_run(FxFrame *h, const pm_node_t *n, const pm_node_t *body) {
+  SP_GC_SAVE();
+  FxFrame f __attribute__((cleanup(fx_frame_exit))) = *h;
+  f.env_is = FX_ENV_IS;
+  f.env = (FxEnv *)h;
+  f.heap = 0;
+  f.at = NULL;
+  f.call = 0;
+  f.bt_node = n;
+  f.bt_levels = h->bt_levels < 254 ? h->bt_levels + 2 : 255;   /* (as at_exit { }) */
+  f.roots = sp_gc_nroots;
+  fx_frame_enter(&f);
+  _sp_gc_root_push((void **)&f.env);
+  return fx_eval(&f, body);
+}
 
 /* Calls a block with the arguments. A next ends the block call; a break
    ends the call that passed the block; a return ends the method that
@@ -1887,9 +1916,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   const pm_node_t *params, *body;
   fx_block_parts(b->node, &locals, &params, &body);
   fx_poll();
-  /* END { }: its statements are in the scope of the statement itself, with
-     no scope of their own */
-  if (PM_NODE_TYPE_P(b->node, PM_POST_EXECUTION_NODE)) return body ? fx_eval(h, body) : sp_box_nil();
+  if (PM_NODE_TYPE_P(b->node, PM_POST_EXECUTION_NODE)) return body ? fx_end_run(fx_frame_heap(h), b->node, body) : sp_box_nil();
   int nt;
   const struct FxCode *k = fx_bc_ready(body, locals, &nt);
   FX_FRAME_T(bf, locals, self ? *self : h->self, h->cref, nt);
@@ -1906,21 +1933,24 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
     }
   }
-  return L.ctl == FX_CTL_NONE ? v : fx_yield_left(b, &bf, live, v);
+  return L.ctl == FX_CTL_NONE ? v : fx_yield_left(b, &bf, v);
 }
+
+/* Whether a break of the block b can leave the call that b was given to: that call is in the home scope, and it runs. A
+   block that a Proc keeps can run after its call has returned, and the scope can be over since the body of the block started,
+   when that went on in another fiber or thread. */
+static int fx_break_open(const FxBlock *b) { return b->site && fx_frame_live(b) && b->fs->fr[b->depth].f->call == b->call; }
 
 /* The value of a call of the block b that ran in the frame bf, after a
    next, a break, a return or a jump further out (L.ctl). */
-static SP_NOINLINE sp_RbVal fx_yield_left(const FxBlock *b, const FxFrame *bf, int live, sp_RbVal v) {
+static SP_NOINLINE sp_RbVal fx_yield_left(const FxBlock *b, const FxFrame *bf, sp_RbVal v) {
   switch (L.ctl) {
   case FX_CTL_NEXT:
     L.ctl = FX_CTL_NONE;
     return L.ctl_val;
   case FX_CTL_BREAK:
     if (b->lambda) { L.ctl = FX_CTL_NONE; return L.ctl_val; }
-    /* the call that a break leaves is in the home scope, and it runs:
-       a block that a Proc keeps can run after its call has returned */
-    if (!b->site || !live || b->fs->fr[b->depth].f->call != b->call) {
+    if (!fx_break_open(b)) {
       L.ctl = FX_CTL_NONE;
       sp_raise_cls("LocalJumpError", "break from proc-closure");
     }
@@ -2024,7 +2054,7 @@ static sp_RbVal fx_yield_plain(const FxBlock *b, const FxSide *s, int argc, cons
     if (SP_LIKELY(L.ctl != FX_CTL_REDO)) break;
     L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
   }
-  return SP_LIKELY(L.ctl == FX_CTL_NONE) ? v : fx_yield_left(b, &bf, live, v);
+  return SP_LIKELY(L.ctl == FX_CTL_NONE) ? v : fx_yield_left(b, &bf, v);
 }
 
 /* $~ in a block is the registers of the scope it was written in: a block
@@ -2216,7 +2246,7 @@ static sp_RbVal fx_loop_yield(FxLoop *u, const FxBlock *b, int argc, sp_RbVal *a
       L.ctl = FX_CTL_NONE;
       v = fx_run_body(bf, u->body, 1);
     }
-    if (SP_UNLIKELY(L.ctl != FX_CTL_NONE)) v = fx_yield_left(b, bf, live, v);
+    if (SP_UNLIKELY(L.ctl != FX_CTL_NONE)) v = fx_yield_left(b, bf, v);
   }
   if (SP_UNLIKELY(lex)) sp_re_frame_pop(&lf);
   fx_frame_exit(bf);
@@ -3959,10 +3989,13 @@ static sp_RbVal fx_catch(int argc, sp_RbVal *argv, const FxBlock *blk);
 
 /* The hook of at_exit: the runtime keeps a Proc of its own in its table of
    hooks (sp_at_exit_push), whose fn yields to the block of the Proc of
-   Fluxpinel (cap). A jump out of the hook ends there. */
+   Fluxpinel (cap). A jump out of the hook ends there. A hook that raises
+   leaves its frames, which are gone for the next one (fx_frames_drop). */
 static sp_int fx_at_exit_fn(void *cap, sp_int argc, sp_int *args) {
   (void)argc;
   (void)args;
+  FxFrameStack *s = fx_fs();
+  while (s->depth && !s->fr[s->depth - 1].serial) s->depth--;
   fx_yield(&((FxProc *)cap)->b, 0, NULL);
   L.ctl = FX_CTL_NONE;
   return 0;
@@ -5800,14 +5833,12 @@ static sp_RbVal fx_jump_with(FxFrame *f, FxCtl kind, sp_RbVal v) {
     FxFrame *t = f;
     while (t->parent && !t->lambda) t = t->parent;
     /* a heap frame returns from its frame on the C stack, which a Proc can
-       outlive (CRuby: LocalJumpError) */
-    if (t->heap) {
-      if (!fx_env_live(t)) {
-        L.ctl = FX_CTL_NONE;
-        sp_raise_cls("LocalJumpError", "unexpected return");
-      }
-      t = t->stack;
+       outlive (CRuby: LocalJumpError). END { } has nothing to return from. */
+    if (t->heap ? !fx_env_live(t) : !t->lambda && t->bt_node && PM_NODE_TYPE_P(t->bt_node, PM_POST_EXECUTION_NODE)) {
+      L.ctl = FX_CTL_NONE;
+      sp_raise_cls("LocalJumpError", "unexpected return");
     }
+    if (t->heap) t = t->stack;
     L.ctl_target = t;
   }
   return sp_box_nil();
