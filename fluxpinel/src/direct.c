@@ -69,7 +69,7 @@ static const FxClass *fx_d_comparable(void) {
 
 static int fx_d_enter(const FxDirectCall *c) {
   const char *name = c->d->name;
-  if (fx_is_fx_object(c->r)) return fx_bt_builtin_enter("Object", name, 0);
+  if (fx_is_fx_object(c->r)) return fx_bt_builtin_enter(fx_bt_object_cls(c->r), name, 0);
   if (c->r.tag == SP_TAG_CLASS) {
     /* CRuby's name for a method of a class of the program has the class that defines it, and not Module */
     const FxClass *k = fx_class_value(c->r);

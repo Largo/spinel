@@ -1016,7 +1016,7 @@ static struct {
   int ready;
   sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
     length, bang, nilp, emptyp, first, last, keyp, pushw,
-    newm, isap, kindp, equalp, has_keyp, includep, memberp, del, bytesize, getbyte, setbyte, startp, endp, cmp,
+    newm, isap, kindp, equalp, has_keyp, includep, memberp, del, dflt, merge, bytesize, getbyte, setbyte, startp, endp, cmp,
     succ, pred, pos, pow, each, each_wi, map, select, reject, times, evenp, oddp, zerop, to_i, to_f, to_s, neg, pop, shift,
     klass, itself, instof, respondp, send, usend, psend, current, tvget, fetch, matchp, call, yield, blockp, iexec, ieval, bindcall,
     missing;
@@ -1025,6 +1025,7 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv);
 static sp_RbVal fx_send_b(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
 static sp_RbVal fx_send_members(sp_RbVal a, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
+static FxClass *fx_builtin(const char *name);
 static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             int check, const sp_RbVal *caller);
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -1310,6 +1311,8 @@ static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
 
 /* struct.c */
 static const FxClass *fx_record_of(const FxClass *k);
+static const FxClass *fx_record_class(sp_RbVal r);
+static int fx_record_kind(const FxClass *rk);
 static void fx_check_super(const FxClass *super);
 static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv);
 static const char *fx_record_inspect(sp_RbVal self);
@@ -1355,6 +1358,9 @@ static sp_RbVal fx_with_index_step(void *ctx, int argc, sp_RbVal *argv);
 static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out);
 static void fx_sched_end(void);
 static void fx_thread_set_waiter(sp_RbVal thr, sp_int pid);
+#ifdef FX_FAST_VERIFY
+static const char *fx_fast_verifying;   /* the name of the call that the chain answers right now (kept.c) */
+#endif
 static int fx_is_waiter_thread(sp_RbVal r);
 static sp_RbVal fx_thread_spawn(const FxBlock *blk);
 static sp_RbVal fx_fork(const FxBlock *blk);   /* process.c: Kernel#fork and Process.fork */
@@ -1848,6 +1854,11 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
                              sp_RbVal *out);
 
 /* hash.c */
+static inline sp_RbVal fx_hash_at(sp_PolyPolyHash *h, sp_RbVal k);
+static int fx_v_changed(sp_RbVal v, sp_sym s);   /* kept.c */
+static inline int fx_hash_try(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal *out);
+static inline int fx_hash_has(sp_PolyPolyHash *h, sp_RbVal k);
+static inline int fx_hash_plain_key(sp_RbVal k);
 static sp_RbVal fx_hash_box(sp_PolyPolyHash *h);
 static sp_PolyPolyHash *fx_hash_dup(sp_PolyPolyHash *h);
 static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **locals, const pm_node_t **params,
@@ -1862,4 +1873,16 @@ static int fx_r2k_used;
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name);
 
 static int fx_proc_arity(const FxBlock *b);
+
+/* What a name in the text of a function stands for is looked up once: the Symbol, the builtin class (one that is
+   there stays), and the text of the Symbol for a call by name (fx_name_sym knows that address). */
+#if defined(__GNUC__) || defined(__clang__)
+#define FX_ONCE(s, type, none, get) __builtin_choose_expr(__builtin_constant_p(s), ({ \
+  static type y_ = none; if (SP_UNLIKELY(y_ == none)) y_ = get; y_; }), get)
+#define sp_sym_intern(s) FX_ONCE(s, sp_sym, -1, (sp_sym_intern)(s))
+#define fx_builtin(s) FX_ONCE(s, FxClass *, NULL, (fx_builtin)(s))
+#define FX_NAME(s) __builtin_choose_expr(__builtin_constant_p(s), FX_ONCE(s, const char *, NULL, sp_sym_to_s((sp_sym_intern)(s))), s)
+#define fx_send(v, name, ...) (fx_send)(v, FX_NAME(name), __VA_ARGS__)
+#define fx_send_b(v, name, ...) (fx_send_b)(v, FX_NAME(name), __VA_ARGS__)
+#endif
 #endif

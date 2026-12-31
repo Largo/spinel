@@ -110,6 +110,16 @@ entry names a function of `src/kept.c` (`fx_kept_rows` lists them), or
 the stage of the chain that answers, or the whole chain. A change of
 something that an entry depends on must call `fx_class_changed`.
 
+A function of `src/kept.c` without `FX_KF_ENTRY` runs with no frame of its own
+in the backtrace, so it may neither raise nor run code of the program. When
+it would have to, it answers `FX_V_STAGE` before it has changed anything, and
+the chain answers the call from the start. A key of a Hash whose `hash` the
+program has written is such a case (`fx_hash_plain_key`).
+
+A name in the text of a C function (`sp_sym_intern("to_s")`,
+`fx_builtin("Hash")`, `fx_send(v, "each", ...)`) is looked up once: these are
+macros that keep the answer (`FX_ONCE`, `src/fluxpinel.h`).
+
 Each answer must be the one of the chain. A build with `-DFX_FAST_VERIFY`
 checks that: for each call that a function of `src/kept.c` answers, it
 asks the chain too and ends the process with status 97 when the two
@@ -245,6 +255,13 @@ What the code counts on, and who tells it of a change:
   after its run.
 - The ways from C into the code (`fx_jit_invoke`) keep the method that was
   found with `fx_jit_epoch`, the count of all changes.
+- A builtin method. The code of its call keeps the entry of `fx_kept_call`
+  that answers. A row whose answer is a field of the receiver or a comparison
+  (`empty?`, `size`, `first`, `getbyte`, `equal?`) is written into the code
+  (`j_row`), as are the read of a Hash and `respond_to?` with a Symbol. That
+  counts on the program having no method of the name for the class, which is
+  a `JSite` too (`j_free_of`). When the code has looked at the kinds of the
+  arguments itself, no other row may take the place of its row (`b.fixed`).
 - The operators of numbers, Symbols and Arrays, a TracePoint, and a
   refinement: `fx_jit_look` makes a new state (`L.ops`), and the frames that
   run go on in the bytecode at their next look (`j_state`).
@@ -256,6 +273,10 @@ What the code counts on, and who tells it of a change:
 
 The values are in the slots of the frame, which are roots of the
 collector, whenever C code runs.
+
+A `begin` with a `rescue` in compiled code runs its statements by their
+machine code under one handler (`jh_rescue`). Only a raise comes back to the
+walker, which looks for the clause.
 
 The start of a method or a block is a routine that all of one shape share
 (`jf_open`): it makes the frame, puts nil into the slots and links them to

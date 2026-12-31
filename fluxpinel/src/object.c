@@ -279,7 +279,6 @@ static int fx_object_method_name(const char *name);
 static int fx_builtin_module_has(const FxClass *k, sp_sym name);
 static int fx_builtin_module_private(const FxClass *k, sp_sym name);
 static FxEntry *fx_entry_up(const FxEntry *e);
-static FxClass *fx_builtin(const char *name);
 
 /* Whether mod is among the ancestors of k, and not only by a bare entry. */
 static int fx_class_includes_mod(const FxClass *k, const FxClass *mod) {
@@ -1066,7 +1065,7 @@ static int fx_builtin_named_module(const char *name) {
 }
 
 /* The FxClass of a builtin class name, made on first use, or NULL. */
-static FxClass *fx_builtin(const char *name) {
+static FxClass *(fx_builtin)(const char *name) {
   /* the class of each value is found here by its name: the last class of
      each hash comes before the walk of all (no class has the name of an
      alias below, so that one never matches here) */
@@ -3964,11 +3963,11 @@ static sp_RbVal fx_strsub_bare_copy(sp_RbVal v, const FxStrSub *from) {
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk) {
   SP_GC_ROOT_RBVAL(v);
   /* the common call: one plain String, which String.new would copy first */
-  static sp_sym init = -1;
-  if (init < 0) init = sp_sym_intern("initialize");
+  static unsigned gen;   /* the one with which String.new and String#initialize were found to be the builtin ones */
   FxClass *str = fx_builtin("String");
   if (argc == 1 && !blk && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_STRBUF && argv[0].v.p &&
-      !fx_bsub_tail(argv[0]) && !fx_find_smethod(str, sp_sym_intern("new")) && !fx_find_method(str, init)) {
+      !fx_bsub_tail(argv[0]) && (gen == fx_lookup_gen || (!fx_find_smethod(str, sp_sym_intern("new")) && !fx_find_method(str, sp_sym_intern("initialize"))))) {
+    gen = fx_lookup_gen;
     fx_strsub_fill(v, argv[0]);
     return;
   }
@@ -4380,7 +4379,7 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
                             sp_poly_class_name(self)));
   }
 #endif
-  if (fx_timesub_of(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
+  if (fx_bsub_tail(self) && sp_poly_frozen(self)) fx_raise_frozen(self);
   if (self.tag == SP_TAG_CLASS) {
     const FxClass *k = fx_class_value(self);
     if (k && k->frozen) fx_raise_frozen(self);
@@ -4490,8 +4489,29 @@ static void fx_ivar_learn(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
    program, which is no native object. */
 #define FX_IC_HIT(self, ic) ((self).tag == SP_TAG_OBJ && (self).cls_id == (ic)->cls_id && (self).cls_id >= FX_CLS_BASE && (self).v.p)
 
-/* (the misses stand apart, so that a hit saves no registers) */
+/* Writes the ivar of a slot when that takes no more than a store. */
+static SP_INLINE int fx_ivar_set_at(FxObject *o, uint32_t slot, sp_RbVal v) {
+  sp_RbVal *p = fx_iv_ref(o, slot);
+  if (SP_UNLIKELY(!p || sp_gc_is_frozen(o))) return 0;
+  /* a new ivar after the others needs no more than its slot (fx_iv_put) */
+  const int more = fx_ivar_gone(*p);
+  if (more && (slot < o->len || (o->more && fx_iv_more(o)->nord))) return 0;
+  sp_gc_wb(o);
+  if (more) o->len = slot + 1;
+  *p = v;
+  return 1;
+}
+
+/* (the misses stand apart, so that a hit saves no registers. An instance of a subclass of Array, Hash or String comes to
+   them each time: its ivars are in an object after it, which ic is for then: fx_ivar_holder.) */
 static SP_NOINLINE sp_RbVal fx_ivar_get_missed(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
+  const FxSubTail *t = fx_bsub_tail(self);
+  if (t) {
+    if (t->ivars.tag == SP_TAG_NIL) return sp_box_nil();
+    if (!FX_IC_HIT(t->ivars, ic)) fx_ivar_learn(t->ivars, name, ic);
+    const sp_RbVal *p = FX_IC_HIT(t->ivars, ic) ? fx_iv_ref((const FxObject *)t->ivars.v.p, (uint32_t)ic->slot) : NULL;
+    return p && !fx_ivar_gone(*p) ? *p : sp_box_nil();
+  }
   sp_RbVal v = fx_ivar_get(self, name);
   fx_ivar_learn(self, name, ic);
   return v;
@@ -4512,26 +4532,19 @@ static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
 
 static SP_NOINLINE void fx_ivar_set_missed(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
   SP_GC_ROOT_RBVAL(self);
+  const FxSubTail *t = fx_bsub_tail(self);
+  if (t && !sp_poly_frozen(self)) {
+    SP_GC_ROOT_RBVAL(v);
+    self = fx_ivar_holder(self);
+    if (!FX_IC_HIT(self, ic)) fx_ivar_learn(self, name, ic);
+    if (FX_IC_HIT(self, ic) && fx_ivar_set_at((FxObject *)self.v.p, (uint32_t)ic->slot, v)) return;
+  }
   fx_ivar_set(self, name, v);
   fx_ivar_learn(self, name, ic);
 }
 
 static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
-  if (FX_IC_HIT(self, ic)) {
-    FxObject *o = (FxObject *)self.v.p;
-    const uint32_t slot = (uint32_t)ic->slot;
-    sp_RbVal *p = fx_iv_ref(o, slot);
-    if (SP_LIKELY(p && !sp_gc_is_frozen(o))) {
-      /* a new ivar after the others needs no more than its slot (fx_iv_put) */
-      const int more = fx_ivar_gone(*p);
-      if (!more || (slot >= o->len && (!o->more || !fx_iv_more(o)->nord))) {
-        sp_gc_wb(o);
-        if (more) o->len = slot + 1;
-        *p = v;
-        return;
-      }
-    }
-  }
+  if (FX_IC_HIT(self, ic) && fx_ivar_set_at((FxObject *)self.v.p, (uint32_t)ic->slot, v)) return;
   fx_ivar_set_missed(self, name, v, ic);
 }
 

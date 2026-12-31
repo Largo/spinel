@@ -24,6 +24,53 @@ static sp_RbVal fx_hash_box(sp_PolyPolyHash *h) {
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+/* The place of the key k in h, as the lookups of the runtime find it: a number below 0 for a key that h has not, and
+   SP_PPH_ASK for one that the runtime has to compare (its hash or eql? can run code of the program). A String of the class
+   itself is its bytes, whatever the program defines. */
+static SP_NOINLINE sp_int fx_hash_str_slot(const sp_PolyPolyHash *h, const sp_String *k) {
+  const uint32_t hs = sp_pph_hash32((sp_int)sp_str_hash(k->data));
+  sp_int at = sp_pph_start(h, hs);
+  for (sp_int p; (p = sp_pph_next(h, hs, &at)) >= 0;) {
+    if (h->keys[p].tag != SP_TAG_OBJ || h->keys[p].cls_id != SP_BUILTIN_STRBUF) continue;
+    const sp_String *s = (const sp_String *)h->keys[p].v.p;
+    if (s == k) return p;
+    if (s && s->len == k->len && !memcmp(s->data, k->data, (size_t)k->len) &&
+        (s->binary == k->binary || !sp_str_cmp_bytes(s->data, k->data))) return p;
+  }
+  return -1;
+}
+static inline sp_int fx_hash_slot(const sp_PolyPolyHash *h, sp_RbVal k) {
+  if (!h->len) return h->ident || k.tag != SP_TAG_OBJ || (k.cls_id == SP_BUILTIN_STRBUF && !fx_bsub_tail(k)) ? -1 : SP_PPH_ASK;
+  if (h->ident) return SP_PPH_ASK;
+  if (k.tag == SP_TAG_SYM || k.tag == SP_TAG_INT) return sp_pph_probe_imm(h, k);
+  if (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF && k.v.p && !fx_bsub_tail(k)) return fx_hash_str_slot(h, (const sp_String *)k.v.p);
+  return SP_PPH_ASK;
+}
+/* h[k] of a Hash with the [] of the class. */
+static inline sp_RbVal fx_hash_at(sp_PolyPolyHash *h, sp_RbVal k) {
+  const sp_int i = fx_hash_slot(h, k);
+  if (SP_LIKELY(i >= 0)) return h->vals[i];
+  if (SP_UNLIKELY(i == SP_PPH_ASK)) return sp_PolyPolyHash_get(h, k);
+  return h->dproc ? sp_PolyPolyHash_miss(h, k) : h->default_v;
+}
+static inline int fx_hash_try(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal *out) {
+  const sp_int i = fx_hash_slot(h, k);
+  if (SP_UNLIKELY(i == SP_PPH_ASK)) return sp_PolyPolyHash_try_get(h, k, out);
+  if (i < 0) return 0;
+  *out = h->vals[i];
+  return 1;
+}
+static inline int fx_hash_has(sp_PolyPolyHash *h, sp_RbVal k) {
+  const sp_int i = fx_hash_slot(h, k);
+  return i == SP_PPH_ASK ? sp_PolyPolyHash_has_key(h, k) : i >= 0;
+}
+/* Whether k is found with no hash and no eql? of the program. Another key is looked for in the frame of the method that was
+   called, which a backtrace of its hash names. */
+static inline int fx_hash_plain_key(sp_RbVal k) {
+  return (k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF && k.v.p && !fx_bsub_tail(k)) || k.tag == SP_TAG_SYM || k.tag == SP_TAG_INT ||
+         k.tag == SP_TAG_NIL || k.tag == SP_TAG_BOOL || k.tag == SP_TAG_FLT;
+}
+
 /* Whether the place s of h still has the very key k, stored under the hash
    hs. (A key that the program changed can be in two entries.) */
 static int fx_hash_in_slot(const sp_PolyPolyHash *h, sp_int s, sp_RbVal k, sp_int hs) {
@@ -428,7 +475,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if ((argc == 1 || argc == 2) && FX_IS("fetch")) {
-    if (sp_PolyPolyHash_try_get(h, argv[0], out)) return 1;
+    if (fx_hash_try(h, argv[0], out)) return 1;
     if (blk) { *out = fx_y1(blk, argv[0]); return 1; }
     if (argc == 2) { *out = argv[1]; return 1; }
     fx_key_missing(r, argv[0]);
@@ -709,8 +756,8 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     SP_GC_ROOT(o);
     if (name[0] == 's') o->ident = h->ident;
     for (int i = 0; i < argc; i++) {
-      if (name[0] == 'e') sp_PolyPolyHash_delete(o, argv[i]);
-      else if (sp_PolyPolyHash_has_key(h, argv[i])) sp_PolyPolyHash_set(o, argv[i], sp_PolyPolyHash_get(h, argv[i]));
+      if (name[0] == 'e' && fx_hash_slot(o, argv[i]) != -1) sp_PolyPolyHash_delete(o, argv[i]);
+      else if (name[0] == 's' && sp_PolyPolyHash_has_key(h, argv[i])) sp_PolyPolyHash_set(o, argv[i], sp_PolyPolyHash_get(h, argv[i]));
     }
     sp_gc_wb(o);
     o->dproc = NULL;

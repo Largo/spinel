@@ -2364,7 +2364,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
      outside fx_hash_own_enum */
   const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
   if (rk && rk->cls_id < FX_CLS_BASE) return 0;
-  int hash_each = !bound && fx_is_hash(r) && !fx_hash_own_enum(name) && fx_find_hook(r, "each") != NULL;
+  int hash_each = !bound && fx_is_hash(r) && fx_find_method(fx_lookup_class(r), sp_sym_intern("each")) && !fx_hash_own_enum(name);
   /* A slice Enumerator runs its predicate in the caller context through
      fx_slice_each so a non-local return returns from the enclosing method,
      while external iteration (next, peek, rewind) runs on its generator fiber.

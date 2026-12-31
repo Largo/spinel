@@ -163,6 +163,14 @@ static void m_ldx(int r, int b, int i) {
   if ((b & 7) == RBP) { m_1(0x44 | (r & 7) << 3); m_1(0xc0 | (i & 7) << 3 | (b & 7)); m_1(0); }
   else { m_1(4 | (r & 7) << 3); m_1(0xc0 | (i & 7) << 3 | (b & 7)); }
 }
+/* r = b[i], of one byte */
+static void m_ldbx(int r, int b, int i) {
+  m_1(0x40 | (r >> 3 & 1) << 2 | (i >> 3 & 1) << 1 | (b >> 3 & 1));
+  m_1(0x0f);
+  m_1(0xb6);
+  if ((b & 7) == RBP) { m_1(0x44 | (r & 7) << 3); m_1((i & 7) << 3 | (b & 7)); m_1(0); }
+  else { m_1(4 | (r & 7) << 3); m_1((i & 7) << 3 | (b & 7)); }
+}
 static void m_neg(int d) { m_rr(0, 1, 0xf7, 3, d); }
 static void m_shli(int d, int n) { m_rr(0, 1, 0xc1, 4, d); m_1(n); }
 static void m_muli(int d, int s, int32_t v) {

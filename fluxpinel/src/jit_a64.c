@@ -264,6 +264,7 @@ static void m_cmpa32i(const void *a, int32_t v) { a_mema(A_LDW, A_T, a); a_cmpi(
 static void m_cmpai(const void *a, int32_t v) { a_mema(A_LD, A_T, a); a_cmpi(1, A_ZR, A_T, v); }
 static void m_cmpm32(int r, int b, int32_t d) { a_memr(A_LDW, A_T, b, d); a_rrr(0x6b000000u, A_ZR, m_x[r], A_T); }
 static void m_cmpa(int r, const void *a) { a_mema(A_LD, A_T, a); a_rrr(0xeb000000u, A_ZR, m_x[r], A_T); }
+static void m_cmpa32(int r, const void *a) { a_mema(A_LDW, A_T, a); a_rrr(0x6b000000u, A_ZR, m_x[r], A_T); }
 static void m_test(int a, int b) { a_rrr(0xea000000u, A_ZR, m_x[a], m_x[b]); }
 static void m_test32(int a, int b) { a_rrr(0x6a000000u, A_ZR, m_x[a], m_x[b]); }
 /* the word of 32 bits less 1, and the flags of it */
@@ -289,6 +290,8 @@ static void m_mul(int d, int s) {
 static void m_stx(int b, int i, int r) { a_rrr(0xf8207800u, m_x[r], m_x[b], m_x[i]); }
 /* r = b[i], of 8 bytes */
 static void m_ldx(int r, int b, int i) { a_rrr(0xf8607800u, m_x[r], m_x[b], m_x[i]); }
+/* r = b[i], of one byte */
+static void m_ldbx(int r, int b, int i) { a_rrr(0x38606800u, m_x[r], m_x[b], m_x[i]); }
 static void m_neg(int d) { a_rrr(0xeb000000u, m_x[d], A_ZR, m_x[d]); }
 static void a_shli(int d, int s, int n) { a_e(0xd3400000u | (uint32_t)((64 - n) & 63) << 16 | (uint32_t)(63 - n) << 10 | (uint32_t)s << 5 | (uint32_t)d); }
 static void m_shli(int d, int n) { a_shli(m_x[d], m_x[d], n); }
