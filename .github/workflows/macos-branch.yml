@@ -1,0 +1,62 @@
+name: macOS branch
+on:
+  push:
+    branches: ['claude/project-thread-2raagv']
+concurrency:
+  group: macos-branch
+  cancel-in-progress: true
+jobs:
+  mac:
+    name: ${{ matrix.part }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [legs, 1/4, 2/4, 3/4, 4/4]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+      - run: brew install coreutils
+      - run: echo "/opt/homebrew/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+      - run: make deps
+      - run: make -j"$(getconf _NPROCESSORS_ONLN)" all CC=clang
+      - name: extension tests, every one
+        if: matrix.part == 'legs'
+        run: |
+          cat > /tmp/keep.rb <<'R'
+          s = File.read('test/cext/compiler-test.rb').sub(/^cruby_oracle\(/) { <<~W + 'cruby_oracle(' }
+            alias one_oracle cruby_oracle
+            $bad = []
+            def cruby_oracle(*a, **k, &b)
+              one_oracle(*a, **k, &b)
+            rescue RuntimeError => e
+              $bad << a[0]
+              puts "FAILED #{a[0]}", (e.message =~ /\Aexpected|differs/ ? begin
+                x, y = e.message.split("\nactual:\n", 2).map { |t| t.lines }
+                y ? ["- expected only"] + (x - y) + ["+ actual only"] + (y - x) : x
+              end : e.message[0, 6000])
+            end
+          W
+          eval(s, TOPLEVEL_BINDING, File.expand_path('test/cext/compiler-test.rb'), 1)
+          abort "failed: #{$bad}" unless $bad.empty?
+          R
+          sed -i.bak "s/require_relative '..\/..\/tools\/cext-record'/require File.expand_path('tools\/cext-record')/" test/cext/compiler-test.rb; rm -f test/cext/compiler-test.rb.bak
+          CC=clang ruby /tmp/keep.rb; a=$?
+          git checkout test/cext/compiler-test.rb
+          exit $a
+      - name: other extension tests
+        if: always() && matrix.part == 'legs'
+        run: |
+          r=0
+          for t in send-test api-test threads-test; do echo "== $t"; CC=clang ruby test/cext/$t.rb || r=1; done
+          make -k cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test concat-repr-test CC=clang || r=1
+          exit $r
+      - name: the other legs of make test
+        if: always() && matrix.part == 'legs'
+        run: make -k -j"$(getconf _NPROCESSORS_ONLN)" test-run TEST_SHARD=1/64 OPT=-O0 CC=clang
+      - name: corpus
+        if: matrix.part != 'legs'
+        run: make -k -j"$(getconf _NPROCESSORS_ONLN)" test-corpus TEST_SHARD=${{ matrix.part }} OPT=-O0 CC=clang
