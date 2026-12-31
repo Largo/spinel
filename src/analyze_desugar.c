@@ -58559,7 +58559,7 @@ int desugar_reopened_spaceship(Compiler *c) {
                "  raise(ArgumentError, \"cannot clamp with an exclusive range\") if a.exclude_end? && !a.end.nil?\n"
                "  a, b = a.begin, a.end\n end\n"
                " raise(ArgumentError, \"min argument must be less than or equal to max argument\") if !a.nil? && !b.nil? && (a <=> b || 1) > 0\n"
-               " return a if !a.nil? && (self <=> a || (%s)) < 0\n"
+               " unless a.nil?\n  c = (self <=> a || (%s))\n  return c < 0 ? a : self if c <= 0\n end\n"
                " !b.nil? && (self <=> b || (%s)) > 0 ? b : self\nend" },
   };
   NodeTable *nt = (NodeTable *)c->nt;
