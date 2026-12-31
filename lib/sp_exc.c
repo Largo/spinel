@@ -3430,8 +3430,10 @@ int sp_exc_rescue_left(const char **msg, const char **cls, void **obj) {
   return 1;
 }
 void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();
+  /* (a raise tells sp_frames_drop_hook the count of roots of the frame that it lands in) */
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;
 #ifdef SP_CEXT
-  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
 #endif
   memcpy(sp_exc_stack[sp_exc_top], b, sizeof(jmp_buf)); sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; }
 void sp_exc_disarm(void)       { if (sp_exc_top > 0) sp_exc_top--; }
