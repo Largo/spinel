@@ -93,8 +93,8 @@ static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int d = top - 1 - skip; d >= 0 && (len < 0 || a->len < len); d--) {
-    if (fx_bt_unstarted(&s->tr[d])) continue;
-    const FxBtFrame t = fx_bt_frame(&s->tr[d]);
+    if (fx_bt_unstarted(fx_tr(s, d))) continue;
+    const FxBtFrame t = fx_bt_frame(fx_tr(s, d));
     sp_PolyArray_push(a, fx_location_at(&t));
   }
   return sp_box_poly_array(a);
@@ -112,7 +112,7 @@ static sp_RbVal fx_bt_frames(const FxFrameStack *s, int top) {
   f->cls_id = fx_location_cls->inst_id;
   f->depth = 0;
   for (int d = 0; d < top; d++)
-    if (!fx_bt_unstarted(&s->tr[d])) f->tr[f->depth++] = fx_bt_frame(&s->tr[d]);
+    if (!fx_bt_unstarted(fx_tr(s, d))) f->tr[f->depth++] = fx_bt_frame(fx_tr(s, d));
   return sp_box_obj(f, (int)f->cls_id);
 }
 
@@ -142,7 +142,7 @@ static int fx_each_caller_location(int argc, sp_RbVal *argv, const FxBlock *blk,
   int top = s->depth;
   /* direct calls push a builtin trace frame for Thread.each_caller_location;
      step past it so start=0 is the calling Ruby frame and start=1 its caller */
-  if (top > 0 && s->tr[top - 1].kind == FX_TR_BUILTIN && s->tr[top - 1].bname &&
+  if (top > 0 && fx_tr(s, top - 1)->kind == FX_TR_BUILTIN && s->tr[top - 1].bname &&
       !strcmp(s->tr[top - 1].bname, "each_caller_location"))
     top--;
   sp_int start = 1, len = -1;
@@ -150,7 +150,7 @@ static int fx_each_caller_location(int argc, sp_RbVal *argv, const FxBlock *blk,
   if (argc == 1 && (fx_is_range(argv[0]) || is_fr)) {
     sp_int total = 0;
     for (int d = top - 1; d >= 0; d--)
-      if (!fx_bt_unstarted(&s->tr[d])) total++;
+      if (!fx_bt_unstarted(fx_tr(s, d))) total++;
     sp_Range rg = is_fr ? sp_frange_ix(*(const sp_FloatRange *)argv[0].v.p)
                         : sp_range_ix(*(const sp_Range *)argv[0].v.p);
     const sp_Range *g = &rg;
@@ -171,11 +171,11 @@ static int fx_each_caller_location(int argc, sp_RbVal *argv, const FxBlock *blk,
   }
   sp_int skipped = 0, yielded = 0;
   for (int d = top - 1; d >= 0 && (len < 0 || yielded < len); d--) {
-    if (fx_bt_unstarted(&s->tr[d])) continue;
+    if (fx_bt_unstarted(fx_tr(s, d))) continue;
     if (skipped < start) { skipped++; continue; }
     if (!blk) sp_raise_cls("LocalJumpError", "no block given");
     /* re-index s->tr[d] before yielding: the block may grow s->tr */
-    const FxBtFrame t = fx_bt_frame(&s->tr[d]);
+    const FxBtFrame t = fx_bt_frame(fx_tr(s, d));
     sp_RbVal loc = fx_location_at(&t);
     SP_GC_ROOT_RBVAL(loc);
     fx_yield(blk, 1, &loc);

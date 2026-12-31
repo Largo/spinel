@@ -12653,6 +12653,7 @@ extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
 extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
+extern SP_TLS int *sp_brk_rootmark;              /* GC-root watermark at scope entry */
 #endif
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark *sp_brk_cextmark; /* C-ext arena, block and lock at scope entry (see sp_exc_cextmark) */
@@ -12673,6 +12674,7 @@ static SP_O0_INLINE sp_int sp_brk_push(void) {
   sp_brk_exc_top[sp_brk_top] = sp_exc_top;
   sp_brk_recur_mark[sp_brk_top] = sp_poly_recur_top;
   sp_brk_re_top[sp_brk_top] = sp_re_frame_top;
+  sp_brk_rootmark[sp_brk_top] = sp_gc_nroots;
 #ifdef SP_CEXT
   sp_brk_cextmark[sp_brk_top] = sp_cext_arena_now();
 #endif

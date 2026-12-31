@@ -195,6 +195,7 @@ struct sp_tls_group {
   int *brk_exc_top;
   int *brk_recur_mark;
   void **brk_re_top;
+  int *brk_rootmark;
   struct sp_str_lcache_entry str_lcache[SP_STR_LCACHE_SIZE];
   int exc_rootmark[SP_EXC_STACK_MAX];
   int rescue_mark[SP_EXC_STACK_MAX];
@@ -254,6 +255,7 @@ extern SP_TLS struct sp_tls_group sp_tls_group;   /* sp_gc.c */
 # define sp_brk_exc_top         (sp_tls_group.brk_exc_top)
 # define sp_brk_recur_mark      (sp_tls_group.brk_recur_mark)
 # define sp_brk_re_top          (sp_tls_group.brk_re_top)
+# define sp_brk_rootmark        (sp_tls_group.brk_rootmark)
 # define sp_exc_rootmark        (sp_tls_group.exc_rootmark)
 # define sp_rescue_mark         (sp_tls_group.rescue_mark)
 # define sp_poly_recur_mark     (sp_tls_group.poly_recur_mark)

@@ -97,6 +97,7 @@ typedef struct {
   int exc_top;
   int recur_mark;                    /* walk-path depth (sp_brk_recur_mark) */
   void *re_top;                      /* $~ frame live at entry (sp_brk_re_top) */
+  int root_mark;                     /* GC-root watermark (sp_brk_rootmark) */
 #ifdef SP_CEXT
   sp_cext_arena_mark cext_mark;      /* C-ext arena mark (sp_brk_cextmark) */
 #endif
@@ -208,6 +209,13 @@ static inline void sp_re_unwind_to(void *top) {
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
+/* A host that keeps frames of its own on the C stack (Fluxpinel) hears of each jump over them, while they still are
+   there: those go that it made with nroots entries or more on the root stack, or whose address is below sp. NULL in a
+   compiled program. */
+extern void (*sp_frames_drop_hook)(int nroots, const void *sp);   /* lib/sp_exc.c */
+static inline void sp_frames_drop(int nroots, const void *sp) {
+  if (SP_UNLIKELY(sp_frames_drop_hook != NULL)) sp_frames_drop_hook(nroots, sp);
+}
 /* Called immediately before every longjmp into sp_exc_stack: the landing frame
    is the one on top, and the walk frames pushed since it armed are about to be
    jumped over, so give the path back the depth that frame recorded. */

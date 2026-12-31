@@ -1941,6 +1941,7 @@ SP_NORETURN void sp_exc_abort_trap(void) {
    compiled into every program. Per worker (SP_TLS) in the threaded build. */
 #include "sp_alloc.h"   /* sp_str_empty */
 const int SP_EXC_DEPTHS_SYM(SP_EXC_STACK_MAX, SP_CATCH_STACK_MAX) = 1;
+void (*sp_frames_drop_hook)(int nroots, const void *sp);
 #ifndef SP_TLS_GROUP
 SP_TLS_BIG jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
@@ -2011,6 +2012,7 @@ SP_TLS sp_int *sp_brk_serial;
 SP_TLS int *sp_brk_exc_top;
 SP_TLS int *sp_brk_recur_mark;
 SP_TLS void **sp_brk_re_top;
+SP_TLS int *sp_brk_rootmark;
 SP_TLS volatile int sp_brk_top = 0;
 SP_TLS sp_proc_home *sp_proc_ret_head = NULL;
 #endif
@@ -2087,6 +2089,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     f->val = sp_brk_val[i]; f->serial = sp_brk_serial[i];
     f->exc_top = sp_brk_exc_top[i]; f->recur_mark = sp_brk_recur_mark[i];
     f->re_top = sp_brk_re_top[i];
+    f->root_mark = sp_brk_rootmark[i];
 #ifdef SP_CEXT
     f->cext_mark = sp_brk_cextmark[i];
 #endif
@@ -2160,6 +2163,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     sp_brk_val[i] = f->val; sp_brk_serial[i] = f->serial;
     sp_brk_exc_top[i] = f->exc_top; sp_brk_recur_mark[i] = f->recur_mark;
     sp_brk_re_top[i] = f->re_top;
+    sp_brk_rootmark[i] = f->root_mark;
 #ifdef SP_CEXT
     sp_brk_cextmark[i] = f->cext_mark;
 #endif
@@ -2559,6 +2563,7 @@ static void sp_raise_from_fault(const char *cls, const char *msg) {
   sp_unwind_kind = SP_UNWIND_NONE;
   sp_handler_stacks_unwind();
   sp_poly_recur_unwind();
+  sp_frames_drop(sp_exc_rootmark[sp_exc_top-1], NULL);
 #if defined(__NetBSD__)
   /* NetBSD keeps "on the signal stack" as a flag that only a context
      switch clears, and longjmp is none: the next overflow found the flag
@@ -2854,7 +2859,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      uncaught raise in a multi-file program said only what went wrong, never
      where (#3974). Frames are method-granularity, so there is no `:line:`. */
   if (site_fresh) sp_raise_last_site = site;
-  if (SP_EXC_UNWINDS && sp_exc_top > 0) { sp_exc_msg[sp_exc_top-1] = msg; sp_exc_cls[sp_exc_top-1] = cls; void *raised = sp_pending_exc_obj; sp_exc_obj[sp_exc_top-1] = raised; sp_pending_exc_obj = NULL; sp_pending_cause = sp_exc_raise_cause(cont, pass, raised); sp_inflight_cause = NULL; sp_explicit_cause = NULL; sp_explicit_cause_set = 0; sp_last_exc_cls = cls; sp_handler_stacks_unwind(); sp_poly_recur_unwind(); longjmp(sp_exc_stack[sp_exc_top-1], 1); }
+  if (SP_EXC_UNWINDS && sp_exc_top > 0) { sp_exc_msg[sp_exc_top-1] = msg; sp_exc_cls[sp_exc_top-1] = cls; void *raised = sp_pending_exc_obj; sp_exc_obj[sp_exc_top-1] = raised; sp_pending_exc_obj = NULL; sp_pending_cause = sp_exc_raise_cause(cont, pass, raised); sp_inflight_cause = NULL; sp_explicit_cause = NULL; sp_explicit_cause_set = 0; sp_last_exc_cls = cls; sp_handler_stacks_unwind(); sp_poly_recur_unwind(); sp_frames_drop(sp_exc_rootmark[sp_exc_top-1], NULL); longjmp(sp_exc_stack[sp_exc_top-1], 1); }
   /* Nothing takes it, so it ends the program, and the at_exit hooks read it as `$!` */
   if (sp_at_exit_is_armed() && strcmp(cls, "FiberKillSignal") != 0) {
     sp_pending_cause = sp_exc_raise_cause(cont, pass, sp_pending_exc_obj);   /* the marker's, across the allocation */
@@ -3147,6 +3152,7 @@ void sp_unwind_resume(void) {
   if (sp_exc_top > sp_unwind_exc_top) {
     sp_handler_stacks_unwind();
     sp_poly_recur_unwind();
+    sp_frames_drop(sp_exc_rootmark[sp_exc_top - 1], NULL);
     longjmp(sp_exc_stack[sp_exc_top - 1], 1);
   }
   int kind = sp_unwind_kind;
@@ -3162,6 +3168,7 @@ void sp_unwind_resume(void) {
 #endif
     sp_poly_recur_pop(sp_unwind_home->recur_mark);
     sp_re_unwind_to(sp_unwind_home->re_top);
+    sp_frames_drop(INT_MAX, sp_unwind_home);   /* (the node is in the C frame that takes the jump) */
     longjmp(sp_unwind_home->jb, 1);
   }
   if (kind == SP_UNWIND_BREAK) {
@@ -3171,6 +3178,7 @@ void sp_unwind_resume(void) {
 #endif
     sp_poly_recur_pop(sp_brk_recur_mark[sp_unwind_target]);
     sp_re_unwind_to(sp_brk_re_top[sp_unwind_target]);
+    sp_frames_drop(sp_brk_rootmark[sp_unwind_target], NULL);
     longjmp(sp_brk_stack[sp_unwind_target], 1);
   }
   sp_catch_top = sp_unwind_target + 1; sp_brk_top = sp_catch_brk_top[sp_unwind_target];
@@ -3179,6 +3187,7 @@ void sp_unwind_resume(void) {
 #endif
   sp_poly_recur_pop(sp_catch_recur_mark[sp_unwind_target]);
   if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
+  sp_frames_drop(sp_catch_rootmark[sp_unwind_target], NULL);
   longjmp(sp_catch_stack[sp_unwind_target], 1);
 }
 
@@ -3230,6 +3239,7 @@ SP_NORETURN void sp_throw(const char *tag, int kind, sp_RbVal val) {
 #endif
       sp_poly_recur_pop(sp_catch_recur_mark[i]);
       if (sp_re_frame_top) sp_re_unwind_hook(1, i);
+      sp_frames_drop(sp_catch_rootmark[i], NULL);
       longjmp(sp_catch_stack[i], 1);
     }
     i--;
@@ -3256,8 +3266,9 @@ SP_NOINLINE SP_COLD void sp_brk_stack_init(size_t cap) {
   sp_brk_exc_top = (int *)malloc(sizeof(int) * cap);
   sp_brk_recur_mark = (int *)malloc(sizeof(int) * cap);
   sp_brk_re_top = (void **)malloc(sizeof(void *) * cap);
+  sp_brk_rootmark = (int *)malloc(sizeof(int) * cap);
   if (!sp_brk_stack || !sp_brk_val || !sp_brk_serial || !sp_brk_exc_top ||
-      !sp_brk_recur_mark || !sp_brk_re_top)
+      !sp_brk_recur_mark || !sp_brk_re_top || !sp_brk_rootmark)
     sp_oom_die();
 #ifdef SP_CEXT
   sp_brk_cextmark = (sp_cext_arena_mark *)malloc(sizeof(sp_cext_arena_mark) * cap);
@@ -3280,6 +3291,7 @@ SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
 #endif
     sp_poly_recur_pop(sp_brk_recur_mark[i]);
     sp_re_unwind_to(sp_brk_re_top[i]);
+    sp_frames_drop(sp_brk_rootmark[i], NULL);
     longjmp(sp_brk_stack[i], 1);
   }
   /* no live scope carries the serial: an escaped/foreign proc's break. An
@@ -3302,6 +3314,7 @@ SP_NORETURN void sp_proc_return(sp_int id, sp_RbVal v) {
 #endif
       sp_poly_recur_pop(h->recur_mark);
       sp_re_unwind_to(h->re_top);
+      sp_frames_drop(INT_MAX, h);
       longjmp(h->jb, 1);
     }
   }
@@ -3417,8 +3430,10 @@ int sp_exc_rescue_left(const char **msg, const char **cls, void **obj) {
   return 1;
 }
 void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();
+  /* (a raise tells sp_frames_drop_hook the count of roots of the frame that it lands in) */
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;
 #ifdef SP_CEXT
-  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
 #endif
   memcpy(sp_exc_stack[sp_exc_top], b, sizeof(jmp_buf)); sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; }
 void sp_exc_disarm(void)       { if (sp_exc_top > 0) sp_exc_top--; }

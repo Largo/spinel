@@ -11,7 +11,6 @@ enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, 
 #define M_LOC RBX
 #define M_TMP R12
 #define M_F R13
-#define M_TR R15
 #define M_SP RSP
 /* Free for any operation; M_FAR also holds far addresses and wide numbers. A value of a call is in M_S0 and M_S2. */
 #define M_S0 RAX
@@ -23,7 +22,7 @@ enum { RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, 
 #else
 #define JIT_RBP (1u << RBP)
 #endif
-#define M_GPOOL ((1u << RSI) | (1u << RDI) | (1u << R8) | (1u << R9) | (1u << R10) | (1u << R14) | JIT_RBP)
+#define M_GPOOL ((1u << RSI) | (1u << RDI) | (1u << R8) | (1u << R9) | (1u << R10) | (1u << R14) | (1u << R15) | JIT_RBP)
 #define M_XPOOL 0xfffcu   /* xmm0 and xmm1 are free for any operation */
 static const uint8_t m_arg[6] = { RDI, RSI, RDX, RCX, R8, R9 };
 
@@ -234,6 +233,7 @@ static void m_fcmp(int a, int b) { m_rr(0x66, 0, 0x0f2e, a, b); }
 static void m_i2f(int x, int r) { m_rr(0x66, 0, 0x0fef, x, x); m_rr(0xf2, 1, 0x0f2a, x, r); }
 static void m_g2x(int x, int r) { m_rr(0x66, 1, 0x0f6e, x, r); }
 static void m_x2g(int r, int x) { m_rr(0x66, 1, 0x0f7e, x, r); }
+static void m_zero16(int x) { m_rr(0, 0, 0x0f57, x, x); }
 static void m_ld16(int x, int b, int32_t d) { m_rm(0, 0, 0x0f10, x, b, d); }
 static void m_ld16a(int x, const void *a) { m_ra(0, 0, 0x0f10, x, a, 0); }
 static void m_st16(int b, int32_t d, int x) { m_rm(0, 0, 0x0f11, x, b, d); }

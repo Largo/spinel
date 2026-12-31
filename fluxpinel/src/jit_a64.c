@@ -16,14 +16,13 @@ enum { A_T = 16, A_U = 17, A_L = 25, A_LR = 30, A_ZR = 31, A_SP = 31 };   /* A_L
 #define M_LOC RBX
 #define M_TMP R12
 #define M_F R13
-#define M_TR R15
 #define M_SP RSP
 /* Free for any operation. A value of a call is in M_S0 and M_S2. */
 #define M_S0 RAX
 #define M_S1 RCX
 #define M_S2 RDX
 #define M_FAR R11
-#define M_GPOOL ((1u << RSI) | (1u << RDI) | (1u << R8) | (1u << R9) | (1u << R10) | (1u << R14) | (1u << RBP))
+#define M_GPOOL ((1u << RSI) | (1u << RDI) | (1u << R8) | (1u << R9) | (1u << R10) | (1u << R14) | (1u << R15) | (1u << RBP))
 #define M_XPOOL 0xfffcu   /* the first two are free for any operation */
 static const uint8_t m_arg[6] = { RDI, RSI, RDX, RCX, R8, R9 };
 
@@ -388,6 +387,7 @@ static void m_fcmp(int a, int b) { a_rrr(0x1e602000u, 0, m_v[a], m_v[b]); }
 static void m_i2f(int x, int r) { a_rrr(0x9e620000u, m_v[x], m_x[r], 0); }
 static void m_g2x(int x, int r) { a_rrr(0x9e670000u, m_v[x], m_x[r], 0); }
 static void m_x2g(int r, int x) { a_rrr(0x9e660000u, m_x[r], m_v[x], 0); }
+static void m_zero16(int x) { a_e(0x6f00e400u | (uint32_t)m_v[x]); }
 static void m_ld16(int x, int b, int32_t d) { a_memr(A_LDQ, m_v[x], b, d); }
 static void m_ld16a(int x, const void *a) { a_mema(A_LDQ, m_v[x], a); }
 static void m_st16(int b, int32_t d, int x) { a_memr(A_STQ, m_v[x], b, d); }

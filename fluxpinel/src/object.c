@@ -1976,7 +1976,7 @@ static const char *fx_recv_words(sp_RbVal self) {
 /* The error of a call that missed for the reason why (FX_MISS_*):
    NameError for a bare name, else NoMethodError. */
 static __attribute__((noreturn)) void fx_no_method(sp_RbVal self, const char *name, int why) {
-  if (L.fs) fx_fs()->mm_why = why;
+  if (L.main_fs) fx_fs()->mm_why = why;
   /* the receiver of the NameError or NoMethodError (#receiver), as the
      runtime stages it for its own raise (sp_nomethod_msg) */
   sp_exc_stage_recv(self);
@@ -2721,7 +2721,7 @@ static FxConst *fx_const_own(const FxClass *c, sp_sym name) {
    none at the start of the program, when the builtin constants are made */
 static const uint8_t *fx_const_here(void) {
   const FxFrameStack *s = L.nsources > 0 ? fx_fs() : NULL;
-  const pm_node_t *at = s && s->depth ? s->tr[s->depth - 1].at : NULL;
+  const pm_node_t *at = s ? fx_at(s, s->depth - 1) : NULL;
   return at ? at->location.start : NULL;
 }
 
@@ -5244,6 +5244,7 @@ static int fx_hook_class_is_module(sp_Class c) {
 
 static void fx_hook_mark(void) {
   sp_gc_mark(fx_own_block);
+  fx_re_gone_mark();
   fx_cext_mark();
   fx_time_zones_mark();
   /* (the singleton class of an object is marked with the object, fx_weak_step) */
@@ -5879,7 +5880,7 @@ static void fx_set_scope_vis(FxFrame *f, int vis) {
   FxFrame *vf = fx_vis_frame(f);
   vf->vis = vis;
   if (vf->env) vf->env->frame.vis = vis;
-  else if (vf->heap && vf->depth < vf->fs->depth && vf->fs->serial[vf->depth] == vf->serial) ((FxEnv *)vf)->stack->vis = vis;
+  else if (vf->heap && vf->depth < vf->fs->depth && vf->fs->fr[vf->depth].serial == vf->serial) vf->stack->vis = vis;
 }
 
 static void fx_define_vis(FxClass *k, FxMethod *m, int singleton, int vis) {

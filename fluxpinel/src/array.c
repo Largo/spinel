@@ -177,8 +177,7 @@ static int fx_ary_extreme_lit(const char *name, sp_RbVal r) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_POLY_ARRAY) return 0;
   const FxFrameStack *fs = fx_fs();
   int d = fs->depth - 1;
-  if (d > 0 && fs->tr[d].kind == FX_TR_BUILTIN) d--;
-  const pm_node_t *n = d >= 0 ? fs->tr[d].at : NULL;
+  const pm_node_t *n = d >= 0 ? fx_at(fs, d) : NULL;
   if (!n || !PM_NODE_TYPE_P(n, PM_CALL_NODE)) return 0;
   const pm_call_node_t *c = (const pm_call_node_t *)n;
   if (!c->receiver || c->arguments || c->block || PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_SAFE_NAVIGATION)) return 0;
