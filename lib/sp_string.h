@@ -434,13 +434,15 @@ static inline void sp_String_append_sub_tail(sp_String*s,const char*subj,const c
 /* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
    and 7-bit bit, which its const header holds, are the compiler's constants.
    Only 7-bit bytes into room the payload has are copied here: a body this
-   small is inlined where it is called, with a copy of the constant length. */
+   small is inlined where it is called, with a copy of the constant length
+   (__builtin_memcpy: under _FORTIFY_SOURCE, which Ubuntu's gcc sets, memcpy
+   counts its second check of the room and the body is inlined no longer). */
 void sp_String_append_lit_out(sp_String *s, const char *t);   /* lib/sp_str.c */
 static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t_a7){
   /* (a literal's bytes are never this payload) */
   if(SP_EXPECT(s&&!sp_String_append_apart(s)&&t_a7&&tl&&s->len+(int64_t)tl<s->cap,1)){
     int k7=s->len==0||sp_fd_is_ascii7(s);
-    memcpy(s->data+s->len,t,tl);s->len+=(int64_t)tl;s->data[s->len]=0;sp_fd_publish(s);
+    __builtin_memcpy(s->data+s->len,t,tl);s->len+=(int64_t)tl;s->data[s->len]=0;sp_fd_publish(s);
     if(k7)sp_fd_mark_ascii7(s);
     return;
   }
