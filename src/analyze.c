@@ -10976,7 +10976,9 @@ static void sym_proc_lambda(Compiler *c, int id, const char *name, int name_arg)
   nt_pass_flag_set(nt, id, NT_PF_STP_ARITY);   /* Symbol#to_proc is -2 (#3053) */
   /* (the name, #inspect's `(&:name)` and what the Proc compares by) */
   if (name_arg < 0) nt_node_set_str(nt, id, "stp_name", name);
-  else if (nt_kind(nt, name_arg) == NK_SymbolNode) nt_node_set_str(nt, id, "stp_name", nt_str(nt, name_arg, "value"));
+  else if (nt_kind(nt, name_arg) == NK_SymbolNode && strlen(nt_str(nt, name_arg, "value")) == nt_str_len(nt, name_arg, "value"))
+    nt_node_set_str(nt, id, "stp_name", nt_str(nt, name_arg, "value"));
+  else if (nt_kind(nt, name_arg) == NK_SymbolNode) nt_node_set_ref(nt, id, "stp_sym", name_arg);
   else if (nt_kind(nt, name_arg) == NK_LocalVariableReadNode) nt_node_set_ref(nt, id, "stp_sym", ast_lvar_read(nt, nt_str(nt, name_arg, "name")));
   comp_grow_node_arrays(c);
 }
@@ -11059,7 +11061,9 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
       nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
   const char *sym = nt_str(nt, recv, "value");
   if (!sym || !*sym || nt_int(nt, id, "own_to_proc", 0)) return 0;
-  sym_proc_lambda(c, id, sym, -1);
+  /* (a NUL in the name, which a call's name here cannot hold: by the Symbol, at run time) */
+  if (strlen(sym) != nt_str_len(nt, recv, "value")) sym_proc_lambda(c, id, "public_send", recv);
+  else sym_proc_lambda(c, id, sym, -1);
   return 1;
 }
 

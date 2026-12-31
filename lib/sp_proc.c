@@ -44,7 +44,9 @@ sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v) {
   return p;
 }
 sp_bool sp_proc_same_symbol(sp_Proc *a, sp_Proc *b) {
-  return a->src_line < 0 && b->src_line < 0 && a->src_file && b->src_file && !strcmp(a->src_file, b->src_file);
+  if (a->src_line >= 0 || b->src_line >= 0 || !a->src_file || !b->src_file) return FALSE;
+  const size_t n = sp_str_byte_len(a->src_file);   /* (a name can hold a NUL) */
+  return n == sp_str_byte_len(b->src_file) && !memcmp(a->src_file, b->src_file, n);
 }
 /* by the lineage root, as Procs compare, or by the name of a Symbol's */
 sp_int sp_proc_hash(sp_Proc *p) {
@@ -52,7 +54,7 @@ sp_int sp_proc_hash(sp_Proc *p) {
   if (!p) return 0;
   if (p->src_line >= 0 || !p->src_file) return (sp_int)((uintptr_t)p * 31u);
   uintptr_t h = 5381;
-  for (const char *n = p->src_file; *n; n++) h = h * 33 + (unsigned char)*n;
+  for (size_t i = 0, n = sp_str_byte_len(p->src_file); i < n; i++) h = h * 33 + (unsigned char)p->src_file[i];
   return (sp_int)h;
 }
 sp_int sp_proc_arity(sp_Proc *p) { return p ? p->arity : 0; }
