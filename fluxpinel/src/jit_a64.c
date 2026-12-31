@@ -264,6 +264,7 @@ static void m_cmpa32i(const void *a, int32_t v) { a_mema(A_LDW, A_T, a); a_cmpi(
 static void m_cmpai(const void *a, int32_t v) { a_mema(A_LD, A_T, a); a_cmpi(1, A_ZR, A_T, v); }
 static void m_cmpm32(int r, int b, int32_t d) { a_memr(A_LDW, A_T, b, d); a_rrr(0x6b000000u, A_ZR, m_x[r], A_T); }
 static void m_cmpa(int r, const void *a) { a_mema(A_LD, A_T, a); a_rrr(0xeb000000u, A_ZR, m_x[r], A_T); }
+static void m_cmpa32(int r, const void *a) { a_mema(A_LDW, A_T, a); a_rrr(0x6b000000u, A_ZR, m_x[r], A_T); }
 static void m_test(int a, int b) { a_rrr(0xea000000u, A_ZR, m_x[a], m_x[b]); }
 static void m_test32(int a, int b) { a_rrr(0x6a000000u, A_ZR, m_x[a], m_x[b]); }
 /* the word of 32 bits less 1, and the flags of it */
