@@ -4715,8 +4715,14 @@ int iter_value_answers_recv(Compiler *c, int id) {
    (`(z = lit(1); 1..2).each_entry { }`) ran twice. Bind it once, ahead of the
    statement where the hop's own receiver temps go, and push an override so
    both reads take the binding; answers 1 when the caller must pop it. */
-int iter_recv_bind_once(Compiler *c, int node) {
-  if (!g_pre || g_argov.n >= MAX_ARG_OVERRIDE || !subtree_has_side_effect(c, node)) return 0;
+static int iter_recv_bind(Compiler *c, int node);
+int iter_recv_bind_once(Compiler *c, int node) { return subtree_has_side_effect(c, node) && iter_recv_bind(c, node); }
+/* ...and so is a variable that the walk's block may assign another value */
+int iter_recv_bind_over(Compiler *c, int node, int walk) {
+  return (subtree_has_side_effect(c, node) || read_rebound_by(c, node, walk)) && iter_recv_bind(c, node);
+}
+static int iter_recv_bind(Compiler *c, int node) {
+  if (!g_pre || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
   Repr otr = repr_of(c, node);
   TyKind ot = otr.as_ty;
   if (ot == TY_UNKNOWN) return 0;

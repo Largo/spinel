@@ -3317,7 +3317,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       self_res_active = id;
       /* a receiver that acts is read twice here, under the call and as the
          answer: bind it once (emit_iter_value_expr does the same) */
-      int bound = iter_recv_bind_once(c, sr);
+      int bound = iter_recv_bind_over(c, sr, id);
       buf_puts(b, "((void)(");
       emit_call(c, id, b);
       buf_puts(b, "), ");
