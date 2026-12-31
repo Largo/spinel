@@ -4204,9 +4204,14 @@ sp_thread *sp_Thread_list_at(sp_int i) {
 }
 
 /* The fiber f takes the kill signal queued on it: a #kill of the current
-   thread when f is its body, else a Fiber#kill. */
-void sp_sched_kill_taken(sp_Fiber *f) {
-  if (g_current && g_current != &g_main_thread && g_current->fiber == f) g_current->aborting = 1;
+   thread when f is its body, else a Fiber#kill. Answers 0 for a kill of a
+   thread that is ending already, which is to be ignored: queued while the
+   first one was being taken, it would cut the ensures short. */
+int sp_sched_kill_taken(sp_Fiber *f) {
+  if (!g_current || g_current == &g_main_thread || g_current->fiber != f) return 1;
+  if (g_current->aborting) return 0;
+  g_current->aborting = 1;
+  return 1;
 }
 
 /* #status: "run" while runnable/running ("aborting" once a #kill unwinds it),
@@ -5990,12 +5995,14 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
       }
       return;
     }
+    if (is_kill && t->aborting) return;   /* its ensures run already: CRuby ignores another */
     if (is_kill) { t->aborting = 1; sp_fiber_raise_kill_main(); }   /* noreturn */
     sp_fiber_reraise_inject(cls, msg, obj);    /* noreturn */
   }
   sp_wait_room();
   SCHED_LOCK();
   if (SP_TH_STATE(t) == SP_TH_DEAD) { SCHED_UNLOCK(); return; }   /* raced with its death: no-op */
+  if (is_kill && t->aborting) { SCHED_UNLOCK(); return; }   /* as above, and a wait in an ensure goes on */
   /* #raise on the main thread from a sibling: queued on the root fiber main
      runs on, and fired where any thread's is, at main's next wait or
      Thread.pass; a main parked in one is woken for it, as #wakeup wakes it.

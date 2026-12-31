@@ -1,0 +1,7 @@
+[:first, :rest]
+false
+[:fiber_goes_on, :rest]
+[:fiber, :thread]
+[:killed_from_outside]
+[:killed_twice_from_outside]
+[:after_break, :still_going]
