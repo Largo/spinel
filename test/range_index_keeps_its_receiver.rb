@@ -64,3 +64,7 @@ begin; a[q] = [1]; rescue => e; puts e.message; end
 # a boxed Range of objects selects groups of a MatchData, too
 md = /(a)(b)(c)/.match("abc")
 p md[q], [md, 1][0][q], md[[q, 1][0]], [md, 1][0][1.0..2.0]
+
+# a Range of Floats beside one of objects, in both orders
+def mixed(a, r) = [a.values_at(0.5..1.5, r), a.values_at(r, 0.5..1.5)]
+p mixed([1, 2, 3], I.new(0)..I.new(1))

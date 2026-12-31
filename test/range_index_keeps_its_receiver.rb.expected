@@ -72,3 +72,8 @@ to_int
 ["abc", "a"]
 ["abc", "a"]
 ["a", "b"]
+to_int
+to_int
+to_int
+to_int
+[[1, 2, 1, 2], [1, 2, 1, 2]]
