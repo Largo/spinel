@@ -795,6 +795,16 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
   return fe == TY_POLY || fv == TY_UNKNOWN || fv == TY_POLY || fv == TY_VOID || fv == fe;
 }
 
+/* Is the Array a call's receiver is held elsewhere too, by a variable, a constant, self or a container? A copy of
+   another kind made for the call would keep the call's stores from it. */
+static int recv_held(const NodeTable *nt, int recv) {
+  recv = nt_paren_single(nt, recv);
+  NodeKind k = nt_kind(nt, recv);
+  const char *nm = k == NK_CallNode && nt_ref(nt, recv, "receiver") >= 0 ? nt_str(nt, recv, "name") : NULL;
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
+         k == NK_ClassVariableReadNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode || k == NK_SelfNode ||
+         is_aref_name(nm) || is_fetch_name(nm) || is_endpoint_query(nm);
+}
 
 /* Is op-write id an arithmetic one whose operand, of kind rhs, takes a number out of its kind (a Rational or a Complex)? */
 int op_assign_widens(const NodeTable *nt, int id, TyKind rhs) {
@@ -1346,8 +1356,10 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         }
       }
       /* A fill that cannot store its value in the receiver's slots
-         widens the result. Locals widen at the write site. */
-      if (op && sp_streq(name, "fill") && !fill_value_fits(c, id, rt)) {
+         widens the result. Locals widen at the write site. One that
+         cannot (declared an Array of one kind) is filled as it is: the
+         emitter checks each value it does not hold. */
+      if (op && sp_streq(name, "fill") && !recv_held(nt, recv) && !fill_value_fits(c, id, rt)) {
         *out = TY_POLY_ARRAY;
         return 1;
       }

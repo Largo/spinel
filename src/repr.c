@@ -804,6 +804,14 @@ int repr_elem_foreign_scalar(TyKind elem, TyKind value) {
   return ty_is_int_or_float(elem) && (value == TY_SYMBOL || value == TY_BOOL);
 }
 
+/* Has a value typed t a kind of its own that no element of kind elem holds? Nil, a boxed value and one without a
+   type are none; an Integer in a Float's place becomes one. */
+int repr_elem_foreign(Compiler *c, TyKind elem, TyKind t) {
+  if (ty_is_untyped(t) || ty_is_nil_void_or_unknown(t) || t == elem) return 0;
+  if (elem == TY_STRING) return !ty_is_string(t) && !(ty_is_object(t) && comp_ary_is_str(c, ty_object_class(t)));
+  return elem == TY_INT ? t != TY_BIGINT : elem == TY_FLOAT && t != TY_INT && t != TY_BIGINT;
+}
+
 ArrayPushPlan repr_array_push(TyKind array, Repr value) {
   TyKind t = value.as_ty, elem = ty_array_elem(array);
   ArrayPushInput how;

@@ -2082,7 +2082,8 @@ void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b) {
      in the other typed slots. The numeric forms discard the token already. */
   else if (vt == TY_UNKNOWN && (et == TY_STRING || call_answers_no_value(c, node)))
     emit_unresolved_coerced(c, node, et, &v);
-  else if (repr_elem_foreign_scalar(et, vt)) emit_typed_elem_coerce(c, node, rt, "an Array element", &v);
+  /* (a Symbol or a boolean is checked at run time, any other kind a number's slot does not hold is refused) */
+  else if (ty_is_int_or_float(et) && repr_elem_foreign(c, et, vt)) emit_typed_elem_coerce(c, node, rt, "an Array element", &v);
   else if (et == TY_INT) emit_int_expr_nilable(c, node, &v);
   else if (et == TY_FLOAT) emit_float_expr(c, node, &v);
   else is_held = emit_typed_elem_coerce(c, node, rt, ty_is_hash(rt) ? "a Hash element store" : "an Array element", &v);

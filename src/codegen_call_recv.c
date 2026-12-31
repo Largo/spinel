@@ -2664,8 +2664,22 @@ static int emit_kind_array_map_bang(Compiler *c, Buf *b, const NodeTable *nt,
   int bstep = st.slot && st.slot_ty == TY_POLY && (et == TY_INT || et == TY_FLOAT);
   const char *msfx = nil_store_sfx(c, k, bstep ? NIL_STORE_BOXED : bb[bn - 1]);
   int sv = g_indent; g_indent++;
+  /* (a value the receiver's elements do not hold is checked, which raises: `map! { :a }` on an Array declared as one
+     of Strings) */
+  TyKind tailt = iter_step_tail_ty(c, &st);
+  int checked = !bstep && (repr_elem_foreign(c, et, tailt) || (bt_h && ty_is_untyped(tailt)));
   { Buf sv2 = {0};
     if (bstep) buf_printf(&sv2, "sp_poly_elem_%s(_t%d)", et == TY_FLOAT ? "f" : "i", st.slot);
+    else if (checked) {
+      Buf vb = {0};
+      TyKind vt = emit_iter_step_tail(c, &st, &vb);
+      buf_printf(&sv2, "sp_poly_elem_%s(", bt_h ? "e" : et == TY_FLOAT ? "f" : "i");
+      if (ty_is_untyped(vt)) buf_puts(&sv2, vb.p ? vb.p : "sp_box_nil()");
+      else emit_boxed_text(c, vt, vb.p ? vb.p : "0", &sv2);
+      buf_puts(&sv2, ")");
+      msfx = bt_h ? "" : "_nilable";
+      free(vb.p);
+    }
     else if (msfx[0]) {
       if (!emit_iter_step_tail_o(c, &st, et, &sv2)) emit_oint_expr(c, bb[bn - 1], et, &sv2);
     } else if (bt_h) {
@@ -4462,10 +4476,11 @@ static int emit_block_fill(Compiler *c, const BopCtx *x, const int *argv, int ar
     vr.strbuf_src != RS_NONE || ty_is_string(vr.as_ty) ||
     block_next_value_ty(c, fbody) != TY_UNKNOWN), g_indent + 1, &st);
   TyKind st_ty = st.slot ? st.slot_ty : (fbn > 0 ? vr.as_ty : TY_POLY);
-  int ffor = st_ty != TY_UNKNOWN && st_ty != TY_POLY && st_ty != TY_NIL && st_ty != TY_VOID &&
-             ((sp_streq(fk, "Int") && st_ty != TY_INT) ||
-              (sp_streq(fk, "Float") && st_ty != TY_FLOAT) ||
-              (sp_streq(fk, "Str") && !ty_is_string(st_ty)));
+  int ffor = (sp_streq(fk, "Str") && st_ty == TY_POLY) ||
+             (st_ty != TY_UNKNOWN && st_ty != TY_POLY && st_ty != TY_NIL && st_ty != TY_VOID &&
+              ((sp_streq(fk, "Int") && st_ty != TY_INT) ||
+               (sp_streq(fk, "Float") && st_ty != TY_FLOAT) ||
+               (sp_streq(fk, "Str") && !ty_is_string(st_ty))));
   int fill_str_h = !ffor && sp_streq(fk, "Str") && !nil_store_sfx(c, fk, fbb[fbn - 1])[0];
   Buf vb; memset(&vb, 0, sizeof vb);
   if (fill_str_h) { emit_iter_step_tail_handle(c, &st, &vb); vt = st_ty; }
@@ -4554,6 +4569,13 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
   else { emit_repr_ctype(c, repr_rendered(c, typed_elem_held(fill_rt), typed_elem_is_handle(fill_rt)), b); buf_printf(b, " _t%d = ", tv); }
   if (fill_rt == TY_POLY_ARRAY) emit_boxed(c, argv[0], b);
   else if (fsfx[0]) emit_elem_store_value(c, fk, argv[0], b);
+  else if (repr_elem_foreign(c, ty_array_elem(fill_rt), repr_as_ty(c, argv[0]))) {
+    /* (a value no element of its kind holds: checked, which raises) */
+    buf_printf(b, "sp_poly_elem_%s(", fill_rt == TY_INT_ARRAY ? "i_v" : fill_rt == TY_FLOAT_ARRAY ? "f_v" : "e");
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, ")");
+    fsfx = typed_elem_store_sfx(fill_rt);
+  }
   else { emit_typed_elem_value(c, argv[0], fill_rt, b); fsfx = typed_elem_store_sfx(fill_rt); }   /* held once: one object at each index */
   buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tn, fk, t);
   if (argc >= 2 && fill_range_fn(repr_as_ty(c, argv[1]))) {
