@@ -1,0 +1,50 @@
+break with a value: RangeError, integer overflow in +
+alias_method: RangeError, integer overflow in +
+define_method: RangeError, integer overflow in +
+an alias's parameter: RangeError, integer overflow in +
+attribute written: RangeError, integer overflow in +
+attribute +=: RangeError, integer overflow in +
+attribute &&=: RangeError, integer overflow in +
+attribute of a list: RangeError, integer overflow in +
+attribute sent: RangeError, integer overflow in +
+attribute by each: RangeError, integer overflow in +
+optional parameter: RangeError, integer overflow in +
+keyword: RangeError, integer overflow in +
+keyword after optional: RangeError, integer overflow in +
+ahead of a rest: RangeError, integer overflow in +
+splat: RangeError, integer overflow in +
+Method object: RangeError, integer overflow in +
+sent: RangeError, integer overflow in +
+sent by a String: RangeError, integer overflow in +
+block parameter: RangeError, integer overflow in +
+a builtin's block: RangeError, integer overflow in +
+a reopened Integer's: RangeError, integer overflow in *
+super(...) of initialize: RangeError, integer overflow in +
+super(...): RangeError, integer overflow in +
+super: RangeError, integer overflow in +
+super after a write: RangeError, integer overflow in +
+super into a module: RangeError, integer overflow in +
+a class in a variable: RangeError, integer overflow in +
+raise with a value: RangeError, integer overflow in +
+return: RangeError, integer overflow in +
+return in a block: RangeError, integer overflow in +
+rescue: RangeError, integer overflow in +
+rescue modifier: RangeError, integer overflow in +
+an attribute assignment's value: RangeError, integer overflow in +
+an attribute assignment as a method's value: RangeError, integer overflow in +
+a write's value: RangeError, integer overflow in +
+&&: RangeError, integer overflow in +
+a list: RangeError, integer overflow in +
+a swap: RangeError, integer overflow in +
+for: RangeError, integer overflow in +
+for of an instance variable: RangeError, integer overflow in +
+a list with a splat: RangeError, integer overflow in +
+a nested list: RangeError, integer overflow in +
+pattern: RangeError, integer overflow in +
+a lambda's default: RangeError, integer overflow in +
+a closure's write: RangeError, integer overflow in +
+throw: RangeError, integer overflow in +
+a define_method's write: RangeError, integer overflow in +
+a constant: 101
+a constant by its path: RangeError, integer overflow in +
+a Struct's member: RangeError, integer overflow in *

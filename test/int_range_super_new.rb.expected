@@ -1,0 +1,2 @@
+super of self.new: RangeError, integer overflow in +
+super of self.new after a write: RangeError, integer overflow in +

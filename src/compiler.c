@@ -977,6 +977,7 @@ void comp_free(Compiler *c) {
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
   free(c->node_mask_wrap);
+  free(c->int_ranges);
   free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); root_kinds_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
   free(c->send_param_memo);
   free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase); free(c->ntag.tbase);

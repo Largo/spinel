@@ -1,0 +1,37 @@
+to the last Integer: RangeError, integer overflow in +
+to the first Integer: RangeError, integer overflow in -
+loop: RangeError, integer overflow in +
+held: 1441151880758558720
+begin ... end while: RangeError, integer overflow in *
+the other way: RangeError, integer overflow in *
+until, the other way: RangeError, integer overflow in *
+down, the other way: RangeError, integer overflow in *
+many steps: RangeError, integer overflow in *
+stepped in a block: RangeError, integer overflow in *
+stepped in a loop of its own: RangeError, integer overflow in *
+a step in a variable: RangeError, integer overflow in *
+written in the loop: RangeError, integer overflow in *
+written by a closure: RangeError, integer overflow in *
+another variable's loop: RangeError, integer overflow in *
+||: RangeError, integer overflow in *
+until ... &&: RangeError, integer overflow in *
+!: RangeError, integer overflow in *
+doubled: RangeError, integer overflow in +
+fibonacci: RangeError, integer overflow in +
+product: RangeError, integer overflow in *
+a carry through filled bits: RangeError, integer overflow in +
+sum of a list: RangeError, integer overflow in +
+an instance variable doubled: RangeError, integer overflow in +
+times: RangeError, integer overflow in *
+upto: RangeError, integer overflow in +
+a Range: RangeError, integer overflow in +
+an endless Range: RangeError, integer overflow in *
+a Range to nil: RangeError, integer overflow in *
+a Range to a nil in a variable: RangeError, integer overflow in *
+each_with_index: RangeError, integer overflow in +
+two halves: 9223372036854775806
+two halves and 2: RangeError, integer overflow in +
+a quarter four times: 9223372036854775804
+a quarter five times: RangeError, integer overflow in *
+a modulo: RangeError, integer overflow in +
+a negated one: RangeError, integer overflow in -

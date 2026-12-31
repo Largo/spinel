@@ -1,0 +1,4 @@
+1 + f: SystemStackError
+f + 1: SystemStackError
+two methods: SystemStackError
+masked: SystemStackError

@@ -1,0 +1,7 @@
+a += of an object's own +: RangeError, integer overflow in -
+a member behind sum: RangeError, integer overflow in *
+a parameter by an operator: RangeError, integer overflow in *
+a parameter by sum: RangeError, integer overflow in *
+a parameter by when: RangeError, integer overflow in *
+a parameter by send: RangeError, integer overflow in *
+an operator's value: RangeError, integer overflow in *

@@ -227,6 +227,9 @@ typedef struct { unsigned char all, bv, os, pr, bc, ec; unsigned long long bk[CL
 /* A hashed name set (keys borrowed, not copied); zero-initialize to start (anh_*, analyze_internal.h). */
 typedef struct { const char *key; unsigned hash; int idx; } AnhSlot;
 typedef struct { const char **key; int *next; AnhSlot *tab; int n, cap, nb, ndistinct; } ANameHash;
+/* One Integer operation without an overflow check (an_int_range): the bounds of its operands and of its result, k for
+   -2^k <= v < 2^k. kept: the C compiler has to compute it each time (analyze_range.c). */
+typedef struct { int key; unsigned char a, b, r, kept; } IntRange;
 static inline int cls_bk_has(const ClsSet *s, int k) { return (int)((s->bk[k >> 6] >> (k & 63)) & 1); }
 /* does the builtin part by class hold any class (a literal's seed has it with bv 0)? */
 static inline int cls_bk_any(const ClsSet *s) {
@@ -379,6 +382,7 @@ typedef struct {
                        reading an element or binding a block parameter from
                        it carries the nil out (#3505): NIE_MARKED. The other
                        NIE_ bits say where a nil can come from at run time. */
+  int range_slot;      /* 1 + its slot while analyze_range.c runs */
   int bounded_counter; /* (codegen, lazily) 1: an Integer local that only ever
                           takes a small literal or `+= / -= <small literal>`
                           inside iterator blocks over containers (never a
@@ -1668,6 +1672,8 @@ typedef struct {
                         reads, so it is computed wrapping
                         (analyze_raise.c, an_int_wraps_under_mask) */
   int node_mask_wrap_n;
+  IntRange *int_ranges;        /* the Integer operations that cannot leave the word, by key (analyze_range.c, an_int_range) */
+  int nint_ranges, cint_ranges;
   int *cls_fact;    /* [cls_fact_n] per node: the index in cls_pool of the
                        set of user classes its value can hold (analyze_cls.c,
                        #8530); 0 is every class. Read through cls_fact_node. */
@@ -1872,6 +1878,8 @@ typedef struct {
      text it evaluates -- as an_note_written_names reads the tree; a module
      mixed in and a file loaded are not counted (elab_runs_unseen) */
   int names_by_value;
+  /* ...by something other than a send's name or a block-pass's value */
+  int names_by_other;
   /* the constant reads the program writes, where it has a const_set of a computed name (rtconst_note_reads); a read's
      body is its innermost class or module header, whose own is rtc_up[]. parent is the node a path reads it through,
      -1 for `::X`, -2 for a bare name, -3 where the class is not known, -4 for a bare name in a `class << x` body */

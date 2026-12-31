@@ -78,6 +78,30 @@ read the high bits), a `<<` by a count that is not a literal, and a value that
 was stored in a variable first and masked later. `spinel bisect` knows each
 such operator as the decision `mask-wrap`.
 
+Many operators keep the promise with no check at all: the compiler proves that
+their result fits the word, and emits a plain addition.
+
+```ruby
+i += 1                                                    # a counter
+@cells[row * @cols + col]                                 # sizes the program sets
+tak(x - 1, y, z)                                          # from tak(18, 12, 6)
+```
+
+The proof (`src/analyze_range.c`) keeps one bound for each local, parameter,
+instance variable, constant and method value of the program, by name, and a
+name has one only where everything written to it is known: a literal, a length,
+a byte, another bounded name, arithmetic on those, an argument of a call the
+program writes. A value read from an Array or a Hash, a converted String or a
+method called by a computed name has none, and what it is added to keeps its
+check. So does every `+` of a program that has a `+` or a `method_missing` of
+its own. A variable that only grows by small steps (up to 255 at a time) is
+taken not to pass 2**61, as that takes 2**52 steps, days of nothing but these
+additions (the C compiler is kept from summing them up). Answers and errors
+are those of the checked operator. On a 32-bit target a counter has a bound
+only from the condition of the loop that steps it. `spinel bisect` knows each
+such operator as the decision `int-range`, and `make range-audit` runs programs
+that compare every value with the bound it was proved to keep.
+
 ### `wrap`
 
 `wrap` skips the overflow check entirely, so arithmetic is plain C wraparound.

@@ -409,6 +409,48 @@ static inline sp_int sp_iremainder(sp_int a, sp_int b) {
 #define sp_int_low_sub(a, b) ({ sp_int _sp_a = (a), _sp_b = (b); (sp_int)((uintptr_t)_sp_a - (uintptr_t)_sp_b); })
 #define sp_int_low_mul(a, b) ({ sp_int _sp_a = (a), _sp_b = (b); (sp_int)((uintptr_t)_sp_a * (uintptr_t)_sp_b); })
 
+/* An operation the compiler proved to fit the word (src/analyze_range.c), so
+   it needs no check. ka, kb and kr are the bounds it proved for a, b and the
+   result, k for -2^k <= v < 2^k. With SP_RANGE_AUDIT each is checked as the
+   program runs, and a broken one ends it (`make range-audit`); the proof of a
+   bound from 60 on counts steps, and a program that is run to its end takes
+   less than 2^42 of them, of 2^8 each. sp_int_rg_kept is one the C compiler
+   has to compute each time: a step that is counted on to take its time, or an
+   operation of a method that may call itself. */
+#ifdef SP_RANGE_AUDIT
+static __attribute__((noinline, unused)) void sp_int_rg_fail(const char *what, sp_int v, int k) {
+  fprintf(stderr, "sp: range claim broken: %s = %lld is not a %d-bit value\n", what, (long long)v, k);
+  fflush(stderr);
+  abort();
+}
+#define sp_int_rg_ck(what, v, k) do { long long _v = (v), _m = (long long)((1ULL << (k)) + ((k) >= 60 ? 1ULL << 52 : 0)); \
+    if ((k) < 63 && (_v < -_m || _v >= _m)) sp_int_rg_fail(what, _v, k); } while (0)
+#define sp_int_rg(op, ka, kb, kr, a, b) ({ \
+    sp_int _sp_ra = (a), _sp_rb = (b), _sp_rr; \
+    sp_int_rg_ck("left of " #op, _sp_ra, ka); sp_int_rg_ck("right of " #op, _sp_rb, kb); \
+    if (__builtin_##op##_overflow(_sp_ra, _sp_rb, &_sp_rr)) sp_int_rg_fail(#op, _sp_rr, kr); \
+    sp_int_rg_ck(#op, _sp_rr, kr); \
+    _sp_rr; })
+#define sp_int_rg_kept sp_int_rg
+#else
+/* (signed, not sp_int_low_*: the C compiler learns that a counter from 0
+   never is negative, and then drops checks of its own accord) */
+#define sp_int_rg_add(a, b) ((a) + (b))
+#define sp_int_rg_sub(a, b) ((a) - (b))
+#define sp_int_rg_mul(a, b) ((a) * (b))
+#define sp_int_rg(op, ka, kb, kr, a, b) ({ sp_int _sp_ra = (a), _sp_rb = (b); sp_int_rg_##op(_sp_ra, _sp_rb); })
+#ifdef __clang__
+/* (clang often proves the check away itself, and then has the loop's sum at
+   once: made to compute each step, the loops of bm_attr_accessor took 1.7
+   times as long) */
+#define sp_int_rg_kept(op, ka, kb, kr, a, b) sp_int_##op(a, b)
+#else
+/* (the value itself is not hidden: as an operand the asm writes, spectral_norm
+   ran 12% more instructions, for checks whose operands had lost their sign) */
+#define sp_int_rg_kept(op, ka, kb, kr, a, b) ({ sp_int _sp_rk = sp_int_rg(op, ka, kb, kr, a, b); __asm__ __volatile__("" : : "r"(_sp_rk)); _sp_rk; })
+#endif
+#endif
+
 /* Three modes selected by `--int-overflow=raise|wrap|promote` on the
    spinel wrapper, which passes -DSP_INT_OVERFLOW_MODE_{RAISE,WRAP,
    PROMOTE}. WRAP skips the check entirely. PROMOTE still raises at

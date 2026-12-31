@@ -6493,6 +6493,10 @@ int low_bits_wrap(Compiler *c, int id) {
 const char *int_wrap_fn(const char *op) {
   return sp_streq(op, "+") ? "sp_int_low_add" : sp_streq(op, "-") ? "sp_int_low_sub" : sp_streq(op, "*") ? "sp_int_low_mul" : NULL;
 }
+/* `add, a, b, r, `: the operation and the bounds the analysis proved (lib/spinel_rt.h, sp_int_rg) */
+void emit_int_range_args(const IntRange *r, const char *op, Buf *b) {
+  buf_printf(b, "%s, %d, %d, %d, ", int_wrap_fn(op) + sizeof("sp_int_low_") - 1, r->a, r->b, r->r);
+}
 const char *bigint_arith_fn(const char *op) {
   if (sp_streq(op, "+"))  return "sp_bigint_add";
   if (sp_streq(op, "-"))  return "sp_bigint_sub";

@@ -2611,6 +2611,8 @@ void low_bits_done(int was);
 int low_bits_read(int id);
 int low_bits_wrap(Compiler *c, int id);
 const char *int_wrap_fn(const char *op);
+static inline const char *int_range_fn(const IntRange *r) { return r->kept ? "sp_int_rg_kept" : "sp_int_rg"; }
+void emit_int_range_args(const IntRange *r, const char *op, Buf *b);   /* its arguments ahead of the two operands */
 const char *bigint_arith_fn(const char *op);
 /* Mangle a Ruby method name into a C identifier: `?`->_p, `!`->_bang,
    `=`->_set, anything else non-identifier -> `_`. Returns a static buffer
