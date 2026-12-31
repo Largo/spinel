@@ -6876,7 +6876,7 @@ sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_re
      Symbol as the Integer Range of its to_int ends */
   if (SP_UNLIKELY(sp_poly_is_frange(idx)) &&
       (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM ||
-       (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))))
+       (recv.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(recv.cls_id) || recv.cls_id == SP_BUILTIN_MATCHDATA))))
     return sp_poly_index_poly(recv, sp_poly_frange_ix(idx));
   /* a Rational index into an Array, a String or a Symbol, and a Rational
      or Float one into a MatchData, is the Integer its to_int truncates it
@@ -11064,15 +11064,19 @@ static sp_int range_ix_len(sp_RbVal recv, int how) {
    and a to_int can change it: the ends then stand for offsets into the length
    read before. An end past it is cut to it, but for a store in an Array and
    for values_at. The RangeError of a store and of values_at names the Range as
-   it is (a frozen Array's FrozenError comes first, from the store). */
+   it is. The FrozenError of slice! and of a store in an Array comes ahead of
+   the conversions. */
 sp_Range sp_poly_range_ix_in(sp_RbVal v, sp_RbVal recv, int how) {
   SP_GC_ROOT_RBVAL(recv);
+  if ((how == SP_RANGE_IX_CUT || how == SP_RANGE_IX_STORE) && sp_poly_frozen(recv)) {
+    if (sp_poly_face_str_ok(recv)) sp_raise_frozen_str(sp_poly_recv_s(recv, "slice!"));
+    sp_raise_frozen_array_v(recv);
+  }
   sp_int n = range_ix_len(recv, how);
   sp_Range r = sp_poly_range_ix(v);
   sp_int now = range_ix_len(recv, how);
   sp_int b = r.nobeg ? 0 : r.first < 0 ? r.first + n : r.first;
-  if (how >= SP_RANGE_IX_STORE && (b < 0 || (how == SP_RANGE_IX_SPLICE && b > n)) &&
-      !(how == SP_RANGE_IX_STORE && sp_poly_frozen(recv)))
+  if (how >= SP_RANGE_IX_STORE && (b < 0 || (how == SP_RANGE_IX_SPLICE && b > n)))
     sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(v)));
   if (now == n) return r;
   sp_int e = r.noend ? n : (r.last < 0 ? r.last + n : r.last) + (r.excl || r.last == INTPTR_MAX ? 0 : 1);
@@ -16713,6 +16717,7 @@ static sp_oint sp_complex_cmp_real(sp_Complex a, sp_RbVal b) {
 /* the typed Complex receiver's <=>: an object of the program's own answers
    through its #coerce, as on the boxed path */
 sp_RbVal sp_MatchData_aref_poly_v(sp_MatchData *m, sp_RbVal k) {
+  if (SP_UNLIKELY(sp_poly_is_frange(k))) { SP_GC_ROOT(m); k = sp_poly_frange_ix(k); }
   if (m && k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_RANGE && k.v.p) {
     sp_Range rg = sp_range_ix(*(sp_Range *)k.v.p);
     sp_PolyArray *r = sp_MatchData_aref_range(m, rg.first, rg.last, (int)rg.excl);

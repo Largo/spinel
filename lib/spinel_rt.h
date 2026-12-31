@@ -9890,9 +9890,9 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_frange_ix(sp_RbVal v) {
   return sp_poly_is_frange(v) ? sp_poly_frange_ix_conv(v) : v;
 }
 sp_Range sp_poly_range_ix(sp_RbVal v);   /* ...of a Range known to be one, unboxed */
-/* ...as an index of recv: of the characters or elements read, of the bytes, of an Array or a String stored in, and of
-   values_at */
-enum { SP_RANGE_IX_CHARS, SP_RANGE_IX_BYTES, SP_RANGE_IX_STORE, SP_RANGE_IX_SPLICE, SP_RANGE_IX_VALUES };
+/* ...as an index of recv: of the characters or elements read, of the bytes, of those slice! takes out, of an Array or a
+   String stored in, and of values_at */
+enum { SP_RANGE_IX_CHARS, SP_RANGE_IX_BYTES, SP_RANGE_IX_CUT, SP_RANGE_IX_STORE, SP_RANGE_IX_SPLICE, SP_RANGE_IX_VALUES };
 sp_Range sp_poly_range_ix_in(sp_RbVal v, sp_RbVal recv, int how);
 /* Presence check for a Hash reached through a poly value, keyed by a poly key.
    The dispatch mirrors sp_poly_index_poly's storage kinds so `fetch` can tell a

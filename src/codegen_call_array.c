@@ -3103,6 +3103,19 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
   buf_puts(b, "; })");
 }
 
+/* Can what recv reads be another object once the operands have run, or a to_int one of them calls (`converts`)? */
+static int index_recv_moves(Compiler *c, int recv, const int *argv, int argc, int converts) {
+  if (!subtree_is_pure_read(c, recv)) return 1;
+  for (int i = 0; i < argc; i++) if (read_rebound_by(c, recv, argv[i])) return 1;
+  if (!converts) return 0;
+  NodeKind k = nt_kind(c->nt, recv);
+  if (k == NK_LocalVariableReadNode) {
+    LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(c->nt, recv, "name"));
+    return !lv || (lv->is_cell && lv->proc_rebinds);
+  }
+  return k != NK_SelfNode && k != NK_StringNode && k != NK_SymbolNode && k != NK_ArrayNode;
+}
+
 /* The index operands (the first n) that are Ranges of the program's objects,
    of Strings or of Times: their to_int may be the program's own, so every
    operand is evaluated ahead of the first conversion, as CRuby does. A
@@ -3112,7 +3125,7 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
 static int orange_index_view(Compiler *c, int recv, const int *argv, int argc, int n, const char *how) {
   if (!g_pre) return 0;
   for (int i = 0; i < argc; i++) if (nt_kind(c->nt, argv[i]) == NK_SplatNode) return 0;
-  if (!subtree_is_pure_read(c, recv)) hold_and_bind_pre(c, recv, 1);
+  if (index_recv_moves(c, recv, argv, argc, 1)) hold_and_bind_pre(c, recv, 1);
   int *held = sp_xcalloc((size_t)argc, sizeof *held);
   for (int i = 0; i < argc; i++) {
     TyKind t = repr_as_ty(c, argv[i]);
@@ -3201,12 +3214,12 @@ int frange_index_view(Compiler *c, int id, ViewMark *save) {
   if (ci >= 0 && cplan_has_method(c, id, ci, nm, 0)) return 0;
   ViewMark mark = view_mark();
   if (other) {
-    const char *how = vals ? "VALUES" : sym || md ? NULL : sp_streq(nm, "byteslice") ? "BYTES" :
+    const char *how = vals ? "VALUES" : sym || md ? NULL : sp_streq(nm, "byteslice") ? "BYTES" : sp_streq(nm, "slice!") ? "CUT" :
                       !sp_streq(nm, "[]=") ? "CHARS" : str ? "SPLICE" : "STORE";
     *save = mark;
     return orange_index_view(c, recv, argv, argc, n, how);
   }
-  int held = subtree_is_pure_read(c, recv), done = 0;
+  int held = !index_recv_moves(c, recv, argv, n, 0), done = 0;
   for (int i = 0; i < n; i++) {
     if (repr_as_ty(c, argv[i]) != TY_FLOAT_RANGE) continue;
     if (!subtree_is_pure_read(c, argv[i]) && g_pre) {
