@@ -2622,6 +2622,11 @@ static int node_in_iter_block(Compiler *c, const int *ids, int at) {
                  sp_streq(nm, "catch") || sp_streq(nm, "new") || sp_streq(nm, "fork") ||
                  sp_streq(nm, "define_method") || sp_streq(nm, "instance_exec") ||
                  sp_streq(nm, "instance_eval"))) return 0;
+      /* (an Integer's or a Range's turns no container bounds: the C compiler
+         has the sum of a loop of 2**60 turns at once) */
+      int recv = nt_ref(nt, id, "receiver");
+      TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+      if (rt == TY_INT || rt == TY_FLOAT || rt == TY_RANGE) return 0;
       in_block = 1;
     }
   }
@@ -3220,6 +3225,12 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
   if (fn && t == TY_INT && is_div_or_mod(op)) {
     buf_printf(b, "%s = %s", lval, wo);
     emit_int_divmod_open(c, v, op, fn, v, b);
+    buf_printf(b, "%s, %s)%s;", src, rhs, wc);
+  }
+  else if (fn && t == TY_INT && is_add_sub_mul(op) && an_int_range(c, v, 1)) {
+    const IntRange *rg = an_int_range(c, v, 1);
+    buf_printf(b, "%s = %s%s(", lval, wo, int_range_fn(rg));
+    emit_int_range_args(rg, op, b);
     buf_printf(b, "%s, %s)%s;", src, rhs, wc);
   }
   else if (fn) buf_printf(b, "%s = %s%s(%s, %s)%s;", lval, wo, fn, src, rhs, wc);

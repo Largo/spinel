@@ -167,6 +167,13 @@ int an_subtree_has_local_jump(const NodeTable *nt, int id);
    two in the same range), and a `<<` count that keeps them (the literal
    itself, 0 to the word's width less two). */
 int an_int_wraps_under_mask(const Compiler *c, int id);
+/* The Integer `+`, `-` and `*` whose result always fits the machine word
+   (analyze_range.c), found once the types have settled: codegen gives them
+   no overflow check (sp_int_rg). */
+void an_int_ranges(Compiler *c);
+/* The bounds of such an operation, NULL for one to check: call id's, or with
+   opa the operator write's whose value is node id. */
+const IntRange *an_int_range(const Compiler *c, int id, int opa);
 /* The expression inside operand n's parentheses when n and each node on the
    way down has one holder (an argument's list too), so that nothing but the
    operator asking reads its value; -1 otherwise, and outside the default

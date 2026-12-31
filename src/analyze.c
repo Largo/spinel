@@ -410,6 +410,8 @@ static int an_by_name_how(const char *nm) {
   for (int k = 0; an_by_name[k].nm; k++) if (sp_streq(nm, an_by_name[k].nm)) return an_by_name[k].how;
   return 0;
 }
+/* does nm name, make or run methods by a name it is given (a send, define_method, an eval)? */
+int an_is_by_name_word(const char *nm) { return an_by_name_how(nm) != 0; }
 /* Is `n` a name the text spells: a Symbol literal that is none of the words? */
 static int an_name_spelled(const NodeTable *nt, int n) {
   return nt_kind(nt, n) == NK_SymbolNode && !an_by_name_how(nt_str(nt, n, "value"));
@@ -471,14 +473,14 @@ static void an_meta_name_add(const NodeTable *nt, int n) {
 }
 static void an_note_written_names(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int by_value = 0, passes = 0, own_passes = 0, erb = 0, mixes = 0, loads = g_require_unread;
+  int by_value = 0, others = 0, passes = 0, own_passes = 0, erb = 0, mixes = 0, loads = g_require_unread;
   for (int k = 0; an_by_name[k].nm; k++)
     if (!anh_has(&g_by_name_words, an_by_name[k].nm)) anh_add(&g_by_name_words, an_by_name[k].nm);
   for (int id = 0; id < nt->count; id++) {
     switch (nt_kind(nt, id)) {
       case NK_AliasMethodNode:
         if (nt_kind(nt, nt_ref(nt, id, "new_name")) != NK_SymbolNode || !an_name_spelled(nt, nt_ref(nt, id, "old_name")))
-          by_value = 1;
+          by_value = others = 1;
         an_meta_name_add(nt, nt_ref(nt, id, "new_name"));
         an_meta_name_add(nt, nt_ref(nt, id, "old_name"));
         an_run_name_add(nt, nt_ref(nt, id, "new_name"));
@@ -487,7 +489,7 @@ static void an_note_written_names(Compiler *c) {
       case NK_UndefNode: {
         int n = 0;
         const int *v = nt_arr(nt, id, "names", &n);
-        for (int i = 0; i < n; i++) { if (nt_kind(nt, v[i]) != NK_SymbolNode) by_value = 1; an_meta_name_add(nt, v[i]); }
+        for (int i = 0; i < n; i++) { if (nt_kind(nt, v[i]) != NK_SymbolNode) by_value = others = 1; an_meta_name_add(nt, v[i]); }
         break;
       }
       case NK_StringNode: {
@@ -531,7 +533,7 @@ static void an_note_written_names(Compiler *c) {
         if (!nt_pass_flag(nt, id, NT_PF_SYM_PROC_BLOCK)) break;
         int n = 0;
         const int *v = nt_arr(nt, nt_ref(nt, id, "body"), "body", &n);
-        if (n != 1 || nt_kind(nt, v[0]) != NK_CallNode || an_by_name_how(nt_str(nt, v[0], "name"))) by_value = 1;
+        if (n != 1 || nt_kind(nt, v[0]) != NK_CallNode || an_by_name_how(nt_str(nt, v[0], "name"))) by_value = others = 1;
         break;
       }
       case NK_ConstantReadNode: case NK_ConstantPathNode:
@@ -609,6 +611,7 @@ static void an_note_written_names(Compiler *c) {
         if (by_value && (how == AN_GIVES || how == AN_GIVES_ALL || how == AN_RENAMES)) g_given_by_value = 1;
         if (by_value && (how == AN_MIX || how == AN_MIX_HOOK)) { mixes = 1; by_value = 0; }
         if (by_value && is_file_load_name(nt_str(nt, id, "name"))) { loads = 1; by_value = 0; }
+        if (by_value && !is_send_family(nt_str(nt, id, "name"))) others = 1;
         by_value |= by_value_before;
         break;
       }
@@ -616,6 +619,7 @@ static void an_note_written_names(Compiler *c) {
     }
   }
   c->names_by_value = by_value || passes > own_passes || erb > 0;
+  c->names_by_other = others || erb > 0;
   if (c->names_by_value || mixes || loads) g_written_by_value = 1;
 }
 /* Does the program, as written, give no class or module a method named
@@ -47742,6 +47746,7 @@ void analyze_program(Compiler *c) {
   AN_PHASE("held_methods", cplan_record_held_methods(c));
   /* whole-program conservative nothrow / may_raise facts for setjmp elision */
   AN_PHASE("raise_facts", an_raise_facts(c));
+  AN_PHASE("int_ranges", an_int_ranges(c));
   if (elab_check_on(c)) elab_check_visibility(c);
   sp_timing_end(tm_an, "analysis", "");
 }

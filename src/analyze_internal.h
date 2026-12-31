@@ -131,6 +131,7 @@ int an_value_dropped(Compiler *c, const int *parent, int node);
 /* A runtime protocol name: the emitted program can call the method with
    no CallNode of its own (`puts obj` calls to_s). analyze.c */
 int method_name_implicitly_invoked(const char *nm);
+int an_is_by_name_word(const char *nm);
 int local_all_writes_empty_hash(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name);

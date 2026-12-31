@@ -11752,6 +11752,7 @@ static void emit_int_arith_call(Compiler *c, int id, const char *name, int recv,
   int wrap = is_add_sub_mul(name) && low_bits_wrap(c, id);
   int low_recv = wrap || (sp_streq(name, "%") && repr_as_ty(c, recv) == TY_INT && an_low_bits_pow2(c, arg0));
   const char *fn = wrap ? int_wrap_fn(name) : int_arith_fn(name);
+  const IntRange *rg = !wrap && is_add_sub_mul(name) ? an_int_range(c, id, 0) : NULL;
   NodeKind rk0 = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
   NodeKind ak0 = nt_kind(c->nt, arg0);
   if (rk0 == NK_CallNode && nt_name_is(c->nt, recv, SYM_AREF) &&
@@ -11765,12 +11766,14 @@ static void emit_int_arith_call(Compiler *c, int id, const char *name, int recv,
     if (isdivmod) emit_int_divisor(c, arg0, b); else emit_scalar_operand(c, arg0, "0", b);
     low_bits_done(was);
     buf_puts(b, "; ");
-    emit_int_divmod_open(c, id, name, fn, arg0, b);
+    emit_int_divmod_open(c, id, name, rg ? int_range_fn(rg) : fn, arg0, b);
+    if (rg) emit_int_range_args(rg, name, b);
     emit_scalar_operand_op(c, recv, name, b);
     buf_printf(b, ", _t%d); })", trr);
     return;
   }
-  emit_int_divmod_open(c, id, name, fn, arg0, b);
+  emit_int_divmod_open(c, id, name, rg ? int_range_fn(rg) : fn, arg0, b);
+  if (rg) emit_int_range_args(rg, name, b);
   int was = low_bits_ask(c, low_recv, recv);
   emit_scalar_operand_op(c, recv, name, b); buf_puts(b, ", ");
   low_bits_done(was);
