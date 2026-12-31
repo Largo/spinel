@@ -108,6 +108,8 @@ static int interp_repeat_piece(Compiler *c, int expr, Buf *decls, WPart *part) {
   buf_printf(decls, "; SP_GC_ROOT(_t%d);\nsp_int _n%d = ", t, t);
   emit_int_expr(c, argv[0], decls);
   buf_printf(decls, "; size_t _u%d, _l%d = sp_str_repeat_size(_t%d, _n%d, &_u%d);\n", t, t, t, t, t);
+  /* (none of it is an empty String, which goes with any encoding) */
+  buf_printf(decls, "if (!_l%d) _t%d = sp_str_byteslice(_t%d, 0, 0);\n", t, t, t);
   *part = (WPart){ .kind = WK_REPEAT, .tmp = t, .neutral = -1 };
   return 1;
 }

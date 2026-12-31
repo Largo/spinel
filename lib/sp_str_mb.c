@@ -189,7 +189,10 @@ static sp_String *sp_mb_line_next(const char *s, const char *sep, size_t *offset
     /* a newline takes the return before it along, each as many bytes as the encoding gives a character of its */
     size_t at = 0, nl = 0;
     while (at < seplen && (sep[at] == '\n' || !sep[at])) nl += sep[at++] == '\n';
-    if (chomp && at == seplen && nl == 1 && (seplen == 1 || !sp_str_ascii_only(sep)) && stop - start >= seplen) {
+    /* (U+0A00 has a newline's bytes too, the other way round) */
+    size_t w = 1;
+    if (chomp && at == seplen && nl == 1 && stop - start >= seplen &&
+        (seplen == 1 || (!sp_str_ascii_only(sep) && sp_enc_ops_p->char_code(sep, 0, seplen, &w) == '\n' && w == seplen))) {
       const char *cr = s + stop - seplen;
       for (at = 0; at < seplen && cr[at] == (sep[at] == '\n' ? '\r' : 0);) at++;
       if (at == seplen) stop -= seplen;

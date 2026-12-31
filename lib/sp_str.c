@@ -541,6 +541,7 @@ int sp_str_enc_step_raw(int state, const char *acc, size_t acc_len, const char *
 static int sp_str_enc_step_named(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
   unsigned tag = part_bin ? sp_str_enc_tag(part) : 0, was = state == 1 ? sp_str_enc_tag(acc) : 0;
   if (!part_len && (state >= 0 || !part_bin)) return state;
+  if (part_bin == state && tag == was) return state;
   int wide = sp_str_tag_wide(tag) || sp_str_tag_wide(was);
   if (state >= 0 && !wide && sp_bytes_all_ascii(part, part_len)) return state;
   if (acc_len && part_len && (wide || (state >= 0 && !sp_bytes_all_ascii(acc, acc_len))))
