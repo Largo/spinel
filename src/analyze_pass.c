@@ -36246,9 +36246,15 @@ int desugar_block_destructure_params_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* Does the call nm hand its block one item: a scan its match, chunk, slice_before and slice_after an element? */
+static int cbr_one_item(const char *nm) {
+  return sp_streq(nm, "scan") || sp_streq(nm, "chunk") || sp_streq(nm, "slice_before") || sp_streq(nm, "slice_after");
+}
+
 /* The comparator block of a sort, sort!, min, max or minmax call `id`
    whose parameters gather the pair it is handed into a rest, `|*b|` or
-   `|x, *y|`, or such a block of a scan, which is handed one match: its BlockNode, and its ParametersNode in *pn_out; else -1.
+   `|x, *y|`, or such a block of a call that hands it one item (cbr_one_item): its BlockNode, and its ParametersNode in
+   *pn_out; else -1.
    Not a block with optionals, keywords or a block parameter, nor a call
    of a name the program defines, whose block may be handed another count
    of values. */
@@ -36256,7 +36262,7 @@ static int cbr_block(Compiler *c, int id, int *pn_out) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !(sp_streq(nm, "sort") || sp_streq(nm, "sort!") || sp_streq(nm, "min") ||
-               sp_streq(nm, "max") || sp_streq(nm, "minmax") || (sp_streq(nm, "scan") && nt_ref(nt, id, "receiver") >= 0)))
+               sp_streq(nm, "max") || sp_streq(nm, "minmax") || (cbr_one_item(nm) && nt_ref(nt, id, "receiver") >= 0)))
     return -1;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
@@ -36324,9 +36330,9 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
   int mw = nt_new_node(nt, "MultiWriteNode");
   if (mw < 0) return 0;
   if (!an_block_param_targets(nt, pn, mw)) return 0;
-  /* scan: `{ |*w| }` -> `{ |__m| *w = [__m] }`, and `{ |x, *w| }`, which
-     spreads a row of groups, `{ |__m| x, *w = __m }` */
-  int np = sp_streq(nt_str(nt, id, "name"), "scan") ? 1 : 2, rn = 0, pn2 = 0;
+  /* one item: `{ |*w| }` -> `{ |__m| *w = [__m] }`, and `{ |x, *w| }`, which
+     spreads a row of groups or a pair, `{ |__m| x, *w = __m }` */
+  int np = cbr_one_item(nt_str(nt, id, "name")) ? 1 : 2, rn = 0, pn2 = 0;
   nt_arr(nt, pn, "requireds", &rn); nt_arr(nt, pn, "posts", &pn2);
   int reqs[2], reads[2];
   for (int k = 0; k < np; k++) {

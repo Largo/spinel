@@ -3505,6 +3505,11 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   const char *p0n = block_param_name(c, block, 0);
   /* (a block of no parameters, `{ true }`, binds nothing) */
   if (!p0n && !adjacent && !block_takes_no_values(c, block)) return -1;
+  /* (`chunk { |k, v = 3| }`: nothing below binds an optional parameter, and a nil would end each run) */
+  int params = nt_ref(nt, block, "parameters"), nopt = 0;
+  if (params >= 0) params = nt_ref(nt, params, "parameters");
+  if (params >= 0) nt_arr(nt, params, "optionals", &nopt);
+  if (nopt && !adjacent) return -1;
   const char *p1n = p0n ? block_param_name(c, block, 1) : NULL;
   const char *p0 = p0n ? rename_local(p0n) : NULL;
   const char *p1 = p1n ? rename_local(p1n) : NULL;

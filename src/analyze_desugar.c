@@ -31929,7 +31929,7 @@ static int find_index_program_own(const NodeTable *nt) {
   return 0;
 }
 
-/* 1 = route whatever the call's shape; 2 = only with a block, because the
+/* 1 = route whatever the call's shape; 4 = a Hash's with a block; 2 = only with a block, because the
    blockless form answers an Enumerator that keeps its source (`(1..6)
    .each_slice(2)` inspects as `1..6:each_slice(2)`, not as its elements). */
 static int enum_via_to_a_name(const char *n) {
@@ -31949,6 +31949,7 @@ static int enum_via_to_a_name(const char *n) {
   };
   /* 3: on an object of a Hash subclass, with a block handed on (`&b`), which the Hash's own arms do not take there */
   if (is_reduce_alias(n) || sp_streq(n, "each_with_index")) return 3;
+  if (sp_streq(n, "chunk")) return 4;   /* a Hash's, with a block: the pairs' Array makes the Enumerator */
   for (int i = 0; always[i]; i++) if (sp_streq(n, always[i])) return 1;
   for (int i = 0; with_block[i]; i++) if (sp_streq(n, with_block[i])) return 2;
   return 0;
@@ -32018,6 +32019,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (sub && spl_own_rest_only(c, id) && spl_sub_leaves_builtin(c, id, ty_object_class(comp_ntype(c, recv)), nm)) continue;
     if (how == 3 && (!sub || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode ||
                      (sp_streq(nm, "each_with_index") && nt_ref(nt, id, "arguments") >= 0))) continue;
+    if (how == 4 && (!ty_is_hash(rt) || nt_ref(nt, id, "block") < 0)) continue;
     /* a run grouping with a block over a Range reads the Range as the
        consumer asks (range_enum_redispatch), which an endless one needs: no
        Array lists it */
@@ -32070,7 +32072,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     int walked = how == 2 && nt_ref(nt, id, "block") >= 0 && (sub || (ty_is_hash(rt) && is_each_window(nm)));
     /* (behind a `&.` the call has a boxed type for its nil, and a Hash no arm for one of these either) */
     int nav = nt_safe_nav(nt, id) && ty_is_hash(rt) && (how == 2 || is_run_grouping(nm));
-    if (comp_ntype(c, id) != TY_UNKNOWN && !walked && !nav) continue;
+    if (comp_ntype(c, id) != TY_UNKNOWN && !walked && !nav && how != 4) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
