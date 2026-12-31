@@ -1894,6 +1894,17 @@ bt_one_char_p(const re_inst *in)
          in->op == RE_CLASS || in->op == RE_NCLASS;
 }
 
+/* Whether the repetition of one character that leaves for pc needs none of
+   its choice points: the group (?>c*) ends there and drops them, or c*\z does,
+   where none of the places before the last is the end of the subject. */
+static mrb_bool
+bt_run_ends_p(const mrb_regexp_pattern *pat, uint32_t pc)
+{
+  if (pat->code[pc].op == RE_ATOMIC_END) return TRUE;
+  while (pat->code[pc].op == RE_SAVE) pc++;
+  return pat->code[pc].op == RE_EOT;
+}
+
 /* Move *spp past each character that in matches (bt_one_char_p), a step for
    each. FALSE over the step limit. */
 static mrb_bool
@@ -2046,9 +2057,9 @@ bt_match(bt_state *m, const char *sp, uint32_t pc)
         pc++;
         break;
       }
-      /* (?>c*): the group ends at the exit and drops the choice points */
+      /* (?>c*) or c*\z */
       if (inst.offset == pc + 3 && pat->code[pc + 2].op == RE_JMP && pat->code[pc + 2].offset == pc &&
-          pat->code[inst.offset].op == RE_ATOMIC_END && bt_one_char_p(&pat->code[pc + 1])) {
+          bt_one_char_p(&pat->code[pc + 1]) && bt_run_ends_p(pat, inst.offset)) {
         if (!bt_run(m, &pat->code[pc + 1], &sp, str_end)) return BT_LIMIT;
         pc = inst.offset;
         break;
@@ -2074,8 +2085,8 @@ bt_match(bt_state *m, const char *sp, uint32_t pc)
         pc = inst.offset;
         break;
       }
-      /* (?>c+): as (?>c*), past the first */
-      if (inst.offset + 1 == pc && pat->code[pc + 1].op == RE_ATOMIC_END && bt_one_char_p(&pat->code[pc - 1])) {
+      /* (?>c+) or c+\z: the same past the first */
+      if (inst.offset + 1 == pc && bt_one_char_p(&pat->code[pc - 1]) && bt_run_ends_p(pat, pc + 1)) {
         if (!bt_run(m, &pat->code[pc - 1], &sp, str_end)) return BT_LIMIT;
         pc++;
         break;
@@ -2579,8 +2590,24 @@ backtrack_exec(mrb_state *mrb, const mrb_regexp_pattern *pat,
      refusal inside a search reaches the caller as RE_NOMEM, which
      re_check_exec_error() turns into the raise, and a search that raised
      from here instead would be one the caller never saw stop. */
+  const char *eol = NULL;  /* see skip_to_end_window() */
+  re_fb_scan fb;  /* see fb_scan_next() */
+  RE_FB_SCAN_INIT(fb);
+  mrb_bool has_prefilter = (pat->required_len > 0 || pat->end_anchor != RE_END_NONE ||
+                            pat->anchor != RE_ANCHOR_NONE || pat->prefix_len > 0 ||
+                            pat->has_first_bytes);
+  /* The first position a match may begin at: with none, no state is needed. */
+  const char *first = str + start;
+  if (first > start_cap) return 0;
+  if (has_prefilter) {
+    first = skip_to_candidate(pat, str, first, str_end, start_cap, &eol, &req_pos, &fb);
+    if (!first) return 0;
+  }
+  /* The iteration records are read and written for the loops that
+     mark_empty_loops() marked, and loop_depth says whether there is one. */
+  const size_t records = pat->loop_depth ? pat->code_len : 0;
   int caps_inline[RE_BT_CAPS_INLINE];
-  size_t caps_n = (size_t)ncap + 3 * (size_t)pat->code_len;
+  size_t caps_n = (size_t)ncap + 3 * records;
   int *caps = caps_n <= RE_BT_CAPS_INLINE ? caps_inline
             : (int*)mrb_malloc_simple(mrb, sizeof(int) * caps_n);
   if (!caps) return RE_NOMEM;
@@ -2595,8 +2622,8 @@ backtrack_exec(mrb_state *mrb, const mrb_regexp_pattern *pat,
   m.steps = 0;
   m.step_limit = trial ? trial : MRB_REGEXP_STEP_LIMIT;
   m.entered_at = caps + ncap;
-  m.entered_in = m.entered_at + pat->code_len;
-  m.entered_sig = m.entered_in + pat->code_len;
+  m.entered_in = m.entered_at + records;
+  m.entered_sig = m.entered_in + records;
   m.pass = 0;
   m.pass_seq = 0;
   m.binary = binary;
@@ -2607,20 +2634,15 @@ backtrack_exec(mrb_state *mrb, const mrb_regexp_pattern *pat,
   m.undo = m.undo_inline;
   m.undo_top = 0;
   m.undo_capa = m.cp_capa;
-  memset(m.entered_at, -1, sizeof(int) * pat->code_len);
-  memset(m.entered_in, 0, sizeof(int) * pat->code_len);
-  memset(m.entered_sig, 0, sizeof(int) * pat->code_len);
+  if (records) {
+    memset(m.entered_at, -1, sizeof(int) * records);
+    memset(m.entered_in, 0, sizeof(int) * 2 * records);
+  }
 
-  const char *eol = NULL;  /* see skip_to_end_window() */
-  re_fb_scan fb;  /* see fb_scan_next() */
-  RE_FB_SCAN_INIT(fb);
-  mrb_bool has_prefilter = (pat->required_len > 0 || pat->end_anchor != RE_END_NONE ||
-                            pat->anchor != RE_ANCHOR_NONE || pat->prefix_len > 0 ||
-                            pat->has_first_bytes);
-  for (const char *sp = str + start; sp <= str_end && sp <= start_cap; sp++) {
+  for (const char *sp = first; sp <= str_end && sp <= start_cap; sp++) {
     /* Skip ahead using the required literal, end assertion, anchor, literal
        prefix or first-byte bitmap; the same composition as pike_vm's. */
-    if (has_prefilter) {
+    if (has_prefilter && sp != first) {
       const char *skip = skip_to_candidate(pat, str, sp, str_end,
                                            start_cap, &eol, &req_pos, &fb);
       if (!skip) break;
@@ -2742,6 +2764,45 @@ literal_exec(const mrb_regexp_pattern *pat,
   return 0;
 }
 
+/* Whether a match can end where the pattern's end assertion passes, by the
+   byte before that place (mrb_regexp_pattern::last_anchor). Under $ a subject
+   with a line end in it has several such places, and the answer is TRUE. */
+static inline mrb_bool
+last_byte_ok(const mrb_regexp_pattern *pat, uint8_t b)
+{
+  switch (pat->last_byte_count) {
+  case 0:
+    return (pat->last_bytes[b >> 3] >> (b & 7)) & 1;
+  case 1:
+    return b == pat->last_byte[0];
+  default:  /* (the third repeats 0 where there are two, which is one more look) */
+    return b == pat->last_byte[0] || b == pat->last_byte[1] ||
+           (pat->last_byte_count == 3 && b == pat->last_byte[2]);
+  }
+}
+
+/* How far last_possible() looks for the end of a line. */
+#define RE_LAST_EOL_MAX 128
+
+static mrb_bool
+last_possible(const mrb_regexp_pattern *pat, const char *sp, const char *str_end)
+{
+  if (sp == str_end) return pat->last_empty;
+  uint8_t b = (uint8_t)str_end[-1];
+  if (last_byte_ok(pat, b)) return TRUE;
+  switch (pat->last_anchor) {
+  case RE_END_EOTNL:
+    if (b != '\n') return FALSE;
+    return str_end - sp == 1 ? pat->last_empty : last_byte_ok(pat, (uint8_t)str_end[-2]);
+  case RE_END_EOL:
+    /* (a caller that asks each position of a long subject in turn, as rindex
+       does, would read all of the rest each time) */
+    return str_end - sp > RE_LAST_EOL_MAX || memchr(sp, '\n', (size_t)(str_end - sp)) != NULL;
+  default:
+    return FALSE;
+  }
+}
+
 /* The search the three engines make, with the last position a match may
    start at named.  The bound is on where a match may begin and not on how
    far the subject is read: a match that begins at `start_limit` runs to
@@ -2767,6 +2828,9 @@ exec_range(mrb_state *mrb, const mrb_regexp_pattern *pat,
   if (pat->is_literal) {
     return literal_exec(pat, str, len, start, start_limit, captures, captures_size, binary);
   }
+  /* The byte every match ends with, which turns most subjects away from a
+     pattern as `([ti])um$`. */
+  if (pat->last_anchor != RE_END_NONE && !last_possible(pat, str + start, str + len)) return 0;
   /* When anchored to a single start offset, test prefix or first-byte at
      that offset in O(1) before scanning the whole subject for `required`. */
   if (start == start_limit && start >= 0 && start <= len) {

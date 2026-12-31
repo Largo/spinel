@@ -6295,6 +6295,144 @@ match_reachable(const re_inst *code, uint32_t code_len, uint8_t *seen,
   }
 }
 
+/* Every byte that the class can end a character with: its ASCII members, and
+   all from 0x80 up when it can hold any other. */
+static void
+class_last_bytes(const re_charclass *cc, uint8_t *bm)
+{
+  for (int i = 0; i < 16; i++) bm[i] |= cc->bitmap[i];
+  if (class_max_width(cc) > 1) memset(bm + 16, 0xff, 16);
+}
+
+/*
+ * The bytes a match can end with where it passes an end assertion, for
+ * mrb_regexp_pattern::last_anchor: `(matr|vert|ind)(?:ix|ex)$` ends with an x,
+ * so a subject of one line that ends with another byte holds no match, which
+ * one look tells before anything is set up.
+ *
+ * A path counts up to its first end assertion, and each one from pc 0 to
+ * RE_MATCH has to pass one. `ends` tells for each pc whether an assertion is
+ * reached from there with nothing consumed on the way; a consuming
+ * instruction whose next pc has it is one a match can end with. Where pc 0
+ * has it itself, a match can be empty: under \A it then begins and ends at the
+ * start of the subject, which is something to test, and anywhere else it says
+ * nothing.
+ *
+ * What does not consume a character of its own -- a backreference, a call, an
+ * absent repeater -- ends the analysis, and so does a set too wide to turn
+ * many subjects away. A lookaround is stepped over, being zero-width.
+ */
+static RE_NOINLINE void
+compute_last_set(mrb_state *mrb, mrb_regexp_pattern *pat, uint32_t code_len)
+{
+  const re_inst *code = pat->code;
+  uint8_t kind = RE_END_NONE;
+  mrb_bool back = FALSE;
+  for (uint32_t pc = 0; pc < code_len; pc++) {
+    switch (code[pc].op) {
+    case RE_EOT:   if (kind < RE_END_EOT) kind = RE_END_EOT; break;
+    case RE_EOTNL: if (kind < RE_END_EOTNL) kind = RE_END_EOTNL; break;
+    case RE_EOL:   kind = RE_END_EOL; break;
+    case RE_BACKREF: case RE_CALL: case RE_RETURN:
+    case RE_ABSENT_START: case RE_ABSENT: case RE_ABSENT_END:
+      return;
+    case RE_JMP: case RE_SPLIT: case RE_SPLITNG:
+      if (code[pc].offset <= pc) back = TRUE;
+      break;
+    default:
+      break;
+    }
+  }
+  if (kind == RE_END_NONE) return;
+
+  uint32_t n = code_len + 1;
+  uint32_t pcs[RE_WALK_INLINE];
+  uint8_t marks[RE_WALK_INLINE], tails[RE_WALK_INLINE];
+  uint32_t *heap = NULL;
+  uint32_t *stack = pcs;
+  uint8_t *seen = marks, *ends = tails;
+  if (n > RE_WALK_INLINE) {
+    heap = (uint32_t*)mrb_malloc_simple(mrb, (sizeof(uint32_t) + 2) * (size_t)n);
+    if (!heap) return;
+    stack = heap;
+    seen = (uint8_t*)(heap + n);
+    ends = seen + n;
+  }
+  for (uint32_t pc = 0; pc < code_len; pc++) {
+    seen[pc] = code[pc].op == RE_EOT || code[pc].op == RE_EOTNL || code[pc].op == RE_EOL;
+  }
+  if (match_reachable(code, code_len, seen, stack)) goto done;
+
+  /* from the end back, once more for each time a backward edge changed one */
+  memset(ends, 0, n);
+  for (mrb_bool more = TRUE; more;) {
+    more = FALSE;
+    for (uint32_t pc = code_len; pc-- > 0;) {
+      if (ends[pc]) continue;
+      switch (code[pc].op) {
+      case RE_EOT: case RE_EOTNL: case RE_EOL:
+        ends[pc] = 1;
+        break;
+      case RE_JMP:
+      case RE_LOOKAHEAD: case RE_NEG_LOOKAHEAD:
+      case RE_LOOKBEHIND: case RE_NEG_LOOKBEHIND:
+        ends[pc] = ends[code[pc].offset];
+        break;
+      case RE_SPLIT: case RE_SPLITNG: case RE_COND:
+        ends[pc] = ends[pc + 1] | ends[code[pc].offset];
+        break;
+      case RE_CHAR: case RE_BYTE: case RE_ANY: case RE_ANY_NL:
+      case RE_CLASS: case RE_NCLASS: case RE_MATCH:
+        break;
+      default:
+        ends[pc] = ends[pc + 1];
+        break;
+      }
+      if (ends[pc] && back) more = TRUE;
+    }
+  }
+  if (ends[0] && pat->anchor != RE_ANCHOR_BOT) goto done;
+
+  uint8_t bm[32];
+  memset(bm, 0, sizeof(bm));
+  for (uint32_t pc = 0; pc < code_len; pc++) {
+    if (!seen[pc] || !ends[pc + 1]) continue;
+    switch (code[pc].op) {
+    case RE_CHAR: case RE_BYTE:
+      bm[code[pc].a >> 3] |= (uint8_t)(1 << (code[pc].a & 7));
+      break;
+    case RE_CLASS:
+      class_last_bytes(&pat->classes[code[pc].offset], bm);
+      break;
+    case RE_ANY: case RE_ANY_NL: case RE_NCLASS:
+      goto done;
+    default:
+      break;
+    }
+  }
+  uint32_t set = 0;
+  uint8_t few[3] = { 0, 0, 0 };
+  for (int b = 0; b < 256; b++) {
+    if (!(bm[b >> 3] & (1 << (b & 7)))) continue;
+    if (set < 3) few[set] = (uint8_t)b;
+    set++;
+  }
+  if (set >= 192) goto done;  /* as for the first byte: compute_first_set() */
+  if (set > 3 || set == 0) {
+    pat->last_bytes = (uint8_t*)mrb_malloc_simple(mrb, sizeof(bm));
+    if (!pat->last_bytes) goto done;
+    memcpy(pat->last_bytes, bm, sizeof(bm));
+  }
+  else {
+    memcpy(pat->last_byte, few, sizeof(few));
+    pat->last_byte_count = (uint8_t)set;
+  }
+  pat->last_empty = ends[0];
+  pat->last_anchor = kind;
+done:
+  if (heap) mrb_free(mrb, heap);
+}
+
 /* How many runs of literal bytes compute_required() tries as the answer. */
 #define RE_REQUIRED_TRIES 16
 
@@ -7068,6 +7206,9 @@ mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
      loops can match empty: skipped for pure literals, which have no end
      anchors, no loops, and match directly through the prefix search. */
   pat->required_max_off = UINT32_MAX;
+  pat->last_anchor = RE_END_NONE;
+  pat->last_byte_count = 0;
+  pat->last_bytes = NULL;
   if (pat->is_literal) {
     pat->end_anchor = RE_END_NONE;
     pat->loop_depth = 0;
@@ -7078,6 +7219,7 @@ mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
     if (pat->anchor != RE_ANCHOR_BOT) {
       compute_required(mrb, pat, code_len);
     }
+    compute_last_set(mrb, pat, code_len);
     pat->loop_depth = mark_empty_loops(mrb, pat->code, code_len);
   }
 
@@ -7139,6 +7281,7 @@ mrb_re_free(mrb_state *mrb, mrb_regexp_pattern *pat)
     if (pat->prefix_len > RE_INLINE_BYTES) mrb_free(mrb, pat->prefix.ptr);
     if (pat->required_len > RE_INLINE_BYTES) mrb_free(mrb, pat->required.ptr);
     mrb_free(mrb, pat->first_bytes);
+    mrb_free(mrb, pat->last_bytes);
     mrb_free(mrb, pat->cached_vm);
     mrb_free(mrb, pat);
   }

@@ -272,6 +272,8 @@ typedef struct mrb_regexp_pattern {
   re_bytebuf required;     /* required literal bytes (inline if required_len <= RE_INLINE_BYTES) */
   uint8_t *first_bytes;    /* 32-byte first-byte bitmap; allocated only when
                               has_first_bytes && first_byte_count == 0 */
+  uint8_t *last_bytes;     /* the same for the last byte: only when
+                              last_anchor && last_byte_count == 0 */
   /* Cached VM state for pike_vm as one block [t0 | t1 | visited] (avoids
      malloc per mrb_re_exec call); NULL until the first pike_vm search. */
   void *cached_vm;
@@ -299,6 +301,15 @@ typedef struct mrb_regexp_pattern {
                               meaningful only under has_first_bytes */
   uint8_t first_byte[3];   /* the whole first-byte set when it is this small,
                               so the skip can memchr instead of walking */
+  uint8_t last_anchor;     /* RE_END_NONE, or the weakest end assertion that
+                              every match passes when last_byte[] or
+                              last_bytes holds the bytes a match can end with
+                              there; see compute_last_set() */
+  uint8_t last_byte_count; /* how many bytes last_byte[] holds (1..3), or 0
+                              when the set is wider and last_bytes serves */
+  uint8_t last_byte[3];
+  mrb_bool last_empty;     /* a match of no bytes can pass the assertion too:
+                              only under RE_ANCHOR_BOT, for an empty subject */
   uint8_t anchor;          /* the anchor every branch asserts before consuming
                               input (the weakest across branches), so the
                               engines scan only positions it can pass: line
