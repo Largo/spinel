@@ -177,9 +177,8 @@ checks the ways out.
 
 The record of a depth has the serial number of its frame, or 0 when the
 frame is gone. A block that outlives its method, in another Fiber or
-Thread, has to look there before it touches the frame (`fx_frame_live`). The
-frame stack of a dead Fiber is freed, so code that has the frame of a block
-only from a Proc does not read the record at all.
+Thread, has to look there before it touches the frame (`fx_frame_live`), and
+at the depth of the stack first: a dead Fiber has freed its records.
 
 A new field of `FxFrame` goes into `fx_frame_init`, and into `jf_frame` of
 `src/jit.c`, which makes the same frame with moves of 16 bytes: the fields
