@@ -1016,12 +1016,12 @@ static inline sp_int sp_hord_walk_slot(void *owner, sp_HOrd *t, const char **key
    index: the head for the first, else the order without tombstones. */
 #define SP_HPOS(h, i) ((i) == 0 ? SP_HHEAD(h) : (SP_HDENSE(h), (i)))
 
-/* The dense Hashes (lib/sp_hash_index.h): order[p] and vals[p] are the key and
+/* The dense Hashes but the general one (lib/sp_hash_index.h): order[p] and vals[p] are the key and
    the value of the entry at place p, in insertion order, and index finds the
    place of a key; index is in the block that starts at order. A place a
    delete took is a tombstone until the order is closed up: its key and value
    are 0 and nothing in the index names it. vnil is a bit per place (NULL in
-   the String-valued ones, whose nil is a NULL value). */
+   the others, whose values tell their nil). */
 struct sp_StrIntHash{const char**order;sp_int*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;SP_HDEAD_FIELD};
 struct sp_StrStrHash{const char**order;sp_strelem*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;uint64_t*vnil;SP_HDEAD_FIELD};
 struct sp_IntStrHash{sp_int*order;sp_strelem*vals;void*index;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;uint64_t*vnil;SP_HDEAD_FIELD};

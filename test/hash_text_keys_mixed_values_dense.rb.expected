@@ -1,0 +1,277 @@
+4
+["int", "text", "float"]
+["x", 2.5, nil]
+nil
+true
+nil
+nil
+["int", 1]
+3
+false
+true
+"float"
+4
+["int", "float", "none"]
+[2.5, nil, :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+4
+["float", "text", "k1"]
+[:again, "new", 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+3
+["float", 2.5]
+7
+["int", "text", "float"]
+[0, "v1", [2]]
+nil
+true
+nil
+[2]
+["int", 1]
+4
+false
+true
+"float"
+5
+["int", "float", "none"]
+[nil, [2], :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+5
+["float", "k2", "text"]
+[:again, "new", 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+4
+["float", 2.5]
+8
+["int", "text", "float"]
+["v1", [2], 3]
+nil
+true
+nil
+3
+["int", 1]
+5
+false
+true
+"float"
+6
+["int", "float", "none"]
+["v1", 3, :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+5
+["float", "k1", "k3"]
+[3, :again, 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+4
+["float", 2.5]
+9
+["int", "text", "float"]
+[[2], 3, "v4"]
+nil
+true
+nil
+"v4"
+["int", 1]
+6
+false
+true
+"float"
+7
+["int", "float", "none"]
+[3, "v4", :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+6
+["float", "k1", "k3"]
+["v4", :again, 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+5
+["float", 2.5]
+16
+["int", "text", "float"]
+[9, "v10", [11]]
+nil
+true
+nil
+[11]
+["int", 1]
+13
+false
+true
+"float"
+14
+["int", "float", "none"]
+["v10", [11], :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+13
+["float", "k1", "k2"]
+[[11], :again, 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+11
+["float", 2.5]
+17
+["int", "text", "float"]
+["v10", [11], 12]
+nil
+true
+nil
+12
+["int", 1]
+14
+false
+true
+"float"
+15
+["int", "float", "none"]
+[[11], 12, :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+14
+["float", "k1", "k2"]
+[12, :again, 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+11
+["float", 2.5]
+64
+["int", "text", "float"]
+[57, "v58", [59]]
+nil
+true
+nil
+[59]
+["int", 1]
+61
+false
+true
+"float"
+62
+["int", "float", "none"]
+["v58", [59], :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+61
+["float", "k1", "k2"]
+[[59], :again, 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+43
+["float", 2.5]
+604
+["int", "text", "float"]
+[597, "v598", [599]]
+nil
+true
+nil
+[599]
+["int", 1]
+601
+false
+true
+"float"
+602
+["int", "float", "none"]
+["v598", [599], :again]
+["int", 1]
+"float"
+false
+true
+2.5
+"changed"
+true
+601
+["float", "k1", "k2"]
+[[599], :again, 7.5]
+[:again, nil]
+{"only" => 1, "two" => "2"}
+2
+{"a" => nil, "b" => 1}
+{"b" => 1}
+true
+403
+["float", 2.5]
+24
+["n476", "n477", "n478"]
+["497", 498, "499"]
+true
+{"n476" => "476", "n478" => 478, "n480" => "480", "n482" => 482, "n484" => "484", "n486" => 486, "n488" => "488", "n490" => 490, "n492" => "492", "n494" => 494, "n496" => "496", "n498" => 498}
+3
+"abab"
+{"abc" => 3, "ab" => "abab"}
+0
+{"x" => 1, "y" => "s"}
+[1]
+nil
+"grow"
