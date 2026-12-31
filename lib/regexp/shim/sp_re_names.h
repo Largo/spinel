@@ -43,6 +43,7 @@
 #define mrb_re_needs_case_data sp_re_mrb_re_needs_case_data
 #endif
 #define mrb_re_rexec sp_re_mrb_re_rexec
+#define mrb_re_subject_image sp_re_mrb_re_subject_image
 #define mrb_realloc sp_re_mrb_realloc
 #define mrb_realloc_simple sp_re_mrb_realloc_simple
 #define mrb_str_cat sp_re_mrb_str_cat
