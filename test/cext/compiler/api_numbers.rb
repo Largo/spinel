@@ -83,6 +83,6 @@ try("pack Float") { N.integer_pack_by(5.7, 1, 8, 0x42) }
   try("unpack flags #{a}") { N.integer_unpack_by("\x05\x06", *a) }
 end
 
-[0, 1, 1000, 2**31 - 1].each { |n| try("c types #{n}") { N.c_types(n) } }
+[0, 1, -1, 1000, 40_000, 65_535, 65_536, 2**31 - 1].each { |n| try("c types #{n}") { N.c_types(n) } }
 try("c types large") { N.c_types(2**31) }
 try("c types type") { N.c_types("1") }
