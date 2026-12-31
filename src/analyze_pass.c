@@ -9349,6 +9349,17 @@ static int iwcu_classify_replace(Compiler *c, const NodeTable *nt, int id, int a
   return 1;
 }
 
+/* The Hash literal v that write w puts into the local nm of scope sc is built as *want: its default is a Proc's answer. */
+static void default_proc_literal(Compiler *c, int w, int v, const Scope *sc, const char *nm, TyKind *want, int *changed) {
+  const NodeTable *nt = c->nt;
+  const char *wn = nt_str(nt, w, "name");
+  if (!wn || !sp_streq(wn, nm) || comp_scope_of(c, w) != sc) return;
+  int lit = nt_paren_single(nt, v);
+  if (lit < 0 || lit >= c->node_cap || nt_kind(nt, lit) != NK_HashNode || c->hash_want[lit] == *want) return;
+  if (ty_is_hash(c->hash_want[lit])) *want = TY_POLY_POLY_HASH;
+  comp_set_hash_want(c, lit, *want);
+  *changed = 1;
+}
 static void iwcu_classify_default_proc(Compiler *c, const NodeTable *nt, int recv, int *changed) {
   if (recv < 0) return;
   recv = store_recv_target(c, recv);
@@ -9366,14 +9377,15 @@ static void iwcu_classify_default_proc(Compiler *c, const NodeTable *nt, int rec
                : kt2 == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
   if (dplv->type != want2) { lv_set_type(dplv, want2); *changed = 1; }
   if (!c->hash_want) return;
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
-    const char *wnm = nt_str(nt, w, "name");
-    if (!wnm || !sp_streq(wnm, dpnm) || comp_scope_of(c, w) != dpsc) continue;
-    int lit = nt_paren_single(nt, nt_ref(nt, w, "value"));
-    if (lit < 0 || lit >= c->node_cap || nt_kind(nt, lit) != NK_HashNode || c->hash_want[lit] == want2) continue;
-    if (ty_is_hash(c->hash_want[lit]) && c->hash_want[lit] != want2) want2 = TY_POLY_POLY_HASH;
-    comp_set_hash_want(c, lit, want2);
-    *changed = 1;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
+    default_proc_literal(c, w, nt_ref(nt, w, "value"), dpsc, dpnm, &want2, changed);
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+    int value = nt_ref(nt, mw, "value"), ln = 0, en = 0;
+    if (value < 0 || !masgn_tuple_rhs(nt, value)) continue;
+    const int *lefts = nt_arr(nt, mw, "lefts", &ln), *els = nt_arr(nt, value, "elements", &en);
+    for (int i = 0; lefts && els && i < ln && i < en && nt_kind(nt, els[i]) != NK_SplatNode; i++)
+      if (nt_kind(nt, lefts[i]) == NK_LocalVariableTargetNode)
+        default_proc_literal(c, lefts[i], els[i], dpsc, dpnm, &want2, changed);
   }
 }
 
