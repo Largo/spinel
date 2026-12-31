@@ -4367,10 +4367,12 @@ static void emit_fill_frozen(Buf *b, const char *fk, int t) {
    of sp_<fk>Array _t<t> take _t<tv>, and the expression answers _t<t>. An
    Integer or Float Array storing a value that is never nil writes the span
    in one run (sp_<fk>Array_fill_span); any other kind, or a nil value (the
-   _nilable store), stores slot by slot. */
-static void emit_fill_stores(Buf *b, const char *fk, const char *fsfx, int t, int ts, int tn, int tv, int ti) {
+   _nilable store), stores slot by slot. `late` is a value that is checked
+   for the slots' kind (else NULL), which an empty span leaves unread. */
+static void emit_fill_stores(Buf *b, const char *fk, const char *fsfx, int t, int ts, int tn, int tv, int ti, const char *late) {
   char from[24]; if (ts >= 0) snprintf(from, sizeof from, "_t%d", ts); else snprintf(from, sizeof from, "0");
   emit_fill_frozen(b, fk, t);
+  if (late) buf_printf(b, " if (%s < _t%d) _t%d = %s;", from, tn, tv, late);
   emit_fill_grow(b, fk, t, tn);
   if (!fsfx[0] && is_numeric_literal_tag(fk)) {
     buf_puts(b, " "); emit_array_entry(b, fk, "fill_span");
@@ -4567,15 +4569,25 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
   const char *fsfx = nil_store_sfx(c, fk, argv[0]);   /* a nil fill value takes the _nilable store */
   if (fsfx[0] && fill_rt != TY_POLY_ARRAY) buf_printf(b, "%s _t%d = ", oint_ctype(ty_array_elem(fill_rt)), tv);
   else { emit_repr_ctype(c, repr_rendered(c, typed_elem_held(fill_rt), typed_elem_is_handle(fill_rt)), b); buf_printf(b, " _t%d = ", tv); }
+  Buf late = {0};
+  int foreign = fill_rt != TY_POLY_ARRAY && !fsfx[0] && repr_elem_foreign(c, ty_array_elem(fill_rt), repr_as_ty(c, argv[0]));
+  ViewMark held = view_mark();
   if (fill_rt == TY_POLY_ARRAY) emit_boxed(c, argv[0], b);
-  else if (fsfx[0]) emit_elem_store_value(c, fk, argv[0], b);
-  else if (repr_elem_foreign(c, ty_array_elem(fill_rt), repr_as_ty(c, argv[0]))) {
-    /* (a value no element of its kind holds: checked, which raises) */
-    buf_printf(b, "sp_poly_elem_%s(", fill_rt == TY_INT_ARRAY ? "i_v" : fill_rt == TY_FLOAT_ARRAY ? "f_v" : "e");
+  else if (foreign || repr_of(c, argv[0]).kind == RK_BOXED) {
+    /* a value the slots may not hold: checked where the span stores it (emit_fill_stores) */
+    int tb = ++g_tmp;
+    buf_printf(b, "{0}; sp_RbVal _t%d = ", tb);
     emit_boxed(c, argv[0], b);
-    buf_puts(b, ")");
-    fsfx = typed_elem_store_sfx(fill_rt);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tb);
+    if (foreign) buf_printf(&late, "sp_poly_elem_%s(_t%d)", fill_rt == TY_INT_ARRAY ? "i_v" : fill_rt == TY_FLOAT_ARRAY ? "f_v" : "e", tb);
+    else {
+      view_bind_typed_temp(c, argv[0], tb, TY_POLY);
+      if (fsfx[0]) emit_elem_store_value(c, fk, argv[0], &late);
+      else emit_typed_elem_value(c, argv[0], fill_rt, &late);
+    }
+    if (!fsfx[0]) fsfx = typed_elem_store_sfx(fill_rt);
   }
+  else if (fsfx[0]) emit_elem_store_value(c, fk, argv[0], b);
   else { emit_typed_elem_value(c, argv[0], fill_rt, b); fsfx = typed_elem_store_sfx(fill_rt); }   /* held once: one object at each index */
   buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tn, fk, t);
   if (argc >= 2 && fill_range_fn(repr_as_ty(c, argv[1]))) {
@@ -4585,7 +4597,7 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
        #3606), a begin before the start is CRuby's RangeError */
     buf_printf(b, " sp_int _t%d = %s(", ts, fill_range_fn(repr_as_ty(c, argv[1]))); emit_expr(c, argv[1], b);
     buf_printf(b, ", &_t%d);", tn);
-    emit_fill_stores(b, fk, fsfx, t, ts, tn, tv, ti);
+    emit_fill_stores(b, fk, fsfx, t, ts, tn, tv, ti, late.p);
   }
   else if (argc >= 2) {
     /* nil start / length are legal: "from the start" / "to the end" */
@@ -4615,11 +4627,13 @@ static int emit_value_fill(Compiler *c, int recv, const int *argv, int argc,
       else emit_oint_expr(c, argv[2], TY_INT, b);
       emit_fill_end(b, ts, tn);
     }
-    emit_fill_stores(b, fk, fsfx, t, ts, tn, tv, ti);
+    emit_fill_stores(b, fk, fsfx, t, ts, tn, tv, ti, late.p);
   }
   else {
-    emit_fill_stores(b, fk, fsfx, t, -1, tn, tv, ti);
+    emit_fill_stores(b, fk, fsfx, t, -1, tn, tv, ti, late.p);
   }
+  view_unwind(held);
+  free(late.p);
   return 1;
 }
 
