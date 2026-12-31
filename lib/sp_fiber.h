@@ -70,6 +70,7 @@ typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size
   void *re_slot;
   void *tls;                        /* Thread.current[:x] in this fiber; a thread's home fiber uses the thread's */
   struct sp_Fiber *re_owner;
+  void *frames;                     /* what a host keeps of the frames that run in it (Fluxpinel's frame stack) */
   unsigned char re_shared;
   struct sp_Fiber *slots_in;             /* the fiber whose tls it uses, set at each entry: itself, or that of its resumer for a walk; NULL for the thread's */
   unsigned char walk;               /* an Enumerator's: a walk (each, map, find) runs in the slots of its caller, and #next in its own */

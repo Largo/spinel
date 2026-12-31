@@ -609,7 +609,10 @@ static void fx_ffi_package_note(void) {
   static const FxSource *last;
   const FxFrameStack *fs = fx_fs();
   const pm_node_t *n = NULL;
-  for (int d = fs->depth - 1; d >= 0 && !n; d--) n = fs->tr[d].at ? fs->tr[d].at : fs->tr[d].body;
+  for (int d = fs->depth - 1; d >= 0 && !n; d--) {
+    const FxTrace *t = fx_tr(fs, d);
+    n = t->at ? t->at : t->body;
+  }
   const FxSource *src = n ? fx_source_of(n) : NULL;
   if (!src || src == last || !src->real || !fx_path_abs(src->real)) return;
   last = src;

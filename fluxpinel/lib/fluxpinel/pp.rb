@@ -37,11 +37,11 @@ class PP
     text(dots ? "#{head.chomp(">")} ...>" : head)
   end
 
-  # A BasicObject takes no Kernel method, so its own to_s and inspect tell
-  # the class and whether it has instance variables. "#{obj}" is empty for
-  # an object of BasicObject itself.
+  # A BasicObject takes no Kernel method, so %s and %p, which are its own
+  # to_s and inspect, tell the class and whether it has instance variables.
+  # %s is empty for an object of BasicObject itself.
   def pp_basic(obj)
-    head = "#{obj}"
+    head = "%s" % [obj]
     full = "%p" % [obj]
     head = full.split(" @", 2).first.to_s unless head.start_with?("#<")
     raise NoMethodError unless head.start_with?("#<")

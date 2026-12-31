@@ -87,8 +87,8 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->proc = p;
   d->args = NULL;
   d->kind = kind;
-  d->mm_why = L.fs ? fx_fs()->mm_why : FX_MISS_METHOD;
-  d->const_private_ref = L.fs ? fx_fs()->const_private_ref : NULL;
+  d->mm_why = L.main_fs ? fx_fs()->mm_why : FX_MISS_METHOD;
+  d->const_private_ref = L.main_fs ? fx_fs()->const_private_ref : NULL;
   d->recv = sp_box_nil();
   d->meth = NULL;
   d->self = sp_box_nil();
@@ -160,7 +160,6 @@ static void fx_fiber_body(sp_Fiber *f) {
   FxFrameStack *fs = fx_fs_new(f);
   fs->own = 1;
   fx_fs_put(f, fs);
-  L.fs = fs;
   /* a Fiber takes the miss reason of its maker; a generator, which CRuby makes at its first value, that of the
      fiber that asks for the value; a Thread starts with none */
   if (d->kind == FX_FIB_FIBER) {
@@ -852,7 +851,7 @@ static int fx_slice_enum(sp_RbVal recv, const char *name, int argc, sp_RbVal *ar
   d->proc = p;
   d->args = NULL;
   d->kind = FX_FIB_SLICE;
-  d->mm_why = L.fs ? fx_fs()->mm_why : FX_MISS_METHOD;
+  d->mm_why = L.main_fs ? fx_fs()->mm_why : FX_MISS_METHOD;
   d->recv = recv;
   d->meth = NULL;
   d->kw = 0;

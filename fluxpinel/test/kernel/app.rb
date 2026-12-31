@@ -89,6 +89,19 @@ module FxKernel
 
     def with_n(k = 1, &blk) = blk.call(@n + k)
 
+    # a loop, which a StopIteration of the block of the script ends
+    def loop_on
+      loop { yield @n += 1 }
+      @n
+    end
+
+    # the same around the steps of an Enumerator
+    def loop_next
+      e = [1, 2, 3].each
+      loop { yield e.next }
+      @n
+    end
+
     # a Proc that a script passes as a plain argument: the kernel calls it
     def apply(pr, v) = pr.call(v)
 

@@ -36,7 +36,7 @@ __attribute__((used)) sp_RbVal fx_tp_scope_params(void) {
 
 __attribute__((used)) sp_RbVal fx_tp_scope_binding(void) {
   if (!fx_tp_frame) return sp_box_nil();
-  const pm_node_t *at = fx_tp_frame->fs->tr[fx_tp_frame->depth].at;
+  const pm_node_t *at = fx_tp_frame->at;
   if (!at) at = fx_tp_scope;
   return fx_binding_new(fx_tp_frame, sp_re_home(), fx_source_of(at)->path, fx_line(at));
 }
@@ -126,7 +126,7 @@ static FX_TP_COLD sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const 
     FX_TRY_LANDED(depth);
     const int kind = sp_unwind_kind, target = sp_unwind_target, exc_top = sp_unwind_exc_top;
     __typeof__(sp_unwind_home) const home = sp_unwind_home;
-    const pm_node_t *at = f->fs->tr[f->depth].at;
+    const pm_node_t *at = f->at;
     L.ctl = FX_CTL_NONE;
     sp_unwind_kind = SP_UNWIND_NONE;
     if (fx_tp_state() & out) fx_tp_at(out, f, scope, fx_line(at ? at : scope), sp_box_nil());
@@ -141,7 +141,7 @@ static FX_TP_COLD sp_RbVal fx_tp_eval(FxFrame *f, const pm_node_t *scope, const 
   }
   if (!(fx_tp_state() & out)) return v;
   const int ret = L.ctl == FX_CTL_RETURN && L.ctl_target == f, next = L.ctl == FX_CTL_NEXT;
-  const pm_node_t *at = f->fs->tr[f->depth].at;
+  const pm_node_t *at = f->at;
   /* the line of a `return`, or of the end of the scope */
   const int line = ret && at ? fx_line(at) : fx_line_at(scope->location.end - 1);
   fx_tp_at(out, f, scope, line, out == FX_TP_END ? sp_box_nil() : ret || next ? L.ctl_val : L.ctl == FX_CTL_NONE ? v : sp_box_nil());
@@ -167,13 +167,13 @@ static FX_TP_COLD sp_RbVal fx_tp_stmts(FxFrame *f, const pm_statements_node_t *s
   const int own = fx_library_code((const pm_node_t *)s);
   for (size_t i = from; i < s->body.size; i++) {
     const pm_node_t *n = s->body.nodes[i];
-    f->fs->tr[f->depth].at = n;
+    f->at = n;
     L.tp_self = f->self;
     L.tp_fs = f->fs;
     if (!own && fx_tp_state() & FX_TP_LINE && !PM_NODE_TYPE_P(n, PM_BEGIN_NODE) && !PM_NODE_TYPE_P(n, PM_PARENTHESES_NODE)) {
       const int line = fx_line(n);
       if (line != last) {
-        const pm_node_t *scope = f->fs->tr[f->depth].body;
+        const pm_node_t *scope = f->bt_node;
         fx_tp_at(FX_TP_LINE, f, scope ? scope : n, line, sp_box_nil());
       }
       last = line;
@@ -196,7 +196,7 @@ static FX_TP_COLD void fx_tp_landed(FxCaught *c, sp_Exception **obj) {
   if (again || !(fx_tp_state() & FX_TP_RAISE) || sp_unwind_kind != SP_UNWIND_NONE || !strcmp(c->cls, "FiberKillSignal")) return;
   const FxFrameStack *s = fx_fs();
   for (int d = s->depth - 1; d >= 0; d--) {
-    const FxTrace *t = &s->tr[d];
+    const FxTrace *t = fx_tr(s, d);
     const pm_node_t *at = t->at ? t->at : t->body;
     if (!at || t->kind == FX_TR_BUILTIN || fx_library_code(at)) continue;
     *obj = fx_caught_obj(c);
