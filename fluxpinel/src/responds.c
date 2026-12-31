@@ -34,10 +34,14 @@ static int fx_rs_has(const char *const *list, const char *const *feat, const cha
 #define FX_RS_NROWS ((int)(sizeof fx_rs_rows / sizeof fx_rs_rows[0]))
 
 static const FxRespondRow *fx_rs_row(const char *name) {
+  /* (the row that the last name at this address had) */
+  static const FxRespondRow *last[64];
+  const FxRespondRow **slot = &last[fx_name_addr(name) & 63], *row = *slot;
+  if (row && !strcmp(row->name, name)) return row;
   int lo = 0, hi = FX_RS_NROWS - 1;
   while (lo <= hi) {
     int mid = (lo + hi) / 2, c = strcmp(name, fx_rs_rows[mid].name);
-    if (!c) return &fx_rs_rows[mid];
+    if (!c) return *slot = &fx_rs_rows[mid];
     if (c < 0) hi = mid - 1;
     else lo = mid + 1;
   }
@@ -46,7 +50,7 @@ static const FxRespondRow *fx_rs_row(const char *name) {
 
 static int fx_rs_has_row(const char *name) { return fx_rs_row(name) != NULL; }
 
-static int fx_rs_in(const char *const *list, const char *mn) {
+static int fx_rs_look(const char *const *list, const char *mn) {
   int n = 0;
   while (list[n]) n++;
   int lo = 0, hi = n - 1;
@@ -57,6 +61,22 @@ static int fx_rs_in(const char *const *list, const char *mn) {
     else lo = mid + 1;
   }
   return 0;
+}
+
+/* Whether the list, which is one of the tables, has mn. The answer is kept for the text of a Symbol, which stays at
+   its address. */
+static int fx_rs_in(const char *const *list, const char *mn) {
+  static struct { const char *const *list; const char *mn; int has; } kept[512];
+  if (!list[0]) return 0;
+  if (fx_name_cache[fx_name_addr(mn) & 1023].p != mn) return fx_rs_look(list, mn);
+  const size_t h = (((uintptr_t)list >> 3) * 31 ^ fx_name_addr(mn)) & 511;
+  if (kept[h].list == list && kept[h].mn == mn) return kept[h].has;
+  const int has = fx_rs_look(list, mn);
+  kept[h].list = NULL;
+  kept[h].mn = mn;
+  kept[h].has = has;
+  kept[h].list = list;
+  return has;
 }
 
 /* Whether the builtin class cls has the public instance method mn of its

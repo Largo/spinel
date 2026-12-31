@@ -81,7 +81,8 @@ rescue SystemStackError => e
 end
 2.times { p overflow { endless(0) } }
 def endless_block(n) = [n].each { |x| endless_block(x + 1) }
-p overflow { endless_block(0) }
+# (on the smaller stack of a Fiber: a run under GC stress marks all of it at each allocation)
+p Fiber.new { overflow { endless_block(0) } }.resume
 p deep(3000)
 
 def loops(n)

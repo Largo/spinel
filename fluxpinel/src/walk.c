@@ -496,6 +496,22 @@ static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton)
   return d;
 }
 
+/* The builtin class whose methods an object of the program has. */
+static const char *fx_bt_object_cls(sp_RbVal r) {
+  const FxClass *rec = fx_record_class(r);
+  return !rec ? "Object" : fx_record_kind(rec) == FX_REC_DATA ? "Data" : "Struct";
+}
+
+/* Whether CRuby runs the call in place, with no frame for a backtrace: h[k] and h[k] = v of a Hash, a[i] of an Array, and
+   a[i] = v with an Integer. r is no instance of a subclass, and has no singleton class. */
+static int fx_bt_in_place(sp_RbVal r, const char *name, int argc, const sp_RbVal *argv) {
+  if (name[0] != '[' || r.tag != SP_TAG_OBJ || (r.cls_id != SP_BUILTIN_POLY_ARRAY && r.cls_id != SP_BUILTIN_POLY_POLY_HASH)) return 0;
+  const int set = argc == 2 && !strcmp(name, "[]=");
+  if (!set && (argc != 1 || strcmp(name, "[]"))) return 0;
+  if (set && r.cls_id == SP_BUILTIN_POLY_ARRAY && argv[0].tag != SP_TAG_INT) return 0;
+  return !fx_bsub_tail(r) && !fx_singleton_of(r, 0);
+}
+
 static void fx_bt_builtin_exit(int *d) {
   if (*d >= 0) fx_fs()->depth = *d;
 }
@@ -1648,6 +1664,8 @@ static SP_NOINLINE sp_RbVal fx_invoke_other(const FxMethod *m, const FxEntry *at
        method of its original name. */
     const char *name = sp_sym_to_s(m->builtin != FX_NO_SYM ? m->builtin : m->name);
     sp_RbVal out;
+    if (!fx_is_fx_object(self) && self.tag != SP_TAG_CLASS && !m->bound_mod && !L.kwhash &&
+        fx_kept_call(self, m->builtin != FX_NO_SYM ? m->builtin : m->name, argc, argv, blk, 1, &out)) return out;
     /* an alias of the builtin const_added runs no hook, and one of
        inherited and its kin does nothing, as the hook does */
     if (self.tag == SP_TAG_CLASS && (!strcmp(name, "const_added") || !strcmp(name, "singleton_method_added") ||
@@ -3876,10 +3894,21 @@ static SP_NOINLINE sp_RbVal fx_call_gather(FxFrame *f, const pm_call_node_t *c, 
     v = fx_call_flat(f, c, cc, g.s, g.argc, &ka, blk);
   } else {
     const sp_sym sym = fx_sym(c->name);
+    const sp_RbVal self = c->receiver ? recv : f->self;
+    FxClass *made = NULL;
+    const FxMethod *m = g.kw || (self.tag != SP_TAG_CLASS && !fx_is_fx_object(self)) ? NULL : fx_call_def(f, c, cc, sym, self, g.argc, &made);
     L.kwhash = g.kw;
     fx_flagged_kw = g.flagged;
     f->at = (const pm_node_t *)c;
-    v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), recv, g.argc, g.v, g.kw, blk, 0);
+    if (!m || m->kind != FX_M_DEF) {
+      v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), recv, g.argc, g.v, g.kw, blk, 0);
+    } else if (made) {
+      v = fx_new_alloc(made);
+      _sp_gc_root_push((void **)((uintptr_t)&v | (uintptr_t)1));
+      fx_invoke_def(m, NULL, v, g.argc, g.v, NULL, blk);
+    } else {
+      v = fx_invoke_def(m, NULL, self, g.argc, g.v, NULL, blk);
+    }
     L.kwhash = NULL;
   }
   v = fx_catch_break(f, outer, &lit, v);
@@ -6674,8 +6703,14 @@ static sp_RbVal fx_call_op_write(FxFrame *f, const pm_call_operator_write_node_t
   return nv;
 }
 
+/* A call that an assignment stands for (x[i] ||= v, x.a, y = 1, 2): n says whether its receiver is self, which reaches the
+   private methods. */
+static sp_RbVal fx_send_for(FxFrame *f, const pm_node_t *n, sp_RbVal recv, const char *name, int argc, sp_RbVal *argv) {
+  return fx_send_v(recv, name, argc, argv, NULL, !PM_NODE_FLAG_P(n, PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY), &f->self);
+}
+
 /* recv[argv[0]] = nv after the operator of x[i] op= v; argv has room for nv. */
-static sp_RbVal fx_index_store(sp_RbVal recv, sp_RbVal *argv, sp_RbVal nv) {
+static sp_RbVal fx_index_store(FxFrame *f, const pm_node_t *n, sp_RbVal recv, sp_RbVal *argv, sp_RbVal nv) {
   SP_GC_ROOT_RBVAL(nv);
   sp_PolyArray *a = (sp_PolyArray *)recv.v.p;
   const sp_int i = argv[0].v.i;
@@ -6685,7 +6720,7 @@ static sp_RbVal fx_index_store(sp_RbVal recv, sp_RbVal *argv, sp_RbVal nv) {
   }
   argv[1] = nv;
   sp_RbVal set;
-  if (!fx_fast_call(recv, fx_ops.aset, 2, argv, &set)) fx_send(recv, "[]=", 2, argv);
+  if (!fx_fast_call(recv, fx_ops.aset, 2, argv, &set)) fx_send_for(f, n, recv, "[]=", 2, argv);
   return nv;
 }
 
@@ -6707,7 +6742,7 @@ static int fx_index_op_plain(FxFrame *f, const pm_index_operator_write_node_t *n
   if (L.ctl != FX_CTL_NONE) return 1;
   if (!fx_num_op(fx_op_of(&fx_side((const pm_node_t *)n)->index_op, n->binary_operator), cur, v, &nv))
     nv = fx_op(cur, n->binary_operator, v);
-  *out = fx_index_store(recv, argv, nv);
+  *out = fx_index_store(f, (const pm_node_t *)n, recv, argv, nv);
   return 1;
 }
 
@@ -6735,23 +6770,18 @@ static SP_NOINLINE sp_RbVal fx_index_op_slow(FxFrame *f, const pm_index_operator
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
       if (!fx_num_op(fx_op_of(&fx_side((const pm_node_t *)n)->index_op, n->binary_operator), cur, v, &nv))
         nv = fx_op(cur, n->binary_operator, v);
-      return fx_index_store(recv, argv, nv);
+      return fx_index_store(f, (const pm_node_t *)n, recv, argv, nv);
     }
   }
-  static sp_sym aref = -1, aset = -1;
-  if (aref < 0) {
-    aref = sp_sym_intern("[]");
-    aset = sp_sym_intern("[]=");
-  }
   sp_RbVal cur;
-  if (!fx_fast_call(recv, aref, argc, argv, &cur)) cur = fx_send(recv, "[]", argc, argv);
+  if (!fx_fast_call(recv, sp_sym_intern("[]"), argc, argv, &cur)) cur = fx_send_for(f, (const pm_node_t *)n, recv, "[]", argc, argv);
   SP_GC_ROOT_RBVAL(cur);
   sp_RbVal v = fx_eval(f, n->value);
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   argv[argc] = fx_op(cur, n->binary_operator, v);
   _sp_gc_root_push((void **)((uintptr_t)&argv[argc] | (uintptr_t)1));
   sp_RbVal set;
-  if (!fx_fast_call(recv, aset, argc + 1, argv, &set)) fx_send(recv, "[]=", argc + 1, argv);
+  if (!fx_fast_call(recv, sp_sym_intern("[]="), argc + 1, argv, &set)) fx_send_for(f, (const pm_node_t *)n, recv, "[]=", argc + 1, argv);
   return argv[argc];
 }
 
@@ -6871,7 +6901,7 @@ static void fx_mw_assign(FxFrame *f, const pm_node_t *t, sp_RbVal v, sp_PolyArra
   }
   case PM_CALL_TARGET_NODE: {
     sp_RbVal recv = pre->data[(*pi)++];
-    fx_send(recv, sp_sym_to_s(fx_sym(((const pm_call_target_node_t *)t)->name)), 1, &v);
+    fx_send_for(f, t, recv, sp_sym_to_s(fx_sym(((const pm_call_target_node_t *)t)->name)), 1, &v);
     return;
   }
   case PM_INDEX_TARGET_NODE: {
@@ -6880,7 +6910,7 @@ static void fx_mw_assign(FxFrame *f, const pm_node_t *t, sp_RbVal v, sp_PolyArra
     sp_RbVal argv[argc + 1];
     for (sp_int i = 0; i < argc; i++) argv[i] = sp_poly_arr_get(args, i);
     argv[argc] = v;
-    fx_send(recv, "[]=", (int)argc + 1, argv);
+    fx_send_for(f, t, recv, "[]=", (int)argc + 1, argv);
     return;
   }
   case PM_MULTI_TARGET_NODE: {
@@ -7036,12 +7066,14 @@ static sp_RbVal fx_index_logic_write(FxFrame *f, const pm_node_t *n) {
   int argc = fx_argc(args);
   sp_RbVal argv[argc + 1];
   if (!fx_args(f, args, argc, argv)) return sp_box_nil();
-  sp_RbVal cur = fx_send(recv, "[]", argc, argv);
+  sp_RbVal cur;
+  if (fx_tp_on || !fx_fast_call(recv, sp_sym_intern("[]"), argc, argv, &cur)) cur = fx_send_for(f, n, recv, "[]", argc, argv);
   if (sp_poly_truthy(cur) == is_or) return cur;
   argv[argc] = fx_eval(f, value);
   _sp_gc_root_push((void **)((uintptr_t)&argv[argc] | (uintptr_t)1));
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-  fx_send(recv, "[]=", argc + 1, argv);
+  sp_RbVal set;
+  if (fx_tp_on || !fx_fast_call(recv, sp_sym_intern("[]="), argc + 1, argv, &set)) fx_send_for(f, n, recv, "[]=", argc + 1, argv);
   return argv[argc];
 }
 

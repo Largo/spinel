@@ -1065,7 +1065,14 @@ static SP_NOINLINE sp_RbVal fx_bc_slow_op(FxFrame *f, const FxInsn *in, sp_RbVal
     sp_RbVal v;
     SP_GC_ROOT_RBVAL(l);
     SP_GC_ROOT_RBVAL(r);
-    return fx_fast_call(l, fx_ops.aref, 1, &r, &v) ? v : fx_send(l, "[]", 1, &r);
+    if ((fx_is_fx_object(l) || l.tag == SP_TAG_CLASS) && !L.nusing) {   /* (`cache[k] ||= v` on an object of the program) */
+      const FxMethod *m = l.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(l), fx_ops.aref) : fx_find_method(fx_lookup_class(l), fx_ops.aref);
+      if (m && (m->kind == FX_M_DEF || m->kind == FX_M_PROC) && m->vis == FX_VIS_PUBLIC) {
+        L.kwhash = NULL;
+        return fx_invoke_b(m, l, 1, &r, NULL);
+      }
+    }
+    return fx_fast_call(l, fx_ops.aref, 1, &r, &v) ? v : fx_send_for(f, in->n, l, "[]", 1, &r);
   }
   return fx_op(l, in->name, r);
 }
@@ -1082,7 +1089,7 @@ static SP_NOINLINE void fx_bc_slow_aset(FxFrame *f, const FxInsn *in, sp_RbVal l
     fx_call_dispatch(f, (const pm_call_node_t *)in->n, &fx_side(in->n)->call, fx_ops.aset, "[]=", l, 2, s + 1, NULL, NULL, 1);
     L.kwhash = NULL;
   } else {
-    fx_send(l, "[]=", 2, s + 1);
+    fx_send_for(f, in->n, l, "[]=", 2, s + 1);
   }
 }
 
@@ -1235,6 +1242,11 @@ static SP_NOINLINE sp_RbVal fx_bc_call_block(FxFrame *f, const pm_call_node_t *c
   f->at = (const pm_node_t *)c;
   sp_RbVal v;
   const int core = c->receiver && blk && !kw && !fx_tp_on && !L.nusing;
+  /* (Hash#merge takes keywords as the Hash that they are) */
+  const int merge = kw && !blk && c->receiver && argc == 1 && sym == fx_ops.merge && !fx_tp_on && !L.nusing;
+  if (merge) L.kwhash = NULL;
+  if (merge && fx_kept_call(s[0], sym, 1, s + 1, NULL, 1, &v)) return v;
+  if (merge) L.kwhash = kw;
   if (!core || !fx_kept_call(s[0], sym, argc, s + 1, blk, 1, &v))
     v = fx_call_dispatch(f, c, cc, sym, sp_sym_to_s(sym), s[0], argc, s + 1, kw, blk, core);
   L.kwhash = NULL;

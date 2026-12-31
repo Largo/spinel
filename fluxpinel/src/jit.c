@@ -72,11 +72,13 @@ typedef struct {
 
 /* What a constant or a call keeps between two runs. A call: the kind w of its receiver, the method m that it finds, and
    the code of m, or NULL for a method that runs in the interpreter (jh_site_ok). */
-enum { JS_CALL, JS_NEW, JS_SUPER, JS_FREE, JS_ISA, JS_LOOP };
+enum { JS_CALL, JS_NEW, JS_SUPER, JS_FREE, JS_ISA, JS_ALIAS, JS_LOOP };
 typedef struct {
   union {
-    struct { FxKept e; const char *name; unsigned miss, ready; } b;   /* a method of a builtin class (jh_core); ready: the
-                                                                         fx_lookup_gen that jh_kept calls e.u.fn for */
+    struct { FxKept e; const char *name; unsigned miss, ready; sp_sym as; uint8_t fixed; const FxClass *of; } b;
+    /* (b: a method of a builtin class, for jh_core. ready: the fx_lookup_gen that jh_kept calls e.u.fn for; as: the name of
+       the method, for an alias of it, or FX_NO_SYM; fixed: the code has looked at the arguments that e.u.fn does not look at
+       itself, so that no other function can take its place; of: the class, for jh_sub_aref.) */
     struct { uint64_t gens; const FxNest *nest; const FxClass *cref; sp_RbVal v; } k;
     struct {
       uint32_t next, sw;        /* the next site of a name (jm.names), and the switch (JSwitch) */
@@ -92,6 +94,8 @@ typedef struct {
     } c;
   };
 } JSite;
+/* The answer of respond_to?(name) for the class of the receiver, while fx_lookup_gen is gen. */
+typedef struct { unsigned gen; int yes; sp_sym name; } JResp;
 
 /* The place in the code where a site starts. While what the site counts on is not so, a jump to the stub is there and
    other has the bytes of the code (js_flip); else the other way around. */
@@ -822,18 +826,19 @@ static inline int jh_hash(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_POLY_HASH && v.v.p && !fx_fast_dirty && fx_fast_obj(v, FX_FAST_HASH) &&
          !fx_builtin_sub(v);
 }
+static sp_RbVal jh_aref(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
+  const sp_RbVal l = JH_R(in->b), r = JH_R(in->c);
+  if (jh_hash(l)) {
+    f->at = in->n;   /* (a default Proc, or hash and eql? of the program, can run) */
+    return fx_hash_at((sp_PolyPolyHash *)l.v.p, r);
+  }
+  if (r.tag == SP_TAG_INT && fx_plain_array(l)) return sp_PolyArray_get((sp_PolyArray *)l.v.p, r.v.i);
+  return fx_bc_slow_op(f, in, l, r);
+}
 static sp_RbVal jh_binary(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
   const sp_RbVal l = JH_R(in->b), r = JH_R(in->c);
   sp_RbVal v;
-  if (in->op == BC_AREF) {
-    if (r.tag == SP_TAG_INT && fx_plain_array(l)) return sp_PolyArray_get((sp_PolyArray *)l.v.p, r.v.i);
-    if (jh_hash(l)) {
-      f->at = in->n;   /* (a default Proc, or hash and eql? of the program, can run) */
-      return sp_PolyPolyHash_get((sp_PolyPolyHash *)l.v.p, r);
-    }
-  } else if (fx_num_op(FX_OP_ADD + (in->op - BC_ADD), l, r, &v)) {
-    return v;
-  }
+  if (fx_num_op(FX_OP_ADD + (in->op - BC_ADD), l, r, &v)) return v;
   return fx_bc_slow_op(f, in, l, r);
 }
 static int jh_compare(FxFrame *f, const FxInsn *in, sp_RbVal *temps, const FxCode *k) {
@@ -917,9 +922,42 @@ static sp_RbVal jh_eval(FxFrame *f, const FxInsn *in) {
   f->at = in->n;
   return fx_eval(f, in->n);
 }
+/* fx_rescue for a begin whose statements have the machine code at `at`: with what fx_run_part does on its way there.
+   (A retry starts over in the usual way.) */
+static SP_NOINLINE sp_RbVal jh_rescue(FxFrame *f, const pm_begin_node_t *b, const FxCode *k, uint32_t at) {
+  SP_GC_SAVE();
+  const int depth = fx_fs()->depth;
+  sp_RbVal buf[k->ntemps + 1], *t = &buf[1];
+  sp_gc_frame_hdr *hdr = (sp_gc_frame_hdr *)((char *)t - sizeof(sp_gc_frame_hdr));
+  hdr->nv = k->ntemps;
+  hdr->np = 0;
+  for (int i = 0; i < k->ntemps; i++) t[i] = sp_box_nil();
+  SP_GC_ROOT_FRAME(*hdr);
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    const sp_RbVal v = ((sp_RbVal (*)(FxFrame *, sp_RbVal *, const void *))jm.enter)(f, t, jm.base + at);
+    sp_exc_top--;
+    return L.ctl == FX_CTL_NONE && b->else_clause ? fx_eval(f, (const pm_node_t *)b->else_clause) : v;
+  }
+  FX_TRY_LANDED(depth);
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  const FxCaught c = fx_caught();
+  int again = 0;
+  const sp_RbVal v = fx_rescue_run(f, b->rescue_clause, c, &again);
+  return again ? fx_rescue(f, b) : v;
+}
+
 static sp_RbVal jh_begin(FxFrame *f, const FxInsn *in) {
+  const pm_begin_node_t *b = (const pm_begin_node_t *)in->n;
   f->at = in->n;
-  return fx_begin(f, (const pm_begin_node_t *)in->n);
+  if (b->rescue_clause && !b->ensure_clause && b->statements && !(fx_tp_on || L.nusing || fx_fill)) {
+    const FxCode *k = fx_side((const pm_node_t *)b->statements)->bc.code;
+    if (k && k->jit && k->names == f->names && L.ops && k->jit->gen == jm.gen) {
+      const uint32_t at = k->jit->entry[f->heap || f->env];
+      if (at) return jh_rescue(f, b, k, at);
+    }
+  }
+  return fx_begin(f, b);
 }
 static sp_RbVal jh_cvar(FxFrame *f, const FxInsn *in) {
   f->at = in->n;
@@ -952,6 +990,27 @@ static sp_RbVal jh_call(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
   return fx_bc_call(f, in->n, in->x, &temps[in->b]); }
 static sp_RbVal jh_call_block(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
   return fx_bc_call_block(f, (const pm_call_node_t *)in->n, in->x, &temps[in->b]);
+}
+/* h.fetch(k) { }, for a Hash with the fetch of the class. */
+static sp_RbVal jh_fetch(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  sp_RbVal *s = &temps[in->b], v;
+  f->at = in->n;
+  L.kwhash = NULL;
+  const sp_int i = fx_hash_slot((const sp_PolyPolyHash *)s[0].v.p, s[1]);
+  if (i >= 0) return ((const sp_PolyPolyHash *)s[0].v.p)->vals[i];
+  if (i == SP_PPH_ASK) return jh_call_block(f, in, temps);
+  FxBlock lit;
+  sp_RbVal holder = sp_box_nil();
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(holder);
+  const uint64_t outer = f->call;
+  const FxBlock *blk = fx_make_block(f, ((const pm_call_node_t *)in->n)->block, &lit, &holder);
+  fx_flagged_kw = NULL;
+  {
+    int d __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_builtin_enter("Hash", "fetch", 0);
+    v = fx_y1(blk, s[1]);
+  }
+  return fx_catch_break(f, outer, &lit, v);
 }
 static sp_RbVal jh_super(FxFrame *f, const FxInsn *in, sp_RbVal *temps);
 static sp_RbVal jh_yield(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
@@ -1661,11 +1720,66 @@ static int ji_unpack(const FxInsn *in) {
   for (int i = 0; i < n; i++) j_stored(in->a + 4 * i, J_ANY, p && i < p->len ? j_type(p->data[i]) : 0);
   return J.pc + 1;
 }
+/* h[k] of a Hash with the [] of the class, which the code has looked at. at: where the last Hash had this Symbol. */
+static sp_RbVal jh_at_sym(sp_PolyPolyHash *h, sp_int sym, uint32_t *at) {
+  sp_int i = *at;
+  if (SP_LIKELY(i < SP_HOLEN(h) && h->keys[i].v.i == sym && h->keys[i].tag == SP_TAG_SYM)) return h->vals[i];
+  const sp_RbVal k = sp_box_sym((sp_sym)sym);
+  i = fx_hash_slot(h, k);
+  if (i >= 0) {
+    *at = (uint32_t)i;
+    return h->vals[i];
+  }
+  return i == SP_PPH_ASK ? sp_PolyPolyHash_get(h, k) : h->dproc ? sp_PolyPolyHash_miss(h, k) : h->default_v;
+}
+static sp_RbVal jh_at_key(sp_PolyPolyHash *h, sp_RbVal k) { return fx_hash_at(h, k); }
+
+static int j_recv(sp_RbVal r, JRecv *w);
+static void j_guard(const JRecv *w, int b, int32_t d, int op, int t);
+static int j_free_of(const JRecv *w, sp_sym sym, const FxInsn *in);
+static int j_unmade(const FxClass *k, sp_sym sym);
+static void j_at(const pm_node_t *n);
+/* Answers 0 when the receiver is no such Hash now. */
+static int j_hash_aref(const FxInsn *in) {
+  JRecv w;
+  if (!J.first || J.chain == JC_ANY || fx_tp_on || L.nusing || j_const(in->b)) return 0;
+  const sp_RbVal h = j_now(in->b);
+  if (!jh_hash(h) || !j_recv(h, &w) || w.sub || w.single || !j_unmade(w.k, fx_ops.aref)) return 0;
+  j_guard(&w, j_base(in->b), j_disp(in->b), in->b, J_ANY);
+  const int sym = j_const(in->c) && J.k->consts[in->c >> 2].tag == SP_TAG_SYM;
+  j_settle();
+  j_free_of(&w, fx_ops.aref, in);
+  j_at(in->n);
+  m_ld(m_arg[0], j_base(in->b), j_disp(in->b) + 8);
+  if (sym) {
+    uint32_t *at = jd_alloc(sizeof *at);
+    *at = 0;
+    m_imm(m_arg[1], (uint64_t)J.k->consts[in->c >> 2].v.i);
+    m_imm(m_arg[2], (uintptr_t)at);
+    m_call(jh_at_sym);
+  } else {
+    uint64_t v[2];
+    if (j_const(in->c)) {
+      memcpy(v, &J.k->consts[in->c >> 2], sizeof v);
+      m_imm(m_arg[1], v[0]);
+      m_imm(m_arg[2], v[1]);
+    } else {
+      m_ld2(m_arg[1], m_arg[2], j_base(in->c), j_disp(in->c));
+    }
+    m_call(jh_at_key);
+  }
+  j_state();
+  if (!J.c.esc) j_escaped(in->a, 0);
+  j_unsure(0);
+  j_put_value(in->a);
+  return J.pc + 1;
+}
+
 static int ji_aref(const FxInsn *in) {
   const int at = j_type_of(in->b), it = at == J_ARY ? j_type_of(in->c) : J_ANY;
   if (J.wait) return J_WAIT;
   if (at != J_ARY || it != J_INT) {
-    const int next = at == J_ANY && j_is_call(in) ? j_call_op(in, in->x, in->a) : 0;
+    const int next = at != J_ANY ? 0 : j_is_call(in) ? j_call_op(in, in->x, in->a) : j_hash_aref(in);
     return next ? next : j_generic(in);
   }
   /* the element that is read now, or a likely one */
@@ -1821,7 +1935,8 @@ static int j_recv(sp_RbVal r, JRecv *w) {
     case SP_BUILTIN_POLY_ARRAY: w->sub_at = OFF(FxArraySub, t); break;
     case SP_BUILTIN_POLY_POLY_HASH: w->sub_at = OFF(FxHashSub, t); break;
     case SP_BUILTIN_TIME: w->sub_at = OFF(FxTimeSub, t); break;
-    case SP_BUILTIN_REGEX: case SP_BUILTIN_PROC: case SP_BUILTIN_FIBER: case SP_BCLS_BASIC_OBJECT: break;
+    case SP_BUILTIN_REGEX: case SP_BUILTIN_MATCHDATA: case SP_BUILTIN_PROC: case SP_BUILTIN_FIBER: case SP_BUILTIN_THREAD:
+    case SP_BCLS_ENCODING: case SP_BCLS_BASIC_OBJECT: break;
     default: return 0;
     }
     if (w->sub_at) {
@@ -1897,6 +2012,8 @@ static const FxMethod *j_find(sp_sym sym, int to, const JRecv *w, int *usual) {
   }
   if (!m) { *usual = 0; return NULL; }
   if (m->kind == FX_M_BUILTIN || (to == 2 && m->vis != FX_VIS_PUBLIC)) return NULL;
+  /* (the thread of Process.detach has a pid of its own, and is of the same kind as any other: fx_builtin_shadows) */
+  if (w->tag == SP_TAG_OBJ && w->cls == SP_BUILTIN_THREAD && sym == sp_sym_intern("pid")) return NULL;
   *usual = 0;
   return m;
 }
@@ -1958,6 +2075,9 @@ static int js_ok(const JSite *s) {
   }
   case JS_FREE:
     if (!j_unmade(w->k, s->c.sym)) return 0;
+    break;
+  case JS_ALIAS:
+    if (fx_tp_on || L.nusing || fx_find_method(w->k, s->c.sym) != s->c.m || s->c.m->vis != FX_VIS_PUBLIC) return 0;
     break;
   case JS_ISA:   /* (with no sym, a when: Module#=== is asked) */
     if (s->c.sym ? !j_unmade(w->k, s->c.sym) : !fx_eqq_ready((FxClass *)s->c.of)) return 0;
@@ -2128,11 +2248,11 @@ static sp_RbVal jh_core_slow(FxFrame *f, const FxInsn *in, sp_RbVal *v) {
 }
 static SP_NOINLINE sp_RbVal jh_core_look(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
-  const sp_sym sym = fx_sym(c->name);
+  const sp_sym sym = s->b.as != FX_NO_SYM ? s->b.as : fx_sym(c->name);
   sp_RbVal *v = &temps[in->b], out;
   uint64_t key = 0;
   unsigned k;
-  if (s->b.miss < 16 && in->x <= 3 && (k = fx_kept_kind(v[0]))) {
+  if ((s->b.miss < 16 || s->b.fixed) && in->x <= 3 && (k = fx_kept_kind(v[0]))) {
     key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)in->x << 37;
     for (int i = 0; i < in->x; i++) key |= fx_kept_arg(v[1 + i]) << (40 + 8 * i);
   }
@@ -2142,7 +2262,8 @@ static SP_NOINLINE sp_RbVal jh_core_look(FxFrame *f, const FxInsn *in, sp_RbVal 
     const FxKept *at = &fx_kept[fx_kept_slot(key)];
     if (at->key != key) at = &fx_kept[fx_kept_slot(key) ^ 1];
     if (at->key == key && at->gen == fx_lookup_gen && at->how != FX_HOW_CHAIN && at->how != FX_HOW_SHADOW &&
-        (at->how == FX_HOW_PLAIN || at->stage != FX_SG_NEW)) {
+        (at->how == FX_HOW_PLAIN || at->stage != FX_SG_NEW) &&
+        (!s->b.fixed || (s->b.e.key == key && s->b.e.how == at->how && (at->how == FX_HOW_STAGE || s->b.e.u.fn == at->u.fn)))) {
       if (s->b.e.key != key) s->b.miss++;
       s->b.e = *at;
       s->b.name = sp_sym_to_s(sym);
@@ -2170,8 +2291,12 @@ static sp_RbVal jh_core(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s)
   return jh_core_slow(f, in, v);
 }
 /* The same for a receiver and arguments that the code has looked at: they are of the kinds in the key. */
+/* Whether a site can go straight to what e says: by jh_kept, or by jh_entry when the call has an entry in the backtrace. */
+static int j_kept_ready(const FxKept *e) {
+  return e->how == FX_HOW_PLAIN || e->how == FX_HOW_FN || (e->how == FX_HOW_STAGE && e->stage < FX_SG_NEW);
+}
 static SP_NOINLINE sp_RbVal jh_kept_look(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
-  if (s->b.e.gen == fx_lookup_gen && s->b.e.how == FX_HOW_PLAIN) s->b.ready = fx_lookup_gen;
+  if (s->b.e.gen == fx_lookup_gen && j_kept_ready(&s->b.e)) s->b.ready = fx_lookup_gen;
   return jh_core(f, in, temps, s);
 }
 static sp_RbVal jh_kept(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
@@ -2184,18 +2309,41 @@ static sp_RbVal jh_kept(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s)
   f->at = in->n;
   return SP_LIKELY(s->b.e.u.fn(v[0], s->b.name, in->x, v + 1, NULL, &out) > 0) ? out : jh_core(f, in, temps, s);
 }
+static sp_RbVal jh_entry(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
+  sp_RbVal *v = &temps[in->b], out;
+  const FxKept *e = &s->b.e;
+#ifdef FX_FAST_VERIFY
+  return jh_core(f, in, temps, s);
+#endif
+  if (SP_UNLIKELY(s->b.ready != fx_lookup_gen || fx_flagged_kw || fx_tp_on || L.nusing)) return jh_kept_look(f, in, temps, s);
+  L.kwhash = NULL;
+  f->at = in->n;
+  const unsigned k = e->key >> 32 & 31;
+  if (k >= FX_VK_RANGE && fx_kept_kind(v[0]) != k) return jh_core(f, in, temps, s);   /* (such as an open Range) */
+  int d = fx_bt_in_place(v[0], s->b.name, in->x, v + 1) ? -1 : fx_bt_builtin_enter(fx_vk_class[k], s->b.name, 0), yes = FX_V_STAGE;
+  if (e->how == FX_HOW_FN) yes = e->u.fn(v[0], s->b.name, in->x, v + 1, NULL, &out);
+  if (yes < 0 && (e->flags & (FX_KF_LAST | FX_KF_ANY)) && in->x) {   /* (the stage is for the kinds in the key) */
+    fx_bt_builtin_exit(&d);
+    return jh_core(f, in, temps, s);
+  }
+  if (yes < 0) yes = e->stage < FX_SG_NEW && fx_kept_stage(e, k, v[0], s->b.name, in->x, v + 1, NULL, &out);
+  fx_bt_builtin_exit(&d);
+  return SP_LIKELY(yes) ? out : jh_core_slow(f, in, v);
+}
 /* A call that compiled code has no more versions for. */
 static sp_RbVal jh_any(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
   const sp_RbVal r = temps[in->b];
   return r.tag == SP_TAG_CLASS || fx_is_fx_object(r) ? jh_call(f, in, temps) : jh_core(f, in, temps, s);
 }
-static int j_core_by(const void *fn, const FxInsn *in, const FxKept *e) {
+static int j_core_by(const void *fn, const FxInsn *in, const FxKept *e, const FxMethod *as) {
   JSite *s = jd_alloc(sizeof *s);
   memset(s, 0, sizeof *s);
+  s->b.as = as ? as->builtin : FX_NO_SYM;
   if (e) {
     s->b.e = *e;
     s->b.name = sp_sym_to_s((sp_sym)(uint32_t)e->key);
-    s->b.ready = e->how == FX_HOW_PLAIN ? fx_lookup_gen : 0;
+    s->b.ready = j_kept_ready(e) ? fx_lookup_gen : 0;
+    s->b.fixed = 1;
   }
   return j_helper(fn, in, s, in->a, 0);
 }
@@ -2204,44 +2352,263 @@ static int j_core_by(const void *fn, const FxInsn *in, const FxKept *e) {
 static int j_kept_value(sp_RbVal v, int t, JRecv *w) {
   return j_recv(v, w) && !w->sub && !(t == J_ANY && v.tag == SP_TAG_OBJ && fx_kept_arg(v) == FX_ARG_OBJECT);
 }
+/* Compares the value of b, which is of the type lt (none of a Float or an Array), with that of c: CC_EQ when they are the
+   same object. */
+static void j_same_one(int b, int lt, int c) {
+  const int s = js(c), rt = j_const(c) ? j_type(J.k->consts[c >> 2]) : s >= 0 ? J.c.t[s] : J_ANY;
+  if (rt == lt && lt != J_NIL) {
+    const int l = j_g(b), r = j_g(c);
+    m_alu(M_CMP, l, r);
+  } else if (rt != J_ANY) {
+    m_imm(M_S0, rt != lt);
+    m_test32(M_S0, M_S0);
+  } else {
+    /* the same tag, and the same number behind it */
+    m_ld32(M_S0, j_base(c), j_disp(c));
+    m_alui(M_XOR, M_S0, j_tag[lt]);
+    if (lt != J_NIL) {
+      const int l = j_g(b);
+      if (lt == J_BOOL) m_ld32(M_S1, j_base(c), j_disp(c) + 8);
+      else m_ld(M_S1, j_base(c), j_disp(c) + 8);
+      m_alu(M_XOR, M_S1, l);
+      m_alu(M_OR, M_S0, M_S1);
+    }
+    m_test(M_S0, M_S0);
+  }
+}
+/* The answer to the condition cc goes to op. */
+static void j_put_flag(int cc, int op) {
+  m_set(cc, M_S0);
+  const int n = j_alloc();
+  m_mov(n, M_S0);
+  j_def(op, J_BOOL, n);
+}
+/* A row of fx_kept_rows whose answer is a field of the receiver r, or a comparison: compiled code has it with no call. r is
+   of the kind w and of the type t, in the first temporary of the call, and the program has no method of the name sym for
+   it. Answers 0 for any other row. */
+static int j_row(const FxInsn *in, FxKeptFn fn, const JRecv *w, sp_sym sym, int t, sp_RbVal r, const sp_RbVal *argv) {
+  const int op = BC_TEMP(in->b), a = op + 4, sa = js(a), at = sa >= 0 ? J.c.t[sa] : J_ANY;
+  const int32_t p = j_disp(op) + 8;
+  int size = -1, zero = -1;   /* the field that is the answer, or whether it is 0 */
+  if (fn == fx_v_str_empty) zero = OFF(sp_String, len);
+  else if (fn == fx_v_hash_empty) zero = OFF(sp_PolyPolyHash, len);
+  else if (fn == fx_v_str_bytesize) size = OFF(sp_String, len);
+  else if (fn == fx_v_hash_size) size = OFF(sp_PolyPolyHash, len);
+  if (size >= 0 || zero >= 0) {
+    if (t != J_ANY || !j_free_of(w, sym, in)) return 0;
+    const int n = size >= 0 ? j_alloc() : 0;
+    m_ld(M_S1, M_TMP, p);
+    if (size >= 0) {
+      m_ld(n, M_S1, size);
+      j_def(in->a, J_INT, n);
+    } else {
+      m_cmpmi(M_S1, zero, 0);
+      j_put_flag(CC_EQ, in->a);
+    }
+    return 1;
+  }
+  if (fn == fx_v_str_getbyte) {
+    if (at != J_INT || !j_free_of(w, sym, in)) return 0;
+    const int i = j_g(a), n = j_alloc();
+    m_ld(M_S1, M_TMP, p);
+    m_mov(M_S0, i);
+    if (argv[0].v.i < 0) m_alum(M_ADD, M_S0, M_S1, OFF(sp_String, len));   /* (an index of the other sign is outside then) */
+    m_alum(M_CMP, M_S0, M_S1, OFF(sp_String, len));
+    j_any(CC_AE);
+    m_ld(M_S1, M_S1, OFF(sp_String, data));
+    m_ldbx(n, M_S1, M_S0);
+    j_def(in->a, J_INT, n);
+    return 1;
+  }
+  if (fn == fx_v_freeze) {   /* (of a value that is frozen already) */
+    if (r.tag == SP_TAG_OBJ && (!sp_poly_frozen(r) || (!FX_V_IS_STR(r) && t != J_ARY))) return 0;
+    if (!j_free_of(w, sym, in)) return 0;
+    if (t == J_ARY) {
+      m_cmpm32i(j_g(op), OFF(sp_PolyArray, frozen), 0);
+      j_not(CC_EQ);
+    } else if (r.tag == SP_TAG_OBJ) {
+      m_ld(M_S1, M_TMP, p);
+      m_testm32i(M_S1, jh_off, jh_frozen);
+      j_not(CC_EQ);
+    }
+    ji_move(&(FxInsn){ .op = BC_MOVE, .a = in->a, .b = (uint16_t)op });
+    return 1;
+  }
+  if (fn == fx_v_equal) {
+    if (t == J_FLT || t == J_ARY || (t == J_ANY && at != J_ANY) || !j_free_of(w, sym, in)) return 0;
+    if (t != J_ANY) {
+      j_same_one(op, t, a);
+    } else {
+      m_ld(M_S0, M_TMP, p - 8);
+      m_alum(M_XOR, M_S0, M_TMP, j_disp(a));
+      m_ld(M_S1, M_TMP, p);
+      m_alum(M_XOR, M_S1, M_TMP, j_disp(a) + 8);
+      m_alu(M_OR, M_S0, M_S1);
+    }
+    j_put_flag(CC_EQ, in->a);
+    return 1;
+  }
+  if (fn == fx_v_ary_first || fn == fx_v_ary_last) {
+    const sp_PolyArray *v = FX_V_ARY(r);
+    if (t != J_ARY || !v->len || !j_free_of(w, sym, in)) return 0;
+    const int b = j_g(op), last = fn == fx_v_ary_last;
+    if (last) {
+      m_ld(M_S0, b, OFF(sp_PolyArray, len));
+      m_test(M_S0, M_S0);
+      j_not(CC_EQ);
+      m_shli(M_S0, 4);
+      m_alum(M_ADD, M_S0, b, OFF(sp_PolyArray, data));
+    } else {
+      m_cmpmi(b, OFF(sp_PolyArray, len), 0);
+      j_not(CC_EQ);
+      m_ld(M_S0, b, OFF(sp_PolyArray, data));
+    }
+    j_load(M_S0, last ? -(int32_t)sizeof(sp_RbVal) : 0, in->a, &v->data[last ? v->len - 1 : 0], 0);
+    return 1;
+  }
+  return 0;
+}
+/* Whether r has a method of the name for respond_to?. It is so for each value of its class, as in fx_responds_kept: 2 when
+   respond_to_missing? has the word, or the class has methods from the tables of an FFI library. */
+static int jh_responds_own(sp_RbVal r, sp_sym name) {
+  static sp_sym ffi = -1;
+  if (ffi < 0) ffi = sp_sym_intern("__ffi_call");
+  if (r.tag == SP_TAG_CLASS && fx_find_smethod(fx_class_value(r), ffi)) return 2;
+  const int yes = fx_responds_own(r, name, 0, 1);
+  return yes == 2 && !fx_responds_hook(r) ? 0 : yes;
+}
+static void jh_responds(sp_RbVal r, JResp *a) {
+  a->yes = jh_responds_own(r, a->name);
+  a->gen = fx_lookup_gen;
+}
+/* respond_to?(:name) of the receiver r at b + d, which the code has looked at: the site is in place. */
+static void j_responds(const FxInsn *in, sp_sym name, int yes, int b, int32_t d) {
+  JSave v;
+  JResp *a = jd_alloc(sizeof *a);
+  *a = (JResp){ .gen = fx_lookup_gen, .yes = yes, .name = name };
+  j_settle();
+  m_lda32(M_S0, &fx_lookup_gen);
+  m_cmpa32(M_S0, &a->gen);
+  uint8_t *at = m_jcc(CC_NE), *back = mc;
+  j_away(&v);
+  m_patch(at, mc);
+  m_ld2(m_arg[0], m_arg[1], b, d);
+  m_imm(m_arg[2], (uintptr_t)a);
+  m_call(jh_responds);
+  m_patch(m_jmp(), back);
+  j_back(&v);
+  const int n = j_alloc();
+  m_lda32(n, &a->yes);
+  m_alui(M_CMP, n, 1);
+  j_any(CC_A);
+  j_def(in->a, J_BOOL, n);
+}
+/* The name in respond_to?(:name), or FX_NO_SYM for any other call. */
+static sp_sym j_responds_name(const FxInsn *in) {
+  const pm_call_node_t *c = (const pm_call_node_t *)in->n;
+  if (in->x != 1 || !PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_SYMBOL_NODE)) return FX_NO_SYM;
+  return (sp_sym)fx_eval(J.f, c->arguments->arguments.nodes[0]).v.i;
+}
+/* The calls of fx_fast_hash_sub, and fetch, on a Hash whose class is one of the program under Hash. */
+static sp_RbVal jh_sub_row(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
+  sp_RbVal *v = &temps[in->b], out;
+  L.kwhash = NULL;
+  f->at = in->n;
+  return (!in->x || fx_hash_plain_key(v[1])) && s->b.e.u.fn(v[0], s->b.name, in->x, v + 1, NULL, &out) > 0 ? out : jh_core_slow(f, in, v);
+}
+static sp_RbVal jh_sub_aref(FxFrame *f, const FxInsn *in, sp_RbVal *temps, JSite *s) {
+  sp_RbVal *v = &temps[in->b], out;
+  L.kwhash = NULL;
+  f->at = in->n;
+  return fx_hash_plain_key(v[1]) && fx_hash_sub_at((sp_PolyPolyHash *)v[0].v.p, s->b.of, v[1], &out) ? out : jh_core_slow(f, in, v);
+}
+static int j_sub_row(const FxInsn *in, sp_RbVal r, sp_sym sym) {
+  const int op = BC_TEMP(in->b);
+  JRecv w;
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_POLY_POLY_HASH || !j_recv(r, &w) || !w.sub || w.single || !fx_hashsub_of(r) ||
+      !j_unmade(w.k, sym)) return 0;
+  const FxKeptFn fn = !in->x && sym == fx_ops.emptyp ? fx_v_hash_empty
+                      : !in->x && (sym == fx_ops.size || sym == fx_ops.length) ? fx_v_hash_size
+                      : in->x == 1 && (sym == fx_ops.keyp || sym == fx_ops.has_keyp || sym == fx_ops.includep || sym == fx_ops.memberp) ? fx_v_hash_key_p
+                      : in->x && sym == fx_ops.fetch ? fx_v_hash_fetch : NULL;
+  if (!fn && !(in->x == 1 && sym == fx_ops.aref)) return 0;
+  j_guard(&w, M_TMP, j_disp(op), op, J_ANY);
+  if (j_row(in, fn, &w, sym, J_ANY, r, NULL)) return J.pc + 1;
+  j_settle();
+  j_free_of(&w, sym, in);
+  JSite *s = jd_alloc(sizeof *s);
+  memset(s, 0, sizeof *s);
+  s->b.name = sp_sym_to_s(sym);
+  s->b.e.u.fn = fn;
+  s->b.of = w.k;
+  return j_helper(fn ? (const void *)jh_sub_row : (const void *)jh_sub_aref, in, s, in->a, 0);
+}
+
 /* A call on r, a value of the type t in the first temporary of the call, whose class has no method of the program for it.
    arg: the argument of an operator, or NULL when the temporaries have the arguments now. */
-static int j_core(const FxInsn *in, sp_RbVal r, int t, const sp_RbVal *arg) {
-  const sp_sym sym = fx_sym(((const pm_call_node_t *)in->n)->name);
+static int j_core(const FxInsn *in, sp_RbVal r, int t, const sp_RbVal *arg, const FxMethod *as) {
+  const sp_sym sym = as ? as->builtin : fx_sym(((const pm_call_node_t *)in->n)->name);
   const int op = BC_TEMP(in->b), argc = in->x;
   JRecv w, wa[3];
   sp_RbVal argv[3];
   const unsigned k = fx_kept_kind(r);
-  int ok = k && argc <= 3 && !fx_trace_shadow_on() && j_kept_value(r, t, &w) && !w.single;
+  int ok = k && argc <= 3 && !fx_trace_shadow_on() && j_kept_value(r, t, &w) && !w.single, closed = 0;
   uint64_t key = (uint64_t)(uint32_t)sym | (uint64_t)k << 32 | (uint64_t)argc << 37;
   for (int i = 0; ok && i < argc; i++) {
     const int s = js(op + 4 * (1 + i));
     argv[i] = arg ? *arg : j_now(op + 4 * (1 + i));
-    ok = j_kept_value(argv[i], s >= 0 ? J.c.t[s] : J_ANY, &wa[i]);
+    if (!j_kept_value(argv[i], s >= 0 ? J.c.t[s] : J_ANY, &wa[i])) closed |= 1 << i;   /* (no guard can tell its kind) */
     key |= fx_kept_arg(argv[i]) << (40 + 8 * i);
   }
   if (!ok) {
+    const int next = !k && t == J_ANY && !as && argc <= 2 ? j_sub_row(in, r, sym) : 0;
+    if (next) return next;
     if (t == J_ANY && r.tag != SP_TAG_BOOL) {   /* (an object of the program that comes here later has a call of its own) */
       w = (JRecv){ .tag = r.tag, .cls = r.cls_id };
       j_guard(&w, M_TMP, j_disp(op), op, t);
     }
-    return j_core_by(jh_core, in, NULL);
+    return j_core_by(jh_core, in, NULL, as);
+  }
+  if (sym == fx_ops.respondp && argc == 1 && !as) {
+    const sp_sym name = j_responds_name(in);
+    const int yes = name != FX_NO_SYM && j_unmade(w.k, sym) ? jh_responds_own(r, name) : 2;
+    if (yes < 2) {
+      j_guard(&w, M_TMP, j_disp(op), op, t);
+      j_free_of(&w, sym, in);
+      j_responds(in, name, yes, M_TMP, j_disp(op));
+      return J.pc + 1;
+    }
   }
   const FxKept *at = &fx_kept[fx_kept_slot(key)];
   if (at->key != key || at->gen != fx_lookup_gen) at = &fx_kept[fx_kept_slot(key) ^ 1];
   const FxKept e = at->key == key && at->gen == fx_lookup_gen ? *at : fx_kept_make(key, k, r, sym, sp_sym_to_s(sym), argc, argv, NULL);
   j_guard(&w, M_TMP, j_disp(op), op, t);
-  if (e.how != FX_HOW_PLAIN) return j_core_by(jh_core, in, e.how == FX_HOW_FN || (e.how == FX_HOW_STAGE && e.stage != FX_SG_NEW) ? &e : NULL);
+  if (as) {
+    JSite *s = jd_alloc(sizeof *s);
+    *s = (JSite){ .c = { .kind = JS_ALIAS, .sym = fx_sym(((const pm_call_node_t *)in->n)->name), .w = w, .m = as } };
+    j_settle();
+    j_site(s);
+  }
+  /* the arguments whose kind the function does not ask for */
+  int open = 0;
+  if (e.how == FX_HOW_PLAIN || e.how == FX_HOW_FN) {
+    if ((e.flags & FX_KF_LAST) && argc) open |= 1 << (argc - 1);
+    if (e.flags & FX_KF_ANY) open |= e.flags & FX_KF_OPEN ? 7 : 6;
+  }
+  if (!j_kept_ready(&e) || (closed & ~open)) return j_core_by(jh_core, in, NULL, as);
   if (k == FX_VK_ARY) {   /* ($LOAD_PATH, whose Array the runtime can change) */
     m_ld(M_S0, M_TMP, j_disp(op) + 8);
     m_cmpa(M_S0, &fx_lp.key);
     j_any(CC_EQ);
   }
-  if (e.u.fn == fx_v_self && r.tag != SP_TAG_BOOL && j_free_of(&w, sym, in))
-    return ji_move(&(FxInsn){ .op = BC_MOVE, .a = in->a, .b = BC_TEMP(in->b) });
+  if (e.how == FX_HOW_PLAIN) {
+    if (!closed && j_row(in, e.u.fn, &w, sym, t, r, argv)) return J.pc + 1;
+    if (e.u.fn == fx_v_self && r.tag != SP_TAG_BOOL && j_free_of(&w, sym, in))
+      return ji_move(&(FxInsn){ .op = BC_MOVE, .a = in->a, .b = BC_TEMP(in->b) });
+  }
   for (int i = 0; i < argc; i++) {
     const int a = op + 4 * (1 + i), s = js(a);
-    if (s >= 0 && J.c.t[s] != J_ANY) continue;
+    if ((open >> i & 1) || (s >= 0 && J.c.t[s] != J_ANY)) continue;
     if (argv[i].tag == SP_TAG_OBJ) {
       j_guard(&wa[i], M_TMP, j_disp(a), a, J_ANY);
     } else {
@@ -2249,7 +2616,12 @@ static int j_core(const FxInsn *in, sp_RbVal r, int t, const sp_RbVal *arg) {
       j_not(CC_NE);
     }
   }
-  return j_core_by(jh_kept, in, &e);
+  /* (these do not ask for a singleton class: the first one that a value of the class gets ends the site) */
+  if (!as && w.tag == SP_TAG_OBJ) {
+    j_settle();
+    if (!j_free_of(&w, sym, in)) return j_core_by(jh_core, in, NULL, as);
+  }
+  return j_core_by(e.how == FX_HOW_PLAIN ? jh_kept : jh_entry, in, &e, as);
 }
 
 /* The block of the call at the site s, into *lit when the call has to make one (fx_make_block). *outer: the call that
@@ -2300,7 +2672,7 @@ static const FxCode *j_block_code(const pm_node_t *n, FxFrame *home, int how);
 static const uint8_t *jm_yield(const pm_node_t *n, const FxCode *k, int argc, int lambda, const FxMethod *m, const FxEntry *from);
 
 /* A row of direct.c whose answer is in the kind of the receiver, or in the frame. Answers 0 for any other. */
-static int j_direct_inline(const FxInsn *in, JSite *s, sp_sym sym, int b, int32_t d) {
+static int j_direct_inline(const FxInsn *in, JSite *s, sp_sym sym, sp_RbVal r, int b, int32_t d) {
   const FxDirect *row = (const FxDirect *)s->c.m->cfn;
   const JRecv *w = &s->c.w;
   if (in->x < row->min || (in->x > row->max && row->max >= 0)) return 0;
@@ -2337,6 +2709,14 @@ static int j_direct_inline(const FxInsn *in, JSite *s, sp_sym sym, int b, int32_
     m_set(CC_EQ, M_S0);
     m_mov(n, M_S0);
     j_def(in->a, J_BOOL, n);
+    return 1;
+  }
+  if (row->fn == fx_d_respond_to && !w->single) {
+    const sp_sym name = j_responds_name(in);
+    const int yes = name != FX_NO_SYM ? jh_responds_own(r, name) : 2;
+    if (yes == 2) return 0;
+    j_site(s);
+    j_responds(in, name, yes, b, d);
     return 1;
   }
   if (row->fn == fx_d_itself) {
@@ -2386,31 +2766,34 @@ static const FxCode *j_code_of_proc(const FxMethod *m, const FxEntry *at, int ar
   return k && argc == fx_side(b->node)->want ? k : NULL;
 }
 
+/* What a call names: the method, what j_to answers for it, and whether its name is the first argument (of send). */
+typedef struct { sp_sym sym; uint8_t to, sent; } JNamed;
+
 /* A call on a receiver of the kind w, as r is one now, that finds the method m, or m is the initialize of a plain `new`
    (made). */
-static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxMethod *m, int made) {
+static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxMethod *m, int made, JNamed nm) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
   const FxCallCache *cc = &fx_side(in->n)->call;
-  const int own = c->receiver != NULL, slot = BC_TEMP(in->b), base = own ? M_TMP : M_F, block = c->block != NULL;
+  const int argc = in->x - nm.sent, own = c->receiver != NULL, slot = BC_TEMP(in->b), base = own ? M_TMP : M_F, block = c->block != NULL;
   const int32_t d = own ? j_disp(slot) : OFF(FxFrame, self);
   const pm_node_t *last = in->x ? c->arguments->arguments.nodes[c->arguments->arguments.size - 1] : NULL;
   const int hash = in->op == BC_CALLB && last && !cc->kwf && PM_NODE_TYPE_P(last, PM_KEYWORD_HASH_NODE);
   const int def = m && m->kind == FX_M_DEF;
   /* the parse of the def can need more stack than there is, and a raise from here would leave half of a piece */
   if (def && fx_def_short(m->def)) return J.first ? J_LATE : J_WAIT;
-  JHow how = { .argc = in->x, .single = w->tag == SP_TAG_CLASS && !made, .hash = (uint8_t)hash, .block = (uint8_t)block };
+  JHow how = { .argc = (uint8_t)argc, .single = w->tag == SP_TAG_CLASS && !made, .hash = (uint8_t)hash, .block = (uint8_t)block };
   FxKwArgs ka;
   if (in->op == BC_CALLB && cc->kwf) {
     ka = (FxKwArgs){ .lit = (const pm_keyword_hash_node_t *)last, .rec = fx_kw_rec(last) };
     ka.n = (int)ka.lit->elements.size;
-    how.argc = (uint8_t)(in->x - ka.n);
+    how.argc = (uint8_t)(argc - ka.n);
     const FxShape *sh = def ? fx_method_shape(m) : NULL;
     ka.map = sh ? fx_kw_map(&ka, sh) : NULL;
     if (!ka.map) return j_generic(in);
     how.ka = &ka;
   }
   const int proc = m && m->kind == FX_M_PROC && !made;
-  const FxCode *k = def ? j_code_of(m, &how) : proc && in->op != BC_CALLB ? j_code_of_proc(m, NULL, in->x) : NULL;
+  const FxCode *k = def ? j_code_of(m, &how) : proc && in->op != BC_CALLB ? j_code_of_proc(m, NULL, argc) : NULL;
   if (in->op == BC_CALLB && (block || hash || how.ka) && !k) return j_generic(in);
   /* (the kind of the receiver) */
   const int s_ = own ? js(slot) : -1, t = s_ >= 0 ? J.c.t[s_] : J_ANY;
@@ -2419,8 +2802,8 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
     if (!own && w->tag == SP_TAG_OBJ && w->cls >= FX_CLS_BASE) J.c.self_cls = w->cls;
   }
   JSite *s = jd_alloc(sizeof *s);
-  *s = (JSite){ .c = { .kind = made ? JS_NEW : JS_CALL, .in = in, .sym = fx_sym(c->name), .to = (uint8_t)j_to(c), .m = m, .w = *w, .hash = (uint8_t)hash } };
-  s->c.argc = how.ka ? how.argc + 1 : in->x;   /* (with keywords, fx_new_plain gets their Hash) */
+  *s = (JSite){ .c = { .kind = made ? JS_NEW : JS_CALL, .in = in, .sym = nm.sym, .to = nm.to, .m = m, .w = *w, .hash = (uint8_t)hash } };
+  s->c.argc = how.ka ? how.argc + 1 : argc;   /* (with keywords, fx_new_plain gets their Hash) */
   s->c.yes = made ? 0 : j_reach(w, m);
   if (def) s->c.re = fx_re_matches(m);
   if (w->single) {
@@ -2457,7 +2840,7 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   /* (a default can raise) */
   const FxInsn *small = def && !block && !how.ka && !hash && j_binds(m, &how) == 1 && m->plain_params == 1 ? j_small(k) : NULL;
   const sp_RbVal o = w->tag == SP_TAG_CLASS ? j_class_ivars(r) : w->cls >= FX_CLS_BASE && !fx_is_native_obj(r) ? r : sp_box_nil();
-  if (o.tag == SP_TAG_OBJ && ((m->kind == FX_M_READER && !in->x) || (small && small->op == BC_IVGET))) {
+  if (o.tag == SP_TAG_OBJ && ((m->kind == FX_M_READER && !argc) || (small && small->op == BC_IVGET))) {
     const int i = fx_ivar_slot(fx_class_by_id(o.cls_id), small ? fx_sym(small->name) : m->ivar, 0);
     const sp_RbVal *now = j_ivar_place(o, i);
     if (now) {
@@ -2473,7 +2856,7 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
     j_value(in->a, k->consts[small->b >> 2]);
     return J.pc + 1;
   }
-  if (m->kind == FX_M_WRITER && in->x == 1 && w->tag == SP_TAG_OBJ && w->cls >= FX_CLS_BASE && !fx_is_native_obj(r) &&
+  if (m->kind == FX_M_WRITER && argc == 1 && w->tag == SP_TAG_OBJ && w->cls >= FX_CLS_BASE && !fx_is_native_obj(r) &&
       PM_NODE_FLAG_P(in->n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE)) {   /* (whose value is not read) */
     const int i = fx_ivar_slot(w->k, m->ivar, 0);
     const sp_RbVal *now = j_ivar_now(r, i);
@@ -2484,8 +2867,9 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
       return J.pc + 1;
     }
   }
+  if (nm.sent && m->kind != FX_M_DEF && m->kind != FX_M_PROC) return j_generic(in);
   if (m->kind == FX_M_DIRECT) {
-    if (j_direct_inline(in, s, fx_sym(c->name), base, d)) return J.pc + 1;
+    if (j_direct_inline(in, s, fx_sym(c->name), r, base, d)) return J.pc + 1;
     j_settle();
     j_site(s);
     return j_helper(jh_direct, in, s, in->a, 0);
@@ -2497,8 +2881,8 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
   }
   j_settle();
   j_site(s);
-  const uint8_t *to = !k ? NULL : proc ? jm_yield(((const FxProc *)m->proc)->b.node, k, in->x, 1, m, NULL) : jm_method(m, k, &how);
-  if (!to) return block || hash || how.ka ? j_generic(in) : j_helper(jh_invoke, in, s, in->a, J_NO_ENV);
+  const uint8_t *to = !k ? NULL : proc ? jm_yield(((const FxProc *)m->proc)->b.node, k, argc, 1, m, NULL) : jm_method(m, k, &how);
+  if (!to) return block || hash || how.ka || nm.sent ? j_generic(in) : j_helper(jh_invoke, in, s, in->a, J_NO_ENV);
   s->c.target = to;
   j_at(in->n);
   if (hash) {
@@ -2507,7 +2891,7 @@ static int j_call_method(const FxInsn *in, sp_RbVal r, const JRecv *w, const FxM
     m_stai(&fx_flagged_kw, 0);
   }
   m_ld2(M_S0, M_S2, base, d);
-  j_run(s, in->b + 1, block);
+  j_run(s, in->b + 1 + nm.sent, block);
   j_state();
   if (block && !J.c.esc) j_escaped(in->a, 0);
   j_unsure(block ? J_LOCALS : 0);
@@ -2521,18 +2905,26 @@ static int j_call_found(const FxInsn *in, sp_RbVal r) {
   const sp_sym sym = fx_sym(c->name);
   JRecv w;
   int usual = 1;
-  if (!j_recv(r, &w)) return j_generic(in);
+  if (!j_recv(r, &w)) return in->op == BC_CALL && c->receiver ? j_core_by(jh_any, in, NULL, NULL) : j_generic(in);
   const FxMethod *m = fx_side((const pm_node_t *)c)->call.special ? NULL : j_find(fx_sym(c->name), j_to(c), &w, &usual);
-  if (usual) return j_generic(in);
+  if (usual) {   /* (an alias of a builtin method goes to that) */
+    const FxMethod *as = in->op == BC_CALL && c->receiver && in->x <= 3 && !w.sub && !w.single && fx_kept_kind(r) ? fx_find_method(w.k, sym) : NULL;
+    if (as && as->kind == FX_M_BUILTIN && as->builtin != FX_NO_SYM && as->owner == w.k && as->vis == FX_VIS_PUBLIC && !as->bound_mod &&
+        !fx_trace_shadow_on() && !fx_tp_on && !L.nusing) {
+      const int s = js(BC_TEMP(in->b));
+      return j_core(in, r, s >= 0 ? J.c.t[s] : J_ANY, NULL, as);
+    }
+    return j_generic(in);
+  }
   if (r.tag != SP_TAG_CLASS && !fx_is_fx_object(r)) m = j_reached(r, m, sym);
-  if (m) return j_call_method(in, r, &w, m, 0);
+  if (m) return j_call_method(in, r, &w, m, 0, (JNamed){ .sym = sym, .to = (uint8_t)j_to(c) });
   if (c->receiver && !c->block) {
     const int s = js(BC_TEMP(in->b)), next = j_call_asks(in, r, &w, sym, s >= 0 ? J.c.t[s] : J_ANY);
     if (next) return next;
   }
   if (r.tag == SP_TAG_CLASS && c->receiver && sym == fx_ops.newm && r.cls_id >= FX_CLS_BASE) {
     const int argc = (int)(c->arguments ? c->arguments->arguments.size : 0);
-    if (fx_new_ready(w.k, argc)) return j_call_method(in, r, &w, w.k->new_init, 1);
+    if (fx_new_ready(w.k, argc)) return j_call_method(in, r, &w, w.k->new_init, 1, (JNamed){ .sym = sym, .to = (uint8_t)j_to(c) });
   }
   return 0;
 }
@@ -2663,7 +3055,7 @@ static int j_call_isa(const FxInsn *in, sp_RbVal r) {
 }
 static int ji_call(const FxInsn *in) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
-  if (J.chain == JC_ANY && c->receiver && !fx_tp_on && !L.nusing) return j_core_by(jh_any, in, NULL);
+  if (J.chain == JC_ANY && c->receiver && !fx_tp_on && !L.nusing) return j_core_by(jh_any, in, NULL, NULL);
   if (J.chain == JC_ANY || fx_tp_on || L.nusing) return j_generic(in);
   if (!c->receiver) {
     const sp_RbVal self = J.f->self;
@@ -2674,14 +3066,18 @@ static int ji_call(const FxInsn *in) {
     /* (a call in a method of a builtin value: self goes where a call has its receiver) */
     j_copy(M_TMP, j_disp(BC_TEMP(in->b)), M_F, OFF(FxFrame, self));
     j_stored(BC_TEMP(in->b), J_ANY, 0);
-    return j_core(in, self, J_ANY, NULL);
+    return j_core(in, self, J_ANY, NULL, NULL);
   }
   const int op = BC_TEMP(in->b), t = j_type_of(op);
   if (J.wait) return J_WAIT;
   if (t != J_ANY && !j_made(t, fx_sym(c->name))) {
-    const int next = j_call_plain(in, fx_sym(c->name), t);
+    int next = j_call_plain(in, fx_sym(c->name), t);
     if (next) return next;
-    return J.first ? j_core(in, j_now(op), t, NULL) : J_WAIT;
+    if (!J.first) return J_WAIT;
+    const sp_RbVal r = j_now(op);
+    JRecv w;
+    if (j_recv(r, &w) && (next = j_call_asks(in, r, &w, fx_sym(c->name), t))) return next;
+    return j_core(in, r, t, NULL, NULL);
   }
   if (!J.first) return J_WAIT;
   const sp_RbVal r = j_now(op);
@@ -2689,7 +3085,7 @@ static int ji_call(const FxInsn *in) {
   if (next) return next;
   if (r.tag == SP_TAG_CLASS && in->x == 1 && fx_sym(c->name) == fx_ops.eqq) return j_call_isa(in, r);
   if (fx_is_fx_object(r) || r.tag == SP_TAG_CLASS) return j_generic(in);
-  return j_core(in, r, t, NULL);
+  return j_core(in, r, t, NULL, NULL);
 }
 
 /* The operator in as a call, from the temporaries that are free for it (bc_spare). Answers 0 for one that has none. */
@@ -2703,7 +3099,7 @@ static int j_call_op(const FxInsn *in, int at, int to) {
   ji_move(&(FxInsn){ .op = BC_MOVE, .a = BC_TEMP(at), .b = in->c });
   const sp_RbVal arg = j_now(in->c);
   const int next = j_call_found(c, r), s = js(BC_TEMP(at - 1));
-  return next ? next : fx_is_fx_object(r) || r.tag == SP_TAG_CLASS ? j_generic(c) : j_core(c, r, s >= 0 ? J.c.t[s] : J_ANY, &arg);
+  return next ? next : fx_is_fx_object(r) || r.tag == SP_TAG_CLASS ? j_generic(c) : j_core(c, r, s >= 0 ? J.c.t[s] : J_ANY, &arg, NULL);
 }
 /* Whether the operator in is a call: its operands are no numbers, and no fast path knows them. */
 static int j_is_call(const FxInsn *in) {
@@ -2716,26 +3112,7 @@ static int j_same(const FxInsn *in, int lt, int op) {
       (op == FX_OP_NE && !j_plain_free(lt, fx_ops.ne))) return -1;
   j_plain_site(in, lt, fx_ops.eq);
   if (op == FX_OP_NE) j_plain_site(in, lt, fx_ops.ne);
-  const int s = js(in->c), rt = j_const(in->c) ? j_type(J.k->consts[in->c >> 2]) : s >= 0 ? J.c.t[s] : J_ANY;
-  if (rt == lt && lt != J_NIL) {
-    const int l = j_g(in->b), r = j_g(in->c);
-    m_alu(M_CMP, l, r);
-  } else if (rt != J_ANY) {
-    m_imm(M_S0, rt != lt);
-    m_test32(M_S0, M_S0);
-  } else {
-    /* the same tag, and the same number behind it */
-    m_ld32(M_S0, j_base(in->c), j_disp(in->c));
-    m_alui(M_XOR, M_S0, j_tag[lt]);
-    if (lt != J_NIL) {
-      const int l = j_g(in->b);
-      if (lt == J_BOOL) m_ld32(M_S1, j_base(in->c), j_disp(in->c) + 8);
-      else m_ld(M_S1, j_base(in->c), j_disp(in->c) + 8);
-      m_alu(M_XOR, M_S1, l);
-      m_alu(M_OR, M_S0, M_S1);
-    }
-    m_test(M_S0, M_S0);
-  }
+  j_same_one(in->b, lt, in->c);
   return op == FX_OP_EQ ? CC_EQ : CC_NE;
 }
 
@@ -2802,6 +3179,62 @@ static int j_plain_init(sp_RbVal v) {
          fx_queue_kind(k) == 1 && fx_is_a(v, L.object) && fx_bsub_unview(v).cls_id == v.cls_id;
 }
 
+/* ---- super with no method of the program above: the builtin one, past the search of fx_super_builtin ---- */
+
+static sp_RbVal jh_super_init(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  f->at = in->n;
+  L.kwhash = NULL;
+  fx_flagged_kw = NULL;
+  return fx_builtin_initialize(f->self, in->x, &temps[in->b], f->block);
+}
+static sp_RbVal jh_super_responds(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  const sp_RbVal *v = &temps[in->b];
+  if (v[0].tag != SP_TAG_SYM || f->block) return jh_super(f, in, temps);
+  f->at = in->n;
+  L.kwhash = NULL;
+  return sp_box_bool(fx_responds_kept(fx_lookup_class(f->self), 0, f->self, (sp_sym)v[0].v.i, in->x == 2 && sp_poly_truthy(v[1])));
+}
+static sp_RbVal jh_super_eqq(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  return sp_box_bool(fx_is_a(temps[in->b], fx_class_value(f->self)));
+}
+/* (a key that is not there is left to the search: default can be a method of the program) */
+static sp_RbVal jh_super_aref(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  sp_RbVal v;
+  if (!fx_hash_plain_key(temps[in->b])) return jh_super(f, in, temps);
+  f->at = in->n;
+  return fx_hash_sub_at((sp_PolyPolyHash *)f->self.v.p, fx_lookup_class(f->self), temps[in->b], &v) ? v : jh_super(f, in, temps);
+}
+static sp_RbVal jh_super_aset(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  const sp_RbVal *v = &temps[in->b];
+  if (sp_gc_is_frozen(f->self.v.p) || sp_hash_iter_active(f->self.v.p) || !fx_hash_plain_key(v[0])) return jh_super(f, in, temps);
+  f->at = in->n;
+  sp_PolyPolyHash_set((sp_PolyPolyHash *)f->self.v.p, v[0], v[1]);
+  return v[1];
+}
+static sp_RbVal jh_super_key(FxFrame *f, const FxInsn *in, sp_RbVal *temps) {
+  if (!fx_hash_plain_key(temps[in->b])) return jh_super(f, in, temps);
+  f->at = in->n;
+  return sp_box_bool(fx_hash_has((sp_PolyPolyHash *)f->self.v.p, temps[in->b]));
+}
+/* The one of them for the method m that calls super on r with argc arguments, or NULL. */
+static const void *j_super_builtin(const FxMethod *m, sp_RbVal r, int argc) {
+  const char *name = sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name);
+  if (fx_is_fx_object(r) && !fx_is_a(r, L.object)) return NULL;
+  if (!strcmp(name, "initialize")) return jh_super_init;
+  if (r.tag == SP_TAG_CLASS) {
+    const FxClass *k = fx_class_value(r);
+    return argc == 1 && !strcmp(name, "===") && k && !k->attached && !k->singleton && (m->single || m->owner->is_module) ? jh_super_eqq : NULL;
+  }
+  if (m->single || (!m->owner->is_module && m->owner->cls_id < FX_CLS_BASE)) return NULL;
+  if (fx_is_fx_object(r))
+    return (argc == 1 || argc == 2) && !strcmp(name, "respond_to?") && fx_direct_where(fx_lookup_class(r)) == FX_DW_OBJ ? jh_super_responds : NULL;
+  if (!fx_is_hash(r) || !fx_hashsub_of(r)) return NULL;
+  if (argc == 2 && !strcmp(name, "[]=")) return jh_super_aset;
+  if (argc != 1) return NULL;
+  if (!strcmp(name, "[]")) return jh_super_aref;
+  return !strcmp(name, "key?") || !strcmp(name, "has_key?") || !strcmp(name, "include?") || !strcmp(name, "member?") ? jh_super_key : NULL;
+}
+
 static int ji_super(const FxInsn *in) {
   const FxFrame *f = J.f;
   const sp_RbVal r = f->self;
@@ -2826,7 +3259,8 @@ static int ji_super(const FxInsn *in) {
   const FxCode *k = up && up->kind == FX_M_DEF && (!nkw || how.ka) ? j_code_of(up, &how) : NULL;
   const int none = !up && !at && !argc && !nkw && j_plain_init(r) &&
                    !strcmp(sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name), "initialize");
-  if (!k && !none) return j_generic(in);
+  const void *const row = !up && !at && !none && !nkw && !hash ? j_super_builtin(m, r, argc) : NULL;
+  if (!k && !none && !row) return j_generic(in);
   if (w.tag != SP_TAG_OBJ || w.cls < FX_CLS_BASE || J.c.self_cls != w.cls) {
     j_guard(&w, M_F, OFF(FxFrame, self), -1, J_ANY);
     if (w.tag == SP_TAG_OBJ && w.cls >= FX_CLS_BASE) J.c.self_cls = w.cls;
@@ -2847,6 +3281,10 @@ static int ji_super(const FxInsn *in) {
     j_site(s);
     j_value(in->a, sp_box_nil());
     return J.pc + 1;
+  }
+  if (row) {
+    j_site(s);
+    return j_helper(row, in, NULL, in->a, 0);
   }
   s->c.re = fx_re_matches(up);
   j_settle();
@@ -2991,11 +3429,47 @@ static int j_block_arg(const FxInsn *in) {
   return 1;
 }
 
+/* A send of a Symbol to an object of the program whose class has a method of that name, and none named send. Answers 0
+   for any other. */
+static int j_call_send(const FxInsn *in) {
+  const pm_call_node_t *c = (const pm_call_node_t *)in->n;
+  const FxCallCache *cc = &fx_side(in->n)->call;
+  const char *name = sp_sym_to_s(fx_sym(c->name));
+  const int public = !strcmp(name, "public_send"), op = BC_TEMP(in->b + 1);
+  if (!cc->special || cc->kwf || !in->x || (!public && strcmp(name, "send") && strcmp(name, "__send__"))) return 0;
+  if (PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_KEYWORD_HASH_NODE)) return 0;
+  const int t = j_type_of(op);
+  if (t != J_ANY && t != J_SYM) return 0;
+  if (J.wait || !J.first) return J_WAIT;
+  const sp_RbVal r = c->receiver ? j_now(BC_TEMP(in->b)) : J.f->self, to = j_now(op);
+  JRecv w;
+  int usual;
+  if (to.tag != SP_TAG_SYM || r.tag != SP_TAG_OBJ || !fx_is_fx_object(r) || !j_recv(r, &w) || !fx_has_kernel(w.k)) return 0;
+  const sp_sym sym = (sp_sym)to.v.i;
+  const JNamed nm = { .sym = sym, .to = public ? 2 : 1, .sent = 1 };
+  if (fx_call_special(sp_sym_to_s(sym)) || !j_unmade(w.k, fx_sym(c->name))) return 0;
+  const FxMethod *m = j_find(sym, nm.to, &w, &usual);
+  if (!m || usual || (m->kind != FX_M_DEF && m->kind != FX_M_PROC && m->kind != FX_M_READER)) return 0;
+  if (m->kind == FX_M_DEF && fx_def_short(m->def)) return J_LATE;   /* (as in j_call_method) */
+  if (t == J_ANY) {
+    m_cmpm32i(M_TMP, j_disp(op), SP_TAG_SYM);
+    j_not(CC_NE);
+    m_cmpmi(M_TMP, j_disp(op) + 8, sym);
+  } else {
+    m_alui(M_CMP, j_g(op), sym);
+  }
+  j_not(CC_NE);
+  j_settle();
+  j_free_of(&w, fx_sym(c->name), in);
+  return j_call_method(in, r, &w, m, 0, nm);
+}
 static int ji_call_block(const FxInsn *in) {
   const pm_call_node_t *c = (const pm_call_node_t *)in->n;
   if (J.chain == JC_ANY || fx_tp_on || L.nusing || PM_NODE_FLAG_P(in->n, PM_CALL_NODE_FLAGS_ATTRIBUTE_WRITE)) return j_generic(in);
   if (!j_block_arg(in)) return j_generic(in);
   if (J.wait) return J_WAIT;
+  const int sent = j_call_send(in);
+  if (sent) return sent;
   if (!c->receiver) {
     const int next = j_call_found(in, J.f->self);
     return next ? next : j_generic(in);
@@ -3006,7 +3480,16 @@ static int ji_call_block(const FxInsn *in) {
   const sp_RbVal r = j_now(op);
   if (c->block && PM_NODE_TYPE_P(c->block, PM_BLOCK_NODE) && j_makes_array(r, fx_sym(c->name), in->x)) return j_call_loop(in, r, t);
   const int next = j_call_found(in, r);
-  return next ? next : c->block ? j_call_loop(in, r, t) : j_generic(in);
+  if (next) return next;
+  JRecv w;
+  if (c->block && PM_NODE_TYPE_P(c->block, PM_BLOCK_NODE) && in->x == 1 && jh_hash(r) && !strcmp(sp_sym_to_s(fx_sym(c->name)), "fetch") &&
+      !PM_NODE_TYPE_P(c->arguments->arguments.nodes[0], PM_KEYWORD_HASH_NODE) && j_recv(r, &w) && !w.sub && !w.single && j_unmade(w.k, fx_sym(c->name))) {
+    j_guard(&w, M_TMP, j_disp(op), op, t);
+    j_settle();
+    j_free_of(&w, fx_sym(c->name), in);
+    return j_helper(jh_fetch, in, NULL, in->a, J_LOCALS);
+  }
+  return c->block ? j_call_loop(in, r, t) : j_generic(in);
 }
 
 static int ji_yield(const FxInsn *in) {
@@ -3095,8 +3578,9 @@ static int ji_loop(const FxInsn *in) {
 static int j_generic(const FxInsn *in) {
   switch (in->op) {
   case BC_ADD: case BC_SUB: case BC_MUL: case BC_DIV: case BC_MOD: case BC_LT: case BC_LE: case BC_GT: case BC_GE: case BC_EQ:
-  case BC_NE: case BC_AND: case BC_OR: case BC_XOR: case BC_SHL: case BC_SHR: case BC_AREF:
+  case BC_NE: case BC_AND: case BC_OR: case BC_XOR: case BC_SHL: case BC_SHR:
     return j_helper(jh_binary, in, J.k, in->a, 0);
+  case BC_AREF: return j_helper(jh_aref, in, J.k, in->a, 0);
   case BC_JLT: case BC_JLE: case BC_JGT: case BC_JGE: case BC_JEQ: case BC_JNE: return j_helper_jump(jh_compare, in, J.k);
   case BC_WHEN: return j_helper_jump(jh_when, in, J.k);
   case BC_ASET: return j_helper(jh_aset, in, J.k, -1, 0);

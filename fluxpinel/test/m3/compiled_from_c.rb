@@ -50,12 +50,13 @@ def bl = yield(1, 2)
 p (1..100).map { |i| [send(:bl) { |x, y| x + y + i }] }.last
 def deep(n) = n.zero? ? 0 : 1 + [n].sum { |v| deep(v - 1) }
 p deep(500)
-begin
-  def inf(n) = [n].each { |v| send(:inf, v + 1) }
+def inf(n) = [n].each { |v| send(:inf, v + 1) }
+# (on the smaller stack of a Fiber: a run under GC stress marks all of it at each allocation)
+Fiber.new do
   inf(0)
 rescue SystemStackError
   p :deep
-end
+end.resume
 def gen = Enumerator.new { |y| 100.times { |i| y << i } }
 p gen.lazy.map { |v| v * 2 }.select(&:positive?).first(3), gen.each_slice(7).map(&:sum).sum
 e = gen; 60.times { e.next }; p e.next

@@ -1092,7 +1092,7 @@ static void fx_trace_missing(const char *owner, const char *name, int argc) {
    a Fluxpinel object, on a class (a class method), or on a reopened builtin
    class. A top-level def is a private method of Object, so an explicit
    receiver does not reach it. */
-static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv) {
+static sp_RbVal (fx_send)(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv) {
   return fx_send_b(recv, name, argc, argv, NULL);
 }
 
@@ -1150,6 +1150,8 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.includep = sp_sym_intern("include?");
   fx_ops.memberp = sp_sym_intern("member?");
   fx_ops.del = sp_sym_intern("delete");
+  fx_ops.dflt = sp_sym_intern("default");
+  fx_ops.merge = sp_sym_intern("merge");
   fx_ops.bytesize = sp_sym_intern("bytesize");
   fx_ops.getbyte = sp_sym_intern("getbyte");
   fx_ops.setbyte = sp_sym_intern("setbyte");
@@ -1244,12 +1246,64 @@ static SP_NOINLINE SP_COLD void fx_fast_recheck(void) {
    A call passes the name as a Symbol. The answers are the ones of that
    chain. Answers 0 for any other call, and for the calls of a kind of
    receiver whose names the program answers (fx_fast_off). */
+/* h[key] by Hash#[] of a Hash whose class k is one of the program under Hash. Answers 0 when a default of the program has
+   to answer. */
+static int fx_hash_sub_at(sp_PolyPolyHash *h, const FxClass *k, sp_RbVal key, sp_RbVal *out) {
+  if (fx_hash_try(h, key, out)) return 1;
+  const FxMethod *own = fx_find_method(k, fx_ops.dflt);
+  if (own && own->owner != L.object) return 0;
+  if (!h->dproc) { *out = h->default_v; return 1; }
+  int d = fx_bt_builtin_enter("Hash", "[]", 0);
+  *out = sp_PolyPolyHash_miss(h, key);
+  fx_bt_builtin_exit(&d);
+  return 1;
+}
+/* Its calls of [], []=, key?, empty? and size, when no class above has a method of the name. */
+static SP_NOINLINE int fx_fast_hash_sub(sp_RbVal r, sp_sym s, int argc, const sp_RbVal *argv, sp_RbVal *out) {
+#ifdef FX_FAST_VERIFY
+  if (fx_fast_verifying) return 0;
+#endif
+  const int aref = argc && s == fx_ops.aref, aset = argc == 2 && s == fx_ops.aset;
+  if (argc ? !aset && (argc > 1 || !(aref || s == fx_ops.keyp || s == fx_ops.has_keyp || s == fx_ops.includep || s == fx_ops.memberp))
+           : s != fx_ops.emptyp && s != fx_ops.size && s != fx_ops.length) return 0;
+  if (argc && !fx_hash_plain_key(argv[0])) return 0;
+  const FxClass *k = fx_hashsub_of(r) ? fx_lookup_class(r) : NULL;
+  if (!k || fx_find_method(k, s) || (fx_undef_marked(s) && fx_undef_in(k, s, 0))) return 0;
+  sp_PolyPolyHash *h = (sp_PolyPolyHash *)r.v.p;
+  if (aref) return fx_hash_sub_at(h, k, argv[0], out);
+  if (aset) {
+    if (sp_gc_is_frozen(h) || sp_hash_iter_active(h)) return 0;   /* (in an each, a new key raises) */
+    sp_PolyPolyHash_set(h, argv[0], argv[1]);
+    *out = argv[1];
+    return 1;
+  }
+  *out = argc ? sp_box_bool(fx_hash_has(h, argv[0])) : s == fx_ops.emptyp ? sp_box_bool(h->len == 0) : sp_box_int(h->len);
+  return 1;
+}
+
+/* cover?, include?, member? and === of a Range of Integers with one that is no machine integer, asked for an Integer */
+static SP_NOINLINE int fx_fast_big_range(sp_RbVal r, sp_sym s, sp_RbVal a, sp_RbVal *out) {
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  const char *name = sp_sym_to_s(s);
+#ifdef FX_FAST_VERIFY
+  if (fx_fast_verifying) return 0;
+#endif
+  if (a.tag != SP_TAG_INT || !fx_is_integer(g->first) || !fx_is_integer(g->last) ||
+      (strcmp(name, "cover?") && strcmp(name, "include?") && strcmp(name, "member?") && strcmp(name, "===")) ||
+      fx_builtin_sub(r) || fx_v_changed(r, s) || fx_op_reopened(a, fx_ops.cmp) || fx_singleton_of(r, 0)) return 0;
+  sp_bool ok;
+  const sp_int lo = sp_poly_cmp(g->first, a, &ok), hi = sp_poly_cmp(a, g->last, &ok);
+  *out = sp_box_bool(lo <= 0 && (g->excl ? hi < 0 : hi <= 0));
+  return 1;
+}
+
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (SP_UNLIKELY(!fx_ops.ready)) fx_ops_init();
   if (SP_UNLIKELY(fx_fast_dirty)) fx_fast_recheck();
   if (r.tag == SP_TAG_OBJ) {
     /* an object of the program has none of the calls below */
     if (r.cls_id >= FX_CLS_BASE || !r.v.p) return 0;
+    if (r.cls_id == SP_BUILTIN_POLY_POLY_HASH && fx_builtin_sub(r)) return fx_fast_hash_sub(r, s, argc, argv, out);
     if (!argc) {
       if ((s == fx_ops.size || s == fx_ops.length) && sp_poly_is_array_kind(r.cls_id) && !fx_builtin_sub(r) &&
           fx_fast_obj(r, FX_FAST_ARY)) {
@@ -1260,11 +1314,12 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
       return fx_kept_call(r, s, 0, argv, NULL, 1, out);
     }
     const sp_RbVal a = argv[0];
+    if (argc == 1 && r.cls_id == SP_BUILTIN_OBJ_RANGE) return fx_fast_big_range(r, s, a, out);
     /* (an instance of a subclass of Array or Hash can have its own [] or <<) */
     if (argc <= 2 && r.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
-      if (s == (argc == 1 ? fx_ops.aref : fx_ops.aset) && !fx_builtin_sub(r) && fx_fast_obj(r, FX_FAST_HASH)) {
+      if (s == (argc == 1 ? fx_ops.aref : fx_ops.aset) && fx_fast_obj(r, FX_FAST_HASH)) {
         sp_PolyPolyHash *h = (sp_PolyPolyHash *)r.v.p;
-        if (argc == 1) { *out = sp_PolyPolyHash_get(h, a); return 1; }
+        if (argc == 1) { *out = fx_hash_at(h, a); return 1; }
         /* a frozen Hash takes the chain, which raises */
         if (!sp_gc_is_frozen(h)) { sp_PolyPolyHash_set(h, a, argv[1]); *out = argv[1]; return 1; }
       }
@@ -2055,7 +2110,7 @@ static int fx_builtin_call_0(sp_RbVal recv, const char *name, int argc, sp_RbVal
 }
 
 /* The same, with the block of the call. */
-static sp_RbVal fx_send_b(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
+static sp_RbVal (fx_send_b)(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   return fx_send_v(recv, name, argc, argv, blk, 0, NULL);
 }
 
@@ -2170,7 +2225,7 @@ static const char *fx_bt_builtin_cls(sp_RbVal recv, const char *name, int *singl
     case SP_BUILTIN_EXCEPTION: return "Exception";
     case SP_BUILTIN_PROC: case SP_BUILTIN_METHOD: return NULL;
     }
-    if (recv.cls_id >= FX_CLS_BASE) return "Object";
+    if (recv.cls_id >= FX_CLS_BASE) return fx_bt_object_cls(recv);
     if (fx_is_binding(recv) || fx_is_location(recv)) return NULL;
     break;
   }
@@ -2270,7 +2325,7 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
      while it runs */
   if (caller) {
     int singleton = 0;
-    const char *cls = fx_bt_builtin_cls(recv, name, &singleton);
+    const char *cls = fx_bt_in_place(recv, name, argc, argv) ? NULL : fx_bt_builtin_cls(recv, name, &singleton);
     int d __attribute__((cleanup(fx_bt_builtin_exit))) = cls ? fx_bt_builtin_enter(cls, name, singleton) : -1;
     /* a method of Enumerable with a block walks the each of the receiver,
        which CRuby shows above it (`Array#each` above `Enumerable#inject`) */

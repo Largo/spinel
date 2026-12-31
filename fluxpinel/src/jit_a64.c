@@ -289,6 +289,8 @@ static void m_mul(int d, int s) {
 static void m_stx(int b, int i, int r) { a_rrr(0xf8207800u, m_x[r], m_x[b], m_x[i]); }
 /* r = b[i], of 8 bytes */
 static void m_ldx(int r, int b, int i) { a_rrr(0xf8607800u, m_x[r], m_x[b], m_x[i]); }
+/* r = b[i], of one byte */
+static void m_ldbx(int r, int b, int i) { a_rrr(0x38606800u, m_x[r], m_x[b], m_x[i]); }
 static void m_neg(int d) { a_rrr(0xeb000000u, m_x[d], A_ZR, m_x[d]); }
 static void a_shli(int d, int s, int n) { a_e(0xd3400000u | (uint32_t)((64 - n) & 63) << 16 | (uint32_t)(63 - n) << 10 | (uint32_t)s << 5 | (uint32_t)d); }
 static void m_shli(int d, int n) { a_shli(m_x[d], m_x[d], n); }
