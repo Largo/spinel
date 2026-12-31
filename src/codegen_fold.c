@@ -5222,6 +5222,12 @@ static TyKind ewi_block_value_ty(Compiler *c, int block, const int *bb, int bn, 
 static TyIterShape enumerable_iter_shape(const char *name) {
   return is_find_all_name(name) ? TY_ITER_SELECT : ty_iter_shape(name);
 }
+/* The index such a walk starts at, the with_index call's offset or 0, in _t<tidx> */
+static void emit_ewi_start(Compiler *c, int off, int tidx) {
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = ", tidx);
+  if (off >= 0) emit_with_index_offset(c, off, g_pre); else buf_puts(g_pre, "0");
+  buf_puts(g_pre, ";\n");
+}
 
 /* The non-fold terminals over arr.each.with_index / arr.each_with_index:
    map/collect (collect block value), select/filter & reject & to_a/entries
@@ -5291,7 +5297,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   const char *pk = (elem_t == TY_INT) ? "Int" : "Poly";
   TyKind pair_ty = (elem_t == TY_INT) ? TY_INT_ARRAY : TY_POLY_ARRAY;
 
-  int ta = ++g_tmp, ti = ++g_tmp, tidx = ++g_tmp;
+  int ta = ++g_tmp, ti = ++g_tmp, tidx = ++g_tmp, tidx_made = 0;
   int tres = 0, tcnt = 0, tflag = 0;
   TyKind toh_ht = TY_UNKNOWN, toh_kt = TY_UNKNOWN, toh_vt = TY_UNKNOWN; const char *toh_hcn = NULL;
   /* Build the receiver expression first: it may push prelude decls (for a
@@ -5304,22 +5310,27 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   if (poly_src) {
     int bbody = block >= 0 ? nt_ref(nt, block, "body") : -1;
     Buf bx; memset(&bx, 0, sizeof bx); emit_boxed(c, arr, &bx);
-    if (bbody >= 0 && (!is_each || repr_of(c, id).kind == RK_BOXED) && subtree_may_change_object(c, bbody)) {
-      tbox = ++g_tmp; tat = ++g_tmp;
-      emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tbox, bx.p, "\n");
+    int live = bbody >= 0 && (!is_each || repr_of(c, id).kind == RK_BOXED) && subtree_may_change_object(c, bbody);
+    /* (the walk starts after the offset, which may store into the receiver:
+       `h.each.with_index((h[:b] = 2; 3)).map { ... }` meets b) */
+    int first = off >= 0 && !nt_is_simple_literal_kind(nt_kind(nt, off));
+    int tsrc = live || first ? ++g_tmp : 0;
+    if (tsrc) { emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tsrc, bx.p, "\n"); }
+    if (first) { emit_ewi_start(c, off, tidx); tidx_made = 1; }
+    if (live) {
+      tbox = tsrc; tat = ++g_tmp;
       tmark = emit_poly_walk_mark(c, block, tbox);
       emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = sp_poly_hash_walk_at(_t%d, _t%d);\n", tat, tbox, tmark);
       buf_printf(&rb, "_t%d >= 0 ? sp_PolyArray_new() : sp_poly_ewi_items(_t%d)", tat, tbox);
     }
+    else if (tsrc) buf_printf(&rb, "sp_poly_ewi_items(_t%d)", tsrc);
     else buf_printf(&rb, "sp_poly_ewi_items(%s)", bx.p ? bx.p : "sp_box_nil()");
     free(bx.p);
   }
   else emit_expr(c, arr, &rb);
   emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", ta, rb.p ? rb.p : ""); free(rb.p);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", ta);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = ", tidx);
-  if (off >= 0) emit_with_index_offset(c, off, g_pre); else buf_puts(g_pre, "0");
-  buf_puts(g_pre, ";\n");
+  if (!tidx_made) emit_ewi_start(c, off, tidx);
 
   const char *rk = NULL;
   if (is_map) {

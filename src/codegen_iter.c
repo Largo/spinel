@@ -4717,9 +4717,15 @@ int iter_value_answers_recv(Compiler *c, int id) {
    both reads take the binding; answers 1 when the caller must pop it. */
 static int iter_recv_bind(Compiler *c, int node);
 int iter_recv_bind_once(Compiler *c, int node) { return subtree_has_side_effect(c, node) && iter_recv_bind(c, node); }
-/* ...and so is a variable that the walk's block may assign another value */
+/* ...and so is a variable that the walk's block may assign another value, but
+   for one that the walk's own receiver writes (`(t = r; t).each_slice(2)`, a
+   redirected walk's): it holds the receiver only then */
 int iter_recv_bind_over(Compiler *c, int node, int walk) {
-  return (subtree_has_side_effect(c, node) || read_rebound_by(c, node, walk)) && iter_recv_bind(c, node);
+  if (subtree_has_side_effect(c, node)) return iter_recv_bind(c, node);
+  int recv = nt_ref(c->nt, walk, "receiver");
+  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode && recv >= 0 &&
+      subtree_writes_var(c, recv, nt_str(c->nt, node, "name"), VW_LOCAL)) return 0;
+  return read_rebound_by(c, node, walk) && iter_recv_bind(c, node);
 }
 static int iter_recv_bind(Compiler *c, int node) {
   if (!g_pre || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
