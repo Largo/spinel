@@ -175,17 +175,26 @@ go leave what a backtrace says of them in the record of their depth
 needs a call of `sp_frames_drop` ahead of it. `test/m3/compiled_frames.rb`
 checks the ways out.
 
+The record of a depth has the serial number of its frame, or 0 when the
+frame is gone. A block that outlives its method, in another Fiber or
+Thread, has to look there before it touches the frame (`fx_frame_live`). The
+frame stack of a dead Fiber is freed, so code that has the frame of a block
+only from a Proc does not read the record at all.
+
 A new field of `FxFrame` goes into `fx_frame_init`, and into `jf_frame` of
 `src/jit.c`, which makes the same frame with moves of 16 bytes: the fields
 from `cref` to `flips` come from a record of the method.
 
-A method has registers of its own for `$~` when its body has a Regexp
-literal that sets them, a read of `$~` or `$1`, a call as `match` or `gsub`,
-or an `eval` (`fx_re_visit`, `src/re.c`). A search that can also take a
-Regexp, as `s[x]` or `index`, does not count, because nearly all calls of
-those names have none. When one gets a Regexp in a method without registers,
-it takes some for its own time (`fx_re_in_callers`), so that those of the
-caller stay as they are.
+A method has registers of its own for `$~` when its body can set them or
+read them: a Regexp literal, `$~` or `$1`, a call as `match` or `gsub`, an
+`eval`, or a Regexp constant or an unknown value on the left of `===`, in a
+`case`, a pattern, `any?` or a `send` (`fx_re_visit`, `src/re.c`). A search
+that can also take a Regexp, as `s[x]` or `index`, does not count, because
+nearly all calls of those names have none. When one gets a Regexp in a
+method without registers, it takes some for its own time
+(`fx_re_in_callers`), so that those of the caller stay as they are. The last
+few of these searches are kept (`fx_re_note`): a `binding` of such a method,
+which nobody can see in its text, runs its search again.
 
 ### The bytecode
 
@@ -198,6 +207,12 @@ kind of node works without one. An instruction must keep what the walker
 does: the order of evaluation, the caches in the record of the node,
 and the test of `L.ctl` after anything that can run program code
 (`RELOAD`), as a Proc can move the locals.
+
+The tree of a method can be given back while the method is not running
+(`fx_defs_rest`). Nothing may do that while bytecode or machine code is made
+from it (`fx_bc_busy`, `fx_jit_busy`): the code of a call holds the nodes
+of its callee for a moment, and an allocation in between can start the
+collector.
 
 - `FX_BC=0` turns the bytecode off, to compare the two.
 - `FX_BC_AFTER=1` translates each body at its first run. Use it for tests
