@@ -495,7 +495,11 @@ static int64_t pk_poly_to_int(sp_RbVal v, char *buf) {
         int64_t r = sp_obj_to_int_fn((int)v.cls_id, v.v.p, &ok);
         if (ok) return r;
       }
-      /* a Rational and a Complex have Numeric's #to_int */
+      /* a Rational and a Complex have Numeric's #to_int, which a Complex that is no real number raises in */
+      if (v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) {
+        const sp_Complex z = *(sp_Complex *)v.v.p;
+        if (sp_complex_im_f(z) != 0.0 || sp_complex_im_is_f(z) || !isfinite(sp_complex_re_f(z))) free(buf);
+      }
       if (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL || v.cls_id == SP_BUILTIN_COMPLEX)
         return sp_poly_arg_int_chk_slow(v);
       break;

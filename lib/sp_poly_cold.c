@@ -2871,6 +2871,7 @@ int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, s
 }
 
 sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(value);
   sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
   sp_PolyArray_push(pair, key);
   sp_PolyArray_push(pair, value);
