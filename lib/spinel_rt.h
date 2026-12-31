@@ -9438,8 +9438,15 @@ static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
 sp_RbVal sp_poly_range_walker(sp_RbVal v);
 /* What sum and zip walk by index: an Array or an endless Integer Range as it is, else its members as an Array */
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
-/* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
+/* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step.
+   A Hash a block may change is walked so too, by the frame *at of the recursion path (sp_poly_hash_walk_at): its next
+   entries, 0 when there are none. */
 int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_PolyArray *a);
+/* The frame a walk of v holds while a block that may change it runs: a Hash's, to which no new key is added and whose
+   cursor moves with the entries the block deletes, or none */
+int sp_poly_walk_mark(sp_RbVal v);
+/* Where such a walk by windows starts: a Hash's frame, an endless Range's first index, or -1 for a walk of the items */
+sp_int sp_poly_hash_walk_at(sp_RbVal v, int mark);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
@@ -9669,6 +9676,7 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_array_fill_frange(sp_FloatRange f, sp_in
   if (!b.nil && b.v < -*n) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_frange_inspect(f)));
   return sp_array_fill_range(sp_range_new_o(b, e, f.excl), n);
 }
+sp_int sp_array_fill_orange(sp_RbVal v, sp_int *n);   /* ...and over one whose ends have a to_int of their own (lib/sp_poly_cold.c) */
 /* fill(value, x) with x boxed: a Range is the span (sp_array_fill_range);
    anything else is a start filled through to *n. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_array_fill_span(sp_RbVal v, sp_int *n) {
@@ -9676,6 +9684,8 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_array_fill_span(sp_RbVal v, sp_int *n) {
     return sp_array_fill_range(*(sp_Range *)v.v.p, n);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
     return sp_array_fill_frange(*(sp_FloatRange *)v.v.p, n);
+  if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE))
+    return sp_array_fill_orange(v, n);
   sp_oint o = sp_array_fill_offset_arg(v, 0);
   return o.nil ? 0 : o.v;
 }
@@ -9879,6 +9889,11 @@ sp_RbVal sp_poly_frange_ix_conv(sp_RbVal v);   /* lib/sp_poly_cold.c */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_frange_ix(sp_RbVal v) {
   return sp_poly_is_frange(v) ? sp_poly_frange_ix_conv(v) : v;
 }
+sp_Range sp_poly_range_ix(sp_RbVal v);   /* ...of a Range known to be one, unboxed */
+/* ...as an index of recv: of the characters or elements read, of the bytes, of those slice! takes out, of an Array or a
+   String stored in, and of values_at */
+enum { SP_RANGE_IX_CHARS, SP_RANGE_IX_BYTES, SP_RANGE_IX_CUT, SP_RANGE_IX_STORE, SP_RANGE_IX_SPLICE, SP_RANGE_IX_VALUES };
+sp_Range sp_poly_range_ix_in(sp_RbVal v, sp_RbVal recv, int how);
 /* Presence check for a Hash reached through a poly value, keyed by a poly key.
    The dispatch mirrors sp_poly_index_poly's storage kinds so `fetch` can tell a
    present key (return the value) from an absent one (default / KeyError) --
@@ -12130,6 +12145,7 @@ static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery be
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
 sp_Proc *sp_poly_hash_to_proc(sp_RbVal h);
 sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
+sp_RbVal sp_poly_set_default_proc(sp_RbVal h, sp_RbVal v);
 sp_Proc *sp_default_proc_chk(sp_Proc *p);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose

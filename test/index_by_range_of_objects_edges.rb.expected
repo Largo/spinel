@@ -1,0 +1,80 @@
+Array store: RangeError: I-5..I1 out of range
+Array store past the end: 10
+frozen Array store: FrozenError: can't modify frozen Array: [1, 2]
+String store: RangeError: I-5..I1 out of range
+String store past the end: RangeError: I9...I12 out of range
+values_at: RangeError: I-5..I1 out of range
+MatchData#values_at: RangeError: I-5..I1 out of range
+reads: [nil, nil, nil, nil, nil, nil]
+grown Array: [[2, 3], [1, 2, 3, 9, 9]]
+grown Array, no end: [[3], [1, 2, 3, 9]]
+grown Array, end past it: [[1, 2, 3], [1, 2, 3, 9]]
+grown Array, begin past it: [nil, [1, 2, 3, 9]]
+grown Array, begin ahead of it: [nil, [1, 2, 3, 9]]
+grown Array store: [1, 7, 9, 9]
+grown Array slice!: [[2], [1, 3, 9, 9]]
+shrunk Array: [[1, 2], [1, 2]]
+grown String: ["àb", "éàb!!"]
+grown String store: "é_!"
+grown String slice!: ["b", "éà!"]
+boxed objects: ["ab", "cd"]
+boxed Floats: ["ab", "cd"]
+boxed Strings: TypeError: no implicit conversion of String into Integer
+boxed, frozen: FrozenError: can't modify frozen String: "abcd"
+make 0
+make 1
+to_int 0
+to_int 1
+Integers: [1, 2]
+make 1
+to_int 1
+boxed elements: [1, :c]
+make 0
+make -1
+to_int 0
+to_int -1
+nested: [[1, 2], 1]
+make 1
+make 2
+to_int 1
+to_int 2
+String: "bc"
+make 1
+make 2
+to_int 1
+to_int 2
+Symbol: "b"
+make 1
+make 2
+to_int 1
+to_int 2
+MatchData: ["a", "b"]
+make 1
+make 2
+to_int 1
+to_int 2
+String#slice!: ["bc", "ad"]
+make 0
+make 1
+to_int 0
+to_int 1
+[]= used: [[9, 8, 7], [9, 8, 7, 3]]
+make 0
+make 1
+to_int 0
+to_int 1
+fill: [0, 0, 3]
+make 0
+make 1
+to_int 0
+to_int 1
+&.: [1, 2]
+make 2
+make 0
+make 1
+make 1
+to_int 2
+to_int 0
+to_int 1
+to_int 1
+values_at offsets: [3, 1, 2, 2]

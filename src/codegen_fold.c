@@ -122,7 +122,6 @@ static int bv_next_boxed(Compiler *c, int block, TyKind t) {
 static int g_oint_slots[32], g_oint_slot_n = 0;
 static void oint_slot_mark(int slot) { g_oint_slots[g_oint_slot_n++ % 32] = slot; }
 static int oint_slot_is(int slot) { for (int i = 0; i < 32; i++) if (g_oint_slots[i] == slot && slot) return 1; return 0; }
-static TyKind iter_step_tail_ty(Compiler *c, const IterStep *st);
 /* The value a collecting fold pushes is a plain C value (a temp, or a tail
    rendered plain): where nil_store_sfx chose the _nilable store (the tail
    can be nil), that store takes the value as its oint, never nil here (a
@@ -571,6 +570,8 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
      stands in, emit_missing_value: not the parameter's type) */
   if (bret == TY_UNKNOWN && bnt == TY_UNKNOWN && bb && bn > 0 && nt_kind(nt, bb[bn - 1]) == NK_CallNode) bret = TY_POLY;
   if (bret == TY_UNKNOWN) bret = (ns1 ? p1_actual : p0_actual);
+  /* (a new Array that a later store widens is boxed as the general one: `h.map { |k, v| v.chars }`) */
+  if (bb && bn > 0 && repr_array_box_lift(c, bb[bn - 1], bret)) bret = TY_POLY;
   /* Collect the block's value next-aware into a temp: a tail or interior
      `next <v>` assigns the temp and falls through to the caller's collection
      rather than dropping the entry as a bare continue would. */
@@ -1243,6 +1244,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
   TyKind result_slot = keys ? dr.key : dr.val;
   int box_result = result_slot == TY_POLY &&
                    (ty_is_string(bret) ||
+                    repr_array_box_lift(c, lastv, bret) ||
                     (oint_kind(bret) && (has_next || repr_has_opt(c, lastv))));
   int oset_v = !keys && dvn && dr.val == TY_INT &&
                (has_next || bret != TY_INT || repr_has_opt(c, lastv));
@@ -1963,6 +1965,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n", tseen, tseen, tseen, tseen);
   emit_indent(g_pre, g_indent); emit_root_new(g_pre, "sp_PolyArray", tres, "\n");
+  int mark = bang ? 0 : emit_poly_walk_mark(c, block, trecv);
   emit_indent(g_pre, g_indent);
   if (bang) buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
   else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d || _t%d < _t%d->len; _t%d++) {\n", ti, tend, ti, tarr, ti);
@@ -1996,6 +1999,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   if (tpair && !bang) snprintf(vals, sizeof vals, "sp_enum_step_item(_t%d, %s)", tpair, es);
   buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_PolyArray_push(_t%d, %s);\n", tseen, tkey, tres, tpair && !bang ? vals : es);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (mark) emit_hash_iter_pop(mark, g_pre, g_indent);
   if (bang) {
     int tm = ++g_tmp, tn = ++g_tmp;
     emit_indent(g_pre, g_indent);
@@ -2557,9 +2561,13 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
      is an Array of any kind (to_a would copy a typed one), its length and
      elements read at each step as the typed walks read them: a block that
      pushes onto it or pops it changes what is summed */
-  buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); "
-                "for (sp_int _t%d = 0; _t%d < sp_poly_index_len(_t%d); _t%d++) { ",
-             tacc, tacc, tacc, tacc, ti, ti, ta, ti);
+  buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); ",
+             tacc, tacc, tacc, tacc);
+  /* (a Hash takes no new key while the block runs) */
+  int sum_body = nt_ref(c->nt, block, "body");
+  if (sum_body >= 0 && subtree_may_change_object(c, sum_body))
+    buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = sp_poly_walk_mark(_t%d); ", ++g_tmp, tr);
+  buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_index_len(_t%d); _t%d++) { ", ti, ti, ta, ti);
   int sum_view = view_push_iteration(c, block, TY_POLY, -1);
   /* a block of any other shape than plain requireds binds the element by
      the proc distribution */
@@ -3492,9 +3500,16 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   if (comp_safe_nav(c, ck) && g_cg.arm.sn_skip != ck && prr.kind == RK_BOXED) return -1;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn < 1) return -1;
+  /* (an empty block answers nil, which cuts no run) */
+  if (bn < 1 && !is_sb && !is_sa) return -1;
   const char *p0n = block_param_name(c, block, 0);
-  if (!p0n && !adjacent) return -1;
+  /* (a block of no parameters, `{ true }`, binds nothing) */
+  if (!p0n && !adjacent && !block_takes_no_values(c, block)) return -1;
+  /* (`chunk { |k, v = 3| }`: nothing below binds an optional parameter, and a nil would end each run) */
+  int params = nt_ref(nt, block, "parameters"), nopt = 0;
+  if (params >= 0) params = nt_ref(nt, params, "parameters");
+  if (params >= 0) nt_arr(nt, params, "optionals", &nopt);
+  if (nopt && !adjacent) return -1;
   const char *p1n = p0n ? block_param_name(c, block, 1) : NULL;
   const char *p0 = p0n ? rename_local(p0n) : NULL;
   const char *p1 = p1n ? rename_local(p1n) : NULL;
@@ -3576,8 +3591,10 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
              ti, ti, live_array ? "sp_poly_arr_len" : "sp_PolyArray_length", ta, ti);
   if (is_ck) {
     int tk = ++g_tmp;
-    emit_indent(g_pre, g_indent + 1);
-    emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    if (p0) {
+      emit_indent(g_pre, g_indent + 1);
+      emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    }
     Buf kb; memset(&kb, 0, sizeof kb);
     /* a `next <key>` answers the key through a slot the body writes */
     if (vp_first_jump(c->nt, body, VJ_NEXT) >= 0) {
@@ -3639,10 +3656,12 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
        element (flushing the current run first); slice_after closes the run
        after a true element */
     int tc = ++g_tmp;
-    emit_indent(g_pre, g_indent + 1);
-    emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    if (p0) {
+      emit_indent(g_pre, g_indent + 1);
+      emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
+    }
     Buf cb; memset(&cb, 0, sizeof cb);
-    if (!emit_block_cond_next(c, block, g_indent + 1, &cb)) {
+    if (bn > 0 && !emit_block_cond_next(c, block, g_indent + 1, &cb)) {
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
       int save = g_indent; g_indent += 1;
       int arm = step_arm_begin();
@@ -4859,6 +4878,8 @@ static void emit_iter_step_open_body(Compiler *c, int block, int want_poly, int 
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   TyKind tt = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
+  /* (a new Array that a later store widens, `r.fill { s.bytes }`, is answered in its box, as the general Array) */
+  if (bn > 0 && repr_array_box_lift(c, bb[bn - 1], tt)) want_poly = 1;
   st->block = block; st->want_poly = want_poly; st->slot = 0; st->slot_ty = TY_UNKNOWN;
   if (iter_step_needs_frame(c, block)) {
     /* the slot holds every answer the step can give, a `next`'s too */
@@ -4933,7 +4954,7 @@ static TyKind emit_iter_step_tail_body(Compiler *c, const IterStep *st, Buf *vb)
 }
 
 /* The kind of the step's answer, as emit_iter_step_tail would give it */
-static TyKind iter_step_tail_ty(Compiler *c, const IterStep *st) {
+TyKind iter_step_tail_ty(Compiler *c, const IterStep *st) {
   if (st->slot) return st->slot_ty;
   int body = nt_ref(c->nt, st->block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
@@ -5201,6 +5222,12 @@ static TyKind ewi_block_value_ty(Compiler *c, int block, const int *bb, int bn, 
 static TyIterShape enumerable_iter_shape(const char *name) {
   return is_find_all_name(name) ? TY_ITER_SELECT : ty_iter_shape(name);
 }
+/* The index such a walk starts at, the with_index call's offset or 0, in _t<tidx> */
+static void emit_ewi_start(Compiler *c, int off, int tidx) {
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = ", tidx);
+  if (off >= 0) emit_with_index_offset(c, off, g_pre); else buf_puts(g_pre, "0");
+  buf_puts(g_pre, ";\n");
+}
 
 /* The non-fold terminals over arr.each.with_index / arr.each_with_index:
    map/collect (collect block value), select/filter & reject & to_a/entries
@@ -5270,22 +5297,40 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   const char *pk = (elem_t == TY_INT) ? "Int" : "Poly";
   TyKind pair_ty = (elem_t == TY_INT) ? TY_INT_ARRAY : TY_POLY_ARRAY;
 
-  int ta = ++g_tmp, ti = ++g_tmp, tidx = ++g_tmp;
+  int ta = ++g_tmp, ti = ++g_tmp, tidx = ++g_tmp, tidx_made = 0;
   int tres = 0, tcnt = 0, tflag = 0;
   TyKind toh_ht = TY_UNKNOWN, toh_kt = TY_UNKNOWN, toh_vt = TY_UNKNOWN; const char *toh_hcn = NULL;
   /* Build the receiver expression first: it may push prelude decls (for a
      literal source) that must precede this statement. */
   Buf rb; memset(&rb, 0, sizeof rb);
+  /* a boxed Hash whose block may store into it or delete from it is walked
+     an entry at a time (sp_poly_open_window): no new key is added, and an
+     entry the block deleted is not met */
+  int tbox = 0, tmark = 0, tat = 0;
   if (poly_src) {
+    int bbody = block >= 0 ? nt_ref(nt, block, "body") : -1;
     Buf bx; memset(&bx, 0, sizeof bx); emit_boxed(c, arr, &bx);
-    buf_printf(&rb, "sp_poly_ewi_items(%s)", bx.p ? bx.p : "sp_box_nil()"); free(bx.p);
+    int live = bbody >= 0 && (!is_each || repr_of(c, id).kind == RK_BOXED) && subtree_may_change_object(c, bbody);
+    /* (the walk starts after the offset, which may store into the receiver:
+       `h.each.with_index((h[:b] = 2; 3)).map { ... }` meets b) */
+    int first = off >= 0 && !nt_is_simple_literal_kind(nt_kind(nt, off));
+    int tsrc = live || first ? ++g_tmp : 0;
+    if (tsrc) { emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tsrc, bx.p, "\n"); }
+    if (first) { emit_ewi_start(c, off, tidx); tidx_made = 1; }
+    if (live) {
+      tbox = tsrc; tat = ++g_tmp;
+      tmark = emit_poly_walk_mark(c, block, tbox);
+      emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = sp_poly_hash_walk_at(_t%d, _t%d);\n", tat, tbox, tmark);
+      buf_printf(&rb, "_t%d >= 0 ? sp_PolyArray_new() : sp_poly_ewi_items(_t%d)", tat, tbox);
+    }
+    else if (tsrc) buf_printf(&rb, "sp_poly_ewi_items(_t%d)", tsrc);
+    else buf_printf(&rb, "sp_poly_ewi_items(%s)", bx.p ? bx.p : "sp_box_nil()");
+    free(bx.p);
   }
   else emit_expr(c, arr, &rb);
   emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", ta, rb.p ? rb.p : ""); free(rb.p);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", ta);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = ", tidx);
-  if (off >= 0) emit_with_index_offset(c, off, g_pre); else buf_puts(g_pre, "0");
-  buf_puts(g_pre, ";\n");
+  if (!tidx_made) emit_ewi_start(c, off, tidx);
 
   const char *rk = NULL;
   if (is_map) {
@@ -5341,7 +5386,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   if (is_map) {
     int mboxed = 0;
     ewi_block_value_ty(c, block, block_stmts, block_n, repr_of(c, id).elem, &mboxed);
-    fresh = !mboxed && block_n > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
+    fresh = !tbox && !mboxed && block_n > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
             map_fills_fresh(c, block, rk, repr_of(c, id).elem, block_stmts[block_n - 1]);
     emit_indent(g_pre, g_indent);
     if (fresh) {
@@ -5353,7 +5398,9 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   }
 
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++, _t%d++) {\n", ti, ti, k, ta, ti, tidx);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; ", ti);
+  if (tbox) buf_printf(g_pre, "(_t%d >= 0 && sp_poly_open_window(_t%d, &_t%d, &_t%d, 1, 1, _t%d)) || ", tat, tbox, tat, ti, ta);
+  buf_printf(g_pre, "_t%d < sp_%sArray_length(_t%d); _t%d++, _t%d++) {\n", ti, k, ta, ti, tidx);
   int din = g_indent + 1;
 
   int tpair = 0;
@@ -5479,6 +5526,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
 
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }
+  if (tbox) emit_hash_iter_pop(tmark, g_pre, g_indent);
 
   if (fold_view >= 0) view_pop(c, fold_view);
 
@@ -5489,6 +5537,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   }
   else if (is_cnt) { snprintf(res, sizeof res, "_t%d", tcnt); res_t = TY_INT; }
   else if (is_any || is_all || is_none) { snprintf(res, sizeof res, "_t%d", tflag); res_t = TY_BOOL; }
+  else if (tbox) { snprintf(res, sizeof res, "_t%d", tbox); res_t = TY_POLY; }
   else { snprintf(res, sizeof res, "_t%d", ta); res_t = rt; }   /* each -> receiver */
   /* A call the node types boxed -- a user class that also defines map,
      select, count... makes the name poly (#6293) -- answers the result
@@ -5656,7 +5705,9 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   else if (kt == TY_POLY) buf_puts(g_pre, kb.p ? kb.p : "sp_box_nil()");
   else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, kt, kb.p ? kb.p : "0", &bx); buf_puts(g_pre, bx.p ? bx.p : ""); free(bx.p); }
   buf_puts(g_pre, ");\n"); free(kb.p);
-  emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_IntArray_push(_t%d, _t%d);\n", tidx, ti);
+  emit_indent(g_pre, g_indent + 1);
+  if (walk && open_walk_live()) buf_printf(g_pre, "sp_IntArray_push(_t%d, sp_%sArray_length(_t%d) - 1);\n", tidx, k, tvals);
+  else buf_printf(g_pre, "sp_IntArray_push(_t%d, _t%d);\n", tidx, ti);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (tvals) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_IntArray_length(_t%d);\n", tn, tidx); }
   emit_indent(g_pre, g_indent);

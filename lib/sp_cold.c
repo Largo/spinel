@@ -2516,6 +2516,7 @@ sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) { a =
 
 sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src);
 const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
+const char *sp_convert_src_name(sp_RbVal v);  /* lib/sp_poly_cold.c: the value a conversion TypeError names */
 
 static const char *sp_typed_elem_class(sp_RbVal v) {
   switch (v.tag) {
@@ -3153,24 +3154,12 @@ sp_StrArray *sp_dir_entries_impl(const char *path, int children) {
 }
 
 /* The rows of a transpose are Arrays; a row that is not is CRuby's TypeError,
-   named by the class of what was there. This unit sees the tags alone, so the
-   naming is by tag. */
+   named by the class of what was there. */
 static int sp_transpose_row_p(sp_RbVal rv) { rv = sp_arr_res(rv);
   return rv.tag == SP_TAG_OBJ &&
          (rv.cls_id == SP_BUILTIN_INT_ARRAY || rv.cls_id == SP_BUILTIN_FLT_ARRAY ||
           rv.cls_id == SP_BUILTIN_STR_ARRAY || rv.cls_id == SP_BUILTIN_SYM_ARRAY ||
           rv.cls_id == SP_BUILTIN_POLY_ARRAY || rv.cls_id == SP_BUILTIN_PTR_ARRAY);
-}
-static const char *sp_transpose_row_class(sp_RbVal rv) {
-  switch (rv.tag) {
-    case SP_TAG_OBJ: return sp_poly_class_name(rv);
-    case SP_TAG_NIL: return "nil";
-    case SP_TAG_BOOL: return rv.v.i ? "true" : "false";
-    case SP_TAG_INT: return "Integer";
-    case SP_TAG_FLT: return "Float";
-    case SP_TAG_SYM: return "Symbol";
-    default: return "Object";
-  }
 }
 static sp_StrArray *sp_cold_str_array_new_cap(sp_int n) {
   sp_StrArray *a = sp_StrArray_new();
@@ -3200,7 +3189,7 @@ sp_PolyArray *sp_poly_array_transpose(sp_PolyArray *rows) {
     sp_RbVal rv = rdata[r];
     /* a row that is no Array is CRuby's TypeError, not a row of nothing */
     if (!sp_transpose_row_p(rv))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_transpose_row_class(rv)));
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_convert_src_name(rv)));
     sp_int rlen = 0;
     if (rv.cls_id == SP_BUILTIN_INT_ARRAY) {
       sp_IntArray *ia = (sp_IntArray *)rv.v.p;
@@ -9169,6 +9158,12 @@ const char *sp_int_codepoint_to_str(sp_int n) {
    does; `"".b << 231` is [231], not the UTF-8 [195, 167] (#5538). */
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n) {
   if (recv && sp_str_is_binary(recv)) {
+    /* (one in an encoding past the two takes the character that has the
+       number there: "\u3042" for 0x3042 in UTF-16, for 0x82a0 in Shift_JIS) */
+    if (SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_enc_tag(recv)) {
+      const char *r = sp_enc_ops_p->chr(n, sp_str_encoding_mode_of(recv));
+      if (r) return r;
+    }
     if (n < 0 || n > 255) sp_raise_cls("RangeError", sp_sprintf("%lld out of char range", (long long)n));
     return sp_bin_char((unsigned char)n);
   }
@@ -10738,10 +10733,9 @@ const char *sp_str_sub_str_str_hash(const char *str, const char *pat, sp_StrStrH
   memcpy(out, str, before);
   memcpy(out + before, rep, rlen);
   memcpy(out + before + rlen, str + before + plen, rest);
-  sp_str_bin_cat_like(str, rep, out);
   out[total] = 0;
   sp_str_set_len(out, total);
-  return out;
+  return sp_str_subst_like(str, rep, out, 0, pat, sp_str_subst_next);
 }
 /* gsub(string, hash): every occurrence of the literal pattern replaced by
    the hash's value for it ("" when absent or nil), $~ the last occurrence.
@@ -10787,7 +10781,7 @@ const char *sp_str_gsub_str_str_hash(const char *str, const char *pat, sp_StrStr
   out[o] = 0;
   sp_str_set_len(out, o);
   if (sp_re_track_last) sp_re_set_lit_match(str, (sp_int)last, (sp_int)(last + plen));
-  return sp_str_bin_cat_like(str, rep, out);
+  return sp_str_subst_like(str, rep, out, 1, pat, sp_str_subst_next);
 }
 /* Array#sum with a String initial value: concatenation fold ("abc" from
    ["a","b","c"].sum("")), CRuby's + on each element. */
@@ -11981,14 +11975,16 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
   SP_RE_CAPS(caps, ncaps);
   SP_RE_CAPS(lastcaps, ncaps);   /* the last match, for `$~` */
   int lastn = 0;
-  int name = 0;   /* the encoding name the replacements bring (sp_str_tag_step) */
+  /* the encoding where there are any past the two, by its name (sp_str_tag_step) */
+  int name = SP_UNLIKELY(sp_enc_ops_p != NULL) ? sp_str_tag_step_n(0, str, 0, str) : 0;
   #define GSH_GROW(need) do { size_t _nc = (need); \
     if (out == out_sb) { char *_o = (char *)malloc(_nc); memcpy(_o, out, olen); out = _o; } \
     else out = (char *)realloc(out, _nc); \
     cap = _nc; } while (0)
-  #define GSH_ENC_STEP(part, plen, pbin) do { \
-    int _pb = (pbin); size_t _pl = (plen); \
-    if (SP_UNLIKELY(_pb != st && _pl > 0)) { \
+  #define GSH_ENC_STEP(part, plen, of) do { \
+    int _pb = sp_str_is_binary(of) ? 1 : 0; size_t _pl = (plen); \
+    if (SP_UNLIKELY(name)) name = sp_str_tag_step_n(name, (part), _pl, (of)); \
+    else if (SP_UNLIKELY(_pb != st && _pl > 0)) { \
       if (sp_bytes_non_ascii((part), _pl)) { \
         if (!out_non_ascii && enc_scanned < olen) { \
           out_non_ascii = sp_bytes_non_ascii(out + enc_scanned, olen - enc_scanned); \
@@ -12017,13 +12013,12 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
     size_t rlen = sp_str_byte_len(rep);
     if (olen + before + rlen >= cap) GSH_GROW(((olen + before + rlen) * 2) + 64);
     if (before > 0) {
-      GSH_ENC_STEP(str + pos, before, str_bin);
+      GSH_ENC_STEP(str + pos, before, str);
       memcpy(out + olen, str + pos, before);
       olen += before;
     }
     if (rlen > 0) {
-      GSH_ENC_STEP(rep, rlen, sp_str_is_binary(rep) ? 1 : 0);
-      if (SP_UNLIKELY(sp_enc_ops_p != NULL)) name = sp_str_tag_step(name, rep);
+      GSH_ENC_STEP(rep, rlen, rep);
       memcpy(out + olen, rep, rlen);
       olen += rlen;
     }
@@ -12034,7 +12029,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
       if (caps[1] < slen) {
         if (lit) w = sp_str_char_width(str, (size_t)slen, (size_t)caps[1]);
         if (olen + w >= cap) GSH_GROW((olen * 2) + 64);
-        GSH_ENC_STEP(str + caps[1], w, str_bin);
+        GSH_ENC_STEP(str + caps[1], w, str);
         memcpy(out + olen, str + caps[1], w);
         olen += w;
       }
@@ -12055,7 +12050,7 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
   if (pos < slen) {
     size_t rest = (size_t)(slen - pos);
     if (olen + rest >= cap) GSH_GROW(olen + rest + 1);
-    GSH_ENC_STEP(str + pos, rest, str_bin);
+    GSH_ENC_STEP(str + pos, rest, str);
     memcpy(out + olen, str + pos, rest);
     olen += rest;
   }
@@ -12065,9 +12060,9 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *lit, const 
   char *res = sp_str_alloc(olen);
   memcpy(res, out, olen);
   if (out != out_sb) free(out);
-  if (st == 1) {   /* the receiver's encoding, or the one its replacements took it to */
+  if (name ? name & 1 : st) {   /* the receiver's encoding, or the one its replacements took it to */
     sp_str_mark_binary(res);
-    if (str_bin) sp_str_bin_like(str, res); else sp_str_tag_end(res, name);
+    sp_str_tag_end(res, name);
   }
   return res;
 }
@@ -12107,7 +12102,7 @@ static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *lit, const c
   memcpy(out + caps[0] + rlen, str + caps[1], rest);
   out[total] = 0;
   sp_str_set_len(out, total);
-  return sp_str_bin_cat_like(str, rep, out);   /* as the receiver + the replacement, as sp_re_sub's */
+  return lit ? sp_str_subst_like(str, rep, out, 0, lit, sp_str_subst_next) : sp_str_subst_like(str, rep, out, 0, pat, sp_re_subst_next);
 }
 const char *sp_re_sub_str_str_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h) {
   return re_sub_hash(pat, NULL, str, h, NULL);

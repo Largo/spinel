@@ -455,6 +455,7 @@ int yield_block_calls(Compiler *c, int mi, int *out, int max);
 extern int yield_block_tails_next;
 /* The block value reaching `mi` from a child's `super` (see analyze_util.c). */
 TyKind yield_value_type_via_super(Compiler *c, int mi);
+TyKind yield_value_type_via_supers(Compiler *c, int mi);   /* ...of every one, poly where two differ */
 int method_hands_block_tail(Compiler *c, int mi);   /* mi ends in a super handing its block to a yield-tailed chain */
 TyKind method_block_value(Compiler *c, int mi);   /* what the blocks mi is entered with answer, joined */
 int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi without a block? */
@@ -1012,6 +1013,7 @@ int op_assign_widens(const NodeTable *nt, int id, TyKind rhs);
 int op_assign_boxes_rational(const NodeTable *nt, int id, TyKind lhs, TyKind rhs);
 /* what an Integer power (`b ** e`, `b.pow(e)`, `x **= e`) is beyond a plain Integer, or TY_UNKNOWN; recv -1 for the op-write */
 TyKind infer_int_pow_type(Compiler *c, int id, int recv, int exp);
+int an_elem_array_lacks(Compiler *c, int id, int recv, TyKind t);
 int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out);
 /* The Array kind an empty `[]` seed of reduce/inject call id takes from its block's pushes
@@ -2005,6 +2007,7 @@ int desugar_builtin_ivars(Compiler *c);
 int desugar_builtin_ivars_subclasses(Compiler *c);
 int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m = @x } -> instance_variable_get(:@x) */
 int desugar_send_aliases(Compiler *c);
+int desugar_reopened_spaceship(Compiler *c);
 int desugar_comparable_eql_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
 int desugar_computed_record_const(Compiler *c);

@@ -795,6 +795,16 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
   return fe == TY_POLY || fv == TY_UNKNOWN || fv == TY_POLY || fv == TY_VOID || fv == fe;
 }
 
+/* Is the Array a call's receiver is held elsewhere too, by a variable, a constant, self or a container? A copy of
+   another kind made for the call would keep the call's stores from it. */
+static int recv_held(const NodeTable *nt, int recv) {
+  recv = nt_paren_single(nt, recv);
+  NodeKind k = nt_kind(nt, recv);
+  const char *nm = k == NK_CallNode && nt_ref(nt, recv, "receiver") >= 0 ? nt_str(nt, recv, "name") : NULL;
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
+         k == NK_ClassVariableReadNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode || k == NK_SelfNode ||
+         is_aref_name(nm) || is_fetch_name(nm) || is_endpoint_query(nm);
+}
 
 /* Is op-write id an arithmetic one whose operand, of kind rhs, takes a number out of its kind (a Rational or a Complex)? */
 int op_assign_widens(const NodeTable *nt, int id, TyKind rhs) {
@@ -1266,6 +1276,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (!ty_is_untyped(bt) &&
           (ty_array_elem(rt) == TY_POLY || (ty_is_obj_array(rt) && bt != ty_array_elem(rt))))
         { *out = TY_POLY; return 1; }
+      if (fold_elem_tail_other_kind(c, blk, bb[bn - 1], bt, ty_array_elem(rt)))
+        { *out = TY_POLY; return 1; }
       if (ty_is_numeric(bt) && ty_is_numeric(ty_array_elem(rt)))
         { *out = ty_unify(ty_array_elem(rt), bt); return 1; }
       if (bt != TY_UNKNOWN) { *out = bt; return 1; }
@@ -1344,8 +1356,10 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         }
       }
       /* A fill that cannot store its value in the receiver's slots
-         widens the result. Locals widen at the write site. */
-      if (op && sp_streq(name, "fill") && !fill_value_fits(c, id, rt)) {
+         widens the result. Locals widen at the write site. One that
+         cannot (declared an Array of one kind) is filled as it is: the
+         emitter checks each value it does not hold. */
+      if (op && sp_streq(name, "fill") && !recv_held(nt, recv) && !fill_value_fits(c, id, rt)) {
         *out = TY_POLY_ARRAY;
         return 1;
       }
@@ -1411,9 +1425,9 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     }
     if (sp_streq(name, "[]")) {
       /* arr[start, len] and arr[i] / arr[range] by an Integer or Range index
-         are the rows'; a literal RangeNode of another kind of range (a
-         Float or String one) is a subarray too. */
-      if (argc == 1 && nt_kind(nt, argv[0]) == NK_RangeNode)
+         are the rows'; another kind of range (a Float or String one, or one
+         of the program's objects) is a subarray too. */
+      if (argc == 1 && (nt_kind(nt, argv[0]) == NK_RangeNode || ty_is_range(a0)))
         { *out = rt; return 1; }
       /* a boxed index that may be a Range: an element or a subarray, boxed */
       if (argc == 1 && a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
@@ -1557,14 +1571,14 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     if ((sp_streq(name, "slice") && argc == 1 && (nt_ref(nt, id, "block") < 0 || call_unused_block(c, id) >= 0)) ||
         (sp_streq(name, "slice!") && argc == 1)) {
       if (a0 == TY_POLY && index_may_be_range(c, argv[0])) { *out = TY_POLY; return 1; }
-      { *out = infer_type(c, argv[0]) == TY_RANGE ? rt : ty_array_elem(rt); return 1; }
+      { *out = ty_is_range(infer_type(c, argv[0])) ? rt : ty_array_elem(rt); return 1; }
     }
     /* a[i] = v -> v's type (== element type); a[range] = v / a[s,l] = v is a
        splice and returns the RHS as written. The poly-array splice emitter
        yields the RHS BOXED (its `_t` temp is an sp_RbVal), so a poly receiver
        infers TY_POLY; a typed receiver's emitter yields the raw RHS value. */
     if (sp_streq(name, "[]=") && argc == 2) {
-      if (infer_type(c, argv[0]) == TY_RANGE || infer_type(c, argv[0]) == TY_FLOAT_RANGE)
+      if (ty_is_range(infer_type(c, argv[0])))
         { *out = rt == TY_POLY_ARRAY ? TY_POLY : splice_value_type(c, argv[1]); return 1; }
       { *out = ty_array_elem(rt); return 1; }
     }

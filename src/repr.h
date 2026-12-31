@@ -171,6 +171,8 @@ typedef struct {
   ArrayPushInput input;
 } ArrayPushPlan;
 ArrayPushPlan repr_array_push(TyKind array, Repr value);
+int repr_elem_foreign_scalar(TyKind elem, TyKind value);
+int repr_elem_foreign(Compiler *c, TyKind elem, TyKind t);
 /* Native storage without a specific holder, e.g. a synthesized field. */
 static inline Repr repr_storage(const Compiler *c, TyKind type) {
   return repr_rendered(c, type, repr_storage_is_handle(type));

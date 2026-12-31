@@ -172,3 +172,22 @@ class Kept
   end
 end
 p Kept.new(0).run, Kept.new(1).run
+
+# a guard says nothing any more once a method that clears the variable has run
+class Cleared
+  def initialize = @a = [1]
+  def clear = @a = nil
+  def look = 1
+  def run
+    if @a
+      clear
+      @a | [2]
+    end
+  end
+  def kept
+    return unless @a
+    look
+    @a | [2]
+  end
+end
+p Cleared.new.run, Cleared.new.kept

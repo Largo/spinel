@@ -9763,6 +9763,11 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int skips_nil = nt_safe_nav(nt, recv);
     if (!nt_safe_nav(nt, id)) nt_set_safe_nav(nt, recv, 0);
     nt_node_set_ref(nt, recv, "block", blk);
+    /* (a Struct's each_pair walks its members' Hash, and answers the Struct, which is read again for that:
+       demr_index_walk_obj) */
+    int obj = pair && sp_streq(m, "each") && nt_int(nt, src, "struct_walk", 0) ? nt_ref(nt, src, "receiver") : -1;
+    if (obj >= 0 && (wn == 0 || nt_kind(nt, wv[0]) == NK_IntegerNode || nt_kind(nt, obj) == NK_LocalVariableReadNode))
+      nt_node_set_int(nt, recv, "enum_self_result", obj);
     /* (it is lowered as the call with a block is, now that it has one: desugar_transform_wait) */
     if (is_hash_transform_bang(m)) nt_node_set_int(nt, recv, "tf_wait", 1);
     int init = hwi_lwrite(nt, cn, wn == 1 ? wv[0] : hwi_new_int(nt, 0), -1);
@@ -22476,7 +22481,7 @@ int desugar_array_at(Compiler *c) {
     /* Array#at takes an index, never a Range: rewriting it to #[] handed the
        slice form a call CRuby answers with a TypeError (#3924). */
     { TyKind aat = infer_type(c, argv[0]);
-      if (aat == TY_RANGE || aat == TY_FLOAT_RANGE || aat == TY_STR_RANGE) continue; }
+      if (ty_is_range(aat)) continue; }
     /* a receiver that turns out boxed may be a Hash or a String, which have #[] but
        no #at: the index read checks the receiver first */
     nt_node_set_int(nt, id, "was_at", 1);
@@ -24869,6 +24874,18 @@ static int ixw_missing_elem(Compiler *c, int id, TyKind rt) {
   return 0;
 }
 
+/* Is id `a[k] <<= v` one whose element is an Array that v may not fit? The push puts v into the element itself, so its
+   Array has to hold v's kind, as `a[k] << v`'s has: read as the calls, the push widens it. (An element in a box: by
+   what the literals and the stores put into a) */
+static int ixw_array_push(Compiler *c, int id, TyKind rt, int recv, int val) {
+  const char *op = nt_kind(c->nt, id) == NK_IndexOperatorWriteNode ? nt_str(c->nt, id, "binary_operator") : NULL;
+  if (!op || !sp_streq(op, "<<") || !(ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY)) return 0;
+  TyKind et = rt == TY_POLY ? TY_POLY : ty_is_hash(rt) ? ty_hash_val(rt) : ty_array_elem(rt), vt = infer_type(c, val);
+  if (vt == TY_UNKNOWN) return 0;
+  if (et != TY_POLY) return ty_is_array(et) && et != TY_POLY_ARRAY && vt != ty_array_elem(et);
+  return an_elem_array_lacks(c, id, recv, vt);
+}
+
 /* Does a class below k, one over a builtin's [] and []=, answer them with
    its own? The op-write is then the calls, each dispatched on the object's
    class (cplan_sub_over_builtin). */
@@ -24919,7 +24936,8 @@ int desugar_index_op_write_user(Compiler *c) {
        receiver typed as the Struct, or a box that can hold one): written as
        the calls, it stores what the single `[]=` stores, where the op-write
        on a box set an Array's element only and dropped a member's store */
-    int missing = !user && !struct_aset_may_reach(c, id) && ixw_missing_elem(c, id, rt) && !defined_operand(nt, id);
+    int push = 0, missing = !user && !struct_aset_may_reach(c, id) &&
+                            (ixw_missing_elem(c, id, rt) || (push = ixw_array_push(c, id, rt, recv, val))) && !defined_operand(nt, id);
     if (!user && !missing && !struct_aset_may_reach(c, id)) continue;
     /* a Struct's `[]=` takes one key; a program's `[]` and `[]=` any
        number (`m[y, x] += 1`), each held in its own local */
@@ -24967,6 +24985,15 @@ int desugar_index_op_write_user(Compiler *c) {
       int ba = nt_new_node(nt, "ArgumentsNode");
       for (int j = 0; j < argc && !bad; j++) bad = (k2[j] = lit ? nt_clone_subtree(nt, keys[j]) : ixw_read(nt, kname[j])) < 0;
       if (bin < 0 || ba < 0 || bad) continue;
+      /* (the element pushed onto is read off the variable itself, where no key writes it: the push then reaches what
+         the variable holds, as `a[k] << v` does) */
+      NodeKind vk = nt_kind(nt, recv);
+      if (push && (vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode || vk == NK_GlobalVariableReadNode) &&
+          (lit || ak == NK_LocalVariableReadNode || ak == NK_InstanceVariableReadNode)) {
+        int own = nt_clone_subtree(nt, recv);
+        nt_node_set_ref(nt, get, "receiver", own);
+        cls_fact_same(c, own, recv);
+      }
       nt_node_set_arr(nt, ba, "arguments", &val, 1);
       nt_node_set_ref(nt, bin, "receiver", get);
       nt_node_set_str(nt, bin, "name", opname);
@@ -31902,7 +31929,7 @@ static int find_index_program_own(const NodeTable *nt) {
   return 0;
 }
 
-/* 1 = route whatever the call's shape; 2 = only with a block, because the
+/* 1 = route whatever the call's shape; 4 = a Hash's with a block; 2 = only with a block, because the
    blockless form answers an Enumerator that keeps its source (`(1..6)
    .each_slice(2)` inspects as `1..6:each_slice(2)`, not as its elements). */
 static int enum_via_to_a_name(const char *n) {
@@ -31922,6 +31949,7 @@ static int enum_via_to_a_name(const char *n) {
   };
   /* 3: on an object of a Hash subclass, with a block handed on (`&b`), which the Hash's own arms do not take there */
   if (is_reduce_alias(n) || sp_streq(n, "each_with_index")) return 3;
+  if (sp_streq(n, "chunk")) return 4;   /* a Hash's, with a block: the pairs' Array makes the Enumerator */
   for (int i = 0; always[i]; i++) if (sp_streq(n, always[i])) return 1;
   for (int i = 0; with_block[i]; i++) if (sp_streq(n, with_block[i])) return 2;
   return 0;
@@ -31953,6 +31981,7 @@ static int spl_own_rest_only(Compiler *c, int id) {
   return sv >= 0 && nt_kind(c->nt, sv) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(c->nt, sv, "name"));
 }
 static int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm);
+static int nil_split_ahead_of_hop(Compiler *c, int id, TyKind rt, const char *nm);
 int desugar_enumerable_via_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -31990,6 +32019,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (sub && spl_own_rest_only(c, id) && spl_sub_leaves_builtin(c, id, ty_object_class(comp_ntype(c, recv)), nm)) continue;
     if (how == 3 && (!sub || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode ||
                      (sp_streq(nm, "each_with_index") && nt_ref(nt, id, "arguments") >= 0))) continue;
+    if (how == 4 && (!ty_is_hash(rt) || nt_ref(nt, id, "block") < 0)) continue;
     /* a run grouping with a block over a Range reads the Range as the
        consumer asks (range_enum_redispatch), which an endless one needs: no
        Array lists it */
@@ -31998,6 +32028,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
       continue;
     /* Hash#compact is the Hash's own: it drops the nil values */
     if (ty_is_hash(rt) && sp_streq(nm, "compact")) continue;
+    /* (a receiver that may be nil, where the program gives nil the method, is split first: the hop answers no nil) */
+    if (ty_is_hash(rt) && nil_split_ahead_of_hop(c, id, comp_ntype(c, recv), nm)) continue;
     /* A blockless `.each` receiver is an Enumerator, whatever the chain rules
        type it as; the with-block group answers that Enumerator, and routing it
        through to_a answered the elements instead (#3857). */
@@ -32040,7 +32072,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     int walked = how == 2 && nt_ref(nt, id, "block") >= 0 && (sub || (ty_is_hash(rt) && is_each_window(nm)));
     /* (behind a `&.` the call has a boxed type for its nil, and a Hash no arm for one of these either) */
     int nav = nt_safe_nav(nt, id) && ty_is_hash(rt) && (how == 2 || is_run_grouping(nm));
-    if (comp_ntype(c, id) != TY_UNKNOWN && !walked && !nav) continue;
+    if (comp_ntype(c, id) != TY_UNKNOWN && !walked && !nav && how != 4) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
     /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
@@ -47138,6 +47170,8 @@ static void bec_cache_sync(Compiler *c, NodeTable *nt, int n0) {
         /* grep/grep_v return an Array blockless, never an Enumerator. */
         const char *ern = (er >= 0 && er < n0) ? nt_str(nt, er, "name") : NULL;
         if (ern && (sp_streq(ern, "grep") || sp_streq(ern, "grep_v"))) continue;
+        /* with_index's block takes what each_with_index yields and an index: no block of the inner call's */
+        if (ni > 0 && ern && sp_streq(ern, "each_with_index")) continue;
         if (er >= 0 && er < n0 && nt_kind(nt, er) == NK_CallNode && nt_ref(nt, er, "block") < 0)
           ad->bec.chained[er] = 1;
       }
@@ -58507,6 +58541,66 @@ static int comparable_eq_at(const NodeTable *nt, int m, const char *cls, int bod
   int r = comparable_eq_followed(&x, nt, m, cls, body, k, n0);
   rod_index_free(&x, n0);
   return r;
+}
+/* Time, String and Symbol compare by operators of their own here, which are Comparable's in CRuby and call <=>. A
+   program that reopens the class with a <=> gets Comparable's operators over it, as defs of the reopened class right
+   after the <=>, but for those it writes itself. (String and Symbol have an == of their own, which calls no <=>.) */
+int desugar_reopened_spaceship(Compiler *c) {
+  static const char *const owners[] = { "Time", "String", "Symbol" };
+  static const char failed[] = "raise(ArgumentError, \"comparison of #{self.class} with #{case %s when nil, true, false, Integer, Float, Symbol "
+                               "then %s.inspect else %s.class.name end} failed\")";
+  static const struct { const char *name; const char *text; } defs[] = {
+    { "==", "def ==(o) = equal?(o) || ((c = self <=> o) ? c == 0 : false)" },
+    { "<", NULL }, { "<=", NULL }, { ">", NULL }, { ">=", NULL },
+    { "between?", "def between?(a, b)\n (self <=> a || (%s)) >= 0 && (self <=> b || (%s)) <= 0\nend" },
+    { "clamp", "def clamp(*r)\n raise(ArgumentError, \"wrong number of arguments (given #{r.size}, expected 1..2)\") unless r.size == 1 || r.size == 2\n"
+               " a, b = r\n if r.size == 1\n"
+               "  raise(TypeError, \"wrong argument type #{a.class} (expected Range)\") unless a.is_a?(Range)\n"
+               "  raise(ArgumentError, \"cannot clamp with an exclusive range\") if a.exclude_end? && !a.end.nil?\n"
+               "  a, b = a.begin, a.end\n end\n"
+               " raise(ArgumentError, \"min argument must be less than or equal to max argument\") if !a.nil? && !b.nil? && (a <=> b || 1) > 0\n"
+               " unless a.nil?\n  c = (self <=> a || (%s))\n  return c < 0 ? a : self if c <= 0\n end\n"
+               " !b.nil? && (self <=> b || (%s)) > 0 ? b : self\nend" },
+  };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int o = 0; o < 3; o++) {
+    int own[sizeof defs / sizeof *defs] = { 0 }, body = -1, at = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, m) {
+      const char *key = class_def_key(c, m);
+      if (!key || !sp_streq(key, owners[o])) continue;
+      int mb = class_def_body(nt, m), n = 0;
+      const int *st = mb >= 0 && nt_kind(nt, mb) == NK_StatementsNode ? nt_arr(nt, mb, "body", &n) : NULL;
+      for (int k = 0; k < n; k++) {
+        if (body < 0 && send_alias_stmt_defines(nt, st[k], "<=>")) { body = mb; at = k + 1; }
+        for (size_t d = 0; d < sizeof defs / sizeof *defs; d++) own[d] |= send_alias_stmt_defines(nt, st[k], defs[d].name);
+      }
+    }
+    if (body < 0) continue;
+    int add[sizeof defs / sizeof *defs], na = 0, n = 0, like = nt_arr(nt, body, "body", &n)[at - 1];
+    for (size_t d = o > 0; d < sizeof defs / sizeof *defs; d++) {
+      if (own[d]) continue;
+      char fa[256], fb[256], text[2048];
+      snprintf(fa, sizeof fa, failed, "a", "a", "a");
+      snprintf(fb, sizeof fb, failed, "b", "b", "b");
+      if (defs[d].text) snprintf(text, sizeof text, defs[d].text, fa, fb);
+      else snprintf(text, sizeof text, "def %s(a) = (self <=> a || (%s)) %s 0", defs[d].name, fa, defs[d].name);
+      NodeTable *tmp = sp_parse_snippet(text);
+      if (!tmp) continue;
+      int ss = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+      const int *ts = ss >= 0 ? nt_arr(tmp, ss, "body", &tn) : NULL;
+      int imp = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+      nt_free(tmp);
+      if (imp < 0) continue;
+      nt_copy_loc(nt, imp, like);
+      add[na++] = imp;
+    }
+    if (!na) continue;
+    nt_arr_splice(nt, body, "body", at, 0, add, na);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 /* `alias eql? ==` (or alias_method) where that == is Comparable's. desugar_object_method_aliases
    makes a forwarder only where the program writes a call of eql?, and a
@@ -70883,6 +70977,15 @@ static int nil_logic_writes(const NodeTable *nt, int n, const char *nm) {
   for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (nil_logic_writes(nt, ch, nm)) return 1;
   return 0;
 }
+/* does tree n call a method that the program defines, which may write any variable but a local? */
+static int nil_logic_calls_out(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const char *cn = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  if (cn && an_user_defines_method(c, cn)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (nil_logic_calls_out(c, ch)) return 1;
+  return 0;
+}
 static int nil_logic_leaves(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   if (k == NK_StatementsNode) {
@@ -70923,7 +71026,7 @@ static int nil_logic_set_ahead(Compiler *c, int id, int v, const char *nm) {
       if ((sk == NK_IfNode && nt_ref(nt, st, "subsequent") < 0) || (sk == NK_UnlessNode && nt_ref(nt, st, "else_clause") < 0))
         if (nil_logic_leaves(nt, nt_ref(nt, st, "statements")) &&
             nil_logic_proves(nt, nt_ref(nt, st, "predicate"), sk == NK_UnlessNode, rk, nm)) return 1;
-      if (nil_logic_writes(nt, st, nm)) return 0;
+      if (nil_logic_writes(nt, st, nm) || (rk != NK_LocalVariableReadNode && nil_logic_calls_out(c, st))) return 0;
     }
   }
   return 0;
@@ -70982,7 +71085,8 @@ static int nil_split_prog_name(Compiler *c, int id, const char *nm) {
 }
 /* Does call id of a name the builtin type rt has (no method of the program's
    for rt) take the split too: NilClass's method of the name answers another
-   type than the builtin, whose slot does not hold nil's answer? */
+   type than the builtin, whose slot does not hold nil's answer, or rt is an
+   Array or a Hash? */
 static int nil_split_builtin_differs(Compiler *c, int id, TyKind rt, const char *nm, unsigned char **given) {
   int core = rt == TY_STRING ? CORE_STRING : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT
            : ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : -1;
@@ -70997,7 +71101,27 @@ static int nil_split_builtin_differs(Compiler *c, int id, TyKind rt, const char 
   if ((core < 0 && !obj) || !(nm[0] == '_' || isalpha((unsigned char)nm[0]) || sp_streq(nm, "[]"))) return 0;
   if (mi < 0 || (k >= 0 && call_target(c, id, k, nm, 0, NULL) >= 0) || !builtin_instance_name_known(nm)) return 0;
   TyKind bt = infer_type(c, id), nr = (TyKind)c->scopes[mi].ret;
+  int hash = core == CORE_HASH || (obj && comp_ary_is_hash(c, k));
+  /* (a walk of a Hash that has no arm, and so no type, before it goes through the pairs) */
+  if (ty_is_unknown_or_void(bt) && hash && enum_via_to_a_name(nm)) return 1;
+  /* (an Array's or a Hash's own method reads what it is called on, which nil is not: NilClass's runs for the nil,
+     whatever it answers) */
+  if (core == CORE_ARRAY || hash) return !ty_is_unknown_or_void(bt) && nr != TY_UNKNOWN;
   return !ty_is_untyped(bt) && !ty_is_unknown_or_void(bt) && nr != TY_UNKNOWN && nr != bt;
+}
+/* Does call id of nm over a Hash, or an object of a subclass of it, wait for the split before it goes through the Hash's
+   pairs (desugar_enumerable_via_to_a)? */
+static int nil_split_ahead_of_hop(Compiler *c, int id, TyKind rt, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) || nt_safe_nav(nt, id) || !nil_split_prog_name(c, id, nm)) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK)) return 0;
+  if (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), nm, 0, NULL) >= 0) return 0;
+  unsigned char *given = NULL;
+  int waits = nil_method_reads_params(c, call_target(c, id, comp_core_class(c, CORE_NILCLASS), nm, 0, NULL), &given) &&
+              nil_split_may_nil(c, nt_ref(nt, id, "receiver"), 0);
+  free(given);
+  return waits;
 }
 static int cmp_nil_split_cand(const void *a, const void *b) {
   return ((const NilSplitCand *)a)->id - ((const NilSplitCand *)b)->id;
@@ -71060,6 +71184,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT)) continue;
+    /* (the to_a put ahead of a walk is no call of the program's: nil lacks the walk's method, made_to_a_caller) */
+    if (nt_int(nt, id, "made_to_a", 0) && !nt_int(nt, id, "to_set", 0)) continue;
     /* (an aliased call renamed in place: nil's arm keeps the name written, where the program gives nil a method of
        it) */
     const char *nilnm = nt_str(nt, id, "nil_name");
@@ -79038,8 +79164,9 @@ static int pdl_needs_callee(const NodeTable *nt, int node) {
     if (pdl_needs_callee(nt, child)) return 1;
   return 0;
 }
-/* Does a default read a local an earlier default writes, one no parameter binds (`def n(a = (y = 10), b = y)`)?
-   Each default spelled at the call site declares its own locals, so b read nil there. */
+/* Does a default read what an earlier default writes: a local (`def n(a = (y = 10), b = y)`), a parameter before it
+   (`def n(a, b = (a += 1), c = a)`) or the parameter that has that default (`c = b`)? Each default spelled at the call
+   site declares its own locals, so a later one read nil there, or the marker of an omitted argument. */
 static int pdl_reads_earlier_default_local(const NodeTable *nt, const int *ps, int np) {
   const char *names[64]; int nn = 0;
   for (int i = 0; i < np; i++) {
@@ -79050,15 +79177,9 @@ static int pdl_reads_earlier_default_local(const NodeTable *nt, const int *ps, i
     if (nn && pdl_body_reads(nt, v, names, nn)) return 1;
     int n0 = nn;
     pdl_collect_writes(nt, v, names, 64, &nn);
-    if (nn == 64) return 1;   /* the list is full: a later write may be missing */
-    for (int j = n0; j < nn; ) {
-      int is_param = 0;
-      for (int q = 0; q < np && !is_param; q++) {
-        const char *pq = nt_str(nt, ps[q], "name");
-        is_param = pq && sp_streq(pq, names[j]);
-      }
-      if (is_param) names[j] = names[--nn]; else j++;
-    }
+    if (nn >= 63) return 1;   /* the list is full: a later write may be missing */
+    const char *own = nt_str(nt, ps[i], "name");
+    if (nn > n0 && own) names[nn++] = own;
   }
   return 0;
 }

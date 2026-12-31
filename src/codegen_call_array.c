@@ -2777,6 +2777,9 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                          : coerce_unknown_val ? hvt
                          : (is_poly_hash && !ty_is_untyped(vt_eff)) ? vt_eff
                          : (vt_eff != TY_UNKNOWN ? vt_eff : TY_POLY);
+        /* (a new Array that a later store widens is boxed as the general Array: the Hash and the expression hold
+           the same one) */
+        if (is_poly_hash && repr_array_box_lift(c, argv[1], vt)) decl_type = TY_POLY;
         /* a String into a Hash of String values is held as its handle
            (elem_held, emit_typed_elem_value), the temp built ahead of the
            store; the expression answers it in the face it is typed */
@@ -2840,6 +2843,9 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (typed_elem_is_handle(rt)) emit_typed_elem_hold(c, argv[1], rt, tvn, b);
         else if (g_promote_mode && hvt == TY_INT && decl_type == TY_BIGINT)
           buf_printf(b, "sp_poly_hval_i(sp_box_bigint(%s))", tvn);
+        else if (!is_poly_hash && repr_elem_foreign_scalar(hvt, decl_type)) {
+          buf_printf(b, "sp_poly_hval_%c(", hvt == TY_INT ? 'i' : 'f'); emit_boxed_text(c, decl_type, tvn, b); buf_puts(b, ")");
+        }
         else if (!is_poly_hash) emit_coerce_text(c, argv[1], decl_type, hvt, CO_HOLD, tvn, "a Hash element store", b);
         else buf_printf(b, "_t%d", tv);
         /* For poly-hash receivers the expression returns the boxed value
@@ -3097,42 +3103,123 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
   buf_puts(b, "; })");
 }
 
-/* An Array's or a String's index that is a Float Range (`a[r]`, `a[r] = v`,
-   `s.slice!(r)`, `a.values_at(r, 1)`) converts each end with to_int, as
-   CRuby does: the call reads it as the Integer Range sp_frange_ix makes of
-   it, viewed as one. A program's own method of the name takes the Range as
-   it is. A conversion that runs code is hoisted, so the receiver and the
+/* Can what recv reads be another object once the operands have run, or a to_int one of them calls (`converts`)? */
+static int index_recv_moves(Compiler *c, int recv, const int *argv, int argc, int converts) {
+  if (!subtree_is_pure_read(c, recv)) return 1;
+  for (int i = 0; i < argc; i++) if (read_rebound_by(c, recv, argv[i])) return 1;
+  if (!converts) return 0;
+  NodeKind k = nt_kind(c->nt, recv);
+  if (k == NK_LocalVariableReadNode) {
+    LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(c->nt, recv, "name"));
+    return !lv || (lv->is_cell && lv->proc_rebinds);
+  }
+  return k != NK_SelfNode && k != NK_StringNode && k != NK_SymbolNode && k != NK_ArrayNode;
+}
+
+/* The index operands (the first n) that are Ranges of the program's objects,
+   of Strings or of Times: their to_int may be the program's own, so every
+   operand is evaluated ahead of the first conversion, as CRuby does. A
+   Float Range among them is left for frange_index_view. `how` is the
+   SP_RANGE_IX_ kind of the index, NULL for a receiver whose length no code
+   changes and no index raises for. */
+static int orange_index_view(Compiler *c, int recv, const int *argv, int argc, int n, const char *how) {
+  if (!g_pre) return 0;
+  for (int i = 0; i < argc; i++) if (nt_kind(c->nt, argv[i]) == NK_SplatNode) return 0;
+  if (index_recv_moves(c, recv, argv, argc, 1)) hold_and_bind_pre(c, recv, 1);
+  int *held = sp_xcalloc((size_t)argc, sizeof *held);
+  for (int i = 0; i < argc; i++) {
+    TyKind t = repr_as_ty(c, argv[i]);
+    if (i < n && ty_is_range(t) && t != TY_RANGE && t != TY_FLOAT_RANGE) {
+      Buf rb; memset(&rb, 0, sizeof rb);
+      emit_boxed(c, argv[i], &rb);
+      held[i] = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", held[i], rb.p ? rb.p : "sp_box_nil()", held[i]);
+      free(rb.p);
+    }
+    else if (!subtree_is_pure_read(c, argv[i])) hold_and_bind_pre(c, argv[i], 1);
+  }
+  for (int i = 0; i < n; i++) {
+    if (!held[i] && !ty_is_object(repr_as_ty(c, argv[i]))) continue;
+    int t = ++g_tmp;
+    Buf rb; memset(&rb, 0, sizeof rb);
+    /* (an offset of values_at beside the Range, converted in its turn) */
+    if (!held[i]) {
+      emit_int_expr(c, argv[i], &rb);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_int _t%d = %s;\n", t, rb.p);
+      free(rb.p);
+      view_bind_temp(argv[i], t);
+      view_push(c, argv[i], TY_INT);
+      continue;
+    }
+    if (how) emit_boxed(c, recv, &rb);
+    emit_indent(g_pre, g_indent);
+    if (how) buf_printf(g_pre, "sp_Range _t%d = sp_poly_range_ix_in(_t%d, %s, SP_RANGE_IX_%s);\n", t, held[i], rb.p, how);
+    else buf_printf(g_pre, "sp_Range _t%d = sp_poly_range_ix(_t%d);\n", t, held[i]);
+    free(rb.p);
+    view_bind_temp(argv[i], t);
+    view_push(c, argv[i], TY_RANGE);
+  }
+  free(held);
+  return 1;
+}
+
+/* Is the index node a Range literal whose ends an arm reads by themselves? One that orange_index_view has converted
+   is read as the value it made: read again, the ends would run once more */
+int range_index_by_ends(Compiler *c, int node) {
+  if (nt_kind(c->nt, node) != NK_RangeNode) return 0;
+  TyKind t = cg_natural_type(c, node);
+  return !ty_is_range(t) || t == TY_RANGE || t == TY_FLOAT_RANGE || view_slot_for(node) < 0;
+}
+
+/* An Array's, a String's, a Symbol's or a MatchData's index that is a Range of other ends
+   than Integers (`a[r]`, `a[r] = v`, `s.slice!(r)`, `a.values_at(r, 1)`)
+   converts each end with to_int, as CRuby does: the call reads it as the
+   Integer Range sp_frange_ix makes of a Float one (orange_index_view of the
+   others), viewed as one. A program's own method of the name takes the Range
+   as it is. A conversion that runs code is hoisted, so the receiver and the
    earlier operands are held before it, and a literal's ends are held for
    the arms that read them; under `&.` it waits for the nil
    guard's re-entry. On success save the mark to unwind to. */
 int frange_index_view(Compiler *c, int id, ViewMark *save) {
-  enum { FRV_STR = 1, FRV_ARY = 2, FRV_VALS = 4 };
+  enum { FRV_STR = 1, FRV_ARY = 2, FRV_VALS = 4, FRV_SYM = 8, FRV_MD = 16 };
   static const CallArmRow k_frv_arms[] = {
-    { "[]",        FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
+    { "[]",        FRV_STR | FRV_ARY | FRV_SYM | FRV_MD, 0, -1, NULL, 0 },
     { "[]=",       FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
-    { "slice",     FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
+    { "slice",     FRV_STR | FRV_ARY | FRV_SYM, 0, -1, NULL, 0 },
     { "slice!",    FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
     { "byteslice", FRV_STR,            0, -1, NULL, 0 },
-    { "values_at", FRV_ARY | FRV_VALS, 0, -1, NULL, 0 },
+    { "values_at", FRV_ARY | FRV_MD | FRV_VALS, 0, -1, NULL, 0 },
   };
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
   if (recv < 0 || !nm || sn_guard_pending(c, id)) return 0;
   TyKind rt = repr_as_ty(c, recv);
-  int str = ty_is_string(rt);
-  if (!str && !ty_is_array(rt)) return 0;
+  int str = ty_is_string(rt), sym = rt == TY_SYMBOL, md = rt == TY_MATCHDATA;
+  if (!str && !sym && !md && !ty_is_array(rt)) return 0;
   const CallArmRow *arm = CALL_ARM_FIND(k_frv_arms, nm, 0);
-  if (!arm || !(arm->op & (str ? FRV_STR : FRV_ARY))) return 0;
+  if (!arm || !(arm->op & (str ? FRV_STR : sym ? FRV_SYM : md ? FRV_MD : FRV_ARY))) return 0;
   int vals = (arm->op & FRV_VALS) != 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  int n = vals ? argc : argc >= 1 ? 1 : 0, any = 0;
-  for (int i = 0; i < n; i++) any |= repr_as_ty(c, argv[i]) == TY_FLOAT_RANGE;
-  if (!any) return 0;
-  int ci = comp_core_class(c, str ? CORE_STRING : CORE_ARRAY);
+  int n = vals ? argc : argc >= 1 ? 1 : 0, any = 0, other = 0;
+  for (int i = 0; i < n; i++) {
+    TyKind t = repr_as_ty(c, argv[i]);
+    any |= t == TY_FLOAT_RANGE;
+    other |= ty_is_range(t) && t != TY_RANGE && t != TY_FLOAT_RANGE;
+  }
+  if (!any && !other) return 0;
+  int ci = comp_core_class(c, str ? CORE_STRING : sym ? CORE_SYMBOL : md ? CORE_MATCHDATA : CORE_ARRAY);
   if (ci >= 0 && cplan_has_method(c, id, ci, nm, 0)) return 0;
   ViewMark mark = view_mark();
-  int held = subtree_is_pure_read(c, recv), done = 0;
+  if (other) {
+    const char *how = vals ? "VALUES" : sym || md ? NULL : sp_streq(nm, "byteslice") ? "BYTES" : sp_streq(nm, "slice!") ? "CUT" :
+                      !sp_streq(nm, "[]=") ? "CHARS" : str ? "SPLICE" : "STORE";
+    *save = mark;
+    return orange_index_view(c, recv, argv, argc, n, how);
+  }
+  int held = !index_recv_moves(c, recv, argv, n, 0), done = 0;
   for (int i = 0; i < n; i++) {
     if (repr_as_ty(c, argv[i]) != TY_FLOAT_RANGE) continue;
     if (!subtree_is_pure_read(c, argv[i]) && g_pre) {

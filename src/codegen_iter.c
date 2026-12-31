@@ -4715,8 +4715,20 @@ int iter_value_answers_recv(Compiler *c, int id) {
    (`(z = lit(1); 1..2).each_entry { }`) ran twice. Bind it once, ahead of the
    statement where the hop's own receiver temps go, and push an override so
    both reads take the binding; answers 1 when the caller must pop it. */
-int iter_recv_bind_once(Compiler *c, int node) {
-  if (!g_pre || g_argov.n >= MAX_ARG_OVERRIDE || !subtree_has_side_effect(c, node)) return 0;
+static int iter_recv_bind(Compiler *c, int node);
+int iter_recv_bind_once(Compiler *c, int node) { return subtree_has_side_effect(c, node) && iter_recv_bind(c, node); }
+/* ...and so is a variable that the walk's block may assign another value, but
+   for one that the walk's own receiver writes (`(t = r; t).each_slice(2)`, a
+   redirected walk's): it holds the receiver only then */
+int iter_recv_bind_over(Compiler *c, int node, int walk) {
+  if (subtree_has_side_effect(c, node)) return iter_recv_bind(c, node);
+  int recv = nt_ref(c->nt, walk, "receiver");
+  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode && recv >= 0 &&
+      subtree_writes_var(c, recv, nt_str(c->nt, node, "name"), VW_LOCAL)) return 0;
+  return read_rebound_by(c, node, walk) && iter_recv_bind(c, node);
+}
+static int iter_recv_bind(Compiler *c, int node) {
+  if (!g_pre || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
   Repr otr = repr_of(c, node);
   TyKind ot = otr.as_ty;
   if (ot == TY_UNKNOWN) return 0;
@@ -5038,6 +5050,16 @@ int emit_hash_iter_push(const char *h, Buf *b, int indent) {
   emit_indent(b, indent);
   buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = %s;\n", tm, h);
   return tm;
+}
+/* The same frame, into g_pre, for a walk of the boxed value _t<box> whose
+   block may change an object: a Hash there takes no new key while it runs
+   (sp_poly_walk_mark). Answers the mark's temp, or 0 when the block changes
+   none. */
+int emit_poly_walk_mark(Compiler *c, int block, int box) {
+  int body = nt_ref(c->nt, block, "body");
+  if (body < 0 || !subtree_may_change_object(c, body)) return 0;
+  char push[48]; snprintf(push, sizeof push, "sp_poly_walk_mark(_t%d)", box);
+  return emit_hash_iter_push(push, g_pre, g_indent);
 }
 void emit_hash_iter_pop(int tm, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "sp_poly_recur_pop(_t%d);\n", tm);

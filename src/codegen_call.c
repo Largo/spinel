@@ -12247,9 +12247,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   }
   /* ...as does `e.each { }` on a boxed receiver that may hold an Enumerator (a collector's, `to_enum(:odds)`, answers
      the method's value): the walk records the answer where it is taken, and where it is not, the receiver's own
-     (sp_poly_each_answer) */
-  int boxed_walk = 0;
-  if (self_ret && !enum_walk && is_each_name(wname) && repr_of(c, wrecv).kind == RK_BOXED &&
+     (sp_poly_each_answer), but for a redirected one, below */
+  int boxed_walk = 0, redirect = nt_int(nt, id, "enum_self_result", -1);
+  if (self_ret && !enum_walk && (redirect < 0 || redirect == wrecv) && is_each_name(wname) && repr_of(c, wrecv).kind == RK_BOXED &&
       repr_of(c, id).kind == RK_BOXED && nt_kind(nt, id) == NK_CallNode)
     enum_walk = boxed_walk = 1;
   /* a redirected walk answers the receiver it was written on, not the one

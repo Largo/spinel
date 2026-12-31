@@ -5645,9 +5645,12 @@ static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const 
    allocation: a fresh handle box, or an object the
    operand builds where it stands (`Array.new(2, {})`, `Array.new(3, "x#{i}")`),
    which that allocation freed before the first push? A numeric fill holds no
-   reference, and a variable's or a constant's is held where it is. */
-static int array_fill_held_only_here(Compiler *c, int fill, int fh, const char *k) {
+   reference, and a variable's or a constant's is held where it is. The box of
+   a general Array's fill (`boxed`) can be a cell of its own, a Range's or a
+   Rational's, whatever holds the value. */
+static int array_fill_held_only_here(Compiler *c, int fill, int fh, int boxed, const char *k) {
   NodeKind fk = nt_kind(c->nt, fill);
+  if (boxed && repr_box_allocates(c, repr_of(c, fill))) return 1;
   if (repr_var_read_kind(fk)) return 0;
   if (fh) return 1;
   return !is_numeric_literal_tag(k) && operand_allocates_beside(c, fill);
@@ -6219,7 +6222,7 @@ static int emit_array_new_fill(Compiler *c, int id, const int *argv, int an_eff,
   int fill_ref = !fo && !is_numeric_literal_tag(k) &&
                  (fh || ar.elem == TY_POLY || str_fill_h || ty_gc_rootable(c, ar.elem));
   /* (and across a `&` operand typed nil, which runs after it) */
-  if (array_fill_held_only_here(c, argv[1], fh, k) || ((size_form || an_eff) && fill_ref)) { emit_gc_root_tmp_h(c, fh || ar.elem == TY_POLY ? TY_POLY : ar.elem, !(fh || ar.elem == TY_POLY) && str_fill_h, tv, g_pre); buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent); }
+  if (array_fill_held_only_here(c, argv[1], fh, ar.elem == TY_POLY && !fh && !fbo, k) || ((size_form || an_eff) && fill_ref)) { emit_gc_root_tmp_h(c, fh || ar.elem == TY_POLY ? TY_POLY : ar.elem, !(fh || ar.elem == TY_POLY) && str_fill_h, tv, g_pre); buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent); }
   if (an_eff) { emit_array_new_blk_effect(c, id); emit_indent(g_pre, g_indent); }
   /* the size is checked after the fill ran, as CRuby evaluates both
      arguments before Array.new looks at them (CodeRabbit on #10019) */

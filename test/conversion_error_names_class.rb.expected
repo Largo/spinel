@@ -1,0 +1,82 @@
+no implicit conversion of Array into Integer
+no implicit conversion of Array into Integer
+can't convert Array into Float
+no implicit conversion of Array into String
+[[1, 1]]
+no implicit conversion of Hash into Integer
+no implicit conversion of Hash into Integer
+can't convert Hash into Float
+no implicit conversion of Hash into String
+no implicit conversion of Hash into Array
+no implicit conversion of String into Integer
+no implicit conversion of String into Integer
+can't convert String into Float
+[115]
+no implicit conversion of String into Array
+no implicit conversion of String into Integer
+no implicit conversion of String into Integer
+can't convert String into Float
+[255]
+no implicit conversion of String into Array
+no implicit conversion of Symbol into Integer
+no implicit conversion of Symbol into Integer
+can't convert Symbol into Float
+no implicit conversion of Symbol into String
+no implicit conversion of Symbol into Array
+no implicit conversion of nil into Integer
+no implicit conversion of nil into Integer
+can't convert nil into Float
+[0]
+no implicit conversion of nil into Array
+no implicit conversion of true into Integer
+no implicit conversion of true into Integer
+can't convert true into Float
+no implicit conversion of true into String
+no implicit conversion of true into Array
+no implicit conversion of Range into Integer
+no implicit conversion of Range into Integer
+can't convert Range into Float
+no implicit conversion of Range into String
+no implicit conversion of Range into Array
+[2]
+[2]
+8
+no implicit conversion of Float into String
+no implicit conversion of Float into Array
+no implicit conversion of P into Integer
+no implicit conversion of P into Integer
+can't convert P into Float
+no implicit conversion of P into String
+no implicit conversion of P into Array
+no implicit conversion of Own into Integer
+no implicit conversion of Own into Integer
+can't convert Own into Float
+no implicit conversion of Own into String
+no implicit conversion of Own into Array
+[3]
+[3]
+8
+no implicit conversion of Rational into String
+no implicit conversion of Rational into Array
+[3]
+[3]
+8
+no implicit conversion of Rational into String
+no implicit conversion of Rational into Array
+[9]
+[9]
+8
+no implicit conversion of Complex into String
+no implicit conversion of Complex into Array
+no implicit conversion of Class into Integer
+no implicit conversion of Class into Integer
+can't convert Class into Float
+no implicit conversion of Class into String
+no implicit conversion of Class into Array
+no implicit conversion of Range into Integer
+no implicit conversion of Range into Integer
+can't convert Range into Float
+no implicit conversion of Range into String
+no implicit conversion of Range into Array
+no implicit conversion of Integer into Array
+no implicit conversion of Integer into Array

@@ -1,0 +1,401 @@
+replaced, gsub by text: "aあb" UTF-8
+replaced, sub by text: "aあb" UTF-8
+replaced, gsub! by text: "aあb" UTF-8
+replaced, sub! by text: "aあb" UTF-8
+replaced, gsub block of text: "aあb" UTF-8
+replaced, sub block of text: "aあb" UTF-8
+replaced, gsub hash of text: "aあb" UTF-8
+replaced, sub hash of text: "aあb" UTF-8
+replaced, gsub by bytes: "a\xFFb" ASCII-8BIT
+replaced, sub by bytes: "a\xFFb" ASCII-8BIT
+replaced, gsub! by bytes: "a\xFFb" ASCII-8BIT
+replaced, sub! by bytes: "a\xFFb" ASCII-8BIT
+replaced, gsub block of bytes: "a\xFFb" ASCII-8BIT
+replaced, sub block of bytes: "a\xFFb" ASCII-8BIT
+replaced, gsub hash of bytes: "a\xFFb" ASCII-8BIT
+replaced, sub hash of bytes: "a\xFFb" ASCII-8BIT
+replaced, gsub by ASCII: "a-b" ASCII-8BIT
+replaced, sub by ASCII: "a-b" ASCII-8BIT
+replaced, gsub! by ASCII: "a-b" ASCII-8BIT
+replaced, sub! by ASCII: "a-b" ASCII-8BIT
+replaced, gsub block of ASCII: "a-b" ASCII-8BIT
+replaced, sub block of ASCII: "a-b" ASCII-8BIT
+replaced, gsub hash of ASCII: "a-b" ASCII-8BIT
+replaced, sub hash of ASCII: "a-b" ASCII-8BIT
+replaced, gsub by ASCII bytes: "a-b" ASCII-8BIT
+replaced, sub by ASCII bytes: "a-b" ASCII-8BIT
+replaced, gsub! by ASCII bytes: "a-b" ASCII-8BIT
+replaced, sub! by ASCII bytes: "a-b" ASCII-8BIT
+replaced, gsub block of ASCII bytes: "a-b" ASCII-8BIT
+replaced, sub block of ASCII bytes: "a-b" ASCII-8BIT
+replaced, gsub hash of ASCII bytes: "a-b" ASCII-8BIT
+replaced, sub hash of ASCII bytes: "a-b" ASCII-8BIT
+replaced, gsub by empty: "ab" ASCII-8BIT
+replaced, sub by empty: "ab" ASCII-8BIT
+replaced, gsub! by empty: "ab" ASCII-8BIT
+replaced, sub! by empty: "ab" ASCII-8BIT
+replaced, gsub block of empty: "ab" ASCII-8BIT
+replaced, sub block of empty: "ab" ASCII-8BIT
+replaced, gsub hash of empty: "ab" ASCII-8BIT
+replaced, sub hash of empty: "ab" ASCII-8BIT
+replaced, gsub by empty bytes: "ab" ASCII-8BIT
+replaced, sub by empty bytes: "ab" ASCII-8BIT
+replaced, gsub! by empty bytes: "ab" ASCII-8BIT
+replaced, sub! by empty bytes: "ab" ASCII-8BIT
+replaced, gsub block of empty bytes: "ab" ASCII-8BIT
+replaced, sub block of empty bytes: "ab" ASCII-8BIT
+replaced, gsub hash of empty bytes: "ab" ASCII-8BIT
+replaced, sub hash of empty bytes: "ab" ASCII-8BIT
+one of two, gsub by text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+one of two, sub by text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+one of two, gsub! by text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+one of two, sub! by text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+one of two, gsub block of text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+one of two, sub block of text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+one of two, gsub hash of text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+one of two, sub hash of text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+one of two, gsub by bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, sub by bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, gsub! by bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, sub! by bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, gsub block of bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, sub block of bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, gsub hash of bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, sub hash of bytes: "a\xFFb\xFEc" ASCII-8BIT
+one of two, gsub by ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, sub by ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, gsub! by ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, sub! by ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, gsub block of ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, sub block of ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, gsub hash of ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, sub hash of ASCII: "a-b\xFEc" ASCII-8BIT
+one of two, gsub by ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, sub by ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, gsub! by ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, sub! by ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, gsub block of ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, sub block of ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, gsub hash of ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, sub hash of ASCII bytes: "a-b\xFEc" ASCII-8BIT
+one of two, gsub by empty: "ab\xFEc" ASCII-8BIT
+one of two, sub by empty: "ab\xFEc" ASCII-8BIT
+one of two, gsub! by empty: "ab\xFEc" ASCII-8BIT
+one of two, sub! by empty: "ab\xFEc" ASCII-8BIT
+one of two, gsub block of empty: "ab\xFEc" ASCII-8BIT
+one of two, sub block of empty: "ab\xFEc" ASCII-8BIT
+one of two, gsub hash of empty: "ab\xFEc" ASCII-8BIT
+one of two, sub hash of empty: "ab\xFEc" ASCII-8BIT
+one of two, gsub by empty bytes: "ab\xFEc" ASCII-8BIT
+one of two, sub by empty bytes: "ab\xFEc" ASCII-8BIT
+one of two, gsub! by empty bytes: "ab\xFEc" ASCII-8BIT
+one of two, sub! by empty bytes: "ab\xFEc" ASCII-8BIT
+one of two, gsub block of empty bytes: "ab\xFEc" ASCII-8BIT
+one of two, sub block of empty bytes: "ab\xFEc" ASCII-8BIT
+one of two, gsub hash of empty bytes: "ab\xFEc" ASCII-8BIT
+one of two, sub hash of empty bytes: "ab\xFEc" ASCII-8BIT
+ASCII, gsub by text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+ASCII, sub by text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+ASCII, gsub! by text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+ASCII, sub! by text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+ASCII, gsub block of text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+ASCII, sub block of text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+ASCII, gsub hash of text: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+ASCII, sub hash of text: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+ASCII, gsub by bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, sub by bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, gsub! by bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, sub! by bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, gsub block of bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, sub block of bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, gsub hash of bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, sub hash of bytes: "\xFF\xFFb" ASCII-8BIT
+ASCII, gsub by ASCII: "-\xFFb" ASCII-8BIT
+ASCII, sub by ASCII: "-\xFFb" ASCII-8BIT
+ASCII, gsub! by ASCII: "-\xFFb" ASCII-8BIT
+ASCII, sub! by ASCII: "-\xFFb" ASCII-8BIT
+ASCII, gsub block of ASCII: "-\xFFb" ASCII-8BIT
+ASCII, sub block of ASCII: "-\xFFb" ASCII-8BIT
+ASCII, gsub hash of ASCII: "-\xFFb" ASCII-8BIT
+ASCII, sub hash of ASCII: "-\xFFb" ASCII-8BIT
+ASCII, gsub by ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, sub by ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, gsub! by ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, sub! by ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, gsub block of ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, sub block of ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, gsub hash of ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, sub hash of ASCII bytes: "-\xFFb" ASCII-8BIT
+ASCII, gsub by empty: "\xFFb" ASCII-8BIT
+ASCII, sub by empty: "\xFFb" ASCII-8BIT
+ASCII, gsub! by empty: "\xFFb" ASCII-8BIT
+ASCII, sub! by empty: "\xFFb" ASCII-8BIT
+ASCII, gsub block of empty: "\xFFb" ASCII-8BIT
+ASCII, sub block of empty: "\xFFb" ASCII-8BIT
+ASCII, gsub hash of empty: "\xFFb" ASCII-8BIT
+ASCII, sub hash of empty: "\xFFb" ASCII-8BIT
+ASCII, gsub by empty bytes: "\xFFb" ASCII-8BIT
+ASCII, sub by empty bytes: "\xFFb" ASCII-8BIT
+ASCII, gsub! by empty bytes: "\xFFb" ASCII-8BIT
+ASCII, sub! by empty bytes: "\xFFb" ASCII-8BIT
+ASCII, gsub block of empty bytes: "\xFFb" ASCII-8BIT
+ASCII, sub block of empty bytes: "\xFFb" ASCII-8BIT
+ASCII, gsub hash of empty bytes: "\xFFb" ASCII-8BIT
+ASCII, sub hash of empty bytes: "\xFFb" ASCII-8BIT
+not found, gsub by text: "a\xFFb" ASCII-8BIT
+not found, sub by text: "a\xFFb" ASCII-8BIT
+not found, gsub! by text: "a\xFFb" ASCII-8BIT
+not found, sub! by text: "a\xFFb" ASCII-8BIT
+not found, gsub block of text: "a\xFFb" ASCII-8BIT
+not found, sub block of text: "a\xFFb" ASCII-8BIT
+not found, gsub hash of text: "a\xFFb" ASCII-8BIT
+not found, sub hash of text: "a\xFFb" ASCII-8BIT
+not found, gsub by bytes: "a\xFFb" ASCII-8BIT
+not found, sub by bytes: "a\xFFb" ASCII-8BIT
+not found, gsub! by bytes: "a\xFFb" ASCII-8BIT
+not found, sub! by bytes: "a\xFFb" ASCII-8BIT
+not found, gsub block of bytes: "a\xFFb" ASCII-8BIT
+not found, sub block of bytes: "a\xFFb" ASCII-8BIT
+not found, gsub hash of bytes: "a\xFFb" ASCII-8BIT
+not found, sub hash of bytes: "a\xFFb" ASCII-8BIT
+not found, gsub by ASCII: "a\xFFb" ASCII-8BIT
+not found, sub by ASCII: "a\xFFb" ASCII-8BIT
+not found, gsub! by ASCII: "a\xFFb" ASCII-8BIT
+not found, sub! by ASCII: "a\xFFb" ASCII-8BIT
+not found, gsub block of ASCII: "a\xFFb" ASCII-8BIT
+not found, sub block of ASCII: "a\xFFb" ASCII-8BIT
+not found, gsub hash of ASCII: "a\xFFb" ASCII-8BIT
+not found, sub hash of ASCII: "a\xFFb" ASCII-8BIT
+not found, gsub by ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, sub by ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, gsub! by ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, sub! by ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, gsub block of ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, sub block of ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, gsub hash of ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, sub hash of ASCII bytes: "a\xFFb" ASCII-8BIT
+not found, gsub by empty: "a\xFFb" ASCII-8BIT
+not found, sub by empty: "a\xFFb" ASCII-8BIT
+not found, gsub! by empty: "a\xFFb" ASCII-8BIT
+not found, sub! by empty: "a\xFFb" ASCII-8BIT
+not found, gsub block of empty: "a\xFFb" ASCII-8BIT
+not found, sub block of empty: "a\xFFb" ASCII-8BIT
+not found, gsub hash of empty: "a\xFFb" ASCII-8BIT
+not found, sub hash of empty: "a\xFFb" ASCII-8BIT
+not found, gsub by empty bytes: "a\xFFb" ASCII-8BIT
+not found, sub by empty bytes: "a\xFFb" ASCII-8BIT
+not found, gsub! by empty bytes: "a\xFFb" ASCII-8BIT
+not found, sub! by empty bytes: "a\xFFb" ASCII-8BIT
+not found, gsub block of empty bytes: "a\xFFb" ASCII-8BIT
+not found, sub block of empty bytes: "a\xFFb" ASCII-8BIT
+not found, gsub hash of empty bytes: "a\xFFb" ASCII-8BIT
+not found, sub hash of empty bytes: "a\xFFb" ASCII-8BIT
+whole, gsub by text: "あ" UTF-8
+whole, sub by text: "あ" UTF-8
+whole, gsub! by text: "あ" UTF-8
+whole, sub! by text: "あ" UTF-8
+whole, gsub block of text: "あ" UTF-8
+whole, sub block of text: "あ" UTF-8
+whole, gsub hash of text: "あ" UTF-8
+whole, sub hash of text: "あ" UTF-8
+whole, gsub by bytes: "\xFF" ASCII-8BIT
+whole, sub by bytes: "\xFF" ASCII-8BIT
+whole, gsub! by bytes: "\xFF" ASCII-8BIT
+whole, sub! by bytes: "\xFF" ASCII-8BIT
+whole, gsub block of bytes: "\xFF" ASCII-8BIT
+whole, sub block of bytes: "\xFF" ASCII-8BIT
+whole, gsub hash of bytes: "\xFF" ASCII-8BIT
+whole, sub hash of bytes: "\xFF" ASCII-8BIT
+whole, gsub by ASCII: "-" ASCII-8BIT
+whole, sub by ASCII: "-" ASCII-8BIT
+whole, gsub! by ASCII: "-" ASCII-8BIT
+whole, sub! by ASCII: "-" ASCII-8BIT
+whole, gsub block of ASCII: "-" ASCII-8BIT
+whole, sub block of ASCII: "-" ASCII-8BIT
+whole, gsub hash of ASCII: "-" ASCII-8BIT
+whole, sub hash of ASCII: "-" ASCII-8BIT
+whole, gsub by ASCII bytes: "-" ASCII-8BIT
+whole, sub by ASCII bytes: "-" ASCII-8BIT
+whole, gsub! by ASCII bytes: "-" ASCII-8BIT
+whole, sub! by ASCII bytes: "-" ASCII-8BIT
+whole, gsub block of ASCII bytes: "-" ASCII-8BIT
+whole, sub block of ASCII bytes: "-" ASCII-8BIT
+whole, gsub hash of ASCII bytes: "-" ASCII-8BIT
+whole, sub hash of ASCII bytes: "-" ASCII-8BIT
+whole, gsub by empty: "" ASCII-8BIT
+whole, sub by empty: "" ASCII-8BIT
+whole, gsub! by empty: "" ASCII-8BIT
+whole, sub! by empty: "" ASCII-8BIT
+whole, gsub block of empty: "" ASCII-8BIT
+whole, sub block of empty: "" ASCII-8BIT
+whole, gsub hash of empty: "" ASCII-8BIT
+whole, sub hash of empty: "" ASCII-8BIT
+whole, gsub by empty bytes: "" ASCII-8BIT
+whole, sub by empty bytes: "" ASCII-8BIT
+whole, gsub! by empty bytes: "" ASCII-8BIT
+whole, sub! by empty bytes: "" ASCII-8BIT
+whole, gsub block of empty bytes: "" ASCII-8BIT
+whole, sub block of empty bytes: "" ASCII-8BIT
+whole, gsub hash of empty bytes: "" ASCII-8BIT
+whole, sub hash of empty bytes: "" ASCII-8BIT
+ASCII receiver, gsub by text: "あb" UTF-8
+ASCII receiver, sub by text: "あb" UTF-8
+ASCII receiver, gsub! by text: "あb" UTF-8
+ASCII receiver, sub! by text: "あb" UTF-8
+ASCII receiver, gsub block of text: "あb" UTF-8
+ASCII receiver, sub block of text: "あb" UTF-8
+ASCII receiver, gsub hash of text: "あb" UTF-8
+ASCII receiver, sub hash of text: "あb" UTF-8
+ASCII receiver, gsub by bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, sub by bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, gsub! by bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, sub! by bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, gsub block of bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, sub block of bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, gsub hash of bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, sub hash of bytes: "\xFFb" ASCII-8BIT
+ASCII receiver, gsub by ASCII: "-b" ASCII-8BIT
+ASCII receiver, sub by ASCII: "-b" ASCII-8BIT
+ASCII receiver, gsub! by ASCII: "-b" ASCII-8BIT
+ASCII receiver, sub! by ASCII: "-b" ASCII-8BIT
+ASCII receiver, gsub block of ASCII: "-b" ASCII-8BIT
+ASCII receiver, sub block of ASCII: "-b" ASCII-8BIT
+ASCII receiver, gsub hash of ASCII: "-b" ASCII-8BIT
+ASCII receiver, sub hash of ASCII: "-b" ASCII-8BIT
+ASCII receiver, gsub by ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, sub by ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, gsub! by ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, sub! by ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, gsub block of ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, sub block of ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, gsub hash of ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, sub hash of ASCII bytes: "-b" ASCII-8BIT
+ASCII receiver, gsub by empty: "b" ASCII-8BIT
+ASCII receiver, sub by empty: "b" ASCII-8BIT
+ASCII receiver, gsub! by empty: "b" ASCII-8BIT
+ASCII receiver, sub! by empty: "b" ASCII-8BIT
+ASCII receiver, gsub block of empty: "b" ASCII-8BIT
+ASCII receiver, sub block of empty: "b" ASCII-8BIT
+ASCII receiver, gsub hash of empty: "b" ASCII-8BIT
+ASCII receiver, sub hash of empty: "b" ASCII-8BIT
+ASCII receiver, gsub by empty bytes: "b" ASCII-8BIT
+ASCII receiver, sub by empty bytes: "b" ASCII-8BIT
+ASCII receiver, gsub! by empty bytes: "b" ASCII-8BIT
+ASCII receiver, sub! by empty bytes: "b" ASCII-8BIT
+ASCII receiver, gsub block of empty bytes: "b" ASCII-8BIT
+ASCII receiver, sub block of empty bytes: "b" ASCII-8BIT
+ASCII receiver, gsub hash of empty bytes: "b" ASCII-8BIT
+ASCII receiver, sub hash of empty bytes: "b" ASCII-8BIT
+text receiver, gsub by text: "あいb" UTF-8
+text receiver, sub by text: "あいb" UTF-8
+text receiver, gsub! by text: "あいb" UTF-8
+text receiver, sub! by text: "あいb" UTF-8
+text receiver, gsub block of text: "あいb" UTF-8
+text receiver, sub block of text: "あいb" UTF-8
+text receiver, gsub hash of text: "あいb" UTF-8
+text receiver, sub hash of text: "あいb" UTF-8
+text receiver, gsub by bytes: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text receiver, sub by bytes: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text receiver, gsub! by bytes: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text receiver, sub! by bytes: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text receiver, gsub block of bytes: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text receiver, sub block of bytes: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text receiver, gsub hash of bytes: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+text receiver, sub hash of bytes: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+text receiver, gsub by ASCII: "-いb" UTF-8
+text receiver, sub by ASCII: "-いb" UTF-8
+text receiver, gsub! by ASCII: "-いb" UTF-8
+text receiver, sub! by ASCII: "-いb" UTF-8
+text receiver, gsub block of ASCII: "-いb" UTF-8
+text receiver, sub block of ASCII: "-いb" UTF-8
+text receiver, gsub hash of ASCII: "-いb" UTF-8
+text receiver, sub hash of ASCII: "-いb" UTF-8
+text receiver, gsub by ASCII bytes: "-いb" UTF-8
+text receiver, sub by ASCII bytes: "-いb" UTF-8
+text receiver, gsub! by ASCII bytes: "-いb" UTF-8
+text receiver, sub! by ASCII bytes: "-いb" UTF-8
+text receiver, gsub block of ASCII bytes: "-いb" UTF-8
+text receiver, sub block of ASCII bytes: "-いb" UTF-8
+text receiver, gsub hash of ASCII bytes: "-いb" UTF-8
+text receiver, sub hash of ASCII bytes: "-いb" UTF-8
+text receiver, gsub by empty: "いb" UTF-8
+text receiver, sub by empty: "いb" UTF-8
+text receiver, gsub! by empty: "いb" UTF-8
+text receiver, sub! by empty: "いb" UTF-8
+text receiver, gsub block of empty: "いb" UTF-8
+text receiver, sub block of empty: "いb" UTF-8
+text receiver, gsub hash of empty: "いb" UTF-8
+text receiver, sub hash of empty: "いb" UTF-8
+text receiver, gsub by empty bytes: "いb" UTF-8
+text receiver, sub by empty bytes: "いb" UTF-8
+text receiver, gsub! by empty bytes: "いb" UTF-8
+text receiver, sub! by empty bytes: "いb" UTF-8
+text receiver, gsub block of empty bytes: "いb" UTF-8
+text receiver, sub block of empty bytes: "いb" UTF-8
+text receiver, gsub hash of empty bytes: "いb" UTF-8
+text receiver, sub hash of empty bytes: "いb" UTF-8
+text replaced, gsub by text: "aあb" UTF-8
+text replaced, sub by text: "aあb" UTF-8
+text replaced, gsub! by text: "aあb" UTF-8
+text replaced, sub! by text: "aあb" UTF-8
+text replaced, gsub block of text: "aあb" UTF-8
+text replaced, sub block of text: "aあb" UTF-8
+text replaced, gsub hash of text: "aあb" UTF-8
+text replaced, sub hash of text: "aあb" UTF-8
+text replaced, gsub by bytes: "a\xFFb" ASCII-8BIT
+text replaced, sub by bytes: "a\xFFb" ASCII-8BIT
+text replaced, gsub! by bytes: "a\xFFb" ASCII-8BIT
+text replaced, sub! by bytes: "a\xFFb" ASCII-8BIT
+text replaced, gsub block of bytes: "a\xFFb" ASCII-8BIT
+text replaced, sub block of bytes: "a\xFFb" ASCII-8BIT
+text replaced, gsub hash of bytes: "a\xFFb" ASCII-8BIT
+text replaced, sub hash of bytes: "a\xFFb" ASCII-8BIT
+text replaced, gsub by ASCII: "a-b" UTF-8
+text replaced, sub by ASCII: "a-b" UTF-8
+text replaced, gsub! by ASCII: "a-b" UTF-8
+text replaced, sub! by ASCII: "a-b" UTF-8
+text replaced, gsub block of ASCII: "a-b" UTF-8
+text replaced, sub block of ASCII: "a-b" UTF-8
+text replaced, gsub hash of ASCII: "a-b" UTF-8
+text replaced, sub hash of ASCII: "a-b" UTF-8
+text replaced, gsub by ASCII bytes: "a-b" UTF-8
+text replaced, sub by ASCII bytes: "a-b" UTF-8
+text replaced, gsub! by ASCII bytes: "a-b" UTF-8
+text replaced, sub! by ASCII bytes: "a-b" UTF-8
+text replaced, gsub block of ASCII bytes: "a-b" UTF-8
+text replaced, sub block of ASCII bytes: "a-b" UTF-8
+text replaced, gsub hash of ASCII bytes: "a-b" UTF-8
+text replaced, sub hash of ASCII bytes: "a-b" UTF-8
+text replaced, gsub by empty: "ab" UTF-8
+text replaced, sub by empty: "ab" UTF-8
+text replaced, gsub! by empty: "ab" UTF-8
+text replaced, sub! by empty: "ab" UTF-8
+text replaced, gsub block of empty: "ab" UTF-8
+text replaced, sub block of empty: "ab" UTF-8
+text replaced, gsub hash of empty: "ab" UTF-8
+text replaced, sub hash of empty: "ab" UTF-8
+text replaced, gsub by empty bytes: "ab" UTF-8
+text replaced, sub by empty bytes: "ab" UTF-8
+text replaced, gsub! by empty bytes: "ab" UTF-8
+text replaced, sub! by empty bytes: "ab" UTF-8
+text replaced, gsub block of empty bytes: "ab" UTF-8
+text replaced, sub block of empty bytes: "ab" UTF-8
+text replaced, gsub hash of empty bytes: "ab" UTF-8
+text replaced, sub hash of empty bytes: "ab" UTF-8
+Regexp: "aあb" UTF-8
+Regexp sub: "aあb" UTF-8
+Regexp class: "aあb" UTF-8
+Regexp block: "aあbあ" UTF-8
+Regexp hash: "aあcあ" UTF-8
+Regexp mixed block: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+Regexp group: "a-あ-b" UTF-8
+Struct member: "aあb" UTF-8
+attribute: "aあb" UTF-8
+element: "aあb" UTF-8
+frozen: "aあb" UTF-8
+"a\xFFb\xFEc"
+#<Encoding:BINARY (ASCII-8BIT)>
+tr: "あb" UTF-8
+tr not found: "ab" ASCII-8BIT
+tr bytes: "\xFFb" ASCII-8BIT
+tr_s: "あb" UTF-8

@@ -2372,10 +2372,15 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   }
   else if (ret == TY_POLY && bt != TY_POLY) {
     Buf nb; memset(&nb, 0, sizeof nb);
-    Repr source = emit_builtin_arm_result(c, id, bt, &nb);
+    /* (an answer that can be nil is boxed with its nil, as in the default arm) */
+    int box_o = oint_kind(bt) && repr_opt_producer(c, id);
+    Repr source = repr_rendered(c, bt, 0);
+    if (box_o) emit_oint_expr(c, id, bt, &nb);
+    else source = emit_builtin_arm_result(c, id, bt, &nb);
     /* a raise token stays bare, for the test below */
     if (nb.p && (emitted_no_method(nb.p) || strncmp(nb.p, "sp_raise_poly_nomethod(", 23) == 0))
       buf_puts(&ib, nb.p);
+    else if (box_o) buf_printf(&ib, "%s(%s)", bt == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", nb.p ? nb.p : oint_nil(bt));
     else emit_builtin_arm_boxed(c, id, source, nb.p ? nb.p : "0", &ib);
     free(nb.p);
   }

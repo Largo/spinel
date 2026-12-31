@@ -226,7 +226,14 @@ int sp_str_splice_encoding(const char *s, const char *val);
 int sp_str_bytesplice_check(const char*s,sp_int*start,sp_int*len,const char*val,sp_int*vstart,sp_int*vlen);
 int sp_str_ascii_only(const char*s);
 int sp_str_enc_step(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
-char *sp_str_bin_cat_like(const char *s, const char *rep, char *r);   /* a substitution's result, as s + rep */
+int sp_str_enc_step_raw(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin);
+char *sp_str_bin_cat_like(const char *s, const char *val, char *r);   /* a splice's result, as s + val */
+/* a sub's or gsub's result r, whose encoding the bytes of s it keeps can decide: next finds the matches of pat again */
+typedef sp_bool (*sp_subst_next)(const void *pat, const char *s, sp_int from, sp_int *b, sp_int *e);
+char *sp_str_subst_like(const char *s, const char *rep, char *r, int all, const void *pat, sp_subst_next next);
+int sp_str_subst_mixed(const char *s, const char *rep, const char **own);
+void sp_str_subst_kept(const char *s, const char *rep, int all, const void *pat, sp_subst_next next);
+sp_bool sp_str_subst_next(const void *pat, const char *s, sp_int from, sp_int *b, sp_int *e);   /* for a String pattern */
 /* lib/sp_str_mb.c: the methods on a String in a multibyte encoding
    (sp_str_mb), reached through the hook that makes such Strings, so that a
    program without them does not link them */
@@ -271,19 +278,30 @@ struct sp_mb_ops_s {
   const char *(*justify)(const char *s, sp_int width, const char *pad, int placement);
   const char *(*strip)(const char *s, int ends);
   const char *(*chomp)(const char *s);
+  sp_String *(*line_next)(const char *s, const char *sep, size_t *offset, sp_bool chomp);
   const char *(*sub)(const char *s, const char *pat, const char *rep, int all);
 };
 #define SP_MB(method) sp_enc_ops_p->mb->method
+int sp_str_tag_step_n(int st, const char *part, size_t len, const char *of);
 int sp_str_tag_step(int st, const char *part);   /* the encoding name of a BINARY result built in pieces, a part at a time */
 void sp_str_tag_end(char *r, int st);            /* ...given to the result */
 int sp_str_format_tag0(const char *fmt);                   /* the steps over a format and its arguments */
+int sp_str_format_step(int st, size_t out, const char *s);
+void sp_str_join_name(char *r, const char *sep, size_t bytes);
 void sp_str_format_tag(char *r, const char *fmt, int st);
 void sp_str_enc_incompatible_modes(int a, int b);   /* the CompatibilityError of two encoding modes */
 void sp_str_cat_tagn(char *r, const char *const *parts, int n);   /* ...and one joined of n parts, the name CRuby's rule picks */
+void sp_str_cat_tagp(char *r, const char *const *parts, int n);   /* ...where parts leaves out some of the Strings joined */
 /* the common step inline: a part in the encoding so far keeps it */
 static inline int sp_str_enc_step_i(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
   if (state == part_bin) return state;
   return sp_str_enc_step(state, acc, acc_len, part, part_len, part_bin);
+}
+/* ...over bytes in the middle of a buffer or in a C array, which have no
+   header to read an encoding's name in */
+static inline int sp_str_enc_step_ri(int state, const char *acc, size_t acc_len, const char *part, size_t part_len, int part_bin) {
+  if (state == part_bin) return state;
+  return sp_str_enc_step_raw(state, acc, acc_len, part, part_len, part_bin);
 }
 const char*sp_str_format_strarr(const char*fmt,sp_StrArray*a);
 const char*sp_str_sub(const char*s,const char*pat,const char*rep);

@@ -25,11 +25,11 @@
 const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *val, int range_form);  /* lib/sp_cold.c */
 
 /* Whether the characters of s are not its bytes: a multibyte encoding, and
-   not only ASCII in one that has it. */
+   not only ASCII in one that has it (an empty String has none that are not). */
 int sp_str_mb_p(const char *s) {
   if (!s || !sp_str_is_binary(s)) return 0;
   unsigned tag = sp_str_enc_tag(s);
-  return tag && sp_enc_ops_p->multibyte(tag) && !sp_str_ascii_only(s);
+  return tag && sp_enc_ops_p->multibyte(tag) && sp_str_byte_len(s) && !sp_str_ascii_only(s);
 }
 /* (ASCII with a name reads as text, so that it meets an image as one) */
 static const char *sp_mb_in(const char *s) {
@@ -123,11 +123,84 @@ static sp_StrArray *sp_mb_partition(const char *s, const char *a, int last) {
   if (!sp_str_byte_len(a) || sp_str_byte_len(SP_SEB(r->data[1]))) sp_StrArray_set_e(r, 1, sp_String_new_shared(a));
   return r;
 }
+/* The next sep in the len bytes of s from *at on that begins at a character.
+   Where the bytes of sep stand inside one, *at goes past that character and
+   the search goes on there: in split and in the lines CRuby loses the bytes
+   it began at. Answers the place, or -1. */
+static sp_int sp_mb_sep_at(const char *s, size_t len, size_t *at, const char *sep, size_t seplen) {
+  for (size_t head = *at; *at < len;) {
+    const char *hit = sp_bytestr(s + *at, len - *at, sep, seplen);
+    if (!hit) return -1;
+    size_t h = (size_t)(hit - s);
+    while (head < h) head += sp_mb_char_width(s, len, head);
+    if (head == h) return (sp_int)h;
+    *at = head;
+  }
+  return -1;
+}
+static void sp_mb_push_slice(sp_StrArray *r, const char *s, size_t from, size_t to) {
+  const char *e = sp_str_byteslice(s, (sp_int)from, (sp_int)(to - from));
+  SP_GC_ROOT_STR(e);
+  sp_StrArray_push_e(r, sp_String_new_shared(e));
+}
+/* (the characters of an empty separator, and " ", which splits at white space, on the image) */
 static sp_StrArray *sp_mb_split_limit(const char *s, const char *a, sp_int n) {
   sp_str_check_valid(a);
   sp_str_check_valid(s);
-  MB(s); MB_ARG(v, a);
-  return sp_mb_out_arr(s, sp_str_split_limit(m, v, n));
+  size_t alen = sp_str_byte_len(a), len = sp_str_byte_len(s);
+  if (!alen || (alen == 1 && a[0] == ' ') || !len) {
+    MB(s); MB_ARG(v, a);
+    return sp_mb_out_arr(s, sp_str_split_limit(m, v, n));
+  }
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(a);
+  sp_str_search_check(s, a);
+  sp_StrArray *r = sp_StrArray_new();
+  SP_GC_ROOT(r);
+  size_t begin = 0, at = 0;
+  for (sp_int hit, i = 1; (n <= 0 || i < n) && (hit = sp_mb_sep_at(s, len, &at, a, alen)) >= 0; i++) {
+    sp_mb_push_slice(r, s, begin, (size_t)hit);
+    begin = at = (size_t)hit + alen;
+  }
+  if (n || at < len) sp_mb_push_slice(r, s, at, len);
+  if (!n) while (r->len > 0 && !sp_str_byte_len(SP_SEB(r->data[r->len - 1]))) r->len--;
+  return r;
+}
+/* The next line of s, as sp_str_line_next answers it */
+static sp_String *sp_mb_line_next(const char *s, const char *sep, size_t *offset, sp_bool chomp) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(sep);
+  size_t len = sp_str_byte_len(s), seplen = sp_str_byte_len(sep), start = *offset, next = len, stop = len;
+  if (!seplen) {   /* the paragraphs, on the image of what is left */
+    const char *rest = sp_str_byteslice(s, (sp_int)start, (sp_int)(len - start));
+    SP_GC_ROOT_STR(rest);
+    const char *m = sp_mb_in(rest);
+    SP_GC_ROOT_STR(m);
+    size_t past = 0;
+    sp_String *line = sp_str_line_next(m, sp_str_empty, &past, chomp);
+    if (!line) return NULL;
+    SP_GC_ROOT(line);
+    if (m == rest || sp_str_ascii_only(rest)) *offset = start + past;
+    else *offset = start + sp_mb_char_offset(rest, sp_str_count_chars(m, past));
+    return sp_String_new_shared(sp_mb_out(s, line->data));
+  }
+  sp_int hit = sp_mb_sep_at(s, len, &start, sep, seplen);
+  if (hit >= 0) {
+    next = (size_t)hit + seplen;
+    stop = chomp ? (size_t)hit : next;
+    /* a newline takes the return before it along, each as many bytes as the encoding gives a character of its */
+    size_t at = 0, nl = 0;
+    while (at < seplen && (sep[at] == '\n' || !sep[at])) nl += sep[at++] == '\n';
+    /* (U+0A00 has a newline's bytes too, the other way round) */
+    size_t w = 1;
+    if (chomp && at == seplen && nl == 1 && stop - start >= seplen &&
+        (seplen == 1 || (!sp_str_ascii_only(sep) && sp_enc_ops_p->char_code(sep, 0, seplen, &w) == '\n' && w == seplen))) {
+      const char *cr = s + stop - seplen;
+      for (at = 0; at < seplen && cr[at] == (sep[at] == '\n' ? '\r' : 0);) at++;
+      if (at == seplen) stop -= seplen;
+    }
+  }
+  else if (start >= len) return NULL;
+  *offset = next;
+  return sp_String_new_shared(sp_str_byteslice(s, (sp_int)start, (sp_int)(stop - start)));
 }
 
 /* ---- a search for a Regexp ---- */
@@ -218,7 +291,8 @@ static const char *sp_mb_squeeze_n(const char *s, const char **a, sp_int n) {
 }
 static const char *sp_mb_tr(const char *s, const char *from, const char *to, int squeeze) {
   MB(s); MB_ARG(f, from); MB_ARG(t, to);
-  return sp_mb_out(sp_mb_of(s, to), squeeze ? sp_str_tr_s(m, f, t) : sp_str_tr(m, f, t));
+  const char *r = squeeze ? sp_str_tr_s(m, f, t) : sp_str_tr(m, f, t);
+  return sp_str_tr_hit ? sp_mb_out(sp_mb_of(s, to), r) : sp_str_dup(s);
 }
 
 /* ---- the rest ---- */
@@ -234,8 +308,15 @@ static const char *sp_mb_chomp(const char *s) { MB(s); return sp_mb_out(s, sp_st
 static const char *sp_mb_sub(const char *s, const char *pat, const char *rep, int all) {
   MB(s); MB_ARG(p, pat);
   if (!sp_str_include(m, p)) return sp_str_dup(s);   /* (rep has no part in the answer) */
-  MB_ARG(r, rep);
-  return sp_mb_out(sp_mb_of(s, rep), all ? sp_str_gsub(m, p, r) : sp_str_sub(m, p, r));
+  /* two encodings go together where the bytes of s that are kept are ASCII, and the answer is in rep's then */
+  const char *own;
+  SP_GC_ROOT_STR(rep);
+  if (sp_str_subst_mixed(s, rep, &own)) sp_str_subst_kept(s, rep, all, pat, sp_str_subst_next);
+  const char *r = sp_mb_in(rep);
+  SP_GC_ROOT_STR(r);
+  r = all ? sp_str_gsub(m, p, r) : sp_str_sub(m, p, r);
+  /* (the bytes of a BINARY rep are the answer's as they are) */
+  return own == rep && !sp_str_mb_p(rep) && sp_str_is_binary(rep) ? sp_str_bin_like(rep, (char *)r) : sp_mb_out(own, r);
 }
 
 const struct sp_mb_ops_s sp_mb_ops = {
@@ -267,5 +348,6 @@ const struct sp_mb_ops_s sp_mb_ops = {
   .justify = sp_mb_justify,
   .strip = sp_mb_strip,
   .chomp = sp_mb_chomp,
+  .line_next = sp_mb_line_next,
   .sub = sp_mb_sub,
 };

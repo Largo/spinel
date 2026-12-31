@@ -1,0 +1,236 @@
+wide << literal: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+wide << empty literal: "ab" UTF-16LE
+literal << wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+text << wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+wide + literal: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+text + wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+wide + wide: "abab" UTF-16LE
+wide + Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and Shift_JIS
+interpolation of wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+interpolation of wide first: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+interpolation of wide alone: "ab" UTF-16LE
+interpolation of wide and wide: "abab" UTF-16LE
+interpolation of wide and Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+concat of wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+prepend to wide: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+insert into wide: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+[]= in wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+join of wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+join of wide first: "abab" UTF-16LE
+join by wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+% of wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+% of wide first: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and Shift_JIS
+% of wide by name: "ab\x7C" UTF-16LE
+* of wide: "abab" UTF-16LE
+empty wide << literal: "-" UTF-8
+empty wide << empty literal: "" UTF-16LE
+literal << empty wide: "-" UTF-8
+text << empty wide: "あ" UTF-8
+empty wide + literal: "-" UTF-8
+text + empty wide: "あ" UTF-8
+empty wide + wide: "ab" UTF-16LE
+empty wide + Shift_JIS: "\x{82A0}" Shift_JIS
+interpolation of empty wide: "a" UTF-8
+interpolation of empty wide first: "a" UTF-8
+interpolation of empty wide alone: "" UTF-8
+interpolation of empty wide and wide: "ab" UTF-16LE
+interpolation of empty wide and Shift_JIS: "-\x{82A0}" Shift_JIS
+concat of empty wide: "-" UTF-8
+prepend to empty wide: "-" UTF-8
+insert into empty wide: "-" UTF-8
+[]= in empty wide: "xz" UTF-8
+join of empty wide: "a" UTF-8
+join of empty wide first: "ab" UTF-16LE
+join by empty wide: "ab" UTF-8
+join of Integers by empty wide: "12" ASCII-8BIT
+% of empty wide: "a" UTF-8
+% of empty wide first: "\x{82A0}" Shift_JIS
+% of empty wide by name: "|" UTF-8
+* of empty wide: "" UTF-16LE
+Shift_JIS << literal: "\x{82A0}-" Shift_JIS
+Shift_JIS << empty literal: "\x{82A0}" Shift_JIS
+literal << Shift_JIS: "-\x{82A0}" Shift_JIS
+text << Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+Shift_JIS + literal: "\x{82A0}-" Shift_JIS
+text + Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+Shift_JIS + wide: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-16LE
+Shift_JIS + Shift_JIS: "\x{82A0}\x{82A0}" Shift_JIS
+interpolation of Shift_JIS: "a\x{82A0}" Shift_JIS
+interpolation of Shift_JIS first: "\x{82A0}a" Shift_JIS
+interpolation of Shift_JIS alone: "\x{82A0}" Shift_JIS
+interpolation of Shift_JIS and wide: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-16LE
+interpolation of Shift_JIS and Shift_JIS: "\x{82A0}-\x{82A0}" Shift_JIS
+concat of Shift_JIS: "\x{82A0}-\x{82A0}" Shift_JIS
+prepend to Shift_JIS: "-\x{82A0}" Shift_JIS
+insert into Shift_JIS: "-\x{82A0}" Shift_JIS
+[]= in Shift_JIS: "x\x{82A0}z" Shift_JIS
+join of Shift_JIS: "a\x{82A0}" Shift_JIS
+join of Shift_JIS first: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-16LE
+join by Shift_JIS: "a\x{82A0}b" Shift_JIS
+join of Integers by Shift_JIS: "1\x82\xA02" ASCII-8BIT
+% of Shift_JIS: "a\x{82A0}" Shift_JIS
+% of Shift_JIS first: "\x{82A0}\x{82A0}" Shift_JIS
+% of Shift_JIS by name: "\x{82A0}|" Shift_JIS
+* of Shift_JIS: "\x{82A0}\x{82A0}" Shift_JIS
+ASCII Shift_JIS << literal: "ab-" Shift_JIS
+ASCII Shift_JIS << empty literal: "ab" Shift_JIS
+literal << ASCII Shift_JIS: "-ab" UTF-8
+text << ASCII Shift_JIS: "あab" UTF-8
+ASCII Shift_JIS + literal: "ab-" Shift_JIS
+text + ASCII Shift_JIS: "あab" UTF-8
+ASCII Shift_JIS + wide: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-16LE
+ASCII Shift_JIS + Shift_JIS: "ab\x{82A0}" Shift_JIS
+interpolation of ASCII Shift_JIS: "aab" UTF-8
+interpolation of ASCII Shift_JIS first: "aba" Shift_JIS
+interpolation of ASCII Shift_JIS alone: "ab" UTF-8
+interpolation of ASCII Shift_JIS and wide: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-16LE
+interpolation of ASCII Shift_JIS and Shift_JIS: "ab-\x{82A0}" Shift_JIS
+concat of ASCII Shift_JIS: "ab-ab" Shift_JIS
+prepend to ASCII Shift_JIS: "-ab" Shift_JIS
+insert into ASCII Shift_JIS: "-ab" Shift_JIS
+[]= in ASCII Shift_JIS: "xabz" UTF-8
+join of ASCII Shift_JIS: "aab" UTF-8
+join of ASCII Shift_JIS first: Encoding::CompatibilityError: incompatible character encodings: Shift_JIS and UTF-16LE
+join by ASCII Shift_JIS: "aabb" UTF-8
+join of Integers by ASCII Shift_JIS: "1ab2" ASCII-8BIT
+% of ASCII Shift_JIS: "aab" UTF-8
+% of ASCII Shift_JIS first: "ab\x{82A0}" Shift_JIS
+% of ASCII Shift_JIS by name: "ab|" UTF-8
+* of ASCII Shift_JIS: "abab" Shift_JIS
+bytes << literal: "\xFF-" ASCII-8BIT
+bytes << empty literal: "\xFF" ASCII-8BIT
+literal << bytes: "-\xFF" ASCII-8BIT
+text << bytes: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+bytes + literal: "\xFF-" ASCII-8BIT
+text + bytes: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+bytes + wide: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-16LE
+bytes + Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and Shift_JIS
+interpolation of bytes: "a\xFF" ASCII-8BIT
+interpolation of bytes first: "\xFFa" ASCII-8BIT
+interpolation of bytes alone: "\xFF" ASCII-8BIT
+interpolation of bytes and wide: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-16LE
+interpolation of bytes and Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and Shift_JIS
+concat of bytes: "\xFF-\xFF" ASCII-8BIT
+prepend to bytes: "-\xFF" ASCII-8BIT
+insert into bytes: "-\xFF" ASCII-8BIT
+[]= in bytes: "x\xFFz" ASCII-8BIT
+join of bytes: "a\xFF" ASCII-8BIT
+join of bytes first: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-16LE
+join by bytes: "a\xFFb" ASCII-8BIT
+join of Integers by bytes: "1\xFF2" ASCII-8BIT
+% of bytes: "a\xFF" ASCII-8BIT
+% of bytes first: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and Shift_JIS
+% of bytes by name: "\xFF|" ASCII-8BIT
+* of bytes: "\xFF\xFF" ASCII-8BIT
+text << literal: "い-" UTF-8
+text << empty literal: "い" UTF-8
+literal << text: "-い" UTF-8
+text << text: "あい" UTF-8
+text + literal: "い-" UTF-8
+text + text: "あい" UTF-8
+text + wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+text + Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+interpolation of text: "aい" UTF-8
+interpolation of text first: "いa" UTF-8
+interpolation of text alone: "い" UTF-8
+interpolation of text and wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+interpolation of text and Shift_JIS: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+concat of text: "い-い" UTF-8
+prepend to text: "-い" UTF-8
+insert into text: "-い" UTF-8
+[]= in text: "xいz" UTF-8
+join of text: "aい" UTF-8
+join of text first: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+join by text: "aいb" UTF-8
+join of Integers by text: "1\xE3\x81\x842" ASCII-8BIT
+% of text: "aい" UTF-8
+% of text first: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and Shift_JIS
+% of text by name: "い|" UTF-8
+* of text: "いい" UTF-8
+ASCII << literal: "q-" UTF-8
+ASCII << empty literal: "q" UTF-8
+literal << ASCII: "-q" UTF-8
+text << ASCII: "あq" UTF-8
+ASCII + literal: "q-" UTF-8
+text + ASCII: "あq" UTF-8
+ASCII + wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+ASCII + Shift_JIS: "q\x{82A0}" Shift_JIS
+interpolation of ASCII: "aq" UTF-8
+interpolation of ASCII first: "qa" UTF-8
+interpolation of ASCII alone: "q" UTF-8
+interpolation of ASCII and wide: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+interpolation of ASCII and Shift_JIS: "q-\x{82A0}" Shift_JIS
+concat of ASCII: "q-q" UTF-8
+prepend to ASCII: "-q" UTF-8
+insert into ASCII: "-q" UTF-8
+[]= in ASCII: "xqz" UTF-8
+join of ASCII: "aq" UTF-8
+join of ASCII first: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+join by ASCII: "aqb" UTF-8
+join of Integers by ASCII: "1q2" ASCII-8BIT
+% of ASCII: "aq" UTF-8
+% of ASCII first: "q\x{82A0}" Shift_JIS
+% of ASCII by name: "q|" UTF-8
+* of ASCII: "qq" UTF-8
+empty << literal: "-" UTF-8
+empty << empty literal: "" UTF-8
+literal << empty: "-" UTF-8
+text << empty: "あ" UTF-8
+empty + literal: "-" UTF-8
+text + empty: "あ" UTF-8
+empty + wide: "ab" UTF-16LE
+empty + Shift_JIS: "\x{82A0}" Shift_JIS
+interpolation of empty: "a" UTF-8
+interpolation of empty first: "a" UTF-8
+interpolation of empty alone: "" UTF-8
+interpolation of empty and wide: "ab" UTF-16LE
+interpolation of empty and Shift_JIS: "-\x{82A0}" Shift_JIS
+concat of empty: "-" UTF-8
+prepend to empty: "-" UTF-8
+insert into empty: "-" UTF-8
+[]= in empty: "xz" UTF-8
+join of empty: "a" UTF-8
+join of empty first: "ab" UTF-16LE
+join by empty: "ab" UTF-8
+join of Integers by empty: "12" ASCII-8BIT
+% of empty: "a" UTF-8
+% of empty first: "\x{82A0}" Shift_JIS
+% of empty by name: "|" UTF-8
+* of empty: "" UTF-8
+ivar: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+Struct member: Encoding::CompatibilityError: incompatible character encodings: UTF-16LE and UTF-8
+global: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+block: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+Array element: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+inject: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+sum: "abab" UTF-16LE
+sum of a literal: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+gsub block: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+gsub hash: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+gsub String: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and UTF-16LE
+gsub of all: "abab" UTF-16LE
+sub Regexp: "\u6161\u6200\u6200" UTF-16LE
+"ab"
+#<Encoding:UTF-16LE>
+4
+"あ"
+#<Encoding:UTF-8>
+3
+FrozenError
+"ab"
+#<Encoding:UTF-16LE>
+"abab"
+#<Encoding:UTF-16LE>
+"aba\u3042"
+#<Encoding:UTF-16LE>
+"\x{82A0}\x{82A2}b"
+#<Encoding:Shift_JIS>
+invalid codepoint 0x82 in Shift_JIS
+"  \x{82A0}|\x{82A0}  |\x{82A0}|"
+"  \x{82A0}|\x{82A0}  |"
+"a"
+[97, 0, 98, 0, 32]
+[32, 97, 0, 98, 0]
+[32, 97, 0, 98, 0, 32]
+"ab"
+Encoding::CompatibilityError

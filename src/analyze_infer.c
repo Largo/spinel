@@ -13197,7 +13197,7 @@ static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const cha
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
     }
     if (sp_streq(name, "[]") && argc == 1 &&
-        (comp_ntype(c, argv[0]) == TY_RANGE ||
+        (ty_is_range(comp_ntype(c, argv[0])) ||
          (nt_kind(nt, argv[0]) == NK_RangeNode)))
       { *out = TY_POLY_ARRAY; return 1; }   /* md[range] (#2532) */
     /* a boxed key that may be a Range answers an Array of groups for one
@@ -14646,7 +14646,10 @@ static int infer_blk_param_direct_call(Compiler *c, int id, TyKind *out) {
   c->an.yvt_unify_all = sv_ua;
   c->an.yvt_poly_join = sv_pj;
   if (ball != bfirst && ball != TY_UNKNOWN) { *out = TY_POLY; return 1; }
-  *out = ty_is_unknown_or_void(bfirst) ? TY_POLY : bfirst;
+  if (ty_is_unknown_or_void(bfirst)) { *out = TY_POLY; return 1; }
+  /* (a block a child's super hands on is called here too: `def initialize(...) = super(...)`) */
+  TyKind sup = yield_value_type_via_supers(c, emi);
+  *out = sup != TY_UNKNOWN && sup != bfirst ? TY_POLY : bfirst;
   return 1;
 }
 

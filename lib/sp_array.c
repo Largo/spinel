@@ -1019,6 +1019,7 @@ const char*sp_IntArray_join(sp_IntArray*a,const char*sep){
       p = sp_w_int(p, d[i]);
     }
   }
+  if (SP_UNLIKELY(sl > 0 && n > 1 && sp_str_is_binary(sep))) sp_str_join_name(r, sep, (size_t)(n - 1) * sl);
   return r;
 }
 sp_bool sp_IntArray_eq(sp_IntArray*a,sp_IntArray*b){
@@ -1634,19 +1635,20 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
     }
   }
   char *r = sp_str_alloc(total);
-  int st = -1, name = 0;
+  /* the first element names the encoding, also an empty one */
+  int st = sp_str_is_binary(SP_SEB(a->data[0])), name = 0;
   /* the encoding name BINARY parts carry (sp_String.enc), and its errors */
   if (SP_UNLIKELY(sp_enc_ops_p != NULL))
     for (sp_int i = 0; i < n; i++) {
       if (i > 0) name = sp_str_tag_step(name, sep);
-      name = sp_str_tag_step(name, SP_SEB(a->data[i]));
+      name = sp_str_tag_step(name, sp_str_or_empty(SP_SEB(a->data[i])));
     }
   size_t off = 0;
   int sb = sep ? sp_str_is_binary(sep) : 0;
   for (sp_int i = 0; i < n; i++) {
     if (i > 0 && sl > 0) {
       memcpy(r + off, sep, sl);
-      st = sp_str_enc_step_i(st, r, off, sep, sl, sb);
+      if (!name) st = sp_str_enc_step_i(st, r, off, sep, sl, sb);
       off += sl;
     }
     const char *e = SP_SEB(a->data[i]);
@@ -1654,11 +1656,12 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
       size_t el = sp_str_byte_len(e);
       if (el > 0) {
         memcpy(r + off, e, el);
-        st = sp_str_enc_step_i(st, r, off, e, el, sp_str_is_binary(e));
+        if (!name) st = sp_str_enc_step_i(st, r, off, e, el, sp_str_is_binary(e));
         off += el;
       }
     }
   }
+  if (name) st = name & 1;
   if (st == 1) {
     sp_str_mark_binary(r);
     sp_str_tag_end(r, name);
@@ -1913,7 +1916,7 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   if (cap <= SIZE_MAX - 64) cap += 64;
   if (cap < 256) cap = 256;
   if (cap == SIZE_MAX) sp_oom_die();
-  int sep_ascii7 = (sl == 0) || sp_str_is_ascii7(sep) || sp_bytes_all_ascii(sep, sl);
+  int sep_ascii7 = (sl == 0) || sp_str_ascii_only(sep);
   int sep_bin = (!sep_ascii7 && sep) ? sp_str_is_binary(sep) : 0;
   char *buf = (char *)sp_pl_alloc(cap);
   if (!buf) sp_oom_die();
@@ -1945,7 +1948,7 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   memcpy(r, buf, len);
   sp_pl_free(buf);
   if (sep_ascii7) (((sp_str_hdr *)(r - 1)) - 1)->size |= SP_STR_SIZE_ASCII7;
-  else if (sep_bin) sp_str_mark_binary(r);
+  else if (sep_bin) sp_str_join_name(r, sep, sep_bytes);
   return r;
 }
 /* Two nils are ==; a nil beside a number is not. */

@@ -2549,11 +2549,11 @@ static const BuiltinOp bop_rows[] = {
   { TY_PROC, "dup",             0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "sp_proc_dup($r, 0)", 0 },
   { TY_PROC, "clone",           0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "sp_proc_dup($r, 1)", 0, 0, BOPF_KEYWORDS },
   { TY_PROC, "itself",          0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "$r", 0 },
-  { TY_PROC, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(($r) == ($e0))", BOP_K(TY_PROC) },
+  { TY_PROC, "equal?",          1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_proc_identical($r, $e0)", BOP_K(TY_PROC) },
   { TY_PROC, "equal?",         1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Proc *_t$T = $r; SP_GC_ROOT(_t$T); sp_poly_equal(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_PROC), $b0); })", 0 },
-  { TY_PROC, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(sp_proc_root($r) == sp_proc_root($e0))", BOP_K(TY_PROC) },
+  { TY_PROC, "eql?",            1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_proc_eq($r, $e0)", BOP_K(TY_PROC) },
   { TY_PROC, "eql?",           1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "({ sp_Proc *_t$T = $r; SP_GC_ROOT(_t$T); sp_poly_eql_strict(sp_box_nullable_obj((void *)_t$T, SP_BUILTIN_PROC), $b0); })", 0 },
-  { TY_PROC, "==",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(sp_proc_root($r) == sp_proc_root($e0))", BOP_K(TY_PROC) },
+  { TY_PROC, "==",              1,   1, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "sp_proc_eq($r, $e0)", BOP_K(TY_PROC) },
 
   /* Module (sp_Class). include?(mod): mod must be a Module, a Class is a
      TypeError; true when mod is a proper ancestor of the receiver (#2674).
@@ -3324,6 +3324,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, "find_all",         0,   0, BF_REQUIRED, TY_UNKNOWN,     BOPE_NONE },
   { BOP_ANY_HASH, "sort",             0,   0, BF_REQUIRED, TY_UNKNOWN,     BOPE_NONE },
   { BOP_ANY_HASH, "slice_before",     0,   0, BF_REQUIRED, TY_UNKNOWN,     BOPE_NONE },
+  { BOP_ANY_HASH, "slice_after",      0,   0, BF_REQUIRED, TY_UNKNOWN,     BOPE_NONE },
   { BOP_ANY_HASH, "none?",            0,   1, BF_REQUIRED, TY_UNKNOWN,     BOPE_NONE },
   { BOP_ANY_HASH, "one?",             0,   1, BF_REQUIRED, TY_UNKNOWN,     BOPE_NONE },
   { BOP_ANY_HASH, "collect_concat",   0,   0, BF_ANY,      TY_UNKNOWN,     BOPE_NONE },
@@ -3648,6 +3649,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "rindex",                0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
   { BOP_ANY_ARRAY, "rindex",                0,   0, BF_REQUIRED, TY_INT,        BOPE_ARRAY_BLOCK_INDEX, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "slice_before",          0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE },
+  { BOP_ANY_ARRAY, "slice_after",           0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE },
   { BOP_ANY_ARRAY, "slice_when",            0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE },
   { BOP_ANY_ARRAY, "chunk_while",           0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE, NULL, 0, 0, BOPF_NOT_CHAIN_RECV },
   { BOP_ANY_ARRAY, "chunk_while",           0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE },

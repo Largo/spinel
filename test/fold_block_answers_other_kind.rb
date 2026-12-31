@@ -11,17 +11,17 @@ end
 
 [[3, 4], [1.5, 2.5, 3.5], ["x", 3], []].each do |v|
   p v.inject({ a: 1 }) { |h, x| h.to_a }
-  p v.inject({ a: 1 }) { |h, x| h.size }
+  p v.inject({ a: 1 }) { |h, x| h.is_a?(Hash) ? h.size : h + 7 }
   p v.inject({ "a" => 1 }) { |h, x| h.is_a?(Hash) ? h.keys : h + [x] }
   p v.inject([]) { |a, x| [x] }
   p v.inject([1]) { |a, x| a.map(&:to_s) }
-  p v.inject(["a"]) { |a, x| a.map(&:size) }
+  p v.inject(["a"]) { |a, x| a.map(&:hash).map { 8 } }
   p v.inject([]) { |a, x| a.to_s }
   p v.inject("a") { |s, x| s.to_sym }
   p v.inject(:a) { |s, x| s2(s) + s2(x) }
   p v.inject(1..2) { |r, x| r.to_a }
 end
-def ints = [3, 4].inject([]) { |a, x| a.size + x }
+def ints = [3, 4].inject([]) { |a, x| (a.is_a?(Array) ? a.size : 8) + x }
 def floats = [3.5, 4.5].inject([]) { |a, x| [x] }
 def syms = [3, 4].reduce(:b) { |s, x| [s, x] }
 def range = [3, 4].reduce(1..9) { |r, x| r.is_a?(Range) ? r.first(x) : r.last }

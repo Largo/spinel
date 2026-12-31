@@ -43,7 +43,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
     } \
   } while (0)
   /* a BINARY %s argument makes the result BINARY, as CRuby's format does;
-     above that bit, the name such bytes carry (sp_str_tag_step) */
+     above that bit, the name such bytes carry (sp_str_format_step) */
   int anybin = sp_str_format_tag0(fmt);
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
      references in one format string (#3723): `used` is the last sequential
@@ -89,7 +89,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         sv = sp_poly_to_s(v);
         if (!sv) sv = "";
       }
-      if (sp_str_is_binary(sv) || SP_UNLIKELY(sp_enc_ops_p != NULL)) anybin = sp_str_tag_step(anybin, sv);
+      if (sp_str_is_binary(sv) || SP_UNLIKELY(sp_enc_ops_p != NULL)) anybin = sp_str_format_step(anybin, out, sv);
       size_t svl = sp_str_byte_len(sv);
       SP_FMT_ENSURE(svl);
       if (svl) memcpy(buf + out, sv, svl);
@@ -448,7 +448,7 @@ else if (conv == 's' || conv == 'p') {
          conversion over the inspect text (C's %p is a pointer). */
       const char *sv = (conv == 's') ? (text ? text : sp_poly_to_s(v)) : sp_poly_inspect(v);
       if (!sv) sv = "";
-      if (conv == 's' && (sp_str_is_binary(sv) || SP_UNLIKELY(sp_enc_ops_p != NULL))) anybin = sp_str_tag_step(anybin, sv);
+      if (conv == 's' && (sp_str_is_binary(sv) || SP_UNLIKELY(sp_enc_ops_p != NULL))) anybin = sp_str_format_step(anybin, out, sv);
       /* The field is composed by hand: snprintf's %s counts BYTES, so a width
          or a precision fell in the middle of a multibyte character (`%.1s` of
          "日本" cut it in half, `%-6s` padded it by its byte count), it stops at
@@ -484,7 +484,13 @@ else if (conv == 's' || conv == 'p') {
         continue;
       }
       sp_int nch;
-      if (sp_str_is_ascii7(sv) || sp_str_is_binary(sv)) {
+      if (SP_UNLIKELY(sp_enc_ops_p != NULL) && sp_str_enc_tag(sv)) {
+        /* (in an encoding past the two: its own characters) */
+        SP_GC_ROOT_STR(sv);
+        nch = sp_str_length(sv);
+        if (prec >= 0 && prec < nch) { svl = sp_str_byte_len(sp_str_sub_range(sv, 0, prec)); nch = prec; }
+      }
+      else if (sp_str_is_ascii7(sv) || sp_str_is_binary(sv)) {
         nch = (sp_int)svl;
         if (prec >= 0 && prec < nch) { svl = (size_t)prec; nch = prec; }
       }
@@ -504,8 +510,11 @@ else if (conv == 'c') {
          first whole character -- not a single truncated byte (#3083) */
       char cbuf[8]; int clen = 0;
       if (text) {
-        if (text[0]) {
-          clen = sp_utf8_advance(text);
+        size_t tl = sp_str_byte_len(text);
+        if (sp_str_is_binary(text) || SP_UNLIKELY(sp_enc_ops_p != NULL)) anybin = sp_str_format_step(anybin, out, text);
+        if (tl) {
+          unsigned tag = SP_UNLIKELY(sp_enc_ops_p != NULL) ? sp_str_enc_tag(text) : 0;
+          clen = !sp_str_is_binary(text) ? sp_utf8_advance(text) : tag && sp_enc_ops_p->multibyte(tag) ? (int)sp_enc_ops_p->char_width(tag, text, tl) : 1;
           if (clen > 8) clen = 8;
           memcpy(cbuf, text, (size_t)clen);
         }

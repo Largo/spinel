@@ -1,0 +1,8 @@
+cannot store Symbol into an Array[Integer]: a typed array holds one kind of element
+[5, 2]
+cannot store TrueClass into an Array[Integer]: a typed array holds one kind of element
+cannot store FalseClass into an Array[Float]: a typed array holds one kind of element
+cannot store Symbol as a value of a hash Spinel typed with Integer values (the hash was not widened for this store)
+{"z" => 1, "a" => 7}
+[:r, true]
+{"z" => 1, "a" => :s, "b" => false}

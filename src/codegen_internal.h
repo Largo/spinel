@@ -900,6 +900,7 @@ int operand_always_raises(Compiler *c, int node);
 /* Whether the subtree at `id` assigns the local `nm`: a write, an op-write
    or a multiple-assignment target by that name. */
 int iter_recv_bind_once(Compiler *c, int node);
+int iter_recv_bind_over(Compiler *c, int node, int walk);
 int brk_recv_is_read(Compiler *c, int recv);   /* codegen_call.c */
 /* When a yielding method is inlined, g_yield_block_fallback holds the block
    that was active in the CALLER's context so nested `yield`s inside the
@@ -1948,6 +1949,7 @@ void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
 int emit_hash_iter_push(const char *h, Buf *b, int indent);
+int emit_poly_walk_mark(Compiler *c, int block, int box);
 void emit_hash_iter_pop(int tm, Buf *b, int indent);
 int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent);
 void emit_hash_walk_end(int mark, Buf *b, int indent);
@@ -2720,6 +2722,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b);
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
 int open_walk_of(int recv);
+int open_walk_live(void);
 void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);
 int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b);
@@ -2762,6 +2765,7 @@ void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent);
 typedef struct { int block, want_poly, slot; TyKind slot_ty; } IterStep;
 void emit_iter_step_open(Compiler *c, int block, int want_poly, int indent, IterStep *st);
 TyKind emit_iter_step_tail(Compiler *c, const IterStep *st, Buf *vb);
+TyKind iter_step_tail_ty(Compiler *c, const IterStep *st);   /* the type emit_iter_step_tail answers */
 void emit_iter_step_tail_handle(Compiler *c, const IterStep *st, Buf *vb);
 void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb);
 int emit_iter_step_tail_o(Compiler *c, const IterStep *st, TyKind t, Buf *vb);
@@ -4049,6 +4053,7 @@ int aset_range_held(Compiler *c, TyKind rt, const int *argv);
 int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int statement, Buf *b);
 void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b);
 int frange_index_view(Compiler *c, int id, ViewMark *save);
+int range_index_by_ends(Compiler *c, int node);
 int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty);
 TyKind emit_splice_to_ary_src(Compiler *c, int id, int rhs_node, TyKind rhs_ty, int mi, int ta, Buf *b, Buf *out);
 void emit_to_ary_dispatch(Compiler *c, int id, int op, int cid, const char *selfptr, Buf *out);

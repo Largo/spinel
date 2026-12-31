@@ -1,0 +1,47 @@
+[1, 2]
+[]: [[1, 2], [1.5, 2.5], ["a", "b"], ["a", 1], [I7, I8]]
+slice: [[1, 2], [1.5, 2.5], ["a", "b"], ["a", 1], [I7, I8]]
+values_at: [[1, 2], ["c", "a", "b"], ["a", 1, :b, "a", 1]]
+slice!: [[[1, 2], [3]], [[1.5, 2.5], [3.5]], [["a", "b"], ["c"]], [["a", 1], [:b]]]
+slice! typed: [[1, 2], [3]]
+[]= Array: [7, 3]
+[]= value: [7, 3]
+[]= used: [["q", "r", "c"], ["q", "r"]]
+fill: [[9, 9, 3], ["-", "-", "c"], [nil, nil, :b]]
+fill block: [0, 10, 3]
+fill before the start: RangeError: I-5..I1 out of range
+String: ["ab", "ab", "ab"]
+String []=: "zc"
+String slice!: ["ab", "c"]
+Symbol: ["ab", "ab"]
+exclusive: [1]
+endless: [[2, 3], "bc"]
+beginless: [[1, 2], [1, 2]]
+negative: [[2, 3], "bc"]
+outside: [nil, nil, [nil, nil]]
+past the end: [[2, 3], [2, 3, nil, nil, nil, nil, nil, nil, nil]]
+no to_int: TypeError: no implicit conversion of NoInt into Integer
+no to_int, String: TypeError: no implicit conversion of NoInt into Integer
+Strings: TypeError: no implicit conversion of String into Integer
+Floats: [[1, 2], [1, 2], [1, 2], "ab", "ab"]
+to_int 0
+to_int 1
+asked once: [1, 2]
+value
+to_int 0
+to_int 1
+asked after the value: [5, 3]
+to_int 0
+to_int 1
+asked of a String: "ab"
+value
+to_int 0
+to_int 1
+asked by values_at: [1, 2, 3]
+ivars: [[1, 2], [1, 2], [1, 2], [3]]
+global and constant: [[1, 2], ["a", "b"]]
+parameters: [[1, 2], "ab", ["a", 1]]
+safe navigation: [[1, 2], nil]
+condition: 2
+boxed Range: [[1, 2], [0, 0, 3]]
+frozen: FrozenError: can't modify frozen Array: [1, 2, 3]

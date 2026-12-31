@@ -217,6 +217,10 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   if (init >= 0 && (ty_is_array(acc_ty) || ty_is_hash(acc_ty)) &&
       fold_container_tail_other_kind(c, block, tail, repr_as_ty(c, tail), acc_ty))
     acc_ty = TY_POLY;
+  /* (without a seed the slot starts as an element, whose kind no Array of
+     another kind is) */
+  else if (init < 0 && fold_elem_tail_other_kind(c, block, tail, repr_as_ty(c, tail), acc_ty))
+    acc_ty = TY_POLY;
   else if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;

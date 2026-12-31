@@ -5353,7 +5353,7 @@ int struct_member_idx_float(Compiler *c, ClassInfo *sc, int keynode) {
 /* Whether index argument `n` is a Range (`a[1..2]`, `a[r]`): the call
    reads or stores a slice, not one element. */
 int an_range_index(Compiler *c, int n) {
-  return n >= 0 && (nt_kind(c->nt, nt_paren_single(c->nt, n)) == NK_RangeNode || infer_type(c, n) == TY_RANGE);
+  return n >= 0 && (nt_kind(c->nt, nt_paren_single(c->nt, n)) == NK_RangeNode || ty_is_range(infer_type(c, n)));
 }
 /* Is node n in a `def self.m` written in its class: a class method whose
    self is that class (or a subclass), not a module method an `extend`
@@ -6112,12 +6112,15 @@ TyKind block_value_join_ty(Compiler *c, int body, TyKind tail) {
 }
 /* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
    block's value meet a `next` value of another kind (`next 1..2 if c;
-   m.push(v)`)? The accumulator then holds either, boxed. A `next` of an
-   Array beside an Array (a Hash beside a Hash) is the kinds' own join. */
+   m.push(v)`)? The accumulator then holds either, boxed. A `next` of a typed
+   Array beside the general one is the kinds' own join; an Array of any other
+   kind has no place in a typed one's slot, nor a Hash in another kind's. */
 int fold_container_next_other_kind(Compiler *c, int body, TyKind acc) {
   if (body < 0 || (!ty_is_array(acc) && !ty_is_hash(acc))) return 0;
   TyKind nx = block_next_value_ty(c, body);
-  return nx != TY_UNKNOWN && nx != acc && !(ty_is_array(nx) && ty_is_array(acc)) && !(ty_is_hash(nx) && ty_is_hash(acc));
+  if (nx == TY_UNKNOWN || nx == acc) return 0;
+  if (ty_is_array(nx) && ty_is_array(acc)) return acc != TY_POLY_ARRAY;
+  return 1;
 }
 
 /* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
@@ -6137,6 +6140,22 @@ int fold_container_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, Ty
   Scope *s = comp_scope_of(c, blk);
   LocalVar *lv = s ? scope_local(s, pn) : NULL;
   return lv && lv->type != TY_UNKNOWN;
+}
+
+/* The same for a fold without a seed: its accumulator starts as the first
+   element, an Array or a Hash of the kind `elem`. That row is not rebuilt as
+   the general Array a block answers (`rows.inject { |a, b| [a, b] }`), as a
+   seed is, so that Array is another kind too. */
+int fold_elem_tail_other_kind(Compiler *c, int blk, int tail, TyKind tt, TyKind elem) {
+  if (!ty_is_array(elem) && !ty_is_hash(elem)) return 0;
+  /* (and so is one a `next` answers) */
+  { TyKind nx = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode ? block_next_value_ty(c, nt_ref(c->nt, blk, "body")) : TY_UNKNOWN;
+    if (nx != TY_UNKNOWN && nx != elem && nx != TY_NIL) { tt = nx; tail = tail < 0 ? blk : tail; } }
+  if (tail < 0 || blk < 0 || tt != TY_POLY_ARRAY || elem == TY_POLY_ARRAY) return fold_container_tail_other_kind(c, blk, tail, tt, elem);
+  const char *pn = block_param_name(c, blk, 0);
+  Scope *s = pn ? comp_scope_of(c, blk) : NULL;
+  LocalVar *lv = s ? scope_local(s, pn) : NULL;
+  return !pn || (lv && lv->type != TY_UNKNOWN);
 }
 
 TyKind block_next_value_ntype(const Compiler *c, int node) {
@@ -6738,6 +6757,8 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
   return result;
 }
 TyKind yield_value_type_via_super(Compiler *c, int mi) { return yvt_via_super(c, mi, 0); }
+/* ...of every super that hands mi a block, poly where two differ */
+TyKind yield_value_type_via_supers(Compiler *c, int mi) { return yvt_via_super(c, mi, 1); }
 /* The value of the block method mi hands on, over every call and super that
    enters it: poly where two of them differ, since the one node that hands it
    on serves them all. */
@@ -10365,7 +10386,7 @@ static int read_makes_string(Compiler *c, int n) {
   if (untyped && g_infer_optimistic) { c->send_name_waits++; return 0; }   /* (a Hash with a Range key, a class's own `[]`) */
   if (an == 2) return untyped || !boxed_slice_may_be_element(c, 1);
   TyKind at = an == 1 ? infer_type(c, av[0]) : TY_POLY;
-  if (an == 1 && (nt_kind(nt, av[0]) == NK_RangeNode || at == TY_RANGE || at == TY_REGEX)) return untyped || !boxed_slice_may_be_element(c, 0);
+  if (an == 1 && (nt_kind(nt, av[0]) == NK_RangeNode || ty_is_range(at) || at == TY_REGEX)) return untyped || !boxed_slice_may_be_element(c, 0);
   if (at == TY_UNKNOWN && g_infer_optimistic) c->send_name_waits++;
   return 0;
 }

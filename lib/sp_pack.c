@@ -428,20 +428,8 @@ static int64_t pk_flt_to_u(double dv, char *buf) {
   return (int64_t)dv;
 }
 
-/* The wording CRuby uses when a value cannot become an Integer: special
-   constants by their inspect (nil / true / false), everything else by class. */
-static const char *pk_val_name(sp_RbVal v) {
-  switch (v.tag) {
-    case SP_TAG_NIL:  return "nil";
-    case SP_TAG_BOOL: return v.v.b ? "true" : "false";
-    case SP_TAG_SYM:  return "Symbol";
-    case SP_TAG_OBJ:
-      if (v.cls_id == SP_BUILTIN_STRBUF) return "String";
-      if (v.cls_id >= 0 && sp_obj_cls_name_fn) return sp_obj_cls_name_fn((int)v.cls_id);
-      return "Object";
-    default:          return "Object";
-  }
-}
+const char *sp_convert_src_name(sp_RbVal v);   /* lib/sp_poly_cold.c: the value a conversion TypeError names */
+sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);   /* lib/sp_poly_cold.c */
 
 int64_t sp_bigint_to_int(sp_Bigint *b);  /* wraps mod 2^64, as pack does */
 
@@ -507,12 +495,19 @@ static int64_t pk_poly_to_int(sp_RbVal v, char *buf) {
         int64_t r = sp_obj_to_int_fn((int)v.cls_id, v.v.p, &ok);
         if (ok) return r;
       }
+      /* a Rational and a Complex have Numeric's #to_int, which a Complex that is no real number raises in */
+      if (v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) {
+        const sp_Complex z = *(sp_Complex *)v.v.p;
+        if (sp_complex_im_f(z) != 0.0 || sp_complex_im_is_f(z) || !isfinite(sp_complex_re_f(z))) free(buf);
+      }
+      if (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL || v.cls_id == SP_BUILTIN_COMPLEX)
+        return sp_poly_arg_int_chk_slow(v);
       break;
     default: break;
   }
   free(buf);
   sp_raise_cls("TypeError",
-               sp_sprintf("no implicit conversion of %s into Integer", pk_val_name(v)));
+               sp_sprintf("no implicit conversion of %s into Integer", sp_convert_src_name(v)));
   return 0;
 }
 
@@ -607,18 +602,8 @@ static SP_NOINLINE double pk_poly_to_flt_slow(sp_RbVal v, char *buf) {
     return sp_num_to_f(v);
   free(buf);
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float",
-                                       sp_rbval_is_string(v) ? "String" : pk_val_name(v)));
+                                       sp_convert_src_name(v)));
   return 0.0;
-}
-
-const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
-
-/* The value a conversion TypeError names: nil, true and false by
-   themselves, anything else by its class. */
-static const char *pk_conv_name(sp_RbVal v) {
-  if (v.tag == SP_TAG_NIL) return "nil";
-  if (v.tag == SP_TAG_BOOL) return v.v.b ? "true" : "false";
-  return sp_poly_class_name(v);
 }
 
 /* The bytes one element gives a String directive, as CRuby's pack reads
@@ -652,7 +637,7 @@ static const char *pk_str_elem_bytes(char spec, sp_RbVal v, size_t *n, char *buf
     if (r) { *n = sp_str_byte_len(r); return r; }
   }
   free(buf);
-  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", pk_conv_name(v)));
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(v)));
   return "";
 }
 
@@ -1092,7 +1077,7 @@ static void pk_ptr_poly(char spec, int64_t count, sp_PolyArray *arr, sp_int *idx
     sp_RbVal e = arr->data[(*idx)++];
     if (!sp_rbval_is_string(e) && e.tag != SP_TAG_NIL) {
       free(*buf);
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", pk_conv_name(e)));
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(e)));
     }
     pk_int_directive('J', (int64_t)(intptr_t)sp_rbval_string_bytes(e), pk_host_big(), buf, len, cap);
   }

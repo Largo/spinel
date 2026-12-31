@@ -396,6 +396,8 @@ static int node_is_oint_call_builtin(Compiler *c, const NodeTable *nt, int node,
   if (sp_streq(nm, "instance_variable_set") && an == 2 && r >= 0)
     return av && (nt_kind(nt, av[1]) == NK_NilNode || node_has_oint_form_ctx(c, av[1], ctx));
   if (ctx.sn_skip == node && rt == TY_POLY && an_poly_dispatch_nullable(c, node, nm)) return 1;
+  /* (a String's byte search in that guard is the String's own row, which answers the oint) */
+  if (ctx.sn_skip == node && rt == TY_POLY && an >= 1 && (sp_streq(nm, "byteindex") || sp_streq(nm, "byterindex"))) return 1;
   if ((rt == TY_POLY || (r < 0 && !ty_is_object(rt)) ||
        (rt == TY_EXCEPTION && exc_attr_written((Compiler *)c, nm, an))) && ctx.sn_skip != node) {
     if (nullable_int_value_for(c, node, ctx.pd_skip == node ? node : -1)) return 1;
@@ -796,6 +798,20 @@ TyKind repr_opt_kind(const Compiler *c, int node) {
   return r.kind == RK_OPT ? r.as_ty : TY_UNKNOWN;
 }
 
+/* A Symbol or a boolean is an integer in C, so the C slot of an Integer or a Float takes one as it is and
+   holds its number. No typed Array or Hash of numbers holds it: the store is the checked one, which raises. */
+int repr_elem_foreign_scalar(TyKind elem, TyKind value) {
+  return ty_is_int_or_float(elem) && (value == TY_SYMBOL || value == TY_BOOL);
+}
+
+/* Has a value typed t a kind of its own that no element of kind elem holds? Nil, a boxed value and one without a
+   type are none; an Integer in a Float's place becomes one. */
+int repr_elem_foreign(Compiler *c, TyKind elem, TyKind t) {
+  if (ty_is_untyped(t) || ty_is_nil_void_or_unknown(t) || t == elem) return 0;
+  if (elem == TY_STRING) return !ty_is_string(t) && !(ty_is_object(t) && comp_ary_is_str(c, ty_object_class(t)));
+  return elem == TY_INT ? t != TY_BIGINT : elem == TY_FLOAT && t != TY_INT && t != TY_BIGINT;
+}
+
 ArrayPushPlan repr_array_push(TyKind array, Repr value) {
   TyKind t = value.as_ty, elem = ty_array_elem(array);
   ArrayPushInput how;
@@ -803,6 +819,7 @@ ArrayPushPlan repr_array_push(TyKind array, Repr value) {
   else if (value.kind == RK_BOXED || ty_is_array(t) || ty_is_obj_array(t) ||
            ty_is_hash(t) || ty_is_object(t)) how = AP_CHECK;
   else if (value.untyped || t == TY_UNKNOWN) how = AP_UNRESOLVED;
+  else if (repr_elem_foreign_scalar(elem, t)) how = AP_CHECK;
   else if (ty_is_int_or_float(elem) && (ty_is_nil_or_void(t) || value.kind == RK_OPT)) how = AP_OPTIONAL;
   else how = AP_HOLD;
   return (ArrayPushPlan){ array, elem, how };
@@ -1654,6 +1671,8 @@ int repr_values_fit(Compiler *c, Repr source, Repr dest) {
   int fc = repr_store_class(c, from), tc = repr_store_class(c, to);
   if (from == TY_NIL) return 0;   /* see store_nil_fits */
   if (fc == SC_NONE) return 0;
+  /* (a Symbol's number is no Integer, nor an Integer a Symbol) */
+  if (from == TY_SYMBOL || to == TY_SYMBOL) return 0;
   if (fc == SC_ARITH && tc == SC_ARITH) return from != TY_FLOAT || to == TY_FLOAT;
   if (ty_is_object(from) && ty_is_object(to) && fc == SC_PTR && tc == SC_PTR)
     return is_descendant(c, ty_object_class(from), ty_object_class(to));

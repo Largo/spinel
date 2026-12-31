@@ -869,6 +869,14 @@ const char *sp_MatchData_inspect(sp_MatchData *m) {SP_GC_ROOT(m);
   sp_String_append(b, ">");
   return sp_str_dup(sp_String_cstr(b));
 }
+/* The next match of a Regexp, for sp_str_subst_kept */
+sp_bool sp_re_subst_next(const void *pat, const char *s, sp_int from, sp_int *b, sp_int *e) {
+  int caps[2];
+  int64_t slen = (int64_t)sp_str_byte_len(s);
+  if (from > slen || sp_re_exec_ck((mrb_regexp_pattern *)pat, s, slen, from, caps, 2, sp_str_is_binary(s)) <= 0 || caps[0] < 0) return FALSE;
+  *b = caps[0]; *e = caps[1];
+  return TRUE;
+}
 /* s[/re/] = val: replace the first match's byte span with val (taken
    literally, no template expansion); no match raises IndexError. */
 const char *sp_str_splice_re(mrb_regexp_pattern *pat, const char *s, const char *val) {SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(val);
@@ -1458,7 +1466,7 @@ static SP_RE_BODY const char *sp_re_gsub_in(mrb_regexp_pattern *pat, const char 
   char *res = sp_str_alloc(olen);
   memcpy(res, out, olen);
   free(out);
-  return sp_str_bin_cat_like(str, rep, res);
+  return sp_str_subst_like(str, rep, res, 1, pat, sp_re_subst_next);
 }
 static __attribute__((noinline)) const char *sp_re_gsub_wide(mrb_regexp_pattern *pat, const char *str, const char *rep) {
   int nc = sp_re_ncaps(pat);
@@ -1492,7 +1500,7 @@ static SP_RE_BODY const char *sp_re_sub_in(mrb_regexp_pattern *pat, const char *
     if (pre) memcpy(res, str, pre);
     if (rlen) memcpy(res + pre, rep, rlen);
     if (tail) memcpy(res + pre + rlen, str + caps[1], tail);
-    return sp_str_bin_cat_like(str, rep, res);
+    return sp_str_subst_like(str, rep, res, 0, pat, sp_re_subst_next);
   }
   /* Issue #855: expand `\1`..`\9` / `\&` from rep against caps. */
  /* malloc scratch: sp_re_expand_rep_len and the tail grow it with realloc,
@@ -1508,7 +1516,7 @@ static SP_RE_BODY const char *sp_re_sub_in(mrb_regexp_pattern *pat, const char *
   char *res = sp_str_alloc(olen);
   memcpy(res, out, olen);
   free(out);
-  return sp_str_bin_cat_like(str, rep, res);
+  return sp_str_subst_like(str, rep, res, 0, pat, sp_re_subst_next);
 }
 static __attribute__((noinline)) const char *sp_re_sub_wide(mrb_regexp_pattern *pat, const char *str, const char *rep) {
   int nc = sp_re_ncaps(pat);
