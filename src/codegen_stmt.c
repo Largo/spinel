@@ -18345,6 +18345,15 @@ static void masgn_conv_h(Compiler *c, int id, TyKind st, int st_h, TyKind vt, in
 static void masgn_conv(Compiler *c, int id, TyKind st, TyKind vt, const char *val, Buf *b) {
   masgn_conv_h(c, id, st, 0, vt, 0, val, b);
 }
+/* A Symbol or a boolean for an element of kind et, of an Array (what "elem", sfx "_v" where its store takes no nil)
+   or a Hash ("hval"): the checked conversion, which raises as the plain store does. 0 for any other value. */
+static int masgn_foreign_scalar(Compiler *c, TyKind et, TyKind vt, int vt_h, const char *val, const char *what, const char *sfx, Buf *b) {
+  if (!repr_elem_foreign_scalar(et, vt)) return 0;
+  buf_printf(b, "sp_poly_%s_%c%s(", what, et == TY_INT ? 'i' : 'f', sfx);
+  emit_boxed_src_h(c, vt, vt_h, val, b);
+  buf_puts(b, ")");
+  return 1;
+}
 /* Is a typed Array of Integers, Floats or Strings into general Array slot
    st a widening? The store converts the element, as a plain write does a
    new one (emit_coerce_text's widen, which asks the element node, not the
@@ -19021,7 +19030,8 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       TyKind et = rt == TY_POLY_ARRAY ? TY_POLY : ty_array_elem(rt);
       Buf sv = {0};
       /* the _nilable store takes the element with its nil */
-      if (oint_kind(et) && nsfx[0]) masgn_conv_o(c, et, vt, val, &sv);
+      if (val && masgn_foreign_scalar(c, et, vt, vt_h, val, "elem", nsfx[0] ? "" : "_v", &sv)) ;
+      else if (oint_kind(et) && nsfx[0]) masgn_conv_o(c, et, vt, val, &sv);
       else if (val && vt == TY_POLY && str_h) buf_printf(&sv, "sp_poly_elem_e(%s)", val);   /* (the handle itself) */
       else if (val && vt == TY_POLY && (et == TY_INT || et == TY_FLOAT || et == TY_STRING))
         buf_printf(&sv, "sp_poly_elem_%c(%s)", et == TY_INT ? 'i' : et == TY_FLOAT ? 'f' : 's', val);
@@ -19067,6 +19077,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       else emit_expr(c, argv[0], b);
       buf_puts(b, ", ");
       if (val && vt == TY_POLY && typed_elem_is_handle(rt)) buf_printf(b, "sp_poly_elem_e(%s)", val);
+      else if (val && masgn_foreign_scalar(c, ty_hash_val(rt), vt, vt_h, val, "hval", "", b)) ;
       else masgn_conv_h(c, id, ty_hash_val(rt), typed_elem_is_handle(rt), vt, vt_h, val, b);
       buf_puts(b, ");\n");
     }
